@@ -160,24 +160,44 @@ fn a_slot_checks_only_the_selected_dimension_against_a_matching_basic_anchor() {
         "Opposed width",
         PmiKind::Width { flats: flats.clone(), tolerance: Tolerance::Symmetric { value: 0.05 } },
     );
+    let from = anchor(flats[0].clone());
+    let to = anchor(flats[1].clone());
+    put(
+        &mut doc,
+        "Distance across flats",
+        PmiKind::Location {
+            from: from.clone(),
+            to: to.clone(),
+            tolerance: Tolerance::Symmetric { value: 0.2 },
+            nominal: Some(6.1),
+        },
+    );
     let status = StatusInput::new(&doc, doc.body().unwrap());
     assert_eq!(status.width(&flats), Ok(DimensionInput { measured_mm: 6.0, nominal_mm: 5.9 }));
     assert_eq!(status.width(&[flats[0].clone(), feature(&doc, Some(Vec3::Z))]), Err(InputProblem::UnsupportedWidth));
     let face_status = status::face_status(
         doc.pmi(),
         &flats[0][0],
-        |_, request| {
-            let status::DimensionCheck::Width(flats) = request else { panic!("expected a width check") };
-            let width = status.width(flats).unwrap();
-            Ok(status::DimensionMeasurement { measured_mm: width.measured_mm, nominal_mm: Some(width.nominal_mm) })
+        |item, request| {
+            let input = match request {
+                status::DimensionCheck::Width(flats) => status.width(flats),
+                status::DimensionCheck::Location { from, to } => {
+                    let PmiKind::Location { nominal, .. } = item.kind else { panic!("expected a location item") };
+                    status.distance(from, to, nominal)
+                }
+                _ => panic!("unexpected dimension check"),
+            }
+            .unwrap();
+            Ok(status::DimensionMeasurement { measured_mm: input.measured_mm, nominal_mm: Some(input.nominal_mm) })
         },
         |_, _| panic!("no position control"),
     );
     assert_eq!(face_status.verdict(), Some(status::Verdict::OutOfTolerance));
-    assert_eq!(face_status.contributors[0].item_id, "Opposed width");
-    let from = anchor(flats[0].clone());
-    let to = anchor(flats[1].clone());
-    assert_eq!(status.distance(&from, &to, Some(6.1)), Ok(DimensionInput { measured_mm: 6.0, nominal_mm: 6.1 }));
+    let [width, distance] = face_status.contributors.as_slice() else { panic!("expected both controls") };
+    assert_eq!(width.item_id, "Opposed width");
+    assert!(matches!(width.status, status::Status::OutOfTolerance(_)));
+    assert_eq!(distance.item_id, "Distance across flats");
+    assert!(matches!(distance.status, status::Status::InTolerance(_)));
     assert_eq!(status.distance(&Anchor { at: At::Outer, ..from }, &to, None), Err(InputProblem::MissingNominal));
 }
 

@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use soliddraft_kernel_api::pmi::{Anchor, At, PmiItem, PmiKind, SizeKind, Tolerance};
+use soliddraft_kernel_api::pmi::{
+    Anchor, At, DatumRef, Decimal, MaterialCondition, PmiItem, PmiKind, PositionControl, PositionFrame,
+    PositionSegment, ProjectedZone, SizeKind, Tolerance,
+};
 use soliddraft_kernel_api::{SurfaceKind, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::sketch::{P2, Sketch, solve::solve};
@@ -11,6 +14,8 @@ use soliddraft_model::{
     ProfileSource, SketchFeature, SketchPlane,
 };
 
+#[path = "../src/pmi/status.rs"]
+mod status;
 #[path = "../src/pmi/status_input.rs"]
 mod status_input;
 
@@ -150,11 +155,78 @@ fn a_slot_checks_only_the_selected_dimension_against_a_matching_basic_anchor() {
         },
     );
     assert_eq!(width(&doc), Ok(DimensionInput { measured_mm: 6.0, nominal_mm: 5.9 }));
+    put(
+        &mut doc,
+        "Opposed width",
+        PmiKind::Width { flats: flats.clone(), tolerance: Tolerance::Symmetric { value: 0.05 } },
+    );
     let status = StatusInput::new(&doc, doc.body().unwrap());
+    assert_eq!(status.width(&flats), Ok(DimensionInput { measured_mm: 6.0, nominal_mm: 5.9 }));
+    assert_eq!(status.width(&[flats[0].clone(), feature(&doc, Some(Vec3::Z))]), Err(InputProblem::UnsupportedWidth));
+    let face_status = status::face_status(
+        doc.pmi(),
+        &flats[0][0],
+        |_, request| {
+            let status::DimensionCheck::Width(flats) = request else { panic!("expected a width check") };
+            let width = status.width(flats).unwrap();
+            Ok(status::DimensionMeasurement { measured_mm: width.measured_mm, nominal_mm: Some(width.nominal_mm) })
+        },
+        |_, _| panic!("no position control"),
+    );
+    assert_eq!(face_status.verdict(), Some(status::Verdict::OutOfTolerance));
+    assert_eq!(face_status.contributors[0].item_id, "Opposed width");
     let from = anchor(flats[0].clone());
     let to = anchor(flats[1].clone());
     assert_eq!(status.distance(&from, &to, Some(6.1)), Ok(DimensionInput { measured_mm: 6.0, nominal_mm: 6.1 }));
     assert_eq!(status.distance(&Anchor { at: At::Outer, ..from }, &to, None), Err(InputProblem::MissingNominal));
+}
+
+#[test]
+fn unsupported_typed_position_controls_stay_visible_on_their_own_member() {
+    let segment = PositionSegment {
+        value_mm: Decimal::parse("0.2").unwrap(),
+        diameter_zone: true,
+        material: MaterialCondition::Regardless,
+        datums: ["A", "B", "C"].map(DatumRef::new).to_vec(),
+    };
+    let composite = PositionFrame::Composite { upper: segment.clone(), lower: segment.clone() };
+    let projected = PositionFrame::Single {
+        segment,
+        projected_zone: Some(ProjectedZone {
+            height_mm: Decimal::parse("10").unwrap(),
+            direction: [0.0, 0.0, 1.0],
+            entry_faces: vec![3, 4],
+        }),
+    };
+    let pmi = soliddraft_kernel_api::pmi::Pmi {
+        items: [("Composite", composite), ("Projected", projected)]
+            .into_iter()
+            .map(|(id, frame)| PmiItem {
+                id: id.into(),
+                kind: PmiKind::PositionControl(PositionControl { features: vec![vec![1], vec![2]], frame }),
+            })
+            .collect(),
+        part: Default::default(),
+    };
+    let checked = |face| status::face_status(&pmi, &face, |_, _| panic!("no size"), |_, _| panic!("unsupported frame"));
+    let selected = checked(2);
+    assert_eq!(selected.verdict(), Some(status::Verdict::Indeterminate));
+    let details: Vec<_> = selected
+        .contributors
+        .iter()
+        .map(|control| {
+            let status::Status::Indeterminate(reason) = control.status else { panic!("expected a refusal") };
+            (control.item_id, control.member, reason.message())
+        })
+        .collect();
+    assert_eq!(
+        details,
+        [
+            ("Composite", Some(1), "SolidDraft does not evaluate composite position frames."),
+            ("Projected", Some(1), "SolidDraft does not evaluate projected position zones."),
+        ]
+    );
+    assert_eq!(checked(3).verdict(), None);
 }
 
 #[test]

@@ -2,7 +2,8 @@
 //! geometry and independent design targets; the current shape cannot define its own target.
 
 use soliddraft_kernel_api::pmi::{
-    Anchor, DatumRef, Feature, GdtCharacteristic, Pmi, PmiItem, PmiKind, SizeKind, Tolerance,
+    Anchor, DatumRef, Feature, GdtCharacteristic, MaterialCondition, Pmi, PmiItem, PmiKind, PositionFrame, SizeKind,
+    Tolerance,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +64,8 @@ pub(crate) enum CheckKind {
     Location,
     SlotLength,
     SlotWidth,
+    Width,
+    EdgeBreak,
     Geometric(GdtCharacteristic),
 }
 
@@ -99,6 +102,7 @@ pub(crate) enum DimensionCheck<'a, F> {
     Location { from: &'a Anchor<F>, to: &'a Anchor<F> },
     SlotLength(&'a [Feature<F>; 2]),
     SlotWidth(&'a [Feature<F>; 2]),
+    Width(&'a [Feature<F>; 2]),
 }
 
 pub(crate) struct DimensionMeasurement {
@@ -158,6 +162,17 @@ pub(crate) fn face_status<'a, F: PartialEq>(
                     add(CheckKind::Cylinder(*size), Some(member), status);
                 }
             }
+            PmiKind::Hole { pilot, tolerance, thread, .. }
+                if *tolerance != Tolerance::Basic && pilot.contains(face) =>
+            {
+                let size = SizeKind::Diameter;
+                let status = if thread.is_some() {
+                    Err(Indeterminate::Unsupported("SolidDraft does not evaluate threaded feature size."))
+                } else {
+                    dimension(*tolerance, None, DimensionCheck::Cylinder { size, member: 0, faces: pilot })
+                };
+                add(CheckKind::Cylinder(size), Some(0), status);
+            }
             PmiKind::Location { from, to, tolerance, nominal }
                 if *tolerance != Tolerance::Basic && (from.feature.contains(face) || to.feature.contains(face)) =>
             {
@@ -171,26 +186,58 @@ pub(crate) fn face_status<'a, F: PartialEq>(
                     add(CheckKind::SlotLength, None, dimension(*tolerance, None, DimensionCheck::SlotLength(ends)));
                 }
             }
+            PmiKind::Width { flats, tolerance }
+                if *tolerance != Tolerance::Basic && flats.iter().any(|faces| faces.contains(face)) =>
+            {
+                add(CheckKind::Width, None, dimension(*tolerance, None, DimensionCheck::Width(flats)));
+            }
+            PmiKind::EdgeBreak { bevel, .. } if bevel.contains(face) => {
+                add(
+                    CheckKind::EdgeBreak,
+                    None,
+                    Err(Indeterminate::Unsupported("SolidDraft does not evaluate edge break bounds.")),
+                );
+            }
             PmiKind::Gdt { characteristic, tolerance, diameter, material, datums, features } => {
                 for (member, faces) in features.iter().enumerate().filter(|(_, faces)| faces.contains(face)) {
                     let status = if *characteristic != GdtCharacteristic::Position {
                         Err(Indeterminate::Unsupported("SolidDraft does not evaluate this geometric characteristic."))
-                    } else if !diameter {
-                        Err(Indeterminate::Unsupported("SolidDraft evaluates only cylindrical position zones."))
-                    } else if !material.is_regardless() {
-                        Err(Indeterminate::Unsupported("SolidDraft does not evaluate position with a material modifier."))
                     } else {
-                        datum_frame(datums).and_then(|frame| {
-                            compare_position(*tolerance, frame, || {
-                                position(item, PositionCheck { member, faces, frame })
-                            })
+                        check_position(*tolerance, *diameter, *material, datums, |frame| {
+                            position(item, PositionCheck { member, faces, frame })
                         })
                     };
                     add(CheckKind::Geometric(*characteristic), Some(member), status);
                 }
             }
+            PmiKind::PositionControl(control) => {
+                for (member, faces) in control.features.iter().enumerate().filter(|(_, faces)| faces.contains(face)) {
+                    let status = match &control.frame {
+                        PositionFrame::Single { segment, projected_zone: None } => check_position(
+                            segment.value_mm.value(),
+                            segment.diameter_zone,
+                            segment.material,
+                            &segment.datums,
+                            |frame| position(item, PositionCheck { member, faces, frame }),
+                        ),
+                        PositionFrame::Single { projected_zone: Some(_), .. } => {
+                            Err(Indeterminate::Unsupported("SolidDraft does not evaluate projected position zones."))
+                        }
+                        PositionFrame::Composite { .. } => {
+                            Err(Indeterminate::Unsupported("SolidDraft does not evaluate composite position frames."))
+                        }
+                    };
+                    add(CheckKind::Geometric(GdtCharacteristic::Position), Some(member), status);
+                }
+            }
             // These items do not themselves give a numerical tolerance to check.
             PmiKind::Datum { .. }
+            | PmiKind::DatumTarget(_)
+            | PmiKind::BasicAngle { .. }
+            | PmiKind::Chamfer { .. }
+            | PmiKind::EdgeBreak { .. }
+            | PmiKind::Hole { .. }
+            | PmiKind::Width { .. }
             | PmiKind::SurfaceFinish { .. }
             | PmiKind::Knurl { .. }
             | PmiKind::FaceNote { .. }
@@ -220,6 +267,23 @@ fn compare_dimension(
         return Err(Indeterminate::InvalidNominal);
     }
     compare(measured.measured_mm, nominal + lower, nominal + upper)
+}
+
+fn check_position<'a>(
+    tolerance: f64,
+    diameter: bool,
+    material: MaterialCondition,
+    datums: &'a [DatumRef],
+    measure: impl FnOnce(DatumFrame<'a>) -> Result<PositionMeasurement<'a>, Indeterminate>,
+) -> Result<Status, Indeterminate> {
+    if !diameter {
+        return Err(Indeterminate::Unsupported("SolidDraft evaluates only cylindrical position zones."));
+    }
+    if !material.is_regardless() {
+        return Err(Indeterminate::Unsupported("SolidDraft does not evaluate position with a material modifier."));
+    }
+    let frame = datum_frame(datums)?;
+    compare_position(tolerance, frame, || measure(frame))
 }
 
 fn datum_frame(datums: &[DatumRef]) -> Result<DatumFrame<'_>, Indeterminate> {
@@ -448,7 +512,9 @@ mod tests {
             (form.item_id, form.status),
             (
                 "Flatness",
-                Status::Indeterminate(Indeterminate::Unsupported("SolidDraft does not evaluate this geometric characteristic."))
+                Status::Indeterminate(Indeterminate::Unsupported(
+                    "SolidDraft does not evaluate this geometric characteristic."
+                ))
             )
         );
         let outside = evaluate(5.0, Indeterminate::UnresolvedDatum);

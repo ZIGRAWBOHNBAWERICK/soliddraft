@@ -12,6 +12,7 @@ pub(crate) enum InputProblem {
     MissingNominal,
     AmbiguousNominal,
     UnsupportedPosition,
+    UnsupportedWidth,
 }
 
 #[derive(Debug, PartialEq)]
@@ -124,6 +125,23 @@ impl<'a> StatusInput<'a> {
         self.dimension_distance(from, to, None)
     }
 
+    pub(crate) fn width(&self, flats: &[Vec<FaceRef>; 2]) -> Result<DimensionInput, InputProblem> {
+        let from = Anchor { feature: self.faces(&flats[0])?, at: At::Feature };
+        let to = Anchor { feature: self.faces(&flats[1])?, at: At::Feature };
+        let (a, b) = (
+            self.plane(&from.feature).ok_or(InputProblem::UnsupportedWidth)?,
+            self.plane(&to.feature).ok_or(InputProblem::UnsupportedWidth)?,
+        );
+        if a.axis != b.axis || a.positive == b.positive {
+            return Err(InputProblem::UnsupportedWidth);
+        }
+        let width = self.dimension_distance(from, to, None)?;
+        if width.measured_mm <= 0.0 {
+            return Err(InputProblem::UnsupportedWidth);
+        }
+        Ok(width)
+    }
+
     fn dimension_distance(
         &self,
         from: Anchor<FaceId>,
@@ -152,21 +170,25 @@ impl<'a> StatusInput<'a> {
     }
 
     fn datum(&self, letter: &str) -> Result<(Anchor<FaceId>, ExactAxisPlane), InputProblem> {
+        if self.doc.pmi().items.iter().any(|item| matches!(&item.kind, PmiKind::DatumTarget(t) if t.datum == letter)) {
+            return Err(InputProblem::UnsupportedPosition);
+        }
         let refs = self.doc.pmi().datum_feature(letter).ok_or(InputProblem::UnresolvedDatum)?;
         let faces = self.faces(refs).map_err(|_| InputProblem::UnresolvedDatum)?;
+        let plane = self.plane(&faces).ok_or(InputProblem::UnsupportedPosition)?;
+        Ok((Anchor { feature: faces, at: At::Feature }, plane))
+    }
+
+    fn plane(&self, faces: &[FaceId]) -> Option<ExactAxisPlane> {
         let mut plane = None;
-        for face in &faces {
-            let support = self
-                .doc
-                .kernel()
-                .face_support_plane(self.body, *face)
-                .map_err(|_| InputProblem::UnsupportedPosition)?;
+        for face in faces {
+            let support = self.doc.kernel().face_support_plane(self.body, *face).ok()?;
             if plane.as_ref().is_some_and(|previous| *previous != support) {
-                return Err(InputProblem::UnsupportedPosition);
+                return None;
             }
             plane = Some(support);
         }
-        Ok((Anchor { feature: faces, at: At::Feature }, plane.ok_or(InputProblem::UnresolvedDatum)?))
+        plane
     }
 
     pub(crate) fn position(&self, refs: &[FaceRef], frame: [&str; 3]) -> Result<PositionInput, InputProblem> {

@@ -1,3 +1,5 @@
+//! Checked geometry and stored design targets through model rebuilds.
+
 use std::sync::Arc;
 
 use soliddraft_kernel_api::pmi::{Anchor, At, PmiItem, PmiKind, SizeKind, Tolerance};

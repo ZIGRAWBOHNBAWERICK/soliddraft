@@ -167,7 +167,7 @@ The ribbon action has no part number or revision to give, so those fields stay b
 
 ## Scripted commands
 
-MCP clients and `soliddraft run` get every tool below. The assistant gets all but `pmi_remove` and `pmi_notes`; its `pmi_answer`, `pmi_add` and `manufacturing_package` make a card the user applies (see [the assistant](assistant.md#manufacturing-information)).
+MCP clients and `soliddraft run` get every tool below. The assistant gets all but `pmi_remove`, `pmi_notes`, `export_3d_pdf`, `pmi_stack`, `pmi_update_step` and `pmi_views`; its `pmi_answer`, `pmi_add` and `manufacturing_package` make a card the user applies (see [the assistant](assistant.md#manufacturing-information)).
 
 | Tool | What it does |
 |---|---|

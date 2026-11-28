@@ -278,7 +278,7 @@ fn compare_dimension(
     if !nominal.is_finite() || nominal < 0.0 {
         return Err(Indeterminate::InvalidNominal);
     }
-    compare(measured.measured_mm, nominal + lower, nominal + upper)
+    compare(measured.measured_mm, decimal_sum(nominal, lower), decimal_sum(nominal, upper))
 }
 
 fn check_position<'a>(
@@ -336,7 +336,7 @@ fn compare_position<'a>(
         return Err(Indeterminate::InvalidMeasurement);
     }
     // The maximum distance of a straight axis from a parallel line occurs at an endpoint.
-    let [start, end] = measured.axis_xy_mm.map(|[mx, my]| (mx - x).hypot(my - y));
+    let [start, end] = measured.axis_xy_mm.map(|[mx, my]| decimal_sum(mx, -x).hypot(decimal_sum(my, -y)));
     compare(2.0 * start.max(end), 0.0, tolerance)
 }
 
@@ -351,8 +351,35 @@ fn compare(measured: f64, lower: f64, upper: f64) -> Result<Status, Indeterminat
     Ok(if (lower..=upper).contains(&measured) { Status::InTolerance(values) } else { Status::OutOfTolerance(values) })
 }
 
+/// The sum of two numbers taken as decimals. Each is read as the shortest decimal that
+/// gives it back, the two are added digit for digit, and the answer is the number
+/// nearest that sum. Sizes and limits are stated as decimals, and binary addition of
+/// two of them can miss the decimal sum by one step: 8.1 and 0.2 give the number below
+/// 8.3, which would put a part measuring 8.3 outside a limit it sits on.
+fn decimal_sum(a: f64, b: f64) -> f64 {
+    /// The digits of `value` as a whole number, and how many of them follow the point.
+    fn digits(value: f64) -> Option<(i128, u32)> {
+        let text = value.to_string();
+        let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+        Some((format!("{whole}{fraction}").parse().ok()?, u32::try_from(fraction.len()).ok()?))
+    }
+    let exact = || {
+        let ((a, a_places), (b, b_places)) = (digits(a)?, digits(b)?);
+        let places = a_places.max(b_places);
+        let raise = |digits: i128, by: u32| digits.checked_mul(10_i128.checked_pow(by)?);
+        let sum = raise(a, places - a_places)?.checked_add(raise(b, places - b_places)?)?;
+        let width = places as usize + 1;
+        let text = format!("{:0>width$}", sum.unsigned_abs());
+        let (whole, fraction) = text.split_at(text.len() - places as usize);
+        format!("{}{whole}.{fraction}", if sum < 0 { "-" } else { "" }).parse::<f64>().ok()
+    };
+    if a.is_finite() && b.is_finite() { exact().unwrap_or(a + b) } else { a + b }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::hint::black_box;
+
     use super::*;
     use soliddraft_kernel_api::pmi::{At, MaterialCondition};
 
@@ -418,6 +445,63 @@ mod tests {
             let expected = if inside { Status::InTolerance(values) } else { Status::OutOfTolerance(values) };
             assert_eq!(found.contributors[0].status, expected);
         }
+    }
+
+    #[test]
+    fn a_size_on_a_limit_is_inside_when_binary_addition_misses_the_decimal_limit() {
+        // As decimals 8.1 + 0.2 is 8.3 and 8.3 - 0.2 is 8.1. Binary addition gives the
+        // number below 8.3 and the number above 8.1.
+        assert!(black_box(8.1_f64) + 0.2 < 8.3 && black_box(8.3_f64) - 0.2 > 8.1);
+        for (nominal, lower, upper, measured) in [(8.1, 0.0, 0.2, 8.3), (8.3, -0.2, 0.0, 8.1)] {
+            let pmi =
+                Pmi { items: vec![diameter(Tolerance::Deviation { lower, upper }, Some(nominal))], ..Pmi::default() };
+            let found = face_status(
+                &pmi,
+                &1,
+                |_, _| Ok(DimensionMeasurement { measured_mm: measured, nominal_mm: None }),
+                |_, _| unreachable!(),
+            );
+            let values = Comparison { measured_mm: measured, lower_mm: 8.1, upper_mm: 8.3 };
+            assert_eq!(found.contributors[0].status, Status::InTolerance(values));
+        }
+    }
+
+    #[test]
+    fn a_position_on_the_edge_of_its_zone_is_inside_when_binary_subtraction_overshoots() {
+        // The axis is 0.1 from its place, 30 against 29.9, so it reaches the edge of a
+        // zone 0.2 across. Binary subtraction gives a little more than 0.1.
+        assert!(2.0 * (black_box(30.0_f64) - 29.9) > 0.2);
+        let mut item = position();
+        let PmiKind::Gdt { tolerance, .. } = &mut item.kind else { unreachable!() };
+        *tolerance = 0.2;
+        let pmi = Pmi { items: vec![item], ..Pmi::default() };
+        let found = face_status(
+            &pmi,
+            &2,
+            |_, _| unreachable!(),
+            |_, check| {
+                Ok(PositionMeasurement {
+                    nominal_frame: ["A", "B", "C"],
+                    nominal_xy_mm: [25.0, 29.9],
+                    measured_frame: check.frame,
+                    axis_xy_mm: [[25.0, 30.0], [25.0, 30.0]],
+                })
+            },
+        );
+        let values = Comparison { measured_mm: 0.2, lower_mm: 0.0, upper_mm: 0.2 };
+        assert_eq!(found.contributors[0].status, Status::InTolerance(values));
+    }
+
+    #[test]
+    fn decimal_sums_are_the_decimal_answer_and_leave_other_numbers_alone() {
+        for (a, b, sum) in
+            [(8.1, 0.2, 8.3), (8.3, -0.2, 8.1), (30.0, -29.9, 0.1), (25.0, -25.0, 0.0), (-1.5, 0.25, -1.25)]
+        {
+            assert_eq!(decimal_sum(a, b), sum, "{a} + {b}");
+        }
+        // Numbers too long to add as digits, and those that are not numbers, add as before.
+        assert_eq!(decimal_sum(1e300, 1e300), 2e300);
+        assert!(decimal_sum(f64::NAN, 1.0).is_nan());
     }
 
     #[test]

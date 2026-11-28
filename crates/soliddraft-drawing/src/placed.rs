@@ -496,7 +496,11 @@ impl<'k> PlacedBodies<'k> {
             let view = if far <= cut {
                 part.geometry.view_curves(&local)
             } else {
-                let section = SectionSpec { view: local, origin: part.placement.unapply(spec.origin) };
+                let section = SectionSpec {
+                    view: local,
+                    origin: part.placement.unapply(spec.origin),
+                    along: spec.along.map(|point| part.placement.unapply(point)),
+                };
                 part.geometry.section_view(&section).map(|s| {
                     regions.extend(s.regions.into_iter().map(|r| CutRegion {
                         outer: r.outer.into_iter().map(|c| self.place(i, c)).collect(),

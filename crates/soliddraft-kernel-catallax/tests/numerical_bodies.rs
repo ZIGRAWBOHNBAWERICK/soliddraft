@@ -188,9 +188,10 @@ fn numerical_bodies_can_preview_but_cannot_export_drawing_curves() {
     let view = ViewSpec::standard(StandardView::Front);
     let preview = k.view_curves(body, &ViewSpec { preview: true, ..view }).unwrap();
     assert!(preview.unproved && !preview.curves.is_empty());
-    for result in
-        [k.view_curves(body, &view), k.section_view(body, &SectionSpec { view, origin: Vec3::ZERO }).map(|s| s.curves)]
-    {
+    for result in [
+        k.view_curves(body, &view),
+        k.section_view(body, &SectionSpec { view, origin: Vec3::ZERO, along: None }).map(|s| s.curves),
+    ] {
         assert!(
             matches!(result, Err(KernelError::QueryFailed { message, .. }) if message.starts_with("app.view-solid:"))
         );

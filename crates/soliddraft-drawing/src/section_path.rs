@@ -488,11 +488,12 @@ impl BentSection {
         })
     }
 
-    /// Each cut sectioned with `section(direction, up, origin)`, kept to its band and
-    /// unfolded into the first cut's frame.
+    /// Each cut sectioned with `section(direction, up, origin, along)`, kept to its band
+    /// and unfolded into the first cut's frame. `origin` and `along` are the two model
+    /// points of the cut's stretch of the line: both lie on its plane.
     pub(crate) fn unfold(
         &self,
-        mut section: impl FnMut(Vec3, Vec3, Vec3) -> KernelResult<SectionView>,
+        mut section: impl FnMut(Vec3, Vec3, Vec3, Vec3) -> KernelResult<SectionView>,
     ) -> KernelResult<Unfolded> {
         let spans = &self.path.spans;
         let aligned = self.aligned_turn();
@@ -506,7 +507,7 @@ impl BentSection {
         for (i, span) in spans.iter().enumerate() {
             let (eye, eye_up) = span.axes(&self.parent);
             let origin = self.model[span.from];
-            let cut = section(eye, eye_up, origin)?;
+            let cut = section(eye, eye_up, origin, self.model[span.from + 1])?;
             unproved |= cut.curves.unproved;
             catallax &= cut.curves.catallax;
             for mark in &cut.curves.approximate {
@@ -584,7 +585,7 @@ mod tests {
         let model: Vec<_> = trace.iter().map(|p| Vec3::new(p.u, p.v, 0.0)).collect();
         let bent = BentSection::new(&top(), &model, false).unwrap();
         let mut lines = lines.iter();
-        bent.unfold(|eye, up, _| {
+        bent.unfold(|eye, up, _, _| {
             let frame = ViewSpec::new(eye, up).frame().unwrap();
             let curves = lines
                 .next()
@@ -770,7 +771,7 @@ mod tests {
         let hole = Vec3::new(-7.5, 7.5 * 3f64.sqrt(), 0.0); // 15 mm out along the second leg
         let mut asked = Vec::new();
         let unfolded = bent
-            .unfold(|eye, up, origin| {
+            .unfold(|eye, up, origin, _| {
                 asked.push((eye, up, origin));
                 let curve = Curve3::Circle {
                     center: if asked.len() == 1 { Vec3::new(15.0, 0.0, 0.0) } else { hole },

@@ -7,7 +7,8 @@
 //! - an aligned section of the five-hole flange through hole 1, the bore and hole 3:
 //!   the second leg is revolved into the first leg's plane, so hole 3 shows at its true
 //!   distance from the axis, and nothing at the pivot is drawn twice. Its inclined leg
-//!   draws from the display mesh until Catallax certifies inclined sections;
+//!   is Catallax's exact cut, each curve naming the face of the flange it cuts, and it
+//!   prints with its hatch and its cutting line;
 //! - both survive a model edit and `draw --update`, reopen with their cutting lines, and
 //!   export with one DXF HATCH per cut region, its loops those of the region;
 //! - offset cuts through the flange's slot hatch the slot as a notch where a jog opens
@@ -487,10 +488,10 @@ fn offset_cuts_through_the_flange_slot_hatch_notches_and_islands() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The flange's second leg runs at 144 degrees. Catallax's certified section does not yet
-/// cut an inclined plane through its cylinders within its work allowance (the kernel
-/// fix is its own Catallax task); until it does, the view shows the section cut from the
-/// display mesh. The geometry checks hold at the mesh's chord tolerance.
+/// The flange's second leg runs at 144 degrees. Catallax cuts the inclined plane exactly
+/// and says which face of the flange each cut curve lies on, so the section is saved as
+/// Catallax's line work, prints with its hatch and its cutting line, and survives an edit
+/// of the hub and a reopen. Nothing of it comes from the display mesh.
 #[test]
 fn aligned_section_through_a_five_hole_flange() {
     let dir = scratch("aligned-section", "flange.json");
@@ -505,6 +506,8 @@ fn aligned_section_through_a_five_hole_flange() {
         through.as_str(),
         "--out",
         "flange.dwdrw",
+        "--out",
+        "flange.dxf",
         "--json",
     ];
     let out = Command::new(env!("CARGO_BIN_EXE_soliddraft"))
@@ -515,13 +518,24 @@ fn aligned_section_through_a_five_hole_flange() {
         .unwrap();
     let log = String::from_utf8(out.stderr).unwrap();
     assert!(out.status.success(), "{log}");
-    assert!(log.contains("showing the display mesh"), "{log}");
+    assert!(!log.contains("showing the display mesh"), "the exact cut is drawn: {log}");
     assert_neutral(&String::from_utf8(out.stdout.clone()).unwrap());
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(report["views"], 4, "{report:#}");
+    assert_eq!(report["views"], 5, "four standard views and the section: {report:#}");
     let (section, scale) = bent_section(&dir.join("flange.dwdrw"), 3);
-    assert!(section.geometry.display_only && !section.geometry.unproved);
-    assert!(!section.has_saved_catallax_linework());
+    assert!(!section.geometry.display_only && !section.geometry.unproved);
+    assert!(section.has_saved_catallax_linework(), "Catallax's line work, which an export writes");
+    // Every curve on the cut names a face of the flange: the bore, a hole, the hub's
+    // wall or a flat of the disk. None is left without the face it cuts.
+    let cut: Vec<_> = section.geometry.curves.iter().filter(|c| c.kind == CurveKind::Section).collect();
+    assert!(cut.len() >= 12, "both legs are cut: {} curves", cut.len());
+    for curve in &cut {
+        assert_eq!(curve.source.kind, soliddraft_drawing::EntityKind::Face, "{:?}", curve.source);
+        assert!(!curve.source.feature.is_empty(), "the cut face has its feature: {:?}", curve.source);
+        // Catallax's curve, labelled approximate where it measured the view, never a
+        // mesh's polygon.
+        assert_ne!(curve.accuracy, soliddraft_drawing::Accuracy::Polygon, "{:?}", curve.source);
+    }
     // Hole 3 is revolved onto the first leg's line: it shows 35 mm from the axis, as
     // hole 1 does, so the two cut holes are 70 mm apart. Unrevolved, its projection
     // would sit 28.3 mm from the axis.
@@ -535,12 +549,15 @@ fn aligned_section_through_a_five_hole_flange() {
     // True areas on each leg: the hub wall (10 x 25) and the disk beside it (10 x 10),
     // then the disk beyond the hole (10 x 10). A straight cut through hole 1 would
     // find no hole on the far side and hatch 100 mm^2 more.
-    near(cut_area(&section, scale), 2.0 * (250.0 + 100.0 + 100.0), 9.0, "cut area");
+    near(cut_area(&section, scale), 2.0 * (250.0 + 100.0 + 100.0), 1e-3, "cut area");
     // The pivot lies halfway between the two holes, each 35 mm from the axis. The far
     // half of the hub's top rim shows on both legs; each leg draws only its own half.
     assert_joint_drawn_once(&section, (first + revolved) / 2.0);
 
-    // The reason goes to the log on stderr only when RUST_LOG asks for it; the summary on
+    // Exported with one HATCH per cut region, loop for loop.
+    assert_dxf_hatches_match(&dir.join("flange.dxf"), &section);
+
+    // Nothing is said of a display mesh, with the log on or off, and the summary on
     // stdout reads as for any drawing either way.
     let print = ["draw", "flange.json", "--aligned-section", through.as_str(), "--out", "flange.svg"];
     for rust_log in [Some("warn"), None] {
@@ -553,14 +570,35 @@ fn aligned_section_through_a_five_hole_flange() {
         let out = command.output().unwrap();
         let (stdout, log) = (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap());
         assert!(out.status.success(), "{log}");
-        assert_eq!(log.contains("showing the display mesh"), rust_log.is_some(), "{log}");
-        assert!(stdout.contains(": 4 views at "), "{stdout}");
+        assert!(!log.contains("showing the display mesh"), "{log}");
+        assert!(stdout.contains(": 5 views at "), "{stdout}");
         assert_neutral(&stdout);
     }
     let svg = std::fs::read_to_string(dir.join("flange.svg")).unwrap();
     assert!(svg.contains(r#"<g id="VISIBLE""#), "the other views print");
-    assert!(!svg.contains(r#"<g id="HATCH""#), "the display section's hatch stays off the print");
-    assert!(!svg.contains(r#"<g id="CUTTING""#), "the display section's cutting line stays off the print");
+    assert!(svg.contains(r#"<g id="HATCH""#), "the section's hatch prints");
+    assert!(svg.contains(r#"<g id="CUTTING""#), "the section's cutting line prints");
+    let ViewKind::Section { label, .. } = &section.kind else { unreachable!() };
+    assert!(svg.contains(&format!(">SECTION {label}-{label}</text>")), "the section's caption");
+    // Both walls of each cut hole are on the print: hole 1 on the first leg and hole 3,
+    // revolved onto that leg's line, 35 mm the other side of the axis.
+    let (saved, _) = soliddraft_drawing::file::read(&dir.join("flange.dwdrw")).unwrap();
+    let svg_visible = svg_segments(&svg, "VISIBLE", saved.sheets[0].size.height_mm);
+    for centre in [first, revolved] {
+        for wall in [centre - 5.0 * scale, centre + 5.0 * scale] {
+            let on_section = section
+                .geometry
+                .curves
+                .iter()
+                .filter(|c| c.kind == CurveKind::Section && c.visible)
+                .flat_map(|c| c.path.elements().iter().filter_map(|e| e.end_point()).collect::<Vec<_>>())
+                .filter(|p| (p.x - wall).abs() < 1e-4)
+                .map(|p| Point2::new(section.position.u + p.x, section.position.v + p.y))
+                .next()
+                .unwrap_or_else(|| panic!("a cut curve ends on the hole wall at {wall}"));
+            assert!(segment_covers(&svg_visible, on_section), "the SVG draws the hole wall at {on_section:?}");
+        }
+    }
     let (drawing, _) = soliddraft_drawing::file::read(&dir.join("flange.dwdrw")).unwrap();
     let list = soliddraft_drawing::display::layout_sheet(&drawing, 0);
     assert!(
@@ -570,7 +608,8 @@ fn aligned_section_through_a_five_hole_flange() {
     );
     assert!(
         list.printable()
-            .all(|i| !matches!(i.owner(), soliddraft_drawing::display::Owner::Curve(id, _) if id == section.id))
+            .any(|i| matches!(i.owner(), soliddraft_drawing::display::Owner::Curve(id, _) if id == section.id)),
+        "the section's curves are on the print"
     );
 
     // A taller hub: both legs rebuild with it.
@@ -579,9 +618,10 @@ fn aligned_section_through_a_five_hole_flange() {
         serde_json::from_str(&soliddraft(&dir, &["draw", "--update", "flange.dwdrw", "--json"])).unwrap();
     assert!(report.get("dangling_views").is_none(), "{report:#}");
     let (after, scale) = bent_section(&dir.join("flange.dwdrw"), 3);
+    assert!(after.has_saved_catallax_linework(), "the edited section is Catallax's line work too");
     // The bore tool still ends at z = 26, so the taller hub closes over the bore: each leg
     // gains the 10 x 4 mm cap between the bore's edge and the axis.
-    near(cut_area(&after, scale), 2.0 * (300.0 + 40.0 + 100.0 + 100.0), 9.0, "cut area after the hub grew 5 mm");
+    near(cut_area(&after, scale), 2.0 * (300.0 + 40.0 + 100.0 + 100.0), 1e-3, "cut area after the hub grew 5 mm");
     let first = hole_cut_at(&after, 35.0, 0.0, 5.0).unwrap();
     let revolved = hole_cut_at(&after, hole3.0, hole3.1, 5.0).unwrap();
     assert_joint_drawn_once(&after, (first + revolved) / 2.0);

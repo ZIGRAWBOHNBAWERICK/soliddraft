@@ -4,11 +4,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_app::queries::SectionPlane;
+use catallax_app::queries::{SectionPlane, SectionSolid, SectionSource};
 use catallax_app::views::{self, CONTOUR_FIT_MARK, DRAWING_FIT_MARK, DrawingCurve, StrokeSource};
 use catallax_numbers::{Answer, Decider, MarkLog, Rational, Refusal};
 use catallax_shapes::{RPoint3, RVector3, Surface};
 use catallax_topology::{Loop, Model};
+use soliddraft_kernel_api::drawing::section::{CutRegion, SectionSpec, SectionView};
 use soliddraft_kernel_api::drawing::{Curve3, CurveSource, ViewCurve, ViewCurves, ViewSpec, mesh_hlr};
 use soliddraft_kernel_api::*;
 
@@ -219,6 +220,259 @@ pub(super) fn section_curves(k: &CatallaxKernel, body: BodyId, plane: &Plane) ->
             Ok(ViewCurve { approximate: fitted || whole, ..ViewCurve::new(curve3(&curve), source, true) })
         })
         .collect()
+}
+
+/// Whether a section's cutting plane stands at an angle to all three axes' planes: its
+/// normal is along no coordinate axis.
+pub(super) fn inclined(spec: &ViewSpec) -> bool {
+    let d = spec.direction;
+    [d.x, d.y, d.z].into_iter().filter(|c| c.abs() > 1e-9).count() > 1
+}
+
+/// The normal, towards the eye, of the plane through `spec.origin` and `along` that
+/// contains the view's up vector, in exact arithmetic: both points are on that plane to
+/// the last digit. The rounded direction of view only picks the side.
+fn normal_through(spec: &SectionSpec, along: Vec3) -> KernelResult<RVector3> {
+    let rational = |v: Vec3, what: &str| -> KernelResult<[Rational; 3]> {
+        let [x, y, z] = [v.x, v.y, v.z].map(|c| exact(c, what));
+        Ok([x?, y?, z?])
+    };
+    let origin = rational(spec.origin, "section origin")?;
+    let second = rational(along, "second point of the section line")?;
+    let up = rational(spec.view.up, "view up direction")?;
+    let line: [Rational; 3] = std::array::from_fn(|i| &second[i] - &origin[i]);
+    let cross = |a: usize, b: usize| &(&line[a] * &up[b]) - &(&line[b] * &up[a]);
+    let mut normal = [cross(1, 2), cross(2, 0), cross(0, 1)];
+    let d = spec.view.direction;
+    let seen = [d.x, d.y, d.z];
+    let facing: f64 = normal.iter().zip(seen).map(|(n, d)| n.to_f64_nearest() * d).sum();
+    let length = normal.iter().map(|n| n.to_f64_nearest().powi(2)).sum::<f64>().sqrt();
+    // The two points and the up direction must give the plane the view looks at.
+    if length.is_nan() || length <= 0.0 || facing.abs() < (1.0 - 1e-6) * length * d.length() {
+        return Err(KernelError::InvalidInput("the section line does not lie in the cutting plane".into()));
+    }
+    if facing < 0.0 {
+        normal = normal.map(|n| -&n);
+    }
+    let [x, y, z] = normal;
+    // Scaled so its largest component is one, as a view direction is.
+    let v = RVector3::new(x, y, z);
+    let largest = [&v.x, &v.y, &v.z].into_iter().map(Rational::abs).max().expect("three components");
+    let unit = |c: &Rational| c.checked_div(&largest).expect("the largest component is not zero");
+    Ok(RVector3::new(unit(&v.x), unit(&v.y), unit(&v.z)))
+}
+
+/// The ids of a cut body's faces and edges as ids of the uncut body.
+struct CutIds<'a> {
+    solid: &'a Solid,
+    cut: &'a SectionSolid,
+    /// A plane that cuts nothing leaves the body as it was, with its own ids and no
+    /// record of where they came from.
+    uncut: bool,
+}
+
+impl CutIds<'_> {
+    fn is_cap(&self, face: catallax_topology::FaceId) -> bool {
+        self.cut.face_sources.get(&face).is_some_and(|sources| sources.contains(&SectionSource::Cap(face)))
+    }
+
+    /// The uncut body's face a face of the cut body is a part of. A cap is no part of one.
+    fn face(&self, face: catallax_topology::FaceId) -> Option<FaceId> {
+        if self.uncut {
+            return self.solid.ids.faces.get(&face).copied();
+        }
+        let original = self.cut.face_sources.get(&face)?.iter().find_map(|source| match source {
+            SectionSource::Original(id) => Some(*id),
+            SectionSource::Cap(_) => None,
+        })?;
+        self.solid.ids.faces.get(&original).copied()
+    }
+
+    fn on_cap(&self, edge: catallax_topology::EdgeId) -> bool {
+        self.cut
+            .edge_sources
+            .get(&edge)
+            .is_some_and(|sources| sources.iter().any(|source| matches!(source, SectionSource::Cap(_))))
+    }
+
+    /// The uncut body's edge an edge of the cut body is a part of.
+    fn edge(&self, edge: catallax_topology::EdgeId) -> Option<EdgeId> {
+        if self.uncut {
+            return self.solid.ids.edges.get(&edge).copied();
+        }
+        let original = self.cut.edge_sources.get(&edge)?.iter().find_map(|source| match source {
+            SectionSource::Original(id) => Some(*id),
+            SectionSource::Cap(_) => None,
+        })?;
+        self.solid.ids.edges.get(&original).copied()
+    }
+
+    /// The face of the uncut body the plane cut along an edge of a cap: the edge's
+    /// face that is no cap.
+    fn cut_face(&self, edge: catallax_topology::EdgeId) -> Option<FaceId> {
+        let model = &self.cut.model;
+        model
+            .coedges_of_edge(edge)
+            .into_iter()
+            .filter_map(|coedge| model.owner_of_coedge(coedge))
+            .map(|(_, face)| face)
+            .find(|face| !self.is_cap(*face))
+            .and_then(|face| self.face(face))
+    }
+
+    fn section(&self, edge: catallax_topology::EdgeId) -> CurveSource {
+        self.cut_face(edge).map_or(CurveSource::Unknown, CurveSource::Section)
+    }
+}
+
+/// A section view from Catallax's own exact cut. The body is clipped at the plane in
+/// exact arithmetic, and the clipped body is seen along the plane's normal. Catallax
+/// says of every face and edge of the clipped body which face or edge of the uncut body
+/// it comes from, or that the cut made it, so every curve of the view names an entity of
+/// the uncut body: a curve on the plane names the face it cuts.
+pub(super) fn exact_section(k: &CatallaxKernel, body: BodyId, spec: &SectionSpec) -> KernelResult<SectionView> {
+    let frame = spec
+        .view
+        .frame()
+        .ok_or_else(|| KernelError::InvalidInput("view direction is zero or parallel to up".into()))?;
+    if !spec.origin.is_finite() {
+        return Err(KernelError::InvalidInput("the section origin is not a finite point".into()));
+    }
+    let solid = drawing_solid(k, body, "section_view")?;
+    // A plane in front of the body cuts nothing away; one behind it leaves nothing.
+    let bbox = k.topology(body)?.bbox;
+    let n = frame.direction;
+    let (mut near, mut far) = (f64::INFINITY, f64::NEG_INFINITY);
+    for i in 0..8 {
+        let corner = Vec3::new(
+            if i & 1 == 0 { bbox.min.x } else { bbox.max.x },
+            if i & 2 == 0 { bbox.min.y } else { bbox.max.y },
+            if i & 4 == 0 { bbox.min.z } else { bbox.max.z },
+        );
+        near = near.min(corner.dot(n));
+        far = far.max(corner.dot(n));
+    }
+    let (at, size) = (spec.origin.dot(n), bbox.diagonal().max(1.0));
+    if at >= far - 1e-9 * size {
+        return Ok(SectionView { curves: view_curves(k, body, &spec.view)?, regions: Vec::new() });
+    }
+    if at <= near + 1e-9 * size {
+        return Err(KernelError::InvalidInput("the cutting plane is behind the whole body".into()));
+    }
+
+    let built = solid.app.checkpoint.built();
+    let (model, result) = (&built.model, built.result);
+    let [x, y, z] = [spec.origin.x, spec.origin.y, spec.origin.z].map(|v| exact(v, "section origin"));
+    // The plane's normal points at the eye, and the side away from it is kept.
+    let towards_eye = match spec.along {
+        Some(along) => normal_through(spec, along)?,
+        None => direction(spec.view.direction)?,
+    };
+    let plane = SectionPlane { origin: RPoint3::new(x?, y?, z?), normal: towards_eye.clone() };
+    type Drawn = (CurveSource, bool, bool, bool, DrawingCurve);
+    type Region = Vec<Vec<(CurveSource, bool, Curve3)>>;
+    let drawn = catallax("section_view", |dec| {
+        // A refusal says which step it came from, for whoever reads the log.
+        let at = |step: &'static str| {
+            move |refusal: Refusal| Refusal::new(refusal.code, format!("{step}: {}", refusal.detail))
+        };
+        let cut = catallax_app::queries::section_solid(model, result, &plane, dec)
+            .map_err(|q| at("cutting the body at the plane")(q.refusal))?;
+        let mut marks = cut.marks;
+        let cut = cut.value;
+        let uncut = cut.face_sources.is_empty() && cut.edge_sources.is_empty();
+        let ids = CutIds { solid: &solid, cut: &cut, uncut };
+        let view = views::hidden_line_view(&cut.model, cut.body, &towards_eye, dec)
+            .map_err(|q| at("viewing the cut body")(q.refusal))?;
+        marks.extend(&view.marks);
+        let mut curves: Vec<Drawn> = Vec::new();
+        for stroke in &view.value.strokes {
+            if (stroke.smooth && !spec.view.smooth_edges) || (stroke.seam && !spec.view.seams) {
+                continue;
+            }
+            let curve = views::stroke_drawing(&view.value, stroke, dec).map_err(at("drawing a curve of the view"))?;
+            marks.extend(&curve.marks);
+            let unknown = CurveSource::Unknown;
+            let source = match stroke.source {
+                StrokeSource::Edge(edge) if stroke.seam => cut
+                    .model
+                    .coedges_of_edge(edge)
+                    .into_iter()
+                    .find_map(|coedge| cut.model.owner_of_coedge(coedge))
+                    .and_then(|(_, face)| ids.face(face))
+                    .map_or(unknown, CurveSource::Seam),
+                StrokeSource::Edge(edge) if ids.on_cap(edge) => ids.section(edge),
+                StrokeSource::Edge(edge) => ids.edge(edge).map_or(unknown, CurveSource::Edge),
+                StrokeSource::Contour(face) => ids.face(face).map_or(unknown, CurveSource::Silhouette),
+            };
+            curves.push((source, stroke.visible, stroke.smooth, curve.value.fit.is_some(), curve.value.curve));
+        }
+        // Each face the cut left on the plane is a region to hatch: its loops, each
+        // curve naming the face of the uncut body it cuts.
+        let mut regions: Vec<Region> = Vec::new();
+        for face in cut.model.faces_of_body(cut.body) {
+            if !ids.is_cap(face) {
+                continue;
+            }
+            let loops = views::face_drawing_loops(&cut.model, cut.body, face, dec)
+                .map_err(|q| at("tracing a cut region")(q.refusal))?;
+            marks.extend(&loops.marks);
+            regions.push(
+                loops
+                    .value
+                    .iter()
+                    .map(|chain| {
+                        chain
+                            .iter()
+                            .map(|edge| (ids.section(edge.edge), edge.drawn.fit.is_some(), curve3(&edge.drawn.curve)))
+                            .collect()
+                    })
+                    .collect(),
+            );
+        }
+        Ok(Answer::with_marks((curves, regions), marks))
+    })?;
+    let whole = view_marks(&drawn.marks);
+    let marked = !whole.is_empty();
+    let (curves, regions) = drawn.value;
+    let curves = curves
+        .into_iter()
+        .map(|(source, visible, smooth, fitted, curve)| ViewCurve {
+            curve: curve3(&curve),
+            source,
+            visible,
+            smooth,
+            approximate: fitted,
+        })
+        .collect();
+    let regions = regions
+        .into_iter()
+        .filter_map(|loops| {
+            let mut loops: Vec<Vec<ViewCurve>> = loops
+                .into_iter()
+                .map(|chain| {
+                    chain
+                        .into_iter()
+                        .map(|(source, fitted, curve)| ViewCurve {
+                            approximate: fitted || marked,
+                            ..ViewCurve::new(curve, source, true)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .filter(|chain| !chain.is_empty())
+                .collect();
+            // Catallax does not order loops outer-first. The largest planar loop encloses the holes.
+            let area =
+                |curves: &[ViewCurve]| soliddraft_kernel_api::drawing::section::loop_area_vector(curves).length();
+            loops.sort_by(|a, b| area(b).total_cmp(&area(a)));
+            let mut loops = loops.into_iter();
+            Some(CutRegion { outer: loops.next()?, holes: loops.collect() })
+        })
+        .collect();
+    Ok(SectionView {
+        curves: ViewCurves { catallax: true, approximate: whole, ..ViewCurves::new(curves, &frame) },
+        regions,
+    })
 }
 
 fn in_plane_face(

@@ -26,6 +26,13 @@ pub struct SectionSpec {
     /// A point on the cutting plane. The material between the plane and the eye is
     /// removed.
     pub origin: Vec3,
+    /// A second point on the cutting plane, for a plane drawn through two points of the
+    /// model, such as a leg of a cutting line. A backend that cuts in exact arithmetic
+    /// then takes the plane through both points that contains `view.up`, which holds
+    /// both points exactly; the rounded `view.direction` alone does not, and only says
+    /// which side is seen. Other backends cut square to `view.direction`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub along: Option<Vec3>,
 }
 
 /// A region where the cutting plane meets material: what a section view hatches.

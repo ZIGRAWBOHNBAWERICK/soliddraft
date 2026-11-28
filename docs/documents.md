@@ -184,9 +184,11 @@ the view and cause. The views that redrew keep their updates. While the part and
 are both open in the app, automatic update follows each rebuild of that part.
 
 Export writes saved Catallax line work, preserving crops and excluded views at their saved
-revisions. If a part edit is pending, export uses the drawing's saved views. Some
-inclined sections appear only on the drawing canvas. SVG, PDF and DXF omit those views,
-their annotations and their cutting-plane marks and references on every sheet. Export
+revisions. If a part edit is pending, export uses the drawing's saved views. An inclined
+section prints when Catallax cuts it exactly, as it does the aligned section through the
+five-hole flange: both legs, their hatch and the cutting line. An inclined section that
+Catallax refuses appears only on the drawing canvas. SVG, PDF and DXF omit such a view,
+its annotations and its cutting-plane marks and references on every sheet. Export
 counts, view revisions and revision table zones reflect the printed views. SVG records
 curve accuracy in `data-accuracy`.
 

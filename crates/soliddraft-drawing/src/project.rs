@@ -597,12 +597,15 @@ fn compute_view_at(
             let (direction, up) = bent.axes();
             let spec = with_display(ViewSpec::new(direction, up), &display);
             let mut display_only = false;
+            // Each cut's plane is given by the two model points of its stretch of the
+            // line, so an exact cut holds both.
             let unfolded = bent
-                .unfold(|direction, up, origin| {
+                .unfold(|direction, up, origin, along| {
                     section_or_mesh(
                         part,
                         &with_display(ViewSpec::new(direction, up), &display),
                         origin,
+                        Some(along),
                         Some(&mut display_only),
                     )
                 })
@@ -645,9 +648,11 @@ fn compute_view_at(
                 section_model_axes(&pctx.xf.frame, line, model_line, *flip).ok_or(DrawingError::BadView(view.id))?;
             let spec = with_display(ViewSpec::new(direction, up), &display);
             let origin = model_line.first().copied().unwrap_or_else(|| pctx.xf.unproject(line[0]));
+            // A line kept as two model points gives the plane both of them.
+            let along = (model_line.len() == 2).then(|| model_line[1]);
             let mut display_only = false;
             let section =
-                section_or_mesh(part, &spec, origin, Some(&mut display_only)).map_err(|e| refused(e.into()))?;
+                section_or_mesh(part, &spec, origin, along, Some(&mut display_only)).map_err(|e| refused(e.into()))?;
             let xf = match projection {
                 Some((_, xf)) => xf,
                 None => view_transform(&section.curves, &spec, scale, view)?,
@@ -816,9 +821,11 @@ fn section_or_mesh(
     part: &Part,
     spec: &ViewSpec,
     origin: Vec3,
+    along: Option<Vec3>,
     display_only: Option<&mut bool>,
 ) -> soliddraft_kernel_api::KernelResult<SectionView> {
-    let section = |preview| part.geometry.section_view(&SectionSpec { view: ViewSpec { preview, ..*spec }, origin });
+    let section =
+        |preview| part.geometry.section_view(&SectionSpec { view: ViewSpec { preview, ..*spec }, origin, along });
     match (section(part.preview), display_only) {
         (Err(exact), Some(display_only)) if !part.preview && is_pictorial(spec) => match section(true) {
             Ok(mut mesh) => {
@@ -851,7 +858,7 @@ fn half_section(
     let boundary = half_boundary(&flat, half, &ctx.curves)?;
     let mut spec = with_display(ctx.spec(), display);
     spec.preview = part.preview;
-    let section = section_or_mesh(part, &spec, half.axis[0], None)?;
+    let section = section_or_mesh(part, &spec, half.axis[0], None, None)?;
     let mut cut = project(index, &section.curves, &ctx.xf, part.digest.as_str(), part.preview);
     let xf = ctx.xf;
     let in_cut = |p: Point2| boundary.contains(flat.precise_point(xf.unproject(p)));
@@ -1014,7 +1021,7 @@ fn broken_out(
         .fold(f64::NEG_INFINITY, f64::max);
     let mut spec = with_display(ctx.spec(), display);
     spec.preview = part.preview;
-    let section = section_or_mesh(part, &spec, d * (front - b.depth), None)?;
+    let section = section_or_mesh(part, &spec, d * (front - b.depth), None, None)?;
     let mut cut = project(index, &section.curves, &ctx.xf, part.digest.as_str(), part.preview);
     clip_projected(&mut ctx.projected, &b.boundary, false);
     clip_projected(&mut cut, &b.boundary, true);

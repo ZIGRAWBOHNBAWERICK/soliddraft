@@ -552,7 +552,11 @@ fn part_and_assembly_adapters_share_view_section_rebuild_and_evidence_rules() {
     let asm_preview = bodies.view_curves(&ViewSpec { preview: true, ..front_spec }).unwrap();
     assert!(asm_preview.unproved && !asm_preview.catallax);
     let asm_section_raw = bodies
-        .section_view(&SectionSpec { view: ViewSpec::standard(StandardView::Right), origin: Vec3::new(50.0, 0.0, 0.0) })
+        .section_view(&SectionSpec {
+            view: ViewSpec::standard(StandardView::Right),
+            origin: Vec3::new(50.0, 0.0, 0.0),
+            along: None,
+        })
         .unwrap();
     assert_eq!(asm_section_raw.regions.len(), 2);
 

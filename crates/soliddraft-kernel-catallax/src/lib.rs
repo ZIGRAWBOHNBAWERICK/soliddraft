@@ -2956,8 +2956,19 @@ impl Kernel for CatallaxKernel {
                 // A drawing view has no work limit of its own: the cut, its body's
                 // topology and its line work share one unlimited allowance, or the
                 // caller's when a request is already running.
+                // An inclined plane is cut by Catallax's own exact section first, which
+                // holds the plane's two points exactly and keeps each face's and edge's
+                // origin. Where that is refused, and for a plane along an axis, the cut is
+                // the subtraction every backend has. Both are exact; neither is a mesh.
                 RequestPolicy::Limited(request::UNLIMITED_WORK)
-                    .run(|| drawing::section::by_half_space(self, body, spec))
+                    .run(|| {
+                        if drawing_queries::inclined(&spec.view)
+                            && let Ok(section) = drawing_queries::exact_section(self, body, spec)
+                        {
+                            return Ok(section);
+                        }
+                        drawing::section::by_half_space(self, body, spec)
+                    })
                     .0
             }
         })

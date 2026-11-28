@@ -449,6 +449,14 @@ impl TabViewer for Panels<'_> {
                 let preview = section_mesh.or_else(|| st.preview_body());
                 let selection = st.doc.selection;
                 let hover_label = st.hover_info.as_ref().map(|i| i.title.clone());
+                // The part's manufacturing information beside its faces, listed before the
+                // sketches below borrow the part.
+                let pmi = if st.pmi.overlay && st.sketch.is_none() {
+                    let rows = crate::pmi::panel::rows(st);
+                    Some(crate::pmi::overlay::PmiOverlay { rows, hidden: st.pmi.hidden.clone() })
+                } else {
+                    None
+                };
                 // Shown sketches lie quietly on their planes, except the one open for editing.
                 let visible = crate::tree_visibility::visible(st);
                 let editing = st.sketch.as_ref().map(|s| s.feature);
@@ -489,6 +497,7 @@ impl TabViewer for Panels<'_> {
                         )),
                         _ => None,
                     },
+                    pmi,
                 };
                 let events = st.viewport.show(ui, &st.doc, overlay, selection, hover_label.as_deref(), &st.navigation);
                 crate::scan::paint(ui, st);

@@ -309,6 +309,9 @@ impl AppTools<'_> {
         if let Some(result) = crate::assembly_files::tools::run(self.state, name, input) {
             return Some(result);
         }
+        if let Some(result) = crate::pmi::views::run(self.state, name, input) {
+            return Some(result);
+        }
         if let Some(result) = crate::pmi::tools::run(&mut self.state.doc, name, input) {
             return Some(result);
         }

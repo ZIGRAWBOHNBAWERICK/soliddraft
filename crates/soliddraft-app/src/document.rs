@@ -4623,6 +4623,21 @@ impl Document {
         }
     }
 
+    /// The part's saved views of its manufacturing information.
+    pub fn saved_views(&self) -> &[model::file::saved_view::SavedView] {
+        self.model.saved_views()
+    }
+
+    /// Puts `views` in place of the part's saved views. Like what the tree shows, this is
+    /// no undoable command and leaves the part's revision alone; the part has changed and
+    /// is saved with them.
+    pub fn set_saved_views(&mut self, views: Vec<model::file::saved_view::SavedView>) {
+        if self.model.saved_views() != views.as_slice() {
+            *self.model.saved_views_mut() = views;
+            self.touch();
+        }
+    }
+
     pub fn set_body_name(&mut self, key: u32, name: &str) {
         if !self.display_bodies().iter().any(|(body, _)| *body == key) {
             return;

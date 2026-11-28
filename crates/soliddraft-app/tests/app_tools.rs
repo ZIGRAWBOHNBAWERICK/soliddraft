@@ -202,6 +202,11 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let listed = s.call("pmi_list", json!({}));
     assert_eq!(listed["items"][0]["callout"], "Datum A", "{listed}");
     assert_eq!(listed["notes"]["general_tolerance"], "ISO 2768-m", "{listed}");
+    // A saved view keeps the camera and the items in view by name.
+    let views = s.call("pmi_views", json!({ "action": "save", "name": "Datums" }));
+    assert_eq!(views["views"][0]["items"], json!(["Datum A"]));
+    assert_eq!(s.call("pmi_views", json!({ "action": "show", "name": "Datums" }))["shown"], "Datums");
+    assert_eq!(s.call("pmi_views", json!({ "action": "remove", "name": "Datums" }))["views"], json!([]));
     s.call("pmi_remove", json!({ "name": "Datum A" }));
     s.call("pmi_notes", json!({ "general_tolerance": "" }));
     // Recognition and the interview read the part; an answer is one undo step.

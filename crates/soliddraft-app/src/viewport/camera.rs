@@ -331,6 +331,18 @@ impl Camera {
         self.fitted = Some((bounds, goal));
     }
 
+    /// Puts the camera at a pose at once and ends any move under way, as showing a saved
+    /// view does.
+    pub fn set_pose(&mut self, name: &'static str, target: Vec3, distance: f32, yaw: f32, pitch: f32) {
+        self.target = target;
+        self.distance = distance;
+        self.yaw = wrap_angle(yaw);
+        self.pitch = pitch;
+        self.goal = None;
+        self.fitted = None;
+        self.view_name = name;
+    }
+
     /// What a fit leaves clear, from the frame just laid out. A fit made before the
     /// viewport's first frame, or before a sketch's status showed, reframes while its move
     /// is still under way; once it has landed, or the view has moved since, it stands.

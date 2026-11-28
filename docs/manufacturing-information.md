@@ -33,6 +33,14 @@ The model is compared with a design size the part states apart from the body, ne
 
 This compares the model with its own requirements. It says nothing about a made part. `pmi_list` with `face` reports the same, and `pmi_add` takes `design_size`.
 
+## In the viewport
+
+Tick Show items in the viewport and each item is drawn beside the face it is on, joined to that face by a leader: a flat face in its middle, a round face where it comes nearest the eye. An item that does not apply has no face and is not drawn. With the switch on, each item in the list has an In view box to leave it out, and Show all items brings every item back.
+
+A saved view keeps the camera and the items in view under a name. Type a name and press Save view. Click a view's name to show it: the camera goes back where it was and the viewport shows that view's items and no others. Update view saves the viewport as it is under the same name, and Delete view removes it. Views are saved with the part. They are not undo steps and do not change the part's revision.
+
+A view names its items by their own names. An item the part no longer has stays named in the view, is listed under it as not in the part and shows nothing. It is never given to another item, even one on the same face. `pmi_views` lists, saves, shows and removes views without a window.
+
 ## Items follow their faces
 
 Items name faces the way features do, so they survive edits upstream. An item whose face is gone, or whose faces no longer fit it, stays in the part and says why: a diameter on a face that became flat, a tolerance whose datum does not apply. It applies again when the face comes back. Nothing is moved to another face.
@@ -130,6 +138,7 @@ MCP clients and `soliddraft run` get every tool below. The assistant gets all bu
 | `pmi_remove` | Removes the named item |
 | `pmi_notes` | Sets the dimensioning standard, the general tolerance, the material note and the other notes |
 | `pmi_list` | Lists every item with its callout, its faces, its measured values, its locating distances and any problem, and the part's notes. With `face`, also how that face stands under its tolerances |
+| `pmi_views` | Lists the saved views, or saves, shows or removes one: a camera and the names of the items it shows, with any the part no longer has listed as missing |
 | `pmi_recognise` | Lists the features the part's faces show, each with its faces, whether it goes through, what it opens onto and its sizes |
 | `pmi_interview` | Lists the open questions with their proposals and reasons |
 | `pmi_answer` | Takes the proposals named in `accept`, or all of them, and sets the material when given, as one undo step |

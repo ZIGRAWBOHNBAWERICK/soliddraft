@@ -5,9 +5,11 @@
 //! the part reports.
 
 pub(crate) mod assistant;
+pub mod overlay;
 pub mod panel;
 pub(crate) mod registry;
 pub(crate) mod tools;
+pub mod views;
 
 use soliddraft_kernel_api::ImportFormat;
 use soliddraft_model::pmi::PmiImport;

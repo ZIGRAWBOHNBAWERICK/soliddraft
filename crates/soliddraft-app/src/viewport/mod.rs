@@ -132,6 +132,8 @@ pub struct Overlay<'a> {
     /// An open Hole form without its face: the hole's diameter and blind depth, drawn at
     /// the pointer over a planar face.
     pub hole_ghost: Option<(f64, Option<f64>)>,
+    /// The part's manufacturing information to draw beside its faces.
+    pub pmi: Option<crate::pmi::overlay::PmiOverlay>,
 }
 
 /// What an open Fillet or Chamfer adds to the viewport: a label naming its size and
@@ -209,6 +211,8 @@ pub struct ViewportState {
     pub rect: Rect,
     /// The dimensions a selected body showed last frame.
     pub dimensions: Vec<dimensions::ShownDimension>,
+    /// The manufacturing information callouts drawn last frame.
+    pub pmi_callouts: Vec<crate::pmi::overlay::ShownCallout>,
     annotation_drag: Option<annotation_drag::AnnotationDrag>,
     /// Turns the pointer, the wheel and held keys into camera moves, by the user's preset.
     pub router: Router,
@@ -263,6 +267,7 @@ impl Default for ViewportState {
             hover_point: None,
             rect: Rect::NOTHING,
             dimensions: Vec::new(),
+            pmi_callouts: Vec::new(),
             annotation_drag: None,
             router: Router::new(&NavigationSettings::new(crate::settings::InstallKind::Existing), false),
             pick: Arc::new(Mutex::new(PickSample::default())),
@@ -384,6 +389,7 @@ impl ViewportState {
             rounding,
             guides,
             hole_ghost,
+            pmi,
         } = overlay;
         let pick_revision = Some((doc.model().id(), doc.mesh_version, doc.display_body()));
         let provisional = doc.provisional_mesh();
@@ -660,6 +666,21 @@ impl ViewportState {
         // Label gestures take precedence over body picking and camera navigation.
         let pointer = ui.input(|i| i.pointer.interact_pos()).filter(|p| rect.contains(*p));
         let only = self.dimensions_of.filter(|id| selection == Some(Selection::Feature(*id)));
+        let dark = match self.appearance.background {
+            theme::Background::Scene if self.scene.is_some() => self.scene.is_some_and(scenes::Scene::is_dark),
+            theme::Background::Picture => self.appearance.picture_is_dark(),
+            theme::Background::Color => theme::luminance(self.appearance.background_color.into()) < 0.25,
+            _ => {
+                let [top, bottom] = theme::viewport_backdrop();
+                theme::luminance(top.lerp_to_gamma(bottom, 0.5)) < 0.25
+            }
+        };
+        self.pmi_callouts = match &pmi {
+            Some(pmi) if !sketching && !self.section_active && visible.body => {
+                crate::pmi::overlay::paint(&painter, &self.camera, rect, doc, pmi, dark)
+            }
+            _ => Vec::new(),
+        };
         let dims = if !sketching && !self.section_active {
             dimensions::paint(
                 &painter,
@@ -675,15 +696,7 @@ impl ViewportState {
                 only.filter(|_| !self.all_dimensions),
                 &visible.sketches,
                 self.annotation_drag.as_ref().map(|d| (d.key, d.position)),
-                match self.appearance.background {
-                    theme::Background::Scene if self.scene.is_some() => self.scene.is_some_and(scenes::Scene::is_dark),
-                    theme::Background::Picture => self.appearance.picture_is_dark(),
-                    theme::Background::Color => theme::luminance(self.appearance.background_color.into()) < 0.25,
-                    _ => {
-                        let [top, bottom] = theme::viewport_backdrop();
-                        theme::luminance(top.lerp_to_gamma(bottom, 0.5)) < 0.25
-                    }
-                },
+                dark,
             )
         } else {
             Vec::new()

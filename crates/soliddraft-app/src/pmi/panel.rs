@@ -309,6 +309,16 @@ pub struct State {
     listed: Option<Listed>,
     /// How the selected face stands, kept until the part, its items or the selection change.
     face_status: Option<FaceStatus>,
+    /// The viewport draws each item's callout beside its face.
+    pub overlay: bool,
+    /// Items left out of the viewport, by name.
+    pub hidden: std::collections::BTreeSet<String>,
+    /// The saved view the viewport was last put to.
+    pub active_view: Option<String>,
+    /// The name typed for a view to save.
+    view_name: String,
+    /// The part the hidden items and the shown view belong to.
+    part: Option<soliddraft_document::DocumentId>,
     /// The interview is shown above the items.
     pub interview: bool,
 }
@@ -400,6 +410,11 @@ impl Default for State {
             notes: None,
             listed: None,
             face_status: None,
+            overlay: false,
+            hidden: std::collections::BTreeSet::new(),
+            active_view: None,
+            view_name: String::new(),
+            part: None,
             interview: false,
         }
     }
@@ -411,7 +426,22 @@ impl State {
         let (open, kind) = (self.open, self.kind);
         let (seen, notes, listed) = (self.seen, self.notes.take(), self.listed.take());
         let face_status = self.face_status.take();
-        *self = State { open, kind, seen, notes, listed, face_status, ..State::default() };
+        let (overlay, hidden) = (self.overlay, std::mem::take(&mut self.hidden));
+        let (active_view, view_name, part) = (self.active_view.take(), std::mem::take(&mut self.view_name), self.part);
+        *self = State {
+            open,
+            kind,
+            seen,
+            notes,
+            listed,
+            face_status,
+            overlay,
+            hidden,
+            active_view,
+            view_name,
+            part,
+            ..State::default()
+        };
     }
 
     /// Fills the form from an item of the part, to change it.
@@ -829,7 +859,17 @@ pub fn follow_selection(state: &mut AppState) {
 }
 
 /// The part's rows, listed again only when the part or its information changed.
-fn rows(state: &mut AppState) -> Vec<PmiRow> {
+pub(crate) fn rows(state: &mut AppState) -> Vec<PmiRow> {
+    // What is hidden and which view is shown belong to one part: another part starts
+    // with everything in view.
+    let part = state.doc.model().id();
+    if state.pmi.part != Some(part) {
+        if state.pmi.part.is_some() {
+            state.pmi.hidden.clear();
+            state.pmi.active_view = None;
+        }
+        state.pmi.part = Some(part);
+    }
     let geometry = state.doc.model().geometry_hash();
     let pmi = state.doc.model().pmi();
     let current = state.pmi.listed.as_ref().is_some_and(|listed| listed.geometry == geometry && &listed.pmi == pmi);
@@ -1139,6 +1179,18 @@ fn list(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
         if let Some(problem) = &row.problem {
             ui.colored_label(theme::error(), problem);
         }
+        if state.pmi.overlay {
+            let mut shown = !state.pmi.hidden.contains(&row.item.id);
+            if ui.checkbox(&mut shown, "In view").on_hover_text("Show this item in the viewport").changed() {
+                if shown {
+                    state.pmi.hidden.remove(&row.item.id);
+                } else {
+                    state.pmi.hidden.insert(row.item.id.clone());
+                }
+                // The viewport no longer shows a saved view as it was saved.
+                state.pmi.active_view = None;
+            }
+        }
         if let Some(feature) = row.feature {
             // The hole states it: the thread is changed in the hole, not here.
             let hole =
@@ -1230,6 +1282,62 @@ fn interview(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
+/// The viewport's share of the panel: whether it draws the items, and the saved views.
+/// A view keeps a camera and the items in view by name. An item a view names that the
+/// part no longer has is listed under it and is never given to another item.
+fn views(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut state.pmi.overlay, "Show items in the viewport")
+            .on_hover_text("Draw each item beside the face it is on");
+        if !state.pmi.hidden.is_empty()
+            && ui.small_button("Show all items").on_hover_text("Bring every item back into view").clicked()
+        {
+            state.pmi.hidden.clear();
+            state.pmi.active_view = None;
+        }
+    });
+    let listed: Vec<String> = rows.iter().map(|row| row.item.id.clone()).collect();
+    for view in state.doc.saved_views().to_vec() {
+        ui.horizontal(|ui| {
+            let shown = state.pmi.active_view.as_deref() == Some(view.name.as_str());
+            if ui
+                .selectable_label(shown, &view.name)
+                .on_hover_text("Show this view: its camera and its items")
+                .clicked()
+            {
+                state.pmi.error = super::views::show(state, &view.name).err();
+            }
+            if ui
+                .small_button("Update view")
+                .on_hover_text(format!("Save the viewport as {} again", view.name))
+                .clicked()
+            {
+                state.pmi.error = super::views::save(state, &view.name, None).err();
+            }
+            if ui.small_button("Delete view").on_hover_text(format!("Remove {}", view.name)).clicked() {
+                state.pmi.error = super::views::remove(state, &view.name).err();
+            }
+        });
+        let missing = super::views::missing(&view, &listed);
+        if !missing.is_empty() {
+            ui.label(egui::RichText::new(format!("Not in the part: {}", missing.join(", "))).color(theme::muted()));
+        }
+    }
+    ui.horizontal(|ui| {
+        labelled(
+            ui.add(egui::TextEdit::singleline(&mut state.pmi.view_name).hint_text("View name").desired_width(180.0)),
+            "View name",
+        );
+        if ui.button("Save view").on_hover_text("Keep this camera and the items in view under the name").clicked() {
+            let name = state.pmi.view_name.clone();
+            match super::views::save(state, &name, None) {
+                Ok(()) => state.pmi.view_name.clear(),
+                Err(error) => state.pmi.error = Some(error),
+            }
+        }
+    });
+}
+
 /// How the selected face stands under the tolerances that name it, worked out again
 /// when the part, its items or the selection change.
 fn selected_face(state: &mut AppState) -> Option<(FaceId, FaceTolerance)> {
@@ -1303,6 +1411,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     if let Some(listed) = &state.pmi.listed {
         crate::web::show_manufacturing_information(&listed.shown);
     }
+    views(ui, state, &rows);
+    ui.separator();
     ui.checkbox(&mut state.pmi.interview, "Interview: ask for what is missing");
     let height = ui.available_height().max(120.0);
     egui::ScrollArea::vertical().id_salt("pmi_items").auto_shrink([false, true]).max_height(height).show(ui, |ui| {

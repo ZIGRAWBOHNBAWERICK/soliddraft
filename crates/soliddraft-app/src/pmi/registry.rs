@@ -147,6 +147,34 @@ fn list_params() -> Vec<(&'static str, Value)> {
     )]
 }
 
+fn views_params() -> Vec<(&'static str, Value)> {
+    vec![
+        ("action", optional(one_of(&["list", "save", "show", "remove"], "What to do; list when left out"))),
+        ("name", optional(string("The view's name; required to save, show or remove"))),
+        (
+            "items",
+            optional(array(
+                string("An item's name"),
+                "To save: the items the view shows; the items in view now when left out",
+            )),
+        ),
+        (
+            "camera",
+            optional(described(
+                object(&[
+                    ("target", array(number("Millimetres in part axes"), "The point the view turns about")),
+                    ("distance", number("Millimetres from that point to the eye")),
+                    ("yaw", number("Radians about +Z, from +X towards +Y")),
+                    ("pitch", number("Radians above the XY plane")),
+                    ("fov_y", number("The vertical field of view in radians")),
+                    ("orthographic", boolean("true for a parallel projection")),
+                ]),
+                "To save: the pose to keep; the viewport's own when left out",
+            )),
+        ),
+    ]
+}
+
 fn remove_params() -> Vec<(&'static str, Value)> {
     vec![("name", string("The item's name"))]
 }
@@ -278,6 +306,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             answer_params,
         )
         .undo(Undo::Step),
+        row("pmi_views", "Saved views", "Save and show views of the part's manufacturing information").agents(
+            Agents::Mcp,
+            "Lists the part's saved views, or with action saves, shows or removes one. A view keeps a camera and the \
+             names of the items it shows. Showing one puts the viewport's camera there and shows those items and no \
+             others. An item a view names that the part no longer has is listed as missing and is never given to \
+             another item. Views are saved with the part; they are not undo steps.",
+            views_params,
+        ),
         row("pmi_list", "List manufacturing information", "List the part's items as a drawing writes them").agents(
             Agents::Tool,
             "Every item with its callout, its faces and what is wrong with it if it does not apply, and the part's notes. \

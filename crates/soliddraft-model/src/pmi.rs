@@ -26,6 +26,7 @@
 
 mod face_tolerance;
 pub mod inspection;
+pub mod stack;
 mod status;
 mod status_input;
 mod step_update;

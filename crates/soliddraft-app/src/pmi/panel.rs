@@ -5,10 +5,11 @@
 use soliddraft_kernel_api::pmi::{
     Anchor, At, DatumRef, DatumTarget, Decimal, DimensioningStandard, Feature, GdtCharacteristic, HoleHead,
     HoleHeadKind, HoleThread, MaterialCondition, PartNotes, PmiItem, PmiKind, PositionControl, PositionFrame,
-    PositionSegment, ProjectedZone, SizeKind, SurfaceProcess, TargetArea, TargetKind, Tolerance,
+    PositionSegment, ProjectedZone, SizeKind, SurfaceProcess, TargetArea, TargetKind, Tolerance, length_text,
 };
 use soliddraft_kernel_api::{FaceId, SurfaceKind};
 use soliddraft_model::FaceRef;
+use soliddraft_model::pmi::stack::StackDirection;
 use soliddraft_model::pmi::{FaceTolerance, Outcome, PartPmi, PmiRow};
 
 use crate::document::{Document, Selection};
@@ -322,6 +323,11 @@ pub struct State {
     /// What the last update of the imported file did, or why it was refused. It stands
     /// until the part or its items change.
     pub imported: Option<Result<String, String>>,
+    /// The list shows the stack of dimensions above the items.
+    pub stacking: bool,
+    /// The dimensions picked for the stack, in the order picked, each added or
+    /// subtracted.
+    pub stack: Vec<(String, StackDirection)>,
     /// The interview is shown above the items.
     pub interview: bool,
 }
@@ -419,6 +425,8 @@ impl Default for State {
             view_name: String::new(),
             part: None,
             imported: None,
+            stacking: false,
+            stack: Vec::new(),
             interview: false,
         }
     }
@@ -433,6 +441,7 @@ impl State {
         let (overlay, hidden) = (self.overlay, std::mem::take(&mut self.hidden));
         let (active_view, view_name, part) = (self.active_view.take(), std::mem::take(&mut self.view_name), self.part);
         let imported = self.imported.take();
+        let (stacking, stack) = (self.stacking, std::mem::take(&mut self.stack));
         *self = State {
             open,
             kind,
@@ -446,6 +455,8 @@ impl State {
             view_name,
             part,
             imported,
+            stacking,
+            stack,
             ..State::default()
         };
     }
@@ -873,6 +884,7 @@ pub(crate) fn rows(state: &mut AppState) -> Vec<PmiRow> {
         if state.pmi.part.is_some() {
             state.pmi.hidden.clear();
             state.pmi.active_view = None;
+            state.pmi.stack.clear();
         }
         state.pmi.part = Some(part);
     }
@@ -1292,6 +1304,83 @@ fn interview(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
+/// A value with its bounds as the stack shows it: `+18 (17.9 to 18.1)`. What a dimension
+/// adds carries its sign; a total is shown as it is.
+fn range_text(nominal: f64, min: f64, max: f64, signed: bool) -> String {
+    let plus = if signed && nominal > 0.0 { "+" } else { "" };
+    format!("{plus}{} ({} to {})", length_text(nominal), length_text(min), length_text(max))
+}
+
+/// A signed worst-case stack of picked dimensions. Each size on one feature and each
+/// distance can be added or subtracted. The section shows what each adds, with its
+/// sign, and the total. Without a total it shows the reason and no number: a
+/// dimension with no numeric limits is never estimated.
+fn stack(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
+    let stackable = |row: &&PmiRow| match &row.item.kind {
+        PmiKind::Size { features, .. } => features.len() == 1,
+        PmiKind::Location { .. } => true,
+        _ => false,
+    };
+    // A pick whose item is gone from the part goes with it.
+    state.pmi.stack.retain(|(name, _)| rows.iter().any(|row| row.item.id == *name));
+    let mut any = false;
+    for row in rows.iter().filter(stackable) {
+        any = true;
+        ui.horizontal(|ui| {
+            let picked = state.pmi.stack.iter().find(|(name, _)| *name == row.item.id).map(|(_, direction)| *direction);
+            for (direction, word, hint) in [
+                (StackDirection::Forward, "Add", "Add this dimension to the stack"),
+                (StackDirection::Reverse, "Subtract", "Subtract this dimension from the stack"),
+            ] {
+                let button = ui.selectable_label(picked == Some(direction), word).on_hover_text(hint);
+                button.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{word} {}", row.item.id))
+                });
+                if button.clicked() {
+                    state.pmi.stack.retain(|(name, _)| *name != row.item.id);
+                    if picked != Some(direction) {
+                        state.pmi.stack.push((row.item.id.clone(), direction));
+                    }
+                }
+            }
+            ui.label(egui::RichText::new(row.callout()).family(theme::semibold()).color(theme::ink()));
+            ui.label(egui::RichText::new(&row.item.id).color(theme::muted()));
+        });
+    }
+    if !any {
+        ui.label(
+            egui::RichText::new("The part has no size on one feature and no distance to stack.").color(theme::muted()),
+        );
+        return;
+    }
+    if state.pmi.stack.is_empty() {
+        ui.label(egui::RichText::new("Pick the dimensions to add and to subtract.").color(theme::muted()));
+        return;
+    }
+    match soliddraft_model::pmi::stack::stack_rows(rows, &state.pmi.stack) {
+        Ok(stack) => {
+            for line in &stack.contributions {
+                ui.label(format!("{}: {} mm", line.name, range_text(line.nominal_mm, line.min_mm, line.max_mm, true)));
+            }
+            let total = stack.total;
+            ui.label(
+                egui::RichText::new(format!(
+                    "Total: {} mm",
+                    range_text(total.nominal_mm, total.min_mm, total.max_mm, false)
+                ))
+                .family(theme::semibold())
+                .color(theme::ink()),
+            );
+        }
+        Err(reason) => {
+            ui.colored_label(theme::error(), reason);
+        }
+    }
+    if ui.small_button("Clear stack").on_hover_text("Take every dimension out of the stack").clicked() {
+        state.pmi.stack.clear();
+    }
+}
+
 /// For a part imported from a STEP file: the file's name and the update that writes the
 /// part's changed tolerance values into the file's own records. A refusal is shown in
 /// full and stays until the part changes; nothing is written with one.
@@ -1462,11 +1551,19 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     views(ui, state, &rows);
     ui.separator();
     imported(ui, state);
-    ui.checkbox(&mut state.pmi.interview, "Interview: ask for what is missing");
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut state.pmi.interview, "Interview: ask for what is missing");
+        ui.checkbox(&mut state.pmi.stacking, "Stack dimensions")
+            .on_hover_text("Add and subtract dimensions with their limits");
+    });
     let height = ui.available_height().max(120.0);
     egui::ScrollArea::vertical().id_salt("pmi_items").auto_shrink([false, true]).max_height(height).show(ui, |ui| {
         if state.pmi.interview {
             interview(ui, state);
+            ui.separator();
+        }
+        if state.pmi.stacking {
+            stack(ui, state, &rows);
             ui.separator();
         }
         list(ui, state, &rows);

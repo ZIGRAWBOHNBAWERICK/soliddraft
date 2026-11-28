@@ -9,6 +9,7 @@ use soliddraft_kernel_api::pmi::{
     SizeKind, SurfaceProcess, Tolerance,
 };
 use soliddraft_model::FaceRef;
+use soliddraft_model::pmi::stack::StackDirection;
 
 use crate::command_tools::{face_by_name, name_of_face};
 use crate::document::Document;
@@ -549,6 +550,24 @@ pub(crate) fn run(doc: &mut Document, name: &str, input: &Value) -> Option<Resul
         }),
         "pmi_interview" => doc.model().interview().map(|questions| json!({ "questions": questions })),
         "pmi_answer" => answer(doc, input),
+        "pmi_stack" => (|| {
+            let links = input["links"].as_array().ok_or("links is a list of {name, direction}")?;
+            let picks = links
+                .iter()
+                .map(|link| {
+                    let name = link["name"].as_str().ok_or("each link names an item")?;
+                    let direction = match link["direction"].as_str().unwrap_or("forward") {
+                        "forward" => StackDirection::Forward,
+                        "reverse" => StackDirection::Reverse,
+                        other => return Err(format!("direction `{other}` is not forward or reverse")),
+                    };
+                    Ok((name.to_owned(), direction))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            // Without a total there is a reason and no number at all.
+            let stack = doc.model().pmi_stack(&picks)?;
+            Ok(json!(stack))
+        })(),
         "pmi_update_step" => (|| {
             // The update is worked out first: a refusal writes nothing.
             let update = doc.model().step_update()?;

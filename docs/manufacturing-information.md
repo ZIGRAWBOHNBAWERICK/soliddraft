@@ -41,6 +41,14 @@ A saved view keeps the camera and the items in view under a name. Type a name an
 
 A view names its items by their own names. An item the part no longer has stays named in the view, is listed under it as not in the part and shows nothing. It is never given to another item, even one on the same face. `pmi_views` lists, saves, shows and removes views without a window.
 
+## Stacking dimensions
+
+Tick Stack dimensions in the panel and the list starts with every size on one feature and every distance the part has. Add puts a dimension into the stack as it is; Subtract puts it in the other way round, so its limits swap ends. The panel shows what each dimension adds, with its sign, and the total: the nominal, the least and the most, in millimetres. Each dimension stands at the value the part measures for it now, so the stack follows an edit.
+
+The stack is a worst case of independent limits: the least is the sum of each dimension's least, the most the sum of each one's most. The P1 bracket's slot 18 ±0.1 above datum A less its boss 15 ±0.1 gives 3, from 17.9 - 15.1 = 2.8 to 18.1 - 14.9 = 3.2.
+
+A dimension with no limits, with a fit class such as H7 in place of numbers, or with no value on the part gives a reason that names it, and no total. Nothing is estimated in its place. A size on several features, a slot and a geometric tolerance are not one linear dimension and are not offered. `pmi_stack` stacks named dimensions without a window.
+
 ## Saved views in a STEP file
 
 A STEP export writes the part's saved views with its items: each view's name and camera, and the callouts the view shows. A file draws the callout of a datum, a position tolerance, a surface finish and a diameter with a fit. A view's other items stay in the file as requirements on their faces, and the export's answer names them under each view as not drawn. A view is written as a camera with a square window as tall as the view; a perspective view stays a perspective view.
@@ -159,6 +167,7 @@ MCP clients and `soliddraft run` get every tool below. The assistant gets all bu
 | `pmi_remove` | Removes the named item |
 | `pmi_notes` | Sets the dimensioning standard, the general tolerance, the material note and the other notes |
 | `pmi_list` | Lists every item with its callout, its faces, its measured values, its locating distances and any problem, and the part's notes. With `face`, also how that face stands under its tolerances |
+| `pmi_stack` | The signed worst-case stack of named dimensions: what each adds and the total, or the reason there is none |
 | `pmi_update_step` | For a part imported from a STEP file: lists the record that states each item, and with a path writes the changed tolerance values into the file's own records, or says why it cannot |
 | `pmi_views` | Lists the saved views, or saves, shows or removes one: a camera and the names of the items it shows, with any the part no longer has listed as missing |
 | `pmi_recognise` | Lists the features the part's faces show, each with its faces, whether it goes through, what it opens onto and its sizes |

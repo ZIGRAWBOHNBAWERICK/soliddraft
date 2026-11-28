@@ -209,6 +209,15 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     assert_eq!(s.call("pmi_views", json!({ "action": "remove", "name": "Datums" }))["views"], json!([]));
     s.call("pmi_remove", json!({ "name": "Datum A" }));
     s.call("pmi_notes", json!({ "general_tolerance": "" }));
+    // A stack takes a dimension at the value the part measures, with its limits.
+    s.call(
+        "pmi_add",
+        json!({ "kind": "distance", "name": "Thickness", "from_faces": ["Boss-Extrude1 · Start cap"],
+                "to_faces": ["Boss-Extrude1 · End cap"], "tolerance": "\u{b1}0.1" }),
+    );
+    let stack = s.call("pmi_stack", json!({ "links": [{ "name": "Thickness" }] }));
+    assert_eq!(stack["total"], json!({ "nominal_mm": 10.0, "min_mm": 9.9, "max_mm": 10.1 }), "{stack}");
+    s.call("pmi_remove", json!({ "name": "Thickness" }));
     // Recognition and the interview read the part; an answer is one undo step.
     let recognised = s.call("pmi_recognise", json!({}));
     assert!(recognised["features"].is_array(), "{recognised}");

@@ -147,6 +147,25 @@ fn list_params() -> Vec<(&'static str, Value)> {
     )]
 }
 
+fn stack_params() -> Vec<(&'static str, Value)> {
+    vec![(
+        "links",
+        array(
+            object(&[
+                ("name", string("The name of a size on one feature or a distance")),
+                (
+                    "direction",
+                    optional(one_of(
+                        &["forward", "reverse"],
+                        "forward adds the dimension, reverse subtracts it; forward when left out",
+                    )),
+                ),
+            ]),
+            "The dimensions to stack, in order",
+        ),
+    )]
+}
+
 fn update_step_params() -> Vec<(&'static str, Value)> {
     vec![(
         "path",
@@ -316,6 +335,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             answer_params,
         )
         .undo(Undo::Step),
+        row("pmi_stack", "Stack dimensions", "Add and subtract picked dimensions with their limits").agents(
+            Agents::Mcp,
+            "The signed worst-case stack of the picked dimensions, in millimetres. Each stands at the value the part \
+             measures for it, with its own numeric limits; a subtracted dimension swaps its limits. Answers with what \
+             each adds, signed, at nominal, least and most, and the total. A dimension with a fit class, with no \
+             limits or with no value on the part gives an error that names it and no total: none is estimated.",
+            stack_params,
+        ),
         row("pmi_update_step", "Update imported STEP", "Write changed tolerance values into the imported STEP file")
             .agents(
                 Agents::Mcp,

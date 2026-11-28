@@ -3,28 +3,47 @@
 //! For independent limits, the minimum (maximum) is the sum of each link's signed
 //! minimum (maximum). Subtracting a dimension swaps its endpoints. The caller
 //! supplies the path and directions; this calculation does not resolve geometry.
+//!
+//! [`Document::pmi_stack`] stacks controls of the part by name, each at the value the
+//! part measures for it. A control without numeric limits, or one that does not apply,
+//! gives a reason that names it and no total: nothing is estimated in its place.
 
+use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::pmi::{PmiItem, PmiKind};
 use thiserror::Error;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use super::PmiRow;
+use crate::document::Document;
+
+/// The way a dimension runs along the stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StackDirection {
+    /// Added: the dimension runs the way the stack does.
     Forward,
+    /// Subtracted: the dimension runs against the stack, so its limits swap ends.
     Reverse,
 }
 
+/// One selected control in a stack.
 pub struct StackLink<'a, F> {
+    /// The control.
     pub item: &'a PmiItem<F>,
+    /// The way its dimension runs along the stack.
     pub direction: StackDirection,
     /// Checked, unsigned nominal for the selected control. `None` means it could
     /// not be resolved; the stack does not substitute an item value or assume zero.
     pub nominal_mm: Option<f64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A signed value and its worst-case bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct StackRange {
+    /// The value at nominal.
     pub nominal_mm: f64,
+    /// The least it can be.
     pub min_mm: f64,
+    /// The most it can be.
     pub max_mm: f64,
 }
 
@@ -40,47 +59,158 @@ impl StackRange {
     }
 }
 
+/// What one control adds to a stack, signed.
 #[derive(Debug, PartialEq)]
 pub struct StackContribution<'a> {
+    /// The control's name.
     pub item_id: &'a str,
+    /// Its signed value and bounds.
     pub range: StackRange,
 }
 
+/// A stack's total and what each control adds to it.
 #[derive(Debug, PartialEq)]
 pub struct StackResult<'a> {
+    /// The total.
     pub range: StackRange,
     /// Signed contributions in input order.
     pub contributions: Vec<StackContribution<'a>>,
 }
 
+/// Why a stack has no total.
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 pub enum StackError {
+    /// Nothing was selected.
     #[error("no dimensions selected")]
     Empty,
+    /// One control cannot be stacked.
     #[error("stack link {index}: {reason}")]
     Link {
         /// Zero-based index into the selected links.
         index: usize,
+        /// What is wrong with it.
         reason: StackLinkError,
     },
+    /// The sums overflowed.
     #[error("stack totals are not finite")]
     NonFiniteTotal,
 }
 
+/// Why one control cannot be stacked.
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 pub enum StackLinkError {
+    /// It is not a size on one feature or a distance.
     #[error("control is not a single linear dimension")]
     Unsupported,
+    /// It has no value on the part.
     #[error("nominal is missing")]
     MissingNominal,
+    /// Its value is negative or not a number.
     #[error("nominal must be finite and non-negative")]
     InvalidNominal,
+    /// It has no limits given as numbers.
     #[error("numeric tolerance limits are missing")]
     MissingLimits,
+    /// Its limits are out of order or not numbers.
     #[error("tolerance deviations must be finite and ordered")]
     InvalidLimits,
+    /// Its bounds overflowed.
     #[error("signed bounds are not finite")]
     NonFiniteRange,
+}
+
+/// What one control of the part adds to a stack.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PartStackLine {
+    /// The control's name.
+    pub name: String,
+    /// The way it was stacked.
+    pub direction: StackDirection,
+    /// Its signed value at nominal: the part's own measure, negative when subtracted.
+    pub nominal_mm: f64,
+    /// The least it adds.
+    pub min_mm: f64,
+    /// The most it adds.
+    pub max_mm: f64,
+}
+
+/// A stack of the part's own controls.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PartStack {
+    /// What each control adds, in the order picked.
+    pub contributions: Vec<PartStackLine>,
+    /// The sum: the nominals, the least and the most.
+    pub total: StackRange,
+}
+
+impl Document {
+    /// The signed worst-case stack of the controls picked by name, in the order picked.
+    /// Each stands at the value the part measures for it, with its own numeric limits.
+    /// The error is the reason there is no total, naming the control that prevents it: a
+    /// control without numeric limits or without a value is never estimated.
+    pub fn pmi_stack(&self, picks: &[(String, StackDirection)]) -> Result<PartStack, String> {
+        stack_rows(&self.pmi_rows(), picks)
+    }
+}
+
+/// [`Document::pmi_stack`] over rows already listed, for a caller that keeps them.
+pub fn stack_rows(rows: &[PmiRow], picks: &[(String, StackDirection)]) -> Result<PartStack, String> {
+    let mut picked = Vec::with_capacity(picks.len());
+    for (name, direction) in picks {
+        let row = rows
+            .iter()
+            .find(|row| row.item.id == *name)
+            .ok_or_else(|| format!("The part has no item named `{name}`."))?;
+        picked.push((row, *direction));
+    }
+    let links: Vec<StackLink<'_, _>> = picked
+        .iter()
+        .map(|(row, direction)| StackLink {
+            item: &row.item,
+            direction: *direction,
+            // The part's own measure, and only while the control applies.
+            nominal_mm: row.applies().then(|| row.measured.first().copied()).flatten(),
+        })
+        .collect();
+    let result = signed_worst_case(&links).map_err(|error| match error {
+        StackError::Empty => "Pick the dimensions to stack.".to_owned(),
+        StackError::NonFiniteTotal => "The stack's total is not a number that can be shown.".to_owned(),
+        StackError::Link { index, reason } => {
+            let (row, _) = picked[index];
+            let name = &row.item.id;
+            match reason {
+                StackLinkError::Unsupported => {
+                    format!("{name} is not one linear dimension. A stack takes a size on one feature or a distance.")
+                }
+                StackLinkError::MissingNominal => match &row.problem {
+                    Some(problem) => format!("{name} does not apply to the part as it is: {problem}"),
+                    None => format!("{name} has no value on the part as it is, so there is nothing to stack."),
+                },
+                StackLinkError::MissingLimits => format!(
+                    "{name} has no limits given as numbers, so the stack has no total. Give it limits: none is \
+                         assumed."
+                ),
+                StackLinkError::InvalidNominal => format!("{name} has no usable value on the part."),
+                StackLinkError::InvalidLimits => format!("{name}: its limits are out of order."),
+                StackLinkError::NonFiniteRange => format!("{name}: its bounds are not numbers that can be shown."),
+            }
+        }
+    })?;
+    Ok(PartStack {
+        contributions: result
+            .contributions
+            .iter()
+            .zip(picks)
+            .map(|(line, (name, direction))| PartStackLine {
+                name: name.clone(),
+                direction: *direction,
+                nominal_mm: line.range.nominal_mm,
+                min_mm: line.range.min_mm,
+                max_mm: line.range.max_mm,
+            })
+            .collect(),
+        total: result.range,
+    })
 }
 
 /// Calculate the nominal and worst-case bounds. Any unknown or unsupported link

@@ -25,6 +25,14 @@ Edit fills the form from an item; Change puts the edited item in its place. Dele
 
 Part notes hold the general tolerance, such as `ISO 2768-m`, the material as a drawing names it, and any other notes, one a line. A part with an assigned material and no material note uses the material's name. The notes also name the part's dimensioning standard: tick Dimension to ASME Y14.5-2018 for a part that follows it. Left off, the part is under ISO 1101. A composite position frame needs ASME Y14.5-2018.
 
+## How a face stands
+
+Select a face with the panel open and the panel says how that face stands under the tolerances that name it: in tolerance, out of tolerance or not determined, then each control on its own line with the value on the model and its limits, or the reason it is not determined. One control that is out puts the face out. One that is not determined keeps the face from reading in tolerance. A face no tolerance names has no standing.
+
+The model is compared with a design size the part states apart from the body, never with itself. A diameter, a radius and a distance take a Design size in the form. A basic dimension with a design size is the target for a width, a slot or another size between the same faces, and a basic distance from each locating datum is the design position of a hole under a position tolerance. A control with no stated design size is not determined, and the panel says what would settle it. So is a fit class, a position at a material condition, a composite or projected position frame, a datum that does not apply and any other geometric tolerance.
+
+This compares the model with its own requirements. It says nothing about a made part. `pmi_list` with `face` reports the same, and `pmi_add` takes `design_size`.
+
 ## Items follow their faces
 
 Items name faces the way features do, so they survive edits upstream. An item whose face is gone, or whose faces no longer fit it, stays in the part and says why: a diameter on a face that became flat, a tolerance whose datum does not apply. It applies again when the face comes back. Nothing is moved to another face.
@@ -121,7 +129,7 @@ MCP clients and `soliddraft run` get every tool below. The assistant gets all bu
 | `pmi_add` | Adds one item, or replaces the item named in `replaces` |
 | `pmi_remove` | Removes the named item |
 | `pmi_notes` | Sets the dimensioning standard, the general tolerance, the material note and the other notes |
-| `pmi_list` | Lists every item with its callout, its faces, its measured values, its locating distances and any problem, and the part's notes |
+| `pmi_list` | Lists every item with its callout, its faces, its measured values, its locating distances and any problem, and the part's notes. With `face`, also how that face stands under its tolerances |
 | `pmi_recognise` | Lists the features the part's faces show, each with its faces, whether it goes through, what it opens onto and its sizes |
 | `pmi_interview` | Lists the open questions with their proposals and reasons |
 | `pmi_answer` | Takes the proposals named in `accept`, or all of them, and sets the material when given, as one undo step |

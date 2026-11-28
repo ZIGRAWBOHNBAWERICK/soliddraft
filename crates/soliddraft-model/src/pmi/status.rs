@@ -98,8 +98,18 @@ impl FaceStatus<'_> {
 }
 
 pub(crate) enum DimensionCheck<'a, F> {
-    Cylinder { size: SizeKind, member: usize, faces: &'a [F] },
-    Location { from: &'a Anchor<F>, to: &'a Anchor<F> },
+    Cylinder {
+        size: SizeKind,
+        /// Which feature of the item. The part's own provider is handed that feature's
+        /// faces and does not need its place in the pattern.
+        #[allow(dead_code)]
+        member: usize,
+        faces: &'a [F],
+    },
+    Location {
+        from: &'a Anchor<F>,
+        to: &'a Anchor<F>,
+    },
     SlotLength(&'a [Feature<F>; 2]),
     SlotWidth(&'a [Feature<F>; 2]),
     Width(&'a [Feature<F>; 2]),
@@ -116,6 +126,8 @@ pub(crate) struct DimensionMeasurement {
 pub(crate) type DatumFrame<'a> = [&'a str; 3];
 
 pub(crate) struct PositionCheck<'a, F> {
+    /// Which feature of the item; see [`DimensionCheck::Cylinder`].
+    #[allow(dead_code)]
     pub(crate) member: usize,
     pub(crate) faces: &'a [F],
     pub(crate) frame: DatumFrame<'a>,

@@ -24,7 +24,12 @@
 //! thread, and how deep it goes from where the hole starts now. It reaches a STEP file
 //! and a drawing like any other.
 
+mod face_tolerance;
 pub mod inspection;
+mod status;
+mod status_input;
+
+pub use face_tolerance::{ControlStatus, FaceTolerance, Outcome};
 
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::drawing::Curve3;

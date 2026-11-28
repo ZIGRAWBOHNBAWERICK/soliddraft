@@ -9,7 +9,7 @@ use soliddraft_kernel_api::pmi::{
 };
 use soliddraft_kernel_api::{FaceId, SurfaceKind};
 use soliddraft_model::FaceRef;
-use soliddraft_model::pmi::{PartPmi, PmiRow};
+use soliddraft_model::pmi::{FaceTolerance, Outcome, PartPmi, PmiRow};
 
 use crate::document::{Document, Selection};
 use crate::state::AppState;
@@ -270,6 +270,8 @@ pub struct State {
     name: String,
     letter: String,
     tolerance: String,
+    /// The design size of a diameter, radius or distance, as typed; empty for none.
+    design: String,
     through: bool,
     /// A diameter's thread designation, such as `M6x1-6H`; empty for a plain one.
     thread: String,
@@ -305,8 +307,18 @@ pub struct State {
     error: Option<String>,
     notes: Option<NotesDraft>,
     listed: Option<Listed>,
+    /// How the selected face stands, kept until the part, its items or the selection change.
+    face_status: Option<FaceStatus>,
     /// The interview is shown above the items.
     pub interview: bool,
+}
+
+/// The selected face under its tolerances, and what it was worked out from.
+struct FaceStatus {
+    geometry: soliddraft_document::ContentHash,
+    pmi: PartPmi,
+    face: FaceId,
+    status: FaceTolerance,
 }
 
 /// The part's notes while they are typed.
@@ -351,6 +363,7 @@ impl Default for State {
             name: String::new(),
             letter: String::new(),
             tolerance: String::new(),
+            design: String::new(),
             through: false,
             thread: String::new(),
             head_kind: None,
@@ -386,6 +399,7 @@ impl Default for State {
             error: None,
             notes: None,
             listed: None,
+            face_status: None,
             interview: false,
         }
     }
@@ -396,7 +410,8 @@ impl State {
     fn clear(&mut self) {
         let (open, kind) = (self.open, self.kind);
         let (seen, notes, listed) = (self.seen, self.notes.take(), self.listed.take());
-        *self = State { open, kind, seen, notes, listed, ..State::default() };
+        let face_status = self.face_status.take();
+        *self = State { open, kind, seen, notes, listed, face_status, ..State::default() };
     }
 
     /// Fills the form from an item of the part, to change it.
@@ -468,8 +483,9 @@ impl State {
                     }
                 }
             }
-            PmiKind::Size { size, features, tolerance, through, thread, .. } => {
+            PmiKind::Size { size, features, tolerance, through, thread, nominal } => {
                 self.kind = if *size == SizeKind::Diameter { Kind::Diameter } else { Kind::Radius };
+                self.design = nominal.map(soliddraft_kernel_api::pmi::length_text).unwrap_or_default();
                 self.tolerance = tolerance.suffix().trim().to_owned();
                 self.through = *through;
                 self.thread = thread.clone().unwrap_or_default();
@@ -495,8 +511,9 @@ impl State {
                     }
                 }
             }
-            PmiKind::Location { from, to, tolerance, .. } => {
+            PmiKind::Location { from, to, tolerance, nominal } => {
                 self.kind = Kind::Distance;
+                self.design = nominal.map(soliddraft_kernel_api::pmi::length_text).unwrap_or_default();
                 self.tolerance = tolerance.suffix().trim().to_owned();
                 self.from.clone_from(&from.feature);
                 self.from_at = from.at;
@@ -566,6 +583,17 @@ fn features(doc: &Document, faces: &[FaceId], pattern: bool) -> Result<Vec<Featu
     } else {
         Ok(vec![feature(doc, faces)?])
     }
+}
+
+/// The design size typed for a size or a distance: none when left empty.
+fn typed_design(text: &str) -> Result<Option<f64>, String> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    Decimal::parse(text)
+        .filter(Decimal::is_positive)
+        .map(|size| Some(size.value()))
+        .ok_or_else(|| "Write the design size in mm, such as 16.".to_owned())
 }
 
 fn typed_tolerance(text: &str) -> Result<Tolerance, String> {
@@ -655,7 +683,7 @@ fn item(doc: &Document, form: &State) -> Result<PmiItem<FaceRef>, String> {
             tolerance: typed_tolerance(&form.tolerance)?,
             through: form.kind == Kind::Diameter && form.through,
             thread: Some(form.thread.trim().to_owned()).filter(|t| form.kind == Kind::Diameter && !t.is_empty()),
-            nominal: None,
+            nominal: typed_design(&form.design)?,
         },
         Kind::Hole => {
             let decimal = |input: &str, label: &str| {
@@ -694,7 +722,7 @@ fn item(doc: &Document, form: &State) -> Result<PmiItem<FaceRef>, String> {
                 from: Anchor { feature: feature(doc, &form.from)?, at: form.from_at },
                 to: Anchor { feature: feature(doc, &form.picks)?, at: form.to_at },
                 tolerance: typed_tolerance(&form.tolerance)?,
-                nominal: None,
+                nominal: typed_design(&form.design)?,
             }
         }
         Kind::Slot => {
@@ -969,6 +997,15 @@ fn form(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.add(egui::TextEdit::singleline(&mut form.tolerance).hint_text("Tolerance: H7, \u{b1}0.1 or +0.1/0")),
                 "Tolerance",
             );
+            if matches!(form.kind, Kind::Diameter | Kind::Radius | Kind::Distance) {
+                labelled(
+                    ui.add(
+                        egui::TextEdit::singleline(&mut form.design)
+                            .hint_text("Design size (mm), optional: the model is compared with it"),
+                    ),
+                    "Design size",
+                );
+            }
             if matches!(form.kind, Kind::Diameter | Kind::Hole) {
                 ui.checkbox(&mut form.through, "Through hole");
                 labelled(
@@ -1193,6 +1230,60 @@ fn interview(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
+/// How the selected face stands under the tolerances that name it, worked out again
+/// when the part, its items or the selection change.
+fn selected_face(state: &mut AppState) -> Option<(FaceId, FaceTolerance)> {
+    let Some(Selection::Face(face)) = state.doc.selection else {
+        state.pmi.face_status = None;
+        return None;
+    };
+    let geometry = state.doc.model().geometry_hash();
+    let pmi = state.doc.model().pmi();
+    let current = state
+        .pmi
+        .face_status
+        .as_ref()
+        .is_some_and(|kept| kept.face == face && kept.geometry == geometry && &kept.pmi == pmi);
+    if !current || state.doc.proof_pending() {
+        let status = state.doc.model().face_tolerance(face);
+        state.pmi.face_status = Some(FaceStatus { geometry, pmi: pmi.clone(), face, status });
+    }
+    state.pmi.face_status.as_ref().map(|kept| (kept.face, kept.status.clone()))
+}
+
+/// The selected face's standing: the worst of its controls, then each control with its
+/// measured value and limits, or the reason it is not determined.
+fn face_status(ui: &mut egui::Ui, state: &mut AppState) {
+    let Some((face, status)) = selected_face(state) else { return };
+    let colour = |outcome: Outcome| match outcome {
+        Outcome::InTolerance => theme::ok(),
+        Outcome::OutOfTolerance => theme::error(),
+        Outcome::NotDetermined => theme::warn(),
+    };
+    ui.label(egui::RichText::new(format!("Selected face: {}", face_title(&state.doc, face))).color(theme::muted()));
+    match status.outcome {
+        None => {
+            ui.label(egui::RichText::new("No tolerance names this face.").color(theme::muted()));
+        }
+        Some(outcome) => {
+            ui.label(egui::RichText::new(outcome.label()).family(theme::semibold()).color(colour(outcome)));
+        }
+    }
+    for control in &status.controls {
+        ui.label(egui::RichText::new(control.summary()).color(colour(control.outcome)));
+        if let Some(reason) = &control.reason {
+            ui.label(egui::RichText::new(reason).color(theme::muted()));
+        }
+    }
+    if status.outcome.is_some() {
+        ui.label(
+            egui::RichText::new("This compares the model with its design sizes. It says nothing about a made part.")
+                .color(theme::muted()),
+        );
+    }
+    ui.separator();
+}
+
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     if !state.pmi.open {
         return;
@@ -1201,6 +1292,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     theme::section_label(ui, "Manufacturing information");
     // Fields as wide as the sheet, so their hints read in full.
     ui.spacing_mut().text_edit_width = ui.available_width();
+    face_status(ui, state);
     form(ui, state);
     ui.separator();
     notes(ui, state);

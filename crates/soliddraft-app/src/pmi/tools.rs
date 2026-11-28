@@ -27,6 +27,15 @@ fn number(input: &Value, key: &str) -> Result<f64, String> {
     read.filter(|value| value.is_finite()).ok_or_else(|| format!("{key} is a number, such as 0.05"))
 }
 
+/// The design size the user states for a size or a distance, in millimetres.
+fn design_size(input: &Value) -> Result<Option<f64>, String> {
+    match depth(input, "design_size")? {
+        None => Ok(None),
+        Some(size) if size.is_positive() => Ok(Some(size.value())),
+        Some(_) => Err("design_size must be more than zero".into()),
+    }
+}
+
 fn depth(input: &Value, key: &str) -> Result<Option<Decimal>, String> {
     let parsed = match input.get(key) {
         None | Some(Value::Null) => return Ok(None),
@@ -213,7 +222,7 @@ fn item(doc: &Document, input: &Value) -> Result<PmiItem<FaceRef>, String> {
             tolerance: tolerance(input)?,
             through: input["through"].as_bool().unwrap_or(false),
             thread: text(input, "thread").map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()),
-            nominal: None,
+            nominal: design_size(input)?,
         },
         "hole" => {
             let head = match text(input, "head_kind") {
@@ -249,7 +258,7 @@ fn item(doc: &Document, input: &Value) -> Result<PmiItem<FaceRef>, String> {
             from: anchor(doc, input, "from")?,
             to: anchor(doc, input, "to")?,
             tolerance: tolerance(input)?,
-            nominal: None,
+            nominal: design_size(input)?,
         },
         "slot" => PmiKind::Slot {
             flats: pair(doc, input, "flats")?,
@@ -500,7 +509,14 @@ pub(crate) fn run(doc: &mut Document, name: &str, input: &Value) -> Option<Resul
             doc.set_part_notes(notes)?;
             Ok(json!({ "notes": doc.model().part_notes() }))
         })(),
-        "pmi_list" => Ok(rows(doc)),
+        "pmi_list" => (|| {
+            let mut out = rows(doc);
+            if let Some(name) = text(input, "face") {
+                let face = face_by_name(doc, name).ok_or_else(|| format!("No face named `{name}`."))?;
+                out["face_status"] = json!({ "face": name, "status": doc.model().face_tolerance(face) });
+            }
+            Ok(out)
+        })(),
         "pmi_recognise" => doc.model().recognised().map(|features| {
             let names = |faces: &[soliddraft_kernel_api::FaceId]| -> Vec<String> {
                 faces.iter().filter_map(|face| name_of_face(doc, *face)).collect()

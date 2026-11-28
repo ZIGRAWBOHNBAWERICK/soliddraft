@@ -97,6 +97,12 @@ fn add_params() -> Vec<(&'static str, Value)> {
         ("designation", optional(string("Knurl designation as stated by the user; required for knurl"))),
         ("text", optional(string("Note as written by the user; required for face_note"))),
         ("tolerance", optional(string("A dimension's tolerance: H7, ±0.1, +0.1/0, +0.2/-0.1 or basic"))),
+        (
+            "design_size",
+            optional(string(
+                "For a diameter, radius or distance: the design size in mm the user states, as a decimal. The model is compared with it; omit it unless the user gives one",
+            )),
+        ),
         ("through", optional(boolean("true for a drill that goes through the part"))),
         ("thread", optional(string("A threaded diameter or hole's designation, such as M6x1-6H"))),
         ("pilot_faces", optional(faces())),
@@ -130,6 +136,15 @@ fn add_params() -> Vec<(&'static str, Value)> {
         ("allowance", optional(string("A finish's machining allowance, such as 0.5"))),
         ("all_around", optional(boolean("true when the finish holds all around the outline"))),
     ]
+}
+
+fn list_params() -> Vec<(&'static str, Value)> {
+    vec![(
+        "face",
+        optional(string(
+            "A face name: also report how that face stands under the tolerances that name it, control by control",
+        )),
+    )]
 }
 
 fn remove_params() -> Vec<(&'static str, Value)> {
@@ -265,8 +280,11 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         .undo(Undo::Step),
         row("pmi_list", "List manufacturing information", "List the part's items as a drawing writes them").agents(
             Agents::Tool,
-            "Every item with its callout, its faces and what is wrong with it if it does not apply, and the part's notes.",
-            Vec::new,
+            "Every item with its callout, its faces and what is wrong with it if it does not apply, and the part's notes. \
+             With face, also how that face stands under its tolerances: each control in tolerance, out of tolerance or \
+             not determined with the reason. It compares the model with the design sizes the part states, never with \
+             a made part, and a control with no stated design size is not determined.",
+            list_params,
         ),
     ]
 }

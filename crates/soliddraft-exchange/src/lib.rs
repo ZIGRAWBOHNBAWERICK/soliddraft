@@ -245,16 +245,16 @@ pub enum ExportError {
     Package(String),
 }
 
-/// Exports `body` as STEP with its manufacturing information as AP242 semantic PMI on
-/// the faces it applies to. Every dimension's value is measured on the body.
+/// Exports `body` as STEP with its manufacturing information as AP242 PMI on the faces
+/// it applies to. Every dimension's value is measured on the body.
 pub fn export_step_with_pmi(
     kernel: &dyn Kernel,
     body: BodyId,
     name: &str,
-    pmi: &soliddraft_kernel_api::pmi::Pmi<soliddraft_kernel_api::FaceId>,
+    pmi: &soliddraft_kernel_api::pmi::PmiForStep,
 ) -> Result<Export, ExportError> {
     let mut out = step(kernel, body, name, Some(pmi))?;
-    out.pmi = Some(PmiExported { items: pmi.items.len(), left_out: Vec::new() });
+    out.pmi = Some(PmiExported { items: pmi.pmi.items.len(), left_out: Vec::new() });
     Ok(out)
 }
 
@@ -262,7 +262,7 @@ fn step(
     kernel: &dyn Kernel,
     body: BodyId,
     name: &str,
-    pmi: Option<&soliddraft_kernel_api::pmi::Pmi<soliddraft_kernel_api::FaceId>>,
+    pmi: Option<&soliddraft_kernel_api::pmi::PmiForStep>,
 ) -> Result<Export, ExportError> {
     let options = StepOptions { product_name: name.to_owned(), ..StepOptions::default() };
     let step = match pmi {

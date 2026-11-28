@@ -138,6 +138,12 @@ fn remove_params() -> Vec<(&'static str, Value)> {
 
 fn notes_params() -> Vec<(&'static str, Value)> {
     vec![
+        (
+            "standard",
+            optional(string(
+                "The dimensioning standard: ASME Y14.5-2018, which a composite position frame needs, or an empty text for ISO 1101",
+            )),
+        ),
         ("general_tolerance", optional(string("Such as ISO 2768-m; an empty text clears it"))),
         ("material", optional(string("The material as the drawing names it; an empty text clears it"))),
         ("notes", optional(array(string("A note, such as Break sharp edges"), "Every other note of the part"))),

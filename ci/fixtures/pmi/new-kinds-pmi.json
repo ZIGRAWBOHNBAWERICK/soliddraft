@@ -1,0 +1,333 @@
+{
+ "datums": {
+  "A": [
+   {
+    "centroid": [
+     39.623,
+     19.771,
+     10
+    ],
+    "surface": "plane"
+   }
+  ],
+  "B": [
+   {
+    "centroid": [
+     0,
+     20,
+     5
+    ],
+    "surface": "plane"
+   }
+  ],
+  "C": [
+   {
+    "centroid": [
+     39.802,
+     0,
+     4.982
+    ],
+    "surface": "plane"
+   }
+  ]
+ },
+ "dimensions": [
+  {
+   "basic": true,
+   "faces": [
+    {
+     "centroid": [
+      39.623,
+      19.771,
+      10
+     ],
+     "surface": "plane"
+    }
+   ],
+   "to_faces": [
+    {
+     "centroid": [
+      79,
+      20,
+      8
+     ],
+     "surface": "plane"
+    }
+   ],
+   "type": "Location_Angular",
+   "value": 116.565
+  },
+  {
+   "basic": true,
+   "faces": [
+    {
+     "centroid": [
+      39.802,
+      0,
+      4.982
+     ],
+     "surface": "plane"
+    }
+   ],
+   "to_faces": [
+    {
+     "centroid": [
+      39.802,
+      40,
+      4.982
+     ],
+     "surface": "plane"
+    }
+   ],
+   "type": "Location_LinearDistance",
+   "value": 40
+  },
+  {
+   "faces": [
+    {
+     "centroid": [
+      12,
+      20,
+      8.5
+     ],
+     "radius": 5,
+     "surface": "cylinder"
+    }
+   ],
+   "lower": 0,
+   "type": "Size_Diameter",
+   "upper": 0.1,
+   "value": 4
+  },
+  {
+   "faces": [
+    {
+     "centroid": [
+      39.623,
+      19.771,
+      10
+     ],
+     "surface": "plane"
+    },
+    {
+     "centroid": [
+      40.203,
+      19.783,
+      0
+     ],
+     "surface": "plane"
+    }
+   ],
+   "lower": 0.1,
+   "type": "Location_None",
+   "upper": 0.1,
+   "value": 10
+  },
+  {
+   "faces": [
+    {
+     "centroid": [
+      39.623,
+      19.771,
+      10
+     ],
+     "surface": "plane"
+    },
+    {
+     "centroid": [
+      80,
+      20,
+      3
+     ],
+     "surface": "plane"
+    }
+   ],
+   "type": "Location_None",
+   "value": 2
+  },
+  {
+   "faces": [
+    {
+     "centroid": [
+      39.623,
+      19.771,
+      10
+     ],
+     "surface": "plane"
+    },
+    {
+     "centroid": [
+      80,
+      20,
+      3
+     ],
+     "surface": "plane"
+    }
+   ],
+   "type": "Location_None",
+   "value": 4
+  },
+  {
+   "faces": [
+    {
+     "centroid": [
+      39.623,
+      19.771,
+      10
+     ],
+     "surface": "plane"
+    },
+    {
+     "centroid": [
+      80,
+      20,
+      3
+     ],
+     "surface": "plane"
+    }
+   ],
+   "type": "Location_None",
+   "value": 4
+  },
+  {
+   "faces": [
+    {
+     "centroid": [
+      50,
+      20,
+      6.5
+     ],
+     "radius": 2,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Size_Diameter",
+   "value": 4
+  },
+  {
+   "faces": [
+    {
+     "centroid": [
+      68,
+      20,
+      6.5
+     ],
+     "radius": 2,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Size_Diameter",
+   "value": 4
+  }
+ ],
+ "notes": {
+  "general tolerance": "ISO 2768-m",
+  "material": "6061-T6"
+ },
+ "targets": [
+  {
+   "datum": "A",
+   "faces": [
+    {
+     "centroid": [
+      39.623,
+      19.771,
+      10
+     ],
+     "surface": "plane"
+    }
+   ],
+   "number": 1,
+   "type": "Point"
+  }
+ ],
+ "tolerances": [
+  {
+   "datums": [
+    "A",
+    "B",
+    "C"
+   ],
+   "diameter_zone": true,
+   "faces": [
+    {
+     "centroid": [
+      24,
+      32,
+      5
+     ],
+     "radius": 3,
+     "surface": "cylinder"
+    },
+    {
+     "centroid": [
+      46,
+      32,
+      5
+     ],
+     "radius": 3,
+     "surface": "cylinder"
+    }
+   ],
+   "material": "M",
+   "type": "Position",
+   "value": 0.1
+  },
+  {
+   "datums": [
+    "A",
+    "B"
+   ],
+   "diameter_zone": true,
+   "faces": [
+    {
+     "centroid": [
+      24,
+      32,
+      5
+     ],
+     "radius": 3,
+     "surface": "cylinder"
+    },
+    {
+     "centroid": [
+      46,
+      32,
+      5
+     ],
+     "radius": 3,
+     "surface": "cylinder"
+    }
+   ],
+   "material": "L",
+   "type": "Position",
+   "value": 0.04
+  },
+  {
+   "datums": [
+    "A"
+   ],
+   "diameter_zone": true,
+   "faces": [
+    {
+     "centroid": [
+      46,
+      32,
+      5
+     ],
+     "radius": 3,
+     "surface": "cylinder"
+    }
+   ],
+   "projected": 8,
+   "type": "Position",
+   "value": 0.15
+  }
+ ],
+ "not_read": [
+  "The pilot wall of Counterbored: for a hole with a head OpenCASCADE lists the head's wall, since the file relates the pilot to its head under a name of Catallax's that a general reader does not know",
+  "The bevel face of the two chamfers and of the edge break, and which side comes first: the faces carry those roles by name",
+  "The edge break's bounds, the holes' depths and thread, the knurl and the face note: properties and text that OpenCASCADE has no reader for",
+  "Which segment of the composite frame is the upper one: OpenCASCADE lists it as two position tolerances"
+ ]
+}

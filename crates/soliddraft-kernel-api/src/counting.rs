@@ -647,7 +647,7 @@ impl Kernel for Counting {
         &self,
         body: BodyId,
         options: &crate::StepOptions,
-        pmi: &crate::pmi::Pmi<FaceId>,
+        pmi: &crate::pmi::PmiForStep,
     ) -> KernelResult<crate::StepExport> {
         self.inner.export_step_with_pmi(body, options, pmi)
     }

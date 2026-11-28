@@ -1,13 +1,25 @@
 {
   "files": {
-    "ci/fixtures/pmi/p1-bracket-pmi.json": [
+    "ci/fixtures/pmi/countersunk-pmi.json": [
       "step-opencascade"
     ],
-    "ci/fixtures/pmi/p1-bracket-sfa.json": [
+    "ci/fixtures/pmi/countersunk-sfa.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/new-kinds-pmi.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/new-kinds-sfa.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/p1-bracket-pmi.json": [
       "step-opencascade"
     ],
     "ci/fixtures/pmi/p1-bracket-pmi.step": [
       "web"
+    ],
+    "ci/fixtures/pmi/p1-bracket-sfa.json": [
+      "step-opencascade"
     ]
   }
 }

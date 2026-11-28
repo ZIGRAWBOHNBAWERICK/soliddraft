@@ -4,8 +4,9 @@
 usage: check-step-pmi.py <file.step> <expected.json>
        check-step-pmi.py <file.step> --print
 
-OpenCASCADE's XDE reader lists the file's datums, dimensions, geometric tolerances and
-part notes, each with the faces it is on. A face is described by its surface, a radius
+OpenCASCADE's XDE reader lists the file's datums, datum targets, dimensions, geometric
+tolerances and part notes, each with the faces it is on. A tolerance carries its material
+condition and the height of a projected zone when it has one. A face is described by its surface, a radius
 for a cylinder and its area centroid, so the check knows which face of the part an item
 sits on without knowing the file's entity numbers. The check passes when what was read
 equals <expected.json>, whatever the order. `--print` writes what was read, in the
@@ -117,6 +118,7 @@ def read(path):
         return faces(first), faces(second)
 
     datums = {}
+    datum_targets = []
     labels = Labels()
     dimtol.GetDatumLabels(labels)
     for i in range(1, labels.Length() + 1):
@@ -124,8 +126,14 @@ def read(path):
         obj = attribute(label, "XCAFDoc_Datum").GetObject()
         letter = obj.GetName().ToCString() if obj.GetName() is not None else ""
         on, _ = targets(label)
+        if obj.IsDatumTarget():
+            # XDE repeats a target under each frame that refers to its datum.
+            item = {"datum": letter, "number": obj.GetDatumTargetNumber(),
+                    "type": kind(obj.GetDatumTargetType(), "DatumTargetType_"), "faces": on}
+            if item not in datum_targets:
+                datum_targets.append(item)
         # XDE keeps one label for the datum feature and one for each reference to it.
-        if on:
+        elif on:
             datums[letter] = on
 
     dimensions = []
@@ -169,6 +177,11 @@ def read(path):
         item = {"type": kind(obj.GetType(), "GeomToleranceType_"), "value": number(obj.GetValue()), "faces": on}
         if "Diameter" in str(obj.GetTypeOfValue()):
             item["diameter_zone"] = True
+        material = kind(obj.GetMaterialRequirementModifier(), "GeomToleranceMatReqModif_")
+        if material != "None":
+            item["material"] = material
+        if kind(obj.GetZoneModifier(), "GeomToleranceZoneModif_") == "Projected":
+            item["projected"] = number(obj.GetValueOfZoneModifier())
         if letters:
             item["datums"] = [letters[place] for place in sorted(letters)]
         tolerances.append(item)
@@ -193,6 +206,7 @@ def read(path):
         walk(free.Value(i))
     return {
         "datums": dict(sorted(datums.items())),
+        "targets": ordered(datum_targets),
         "dimensions": ordered(dimensions),
         "tolerances": ordered(tolerances),
         "notes": notes,
@@ -210,9 +224,9 @@ def main(arguments):
     with open(arguments[1], encoding="utf-8") as file:
         expected = json.load(file)
     failures = []
-    for part in ("datums", "dimensions", "tolerances", "notes"):
+    for part in ("datums", "targets", "dimensions", "tolerances", "notes"):
         want = expected.get(part, {} if part in ("datums", "notes") else [])
-        if part in ("dimensions", "tolerances"):
+        if part in ("targets", "dimensions", "tolerances"):
             want = ordered(want)
         if found[part] != want:
             failures.append(part)
@@ -220,7 +234,8 @@ def main(arguments):
             print(f"{part}: expected       ", json.dumps(want, sort_keys=True, ensure_ascii=False))
     if failures:
         raise SystemExit(f"{arguments[0]}: {', '.join(failures)} differ from {arguments[1]}")
-    counts = ", ".join(f"{len(found[part])} {part}" for part in ("datums", "dimensions", "tolerances", "notes"))
+    counts = ", ".join(f"{len(found[part])} {part}" for part in ("datums", "targets", "dimensions", "tolerances", "notes")
+                       if found[part] or part != "targets")
     print(f"{arguments[0]}: OpenCASCADE read {counts}, as expected")
     for item in expected.get("not_read", []):
         print(f"not read by OpenCASCADE: {item}")

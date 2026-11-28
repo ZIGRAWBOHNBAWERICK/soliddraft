@@ -1,0 +1,477 @@
+{
+ "entities": {
+  "angular_location": {
+   "columns": ["name","description","relating_shape_aspect","related_shape_aspect","angle_selection"],
+   "rows": [
+    ["angular distance","","datum_feature","shape_aspect","large"]
+   ]
+  },
+  "composite_group_shape_aspect": {
+   "columns": ["name","description","of_shape","product_definitional"],
+   "rows": [
+    ["","pattern of features","product_definition_shape","TRUE"]
+   ]
+  },
+  "composite_shape_aspect": {
+   "columns": ["name","description","of_shape","product_definitional"],
+   "rows": [
+    ["","","product_definition_shape","FALSE"]
+   ]
+  },
+  "datum": {
+   "columns": ["name","description","of_shape","product_definitional","identification"],
+   "rows": [
+    ["","","product_definition_shape","FALSE","A"],
+    ["","","product_definition_shape","FALSE","B"],
+    ["","","product_definition_shape","FALSE","C"]
+   ]
+  },
+  "datum_feature": {
+   "columns": ["name","description","of_shape","product_definitional"],
+   "rows": [
+    ["","","product_definition_shape","TRUE"],
+    ["","","product_definition_shape","TRUE"],
+    ["","","product_definition_shape","TRUE"]
+   ]
+  },
+  "datum_reference_compartment": {
+   "columns": ["name","description","of_shape","product_definitional","base","modifiers"],
+   "rows": [
+    ["","","product_definition_shape","FALSE","datum",""],
+    ["","","product_definition_shape","FALSE","datum",""],
+    ["","","product_definition_shape","FALSE","datum",""],
+    ["","","product_definition_shape","FALSE","datum",""],
+    ["","","product_definition_shape","FALSE","datum",""],
+    ["","","product_definition_shape","FALSE","datum",""]
+   ]
+  },
+  "datum_system": {
+   "columns": ["name","description","of_shape","product_definitional","constituents"],
+   "rows": [
+    ["A","","product_definition_shape","FALSE","(1) datum_reference_compartment"],
+    ["A|B","","product_definition_shape","FALSE","(2) datum_reference_compartment"],
+    ["A|B|C","","product_definition_shape","FALSE","(3) datum_reference_compartment"]
+   ]
+  },
+  "descriptive_representation_item": {
+   "columns": ["name","description"],
+   "rows": [
+    ["","Mask this face\nDo not coat"],
+    ["dimensional note","theoretical"],
+    ["dimensional note","theoretical"],
+    ["equivalent unicode string","DIM\\w[116.565051177078]"],
+    ["equivalent unicode string","DIM\\w[40]"],
+    ["equivalent unicode string","DTM\\wA"],
+    ["equivalent unicode string","DTM\\wB"],
+    ["equivalent unicode string","DTM\\wC"],
+    ["general tolerance","ISO 2768-m"],
+    ["hole depth","through"],
+    ["knurl designation","RGE 0.8 DIN 82"],
+    ["material","6061-T6"],
+    ["thread","M5x0.8-6H"]
+   ]
+  },
+  "dimensional_characteristic_representation": {
+   "columns": ["dimension","representation"],
+   "rows": [
+    ["angular_location","shape_dimension_representation"],
+    ["dimensional_location","shape_dimension_representation"],
+    ["dimensional_size","shape_dimension_representation"],
+    ["dimensional_size","shape_dimension_representation"],
+    ["dimensional_size","shape_dimension_representation"],
+    ["dimensional_size","shape_dimension_representation"],
+    ["dimensional_size","shape_dimension_representation"],
+    ["dimensional_size","shape_dimension_representation"],
+    ["dimensional_size","shape_dimension_representation"]
+   ]
+  },
+  "dimensional_location": {
+   "columns": ["name","description","relating_shape_aspect","related_shape_aspect"],
+   "rows": [
+    ["linear distance","","datum_feature","shape_aspect"]
+   ]
+  },
+  "dimensional_size": {
+   "columns": ["applies_to","name"],
+   "rows": [
+    ["composite_shape_aspect","width"],
+    ["shape_aspect","chamfer"],
+    ["shape_aspect","chamfer"],
+    ["shape_aspect","diameter"],
+    ["shape_aspect","diameter"],
+    ["shape_aspect","diameter"],
+    ["shape_aspect","edge break"]
+   ]
+  },
+  "feature_for_datum_target_relationship": {
+   "columns": ["name","description","relating_shape_aspect","related_shape_aspect"],
+   "rows": [
+    ["","","shape_aspect","placed_datum_target_feature"]
+   ]
+  },
+  "general_property": {
+   "columns": ["id","name","description"],
+   "rows": [
+    ["bevel angle","bevel angle","user defined attribute"],
+    ["bevel angle","bevel angle","user defined attribute"],
+    ["general tolerance","general tolerance","user defined attribute"],
+    ["head depth","head depth","user defined attribute"],
+    ["head diameter","head diameter","user defined attribute"],
+    ["hole depth","hole depth","user defined attribute"],
+    ["hole depth","hole depth","user defined attribute"],
+    ["hole depth","hole depth","user defined attribute"],
+    ["material","material","user defined attribute"],
+    ["maximum setback","maximum setback","user defined attribute"],
+    ["minimum setback","minimum setback","user defined attribute"],
+    ["thread","thread","user defined attribute"],
+    ["thread depth","thread depth","user defined attribute"]
+   ]
+  },
+  "general_property_association": {
+   "columns": ["name","description","base_definition","derived_definition"],
+   "rows": [
+    ["","","general_property","property_definition"],
+    ["","","general_property","property_definition"],
+    ["","","general_property","property_definition"],
+    ["","","general_property","property_definition"],
+    ["","","general_property","property_definition"],
+    ["","","general_property","property_definition"],
+    ["","","general_property","property_definition"],
+    ["","","general_property","property_definition"],
+    ["","","general_property","property_definition"],
+    ["","","general_property","property_definition"],
+    ["","","general_property","property_definition"],
+    ["","","general_property","property_definition"],
+    ["","","general_property","property_definition"]
+   ]
+  },
+  "geometric_item_specific_usage": {
+   "columns": ["name","description","definition","used_representation","identified_item"],
+   "rows": [
+    ["","","datum_feature","advanced_brep_shape_representation","advanced_face"],
+    ["","","datum_feature","advanced_brep_shape_representation","advanced_face"],
+    ["","","datum_feature","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"]
+   ]
+  },
+  "geometric_tolerance_relationship": {
+   "columns": ["name","description","relating_geometric_tolerance","related_geometric_tolerance"],
+   "rows": [
+    ["composite","","(geometric_tolerance_with_datum_reference) (geometric_tolerance_with_modifiers) (position_tolerance)","(geometric_tolerance_with_datum_reference) (geometric_tolerance_with_modifiers) (position_tolerance)"]
+   ]
+  },
+  "geometric_tolerance_with_datum_reference_and_geometric_tolerance_with_modifiers_and_position_tolerance": {
+   "columns": ["name","description","magnitude","toleranced_shape_aspect","datum_system","modifiers"],
+   "rows": [
+    ["Bore pattern","","0.04 (length_measure_with_unit)","composite_group_shape_aspect","(1) datum_system","least_material_requirement"],
+    ["Bore pattern","","0.1 (length_measure_with_unit)","composite_group_shape_aspect","(1) datum_system","maximum_material_requirement"]
+   ]
+  },
+  "geometric_tolerance_with_datum_reference_and_position_tolerance": {
+   "columns": ["name","description","magnitude","toleranced_shape_aspect","datum_system"],
+   "rows": [
+    ["Projection","","0.15 (length_measure_with_unit)","shape_aspect","(1) datum_system"]
+   ]
+  },
+  "id_attribute": {
+   "columns": ["attribute_value","identified_item"],
+   "rows": [
+    ["Basic span","dimensional_location"],
+    ["Bevel angle","angular_location"],
+    ["Bevel from the side","dimensional_size"],
+    ["Bevel from the top","dimensional_size"],
+    ["Blind","dimensional_size"],
+    ["Blind and tapped","dimensional_size"],
+    ["Break limit","dimensional_size"],
+    ["Counterbored","dimensional_size"],
+    ["Datum A","datum_feature"],
+    ["Datum B","datum_feature"],
+    ["Datum C","datum_feature"],
+    ["Grip","property_definition"],
+    ["Mask","property_definition"],
+    ["Plate thickness","dimensional_size"],
+    ["Top target","placed_datum_target_feature"]
+   ]
+  },
+  "integer_representation_item": {
+   "columns": ["name","the_value"],
+   "rows": [
+    ["number of annotations","0.0"],
+    ["number of composite tolerances","1.0"],
+    ["number of datum targets","1.0"],
+    ["number of datums","3.0"],
+    ["number of dimensional locations","2.0"],
+    ["number of dimensional sizes","7.0"],
+    ["number of geometric tolerances","3.0"],
+    ["number of semantic pmi elements","15.0"],
+    ["number of semantic text notes","2.0"],
+    ["number of semantic text notes on PMI","0.0"],
+    ["number of semantic text notes on geometry","2.0"],
+    ["number of semantic text notes on part","0.0"]
+   ]
+  },
+  "length_measure_with_unit": {
+   "columns": ["value_component","unit_component"],
+   "rows": [
+    ["-0.1","(length_unit) (si_unit)"],
+    ["0.0","(length_unit) (si_unit)"],
+    ["0.04","(length_unit) (si_unit)"],
+    ["0.1","(length_unit) (si_unit)"],
+    ["0.1","(length_unit) (si_unit)"],
+    ["0.1","(length_unit) (si_unit)"],
+    ["0.15","(length_unit) (si_unit)"],
+    ["8.0","(length_unit) (si_unit)"]
+   ]
+  },
+  "length_measure_with_unit_and_measure_representation_item": {
+   "columns": ["value_component","unit_component","name"],
+   "rows": [
+    ["0.5","(length_unit) (si_unit)","minimum setback"],
+    ["10.0","(length_unit) (si_unit)","head diameter"],
+    ["10.0","(length_unit) (si_unit)","nominal value"],
+    ["2.0","(length_unit) (si_unit)","nominal value"],
+    ["3.0","(length_unit) (si_unit)","head depth"],
+    ["4.0","(length_unit) (si_unit)","nominal value"],
+    ["4.0","(length_unit) (si_unit)","nominal value"],
+    ["4.0","(length_unit) (si_unit)","nominal value"],
+    ["4.0","(length_unit) (si_unit)","nominal value"],
+    ["4.0","(length_unit) (si_unit)","nominal value"],
+    ["4.5","(length_unit) (si_unit)","maximum setback"],
+    ["4.5","(length_unit) (si_unit)","thread depth"],
+    ["40.0","(length_unit) (si_unit)","nominal value"],
+    ["7.0","(length_unit) (si_unit)","hole depth"],
+    ["7.0","(length_unit) (si_unit)","hole depth"]
+   ]
+  },
+  "measure_representation_item_and_plane_angle_measure_with_unit": {
+   "columns": ["name","value_component","unit_component"],
+   "rows": [
+    ["bevel angle","26.565051177078","(conversion_based_unit) (plane_angle_unit)"],
+    ["bevel angle","63.434948822922","(conversion_based_unit) (plane_angle_unit)"],
+    ["nominal value","116.565051177078","(conversion_based_unit) (plane_angle_unit)"]
+   ]
+  },
+  "placed_datum_target_feature": {
+   "columns": ["name","description","of_shape","product_definitional","target_id"],
+   "rows": [
+    ["Top target","point","product_definition_shape","TRUE","1"]
+   ]
+  },
+  "plane_angle_measure_with_unit": {
+   "columns": ["value_component","unit_component"],
+   "rows": [
+    ["0.017453292519943295","(plane_angle_unit) (si_unit)"]
+   ]
+  },
+  "plus_minus_tolerance": {
+   "columns": ["range","toleranced_dimension"],
+   "rows": [
+    ["tolerance_value","dimensional_size"],
+    ["tolerance_value","dimensional_size"]
+   ]
+  },
+  "projected_zone_definition": {
+   "columns": ["zone","boundaries","projection_end","projected_length"],
+   "rows": [
+    ["tolerance_zone","","datum_feature","8.0 (length_measure_with_unit)"]
+   ]
+  },
+  "property_definition": {
+   "columns": ["name","description","definition"],
+   "rows": [
+    ["","","placed_datum_target_feature"],
+    ["bevel angle","user defined attribute","shape_aspect"],
+    ["bevel angle","user defined attribute","shape_aspect"],
+    ["general tolerance","user defined attribute","product_definition"],
+    ["head depth","user defined attribute","shape_aspect"],
+    ["head diameter","user defined attribute","shape_aspect"],
+    ["hole depth","user defined attribute","shape_aspect"],
+    ["hole depth","user defined attribute","shape_aspect"],
+    ["hole depth","user defined attribute","shape_aspect"],
+    ["material","user defined attribute","product_definition"],
+    ["maximum setback","user defined attribute","shape_aspect"],
+    ["minimum setback","user defined attribute","shape_aspect"],
+    ["pmi validation property","","angular_location"],
+    ["pmi validation property","","datum"],
+    ["pmi validation property","","datum"],
+    ["pmi validation property","","datum"],
+    ["pmi validation property","","dimensional_location"],
+    ["pmi validation property","","product_definition_shape"],
+    ["semantic text","","shape_aspect"],
+    ["semantic text","","shape_aspect"],
+    ["thread","user defined attribute","shape_aspect"],
+    ["thread depth","user defined attribute","shape_aspect"]
+   ]
+  },
+  "property_definition_representation": {
+   "columns": ["definition","used_representation"],
+   "rows": [
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"]
+   ]
+  },
+  "representation": {
+   "columns": ["name","items","context_of_items"],
+   "rows": [
+    ["","(1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) (measure_representation_item) (plane_angle_measure_with_unit)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) (measure_representation_item) (plane_angle_measure_with_unit)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) descriptive_representation_item","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) descriptive_representation_item","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) descriptive_representation_item","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) descriptive_representation_item","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) descriptive_representation_item","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) descriptive_representation_item","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) descriptive_representation_item","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) descriptive_representation_item","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) descriptive_representation_item","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) descriptive_representation_item","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) descriptive_representation_item","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(12) integer_representation_item","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"]
+   ]
+  },
+  "shape_aspect": {
+   "columns": ["name","description","of_shape","product_definitional"],
+   "rows": [
+    ["","","product_definition_shape","FALSE"],
+    ["","","product_definition_shape","FALSE"],
+    ["","","product_definition_shape","FALSE"],
+    ["","","product_definition_shape","TRUE"],
+    ["","","product_definition_shape","TRUE"],
+    ["","","product_definition_shape","TRUE"],
+    ["","","product_definition_shape","TRUE"],
+    ["","","product_definition_shape","TRUE"],
+    ["","","product_definition_shape","TRUE"],
+    ["","","product_definition_shape","TRUE"],
+    ["","","product_definition_shape","TRUE"],
+    ["Grip","","product_definition_shape","TRUE"],
+    ["Mask","","product_definition_shape","TRUE"],
+    ["catallax hole pilot","","product_definition_shape","TRUE"],
+    ["catallax hole pilot","","product_definition_shape","TRUE"],
+    ["catallax hole pilot","","product_definition_shape","TRUE"]
+   ]
+  },
+  "shape_aspect_relationship": {
+   "columns": ["name","description","relating_shape_aspect","related_shape_aspect"],
+   "rows": [
+    ["","","composite_group_shape_aspect","shape_aspect"],
+    ["","","composite_group_shape_aspect","shape_aspect"],
+    ["","","datum_feature","datum"],
+    ["","","datum_feature","datum"],
+    ["","","datum_feature","datum"],
+    ["","datum target","placed_datum_target_feature","datum"],
+    ["counterbore","","shape_aspect","shape_aspect"],
+    ["first side","","composite_shape_aspect","datum_feature"],
+    ["first side","","shape_aspect","datum_feature"],
+    ["first side","","shape_aspect","datum_feature"],
+    ["first side","","shape_aspect","shape_aspect"],
+    ["second side","","composite_shape_aspect","shape_aspect"],
+    ["second side","","shape_aspect","datum_feature"],
+    ["second side","","shape_aspect","shape_aspect"],
+    ["second side","","shape_aspect","shape_aspect"]
+   ]
+  },
+  "shape_dimension_representation": {
+   "columns": ["name","items","context_of_items"],
+   "rows": [
+    ["","(1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) descriptive_representation_item   (1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) descriptive_representation_item   (1) (measure_representation_item) (plane_angle_measure_with_unit)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"]
+   ]
+  },
+  "shape_representation_with_parameters": {
+   "columns": ["name","items","context_of_items"],
+   "rows": [
+    ["","(1) axis2_placement_3d","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"]
+   ]
+  },
+  "tolerance_value": {
+   "columns": ["lower_bound","upper_bound"],
+   "rows": [
+    ["-0.1 (length_measure_with_unit)","0.1 (length_measure_with_unit)"],
+    ["0.0 (length_measure_with_unit)","0.1 (length_measure_with_unit)"]
+   ]
+  },
+  "tolerance_zone": {
+   "columns": ["name","description","of_shape","product_definitional","defining_tolerance","form"],
+   "rows": [
+    ["","","product_definition_shape","FALSE","(1) (geometric_tolerance_with_datum_reference) (geometric_tolerance_with_modifiers) (position_tolerance)","tolerance_zone_form"],
+    ["","","product_definition_shape","FALSE","(1) (geometric_tolerance_with_datum_reference) (geometric_tolerance_with_modifiers) (position_tolerance)","tolerance_zone_form"],
+    ["","","product_definition_shape","FALSE","(1) (geometric_tolerance_with_datum_reference) (position_tolerance)","tolerance_zone_form"]
+   ]
+  },
+  "tolerance_zone_form": {
+   "columns": ["name"],
+   "rows": [
+    ["cylindrical or circular"],
+    ["cylindrical or circular"],
+    ["cylindrical or circular"]
+   ]
+  }
+ },
+ "items": {
+  "Basic span": ["dimensional_location"],
+  "Bevel angle": ["angular_location"],
+  "Bevel from the side": ["dimensional_size"],
+  "Bevel from the top": ["dimensional_size"],
+  "Blind": ["dimensional_size"],
+  "Blind and tapped": ["dimensional_size"],
+  "Bore pattern": ["geometric_tolerance_with_datum_reference_and_geometric_tolerance_with_modifiers_and_position_tolerance"],
+  "Break limit": ["dimensional_size"],
+  "Counterbored": ["dimensional_size"],
+  "Datum A": ["datum_feature"],
+  "Datum B": ["datum_feature"],
+  "Datum C": ["datum_feature"],
+  "Grip": ["property_definition"],
+  "Mask": ["property_definition"],
+  "Plate thickness": ["dimensional_size"],
+  "Projection": ["geometric_tolerance_with_datum_reference_and_position_tolerance"],
+  "Top target": ["placed_datum_target_feature"]
+ }
+}

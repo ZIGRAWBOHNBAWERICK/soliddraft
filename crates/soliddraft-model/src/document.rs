@@ -313,9 +313,27 @@ impl Document {
         {
             return Err(format!("{}: {problem}", item.id));
         }
+        // A file states a composite frame under the standard that defines it, and the
+        // part names its standard itself: none is chosen for it here.
+        let asme = soliddraft_kernel_api::pmi::DimensioningStandard::AsmeY14_5_2018;
+        if self.pmi.part.standard != Some(asme)
+            && let Some(item) = self.pmi.items.iter().find(|item| {
+                matches!(
+                    &item.kind,
+                    soliddraft_kernel_api::pmi::PmiKind::PositionControl(control)
+                        if matches!(control.frame, soliddraft_kernel_api::pmi::PositionFrame::Composite { .. })
+                )
+            })
+        {
+            return Err(format!(
+                "{}: a composite position frame goes into a STEP file under {}. Set that standard in the part's notes.",
+                item.id,
+                asme.name()
+            ));
+        }
         let on_body = self.pmi_on(Some(body));
         let kernel = self.kernel.as_ref();
-        match soliddraft_exchange::export_step_with_pmi(kernel, body, &self.name, &on_body.pmi) {
+        match soliddraft_exchange::export_step_with_pmi(kernel, body, &self.name, &on_body.for_step()) {
             Ok(mut out) => {
                 if let Some(pmi) = &mut out.pmi {
                     pmi.items = on_body.items;

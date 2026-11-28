@@ -4,9 +4,9 @@
 
 use serde_json::{Value, json};
 use soliddraft_kernel_api::pmi::{
-    Anchor, At, DatumRef, DatumTarget, Decimal, Feature, GdtCharacteristic, HoleHead, HoleHeadKind, HoleThread, Lay,
-    MaterialCondition, PartNotes, PmiItem, PmiKind, PositionControl, PositionFrame, SizeKind, SurfaceProcess,
-    Tolerance,
+    Anchor, At, DatumRef, DatumTarget, Decimal, DimensioningStandard, Feature, GdtCharacteristic, HoleHead,
+    HoleHeadKind, HoleThread, Lay, MaterialCondition, PartNotes, PmiItem, PmiKind, PositionControl, PositionFrame,
+    SizeKind, SurfaceProcess, Tolerance,
 };
 use soliddraft_model::FaceRef;
 
@@ -455,6 +455,18 @@ fn notes(doc: &Document, input: &Value) -> Result<PartNotes, String> {
     };
     field("general_tolerance", &mut notes.general_tolerance);
     field("material", &mut notes.material);
+    match input.get("standard") {
+        Some(Value::String(written)) if written.trim().is_empty() => notes.standard = None,
+        Some(Value::String(written)) => {
+            let known = DimensioningStandard::ALL.map(DimensioningStandard::name).join(", ");
+            notes.standard = Some(
+                DimensioningStandard::parse(written)
+                    .ok_or_else(|| format!("standard is {known}, or an empty text for ISO 1101"))?,
+            );
+        }
+        Some(Value::Null) | None => {}
+        Some(_) => return Err("standard is a text".into()),
+    }
     if let Some(list) = input.get("notes").filter(|value| !value.is_null()) {
         notes.notes = list
             .as_array()

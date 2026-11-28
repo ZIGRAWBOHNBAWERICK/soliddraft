@@ -367,7 +367,7 @@ fn p1_package_writes_an_as9102_workbook_that_matches_its_csv() {
 }
 
 #[test]
-fn newer_kinds_reach_the_workbook_and_typed_frames_stop_the_package() {
+fn newer_kinds_reach_the_workbook_and_the_step_file() {
     let (dir, proof) = proof_dir("pmi-inspection-new-kinds");
     let mut s = state("Plate, new kinds");
     call(
@@ -445,7 +445,8 @@ fn newer_kinds_reach_the_workbook_and_typed_frames_stop_the_package() {
         }
     }
 
-    // STEP cannot carry them yet, so the package refuses before it writes anything.
+    // A composite frame goes into STEP under ASME Y14.5-2018, and the part has not named
+    // its standard: the package refuses before it writes anything.
     let step = dir.join("new-kinds.step");
     let refused = call_checked(
         &mut AppTools { state: &mut s },
@@ -453,20 +454,25 @@ fn newer_kinds_reach_the_workbook_and_typed_frames_stop_the_package() {
         json!({ "path": step }),
         &Caller::Mcp { client: "pmi-inspection".into() },
     );
-    assert!(refused.is_error && refused.content.contains("Top target"), "{}", refused.content);
+    assert!(
+        refused.is_error && refused.content.contains("Bore pattern") && refused.content.contains("ASME Y14.5-2018"),
+        "{}",
+        refused.content
+    );
     for extension in ["step", "pdf", "dxf", "csv", "xlsx"] {
         assert!(!step.with_extension(extension).exists(), "no {extension} after a refusal");
     }
 
-    // Without them, the hole, width and angle are left out of STEP and named, and stay in
-    // the inspection plan.
-    for name in ["Top target", "Bore pattern", "Projection"] {
-        call(&mut s, "pmi_remove", json!({ "name": name }));
-    }
+    // With the standard named, every item is in the STEP file and in the inspection plan.
+    call(&mut s, "pmi_notes", json!({ "standard": "ASME Y14.5-2018" }));
     let report = call(&mut s, "manufacturing_package", json!({ "path": step, "part_number": "NK-1", "revision": "A" }));
-    let left_out = report["manufacturing_information"]["left_out"].to_string();
-    for name in ["Counterbored", "Plate thickness", "Corner"] {
-        assert!(left_out.contains(name), "{name} is named as left out of STEP: {report}");
+    let written = &report["manufacturing_information"];
+    assert_eq!(written["items"], 9, "{report}");
+    assert!(written.get("left_out").is_none_or(|left_out| left_out.as_array().is_some_and(Vec::is_empty)), "{report}");
+    let read = s.doc.kernel().read_step_pmi(&std::fs::read(&step).unwrap()).unwrap();
+    assert_eq!((read.pmi.items.len(), &read.skipped), (9, &Vec::new()));
+    for name in ["Counterbored", "Plate thickness", "Corner", "Top target", "Bore pattern", "Projection"] {
+        assert!(read.pmi.item(name).is_some(), "{name} is in the STEP file");
     }
     let rows = check_against_csv(&step.with_extension("xlsx"), "Plate, new kinds", "NK-1", "A");
     let row = |id: &str| rows.get(id).unwrap_or_else(|| panic!("{id} in {:?}", rows.keys()));

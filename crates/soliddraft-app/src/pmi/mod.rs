@@ -41,6 +41,9 @@ pub(crate) fn after_import(doc: &mut Document, added: &[FeatureId]) {
     // The file's notes fill only what the part does not say itself.
     let mut notes = doc.model().pmi().part.clone();
     let before = notes.clone();
+    if notes.standard.is_none() {
+        notes.standard = read.pmi.part.standard;
+    }
     if notes.general_tolerance.is_none() {
         notes.general_tolerance.clone_from(&read.pmi.part.general_tolerance);
     }

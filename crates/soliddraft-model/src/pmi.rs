@@ -165,8 +165,18 @@ pub struct PmiOnBody {
     pub pmi: Pmi<FaceId>,
     /// How many of the part's items `pmi` holds, without the locating distances.
     pub items: usize,
+    /// What each hole item among them measures on the body, by item name.
+    pub holes: std::collections::BTreeMap<String, HoleNominals>,
     /// The items left out, by name, with the reason.
     pub left_out: Vec<(String, String)>,
+}
+
+impl PmiOnBody {
+    /// What a STEP file of the body states: the items, and the measured values a file
+    /// writes out for each hole.
+    pub fn for_step(&self) -> soliddraft_kernel_api::pmi::PmiForStep {
+        soliddraft_kernel_api::pmi::PmiForStep { pmi: self.pmi.clone(), holes: self.holes.clone() }
+    }
 }
 
 /// What reading a STEP file's manufacturing information into the part did.
@@ -1146,6 +1156,9 @@ impl Document {
                                 locating_items.push(PmiItem { id: located.name(&item.id), kind: locating(&from, to) });
                             }
                         }
+                    }
+                    if let Some(measured) = row.hole {
+                        out.holes.insert(item.id.clone(), measured);
                     }
                     out.pmi.items.push(item);
                 }

@@ -3,9 +3,9 @@
 //! finish on the faces picked in the viewport.
 
 use soliddraft_kernel_api::pmi::{
-    Anchor, At, DatumRef, DatumTarget, Decimal, Feature, GdtCharacteristic, HoleHead, HoleHeadKind, HoleThread,
-    MaterialCondition, PartNotes, PmiItem, PmiKind, PositionControl, PositionFrame, PositionSegment, ProjectedZone,
-    SizeKind, SurfaceProcess, TargetArea, TargetKind, Tolerance,
+    Anchor, At, DatumRef, DatumTarget, Decimal, DimensioningStandard, Feature, GdtCharacteristic, HoleHead,
+    HoleHeadKind, HoleThread, MaterialCondition, PartNotes, PmiItem, PmiKind, PositionControl, PositionFrame,
+    PositionSegment, ProjectedZone, SizeKind, SurfaceProcess, TargetArea, TargetKind, Tolerance,
 };
 use soliddraft_kernel_api::{FaceId, SurfaceKind};
 use soliddraft_model::FaceRef;
@@ -312,6 +312,7 @@ pub struct State {
 /// The part's notes while they are typed.
 struct NotesDraft {
     of: PartNotes,
+    asme: bool,
     general_tolerance: String,
     material: String,
     notes: String,
@@ -321,6 +322,7 @@ impl NotesDraft {
     fn of(notes: &PartNotes) -> NotesDraft {
         NotesDraft {
             of: notes.clone(),
+            asme: notes.standard == Some(DimensioningStandard::AsmeY14_5_2018),
             general_tolerance: notes.general_tolerance.clone().unwrap_or_default(),
             material: notes.material.clone().unwrap_or_default(),
             notes: notes.notes.join("\n"),
@@ -330,6 +332,7 @@ impl NotesDraft {
     fn typed(&self) -> PartNotes {
         let text = |value: &str| Some(value.trim().to_owned()).filter(|value| !value.is_empty());
         PartNotes {
+            standard: self.asme.then_some(DimensioningStandard::AsmeY14_5_2018),
             general_tolerance: text(&self.general_tolerance),
             material: text(&self.material),
             notes: self.notes.lines().filter_map(text).collect(),
@@ -1123,6 +1126,8 @@ fn notes(ui: &mut egui::Ui, state: &mut AppState) {
         state.pmi.notes = Some(NotesDraft::of(&current));
     }
     let Some(draft) = state.pmi.notes.as_mut() else { return };
+    ui.checkbox(&mut draft.asme, format!("Dimension to {}", DimensioningStandard::AsmeY14_5_2018.name()))
+        .on_hover_text("A composite position frame needs it. Off leaves the part under ISO 1101.");
     labelled(
         ui.add(egui::TextEdit::singleline(&mut draft.general_tolerance).hint_text("General tolerance: ISO 2768-m")),
         "General tolerance",

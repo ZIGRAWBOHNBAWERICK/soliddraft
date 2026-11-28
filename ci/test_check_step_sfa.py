@@ -86,6 +86,17 @@ class Reading(unittest.TestCase):
             'Slot': ['dimensional_location', 'dimensional_size'],
         })
 
+    def test_a_text_value_of_two_lines_is_one_row(self):
+        # SFA writes the note 'Mask this face\X\0ADo not coat' on two lines, unquoted.
+        files = FILES | {'descriptive_representation_item.csv':
+                         'descriptive_representation_item (2)\r\nID,name,description\r\n'
+                         '891,,Mask this face\r\nDo not coat\r\n'
+                         '896,general tolerance,ISO 2768-m\r\n'}
+        found, problems = self.read(files)
+        self.assertEqual(problems, [])
+        self.assertEqual(found['entities']['descriptive_representation_item']['rows'],
+                         [['', 'Mask this face\nDo not coat'], ['general tolerance', 'ISO 2768-m']])
+
     def test_a_count_that_differs_from_the_rows_is_a_problem(self):
         files = dict(FILES, **{'datum.csv': 'datum (3)\r\nID,name,identification\r\n9262,,A\r\n'})
         _, problems = self.read(files)
@@ -108,8 +119,12 @@ class Expectation(unittest.TestCase):
         entities = self.expected['entities']
         self.assertEqual(entities['draughting_callout']['rows'],
                          [['Bore finish', '(1) annotation_curve_occurrence']])
+        # The callout is tied twice: to the face it marks and to the finish it shows.
         self.assertEqual(entities['draughting_model_item_association']['rows'],
-                         [['Bore finish', '', 'shape_aspect', 'draughting_model', 'draughting_callout']])
+                         [['PMI presentation to geometry link', '', 'shape_aspect', 'draughting_model',
+                           'draughting_callout'],
+                          ['PMI representation to presentation link', '', 'property_definition',
+                           'draughting_model', 'draughting_callout']])
         self.assertIn(['number of annotations', '1.0'], entities['integer_representation_item']['rows'])
 
     def test_a_reading_equal_to_the_expectation_passes_and_a_changed_row_fails(self):
@@ -135,6 +150,14 @@ class Expectation(unittest.TestCase):
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual(commands, [['powershell', '-NoProfile', '-NonInteractive', '-Command',
                                      'Set-ProcessMitigation -Name sfa-cl.exe -Disable DEP']])
+
+    def test_a_kept_reading_is_the_form_an_expectation_takes(self):
+        found = {'entities': {'datum': {'columns': ['name'], 'rows': [['Ø']]}}, 'items': {'Bore finish': ['datum']}}
+        with tempfile.TemporaryDirectory() as directory:
+            path = sfa.keep(found, 'out/p1-bracket-pmi.step', pathlib.Path(directory) / 'readings')
+            self.assertEqual(path.name, 'p1-bracket-pmi-sfa.json')
+            self.assertEqual(json.loads(path.read_text(encoding='utf-8')), found)
+            self.assertEqual(sfa.compare(found, json.loads(path.read_text(encoding='utf-8'))), [])
 
     def test_the_check_refuses_to_run_beside_excel(self):
         with mock.patch.object(sfa, 'excel_running', return_value=True):

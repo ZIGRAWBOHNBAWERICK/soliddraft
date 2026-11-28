@@ -56,7 +56,7 @@ use request::RequestPolicy;
 pub use request::{APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, RequestWork, with_request_allowance};
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "f2fc158c3fea46ccecce10376480caee62ab42e7";
+pub const CATALLAX_REVISION: &str = "0afb87be643aa83dc6668d53fd723eff81f0d9b7";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -3018,7 +3018,7 @@ impl Kernel for CatallaxKernel {
         &self,
         body: BodyId,
         options: &StepOptions,
-        pmi: &soliddraft_kernel_api::pmi::Pmi<FaceId>,
+        pmi: &soliddraft_kernel_api::pmi::PmiForStep,
     ) -> KernelResult<StepExport> {
         self.observe_export("export_step", || {
             // A body built within a tolerance has no exact faces to attach to yet.

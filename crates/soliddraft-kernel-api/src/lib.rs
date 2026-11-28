@@ -1793,8 +1793,10 @@ pub trait Kernel: Send + Sync {
     }
 
     /// The nominal value in millimetres of every dimension of `pmi`, measured on the
-    /// body: one entry per item, holding one value for a size or a distance, the length,
-    /// the width and the end radius for a slot, and nothing for any other item.
+    /// body: one entry per item, holding one value for a size, a distance, a width, a
+    /// chamfer's reference setback or an edge break's larger setback, a basic angle in
+    /// degrees, the length, the width and the end radius for a slot, and nothing for
+    /// any other item. A hole gives its pilot diameter.
     /// A dimension that does not fit its faces, such as a diameter on a plane, fails the
     /// call with [`KernelError::InvalidInput`] naming the item.
     fn pmi_nominals(&self, body: BodyId, pmi: &pmi::Pmi<FaceId>) -> KernelResult<Vec<Vec<f64>>> {
@@ -1803,13 +1805,14 @@ pub trait Kernel: Send + Sync {
     }
 
     /// Writes a solid as [`Kernel::export_step`] does, with its manufacturing
-    /// information as AP242 semantic PMI on the faces it applies to. Every dimension's
-    /// nominal value is measured on the body; `nominal` fields are not read.
+    /// information as AP242 PMI on the faces it applies to. Every dimension's nominal
+    /// value is measured on the body; `nominal` fields are not read. A hole's head sizes
+    /// and drill depth are the ones [`pmi::PmiForStep::holes`] gives for it.
     fn export_step_with_pmi(
         &self,
         body: BodyId,
         options: &StepOptions,
-        pmi: &pmi::Pmi<FaceId>,
+        pmi: &pmi::PmiForStep,
     ) -> KernelResult<StepExport> {
         let _ = (body, options, pmi);
         Err(KernelError::Unsupported("export_step_with_pmi".into()))

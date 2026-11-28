@@ -1144,9 +1144,42 @@ pub fn roughness(text: &str) -> Option<(&str, Decimal)> {
     (named && words.next().is_none()).then_some((parameter, value))
 }
 
+/// The dimensioning standard a part's tolerances follow, when the part names one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DimensioningStandard {
+    /// ASME Y14.5-2018.
+    AsmeY14_5_2018,
+}
+
+impl DimensioningStandard {
+    /// Every standard a part can name.
+    pub const ALL: [DimensioningStandard; 1] = [DimensioningStandard::AsmeY14_5_2018];
+
+    /// The standard's name as a drawing writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            DimensioningStandard::AsmeY14_5_2018 => "ASME Y14.5-2018",
+        }
+    }
+
+    /// The standard a name states, compared without case, spaces, dots or hyphens.
+    pub fn parse(text: &str) -> Option<DimensioningStandard> {
+        let plain = |text: &str| -> String {
+            text.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
+        };
+        let wanted = plain(text);
+        DimensioningStandard::ALL.into_iter().find(|standard| plain(standard.name()) == wanted)
+    }
+}
+
 /// What applies to the whole part.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartNotes {
+    /// The dimensioning standard the part's tolerances follow. `None` leaves the part
+    /// under ISO 1101, which is what a STEP file then states.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard: Option<DimensioningStandard>,
     /// The general tolerance, such as `ISO 2768-m`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub general_tolerance: Option<String>,
@@ -1161,7 +1194,7 @@ pub struct PartNotes {
 impl PartNotes {
     /// True when the part has no note at all.
     pub fn is_empty(&self) -> bool {
-        self.general_tolerance.is_none() && self.material.is_none() && self.notes.is_empty()
+        self.standard.is_none() && self.general_tolerance.is_none() && self.material.is_none() && self.notes.is_empty()
     }
 }
 
@@ -1662,15 +1695,13 @@ impl<F> PmiItem<F> {
     /// item still stands on the part and on its drawing.
     pub fn file_problem(&self) -> Option<String> {
         match &self.kind {
-            PmiKind::Hole { .. } => Some("Compound hole and depth PMI is not supported in STEP export.".to_owned()),
-            PmiKind::Width { .. }
-            | PmiKind::Chamfer { .. }
-            | PmiKind::EdgeBreak { .. }
-            | PmiKind::BasicAngle { .. }
-            | PmiKind::DatumTarget(_)
-            | PmiKind::PositionControl(_)
-            | PmiKind::Knurl { .. }
-            | PmiKind::FaceNote { .. } => Some(format!("{} PMI is not supported in STEP export.", self.kind_label())),
+            // A STEP position frame names single datums: a common datum such as A-B has
+            // no agreed form in a file yet.
+            PmiKind::PositionControl(control)
+                if control.frame.segments().any(|segment| segment.datums.iter().any(|d| d.letter.contains('-'))) =>
+            {
+                Some("Coming soon".to_owned())
+            }
             PmiKind::Gdt { datums, .. }
                 if datums.iter().any(|datum| !datum.material.is_regardless() || datum.letter.contains('-')) =>
             {
@@ -1709,6 +1740,24 @@ impl<F> PmiItem<F> {
             PmiKind::Knurl { .. } => "Knurl",
             PmiKind::FaceNote { .. } => "Face note",
         }
+    }
+}
+
+/// A part's manufacturing information as a STEP file states it: the items on the body's
+/// faces, and what the part measures where a file states a value outright.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PmiForStep {
+    /// The items on the body's faces and the part's notes.
+    pub pmi: Pmi<crate::FaceId>,
+    /// What each hole item measures on the body, by item name. A file states a hole's
+    /// head sizes and its drill depth; the part keeps only what the hole must be.
+    pub holes: std::collections::BTreeMap<String, HoleNominals>,
+}
+
+impl PmiForStep {
+    /// The items and notes alone: enough for a part with no compound or blind hole.
+    pub fn of(pmi: Pmi<crate::FaceId>) -> PmiForStep {
+        PmiForStep { pmi, holes: std::collections::BTreeMap::new() }
     }
 }
 

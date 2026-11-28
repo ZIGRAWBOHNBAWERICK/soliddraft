@@ -390,6 +390,15 @@ jobs:
           SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test pmi_bracket
           python3 ci/check-step-pmi.py "$out/p1-bracket-pmi.step" ci/fixtures/pmi/p1-bracket-pmi.json
           python3 ci/check-step-pmi.py "$out/p1-bracket-pmi-reexported.step" ci/fixtures/pmi/p1-bracket-pmi.json
+      - name: Export the newer kinds of manufacturing information and read them in OpenCASCADE
+        run: |
+          out="$RUNNER_TEMP/bracket-export/pmi"
+          mkdir -p "$out"
+          SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test pmi_step_kinds
+          python3 ci/check-step-pmi.py "$out/new-kinds-pmi.step" ci/fixtures/pmi/new-kinds-pmi.json
+          python3 ci/check-step-pmi.py "$out/new-kinds-pmi-reexported.step" ci/fixtures/pmi/new-kinds-pmi.json
+          python3 ci/check-step-pmi.py "$out/countersunk-pmi.step" ci/fixtures/pmi/countersunk-pmi.json
+          python3 ci/check-step-pmi.py "$out/countersunk-pmi-reexported.step" ci/fixtures/pmi/countersunk-pmi.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -454,11 +463,31 @@ jobs:
           path: ${{ runner.temp }}/bracket-export
       - name: Install the NIST STEP File Analyzer and its STEP toolkit
         run: python ci/check-step-sfa.py install "$RUNNER_TEMP/sfa"
-      - name: Read the P1 bracket's manufacturing information in the NIST STEP File Analyzer
+      # Every file is read before the step fails, and each reading is kept, so one run
+      # shows what SFA made of all of them.
+      - name: Read the exported manufacturing information in the NIST STEP File Analyzer
+        env:
+          SFA_READINGS: ${{ runner.temp }}/sfa-readings
         run: |
           pmi="$RUNNER_TEMP/bracket-export/pmi"
-          python ci/check-step-sfa.py "$RUNNER_TEMP/sfa/sfa-cl.exe" "$pmi/p1-bracket-pmi.step" ci/fixtures/pmi/p1-bracket-sfa.json
-          python ci/check-step-sfa.py "$RUNNER_TEMP/sfa/sfa-cl.exe" "$pmi/p1-bracket-pmi-reexported.step" ci/fixtures/pmi/p1-bracket-sfa.json
+          failed=0
+          while read -r file expected; do
+            python ci/check-step-sfa.py "$RUNNER_TEMP/sfa/sfa-cl.exe" "$pmi/$file.step" "ci/fixtures/pmi/$expected.json" || failed=1
+          done <<'FILES'
+          p1-bracket-pmi p1-bracket-sfa
+          p1-bracket-pmi-reexported p1-bracket-sfa
+          new-kinds-pmi new-kinds-sfa
+          new-kinds-pmi-reexported new-kinds-sfa
+          countersunk-pmi countersunk-sfa
+          countersunk-pmi-reexported countersunk-sfa
+          FILES
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sfa-readings
+          path: ${{ runner.temp }}/sfa-readings
+          if-no-files-found: warn
 
   build-linux:
     needs: select

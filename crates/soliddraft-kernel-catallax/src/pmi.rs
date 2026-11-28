@@ -4,12 +4,20 @@
 //! textures one by one. This module converts between the two: decimals to exact
 //! rationals and back, the app's face ids to the model's, and a slot, which is one item
 //! in the app, to the three dimensions a file holds for it.
+//!
+//! A file states some values the part only measures: a hole's head sizes and its drill
+//! depth. Those come from the caller, measured on the body ([`PmiForStep::holes`]). A
+//! value read from a file is what the file states, never a measurement of the part.
+
+use std::collections::BTreeMap;
 
 use catallax_numbers::{Rational, Refusal};
 use catallax_step::pmi as cx;
 use soliddraft_kernel_api::pmi::{
-    Anchor, At, DatumRef, Decimal, FitClass, GdtCharacteristic, MaterialCondition, PartNotes, Pmi, PmiItem, PmiKind,
-    SizeKind, SkippedPmi, StepPmi, SurfaceProcess, Tolerance, roughness,
+    Anchor, At, DatumRef, DatumTarget, Decimal, DimensioningStandard, FitClass, GdtCharacteristic, HoleHead,
+    HoleHeadKind, HoleHeadNominals, HoleNominals, HoleThread, MaterialCondition, PartNotes, Pmi, PmiForStep, PmiItem,
+    PmiKind, PositionControl, PositionFrame, PositionSegment, ProjectedZone, SizeKind, SkippedPmi, StepPmi,
+    SurfaceProcess, TargetArea, TargetKind, Tolerance, roughness,
 };
 use soliddraft_kernel_api::{BodyId, FaceId, KernelError, KernelResult};
 
@@ -40,6 +48,253 @@ fn number(value: &Rational) -> f64 {
         .to_decimal_exact()
         .and_then(|text| Decimal::parse(&text))
         .map_or_else(|| value.to_f64_nearest(), |decimal| decimal.value())
+}
+
+/// A length the app holds as a decimal, exactly.
+fn exact(value: &Decimal) -> KernelResult<Rational> {
+    Rational::parse(value.as_str()).map_err(|e| KernelError::InvalidInput(e.to_string()))
+}
+
+/// A file's exact length as the app holds one, or `None` when it has more digits than
+/// a decimal keeps.
+fn decimal(value: &Rational) -> Option<Decimal> {
+    value.to_decimal_exact().and_then(|text| Decimal::parse(&text))
+}
+
+fn vector(id: &str, value: [f64; 3]) -> KernelResult<[Rational; 3]> {
+    let [x, y, z] = value;
+    Ok([rational(id, x)?, rational(id, y)?, rational(id, z)?])
+}
+
+fn vector_back(value: &[Rational; 3]) -> [f64; 3] {
+    value.each_ref().map(number)
+}
+
+fn material(value: MaterialCondition) -> Option<cx::MaterialCondition> {
+    match value {
+        MaterialCondition::Regardless => None,
+        MaterialCondition::Maximum => Some(cx::MaterialCondition::Maximum),
+        MaterialCondition::Least => Some(cx::MaterialCondition::Least),
+    }
+}
+
+fn material_back(value: Option<cx::MaterialCondition>) -> MaterialCondition {
+    match value {
+        None => MaterialCondition::Regardless,
+        Some(cx::MaterialCondition::Maximum) => MaterialCondition::Maximum,
+        Some(cx::MaterialCondition::Least) => MaterialCondition::Least,
+    }
+}
+
+fn segment(value: &PositionSegment) -> KernelResult<cx::PositionSegment> {
+    Ok(cx::PositionSegment {
+        value_mm: exact(&value.value_mm)?,
+        diameter_zone: value.diameter_zone,
+        material: material(value.material),
+        datums: value
+            .datums
+            .iter()
+            .map(|datum| cx::DatumRef { letter: datum.letter.clone(), material: material(datum.material) })
+            .collect(),
+    })
+}
+
+fn segment_back(value: &cx::PositionSegment) -> Option<PositionSegment> {
+    Some(PositionSegment {
+        value_mm: decimal(&value.value_mm)?,
+        diameter_zone: value.diameter_zone,
+        material: material_back(value.material),
+        datums: value
+            .datums
+            .iter()
+            .map(|datum| DatumRef { letter: datum.letter.clone(), material: material_back(datum.material) })
+            .collect(),
+    })
+}
+
+/// A position control as a file holds it. A single segment with no projected zone and
+/// no datum at a material boundary is a plain position tolerance there.
+fn position<F: Clone>(id: &str, control: &PositionControl<F>) -> KernelResult<cx::ItemKind<F>> {
+    let frame = match &control.frame {
+        PositionFrame::Composite { upper, lower } => {
+            cx::PositionFrame::Composite { upper: segment(upper)?, lower: segment(lower)? }
+        }
+        PositionFrame::Single { segment: only, projected_zone } => {
+            let boundary = only.datums.iter().any(|datum| !datum.material.is_regardless());
+            if projected_zone.is_none() && !boundary {
+                return Ok(cx::ItemKind::Tolerance(cx::GeometricTolerance {
+                    characteristic: cx::Characteristic::Position,
+                    value: exact(&only.value_mm)?,
+                    diameter_zone: only.diameter_zone,
+                    material: material(only.material),
+                    datums: only.datums.iter().map(|datum| datum.letter.clone()).collect(),
+                    features: control.features.clone(),
+                }));
+            }
+            let projected_zone = match projected_zone {
+                Some(zone) => Some(cx::ProjectedZone {
+                    height_mm: exact(&zone.height_mm)?,
+                    direction: vector(id, zone.direction)?,
+                    entry_faces: zone.entry_faces.clone(),
+                }),
+                None => None,
+            };
+            cx::PositionFrame::Single { segment: segment(only)?, projected_zone }
+        }
+    };
+    Ok(cx::ItemKind::Position(cx::PositionControl { features: control.features.clone(), frame }))
+}
+
+fn position_back<F: Clone>(control: &cx::PositionControl<F>) -> Option<PmiKind<F>> {
+    let frame = match &control.frame {
+        cx::PositionFrame::Composite { upper, lower } => {
+            PositionFrame::Composite { upper: segment_back(upper)?, lower: segment_back(lower)? }
+        }
+        cx::PositionFrame::Single { segment: only, projected_zone } => PositionFrame::Single {
+            segment: segment_back(only)?,
+            projected_zone: match projected_zone {
+                Some(zone) => Some(ProjectedZone {
+                    height_mm: decimal(&zone.height_mm)?,
+                    direction: vector_back(&zone.direction),
+                    entry_faces: zone.entry_faces.clone(),
+                }),
+                None => None,
+            },
+        },
+    };
+    Some(PmiKind::PositionControl(PositionControl { features: control.features.clone(), frame }))
+}
+
+fn target<F: Clone>(id: &str, value: &DatumTarget<F>) -> KernelResult<cx::ItemKind<F>> {
+    let kind = match &value.kind {
+        TargetKind::Point => cx::TargetKind::Point,
+        TargetKind::Line { length_mm, direction } => {
+            cx::TargetKind::Line { length_mm: exact(length_mm)?, direction: vector(id, *direction)? }
+        }
+        TargetKind::Area { area: TargetArea::Circular { diameter_mm } } => {
+            cx::TargetKind::Area(cx::TargetArea::Circular { diameter_mm: exact(diameter_mm)? })
+        }
+        TargetKind::Area { area: TargetArea::Rectangular { length_mm, width_mm, direction } } => {
+            cx::TargetKind::Area(cx::TargetArea::Rectangular {
+                length_mm: exact(length_mm)?,
+                width_mm: exact(width_mm)?,
+                direction: vector(id, *direction)?,
+            })
+        }
+    };
+    Ok(cx::ItemKind::DatumTarget(cx::DatumTarget {
+        datum: value.datum.clone(),
+        number: value.number,
+        face: value.face.clone(),
+        point_mm: vector(id, value.point_mm)?,
+        kind,
+    }))
+}
+
+fn target_back<F: Clone>(value: &cx::DatumTarget<F>) -> Option<PmiKind<F>> {
+    let kind = match &value.kind {
+        cx::TargetKind::Point => TargetKind::Point,
+        cx::TargetKind::Line { length_mm, direction } => {
+            TargetKind::Line { length_mm: decimal(length_mm)?, direction: vector_back(direction) }
+        }
+        cx::TargetKind::Area(cx::TargetArea::Circular { diameter_mm }) => {
+            TargetKind::Area { area: TargetArea::Circular { diameter_mm: decimal(diameter_mm)? } }
+        }
+        cx::TargetKind::Area(cx::TargetArea::Rectangular { length_mm, width_mm, direction }) => TargetKind::Area {
+            area: TargetArea::Rectangular {
+                length_mm: decimal(length_mm)?,
+                width_mm: decimal(width_mm)?,
+                direction: vector_back(direction),
+            },
+        },
+    };
+    Some(PmiKind::DatumTarget(DatumTarget {
+        datum: value.datum.clone(),
+        number: value.number,
+        face: value.face.clone(),
+        point_mm: vector_back(&value.point_mm),
+        kind,
+    }))
+}
+
+/// A hole as a file holds it: its pilot diameter, with the head sizes and the drill
+/// depth the caller measured on the body. A hole with neither a head nor a depth is a
+/// plain diameter there.
+fn hole<F: Clone>(id: &str, item: &PmiKind<F>, measured: &HoleNominals) -> KernelResult<cx::ItemKind<F>> {
+    let PmiKind::Hole { pilot, head, tolerance, through, drill_depth, thread } = item else {
+        return Err(invalid(id, "the item is not a hole"));
+    };
+    let stated_head = match (head.as_ref().map(|head| head.kind), measured.head) {
+        (None, _) => None,
+        (Some(HoleHeadKind::Counterbore), Some(HoleHeadNominals::Counterbore { diameter_mm, depth_mm })) => {
+            Some(cx::HoleHead::Counterbore { diameter: rational(id, diameter_mm)?, depth: rational(id, depth_mm)? })
+        }
+        (Some(HoleHeadKind::Countersink), Some(HoleHeadNominals::Countersink { diameter_mm, included_angle_deg })) => {
+            Some(cx::HoleHead::Countersink {
+                diameter: rational(id, diameter_mm)?,
+                included_angle: rational(id, included_angle_deg)?,
+            })
+        }
+        (Some(_), _) => return Err(invalid(id, "the hole's head could not be measured on the body")),
+    };
+    let drill_depth = match (through, drill_depth, measured.drill_depth_mm) {
+        (true, _, _) => None,
+        (false, Some(stated), _) => Some(exact(stated)?),
+        (false, None, Some(depth)) => Some(rational(id, depth)?),
+        (false, None, None) => return Err(invalid(id, "the hole's depth could not be measured on the body")),
+    };
+    let thread_depth = match thread.as_ref().and_then(|thread| thread.depth.as_ref()) {
+        Some(depth) => Some(exact(depth)?),
+        None => None,
+    };
+    let compound = stated_head.is_some() || drill_depth.is_some() || thread_depth.is_some();
+    let mut features = vec![pilot.clone()];
+    features.extend(head.iter().map(|head| head.faces.clone()));
+    Ok(cx::ItemKind::Size(cx::Size {
+        kind: if compound {
+            cx::SizeKind::Hole(Box::new(cx::HoleSize { head: stated_head, drill_depth, thread_depth }))
+        } else {
+            cx::SizeKind::Diameter
+        },
+        features,
+        limits: limits(id, *tolerance)?,
+        through: *through,
+        thread: thread.as_ref().map(|thread| thread.designation.clone()),
+        nominal: None,
+    }))
+}
+
+/// A file's compound hole in the app's types. The head sizes the file states are left
+/// out, as every nominal is: the part measures its own. The depths stay, as stated.
+fn hole_back<F: Clone>(size: &cx::Size<F>, stated: &cx::HoleSize) -> Option<PmiKind<F>> {
+    let (pilot, head) = match (size.features.as_slice(), &stated.head) {
+        ([pilot], None) => (pilot, None),
+        ([pilot, faces], Some(head)) => {
+            let kind = match head {
+                cx::HoleHead::Counterbore { .. } => HoleHeadKind::Counterbore,
+                cx::HoleHead::Countersink { .. } => HoleHeadKind::Countersink,
+            };
+            (pilot, Some(HoleHead { kind, faces: faces.clone() }))
+        }
+        _ => return None,
+    };
+    let depth = |value: &Option<Rational>| match value {
+        Some(value) => decimal(value).map(Some),
+        None => Some(None),
+    };
+    let thread = match &size.thread {
+        Some(designation) => Some(HoleThread { designation: designation.clone(), depth: depth(&stated.thread_depth)? }),
+        None if stated.thread_depth.is_some() => return None,
+        None => None,
+    };
+    Some(PmiKind::Hole {
+        pilot: pilot.clone(),
+        head,
+        tolerance: limits_back(&size.limits)?,
+        through: size.through,
+        drill_depth: depth(&stated.drill_depth)?,
+        thread,
+    })
 }
 
 fn characteristic(value: GdtCharacteristic) -> cx::Characteristic {
@@ -147,8 +402,13 @@ fn location<F: Clone>(
 }
 
 /// The items a file holds for one of the app's: one, or three for a slot. Nominal
-/// values are left out: Catallax measures them.
-fn file_items<F: Clone>(item: &PmiItem<F>) -> KernelResult<Vec<cx::Item<F>>> {
+/// values are left out: Catallax measures them. With `holes`, a hole is written with
+/// what the caller measured for it; without, it is its pilot diameter alone, which is
+/// all a measurement of nominals asks of it.
+fn file_items<F: Clone>(
+    item: &PmiItem<F>,
+    holes: Option<&BTreeMap<String, HoleNominals>>,
+) -> KernelResult<Vec<cx::Item<F>>> {
     let id = item.id.as_str();
     let one = |kind| Ok(vec![cx::Item { id: id.to_owned(), kind }]);
     match &item.kind {
@@ -166,16 +426,21 @@ fn file_items<F: Clone>(item: &PmiItem<F>) -> KernelResult<Vec<cx::Item<F>>> {
             thread: thread.clone(),
             nominal: None,
         })),
-        // The scalar nominals API gives the pilot diameter, just as for any size.
-        // on_model rejects native hole requirements before converting for STEP.
-        PmiKind::Hole { pilot, .. } => one(cx::ItemKind::Size(cx::Size {
-            kind: cx::SizeKind::Diameter,
-            features: vec![pilot.clone()],
-            limits: None,
-            through: false,
-            thread: None,
-            nominal: None,
-        })),
+        PmiKind::Hole { pilot, .. } => match holes {
+            None => one(cx::ItemKind::Size(cx::Size {
+                kind: cx::SizeKind::Diameter,
+                features: vec![pilot.clone()],
+                limits: None,
+                through: false,
+                thread: None,
+                nominal: None,
+            })),
+            Some(holes) => {
+                let measured =
+                    holes.get(id).ok_or_else(|| invalid(id, "the hole could not be measured on the body"))?;
+                one(hole(id, &item.kind, measured)?)
+            }
+        },
         PmiKind::Location { from, to, tolerance, .. } => one(location(id, from, to, *tolerance)?),
         PmiKind::Slot { flats, ends, tolerance } => {
             let end = |feature: &Vec<F>, at| Anchor { feature: feature.clone(), at };
@@ -201,11 +466,33 @@ fn file_items<F: Clone>(item: &PmiItem<F>) -> KernelResult<Vec<cx::Item<F>>> {
                 },
             ])
         }
-        PmiKind::Width { .. } | PmiKind::Chamfer { .. } | PmiKind::EdgeBreak { .. } | PmiKind::BasicAngle { .. } => {
-            Err(invalid(id, &format!("{} PMI is not supported by this STEP kernel", item.kind_label())))
+        PmiKind::Width { flats, tolerance } => {
+            one(cx::ItemKind::Width { flats: flats.clone(), limits: limits(id, *tolerance)?, nominal: None })
         }
-        PmiKind::DatumTarget(_) | PmiKind::PositionControl(_) | PmiKind::Knurl { .. } | PmiKind::FaceNote { .. } => {
-            Err(invalid(id, &format!("{} PMI is not supported by this STEP kernel", item.kind_label())))
+        // The first side is the reference side: the setback is measured along it.
+        PmiKind::Chamfer { bevel, sides } => {
+            one(cx::ItemKind::Chamfer { bevel: bevel.clone(), sides: sides.clone(), nominal: None })
+        }
+        PmiKind::EdgeBreak { bevel, sides, min_mm, max_mm } => one(cx::ItemKind::EdgeBreak {
+            bevel: bevel.clone(),
+            sides: sides.clone(),
+            min_mm: exact(min_mm)?,
+            max_mm: exact(max_mm)?,
+            nominal: None,
+        }),
+        PmiKind::BasicAngle { planes } => one(cx::ItemKind::BasicAngle { planes: planes.clone(), nominal: None }),
+        PmiKind::DatumTarget(value) => one(target(id, value)?),
+        PmiKind::PositionControl(control) => {
+            if control.frame.segments().any(|segment| segment.datums.iter().any(|d| d.letter.contains('-'))) {
+                return Err(KernelError::Unsupported("a position frame on a common datum".into()));
+            }
+            one(position(id, control)?)
+        }
+        PmiKind::Knurl { designation, face } => {
+            one(cx::ItemKind::Knurl { designation: designation.clone(), feature: vec![face.clone()] })
+        }
+        PmiKind::FaceNote { text, face } => {
+            one(cx::ItemKind::FaceNote { text: text.clone(), feature: vec![face.clone()] })
         }
         PmiKind::Gdt { characteristic: which, tolerance, diameter, material, datums, features } => {
             if datums.iter().any(|datum| !datum.material.is_regardless() || datum.letter.contains('-')) {
@@ -215,11 +502,7 @@ fn file_items<F: Clone>(item: &PmiItem<F>) -> KernelResult<Vec<cx::Item<F>>> {
                 characteristic: characteristic(*which),
                 value: rational(id, *tolerance)?,
                 diameter_zone: *diameter,
-                material: match material {
-                    MaterialCondition::Regardless => None,
-                    MaterialCondition::Maximum => Some(cx::MaterialCondition::Maximum),
-                    MaterialCondition::Least => Some(cx::MaterialCondition::Least),
-                },
+                material: self::material(*material),
                 datums: datums.iter().map(|datum| datum.letter.clone()).collect(),
                 features: features.clone(),
             }))
@@ -246,20 +529,26 @@ fn file_items<F: Clone>(item: &PmiItem<F>) -> KernelResult<Vec<cx::Item<F>>> {
 
 /// The app's information as a file holds it, and how many file items each of the
 /// app's became.
-fn to_catallax<F: Clone>(pmi: &Pmi<F>) -> KernelResult<(cx::Pmi<F>, Vec<usize>)> {
+fn to_catallax<F: Clone>(
+    pmi: &Pmi<F>,
+    holes: Option<&BTreeMap<String, HoleNominals>>,
+) -> KernelResult<(cx::Pmi<F>, Vec<usize>)> {
     let mut items = Vec::with_capacity(pmi.items.len());
     let mut counts = Vec::with_capacity(pmi.items.len());
     for item in &pmi.items {
-        let held = file_items(item)?;
+        let held = file_items(item, holes)?;
         counts.push(held.len());
         items.extend(held);
     }
     let part = cx::PartNotes {
+        standard: pmi.part.standard.map(|standard| match standard {
+            DimensioningStandard::AsmeY14_5_2018 => cx::DimensioningStandard::AsmeY14_5_2018,
+        }),
         general_tolerance: pmi.part.general_tolerance.clone(),
         material: pmi.part.material.clone(),
         notes: pmi.part.notes.clone(),
     };
-    Ok((cx::Pmi { items, part }, counts))
+    Ok((cx::Pmi { items, part, views: Vec::new() }, counts))
 }
 
 /// One of a file's items in the app's types, or `None` when a value of it has no form
@@ -271,9 +560,9 @@ fn app_item<F: Clone>(item: &cx::Item<F>) -> Option<PmiItem<F>> {
             size: match &size.kind {
                 cx::SizeKind::Diameter => SizeKind::Diameter,
                 cx::SizeKind::Radius => SizeKind::Radius,
-                // The app does not yet import a compound STEP hole callout. Report it
-                // as unread rather than turning it into a diameter and losing its requirements.
-                cx::SizeKind::Hole(_) => return None,
+                cx::SizeKind::Hole(stated) => {
+                    return Some(PmiItem { id: item.id.clone(), kind: hole_back(size, stated)? });
+                }
             },
             features: size.features.clone(),
             tolerance: limits_back(&size.limits)?,
@@ -291,11 +580,7 @@ fn app_item<F: Clone>(item: &cx::Item<F>) -> Option<PmiItem<F>> {
             characteristic: characteristic_back(tolerance.characteristic),
             tolerance: number(&tolerance.value),
             diameter: tolerance.diameter_zone,
-            material: match tolerance.material {
-                None => MaterialCondition::Regardless,
-                Some(cx::MaterialCondition::Maximum) => MaterialCondition::Maximum,
-                Some(cx::MaterialCondition::Least) => MaterialCondition::Least,
-            },
+            material: material_back(tolerance.material),
             datums: tolerance.datums.iter().map(|letter| DatumRef::new(letter)).collect(),
             features: tolerance.features.clone(),
         },
@@ -312,12 +597,31 @@ fn app_item<F: Clone>(item: &cx::Item<F>) -> Option<PmiItem<F>> {
             all_around: false,
             feature: texture.feature.clone(),
         },
-        // The app writes none of these to STEP yet and does not import them: they are
-        // reported as unread, as a compound hole callout is.
-        cx::ItemKind::Width { .. }
-        | cx::ItemKind::Chamfer { .. }
-        | cx::ItemKind::EdgeBreak { .. }
-        | cx::ItemKind::BasicAngle { .. } => return None,
+        // The value a file states for one of these is not kept: the part measures its
+        // own, on the faces the item names. An edge break's bounds are requirements,
+        // not measurements, and stay as the file states them.
+        cx::ItemKind::Width { flats, limits, .. } => {
+            PmiKind::Width { flats: flats.clone(), tolerance: limits_back(limits)? }
+        }
+        cx::ItemKind::Chamfer { bevel, sides, .. } => PmiKind::Chamfer { bevel: bevel.clone(), sides: sides.clone() },
+        cx::ItemKind::EdgeBreak { bevel, sides, min_mm, max_mm, .. } => PmiKind::EdgeBreak {
+            bevel: bevel.clone(),
+            sides: sides.clone(),
+            min_mm: decimal(min_mm)?,
+            max_mm: decimal(max_mm)?,
+        },
+        cx::ItemKind::BasicAngle { planes, .. } => PmiKind::BasicAngle { planes: planes.clone() },
+        cx::ItemKind::DatumTarget(value) => target_back(value)?,
+        cx::ItemKind::Position(control) => position_back(control)?,
+        // The app attaches a note or a knurl to one face.
+        cx::ItemKind::FaceNote { text, feature } => match feature.as_slice() {
+            [face] => PmiKind::FaceNote { text: text.clone(), face: face.clone() },
+            _ => return None,
+        },
+        cx::ItemKind::Knurl { designation, feature } => match feature.as_slice() {
+            [face] => PmiKind::Knurl { designation: designation.clone(), face: face.clone() },
+            _ => return None,
+        },
     };
     Some(PmiItem { id: item.id.clone(), kind })
 }
@@ -377,6 +681,9 @@ fn from_catallax<F: Clone + PartialEq>(pmi: &cx::Pmi<F>) -> (Pmi<F>, Vec<String>
         }
     }
     let part = PartNotes {
+        standard: pmi.part.standard.map(|standard| match standard {
+            cx::DimensioningStandard::AsmeY14_5_2018 => DimensioningStandard::AsmeY14_5_2018,
+        }),
         general_tolerance: pmi.part.general_tolerance.clone(),
         material: pmi.part.material.clone(),
         notes: pmi.part.notes.clone(),
@@ -403,27 +710,27 @@ fn held(
     solid: &Solid,
     body: BodyId,
     pmi: &Pmi<FaceId>,
+    holes: Option<&BTreeMap<String, HoleNominals>>,
 ) -> KernelResult<(cx::Pmi<catallax_topology::FaceId>, Vec<usize>)> {
     let named = pmi.try_map(|_, face| solid.cat_face(*face, body))?;
-    to_catallax(&named)
+    to_catallax(&named, holes)
 }
 
-/// The app's information on the faces of this solid's model.
+/// The app's information for a file, on the faces of this solid's model.
 pub(super) fn on_model(
     solid: &Solid,
     body: BodyId,
-    pmi: &Pmi<FaceId>,
+    pmi: &PmiForStep,
 ) -> KernelResult<cx::Pmi<catallax_topology::FaceId>> {
-    if let Some(item) = pmi.items.iter().find(|item| matches!(item.kind, PmiKind::Hole { .. })) {
-        return Err(invalid(&item.id, "compound hole and depth PMI is not supported in STEP export"));
-    }
-    held(solid, body, pmi).map(|(pmi, _)| pmi)
+    held(solid, body, &pmi.pmi, Some(&pmi.holes)).map(|(pmi, _)| pmi)
 }
 
-/// The values of every item, measured on the solid: one for a size or a distance; the
-/// length, the width and the end radius for a slot; none for anything else.
+/// The values of every item, measured on the solid: one for a size, a distance, a
+/// width, a chamfer's reference setback, an edge break's larger setback or a basic
+/// angle in degrees; the length, the width and the end radius for a slot; none for
+/// anything else.
 pub(super) fn nominals(solid: &Solid, body: BodyId, pmi: &Pmi<FaceId>) -> KernelResult<Vec<Vec<f64>>> {
-    let (pmi, counts) = held(solid, body, pmi)?;
+    let (pmi, counts) = held(solid, body, pmi, None)?;
     pmi.validate().map_err(|e| error("pmi_nominals", e))?;
     let built = solid.app.checkpoint.built();
     let answer =
@@ -471,7 +778,7 @@ mod tests {
     #[test]
     fn a_slot_is_three_dimensions_in_a_file_and_one_item_again_when_read() {
         let pmi = Pmi { items: vec![slot_item()], part: PartNotes::default() };
-        let (held, counts) = to_catallax(&pmi).unwrap();
+        let (held, counts) = to_catallax(&pmi, None).unwrap();
         assert_eq!(counts, [3]);
         let names: Vec<&str> = held.items.iter().map(|item| item.id.as_str()).collect();
         assert_eq!(names, ["Slot/length", "Slot/width", "Slot/end radius"]);
@@ -483,12 +790,155 @@ mod tests {
     #[test]
     fn dimensions_that_only_share_a_name_stay_apart() {
         let pmi = Pmi { items: vec![slot_item()], part: PartNotes::default() };
-        let (mut held, _) = to_catallax(&pmi).unwrap();
+        let (mut held, _) = to_catallax(&pmi, None).unwrap();
         // A width under another tolerance is not this slot's.
         if let cx::ItemKind::Location(width) = &mut held.items[1].kind {
             width.limits = None;
         }
         let (read, _) = from_catallax(&held);
         assert_eq!(read.items.len(), 3);
+    }
+
+    fn text(value: &str) -> Decimal {
+        Decimal::parse(value).unwrap()
+    }
+
+    fn segment(value: &str, material: MaterialCondition, letters: &[&str]) -> PositionSegment {
+        PositionSegment {
+            value_mm: text(value),
+            diameter_zone: true,
+            material,
+            datums: letters.iter().map(|letter| DatumRef::new(letter)).collect(),
+        }
+    }
+
+    fn named(kinds: Vec<PmiKind<u32>>, part: PartNotes) -> Pmi<u32> {
+        let items = kinds.into_iter().enumerate().map(|(i, kind)| PmiItem { id: format!("Item {i}"), kind }).collect();
+        Pmi { items, part }
+    }
+
+    #[test]
+    fn the_newer_kinds_are_one_file_item_each_and_read_back_the_same() {
+        let kinds = vec![
+            PmiKind::Width { flats: [vec![1], vec![2]], tolerance: Tolerance::Symmetric { value: 0.1 } },
+            PmiKind::Chamfer { bevel: vec![3], sides: [vec![1], vec![4]] },
+            PmiKind::EdgeBreak { bevel: vec![3], sides: [vec![1], vec![4]], min_mm: text("0.5"), max_mm: text("4.5") },
+            PmiKind::BasicAngle { planes: [vec![1], vec![3]] },
+            PmiKind::DatumTarget(DatumTarget {
+                datum: "A".into(),
+                number: 2,
+                face: 1,
+                point_mm: [60.0, 8.0, 10.0],
+                kind: TargetKind::Area {
+                    area: TargetArea::Rectangular {
+                        length_mm: text("4"),
+                        width_mm: text("2"),
+                        direction: [1.0, 0.0, 0.0],
+                    },
+                },
+            }),
+            PmiKind::PositionControl(PositionControl {
+                features: vec![vec![5], vec![6]],
+                frame: PositionFrame::Composite {
+                    upper: segment("0.1", MaterialCondition::Maximum, &["A", "B", "C"]),
+                    lower: segment("0.04", MaterialCondition::Least, &["A", "B"]),
+                },
+            }),
+            PmiKind::PositionControl(PositionControl {
+                features: vec![vec![6]],
+                frame: PositionFrame::Single {
+                    segment: segment("0.15", MaterialCondition::Regardless, &["A"]),
+                    projected_zone: Some(ProjectedZone {
+                        height_mm: text("8"),
+                        direction: [0.0, 0.0, 1.0],
+                        entry_faces: vec![1],
+                    }),
+                },
+            }),
+            PmiKind::Knurl { designation: "RGE 0.8 DIN 82".into(), face: 5 },
+            PmiKind::FaceNote { text: "Mask this face".into(), face: 7 },
+        ];
+        let notes = PartNotes { standard: Some(DimensioningStandard::AsmeY14_5_2018), ..PartNotes::default() };
+        let pmi = named(kinds, notes);
+        let (held, counts) = to_catallax(&pmi, None).unwrap();
+        assert_eq!(counts, [1; 9]);
+        assert_eq!(held.part.standard, Some(cx::DimensioningStandard::AsmeY14_5_2018));
+        // The chamfer's reference side stays first, and the composite stays one item.
+        assert!(matches!(&held.items[1].kind, cx::ItemKind::Chamfer { sides: [first, _], .. } if first == &vec![1]));
+        assert!(matches!(
+            &held.items[5].kind,
+            cx::ItemKind::Position(cx::PositionControl { frame: cx::PositionFrame::Composite { .. }, .. })
+        ));
+        let (read, lost) = from_catallax(&held);
+        assert!(lost.is_empty(), "{lost:?}");
+        assert_eq!(read, pmi);
+    }
+
+    #[test]
+    fn a_plain_single_position_is_a_position_tolerance_in_a_file() {
+        let control = PositionControl {
+            features: vec![vec![5]],
+            frame: PositionFrame::Single {
+                segment: segment("0.2", MaterialCondition::Maximum, &["A", "B"]),
+                projected_zone: None,
+            },
+        };
+        let (held, _) =
+            to_catallax(&named(vec![PmiKind::PositionControl(control)], PartNotes::default()), None).unwrap();
+        let cx::ItemKind::Tolerance(tolerance) = &held.items[0].kind else { panic!("a position tolerance") };
+        assert_eq!(tolerance.characteristic, cx::Characteristic::Position);
+        assert_eq!((tolerance.diameter_zone, tolerance.material), (true, Some(cx::MaterialCondition::Maximum)));
+        assert_eq!(tolerance.datums, ["A", "B"]);
+        // A datum at a material boundary keeps the frame a position control.
+        let mut bounded = segment("0.2", MaterialCondition::Regardless, &["A", "B"]);
+        bounded.datums[1].material = MaterialCondition::Maximum;
+        let control = PositionControl {
+            features: vec![vec![5]],
+            frame: PositionFrame::Single { segment: bounded, projected_zone: None },
+        };
+        let pmi = named(vec![PmiKind::PositionControl(control)], PartNotes::default());
+        let (held, _) = to_catallax(&pmi, None).unwrap();
+        assert!(matches!(&held.items[0].kind, cx::ItemKind::Position(_)));
+        assert_eq!(from_catallax(&held).0, pmi);
+    }
+
+    #[test]
+    fn a_hole_states_what_the_part_measured_and_keeps_its_depths_when_read() {
+        let hole = |drill_depth: Option<Decimal>| PmiKind::Hole {
+            pilot: vec![1],
+            head: Some(HoleHead { kind: HoleHeadKind::Counterbore, faces: vec![2] }),
+            tolerance: Tolerance::Deviation { upper: 0.1, lower: 0.0 },
+            through: false,
+            drill_depth,
+            thread: Some(HoleThread { designation: "M5x0.8-6H".into(), depth: Some(text("4.5")) }),
+        };
+        let pmi = named(vec![hole(None)], PartNotes::default());
+        // A measurement of nominals asks only for the pilot diameter.
+        let (plain, _) = to_catallax(&pmi, None).unwrap();
+        assert!(matches!(&plain.items[0].kind, cx::ItemKind::Size(cx::Size { kind: cx::SizeKind::Diameter, .. })));
+        // A file states the head and the depth, so a hole nobody measured is refused.
+        assert!(to_catallax(&pmi, Some(&BTreeMap::new())).is_err());
+        let measured = HoleNominals {
+            pilot_diameter_mm: 4.0,
+            head: Some(HoleHeadNominals::Counterbore { diameter_mm: 10.0, depth_mm: 3.0 }),
+            drill_depth_mm: Some(7.0),
+        };
+        let holes = BTreeMap::from([("Item 0".to_owned(), measured)]);
+        let (held, counts) = to_catallax(&pmi, Some(&holes)).unwrap();
+        assert_eq!(counts, [1]);
+        let cx::ItemKind::Size(size) = &held.items[0].kind else { panic!("a size") };
+        let cx::SizeKind::Hole(stated) = &size.kind else { panic!("a hole") };
+        assert_eq!(size.features, [vec![1], vec![2]]);
+        assert_eq!(size.thread.as_deref(), Some("M5x0.8-6H"));
+        assert_eq!(
+            stated.head,
+            Some(cx::HoleHead::Counterbore { diameter: Rational::from_i64(10), depth: Rational::from_i64(3) })
+        );
+        assert_eq!(stated.drill_depth, Some(Rational::from_i64(7)));
+        assert_eq!(stated.thread_depth, Some(Rational::parse("4.5").unwrap()));
+        // Read again, the depth the file states is the hole's stated depth.
+        let (read, lost) = from_catallax(&held);
+        assert!(lost.is_empty(), "{lost:?}");
+        assert_eq!(read.items[0].kind, hole(Some(text("7"))));
     }
 }

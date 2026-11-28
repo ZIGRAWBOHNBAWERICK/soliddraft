@@ -1,0 +1,26 @@
+{
+ "datums": {},
+ "dimensions": [
+  {
+   "faces": [
+    {
+     "centroid": [
+      20,
+      10,
+      9.111
+     ],
+     "surface": "other"
+    }
+   ],
+   "type": "Size_Diameter",
+   "value": 4
+  }
+ ],
+ "notes": {},
+ "targets": [],
+ "tolerances": [],
+ "not_read": [
+  "The pilot wall: for a hole with a head OpenCASCADE lists the head's face, here the cone, since the file relates the pilot to its head under a name of Catallax's that a general reader does not know",
+  "The head's diameter and included angle, and THRU: properties that OpenCASCADE has no reader for"
+ ]
+}

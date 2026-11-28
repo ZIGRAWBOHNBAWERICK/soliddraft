@@ -26,6 +26,7 @@
 
 mod face_tolerance;
 pub mod inspection;
+pub mod pdf3d;
 pub mod stack;
 mod status;
 mod status_input;

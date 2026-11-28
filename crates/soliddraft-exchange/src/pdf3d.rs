@@ -1,4 +1,5 @@
-//! Interactive PDF 1.7 for one static indexed triangle mesh and named perspective cameras.
+//! Interactive PDF 1.7 for one static indexed triangle mesh, named cameras and callouts
+//! that each view shows or hides.
 //!
 //! The in-tree U3D encoder implements the uncompressed static CLOD subset of
 //! [ECMA-363, 3rd edition](https://ecma-international.org/publications-and-standards/standards/ecma-363/).
@@ -7,7 +8,13 @@
 //! Activate the model in a 3D-capable reader such as Adobe Acrobat Reader; ordinary PDF readers
 //! show the inactive appearance. This module does not encode textures, animation, exact surfaces,
 //! or semantic PMI. It does not extract geometry or choose engineering values.
+//!
+//! A callout is line work beside the model: a node of its own in the 3D artwork, named, which
+//! each view's node array (§13.6.4.5) shows or hides. [`lettering`] draws a callout's text,
+//! frame and leader for a view. A view is a perspective camera, or a parallel one that
+//! shows a stated height of model space across the lesser side of the annotation.
 
+pub mod lettering;
 mod u3d;
 
 use std::collections::HashSet;
@@ -23,9 +30,27 @@ pub struct Scene<'a> {
     pub triangles: &'a [[u32; 3]],
     /// Saved cameras in menu order; the first is the default. At least one is required.
     pub views: &'a [View<'a>],
+    /// Line work beside the model, each shown by the views it names.
+    pub callouts: &'a [Callout<'a>],
 }
 
-/// A named perspective camera framing the mesh.
+/// Line work beside the model: a callout's leader, frame and lettering.
+#[derive(Debug)]
+pub struct Callout<'a> {
+    /// A unique, non-blank name: the callout's node in the reader's model tree.
+    pub name: &'a str,
+    /// Polylines in millimetres. The first point of the first one is where the leader
+    /// ends on the model.
+    pub strokes: &'a [Vec<[f32; 3]>],
+    /// The normal of the plane the lettering lies in.
+    pub facing: [f32; 3],
+    /// The width a stroke is drawn at, in millimetres.
+    pub width_mm: f32,
+    /// The views that show it, by index into [`Scene::views`]. Every other view hides it.
+    pub views: &'a [usize],
+}
+
+/// A named camera framing the mesh.
 #[derive(Debug)]
 pub struct View<'a> {
     /// A unique, non-blank display name.
@@ -38,6 +63,9 @@ pub struct View<'a> {
     pub up: [f32; 3],
     /// Perspective field of view in degrees, strictly between 0 and 180.
     pub fov_degrees: f32,
+    /// For a parallel view, the height of model space it shows, in millimetres, more than
+    /// zero. `None` for a perspective view.
+    pub parallel_height_mm: Option<f32>,
 }
 
 /// A scene outside the supported 3D PDF subset.
@@ -53,6 +81,9 @@ pub enum Error {
     NoViews,
     /// View at this zero-based index has an invalid name or camera.
     InvalidView(usize),
+    /// Callout at this zero-based index has an invalid or duplicate name, no stroke to
+    /// draw, no width, or names a view the scene does not have.
+    InvalidCallout(usize),
     /// The scene exceeds a U3D block or PDF file limit.
     TooLarge,
 }
@@ -65,6 +96,9 @@ impl fmt::Display for Error {
             Self::InvalidTriangle(i) => write!(f, "3D PDF triangle {i} has an invalid index or zero area"),
             Self::NoViews => f.write_str("3D PDF requires at least one named view"),
             Self::InvalidView(i) => write!(f, "3D PDF view {i} has an invalid or duplicate name or an invalid camera"),
+            Self::InvalidCallout(i) => {
+                write!(f, "3D PDF callout {i} has an invalid or duplicate name, nothing to draw or an unknown view")
+            }
             Self::TooLarge => f.write_str("3D PDF scene exceeds the supported file size"),
         }
     }
@@ -77,6 +111,21 @@ impl std::error::Error for Error {}
 pub fn encode(scene: &Scene<'_>) -> Result<Vec<u8>, Error> {
     if scene.views.is_empty() {
         return Err(Error::NoViews);
+    }
+    // A callout's name is its node's: unique, also against the model's own node, and
+    // short enough for a U3D string.
+    let mut nodes = HashSet::with_capacity(scene.callouts.len() + 1);
+    nodes.insert("SolidDraft model");
+    for (i, callout) in scene.callouts.iter().enumerate() {
+        let name = callout.name;
+        if name.trim().is_empty()
+            || name.len() > 200
+            || name.chars().any(char::is_control)
+            || !nodes.insert(name)
+            || callout.views.iter().any(|view| *view >= scene.views.len())
+        {
+            return Err(Error::InvalidCallout(i));
+        }
     }
     let mesh_size = u3d::base_mesh_size(scene)?;
     let mut pdf = Pdf { bytes: Vec::with_capacity(mesh_size.saturating_add(2048)), offsets: [0; 7] };
@@ -97,7 +146,7 @@ pub fn encode(scene: &Scene<'_>) -> Result<Vec<u8>, Error> {
             return Err(Error::InvalidView(i));
         }
         let (matrix, orbit) = camera(view).ok_or(Error::InvalidView(i))?;
-        write_view(&mut pdf.bytes, view, matrix, orbit);
+        write_view(&mut pdf.bytes, view, matrix, orbit, i, scene.callouts);
     }
     pdf.bytes.extend_from_slice(b"] >>\nstream\n");
     let start = pdf.bytes.len();
@@ -124,26 +173,56 @@ pub fn encode(scene: &Scene<'_>) -> Result<Vec<u8>, Error> {
     pdf.finish()
 }
 
-fn write_view(out: &mut Vec<u8>, view: &View<'_>, matrix: [f64; 12], orbit: f64) {
-    out.extend_from_slice(b"<< /Type /3DView /XN <FEFF");
-    for unit in view.name.encode_utf16() {
+/// A PDF text string: UTF-16BE with its byte order mark, in hexadecimal.
+fn text_string(out: &mut Vec<u8>, text: &str) {
+    out.extend_from_slice(b"<FEFF");
+    for unit in text.encode_utf16() {
         write!(out, "{unit:04X}").unwrap();
     }
-    out.extend_from_slice(b"> /MS /M /C2W [");
+    out.push(b'>');
+}
+
+fn write_view(
+    out: &mut Vec<u8>,
+    view: &View<'_>,
+    matrix: [f64; 12],
+    orbit: f64,
+    index: usize,
+    callouts: &[Callout<'_>],
+) {
+    out.extend_from_slice(b"<< /Type /3DView /XN ");
+    text_string(out, view.name);
+    out.extend_from_slice(b" /MS /M /C2W [");
     for number in matrix {
         write!(out, " {number}").unwrap();
     }
-    writeln!(
-        out,
-        " ] /CO {orbit} /P << /Type /3DProjection /Subtype /P /N 0.01 /FOV {} >> \
-         /LS << /Type /3DLightingScheme /Subtype /CAD >> >>",
-        view.fov_degrees,
-    )
-    .unwrap();
+    write!(out, " ] /CO {orbit} /P << /Type /3DProjection ").unwrap();
+    match view.parallel_height_mm {
+        // One unit of camera space is scaled to 1/height of the annotation's lesser
+        // side (ISO 32000-1 table 302), so that height of the model fills it.
+        Some(height) => write!(out, "/Subtype /O /OB /Min /OS {}", 1.0 / f64::from(height)).unwrap(),
+        None => write!(out, "/Subtype /P /N 0.01 /FOV {}", view.fov_degrees).unwrap(),
+    }
+    out.extend_from_slice(b" >> /LS << /Type /3DLightingScheme /Subtype /CAD >>");
+    // Every callout is named in every view, shown or hidden, so a view does not depend
+    // on the one seen before it.
+    if !callouts.is_empty() {
+        out.extend_from_slice(b" /NR false /NA [");
+        for callout in callouts {
+            out.extend_from_slice(b"\n<< /Type /3DNode /N ");
+            text_string(out, callout.name);
+            writeln!(out, " /V {} >>", callout.views.contains(&index)).unwrap();
+        }
+        out.push(b']');
+    }
+    out.extend_from_slice(b" >>\n");
 }
 
 fn camera(view: &View<'_>) -> Option<([f64; 12], f64)> {
     if !(0.0 < view.fov_degrees && view.fov_degrees < 180.0) {
+        return None;
+    }
+    if view.parallel_height_mm.is_some_and(|height| !(height.is_finite() && height > 0.0)) {
         return None;
     }
     let eye = view.eye_mm.map(f64::from);
@@ -218,13 +297,14 @@ mod tests {
         target_mm: [0.0, 0.0, 0.0],
         up: [0.0, 1.0, 0.0],
         fov_degrees: 35.0,
+        parallel_height_mm: None,
     };
 
     #[test]
     fn refuses_out_of_range_and_degenerate_triangles() {
         for triangles in [[[0, 1, 3]], [[0, 1, 1]]] {
             assert_eq!(
-                encode(&Scene { positions_mm: &TRIANGLE, triangles: &triangles, views: &[VIEW] }),
+                encode(&Scene { positions_mm: &TRIANGLE, triangles: &triangles, views: &[VIEW], callouts: &[] }),
                 Err(Error::InvalidTriangle(0)),
             );
         }
@@ -236,8 +316,105 @@ mod tests {
             positions_mm: &TRIANGLE,
             triangles: &[[0, 1, 2]],
             views: &[VIEW, View { name: "Parallel", up: [0.0, 0.0, 1.0], ..VIEW }],
+            callouts: &[],
         };
         assert_eq!(encode(&scene), Err(Error::InvalidView(1)));
         assert_eq!(encode(&Scene { views: &[VIEW, VIEW], ..scene }), Err(Error::InvalidView(1)));
+    }
+
+    fn u32_at(bytes: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+
+    /// The names of the model nodes of a U3D stream, in file order.
+    fn nodes(u3d: &[u8]) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut at = 0;
+        while at + 12 <= u3d.len() {
+            let (kind, size) = (u32_at(u3d, at), u32_at(u3d, at + 4) as usize);
+            if kind == 0xFFFF_FF14 {
+                // A modifier chain: its blocks follow its own name, attributes and count.
+                let name = u16::from_le_bytes(u3d[at + 12..at + 14].try_into().unwrap()) as usize;
+                let inner = at + 12 + (2 + name + 8).next_multiple_of(4) + 4;
+                if u32_at(u3d, inner) == 0xFFFF_FF22 {
+                    let length = u16::from_le_bytes(u3d[inner + 12..inner + 14].try_into().unwrap()) as usize;
+                    found.push(String::from_utf8(u3d[inner + 14..inner + 14 + length].to_vec()).unwrap());
+                }
+            }
+            at += 12 + size.next_multiple_of(4);
+        }
+        found
+    }
+
+    #[test]
+    fn callouts_are_nodes_that_each_view_shows_or_hides() {
+        let strokes = vec![vec![[0.0, 0.0, 0.0], [0.0, 0.0, 2.0], [1.0, 0.0, 2.0]]];
+        let callout = |name: &'static str, views: &'static [usize]| Callout {
+            name,
+            strokes: &strokes,
+            facing: [0.0, -1.0, 0.0],
+            width_mm: 0.1,
+            views,
+        };
+        let side = View { name: "Side \u{d8}", parallel_height_mm: Some(8.0), ..VIEW };
+        let scene = Scene {
+            positions_mm: &TRIANGLE,
+            triangles: &[[0, 1, 2]],
+            views: &[VIEW, side],
+            callouts: &[callout("Bore fit (Top)", &[0]), callout("Bore fit (Side)", &[1])],
+        };
+        let pdf = encode(&scene).unwrap();
+        let text = String::from_utf8_lossy(&pdf);
+        // Each view names both callouts: its own shown, the other's hidden.
+        let hex = |name: &str| name.encode_utf16().map(|unit| format!("{unit:04X}")).collect::<String>();
+        let node = |name: &str, shown: bool| format!("<< /Type /3DNode /N <FEFF{}> /V {shown} >>", hex(name));
+        let views: Vec<&str> = text.split("<< /Type /3DView").skip(1).collect();
+        assert_eq!(views.len(), 2);
+        assert!(views[0].contains(&node("Bore fit (Top)", true)) && views[0].contains(&node("Bore fit (Side)", false)));
+        assert!(views[1].contains(&node("Bore fit (Top)", false)) && views[1].contains(&node("Bore fit (Side)", true)));
+        // A perspective view keeps its field of view; a parallel one fills the lesser
+        // side of the annotation with its 8 mm.
+        assert!(views[0].contains("/Subtype /P /N 0.01 /FOV 35"));
+        assert!(views[1].contains("/Subtype /O /OB /Min /OS 0.125"), "{}", views[1]);
+        assert!(views[1].contains(&format!("/XN <FEFF{}>", hex("Side \u{d8}"))));
+
+        // The artwork has the part's node and one node for each callout.
+        // The header's binary marker is not text, so the stream is found in the bytes.
+        let start = pdf.windows(7).position(|window| window == b"stream\n").unwrap() + 7;
+        let length: usize = text.split("6 0 obj\n").nth(1).unwrap().lines().next().unwrap().parse().unwrap();
+        let u3d = &pdf[start..start + length];
+        assert_eq!(nodes(u3d), ["SolidDraft model", "Bore fit (Top)", "Bore fit (Side)"]);
+
+        // Without callouts the file is the part alone, with no node array.
+        let bare = encode(&Scene { callouts: &[], ..scene }).unwrap();
+        assert!(!String::from_utf8_lossy(&bare).contains("/NA"));
+        assert!(bare.len() < pdf.len());
+    }
+
+    #[test]
+    fn refuses_callouts_it_cannot_draw_or_place() {
+        let strokes = vec![vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]];
+        let good = Callout { name: "Fit", strokes: &strokes, facing: [0.0, 0.0, 1.0], width_mm: 0.1, views: &[0] };
+        let scene = |callouts: &[Callout<'_>]| {
+            encode(&Scene { positions_mm: &TRIANGLE, triangles: &[[0, 1, 2]], views: &[VIEW], callouts })
+        };
+        assert!(scene(&[Callout { ..good }]).is_ok());
+        let point = vec![vec![[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]];
+        for (bad, at) in [
+            (vec![Callout { name: " ", ..good }], 0),
+            (vec![Callout { ..good }, Callout { ..good }], 1),
+            (vec![Callout { name: "SolidDraft model", ..good }], 0),
+            (vec![Callout { views: &[1], ..good }], 0),
+            (vec![Callout { width_mm: 0.0, ..good }], 0),
+            (vec![Callout { facing: [0.0; 3], ..good }], 0),
+            (vec![Callout { strokes: &point, ..good }], 0),
+        ] {
+            assert_eq!(scene(&bad), Err(Error::InvalidCallout(at)));
+        }
+        let parallel = View { parallel_height_mm: Some(0.0), ..VIEW };
+        assert_eq!(
+            encode(&Scene { positions_mm: &TRIANGLE, triangles: &[[0, 1, 2]], views: &[parallel], callouts: &[] }),
+            Err(Error::InvalidView(0))
+        );
     }
 }

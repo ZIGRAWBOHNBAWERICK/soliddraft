@@ -209,6 +209,10 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     assert_eq!(s.call("pmi_views", json!({ "action": "remove", "name": "Datums" }))["views"], json!([]));
     s.call("pmi_remove", json!({ "name": "Datum A" }));
     s.call("pmi_notes", json!({ "general_tolerance": "" }));
+    // The part as a 3D PDF: with no saved view it gets one isometric view.
+    let pdf = s.call("export_3d_pdf", json!({ "path": s.path("part-3d.pdf") }));
+    assert_eq!((&pdf["units"], &pdf["views"][0]["name"]), (&json!("mm"), &json!("Isometric")), "{pdf}");
+    assert!(std::fs::read(s.dir.join("part-3d.pdf")).unwrap().starts_with(b"%PDF-1.7"));
     // A stack takes a dimension at the value the part measures, with its limits.
     s.call(
         "pmi_add",

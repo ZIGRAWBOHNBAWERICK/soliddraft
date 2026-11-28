@@ -510,7 +510,7 @@ impl Document {
     }
 
     /// The body of a part whose every feature built.
-    fn built_body(&self) -> Result<BodyId, String> {
+    pub(crate) fn built_body(&self) -> Result<BodyId, String> {
         if let Some(f) = self.features.iter().find(|f| {
             matches!(
                 self.status(f.id),

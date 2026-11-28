@@ -147,6 +147,10 @@ fn list_params() -> Vec<(&'static str, Value)> {
     )]
 }
 
+fn pdf3d_params() -> Vec<(&'static str, Value)> {
+    vec![("path", string("Where to write the file, ending in .pdf"))]
+}
+
 fn stack_params() -> Vec<(&'static str, Value)> {
     vec![(
         "links",
@@ -335,6 +339,17 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             answer_params,
         )
         .undo(Undo::Step),
+        row("export_3d_pdf", "Export 3D PDF", "Write the part, its saved views and their callouts as a 3D PDF").agents(
+            Agents::Mcp,
+            "Writes the part as an interactive 3D PDF, in millimetres: its body as the mesh the mesh exports write, \
+             each saved view as a named camera, and in each view the callouts of the items that view shows, each \
+             with a leader that ends on the item's own face. A view of the file shows its own callouts and hides \
+             the others'. A part with no saved view gets one isometric view of every item. Answers with the \
+             triangle count, the mesh accuracy, the bounds and, for each view, the items drawn and any not drawn \
+             with the reason. A reader that shows 3D PDF, such as Adobe Acrobat Reader, rotates the part and \
+             switches the views; other PDF readers show a notice in its place.",
+            pdf3d_params,
+        ),
         row("pmi_stack", "Stack dimensions", "Add and subtract picked dimensions with their limits").agents(
             Agents::Mcp,
             "The signed worst-case stack of the picked dimensions, in millimetres. Each stands at the value the part \

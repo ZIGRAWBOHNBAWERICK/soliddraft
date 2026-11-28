@@ -41,6 +41,14 @@ A saved view keeps the camera and the items in view under a name. Type a name an
 
 A view names its items by their own names. An item the part no longer has stays named in the view, is listed under it as not in the part and shows nothing. It is never given to another item, even one on the same face. `pmi_views` lists, saves, shows and removes views without a window.
 
+## The part as a 3D PDF
+
+Export 3D PDF in the panel, or `export_3d_pdf` with a path, writes the part as an interactive PDF in millimetres. The body is the mesh the STL, 3MF and OBJ exports write, at the document's export accuracy; a preview mesh is never written. Each saved view is a named camera, perspective or parallel as it was saved, and the first is the one the file opens on. A part with no saved view gets one isometric view of every item.
+
+In each view the items that view shows are drawn as callouts: framed text in the lettering a STEP file's callouts use, on a sheet in front of the part as that view sees it, with a leader that ends on the item's own face. A flat face is pointed at in its middle, a round one where it comes nearest the eye. The callouts stand in two columns beside the part, in the order their faces are seen. Each callout is a named object of the file, such as Bore position (Bore), and a view of the file shows its own callouts and hides the others'. An item a view names that does not apply or is no longer in the part is not drawn, and the export's answer names it with the reason. A callout with a character the lettering has no strokes for stops the export, by name.
+
+A reader that shows 3D PDF, such as Adobe Acrobat Reader, rotates the part and switches the views. Other PDF readers show a notice where the model is. The file holds no semantic manufacturing information: the callouts are drawings. STEP is the file to send when the next system must read the requirements.
+
 ## Stacking dimensions
 
 Tick Stack dimensions in the panel and the list starts with every size on one feature and every distance the part has. Add puts a dimension into the stack as it is; Subtract puts it in the other way round, so its limits swap ends. The panel shows what each dimension adds, with its sign, and the total: the nominal, the least and the most, in millimetres. Each dimension stands at the value the part measures for it now, so the stack follows an edit.
@@ -167,6 +175,7 @@ MCP clients and `soliddraft run` get every tool below. The assistant gets all bu
 | `pmi_remove` | Removes the named item |
 | `pmi_notes` | Sets the dimensioning standard, the general tolerance, the material note and the other notes |
 | `pmi_list` | Lists every item with its callout, its faces, its measured values, its locating distances and any problem, and the part's notes. With `face`, also how that face stands under its tolerances |
+| `export_3d_pdf` | Writes the part, its saved views and each view's callouts as an interactive 3D PDF in millimetres |
 | `pmi_stack` | The signed worst-case stack of named dimensions: what each adds and the total, or the reason there is none |
 | `pmi_update_step` | For a part imported from a STEP file: lists the record that states each item, and with a path writes the changed tolerance values into the file's own records, or says why it cannot |
 | `pmi_views` | Lists the saved views, or saves, shows or removes one: a camera and the names of the items it shows, with any the part no longer has listed as missing |

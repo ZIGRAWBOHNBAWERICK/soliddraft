@@ -1472,6 +1472,36 @@ fn views(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
                 Err(error) => state.pmi.error = Some(error),
             }
         }
+        if ui
+            .button("Export 3D PDF")
+            .on_hover_text("Write the part, its saved views and their callouts as an interactive 3D PDF")
+            .clicked()
+        {
+            // The file is made before a place is asked for: a part that cannot be
+            // written says why and asks for nothing.
+            match state.doc.model().pdf3d() {
+                Err(error) => state.pmi.error = Some(error),
+                Ok(out) => {
+                    let name = format!("{}.pdf", state.doc.name);
+                    if let Some(path) = crate::platform::save_path("Export 3D PDF", "PDF", "pdf", &name) {
+                        match crate::platform::write_file(&path, &out.bytes) {
+                            Ok(()) => {
+                                let views = out.views.len();
+                                let callouts: usize = out.views.iter().map(|view| view.callouts.len()).sum();
+                                state.note(
+                                    format!(
+                                        "3D PDF written: {views} views, {callouts} callouts, {} triangles",
+                                        out.triangles
+                                    ),
+                                    crate::state::NoteKind::Info,
+                                );
+                            }
+                            Err(error) => state.pmi.error = Some(error),
+                        }
+                    }
+                }
+            }
+        }
     });
 }
 

@@ -1,5 +1,8 @@
 {
   "files": {
+    "ci/check-pdf3d.py": [
+      "step-opencascade"
+    ],
     "ci/check-step-patch.py": [
       "step-opencascade"
     ],
@@ -9,6 +12,7 @@
     "ci/check-step-sfa.py": [
       "step-opencascade"
     ],
+    "ci/test_check_pdf3d.py": [],
     "ci/test_check_step_patch.py": [],
     "ci/test_check_step_sfa.py": []
   }

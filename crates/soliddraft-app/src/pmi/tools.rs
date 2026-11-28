@@ -550,6 +550,23 @@ pub(crate) fn run(doc: &mut Document, name: &str, input: &Value) -> Option<Resul
         }),
         "pmi_interview" => doc.model().interview().map(|questions| json!({ "questions": questions })),
         "pmi_answer" => answer(doc, input),
+        "export_3d_pdf" => (|| {
+            let path = std::path::PathBuf::from(text(input, "path").ok_or("path is required")?);
+            if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+                return Err("the path must end in .pdf".into());
+            }
+            // The file is made whole before anything is written, so a refusal leaves none.
+            let out = doc.model().pdf3d()?;
+            crate::platform::write_file(&path, &out.bytes)?;
+            Ok(json!({
+                "exported": path,
+                "units": "mm",
+                "triangles": out.triangles,
+                "chord_height_mm": out.chord_height_mm,
+                "bounds_mm": { "low": out.bounds_mm.0, "high": out.bounds_mm.1 },
+                "views": out.views,
+            }))
+        })(),
         "pmi_stack" => (|| {
             let links = input["links"].as_array().ok_or("links is a list of {name, direction}")?;
             let picks = links

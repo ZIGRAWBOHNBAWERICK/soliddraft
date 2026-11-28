@@ -16,12 +16,12 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use soliddraft_kernel_api::pmi::{Decimal, PmiItem, PmiKind, StepPmiEdit};
-use soliddraft_kernel_api::{FaceId, ImportFormat, KernelError};
+use soliddraft_kernel_api::{FaceId, ImportFormat, ImportOptions, ImportStepRequest, KernelError, OpTag};
 
 use super::PartPmi;
 use crate::FeatureStatus;
 use crate::document::Document;
-use crate::feature::FeatureKind;
+use crate::feature::{FeatureKind, ImportStepFeature};
 
 /// What to do instead when the imported file cannot take a change.
 const INSTEAD: &str = "Export a new STEP file instead.";
@@ -105,6 +105,27 @@ fn plain(detail: &str, in_file: &str, source: &[u8]) -> String {
 }
 
 impl Document {
+    /// Whether the import makes a body of `entity` of the file `import` holds, as it
+    /// would for a new import of that entity alone.
+    fn imports_as_a_body(&self, import: &ImportStepFeature, entity: &str) -> bool {
+        let request = ImportStepRequest {
+            source_solid: Some(entity),
+            name: &import.source_name,
+            source: &import.source,
+            sha256: &import.sha256,
+            options: &ImportOptions::default(),
+            decisions: &[],
+            record: None,
+        };
+        let Ok(result) = self.kernel().import_source(import.format, &OpTag::new("step-update.body"), &request) else {
+            return false;
+        };
+        for body in &result.bodies {
+            let _ = self.kernel().release(body.result.body);
+        }
+        result.left_open.is_empty() && result.bodies.len() == 1
+    }
+
     /// The part's imported STEP file with every tolerance value the part has changed
     /// written into the file's own records, or why the file cannot take the part's
     /// changes. With nothing changed the bytes are the imported file's own.
@@ -157,10 +178,14 @@ impl Document {
             .kernel()
             .source_solids(ImportFormat::Step, &import.source)
             .map_err(|_| format!("The bodies in the imported file could not be read. {INSTEAD}"))?;
-        if imports.len() != 1
-            || !matches!(solids.as_slice(), [solid] if import.source_solid.as_ref().is_none_or(|selected| selected == solid))
-            || self.body_after(feature.id) != Some(body)
-        {
+        // An entity of the file that the part's import does not hold is no loss when the
+        // import makes no body of it, as with the curves of a drawn callout. One the
+        // import does make a body of is a body the part no longer has.
+        let lost = import.source_solid.as_ref().is_some_and(|held| {
+            !solids.contains(held)
+                || solids.iter().any(|entity| entity != held && self.imports_as_a_body(import, entity))
+        });
+        if imports.len() != 1 || lost || self.body_after(feature.id) != Some(body) {
             return Err(format!("The part no longer has the same bodies as the imported file. {INSTEAD}"));
         }
         let read = self

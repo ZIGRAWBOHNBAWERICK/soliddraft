@@ -18,7 +18,28 @@
     "ci/fixtures/pmi/p1-bracket-pmi.step": [
       "web"
     ],
+    "ci/fixtures/pmi/p1-bracket-received-flatness-0.02-sfa.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/p1-bracket-received-flatness-0.02.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/p1-bracket-received-patch.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/p1-bracket-received-sfa.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/p1-bracket-received.json": [
+      "step-opencascade"
+    ],
     "ci/fixtures/pmi/p1-bracket-sfa.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/p1-bracket-views-sfa.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/p1-bracket-views.json": [
       "step-opencascade"
     ]
   }

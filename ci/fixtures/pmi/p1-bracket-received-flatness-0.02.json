@@ -1,0 +1,715 @@
+{
+ "datums": {
+  "A": [
+   {
+    "centroid": [
+     30.0,
+     19.847,
+     0.0
+    ],
+    "surface": "plane"
+   }
+  ],
+  "B": [
+   {
+    "centroid": [
+     30.0,
+     0.0,
+     14.8
+    ],
+    "surface": "plane"
+   }
+  ],
+  "C": [
+   {
+    "centroid": [
+     0.0,
+     13.269,
+     8.269
+    ],
+    "surface": "plane"
+   }
+  ]
+ },
+ "dimensions": [
+  {
+   "basic": true,
+   "faces": [
+    {
+     "centroid": [
+      0.0,
+      13.269,
+      8.269
+     ],
+     "surface": "plane"
+    }
+   ],
+   "to_faces": [
+    {
+     "centroid": [
+      10.0,
+      12.0,
+      2.5
+     ],
+     "radius": 2.0,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Location_LinearDistance",
+   "value": 10.0
+  },
+  {
+   "basic": true,
+   "faces": [
+    {
+     "centroid": [
+      0.0,
+      13.269,
+      8.269
+     ],
+     "surface": "plane"
+    }
+   ],
+   "to_faces": [
+    {
+     "centroid": [
+      10.0,
+      32.0,
+      2.5
+     ],
+     "radius": 2.0,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Location_LinearDistance",
+   "value": 10.0
+  },
+  {
+   "basic": true,
+   "faces": [
+    {
+     "centroid": [
+      0.0,
+      13.269,
+      8.269
+     ],
+     "surface": "plane"
+    }
+   ],
+   "to_faces": [
+    {
+     "centroid": [
+      30.0,
+      25.0,
+      7.5
+     ],
+     "radius": 4.0,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Location_LinearDistance",
+   "value": 30.0
+  },
+  {
+   "basic": true,
+   "faces": [
+    {
+     "centroid": [
+      0.0,
+      13.269,
+      8.269
+     ],
+     "surface": "plane"
+    }
+   ],
+   "to_faces": [
+    {
+     "centroid": [
+      50.0,
+      12.0,
+      2.5
+     ],
+     "radius": 2.0,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Location_LinearDistance",
+   "value": 50.0
+  },
+  {
+   "basic": true,
+   "faces": [
+    {
+     "centroid": [
+      0.0,
+      13.269,
+      8.269
+     ],
+     "surface": "plane"
+    }
+   ],
+   "to_faces": [
+    {
+     "centroid": [
+      50.0,
+      32.0,
+      2.5
+     ],
+     "radius": 2.0,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Location_LinearDistance",
+   "value": 50.0
+  },
+  {
+   "basic": true,
+   "faces": [
+    {
+     "centroid": [
+      30.0,
+      0.0,
+      14.8
+     ],
+     "surface": "plane"
+    }
+   ],
+   "to_faces": [
+    {
+     "centroid": [
+      10.0,
+      12.0,
+      2.5
+     ],
+     "radius": 2.0,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Location_LinearDistance",
+   "value": 12.0
+  },
+  {
+   "basic": true,
+   "faces": [
+    {
+     "centroid": [
+      30.0,
+      0.0,
+      14.8
+     ],
+     "surface": "plane"
+    }
+   ],
+   "to_faces": [
+    {
+     "centroid": [
+      10.0,
+      32.0,
+      2.5
+     ],
+     "radius": 2.0,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Location_LinearDistance",
+   "value": 32.0
+  },
+  {
+   "basic": true,
+   "faces": [
+    {
+     "centroid": [
+      30.0,
+      0.0,
+      14.8
+     ],
+     "surface": "plane"
+    }
+   ],
+   "to_faces": [
+    {
+     "centroid": [
+      30.0,
+      25.0,
+      7.5
+     ],
+     "radius": 4.0,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Location_LinearDistance",
+   "value": 25.0
+  },
+  {
+   "basic": true,
+   "faces": [
+    {
+     "centroid": [
+      30.0,
+      0.0,
+      14.8
+     ],
+     "surface": "plane"
+    }
+   ],
+   "to_faces": [
+    {
+     "centroid": [
+      50.0,
+      12.0,
+      2.5
+     ],
+     "radius": 2.0,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Location_LinearDistance",
+   "value": 12.0
+  },
+  {
+   "basic": true,
+   "faces": [
+    {
+     "centroid": [
+      30.0,
+      0.0,
+      14.8
+     ],
+     "surface": "plane"
+    }
+   ],
+   "to_faces": [
+    {
+     "centroid": [
+      50.0,
+      32.0,
+      2.5
+     ],
+     "radius": 2.0,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Location_LinearDistance",
+   "value": 32.0
+  },
+  {
+   "class": true,
+   "faces": [
+    {
+     "centroid": [
+      30.0,
+      25.0,
+      7.5
+     ],
+     "radius": 4.0,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Size_Diameter",
+   "value": 8.0
+  },
+  {
+   "drawn": true,
+   "faces": [
+    {
+     "centroid": [
+      30.0,
+      25.0,
+      7.5
+     ],
+     "radius": 4.0,
+     "surface": "cylinder"
+    }
+   ],
+   "presentation": "Bore finish",
+   "type": "DimensionPresentation",
+   "value": 0.0
+  },
+  {
+   "faces": [
+    {
+     "centroid": [
+      10.0,
+      12.0,
+      2.5
+     ],
+     "radius": 2.0,
+     "surface": "cylinder"
+    },
+    {
+     "centroid": [
+      10.0,
+      32.0,
+      2.5
+     ],
+     "radius": 2.0,
+     "surface": "cylinder"
+    },
+    {
+     "centroid": [
+      50.0,
+      12.0,
+      2.5
+     ],
+     "radius": 2.0,
+     "surface": "cylinder"
+    },
+    {
+     "centroid": [
+      50.0,
+      32.0,
+      2.5
+     ],
+     "radius": 2.0,
+     "surface": "cylinder"
+    }
+   ],
+   "lower": 0.0,
+   "type": "Size_Diameter",
+   "upper": 0.1,
+   "value": 4.0
+  },
+  {
+   "faces": [
+    {
+     "centroid": [
+      21.09,
+      2.5,
+      18.0
+     ],
+     "radius": 3.0,
+     "surface": "cylinder"
+    },
+    {
+     "centroid": [
+      38.91,
+      2.5,
+      18.0
+     ],
+     "radius": 3.0,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Size_Radius",
+   "value": 3.0
+  },
+  {
+   "faces": [
+    {
+     "centroid": [
+      21.09,
+      2.5,
+      18.0
+     ],
+     "radius": 3.0,
+     "surface": "cylinder"
+    }
+   ],
+   "lower": 0.0,
+   "to_faces": [
+    {
+     "centroid": [
+      38.91,
+      2.5,
+      18.0
+     ],
+     "radius": 3.0,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Location_LinearDistance_FromOuterToOuter",
+   "upper": 0.1,
+   "value": 20.0
+  },
+  {
+   "faces": [
+    {
+     "centroid": [
+      30.0,
+      19.847,
+      0.0
+     ],
+     "surface": "plane"
+    }
+   ],
+   "lower": 0.1,
+   "to_faces": [
+    {
+     "centroid": [
+      30.0,
+      2.5,
+      15.0
+     ],
+     "surface": "plane"
+    }
+   ],
+   "type": "Location_LinearDistance",
+   "upper": 0.1,
+   "value": 18.0
+  },
+  {
+   "faces": [
+    {
+     "centroid": [
+      30.0,
+      19.847,
+      0.0
+     ],
+     "surface": "plane"
+    }
+   ],
+   "lower": 0.1,
+   "to_faces": [
+    {
+     "centroid": [
+      30.0,
+      25.0,
+      15.0
+     ],
+     "surface": "plane"
+    }
+   ],
+   "type": "Location_LinearDistance",
+   "upper": 0.1,
+   "value": 15.0
+  },
+  {
+   "faces": [
+    {
+     "centroid": [
+      30.0,
+      2.5,
+      15.0
+     ],
+     "surface": "plane"
+    }
+   ],
+   "lower": 0.0,
+   "to_faces": [
+    {
+     "centroid": [
+      30.0,
+      2.5,
+      21.0
+     ],
+     "surface": "plane"
+    }
+   ],
+   "type": "Location_LinearDistance",
+   "upper": 0.1,
+   "value": 6.0
+  },
+  {
+   "faces": [
+    {
+     "centroid": [
+      30.0,
+      25.0,
+      10.0
+     ],
+     "radius": 8.0,
+     "surface": "cylinder"
+    }
+   ],
+   "lower": 0.1,
+   "type": "Size_Diameter",
+   "upper": 0.1,
+   "value": 16.0
+  }
+ ],
+ "not_read": [
+  "THRU on Hole diameter: an attribute of the feature, which OpenCASCADE reads on the product only",
+  "The eye of a saved view: OpenCASCADE transfers the direction of view, the up direction and the window, not the point the view is seen from",
+  "What a callout's strokes spell: OpenCASCADE reads that an item is drawn and on which faces, not the lettering"
+ ],
+ "notes": {
+  "general tolerance": "ISO 2768-m",
+  "material": "6061-T6",
+  "note 1": "Break sharp edges"
+ },
+ "targets": [],
+ "tolerances": [
+  {
+   "datums": [
+    "A",
+    "B",
+    "C"
+   ],
+   "diameter_zone": true,
+   "faces": [
+    {
+     "centroid": [
+      10.0,
+      12.0,
+      2.5
+     ],
+     "radius": 2.0,
+     "surface": "cylinder"
+    },
+    {
+     "centroid": [
+      10.0,
+      32.0,
+      2.5
+     ],
+     "radius": 2.0,
+     "surface": "cylinder"
+    },
+    {
+     "centroid": [
+      50.0,
+      12.0,
+      2.5
+     ],
+     "radius": 2.0,
+     "surface": "cylinder"
+    },
+    {
+     "centroid": [
+      50.0,
+      32.0,
+      2.5
+     ],
+     "radius": 2.0,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Position",
+   "value": 0.2
+  },
+  {
+   "datums": [
+    "A",
+    "B",
+    "C"
+   ],
+   "diameter_zone": true,
+   "faces": [
+    {
+     "centroid": [
+      30.0,
+      25.0,
+      7.5
+     ],
+     "radius": 4.0,
+     "surface": "cylinder"
+    }
+   ],
+   "type": "Position",
+   "value": 0.05
+  },
+  {
+   "datums": [
+    "A"
+   ],
+   "faces": [
+    {
+     "centroid": [
+      30.0,
+      0.0,
+      14.8
+     ],
+     "surface": "plane"
+    }
+   ],
+   "type": "Perpendicularity",
+   "value": 0.1
+  },
+  {
+   "faces": [
+    {
+     "centroid": [
+      30.0,
+      19.847,
+      0.0
+     ],
+     "surface": "plane"
+    }
+   ],
+   "type": "Flatness",
+   "value": 0.02
+  }
+ ],
+ "views": [
+  {
+   "direction": [
+    -0.505915,
+    0.637533,
+    -0.581035
+   ],
+   "name": "Bore",
+   "projection": "Central",
+   "shows": [
+    {
+     "callout": "Bore diameter",
+     "drawn": true,
+     "faces": [
+      {
+       "centroid": [
+        30.0,
+        25.0,
+        7.5
+       ],
+       "radius": 4.0,
+       "surface": "cylinder"
+      }
+     ]
+    },
+    {
+     "callout": "Bore finish",
+     "drawn": true,
+     "faces": [
+      {
+       "centroid": [
+        30.0,
+        25.0,
+        7.5
+       ],
+       "radius": 4.0,
+       "surface": "cylinder"
+      }
+     ]
+    },
+    {
+     "callout": "Bore finish",
+     "drawn": true,
+     "faces": [
+      {
+       "centroid": [
+        30.0,
+        25.0,
+        7.5
+       ],
+       "radius": 4.0,
+       "surface": "cylinder"
+      }
+     ]
+    },
+    {
+     "callout": "Bore position",
+     "drawn": true,
+     "faces": [
+      {
+       "centroid": [
+        30.0,
+        25.0,
+        7.5
+       ],
+       "radius": 4.0,
+       "surface": "cylinder"
+      }
+     ]
+    }
+   ],
+   "up": [
+    -0.361177,
+    0.45514,
+    0.813878
+   ],
+   "window": [
+    65.422,
+    65.422
+   ]
+  }
+ ]
+}

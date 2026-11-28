@@ -147,6 +147,16 @@ fn list_params() -> Vec<(&'static str, Value)> {
     )]
 }
 
+fn update_step_params() -> Vec<(&'static str, Value)> {
+    vec![(
+        "path",
+        optional(string(
+            "Where to write the updated file, ending in .step or .stp; left out, nothing is written and the answer \
+             says what would be",
+        )),
+    )]
+}
+
 fn views_params() -> Vec<(&'static str, Value)> {
     vec![
         ("action", optional(one_of(&["list", "save", "show", "remove"], "What to do; list when left out"))),
@@ -306,6 +316,19 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             answer_params,
         )
         .undo(Undo::Step),
+        row("pmi_update_step", "Update imported STEP", "Write changed tolerance values into the imported STEP file")
+            .agents(
+                Agents::Mcp,
+                "For a part imported from a STEP file: writes each geometric tolerance value the part has changed \
+                 into the imported file's own records and leaves every other record of that file as it was written. \
+                 Answers with the file's name, the records that state each item, and the changes. With nothing \
+                 changed the file written is the imported file, byte for byte. It is refused, and nothing is \
+                 written, when the file could not then state what the part states: the part's shape changed after \
+                 the import, the part holds two imported files, an item was added, removed or changed in more than \
+                 its tolerance value, or a record of the file would still show the old value. Use export_step to \
+                 write a new file with all of those.",
+                update_step_params,
+            ),
         row("pmi_views", "Saved views", "Save and show views of the part's manufacturing information").agents(
             Agents::Mcp,
             "Lists the part's saved views, or with action saves, shows or removes one. A view keeps a camera and the \

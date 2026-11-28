@@ -656,6 +656,10 @@ impl Kernel for Counting {
         self.inner.read_step_pmi(source)
     }
 
+    fn patch_step_pmi(&self, source: &[u8], edits: &[crate::pmi::StepPmiEdit]) -> KernelResult<Vec<u8>> {
+        self.inner.patch_step_pmi(source, edits)
+    }
+
     fn view_curves(&self, body: BodyId, spec: &drawing::ViewSpec) -> KernelResult<drawing::ViewCurves> {
         self.inner.view_curves(body, spec)
     }

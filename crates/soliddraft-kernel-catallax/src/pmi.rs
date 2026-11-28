@@ -16,8 +16,9 @@ use catallax_step::pmi as cx;
 use soliddraft_kernel_api::pmi::{
     Anchor, At, DatumRef, DatumTarget, Decimal, DimensioningStandard, FitClass, GdtCharacteristic, HoleHead,
     HoleHeadKind, HoleHeadNominals, HoleNominals, HoleThread, MaterialCondition, PartNotes, Pmi, PmiForStep, PmiItem,
-    PmiKind, PositionControl, PositionFrame, PositionSegment, ProjectedZone, SizeKind, SkippedPmi, StepPmi,
-    SurfaceProcess, TargetArea, TargetKind, Tolerance, roughness,
+    PmiKind, PositionControl, PositionFrame, PositionSegment, ProjectedZone, SizeKind, SkippedPmi, StepCamera,
+    StepGraphic, StepPmi, StepPmiEdit, StepView, StepViewWritten, SurfaceProcess, TargetArea, TargetKind, Tolerance,
+    roughness,
 };
 use soliddraft_kernel_api::{BodyId, FaceId, KernelError, KernelResult};
 
@@ -716,13 +717,56 @@ fn held(
     to_catallax(&named, holes)
 }
 
-/// The app's information for a file, on the faces of this solid's model.
+/// A view's camera as a file states it. A file states `up` square to `direction`
+/// exactly, so what rounding left of `up` along `direction` is taken off in exact
+/// arithmetic.
+fn camera(view: &str, camera: &StepCamera) -> KernelResult<cx::Camera> {
+    let direction = vector(view, camera.direction)?;
+    let up = vector(view, camera.up)?;
+    let dot = |a: &[Rational; 3], b: &[Rational; 3]| (0..3).fold(Rational::zero(), |sum, i| &sum + &(&a[i] * &b[i]));
+    let along = dot(&direction, &direction)
+        .recip()
+        .map(|inverse| &dot(&up, &direction) * &inverse)
+        .ok_or_else(|| invalid(view, "the view's camera has no direction"))?;
+    let up = [0, 1, 2].map(|i| &up[i] - &(&along * &direction[i]));
+    Ok(cx::Camera {
+        eye: vector(view, camera.eye)?,
+        direction,
+        up,
+        distance: rational(view, camera.distance)?,
+        window: [rational(view, camera.window[0])?, rational(view, camera.window[1])?],
+        perspective: camera.perspective,
+    })
+}
+
+/// The app's information for a file, on the faces of this solid's model, with its saved
+/// views, and what each view draws. A file draws the callout of a datum, a position
+/// tolerance, a surface finish and a diameter with a fit; a view's other items are
+/// named as not drawn and stay in the file as requirements on their faces.
 pub(super) fn on_model(
     solid: &Solid,
     body: BodyId,
     pmi: &PmiForStep,
-) -> KernelResult<cx::Pmi<catallax_topology::FaceId>> {
-    held(solid, body, &pmi.pmi, Some(&pmi.holes)).map(|(pmi, _)| pmi)
+) -> KernelResult<(cx::Pmi<catallax_topology::FaceId>, Vec<StepViewWritten>)> {
+    let (mut held, _) = held(solid, body, &pmi.pmi, Some(&pmi.holes))?;
+    let mut written = Vec::with_capacity(pmi.views.len());
+    for view in &pmi.views {
+        let (mut drawn, mut not_drawn) = (Vec::new(), Vec::new());
+        for id in &view.items {
+            let has_callout = held.items.iter().any(|item| item.id == *id && item.kind.has_callout());
+            let list = if has_callout { &mut drawn } else { &mut not_drawn };
+            if !list.contains(id) {
+                list.push(id.clone());
+            }
+        }
+        held.views.push(cx::SavedView {
+            name: view.name.clone(),
+            camera: camera(&view.name, &view.camera)?,
+            items: drawn.clone(),
+        });
+        written.push(StepViewWritten { name: view.name.clone(), drawn, not_drawn });
+    }
+    Ok((held, written))
 }
 
 /// The values of every item, measured on the solid: one for a size, a distance, a
@@ -757,7 +801,50 @@ pub(super) fn read(source: &[u8]) -> KernelResult<StepPmi> {
         kind: "value".into(),
         reason: "a value has no form that can be shown".into(),
     }));
-    Ok(StepPmi { pmi, skipped })
+    let views = read
+        .pmi
+        .views
+        .iter()
+        .map(|view| StepView {
+            name: view.name.clone(),
+            camera: StepCamera {
+                eye: vector_back(&view.camera.eye),
+                direction: vector_back(&view.camera.direction),
+                up: vector_back(&view.camera.up),
+                distance: number(&view.camera.distance),
+                window: view.camera.window.each_ref().map(number),
+                perspective: view.camera.perspective,
+            },
+            items: view.items.clone(),
+        })
+        .collect();
+    let graphics = read
+        .graphics
+        .into_iter()
+        .map(|graphic| StepGraphic {
+            entity: graphic.entity,
+            name: graphic.name,
+            kind: graphic.kind,
+            text: graphic.text,
+            faces: graphic.faces,
+            views: graphic.views,
+            strokes: graphic.polylines_mm.len(),
+        })
+        .collect();
+    Ok(StepPmi { pmi, skipped, views, graphics, sources: read.sources })
+}
+
+/// Makes `edits` in the records of a STEP file, one after another, and returns the new
+/// bytes. No edits give back the same bytes. A refused edit returns nothing.
+pub(super) fn patch(source: &[u8], edits: &[StepPmiEdit]) -> KernelResult<Vec<u8>> {
+    let refused = |refusal: Refusal| KernelError::InvalidInput(refusal.detail);
+    let mut bytes = catallax_import::patch_step_pmi(source, None).map_err(refused)?;
+    for edit in edits {
+        let StepPmiEdit::ToleranceValue { source, value } = edit;
+        let edit = catallax_import::PmiEdit::ToleranceValue { source: source.clone(), value: exact(value)? };
+        bytes = catallax_import::patch_step_pmi(&bytes, Some(&edit)).map_err(refused)?;
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]

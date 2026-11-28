@@ -319,6 +319,9 @@ pub struct State {
     view_name: String,
     /// The part the hidden items and the shown view belong to.
     part: Option<soliddraft_document::DocumentId>,
+    /// What the last update of the imported file did, or why it was refused. It stands
+    /// until the part or its items change.
+    pub imported: Option<Result<String, String>>,
     /// The interview is shown above the items.
     pub interview: bool,
 }
@@ -415,6 +418,7 @@ impl Default for State {
             active_view: None,
             view_name: String::new(),
             part: None,
+            imported: None,
             interview: false,
         }
     }
@@ -428,6 +432,7 @@ impl State {
         let face_status = self.face_status.take();
         let (overlay, hidden) = (self.overlay, std::mem::take(&mut self.hidden));
         let (active_view, view_name, part) = (self.active_view.take(), std::mem::take(&mut self.view_name), self.part);
+        let imported = self.imported.take();
         *self = State {
             open,
             kind,
@@ -440,6 +445,7 @@ impl State {
             active_view,
             view_name,
             part,
+            imported,
             ..State::default()
         };
     }
@@ -874,6 +880,10 @@ pub(crate) fn rows(state: &mut AppState) -> Vec<PmiRow> {
     let pmi = state.doc.model().pmi();
     let current = state.pmi.listed.as_ref().is_some_and(|listed| listed.geometry == geometry && &listed.pmi == pmi);
     if !current || state.doc.proof_pending() {
+        // What was said of the imported file was said of the part as it was.
+        if !current && state.pmi.listed.is_some() {
+            state.pmi.imported = None;
+        }
         let rows = state.doc.model().pmi_rows();
         let shown = if cfg!(target_arch = "wasm32") { shown(&state.doc, &rows) } else { String::new() };
         let listed = Listed { geometry, pmi: pmi.clone(), rows, shown, questions: None };
@@ -1282,6 +1292,44 @@ fn interview(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
+/// For a part imported from a STEP file: the file's name and the update that writes the
+/// part's changed tolerance values into the file's own records. A refusal is shown in
+/// full and stays until the part changes; nothing is written with one.
+fn imported(ui: &mut egui::Ui, state: &mut AppState) {
+    let Some(file) = super::imported_step(&state.doc) else { return };
+    ui.horizontal(|ui| {
+        ui.label(format!("Imported from {file}"));
+        let update = ui.button("Update imported STEP").on_hover_text(
+            "Write the tolerance values changed here into the imported file's own records. Every other record of \
+             the file stays as it was written.",
+        );
+        if update.clicked() {
+            state.pmi.imported = match state.doc.model().step_update() {
+                Err(reason) => Some(Err(reason)),
+                Ok(update) if update.changes.is_empty() => {
+                    Some(Ok(format!("The part states what {file} states. There is nothing to write.")))
+                }
+                Ok(update) => {
+                    crate::platform::save_path("Update imported STEP", "STEP", "step", &update.file).map(|path| {
+                        crate::platform::write_file(&path, &update.bytes)
+                            .map(|()| super::update_summary(&update, &path))
+                    })
+                }
+            };
+        }
+    });
+    match &state.pmi.imported {
+        Some(Err(reason)) => {
+            ui.colored_label(theme::error(), format!("The imported file was not updated. {reason}"));
+        }
+        Some(Ok(done)) => {
+            ui.label(egui::RichText::new(done).color(theme::muted()));
+        }
+        None => {}
+    }
+    ui.separator();
+}
+
 /// The viewport's share of the panel: whether it draws the items, and the saved views.
 /// A view keeps a camera and the items in view by name. An item a view names that the
 /// part no longer has is listed under it and is never given to another item.
@@ -1413,6 +1461,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
     views(ui, state, &rows);
     ui.separator();
+    imported(ui, state);
     ui.checkbox(&mut state.pmi.interview, "Interview: ask for what is missing");
     let height = ui.available_height().max(120.0);
     egui::ScrollArea::vertical().id_salt("pmi_items").auto_shrink([false, true]).max_height(height).show(ui, |ui| {

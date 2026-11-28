@@ -41,6 +41,27 @@ A saved view keeps the camera and the items in view under a name. Type a name an
 
 A view names its items by their own names. An item the part no longer has stays named in the view, is listed under it as not in the part and shows nothing. It is never given to another item, even one on the same face. `pmi_views` lists, saves, shows and removes views without a window.
 
+## Saved views in a STEP file
+
+A STEP export writes the part's saved views with its items: each view's name and camera, and the callouts the view shows. A file draws the callout of a datum, a position tolerance, a surface finish and a diameter with a fit. A view's other items stay in the file as requirements on their faces, and the export's answer names them under each view as not drawn. A view is written as a camera with a square window as tall as the view; a perspective view stays a perspective view.
+
+Importing a STEP file brings its views with its items, beside the part's own. A view from a file shows the items the file draws in it. A view whose name the part already has takes a number. The camera comes back level: a view rolled about its line of sight in another system loses the roll. A drawing in a file with no requirement behind it is listed under Not read from the file and is never taken for a requirement.
+
+## Updating an imported STEP file
+
+A part imported from a STEP file keeps the file. Each of its items is traced to the record of the file that states it, by the name the file gives it, each time it is asked for; `pmi_update_step` lists the records, and they are the same after a save and a reopen.
+
+Update imported STEP in the panel, or `pmi_update_step` with a path, writes each geometric tolerance value the part has changed into the file's own records and leaves every other record as it was written: the geometry, the views and their drawings, and whatever else the sender put in the file. The tolerance keeps its record number and points at a new value under a number the file did not use. With nothing changed the file written is the imported file, byte for byte.
+
+The update is refused, with the reason, and writes nothing whenever the file could not then state what the part states:
+
+- A drawing in the file is tied to the tolerance or to its face and may still show the old value. The reason names the drawing, such as the file's drawing of Datum A.
+- A feature changed the part's shape after the import. A sketch or a plane does not.
+- The part holds more than one imported STEP file.
+- An item was added, removed, renamed or changed in more than a tolerance value, or the part's notes are not the file's.
+
+Export a new STEP file to write any of those. The update never guesses at them.
+
 ## Items follow their faces
 
 Items name faces the way features do, so they survive edits upstream. An item whose face is gone, or whose faces no longer fit it, stays in the part and says why: a diameter on a face that became flat, a tolerance whose datum does not apply. It applies again when the face comes back. Nothing is moved to another face.
@@ -138,6 +159,7 @@ MCP clients and `soliddraft run` get every tool below. The assistant gets all bu
 | `pmi_remove` | Removes the named item |
 | `pmi_notes` | Sets the dimensioning standard, the general tolerance, the material note and the other notes |
 | `pmi_list` | Lists every item with its callout, its faces, its measured values, its locating distances and any problem, and the part's notes. With `face`, also how that face stands under its tolerances |
+| `pmi_update_step` | For a part imported from a STEP file: lists the record that states each item, and with a path writes the changed tolerance values into the file's own records, or says why it cannot |
 | `pmi_views` | Lists the saved views, or saves, shows or removes one: a camera and the names of the items it shows, with any the part no longer has listed as missing |
 | `pmi_recognise` | Lists the features the part's faces show, each with its faces, whether it goes through, what it opens onto and its sizes |
 | `pmi_interview` | Lists the open questions with their proposals and reasons |

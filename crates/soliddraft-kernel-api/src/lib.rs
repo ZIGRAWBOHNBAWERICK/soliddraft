@@ -910,6 +910,9 @@ pub struct StepExport {
     pub text: String,
     /// What was written and its proven deviation.
     pub report: StepReport,
+    /// What was written of each saved view, for an export with manufacturing information.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<pmi::StepViewWritten>,
 }
 
 /// Which backend is answering.
@@ -1824,6 +1827,17 @@ pub trait Kernel: Send + Sync {
     fn read_step_pmi(&self, source: &[u8]) -> KernelResult<pmi::StepPmi> {
         let _ = source;
         Err(KernelError::Unsupported("read_step_pmi".into()))
+    }
+
+    /// Makes `edits` to the manufacturing information of a STEP file in the file's own
+    /// records and returns the new bytes. Every other record stays as it was written:
+    /// the geometry, an assembly, colours, other annotations and records no reader here
+    /// knows. No edits give back the same bytes. An edit that could leave a record
+    /// stating the old value fails with [`KernelError::InvalidInput`] and the reason,
+    /// and nothing is returned.
+    fn patch_step_pmi(&self, source: &[u8], edits: &[pmi::StepPmiEdit]) -> KernelResult<Vec<u8>> {
+        let _ = (source, edits);
+        Err(KernelError::Unsupported("patch_step_pmi".into()))
     }
 }
 

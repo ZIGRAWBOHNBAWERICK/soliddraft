@@ -834,6 +834,13 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     assert_eq!(imported["features"][0]["type"], "import_step");
     s.call("undo", json!({}));
     s.call("redo", json!({}));
+    // The imported part states what its file states: the update writes the file's own bytes.
+    let same = s.call("pmi_update_step", json!({ "path": s.path("same.step") }));
+    assert_eq!(same["changes"], json!([]));
+    assert_eq!(
+        std::fs::read(s.dir.join("same.step")).unwrap(),
+        include_bytes!("../../../ci/fixtures/import/block-seam-4um.step")
+    );
 
     s.call("new_part", json!({}));
     std::fs::write(s.dir.join("source.igs"), include_bytes!("../../../ci/fixtures/import/occt-box.igs")).unwrap();

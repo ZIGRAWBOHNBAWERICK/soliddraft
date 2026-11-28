@@ -399,6 +399,19 @@ jobs:
           python3 ci/check-step-pmi.py "$out/new-kinds-pmi-reexported.step" ci/fixtures/pmi/new-kinds-pmi.json
           python3 ci/check-step-pmi.py "$out/countersunk-pmi.step" ci/fixtures/pmi/countersunk-pmi.json
           python3 ci/check-step-pmi.py "$out/countersunk-pmi-reexported.step" ci/fixtures/pmi/countersunk-pmi.json
+      # The views are read back by name, camera and the face each callout is on. The
+      # updated file is compared with the received one record by record, by a script
+      # that reads neither with a STEP reader.
+      - name: Export the P1 bracket's saved views, update its imported file and read both in OpenCASCADE
+        run: |
+          out="$RUNNER_TEMP/bracket-export/pmi"
+          mkdir -p "$out"
+          SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test pmi_step_update
+          python3 ci/check-step-pmi.py "$out/p1-bracket-views.step" ci/fixtures/pmi/p1-bracket-views.json
+          python3 ci/check-step-pmi.py "$out/p1-bracket-received.step" ci/fixtures/pmi/p1-bracket-received.json
+          python3 ci/check-step-pmi.py "$out/p1-bracket-received-flatness-0.02.step" ci/fixtures/pmi/p1-bracket-received-flatness-0.02.json
+          python3 ci/check-step-patch.py "$out/p1-bracket-received.step" "$out/p1-bracket-received-flatness-0.02.step" ci/fixtures/pmi/p1-bracket-received-patch.json
+          cmp "$out/p1-bracket-received.step" "$out/p1-bracket-received-unchanged.step"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -480,6 +493,9 @@ jobs:
           new-kinds-pmi-reexported new-kinds-sfa
           countersunk-pmi countersunk-sfa
           countersunk-pmi-reexported countersunk-sfa
+          p1-bracket-views p1-bracket-views-sfa
+          p1-bracket-received p1-bracket-received-sfa
+          p1-bracket-received-flatness-0.02 p1-bracket-received-flatness-0.02-sfa
           FILES
           exit "$failed"
       - uses: actions/upload-artifact@v4

@@ -7,7 +7,15 @@
 //! its own items and no others. An item a view names that the part no longer has is listed
 //! under the view and is not given to the item that took its place.
 //!
-//! Frames land under `target/ribbon-acceptance/ux-pmi-views/`.
+//! The views as the viewport saved them then go through a STEP file: a new part opens
+//! the file and has both views, each with its camera and the items the file draws in it.
+//!
+//! A second walk imports a bracket file and presses Update imported STEP in the panel:
+//! with nothing changed it says so, and with a tolerance the file draws it says in full
+//! why the file was not updated.
+//!
+//! Frames land under `target/ribbon-acceptance/ux-pmi-views/` and
+//! `target/ribbon-acceptance/ux-pmi-step-update/`.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -32,6 +40,22 @@ use ribbon::App;
 
 const HANG_GUARD: Duration = Duration::from_secs(600);
 const BORE_ITEMS: [&str; 3] = ["Bore diameter", "Bore finish", "Bore position"];
+/// The items a STEP file draws a callout for.
+const DRAWN: [&str; 7] =
+    ["Datum A", "Datum B", "Datum C", "Bore diameter", "Bore finish", "Bore position", "Hole position"];
+
+/// A part with nothing in it, on the kernel the bracket is built on.
+fn empty(name: &str) -> Document {
+    let mut state = bracket::state(name);
+    let kernel = Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new());
+    std::mem::replace(&mut state.doc, Document::new("Empty", kernel))
+}
+
+fn import(app: &mut App, path: &std::path::Path) {
+    let preview = tool(app, "preview_import", json!({ "path": path }));
+    tool(app, "import_step", json!({"path": path, "decline": [], "preview_token": preview["token"]}));
+    settle(app);
+}
 
 /// The bracket with its fourteen items, built and annotated through the tools.
 fn annotated() -> Document {
@@ -196,6 +220,10 @@ fn the_bracket_shows_its_items_on_their_faces_and_keeps_two_views() {
         assert!(saved[1].camera.pitch > 1.5, "the second view looks down: {:?}", saved[1].camera);
         assert_ne!(saved[0].camera, saved[1].camera);
         case.frame(app, "03-view-everything-from-above");
+        // The views as the viewport saved them, into a STEP file for later.
+        let step = case.path("bracket-views.step");
+        let exported = tool(app, "export_step", json!({ "path": step }));
+        assert_eq!(exported["manufacturing_information"]["views"][1]["drawn"], json!(DRAWN), "{exported}");
 
         // Saved and opened again, the part has both views as they were.
         let part = case.path("bracket-views.dwprt");
@@ -248,5 +276,97 @@ fn the_bracket_shows_its_items_on_their_faces_and_keeps_two_views() {
         tool(app, "pmi_views", json!({"action": "show", "name": "Bore"}));
         settle(app);
         assert_eq!(names(&callouts(app)), BORE_ITEMS.map(str::to_owned).into());
+
+        // A new part opens the STEP file: both views are back, each with the camera the
+        // viewport saved and the items the file draws in it, on their faces.
+        tool(app, "new_part", json!({}));
+        settle(app);
+        import(app, &step);
+        let back = app.state().state.doc.saved_views().to_vec();
+        assert_eq!(back.iter().map(|view| view.name.as_str()).collect::<Vec<_>>(), ["Bore", "Everything from above"]);
+        assert_eq!(back[0].visible_pmi_ids, BORE_ITEMS.map(str::to_owned).into());
+        assert_eq!(back[1].visible_pmi_ids, DRAWN.map(str::to_owned).into());
+        for (view, sent) in back.iter().zip(&saved) {
+            let (now, then) = (view.camera, sent.camera);
+            assert!((Vec3::from_array(now.target) - Vec3::from_array(then.target)).length() < 1e-3, "{}", view.name);
+            for (now, then) in
+                [(now.distance, then.distance), (now.yaw, then.yaw), (now.pitch, then.pitch), (now.fov_y, then.fov_y)]
+            {
+                assert!((now - then).abs() < 1e-4, "{}: {now} is not {then}", view.name);
+            }
+            assert_eq!(now.orthographic, then.orthographic, "{}", view.name);
+        }
+        click_named(app, "Everything from above");
+        settle(app);
+        let shown = callouts(app);
+        assert_eq!(names(&shown), DRAWN.map(str::to_owned).into());
+        on_their_faces(app, &shown);
+        case.frame(app, "07-views-from-the-step-file");
+    });
+}
+
+#[test]
+fn the_panel_says_why_an_imported_file_cannot_take_a_change() {
+    let case = ribbon::case("ux-pmi-step-update");
+    // The bracket with its bore view, as a STEP file.
+    let mut source = bracket::state("P1 bracket");
+    bracket::build(&mut source);
+    bracket::annotate(&mut source);
+    let pose = json!({"target": [30, 25, 7.5], "distance": 95, "yaw": -0.9, "pitch": 0.62,
+                      "fov_y": 0.6632251, "orthographic": false});
+    bracket::call(
+        &mut source,
+        "pmi_views",
+        json!({"action": "save", "name": "Bore", "items": BORE_ITEMS, "camera": pose}),
+    );
+    let step = case.path("p1-bracket-bore-view.step");
+    bracket::call(&mut source, "export_step", json!({ "path": step }));
+
+    let mut app = ribbon::app(empty("Received bracket"));
+    settle(&mut app);
+    import(&mut app, &step);
+    case.run(&mut app, |app| {
+        ribbon::switch_workspace(app, "inspect");
+        ribbon::run_command(app, "manufacturing_information");
+        ribbon::run_command(app, "view_isometric");
+        ribbon::run_command(app, "zoom_fit");
+        settle(app);
+        assert!(
+            texts(app).iter().any(|text| text == "Imported from p1-bracket-bore-view.step"),
+            "the panel names the file"
+        );
+
+        // Nothing changed: the panel says there is nothing to write.
+        ribbon::click_button(app, "Update imported STEP", ribbon::window(app));
+        app.run_steps(6);
+        let nothing = "The part states what p1-bracket-bore-view.step states. There is nothing to write.";
+        assert!(texts(app).iter().any(|text| text == nothing), "{:?}", app.state().state.pmi.imported);
+        case.frame(app, "01-nothing-to-write");
+
+        // The bore's position is tightened. The file draws it, so the file cannot take
+        // the new value: the panel says so in full, and what to do instead.
+        let f = bracket::faces(&app.state().state, 30.0);
+        tool(
+            app,
+            "pmi_add",
+            json!({"kind": "tolerance", "name": "Bore position", "characteristic": "position", "value": "0.02",
+                   "diameter_zone": true, "datums": ["A", "B", "C"], "faces": [f.bore], "replaces": "Bore position"}),
+        );
+        settle(app);
+        assert!(!texts(app).iter().any(|text| text == nothing), "what was said of the part as it was is gone");
+        ribbon::click_button(app, "Update imported STEP", ribbon::window(app));
+        app.run_steps(6);
+        let said = texts(app)
+            .into_iter()
+            .find(|text| text.starts_with("The imported file was not updated."))
+            .expect("the panel says why the file was not updated");
+        // The reason names a drawing the file has on the bore's face.
+        assert!(
+            said.contains("Bore position was not written into the imported file: the file's drawing of Bore ")
+                && said.contains("is tied to this tolerance or to its face and may still show the old value")
+                && said.contains("Export a new STEP file instead."),
+            "{said}"
+        );
+        case.frame(app, "02-refused-with-the-reason");
     });
 }

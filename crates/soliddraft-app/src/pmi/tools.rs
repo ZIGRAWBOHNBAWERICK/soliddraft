@@ -549,6 +549,23 @@ pub(crate) fn run(doc: &mut Document, name: &str, input: &Value) -> Option<Resul
         }),
         "pmi_interview" => doc.model().interview().map(|questions| json!({ "questions": questions })),
         "pmi_answer" => answer(doc, input),
+        "pmi_update_step" => (|| {
+            // The update is worked out first: a refusal writes nothing.
+            let update = doc.model().step_update()?;
+            let items: Vec<Value> =
+                update.records.iter().map(|(name, records)| json!({ "name": name, "records": records })).collect();
+            let mut out = json!({ "file": update.file, "items": items, "changes": update.changes });
+            if let Some(path) = text(input, "path") {
+                let path = std::path::PathBuf::from(path);
+                let step = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+                if !matches!(step.as_deref(), Some("step" | "stp")) {
+                    return Err("the path must end in .step or .stp".into());
+                }
+                crate::platform::write_file(&path, &update.bytes)?;
+                out["written"] = json!(path);
+            }
+            Ok(out)
+        })(),
         _ => return None,
     })
 }

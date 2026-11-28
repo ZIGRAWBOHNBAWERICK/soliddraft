@@ -18,6 +18,12 @@ finish through the finish's graphical callout instead: a dimension of type
 An expectation names what OpenCASCADE does not read under `not_read` with the reason;
 the check does not look for them.
 
+A file with saved views is read for them too: each view's name, projection, direction of
+view, up direction and window, and each callout the view shows, by the name the file
+draws it under, with the faces OpenCASCADE resolves it to. So a view that promises the
+bore's callouts is checked against the bore's own face, not against a count.
+OpenCASCADE does not transfer a view's eye.
+
 This checker belongs to CI. The application never runs OpenCASCADE.
 """
 
@@ -45,6 +51,8 @@ except ImportError:  # The 8.0 bindings name the sequence by its element.
     from OCP.collections import Sequence_TDF_Label as Labels
 
 NOTES = ("general tolerance", "material") + tuple(f"note {n}" for n in range(1, 10))
+# What a saved view's callout hangs on in XDE: the item it draws.
+CALLOUT_ATTRIBUTES = ("XCAFDoc_Dimension", "XCAFDoc_GeomTolerance", "XCAFDoc_Datum")
 
 
 def static(owner, name):
@@ -99,7 +107,7 @@ def read(path):
     app.InitDocument(doc)
     static(Interface_Static, "SetIVal")("read.stepcaf.subshapes.name", 1)
     reader = STEPCAFControl_Reader()
-    for setter in ("SetGDTMode", "SetPropsMode", "SetMatMode", "SetNameMode", "SetMetaMode"):
+    for setter in ("SetGDTMode", "SetViewMode", "SetPropsMode", "SetMatMode", "SetNameMode", "SetMetaMode"):
         if hasattr(reader, setter):
             getattr(reader, setter)(True)
     if reader.ReadFile(path) != IFSelect_RetDone:
@@ -204,13 +212,53 @@ def read(path):
     shapes.GetFreeShapes(free)
     for i in range(1, free.Length() + 1):
         walk(free.Value(i))
-    return {
+    out = {
         "datums": dict(sorted(datums.items())),
         "targets": ordered(datum_targets),
         "dimensions": ordered(dimensions),
         "tolerances": ordered(tolerances),
         "notes": notes,
     }
+
+    def direction(value):
+        return [round(part, 6) + 0.0 for part in value.Coord()]
+
+    views = []
+    view_tool = static(XCAFDoc_DocumentTool, "ViewTool")(doc.Main())
+    labels = Labels()
+    view_tool.GetViewLabels(labels)
+    for i in range(1, labels.Length() + 1):
+        label = labels.Value(i)
+        obj = attribute(label, "XCAFDoc_View").GetObject()
+        shows = []
+        callouts = Labels()
+        view_tool.GetRefGDTLabel(label, callouts)
+        for j in range(1, callouts.Length() + 1):
+            callout = callouts.Value(j)
+            item = next(
+                found.GetObject()
+                for found in (attribute(callout, name) for name in CALLOUT_ATTRIBUTES)
+                if found is not None
+            )
+            name = item.GetPresentationName()
+            on, _ = targets(callout)
+            shows.append({
+                "callout": name.ToCString() if name is not None else "",
+                "drawn": not item.GetPresentation().IsNull(),
+                "faces": on,
+            })
+        views.append({
+            "name": obj.Name().ToCString(),
+            "projection": kind(obj.Type(), "ProjectionType_"),
+            "direction": direction(obj.ViewDirection()),
+            "up": direction(obj.UpDirection()),
+            "window": [number(obj.WindowHorizontalSize()), number(obj.WindowVerticalSize())],
+            "shows": ordered(shows),
+        })
+    # A file without views compares as it did before views were read.
+    if views:
+        out["views"] = sorted(views, key=lambda view: view["name"])
+    return out
 
 
 def main(arguments):
@@ -224,18 +272,22 @@ def main(arguments):
     with open(arguments[1], encoding="utf-8") as file:
         expected = json.load(file)
     failures = []
-    for part in ("datums", "targets", "dimensions", "tolerances", "notes"):
+    found.setdefault("views", [])
+    for part in ("datums", "targets", "dimensions", "tolerances", "notes", "views"):
         want = expected.get(part, {} if part in ("datums", "notes") else [])
         if part in ("targets", "dimensions", "tolerances"):
             want = ordered(want)
+        if part == "views":
+            want = sorted(({**view, "shows": ordered(view["shows"])} for view in want), key=lambda view: view["name"])
         if found[part] != want:
             failures.append(part)
             print(f"{part}: OpenCASCADE read", json.dumps(found[part], sort_keys=True, ensure_ascii=False))
             print(f"{part}: expected       ", json.dumps(want, sort_keys=True, ensure_ascii=False))
     if failures:
         raise SystemExit(f"{arguments[0]}: {', '.join(failures)} differ from {arguments[1]}")
-    counts = ", ".join(f"{len(found[part])} {part}" for part in ("datums", "targets", "dimensions", "tolerances", "notes")
-                       if found[part] or part != "targets")
+    counts = ", ".join(f"{len(found[part])} {part}"
+                       for part in ("datums", "targets", "dimensions", "tolerances", "notes", "views")
+                       if found[part] or part not in ("targets", "views"))
     print(f"{arguments[0]}: OpenCASCADE read {counts}, as expected")
     for item in expected.get("not_read", []):
         print(f"not read by OpenCASCADE: {item}")

@@ -354,7 +354,7 @@ impl Document {
                 let mut left_out = on_body.left_out;
                 let stated = on_body.pmi.items.iter().take(on_body.items);
                 left_out.extend(stated.map(|item| (item.id.clone(), "Coming soon".to_owned())));
-                out.pmi = Some(soliddraft_exchange::PmiExported { items: 0, left_out });
+                out.pmi = Some(soliddraft_exchange::PmiExported { items: 0, left_out, views: Vec::new() });
                 Ok(out)
             }
             Err(soliddraft_exchange::ExportError::Kernel(KernelError::InvalidInput(detail))) => Err(detail),

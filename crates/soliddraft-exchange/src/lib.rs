@@ -210,6 +210,10 @@ pub struct PmiExported {
     /// Items not written, by name, each with the reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<(String, String)>,
+    /// The saved views written, each with the items the file draws in it and the items
+    /// of the view it has no drawing for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<soliddraft_kernel_api::pmi::StepViewWritten>,
 }
 
 impl PmiExported {
@@ -253,8 +257,8 @@ pub fn export_step_with_pmi(
     name: &str,
     pmi: &soliddraft_kernel_api::pmi::PmiForStep,
 ) -> Result<Export, ExportError> {
-    let mut out = step(kernel, body, name, Some(pmi))?;
-    out.pmi = Some(PmiExported { items: pmi.pmi.items.len(), left_out: Vec::new() });
+    let (mut out, views) = step(kernel, body, name, Some(pmi))?;
+    out.pmi = Some(PmiExported { items: pmi.pmi.items.len(), left_out: Vec::new(), views });
     Ok(out)
 }
 
@@ -263,7 +267,7 @@ fn step(
     body: BodyId,
     name: &str,
     pmi: Option<&soliddraft_kernel_api::pmi::PmiForStep>,
-) -> Result<Export, ExportError> {
+) -> Result<(Export, Vec<soliddraft_kernel_api::pmi::StepViewWritten>), ExportError> {
     let options = StepOptions { product_name: name.to_owned(), ..StepOptions::default() };
     let step = match pmi {
         Some(pmi) => kernel.export_step_with_pmi(body, &options, pmi)?,
@@ -287,12 +291,15 @@ fn step(
             message: None,
         })
         .collect();
-    Ok(Export {
-        bytes: step.text.into_bytes(),
-        report: Report::Step(step.report),
-        proof: Some(proof::ProofReport { features }),
-        pmi: None,
-    })
+    Ok((
+        Export {
+            bytes: step.text.into_bytes(),
+            report: Report::Step(step.report),
+            proof: Some(proof::ProofReport { features }),
+            pmi: None,
+        },
+        step.views,
+    ))
 }
 
 /// Exports `body` as `format`. `name` is written where the format supports it; meshes use
@@ -305,7 +312,7 @@ pub fn export(
     tolerance: &ExportTolerance,
 ) -> Result<Export, ExportError> {
     match format {
-        Format::Step => step(kernel, body, name, None),
+        Format::Step => step(kernel, body, name, None).map(|(out, _)| out),
         Format::Iges => {
             let iges = kernel.export_iges(body, &soliddraft_kernel_api::IgesOptions::default())?;
             Ok(Export { bytes: iges.text.into_bytes(), report: Report::Iges(iges.report), proof: None, pmi: None })

@@ -3659,7 +3659,8 @@ impl ToolHost for CommandTools<'_> {
             })),
             "measure_entity" | "track" | "measure" => crate::measure::tools::call(self.doc, name, &input),
             change if !mcp && crate::pmi::assistant::CHANGES.contains(&change) => self.propose_call(change, &input, caller),
-            "pmi_recognise" | "pmi_interview" | "pmi_list" | "pmi_add" | "pmi_answer" | "pmi_remove" | "pmi_notes" => {
+            "pmi_recognise" | "pmi_interview" | "pmi_list" | "pmi_add" | "pmi_answer" | "pmi_remove" | "pmi_notes"
+            | "pmi_update_step" => {
                 crate::pmi::tools::run(self.doc, name, &input).expect("a manufacturing information tool")
             }
             "propose" => self.propose(&input, caller),

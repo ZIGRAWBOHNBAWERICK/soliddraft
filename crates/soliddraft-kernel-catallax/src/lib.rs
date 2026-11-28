@@ -3026,14 +3026,22 @@ impl Kernel for CatallaxKernel {
                 return Err(KernelError::Unsupported("export_step_with_pmi".into()));
             }
             let solid = self.solid(body)?;
-            let on_model = pmi::on_model(&solid, body, pmi)?;
+            let (on_model, views) = pmi::on_model(&solid, body, pmi)?;
             let write = || step::export(&solid.app, options, Some(&on_model));
-            lattice::export_allowance("export_step", write).map(|(export, _)| export)
+            lattice::export_allowance("export_step", write).map(|(export, _)| StepExport { views, ..export })
         })
     }
 
     fn read_step_pmi(&self, source: &[u8]) -> KernelResult<soliddraft_kernel_api::pmi::StepPmi> {
         pmi::read(source)
+    }
+
+    fn patch_step_pmi(
+        &self,
+        source: &[u8],
+        edits: &[soliddraft_kernel_api::pmi::StepPmiEdit],
+    ) -> KernelResult<Vec<u8>> {
+        pmi::patch(source, edits)
     }
 }
 

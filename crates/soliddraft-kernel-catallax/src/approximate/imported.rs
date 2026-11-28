@@ -433,6 +433,7 @@ pub(super) fn export_step(opened: &OpenedStep, index: usize, options: &StepOptio
             approximate: None,
             tolerant: true,
         },
+        views: Vec::new(),
     })
 }
 

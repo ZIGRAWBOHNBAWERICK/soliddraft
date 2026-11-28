@@ -433,6 +433,15 @@ impl Default for State {
 }
 
 impl State {
+    pub(crate) fn use_part(&mut self, part: soliddraft_document::DocumentId) {
+        if self.part != Some(part) {
+            self.hidden.clear();
+            self.active_view = None;
+            self.stack.clear();
+            self.part = Some(part);
+        }
+    }
+
     /// Empties the form for the next item, keeping its kind.
     fn clear(&mut self) {
         let (open, kind) = (self.open, self.kind);
@@ -877,17 +886,7 @@ pub fn follow_selection(state: &mut AppState) {
 
 /// The part's rows, listed again only when the part or its information changed.
 pub(crate) fn rows(state: &mut AppState) -> Vec<PmiRow> {
-    // What is hidden and which view is shown belong to one part: another part starts
-    // with everything in view.
-    let part = state.doc.model().id();
-    if state.pmi.part != Some(part) {
-        if state.pmi.part.is_some() {
-            state.pmi.hidden.clear();
-            state.pmi.active_view = None;
-            state.pmi.stack.clear();
-        }
-        state.pmi.part = Some(part);
-    }
+    state.pmi.use_part(state.doc.instance());
     let geometry = state.doc.model().geometry_hash();
     let pmi = state.doc.model().pmi();
     let current = state.pmi.listed.as_ref().is_some_and(|listed| listed.geometry == geometry && &listed.pmi == pmi);
@@ -1202,15 +1201,17 @@ fn list(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
             ui.colored_label(theme::error(), problem);
         }
         if state.pmi.overlay {
-            let mut shown = !state.pmi.hidden.contains(&row.item.id);
+            let mut shown = super::views::visible(state, &row.item.id);
             if ui.checkbox(&mut shown, "In view").on_hover_text("Show this item in the viewport").changed() {
+                if state.pmi.active_view.is_some() {
+                    state.pmi.hidden = super::views::hidden(state, rows.iter().map(|row| row.item.id.as_str()));
+                    state.pmi.active_view = None;
+                }
                 if shown {
                     state.pmi.hidden.remove(&row.item.id);
                 } else {
                     state.pmi.hidden.insert(row.item.id.clone());
                 }
-                // The viewport no longer shows a saved view as it was saved.
-                state.pmi.active_view = None;
             }
         }
         if let Some(feature) = row.feature {
@@ -1426,7 +1427,7 @@ fn views(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
     ui.horizontal(|ui| {
         ui.checkbox(&mut state.pmi.overlay, "Show items in the viewport")
             .on_hover_text("Draw each item beside the face it is on");
-        if !state.pmi.hidden.is_empty()
+        if rows.iter().any(|row| !super::views::visible(state, &row.item.id))
             && ui.small_button("Show all items").on_hover_text("Bring every item back into view").clicked()
         {
             state.pmi.hidden.clear();

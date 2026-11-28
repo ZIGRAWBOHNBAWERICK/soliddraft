@@ -831,6 +831,10 @@ impl Document {
         &self.pmi
     }
 
+    pub(crate) fn pmi_view_naming(&self, name: &str) -> Option<&str> {
+        self.saved_views().iter().find(|view| view.visible_pmi_ids.contains(name)).map(|view| view.name.as_str())
+    }
+
     /// The persistent names of body faces, as one feature of an item.
     pub fn pmi_feature(&self, faces: &[FaceId]) -> Result<Feature<FaceRef>, crate::NamingError> {
         faces.iter().map(|face| self.face_ref(*face)).collect()
@@ -1242,7 +1246,8 @@ impl Document {
     /// run the returned items through
     /// [`Command::PutPmiItem`](crate::Command::PutPmiItem).
     pub fn pmi_from_step(&self, features: &[FeatureId], read: &StepPmi) -> (Vec<PmiItem<FaceRef>>, PmiImport) {
-        let (items, report, _) = self.pmi_from_step_beside(features, read, self.pmi.clone());
+        let (items, report, _) =
+            self.pmi_from_step_beside(features, read, self.pmi.clone(), |name| self.pmi_view_naming(name).is_some());
         (items, report)
     }
 
@@ -1253,6 +1258,7 @@ impl Document {
         features: &[FeatureId],
         read: &StepPmi,
         mut taken: PartPmi,
+        reserved: impl Fn(&str) -> bool,
     ) -> (Vec<PmiItem<FaceRef>>, PmiImport, std::collections::BTreeMap<String, String>) {
         let mut names = std::collections::BTreeMap::new();
         let mut report = PmiImport::default();
@@ -1344,7 +1350,7 @@ impl Document {
                 _ => {}
             }
             let in_file = item.id.clone();
-            item.id = taken.free_name(&item.id.replace('/', " "));
+            item.id = taken.free_name_avoiding(&item.id.replace('/', " "), &reserved);
             if let PmiKind::Datum { letter, .. } = &item.kind
                 && taken.datum_letters().contains(&letter.as_str())
             {

@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::state::AppState;
 use soliddraft_assistant::{Caller, tools::call_checked};
+use soliddraft_model::file::saved_view::SavedView;
 
 const BORE_ITEMS: [&str; 3] = ["Bore diameter", "Bore finish", "Bore position"];
 /// The items a STEP file draws a callout for: datums, position tolerances, a finish and
@@ -111,12 +112,17 @@ fn the_bracket_keeps_its_views_through_step_and_updates_its_imported_file() {
     let mut first = state("P1 bracket");
     build(&mut first);
     annotate(&mut first);
+    let every = call(&mut first, "pmi_views", json!({}))["in_view"].clone();
     call(
         &mut first,
         "pmi_views",
         json!({"action": "save", "name": "Bore", "items": BORE_ITEMS, "camera": bore_pose()}),
     );
-    call(&mut first, "pmi_views", json!({"action": "save", "name": "Everything from above", "camera": top_pose()}));
+    call(
+        &mut first,
+        "pmi_views",
+        json!({"action": "save", "name": "Everything from above", "items": every, "camera": top_pose()}),
+    );
     let step = dir.join("p1-bracket-views.step");
     let exported = call(&mut first, "export_step", json!({"path": step}));
     assert_eq!(
@@ -128,6 +134,17 @@ fn the_bracket_keeps_its_views_through_step_and_updates_its_imported_file() {
         "{exported}"
     );
     let saved = first.doc.saved_views().to_vec();
+
+    let mut beside = state("Bracket with a missing item");
+    beside.doc.set_saved_views(vec![SavedView {
+        name: "Former bore".into(),
+        camera: saved[0].camera,
+        visible_pmi_ids: ["Bore finish".into()].into(),
+    }]);
+    import(&mut beside, &step);
+    let listed = call(&mut beside, "pmi_views", json!({"action": "show", "name": "Bore"}));
+    assert_eq!(listed["views"][0]["missing"], json!(["Bore finish"]));
+    assert_eq!(listed["in_view"], json!(["Bore diameter", "Bore finish 2", "Bore position"]));
 
     // A new part opens the file: the items, and both views with their cameras. A view
     // shows the items the file draws in it.
@@ -327,4 +344,28 @@ fn the_bracket_keeps_its_views_through_step_and_updates_its_imported_file() {
     assert!(reason.contains("This part was not imported from a STEP file"), "{reason}");
     assert!(!never.exists());
     let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn updating_step_refuses_to_restore_a_suppressed_or_deleted_source_body() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/fixtures/import/two-blocks-5um.step");
+    let output = std::env::temp_dir().join(format!("soliddraft-pmi-missing-solid-{}.step", std::process::id()));
+    let mut part = state("Two imported blocks");
+    import(&mut part, &fixture);
+    let reason = refused(&mut part, "pmi_update_step", json!({"path": output}));
+    assert!(reason.contains("The part has no one body to compare with the file."), "{reason}");
+    for feature in ["Import1", "Import2"] {
+        call(&mut part, "suppress", json!({"feature": feature, "suppressed": true}));
+        let reason = refused(&mut part, "pmi_update_step", json!({"path": output}));
+        assert!(reason.contains(&format!("{feature} is suppressed. Export a new STEP file instead.")), "{reason}");
+        assert!(!output.exists());
+        call(&mut part, "undo", json!({}));
+    }
+    call(&mut part, "delete_feature", json!({"feature": "Import1"}));
+    let reason = refused(&mut part, "pmi_update_step", json!({"path": output}));
+    assert!(
+        reason.contains("The part no longer has the same bodies as the imported file. Export a new STEP file instead."),
+        "{reason}"
+    );
+    assert!(!output.exists());
 }

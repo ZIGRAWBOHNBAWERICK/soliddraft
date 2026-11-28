@@ -194,8 +194,10 @@ fn the_bracket_shows_its_items_on_their_faces_and_keeps_two_views() {
         // tool with the pose it keeps.
         let pose = json!({"target": [30, 25, 7.5], "distance": 95, "yaw": -0.9, "pitch": 0.62,
                           "fov_y": 0.6632251, "orthographic": false});
-        tool(app, "pmi_views", json!({"action": "save", "name": "Bore", "items": BORE_ITEMS, "camera": pose}));
-        tool(app, "pmi_views", json!({"action": "show", "name": "Bore"}));
+        let saved_bore =
+            tool(app, "pmi_views", json!({"action": "save", "name": "Bore", "items": BORE_ITEMS, "camera": pose}));
+        assert_eq!(saved_bore["shown"], "Bore");
+        assert_eq!(saved_bore["in_view"], json!(BORE_ITEMS));
         settle(app);
         let shown = callouts(app);
         assert_eq!(names(&shown), BORE_ITEMS.map(str::to_owned).into());
@@ -203,6 +205,23 @@ fn the_bracket_shows_its_items_on_their_faces_and_keeps_two_views() {
         clear_of_each_other(&shown);
         assert!(shown.iter().all(|callout| callout.face == bore));
         case.frame(app, "02-view-bore");
+        let f = bracket::faces(&app.state().state, 30.0);
+        tool(
+            app,
+            "pmi_add",
+            json!({"kind": "finish", "name": "Boss finish", "faces": [f.boss_top], "roughness": "Ra 0.8"}),
+        );
+        assert_eq!(tool(app, "pmi_views", json!({}))["in_view"], json!(BORE_ITEMS));
+        settle(app);
+        assert_eq!(names(&callouts(app)), BORE_ITEMS.map(str::to_owned).into());
+        tool(app, "pmi_views", json!({"action": "save", "name": "Boss", "items": ["Boss finish"]}));
+        tool(app, "undo", json!({}));
+        assert_eq!(tool(app, "pmi_views", json!({}))["views"][1]["missing"], json!(["Boss finish"]));
+        tool(app, "redo", json!({}));
+        assert_eq!(tool(app, "pmi_views", json!({}))["in_view"], json!(["Boss finish"]));
+        tool(app, "pmi_views", json!({"action": "remove", "name": "Boss"}));
+        tool(app, "undo", json!({}));
+        tool(app, "pmi_views", json!({"action": "show", "name": "Bore"}));
 
         // The second view: everything, from above, saved with the panel's own controls.
         ribbon::click_button(app, "Show all items", ribbon::window(app));
@@ -228,7 +247,16 @@ fn the_bracket_shows_its_items_on_their_faces_and_keeps_two_views() {
         // Saved and opened again, the part has both views as they were.
         let part = case.path("bracket-views.dwprt");
         tool(app, "save", json!({ "path": part }));
+        tool(app, "pmi_views", json!({"action": "show", "name": "Bore"}));
+        tool(app, "open", json!({ "path": part }));
+        let reopened = tool(app, "pmi_views", json!({}));
+        assert!(reopened["shown"].is_null());
+        assert_eq!(reopened["in_view"].as_array().unwrap().len(), 14);
+        tool(app, "pmi_views", json!({"action": "show", "name": "Bore"}));
         tool(app, "new_part", json!({}));
+        let new_part = tool(app, "pmi_views", json!({}));
+        assert!(new_part["shown"].is_null());
+        assert_eq!(new_part["in_view"], json!([]));
         settle(app);
         assert!(app.state().state.doc.saved_views().is_empty());
         tool(app, "open", json!({ "path": part }));
@@ -257,10 +285,25 @@ fn the_bracket_shows_its_items_on_their_faces_and_keeps_two_views() {
         // still names the old one, shows nothing for it and does not show the new one.
         tool(app, "pmi_remove", json!({"name": "Bore finish"}));
         let f = bracket::faces(&app.state().state, 30.0);
+        let caller = Caller::Mcp { client: "ux-pmi-views".into() };
+        let mut reuse = json!({"kind": "finish", "name": "Bore finish", "faces": [f.boss_top], "roughness": "Ra 0.8"});
+        let add = call_checked(&mut AppTools { state: &mut app.state_mut().state }, "pmi_add", reuse.clone(), &caller);
+        assert!(
+            add.is_error && add.content.contains("The saved view `Bore` still names `Bore finish`."),
+            "{}",
+            add.content
+        );
         tool(
             app,
             "pmi_add",
             json!({"kind": "finish", "name": "Bore roughness", "faces": [f.bore], "roughness": "Ra 0.8"}),
+        );
+        reuse["replaces"] = json!("Bore roughness");
+        let rename = call_checked(&mut AppTools { state: &mut app.state_mut().state }, "pmi_add", reuse, &caller);
+        assert!(
+            rename.is_error && rename.content.contains("The saved view `Bore` still names `Bore finish`."),
+            "{}",
+            rename.content
         );
         let listed = tool(app, "pmi_views", json!({"action": "show", "name": "Bore"}));
         assert_eq!(listed["views"][0]["missing"], json!(["Bore finish"]), "{listed}");

@@ -19,8 +19,9 @@ use soliddraft_kernel_api::pmi::{Decimal, PmiItem, PmiKind, StepPmiEdit};
 use soliddraft_kernel_api::{FaceId, ImportFormat, KernelError};
 
 use super::PartPmi;
+use crate::FeatureStatus;
 use crate::document::Document;
-use crate::feature::{FeatureId, FeatureKind};
+use crate::feature::FeatureKind;
 
 /// What to do instead when the imported file cannot take a change.
 const INSTEAD: &str = "Export a new STEP file instead.";
@@ -108,15 +109,15 @@ impl Document {
     /// written into the file's own records, or why the file cannot take the part's
     /// changes. With nothing changed the bytes are the imported file's own.
     pub fn step_update(&self) -> Result<StepUpdate, String> {
-        let imports: Vec<(FeatureId, &crate::feature::ImportStepFeature)> = self
+        let imports: Vec<_> = self
             .features()
             .iter()
             .filter_map(|feature| match &feature.kind {
-                FeatureKind::ImportStep(import) if import.format == ImportFormat::Step => Some((feature.id, import)),
+                FeatureKind::ImportStep(import) if import.format == ImportFormat::Step => Some((feature, import)),
                 _ => None,
             })
             .collect();
-        let Some((_, import)) = imports.first() else {
+        let Some(&(feature, import)) = imports.first() else {
             return Err(format!(
                 "This part was not imported from a STEP file, so there is no file to update. {INSTEAD}"
             ));
@@ -143,13 +144,32 @@ impl Document {
         if self.is_dirty() {
             return Err("The part has not been rebuilt. Wait for its rebuild, then update the file.".to_owned());
         }
+        if let Some((missing, _)) =
+            imports.iter().find(|(feature, _)| self.status(feature.id) != Some(&FeatureStatus::Ok))
+        {
+            let name = &missing.name;
+            let reason = if missing.suppressed { "is suppressed" } else { "is missing from the rebuilt part" };
+            return Err(format!("{name} {reason}. {INSTEAD}"));
+        }
+        let body =
+            self.body().ok_or_else(|| format!("The part has no one body to compare with the file. {INSTEAD}"))?;
+        let solids = self
+            .kernel()
+            .source_solids(ImportFormat::Step, &import.source)
+            .map_err(|_| format!("The bodies in the imported file could not be read. {INSTEAD}"))?;
+        if imports.len() != 1
+            || !matches!(solids.as_slice(), [solid] if import.source_solid.as_ref().is_none_or(|selected| selected == solid))
+            || self.body_after(feature.id) != Some(body)
+        {
+            return Err(format!("The part no longer has the same bodies as the imported file. {INSTEAD}"));
+        }
         let read = self
             .kernel()
             .read_step_pmi(&import.source)
             .map_err(|_| format!("The imported file's manufacturing information could not be read. {INSTEAD}"))?;
-        let features: Vec<FeatureId> = imports.iter().map(|(id, _)| *id).collect();
+        let features = [feature.id];
         // What the import makes of the file on a part with no information of its own.
-        let (in_file, _, names) = self.pmi_from_step_beside(&features, &read, PartPmi::default());
+        let (in_file, _, names) = self.pmi_from_step_beside(&features, &read, PartPmi::default(), |_| false);
         let only_values =
             format!("Only the value of a geometric tolerance can be written into the imported file. {INSTEAD}");
         let file_notes = &read.pmi.part;
@@ -173,8 +193,6 @@ impl Document {
             ));
         }
         // Both are compared on the body's faces, where two names of one face agree.
-        let body =
-            self.body().ok_or_else(|| format!("The part has no one body to compare with the file. {INSTEAD}"))?;
         let topology = self.view_of(body).map_err(|error| error.to_string())?;
         let name_map = self.name_map();
         let on_body = |item: &PmiItem<crate::reference::FaceRef>| -> Result<PmiItem<FaceId>, String> {
@@ -267,7 +285,7 @@ impl Document {
                 .kernel()
                 .read_step_pmi(&update.bytes)
                 .map_err(|_| format!("The updated file could not be read back, so it was not kept. {INSTEAD}"))?;
-            let (written, _, _) = self.pmi_from_step_beside(&features, &reread, PartPmi::default());
+            let (written, _, _) = self.pmi_from_step_beside(&features, &reread, PartPmi::default(), |_| false);
             for item in &self.pmi().items {
                 let back = written.iter().find(|other| other.id == item.id).map(on_body).transpose()?;
                 if back != Some(on_body(item)?) {

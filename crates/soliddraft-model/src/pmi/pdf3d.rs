@@ -1,8 +1,8 @@
 //! The part as an interactive 3D PDF: its body, its saved views and, in each view, the
 //! callouts of the items the view shows.
 //!
-//! The body is the mesh the part's mesh exports write, at the document's export
-//! accuracy. A preview mesh is never written. Each saved view becomes a named camera.
+//! The body is tessellated at the document's export accuracy. A preview mesh is never
+//! written. Each saved view becomes a named camera.
 //! Each item a view shows is drawn as framed text on a sheet in front of the part as
 //! that view sees it, with a leader that ends on the item's own face: a flat face in
 //! its middle, a round face where it comes nearest the eye. A view of the PDF shows its

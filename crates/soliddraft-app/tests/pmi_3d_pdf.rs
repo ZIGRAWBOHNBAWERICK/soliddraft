@@ -29,8 +29,6 @@ fn the_bracket_goes_into_a_3d_pdf_with_its_views_and_their_callouts() {
                       "orthographic": false});
     let above = json!({"target": [30, 20, 12.5], "distance": 160, "yaw": -std::f64::consts::FRAC_PI_2,
                        "pitch": std::f64::consts::FRAC_PI_2, "fov_y": 0.6632251, "orthographic": false});
-    call(&mut s, "pmi_views", json!({"action": "save", "name": "Bore", "items": BORE_ITEMS, "camera": bore}));
-    call(&mut s, "pmi_views", json!({"action": "save", "name": "Everything from above", "camera": above}));
     let every: Vec<String> = call(&mut s, "pmi_list", json!({}))["items"]
         .as_array()
         .unwrap()
@@ -38,6 +36,12 @@ fn the_bracket_goes_into_a_3d_pdf_with_its_views_and_their_callouts() {
         .map(|row| row["name"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(every.len(), 14);
+    call(&mut s, "pmi_views", json!({"action": "save", "name": "Bore", "items": BORE_ITEMS, "camera": bore}));
+    call(
+        &mut s,
+        "pmi_views",
+        json!({"action": "save", "name": "Everything from above", "items": every, "camera": above}),
+    );
 
     let path = dir.join("p1-bracket-3d.pdf");
     let report = call(&mut s, "export_3d_pdf", json!({ "path": path }));

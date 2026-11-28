@@ -453,7 +453,8 @@ impl TabViewer for Panels<'_> {
                 // sketches below borrow the part.
                 let pmi = if st.pmi.overlay && st.sketch.is_none() {
                     let rows = crate::pmi::panel::rows(st);
-                    Some(crate::pmi::overlay::PmiOverlay { rows, hidden: st.pmi.hidden.clone() })
+                    let hidden = crate::pmi::views::hidden(st, rows.iter().map(|row| row.item.id.as_str()));
+                    Some(crate::pmi::overlay::PmiOverlay { rows, hidden })
                 } else {
                     None
                 };

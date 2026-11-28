@@ -40,31 +40,59 @@ pub fn missing(view: &SavedView, listed: &[String]) -> Vec<String> {
     view.visible_pmi_ids.iter().filter(|id| !listed.contains(id)).cloned().collect()
 }
 
+pub(crate) fn visible(state: &AppState, item: &str) -> bool {
+    let view =
+        state.pmi.active_view.as_ref().and_then(|name| state.doc.saved_views().iter().find(|view| &view.name == name));
+    view.map_or_else(|| !state.pmi.hidden.contains(item), |view| view.visible_pmi_ids.contains(item))
+}
+
+pub(crate) fn hidden<'a>(state: &AppState, items: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
+    items.filter(|id| !visible(state, id)).map(str::to_owned).collect()
+}
+
+fn activate(state: &mut AppState, name: String, camera: &SavedCamera) {
+    restore(&mut state.viewport.camera, camera);
+    state.pmi.hidden.clear();
+    state.pmi.overlay = true;
+    state.pmi.active_view = Some(name);
+}
+
 /// Saves the viewport as it is under `name`: its camera and the items in view, or
 /// `items` when given. A view of that name is replaced.
 pub fn save(state: &mut AppState, name: &str, items: Option<BTreeSet<String>>) -> Result<(), String> {
+    save_at(state, name, items, None)
+}
+
+fn save_at(
+    state: &mut AppState,
+    name: &str,
+    items: Option<BTreeSet<String>>,
+    camera: Option<SavedCamera>,
+) -> Result<(), String> {
+    state.pmi.use_part(state.doc.instance());
     let name = name.trim();
     if name.is_empty() {
         return Err("Give the view a name.".into());
     }
     let listed = listed(state);
-    let visible = match items {
+    let visible_pmi_ids = match items {
         Some(items) => {
             if let Some(unknown) = items.iter().find(|id| !listed.contains(id)) {
                 return Err(format!("The part has no item named `{unknown}`."));
             }
             items
         }
-        None => listed.iter().filter(|id| !state.pmi.hidden.contains(*id)).cloned().collect(),
+        None => listed.into_iter().filter(|id| visible(state, id)).collect(),
     };
-    let view = SavedView { name: name.to_owned(), camera: capture(&state.viewport.camera), visible_pmi_ids: visible };
+    let camera = camera.unwrap_or_else(|| capture(&state.viewport.camera));
+    activate(state, name.to_owned(), &camera);
+    let view = SavedView { name: name.to_owned(), camera: capture(&state.viewport.camera), visible_pmi_ids };
     let mut views = state.doc.saved_views().to_vec();
     match views.iter_mut().find(|old| old.name == name) {
         Some(old) => *old = view,
         None => views.push(view),
     }
     state.doc.set_saved_views(views);
-    state.pmi.active_view = Some(name.to_owned());
     Ok(())
 }
 
@@ -72,6 +100,7 @@ pub fn save(state: &mut AppState, name: &str, items: Option<BTreeSet<String>>) -
 /// the view's items and no others. Returns the items the view names that the part does
 /// not have.
 pub fn show(state: &mut AppState, name: &str) -> Result<Vec<String>, String> {
+    state.pmi.use_part(state.doc.instance());
     let view = state
         .doc
         .saved_views()
@@ -79,30 +108,31 @@ pub fn show(state: &mut AppState, name: &str) -> Result<Vec<String>, String> {
         .find(|view| view.name == name)
         .cloned()
         .ok_or_else(|| format!("The part has no view named `{name}`."))?;
-    restore(&mut state.viewport.camera, &view.camera);
     let listed = listed(state);
-    state.pmi.hidden = listed.iter().filter(|id| !view.visible_pmi_ids.contains(*id)).cloned().collect();
-    state.pmi.overlay = true;
-    state.pmi.active_view = Some(view.name.clone());
-    Ok(missing(&view, &listed))
+    let missing = missing(&view, &listed);
+    activate(state, view.name, &view.camera);
+    Ok(missing)
 }
 
 /// Removes a saved view.
 pub fn remove(state: &mut AppState, name: &str) -> Result<(), String> {
+    state.pmi.use_part(state.doc.instance());
     let mut views = state.doc.saved_views().to_vec();
     let before = views.len();
     views.retain(|view| view.name != name);
     if views.len() == before {
         return Err(format!("The part has no view named `{name}`."));
     }
-    state.doc.set_saved_views(views);
     if state.pmi.active_view.as_deref() == Some(name) {
+        state.pmi.hidden = hidden(state, listed(state).iter().map(String::as_str));
         state.pmi.active_view = None;
     }
+    state.doc.set_saved_views(views);
     Ok(())
 }
 
-fn listing(state: &AppState) -> Value {
+fn listing(state: &mut AppState) -> Value {
+    state.pmi.use_part(state.doc.instance());
     let listed = listed(state);
     let views: Vec<Value> = state
         .doc
@@ -117,7 +147,7 @@ fn listing(state: &AppState) -> Value {
             })
         })
         .collect();
-    let in_view: Vec<&String> = listed.iter().filter(|id| !state.pmi.hidden.contains(*id)).collect();
+    let in_view: Vec<&String> = listed.iter().filter(|id| visible(state, id)).collect();
     json!({
         "views": views,
         "shown": state.pmi.active_view,
@@ -137,7 +167,7 @@ pub(crate) fn run(state: &mut AppState, tool: &str, input: &Value) -> Option<Res
             "list" => {}
             "save" => {
                 let name = name()?.to_owned();
-                if let Some(camera) = input.get("camera").filter(|camera| !camera.is_null()) {
+                let camera = if let Some(camera) = input.get("camera").filter(|camera| !camera.is_null()) {
                     let camera: SavedCamera = serde_json::from_value(camera.clone()).map_err(|error| {
                         format!("camera is target, distance, yaw, pitch, fov_y and orthographic: {error}")
                     })?;
@@ -146,8 +176,10 @@ pub(crate) fn run(state: &mut AppState, tool: &str, input: &Value) -> Option<Res
                     if !numbers.clone().all(f32::is_finite) || camera.distance <= 0.0 || camera.fov_y <= 0.0 {
                         return Err("camera needs finite numbers, a distance and a field of view above zero".into());
                     }
-                    restore(&mut state.viewport.camera, &camera);
-                }
+                    Some(camera)
+                } else {
+                    None
+                };
                 let items = match input.get("items").filter(|items| !items.is_null()) {
                     None => None,
                     Some(items) => Some(
@@ -159,7 +191,7 @@ pub(crate) fn run(state: &mut AppState, tool: &str, input: &Value) -> Option<Res
                             .collect::<Result<BTreeSet<_>, _>>()?,
                     ),
                 };
-                save(state, &name, items)?;
+                save_at(state, &name, items, camera)?;
             }
             "show" => {
                 show(state, name()?)?;

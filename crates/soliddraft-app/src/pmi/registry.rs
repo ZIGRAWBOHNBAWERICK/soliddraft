@@ -341,7 +341,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         .undo(Undo::Step),
         row("export_3d_pdf", "Export 3D PDF", "Write the part, its saved views and their callouts as a 3D PDF").agents(
             Agents::Mcp,
-            "Writes the part as an interactive 3D PDF, in millimetres: its body as the mesh the mesh exports write, \
+            "Writes the part as an interactive 3D PDF, in millimetres: its body tessellated at the document's export accuracy, \
              each saved view as a named camera, and in each view the callouts of the items that view shows, each \
              with a leader that ends on the item's own face. A view of the file shows its own callouts and hides \
              the others'. A part with no saved view gets one isometric view of every item. Answers with the \

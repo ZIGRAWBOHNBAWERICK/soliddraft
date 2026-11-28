@@ -39,11 +39,11 @@ Tick Show items in the viewport and each item is drawn beside the face it is on,
 
 A saved view keeps the camera and the items in view under a name. Type a name and press Save view. Click a view's name to show it: the camera goes back where it was and the viewport shows that view's items and no others. Update view saves the viewport as it is under the same name, and Delete view removes it. Views are saved with the part. They are not undo steps and do not change the part's revision.
 
-A view names its items by their own names. An item the part no longer has stays named in the view, is listed under it as not in the part and shows nothing. It is never given to another item, even one on the same face. `pmi_views` lists, saves, shows and removes views without a window.
+A view names its items by their own names. An item the part no longer has stays named in the view, is listed under it as not in the part and shows nothing. It is never given to another item, even one on the same face. Its name stays reserved while a saved view lists it. `pmi_views` lists, saves, shows and removes views without a window.
 
 ## The part as a 3D PDF
 
-Export 3D PDF in the panel, or `export_3d_pdf` with a path, writes the part as an interactive PDF in millimetres. The body is the mesh the STL, 3MF and OBJ exports write, at the document's export accuracy; a preview mesh is never written. Each saved view is a named camera, perspective or parallel as it was saved, and the first is the one the file opens on. A part with no saved view gets one isometric view of every item.
+Export 3D PDF in the panel, or `export_3d_pdf` with a path, writes the part as an interactive PDF in millimetres. The body is tessellated at the document's export accuracy, the setting the STL, 3MF and OBJ exports use. A preview mesh is never written. Each saved view is a named camera, perspective or parallel as it was saved, and the first is the one the file opens on. A part with no saved view gets one isometric view of every item.
 
 In each view the items that view shows are drawn as callouts: framed text in the lettering a STEP file's callouts use, on a sheet in front of the part as that view sees it, with a leader that ends on the item's own face. A flat face is pointed at in its middle, a round one where it comes nearest the eye. The callouts stand in two columns beside the part, in the order their faces are seen. Each callout is a named object of the file, such as Bore position (Bore), and a view of the file shows its own callouts and hides the others'. An item a view names that does not apply or is no longer in the part is not drawn, and the export's answer names it with the reason. A callout with a character the lettering has no strokes for stops the export, by name.
 

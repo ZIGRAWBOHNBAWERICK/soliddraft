@@ -1236,10 +1236,16 @@ impl<F: PartialEq> Pmi<F> {
 
     /// A name no item has yet, made from `base`: `Diameter`, then `Diameter 2`.
     pub fn free_name(&self, base: &str) -> String {
-        if self.item(base).is_none() {
+        self.free_name_avoiding(base, |_| false)
+    }
+
+    /// A free name that also skips names reserved by the caller.
+    pub fn free_name_avoiding(&self, base: &str, reserved: impl Fn(&str) -> bool) -> String {
+        let free = |name: &str| self.item(name).is_none() && !reserved(name);
+        if free(base) {
             return base.to_owned();
         }
-        (2..).map(|n| format!("{base} {n}")).find(|name| self.item(name).is_none()).unwrap_or_default()
+        (2..).map(|n| format!("{base} {n}")).find(|name| free(name)).unwrap_or_default()
     }
 
     /// Why `item` cannot be put in the part, replacing the item named `replacing` if

@@ -6723,7 +6723,7 @@ fn gpu_display_mesh(
     makers: &HashMap<FaceId, FeatureId>,
     picks: &mut Vec<PickEntry>,
 ) -> DisplayMesh {
-    let crate::viewport::gpu_preview::Meshing { preview, meshed, refused, device } = meshing;
+    let crate::viewport::gpu_preview::Meshing { preview, meshed, refused, device, maker: preview_maker } = meshing;
     crate::viewport::gpu_preview::note_shown(body);
     let first = picks.len();
     let mut out = display_mesh(feature, &refused, &preview.edges, topology, makers, picks);
@@ -6738,7 +6738,8 @@ fn gpu_display_mesh(
         .collect();
     let bounds = (kv(topology.bbox.min), kv(topology.bbox.max));
     let maker = |face: FaceId| makers.get(&face).map_or(0, |feature| *feature as u32);
-    out.gpu = Some(crate::viewport::gpu_preview::faces(body, meshed, device, &face_picks, maker, bounds));
+    out.gpu =
+        Some(crate::viewport::gpu_preview::faces(body, meshed, device, preview_maker, &face_picks, maker, bounds));
     out
 }
 

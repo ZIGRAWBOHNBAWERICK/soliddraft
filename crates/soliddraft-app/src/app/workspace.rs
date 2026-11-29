@@ -167,10 +167,13 @@ impl SolidDraftApp {
                 device.tier,
                 device.active_samples,
             );
-            rs.renderer.write().callback_resources.insert(renderer);
             // The browser's page installs its GPU preview from the canvas device too; see
             // crate::viewport::gpu_preview.
             let _ = crate::viewport::gpu_preview::install(&rs.adapter.get_info(), &rs.device, &rs.queue);
+            if let Some(gpu) = crate::viewport::gpu_preview::active().filter(|gpu| gpu.device() == &rs.device) {
+                renderer.set_gpu_preview(gpu.serial());
+            }
+            rs.renderer.write().callback_resources.insert(renderer);
             device
         });
         log::debug!("renderer installed");

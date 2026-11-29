@@ -232,11 +232,27 @@ class Browser {
         await v.shot(`not-ready-${label}`);
         throw new Error(`${label}: the part did not finish opening`);
       },
+      // Where the last frames drew the control `name`, once two looks a few frames apart
+      // agree; null while it is not drawn. A panel opens at the scroll offset of the panel
+      // before it and moves on its next frame, when egui clamps the offset to the shorter
+      // content: a point read from that first frame is another row's (CI run 46281408863
+      // clicked Depth for Merge result there).
+      async placed(name) {
+        const look = async () => JSON.parse(await v.eval(`window.wasmBindings.shown_controls()`) || '{}')[name];
+        let last = await look();
+        for (let t = 0; t < 20 && last; t++) {
+          await v.frames();
+          const now = await look();
+          if (now && now.x === last.x && now.y === last.y) return [now.x, now.y];
+          last = now;
+        }
+        return null;
+      },
       // The page point of a control the last frames drew, by its name in `shown_controls`.
       async control(name) {
         for (let t = 0; t < 100; t++) {
-          const shown = JSON.parse(await v.eval(`window.wasmBindings.shown_controls()`) || '{}');
-          if (shown[name]) return [shown[name].x, shown[name].y];
+          const at = await v.placed(name);
+          if (at) return at;
           await v.settle(100);
         }
         await v.shot(`no-control-${name.replace(/\W+/g, '-')}`);
@@ -247,8 +263,8 @@ class Browser {
       async reveal(name) {
         const [x, y] = await v.control('Form OK');
         for (let t = 0; t < 40; t++) {
-          const shown = JSON.parse(await v.eval(`window.wasmBindings.shown_controls()`) || '{}');
-          if (shown[name]) return [shown[name].x, shown[name].y];
+          const at = await v.placed(name);
+          if (at) return at;
           await call('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y: y + 120, deltaX: 0, deltaY: 60 });
           await v.settle(200);
         }

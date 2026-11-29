@@ -286,6 +286,71 @@ class PartServer(gate.GateServer):
         super().do_GET()
 
 
+# A field body's checked display must cover at least this share of the viewport crop.
+MIN_RENDERED = 0.002
+
+
+def field_display_ready(viewport):
+    """Whether the page's last part frame shows the checked display of a field body.
+
+    The page reports, per drawn frame, whether the part's terminal lattice or gyroid built
+    without error (`field_preview`), how many triangles that frame drew, and whether a build
+    is still owed. The field kernel gives the GPU mesher no description of such a body, so
+    its display is the checked one by design and no GPU preview ever follows.
+    """
+    viewport = viewport or {}
+    return bool(viewport.get('field_preview')) and viewport.get('triangles', 0) > 0 and not viewport.get('pending')
+
+
+def display_kind(preview, viewport):
+    """'gpu' once a GPU preview was shown, 'field' once a field body's checked display is
+    ready, else None. A body that is neither keeps waiting and times out as a failure."""
+    if (preview or {}).get('gpu_previews', 0) > 0:
+        return 'gpu'
+    return 'field' if field_display_ready(viewport) else None
+
+
+def rendered_share(screenshot):
+    """The share of the viewport crop drawn in the default body material.
+
+    Same crop and material rule as the P1 silhouette, after the capture is converted to
+    sRGB; the background is the crop's most common colour."""
+    from PIL import Image, ImageChops
+
+    with Image.open(screenshot) as image:
+        image = gate.srgb(image)
+    width, height = image.size
+    crop = image.crop((int(width * .24), int(height * .27), int(width * .94), int(height * .86)))
+    background = max(crop.getcolors(crop.width * crop.height))[1]
+    delta = ImageChops.difference(crop, Image.new('RGB', crop.size, background))
+    red, green, blue = delta.split()
+    changed = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda n: 255 if n >= 30 else 0)
+    red, _, blue = crop.split()
+    material = ImageChops.subtract(blue, red).point(lambda n: 255 if n >= 8 else 0)
+    return ImageChops.darker(changed, material).histogram()[255] / (crop.width * crop.height)
+
+
+def display_problems(kind, preview, viewport, share):
+    """The problems of one Safari scenario's display. The GPU preview must run on WebGPU
+    with no CPU preview for the display. A field body skips the GPU preview and must show
+    its checked display, and that display must be drawn: the frame holds triangles and the
+    screenshot holds the body."""
+    preview = preview or {}
+    problems = []
+    status = preview.get('status') or ''
+    if not (status.startswith('GPU preview on') and gate.is_webgpu(status)):
+        problems.append(f'GPU preview not on WebGPU: {preview.get("status")}')
+    if kind == 'field':
+        if not field_display_ready(viewport):
+            problems.append(f'the checked field display was not ready after the screenshot: {viewport}')
+        if share < MIN_RENDERED:
+            problems.append(f'the field display left {share:.4f} of the viewport in body material, '
+                            f'under {MIN_RENDERED}')
+    elif preview.get('cpu_previews'):
+        problems.append(f"{preview['cpu_previews']} CPU previews for the display")
+    return problems
+
+
 def safari_scenario(evaluate, screenshot, navigate, name, out):
     record = {'scenario': name}
     navigate()
@@ -294,6 +359,7 @@ def safari_scenario(evaluate, screenshot, navigate, name, out):
       document: window.gpuAcceptance?.document,
       ready: document.querySelector('#status')?.classList.contains('hidden'),
       preview: window.sdGpuPreview ?? null,
+      viewport: (() => { try { return JSON.parse(window.wasmBindings.shown_viewport() || 'null'); } catch { return null; } })(),
       visibility: document.visibilityState
     })'''
 
@@ -310,22 +376,23 @@ def safari_scenario(evaluate, screenshot, navigate, name, out):
     gate.wait_drawn(lambda: state() and (record.get('document') or {}).get('count', 0) > 0, f'{name} to open',
                     record, seconds=600)
     opened = time.monotonic()
-    gate.wait_drawn(lambda: state() and (record.get('preview') or {}).get('gpu_previews', 0) > 0,
-                    f'{name} to show a GPU preview', record, seconds=300)
+    # A body with a GPU description waits for its GPU preview. A field body has none and
+    # waits for its checked display instead. Anything else times out, and that fails.
+    kind = gate.wait_drawn(lambda: state() and display_kind(record.get('preview'), record.get('viewport')),
+                           f'{name} to show a GPU preview or, for a field body, its checked display', record,
+                           seconds=300)
     # Polled from outside the page, so these include the driver's round trips.
-    record['timings'] = {'open_ms': round((opened - dropped) * 1000), 'gpu_preview_ms':
+    record['display'] = {'gpu': 'GPU preview', 'field': 'checked field display'}[kind]
+    record['timings'] = {'open_ms': round((opened - dropped) * 1000),
+                         'gpu_preview_ms' if kind == 'gpu' else 'field_display_ms':
                          round((time.monotonic() - dropped) * 1000)}
     time.sleep(3)
     state()
     screenshot(out / f'{name}.png')
-    preview = record.get('preview') or {}
-    problems = []
-    if not ((preview.get('status') or '').startswith('GPU preview on') and 'WebGPU' in preview.get('status', '')):
-        problems.append(f"GPU preview not on WebGPU: {preview.get('status')}")
-    if preview.get('cpu_previews'):
-        problems.append(f"{preview['cpu_previews']} CPU previews for the display")
-    record['problems'] = problems
-    record['accepted'] = not problems
+    record['rendered_share'] = round(rendered_share(out / f'{name}.png'), 4) if kind == 'field' else None
+    record['problems'] = display_problems(kind, record.get('preview'), record.get('viewport'),
+                                          record['rendered_share'])
+    record['accepted'] = not record['problems']
     return record
 
 
@@ -387,7 +454,7 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     records = []
     parts = []
-    summary = {'gate': args.gate, 'scenarios': records, 'parts': parts}
+    summary = {'gate': args.gate, 'harness_revision': gate.harness_revision(), 'scenarios': records, 'parts': parts}
     if args.gpu_off:
         summary.update(gate='native control, GPU preview off', control=True)
     try:

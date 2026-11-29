@@ -4,6 +4,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+try:
+    from PIL import Image
+except ImportError:  # CI lint has no Pillow
+    Image = None
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import preview  # noqa: E402
 
@@ -142,6 +147,70 @@ class JudgePartTest(unittest.TestCase):
                    counts={'gpu_previews': 0, 'cpu_previews': 1})
         self.assertEqual(preview.judge_part(off, ADAPTER, control=True), [])
         self.assertTrue(preview.judge_part(part(), ADAPTER, control=True))
+
+
+SAFARI_STATUS = 'GPU preview on backend: BrowserWebGpu, device_type: IntegratedGpu, name: "Apple M3"'
+GPU_COUNTS = {'status': SAFARI_STATUS, 'gpu_previews': 3, 'cpu_previews': 0}
+FIELD_FRAME = {'field_preview': True, 'triangles': 5200, 'pending': False, 'preview': True}
+BREP_FRAME = {'field_preview': False, 'triangles': 5200, 'pending': False, 'preview': False}
+
+
+class SafariDisplayTest(unittest.TestCase):
+    """graded-fields shows the checked display of a field body and never a GPU preview."""
+
+    def test_a_field_body_is_ready_on_its_checked_display_not_on_a_gpu_preview(self):
+        counts = {'status': SAFARI_STATUS, 'gpu_previews': 0, 'cpu_previews': 0}
+        self.assertEqual(preview.display_kind(counts, FIELD_FRAME), 'field')
+        self.assertEqual(preview.display_kind(GPU_COUNTS, BREP_FRAME), 'gpu')
+
+    def test_a_timeout_is_not_exempted(self):
+        # Eligible bodies keep waiting for their GPU preview, however much they have drawn.
+        counts = {'status': SAFARI_STATUS, 'gpu_previews': 0, 'cpu_previews': 0}
+        self.assertIsNone(preview.display_kind(counts, BREP_FRAME))
+        self.assertIsNone(preview.display_kind(None, None))
+        # A field body waits until its field built, a frame drew it, and no build is owed.
+        for change in ({'field_preview': False}, {'triangles': 0}, {'pending': True}):
+            with self.subTest(change=change):
+                self.assertIsNone(preview.display_kind(counts, {**FIELD_FRAME, **change}))
+        self.assertIsNone(preview.display_kind(counts, {'field_preview': True}))
+
+    def test_the_gpu_preview_is_judged_on_webgpu_in_any_spelling(self):
+        self.assertEqual(preview.display_problems('gpu', GPU_COUNTS, BREP_FRAME, None), [])
+        self.assertEqual(preview.display_problems('gpu', {**GPU_COUNTS, 'status': 'GPU preview on backend: WebGPU'},
+                                                  BREP_FRAME, None), [])
+        for status in ('GPU preview on backend: Gl', 'GPU preview off, CPU preview kept', '', None):
+            with self.subTest(status=status):
+                self.assertTrue(preview.display_problems('gpu', {**GPU_COUNTS, 'status': status}, BREP_FRAME, None))
+        self.assertEqual(preview.display_problems('gpu', {**GPU_COUNTS, 'cpu_previews': 2}, BREP_FRAME, None),
+                         ['2 CPU previews for the display'])
+
+    def test_a_field_body_needs_its_display_drawn_and_hardware_webgpu(self):
+        counts = {'status': SAFARI_STATUS, 'gpu_previews': 0, 'cpu_previews': 4}
+        self.assertEqual(preview.display_problems('field', counts, FIELD_FRAME, 0.05), [],
+                         'the CPU preview is the field display by decision')
+        self.assertTrue(preview.display_problems('field', counts, FIELD_FRAME, 0.0))
+        self.assertTrue(preview.display_problems('field', counts, {**FIELD_FRAME, 'triangles': 0}, 0.05))
+        self.assertTrue(preview.display_problems('field', counts, {**FIELD_FRAME, 'pending': True}, 0.05))
+        off = {**counts, 'status': 'GPU preview off, CPU preview kept (preview.gpu-disabled)'}
+        self.assertTrue(preview.display_problems('field', off, FIELD_FRAME, 0.05))
+
+    @unittest.skipIf(Image is None, 'needs Pillow')
+    def test_the_screenshot_share_counts_body_material_in_the_viewport_crop(self):
+        with tempfile.TemporaryDirectory() as folder:
+            blank = Path(folder) / 'blank.png'
+            Image.new('RGB', (1200, 870), (235, 235, 235)).save(blank)
+            self.assertEqual(preview.rendered_share(blank), 0.0)
+            body = Image.new('RGB', (1200, 870), (235, 235, 235))
+            body.paste((90, 110, 150), (400, 350, 700, 550))
+            drawn = Path(folder) / 'drawn.png'
+            body.save(drawn)
+            self.assertGreater(preview.rendered_share(drawn), preview.MIN_RENDERED)
+            # Warm construction planes are not the body.
+            planes = Image.new('RGB', (1200, 870), (235, 235, 235))
+            planes.paste((200, 150, 90), (400, 350, 700, 550))
+            warm = Path(folder) / 'warm.png'
+            planes.save(warm)
+            self.assertEqual(preview.rendered_share(warm), 0.0)
 
 
 if __name__ == '__main__':

@@ -154,6 +154,8 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     soliddraft_app::viewport::assembly::request_features(&mut wgpu_options);
+    #[cfg(target_os = "macos")]
+    soliddraft_app::opened_files::install();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Part1 - SolidDraft")
@@ -171,9 +173,12 @@ fn main() -> eframe::Result {
             if let Some(root) = recovery {
                 app.start_recovery(&root, documents.autosave);
             }
+            soliddraft_app::opened_files::wake(&cc.egui_ctx);
             if let Some(path) = open {
                 soliddraft_app::app::open_at_start(&mut app, path);
-            } else if start_page {
+            } else if start_page && !soliddraft_app::opened_files::pending() {
+                // A file Finder launched the app with came as an event before the window
+                // opened, and opens on the first frame instead of the start page.
                 app.show_start_page(&cc.egui_ctx);
             }
             Ok(Box::new(app))

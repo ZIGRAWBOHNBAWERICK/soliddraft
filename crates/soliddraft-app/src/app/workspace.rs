@@ -1019,6 +1019,22 @@ impl eframe::App for SolidDraftApp {
             if !dropped.is_empty() {
                 crate::assembly::dropped(&mut self.state, dropped);
             }
+            // Finder, Open With and the Dock icon, one file a frame. A part takes a new tab
+            // unless the active part is still a blank one, so nothing open is replaced, and
+            // comes to the front from a drawing or an assembly as a part tab's click does.
+            if let Some(path) = crate::opened_files::next() {
+                log::info!("opening {}, which the system asked for", path.display());
+                let doc = &self.state.doc;
+                self.state.open_in_new_tab = doc.path.is_some() || doc.dirty || !doc.features.is_empty();
+                use soliddraft_document::DocKind;
+                if !matches!(DocKind::of_path(&path), Some(DocKind::Drawing | DocKind::Assembly)) {
+                    crate::drawing::show_part_tab(&mut self.dock);
+                    self.state.drawing.active = false;
+                    self.state.assembly.active = false;
+                }
+                self.state.push(AppAction::Open(Some(path)));
+                ctx.request_repaint();
+            }
         }
         // They are read as an upload is: placed in the active assembly, or else opened.
         #[cfg(target_arch = "wasm32")]

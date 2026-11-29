@@ -55,6 +55,7 @@ pub mod mates;
 pub mod measure;
 mod multibody;
 pub mod navigation;
+pub mod opened_files;
 pub mod options_bar;
 pub mod palette;
 pub mod panels;

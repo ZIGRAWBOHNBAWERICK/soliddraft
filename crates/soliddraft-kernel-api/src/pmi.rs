@@ -12,10 +12,8 @@
 //! A slot with round ends is one item, as on a drawing (`20×6 +0.1/0 R3`); a STEP file
 //! holds its length, its width and its end radius as three dimensions.
 //!
-//! A dimension holds no size of its own. Its nominal value is measured on the body
-//! ([`Kernel::pmi_nominals`](crate::Kernel::pmi_nominals)), so an edit that moves a face
-//! moves the dimension with it. A file that was read states the value it carries in
-//! `nominal`.
+//! Dimension measurements come from the body
+//! ([`Kernel::pmi_nominals`](crate::Kernel::pmi_nominals)), so they follow geometry edits.
 
 use serde::{Deserialize, Serialize};
 
@@ -756,8 +754,8 @@ pub enum PmiKind<F> {
         /// thread's own size and fit, so the item takes no tolerance.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<String>,
-        /// The value a STEP file stated, in millimetres. `None` in a part: the size is
-        /// measured on the body.
+        /// The authored design size in a part or the stated nominal in a STEP
+        /// payload, in millimetres. The measured size comes from the body.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         nominal: Option<f64>,
     },
@@ -790,7 +788,8 @@ pub enum PmiKind<F> {
         /// The tolerance. None leaves the distance under the general tolerance.
         #[serde(default, skip_serializing_if = "Tolerance::is_none")]
         tolerance: Tolerance,
-        /// The value a STEP file stated, in millimetres. `None` in a part.
+        /// The authored design distance in a part or the stated nominal in a STEP
+        /// payload, in millimetres. The measured distance comes from the body.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         nominal: Option<f64>,
     },

@@ -1069,7 +1069,7 @@ jobs:
           open_demo() {
             local shown
             chrome-devtools-axi open "http://127.0.0.1:8798/?$1"
-            for attempt in $(seq 1 60); do
+            for _ in $(seq 1 60); do
               if shown=$(chrome-devtools-axi eval '() => Boolean(document.querySelector("#status.hidden") && window.wasmBindings?.shown_viewport())') &&
                 grep -Eq '^result: "?true"?$' <<< "$shown"; then
                 return 0

@@ -63,7 +63,9 @@ The model summary exposes derived `edit_state`: `document`, `requested_revision`
 
 ### Manufacturing information
 
-`Kernel::export_step_with_pmi` writes the same solid with its manufacturing information as AP242 semantic PMI, through `catallax_step::write_step_with_pmi`. `Kernel::pmi_nominals` measures every dimension exactly on the body, and `Kernel::read_step_pmi` reads a file's information through `catallax_import::read_step_pmi`, keyed by the face names its import reports. The adapter converts values to exact rationals and back, and turns a slot, one item in the app, into the three dimensions a file holds and back. A body with approximate faces is not supported yet: the kernel answers `Unsupported` and the app writes the file without the items and names each as left out. See [manufacturing information](manufacturing-information.md).
+`Kernel::export_step_with_pmi` passes hole data and saved views through `PmiForStep` to Catallax's AP242 writer. The adapter measures geometric nominals on the export body. `StepExport::views` reports which callouts each view drew. Bodies with approximate faces return `Unsupported`. The app then writes geometry alone and names each omitted item.
+
+`Kernel::read_step_pmi` maps STEP attachments by the face names the import reports. It returns views, graphical-only annotations and the source record references for semantic items. `Kernel::patch_step_pmi` delegates to Catallax's Part 21 patcher. See [manufacturing information](manufacturing-information.md) for export, import and update rules.
 
 ## Interface work that follows removal
 

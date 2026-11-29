@@ -3,14 +3,13 @@
 //!
 //! Items name their faces persistently (see [`reference`](crate::reference)), so an item
 //! follows its faces through edits: a bore edited from 8 to 10 mm keeps its fit and its
-//! position tolerance. A dimension stores no size. Its value is measured on the body
-//! each time it is asked for, so it is always the size the part has.
+//! position tolerance. The measured dimension follows the body. An authored design
+//! target stays fixed for tolerance checks.
 //!
 //! A feature under a position tolerance is located from the datums of that tolerance:
-//! a basic distance from each datum plane its axis runs along. Nobody states those
-//! distances. They are measured ([`Located`]), written into a STEP file with the
-//! tolerance, and left out again when such a file is read, since the part measures
-//! its own.
+//! a basic distance from each datum plane its axis runs along. The derived distances
+//! ([`Located`]) are written into STEP with the tolerance. Import derives them again
+//! from the body instead of creating separate dimensions for them.
 //!
 //! An item whose face is gone, or whose faces no longer fit it (a diameter on a face
 //! that became a plane), is not moved to another face and not dropped. It stays in the

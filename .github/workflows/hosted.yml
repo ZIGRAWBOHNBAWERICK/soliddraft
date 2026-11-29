@@ -420,6 +420,16 @@ jobs:
           mkdir -p "$out"
           SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test pmi_3d_pdf
           python3 ci/check-pdf3d.py "$out/p1-bracket-3d.pdf" ci/fixtures/pmi/p1-bracket-3d-pdf.json
+      # xmllint validates the QIF file against the pinned QIF 3.0 schema, and a script with
+      # no QIF library reads each requirement back against the inspection CSV.
+      - name: Export the P1 bracket's inspection requirements as QIF and validate them against the QIF 3.0 schema
+        run: |
+          out="$RUNNER_TEMP/bracket-export/pmi"
+          mkdir -p "$out"
+          command -v xmllint || { sudo apt-get update && sudo apt-get install -y --no-install-recommends libxml2-utils; }
+          python3 crates/soliddraft-exchange/tests/check-qif.py --fetch-schema "$RUNNER_TEMP/qif-schema"
+          SOLIDDRAFT_PMI_PROOF_DIR="$out" SOLIDDRAFT_QIF_SCHEMA="$RUNNER_TEMP/qif-schema/QIFApplications/QIFDocument.xsd" \
+            cargo test --locked -p soliddraft-app --test pmi_qif
       - uses: actions/upload-artifact@v4
         if: always()
         with:

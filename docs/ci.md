@@ -168,6 +168,8 @@ The `step-opencascade` job compares OpenCASCADE's PMI readback with the fixture 
 
 The same job compares the received and patched P1 files record by record. It checks the changed flatness value, the retained records and a byte-identical no-edit copy. It also reads the P1 3D PDF and its U3D stream to check the mesh, saved views, callout visibility, leader endpoints and Acrobat compatibility fields. Interactive rotation and view switching require a reader. See [the STEP patch checker](../ci/check-step-patch.py) and [the 3D PDF checker](../ci/check-pdf3d.py).
 
+The job also writes the P1 bracket's inspection requirements through `export_qif`. xmllint validates the file against the QIF 3.0 schema, pinned by commit and SHA-256 and downloaded for the run. The same script reads each requirement back against the inspection CSV: its faces, values, limits and datum order. See [the QIF checker](../crates/soliddraft-exchange/tests/check-qif.py).
+
 The `step-nist` job checks the exported STEP files with the NIST STEP File Analyzer. The gate requires a clean syntax check and compares entity data and item names with the fixture expectations. Those results cover the syntax and readback checks, with no claim of strict AP242 rule conformance. The job keeps a reading for each file in the `sfa-readings` artifact. See [the NIST checker](../ci/check-step-sfa.py).
 
 ## Windows is deferred

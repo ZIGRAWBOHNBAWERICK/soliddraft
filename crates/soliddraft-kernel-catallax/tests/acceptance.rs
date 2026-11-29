@@ -456,9 +456,8 @@ fn the_flange_s_inclined_leg_names_faces_and_edges_of_the_uncut_flange() {
     let calls = calls["calls"].as_array().unwrap();
     assert!(calls.iter().all(|c| c["operation"] != "boolean"), "the cut ran a subtraction: {calls:?}");
     assert!(section.curves.catallax && !section.curves.unproved);
-    // Catallax measured one split of this view and proved the rest, so a drawing labels
-    // the view's curves approximate.
-    assert_eq!(section.curves.approximate, ["app.view-split"]);
+    // Catallax proves every curve of this view, so no curve is labelled approximate.
+    assert!(section.curves.approximate.is_empty(), "{:?}", section.curves.approximate);
 
     // The cut faces, largest first: the far side's disk and hub, this side's from the
     // bore to the hole with the hub above it, and the rim beyond the hole.

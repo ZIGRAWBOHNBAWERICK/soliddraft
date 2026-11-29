@@ -1,0 +1,132 @@
+{
+ "entities": {
+  "descriptive_representation_item": {
+   "columns": ["name","description"],
+   "rows": [
+    ["hole depth","through"]
+   ]
+  },
+  "dimensional_characteristic_representation": {
+   "columns": ["dimension","representation"],
+   "rows": [
+    ["dimensional_size","shape_dimension_representation"]
+   ]
+  },
+  "dimensional_size": {
+   "columns": ["applies_to","name"],
+   "rows": [
+    ["shape_aspect","diameter"]
+   ]
+  },
+  "general_property": {
+   "columns": ["id","name","description"],
+   "rows": [
+    ["head diameter","head diameter","user defined attribute"],
+    ["hole depth","hole depth","user defined attribute"],
+    ["included angle","included angle","user defined attribute"]
+   ]
+  },
+  "general_property_association": {
+   "columns": ["name","description","base_definition","derived_definition"],
+   "rows": [
+    ["","","general_property","property_definition"],
+    ["","","general_property","property_definition"],
+    ["","","general_property","property_definition"]
+   ]
+  },
+  "geometric_item_specific_usage": {
+   "columns": ["name","description","definition","used_representation","identified_item"],
+   "rows": [
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"],
+    ["","","shape_aspect","advanced_brep_shape_representation","advanced_face"]
+   ]
+  },
+  "id_attribute": {
+   "columns": ["attribute_value","identified_item"],
+   "rows": [
+    ["Countersunk","dimensional_size"]
+   ]
+  },
+  "integer_representation_item": {
+   "columns": ["name","the_value"],
+   "rows": [
+    ["number of annotations","0.0"],
+    ["number of composite tolerances","0.0"],
+    ["number of datum targets","0.0"],
+    ["number of datums","0.0"],
+    ["number of dimensional locations","0.0"],
+    ["number of dimensional sizes","1.0"],
+    ["number of geometric tolerances","0.0"],
+    ["number of semantic pmi elements","1.0"]
+   ]
+  },
+  "length_measure_with_unit_and_measure_representation_item": {
+   "columns": ["value_component","unit_component","name"],
+   "rows": [
+    ["4.0","(length_unit) (si_unit)","nominal value"],
+    ["8.0","(length_unit) (si_unit)","head diameter"]
+   ]
+  },
+  "measure_representation_item_and_plane_angle_measure_with_unit": {
+   "columns": ["name","value_component","unit_component"],
+   "rows": [
+    ["included angle","90.0","(conversion_based_unit) (plane_angle_unit)"]
+   ]
+  },
+  "plane_angle_measure_with_unit": {
+   "columns": ["value_component","unit_component"],
+   "rows": [
+    ["0.017453292519943295","(plane_angle_unit) (si_unit)"]
+   ]
+  },
+  "property_definition": {
+   "columns": ["name","description","definition"],
+   "rows": [
+    ["head diameter","user defined attribute","shape_aspect"],
+    ["hole depth","user defined attribute","shape_aspect"],
+    ["included angle","user defined attribute","shape_aspect"],
+    ["pmi validation property","","product_definition_shape"]
+   ]
+  },
+  "property_definition_representation": {
+   "columns": ["definition","used_representation"],
+   "rows": [
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"],
+    ["property_definition","representation"]
+   ]
+  },
+  "representation": {
+   "columns": ["name","items","context_of_items"],
+   "rows": [
+    ["","(1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) (measure_representation_item) (plane_angle_measure_with_unit)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(1) descriptive_representation_item","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"],
+    ["","(8) integer_representation_item","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"]
+   ]
+  },
+  "shape_aspect": {
+   "columns": ["name","description","of_shape","product_definitional"],
+   "rows": [
+    ["","","product_definition_shape","TRUE"],
+    ["catallax hole pilot","","product_definition_shape","TRUE"]
+   ]
+  },
+  "shape_aspect_relationship": {
+   "columns": ["name","description","relating_shape_aspect","related_shape_aspect"],
+   "rows": [
+    ["countersink","","shape_aspect","shape_aspect"]
+   ]
+  },
+  "shape_dimension_representation": {
+   "columns": ["name","items","context_of_items"],
+   "rows": [
+    ["","(1) (length_measure_with_unit) (measure_representation_item)","(geometric_representation_context) (global_uncertainty_assigned_context) (global_unit_assigned_context)"]
+   ]
+  }
+ },
+ "items": {
+  "Countersunk": ["dimensional_size"]
+ }
+}

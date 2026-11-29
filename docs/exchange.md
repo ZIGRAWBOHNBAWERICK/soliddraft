@@ -82,7 +82,7 @@ A part with a feature that needs a repair, is blocked or failed is refused, so n
 
 ## Manufacturing information in STEP
 
-A part with manufacturing information writes it into its STEP file as AP242 semantic PMI and reads it back on import. See [manufacturing information](manufacturing-information.md#in-step).
+See [manufacturing information in STEP](manufacturing-information.md#in-step) and [interactive 3D PDF export](manufacturing-information.md#the-part-as-a-3d-pdf).
 
 ## The OpenCASCADE check
 

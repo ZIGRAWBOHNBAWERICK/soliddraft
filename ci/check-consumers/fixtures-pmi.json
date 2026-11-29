@@ -1,13 +1,49 @@
 {
   "files": {
+    "ci/fixtures/pmi/countersunk-pmi.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/countersunk-sfa.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/new-kinds-pmi.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/new-kinds-sfa.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/p1-bracket-3d-pdf.json": [
+      "step-opencascade"
+    ],
     "ci/fixtures/pmi/p1-bracket-pmi.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/p1-bracket-pmi.step": [
+      "web"
+    ],
+    "ci/fixtures/pmi/p1-bracket-received-flatness-0.02-sfa.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/p1-bracket-received-flatness-0.02.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/p1-bracket-received-patch.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/p1-bracket-received-sfa.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/p1-bracket-received.json": [
       "step-opencascade"
     ],
     "ci/fixtures/pmi/p1-bracket-sfa.json": [
       "step-opencascade"
     ],
-    "ci/fixtures/pmi/p1-bracket-pmi.step": [
-      "web"
+    "ci/fixtures/pmi/p1-bracket-views-sfa.json": [
+      "step-opencascade"
+    ],
+    "ci/fixtures/pmi/p1-bracket-views.json": [
+      "step-opencascade"
     ]
   }
 }

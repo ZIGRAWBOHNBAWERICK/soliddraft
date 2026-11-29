@@ -3,13 +3,14 @@
 //! finish on the faces picked in the viewport.
 
 use soliddraft_kernel_api::pmi::{
-    Anchor, At, DatumRef, DatumTarget, Decimal, Feature, GdtCharacteristic, HoleHead, HoleHeadKind, HoleThread,
-    MaterialCondition, PartNotes, PmiItem, PmiKind, PositionControl, PositionFrame, PositionSegment, ProjectedZone,
-    SizeKind, SurfaceProcess, TargetArea, TargetKind, Tolerance,
+    Anchor, At, DatumRef, DatumTarget, Decimal, DimensioningStandard, Feature, GdtCharacteristic, HoleHead,
+    HoleHeadKind, HoleThread, MaterialCondition, PartNotes, PmiItem, PmiKind, PositionControl, PositionFrame,
+    PositionSegment, ProjectedZone, SizeKind, SurfaceProcess, TargetArea, TargetKind, Tolerance, length_text,
 };
 use soliddraft_kernel_api::{FaceId, SurfaceKind};
 use soliddraft_model::FaceRef;
-use soliddraft_model::pmi::{PartPmi, PmiRow};
+use soliddraft_model::pmi::stack::StackDirection;
+use soliddraft_model::pmi::{FaceTolerance, Outcome, PartPmi, PmiRow};
 
 use crate::document::{Document, Selection};
 use crate::state::AppState;
@@ -216,6 +217,7 @@ fn entry(ui: &mut egui::Ui, text: &mut String, label: &'static str) {
 struct Listed {
     geometry: soliddraft_document::ContentHash,
     pmi: PartPmi,
+    pending: bool,
     rows: Vec<PmiRow>,
     /// The rows as a browser check reads them; see
     /// `web::shown_manufacturing_information`. Empty on the desktop.
@@ -270,6 +272,8 @@ pub struct State {
     name: String,
     letter: String,
     tolerance: String,
+    /// The design size of a diameter, radius or distance, as typed; empty for none.
+    design: String,
     through: bool,
     /// A diameter's thread designation, such as `M6x1-6H`; empty for a plain one.
     thread: String,
@@ -305,13 +309,43 @@ pub struct State {
     error: Option<String>,
     notes: Option<NotesDraft>,
     listed: Option<Listed>,
+    /// How the selected face stands, kept until the part, its items or the selection change.
+    face_status: Option<FaceStatus>,
+    /// The viewport draws each item's callout beside its face.
+    pub overlay: bool,
+    /// Items left out of the viewport, by name.
+    pub hidden: std::collections::BTreeSet<String>,
+    /// The saved view the viewport was last put to.
+    pub active_view: Option<String>,
+    /// The name typed for a view to save.
+    view_name: String,
+    /// The part the hidden items and the shown view belong to.
+    part: Option<soliddraft_document::DocumentId>,
+    /// What the last update of the imported file did, or why it was refused. It stands
+    /// until the part or its items change.
+    pub imported: Option<Result<String, String>>,
+    /// The list shows the stack of dimensions above the items.
+    pub stacking: bool,
+    /// The dimensions picked for the stack, in the order picked, each added or
+    /// subtracted.
+    pub stack: Vec<(String, StackDirection)>,
     /// The interview is shown above the items.
     pub interview: bool,
+}
+
+/// The selected face under its tolerances, and what it was worked out from.
+struct FaceStatus {
+    geometry: soliddraft_document::ContentHash,
+    pmi: PartPmi,
+    face: FaceId,
+    pending: bool,
+    status: FaceTolerance,
 }
 
 /// The part's notes while they are typed.
 struct NotesDraft {
     of: PartNotes,
+    asme: bool,
     general_tolerance: String,
     material: String,
     notes: String,
@@ -321,6 +355,7 @@ impl NotesDraft {
     fn of(notes: &PartNotes) -> NotesDraft {
         NotesDraft {
             of: notes.clone(),
+            asme: notes.standard == Some(DimensioningStandard::AsmeY14_5_2018),
             general_tolerance: notes.general_tolerance.clone().unwrap_or_default(),
             material: notes.material.clone().unwrap_or_default(),
             notes: notes.notes.join("\n"),
@@ -330,6 +365,7 @@ impl NotesDraft {
     fn typed(&self) -> PartNotes {
         let text = |value: &str| Some(value.trim().to_owned()).filter(|value| !value.is_empty());
         PartNotes {
+            standard: self.asme.then_some(DimensioningStandard::AsmeY14_5_2018),
             general_tolerance: text(&self.general_tolerance),
             material: text(&self.material),
             notes: self.notes.lines().filter_map(text).collect(),
@@ -348,6 +384,7 @@ impl Default for State {
             name: String::new(),
             letter: String::new(),
             tolerance: String::new(),
+            design: String::new(),
             through: false,
             thread: String::new(),
             head_kind: None,
@@ -383,17 +420,56 @@ impl Default for State {
             error: None,
             notes: None,
             listed: None,
+            face_status: None,
+            overlay: false,
+            hidden: std::collections::BTreeSet::new(),
+            active_view: None,
+            view_name: String::new(),
+            part: None,
+            imported: None,
+            stacking: false,
+            stack: Vec::new(),
             interview: false,
         }
     }
 }
 
 impl State {
+    pub(crate) fn use_part(&mut self, part: soliddraft_document::DocumentId) {
+        if self.part != Some(part) {
+            self.hidden.clear();
+            self.active_view = None;
+            self.stack.clear();
+            self.part = Some(part);
+        }
+    }
+
     /// Empties the form for the next item, keeping its kind.
     fn clear(&mut self) {
         let (open, kind) = (self.open, self.kind);
         let (seen, notes, listed) = (self.seen, self.notes.take(), self.listed.take());
-        *self = State { open, kind, seen, notes, listed, ..State::default() };
+        let face_status = self.face_status.take();
+        let (overlay, hidden) = (self.overlay, std::mem::take(&mut self.hidden));
+        let (active_view, view_name, part) = (self.active_view.take(), std::mem::take(&mut self.view_name), self.part);
+        let imported = self.imported.take();
+        let (stacking, stack) = (self.stacking, std::mem::take(&mut self.stack));
+        *self = State {
+            open,
+            kind,
+            seen,
+            notes,
+            listed,
+            face_status,
+            overlay,
+            hidden,
+            active_view,
+            view_name,
+            part,
+            imported,
+            stacking,
+            stack,
+            ..State::default()
+        };
     }
 
     /// Fills the form from an item of the part, to change it.
@@ -465,8 +541,9 @@ impl State {
                     }
                 }
             }
-            PmiKind::Size { size, features, tolerance, through, thread, .. } => {
+            PmiKind::Size { size, features, tolerance, through, thread, nominal } => {
                 self.kind = if *size == SizeKind::Diameter { Kind::Diameter } else { Kind::Radius };
+                self.design = nominal.map(soliddraft_kernel_api::pmi::length_text).unwrap_or_default();
                 self.tolerance = tolerance.suffix().trim().to_owned();
                 self.through = *through;
                 self.thread = thread.clone().unwrap_or_default();
@@ -492,8 +569,9 @@ impl State {
                     }
                 }
             }
-            PmiKind::Location { from, to, tolerance, .. } => {
+            PmiKind::Location { from, to, tolerance, nominal } => {
                 self.kind = Kind::Distance;
+                self.design = nominal.map(soliddraft_kernel_api::pmi::length_text).unwrap_or_default();
                 self.tolerance = tolerance.suffix().trim().to_owned();
                 self.from.clone_from(&from.feature);
                 self.from_at = from.at;
@@ -563,6 +641,17 @@ fn features(doc: &Document, faces: &[FaceId], pattern: bool) -> Result<Vec<Featu
     } else {
         Ok(vec![feature(doc, faces)?])
     }
+}
+
+/// The design size typed for a size or a distance: none when left empty.
+fn typed_design(text: &str) -> Result<Option<f64>, String> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    Decimal::parse(text)
+        .filter(Decimal::is_positive)
+        .map(|size| Some(size.value()))
+        .ok_or_else(|| "Write the design size in mm, such as 16.".to_owned())
 }
 
 fn typed_tolerance(text: &str) -> Result<Tolerance, String> {
@@ -652,7 +741,7 @@ fn item(doc: &Document, form: &State) -> Result<PmiItem<FaceRef>, String> {
             tolerance: typed_tolerance(&form.tolerance)?,
             through: form.kind == Kind::Diameter && form.through,
             thread: Some(form.thread.trim().to_owned()).filter(|t| form.kind == Kind::Diameter && !t.is_empty()),
-            nominal: None,
+            nominal: typed_design(&form.design)?,
         },
         Kind::Hole => {
             let decimal = |input: &str, label: &str| {
@@ -691,7 +780,7 @@ fn item(doc: &Document, form: &State) -> Result<PmiItem<FaceRef>, String> {
                 from: Anchor { feature: feature(doc, &form.from)?, at: form.from_at },
                 to: Anchor { feature: feature(doc, &form.picks)?, at: form.to_at },
                 tolerance: typed_tolerance(&form.tolerance)?,
-                nominal: None,
+                nominal: typed_design(&form.design)?,
             }
         }
         Kind::Slot => {
@@ -798,14 +887,21 @@ pub fn follow_selection(state: &mut AppState) {
 }
 
 /// The part's rows, listed again only when the part or its information changed.
-fn rows(state: &mut AppState) -> Vec<PmiRow> {
+pub(crate) fn rows(state: &mut AppState) -> Vec<PmiRow> {
+    state.pmi.use_part(state.doc.instance());
     let geometry = state.doc.model().geometry_hash();
     let pmi = state.doc.model().pmi();
-    let current = state.pmi.listed.as_ref().is_some_and(|listed| listed.geometry == geometry && &listed.pmi == pmi);
-    if !current || state.doc.proof_pending() {
+    let pending = state.doc.proof_pending();
+    let same = state.pmi.listed.as_ref().is_some_and(|listed| listed.geometry == geometry && &listed.pmi == pmi);
+    let settled = state.pmi.listed.as_ref().is_some_and(|listed| !listed.pending);
+    if !same || pending || !settled {
+        // What was said of the imported file was said of the part as it was.
+        if !same && state.pmi.listed.is_some() {
+            state.pmi.imported = None;
+        }
         let rows = state.doc.model().pmi_rows();
         let shown = if cfg!(target_arch = "wasm32") { shown(&state.doc, &rows) } else { String::new() };
-        let listed = Listed { geometry, pmi: pmi.clone(), rows, shown, questions: None };
+        let listed = Listed { geometry, pmi: pmi.clone(), pending, rows, shown, questions: None };
         state.pmi.listed = Some(listed);
     }
     state.pmi.listed.as_ref().map(|listed| listed.rows.clone()).unwrap_or_default()
@@ -966,6 +1062,15 @@ fn form(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.add(egui::TextEdit::singleline(&mut form.tolerance).hint_text("Tolerance: H7, \u{b1}0.1 or +0.1/0")),
                 "Tolerance",
             );
+            if matches!(form.kind, Kind::Diameter | Kind::Radius | Kind::Distance) {
+                labelled(
+                    ui.add(
+                        egui::TextEdit::singleline(&mut form.design)
+                            .hint_text("Design size (mm), optional: the model is compared with it"),
+                    ),
+                    "Design size",
+                );
+            }
             if matches!(form.kind, Kind::Diameter | Kind::Hole) {
                 ui.checkbox(&mut form.through, "Through hole");
                 labelled(
@@ -1099,6 +1204,20 @@ fn list(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
         if let Some(problem) = &row.problem {
             ui.colored_label(theme::error(), problem);
         }
+        if state.pmi.overlay {
+            let mut shown = super::views::visible(state, &row.item.id);
+            if ui.checkbox(&mut shown, "In view").on_hover_text("Show this item in the viewport").changed() {
+                if state.pmi.active_view.is_some() {
+                    state.pmi.hidden = super::views::hidden(state, rows.iter().map(|row| row.item.id.as_str()));
+                    state.pmi.active_view = None;
+                }
+                if shown {
+                    state.pmi.hidden.remove(&row.item.id);
+                } else {
+                    state.pmi.hidden.insert(row.item.id.clone());
+                }
+            }
+        }
         if let Some(feature) = row.feature {
             // The hole states it: the thread is changed in the hole, not here.
             let hole =
@@ -1123,6 +1242,8 @@ fn notes(ui: &mut egui::Ui, state: &mut AppState) {
         state.pmi.notes = Some(NotesDraft::of(&current));
     }
     let Some(draft) = state.pmi.notes.as_mut() else { return };
+    ui.checkbox(&mut draft.asme, format!("Dimension to {}", DimensioningStandard::AsmeY14_5_2018.name()))
+        .on_hover_text("A composite position frame needs it. Off leaves the part under ISO 1101.");
     labelled(
         ui.add(egui::TextEdit::singleline(&mut draft.general_tolerance).hint_text("General tolerance: ISO 2768-m")),
         "General tolerance",
@@ -1188,6 +1309,262 @@ fn interview(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
+/// A value with its bounds as the stack shows it: `+18 (17.9 to 18.1)`. What a dimension
+/// adds carries its sign; a total is shown as it is.
+fn range_text(nominal: f64, min: f64, max: f64, signed: bool) -> String {
+    let plus = if signed && nominal > 0.0 { "+" } else { "" };
+    format!("{plus}{} ({} to {})", length_text(nominal), length_text(min), length_text(max))
+}
+
+/// A signed worst-case stack of picked dimensions. Each size on one feature and each
+/// distance can be added or subtracted. The section shows what each adds, with its
+/// sign, and the total. Without a total it shows the reason and no number: a
+/// dimension with no numeric limits is never estimated.
+fn stack(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
+    let stackable = |row: &&PmiRow| match &row.item.kind {
+        PmiKind::Size { features, .. } => features.len() == 1,
+        PmiKind::Location { .. } => true,
+        _ => false,
+    };
+    // A pick whose item is gone from the part goes with it.
+    state.pmi.stack.retain(|(name, _)| rows.iter().any(|row| row.item.id == *name));
+    let mut any = false;
+    for row in rows.iter().filter(stackable) {
+        any = true;
+        ui.horizontal(|ui| {
+            let picked = state.pmi.stack.iter().find(|(name, _)| *name == row.item.id).map(|(_, direction)| *direction);
+            for (direction, word, hint) in [
+                (StackDirection::Forward, "Add", "Add this dimension to the stack"),
+                (StackDirection::Reverse, "Subtract", "Subtract this dimension from the stack"),
+            ] {
+                let button = ui.selectable_label(picked == Some(direction), word).on_hover_text(hint);
+                button.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{word} {}", row.item.id))
+                });
+                if button.clicked() {
+                    state.pmi.stack.retain(|(name, _)| *name != row.item.id);
+                    if picked != Some(direction) {
+                        state.pmi.stack.push((row.item.id.clone(), direction));
+                    }
+                }
+            }
+            ui.label(egui::RichText::new(row.callout()).family(theme::semibold()).color(theme::ink()));
+            ui.label(egui::RichText::new(&row.item.id).color(theme::muted()));
+        });
+    }
+    if !any {
+        ui.label(
+            egui::RichText::new("The part has no size on one feature and no distance to stack.").color(theme::muted()),
+        );
+        return;
+    }
+    if state.pmi.stack.is_empty() {
+        ui.label(egui::RichText::new("Pick the dimensions to add and to subtract.").color(theme::muted()));
+        return;
+    }
+    match soliddraft_model::pmi::stack::stack_rows(rows, &state.pmi.stack) {
+        Ok(stack) => {
+            for line in &stack.contributions {
+                ui.label(format!("{}: {} mm", line.name, range_text(line.nominal_mm, line.min_mm, line.max_mm, true)));
+            }
+            let total = stack.total;
+            ui.label(
+                egui::RichText::new(format!(
+                    "Total: {} mm",
+                    range_text(total.nominal_mm, total.min_mm, total.max_mm, false)
+                ))
+                .family(theme::semibold())
+                .color(theme::ink()),
+            );
+        }
+        Err(reason) => {
+            ui.colored_label(theme::error(), reason);
+        }
+    }
+    if ui.small_button("Clear stack").on_hover_text("Take every dimension out of the stack").clicked() {
+        state.pmi.stack.clear();
+    }
+}
+
+/// For a part imported from a STEP file: the file's name and the update that writes the
+/// part's changed tolerance values into the file's own records. A refusal is shown in
+/// full and stays until the part changes; nothing is written with one.
+fn imported(ui: &mut egui::Ui, state: &mut AppState) {
+    let Some(file) = super::imported_step(&state.doc) else { return };
+    ui.horizontal(|ui| {
+        ui.label(format!("Imported from {file}"));
+        let update = ui.button("Update imported STEP").on_hover_text(
+            "Write the tolerance values changed here into the imported file's own records. Every other record of \
+             the file stays as it was written.",
+        );
+        if update.clicked() {
+            state.pmi.imported = match state.doc.model().step_update() {
+                Err(reason) => Some(Err(reason)),
+                Ok(update) if update.changes.is_empty() => {
+                    Some(Ok(format!("The part states what {file} states. There is nothing to write.")))
+                }
+                Ok(update) => {
+                    crate::platform::save_path("Update imported STEP", "STEP", "step", &update.file).map(|path| {
+                        crate::platform::write_file(&path, &update.bytes)
+                            .map(|()| super::update_summary(&update, &path))
+                    })
+                }
+            };
+        }
+    });
+    match &state.pmi.imported {
+        Some(Err(reason)) => {
+            ui.colored_label(theme::error(), format!("The imported file was not updated. {reason}"));
+        }
+        Some(Ok(done)) => {
+            ui.label(egui::RichText::new(done).color(theme::muted()));
+        }
+        None => {}
+    }
+    ui.separator();
+}
+
+/// The viewport's share of the panel: whether it draws the items, and the saved views.
+/// A view keeps a camera and the items in view by name. An item a view names that the
+/// part no longer has is listed under it and is never given to another item.
+fn views(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut state.pmi.overlay, "Show items in the viewport")
+            .on_hover_text("Draw each item beside the face it is on");
+        if rows.iter().any(|row| !super::views::visible(state, &row.item.id))
+            && ui.small_button("Show all items").on_hover_text("Bring every item back into view").clicked()
+        {
+            state.pmi.hidden.clear();
+            state.pmi.active_view = None;
+        }
+    });
+    let listed: Vec<String> = rows.iter().map(|row| row.item.id.clone()).collect();
+    for view in state.doc.saved_views().to_vec() {
+        ui.horizontal(|ui| {
+            let shown = state.pmi.active_view.as_deref() == Some(view.name.as_str());
+            if ui
+                .selectable_label(shown, &view.name)
+                .on_hover_text("Show this view: its camera and its items")
+                .clicked()
+            {
+                state.pmi.error = super::views::show(state, &view.name).err();
+            }
+            if ui
+                .small_button("Update view")
+                .on_hover_text(format!("Save the viewport as {} again", view.name))
+                .clicked()
+            {
+                state.pmi.error = super::views::save(state, &view.name, None).err();
+            }
+            if ui.small_button("Delete view").on_hover_text(format!("Remove {}", view.name)).clicked() {
+                state.pmi.error = super::views::remove(state, &view.name).err();
+            }
+        });
+        let missing = super::views::missing(&view, &listed);
+        if !missing.is_empty() {
+            ui.label(egui::RichText::new(format!("Not in the part: {}", missing.join(", "))).color(theme::muted()));
+        }
+    }
+    ui.horizontal(|ui| {
+        labelled(
+            ui.add(egui::TextEdit::singleline(&mut state.pmi.view_name).hint_text("View name").desired_width(180.0)),
+            "View name",
+        );
+        if ui.button("Save view").on_hover_text("Keep this camera and the items in view under the name").clicked() {
+            let name = state.pmi.view_name.clone();
+            match super::views::save(state, &name, None) {
+                Ok(()) => state.pmi.view_name.clear(),
+                Err(error) => state.pmi.error = Some(error),
+            }
+        }
+        if ui
+            .button("Export 3D PDF")
+            .on_hover_text("Write the part, its saved views and their callouts as an interactive 3D PDF")
+            .clicked()
+        {
+            // The file is made before a place is asked for: a part that cannot be
+            // written says why and asks for nothing.
+            match state.doc.model().pdf3d() {
+                Err(error) => state.pmi.error = Some(error),
+                Ok(out) => {
+                    let name = format!("{}.pdf", state.doc.name);
+                    if let Some(path) = crate::platform::save_path("Export 3D PDF", "PDF", "pdf", &name) {
+                        match crate::platform::write_file(&path, &out.bytes) {
+                            Ok(()) => {
+                                let views = out.views.len();
+                                let callouts: usize = out.views.iter().map(|view| view.callouts.len()).sum();
+                                state.note(
+                                    format!(
+                                        "3D PDF written: {views} views, {callouts} callouts, {} triangles",
+                                        out.triangles
+                                    ),
+                                    crate::state::NoteKind::Info,
+                                );
+                            }
+                            Err(error) => state.pmi.error = Some(error),
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// How the selected face stands under the tolerances that name it, worked out again
+/// when the part, its items or the selection change.
+fn selected_face(state: &mut AppState) -> Option<(FaceId, FaceTolerance)> {
+    let Some(Selection::Face(face)) = state.doc.selection else {
+        state.pmi.face_status = None;
+        return None;
+    };
+    let geometry = state.doc.model().geometry_hash();
+    let pmi = state.doc.model().pmi();
+    let pending = state.doc.proof_pending();
+    let current = state
+        .pmi
+        .face_status
+        .as_ref()
+        .is_some_and(|kept| !kept.pending && kept.face == face && kept.geometry == geometry && &kept.pmi == pmi);
+    if !current || pending {
+        let status = state.doc.model().face_tolerance(face);
+        state.pmi.face_status = Some(FaceStatus { geometry, pmi: pmi.clone(), face, pending, status });
+    }
+    state.pmi.face_status.as_ref().map(|kept| (kept.face, kept.status.clone()))
+}
+
+/// The selected face's standing: the worst of its controls, then each control with its
+/// measured value and limits, or the reason it is not determined.
+fn face_status(ui: &mut egui::Ui, state: &mut AppState) {
+    let Some((face, status)) = selected_face(state) else { return };
+    let colour = |outcome: Outcome| match outcome {
+        Outcome::InTolerance => theme::ok(),
+        Outcome::OutOfTolerance => theme::error(),
+        Outcome::NotDetermined => theme::warn(),
+    };
+    ui.label(egui::RichText::new(format!("Selected face: {}", face_title(&state.doc, face))).color(theme::muted()));
+    match status.outcome {
+        None => {
+            ui.label(egui::RichText::new("No tolerance names this face.").color(theme::muted()));
+        }
+        Some(outcome) => {
+            ui.label(egui::RichText::new(outcome.label()).family(theme::semibold()).color(colour(outcome)));
+        }
+    }
+    for control in &status.controls {
+        ui.label(egui::RichText::new(control.summary()).color(colour(control.outcome)));
+        if let Some(reason) = &control.reason {
+            ui.label(egui::RichText::new(reason).color(theme::muted()));
+        }
+    }
+    if status.outcome.is_some() {
+        ui.label(
+            egui::RichText::new("This compares the model with its design sizes. It says nothing about a made part.")
+                .color(theme::muted()),
+        );
+    }
+    ui.separator();
+}
+
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     if !state.pmi.open {
         return;
@@ -1196,6 +1573,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     theme::section_label(ui, "Manufacturing information");
     // Fields as wide as the sheet, so their hints read in full.
     ui.spacing_mut().text_edit_width = ui.available_width();
+    face_status(ui, state);
     form(ui, state);
     ui.separator();
     notes(ui, state);
@@ -1206,11 +1584,22 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     if let Some(listed) = &state.pmi.listed {
         crate::web::show_manufacturing_information(&listed.shown);
     }
-    ui.checkbox(&mut state.pmi.interview, "Interview: ask for what is missing");
+    views(ui, state, &rows);
+    ui.separator();
+    imported(ui, state);
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut state.pmi.interview, "Interview: ask for what is missing");
+        ui.checkbox(&mut state.pmi.stacking, "Stack dimensions")
+            .on_hover_text("Add and subtract dimensions with their limits");
+    });
     let height = ui.available_height().max(120.0);
     egui::ScrollArea::vertical().id_salt("pmi_items").auto_shrink([false, true]).max_height(height).show(ui, |ui| {
         if state.pmi.interview {
             interview(ui, state);
+            ui.separator();
+        }
+        if state.pmi.stacking {
+            stack(ui, state, &rows);
             ui.separator();
         }
         list(ui, state, &rows);

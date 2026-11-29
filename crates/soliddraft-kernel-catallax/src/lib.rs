@@ -56,7 +56,7 @@ use request::RequestPolicy;
 pub use request::{APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, RequestWork, with_request_allowance};
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "f2fc158c3fea46ccecce10376480caee62ab42e7";
+pub const CATALLAX_REVISION: &str = "0afb87be643aa83dc6668d53fd723eff81f0d9b7";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -2956,8 +2956,19 @@ impl Kernel for CatallaxKernel {
                 // A drawing view has no work limit of its own: the cut, its body's
                 // topology and its line work share one unlimited allowance, or the
                 // caller's when a request is already running.
+                // An inclined plane is cut by Catallax's own exact section first, which
+                // holds the plane's two points exactly and keeps each face's and edge's
+                // origin. Where that is refused, and for a plane along an axis, the cut is
+                // the subtraction every backend has. Both are exact; neither is a mesh.
                 RequestPolicy::Limited(request::UNLIMITED_WORK)
-                    .run(|| drawing::section::by_half_space(self, body, spec))
+                    .run(|| {
+                        if drawing_queries::inclined(&spec.view)
+                            && let Ok(section) = drawing_queries::exact_section(self, body, spec)
+                        {
+                            return Ok(section);
+                        }
+                        drawing::section::by_half_space(self, body, spec)
+                    })
                     .0
             }
         })
@@ -3018,7 +3029,7 @@ impl Kernel for CatallaxKernel {
         &self,
         body: BodyId,
         options: &StepOptions,
-        pmi: &soliddraft_kernel_api::pmi::Pmi<FaceId>,
+        pmi: &soliddraft_kernel_api::pmi::PmiForStep,
     ) -> KernelResult<StepExport> {
         self.observe_export("export_step", || {
             // A body built within a tolerance has no exact faces to attach to yet.
@@ -3026,14 +3037,22 @@ impl Kernel for CatallaxKernel {
                 return Err(KernelError::Unsupported("export_step_with_pmi".into()));
             }
             let solid = self.solid(body)?;
-            let on_model = pmi::on_model(&solid, body, pmi)?;
+            let (on_model, views) = pmi::on_model(&solid, body, pmi)?;
             let write = || step::export(&solid.app, options, Some(&on_model));
-            lattice::export_allowance("export_step", write).map(|(export, _)| export)
+            lattice::export_allowance("export_step", write).map(|(export, _)| StepExport { views, ..export })
         })
     }
 
     fn read_step_pmi(&self, source: &[u8]) -> KernelResult<soliddraft_kernel_api::pmi::StepPmi> {
         pmi::read(source)
+    }
+
+    fn patch_step_pmi(
+        &self,
+        source: &[u8],
+        edits: &[soliddraft_kernel_api::pmi::StepPmiEdit],
+    ) -> KernelResult<Vec<u8>> {
+        pmi::patch(source, edits)
     }
 }
 

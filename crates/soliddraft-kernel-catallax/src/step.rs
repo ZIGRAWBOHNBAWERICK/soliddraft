@@ -85,6 +85,7 @@ pub(super) fn export(
             approximate: None,
             tolerant: false,
         },
+        views: Vec::new(),
     })
 }
 

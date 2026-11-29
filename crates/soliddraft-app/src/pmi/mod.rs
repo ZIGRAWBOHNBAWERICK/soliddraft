@@ -5,9 +5,11 @@
 //! the part reports.
 
 pub(crate) mod assistant;
+pub mod overlay;
 pub mod panel;
 pub(crate) mod registry;
 pub(crate) mod tools;
+pub mod views;
 
 use soliddraft_kernel_api::ImportFormat;
 use soliddraft_model::pmi::PmiImport;
@@ -31,7 +33,7 @@ pub(crate) fn after_import(doc: &mut Document, added: &[FeatureId]) {
         Ok(read) => read,
         Err(_) => return,
     };
-    if read.pmi.is_empty() && read.skipped.is_empty() {
+    if read.pmi.is_empty() && read.skipped.is_empty() && read.views.is_empty() && read.graphics.is_empty() {
         return;
     }
     let features: Vec<_> = added.iter().map(|id| model_id(*id)).collect();
@@ -41,6 +43,9 @@ pub(crate) fn after_import(doc: &mut Document, added: &[FeatureId]) {
     // The file's notes fill only what the part does not say itself.
     let mut notes = doc.model().pmi().part.clone();
     let before = notes.clone();
+    if notes.standard.is_none() {
+        notes.standard = read.pmi.part.standard;
+    }
     if notes.general_tolerance.is_none() {
         notes.general_tolerance.clone_from(&read.pmi.part.general_tolerance);
     }
@@ -59,8 +64,45 @@ pub(crate) fn after_import(doc: &mut Document, added: &[FeatureId]) {
         && let Err(error) = doc.run_pmi("manufacturing information from the file", commands)
     {
         report.left_out.extend(report.added.drain(..).map(|name| (name, error.clone())));
+        report.views.clear();
+    }
+    // The file's views come with its items, beside the part's own. Like any saved view
+    // they are no undo step; a view whose name the part already has takes a number.
+    if !report.views.is_empty() {
+        let mut views = doc.saved_views().to_vec();
+        for view in &mut report.views {
+            let base = view.name.clone();
+            let mut number = 2;
+            while views.iter().any(|old| old.name == view.name) {
+                view.name = format!("{base} ({number})");
+                number += 1;
+            }
+            views.push(view.clone());
+        }
+        doc.set_saved_views(views);
     }
     doc.pmi_import = Some(report);
+}
+
+/// The name of the STEP file the part was imported from, when it has one.
+pub fn imported_step(doc: &Document) -> Option<String> {
+    doc.model().features().iter().find_map(|feature| match &feature.kind {
+        FeatureKind::ImportStep(import) if import.format == ImportFormat::Step => Some(import.source_name.clone()),
+        _ => None,
+    })
+}
+
+/// What updating the imported file wrote, in a sentence for the panel and the status
+/// line.
+pub fn update_summary(update: &soliddraft_model::pmi::StepUpdate, written: &std::path::Path) -> String {
+    let changes: Vec<String> = update
+        .changes
+        .iter()
+        .map(|change| format!("{} {} to {} mm", change.item, change.from.as_str(), change.to.as_str()))
+        .collect();
+    let name =
+        written.file_name().map_or_else(|| written.display().to_string(), |name| name.to_string_lossy().into_owned());
+    format!("{} written into {name}. Every other record is as {} has it.", changes.join(", "), update.file)
 }
 
 /// What the last STEP import's manufacturing information became, in a line for the

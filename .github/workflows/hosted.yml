@@ -390,6 +390,36 @@ jobs:
           SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test pmi_bracket
           python3 ci/check-step-pmi.py "$out/p1-bracket-pmi.step" ci/fixtures/pmi/p1-bracket-pmi.json
           python3 ci/check-step-pmi.py "$out/p1-bracket-pmi-reexported.step" ci/fixtures/pmi/p1-bracket-pmi.json
+      - name: Export the newer kinds of manufacturing information and read them in OpenCASCADE
+        run: |
+          out="$RUNNER_TEMP/bracket-export/pmi"
+          mkdir -p "$out"
+          SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test pmi_step_kinds
+          python3 ci/check-step-pmi.py "$out/new-kinds-pmi.step" ci/fixtures/pmi/new-kinds-pmi.json
+          python3 ci/check-step-pmi.py "$out/new-kinds-pmi-reexported.step" ci/fixtures/pmi/new-kinds-pmi.json
+          python3 ci/check-step-pmi.py "$out/countersunk-pmi.step" ci/fixtures/pmi/countersunk-pmi.json
+          python3 ci/check-step-pmi.py "$out/countersunk-pmi-reexported.step" ci/fixtures/pmi/countersunk-pmi.json
+      # The views are read back by name, camera and the face each callout is on. The
+      # updated file is compared with the received one record by record, by a script
+      # that reads neither with a STEP reader.
+      - name: Export the P1 bracket's saved views, update its imported file and read both in OpenCASCADE
+        run: |
+          out="$RUNNER_TEMP/bracket-export/pmi"
+          mkdir -p "$out"
+          SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test pmi_step_update
+          python3 ci/check-step-pmi.py "$out/p1-bracket-views.step" ci/fixtures/pmi/p1-bracket-views.json
+          python3 ci/check-step-pmi.py "$out/p1-bracket-received.step" ci/fixtures/pmi/p1-bracket-received.json
+          python3 ci/check-step-pmi.py "$out/p1-bracket-received-flatness-0.02.step" ci/fixtures/pmi/p1-bracket-received-flatness-0.02.json
+          python3 ci/check-step-patch.py "$out/p1-bracket-received.step" "$out/p1-bracket-received-flatness-0.02.step" ci/fixtures/pmi/p1-bracket-received-patch.json
+          cmp "$out/p1-bracket-received.step" "$out/p1-bracket-received-unchanged.step"
+      # The PDF and its U3D stream are read from their bytes by a script with no PDF or
+      # U3D library: the views, the part's mesh, and the face each callout's leader ends on.
+      - name: Export the P1 bracket as a 3D PDF with its views and callouts and read it back
+        run: |
+          out="$RUNNER_TEMP/bracket-export/pmi"
+          mkdir -p "$out"
+          SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test pmi_3d_pdf
+          python3 ci/check-pdf3d.py "$out/p1-bracket-3d.pdf" ci/fixtures/pmi/p1-bracket-3d-pdf.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -454,11 +484,34 @@ jobs:
           path: ${{ runner.temp }}/bracket-export
       - name: Install the NIST STEP File Analyzer and its STEP toolkit
         run: python ci/check-step-sfa.py install "$RUNNER_TEMP/sfa"
-      - name: Read the P1 bracket's manufacturing information in the NIST STEP File Analyzer
+      # Every file is read before the step fails, and each reading is kept, so one run
+      # shows what SFA made of all of them.
+      - name: Read the exported manufacturing information in the NIST STEP File Analyzer
+        env:
+          SFA_READINGS: ${{ runner.temp }}/sfa-readings
         run: |
           pmi="$RUNNER_TEMP/bracket-export/pmi"
-          python ci/check-step-sfa.py "$RUNNER_TEMP/sfa/sfa-cl.exe" "$pmi/p1-bracket-pmi.step" ci/fixtures/pmi/p1-bracket-sfa.json
-          python ci/check-step-sfa.py "$RUNNER_TEMP/sfa/sfa-cl.exe" "$pmi/p1-bracket-pmi-reexported.step" ci/fixtures/pmi/p1-bracket-sfa.json
+          failed=0
+          while read -r file expected; do
+            python ci/check-step-sfa.py "$RUNNER_TEMP/sfa/sfa-cl.exe" "$pmi/$file.step" "ci/fixtures/pmi/$expected.json" || failed=1
+          done <<'FILES'
+          p1-bracket-pmi p1-bracket-sfa
+          p1-bracket-pmi-reexported p1-bracket-sfa
+          new-kinds-pmi new-kinds-sfa
+          new-kinds-pmi-reexported new-kinds-sfa
+          countersunk-pmi countersunk-sfa
+          countersunk-pmi-reexported countersunk-sfa
+          p1-bracket-views p1-bracket-views-sfa
+          p1-bracket-received p1-bracket-received-sfa
+          p1-bracket-received-flatness-0.02 p1-bracket-received-flatness-0.02-sfa
+          FILES
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sfa-readings
+          path: ${{ runner.temp }}/sfa-readings
+          if-no-files-found: warn
 
   build-linux:
     needs: select
@@ -1016,7 +1069,7 @@ jobs:
           open_demo() {
             local shown
             chrome-devtools-axi open "http://127.0.0.1:8798/?$1"
-            for attempt in $(seq 1 60); do
+            for _ in $(seq 1 60); do
               if shown=$(chrome-devtools-axi eval '() => Boolean(document.querySelector("#status.hidden") && window.wasmBindings?.shown_viewport())') &&
                 grep -Eq '^result: "?true"?$' <<< "$shown"; then
                 return 0

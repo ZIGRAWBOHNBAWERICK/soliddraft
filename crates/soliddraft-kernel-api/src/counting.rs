@@ -647,13 +647,17 @@ impl Kernel for Counting {
         &self,
         body: BodyId,
         options: &crate::StepOptions,
-        pmi: &crate::pmi::Pmi<FaceId>,
+        pmi: &crate::pmi::PmiForStep,
     ) -> KernelResult<crate::StepExport> {
         self.inner.export_step_with_pmi(body, options, pmi)
     }
 
     fn read_step_pmi(&self, source: &[u8]) -> KernelResult<crate::pmi::StepPmi> {
         self.inner.read_step_pmi(source)
+    }
+
+    fn patch_step_pmi(&self, source: &[u8], edits: &[crate::pmi::StepPmiEdit]) -> KernelResult<Vec<u8>> {
+        self.inner.patch_step_pmi(source, edits)
     }
 
     fn view_curves(&self, body: BodyId, spec: &drawing::ViewSpec) -> KernelResult<drawing::ViewCurves> {

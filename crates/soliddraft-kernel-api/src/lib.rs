@@ -910,6 +910,9 @@ pub struct StepExport {
     pub text: String,
     /// What was written and its proven deviation.
     pub report: StepReport,
+    /// What was written of each saved view, for an export with manufacturing information.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<pmi::StepViewWritten>,
 }
 
 /// Which backend is answering.
@@ -1793,8 +1796,10 @@ pub trait Kernel: Send + Sync {
     }
 
     /// The nominal value in millimetres of every dimension of `pmi`, measured on the
-    /// body: one entry per item, holding one value for a size or a distance, the length,
-    /// the width and the end radius for a slot, and nothing for any other item.
+    /// body: one entry per item, holding one value for a size, a distance, a width, a
+    /// chamfer's reference setback or an edge break's larger setback, a basic angle in
+    /// degrees, the length, the width and the end radius for a slot, and nothing for
+    /// any other item. A hole gives its pilot diameter.
     /// A dimension that does not fit its faces, such as a diameter on a plane, fails the
     /// call with [`KernelError::InvalidInput`] naming the item.
     fn pmi_nominals(&self, body: BodyId, pmi: &pmi::Pmi<FaceId>) -> KernelResult<Vec<Vec<f64>>> {
@@ -1803,13 +1808,14 @@ pub trait Kernel: Send + Sync {
     }
 
     /// Writes a solid as [`Kernel::export_step`] does, with its manufacturing
-    /// information as AP242 semantic PMI on the faces it applies to. Every dimension's
-    /// nominal value is measured on the body; `nominal` fields are not read.
+    /// information as AP242 PMI on the faces it applies to. Every dimension's nominal
+    /// value is measured on the body; `nominal` fields are not read. A hole's head sizes
+    /// and drill depth are the ones [`pmi::PmiForStep::holes`] gives for it.
     fn export_step_with_pmi(
         &self,
         body: BodyId,
         options: &StepOptions,
-        pmi: &pmi::Pmi<FaceId>,
+        pmi: &pmi::PmiForStep,
     ) -> KernelResult<StepExport> {
         let _ = (body, options, pmi);
         Err(KernelError::Unsupported("export_step_with_pmi".into()))
@@ -1821,6 +1827,17 @@ pub trait Kernel: Send + Sync {
     fn read_step_pmi(&self, source: &[u8]) -> KernelResult<pmi::StepPmi> {
         let _ = source;
         Err(KernelError::Unsupported("read_step_pmi".into()))
+    }
+
+    /// Makes `edits` to the manufacturing information of a STEP file in the file's own
+    /// records and returns the new bytes. Every other record stays as it was written:
+    /// the geometry, an assembly, colours, other annotations and records no reader here
+    /// knows. No edits give back the same bytes. An edit that could leave a record
+    /// stating the old value fails with [`KernelError::InvalidInput`] and the reason,
+    /// and nothing is returned.
+    fn patch_step_pmi(&self, source: &[u8], edits: &[pmi::StepPmiEdit]) -> KernelResult<Vec<u8>> {
+        let _ = (source, edits);
+        Err(KernelError::Unsupported("patch_step_pmi".into()))
     }
 }
 

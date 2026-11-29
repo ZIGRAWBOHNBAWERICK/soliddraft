@@ -162,11 +162,19 @@ The `mate-distance` acceptance scenario builds two parts, mates them through the
 
 Run CI tooling checks with `python3 -m unittest discover -s ci -p 'test_*.py'`. The lint job always runs this suite, including the frozen designer routing and gate fixtures.
 
+## Hosted manufacturing information checks
+
+The `step-opencascade` job compares OpenCASCADE's PMI readback with the fixture expectations. It checks the original P1 bracket, the new-kinds plate and the countersunk-hole plate on export and re-export. It also checks the P1 saved views and the received and patched STEP files. For saved views it checks projection, orientation and window, plus the name and resolved face of each displayed callout. OpenCASCADE reads the P1 bore finish through its graphical callout. The expectations list fields the reader cannot transfer. See [the OpenCASCADE checker](../ci/check-step-pmi.py).
+
+The same job compares the received and patched P1 files record by record. It checks the changed flatness value, the retained records and a byte-identical no-edit copy. It also reads the P1 3D PDF and its U3D stream to check the mesh, saved views, callout visibility, leader endpoints and Acrobat compatibility fields. Interactive rotation and view switching require a reader. See [the STEP patch checker](../ci/check-step-patch.py) and [the 3D PDF checker](../ci/check-pdf3d.py).
+
+The `step-nist` job checks the exported STEP files with the NIST STEP File Analyzer. The gate requires a clean syntax check and compares entity data and item names with the fixture expectations. Those results cover the syntax and readback checks, with no claim of strict AP242 rule conformance. The job keeps a reading for each file in the `sfa-readings` artifact. See [the NIST checker](../ci/check-step-sfa.py).
+
 ## Windows is deferred
 
 By the captain's decision, CI builds and checks the browser, Linux and macOS only until a later Windows catch-up. No pull request, main push, release branch, tag or full qualification selects `test-windows` or `package-windows`, and releases publish no Windows packages. Windows product code stays in the tree, unbuilt by CI, so a Windows-only fault can land unnoticed until the catch-up.
 
-One job runs on `windows-latest` without building anything. `step-nist` belongs to the `step-opencascade` unit and reads the P1 bracket's exported STEP files in the NIST STEP File Analyzer (SFA), which exists only for Windows. `ci/check-step-sfa.py` downloads SFA 5.54 from NIST's repository at a pinned commit and checks its checksum. It then installs SFA's IFCsvr toolkit without a window and runs the command-line version. Windows Server, the hosted runner's system, turns data execution prevention (DEP) on for every program. `sfa-cl.exe` loads its COM extension from memory, and DEP rejects that code's exception handlers, so SFA ends at "Connecting to IFCsvr" with 0xE06D7363. The install step turns DEP off for programs named `sfa-cl.exe` with `Set-ProcessMitigation`; a Windows desktop leaves DEP off for such programs already. SFA's PMI and validation property reports need Microsoft Excel, which hosted runners lack, so the check uses SFA's syntax checker and the CSV file SFA writes for each entity type. It compares those with `ci/fixtures/pmi/p1-bracket-sfa.json`, leaving out entity numbers. `sfa-cl.exe` ends every running Excel first, so the check refuses to run while Excel is open. Never run it on a desktop in use.
+One job runs on `windows-latest` without building anything. The [NIST readback check](#hosted-manufacturing-information-checks) belongs to the `step-opencascade` unit. Its installer downloads SFA from a pinned NIST commit, checks the checksum and installs the IFCsvr toolkit without a window. Windows Server enables data execution prevention (DEP) for every program. DEP rejects the exception handlers in the reader's in-memory COM extension, causing `sfa-cl.exe` to exit at "Connecting to IFCsvr" with 0xE06D7363. The install step uses `Set-ProcessMitigation` to turn DEP off for `sfa-cl.exe` only. The hosted runner has no Excel, so the check uses the entity CSVs and the syntax checker. `sfa-cl.exe` closes every running Excel instance before reading a file, so the check refuses to run while Excel is open. Never run it on a desktop in use.
 
 The routing rules still name Windows, and the frozen routing fixtures still pin them. `select()` in `ci/select-checks.py` drops the two units last, and the accepted selector goes through the same function. The `test-windows` job, the Windows package cell and both registry entries stay defined. The merge gate skips Windows when it is unselected. When Windows is selected, the gate requires it to be green like any other unit.
 
@@ -203,9 +211,7 @@ The running selector and its map are the candidate policy; `--head` names the tr
 | `ci/select-checks.py` | all | Selection job, and the routing tests in lint; it controls its own obligations |
 | `ci/check-field-moments.py`, `ci/check-graded-stl.py`, `ci/check-gyroid-stl.py`, `ci/check-lattice-stl.py` | `application-loop` | Called by `ci/run-scenarios.py` |
 | `ci/check-step.py` | `step-opencascade`, `application-loop` | OpenCASCADE job, and called by `ci/run-scenarios.py` |
-| `ci/check-step-pmi.py`, `ci/fixtures/pmi/p1-bracket-pmi.json` | `step-opencascade` | OpenCASCADE job: reads the P1 bracket's manufacturing information from its STEP file |
-| `ci/check-step-sfa.py`, `ci/fixtures/pmi/p1-bracket-sfa.json` | `step-opencascade` | NIST job (`step-nist`): reads the same files in the NIST STEP File Analyzer |
-| `ci/test_check_step_sfa.py` | None | Python discovery in lint |
+| [PMI checkers](../ci/check-consumers/step-pmi.json) and [PMI fixtures](../ci/check-consumers/fixtures-pmi.json) | See the linked maps | [Hosted manufacturing information checks](#hosted-manufacturing-information-checks), browser STEP import and Python discovery in lint |
 | `ci/edit_speed.py`, `ci/test_edit_speed.py` | None | The `edit-speed.yml` pull request workflow, and Python discovery in lint |
 | `ci/balance.py`, `ci/test-durations.json`, `ci/test-durations-macos.json` | `test-linux`, `test-macos` | Current test inventory partitioning |
 | `ci/scenario-durations.json` | `application-loop` | Current scenario inventory partitioning |

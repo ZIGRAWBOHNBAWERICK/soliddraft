@@ -5,6 +5,7 @@ use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_recipe::{Command, StepOutcome, build, parse, replay, summarize};
 
 const BRACKET: &str = include_str!("../../../recipes/bracket.json");
+const FLANGE: &str = include_str!("../../../recipes/flange.json");
 
 #[test]
 fn phase_zero_repeatability_and_failure_preserves_the_previous_body() {
@@ -399,7 +400,8 @@ fn polygon_face_loops_keep_holes_and_coedge_order() {
     let outer = contract::cylinder(&k, Vec3::ZERO, 10.0, 20.0);
     let inner = contract::cylinder(&k, Vec3::new(0.0, 0.0, -1.0), 4.0, 22.0);
     let body = k.boolean(&OpTag::new("bore"), BooleanOp::Subtract, outer, inner).unwrap().body;
-    let spec = SectionSpec { view: ViewSpec::standard(StandardView::Top), origin: Vec3::new(0.0, 0.0, 10.0) };
+    let spec =
+        SectionSpec { view: ViewSpec::standard(StandardView::Top), origin: Vec3::new(0.0, 0.0, 10.0), along: None };
     let section = k.section_view(body, &spec).unwrap();
     assert_eq!(section.regions.len(), 1);
     assert_eq!(section.regions[0].holes.len(), 1);
@@ -417,6 +419,116 @@ fn polygon_face_loops_keep_holes_and_coedge_order() {
     for id in [body, outer, inner] {
         k.release(id).unwrap();
     }
+}
+
+/// The flange's inclined leg as its drawing asks for it: the plane through the two model
+/// points of the cutting line's second stretch, with the up vector the drawing folds the
+/// view about. Catallax cuts it with no subtraction, and every curve names a face or an
+/// edge of the flange as it was before the cut.
+#[test]
+fn the_flange_s_inclined_leg_names_faces_and_edges_of_the_uncut_flange() {
+    use soliddraft_kernel_api::drawing::{CurveSource, SectionSpec, ViewSpec};
+    use std::collections::BTreeSet;
+
+    let k = CatallaxKernel::with_operation_log();
+    let (_, body) = build(&k, &parse(FLANGE).unwrap()).unwrap();
+    let topology = k.topology(body).unwrap();
+    // The holes stand 35 mm from the axis, 72 degrees apart. Hole 3 is at 144 degrees.
+    let holes = [
+        (35.0, 0.0),
+        (10.815594803123162, 33.28697807033037),
+        (-28.315594803123158, 20.572483830236564),
+        (-28.315594803123165, -20.572483830236557),
+        (10.815594803123153, -33.28697807033038),
+    ];
+    // What `soliddraft draw --aligned-section "top:35,0,10;0,0,10;<hole 3>,10"` passes for
+    // the second leg: the pivot, the far end of the line carried past the rim, and the
+    // view folded about the line.
+    let pivot = Vec3::ZERO;
+    let end = Vec3::new(-56.0, 40.68638156830022, 0.0);
+    let towards_eye = Vec3::new(-0.5877852522924732, -0.8090169943749473, 0.0);
+    let up = Vec3::new(-0.4755282581475768, 0.34549150281252644, 0.8090169943749473);
+    let view = ViewSpec::new(towards_eye, up);
+    let spec = SectionSpec { view, origin: pivot, along: Some(end) };
+    k.take_diagnostics().unwrap();
+    let section = k.section_view(body, &spec).unwrap();
+    let calls = k.take_diagnostics().unwrap();
+    let calls = calls["calls"].as_array().unwrap();
+    assert!(calls.iter().all(|c| c["operation"] != "boolean"), "the cut ran a subtraction: {calls:?}");
+    assert!(section.curves.catallax && !section.curves.unproved);
+    // Catallax measured one split of this view and proved the rest, so a drawing labels
+    // the view's curves approximate.
+    assert_eq!(section.curves.approximate, ["app.view-split"]);
+
+    // The cut faces, largest first: the far side's disk and hub, this side's from the
+    // bore to the hole with the hub above it, and the rim beyond the hole.
+    let frame = view.frame().unwrap();
+    let mut areas: Vec<f64> = section.regions.iter().map(|region| region.area(&frame)).collect();
+    areas.sort_by(|a, b| b.total_cmp(a));
+    assert_eq!(areas.len(), 3, "{areas:?}");
+    for (area, expected) in areas.iter().zip([550.0, 350.0, 100.0]) {
+        assert!((area - expected).abs() < 1e-6, "cut areas {areas:?}");
+    }
+
+    // Each curve round a cut face names the face of the flange the plane cut there.
+    // A hole's wall is the round face whose middle lies on the hole's axis.
+    let wall_of = |face: FaceId, (x, y): (f64, f64)| {
+        let info = topology.face(face).expect("a face of the uncut flange");
+        info.normal.is_none() && (info.centroid.x - x).hypot(info.centroid.y - y) <= 5.0 + 1e-6
+    };
+    let mut cut_faces = BTreeSet::new();
+    let mut hole_walls = BTreeSet::new();
+    for curve in section.regions.iter().flat_map(|region| region.outer.iter().chain(region.holes.iter().flatten())) {
+        let CurveSource::Section(face) = curve.source else {
+            panic!("a curve round a cut face names no face: {:?}", curve.source);
+        };
+        cut_faces.insert(face);
+        if wall_of(face, holes[2]) {
+            // Hole 3's wall is cut along its two lines, 30 and 40 mm from the axis.
+            for end in [curve.curve.start(), curve.curve.end()] {
+                let from_axis = end.x.hypot(end.y);
+                assert!((from_axis - 30.0).abs() < 1e-9 || (from_axis - 40.0).abs() < 1e-9, "{from_axis}");
+                hole_walls.insert(from_axis.round() as i64);
+            }
+        }
+    }
+    assert_eq!(hole_walls, BTreeSet::from([30, 40]));
+    for other in [holes[0], holes[1], holes[3], holes[4]] {
+        assert!(cut_faces.iter().all(|face| !wall_of(*face, other)), "the plane misses the hole at {other:?}");
+    }
+    // The plane runs along the flange's axis, so it cuts every flat face: the bottom,
+    // the disk's top and the hub's top.
+    let flat = |faces: &mut dyn Iterator<Item = FaceId>| -> BTreeSet<FaceId> {
+        faces.filter(|face| topology.face(*face).is_some_and(|info| info.normal.is_some())).collect()
+    };
+    assert_eq!(flat(&mut cut_faces.iter().copied()), flat(&mut topology.faces.iter().map(|info| info.id)));
+    assert_eq!(flat(&mut cut_faces.iter().copied()).len(), 3);
+
+    // Every curve of the view names an entity of the uncut flange, never one the cut made.
+    let mut edges = 0;
+    for curve in &section.curves.curves {
+        match curve.source {
+            CurveSource::Edge(edge) => {
+                assert!(topology.edge(edge).is_some(), "{edge:?} is no edge of the uncut flange");
+                edges += 1;
+            }
+            CurveSource::Silhouette(face) | CurveSource::Seam(face) | CurveSource::Section(face) => {
+                assert!(topology.face(face).is_some(), "{face:?} is no face of the uncut flange");
+            }
+            CurveSource::Unknown => panic!("a curve of the view names nothing: {:?}", curve.curve),
+        }
+    }
+    assert!(edges > 0, "the flange's own edges behind the cut are drawn");
+
+    // The same two points with the up vector exactly along the flange's axis give a
+    // plane exactly parallel to hole 3's axis and about 3e-16 mm from it. Catallax
+    // cuts that plane but refuses to view the cut body, and the subtraction's view is
+    // refused too. The answer is a refusal, never a view from a mesh.
+    let upright = SectionSpec { view: ViewSpec::new(towards_eye, Vec3::Z), ..spec };
+    let refused = k.section_view(body, &upright).unwrap_err();
+    assert!(matches!(refused, KernelError::QueryFailed { .. }), "{refused}");
+    assert!(refused.to_string().contains("numbers."), "{refused}");
+    k.release(body).unwrap();
 }
 
 #[test]
@@ -814,7 +926,7 @@ fn exact_views_and_sections_refuse_mesh_tolerances() {
     let spec = ViewSpec { tolerance: 1e-12, ..ViewSpec::standard(StandardView::Front) };
     for result in [
         k.view_curves(body, &spec).map(|_| ()),
-        k.section_view(body, &SectionSpec { view: spec, origin: Vec3::new(0.0, 5.0, 0.0) }).map(|_| ()),
+        k.section_view(body, &SectionSpec { view: spec, origin: Vec3::new(0.0, 5.0, 0.0), along: None }).map(|_| ()),
     ] {
         assert!(matches!(result, Err(KernelError::InvalidInput(message)) if message.contains("mesh preview only")));
     }

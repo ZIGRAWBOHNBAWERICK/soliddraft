@@ -3,14 +3,13 @@
 //!
 //! Items name their faces persistently (see [`reference`](crate::reference)), so an item
 //! follows its faces through edits: a bore edited from 8 to 10 mm keeps its fit and its
-//! position tolerance. A dimension stores no size. Its value is measured on the body
-//! each time it is asked for, so it is always the size the part has.
+//! position tolerance. The measured dimension follows the body. An authored design
+//! target stays fixed for tolerance checks.
 //!
 //! A feature under a position tolerance is located from the datums of that tolerance:
-//! a basic distance from each datum plane its axis runs along. Nobody states those
-//! distances. They are measured ([`Located`]), written into a STEP file with the
-//! tolerance, and left out again when such a file is read, since the part measures
-//! its own.
+//! a basic distance from each datum plane its axis runs along. The derived distances
+//! ([`Located`]) are written into STEP with the tolerance. Import derives them again
+//! from the body instead of creating separate dimensions for them.
 //!
 //! An item whose face is gone, or whose faces no longer fit it (a diameter on a face
 //! that became a plane), is not moved to another face and not dropped. It stays in the
@@ -24,7 +23,16 @@
 //! thread, and how deep it goes from where the hole starts now. It reaches a STEP file
 //! and a drawing like any other.
 
+mod face_tolerance;
 pub mod inspection;
+pub mod pdf3d;
+pub mod stack;
+mod status;
+mod status_input;
+mod step_update;
+
+pub use face_tolerance::{ControlStatus, FaceTolerance, Outcome};
+pub use step_update::{StepChange, StepUpdate};
 
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::drawing::Curve3;
@@ -165,8 +173,25 @@ pub struct PmiOnBody {
     pub pmi: Pmi<FaceId>,
     /// How many of the part's items `pmi` holds, without the locating distances.
     pub items: usize,
+    /// What each hole item among them measures on the body, by item name.
+    pub holes: std::collections::BTreeMap<String, HoleNominals>,
+    /// The part's saved views, each with the items among them it shows, in the part's
+    /// order. An item a view names that is not among them is not in the view here.
+    pub views: Vec<soliddraft_kernel_api::pmi::StepView>,
     /// The items left out, by name, with the reason.
     pub left_out: Vec<(String, String)>,
+}
+
+impl PmiOnBody {
+    /// What a STEP file of the body states: the items, the measured values a file
+    /// writes out for each hole, and the saved views.
+    pub fn for_step(&self) -> soliddraft_kernel_api::pmi::PmiForStep {
+        soliddraft_kernel_api::pmi::PmiForStep {
+            pmi: self.pmi.clone(),
+            holes: self.holes.clone(),
+            views: self.views.clone(),
+        }
+    }
 }
 
 /// What reading a STEP file's manufacturing information into the part did.
@@ -176,6 +201,10 @@ pub struct PmiImport {
     pub added: Vec<String>,
     /// Items of the file that were not added, with the reason.
     pub left_out: Vec<(String, String)>,
+    /// The file's saved views, naming the items as the part names them. An item of a
+    /// view that was not added is not in the view.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<crate::file::saved_view::SavedView>,
 }
 
 /// A kernel refusal about one item, without the item's name in front.
@@ -801,6 +830,10 @@ impl Document {
         &self.pmi
     }
 
+    pub(crate) fn pmi_view_naming(&self, name: &str) -> Option<&str> {
+        self.saved_views().iter().find(|view| view.visible_pmi_ids.contains(name)).map(|view| view.name.as_str())
+    }
+
     /// The persistent names of body faces, as one feature of an item.
     pub fn pmi_feature(&self, faces: &[FaceId]) -> Result<Feature<FaceRef>, crate::NamingError> {
         faces.iter().map(|face| self.face_ref(*face)).collect()
@@ -1147,6 +1180,9 @@ impl Document {
                             }
                         }
                     }
+                    if let Some(measured) = row.hole {
+                        out.holes.insert(item.id.clone(), measured);
+                    }
                     out.pmi.items.push(item);
                 }
                 (_, problem) => {
@@ -1155,6 +1191,21 @@ impl Document {
             }
         }
         out.items = out.pmi.items.len();
+        out.views = self
+            .saved_views()
+            .iter()
+            .map(|view| soliddraft_kernel_api::pmi::StepView {
+                name: view.name.clone(),
+                camera: view.camera.to_step(),
+                items: out
+                    .pmi
+                    .items
+                    .iter()
+                    .filter(|item| view.visible_pmi_ids.contains(&item.id))
+                    .map(|item| item.id.clone())
+                    .collect(),
+            })
+            .collect();
         out.pmi.items.extend(locating_items);
         out.pmi.part = self.part_notes();
         out
@@ -1194,6 +1245,21 @@ impl Document {
     /// run the returned items through
     /// [`Command::PutPmiItem`](crate::Command::PutPmiItem).
     pub fn pmi_from_step(&self, features: &[FeatureId], read: &StepPmi) -> (Vec<PmiItem<FaceRef>>, PmiImport) {
+        let (items, report, _) =
+            self.pmi_from_step_beside(features, read, self.pmi.clone(), |name| self.pmi_view_naming(name).is_some());
+        (items, report)
+    }
+
+    /// [`Self::pmi_from_step`] beside the items of `taken` instead of the part's own,
+    /// with the name each item of the file took, by the name the file gives it.
+    pub(crate) fn pmi_from_step_beside(
+        &self,
+        features: &[FeatureId],
+        read: &StepPmi,
+        mut taken: PartPmi,
+        reserved: impl Fn(&str) -> bool,
+    ) -> (Vec<PmiItem<FaceRef>>, PmiImport, std::collections::BTreeMap<String, String>) {
+        let mut names = std::collections::BTreeMap::new();
         let mut report = PmiImport::default();
         for skipped in &read.skipped {
             report.left_out.push((format!("{} {}", skipped.kind, skipped.entity), skipped.reason.clone()));
@@ -1209,7 +1275,7 @@ impl Document {
             for item in &read.pmi.items {
                 report.left_out.push((item.id.clone(), "The imported body is not in the part.".to_owned()));
             }
-            return (items, report);
+            return (items, report, names);
         };
         // The face of the body that carries each key of the file.
         let face_of = |key: &str| -> Option<FaceId> {
@@ -1246,7 +1312,6 @@ impl Document {
                     })
                 })
         };
-        let mut taken = self.pmi.clone();
         let mut invalid_datums: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         // Resolve declarations and targets before frames, independent of file order.
         let stage = |item: &PmiItem<String>| match item.kind {
@@ -1283,7 +1348,8 @@ impl Document {
                 PmiKind::Size { nominal, .. } | PmiKind::Location { nominal, .. } => *nominal = None,
                 _ => {}
             }
-            item.id = taken.free_name(&item.id.replace('/', " "));
+            let in_file = item.id.clone();
+            item.id = taken.free_name_avoiding(&item.id.replace('/', " "), &reserved);
             if let PmiKind::Datum { letter, .. } = &item.kind
                 && taken.datum_letters().contains(&letter.as_str())
             {
@@ -1299,10 +1365,31 @@ impl Document {
                 Ok(()) => {
                     taken.items.push(item.clone());
                     report.added.push(item.id.clone());
+                    names.insert(in_file, item.id.clone());
                     items.push(item);
                 }
             }
         }
-        (items, report)
+        // The file's views show the items under the names they took here.
+        for view in &read.views {
+            match crate::file::saved_view::SavedCamera::from_step(&view.camera) {
+                Some(camera) => report.views.push(crate::file::saved_view::SavedView {
+                    name: view.name.clone(),
+                    camera,
+                    visible_pmi_ids: view.items.iter().filter_map(|id| names.get(id).cloned()).collect(),
+                }),
+                None => report
+                    .left_out
+                    .push((format!("view {}", view.name), "Its camera has no direction or no size.".to_owned())),
+            }
+        }
+        // A drawing with no requirement behind it is named, never taken for one.
+        for graphic in &read.graphics {
+            report.left_out.push((
+                format!("drawing {} {}", graphic.name, graphic.entity).replace("  ", " "),
+                "The file draws it and states no requirement for it that was read.".to_owned(),
+            ));
+        }
+        (items, report, names)
     }
 }

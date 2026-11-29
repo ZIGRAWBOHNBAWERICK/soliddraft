@@ -202,8 +202,26 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let listed = s.call("pmi_list", json!({}));
     assert_eq!(listed["items"][0]["callout"], "Datum A", "{listed}");
     assert_eq!(listed["notes"]["general_tolerance"], "ISO 2768-m", "{listed}");
+    // A saved view keeps the camera and the items in view by name.
+    let views = s.call("pmi_views", json!({ "action": "save", "name": "Datums" }));
+    assert_eq!(views["views"][0]["items"], json!(["Datum A"]));
+    assert_eq!(s.call("pmi_views", json!({ "action": "show", "name": "Datums" }))["shown"], "Datums");
+    assert_eq!(s.call("pmi_views", json!({ "action": "remove", "name": "Datums" }))["views"], json!([]));
     s.call("pmi_remove", json!({ "name": "Datum A" }));
     s.call("pmi_notes", json!({ "general_tolerance": "" }));
+    // The part as a 3D PDF: with no saved view it gets one isometric view.
+    let pdf = s.call("export_3d_pdf", json!({ "path": s.path("part-3d.pdf") }));
+    assert_eq!((&pdf["units"], &pdf["views"][0]["name"]), (&json!("mm"), &json!("Isometric")), "{pdf}");
+    assert!(std::fs::read(s.dir.join("part-3d.pdf")).unwrap().starts_with(b"%PDF-1.7"));
+    // A stack takes a dimension at the value the part measures, with its limits.
+    s.call(
+        "pmi_add",
+        json!({ "kind": "distance", "name": "Thickness", "from_faces": ["Boss-Extrude1 · Start cap"],
+                "to_faces": ["Boss-Extrude1 · End cap"], "tolerance": "\u{b1}0.1" }),
+    );
+    let stack = s.call("pmi_stack", json!({ "links": [{ "name": "Thickness" }] }));
+    assert_eq!(stack["total"], json!({ "nominal_mm": 10.0, "min_mm": 9.9, "max_mm": 10.1 }), "{stack}");
+    s.call("pmi_remove", json!({ "name": "Thickness" }));
     // Recognition and the interview read the part; an answer is one undo step.
     let recognised = s.call("pmi_recognise", json!({}));
     assert!(recognised["features"].is_array(), "{recognised}");
@@ -829,6 +847,13 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     assert_eq!(imported["features"][0]["type"], "import_step");
     s.call("undo", json!({}));
     s.call("redo", json!({}));
+    // The imported part states what its file states: the update writes the file's own bytes.
+    let same = s.call("pmi_update_step", json!({ "path": s.path("same.step") }));
+    assert_eq!(same["changes"], json!([]));
+    assert_eq!(
+        std::fs::read(s.dir.join("same.step")).unwrap(),
+        include_bytes!("../../../ci/fixtures/import/block-seam-4um.step")
+    );
 
     s.call("new_part", json!({}));
     std::fs::write(s.dir.join("source.igs"), include_bytes!("../../../ci/fixtures/import/occt-box.igs")).unwrap();

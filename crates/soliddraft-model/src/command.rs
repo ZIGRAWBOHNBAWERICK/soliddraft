@@ -469,7 +469,7 @@ impl Document {
     pub fn execute_deferred(&mut self, command: Command) -> Result<Executed, CommandError> {
         let journal = self.journal_command(|| serde_json::json!({"op":"execute_deferred", "command":command}));
         journal.finish((|| {
-            let applied = self.apply(command)?;
+            let applied = self.apply(command, false)?;
             self.log.push(applied.label.clone());
             let depth = self.undo.len();
             self.undo.push(UndoEntry { label: applied.label.clone(), undo: applied.inverse, redo: applied.redo });
@@ -523,7 +523,7 @@ impl Document {
         let journal = self.journal_command(|| serde_json::json!({"op":"undo_deferred"}));
         journal.finish((|| {
             let entry = self.undo.pop().ok_or(CommandError::Empty("undo"))?;
-            if let Err(e) = self.apply(entry.undo.clone()) {
+            if let Err(e) = self.apply(entry.undo.clone(), true) {
                 self.undo.push(entry);
                 return Err(e);
             }
@@ -550,7 +550,7 @@ impl Document {
         let journal = self.journal_command(|| serde_json::json!({"op":"redo_deferred"}));
         journal.finish((|| {
             let entry = self.redo.pop().ok_or(CommandError::Empty("redo"))?;
-            if let Err(e) = self.apply(entry.redo.clone()) {
+            if let Err(e) = self.apply(entry.redo.clone(), true) {
                 self.redo.push(entry);
                 return Err(e);
             }
@@ -625,7 +625,7 @@ impl Document {
     fn revert_to(&mut self, depth: usize) -> Result<(), CommandError> {
         while self.undo.len() > depth {
             let entry = self.undo.pop().expect("the stack is deeper than depth");
-            self.apply(entry.undo)?;
+            self.apply(entry.undo, true)?;
             self.log.push(format!("abandon {}", entry.label));
         }
         self.rebuild();
@@ -978,9 +978,9 @@ impl Document {
         Ok(Applied { inverse: old, redo: command, created: None, label })
     }
 
-    fn apply(&mut self, command: Command) -> Result<Applied, CommandError> {
+    fn apply(&mut self, command: Command, restoring_history: bool) -> Result<Applied, CommandError> {
         if matches!(command, Command::SetAnnotationPlacement { .. }) {
-            return self.apply_inner(command);
+            return self.apply_inner(command, restoring_history);
         }
         if crate::configs::handles(&command, !self.configurations.is_empty()) {
             return self.apply_configuration(command);
@@ -989,7 +989,7 @@ impl Document {
         let before =
             capture.then(|| (Box::new(self.configurations.clone()), self.values.clone(), self.features.clone()));
         let properties = self.properties.clone();
-        let mut applied = self.apply_inner(command)?;
+        let mut applied = self.apply_inner(command, restoring_history)?;
         if let Some((state, values, features)) = before
             && self.configurations.capture_edits(&features, &self.features)
         {
@@ -1051,7 +1051,7 @@ impl Document {
         })
     }
 
-    fn apply_inner(&mut self, command: Command) -> Result<Applied, CommandError> {
+    fn apply_inner(&mut self, command: Command, restoring_history: bool) -> Result<Applied, CommandError> {
         match command {
             Command::SetAnnotationPlacement { key, position } => {
                 if position.is_some_and(|p| p.iter().any(|v| !v.is_finite())) {
@@ -1110,7 +1110,7 @@ impl Document {
                     suppressed: false,
                     via_assistant,
                 };
-                self.apply_inner(Command::InsertFeature { feature, position })
+                self.apply_inner(Command::InsertFeature { feature, position }, restoring_history)
             }
             Command::InsertFeature { feature, position } => {
                 Self::check_kind(&feature.kind)?;
@@ -1371,6 +1371,12 @@ impl Document {
             }
             Command::PutPmiItem { item, replaces } => {
                 use soliddraft_kernel_api::pmi::PmiKind;
+                if !restoring_history
+                    && self.pmi.item(&item.id).is_none()
+                    && let Some(view) = self.pmi_view_naming(&item.id)
+                {
+                    return Err(CommandError::Invalid(format!("The saved view `{view}` still names `{}`.", item.id)));
+                }
                 if let Some(old) = &replaces
                     && self.pmi.item(old).is_none()
                 {
@@ -1492,11 +1498,11 @@ impl Document {
                 let dirty = self.dirty;
                 let mut done: Vec<Applied> = Vec::new();
                 for c in commands {
-                    match self.apply(c) {
+                    match self.apply(c, restoring_history) {
                         Ok(a) => done.push(a),
                         Err(e) => {
                             for a in done.into_iter().rev() {
-                                self.apply(a.inverse).expect("the inverse of an applied command applies");
+                                self.apply(a.inverse, true).expect("the inverse of an applied command applies");
                             }
                             self.dirty = dirty;
                             return Err(e);

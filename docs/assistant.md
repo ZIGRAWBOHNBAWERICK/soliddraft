@@ -46,7 +46,7 @@ The assistant drives the manufacturing information tools, and rules decide every
 
 `pmi_answer`, `pmi_add` and `manufacturing_package` make a card, as `propose` does. `pmi_answer` and `pmi_add` run first on a scratch copy of the part, and the card lists each item they would add, change or remove and each note they would set. Apply makes the change as one undo step, which the card's Undo button undoes. The package card names the STEP, PDF, DXF, CSV and AS9102 workbook files and any part number or revision the user stated; Apply writes them and opens the drawing, as Inspect > Drawing and files does, and leaves nothing to undo. With Auto-apply on, each runs at once. The assistant's `apply` tool cannot write the package without Auto-apply either.
 
-The system prompt tells the assistant to take only the proposals the user accepted and to put only values the user stated. `pmi_remove` and `pmi_notes` stay with MCP clients and `soliddraft run`. `crates/soliddraft-app/src/pmi/assistant.rs` makes the cards, and `chat.rs` serves the assistant's tools over the whole app, since the package needs the drawing.
+The system prompt tells the assistant to take only the proposals the user accepted and to put only values the user stated. `crates/soliddraft-app/src/pmi/assistant.rs` makes the cards, and `chat.rs` serves the assistant's tools over the whole app, since the package needs the drawing. See [scripted commands](manufacturing-information.md#scripted-commands) for tool availability.
 
 ## Fillet refusals
 

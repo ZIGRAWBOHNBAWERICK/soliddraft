@@ -13,12 +13,16 @@ without Excel: its syntax checker, and one CSV file per entity type it read.
 The check passes when SFA reports no syntax error or warning, and its reading equals
 <expected.json>: the rows of each entity type the expectation lists, and the items SFA
 finds by name with the entity types it reads each one as. Entity numbers are left out, so
-the reading does not depend on the file's numbering. `--print` writes the whole reading in
+the reading does not depend on the file's numbering. A text value of two lines, which SFA
+writes on two lines of its CSV file, is read as the one value it is. `--print` writes the whole reading in
 the form the check compares; an expectation keeps the manufacturing information types.
 
 `install <dir>` downloads the pinned SFA, checks its checksum, puts sfa-cl.exe in <dir>,
 installs SFA's IFCsvr STEP toolkit without a window when it is missing, and turns DEP off
 for sfa-cl.exe, which Windows Server would otherwise end at its first exception.
+
+With SFA_READINGS set to a directory, every reading is also written there as
+<file>-sfa.json before it is compared, so a run leaves what SFA read for review.
 
 sfa-cl.exe ends every running Excel before it reads a file, so this check refuses to run
 while Excel is open. This checker belongs to CI. The application never runs SFA.
@@ -85,6 +89,23 @@ def findings(output):
     return found
 
 
+def records(rows):
+    """SFA's lines as one row for each entity.
+
+    SFA writes a line break inside a text value as it is, without quotes, so the value's
+    next line arrives as a line of its own. A row starts with its entity's number. A line
+    that does not start with one continues the last cell of the row before it.
+    """
+    out = []
+    for row in rows:
+        if out and not (row and row[0].isdigit()):
+            out[-1][-1] += "\n" + (row[0] if row else "")
+            out[-1].extend(row[1:])
+        else:
+            out.append(list(row))
+    return out
+
+
 def tables(directory):
     """Each CSV file SFA wrote, as its entity type, its stated count and its rows."""
     out = {}
@@ -96,7 +117,7 @@ def tables(directory):
         match = COUNT.match(rows[0][0]) if rows and rows[0] else None
         if match is None:
             raise SystemExit(f"{path}: no entity count on its first line")
-        out[path.stem] = {"names": match[1], "count": int(match[2]), "header": rows[1], "rows": rows[2:]}
+        out[path.stem] = {"names": match[1], "count": int(match[2]), "header": rows[1], "rows": records(rows[2:])}
     return out
 
 
@@ -153,6 +174,17 @@ def compare(found, expected):
         print("items: SFA read", json.dumps(found["items"], ensure_ascii=False))
         print("items: expected", json.dumps(expected["items"], ensure_ascii=False))
     return failures
+
+
+def keep(found, step, directory):
+    """Writes the reading of <step> into <directory>, in the form the check compares."""
+    directory = pathlib.Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{pathlib.Path(step).stem}-sfa.json"
+    with open(path, "w", encoding="utf-8", newline="\n") as file:
+        json.dump(found, file, indent=1, sort_keys=True, ensure_ascii=False)
+        file.write("\n")
+    return path
 
 
 def excel_running():
@@ -272,6 +304,8 @@ def main(arguments):
         found, mismatched = reading(directory)
     problems = findings(output)
     problems += mismatched
+    if os.environ.get("SFA_READINGS"):
+        print(f"{step}: reading kept in {keep(found, step, os.environ['SFA_READINGS'])}")
     if expectation == "--print":
         json.dump(found, sys.stdout, indent=1, sort_keys=True, ensure_ascii=False)
         print()

@@ -166,9 +166,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     for (name, spec) in &o.views {
         let start = Instant::now();
         let result = match o.section {
-            Some(origin) => {
-                kernel.section_view(body, &SectionSpec { view: *spec, origin }).map(|s| (s.curves, Some(s.regions)))
-            }
+            Some(origin) => kernel
+                .section_view(body, &SectionSpec { view: *spec, origin, along: None })
+                .map(|s| (s.curves, Some(s.regions))),
             None => kernel.view_curves(body, spec).map(|c| (c, None)),
         };
         let millis = start.elapsed().as_secs_f64() * 1000.0;

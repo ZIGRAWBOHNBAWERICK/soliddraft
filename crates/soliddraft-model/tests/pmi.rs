@@ -4,16 +4,16 @@
 use std::sync::Arc;
 
 use soliddraft_kernel_api::pmi::{
-    Anchor, At, DatumRef, DatumTarget, Decimal, GdtCharacteristic, HoleHead as PmiHead, HoleHeadKind, HoleHeadNominals,
-    HoleThread, MaterialCondition, PartNotes, Pmi, PmiItem, PmiKind, PositionControl, PositionFrame, PositionSegment,
-    ProjectedZone, SizeKind, TargetArea, TargetKind, Tolerance,
+    Anchor, At, DatumRef, DatumTarget, Decimal, DimensioningStandard, GdtCharacteristic, HoleHead as PmiHead,
+    HoleHeadKind, HoleHeadNominals, HoleThread, MaterialCondition, PartNotes, PmiItem, PmiKind, PositionControl,
+    PositionFrame, PositionSegment, ProjectedZone, SizeKind, StepPmi, TargetArea, TargetKind, Tolerance,
 };
 use soliddraft_kernel_api::{
     FaceId, FaceRole, HoleDepth, HoleHead, HolePart, HoleTip, OpTag, StepOptions, SurfaceKind, Vec3,
 };
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::pmi::{
-    Located,
+    Located, PmiImport,
     inspection::{Applicability, InspectionKind, InspectionPlan, InspectionUnit},
 };
 use soliddraft_model::sketch::{P2, Sketch, SolveStatus, solve::solve};
@@ -100,6 +100,39 @@ fn put(doc: &mut Document, id: &str, kind: PmiKind<FaceRef>) {
 
 /// Datums on the underside and one side, the bore's diameter with a fit, its position
 /// and its finish, the plate's thickness, and the notes of the part.
+/// The surface and centroid of every face an item is on, in micrometres.
+fn place(doc: &Document, id: &str) -> Vec<(SurfaceKind, [i64; 3])> {
+    let row = doc.pmi_rows().into_iter().find(|row| row.item.id == id).unwrap_or_else(|| panic!("no item {id}"));
+    let topology = doc.kernel().topology(doc.body().unwrap()).unwrap();
+    let mut places = Vec::new();
+    let on_body = row.on_body.unwrap_or_else(|| panic!("{id} is not on the body: {:?}", row.problem));
+    let _ = on_body.try_map(|face| {
+        let info = topology.faces.iter().find(|f| f.id == *face).unwrap();
+        let c = info.centroid;
+        places.push((info.surface, [c.x, c.y, c.z].map(|v| (v * 1e6).round() as i64)));
+        Ok::<_, ()>(())
+    });
+    places.sort_by_key(|place| place.1);
+    places
+}
+
+/// Exports the part with its information and opens the file in a new part: the body,
+/// then the items on the faces the file names, and the file's notes.
+fn through_step(doc: &Document) -> (Document, StepPmi, PmiImport) {
+    let out = doc.export(soliddraft_exchange::Format::Step).unwrap();
+    let exported = out.pmi.as_ref().expect("the file carries the part's information");
+    assert_eq!(exported.left_out, Vec::new());
+    let mut other = self::doc();
+    let import = add(&mut other, FeatureKind::ImportStep(ImportStepFeature::new("part.step", out.bytes.clone())));
+    let read = other.kernel().read_step_pmi(&out.bytes).unwrap();
+    let (items, report) = other.pmi_from_step(&[import], &read);
+    for item in items {
+        other.execute(Command::PutPmiItem { item: Box::new(item), replaces: None }).unwrap();
+    }
+    other.execute(Command::SetPartNotes { notes: read.pmi.part.clone() }).unwrap();
+    (other, read, report)
+}
+
 fn annotate(doc: &mut Document) {
     let bottom = facing(doc, Vec3::new(0.0, 0.0, -1.0));
     let top = facing(doc, Vec3::Z);
@@ -156,6 +189,7 @@ fn annotate(doc: &mut Document) {
     );
     doc.execute(Command::SetPartNotes {
         notes: PartNotes {
+            standard: None,
             general_tolerance: Some("ISO 2768-m".into()),
             material: Some("6061-T6".into()),
             notes: vec!["Break sharp edges".into()],
@@ -218,7 +252,8 @@ fn step_carries_the_items_to_another_part_and_back_onto_the_same_faces() {
     // The six items, and the distance that locates the bore from datum B.
     assert_eq!((on_body.items, on_body.pmi.items.len()), (6, 7));
     assert_eq!(on_body.pmi.items[6].id, "Bore position/1 from B");
-    let step = d.kernel().export_step_with_pmi(d.body().unwrap(), &StepOptions::default(), &on_body.pmi).unwrap();
+    let step =
+        d.kernel().export_step_with_pmi(d.body().unwrap(), &StepOptions::default(), &on_body.for_step()).unwrap();
 
     // Another part opens the file: the body, then what the file says about it.
     let mut other = doc();
@@ -269,8 +304,10 @@ fn step_carries_the_items_to_another_part_and_back_onto_the_same_faces() {
     // And it writes the same information again.
     let again = reopened.pmi_on_body();
     assert_eq!(again.left_out, Vec::new());
-    let second =
-        reopened.kernel().export_step_with_pmi(reopened.body().unwrap(), &StepOptions::default(), &again.pmi).unwrap();
+    let second = reopened
+        .kernel()
+        .export_step_with_pmi(reopened.body().unwrap(), &StepOptions::default(), &again.for_step())
+        .unwrap();
     let reread = reopened.kernel().read_step_pmi(second.text.as_bytes()).unwrap();
     assert_eq!(reread.pmi.items.len(), read.pmi.items.len());
     assert_eq!(reread.pmi.part, read.pmi.part);
@@ -576,12 +613,47 @@ fn targets_and_position_frames_reopen_and_reject_invalid_edits() {
     back.undo().unwrap();
     assert_eq!(back.pmi(), d.pmi());
 
-    let on = back.pmi_rows().into_iter().find(|row| row.item.id == "Composite").unwrap().on_body.unwrap();
-    let pmi = Pmi { items: vec![on], part: PartNotes::default() };
-    let refused = back.kernel().export_step_with_pmi(back.body().unwrap(), &StepOptions::default(), &pmi).unwrap_err();
-    assert!(refused.to_string().contains("Composite: Position control PMI is not supported"), "{refused}");
+    // A file states a composite frame under ASME Y14.5-2018, and the part names its
+    // standard itself: none is chosen for it.
     let refused = back.export(soliddraft_exchange::Format::Step).unwrap_err();
-    assert!(refused.contains("A1: Datum target PMI is not supported in STEP export"), "{refused}");
+    assert!(refused.starts_with("Composite: a composite position frame goes into a STEP file under ASME Y14.5-2018"));
+    let mut notes = back.pmi().part.clone();
+    notes.standard = Some(DimensioningStandard::AsmeY14_5_2018);
+    back.execute(Command::SetPartNotes { notes }).unwrap();
+
+    // The targets, both segments of the composite and the projected zone travel in the
+    // file and come back onto the same faces with the same values.
+    let (other, read, report) = through_step(&back);
+    assert_eq!((read.skipped.clone(), report.left_out.clone()), (Vec::new(), Vec::new()));
+    assert_eq!(other.pmi().part.standard, Some(DimensioningStandard::AsmeY14_5_2018));
+    let (ours, theirs) = (back.pmi_rows(), other.pmi_rows());
+    for id in ["A1", "A2", "A3", "A4", "Composite", "Projected"] {
+        let ours = ours.iter().find(|row| row.item.id == id).unwrap();
+        let theirs = theirs.iter().find(|row| row.item.id == id).unwrap_or_else(|| panic!("{id} came back"));
+        assert!(theirs.applies(), "{id}: {:?}", theirs.problem);
+        assert_eq!(theirs.callout(), ours.callout(), "{id}");
+        assert_eq!(place(&other, id), place(&back, id), "{id}");
+    }
+    let kind = |id: &str| &other.pmi().item(id).unwrap().kind;
+    let PmiKind::PositionControl(PositionControl { frame: PositionFrame::Composite { upper: up, lower: low }, .. }) =
+        kind("Composite")
+    else {
+        panic!("a composite frame");
+    };
+    assert_eq!((up, low), (&upper, &lower), "each segment keeps its own value, modifier and datums, in order");
+    let PmiKind::PositionControl(PositionControl {
+        frame: PositionFrame::Single { projected_zone: Some(zone), .. },
+        ..
+    }) = kind("Projected")
+    else {
+        panic!("a projected zone");
+    };
+    assert_eq!((zone.height_mm.as_str(), zone.entry_faces.len()), ("5", 1));
+    assert!(zone.direction[0] == 0.0 && zone.direction[1] == 0.0 && zone.direction[2] > 0.0, "{:?}", zone.direction);
+    for (id, number) in [("A1", 1), ("A2", 2), ("A3", 3), ("A4", 4)] {
+        let PmiKind::DatumTarget(target) = kind(id) else { panic!("{id} is a target") };
+        assert_eq!((target.datum.as_str(), target.number, target.point_mm), ("A", number, [10.0, 0.0, 0.0]));
+    }
 
     back.execute(Command::EditFeature { id: bore_sketch_id, kind: bore_sketch(22.0) }).unwrap();
     let rows = back.pmi_rows();
@@ -717,13 +789,66 @@ fn hole_roles_checked_nominals_and_independent_depths_survive_native_reopen() {
     check(&reopened);
 
     let on_body = reopened.pmi_on_body();
-    assert_eq!(on_body.left_out.len(), 4);
-    assert!(on_body.left_out.iter().all(|(_, reason)| reason.contains("not supported in STEP export")));
-    let rows = reopened.pmi_rows();
-    let pair = Pmi { items: vec![rows[0].on_body.clone().unwrap()], part: PartNotes::default() };
-    let body = reopened.body().unwrap();
-    let error = reopened.kernel().export_step_with_pmi(body, &StepOptions::default(), &pair).unwrap_err();
-    assert!(error.to_string().contains("Counterbore: compound hole and depth PMI is not supported"));
+    assert_eq!((on_body.left_out.len(), on_body.holes.len()), (0, 4));
+    // A file holds each hole as one item: its pilot, its head on the head's own faces
+    // and its depths. It states the depths, and a part that reads them keeps them as
+    // stated: a value from a file is the file's, not a measurement.
+    let out = reopened.export(soliddraft_exchange::Format::Step).unwrap();
+    assert_eq!(out.pmi.as_ref().unwrap().left_out, Vec::new());
+    let read = reopened.kernel().read_step_pmi(&out.bytes).unwrap();
+    assert_eq!(read.skipped, Vec::new());
+    let stated = |id: &str| read.pmi.item(id).unwrap_or_else(|| panic!("{id} is in the file")).kind.clone();
+    assert!(matches!(
+        stated("Counterbore"),
+        PmiKind::Hole {
+            head: Some(PmiHead { kind: HoleHeadKind::Counterbore, .. }),
+            through: true,
+            drill_depth: None,
+            ..
+        }
+    ));
+    assert!(matches!(
+        stated("Countersink"),
+        PmiKind::Hole {
+            head: Some(PmiHead { kind: HoleHeadKind::Countersink, .. }),
+            through: true,
+            drill_depth: None,
+            ..
+        }
+    ));
+    let PmiKind::Hole { head: None, through: false, drill_depth: Some(depth), thread: None, .. } = stated("Blind")
+    else {
+        panic!("a blind hole");
+    };
+    assert_eq!(depth.as_str(), "7");
+    let PmiKind::Hole { through: false, drill_depth: Some(drill), thread: Some(thread), .. } = stated("Blind thread")
+    else {
+        panic!("a blind threaded hole");
+    };
+    assert_eq!(
+        (drill.as_str(), thread.designation.as_str(), thread.depth.as_ref().map(Decimal::as_str)),
+        ("7", "M5x0.8-6H", Some("5.12345"))
+    );
+    // The head sizes are in the file as the part measured them.
+    let text = String::from_utf8(out.bytes).unwrap();
+    for stated in ["LENGTH_MEASURE(10.)", "LENGTH_MEASURE(3.)", "LENGTH_MEASURE(8.)", "PLANE_ANGLE_MEASURE(90.)"] {
+        assert!(text.contains(stated), "the file states {stated}");
+    }
+
+    // In another part the holes sit on the same faces and measure the same, the
+    // countersink on its cone among them.
+    let (other, read, report) = through_step(&reopened);
+    assert_eq!((read.skipped.clone(), report.left_out.clone()), (Vec::new(), Vec::new()));
+    assert_eq!(report.added, ["Counterbore", "Countersink", "Blind", "Blind thread"]);
+    for (ours, theirs) in reopened.pmi_rows().iter().zip(&other.pmi_rows()) {
+        let id = ours.item.id.as_str();
+        assert!(theirs.applies(), "{id}: {:?}", theirs.problem);
+        assert_eq!(theirs.callout(), ours.callout(), "{id}");
+        assert_eq!(place(&other, id), place(&reopened, id), "{id}");
+        let (ours, theirs) = (ours.hole.unwrap(), theirs.hole.unwrap());
+        exact(theirs.pilot_diameter_mm, ours.pilot_diameter_mm);
+        assert_eq!(theirs.head.is_some(), ours.head.is_some(), "{id}");
+    }
 
     // A different cylinder is not interchangeable with the counterbore's head.
     let mut mismatched = reopened.pmi().item("Counterbore").unwrap().clone();
@@ -739,7 +864,7 @@ fn hole_roles_checked_nominals_and_independent_depths_survive_native_reopen() {
 }
 
 #[test]
-fn face_annotations_remain_text_and_refuse_step() {
+fn face_annotations_remain_text_and_travel_in_step() {
     let mut doc = doc();
     bored_block(&mut doc, 8.0);
     let bore = cylinders(&doc).remove(0);
@@ -752,7 +877,7 @@ fn face_annotations_remain_text_and_refuse_step() {
             "Mask this face\nDo not coat",
         ),
     ];
-    for (name, kind, callout) in cases {
+    for (name, kind, callout) in cases.clone() {
         put(&mut doc, name, kind.clone());
         let item = doc.pmi().item(name).unwrap();
         assert_eq!(item.kind, kind);
@@ -768,13 +893,21 @@ fn face_annotations_remain_text_and_refuse_step() {
         assert_eq!(check.applicability(group), Applicability::Reference);
         assert_eq!((check.unit, check.nominal, check.lower_limit, check.upper_limit), (None, None, None, None));
         assert_eq!(check.faces(group)[0], item.features()[0]);
+    }
 
-        let reason = format!("{name}: {} PMI is not supported", item.kind_label());
-        let error = doc.export(soliddraft_exchange::Format::Step).unwrap_err();
-        assert!(error.contains(&reason), "{error}");
-        let pmi = Pmi { items: vec![row.on_body.unwrap()], part: PartNotes::default() };
-        let error = doc.kernel().export_step_with_pmi(doc.body().unwrap(), &StepOptions::default(), &pmi).unwrap_err();
-        assert!(error.to_string().contains(&reason), "{error}");
-        doc.execute(Command::RemovePmiItem { id: name.into() }).unwrap();
+    // A file holds each as text on its own face, the knurl under a name of its own.
+    // Neither is a measured requirement there.
+    let out = doc.export(soliddraft_exchange::Format::Step).unwrap();
+    let text = String::from_utf8(out.bytes).unwrap();
+    assert!(text.contains("'knurl designation'") && text.contains("DIN 82 RGE 0.8"), "the knurl is named as one");
+    let (other, read, report) = through_step(&doc);
+    assert_eq!((read.skipped.clone(), report.left_out.clone()), (Vec::new(), Vec::new()));
+    assert_eq!(report.added, ["Grip", "Mask"]);
+    for (name, kind, callout) in cases {
+        let row = other.pmi_rows().into_iter().find(|row| row.item.id == name).unwrap();
+        assert!(row.applies(), "{name}: {:?}", row.problem);
+        assert_eq!(row.callout(), callout);
+        assert_eq!(place(&other, name), place(&doc, name), "{name}");
+        assert_eq!(std::mem::discriminant(&row.item.kind), std::mem::discriminant(&kind));
     }
 }

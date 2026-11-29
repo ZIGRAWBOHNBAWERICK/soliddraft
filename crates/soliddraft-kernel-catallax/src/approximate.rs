@@ -522,6 +522,7 @@ impl Approximate {
                     max_length_rounding_mm: crate::step::f64_up(rounding),
                 }),
             },
+            views: Vec::new(),
         })
     }
 

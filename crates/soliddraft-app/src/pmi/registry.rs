@@ -97,6 +97,12 @@ fn add_params() -> Vec<(&'static str, Value)> {
         ("designation", optional(string("Knurl designation as stated by the user; required for knurl"))),
         ("text", optional(string("Note as written by the user; required for face_note"))),
         ("tolerance", optional(string("A dimension's tolerance: H7, ±0.1, +0.1/0, +0.2/-0.1 or basic"))),
+        (
+            "design_size",
+            optional(string(
+                "For a diameter, radius or distance: the design size in mm the user states, as a decimal. The model is compared with it; omit it unless the user gives one",
+            )),
+        ),
         ("through", optional(boolean("true for a drill that goes through the part"))),
         ("thread", optional(string("A threaded diameter or hole's designation, such as M6x1-6H"))),
         ("pilot_faces", optional(faces())),
@@ -132,12 +138,88 @@ fn add_params() -> Vec<(&'static str, Value)> {
     ]
 }
 
+fn list_params() -> Vec<(&'static str, Value)> {
+    vec![(
+        "face",
+        optional(string(
+            "A face name: also report how that face stands under the tolerances that name it, control by control",
+        )),
+    )]
+}
+
+fn pdf3d_params() -> Vec<(&'static str, Value)> {
+    vec![("path", string("Where to write the file, ending in .pdf"))]
+}
+
+fn stack_params() -> Vec<(&'static str, Value)> {
+    vec![(
+        "links",
+        array(
+            object(&[
+                ("name", string("The name of a size on one feature or a distance")),
+                (
+                    "direction",
+                    optional(one_of(
+                        &["forward", "reverse"],
+                        "forward adds the dimension, reverse subtracts it; forward when left out",
+                    )),
+                ),
+            ]),
+            "The dimensions to stack, in order",
+        ),
+    )]
+}
+
+fn update_step_params() -> Vec<(&'static str, Value)> {
+    vec![(
+        "path",
+        optional(string(
+            "Where to write the updated file, ending in .step or .stp; left out, nothing is written and the answer \
+             says what would be",
+        )),
+    )]
+}
+
+fn views_params() -> Vec<(&'static str, Value)> {
+    vec![
+        ("action", optional(one_of(&["list", "save", "show", "remove"], "What to do; list when left out"))),
+        ("name", optional(string("The view's name; required to save, show or remove"))),
+        (
+            "items",
+            optional(array(
+                string("An item's name"),
+                "To save: the items the view shows; the items in view now when left out",
+            )),
+        ),
+        (
+            "camera",
+            optional(described(
+                object(&[
+                    ("target", array(number("Millimetres in part axes"), "The point the view turns about")),
+                    ("distance", number("Millimetres from that point to the eye")),
+                    ("yaw", number("Radians about +Z, from +X towards +Y")),
+                    ("pitch", number("Radians above the XY plane")),
+                    ("fov_y", number("The vertical field of view in radians")),
+                    ("orthographic", boolean("true for a parallel projection")),
+                ]),
+                "To save: the pose to keep; the viewport's own when left out",
+            )),
+        ),
+    ]
+}
+
 fn remove_params() -> Vec<(&'static str, Value)> {
     vec![("name", string("The item's name"))]
 }
 
 fn notes_params() -> Vec<(&'static str, Value)> {
     vec![
+        (
+            "standard",
+            optional(string(
+                "The dimensioning standard: ASME Y14.5-2018, which a composite position frame needs, or an empty text for ISO 1101",
+            )),
+        ),
         ("general_tolerance", optional(string("Such as ISO 2768-m; an empty text clears it"))),
         ("material", optional(string("The material as the drawing names it; an empty text clears it"))),
         ("notes", optional(array(string("A note, such as Break sharp edges"), "Every other note of the part"))),
@@ -257,10 +339,53 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             answer_params,
         )
         .undo(Undo::Step),
+        row("export_3d_pdf", "Export 3D PDF", "Write the part, its saved views and their callouts as a 3D PDF").agents(
+            Agents::Mcp,
+            "Writes the part as an interactive 3D PDF, in millimetres: its body tessellated at the document's export accuracy, \
+             each saved view as a named camera, and in each view the callouts of the items that view shows, each \
+             with a leader that ends on the item's own face. A view of the file shows its own callouts and hides \
+             the others'. A part with no saved view gets one isometric view of every item. Answers with the \
+             triangle count, the mesh accuracy, the bounds and, for each view, the items drawn and any not drawn \
+             with the reason. A reader that shows 3D PDF, such as Adobe Acrobat Reader, rotates the part and \
+             switches the views; other PDF readers show a notice in its place.",
+            pdf3d_params,
+        ),
+        row("pmi_stack", "Stack dimensions", "Add and subtract picked dimensions with their limits").agents(
+            Agents::Mcp,
+            "The signed worst-case stack of the picked dimensions, in millimetres. Each stands at the value the part \
+             measures for it, with its own numeric limits; a subtracted dimension swaps its limits. Answers with what \
+             each adds, signed, at nominal, least and most, and the total. A dimension with a fit class, with no \
+             limits or with no value on the part gives an error that names it and no total: none is estimated.",
+            stack_params,
+        ),
+        row("pmi_update_step", "Update imported STEP", "Write changed tolerance values into the imported STEP file")
+            .agents(
+                Agents::Mcp,
+                "For a part imported from a STEP file: writes each geometric tolerance value the part has changed \
+                 into the imported file's own records and leaves every other record of that file as it was written. \
+                 Answers with the file's name, the records that state each item, and the changes. With nothing \
+                 changed the file written is the imported file, byte for byte. It is refused, and nothing is \
+                 written, when the file could not then state what the part states: the part's shape changed after \
+                 the import, the part holds two imported files, an item was added, removed or changed in more than \
+                 its tolerance value, or a record of the file would still show the old value. Use export_step to \
+                 write a new file with all of those.",
+                update_step_params,
+            ),
+        row("pmi_views", "Saved views", "Save and show views of the part's manufacturing information").agents(
+            Agents::Mcp,
+            "Lists the part's saved views, or with action saves, shows or removes one. A view keeps a camera and the \
+             names of the items it shows. Showing one puts the viewport's camera there and shows those items and no \
+             others. An item a view names that the part no longer has is listed as missing and is never given to \
+             another item. Views are saved with the part; they are not undo steps.",
+            views_params,
+        ),
         row("pmi_list", "List manufacturing information", "List the part's items as a drawing writes them").agents(
             Agents::Tool,
-            "Every item with its callout, its faces and what is wrong with it if it does not apply, and the part's notes.",
-            Vec::new,
+            "Every item with its callout, its faces and what is wrong with it if it does not apply, and the part's notes. \
+             With face, also how that face stands under its tolerances: each control in tolerance, out of tolerance or \
+             not determined with the reason. It compares the model with the design sizes the part states, never with \
+             a made part, and a control with no stated design size is not determined.",
+            list_params,
         ),
     ]
 }

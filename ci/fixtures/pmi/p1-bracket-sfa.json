@@ -173,12 +173,14 @@
   "draughting_model_item_association": {
    "columns": ["name","description","definition","used_representation","identified_item"],
    "rows": [
-    ["Bore finish","","shape_aspect","draughting_model","draughting_callout"]
+    ["PMI presentation to geometry link","","shape_aspect","draughting_model","draughting_callout"],
+    ["PMI representation to presentation link","","property_definition","draughting_model","draughting_callout"]
    ]
   },
   "draughting_pre_defined_colour": {
    "columns": ["name"],
    "rows": [
+    ["black"],
     ["black"]
    ]
   },
@@ -382,7 +384,7 @@
    "columns": ["styles"],
    "rows": [
     ["(1) curve_style"],
-    ["null"]
+    ["(1) fill_area_style"]
    ]
   },
   "property_definition": {

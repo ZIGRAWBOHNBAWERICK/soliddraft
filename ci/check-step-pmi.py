@@ -4,8 +4,9 @@
 usage: check-step-pmi.py <file.step> <expected.json>
        check-step-pmi.py <file.step> --print
 
-OpenCASCADE's XDE reader lists the file's datums, dimensions, geometric tolerances and
-part notes, each with the faces it is on. A face is described by its surface, a radius
+OpenCASCADE's XDE reader lists the file's datums, datum targets, dimensions, geometric
+tolerances and part notes, each with the faces it is on. A tolerance carries its material
+condition and the height of a projected zone when it has one. A face is described by its surface, a radius
 for a cylinder and its area centroid, so the check knows which face of the part an item
 sits on without knowing the file's entity numbers. The check passes when what was read
 equals <expected.json>, whatever the order. `--print` writes what was read, in the
@@ -16,6 +17,12 @@ finish through the finish's graphical callout instead: a dimension of type
 `DimensionPresentation` on the finish's faces, with the callout's name and its drawing.
 An expectation names what OpenCASCADE does not read under `not_read` with the reason;
 the check does not look for them.
+
+A file with saved views is read for them too: each view's name, projection, direction of
+view, up direction and window, and each callout the view shows, by the name the file
+draws it under, with the faces OpenCASCADE resolves it to. So a view that promises the
+bore's callouts is checked against the bore's own face, not against a count.
+OpenCASCADE does not transfer a view's eye.
 
 This checker belongs to CI. The application never runs OpenCASCADE.
 """
@@ -44,6 +51,8 @@ except ImportError:  # The 8.0 bindings name the sequence by its element.
     from OCP.collections import Sequence_TDF_Label as Labels
 
 NOTES = ("general tolerance", "material") + tuple(f"note {n}" for n in range(1, 10))
+# What a saved view's callout hangs on in XDE: the item it draws.
+CALLOUT_ATTRIBUTES = ("XCAFDoc_Dimension", "XCAFDoc_GeomTolerance", "XCAFDoc_Datum")
 
 
 def static(owner, name):
@@ -98,7 +107,7 @@ def read(path):
     app.InitDocument(doc)
     static(Interface_Static, "SetIVal")("read.stepcaf.subshapes.name", 1)
     reader = STEPCAFControl_Reader()
-    for setter in ("SetGDTMode", "SetPropsMode", "SetMatMode", "SetNameMode", "SetMetaMode"):
+    for setter in ("SetGDTMode", "SetViewMode", "SetPropsMode", "SetMatMode", "SetNameMode", "SetMetaMode"):
         if hasattr(reader, setter):
             getattr(reader, setter)(True)
     if reader.ReadFile(path) != IFSelect_RetDone:
@@ -117,6 +126,7 @@ def read(path):
         return faces(first), faces(second)
 
     datums = {}
+    datum_targets = []
     labels = Labels()
     dimtol.GetDatumLabels(labels)
     for i in range(1, labels.Length() + 1):
@@ -124,8 +134,14 @@ def read(path):
         obj = attribute(label, "XCAFDoc_Datum").GetObject()
         letter = obj.GetName().ToCString() if obj.GetName() is not None else ""
         on, _ = targets(label)
+        if obj.IsDatumTarget():
+            # XDE repeats a target under each frame that refers to its datum.
+            item = {"datum": letter, "number": obj.GetDatumTargetNumber(),
+                    "type": kind(obj.GetDatumTargetType(), "DatumTargetType_"), "faces": on}
+            if item not in datum_targets:
+                datum_targets.append(item)
         # XDE keeps one label for the datum feature and one for each reference to it.
-        if on:
+        elif on:
             datums[letter] = on
 
     dimensions = []
@@ -169,6 +185,11 @@ def read(path):
         item = {"type": kind(obj.GetType(), "GeomToleranceType_"), "value": number(obj.GetValue()), "faces": on}
         if "Diameter" in str(obj.GetTypeOfValue()):
             item["diameter_zone"] = True
+        material = kind(obj.GetMaterialRequirementModifier(), "GeomToleranceMatReqModif_")
+        if material != "None":
+            item["material"] = material
+        if kind(obj.GetZoneModifier(), "GeomToleranceZoneModif_") == "Projected":
+            item["projected"] = number(obj.GetValueOfZoneModifier())
         if letters:
             item["datums"] = [letters[place] for place in sorted(letters)]
         tolerances.append(item)
@@ -191,12 +212,53 @@ def read(path):
     shapes.GetFreeShapes(free)
     for i in range(1, free.Length() + 1):
         walk(free.Value(i))
-    return {
+    out = {
         "datums": dict(sorted(datums.items())),
+        "targets": ordered(datum_targets),
         "dimensions": ordered(dimensions),
         "tolerances": ordered(tolerances),
         "notes": notes,
     }
+
+    def direction(value):
+        return [round(part, 6) + 0.0 for part in value.Coord()]
+
+    views = []
+    view_tool = static(XCAFDoc_DocumentTool, "ViewTool")(doc.Main())
+    labels = Labels()
+    view_tool.GetViewLabels(labels)
+    for i in range(1, labels.Length() + 1):
+        label = labels.Value(i)
+        obj = attribute(label, "XCAFDoc_View").GetObject()
+        shows = []
+        callouts = Labels()
+        view_tool.GetRefGDTLabel(label, callouts)
+        for j in range(1, callouts.Length() + 1):
+            callout = callouts.Value(j)
+            item = next(
+                found.GetObject()
+                for found in (attribute(callout, name) for name in CALLOUT_ATTRIBUTES)
+                if found is not None
+            )
+            name = item.GetPresentationName()
+            on, _ = targets(callout)
+            shows.append({
+                "callout": name.ToCString() if name is not None else "",
+                "drawn": not item.GetPresentation().IsNull(),
+                "faces": on,
+            })
+        views.append({
+            "name": obj.Name().ToCString(),
+            "projection": kind(obj.Type(), "ProjectionType_"),
+            "direction": direction(obj.ViewDirection()),
+            "up": direction(obj.UpDirection()),
+            "window": [number(obj.WindowHorizontalSize()), number(obj.WindowVerticalSize())],
+            "shows": ordered(shows),
+        })
+    # A file without views compares as it did before views were read.
+    if views:
+        out["views"] = sorted(views, key=lambda view: view["name"])
+    return out
 
 
 def main(arguments):
@@ -210,17 +272,22 @@ def main(arguments):
     with open(arguments[1], encoding="utf-8") as file:
         expected = json.load(file)
     failures = []
-    for part in ("datums", "dimensions", "tolerances", "notes"):
+    found.setdefault("views", [])
+    for part in ("datums", "targets", "dimensions", "tolerances", "notes", "views"):
         want = expected.get(part, {} if part in ("datums", "notes") else [])
-        if part in ("dimensions", "tolerances"):
+        if part in ("targets", "dimensions", "tolerances"):
             want = ordered(want)
+        if part == "views":
+            want = sorted(({**view, "shows": ordered(view["shows"])} for view in want), key=lambda view: view["name"])
         if found[part] != want:
             failures.append(part)
             print(f"{part}: OpenCASCADE read", json.dumps(found[part], sort_keys=True, ensure_ascii=False))
             print(f"{part}: expected       ", json.dumps(want, sort_keys=True, ensure_ascii=False))
     if failures:
         raise SystemExit(f"{arguments[0]}: {', '.join(failures)} differ from {arguments[1]}")
-    counts = ", ".join(f"{len(found[part])} {part}" for part in ("datums", "dimensions", "tolerances", "notes"))
+    counts = ", ".join(f"{len(found[part])} {part}"
+                       for part in ("datums", "targets", "dimensions", "tolerances", "notes", "views")
+                       if found[part] or part not in ("targets", "views"))
     print(f"{arguments[0]}: OpenCASCADE read {counts}, as expected")
     for item in expected.get("not_read", []):
         print(f"not read by OpenCASCADE: {item}")

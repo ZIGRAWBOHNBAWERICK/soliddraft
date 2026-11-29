@@ -1,0 +1,559 @@
+{
+ "pdf": {
+  "version": "1.7",
+  "annotation": "3D",
+  "stream": "U3D",
+  "opens_on": "Bore"
+ },
+ "metres_per_unit": 0.001,
+ "part": {
+  "node": "SolidDraft model",
+  "triangles": 8196,
+  "bounds": [
+   [
+    0,
+    0,
+    0
+   ],
+   [
+    60,
+    40,
+    30
+   ]
+  ],
+  "closed": true
+ },
+ "views": [
+  {
+   "name": "Bore",
+   "projection": "perspective",
+   "eye": [
+    78.062,
+    -35.566,
+    62.698
+   ],
+   "direction": [
+    -0.505915,
+    0.637533,
+    -0.581035
+   ],
+   "up": [
+    -0.361177,
+    0.45514,
+    0.813878
+   ],
+   "shows": [
+    "Bore diameter (Bore)",
+    "Bore finish (Bore)",
+    "Bore position (Bore)"
+   ],
+   "fov_degrees": 38
+  },
+  {
+   "name": "Everything from above",
+   "projection": "perspective",
+   "eye": [
+    30,
+    20,
+    172.5
+   ],
+   "direction": [
+    0,
+    0,
+    -1
+   ],
+   "up": [
+    0,
+    1,
+    0
+   ],
+   "shows": [
+    "Datum A (Everything from above)",
+    "Datum B (Everything from above)",
+    "Datum C (Everything from above)",
+    "Bore diameter (Everything from above)",
+    "Bore finish (Everything from above)",
+    "Bore position (Everything from above)",
+    "Boss diameter (Everything from above)",
+    "Boss height (Everything from above)",
+    "Hole diameter (Everything from above)",
+    "Hole position (Everything from above)",
+    "Slot (Everything from above)",
+    "Slot height (Everything from above)",
+    "Flatness of A (Everything from above)",
+    "Perpendicularity of B (Everything from above)"
+   ],
+   "fov_degrees": 38
+  }
+ ],
+ "callouts": [
+  {
+   "name": "Bore diameter (Bore)",
+   "view": "Bore",
+   "sides": 3,
+   "leader_ends_at": [
+    32.459,
+    21.845,
+    15
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "cylinder": {
+     "through": [
+      30,
+      25,
+      0
+     ],
+     "along": [
+      0,
+      0,
+      1
+     ],
+     "radius": 4
+    }
+   }
+  },
+  {
+   "name": "Bore finish (Bore)",
+   "view": "Bore",
+   "sides": 3,
+   "leader_ends_at": [
+    32.459,
+    21.845,
+    15
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "cylinder": {
+     "through": [
+      30,
+      25,
+      0
+     ],
+     "along": [
+      0,
+      0,
+      1
+     ],
+     "radius": 4
+    }
+   }
+  },
+  {
+   "name": "Bore position (Bore)",
+   "view": "Bore",
+   "sides": 3,
+   "leader_ends_at": [
+    32.459,
+    21.845,
+    15
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "cylinder": {
+     "through": [
+      30,
+      25,
+      0
+     ],
+     "along": [
+      0,
+      0,
+      1
+     ],
+     "radius": 4
+    }
+   }
+  },
+  {
+   "name": "Datum A (Everything from above)",
+   "view": "Everything from above",
+   "sides": 3,
+   "leader_ends_at": [
+    30,
+    19.847,
+    0
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "plane": {
+     "through": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ]
+    }
+   }
+  },
+  {
+   "name": "Datum B (Everything from above)",
+   "view": "Everything from above",
+   "sides": 3,
+   "leader_ends_at": [
+    30,
+    0,
+    14.8
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "plane": {
+     "through": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      1,
+      0
+     ]
+    }
+   }
+  },
+  {
+   "name": "Datum C (Everything from above)",
+   "view": "Everything from above",
+   "sides": 3,
+   "leader_ends_at": [
+    0,
+    5,
+    5
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "plane": {
+     "through": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      1,
+      0,
+      0
+     ]
+    }
+   }
+  },
+  {
+   "name": "Bore diameter (Everything from above)",
+   "view": "Everything from above",
+   "sides": 3,
+   "leader_ends_at": [
+    30,
+    21,
+    15
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "cylinder": {
+     "through": [
+      30,
+      25,
+      0
+     ],
+     "along": [
+      0,
+      0,
+      1
+     ],
+     "radius": 4
+    }
+   }
+  },
+  {
+   "name": "Bore finish (Everything from above)",
+   "view": "Everything from above",
+   "sides": 3,
+   "leader_ends_at": [
+    30,
+    21,
+    15
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "cylinder": {
+     "through": [
+      30,
+      25,
+      0
+     ],
+     "along": [
+      0,
+      0,
+      1
+     ],
+     "radius": 4
+    }
+   }
+  },
+  {
+   "name": "Bore position (Everything from above)",
+   "view": "Everything from above",
+   "sides": 3,
+   "leader_ends_at": [
+    30,
+    21,
+    15
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "cylinder": {
+     "through": [
+      30,
+      25,
+      0
+     ],
+     "along": [
+      0,
+      0,
+      1
+     ],
+     "radius": 4
+    }
+   }
+  },
+  {
+   "name": "Boss diameter (Everything from above)",
+   "view": "Everything from above",
+   "sides": 3,
+   "leader_ends_at": [
+    30,
+    17,
+    15
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "cylinder": {
+     "through": [
+      30,
+      25,
+      0
+     ],
+     "along": [
+      0,
+      0,
+      1
+     ],
+     "radius": 8
+    }
+   }
+  },
+  {
+   "name": "Boss height (Everything from above)",
+   "view": "Everything from above",
+   "sides": 3,
+   "leader_ends_at": [
+    32.715,
+    27.938,
+    15
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "plane": {
+     "through": [
+      0,
+      0,
+      15
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ]
+    }
+   }
+  },
+  {
+   "name": "Hole diameter (Everything from above)",
+   "view": "Everything from above",
+   "sides": 3,
+   "leader_ends_at": [
+    11.864,
+    12.725,
+    5
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "cylinder": {
+     "through": [
+      10,
+      12,
+      0
+     ],
+     "along": [
+      0,
+      0,
+      1
+     ],
+     "radius": 2
+    }
+   }
+  },
+  {
+   "name": "Hole position (Everything from above)",
+   "view": "Everything from above",
+   "sides": 3,
+   "leader_ends_at": [
+    11.864,
+    12.725,
+    5
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "cylinder": {
+     "through": [
+      10,
+      12,
+      0
+     ],
+     "along": [
+      0,
+      0,
+      1
+     ],
+     "radius": 2
+    }
+   }
+  },
+  {
+   "name": "Slot (Everything from above)",
+   "view": "Everything from above",
+   "sides": 3,
+   "leader_ends_at": [
+    30,
+    2.5,
+    15
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "plane": {
+     "through": [
+      0,
+      0,
+      15
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ]
+    }
+   }
+  },
+  {
+   "name": "Slot height (Everything from above)",
+   "view": "Everything from above",
+   "sides": 3,
+   "leader_ends_at": [
+    30,
+    2.5,
+    15
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "plane": {
+     "through": [
+      0,
+      0,
+      15
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ]
+    }
+   }
+  },
+  {
+   "name": "Flatness of A (Everything from above)",
+   "view": "Everything from above",
+   "sides": 3,
+   "leader_ends_at": [
+    30,
+    19.847,
+    0
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "plane": {
+     "through": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ]
+    }
+   }
+  },
+  {
+   "name": "Perpendicularity of B (Everything from above)",
+   "view": "Everything from above",
+   "sides": 3,
+   "leader_ends_at": [
+    30,
+    0,
+    14.8
+   ],
+   "on_the_part": true,
+   "lettering_on_one_sheet": true,
+   "lettering_in_front_of_the_part": true,
+   "on": {
+    "plane": {
+     "through": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      1,
+      0
+     ]
+    }
+   }
+  }
+ ]
+}

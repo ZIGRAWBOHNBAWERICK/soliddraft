@@ -12,10 +12,8 @@
 //! A slot with round ends is one item, as on a drawing (`20×6 +0.1/0 R3`); a STEP file
 //! holds its length, its width and its end radius as three dimensions.
 //!
-//! A dimension holds no size of its own. Its nominal value is measured on the body
-//! ([`Kernel::pmi_nominals`](crate::Kernel::pmi_nominals)), so an edit that moves a face
-//! moves the dimension with it. A file that was read states the value it carries in
-//! `nominal`.
+//! Dimension measurements come from the body
+//! ([`Kernel::pmi_nominals`](crate::Kernel::pmi_nominals)), so they follow geometry edits.
 
 use serde::{Deserialize, Serialize};
 
@@ -756,8 +754,8 @@ pub enum PmiKind<F> {
         /// thread's own size and fit, so the item takes no tolerance.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<String>,
-        /// The value a STEP file stated, in millimetres. `None` in a part: the size is
-        /// measured on the body.
+        /// The authored design size in a part or the stated nominal in a STEP
+        /// payload, in millimetres. The measured size comes from the body.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         nominal: Option<f64>,
     },
@@ -790,7 +788,8 @@ pub enum PmiKind<F> {
         /// The tolerance. None leaves the distance under the general tolerance.
         #[serde(default, skip_serializing_if = "Tolerance::is_none")]
         tolerance: Tolerance,
-        /// The value a STEP file stated, in millimetres. `None` in a part.
+        /// The authored design distance in a part or the stated nominal in a STEP
+        /// payload, in millimetres. The measured distance comes from the body.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         nominal: Option<f64>,
     },
@@ -1144,9 +1143,42 @@ pub fn roughness(text: &str) -> Option<(&str, Decimal)> {
     (named && words.next().is_none()).then_some((parameter, value))
 }
 
+/// The dimensioning standard a part's tolerances follow, when the part names one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DimensioningStandard {
+    /// ASME Y14.5-2018.
+    AsmeY14_5_2018,
+}
+
+impl DimensioningStandard {
+    /// Every standard a part can name.
+    pub const ALL: [DimensioningStandard; 1] = [DimensioningStandard::AsmeY14_5_2018];
+
+    /// The standard's name as a drawing writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            DimensioningStandard::AsmeY14_5_2018 => "ASME Y14.5-2018",
+        }
+    }
+
+    /// The standard a name states, compared without case, spaces, dots or hyphens.
+    pub fn parse(text: &str) -> Option<DimensioningStandard> {
+        let plain = |text: &str| -> String {
+            text.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
+        };
+        let wanted = plain(text);
+        DimensioningStandard::ALL.into_iter().find(|standard| plain(standard.name()) == wanted)
+    }
+}
+
 /// What applies to the whole part.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartNotes {
+    /// The dimensioning standard the part's tolerances follow. `None` leaves the part
+    /// under ISO 1101, which is what a STEP file then states.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard: Option<DimensioningStandard>,
     /// The general tolerance, such as `ISO 2768-m`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub general_tolerance: Option<String>,
@@ -1161,7 +1193,7 @@ pub struct PartNotes {
 impl PartNotes {
     /// True when the part has no note at all.
     pub fn is_empty(&self) -> bool {
-        self.general_tolerance.is_none() && self.material.is_none() && self.notes.is_empty()
+        self.standard.is_none() && self.general_tolerance.is_none() && self.material.is_none() && self.notes.is_empty()
     }
 }
 
@@ -1203,10 +1235,16 @@ impl<F: PartialEq> Pmi<F> {
 
     /// A name no item has yet, made from `base`: `Diameter`, then `Diameter 2`.
     pub fn free_name(&self, base: &str) -> String {
-        if self.item(base).is_none() {
+        self.free_name_avoiding(base, |_| false)
+    }
+
+    /// A free name that also skips names reserved by the caller.
+    pub fn free_name_avoiding(&self, base: &str, reserved: impl Fn(&str) -> bool) -> String {
+        let free = |name: &str| self.item(name).is_none() && !reserved(name);
+        if free(base) {
             return base.to_owned();
         }
-        (2..).map(|n| format!("{base} {n}")).find(|name| self.item(name).is_none()).unwrap_or_default()
+        (2..).map(|n| format!("{base} {n}")).find(|name| free(name)).unwrap_or_default()
     }
 
     /// Why `item` cannot be put in the part, replacing the item named `replacing` if
@@ -1662,15 +1700,13 @@ impl<F> PmiItem<F> {
     /// item still stands on the part and on its drawing.
     pub fn file_problem(&self) -> Option<String> {
         match &self.kind {
-            PmiKind::Hole { .. } => Some("Compound hole and depth PMI is not supported in STEP export.".to_owned()),
-            PmiKind::Width { .. }
-            | PmiKind::Chamfer { .. }
-            | PmiKind::EdgeBreak { .. }
-            | PmiKind::BasicAngle { .. }
-            | PmiKind::DatumTarget(_)
-            | PmiKind::PositionControl(_)
-            | PmiKind::Knurl { .. }
-            | PmiKind::FaceNote { .. } => Some(format!("{} PMI is not supported in STEP export.", self.kind_label())),
+            // A STEP position frame names single datums: a common datum such as A-B has
+            // no agreed form in a file yet.
+            PmiKind::PositionControl(control)
+                if control.frame.segments().any(|segment| segment.datums.iter().any(|d| d.letter.contains('-'))) =>
+            {
+                Some("Coming soon".to_owned())
+            }
             PmiKind::Gdt { datums, .. }
                 if datums.iter().any(|datum| !datum.material.is_regardless() || datum.letter.contains('-')) =>
             {
@@ -1712,6 +1748,107 @@ impl<F> PmiItem<F> {
     }
 }
 
+/// A part's manufacturing information as a STEP file states it: the items on the body's
+/// faces, what the part measures where a file states a value outright, and the saved
+/// views.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PmiForStep {
+    /// The items on the body's faces and the part's notes.
+    pub pmi: Pmi<crate::FaceId>,
+    /// What each hole item measures on the body, by item name. A file states a hole's
+    /// head sizes and its drill depth; the part keeps only what the hole must be.
+    pub holes: std::collections::BTreeMap<String, HoleNominals>,
+    /// The saved views, in the part's order, each naming items of `pmi`.
+    pub views: Vec<StepView>,
+}
+
+impl PmiForStep {
+    /// The items and notes alone: enough for a part with no compound or blind hole and
+    /// no saved view.
+    pub fn of(pmi: Pmi<crate::FaceId>) -> PmiForStep {
+        PmiForStep { pmi, holes: std::collections::BTreeMap::new(), views: Vec::new() }
+    }
+}
+
+/// A saved view as a STEP file states it: a camera and the items whose callouts it shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StepView {
+    /// The view's name, unique in the part.
+    pub name: String,
+    /// Where the view is seen from.
+    pub camera: StepCamera,
+    /// The names of the items the view shows.
+    pub items: Vec<String>,
+}
+
+/// A view's camera in the part's millimetres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StepCamera {
+    /// The eye.
+    pub eye: [f64; 3],
+    /// The direction of view, from the eye towards what is looked at. Not a length.
+    pub direction: [f64; 3],
+    /// The screen's up direction. Not a length; a file states it square to `direction`.
+    pub up: [f64; 3],
+    /// The distance from the eye to the view plane through what is looked at.
+    pub distance: f64,
+    /// The width and height of the view window on that plane.
+    pub window: [f64; 2],
+    /// A perspective rather than a parallel projection.
+    pub perspective: bool,
+}
+
+/// What a STEP export wrote of one saved view.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepViewWritten {
+    /// The view's name.
+    pub name: String,
+    /// The items whose callouts the file draws in the view.
+    pub drawn: Vec<String>,
+    /// The items the view shows that a file has no drawing for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_drawn: Vec<String>,
+}
+
+/// A drawing in a STEP file that stands for no item that was read: a callout with no
+/// requirement behind it, or one whose requirement could not be read. It is reported,
+/// never taken as a requirement.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepGraphic {
+    /// The callout's record, such as `#412`.
+    pub entity: String,
+    /// The callout's name in the file.
+    pub name: String,
+    /// What kind of item the file says it draws, such as `position`; empty when unsaid.
+    pub kind: String,
+    /// The text it shows, when the file states it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The faces it is attached to, by the keys the file's import gives them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faces: Option<Vec<String>>,
+    /// The saved views that show it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<String>,
+    /// How many strokes it is drawn with.
+    pub strokes: usize,
+}
+
+/// One change to the manufacturing information of a STEP file, made in the file's own
+/// records.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "edit", rename_all = "snake_case")]
+pub enum StepPmiEdit {
+    /// Gives a geometric tolerance a new zone value in millimetres.
+    ToleranceValue {
+        /// The record the tolerance was read from, such as `#412`, as
+        /// [`StepPmi::sources`] gives it.
+        source: String,
+        /// The new value.
+        value: Decimal,
+    },
+}
+
 /// The manufacturing information read from a STEP file.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StepPmi {
@@ -1720,6 +1857,16 @@ pub struct StepPmi {
     /// Items in the file that were not read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<SkippedPmi>,
+    /// The file's saved views, each naming items of `pmi`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<StepView>,
+    /// Drawings that stand for no item that was read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub graphics: Vec<StepGraphic>,
+    /// The record each item was read from, such as `#412`, by item name. A change
+    /// written back into the file starts from it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sources: std::collections::BTreeMap<String, String>,
 }
 
 /// An item of a STEP file's manufacturing information that was not read.

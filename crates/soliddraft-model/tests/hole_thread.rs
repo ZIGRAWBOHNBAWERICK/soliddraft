@@ -229,7 +229,8 @@ fn step_carries_the_designation_to_another_part_and_back() {
     let (d, _) = tapped_plate();
     let on_body = d.pmi_on_body();
     assert_eq!(on_body.items, 1, "{:?}", on_body.left_out);
-    let step = d.kernel().export_step_with_pmi(d.body().unwrap(), &StepOptions::default(), &on_body.pmi).unwrap();
+    let step =
+        d.kernel().export_step_with_pmi(d.body().unwrap(), &StepOptions::default(), &on_body.for_step()).unwrap();
     assert!(step.text.contains("'M6x1-6H'"), "the designation is in the file");
 
     let mut other = doc();

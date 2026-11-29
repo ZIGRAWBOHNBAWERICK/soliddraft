@@ -4,11 +4,12 @@
 
 use serde_json::{Value, json};
 use soliddraft_kernel_api::pmi::{
-    Anchor, At, DatumRef, DatumTarget, Decimal, Feature, GdtCharacteristic, HoleHead, HoleHeadKind, HoleThread, Lay,
-    MaterialCondition, PartNotes, PmiItem, PmiKind, PositionControl, PositionFrame, SizeKind, SurfaceProcess,
-    Tolerance,
+    Anchor, At, DatumRef, DatumTarget, Decimal, DimensioningStandard, Feature, GdtCharacteristic, HoleHead,
+    HoleHeadKind, HoleThread, Lay, MaterialCondition, PartNotes, PmiItem, PmiKind, PositionControl, PositionFrame,
+    SizeKind, SurfaceProcess, Tolerance,
 };
 use soliddraft_model::FaceRef;
+use soliddraft_model::pmi::stack::StackDirection;
 
 use crate::command_tools::{face_by_name, name_of_face};
 use crate::document::Document;
@@ -25,6 +26,15 @@ fn number(input: &Value, key: &str) -> Result<f64, String> {
         _ => return Err(format!("{key} is required")),
     };
     read.filter(|value| value.is_finite()).ok_or_else(|| format!("{key} is a number, such as 0.05"))
+}
+
+/// The design size the user states for a size or a distance, in millimetres.
+fn design_size(input: &Value) -> Result<Option<f64>, String> {
+    match depth(input, "design_size")? {
+        None => Ok(None),
+        Some(size) if size.is_positive() => Ok(Some(size.value())),
+        Some(_) => Err("design_size must be more than zero".into()),
+    }
 }
 
 fn depth(input: &Value, key: &str) -> Result<Option<Decimal>, String> {
@@ -213,7 +223,7 @@ fn item(doc: &Document, input: &Value) -> Result<PmiItem<FaceRef>, String> {
             tolerance: tolerance(input)?,
             through: input["through"].as_bool().unwrap_or(false),
             thread: text(input, "thread").map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()),
-            nominal: None,
+            nominal: design_size(input)?,
         },
         "hole" => {
             let head = match text(input, "head_kind") {
@@ -249,7 +259,7 @@ fn item(doc: &Document, input: &Value) -> Result<PmiItem<FaceRef>, String> {
             from: anchor(doc, input, "from")?,
             to: anchor(doc, input, "to")?,
             tolerance: tolerance(input)?,
-            nominal: None,
+            nominal: design_size(input)?,
         },
         "slot" => PmiKind::Slot {
             flats: pair(doc, input, "flats")?,
@@ -455,6 +465,18 @@ fn notes(doc: &Document, input: &Value) -> Result<PartNotes, String> {
     };
     field("general_tolerance", &mut notes.general_tolerance);
     field("material", &mut notes.material);
+    match input.get("standard") {
+        Some(Value::String(written)) if written.trim().is_empty() => notes.standard = None,
+        Some(Value::String(written)) => {
+            let known = DimensioningStandard::ALL.map(DimensioningStandard::name).join(", ");
+            notes.standard = Some(
+                DimensioningStandard::parse(written)
+                    .ok_or_else(|| format!("standard is {known}, or an empty text for ISO 1101"))?,
+            );
+        }
+        Some(Value::Null) | None => {}
+        Some(_) => return Err("standard is a text".into()),
+    }
     if let Some(list) = input.get("notes").filter(|value| !value.is_null()) {
         notes.notes = list
             .as_array()
@@ -488,7 +510,14 @@ pub(crate) fn run(doc: &mut Document, name: &str, input: &Value) -> Option<Resul
             doc.set_part_notes(notes)?;
             Ok(json!({ "notes": doc.model().part_notes() }))
         })(),
-        "pmi_list" => Ok(rows(doc)),
+        "pmi_list" => (|| {
+            let mut out = rows(doc);
+            if let Some(name) = text(input, "face") {
+                let face = face_by_name(doc, name).ok_or_else(|| format!("No face named `{name}`."))?;
+                out["face_status"] = json!({ "face": name, "status": doc.model().face_tolerance(face) });
+            }
+            Ok(out)
+        })(),
         "pmi_recognise" => doc.model().recognised().map(|features| {
             let names = |faces: &[soliddraft_kernel_api::FaceId]| -> Vec<String> {
                 faces.iter().filter_map(|face| name_of_face(doc, *face)).collect()
@@ -521,6 +550,58 @@ pub(crate) fn run(doc: &mut Document, name: &str, input: &Value) -> Option<Resul
         }),
         "pmi_interview" => doc.model().interview().map(|questions| json!({ "questions": questions })),
         "pmi_answer" => answer(doc, input),
+        "export_3d_pdf" => (|| {
+            let path = std::path::PathBuf::from(text(input, "path").ok_or("path is required")?);
+            if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+                return Err("the path must end in .pdf".into());
+            }
+            // The file is made whole before anything is written, so a refusal leaves none.
+            let out = doc.model().pdf3d()?;
+            crate::platform::write_file(&path, &out.bytes)?;
+            Ok(json!({
+                "exported": path,
+                "units": "mm",
+                "triangles": out.triangles,
+                "chord_height_mm": out.chord_height_mm,
+                "bounds_mm": { "low": out.bounds_mm.0, "high": out.bounds_mm.1 },
+                "views": out.views,
+            }))
+        })(),
+        "pmi_stack" => (|| {
+            let links = input["links"].as_array().ok_or("links is a list of {name, direction}")?;
+            let picks = links
+                .iter()
+                .map(|link| {
+                    let name = link["name"].as_str().ok_or("each link names an item")?;
+                    let direction = match link["direction"].as_str().unwrap_or("forward") {
+                        "forward" => StackDirection::Forward,
+                        "reverse" => StackDirection::Reverse,
+                        other => return Err(format!("direction `{other}` is not forward or reverse")),
+                    };
+                    Ok((name.to_owned(), direction))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            // Without a total there is a reason and no number at all.
+            let stack = doc.model().pmi_stack(&picks)?;
+            Ok(json!(stack))
+        })(),
+        "pmi_update_step" => (|| {
+            // The update is worked out first: a refusal writes nothing.
+            let update = doc.model().step_update()?;
+            let items: Vec<Value> =
+                update.records.iter().map(|(name, records)| json!({ "name": name, "records": records })).collect();
+            let mut out = json!({ "file": update.file, "items": items, "changes": update.changes });
+            if let Some(path) = text(input, "path") {
+                let path = std::path::PathBuf::from(path);
+                let step = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+                if !matches!(step.as_deref(), Some("step" | "stp")) {
+                    return Err("the path must end in .step or .stp".into());
+                }
+                crate::platform::write_file(&path, &update.bytes)?;
+                out["written"] = json!(path);
+            }
+            Ok(out)
+        })(),
         _ => return None,
     })
 }

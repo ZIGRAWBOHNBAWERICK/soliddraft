@@ -783,7 +783,7 @@ pub fn sheet_views_are_refused(k: &dyn Kernel) {
     let view = ViewSpec::standard(StandardView::Top);
     for result in [
         k.view_curves(p.body, &view),
-        k.section_view(p.body, &SectionSpec { view, origin: Vec3::ZERO }).map(|s| s.curves),
+        k.section_view(p.body, &SectionSpec { view, origin: Vec3::ZERO, along: None }).map(|s| s.curves),
     ] {
         match result {
             Err(KernelError::Unsupported(_)) => {}
@@ -842,7 +842,7 @@ pub fn box_section_is_a_closed_loop(k: &dyn Kernel) {
 /// face, seen from the front, so the cut runs through the boss, its bore, the plate and
 /// the flange with its slot.
 pub fn bracket_section_spec() -> SectionSpec {
-    SectionSpec { view: ViewSpec::standard(StandardView::Front), origin: Vec3::new(70.0, 45.0, 0.0) }
+    SectionSpec { view: ViewSpec::standard(StandardView::Front), origin: Vec3::new(70.0, 45.0, 0.0), along: None }
 }
 
 /// Checks that every source of a section names an entity of the uncut body: an edge it
@@ -875,7 +875,8 @@ fn section_sources_resolve(k: &dyn Kernel, body: BodyId, section: &SectionView, 
 pub fn box_section_view_hatches_the_cut(k: &dyn Kernel) {
     let b = block(k);
     let before = fixed(k, b);
-    let spec = SectionSpec { view: ViewSpec::standard(StandardView::Top), origin: Vec3::new(0.0, 0.0, 5.0) };
+    let spec =
+        SectionSpec { view: ViewSpec::standard(StandardView::Top), origin: Vec3::new(0.0, 0.0, 5.0), along: None };
     let section = k.section_view(b, &spec).expect("section view");
     let frame = spec.view.frame().unwrap();
     assert_eq!(section.regions.len(), 1, "{:?}", section.regions);
@@ -921,11 +922,13 @@ pub fn bracket_section_view_has_three_regions(k: &dyn Kernel) {
 pub fn section_planes_off_the_body(k: &dyn Kernel) {
     let b = block(k);
     let view = ViewSpec::standard(StandardView::Top);
-    let front = k.section_view(b, &SectionSpec { view, origin: Vec3::new(0.0, 0.0, 50.0) }).expect("plane in front");
+    let front = k
+        .section_view(b, &SectionSpec { view, origin: Vec3::new(0.0, 0.0, 50.0), along: None })
+        .expect("plane in front");
     assert!(front.regions.is_empty());
     let plain = k.view_curves(b, &view).unwrap();
     assert_eq!(front.curves.canonical_text(), plain.canonical_text());
-    let behind = k.section_view(b, &SectionSpec { view, origin: Vec3::new(0.0, 0.0, -1.0) });
+    let behind = k.section_view(b, &SectionSpec { view, origin: Vec3::new(0.0, 0.0, -1.0), along: None });
     assert!(matches!(behind, Err(KernelError::InvalidInput(_))), "{behind:?}");
     k.release(b).unwrap();
 }
@@ -1151,7 +1154,11 @@ pub fn mesh_sections_match_boolean_sections(k: &dyn Kernel) {
     // The block through its middle: one region of 1200 mm² with four visible sides.
     let b = block(k);
     let before = fixed(k, b);
-    let spec = preview(SectionSpec { view: ViewSpec::standard(StandardView::Top), origin: Vec3::new(0.0, 0.0, 5.0) });
+    let spec = preview(SectionSpec {
+        view: ViewSpec::standard(StandardView::Top),
+        origin: Vec3::new(0.0, 0.0, 5.0),
+        along: None,
+    });
     let section = by_mesh_slice(k, b, &spec).expect("mesh block section");
     assert_eq!(section.regions.len(), 1, "{:?}", section.regions);
     let area = section.regions[0].area(&spec.view.frame().unwrap());
@@ -1161,9 +1168,10 @@ pub fn mesh_sections_match_boolean_sections(k: &dyn Kernel) {
     assert_eq!(fixed(k, b), before, "a mesh section changed its body");
     // A plane in front cuts nothing; one behind the body is refused.
     let view = ViewSpec { preview: true, ..ViewSpec::standard(StandardView::Top) };
-    let front = by_mesh_slice(k, b, &SectionSpec { view, origin: Vec3::new(0.0, 0.0, 50.0) }).expect("in front");
+    let front =
+        by_mesh_slice(k, b, &SectionSpec { view, origin: Vec3::new(0.0, 0.0, 50.0), along: None }).expect("in front");
     assert!(front.regions.is_empty());
-    let behind = by_mesh_slice(k, b, &SectionSpec { view, origin: Vec3::new(0.0, 0.0, -1.0) });
+    let behind = by_mesh_slice(k, b, &SectionSpec { view, origin: Vec3::new(0.0, 0.0, -1.0), along: None });
     assert!(matches!(behind, Err(KernelError::InvalidInput(_))), "{behind:?}");
     k.release(b).unwrap();
 
@@ -1171,7 +1179,11 @@ pub fn mesh_sections_match_boolean_sections(k: &dyn Kernel) {
     let outer = cylinder(k, Vec3::ZERO, 10.0, 20.0);
     let inner = cylinder(k, Vec3::new(0.0, 0.0, -1.0), 4.0, 22.0);
     let bored = k.boolean(&tag("mesh_section_bore"), BooleanOp::Subtract, outer, inner).expect("bore").body;
-    let spec = preview(SectionSpec { view: ViewSpec::standard(StandardView::Top), origin: Vec3::new(0.0, 0.0, 10.0) });
+    let spec = preview(SectionSpec {
+        view: ViewSpec::standard(StandardView::Top),
+        origin: Vec3::new(0.0, 0.0, 10.0),
+        along: None,
+    });
     let section = by_mesh_slice(k, bored, &spec).expect("mesh annulus section");
     assert_eq!(section.regions.len(), 1, "{:?}", section.regions);
     assert_eq!(section.regions[0].holes.len(), 1);

@@ -202,6 +202,10 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let listed = s.call("pmi_list", json!({}));
     assert_eq!(listed["items"][0]["callout"], "Datum A", "{listed}");
     assert_eq!(listed["notes"]["general_tolerance"], "ISO 2768-m", "{listed}");
+    // The datum as a QIF inspection requirement.
+    let qif = s.call("export_qif", json!({ "path": s.path("part.qif") }));
+    assert_eq!((&qif["requirements"], &qif["left_out"]), (&json!(1), &json!([])), "{qif}");
+    assert!(std::fs::read_to_string(s.dir.join("part.qif")).unwrap().contains("<DatumLabel>A</DatumLabel>"));
     // A saved view keeps the camera and the items in view by name.
     let views = s.call("pmi_views", json!({ "action": "save", "name": "Datums" }));
     assert_eq!(views["views"][0]["items"], json!(["Datum A"]));

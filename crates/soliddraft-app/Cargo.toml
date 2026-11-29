@@ -49,6 +49,8 @@ web-time.workspace = true
 resvg.workspace = true
 zip.workspace = true
 quick-xml.workspace = true
+# A QIF file names itself with a random UUID.
+uuid = { version = "1.26.1", features = ["v4"] }
 # Scene import and the URDF and USD export; the browser build exports, and downloads.
 soliddraft-scene.workspace = true
 

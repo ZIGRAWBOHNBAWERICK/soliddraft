@@ -25,6 +25,10 @@ pub const SWITCH: &str = "SOLIDDRAFT_GPU_PREVIEW";
 
 /// The GPU preview's mesher, compiled on the renderer's device.
 pub struct Gpu {
+    /// Unique in the process. wgpu-core tells devices apart only within one instance,
+    /// so a device of a second instance, as a second test harness makes, can compare
+    /// equal to this one; the serial says which preview made a set of buffers.
+    serial: u64,
     mesher: Mesher,
     /// The renderer's device, which owns every buffer the mesher writes.
     device: wgpu::Device,
@@ -33,6 +37,25 @@ pub struct Gpu {
 }
 
 static STATUS: Mutex<String> = Mutex::new(String::new());
+
+static NEXT_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl Gpu {
+    fn new(mesher: Mesher, device: wgpu::Device, adapter: String) -> Self {
+        let serial = NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self { serial, mesher, device, adapter }
+    }
+
+    /// The preview's number, which the buffers it makes carry as [`GpuFaces::maker`].
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
+
+    /// The device the preview meshes on.
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+}
 
 thread_local! {
     /// The GPU preview of the renderer this thread draws for. Each renderer installs its
@@ -206,6 +229,8 @@ pub fn describe(info: &wgpu::AdapterInfo) -> String {
 pub fn install(info: &wgpu::AdapterInfo, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), String> {
     let refused = if switched_off() { Some(format!("preview.gpu-disabled: {SWITCH} is off")) } else { refusal(info) };
     if let Some(reason) = refused {
+        // A preview another renderer installed on this thread is not this one's.
+        set_active(None);
         set_status(format!("GPU preview off, CPU preview kept ({reason}); adapter {}", describe(info)));
         return Err(reason);
     }
@@ -218,9 +243,10 @@ pub fn install_unchecked(device: &wgpu::Device, queue: &wgpu::Queue, adapter: &s
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mesher = pollster::block_on(Mesher::new(device, queue)).inspect_err(|reason| {
+            set_active(None);
             set_status(format!("GPU preview off, CPU preview kept ({reason}); adapter {adapter}"));
         })?;
-        let gpu = Gpu { mesher, device: device.clone(), adapter: adapter.to_owned() };
+        let gpu = Gpu::new(mesher, device.clone(), adapter.to_owned());
         set_active(Some(Arc::new(gpu)));
         set_status(format!("GPU preview on {adapter}"));
         Ok(())
@@ -231,7 +257,7 @@ pub fn install_unchecked(device: &wgpu::Device, queue: &wgpu::Queue, adapter: &s
         wasm_bindgen_futures::spawn_local(async move {
             match Mesher::new(&device, &queue).await {
                 Ok(mesher) => {
-                    let gpu = Gpu { mesher, device: device.clone(), adapter: adapter.clone() };
+                    let gpu = Gpu::new(mesher, device.clone(), adapter.clone());
                     set_active(Some(Arc::new(gpu)));
                     set_status(format!("GPU preview on {adapter}"));
                 }
@@ -269,6 +295,8 @@ pub struct GpuFaces {
     pub meshed: Arc<Meshed>,
     /// The device that owns `meshed`'s buffers; only its renderer can draw them.
     pub device: wgpu::Device,
+    /// The [`Gpu::serial`] of the preview that made the buffers.
+    pub maker: u64,
     pub faces: Vec<GpuFace>,
     /// The body's box, since no CPU positions exist for the GPU faces.
     pub bounds: (Vec3, Vec3),
@@ -296,6 +324,7 @@ impl PartialEq for GpuFaces {
         self.body == other.body
             && Arc::ptr_eq(&self.meshed, &other.meshed)
             && self.device == other.device
+            && self.maker == other.maker
             && self.faces == other.faces
             && self.bounds == other.bounds
     }
@@ -316,6 +345,8 @@ pub(crate) struct Meshing {
     pub refused: Mesh,
     /// The device that owns `meshed`'s buffers.
     pub device: wgpu::Device,
+    /// The [`Gpu::serial`] of the preview that meshed it.
+    pub maker: u64,
 }
 
 /// The kernel's description of `body` for the installed GPU preview, or `None` when
@@ -375,7 +406,7 @@ fn finish(
             }
         }
     };
-    Some(Meshing { preview, meshed, refused, device: gpu.device.clone() })
+    Some(Meshing { preview, meshed, refused, device: gpu.device.clone(), maker: gpu.serial })
 }
 
 /// Meshes `body` on the GPU preview now. `None` when there is no GPU preview, the
@@ -460,6 +491,7 @@ pub(crate) fn faces(
     body: BodyId,
     meshed: Meshed,
     device: wgpu::Device,
+    maker: u64,
     picks: &HashMap<FaceId, u32>,
     feature: impl Fn(FaceId) -> u32,
     bounds: (Vec3, Vec3),
@@ -479,6 +511,7 @@ pub(crate) fn faces(
             .collect(),
         meshed: Arc::new(meshed),
         device,
+        maker,
         bounds,
     }
 }

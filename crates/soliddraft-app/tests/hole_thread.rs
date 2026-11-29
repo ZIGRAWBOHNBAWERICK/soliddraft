@@ -119,6 +119,10 @@ fn thread_blue(app: &App, image: &image::RgbaImage) -> usize {
 fn a_tapped_hole_is_made_in_the_form_edited_milled_saved_and_reopened() {
     let mut case = Case::new("hole-thread");
     let mut app = launch(ribbon::plate(), STANDARD);
+    // This checks the final display. On a machine with a GPU the harness installs the GPU
+    // preview, which draws before the checked mesh replaces it and has its own tests in
+    // tests/gpu_preview.rs; this thread takes the CPU route, as CI's Linux runners do.
+    soliddraft_app::viewport::gpu_preview::uninstall();
     settle(&mut app);
     case.run(&mut app, |case, app| {
         ux_tools::pointer_to_chrome(app);

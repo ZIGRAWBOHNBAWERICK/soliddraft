@@ -761,6 +761,12 @@ class Cli(unittest.TestCase):
         self.commit(current)
         self.assertEqual(set(self.selection(base)['selected']), everything())
 
+    def test_push_that_creates_a_branch_selects_everything(self):
+        # GitHub sends forty zeros as the previous commit of a push that creates a branch.
+        for ref in ('refs/heads/release/0.1.0', 'refs/heads/topic'):
+            with self.subTest(ref):
+                self.assertEqual(set(self.selection('0' * 40, event='push', ref=ref)['selected']), qualified())
+
 
 class WindowsDeferred(unittest.TestCase):
     """Windows is deferred until a catch-up: nothing selects it unless a manual run asks."""

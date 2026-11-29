@@ -721,8 +721,16 @@ fn demo_branch_pick_fillets_and_reopens(label: &str) {
     the_rounding(&reopened, false);
     assert!(reopened.features.iter().all(|feature| feature.status == FeatureStatus::Ok));
     assert_eq!(reopened.kernel().topology(reopened.display_body().unwrap()).unwrap().faces.len(), rounded_faces);
+    // The part was reopened outside a window, so a GPU preview it shows was meshed for the
+    // dropped window's renderer. This window must not draw those buffers; the part reaches
+    // its checked mesh instead.
     let mut app = harness(reopened);
-    assert!(app.state().state.doc.triangle_count() > 0);
+    app.state_mut().state.doc.finish_display();
+    app.run_steps(4);
+    let doc = &app.state().state.doc;
+    let mesh = &doc.meshes[&doc.display_body().unwrap()];
+    assert!(!mesh.is_gpu_preview(), "{label}: the reopened part shows its checked mesh");
+    assert!(doc.triangle_count() > 0);
     app.render()
         .unwrap()
         .save(proof_folder().join(format!("demo-{}-reopened.png", label.rsplit(' ').next().unwrap())))

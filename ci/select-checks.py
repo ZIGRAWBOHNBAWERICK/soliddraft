@@ -49,6 +49,9 @@ def git(root, *args):
 
 
 def content(root, path, revision=None):
+    if revision and set(revision) == {'0'}:
+        # A push that creates a branch names no previous commit, so there is no accepted tree to read.
+        return ''
     if path == POLICY:
         try:
             return json.dumps(check_consumers(root, revision))

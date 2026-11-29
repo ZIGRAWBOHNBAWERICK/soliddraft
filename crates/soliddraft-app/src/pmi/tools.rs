@@ -9,6 +9,7 @@ use soliddraft_kernel_api::pmi::{
     SizeKind, SurfaceProcess, Tolerance,
 };
 use soliddraft_model::FaceRef;
+use soliddraft_model::pmi::inspection::InspectionPlan;
 use soliddraft_model::pmi::stack::StackDirection;
 
 use crate::command_tools::{face_by_name, name_of_face};
@@ -565,6 +566,43 @@ pub(crate) fn run(doc: &mut Document, name: &str, input: &Value) -> Option<Resul
                 "chord_height_mm": out.chord_height_mm,
                 "bounds_mm": { "low": out.bounds_mm.0, "high": out.bounds_mm.1 },
                 "views": out.views,
+            }))
+        })(),
+        "export_qif" => (|| {
+            let path = std::path::PathBuf::from(text(input, "path").ok_or("path is required")?);
+            if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("qif")) {
+                return Err("the path must end in .qif".into());
+            }
+            let revision = text(input, "revision");
+            // A QIF file names the standard its requirements follow: the one the part names,
+            // and ISO 1101 for a part that names none, as its callouts are read.
+            let (organization, designator, year, standard) = match doc.model().pmi().part.standard {
+                None => ("ISO", "1101", "2017", "ISO 1101:2017"),
+                Some(DimensioningStandard::AsmeY14_5_2018) => ("ASME", "Y14.5", "2018", "ASME Y14.5-2018"),
+            };
+            let plan = InspectionPlan::from_document(doc.model(), revision);
+            let qpid = uuid::Uuid::new_v4().to_string();
+            let metadata = soliddraft_exchange::qif::Metadata { qpid: &qpid, organization, designator, year: Some(year) };
+            // The file is made whole before anything is written, so a refusal leaves none.
+            let mut bytes = Vec::new();
+            let left_out =
+                plan.write_qif(&mut bytes, metadata).map_err(|error| format!("The QIF file could not be made: {error}"))?;
+            let rows: usize = plan.groups.iter().map(|group| group.rows.len()).sum();
+            if left_out.len() == rows {
+                return Err("The part has no datum, size, tolerance or finish a QIF file holds, so nothing was written. \
+                            Add one with pmi_add."
+                    .into());
+            }
+            crate::platform::write_file(&path, &bytes)?;
+            let left_out: Vec<Value> =
+                left_out.iter().map(|o| json!({ "id": o.characteristic_id, "reason": o.reason })).collect();
+            Ok(json!({
+                "exported": path,
+                "units": "mm",
+                "standard": standard,
+                "revision": revision,
+                "requirements": rows - left_out.len(),
+                "left_out": left_out,
             }))
         })(),
         "pmi_stack" => (|| {

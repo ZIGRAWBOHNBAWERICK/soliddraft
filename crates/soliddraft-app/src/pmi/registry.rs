@@ -151,6 +151,13 @@ fn pdf3d_params() -> Vec<(&'static str, Value)> {
     vec![("path", string("Where to write the file, ending in .pdf"))]
 }
 
+fn qif_params() -> Vec<(&'static str, Value)> {
+    vec![
+        ("path", string("Where to write the file, ending in .qif")),
+        ("revision", optional(string("The part revision for the file, only as the user states it"))),
+    ]
+}
+
 fn stack_params() -> Vec<(&'static str, Value)> {
     vec![(
         "links",
@@ -349,6 +356,15 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
              with the reason. A reader that shows 3D PDF, such as Adobe Acrobat Reader, rotates the part and \
              switches the views; other PDF readers show a notice in its place.",
             pdf3d_params,
+        ),
+        row("export_qif", "Export QIF", "Write the part's inspection requirements as a QIF 3.0 file").agents(
+            Agents::Mcp,
+            "Writes the part's datums, sizes, distances, position, flatness and perpendicularity tolerances and Ra \
+             finishes as QIF 3.0 inspection requirements, in millimetres, each on its own faces and under the standard the part names (ISO 1101 \
+             when it names none). It holds no geometry and no measured results. Give revision only when the user \
+             states it. Answers with the standard, the number of requirements written and each one left out, by \
+             ID with the reason. It is refused, and nothing is written, when the part has nothing a QIF file holds.",
+            qif_params,
         ),
         row("pmi_stack", "Stack dimensions", "Add and subtract picked dimensions with their limits").agents(
             Agents::Mcp,

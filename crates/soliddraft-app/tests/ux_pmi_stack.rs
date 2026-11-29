@@ -14,8 +14,10 @@ use egui::vec2;
 use egui_kittest::kittest::{NodeT, Queryable, by};
 use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
-use soliddraft_app::document::Document;
+use soliddraft_app::document::{Command, Document, FeatureKind, Selection};
+use soliddraft_app::state::AppAction;
 use soliddraft_assistant::{Caller, tools::call_checked};
+use soliddraft_kernel_api::FaceId;
 use soliddraft_model::pmi::stack::StackDirection;
 
 #[path = "support/bracket_pmi.rs"]
@@ -71,6 +73,26 @@ fn click_named(app: &mut App, label: &str) {
     let rect = app.get_by_label(label).rect();
     ribbon::click_at(app, rect.center());
     app.run_steps(6);
+}
+
+fn face_named(app: &App, name: &str) -> FaceId {
+    let doc = &app.state().state.doc;
+    doc.faces
+        .iter()
+        .find(|face| format!("{} \u{b7} {}", doc.feature(face.feature).unwrap().name, face.label) == name)
+        .unwrap_or_else(|| panic!("no face named {name}"))
+        .id
+}
+
+fn boss_depth(app: &mut App, depth: f64) {
+    let (id, mut params) = {
+        let doc = &app.state().state.doc;
+        let boss = doc.features.iter().find(|feature| feature.name == "Boss-Extrude3").expect("the boss");
+        let FeatureKind::Extrude(params) = boss.kind.clone() else { panic!("the boss is not an extrusion") };
+        (boss.id, params)
+    };
+    params.depth = depth;
+    app.state_mut().state.push(AppAction::Command(Command::EditExtrude { id, params }));
 }
 
 #[test]
@@ -137,4 +159,46 @@ fn a_person_stacks_two_of_the_bracket_s_dimensions() {
         app.run_steps(6);
         assert!(app.state().state.pmi.stack.is_empty());
     });
+}
+
+#[test]
+fn the_stack_and_the_selected_face_follow_an_edit_built_in_the_background() {
+    let mut app = ribbon::app_at(annotated(), vec2(1440.0, 2200.0), 1.0);
+    settle(&mut app);
+    ribbon::switch_workspace(&mut app, "inspect");
+    ribbon::run_command(&mut app, "manufacturing_information");
+    settle(&mut app);
+
+    let f = bracket::faces(&app.state().state, 30.0);
+    tool(
+        &mut app,
+        "pmi_add",
+        json!({"kind": "distance", "name": "Boss height", "from_faces": [f.a], "to_faces": [f.boss_top],
+               "tolerance": "\u{b1}0.1", "design_size": "15", "replaces": "Boss height"}),
+    );
+    settle(&mut app);
+    let boxed = app.get_by_label("Stack dimensions").rect();
+    ribbon::click_at(&mut app, boxed.left_center() + vec2(9.0, 0.0));
+    app.run_steps(6);
+    click_named(&mut app, "Add Slot height");
+    click_named(&mut app, "Subtract Boss height");
+    assert!(says(&app, "Total: 3 (2.8 to 3.2) mm"), "{:?}", texts(&app));
+    let datum = face_named(&app, &f.a);
+    app.state_mut().state.push(AppAction::Select(Some(Selection::Face(datum))));
+    app.run_steps(6);
+    assert!(says(&app, "Boss height, Distance: In tolerance, 15 in 14.9 to 15.1 mm"), "{:?}", texts(&app));
+
+    boss_depth(&mut app, 12.0);
+    app.run_steps(1);
+    app.state_mut().state.push(AppAction::Select(Some(Selection::Face(datum))));
+    app.run_steps(3);
+    settle(&mut app);
+    assert_eq!(app.state().state.doc.selection, Some(Selection::Face(datum)), "datum A's face is still selected");
+    assert!(says(&app, "Boss height: -17 (-17.1 to -16.9) mm"), "{:?}", texts(&app));
+    assert!(says(&app, "Total: 1 (0.8 to 1.2) mm"), "{:?}", texts(&app));
+    assert!(!says(&app, "Boss height, Distance: In tolerance, 15 in 14.9 to 15.1 mm"), "{:?}", texts(&app));
+    let datum = face_named(&app, &f.a);
+    app.state_mut().state.push(AppAction::Select(Some(Selection::Face(datum))));
+    app.run_steps(6);
+    assert!(says(&app, "Boss height, Distance: Out of tolerance, 17 in 14.9 to 15.1 mm"), "{:?}", texts(&app));
 }

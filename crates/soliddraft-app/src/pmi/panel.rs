@@ -217,6 +217,7 @@ fn entry(ui: &mut egui::Ui, text: &mut String, label: &'static str) {
 struct Listed {
     geometry: soliddraft_document::ContentHash,
     pmi: PartPmi,
+    pending: bool,
     rows: Vec<PmiRow>,
     /// The rows as a browser check reads them; see
     /// `web::shown_manufacturing_information`. Empty on the desktop.
@@ -337,6 +338,7 @@ struct FaceStatus {
     geometry: soliddraft_document::ContentHash,
     pmi: PartPmi,
     face: FaceId,
+    pending: bool,
     status: FaceTolerance,
 }
 
@@ -889,15 +891,17 @@ pub(crate) fn rows(state: &mut AppState) -> Vec<PmiRow> {
     state.pmi.use_part(state.doc.instance());
     let geometry = state.doc.model().geometry_hash();
     let pmi = state.doc.model().pmi();
-    let current = state.pmi.listed.as_ref().is_some_and(|listed| listed.geometry == geometry && &listed.pmi == pmi);
-    if !current || state.doc.proof_pending() {
+    let pending = state.doc.proof_pending();
+    let same = state.pmi.listed.as_ref().is_some_and(|listed| listed.geometry == geometry && &listed.pmi == pmi);
+    let settled = state.pmi.listed.as_ref().is_some_and(|listed| !listed.pending);
+    if !same || pending || !settled {
         // What was said of the imported file was said of the part as it was.
-        if !current && state.pmi.listed.is_some() {
+        if !same && state.pmi.listed.is_some() {
             state.pmi.imported = None;
         }
         let rows = state.doc.model().pmi_rows();
         let shown = if cfg!(target_arch = "wasm32") { shown(&state.doc, &rows) } else { String::new() };
-        let listed = Listed { geometry, pmi: pmi.clone(), rows, shown, questions: None };
+        let listed = Listed { geometry, pmi: pmi.clone(), pending, rows, shown, questions: None };
         state.pmi.listed = Some(listed);
     }
     state.pmi.listed.as_ref().map(|listed| listed.rows.clone()).unwrap_or_default()
@@ -1515,14 +1519,15 @@ fn selected_face(state: &mut AppState) -> Option<(FaceId, FaceTolerance)> {
     };
     let geometry = state.doc.model().geometry_hash();
     let pmi = state.doc.model().pmi();
+    let pending = state.doc.proof_pending();
     let current = state
         .pmi
         .face_status
         .as_ref()
-        .is_some_and(|kept| kept.face == face && kept.geometry == geometry && &kept.pmi == pmi);
-    if !current || state.doc.proof_pending() {
+        .is_some_and(|kept| !kept.pending && kept.face == face && kept.geometry == geometry && &kept.pmi == pmi);
+    if !current || pending {
         let status = state.doc.model().face_tolerance(face);
-        state.pmi.face_status = Some(FaceStatus { geometry, pmi: pmi.clone(), face, status });
+        state.pmi.face_status = Some(FaceStatus { geometry, pmi: pmi.clone(), face, pending, status });
     }
     state.pmi.face_status.as_ref().map(|kept| (kept.face, kept.status.clone()))
 }

@@ -12,7 +12,7 @@ try:
 except ImportError:  # CI lint has no Pillow; the Mac gates and `ci/run lint` on a Mac do.
     Image = None
 
-from run import console_unlocked, harness_revision, picture, require_hardware, selected_native, srgb, wait_drawn
+from run import REFERENCE, compare_pictures, console_unlocked, harness_revision, picture, require_hardware, selected_native, srgb, wait_drawn
 
 
 class AdapterGateTests(unittest.TestCase):
@@ -145,6 +145,14 @@ class ProfileConversionTests(unittest.TestCase):
         self.assertEqual(converted.mode, 'RGB')
         self.assertEqual(converted.tobytes(), image.convert('RGB').tobytes())
 
+    def test_a_capture_with_an_explicit_srgb_profile_is_unchanged(self):
+        from PIL import ImageCms
+
+        image = Image.new('RGB', (16, 16))
+        image.putdata([(x * 16, (x * 7 + y * 13) % 256, 255 - y * 16) for y in range(16) for x in range(16)])
+        image.info['icc_profile'] = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+        self.assertEqual(srgb(image).tobytes(), image.convert('RGB').tobytes())
+
     def test_an_unreadable_profile_is_an_error_not_a_guess(self):
         image = Image.new('RGB', (2, 2), (1, 2, 3))
         image.info['icc_profile'] = b'not an ICC profile'
@@ -174,6 +182,29 @@ class ProfileConversionTests(unittest.TestCase):
                 plain.save(folder / f'plain-{name}.png')
             with self.assertRaisesRegex(ValueError, 'No filled part'):
                 picture(folder / 'plain-empty.png', folder / 'plain-part.png')
+
+
+@unittest.skipIf(Image is None, 'needs Pillow')
+class EvidenceTests(unittest.TestCase):
+    def test_raw_captures_and_reference_are_kept_beside_the_srgb_readings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            save(profiled((235, 235, 235)), folder / 'empty.png')
+            image = profiled((235, 235, 235))
+            image.paste((40, 80, 40), (400, 350, 800, 600))
+            save(image, folder / 'p1.png')
+            raw = {name: (folder / f'{name}.png').read_bytes() for name in ('empty', 'p1')}
+            try:
+                compare_pictures(folder)
+            except ValueError:
+                pass  # the synthetic body is not the P1 bracket; only the kept files matter here
+            for name in ('empty', 'p1'):
+                self.assertEqual((folder / f'{name}.png').read_bytes(), raw[name])
+                with Image.open(folder / f'{name}-srgb.png') as kept:
+                    self.assertEqual(kept.size, (1200, 870))
+            self.assertEqual((folder / REFERENCE.name).read_bytes(), REFERENCE.read_bytes())
+            with Image.open(folder / 'p1-srgb.png') as kept:
+                self.assertEqual(kept.getpixel((500, 400)), srgb(image).getpixel((500, 400)))
 
 
 class HarnessRevisionTests(unittest.TestCase):

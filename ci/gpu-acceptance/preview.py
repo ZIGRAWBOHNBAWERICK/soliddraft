@@ -389,7 +389,10 @@ def safari_scenario(evaluate, screenshot, navigate, name, out):
     time.sleep(3)
     state()
     screenshot(out / f'{name}.png')
-    record['rendered_share'] = round(rendered_share(out / f'{name}.png'), 4) if kind == 'field' else None
+    record['rendered_share'] = None
+    if kind == 'field':
+        gate.keep_normalized(out / f'{name}.png', out / f'{name}-srgb.png')
+        record['rendered_share'] = round(rendered_share(out / f'{name}.png'), 4)
     record['problems'] = display_problems(kind, record.get('preview'), record.get('viewport'),
                                           record['rendered_share'])
     record['accepted'] = not record['problems']

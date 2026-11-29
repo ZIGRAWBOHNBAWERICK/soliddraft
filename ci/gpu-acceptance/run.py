@@ -12,6 +12,7 @@ from pathlib import Path
 import platform
 import plistlib
 import re
+import shutil
 import socket
 import subprocess
 import threading
@@ -80,9 +81,22 @@ def picture(empty, part):
     return ImageOps.pad(mask.crop(bounds), (64, 64), method=Image.Resampling.NEAREST, color=0)
 
 
+def keep_normalized(raw, destination):
+    """Saves the sRGB reading of the capture `raw` as `destination`, beside the untouched capture."""
+    from PIL import Image
+
+    with Image.open(raw) as image:
+        srgb(image).save(destination)
+
+
 def compare_pictures(out):
     from PIL import Image, ImageChops
 
+    # The evidence keeps the raw captures and the reference as they are, and beside them
+    # the sRGB readings the masks were taken from.
+    for name in ('empty', 'p1'):
+        keep_normalized(out / f'{name}.png', out / f'{name}-srgb.png')
+    shutil.copyfile(REFERENCE, out / REFERENCE.name)
     actual = picture(out / 'empty.png', out / 'p1.png')
     actual.save(out / 'p1-mask.png')
     with Image.open(REFERENCE) as image:

@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.opened_files"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/opened_files.rs"]
+module = ["opened_files"]

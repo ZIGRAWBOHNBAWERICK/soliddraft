@@ -12,6 +12,7 @@ from pathlib import Path
 import platform
 import plistlib
 import re
+import shutil
 import socket
 import subprocess
 import threading
@@ -27,6 +28,28 @@ SELECTED = re.compile(r'(?:wgpu adapter:|Software rasterizer detected[^.]*\.) (b
 REFERENCE = HERE / 'p1-reference.pgm'
 
 
+def srgb(image):
+    """The capture as sRGB pixels, by its embedded ICC profile; an unprofiled capture is only made RGB.
+
+    Safari tags its screenshots with the display's profile, so the same body has other
+    pixel values than in the profile-free native capture. Every mask input comes through
+    here, before any material comparison. The file on disk is not touched.
+    """
+    from io import BytesIO
+    from PIL import ImageCms
+
+    profile = image.info.get('icc_profile')
+    image = image.convert('RGB')
+    if not profile:
+        return image
+    try:
+        source = ImageCms.ImageCmsProfile(BytesIO(profile))
+        return ImageCms.profileToProfile(image, source, ImageCms.createProfile('sRGB'), outputMode='RGB',
+                                         renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC)
+    except (ImageCms.PyCMSError, OSError) as error:
+        raise ValueError(f'Unreadable embedded ICC profile: {error}') from error
+
+
 def picture(empty, part):
     """Extract the filled model against the empty viewport, omitting window chrome."""
     from PIL import Image, ImageChops, ImageFilter, ImageOps
@@ -34,10 +57,11 @@ def picture(empty, part):
     with Image.open(empty) as before, Image.open(part) as after:
         if before.size != after.size:
             raise ValueError(f'Viewport resized between captures: {before.size} != {after.size}')
+        before, after = srgb(before), srgb(after)
         width, height = after.size
         crop = (int(width * .24), int(height * .27), int(width * .94), int(height * .86))
-        rendered = after.crop(crop).convert('RGB')
-        delta = ImageChops.difference(before.crop(crop).convert('RGB'), rendered)
+        rendered = after.crop(crop)
+        delta = ImageChops.difference(before.crop(crop), rendered)
     red, green, blue = delta.split()
     mask = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda n: 255 if n >= 30 else 0)
     # The default light P1 material is blue-grey; construction planes are warm and
@@ -57,9 +81,22 @@ def picture(empty, part):
     return ImageOps.pad(mask.crop(bounds), (64, 64), method=Image.Resampling.NEAREST, color=0)
 
 
+def keep_normalized(raw, destination):
+    """Saves the sRGB reading of the capture `raw` as `destination`, beside the untouched capture."""
+    from PIL import Image
+
+    with Image.open(raw) as image:
+        srgb(image).save(destination)
+
+
 def compare_pictures(out):
     from PIL import Image, ImageChops
 
+    # The evidence keeps the raw captures and the reference as they are, and beside them
+    # the sRGB readings the masks were taken from.
+    for name in ('empty', 'p1'):
+        keep_normalized(out / f'{name}.png', out / f'{name}-srgb.png')
+    shutil.copyfile(REFERENCE, out / REFERENCE.name)
     actual = picture(out / 'empty.png', out / 'p1.png')
     actual.save(out / 'p1-mask.png')
     with Image.open(REFERENCE) as image:
@@ -72,19 +109,25 @@ def compare_pictures(out):
     return {'reference': REFERENCE.name, 'silhouette_iou': round(overlap, 4)}
 
 
+def is_webgpu(backend):
+    """Whether `backend` names WebGPU, in the page probe's spelling or wgpu's (`BrowserWebGpu`)."""
+    return 'webgpu' in (backend or '').lower()
+
+
 def require_hardware(adapter, backends):
-    if not adapter or adapter.get('backend') not in backends:
+    wanted = {name.lower() for name in backends}
+    if not adapter or (adapter.get('backend') or '').lower() not in wanted:
         raise ValueError(f'Expected {sorted(backends)}, got {adapter}')
     identity = ' '.join(adapter.get(key) or '' for key in ('name', 'vendor', 'architecture', 'device', 'description'))
     if SOFTWARE.search(identity) or adapter.get('fallback') is True or adapter.get('device_type') == 'Cpu':
         raise ValueError(f'Software or fallback adapter: {adapter}')
     if not identity.strip():
         raise ValueError(f'Selected adapter has no identity: {adapter}')
-    if adapter['backend'] != 'WebGPU' and adapter.get('device_type') not in {'IntegratedGpu', 'DiscreteGpu'}:
+    if not is_webgpu(adapter['backend']) and adapter.get('device_type') not in {'IntegratedGpu', 'DiscreteGpu'}:
         raise ValueError(f'Adapter is not a physical GPU: {adapter}')
     # Some Safari versions do not expose either spelling of the fallback bit. Require
     # positive hardware identity there rather than treating a missing bit as false.
-    if adapter['backend'] == 'WebGPU' and adapter.get('fallback') is not False:
+    if is_webgpu(adapter['backend']) and adapter.get('fallback') is not False:
         if adapter.get('fallback') is not None or not re.fullmatch(r'apple(?:[- ][\w ]+)?', adapter.get('vendor', ''), re.I):
             raise ValueError(f'Cannot establish a non-fallback adapter: {adapter}')
 
@@ -99,6 +142,19 @@ def selected_native(log):
         raise ValueError(f'Unrecognized wgpu adapter record: {summary}')
     backend, device_type, name = fields.groups()
     return {'backend': backend, 'device_type': device_type, 'name': name or '', 'summary': summary}
+
+
+def harness_revision():
+    """The commit of the checkout this harness runs from, `-dirty` when its tree has edits, or
+    None outside a git checkout. Receipts carry it, since the harness changes between runs."""
+    try:
+        git = ['git', '-C', str(HERE)]
+        head = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True, stderr=subprocess.DEVNULL).strip()
+        dirty = subprocess.check_output([*git, 'status', '--porcelain', '--', str(HERE.parent)], text=True,
+                                        stderr=subprocess.DEVNULL).strip()
+        return head + ('-dirty' if dirty else '')
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def save_record(out, record):
@@ -466,7 +522,8 @@ def main():
         parser.error('--force-software is a separate Chrome negative test')
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    record = {'gate': args.gate, 'system': platform.system(), 'pass': False, 'forced_software': args.force_software}
+    record = {'gate': args.gate, 'system': platform.system(), 'pass': False, 'forced_software': args.force_software,
+              'harness_revision': harness_revision()}
     try:
         if args.gate == 'native':
             native(args, out, record)

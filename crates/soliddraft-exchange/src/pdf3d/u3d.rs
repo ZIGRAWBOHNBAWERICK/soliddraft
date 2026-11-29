@@ -209,6 +209,15 @@ fn write_shader(
     specular: [f32; 3],
     emissive: [f32; 3],
 ) {
+    // The shader comes first. Adobe Acrobat Reader leaves out a material that comes
+    // before the shader naming it, and draws the mesh in its own grey.
+    let shader = begin(out, LIT_TEXTURE_SHADER);
+    string(out, shader_name);
+    u32s(out, [1]); // Lighting on, no alpha test or vertex colours.
+    f32s(out, [0.0]); // Alpha test reference.
+    u32s(out, [0x617, 0x606, 1, 0, 0]); // Always pass, alpha blend, pass 0, no texture channels.
+    string(out, material_name);
+    end(out, shader);
     let material = begin(out, MATERIAL_RESOURCE);
     string(out, material_name);
     u32s(out, [0x3F]); // All six colour/surface attributes are present.
@@ -218,13 +227,6 @@ fn write_shader(
     f32s(out, emissive);
     f32s(out, [0.2, 1.0]); // Reflectivity, opacity.
     end(out, material);
-    let shader = begin(out, LIT_TEXTURE_SHADER);
-    string(out, shader_name);
-    u32s(out, [1]); // Lighting on, no alpha test or vertex colours.
-    f32s(out, [0.0]); // Alpha test reference.
-    u32s(out, [0x617, 0x606, 1, 0, 0]); // Always pass, alpha blend, pass 0, no texture channels.
-    string(out, material_name);
-    end(out, shader);
 }
 
 fn begin_chain(out: &mut Vec<u8>, name: &str, kind: u32, count: u32) -> usize {

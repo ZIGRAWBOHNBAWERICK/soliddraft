@@ -63,5 +63,31 @@ class Decoding(unittest.TestCase):
             pdf3d.pdf_objects(body + table % (10, len(body)))
 
 
+def block(kind, data):
+    return struct.pack('<III', kind, len(data), 0) + data + b'\0' * (-len(data) % 4)
+
+
+def name(text):
+    return struct.pack('<H', len(text)) + text.encode()
+
+
+def stream(order=('shader', 'material')):
+    """A U3D stream of a header, one shader and the material it names."""
+    parts = {
+        'shader': block(0xFFFFFF53, name('Shader') + struct.pack('<If5I', 1, 0.0, 0x617, 0x606, 1, 0, 0) + name('Material')),
+        'material': block(0xFFFFFF54, name('Material') + struct.pack('<I14f', 0x3F, *[0.5] * 14)),
+    }
+    body = b''.join(parts[key] for key in order)
+    size = 12 + 32 + len(body)
+    return block(0x00443355, struct.pack('<hhIIQId', -1, 0, 0x0C, size, size, 106, 0.001)) + body
+
+
+class WhatAcrobatNeeds(unittest.TestCase):
+    def test_a_shader_comes_before_the_material_it_names(self):
+        self.assertEqual(pdf3d.read_u3d(stream()), (0.001, {}, {}))
+        with self.assertRaises(SystemExit):
+            pdf3d.read_u3d(stream(order=('material', 'shader')))
+
+
 if __name__ == '__main__':
     unittest.main()

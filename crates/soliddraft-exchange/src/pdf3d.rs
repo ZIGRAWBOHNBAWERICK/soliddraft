@@ -201,7 +201,9 @@ fn write_view(
         // One unit of camera space is scaled to 1/height of the annotation's lesser
         // side (ISO 32000-1 table 302), so that height of the model fills it.
         Some(height) => write!(out, "/Subtype /O /OB /Min /OS {}", 1.0 / f64::from(height)).unwrap(),
-        None => write!(out, "/Subtype /P /N 0.01 /FOV {}", view.fov_degrees).unwrap(),
+        // The field of view spans that same lesser side (/PS). Adobe Acrobat Reader does
+        // not activate a model whose perspective view leaves /PS out.
+        None => write!(out, "/Subtype /P /N 0.01 /FOV {} /PS /Min", view.fov_degrees).unwrap(),
     }
     out.extend_from_slice(b" >> /LS << /Type /3DLightingScheme /Subtype /CAD >>");
     // Every callout is named in every view, shown or hidden, so a view does not depend
@@ -346,6 +348,16 @@ mod tests {
         found
     }
 
+    /// The types of a U3D stream's blocks that lie in no other block, in file order.
+    fn block_types(u3d: &[u8]) -> Vec<u32> {
+        let (mut at, mut types) = (0, Vec::new());
+        while at + 12 <= u3d.len() {
+            types.push(u32_at(u3d, at));
+            at += 12 + (u32_at(u3d, at + 4) as usize).next_multiple_of(4);
+        }
+        types
+    }
+
     #[test]
     fn callouts_are_nodes_that_each_view_shows_or_hides() {
         let strokes = vec![vec![[0.0, 0.0, 0.0], [0.0, 0.0, 2.0], [1.0, 0.0, 2.0]]];
@@ -374,7 +386,7 @@ mod tests {
         assert!(views[1].contains(&node("Bore fit (Top)", false)) && views[1].contains(&node("Bore fit (Side)", true)));
         // A perspective view keeps its field of view; a parallel one fills the lesser
         // side of the annotation with its 8 mm.
-        assert!(views[0].contains("/Subtype /P /N 0.01 /FOV 35"));
+        assert!(views[0].contains("/Subtype /P /N 0.01 /FOV 35 /PS /Min"));
         assert!(views[1].contains("/Subtype /O /OB /Min /OS 0.125"), "{}", views[1]);
         assert!(views[1].contains(&format!("/XN <FEFF{}>", hex("Side \u{d8}"))));
 
@@ -384,6 +396,10 @@ mod tests {
         let length: usize = text.split("6 0 obj\n").nth(1).unwrap().lines().next().unwrap().parse().unwrap();
         let u3d = &pdf[start..start + length];
         assert_eq!(nodes(u3d), ["SolidDraft model", "Bore fit (Top)", "Bore fit (Side)"]);
+
+        // Each shader lies ahead of the material it names, or Adobe Acrobat Reader draws
+        // the part and the callouts in its own grey.
+        assert_eq!(block_types(u3d)[..5], [0x0044_3355, 0xFFFF_FF53, 0xFFFF_FF54, 0xFFFF_FF53, 0xFFFF_FF54]);
 
         // Without callouts the file is the part alone, with no node array.
         let bare = encode(&Scene { callouts: &[], ..scene }).unwrap();

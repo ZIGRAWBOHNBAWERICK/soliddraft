@@ -27,6 +27,11 @@ bore's callouts is checked against the bore's own wall, not against a count.
 `--svg` draws each view from the file's own bytes, for a person to look at. It is no
 substitute for opening the file in a reader that shows 3D PDF.
 
+Two things are checked because Adobe Acrobat Reader DC would not show the P1 bracket
+without them, though ISO 32000-1 and ECMA-363 read as if it should: a perspective view
+states its scaling (/PS), or the model never activates, and a shader comes before the
+material it names, or the part and the callouts are drawn in the reader's own grey.
+
 This checker belongs to CI. The application never runs it.
 """
 
@@ -37,6 +42,7 @@ import struct
 import sys
 
 HEADER, CHAIN, NODE, MESH, BASE_MESH = 0x00443355, 0xFFFFFF14, 0xFFFFFF22, 0xFFFFFF31, 0xFFFFFF3B
+SHADER, MATERIAL = 0xFFFFFF53, 0xFFFFFF54
 
 
 def fail(message):
@@ -106,6 +112,8 @@ def read_pdf(data):
                       for node in re.finditer(rb"/Type /3DNode /N <([0-9A-F]+)> /V (true|false)", part)},
         }
         if projection == "P":
+            if b"/PS /Min" not in part:
+                fail(f"{name}: a perspective view does not state its scaling, so Acrobat will not activate the model")
             view["fov_degrees"] = float(re.search(rb"/FOV ([-0-9.e]+)", part).group(1))
         else:
             if b"/OB /Min" not in part:
@@ -157,10 +165,19 @@ def read_u3d(data):
         fail(f"the U3D header says {size} bytes and the stream has {len(data)}")
     if encoding != 106 or not profile & 8:
         fail("the U3D stream is not UTF-8 with no compression")
-    nodes, declared, meshes = {}, {}, {}
+    nodes, declared, meshes, shaded = {}, {}, {}, set()
     for kind, at, size in kinds[1:]:
         continuation = at - 12 >= declarations
-        if kind == CHAIN:
+        if kind == SHADER:
+            reader = Reader(data, at)
+            reader.string()
+            reader.take("If5I")
+            shaded.add(reader.string())
+        elif kind == MATERIAL:
+            name = Reader(data, at).string()
+            if name not in shaded:
+                fail(f"material {name} comes before the shader that names it, so Acrobat leaves it out")
+        elif kind == CHAIN:
             if continuation:
                 fail("a declaration lies after the declarations the header counts")
             reader = Reader(data, at)

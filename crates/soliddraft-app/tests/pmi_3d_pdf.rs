@@ -68,7 +68,7 @@ fn the_bracket_goes_into_a_3d_pdf_with_its_views_and_their_callouts() {
     for (view, shown) in views.iter().zip([3, 14]) {
         assert_eq!(view.matches("/Type /3DNode").count(), 17);
         assert_eq!(view.matches("/V true").count(), shown);
-        assert!(view.contains("/Subtype /P /N 0.01 /FOV 38"), "a perspective view of 38 degrees");
+        assert!(view.contains("/Subtype /P /N 0.01 /FOV 38 /PS /Min"), "a perspective view of 38 degrees");
     }
 
     // An item a view names that the part no longer has is named as not drawn, and the

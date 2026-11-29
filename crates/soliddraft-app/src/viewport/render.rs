@@ -835,6 +835,9 @@ pub struct ViewportRenderer {
     part_view: Option<wgpu::Buffer>,
     /// Turns GPU previews into face vertices; compiled when the first one arrives.
     gpu_convert: std::sync::OnceLock<super::gpu_preview::Convert>,
+    /// The [`Gpu::serial`](super::gpu_preview::Gpu::serial) of the GPU preview installed
+    /// on this renderer's device. Only buffers that preview made are drawn here.
+    preview_maker: std::sync::OnceLock<u64>,
 }
 
 fn picture_view(
@@ -1517,7 +1520,30 @@ impl ViewportRenderer {
             assembly,
             part_view,
             gpu_convert: std::sync::OnceLock::new(),
+            preview_maker: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Records the GPU preview installed on this renderer's device, by its serial.
+    pub fn set_gpu_preview(&self, serial: u64) {
+        let _ = self.preview_maker.set(serial);
+    }
+
+    /// The serial of this renderer's GPU preview. A renderer nobody told takes the
+    /// preview installed on this thread when it meshes on the renderer's device.
+    fn preview_maker(&self, device: &wgpu::Device) -> Option<u64> {
+        if let Some(serial) = self.preview_maker.get() {
+            return Some(*serial);
+        }
+        let gpu = super::gpu_preview::active().filter(|gpu| gpu.device() == device)?;
+        Some(*self.preview_maker.get_or_init(|| gpu.serial()))
+    }
+
+    /// Whether `gpu`'s buffers are this renderer's to draw. Device equality alone is not
+    /// enough: wgpu-core compares devices by their id within one instance, and a buffer
+    /// of another instance drawn here panics.
+    fn draws_preview(&self, device: &wgpu::Device, gpu: &super::gpu_preview::GpuFaces) -> bool {
+        gpu.device == *device && self.preview_maker(device) == Some(gpu.maker)
     }
 
     pub fn tier(&self) -> Tier {
@@ -1698,11 +1724,11 @@ impl ViewportRenderer {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
         });
         if let Some(gpu) = &mesh.gpu
-            && gpu.device != *device
+            && !self.draws_preview(device, gpu)
         {
-            log::warn!("a GPU preview made on another device is not drawn here; its CPU faces are");
+            log::warn!("a GPU preview made for another renderer is not drawn here; its CPU faces are");
         }
-        if let Some(gpu) = mesh.gpu.as_ref().filter(|gpu| gpu.device == *device) {
+        if let Some(gpu) = mesh.gpu.as_ref().filter(|gpu| self.draws_preview(device, gpu)) {
             // A GPU preview: the mesher's buffers become face vertices on the GPU, with
             // the CPU preview's faces the mesher refused after them. No part culling:
             // the CPU has no face bounds for the GPU faces.

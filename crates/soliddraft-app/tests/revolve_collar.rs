@@ -105,6 +105,10 @@ fn revolve_ribbon_opens_and_commits_the_real_editor() {
         .with_render_every_step(true)
         .wgpu()
         .build_eframe(move |cc| soliddraft_app::app::SolidDraftApp::new(cc, doc, Default::default()));
+    // This checks the final display. On a machine with a GPU the harness installs the GPU
+    // preview, which draws before the checked mesh replaces it and has its own tests in
+    // tests/gpu_preview.rs; this thread takes the CPU route, as CI's Linux runners do.
+    soliddraft_app::viewport::gpu_preview::uninstall();
     harness.run_steps(4);
     harness.get_by_label("Revolve").click();
     harness.run_steps(4);

@@ -397,6 +397,10 @@ fn hole_wizard_iso_m6_four_holes_edit_positions_switch_ansi_inch_favorites_save_
 #[test]
 fn hole_wizard_through_all_tapped_hole_with_cosmetic_thread_and_non_planar_refusal() {
     let mut app = launch(ribbon::plate(), STANDARD);
+    // This checks the final display. On a machine with a GPU the harness installs the GPU
+    // preview, which draws before the checked mesh replaces it and has its own tests in
+    // tests/gpu_preview.rs; this thread takes the CPU route, as CI's Linux runners do.
+    soliddraft_app::viewport::gpu_preview::uninstall();
     settle(&mut app);
 
     ribbon::run_command(&mut app, "hole");

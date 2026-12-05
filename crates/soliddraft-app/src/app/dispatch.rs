@@ -638,6 +638,33 @@ impl SolidDraftApp {
                     s.set_tool(tool);
                 }
             }
+            AppAction::UseInSketch => {
+                let flat = match self.state.doc.selection {
+                    Some(Selection::Face(face)) => self.state.doc.face_ref(face).map(|r| (face, r)),
+                    _ => None,
+                };
+                // An edge or a curved face waits for a plane, then for its pick with
+                // Convert entities armed.
+                let Some((face, r)) = flat else {
+                    return self.apply(ctx, AppAction::SketchTool(crate::state::Tool::Convert));
+                };
+                let plane = SketchPlane::Face { face: r };
+                self.apply(ctx, AppAction::StartSketchOn(plane));
+                let Some(s) = self.state.sketch.as_mut() else { return };
+                s.set_tool(crate::state::Tool::Convert);
+                let edit = crate::sketch_links::pick(&mut self.state, Selection::Face(face));
+                if let Some(s) = self.state.sketch.as_mut() {
+                    s.set_tool(crate::state::Tool::Select);
+                }
+                if let Some(edit) = edit {
+                    self.apply(ctx, edit);
+                }
+            }
+            AppAction::UnlinkSketchCurves => {
+                if let Some(edit) = crate::sketch_links::unlink(&mut self.state) {
+                    self.apply(ctx, edit);
+                }
+            }
             AppAction::SketchEscape => {
                 if let Some(s) = self.state.sketch.as_mut() {
                     if s.tool != crate::state::Tool::Select {

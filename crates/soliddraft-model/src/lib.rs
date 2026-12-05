@@ -44,6 +44,7 @@ pub mod params;
 pub mod pmi;
 pub mod rebuild;
 pub mod reference;
+mod sketch_links;
 mod thin;
 pub mod thread;
 mod tilted_start;
@@ -72,6 +73,7 @@ pub use reference::{
     Candidate, EdgeFingerprint, EdgePiece, EdgeRef, FaceFingerprint, FaceRef, Generator, NamedFace, NamingError,
     ReferenceSlot, RepairNeeded, RepairReason, VertexRef, face_refs,
 };
+pub use sketch_links::{LinkSource, project_curve};
 pub use value_expr::{Expression, FORMULA_FUNCTIONS, ValueTable, formula_error_code};
 
 /// The sketch types features are built from.

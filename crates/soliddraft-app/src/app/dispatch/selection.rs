@@ -12,6 +12,13 @@ impl SolidDraftApp {
         if self.state.pmi.open && matches!(sel, Some(Selection::Face(_))) {
             self.state.pmi.point = click_point.map(|at| [f64::from(at.x), f64::from(at.y), f64::from(at.z)]);
         }
+        // Convert entities and Silhouette edges take a pick of the part into the sketch.
+        if self.state.sketch.as_ref().is_some_and(|s| s.tool.picks_model()) {
+            if let Some(edit) = sel.and_then(|pick| crate::sketch_links::pick(&mut self.state, pick)) {
+                self.apply(ctx, edit);
+            }
+            return;
+        }
         // A plain selection shows the dimensions it always did; only a double-click
         // narrows them to one feature.
         self.state.viewport.dimensions_of = None;

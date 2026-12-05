@@ -40,6 +40,11 @@ pub enum AppAction {
     /// Starts a sketch on the selected plane or face, or asks for one.
     StartSketch,
     StartSketchOn(SketchPlane),
+    /// A new sketch on the selected flat face with the face's edges projected into it, or,
+    /// for another pick, a plane to choose and then Convert entities.
+    UseInSketch,
+    /// Makes the selected projected curves ordinary sketch geometry.
+    UnlinkSketchCurves,
     /// Asks for a plane or planar face for a new sketch, then starts the feature on it.
     NewSketchFor(ProfileFeature),
     /// Opens the sketch feature for editing.
@@ -649,6 +654,11 @@ pub enum Tool {
     Rotate,
     /// Uniformly resizes the selection about a base point.
     Scale,
+    /// Projects picked model edges, or a picked face's edges, onto the sketch. The
+    /// projections follow the part.
+    Convert,
+    /// Projects the outline of a picked curved face onto the sketch. It follows the part.
+    Silhouette,
 }
 
 impl Tool {
@@ -695,6 +705,8 @@ impl Tool {
             Tool::Copy => "Copy entities",
             Tool::Rotate => "Rotate entities",
             Tool::Scale => "Scale entities",
+            Tool::Convert => "Convert entities",
+            Tool::Silhouette => "Silhouette edges",
         }
     }
 
@@ -709,6 +721,12 @@ impl Tool {
             Self::ControlSpline => Some(soliddraft_sketch::SplineMode::Control),
             _ => None,
         }
+    }
+
+    /// Tools that pick edges and faces of the part in the viewport instead of sketch
+    /// geometry.
+    pub fn picks_model(self) -> bool {
+        matches!(self, Tool::Convert | Tool::Silhouette)
     }
 
     /// Tools that place points with the sketcher's inference, one click at a time.

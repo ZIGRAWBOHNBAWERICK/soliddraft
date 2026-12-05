@@ -399,6 +399,9 @@ impl ViewportState {
         let preview = preview.filter(|shown| visible.body || !is_provisional(shown));
         let preview_pickable = preview.as_ref().is_some_and(is_provisional);
         let sketching = sketch.is_some();
+        // Convert entities and Silhouette edges pick edges and faces of the part from
+        // inside a sketch.
+        let model_pick = sketch.as_ref().is_some_and(|s| s.tool.picks_model());
         let sketch_dimensions = sketch.as_ref().map(|s| s.show_dimensions);
         let menu_ready = self.context_menus && sketch.as_ref().is_none_or(|s| s.tool == crate::state::Tool::Select);
         let mut events = ViewportEvents::default();
@@ -453,8 +456,11 @@ impl ViewportState {
 
         // Hover pick from the last id-buffer readback. The readback lags one
         // frame, so keep repainting briefly while the pointer rests on the view.
-        let hover_pos =
-            if response.hovered() && !response.dragged() && !sketching { response.hover_pos() } else { None };
+        let hover_pos = if response.hovered() && !response.dragged() && (!sketching || model_pick) {
+            response.hover_pos()
+        } else {
+            None
+        };
         let pixel = |p: Pos2| [((p.x - rect.left()) * ppp).max(0.0) as u32, ((p.y - rect.top()) * ppp).max(0.0) as u32];
         let hover_px = hover_pos.map(pixel);
         // Keep requesting the clicked pixel even if the pointer leaves it while the GPU catches up.
@@ -486,7 +492,7 @@ impl ViewportState {
         // own edges would otherwise leave those edges unpickable.
         let on_edge =
             matches!(self.hover.and_then(|p| pick::selection(doc, p)), Some(Selection::Edge(_) | Selection::Vertex(_)));
-        if let Some(pos) = hover_pos.filter(|_| !on_edge) {
+        if let Some(pos) = hover_pos.filter(|_| !on_edge && !sketching) {
             self.hover_sketch = passive_sketches
                 .iter()
                 .rev()
@@ -498,7 +504,7 @@ impl ViewportState {
             self.hover_reference = None;
             self.hover_point = None;
         }
-        if response.clicked_by(egui::PointerButton::Primary) && !sketching {
+        if response.clicked_by(egui::PointerButton::Primary) && (!sketching || model_pick) {
             if let Some(id) = self.hover_sketch {
                 events.clicked_sketch = Some(id);
             } else {

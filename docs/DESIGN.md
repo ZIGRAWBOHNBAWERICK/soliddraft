@@ -69,9 +69,10 @@ groups of picks shows a table for each; the one with the accent edge takes the n
 click.
 
 Use the same bar and sheet pattern for Mate, drawing sheet properties, Repair and
-plane picking. Start sketch offers the three origin planes in the viewport and on
-the bar, and accepts a flat face. Choosing a sketch tool outside a sketch first
-asks for its plane and then arms that tool.
+plane picking. Start sketch with a flat face, an origin plane or a plane feature
+selected opens the sketch on it at once. With nothing usable selected, it offers the
+three origin planes in the viewport and on the bar, and accepts a flat face. Choosing
+a sketch tool outside a sketch first asks for its plane and then arms that tool.
 
 The tree and Values share one side area between the palette and viewport, with no
 tab row: the strip's tree and Values icons choose which one it shows. F9, the View
@@ -189,9 +190,21 @@ the options bar. It stays visible while a tool or dimension editor is active.
 
 Sketch geometry uses its own semantic tokens, independent of the amber interface:
 `UNDER_DEFINED` is blue `#1d4fe0`, `FULLY_DEFINED` is black `#0b0d11`, and conflicts
-are red. A dark scene places the sketch on `SKETCH_SHEET`, `#f1f3f7`, so black
-remains black on every scene. The sketch renderer consumes these geometry tokens rather than the frame's
-`theme::ink()` or `theme::accent()` colours.
+are red. The sheet under an open sketch never hides the part: on a light scene it is
+an amber tint, on a dark scene `SKETCH_SHEET`, `#f1f3f7`, at 30%, and on both it has
+a border, so the plane shows however the view turns. On a dark scene the curves get a
+light casing, so black remains black and readable. The sketch renderer consumes these
+geometry tokens rather than the frame's `theme::ink()` or `theme::accent()` colours.
+
+Convert entities and Silhouette edges, in the Modify group, project the part onto the
+open sketch, as SOLIDWORKS's tools of the same names do. Convert entities takes a
+picked edge, or every edge of a picked face; Silhouette edges takes the outline of a
+picked curved face, seen along the sketch's normal. The projections are ordinary
+profile geometry, held fixed and linked to their source by persistent name: every
+rebuild moves them to where the part is now. A projection whose source is gone keeps
+its last shape, turns `LOST_LINK`, `#9a6a16`, and the sketch status names it. Unlink
+from part keeps a projection as free geometry. Use in a sketch, on a flat face's
+right-click menu, opens a sketch on the face with its edges projected.
 
 Smart Dimension chooses the measurement from the picks and placement. A line
 placed above or below measures its horizontal extent; beside it, its vertical

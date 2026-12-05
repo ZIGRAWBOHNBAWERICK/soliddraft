@@ -201,9 +201,12 @@ pub fn run(
     rect: Rect,
     resp: &egui::Response,
     grid: Option<crate::viewport::grid::Spacing>,
-    light_sheet: bool,
+    dark_scene: bool,
     curve_halo: Option<Color32>,
 ) -> Vec<AppAction> {
+    // Without an opaque sheet, the open sketch's dark curves read on a dark scene
+    // through a light casing.
+    let curve_halo = if dark_scene { Some(Color32::from_white_alpha(210)) } else { curve_halo };
     let mut actions = Vec::new();
     let frame = Frame { plane: s.plane, camera, rect };
     let painter = ui.painter().with_clip_rect(rect);
@@ -392,7 +395,7 @@ pub fn run(
     s.dynamic_preview = dynamic_preview(s, snapped);
 
     // Drawing.
-    paint_plane(&painter, &frame, doc, &s.sketch, light_sheet);
+    paint_plane(&painter, &frame, doc, &s.sketch, dark_scene);
     paint_regions(&painter, &frame, s);
     paint_entities(&painter, &frame, s, curve_halo);
     paint_glyphs(&painter, s, &glyphs);
@@ -1251,7 +1254,9 @@ fn draw_click(
         | Tool::Move
         | Tool::Copy
         | Tool::Rotate
-        | Tool::Scale => {}
+        | Tool::Scale
+        | Tool::Convert
+        | Tool::Silhouette => {}
     }
 }
 
@@ -1428,6 +1433,8 @@ fn entity_color(s: &SketchSession, e: &Entity) -> Color32 {
     let in_conflict = s.sketch.constraints_of(e.id).any(|c| conflicting.contains(&c.id));
     if in_conflict {
         theme::edit_suite::DANGER
+    } else if s.sketch.link_of(e.id).is_some_and(|l| l.missing.is_some()) {
+        theme::edit_suite::LOST_LINK
     } else if e.construction {
         theme::edit_suite::CONSTRUCTION
     } else if s.sketch.free.contains(&e.id) {
@@ -1452,10 +1459,15 @@ pub fn sheet_centre(doc: &Document, sketch: &Sketch, plane: Plane) -> P2 {
     }
 }
 
+/// How much of the light sheet covers a dark scene behind an open sketch: enough to set
+/// the sketch apart, little enough that the part shows through.
+const SHEET_VEIL: f32 = 0.3;
+
 /// The sheet under an open sketch: centred on the part's middle seen on the plane, or
 /// on what the sketch draws, so a sketch on a face has its sheet on that face rather than
-/// round the world origin.
-fn paint_plane(painter: &egui::Painter, frame: &Frame<'_>, doc: &Document, sketch: &Sketch, light_sheet: bool) {
+/// round the world origin. It tints the plane and outlines it, so the plane shows
+/// however the view turns, and never hides the part behind it.
+fn paint_plane(painter: &egui::Painter, frame: &Frame<'_>, doc: &Document, sketch: &Sketch, dark_scene: bool) {
     let part = doc.bounds();
     let centre = sheet_centre(doc, sketch, frame.plane);
     let mut half = 100.0_f64;
@@ -1478,11 +1490,13 @@ fn paint_plane(painter: &egui::Painter, frame: &Frame<'_>, doc: &Document, sketc
     ];
     let pts: Vec<Pos2> = corners.iter().filter_map(|p| frame.screen(*p)).collect();
     if pts.len() == 4 {
-        painter.add(egui::Shape::convex_polygon(
-            pts.clone(),
-            if light_sheet { theme::edit_suite::SKETCH_SHEET } else { theme::accent_alpha(10) },
-            if light_sheet { Stroke::NONE } else { Stroke::new(1.0, theme::highlight().gamma_multiply(0.35)) },
-        ));
+        let (fill, border) = if dark_scene {
+            let sheet = theme::edit_suite::SKETCH_SHEET;
+            (sheet.gamma_multiply(SHEET_VEIL), sheet.gamma_multiply(0.6))
+        } else {
+            (theme::accent_alpha(10), theme::highlight().gamma_multiply(0.5))
+        };
+        painter.add(egui::Shape::convex_polygon(pts.clone(), fill, Stroke::new(1.0, border)));
     }
     // Axes of the sketch frame through the origin.
     let axis = |a: P2, b: P2, color: Color32| {
@@ -2690,6 +2704,13 @@ fn paint_status(ui: &mut egui::Ui, s: &mut SketchSession, rect: Rect) {
     } else {
         (status_color, status)
     };
+    // A curve projected from the part whose edge or face is gone keeps its last shape.
+    let lost = s.sketch.missing_links().count();
+    let (status_color, status) = if lost > 0 {
+        (theme::error(), format!("{status} · {lost} lost from the part"))
+    } else {
+        (status_color, status)
+    };
     let hint = match (s.tool, s.pending.len()) {
         (Tool::Text, _) => "Sketch text: edit the content and font, then click the baseline origin",
         (Tool::Select, _) => "Click to select, drag across empty space to box-select, double-click a dimension to edit",
@@ -2785,9 +2806,16 @@ fn paint_status(ui: &mut egui::Ui, s: &mut SketchSession, rect: Rect) {
         (Tool::Move | Tool::Copy, _) => "Displacement placed; Apply commits the preview",
         (Tool::Rotate, _) => "Rotate: click the centre, set the angle, then Apply",
         (Tool::Scale, _) => "Scale: click the base point, set the factor, then Apply",
+        (Tool::Convert, _) => "Convert entities: click a model edge, or a face for its edges; Esc: Select",
+        (Tool::Silhouette, _) => "Silhouette edges: click a curved face to project its outline; Esc: Select",
     };
     let message = s.message.as_ref().filter(|(_, at)| at.elapsed().as_secs_f32() < 4.0).map(|(m, _)| m.clone());
-    let line2 = message.unwrap_or_else(|| hint.to_owned());
+    let lost_note = s.sketch.missing_links().next().map(|link| {
+        let name = if link.label.is_empty() { "A projected curve" } else { link.label.as_str() };
+        let why = link.missing.as_deref().unwrap_or_default();
+        format!("{name}: {why}. Delete the curve, or unlink it to keep it")
+    });
+    let line2 = message.or(lost_note).unwrap_or_else(|| hint.to_owned());
     let g1 = painter.layout_no_wrap(status.clone(), theme::font_semibold(11.5), status_color);
     let g2 = painter.layout_no_wrap(line2, theme::font(11.0), theme::muted());
     let w = g1.size().x.max(g2.size().x) + 20.0;

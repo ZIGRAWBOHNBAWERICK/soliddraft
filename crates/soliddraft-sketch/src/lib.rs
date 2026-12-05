@@ -14,6 +14,7 @@
 mod dimension;
 pub mod ellipse;
 pub mod inference;
+mod links;
 pub mod profile;
 mod references;
 pub mod relations;
@@ -31,6 +32,7 @@ mod tests;
 mod tools_tests;
 
 pub use dimension::ReferenceDimension;
+pub use links::{ModelLink, ModelLinkKind};
 pub use profile::{ProfileError, Region, RegionLoop};
 pub use shapes::{Shape, SketchError};
 
@@ -920,6 +922,9 @@ pub struct Sketch {
     /// Retained polygon membership; absent in older sketches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub polygons: Vec<tools::Polygon>,
+    /// Entities that follow edges and outlines of the part; see [`ModelLink`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<ModelLink>,
     next_entity: EntityId,
     next_constraint: ConstraintId,
     /// Entities that still have a free degree of freedom after the last solve.
@@ -946,6 +951,7 @@ impl Sketch {
             patterns: Vec::new(),
             next_pattern: 1,
             polygons: Vec::new(),
+            links: Vec::new(),
             next_entity: 1,
             next_constraint: 1,
             free: Vec::new(),
@@ -1021,6 +1027,7 @@ impl Sketch {
         }
         self.entities.retain(|e| e.id != id);
         self.constraints.retain(|c| !c.entities().contains(&id));
+        self.unlink(id);
         self.reconcile_patterns();
     }
 

@@ -59,7 +59,7 @@ const fn q(target: Target, command: &'static str, label: &'static str) -> QuickC
 const FACE: Group = Group {
     target: Target::Face,
     label: "Face",
-    commands: &["sketch", "normal_to", "measure", "reference_plane", "select_loop", "appearance"],
+    commands: &["sketch", "convert_entities", "normal_to", "measure", "reference_plane", "select_loop", "appearance"],
 };
 const EDGE: Group = Group {
     target: Target::Edge,

@@ -113,7 +113,9 @@ pub(crate) fn suggested_fillet_radius(message: &str, requested: f64) -> Option<f
 }
 
 fn plain_message(message: &str) -> &str {
-    if message.trim_end().ends_with("is coming soon.") {
+    if message.contains(soliddraft_kernel_api::AFTER_APPROXIMATE_BODY) {
+        soliddraft_kernel_api::AFTER_APPROXIMATE_BODY
+    } else if message.trim_end().ends_with("is coming soon.") {
         // Unfinished work says only Coming soon, not which part of it is unfinished.
         "Coming soon"
     } else if message.contains("fillet.unsupported-end") {
@@ -573,6 +575,9 @@ mod tests {
         for unfinished in ["This sweep path is coming soon.", "Building on an imported body is coming soon."] {
             assert_eq!(for_user(unfinished), "Coming soon");
         }
+        // A feature after an approximate body says why, never Coming soon.
+        let after = format!("Fillet2: unsupported: {}", soliddraft_kernel_api::AFTER_APPROXIMATE_BODY);
+        assert_eq!(for_user(&after), soliddraft_kernel_api::AFTER_APPROXIMATE_BODY);
         let file = "cannot read /parts/measure.step: No such file or directory (os error 2)";
         assert_eq!(for_user(file), file);
     }

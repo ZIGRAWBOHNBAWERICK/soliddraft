@@ -59,6 +59,9 @@ pub(super) fn view_curves(k: &CatallaxKernel, body: BodyId, spec: &ViewSpec) -> 
     }
     if !spec.preview {
         check_exact_tolerance(spec)?;
+        if k.approximate(body)?.is_some() {
+            return Ok(approximate_line_work(mesh_hlr::view_curves(k, body, &approximate_spec(k, body, spec)?)?));
+        }
         return exact_view(drawing_solid(k, body, "view_curves")?.as_ref(), spec);
     }
     if k.topology(body)?.kind != BodyKind::Solid {
@@ -96,6 +99,83 @@ pub(super) fn view_curves(k: &CatallaxKernel, body: BodyId, spec: &ViewSpec) -> 
         unproved: view.unproved,
         ..ViewCurves::new(view.curves, &spec.frame().expect("mesh_hlr checked the frame"))
     })
+}
+
+/// The code a view of a body built within a stated tolerance carries: its line work
+/// comes from the body's sampled surfaces, so every curve of it is approximate.
+const APPROXIMATE_BODY: &str = "app.approximate-body";
+
+/// A body built within a stated tolerance is the model, so the hidden-line view of its
+/// fine mesh is its drawing's line work and not a screen preview of it: saved and
+/// exported like any other, with every curve marked approximate.
+pub(super) fn approximate_line_work(mut curves: ViewCurves) -> ViewCurves {
+    curves.unproved = false;
+    curves.catallax = true;
+    curves.approximate = vec![APPROXIMATE_BODY.into()];
+    curves
+}
+
+/// The view of a body built within a stated tolerance at the chord of a screen view of
+/// it: the body is only as exact as its tolerance, and a finer mesh costs far more to
+/// draw without making the line work any closer to the body.
+pub(super) fn approximate_spec(k: &CatallaxKernel, body: BodyId, spec: &ViewSpec) -> KernelResult<ViewSpec> {
+    let tolerance = PREVIEW_VIEW_CHORD_RATIO * k.topology(body)?.bbox.diagonal().max(1.0);
+    Ok(ViewSpec { tolerance, ..*spec })
+}
+
+/// An edge of a body built within a stated tolerance, for drawings: a line between its
+/// end vertices, a circle or an arc through its samples where the body says the edge is
+/// one, and its samples otherwise. Every one is approximate.
+pub(super) fn approximate_edge(
+    approximate: &crate::approximate::Approximate,
+    body: BodyId,
+    edge: EdgeId,
+) -> KernelResult<ViewCurve> {
+    let topology = approximate.topology()?;
+    let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
+    let points = approximate
+        .edges(&catallax_mesh::MeshOptions::default())?
+        .into_iter()
+        .find(|line| line.edge == edge)
+        .map(|line| line.points)
+        .filter(|points| points.len() >= 2)
+        .ok_or_else(|| missing("edge samples"))?;
+    let curve = match info.curve {
+        CurveKind::Line => Curve3::Line { a: points[0], b: points[points.len() - 1] },
+        CurveKind::Circle => circle_through(&points).unwrap_or(Curve3::Polyline { points }),
+        _ => Curve3::Polyline { points },
+    };
+    Ok(ViewCurve { approximate: true, ..ViewCurve::new(curve, CurveSource::Edge(edge), true) })
+}
+
+/// The circle or arc through an edge's samples: a full circle when they close, else the
+/// arc from the first sample through the middle one to the last.
+fn circle_through(points: &[Vec3]) -> Option<Curve3> {
+    let n = points.len();
+    let (first, last) = (points[0], points[n - 1]);
+    let span = points.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>();
+    let closed = first.distance(last) <= 1e-6 * span.max(1.0);
+    if n < 3 || (closed && n < 4) {
+        return None;
+    }
+    let [a, b, c] = if closed { [points[0], points[n / 3], points[2 * n / 3]] } else { [first, points[n / 2], last] };
+    // The circumcentre of a b c.
+    let (u, v) = (b - a, c - a);
+    let w = u.cross(v);
+    let w2 = w.dot(w);
+    if w2 <= f64::EPSILON * u.dot(u) * v.dot(v) {
+        return None;
+    }
+    let center = a + (w.cross(u) * v.dot(v) + v.cross(w) * u.dot(u)) * (0.5 / w2);
+    let radius = center.distance(a);
+    let normal = w.normalized()?;
+    if closed {
+        return Some(Curve3::Circle { center, normal, radius });
+    }
+    let x_axis = (a - center).normalized()?;
+    let y_axis = normal.cross(x_axis);
+    let end = (c - center).dot(y_axis).atan2((c - center).dot(x_axis)).to_degrees().rem_euclid(360.0);
+    Some(Curve3::Arc { center, normal, x_axis, radius, start_deg: 0.0, end_deg: if end > 0.0 { end } else { 360.0 } })
 }
 
 pub(super) fn drawing_solid(k: &CatallaxKernel, body: BodyId, query: &str) -> KernelResult<std::sync::Arc<Solid>> {

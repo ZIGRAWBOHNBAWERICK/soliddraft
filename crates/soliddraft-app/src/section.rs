@@ -362,29 +362,37 @@ fn cut_mesh(
         }
         let centre = bbox.center();
         let tool_plane = Plane { origin: centre - normal * (centre.dot(normal) - at), normal, x_dir: plane.x_dir };
-        let profile = Profile::rectangle(tool_plane, Point2::new(0.0, 0.0), 2.0 * size + 2.0, 2.0 * size + 2.0);
-        let sketch = kernel.create_body_from_profile(&OpTag::new("viewport_section_profile"), &profile)?;
-        let tool = kernel.extrude(
-            &OpTag::new("viewport_section_tool"),
-            sketch.body,
-            &Extrude { distance: far - at + size + 1.0, direction: None },
-        );
-        let _ = kernel.release(sketch.body);
-        let tool = tool?;
-        let cut = kernel.boolean(&OpTag::new("viewport_section"), BooleanOp::Subtract, body, tool.body);
-        let _ = kernel.release(tool.body);
-        let cut = match cut {
-            // A conservative box can miss the boundary case; an empty cut is a valid view.
-            Err(soliddraft_kernel_api::KernelError::Unsupported(reason))
-                if reason == "this would leave nothing of the part" =>
-            {
-                return Ok(Arc::new(DisplayMesh::default()));
-            }
-            result => result?,
+        let exact = || -> Result<Arc<DisplayMesh>, soliddraft_kernel_api::KernelError> {
+            let profile = Profile::rectangle(tool_plane, Point2::new(0.0, 0.0), 2.0 * size + 2.0, 2.0 * size + 2.0);
+            let sketch = kernel.create_body_from_profile(&OpTag::new("viewport_section_profile"), &profile)?;
+            let tool = kernel.extrude(
+                &OpTag::new("viewport_section_tool"),
+                sketch.body,
+                &Extrude { distance: far - at + size + 1.0, direction: None },
+            );
+            let _ = kernel.release(sketch.body);
+            let tool = tool?;
+            let cut = kernel.boolean(&OpTag::new("viewport_section"), BooleanOp::Subtract, body, tool.body);
+            let _ = kernel.release(tool.body);
+            let cut = match cut {
+                // A conservative box can miss the boundary case; an empty cut is a valid view.
+                Err(soliddraft_kernel_api::KernelError::Unsupported(reason))
+                    if reason == "this would leave nothing of the part" =>
+                {
+                    return Ok(Arc::new(DisplayMesh::default()));
+                }
+                result => result?,
+            };
+            let mesh = preview_mesh(kernel, cut.body, params);
+            let _ = kernel.release(cut.body);
+            mesh.map_err(soliddraft_kernel_api::KernelError::InvalidInput)
         };
-        let mesh = preview_mesh(kernel, cut.body, params);
-        let _ = kernel.release(cut.body);
-        mesh.map_err(soliddraft_kernel_api::KernelError::InvalidInput)
+        // A body the kernel has no exact cut for, such as one built within a stated
+        // tolerance, is cut on the mesh it is displayed with.
+        exact().or_else(|error| {
+            log::info!("Section view: cutting the display mesh instead: {error}");
+            mesh_cut(kernel, body, tool_plane.origin, normal, size, params)
+        })
     };
     build()
         .map(|mut mesh| {
@@ -405,6 +413,37 @@ fn cut_mesh(
             log::warn!("Section view: {error}");
             "Could not cut this part on that plane. Try another plane or offset.".into()
         })
+}
+
+/// `body`'s display mesh with the side `normal` points to cut away and the cut capped,
+/// and its edges clipped to the plane.
+fn mesh_cut(
+    kernel: &dyn Kernel,
+    body: BodyId,
+    origin: Vec3,
+    normal: Vec3,
+    size: f64,
+    params: &soliddraft_kernel_api::TessellationParams,
+) -> Result<Arc<DisplayMesh>, soliddraft_kernel_api::KernelError> {
+    use soliddraft_kernel_api::drawing::section;
+    let mesh = kernel.rendering(body, params)?;
+    let cut = section::cut_and_cap(&mesh, origin, normal, size)?;
+    let topology = kernel.topology(body)?;
+    let mut display = crate::document::section_display_mesh(&cut, &topology);
+    let at = origin.dot(normal);
+    let past = |p: Vec3| p.dot(normal) - at;
+    let edges = kernel.rendering_edges(body, params).unwrap_or_else(|error| {
+        log::warn!("Section view: edges of body {body:?}: {error}");
+        Vec::new()
+    });
+    let point = |p: Vec3| glam::Vec3::new(p.x as f32, p.y as f32, p.z as f32);
+    for edge in &edges {
+        for run in section::clip_polyline(&edge.points, &past, 1e-6 * size) {
+            let segments = run.windows(2).flat_map(|w| [point(w[0]), point(w[1])]).collect();
+            display.edges.push(crate::document::DisplayEdge { pick: 0, segments });
+        }
+    }
+    Ok(Arc::new(display))
 }
 
 #[cfg(test)]
@@ -545,6 +584,38 @@ mod tests {
         assert!((volume(&mesh) - 22_000.0).abs() < 0.1);
         kernel.release(part.body).unwrap();
         kernel.release(sketch.body).unwrap();
+    }
+
+    #[test]
+    fn a_body_built_within_a_tolerance_is_cut_on_its_mesh_and_capped() {
+        let kernel = soliddraft_kernel_catallax::CatallaxKernel::with_numerical_stand_in(&[
+            soliddraft_kernel_api::OpKind::Extrude,
+        ]);
+        let mut profile = Profile::rectangle(Plane::XY, Point2::new(0.0, 0.0), 60.0, 40.0);
+        profile.holes.push(Profile::rectangle(Plane::XY, Point2::new(0.0, 0.0), 20.0, 10.0).outer);
+        let sketch = kernel.create_body_from_profile(&OpTag::new("hollow_profile"), &profile).unwrap();
+        let part = kernel
+            .extrude(&OpTag::new("hollow_part"), sketch.body, &Extrude { distance: 20.0, direction: None })
+            .unwrap();
+        assert!(matches!(
+            kernel.body_accuracy(part.body).unwrap(),
+            soliddraft_kernel_api::BodyAccuracy::Approximate { .. }
+        ));
+        let plane = Plane::XY.with_origin(Vec3::new(0.0, 0.0, 10.0));
+        let mesh = cut_mesh(&kernel, part.body, plane, false, &Default::default()).unwrap();
+        let cap: Vec<usize> = (0..mesh.triangle_count())
+            .filter(|t| mesh.face_features[mesh.indices[3 * t] as usize] == crate::document::PREVIEW_MADE)
+            .collect();
+        let cap_area: f64 = cap
+            .iter()
+            .map(|t| {
+                let p = [0, 1, 2].map(|k| mesh.positions[mesh.indices[3 * t + k] as usize]);
+                f64::from((p[1] - p[0]).cross(p[2] - p[0]).length()) / 2.0
+            })
+            .sum();
+        assert!((cap_area - 2200.0).abs() < 0.1, "the cap excludes the 200 mm² opening: {cap_area}");
+        assert!((volume(&mesh) - 22_000.0).abs() < 0.1);
+        assert!(!mesh.edges.is_empty(), "the edges are clipped to the plane, not dropped");
     }
 
     #[test]

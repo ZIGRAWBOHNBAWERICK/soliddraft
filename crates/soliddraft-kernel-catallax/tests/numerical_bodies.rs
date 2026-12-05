@@ -110,12 +110,12 @@ fn a_numerical_body_writes_its_own_approximate_step_file() {
 }
 
 #[test]
-fn work_on_a_numerical_body_that_needs_exact_geometry_says_it_is_coming() {
+fn a_feature_after_a_numerical_body_says_why_it_is_refused() {
     let k = CatallaxKernel::with_numerical_stand_in(&[OpKind::Extrude]);
     let body = numerical_block(&k).body;
     let edge = k.topology(body).unwrap().edges[0].id;
     let error = k.fillet(&OpTag::new("round"), body, &[edge], 1.0).unwrap_err().to_string();
-    assert!(error.contains("coming soon"), "{error}");
+    assert!(error.contains(AFTER_APPROXIMATE_BODY), "{error}");
     let error = k.face_carriers(body).unwrap_err().to_string();
     assert!(error.contains("coming soon"), "{error}");
     // The body is unchanged by the refusal and frees like any other.
@@ -144,7 +144,7 @@ fn a_hole_never_turns_an_approximate_body_into_an_exact_one() {
         head: None,
     };
     let error = k.hole(&OpTag::new("drilled"), body, &hole).unwrap_err().to_string();
-    assert!(error.ends_with("is coming soon."), "{error}");
+    assert!(error.contains(AFTER_APPROXIMATE_BODY), "{error}");
     assert!(matches!(k.body_accuracy(body).unwrap(), BodyAccuracy::Approximate { .. }));
 }
 
@@ -170,7 +170,7 @@ fn an_approximate_pattern_source_is_never_replayed_as_exact() {
     assert!(matches!(k.body_accuracy(boss).unwrap(), BodyAccuracy::Approximate { .. }));
     let layout = PatternLayout::Linear { step: Vec3::new(6.0, 0.0, 0.0), count: 3 };
     let error = k.pattern_feature(&OpTag::new("row"), stock, boss, Some(stock), &layout).unwrap_err().to_string();
-    assert!(error.ends_with("is coming soon."), "{error}");
+    assert!(error.contains(AFTER_APPROXIMATE_BODY), "{error}");
     // The exact base is untouched and still takes exact work.
     assert!((k.mass_properties(stock).unwrap().volume - 600.0).abs() < 1e-6);
     // A body relation reads both operands' recipes, so it refuses an approximate one too.
@@ -180,20 +180,43 @@ fn an_approximate_pattern_source_is_never_replayed_as_exact() {
 }
 
 #[test]
-fn numerical_bodies_can_preview_but_cannot_export_drawing_curves() {
-    use soliddraft_kernel_api::drawing::{SectionSpec, StandardView, ViewSpec};
-
+fn a_numerical_body_is_drawn_and_sectioned_as_its_own_line_work() {
     let k = CatallaxKernel::with_numerical_stand_in(&[OpKind::Extrude]);
-    let body = numerical_block(&k).body;
-    let view = ViewSpec::standard(StandardView::Front);
-    let preview = k.view_curves(body, &ViewSpec { preview: true, ..view }).unwrap();
+    let circle = Profile::circle(Plane::XY, [0.0, 0.0].into(), 5.0);
+    let profile = k.create_body_from_profile(&OpTag::new("profile"), &circle).unwrap().body;
+    let peg = k.extrude(&OpTag::new("peg"), profile, &Extrude { distance: 6.0, direction: None }).unwrap().body;
+    assert!(matches!(k.body_accuracy(peg).unwrap(), BodyAccuracy::Approximate { .. }));
+
+    // A drawing's own view, not a screen preview of one: saved and exported, every curve
+    // approximate.
+    let spec = drawing::ViewSpec::standard(drawing::StandardView::Front);
+    let preview = k.view_curves(peg, &drawing::ViewSpec { preview: true, ..spec }).unwrap();
     assert!(preview.unproved && !preview.curves.is_empty());
-    for result in [
-        k.view_curves(body, &view),
-        k.section_view(body, &SectionSpec { view, origin: Vec3::ZERO, along: None }).map(|s| s.curves),
-    ] {
-        assert!(
-            matches!(result, Err(KernelError::QueryFailed { message, .. }) if message.starts_with("app.view-solid:"))
-        );
+    let view = k.view_curves(peg, &spec).unwrap();
+    assert!(!view.unproved && view.catallax && !view.approximate.is_empty(), "{view:?}");
+    assert!(view.curves.iter().any(|curve| curve.visible));
+
+    // A section through the axis is cut from the mesh and hatches the 10 by 6 mm cut.
+    let cut = drawing::section::SectionSpec { view: spec, origin: Vec3::new(0.0, 0.0, 3.0), along: None };
+    let section = k.section_view(peg, &cut).unwrap();
+    assert!(!section.curves.unproved && section.curves.catallax);
+    let area: f64 = section.region_areas(&spec.frame().unwrap()).iter().sum();
+    assert!((area - 60.0).abs() < 0.1, "{area}");
+
+    // Edges keep their kind for dimensions: the rims are circles of the peg's radius.
+    let topology = k.topology(peg).unwrap();
+    let mut circles = 0;
+    for edge in &topology.edges {
+        let drawn = k.edge_drawing(peg, edge.id).unwrap();
+        assert!(drawn.approximate);
+        match (edge.curve, drawn.curve) {
+            (CurveKind::Circle, drawing::Curve3::Circle { radius, normal, .. }) => {
+                assert!((radius - 5.0).abs() < 1e-3 && normal.z.abs() > 1.0 - 1e-6, "{radius} {normal:?}");
+                circles += 1;
+            }
+            (CurveKind::Line, drawing::Curve3::Line { .. }) => {}
+            other => panic!("edge {:?} drawn as {other:?}", edge.id),
+        }
     }
+    assert_eq!(circles, 2);
 }

@@ -1,5 +1,5 @@
 //! The D1 Clear Bench single side area: stacks any combination of toggled panes
-//! (`Tree`, `History`, `Values`, `Props`) vertically top-to-bottom with draggable
+//! (`Tree`, `History`, `Values`, `Props`, `Pmi`) vertically top-to-bottom with draggable
 //! splitters and a close `×` per pane. Turning all panes off clears the column completely.
 //!
 //! Layout choices persist in `settings.json` while remaining backwards-compatible with
@@ -73,10 +73,13 @@ pub enum Pane {
     Values,
     /// Selection & feature properties (mount point for feature panel lane).
     Props,
+    /// The part's manufacturing information: its items, the form that adds one, its
+    /// notes and its saved views.
+    Pmi,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 4] = [Pane::Tree, Pane::History, Pane::Values, Pane::Props];
+    pub const ALL: [Pane; 5] = [Pane::Tree, Pane::History, Pane::Values, Pane::Props, Pane::Pmi];
 
     pub fn index(self) -> usize {
         match self {
@@ -84,6 +87,7 @@ impl Pane {
             Pane::History => 1,
             Pane::Values => 2,
             Pane::Props => 3,
+            Pane::Pmi => 4,
         }
     }
 }
@@ -96,17 +100,18 @@ pub struct SidePanes {
     pub history: bool,
     pub values: bool,
     pub props: bool,
+    pub pmi: bool,
 }
 
 impl Default for SidePanes {
     /// D1 Clear Bench default: Browser (`Tree`) + `History` stacked cleanly.
     fn default() -> Self {
-        Self { tree: true, history: true, values: false, props: false }
+        Self { tree: true, history: true, values: false, props: false, pmi: false }
     }
 }
 
 impl SidePanes {
-    pub const NONE: Self = Self { tree: false, history: false, values: false, props: false };
+    pub const NONE: Self = Self { tree: false, history: false, values: false, props: false, pmi: false };
 
     pub fn is_open(self, pane: Pane) -> bool {
         match pane {
@@ -114,6 +119,7 @@ impl SidePanes {
             Pane::History => self.history,
             Pane::Values => self.values,
             Pane::Props => self.props,
+            Pane::Pmi => self.pmi,
         }
     }
 
@@ -123,6 +129,7 @@ impl SidePanes {
             Pane::History => self.history = open,
             Pane::Values => self.values = open,
             Pane::Props => self.props = open,
+            Pane::Pmi => self.pmi = open,
         }
     }
 
@@ -132,7 +139,7 @@ impl SidePanes {
     }
 
     pub fn any_open(self) -> bool {
-        self.tree || self.history || self.values || self.props
+        self.tree || self.history || self.values || self.props || self.pmi
     }
 
     pub fn clear(&mut self) {
@@ -142,6 +149,20 @@ impl SidePanes {
     pub fn active_list(self) -> Vec<Pane> {
         Pane::ALL.into_iter().filter(|p| self.is_open(*p)).collect()
     }
+}
+
+/// The panes' relative heights in a fresh layout.
+const DEFAULT_WEIGHTS: [f32; 5] = [0.56, 0.44, 0.44, 0.44, 0.56];
+
+/// Reads the panes' weights from a file that may list fewer panes, or more, than there
+/// are now.
+fn split_weights<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<[f32; 5], D::Error> {
+    let listed = Vec::<f32>::deserialize(deserializer)?;
+    let mut weights = DEFAULT_WEIGHTS;
+    for (weight, listed) in weights.iter_mut().zip(listed) {
+        *weight = listed;
+    }
+    Ok(weights)
 }
 
 /// The widest a side area gets, whatever the window size.
@@ -168,8 +189,11 @@ pub struct Layout {
     pub pane: Pane,
     /// Which panes are currently stacked open in the single side column.
     pub panes: SidePanes,
-    /// Relative vertical weights for `[Tree, History, Values, Props]` when stacked.
-    pub split_weights: [f32; 4],
+    /// Relative vertical weights for `[Tree, History, Values, Props, Pmi]` when stacked.
+    /// A file saved before a pane was added lists fewer; the missing ones take the
+    /// default.
+    #[serde(deserialize_with = "split_weights")]
+    pub split_weights: [f32; 5],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -194,7 +218,7 @@ impl Default for Layout {
             suite: SuitePanes::default(),
             pane: Pane::default(),
             panes: SidePanes::default(),
-            split_weights: [0.56, 0.44, 0.44, 0.44],
+            split_weights: DEFAULT_WEIGHTS,
         }
     }
 }
@@ -307,6 +331,17 @@ mod tests {
         assert_eq!(layout_in(&file).tree.width, MAX_WIDTH);
         let nan = Layout { tree: SidePanel { shown: true, width: f32::NAN }, ..Layout::default() }.clamped();
         assert_eq!(nan.tree.width, Side::Tree.default_width());
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn a_file_from_before_the_manufacturing_pane_keeps_its_weights() {
+        let file = temp_file("four-weights.json");
+        std::fs::write(&file, r#"{"layout":{"panes":{"tree":true,"props":true},"split_weights":[0.7,0.3,0.5,0.9]}}"#)
+            .unwrap();
+        let back = layout_in(&file);
+        assert_eq!(back.split_weights, [0.7, 0.3, 0.5, 0.9, DEFAULT_WEIGHTS[4]]);
+        assert!(back.panes.tree && back.panes.props && !back.panes.pmi, "the panes the file named stay open");
         let _ = std::fs::remove_file(file);
     }
 

@@ -109,10 +109,8 @@ fn a_person_stacks_two_of_the_bracket_s_dimensions() {
         settle(app);
 
         // The section lists each size on one feature and each distance, and no other item.
-        let boxed = app.get_by_label("Stack dimensions").rect();
-        ribbon::click_at(app, boxed.left_center() + vec2(9.0, 0.0));
-        app.run_steps(6);
-        assert!(app.state().state.pmi.stacking, "the section is open");
+        ribbon::pmi_sections(app, &[]);
+        click_named(app, "Unfold Stack");
         assert!(says(app, "Pick the dimensions to add and to subtract."));
         for name in ["Bore diameter", "Boss diameter", "Boss height", "Slot height"] {
             assert!(app.query_by_label(&format!("Add {name}")).is_some(), "{name} can be stacked");
@@ -168,6 +166,7 @@ fn the_stack_and_the_selected_face_follow_an_edit_built_in_the_background() {
     ribbon::switch_workspace(&mut app, "inspect");
     ribbon::run_command(&mut app, "manufacturing_information");
     settle(&mut app);
+    ribbon::pmi_sections(&mut app, &["Stack"]);
 
     let f = bracket::faces(&app.state().state, 30.0);
     tool(
@@ -177,9 +176,6 @@ fn the_stack_and_the_selected_face_follow_an_edit_built_in_the_background() {
                "tolerance": "\u{b1}0.1", "design_size": "15", "replaces": "Boss height"}),
     );
     settle(&mut app);
-    let boxed = app.get_by_label("Stack dimensions").rect();
-    ribbon::click_at(&mut app, boxed.left_center() + vec2(9.0, 0.0));
-    app.run_steps(6);
     click_named(&mut app, "Add Slot height");
     click_named(&mut app, "Subtract Boss height");
     assert!(says(&app, "Total: 3 (2.8 to 3.2) mm"), "{:?}", texts(&app));

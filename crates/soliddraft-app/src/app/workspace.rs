@@ -914,8 +914,11 @@ impl SolidDraftApp {
             crate::tool_palette::panel(root, &mut self.state);
             // Bottom bar (Zoo model: chips, ai, command line, physical analysis, filter, units, status).
             crate::command_line::panel(root, &mut self.state, &status);
-            // Slim left toggle rail (Tree, History, Values, Props + Clear).
+            // Slim left toggle rail (Tree, History, Values, Props, PMI + Clear).
             crate::left_bar::panel(root, &mut self.state);
+            // The manufacturing form takes the viewport's face picks while its pane shows.
+            self.state.pmi.open = crate::pmi::panel::pane_open(&self.state);
+            crate::pmi::panel::follow_selection(&mut self.state);
             let window_width = root.available_width();
             if self.state.tree_shown()
                 || crate::feature_panel::active(&self.state)

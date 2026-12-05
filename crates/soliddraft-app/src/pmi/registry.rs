@@ -268,16 +268,17 @@ fn package_params() -> Vec<(&'static str, Value)> {
 pub(crate) fn commands() -> Vec<CommandSpec> {
     let row = |id, label, doc| CommandSpec::new(id, label, Icon::Tolerance, doc);
     vec![
+        // The pane has its place on the side rail, below Props, whose button shows and hides
+        // it; the command shows it from the command line, the palette and a shortcut.
         row(
             "manufacturing_information",
             "Manufacturing information",
             "Put datums, dimensions, tolerances and finishes on the part's faces",
         )
-        .on(RibbonTab::Inspect, "Annotate", Size::Large)
-        .shown(|s| !s.in_sketch())
-        .run(|_| AppAction::ToggleManufacturingInformation)
-        .lit(|s| s.pmi.open)
-        .app_only("It opens the Manufacturing information panel; the pmi tools change the same items without it"),
+        .shown(|s| !s.in_sketch() && !s.assembly.is_active() && !s.drawing.is_active())
+        .run(|_| AppAction::ShowManufacturingInformation)
+        .lit(|s| s.pane_shown(crate::panels::Pane::Pmi))
+        .app_only("It shows the Manufacturing information pane; the pmi tools change the same items without it"),
         CommandSpec::new(
             "manufacturing_package",
             "Drawing and files",

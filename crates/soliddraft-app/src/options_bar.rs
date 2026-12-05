@@ -17,7 +17,6 @@ pub fn is_shown(state: &AppState) -> bool {
         || state.in_sketch()
         || state.doc.selection.is_some()
         || state.measure.open
-        || state.pmi.open
         || state.assembly.is_active()
         || state.drawing.is_active()
         || state.drawing.new.is_some()
@@ -56,8 +55,6 @@ pub fn shown_rect(ctx: &egui::Context) -> Option<egui::Rect> {
 }
 
 pub fn panel(root: &mut egui::Ui, state: &mut AppState) {
-    // A face picked while the details sheet is closed is still a pick.
-    crate::pmi::panel::follow_selection(state);
     state.viewport.top_inset = 0.0;
     if !is_shown(state) {
         state.form_bar.reset();
@@ -156,9 +153,6 @@ fn active_tool(state: &AppState) -> (Icon, String, String) {
     }
     if state.measure.open {
         return (Icon::Measure, "Measure".into(), "Pick edges or faces to measure".into());
-    }
-    if state.pmi.open {
-        return (Icon::Tolerance, "Manufacturing information".into(), state.pmi.kind.prompt().into());
     }
     (Icon::Glyph("cursor"), "Select".into(), "".into())
 }
@@ -270,7 +264,7 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
         response.on_hover_text(&label);
 
         let mut details_at = None;
-        let details = state.doc.selection.is_some() || state.measure.open || state.pmi.open;
+        let details = state.doc.selection.is_some() || state.measure.open;
         if details && !crate::feature_panel::active(state) {
             let response = ui.button("Details");
             sheet_anchor = response.rect;
@@ -294,7 +288,7 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if state.in_sketch() || state.editor.is_some() || state.measure.open || state.pmi.open {
+                    if state.in_sketch() || state.editor.is_some() || state.measure.open {
                         ui.label(egui::RichText::new(prompt).color(theme::muted()));
                     } else if let Some(selection) = state.doc.selection {
                         selection_options(ui, state, selection);

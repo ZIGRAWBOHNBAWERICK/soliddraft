@@ -94,7 +94,7 @@ impl SolidDraftApp {
             | AppAction::ToggleSection
             | AppAction::MeasureEntity
             | AppAction::Editor(EditorAction::ApplySuggestedFilletRadius(_))
-            | AppAction::ToggleManufacturingInformation => true,
+            | AppAction::ShowManufacturingInformation => true,
             AppAction::StartSketchOn(SketchPlane::Face { .. }) => true,
             AppAction::Command(command) => !self.state.doc.edits_scalar(command),
             _ => false,
@@ -565,10 +565,9 @@ impl SolidDraftApp {
             AppAction::Dimension(action) => self.state.dimension(action),
             AppAction::Select(sel) => self.select(ctx, sel),
             AppAction::MeasureEntity => self.state.measure.open = !self.state.measure.open,
-            AppAction::ToggleManufacturingInformation => {
-                self.state.pmi.open = !self.state.pmi.open;
-                // The panel lives in the details sheet, so opening it shows the sheet.
-                self.state.options_details = self.state.pmi.open;
+            AppAction::ShowManufacturingInformation => {
+                self.state.show_pane(crate::panels::Pane::Pmi);
+                self.state.pmi.open = crate::pmi::panel::pane_open(&self.state);
             }
             AppAction::ManufacturingPackage => {
                 let name = format!("{}.step", self.state.doc.name);

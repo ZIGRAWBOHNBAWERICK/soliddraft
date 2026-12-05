@@ -1,9 +1,11 @@
 //! The P1 bracket's fourteen items of manufacturing information put on the part by hand
-//! in the real app: the Manufacturing information panel is opened from the Inspect tab,
-//! every face is picked in the viewport and every value is typed. The panel then lists
-//! each item as a drawing writes it, with the distances that locate the bore and the
-//! holes, and the part writes all fourteen into its STEP file. Frames land under
-//! `target/ribbon-acceptance/ux-pmi-panel/`.
+//! in the real app. The Manufacturing information pane opens from its button on the side
+//! rail, below Props, and stands in the side column beside the viewport; the Inspect
+//! ribbon has no entry for it. Every face is picked in the viewport and every value is
+//! picked from a list: nothing is typed but the material note, and every item takes its
+//! name from its kind. The part then lists each item as a drawing writes it, with the
+//! distances that locate the bore and the holes, and writes all fourteen into its STEP
+//! file. Frames land under `target/ribbon-acceptance/ux-pmi-panel/`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -291,26 +293,55 @@ fn find(app: &mut App, target: &Target) -> Pos2 {
     panic!("no view shows a point of {wanted:?}; the clicks selected {seen:?}");
 }
 
+/// The remove buttons of the pane's pick tables: one for each picked face.
+fn picked(app: &App) -> usize {
+    app.query_all(egui_kittest::kittest::By::new().predicate(|n| n.label().is_some_and(|l| l.starts_with("Remove "))))
+        .count()
+}
+
 /// Picks the target's face in the viewport, as a person does.
 fn pick(app: &mut App, target: &Target) {
-    // The face is found with the panel closed, so a miss on the way picks nothing.
-    let open = app.state().state.pmi.open;
-    if open {
-        ribbon::run_command(app, "manufacturing_information");
-    }
+    let before = picked(app);
+    // The face is found with the pane closed, so a miss on the way picks nothing. The
+    // rail's button hides the pane and shows it again.
+    ribbon::click_button(app, "Manufacturing information", ribbon::left_bar(app));
+    app.run_steps(4);
+    assert!(!app.state().state.pmi.open);
     let at = find(app, target);
     app.state_mut().state.push(AppAction::Select(None));
     app.run_steps(4);
-    if open {
-        ribbon::run_command(app, "manufacturing_information");
-    }
+    ribbon::click_button(app, "Manufacturing information", ribbon::left_bar(app));
+    app.run_steps(4);
     ribbon::pick_at(app, at);
     app.run_steps(4);
-    assert_eq!(app.state().state.pmi.picks.last(), Some(&target.face), "the face is picked");
+    assert_eq!(app.state().state.doc.selection, Some(Selection::Face(target.face)));
+    assert_eq!(picked(app), before + 1, "the face joins the table taking picks");
 }
 
 fn press(app: &mut App, label: &str) {
     ribbon::click_button(app, label, ribbon::window(app));
+    app.run_steps(4);
+}
+
+/// Ticks the box named `label`.
+fn tick(app: &mut App, label: &str) {
+    let rect = app.get_by_label(label).rect();
+    ribbon::click_at(app, rect.left_center() + egui::vec2(9.0, 0.0));
+    app.run_steps(4);
+}
+
+/// Picks `entry` from the pane's list named `list`.
+fn choose(app: &mut App, list: &str, entry: &str) {
+    let combo = app.get_by_label(list).rect();
+    ribbon::click_at(app, combo.center());
+    app.run_steps(6);
+    // The list's entries are drawn last, over the pane. One far down a long list is
+    // scrolled to first.
+    let last = || egui_kittest::kittest::By::new().role(egui::accesskit::Role::Button).label(entry);
+    app.query_all(last()).last().unwrap_or_else(|| panic!("{list} offers {entry}")).scroll_to_me();
+    app.run_steps(24);
+    let at = app.query_all(last()).last().unwrap().rect();
+    ribbon::click_at(app, at.center());
     app.run_steps(4);
 }
 
@@ -319,7 +350,7 @@ fn add(app: &mut App) {
     press(app, "Add");
     let state = &app.state().state;
     assert_eq!(state.doc.model().pmi().items.len(), before + 1, "the item is added");
-    assert!(state.pmi.picks.is_empty(), "the form is empty again");
+    assert_eq!(picked(app), 0, "the form is empty again");
 }
 
 fn callouts(app: &App) -> Vec<(String, String)> {
@@ -342,9 +373,23 @@ fn a_person_puts_the_bracket_s_fourteen_items_on_its_faces() {
     let mut app = ribbon::app(bracket());
     case.run(&mut app, |app| {
         settle(app);
+        // The pane's button is on the side rail, below Props, and the Inspect ribbon has
+        // no entry for it.
         ribbon::switch_workspace(app, "inspect");
-        ribbon::run_command(app, "manufacturing_information");
-        assert!(app.state().state.pmi.open);
+        let rail = ribbon::left_bar(app);
+        let button = ribbon::control(app, "Manufacturing information", rail).rect;
+        let props = ribbon::control(app, "Props", rail).rect;
+        assert!(button.top() >= props.bottom() - 1.0, "below Props: {button:?} under {props:?}");
+        assert_eq!(app.query_all_by_label("Manufacturing information").count(), 1, "the rail's button only");
+        ribbon::click_at(app, button.center());
+        app.run_steps(8);
+        assert!(app.state().state.pmi.open, "the button shows the pane");
+        assert!(app.state().state.pane_shown(soliddraft_app::panels::Pane::Tree), "beside the panes already open");
+        // The pane stands in the side column: the viewport begins where it ends.
+        let kind = app.get_by_label("Kind").rect();
+        assert!(kind.right() <= app.state().state.viewport.rect.left(), "the form is beside the viewport, not over it");
+        case.frame(app, "00-pane-on-the-rail");
+        ribbon::pmi_sections(app, &["Add item"]);
 
         let a = plane(app, [None, None, Some(0.0)], &[[20.0, 20.0, 0.0], [42.0, 8.0, 0.0]]);
         let b = plane(app, [None, Some(0.0), None], &[[10.0, 0.0, 15.0], [50.0, 0.0, 26.0], [8.0, 0.0, 2.0]]);
@@ -387,80 +432,79 @@ fn a_person_puts_the_bracket_s_fourteen_items_on_its_faces() {
         };
         let slot_ends = [end(app, true), end(app, false)];
 
-        // Datums A, B and C. The letter is the next free one.
+        // Datums A, B and C. The letter is the next free one; the kind is Datum until one
+        // is chosen.
         for datum in [&a, &b, &c] {
             pick(app, datum);
             add(app);
         }
         case.frame(app, "01-datums");
 
-        // The bore: its diameter with a fit, its finish and its position.
-        press(app, "Diameter");
+        // The bore: its diameter with a fit, its finish and its position. A round face
+        // picked first makes the form a diameter.
         pick(app, &bore);
-        ribbon::type_field(app, "Tolerance", "H7");
-        ribbon::type_field(app, "Item name", "Bore diameter");
+        assert_eq!(
+            app.state().state.pmi.kind,
+            soliddraft_app::pmi::panel::Kind::Diameter,
+            "a round face asks for its size"
+        );
+        choose(app, "Tolerance", "H7");
         add(app);
-        press(app, "Surface finish");
+        choose(app, "Kind", "Surface finish");
         pick(app, &bore);
-        ribbon::type_field(app, "Roughness", "Ra 1.6");
-        ribbon::type_field(app, "Item name", "Bore finish");
+        choose(app, "Roughness", "Ra 1.6");
         add(app);
-        press(app, "Geometric tolerance");
+        choose(app, "Kind", "Geometric tolerance");
         pick(app, &bore);
-        ribbon::type_field(app, "Tolerance value", "0.05");
-        app.get_by_label("Cylindrical zone (\u{d8})").click();
-        app.run_steps(3);
-        ribbon::type_field(app, "Datums", "A B C");
-        ribbon::type_field(app, "Item name", "Bore position");
+        choose(app, "Characteristic", "Position");
+        choose(app, "Value", "0.05");
+        tick(app, "\u{d8} zone");
+        for datum in ["A", "B", "C"] {
+            press(app, &format!("Reference {datum}"));
+        }
         add(app);
 
-        // The boss: its diameter, and its top from datum A.
-        press(app, "Diameter");
+        // The boss: its diameter, and its top from datum A. From hands on to To.
+        choose(app, "Kind", "Diameter");
         pick(app, &boss);
-        ribbon::type_field(app, "Tolerance", "\u{b1}0.1");
-        ribbon::type_field(app, "Item name", "Boss diameter");
+        choose(app, "Tolerance", "\u{b1}0.1");
         add(app);
-        press(app, "Distance");
+        choose(app, "Kind", "Distance");
         pick(app, &a);
-        press(app, "From");
         pick(app, &boss_top);
-        ribbon::type_field(app, "Tolerance", "\u{b1}0.1");
-        ribbon::type_field(app, "Item name", "Boss height");
+        choose(app, "Tolerance", "\u{b1}0.1");
         add(app);
         case.frame(app, "02-bore-and-boss");
 
         // The four holes as a pattern: their diameter, through, and their position.
-        press(app, "Diameter");
+        choose(app, "Kind", "Diameter");
         for hole in &holes {
             pick(app, hole);
         }
-        ribbon::type_field(app, "Tolerance", "+0.1/0");
-        app.get_by_label("Through hole").click();
-        app.run_steps(3);
-        ribbon::type_field(app, "Item name", "Hole diameter");
+        choose(app, "Tolerance", "+0.1/0");
+        tick(app, "Through");
         add(app);
-        press(app, "Geometric tolerance");
+        choose(app, "Kind", "Geometric tolerance");
         for hole in &holes {
             pick(app, hole);
         }
-        ribbon::type_field(app, "Tolerance value", "0.2");
-        app.get_by_label("Cylindrical zone (\u{d8})").click();
-        app.run_steps(3);
-        ribbon::type_field(app, "Datums", "A B C");
-        ribbon::type_field(app, "Item name", "Hole position");
+        choose(app, "Characteristic", "Position");
+        choose(app, "Value", "0.2");
+        tick(app, "\u{d8} zone");
+        for datum in ["A", "B", "C"] {
+            press(app, &format!("Reference {datum}"));
+        }
         add(app);
 
         // The slot as one item, and its centre from datum A.
-        press(app, "Slot");
+        choose(app, "Kind", "Slot");
         for side in [&slot_low, &slot_high, &slot_ends[0], &slot_ends[1]] {
             pick(app, side);
         }
-        ribbon::type_field(app, "Tolerance", "+0.1/0");
-        ribbon::type_field(app, "Item name", "Slot");
+        choose(app, "Tolerance", "+0.1/0");
         add(app);
-        press(app, "Distance");
+        choose(app, "Kind", "Distance");
         pick(app, &a);
-        press(app, "From");
         pick(app, &slot_low);
         pick(app, &slot_high);
         // The form has the choice twice: where the distance starts and, below it, where
@@ -472,57 +516,52 @@ fn a_person_puts_the_bracket_s_fourteen_items_on_its_faces() {
             .expect("the form offers the middle of two faces");
         ribbon::click_at(app, ends_at.center());
         app.run_steps(4);
-        ribbon::type_field(app, "Tolerance", "\u{b1}0.1");
-        ribbon::type_field(app, "Item name", "Slot height");
+        choose(app, "Tolerance", "\u{b1}0.1");
         add(app);
 
         // Flatness of A and perpendicularity of B to A.
-        press(app, "Geometric tolerance");
+        choose(app, "Kind", "Geometric tolerance");
         pick(app, &a);
-        app.get_by_label("Characteristic").click();
-        app.run_steps(4);
-        app.get_by_label("Flatness").click();
-        app.run_steps(4);
-        ribbon::type_field(app, "Tolerance value", "0.05");
-        ribbon::type_field(app, "Item name", "Flatness of A");
+        choose(app, "Characteristic", "Flatness");
+        choose(app, "Value", "0.05");
         add(app);
-        press(app, "Geometric tolerance");
+        choose(app, "Kind", "Geometric tolerance");
         pick(app, &b);
-        app.get_by_label("Characteristic").click();
-        app.run_steps(4);
-        app.get_by_label("Perpendicularity").click();
-        app.run_steps(4);
-        ribbon::type_field(app, "Tolerance value", "0.1");
-        ribbon::type_field(app, "Datums", "A");
-        ribbon::type_field(app, "Item name", "Perpendicularity of B");
+        choose(app, "Characteristic", "Perpendicularity");
+        choose(app, "Value", "0.1");
+        press(app, "Reference A");
         add(app);
 
-        // The notes of the part.
-        ribbon::type_field(app, "General tolerance", "ISO 2768-m");
-        ribbon::type_field(app, "Material note", "6061-T6");
-        ribbon::type_field(app, "Part notes", "Break sharp edges");
-        press(app, "Apply notes");
+        // The notes of the part: the general tolerance and a common note are picked, and
+        // the material, which the part has not been given, is typed.
+        ribbon::pmi_sections(app, &["Part notes"]);
+        choose(app, "General tolerance", "ISO 2768-m");
+        choose(app, "Material note", "Other");
+        ribbon::type_field(app, "Other material note", "6061-T6");
+        choose(app, "Common note", "Break sharp edges");
 
         ribbon::run_command(app, "view_isometric");
         ribbon::run_command(app, "zoom_fit");
         settle(app);
+        ribbon::pmi_sections(app, &["Items"]);
         case.frame(app, "03-fourteen-items");
 
+        // Each name is the kind's, numbered from the second of a kind.
         let expected = [
             ("Datum A", "Datum A"),
             ("Datum B", "Datum B"),
             ("Datum C", "Datum C"),
-            ("Bore diameter", "\u{d8}8 H7"),
-            ("Bore finish", "Ra 1.6"),
-            ("Bore position", "Position \u{d8}0.05 A|B|C"),
-            ("Boss diameter", "\u{d8}16 \u{b1}0.1"),
-            ("Boss height", "15 \u{b1}0.1"),
-            ("Hole diameter", "4\u{d7} \u{d8}4 +0.1/0 THRU"),
-            ("Hole position", "Position \u{d8}0.2 A|B|C"),
+            ("Diameter", "\u{d8}8 H7"),
+            ("Surface finish", "Ra 1.6"),
+            ("Position", "Position \u{d8}0.05 A|B|C"),
+            ("Diameter 2", "\u{d8}16 \u{b1}0.1"),
+            ("Distance", "15 \u{b1}0.1"),
+            ("Diameter 3", "4\u{d7} \u{d8}4 +0.1/0 THRU"),
+            ("Position 2", "Position \u{d8}0.2 A|B|C"),
             ("Slot", "20\u{d7}6 +0.1/0 R3"),
-            ("Slot height", "18 \u{b1}0.1"),
-            ("Flatness of A", "Flatness 0.05"),
-            ("Perpendicularity of B", "Perpendicularity 0.1 A"),
+            ("Distance 2", "18 \u{b1}0.1"),
+            ("Flatness", "Flatness 0.05"),
+            ("Perpendicularity", "Perpendicularity 0.1 A"),
         ]
         .map(|(name, callout)| (name.to_owned(), callout.to_owned()));
         assert_eq!(callouts(app), expected);
@@ -544,7 +583,7 @@ fn a_person_puts_the_bracket_s_fourteen_items_on_its_faces() {
         let out = call_checked(&mut AppTools { state: &mut app.state_mut().state }, "drive", edit, &caller);
         assert!(!out.is_error, "{}", out.content);
         settle(app);
-        assert_eq!(callouts(app)[3], ("Bore diameter".to_owned(), "\u{d8}10 H7".to_owned()));
+        assert_eq!(callouts(app)[3], ("Diameter".to_owned(), "\u{d8}10 H7".to_owned()));
         case.frame(app, "04-bore-edited");
     });
 }

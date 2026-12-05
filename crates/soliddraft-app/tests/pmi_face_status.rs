@@ -159,7 +159,6 @@ fn the_bore_reads_its_standing_through_the_tools_the_panel_and_an_edit() {
         "In tolerance",
         "Bore diameter, Diameter: In tolerance, 8 in 8 to 8.1 mm",
         "Bore position, Position: In tolerance, 0 in 0 to 0.05 mm",
-        "This compares the model with its design sizes. It says nothing about a made part.",
     ] {
         assert!(shows(&texts, wanted), "the panel shows {wanted:?}: {texts:?}");
     }

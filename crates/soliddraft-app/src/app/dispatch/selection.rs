@@ -8,6 +8,10 @@ impl SolidDraftApp {
     pub(super) fn select(&mut self, ctx: &egui::Context, sel: Option<Selection>) {
         // The point of the viewport click that made this selection, if one did.
         let click_point = self.state.click_point.take().filter(|(clicked, _)| Some(*clicked) == sel).map(|(_, at)| at);
+        // The manufacturing form places a datum target where its face was clicked.
+        if self.state.pmi.open && matches!(sel, Some(Selection::Face(_))) {
+            self.state.pmi.point = click_point.map(|at| [f64::from(at.x), f64::from(at.y), f64::from(at.z)]);
+        }
         // A plain selection shows the dimensions it always did; only a double-click
         // narrows them to one feature.
         self.state.viewport.dimensions_of = None;

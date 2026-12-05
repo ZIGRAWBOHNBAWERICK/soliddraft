@@ -37,7 +37,7 @@ pub(in crate::app) fn center_dock() -> DockState<Tab> {
 }
 
 /// The D1 Clear Bench single side column: stacks every toggled pane (`Tree`, `History`,
-/// `Values`, `Props`) vertically top-to-bottom with draggable 7px horizontal splitters and
+/// `Values`, `Props`, `Pmi`) vertically top-to-bottom with draggable 7px horizontal splitters and
 /// a close `×` per pane.
 pub(in crate::app) fn pane(ui: &mut egui::Ui, state: &mut AppState) {
     // While a feature is created or edited the side column is its property panel, with the
@@ -49,12 +49,12 @@ pub(in crate::app) fn pane(ui: &mut egui::Ui, state: &mut AppState) {
     }
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let mut active = state.layout.panes.active_list();
-    // An assembly has no part parameters: its column leaves Values out and keeps its tree.
-    if state.assembly.is_active() && active.contains(&Pane::Values) {
-        active.retain(|p| *p != Pane::Values);
-        if active.is_empty() {
-            active.push(Pane::Tree);
-        }
+    // A pane the document does not have, such as an assembly's Values or a drawing's
+    // manufacturing information, is left out; the column then keeps its tree.
+    let open = active.len();
+    active.retain(|p| crate::left_bar::pane_offered(state, *p));
+    if active.is_empty() && open > 0 {
+        active.push(Pane::Tree);
     }
     if active.is_empty() {
         return;
@@ -144,6 +144,16 @@ pub(in crate::app) fn pane(ui: &mut egui::Ui, state: &mut AppState) {
             Pane::Props => {
                 // Mount point for the Feature Panel lane.
                 props_pane(&mut body, state);
+            }
+            Pane::Pmi => {
+                egui::ScrollArea::vertical().id_salt("pmi_pane_scroll").auto_shrink([false, false]).show(
+                    &mut body,
+                    |ui| {
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin { left: 10, right: 8, top: 6, bottom: 8 })
+                            .show(ui, |ui| crate::pmi::panel::show(ui, state));
+                    },
+                );
             }
         }
 
@@ -299,6 +309,10 @@ fn pane_header(ui: &mut egui::Ui, state: &AppState, pane: Pane) -> bool {
             let badge = if state.doc.selection.is_some() { "Selected" } else { "Part" };
             (Icon::Props, "Props", Some(badge.to_owned()), theme::muted(), theme::chip())
         }
+        Pane::Pmi => {
+            let badge = crate::picks_table::counted(state.doc.model().pmi().items.len(), "item");
+            (Icon::Tolerance, "Manufacturing", Some(badge), theme::muted(), theme::chip())
+        }
     };
 
     icons::paint(
@@ -357,7 +371,7 @@ fn props_pane(ui: &mut egui::Ui, state: &mut AppState) {
                 crate::drawing::properties_drawing::show(ui, state);
                 return;
             }
-            if state.doc.selection.is_some() || state.sketch.is_some() || state.measure.open || state.pmi.open {
+            if state.doc.selection.is_some() || state.sketch.is_some() || state.measure.open {
                 crate::properties::show(ui, state);
             } else {
                 ui.label(

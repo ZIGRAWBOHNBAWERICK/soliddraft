@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.picks_table"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/picks_table.rs"]
+module = ["picks_table"]

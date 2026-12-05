@@ -344,7 +344,7 @@ pub fn by_mesh_slice(kernel: &dyn Kernel, body: BodyId, spec: &SectionSpec) -> K
     let past = |p: Vec3| p.dot(n) - at;
 
     let (kept, crossings) = clip_mesh(&mesh, &past, eps);
-    let (regions, windows) = regions_of(&crossings, &frame, size);
+    let (regions, windows, _) = regions_of(&crossings, &frame, size);
 
     let mut lines = Vec::new();
     for edge in &topology.edges {
@@ -462,7 +462,7 @@ fn clip_mesh(mesh: &crate::Mesh, past: &dyn Fn(Vec3) -> f64, eps: f64) -> (crate
 }
 
 /// A polyline's stretches behind the plane, each ending where it crosses it.
-fn clip_polyline(points: &[Vec3], past: &dyn Fn(Vec3) -> f64, eps: f64) -> Vec<Vec<Vec3>> {
+pub fn clip_polyline(points: &[Vec3], past: &dyn Fn(Vec3) -> f64, eps: f64) -> Vec<Vec<Vec3>> {
     let keep = |d: f64| d <= eps;
     let mut runs = Vec::new();
     let mut run: Vec<Vec3> = Vec::new();
@@ -521,10 +521,18 @@ fn inside(polygon: &[Point2], p: Point2) -> bool {
     c
 }
 
+/// A region where the plane meets material, as rings of points on the plane with their
+/// sheet coordinates, and the face of the body its outer boundary first cuts.
+struct Cap {
+    face: FaceId,
+    outer: Vec<(Vec3, Point2)>,
+    holes: Vec<Vec<(Vec3, Point2)>>,
+}
+
 /// Chains the crossings into closed loops, nests them into regions with their holes,
 /// and tags each stretch with the face it cuts. An open chain, from a mesh with a crack,
 /// hatches nothing.
-fn regions_of(crossings: &[Crossing], frame: &ViewFrame, size: f64) -> (Vec<CutRegion>, Vec<Window>) {
+fn regions_of(crossings: &[Crossing], frame: &ViewFrame, size: f64) -> (Vec<CutRegion>, Vec<Window>, Vec<Cap>) {
     let quantum = 1e-5 * size;
     let mut ids: HashMap<(i64, i64), u32> = HashMap::new();
     let mut points: Vec<(Vec3, Point2)> = Vec::new();
@@ -587,19 +595,196 @@ fn regions_of(crossings: &[Crossing], frame: &ViewFrame, size: f64) -> (Vec<CutR
         }
         out
     };
+    let ring = |l: &[u32]| -> Vec<(Vec3, Point2)> { l[..l.len() - 1].iter().map(|&i| points[i as usize]).collect() };
     let mut regions = Vec::new();
     let mut windows = Vec::new();
+    let mut caps = Vec::new();
     for &o in &outers {
         let mine: Vec<usize> = holes.iter().filter(|(p, _)| *p == o).map(|(_, h)| *h).collect();
+        let face = face_of[&(loops[o][0].min(loops[o][1]), loops[o][0].max(loops[o][1]))];
+        caps.push(Cap { face, outer: ring(&loops[o]), holes: mine.iter().map(|&h| ring(&loops[h])).collect() });
         regions.push(CutRegion { outer: curves(&loops[o]), holes: mine.iter().map(|&h| curves(&loops[h])).collect() });
         windows.push(Window { outer: flat[o].clone(), holes: mine.iter().map(|&h| flat[h].clone()).collect() });
     }
-    (regions, windows)
+    (regions, windows, caps)
+}
+
+/// A body's mesh cut by a plane and closed on it, with no boolean: the part behind the
+/// plane, the triangles it crosses clipped to it, and a cap over each region where it
+/// meets material. `normal` points to the side cut away; the caps face it, and each
+/// cap triangle takes the face of the body its region's boundary first cuts. A region
+/// whose crossings do not close, from a mesh with a crack, is left open.
+///
+/// This is the cut for a display of a body that has no exact cut, such as one built
+/// within a stated tolerance: it is exactly as accurate as the mesh it is given.
+pub fn cut_and_cap(mesh: &crate::Mesh, origin: Vec3, normal: Vec3, size: f64) -> KernelResult<crate::Mesh> {
+    let up = if normal.x.abs() < 0.9 { Vec3::X } else { Vec3::new(0.0, 1.0, 0.0) };
+    let frame = ViewSpec::new(normal, up)
+        .frame()
+        .ok_or_else(|| KernelError::InvalidInput("the section plane has no normal".into()))?;
+    if !origin.is_finite() {
+        return Err(KernelError::InvalidInput("the section origin is not a finite point".into()));
+    }
+    let n = frame.direction;
+    let at = origin.dot(n);
+    let past = |p: Vec3| p.dot(n) - at;
+    let (mut out, crossings) = clip_mesh(mesh, &past, 1e-6 * size);
+    let (_, _, caps) = regions_of(&crossings, &frame, size);
+    let has_normals = out.normals.len() == out.positions.len();
+    for cap in caps {
+        let corners: Vec<Vec3> =
+            cap.outer.iter().chain(cap.holes.iter().flatten()).map(|(p, _)| *p - n * past(*p)).collect();
+        let outer: Vec<Point2> = cap.outer.iter().map(|(_, q)| *q).collect();
+        let holes: Vec<Vec<Point2>> = cap.holes.iter().map(|h| h.iter().map(|(_, q)| *q).collect()).collect();
+        for [a, b, c] in triangulate(&outer, &holes) {
+            let [pa, pb, pc] = [a, b, c].map(|i| corners[i]);
+            // The cap faces the side cut away, as the outside of the cut body.
+            let corners = if (pb - pa).cross(pc - pa).dot(n) >= 0.0 { [pa, pb, pc] } else { [pa, pc, pb] };
+            for p in corners {
+                out.indices.push(out.positions.len() as u32);
+                out.positions.push([p.x as f32, p.y as f32, p.z as f32]);
+                if has_normals {
+                    out.normals.push([n.x as f32, n.y as f32, n.z as f32]);
+                }
+            }
+            out.triangle_faces.push(cap.face);
+        }
+    }
+    Ok(out)
+}
+
+/// Triangles covering a polygon with holes, as index triples into the outer ring's
+/// points followed by each hole's. Each hole is joined to the boundary around it by a
+/// cut to its nearest visible vertex, then ears are clipped from the one ring left.
+fn triangulate(outer: &[Point2], holes: &[Vec<Point2>]) -> Vec<[usize; 3]> {
+    let mut points: Vec<Point2> = outer.to_vec();
+    let mut ring: Vec<usize> = (0..outer.len()).collect();
+    if shoelace(outer) < 0.0 {
+        ring.reverse();
+    }
+    let mut pending: Vec<Vec<usize>> = Vec::new();
+    for hole in holes {
+        let start = points.len();
+        points.extend_from_slice(hole);
+        let mut indices: Vec<usize> = (start..points.len()).collect();
+        // A hole runs clockwise, against the outer ring.
+        if shoelace(hole) > 0.0 {
+            indices.reverse();
+        }
+        pending.push(indices);
+    }
+    // Rightmost holes first, so a later cut never has to cross an earlier one's hole.
+    let rightmost = |h: &[usize]| h.iter().map(|&i| points[i].u).fold(f64::NEG_INFINITY, f64::max);
+    pending.sort_by(|a, b| rightmost(b).total_cmp(&rightmost(a)));
+    for (k, hole) in pending.iter().enumerate() {
+        let Some((m, &from)) = hole.iter().enumerate().max_by(|a, b| points[*a.1].u.total_cmp(&points[*b.1].u)) else {
+            continue;
+        };
+        let p = points[from];
+        // Every boundary a cut may not cross: the ring so far and the holes not yet joined.
+        let mut walls: Vec<(usize, usize)> = (0..ring.len()).map(|i| (ring[i], ring[(i + 1) % ring.len()])).collect();
+        for other in &pending[k..] {
+            walls.extend((0..other.len()).map(|i| (other[i], other[(i + 1) % other.len()])));
+        }
+        let mut order: Vec<usize> = (0..ring.len()).collect();
+        order.sort_by(|&a, &b| distance2(p, points[ring[a]]).total_cmp(&distance2(p, points[ring[b]])));
+        let visible = |&at: &usize| {
+            let q = points[ring[at]];
+            walls.iter().all(|&(a, b)| {
+                a == from || b == from || a == ring[at] || b == ring[at] || !crosses(p, q, points[a], points[b])
+            })
+        };
+        let Some(at) = order.iter().copied().find(visible).or(order.first().copied()) else { continue };
+        let mut joined = ring[..=at].to_vec();
+        joined.extend(hole[m..].iter().chain(&hole[..=m]));
+        joined.push(ring[at]);
+        joined.extend_from_slice(&ring[at + 1..]);
+        ring = joined;
+    }
+    clip_ears(&points, ring)
+}
+
+fn distance2(a: Point2, b: Point2) -> f64 {
+    (a.u - b.u).powi(2) + (a.v - b.v).powi(2)
+}
+
+/// Twice the signed area of the triangle `a b c`: positive counter-clockwise.
+fn turn(a: Point2, b: Point2, c: Point2) -> f64 {
+    (b.u - a.u) * (c.v - a.v) - (b.v - a.v) * (c.u - a.u)
+}
+
+/// Whether segments `a b` and `c d` cross at a point inside both.
+fn crosses(a: Point2, b: Point2, c: Point2, d: Point2) -> bool {
+    let (d1, d2) = (turn(a, b, c), turn(a, b, d));
+    let (d3, d4) = (turn(c, d, a), turn(c, d, b));
+    d1 * d2 < 0.0 && d3 * d4 < 0.0
+}
+
+/// Ear clipping of one counter-clockwise ring, which may visit a point twice where a
+/// hole was joined. Where a degenerate boundary leaves no ear, the first corner that does
+/// not turn back is clipped instead, so the loop always ends.
+fn clip_ears(points: &[Point2], mut ring: Vec<usize>) -> Vec<[usize; 3]> {
+    let mut triangles = Vec::with_capacity(ring.len().saturating_sub(2));
+    let mut from = 0;
+    while ring.len() > 3 {
+        let n = ring.len();
+        let corner = |k: usize| [ring[(k + n - 1) % n], ring[k], ring[(k + 1) % n]].map(|i| (i, points[i]));
+        let ear = |k: usize| {
+            let [(a, pa), (b, pb), (c, pc)] = corner(k);
+            turn(pa, pb, pc) > 0.0
+                && ring.iter().all(|&j| {
+                    let q = points[j];
+                    [a, b, c].contains(&j)
+                        || [pa, pb, pc].iter().any(|p| distance2(q, *p) == 0.0)
+                        || !(turn(pa, pb, q) >= 0.0 && turn(pb, pc, q) >= 0.0 && turn(pc, pa, q) >= 0.0)
+                })
+        };
+        let at = (0..n)
+            .map(|s| (from + s) % n)
+            .find(|&k| ear(k))
+            .or_else(|| {
+                (0..n).find(|&k| {
+                    let [(_, pa), (_, pb), (_, pc)] = corner(k);
+                    turn(pa, pb, pc) >= 0.0
+                })
+            })
+            .unwrap_or(from % n);
+        let [(a, pa), (b, pb), (c, pc)] = corner(at);
+        if turn(pa, pb, pc) > 0.0 {
+            triangles.push([a, b, c]);
+        }
+        ring.remove(at);
+        from = (at + ring.len() - 1) % ring.len();
+    }
+    if let [a, b, c] = ring[..]
+        && turn(points[a], points[b], points[c]) > 0.0
+    {
+        triangles.push([a, b, c]);
+    }
+    triangles
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_polygon_with_holes_is_covered_once() {
+        let square = |x: f64, y: f64, s: f64| {
+            vec![Point2::new(x, y), Point2::new(x + s, y), Point2::new(x + s, y + s), Point2::new(x, y + s)]
+        };
+        // Clockwise outer ring, holes either way round.
+        let mut outer = square(0.0, 0.0, 10.0);
+        outer.reverse();
+        let mut right = square(6.0, 4.0, 2.0);
+        right.reverse();
+        let holes = vec![square(2.0, 4.0, 2.0), right];
+        let points: Vec<Point2> = outer.iter().chain(holes.iter().flatten()).copied().collect();
+        let triangles = triangulate(&outer, &holes);
+        let area: f64 = triangles.iter().map(|[a, b, c]| turn(points[*a], points[*b], points[*c]) / 2.0).sum();
+        assert!((area - 92.0).abs() < 1e-9, "{area}");
+        assert!(triangles.iter().all(|[a, b, c]| turn(points[*a], points[*b], points[*c]) > 0.0));
+    }
 
     #[test]
     fn circular_outer_loop_has_more_area_than_a_close_polygonal_hole() {

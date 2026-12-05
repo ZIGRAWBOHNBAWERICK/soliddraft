@@ -933,6 +933,12 @@ pub struct OpResult {
     pub record: HistoryRecord,
 }
 
+/// Why a feature that reads an approximate body is refused: a backend builds only a
+/// through hole after the feature that made a body approximate, for now. The interface
+/// shows these words as they are.
+pub const AFTER_APPROXIMATE_BODY: &str = "This body is approximate: an earlier feature built it within a tolerance, \
+     and only a through hole can follow that feature so far. Add this feature before it in the history.";
+
 /// Why a kernel call failed. A failed call never changes an existing body.
 #[derive(Clone, Debug, PartialEq, thiserror::Error, Serialize, Deserialize)]
 #[serde(tag = "error", content = "detail", rename_all = "snake_case")]

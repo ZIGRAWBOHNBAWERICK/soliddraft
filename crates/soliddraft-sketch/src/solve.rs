@@ -237,6 +237,24 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
         );
     }
 
+    // A curve projected from the part stays where the part put it.
+    for id in sketch.links.iter().flat_map(|l| l.entities.iter().copied()) {
+        let Some(e) = sketch.entity(id) else { continue };
+        let fixed = (0..e.point_count()).filter_map(|i| Some((vars.points.get(&PointRef::new(id, i))?, e.point(i)?)));
+        let mut held: Vec<(ezpz::Id, f64)> = fixed.flat_map(|(p, at)| [(p.id_x(), at.u), (p.id_y(), at.v)]).collect();
+        if let (Some(circle), Some(radius)) = (datums.get(&id).and_then(|d| d.circle()), e.radius()) {
+            held.push((circle.radius.id, radius));
+        }
+        for (var, value) in held {
+            push(
+                ConstraintRequest::highest_priority(Constraint::Fixed(var, value)).with_weight(10.0),
+                None,
+                &mut requests,
+                &mut owners,
+            );
+        }
+    }
+
     let pt = |vars: &Vars, r: PointRef| vars.points.get(&r).copied();
     let mut pattern_axes = patterns::Axes::new();
     for c in &sketch.constraints {

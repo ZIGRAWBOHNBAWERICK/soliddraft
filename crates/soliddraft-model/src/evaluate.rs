@@ -148,6 +148,7 @@ impl Document {
             built: self.built.clone(),
             dirty: self.dirty,
             cache: self.cache.clone(),
+            linked_shapes: self.linked_shapes.clone(),
             undo: Vec::new(),
             redo: Vec::new(),
             cleared_redo: None,
@@ -199,6 +200,7 @@ impl Document {
                     built
                 })
                 .collect();
+            self.linked_shapes.clone_from(&source.linked_shapes);
             self.dirty = self.built.len();
             self.cache.trim(&self.built);
             self.refresh_tracked();
@@ -266,6 +268,12 @@ impl Document {
         cache.trim(&self.built);
         self.cache = cache;
         self.dirty = self.built.len();
+        // Where each sketch's projected curves are now, for a rebuild that loses a source.
+        for (f, built) in self.features.iter().zip(&self.built) {
+            if let Some(linked) = built.sketch.as_ref().and_then(|s| s.linked.as_ref()) {
+                self.linked_shapes.insert(f.id, linked.clone());
+            }
+        }
     }
 
     /// Marks every feature from `index` down as stale.
@@ -348,7 +356,7 @@ impl Document {
                         *built
                     }
                 },
-                FeatureKind::Sketch(s) => self.build_sketch(s, current),
+                FeatureKind::Sketch(s) => self.build_sketch(f, s, current),
                 FeatureKind::Extrude(e) => self.build_extrude(f, e, current, reads.start),
                 FeatureKind::Revolve(r) => self.build_revolve(f, r, current),
                 FeatureKind::Sweep(s) => self
@@ -543,12 +551,17 @@ impl Document {
         }
     }
 
-    fn build_sketch(&self, s: &SketchFeature, current: Option<BodyId>) -> Built {
+    fn build_sketch(&self, f: &Feature, s: &SketchFeature, current: Option<BodyId>) -> Built {
         let (plane, support) = match self.sketch_plane_of(&s.plane, current) {
             Ok(plane) => plane,
             Err(built) => return *built,
         };
-        let regions = s.sketch.regions().map_err(|e| e.to_string());
+        // Curves projected from the part move to where the part is now.
+        let linked = (!s.sketch.links.is_empty()).then(|| {
+            let end = self.index_of(f.id).unwrap_or(self.built.len());
+            self.refresh_links(f.id, &s.sketch, plane, end)
+        });
+        let regions = linked.as_ref().unwrap_or(&s.sketch).regions().map_err(|e| e.to_string());
         Built {
             body_key: 0,
             consumed_tool: None,
@@ -556,7 +569,13 @@ impl Document {
             output: current,
             owned: None,
             names: Vec::new(),
-            sketch: Some(BuiltSketch { plane, on_face: support.is_some_and(|s| s.offset == 0.0), support, regions }),
+            sketch: Some(BuiltSketch {
+                plane,
+                on_face: support.is_some_and(|s| s.offset == 0.0),
+                support,
+                regions,
+                linked,
+            }),
             plane: None,
             version: 0,
             work_used: None,
@@ -766,7 +785,8 @@ impl Document {
             },
             ProfileSource::Shape { datum, shape } => {
                 let regions = shape.sketch().and_then(|s| s.regions().map_err(|e| e.to_string()));
-                shape_sketch = BuiltSketch { plane: datum.plane(), on_face: false, support: None, regions };
+                shape_sketch =
+                    BuiltSketch { plane: datum.plane(), on_face: false, support: None, regions, linked: None };
                 &shape_sketch
             }
         };

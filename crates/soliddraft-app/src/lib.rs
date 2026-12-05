@@ -75,6 +75,7 @@ pub mod section;
 pub mod settings;
 mod shortcut_menu;
 pub mod sketch_diagnostics;
+pub(crate) mod sketch_links;
 pub mod sketch_tools;
 pub mod sketch_values;
 pub mod sketcher;

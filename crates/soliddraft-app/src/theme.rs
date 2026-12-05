@@ -304,6 +304,8 @@ pub mod edit_suite {
     pub const CONSTRUCTION: Color32 = rgb(0x5b, 0x6b, 0x86);
     pub const DIMENSION: Color32 = rgb(0x1d, 0x52, 0xd6);
     pub const SKETCH_SHEET: Color32 = rgb(0xf1, 0xf3, 0xf7);
+    /// A sketch curve projected from an edge or face the part no longer has.
+    pub const LOST_LINK: Color32 = rgb(0x9a, 0x6a, 0x16);
 
     pub const PALETTE: Palette = clear_bench::PALETTE;
 

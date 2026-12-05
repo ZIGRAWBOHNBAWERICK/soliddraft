@@ -64,6 +64,9 @@ pub struct BuiltSketch {
     pub support: Option<soliddraft_kernel_api::FaceSupport>,
     /// The closed regions, or why the sketch has none.
     pub regions: Result<Vec<Region>, String>,
+    /// The sketch with its curves projected from the part moved to where the part is
+    /// now, when it has any; the regions are this sketch's.
+    pub linked: Option<soliddraft_sketch::Sketch>,
 }
 
 /// What a refused fillet's message adds before the faces it would run into, named as
@@ -153,6 +156,9 @@ pub struct Document {
     /// Feature builds by exact inputs; owns every body the builds made, shared with
     /// forks.
     pub(crate) cache: BuildCache,
+    /// Each sketch's projected curves as the last rebuild that found their sources placed
+    /// them, so a rebuild that loses a source leaves its curves there.
+    pub(crate) linked_shapes: std::collections::HashMap<FeatureId, soliddraft_sketch::Sketch>,
     pub(crate) undo: Vec<UndoEntry>,
     pub(crate) redo: Vec<UndoEntry>,
     /// The redo stack the last command that found one cleared, with the undo depth just
@@ -199,6 +205,7 @@ impl Document {
             built: Vec::new(),
             dirty: 0,
             cache: BuildCache::default(),
+            linked_shapes: Default::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             cleared_redo: None,

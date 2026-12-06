@@ -370,15 +370,17 @@ fn sketch_definition_colours_keep_contrast_on_every_scene() {
                 .min_by_key(|p| p.iter().zip(expected).map(|(a, b)| u32::from(a.abs_diff(b))).sum::<u32>())
                 .unwrap();
             assert_eq!(ink, expected, "{} keeps its geometry colour", scene.label());
-            // Read the background beside the stroke, including on gradient scenes. On a dark
-            // scene the curve wears a light casing: read the first pixel below the stroke whose
-            // centre is two points off the line.
+            // Read the background beside the stroke, including on gradient scenes, six points
+            // along from the sketch's vertical axis. On a dark scene the curve wears a light
+            // casing: read the first pixel below the stroke whose centre is two points off it.
             let (x, y) = if scene.is_dark() {
-                let off = |y: i32| {
-                    let d = egui::pos2(center.x.round() + 0.5, y as f32 + 0.5) - center;
-                    (along.x * d.y - along.y * d.x).abs()
+                let x = center.x.round() + 6.0;
+                let along = if along.x < 0.0 { -along } else { along };
+                let below = |y: i32| {
+                    let d = egui::pos2(x + 0.5, y as f32 + 0.5) - center;
+                    along.x * d.y - along.y * d.x
                 };
-                (center.x.round() as u32, (center.y.round() as i32..).find(|y| off(*y) >= 1.9).unwrap() as u32)
+                (x as u32, (center.y.round() as i32 - 10..).find(|y| below(*y) >= 1.9).unwrap() as u32)
             } else {
                 ((center.x.round() + 6.0) as u32, (center.y.round() + 6.0) as u32)
             };

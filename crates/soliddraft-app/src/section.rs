@@ -146,12 +146,13 @@ impl State {
     }
 
     /// One in-flight cut per window. On the stencil path, offsets are only submitted after release.
+    /// A finished cut is taken only by [`show`](Self::show), before the window is drawn,
+    /// so the mesh never shows a frame before what the window says about it.
     pub fn refresh(&mut self, doc: &Document, ctx: &egui::Context) {
         if self.gpu_preview && self.dragging {
             return;
         }
         let wanted = self.request(doc);
-        self.receive(wanted.as_ref(), ctx);
         if self.cached.as_ref().is_some_and(|(request, _)| Some(request) != wanted.as_ref()) {
             self.cached = None;
         }
@@ -218,10 +219,13 @@ impl State {
                 Err(_) => self.cached = Some((request, Err("Could not start the section. Try again.".into()))),
             }
         }
+        // The cut runs here, and is taken with the window like a native one.
         #[cfg(target_arch = "wasm32")]
         {
-            let answer = cut_bodies(model.kernel().as_ref(), &request.bodies, request.plane, request.flip, &params);
-            self.cached = Some((request, answer));
+            let (sender, answer) = mpsc::channel();
+            let _ =
+                sender.send(cut_bodies(model.kernel().as_ref(), &request.bodies, request.plane, request.flip, &params));
+            self.pending = Some(Pending { request, answer });
             ctx.request_repaint();
         }
     }
@@ -677,7 +681,9 @@ mod tests {
         state.pending = Some(Pending { request: old, answer });
         state.offset += 2.0;
         send.send(Ok(Cut { mesh: Arc::new(DisplayMesh::default()), display_only: false })).unwrap();
-        state.refresh(&doc, &egui::Context::default());
+        let wanted = state.request(&doc);
+        state.receive(wanted.as_ref(), &egui::Context::default());
+        assert!(state.pending.is_none(), "the old answer is taken");
         assert!(state.mesh(&doc).is_none());
         assert!(state.cached.is_none());
         let other = block();

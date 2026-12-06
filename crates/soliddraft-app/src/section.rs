@@ -236,6 +236,12 @@ impl State {
             .flatten()
     }
 
+    /// Whether the section shown has a cap cut from the display mesh.
+    pub fn display_only(&self, doc: &Document) -> bool {
+        self.mesh(doc).is_some()
+            && self.cached.as_ref().is_some_and(|(_, answer)| answer.as_ref().is_ok_and(|cut| cut.display_only))
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, doc: &Document) {
         self.dragging = false;
         if !self.enabled {
@@ -670,7 +676,7 @@ mod tests {
         let (send, answer) = mpsc::channel();
         state.pending = Some(Pending { request: old, answer });
         state.offset += 2.0;
-        send.send(Ok(Arc::new(DisplayMesh::default()))).unwrap();
+        send.send(Ok(Cut { mesh: Arc::new(DisplayMesh::default()), display_only: false })).unwrap();
         state.refresh(&doc, &egui::Context::default());
         assert!(state.mesh(&doc).is_none());
         assert!(state.cached.is_none());

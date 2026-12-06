@@ -205,8 +205,13 @@ pub fn run(
     curve_halo: Option<Color32>,
 ) -> Vec<AppAction> {
     // Without an opaque sheet, the open sketch's dark curves read on a dark scene
-    // through a light casing.
-    let curve_halo = if dark_scene { Some(Color32::from_white_alpha(210)) } else { curve_halo };
+    // through a light casing, wide enough that the curve's colour sits on it rather than
+    // on the scene.
+    let casing = if dark_scene {
+        Some(Stroke::new(DARK_CASING_WIDTH, Color32::from_white_alpha(235)))
+    } else {
+        curve_halo.map(|halo| Stroke::new(4.5, halo))
+    };
     let mut actions = Vec::new();
     let frame = Frame { plane: s.plane, camera, rect };
     let painter = ui.painter().with_clip_rect(rect);
@@ -397,7 +402,7 @@ pub fn run(
     // Drawing.
     paint_plane(&painter, &frame, doc, &s.sketch, dark_scene);
     paint_regions(&painter, &frame, s);
-    paint_entities(&painter, &frame, s, curve_halo);
+    paint_entities(&painter, &frame, s, casing);
     paint_glyphs(&painter, s, &glyphs);
     paint_dimensions(&painter, &frame, s);
     paint_dimension_placing(&painter, &frame, s, hover_pos.and_then(|p| frame.plane_at(p)));
@@ -1463,6 +1468,10 @@ pub fn sheet_centre(doc: &Document, sketch: &Sketch, plane: Plane) -> P2 {
 /// the sketch apart, little enough that the part shows through.
 const SHEET_VEIL: f32 = 0.3;
 
+/// The width of the light casing under an open sketch's curves on a dark scene: a 1.8
+/// point curve keeps over two points of casing on each side.
+const DARK_CASING_WIDTH: f32 = 7.0;
+
 /// The sheet under an open sketch: centred on the part's middle seen on the plane, or
 /// on what the sketch draws, so a sketch on a face has its sheet on that face rather than
 /// round the world origin. It tints the plane and outlines it, so the plane shows
@@ -1548,7 +1557,7 @@ fn dashed(painter: &egui::Painter, pts: &[Pos2], stroke: Stroke) {
     painter.add(egui::Shape::dashed_line(pts, stroke, 5.0, 4.0));
 }
 
-fn paint_entities(painter: &egui::Painter, frame: &Frame<'_>, s: &SketchSession, curve_halo: Option<Color32>) {
+fn paint_entities(painter: &egui::Painter, frame: &Frame<'_>, s: &SketchSession, casing: Option<Stroke>) {
     let selected = |sel: SketchSel| s.selection.contains(&sel);
     let joined_points: std::collections::HashSet<_> =
         s.sketch.constraints.iter().flat_map(Constraint::points).collect();
@@ -1607,8 +1616,8 @@ fn paint_entities(painter: &egui::Painter, frame: &Frame<'_>, s: &SketchSession,
             || s.selection_box.as_ref().is_some_and(|b| b.picks.contains(&SketchSel::Entity(e.id)));
         for path in e.polylines(96) {
             let pts: Vec<Pos2> = path.into_iter().filter_map(|p| frame.screen(p)).collect();
-            if let Some(halo) = curve_halo.filter(|_| pts.len() >= 2 && !e.is_point()) {
-                painter.add(egui::Shape::line(pts.clone(), Stroke::new(4.5, halo)));
+            if let Some(casing) = casing.filter(|_| pts.len() >= 2 && !e.is_point()) {
+                painter.add(egui::Shape::line(pts.clone(), casing));
             }
             if is_sel || is_related || is_hover {
                 // The hover halo is the accent at a strength that reads on light and dark

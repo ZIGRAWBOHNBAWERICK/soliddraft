@@ -490,6 +490,8 @@ const CANVAS: &str = "It picks a tool of the drawing canvas, which places views 
                       its projected edges are clicked; there is no form without the window yet";
 const CANVAS_STEP: &str = "It steers the drawing canvas tool in use, which only the window has";
 const SHEET_VIEW: &str = "It changes how the drawing canvas shows the sheet, which only the window has";
+const PICKED_SKETCH: &str = "It opens the interactive sketcher on the face or edge picked in the viewport, which only the \
+     window has; agents and scripts draw a whole sketch with sketch or sketch_geometry";
 const PANEL: &str = "It selects what the property panel edits; the panel's fields have no form without the window yet";
 impl CommandSpec {
     pub(crate) fn new(id: &'static str, label: &'static str, icon: Icon, doc: &'static str) -> Self {
@@ -2654,7 +2656,8 @@ fn registry() -> Vec<CommandSpec> {
             .run(|_| AppAction::UseInSketch)
             .when(|s| {
                 matches!(s.doc.selection, Some(crate::document::Selection::Face(_) | crate::document::Selection::Edge(_)))
-            }),
+            })
+            .app_only(PICKED_SKETCH),
         cmd("isolate", "Isolate", Icon::Fit, COMING_SOON).in_menu().outside_sketch(),
         cmd("appearance", "Appearance", Icon::Display, "Set colour and transparency for the part, body or face")
             .in_menu()

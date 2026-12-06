@@ -343,9 +343,23 @@ fn sketch_definition_colours_keep_contrast_on_every_scene() {
         let p = image.get_pixel(sample.x.round() as u32, sample.y.round() as u32).0;
         let background = [p[0], p[1], p[2]];
         if scene.is_dark() {
-            assert_eq!(background, [0xf1, 0xf3, 0xf7], "{} has an opaque light sheet", scene.label());
+            // A dark scene keeps a light veil under the sketch, not an opaque sheet, so the
+            // part shows through: lighter than the scene anywhere, and well short of the sheet.
+            let sheet = soliddraft_app::theme::edit_suite::SKETCH_SHEET;
+            let stops = scene.backdrop().stops;
+            let lightest = stops.iter().map(|(c, _)| luminance([c.r(), c.g(), c.b()])).fold(0.0, f64::max);
+            assert!(luminance(background) > lightest, "{}: {background:?} is the veiled scene", scene.label());
+            let apart = background.iter().zip([sheet.r(), sheet.g(), sheet.b()]).map(|(a, b)| a.abs_diff(b)).max();
+            assert!(
+                apart.unwrap() >= 60,
+                "{}: {background:?} is a veil, not the opaque sheet {sheet:?}",
+                scene.label()
+            );
         }
-        for (center, expected) in centers.into_iter().zip([[0x1d, 0x4f, 0xe0], [0x0b, 0x0d, 0x11]]) {
+        let lines = [(P2::new(-35.0, 20.0), P2::new(35.0, 28.0)), (a, b)];
+        for ((center, expected), (from, to)) in
+            centers.into_iter().zip([[0x1d, 0x4f, 0xe0], [0x0b, 0x0d, 0x11]]).zip(lines)
+        {
             let pixels = (-3..=3).flat_map(|dy| (-3..=3).map(move |dx| (dx, dy)));
             let ink = pixels
                 .map(|(dx, dy)| {
@@ -356,8 +370,20 @@ fn sketch_definition_colours_keep_contrast_on_every_scene() {
                 .min_by_key(|p| p.iter().zip(expected).map(|(a, b)| u32::from(a.abs_diff(b))).sum::<u32>())
                 .unwrap();
             assert_eq!(ink, expected, "{} keeps its geometry colour", scene.label());
-            // Read the background beside the stroke, including on gradient scenes.
-            let pixel = image.get_pixel((center.x.round() + 6.0) as u32, (center.y.round() + 6.0) as u32).0;
+            // Read the background beside the stroke, including on gradient scenes. On a dark
+            // scene the curve wears a light casing: read the first pixel below the stroke whose
+            // centre is two points off the line.
+            let (x, y) = if scene.is_dark() {
+                let along = (frame.screen(to).unwrap() - frame.screen(from).unwrap()).normalized();
+                let off = |y: i32| {
+                    let d = egui::pos2(center.x.round() + 0.5, y as f32 + 0.5) - center;
+                    (along.x * d.y - along.y * d.x).abs()
+                };
+                (center.x.round() as u32, (center.y.round() as i32..).find(|y| off(*y) >= 1.9).unwrap() as u32)
+            } else {
+                ((center.x.round() + 6.0) as u32, (center.y.round() + 6.0) as u32)
+            };
+            let pixel = image.get_pixel(x, y).0;
             let background = [pixel[0], pixel[1], pixel[2]];
             let (a, b) = (luminance(ink), luminance(background));
             let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);

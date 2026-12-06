@@ -196,6 +196,9 @@ pub struct Controls {
     pub section: Option<crate::graphics::SectionHatch>,
     /// Plane of the live stencil preview; its normal points toward the removed side.
     pub section_plane: Option<soliddraft_kernel_api::Plane>,
+    /// A display-only section cap is shown from a mesh: like the stencil preview, it
+    /// supplies no id and no hit point.
+    pub section_unpickable: bool,
     pub edge_color: Option<crate::theme::Rgb>,
     pub selection_color: Option<crate::theme::Rgb>,
 }
@@ -212,6 +215,7 @@ impl Default for Controls {
             red_removal: true,
             section: None,
             section_plane: None,
+            section_unpickable: false,
             edge_color: None,
             selection_color: None,
         }
@@ -2372,9 +2376,10 @@ impl ViewportRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            // The stencil preview is display-only; even the original body must not
-            // supply an id or a hit point for what looks like section geometry.
-            if section.is_none() {
+            // The stencil preview and a display-only cap are display-only; even the
+            // original body must not supply an id or a hit point for what looks like
+            // section geometry.
+            if section.is_none() && !input.controls.section_unpickable {
                 pass.set_bind_group(2, &targets.frame_bind_group, &[]);
                 pass.set_bind_group(
                     0,

@@ -184,6 +184,8 @@ pub struct ViewportState {
     pub display: DisplayMode,
     pub section_active: bool,
     pub(crate) section_plane: Option<soliddraft_kernel_api::Plane>,
+    /// The section shown is a display-only cap, which nothing in it may be picked from.
+    pub(crate) section_unpickable: bool,
     pub preset: Preset,
     pub lighting: crate::graphics::Lighting,
     pub(crate) graphics: crate::graphics::Graphics,
@@ -244,6 +246,7 @@ impl Default for ViewportState {
             display: DisplayMode::default(),
             section_active: false,
             section_plane: None,
+            section_unpickable: false,
             preset: Preset::default(),
             lighting: Default::default(),
             graphics: Default::default(),
@@ -949,6 +952,7 @@ impl ViewportState {
             red_removal: self.graphics.red_removal,
             section: self.section_active.then_some(self.graphics.section_hatch),
             section_plane: self.section_plane,
+            section_unpickable: self.section_unpickable,
             edge_color: self.appearance.colors.edges,
             selection_color: self.appearance.colors.selection,
             ..Default::default()

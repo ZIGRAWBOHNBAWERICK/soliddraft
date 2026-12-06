@@ -145,14 +145,18 @@ impl State {
         Some(Request { document: doc.model().id(), bodies, mesh_version: doc.mesh_version, plane, flip: self.flip })
     }
 
-    /// One in-flight cut per window. On the stencil path, offsets are only submitted after release.
-    /// A finished cut is taken only by [`show`](Self::show), before the window is drawn,
-    /// so the mesh never shows a frame before what the window says about it.
+    /// Takes a finished cut and starts the one the section now asks for: one in flight
+    /// per window. On the stencil path, offsets are only submitted after release.
+    ///
+    /// Any caller gets its cuts through this alone. A window calls it before
+    /// [`show`](Self::show), which takes a cut that finished in between, so the mesh
+    /// and what the window says about it always appear in the same frame.
     pub fn refresh(&mut self, doc: &Document, ctx: &egui::Context) {
         if self.gpu_preview && self.dragging {
             return;
         }
         let wanted = self.request(doc);
+        self.receive(wanted.as_ref(), ctx);
         if self.cached.as_ref().is_some_and(|(request, _)| Some(request) != wanted.as_ref()) {
             self.cached = None;
         }
@@ -219,7 +223,7 @@ impl State {
                 Err(_) => self.cached = Some((request, Err("Could not start the section. Try again.".into()))),
             }
         }
-        // The cut runs here, and is taken with the window like a native one.
+        // The cut runs here and is handed over like a native one.
         #[cfg(target_arch = "wasm32")]
         {
             let (sender, answer) = mpsc::channel();
@@ -251,7 +255,7 @@ impl State {
         if !self.enabled {
             return;
         }
-        // An answer that arrived since the last frame shows in this one, with its mesh.
+        // A cut that finished since `refresh` shows in this frame, with its mesh.
         let wanted = self.request(doc);
         self.receive(wanted.as_ref(), ctx);
         let mut open = true;

@@ -329,6 +329,8 @@ fn sketch_definition_colours_keep_contrast_on_every_scene() {
         };
         let sample = frame.screen(P2::new(40.0, 35.0)).unwrap();
         let centers = [frame.screen(P2::new(0.0, 24.0)).unwrap(), frame.screen(P2::new(0.0, -24.0)).unwrap()];
+        let alongs = [(P2::new(-35.0, 20.0), P2::new(35.0, 28.0)), (a, b)]
+            .map(|(from, to)| (frame.screen(to).unwrap() - frame.screen(from).unwrap()).normalized());
         let image = app.render().unwrap();
         image.save(case.path(&format!("sketch-{}.png", scene.id()))).unwrap();
         let label = ribbon::painted(&app).into_iter().find(|p| p.text == "Auto relations").unwrap();
@@ -356,9 +358,7 @@ fn sketch_definition_colours_keep_contrast_on_every_scene() {
                 scene.label()
             );
         }
-        let lines = [(P2::new(-35.0, 20.0), P2::new(35.0, 28.0)), (a, b)];
-        for ((center, expected), (from, to)) in
-            centers.into_iter().zip([[0x1d, 0x4f, 0xe0], [0x0b, 0x0d, 0x11]]).zip(lines)
+        for ((center, expected), along) in centers.into_iter().zip([[0x1d, 0x4f, 0xe0], [0x0b, 0x0d, 0x11]]).zip(alongs)
         {
             let pixels = (-3..=3).flat_map(|dy| (-3..=3).map(move |dx| (dx, dy)));
             let ink = pixels
@@ -374,7 +374,6 @@ fn sketch_definition_colours_keep_contrast_on_every_scene() {
             // scene the curve wears a light casing: read the first pixel below the stroke whose
             // centre is two points off the line.
             let (x, y) = if scene.is_dark() {
-                let along = (frame.screen(to).unwrap() - frame.screen(from).unwrap()).normalized();
                 let off = |y: i32| {
                     let d = egui::pos2(center.x.round() + 0.5, y as f32 + 0.5) - center;
                     (along.x * d.y - along.y * d.x).abs()

@@ -153,6 +153,8 @@ fn part_contexts(pending: &mut BTreeSet<&str>) {
     find_and_dispatch(&mut state, pending);
     state.doc.undo().unwrap();
     find_and_dispatch(&mut state, pending);
+    let edge = state.doc.edges[0].id;
+    let projected = soliddraft_model::LinkSource::Edge(state.doc.edge_ref(edge).expect("a named edge"));
     state.doc.rollback = Some(1);
     find_and_dispatch(&mut state, pending);
 
@@ -170,6 +172,11 @@ fn part_contexts(pending: &mut BTreeSet<&str>) {
     state.sketch = Some(edit);
     find_and_dispatch(&mut state, pending);
     state.sketch.as_mut().unwrap().selection = vec![SketchSel::Constraint(length)];
+    find_and_dispatch(&mut state, pending);
+    // The line projected from an edge of the part, and selected.
+    let edit = state.sketch.as_mut().unwrap();
+    edit.sketch.links.push(projected.link(vec![line]));
+    edit.selection = vec![SketchSel::Entity(line)];
     find_and_dispatch(&mut state, pending);
 }
 

@@ -6822,6 +6822,12 @@ fn display_mesh(
     out
 }
 
+/// The display of a section's cut mesh: no picks, since the cut body is not the part,
+/// and no edges, which the section adds clipped to its plane.
+pub(crate) fn section_display_mesh(mesh: &Mesh, topology: &Topology) -> DisplayMesh {
+    display_mesh(0, mesh, &[], topology, &HashMap::new(), &mut Vec::new())
+}
+
 pub fn fmt_mm(v: f64) -> String {
     if (v - v.round()).abs() < 1e-6 { format!("{}", v.round() as i64) } else { format!("{v:.2}") }
 }

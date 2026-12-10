@@ -552,7 +552,14 @@ fn check_drag(
             let pixel = point - state.viewport.rect.min;
             assert_eq!(state.viewport.pick_sample().texel(pixel.x as u32, pixel.y as u32), Some([0, 0]));
             assert!(state.viewport.hover_point.is_none() && state.doc.selection.is_none());
-            assert!(state.section.mesh(&state.doc).is_none());
+            // The cap the window calls display-only is cut from the display mesh, so it
+            // keeps the drag's outline.
+            let shown = state.section.mesh(&state.doc).expect("the display mesh is cut and capped");
+            let shown_outline = kernel_cap_boundary(&shown);
+            let jump =
+                outline_error(&source_outline, &shown_outline).max(outline_error(&shown_outline, &source_outline));
+            let chord = state.doc.tess_params.chord_height;
+            assert!(jump as f64 <= chord, "{name}: display-only cap moves {jump} mm (chord bound {chord} mm)");
             assert_eq!(app.query_all_by_label(notice).count(), 1, "{name}: one persistent refusal notice");
         } else {
             ready(app);

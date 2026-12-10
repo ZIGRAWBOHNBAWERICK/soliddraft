@@ -46,6 +46,12 @@ pub(crate) struct Approximate {
 /// the face's material normal runs with the normal.
 pub(crate) type FacePlane = ([Rational; 3], [Rational; 3], bool);
 
+/// A feature that reads an approximate body. Catallax builds only a through hole on one
+/// for now, so every other feature is refused in words that say why and what to do.
+pub(crate) fn feature_after() -> KernelError {
+    KernelError::Unsupported(AFTER_APPROXIMATE_BODY.into())
+}
+
 /// What an approximate body cannot do yet: anything that needs its exact model.
 pub(crate) fn not_yet() -> KernelError {
     // The app shows such a message as Coming soon, and nothing more.

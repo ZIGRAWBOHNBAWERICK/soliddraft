@@ -484,6 +484,15 @@ impl State {
         stored.solid.clone().ok_or_else(|| gap("Profile sheet queries"))
     }
 
+    /// The exact solid a feature builds on. A body built within a tolerance takes no
+    /// feature but a through hole yet, and the refusal says so in plain words.
+    fn feature_solid(&self, body: BodyId) -> KernelResult<Arc<Solid>> {
+        if self.bodies.get(&body).and_then(|stored| stored.approximate.as_ref()).is_some_and(|a| a.numerical()) {
+            return Err(approximate::feature_after());
+        }
+        self.solid(body)
+    }
+
     fn step(&self, body: BodyId) -> KernelResult<StepId> {
         Ok(StepId::new(self.get(body)?.result.clone()).expect("generated step ids are valid"))
     }
@@ -820,7 +829,10 @@ impl CatallaxKernel {
         if context.iter().any(|body| approximate_of(body).is_some())
             || inputs.iter().any(|body| approximate_of(body).is_some_and(|a| op != OpKind::Hole || !a.numerical()))
         {
-            return Err(approximate::not_yet());
+            // A body built within a tolerance takes only a through hole after it, and an
+            // approximate import takes no feature yet.
+            let built = inputs.iter().chain(context).filter_map(approximate_of).any(|a| a.numerical());
+            return Err(if built { approximate::feature_after() } else { approximate::not_yet() });
         }
         let approximate_parent = inputs.iter().find_map(|body| approximate_of(body).cloned());
         let mut steps = BTreeMap::new();
@@ -881,7 +893,7 @@ impl CatallaxKernel {
         );
         // An approximate input never yields a body passed off as exact.
         let built = built.and_then(|built| match built.0 {
-            Outcome::Exact(_) if approximate_parent.is_some() => Err(approximate::not_yet()),
+            Outcome::Exact(_) if approximate_parent.is_some() => Err(approximate::feature_after()),
             _ => Ok(built),
         });
         // A build made here is kept for hand-over outside the lock; an offered one is not.
@@ -1909,7 +1921,7 @@ impl Kernel for CatallaxKernel {
         let sheet = self.create_body_from_profile(&OpTag::new(format!("{}.profile", tag.0)), &local)?;
         let result = self.observe("extrude_on_face", || {
             let state = self.state()?;
-            let solid = state.solid(support.body)?;
+            let solid = state.feature_solid(support.body)?;
             let face = solid.cat_face(support.face, support.body)?;
             let origin = solid.app.names.faces[&face]
                 .first()
@@ -2039,8 +2051,8 @@ impl Kernel for CatallaxKernel {
     fn boolean(&self, tag: &OpTag, op: BooleanOp, target: BodyId, tool: BodyId) -> KernelResult<OpResult> {
         self.observe("boolean", || {
             let state = self.state()?;
-            state.solid(target)?;
-            state.solid(tool)?;
+            state.feature_solid(target)?;
+            state.feature_solid(tool)?;
             let step =
                 json!({"op":"boolean","kind":op,"target":state.get(target)?.result,"tool":state.get(tool)?.result});
             self.operation(state, tag, op.kind(), &[target, tool], step)
@@ -2050,7 +2062,7 @@ impl Kernel for CatallaxKernel {
     fn fillet(&self, tag: &OpTag, body: BodyId, edges: &[EdgeId], radius: f64) -> KernelResult<OpResult> {
         self.observe("fillet", || {
             let state = self.state()?;
-            let solid = state.solid(body)?;
+            let solid = state.feature_solid(body)?;
             if edges.is_empty() {
                 return Err(KernelError::InvalidInput("a fillet needs at least one edge".into()));
             }
@@ -2082,7 +2094,7 @@ impl Kernel for CatallaxKernel {
     ) -> KernelResult<OpResult> {
         self.observe("chamfer", || {
             let state = self.state()?;
-            let solid = state.solid(body)?;
+            let solid = state.feature_solid(body)?;
             if edges.is_empty() {
                 return Err(KernelError::InvalidInput("a chamfer needs at least one edge".into()));
             }
@@ -2100,7 +2112,7 @@ impl Kernel for CatallaxKernel {
     fn shell_all_faces(&self, body: BodyId, thickness: f64) -> KernelResult<()> {
         self.observe("shell", || {
             let state = self.state()?;
-            state.solid(body)?;
+            state.feature_solid(body)?;
             let base = state.get(body)?.result.clone();
             let native = shell::all_faces(state.step(body)?, thickness)?;
             let step = json!({"op":"native","base":base,"native":native});
@@ -2125,7 +2137,7 @@ impl Kernel for CatallaxKernel {
     fn shell(&self, tag: &OpTag, body: BodyId, open: &[FaceId], thickness: f64) -> KernelResult<OpResult> {
         self.observe("shell", || {
             let state = self.state()?;
-            let solid = state.solid(body)?;
+            let solid = state.feature_solid(body)?;
             let operation = shell::operation(state.step(body)?, open, thickness, |face| solid.face_ref(face, body))?;
             self.native(state, tag, OpKind::Shell, body, &[body], operation, None, &[])
         })
@@ -2144,7 +2156,7 @@ impl Kernel for CatallaxKernel {
             if state.get(profile)?.solid.is_some() {
                 return Err(KernelError::InvalidInput("extrude_to needs a profile".into()));
             }
-            let solid = state.solid(target)?;
+            let solid = state.feature_solid(target)?;
             let (target_step, profile_step) = (state.step(target)?, state.step(profile)?);
             let exact = direction.map(|d| native::vector(d, "sweep direction")).transpose()?;
             let native = match limit {
@@ -2182,7 +2194,7 @@ impl Kernel for CatallaxKernel {
             if state.get(profile)?.solid.is_some() {
                 return Err(KernelError::InvalidInput("extrude_from needs a profile".into()));
             }
-            let solid = state.solid(target)?;
+            let solid = state.feature_solid(target)?;
             let (target_step, profile_step) = (state.step(target)?, state.step(profile)?);
             let exact = direction.map(|d| native::vector(d, "sweep direction")).transpose()?;
             let native = catallax_recipe::Operation::ExtrudeFrom {
@@ -2225,7 +2237,7 @@ impl Kernel for CatallaxKernel {
     fn offset(&self, tag: &OpTag, body: BodyId, distance: f64) -> KernelResult<OpResult> {
         self.observe("offset", || {
             let state = self.state()?;
-            state.solid(body)?;
+            state.feature_solid(body)?;
             let operation = distance::offset(state.step(body)?, distance)?;
             self.native(state, tag, OpKind::Offset, body, &[body], operation, None, &[])
         })
@@ -2241,7 +2253,7 @@ impl Kernel for CatallaxKernel {
     fn thicken(&self, tag: &OpTag, body: BodyId, params: &Thicken) -> KernelResult<OpResult> {
         self.observe("thicken", || {
             let state = self.state()?;
-            let solid = state.solid(body)?;
+            let solid = state.feature_solid(body)?;
             let operation = distance::thicken(state.step(body)?, params, |face| solid.face_ref(face, body))?;
             self.native(state, tag, OpKind::Thicken, body, &[body], operation, None, &[])
         })
@@ -2261,7 +2273,7 @@ impl Kernel for CatallaxKernel {
     ) -> KernelResult<OpResult> {
         self.observe("pattern_feature", || {
             let state = self.state()?;
-            state.solid(body)?;
+            state.feature_solid(body)?;
             let source_body = state.get(source)?;
             let before_body = before.map(|id| state.get(id)).transpose()?;
             let graph = source_body
@@ -2288,7 +2300,7 @@ impl Kernel for CatallaxKernel {
     fn pattern(&self, tag: &OpTag, body: BodyId, layout: &PatternLayout) -> KernelResult<OpResult> {
         self.observe("pattern", || {
             let state = self.state()?;
-            state.solid(body)?;
+            state.feature_solid(body)?;
             let native = catallax_recipe::Operation::Pattern {
                 body: state.step(body)?,
                 layout: native::pattern_layout(layout)?,
@@ -2300,7 +2312,7 @@ impl Kernel for CatallaxKernel {
     fn mirror(&self, tag: &OpTag, body: BodyId, params: &Mirror) -> KernelResult<OpResult> {
         self.observe("mirror", || {
             let state = self.state()?;
-            state.solid(body)?;
+            state.feature_solid(body)?;
             let native = catallax_recipe::Operation::Mirror {
                 body: state.step(body)?,
                 plane: native::plane(params.plane_origin, params.plane_normal, "mirror plane")?,
@@ -2313,7 +2325,7 @@ impl Kernel for CatallaxKernel {
     fn draft(&self, tag: &OpTag, body: BodyId, faces: &[FaceId], params: &Draft) -> KernelResult<OpResult> {
         self.observe("draft", || {
             let state = self.state()?;
-            let solid = state.solid(body)?;
+            let solid = state.feature_solid(body)?;
             if faces.is_empty() {
                 return Err(KernelError::InvalidInput("a draft needs at least one face".into()));
             }
@@ -2952,6 +2964,15 @@ impl Kernel for CatallaxKernel {
                 Ok(section)
             } else {
                 drawing_queries::check_exact_tolerance(&spec.view)?;
+                // A body built within a stated tolerance has no exact cut: its fine mesh
+                // is cut instead, and the view is its line work like any other.
+                if self.approximate(body)?.is_some() {
+                    let view = drawing_queries::approximate_spec(self, body, &spec.view)?;
+                    let mut section =
+                        drawing::section::by_mesh_slice(self, body, &drawing::SectionSpec { view, ..*spec })?;
+                    section.curves = drawing_queries::approximate_line_work(section.curves);
+                    return Ok(section);
+                }
                 drawing_queries::drawing_solid(self, body, "section_view")?;
                 // A drawing view has no work limit of its own: the cut, its body's
                 // topology and its line work share one unlimited allowance, or the
@@ -2983,7 +3004,12 @@ impl Kernel for CatallaxKernel {
         Ok(self.edge_drawing(body, edge)?.curve)
     }
     fn edge_drawing(&self, body: BodyId, edge: EdgeId) -> KernelResult<drawing::ViewCurve> {
-        self.observe("edge_curve", || drawing_queries::edge_drawing(self.solid(body)?.as_ref(), body, edge))
+        self.observe("edge_curve", || {
+            if let Some(approximate) = self.approximate(body)? {
+                return drawing_queries::approximate_edge(&approximate, body, edge);
+            }
+            drawing_queries::edge_drawing(self.solid(body)?.as_ref(), body, edge)
+        })
     }
     fn face_loops(&self, body: BodyId, face: FaceId) -> KernelResult<Vec<Vec<drawing::Curve3>>> {
         Ok(self

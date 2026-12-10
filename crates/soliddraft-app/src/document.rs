@@ -4218,7 +4218,14 @@ impl Document {
                     body_key: f.body,
                     id: app_id(f.id),
                     name: f.name.clone(),
-                    kind: FeatureKind::from_model(&f.kind),
+                    kind: match (FeatureKind::from_model(&f.kind), m.built_sketch(f.id).and_then(|b| b.linked.as_ref()))
+                    {
+                        // A sketch shows its projected curves where the last rebuild put them.
+                        (FeatureKind::Sketch(s), Some(linked)) => {
+                            FeatureKind::Sketch(SketchFeature { plane: s.plane, sketch: linked.clone() })
+                        }
+                        (kind, _) => kind,
+                    },
                     status: if index >= pending_from && index < active && !inactive {
                         if index == pending_from {
                             self.proof_failure

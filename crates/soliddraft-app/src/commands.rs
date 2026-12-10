@@ -490,6 +490,8 @@ const CANVAS: &str = "It picks a tool of the drawing canvas, which places views 
                       its projected edges are clicked; there is no form without the window yet";
 const CANVAS_STEP: &str = "It steers the drawing canvas tool in use, which only the window has";
 const SHEET_VIEW: &str = "It changes how the drawing canvas shows the sheet, which only the window has";
+const PICKED_SKETCH: &str = "It opens the interactive sketcher on the face or edge picked in the viewport, which only the \
+     window has; agents and scripts draw a whole sketch with sketch or sketch_geometry";
 const PANEL: &str = "It selects what the property panel edits; the panel's fields have no form without the window yet";
 impl CommandSpec {
     pub(crate) fn new(id: &'static str, label: &'static str, icon: Icon, doc: &'static str) -> Self {
@@ -1779,6 +1781,25 @@ fn registry() -> Vec<CommandSpec> {
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Extend))
             .app_only(SKETCHER),
+        // Model edges and outlines projected onto the sketch, as SOLIDWORKS's Convert
+        // Entities and Silhouette Edges. The projections follow the part.
+        cmd("sketch_convert", "Convert entities", Icon::Sketch, "Project model edges onto the sketch: click an edge, or a face for all its edges. They follow the part")
+            .on(Sketch, "Modify", Small)
+            .run(|_| AppAction::SketchTool(Tool::Convert))
+            .when(can_sketch_tool)
+            .lit(|s| tool_is(s, Tool::Convert))
+            .app_only(SKETCHER),
+        cmd("sketch_silhouette", "Silhouette edges", Icon::Sketch, "Project the outline of a curved face, seen along the sketch's normal. It follows the part")
+            .on(Sketch, "Modify", Small)
+            .run(|_| AppAction::SketchTool(Tool::Silhouette))
+            .when(can_sketch_tool)
+            .lit(|s| tool_is(s, Tool::Silhouette))
+            .app_only(SKETCHER),
+        cmd("sketch_unlink", "Unlink from part", Icon::Sketch, "Keep the selected projected curves where they are, as ordinary sketch geometry")
+            .on(Sketch, "Modify", Small)
+            .run(|_| AppAction::UnlinkSketchCurves)
+            .when(crate::sketch_links::linked_selected)
+            .app_only(SKETCHER),
         cmd("sketch_offset", "Offset", Icon::Offset, "Offset: copy the selected chain at a distance")
             .on(Sketch, "Modify", Small)
             .key(Scope::Sketch, none, Key::O)
@@ -2629,7 +2650,14 @@ fn registry() -> Vec<CommandSpec> {
         cmd("select_other", "Select other", Icon::Views, COMING_SOON).in_menu().outside_sketch(),
         cmd("select_tangent_chain", "Select tangent chain", Icon::Views, COMING_SOON).in_menu().outside_sketch(),
         cmd("select_loop", "Select loop", Icon::Views, COMING_SOON).in_menu().outside_sketch(),
-        cmd("convert_entities", "Use in a sketch", Icon::Sketch, COMING_SOON).in_menu().outside_sketch(),
+        cmd("convert_entities", "Use in a sketch", Icon::Sketch, "On a flat face, sketch on it with its edges projected. Otherwise choose a plane, then pick what to project")
+            .in_menu()
+            .outside_sketch()
+            .run(|_| AppAction::UseInSketch)
+            .when(|s| {
+                matches!(s.doc.selection, Some(crate::document::Selection::Face(_) | crate::document::Selection::Edge(_)))
+            })
+            .app_only(PICKED_SKETCH),
         cmd("isolate", "Isolate", Icon::Fit, COMING_SOON).in_menu().outside_sketch(),
         cmd("appearance", "Appearance", Icon::Display, "Set colour and transparency for the part, body or face")
             .in_menu()

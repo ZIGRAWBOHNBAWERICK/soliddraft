@@ -8,6 +8,13 @@ impl SolidDraftApp {
     pub(super) fn select(&mut self, ctx: &egui::Context, sel: Option<Selection>) {
         // The point of the viewport click that made this selection, if one did.
         let click_point = self.state.click_point.take().filter(|(clicked, _)| Some(*clicked) == sel).map(|(_, at)| at);
+        // Convert entities and Silhouette edges take a pick of the part into the sketch.
+        if self.state.sketch.as_ref().is_some_and(|s| s.tool.picks_model()) {
+            if let Some(edit) = sel.and_then(|pick| crate::sketch_links::pick(&mut self.state, pick)) {
+                self.apply(ctx, edit);
+            }
+            return;
+        }
         // A plain selection shows the dimensions it always did; only a double-click
         // narrows them to one feature.
         self.state.viewport.dimensions_of = None;

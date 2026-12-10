@@ -1,0 +1,6 @@
+[[areas]]
+name = "model.sketch_links"
+owner = "core"
+crate = "soliddraft-model"
+paths = ["crates/soliddraft-model/src/sketch_links.rs"]
+module = ["sketch_links"]

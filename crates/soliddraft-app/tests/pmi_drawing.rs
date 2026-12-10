@@ -16,6 +16,7 @@ mod bracket;
 use bracket::{annotate, build, call, state};
 use serde_json::json;
 use soliddraft_drawing::{AnnotationKind, ViewKind, display, pmi_items};
+use soliddraft_kernel_api::pmi::{PmiItem, PmiKind};
 
 const ITEMS: [&str; 14] = [
     "Datum A",
@@ -154,16 +155,16 @@ fn hole_requirements_round_trip_through_panel_tools_and_drawing() {
 
     let wall = |x, z| bracket::face(&s, Cylinder, [Some(x), Some(20.0), Some(z)]);
     let cases = [
-        ("Counterbored", wall(12.0, 3.5), Some(("Counterbore", "counterbore", wall(12.0, 8.5))), true, None),
+        ("Hole", wall(12.0, 3.5), Some(("Counterbore", "counterbore", wall(12.0, 8.5))), true, None),
         (
-            "Countersunk",
+            "Hole 2",
             wall(30.0, 4.0),
             Some(("Countersink", "countersink", bracket::face(&s, Cone, [Some(30.0), Some(20.0), None]))),
             true,
             None,
         ),
-        ("Blind", wall(50.0, 6.5), None, false, None),
-        ("Blind and tapped", wall(68.0, 6.5), None, false, Some("4.5")),
+        ("Hole 3", wall(50.0, 6.5), None, false, None),
+        ("Hole 4", wall(68.0, 6.5), None, false, Some("4.5")),
     ];
     let id = |name: &str| {
         s.doc
@@ -190,34 +191,25 @@ fn hole_requirements_round_trip_through_panel_tools_and_drawing() {
         });
         app.run_steps(2);
         for (i, ((name, _, head, through, thread), (pilot_id, head_id))) in cases.iter().zip(picked).enumerate() {
-            app.get_by_label("Hole").click();
-            app.run_steps(2);
+            choose(&mut app, "Kind", "Hole");
             if let Some((caption, ..)) = head {
+                // The head's table takes the first pick and hands on to the pilot's.
                 app.get_by_label(caption).click();
                 app.run_steps(2);
                 s.borrow_mut().doc.selection = head_id.map(Selection::Face);
-                app.run_steps(2);
-                app.get_by_label("Use picks as head").click();
                 app.run_steps(2);
             }
             s.borrow_mut().doc.selection = Some(Selection::Face(pilot_id));
             app.run_steps(2);
             if *through {
-                app.get_by_label("Through hole").click();
+                app.get_by_label("Through").click();
                 app.run_steps(2);
             }
             if let Some(depth) = thread {
-                for (label, value) in [("Thread", "M5x0.8-6H"), ("Usable thread depth", *depth)] {
-                    app.get_by_label(label).focus();
-                    app.run_steps(2);
-                    app.get_by_label(label).type_text(value);
-                    app.run_steps(2);
-                }
+                choose(&mut app, "Thread", "M5x0.8-6H");
+                type_more(&mut app, "Usable thread depth", depth);
             }
-            app.get_by_label("Item name").focus();
-            app.run_steps(2);
-            app.get_by_label("Item name").type_text(name);
-            app.run_steps(2);
+            // The item takes its name from its kind.
             app.get_by_label("Add").click();
             app.run_steps(2);
             let rows = s.borrow().doc.model().pmi_rows();
@@ -227,11 +219,11 @@ fn hole_requirements_round_trip_through_panel_tools_and_drawing() {
 
             app.get_all_by_label("Edit").nth(i).unwrap().click();
             app.run_steps(2);
-            let (field, value) = if thread.is_some() { ("Drill depth", "7") } else { ("Tolerance", "H7") };
-            app.get_by_label(field).focus();
-            app.run_steps(2);
-            app.get_by_label(field).type_text(value);
-            app.run_steps(2);
+            if thread.is_some() {
+                type_more(&mut app, "Drill depth", "7");
+            } else {
+                choose(&mut app, "Tolerance", "H7");
+            }
             app.get_by_label("Change").click();
             app.run_steps(2);
             let edited = &s.borrow().doc.model().pmi_rows()[i];
@@ -476,29 +468,27 @@ fn datum_targets_and_position_frames_draw_from_a_reopened_part() {
             }
         });
         app.run_steps(2);
-        app.get_by_label("Datum target").click();
-        app.run_steps(2);
-        app.get_by_label("Rectangular area").click();
+        choose(&mut app, "Kind", "Datum target");
+        app.get_by_label("Rectangle").click();
         app.run_steps(2);
         panel_state.borrow_mut().doc.selection = Some(Selection::Face(target_face));
         app.run_steps(2);
-        for (label, value) in [
-            ("Declared datum", "A"),
-            ("Target number", "1"),
-            ("Target point X, Y, Z (mm)", "40, 25, 10"),
-            ("Length (mm)", "6"),
-            ("Width (mm)", "2"),
-            ("Tangent direction X, Y, Z", "1, 0, 0"),
-            ("Item name", "Top target"),
-        ] {
+        // The datum is the first one declared and the number the first free one; the
+        // point, typed here, comes from the click on the face in the app.
+        for (label, value) in [("Target point", "40, 25, 10"), ("Target length", "6"), ("Target width", "2")] {
             app.get_by_label(label).focus();
             app.run_steps(2);
             app.get_by_label(label).type_text(value);
             app.run_steps(2);
         }
+        choose(&mut app, "Direction", "+X");
         app.get_by_label("Add").click();
         app.run_steps(2);
-        assert!(panel_state.borrow().doc.model().pmi().item("Top target").is_some(), "native panel applied target");
+        let added = panel_state.borrow().doc.model().pmi().item("Datum target A1").cloned();
+        let Some(PmiItem { kind: PmiKind::DatumTarget(target), .. }) = added else {
+            panic!("the native panel applied the target: {added:?}")
+        };
+        assert_eq!((target.datum.as_str(), target.number, target.point_mm), ("A", 1, [40.0, 25.0, 10.0]));
     }
     let mut s = panel_state.into_inner();
     call(
@@ -536,7 +526,7 @@ fn datum_targets_and_position_frames_draw_from_a_reopened_part() {
     assert!(session.requirements.unplaced.is_empty(), "{:?}", session.requirements.unplaced);
     let drawing = &session.doc.drawing;
     let shown = pmi_items::shown(drawing);
-    for name in ["Top target", "Bore pattern", "Projection"] {
+    for name in ["Datum target A1", "Bore pattern", "Projection"] {
         assert_eq!(shown.get(name), Some(&1), "{shown:?}");
     }
     let sheet = &drawing.sheets[0];
@@ -604,8 +594,7 @@ fn face_annotations_edit_reopen_and_draw_on_their_own_faces() {
                 .into_iter()
                 .enumerate()
         {
-            app.get_by_label(kind).click();
-            app.run_steps(2);
+            choose(&mut app, "Kind", kind);
             s.borrow_mut().doc.selection = Some(Selection::Face(selections[index]));
             app.run_steps(2);
             app.get_by_label(field).focus();
@@ -677,4 +666,31 @@ fn face_annotations_edit_reopen_and_draw_on_their_own_faces() {
     call(&mut reopened, "drawing_export_svg", json!({"path":proof.join("face-pmi.svg")}));
     call(&mut reopened, "drawing_export_pdf", json!({"path":proof.join("face-pmi.pdf")}));
     std::fs::remove_dir_all(scratch).unwrap();
+}
+
+/// Picks `entry` from the panel's list named `list`.
+fn choose<S>(app: &mut egui_kittest::Harness<'_, S>, list: &str, entry: &str) {
+    use egui_kittest::kittest::Queryable;
+    app.get_by_label(list).click();
+    app.run_steps(5);
+    // The list's entries are drawn last, over the panel. One far down the list is
+    // scrolled to first.
+    let last = || egui_kittest::kittest::By::new().role(egui::accesskit::Role::Button).label(entry);
+    app.query_all(last()).last().unwrap_or_else(|| panic!("{list} offers {entry}")).scroll_to_me();
+    app.run_steps(24);
+    app.query_all(last()).last().unwrap().click();
+    app.run_steps(3);
+}
+
+/// Types `value` into a field of the form's folded More section, unfolding it first.
+fn type_more<S>(app: &mut egui_kittest::Harness<'_, S>, field: &str, value: &str) {
+    use egui_kittest::kittest::Queryable;
+    if app.query_by_label(field).is_none() {
+        app.get_by_label("More").click();
+        app.run_steps(3);
+    }
+    app.get_by_label(field).focus();
+    app.run_steps(2);
+    app.get_by_label(field).type_text(value);
+    app.run_steps(2);
 }

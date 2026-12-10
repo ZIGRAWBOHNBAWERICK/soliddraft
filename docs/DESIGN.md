@@ -62,6 +62,11 @@ amber with dark edges, material removed is red. Extrude and Cut add a depth arro
 the profile, which drags, and the depth at its tip. Pattern and Mirror number their
 copies; Draft outlines its neutral plane and draws its pull.
 Fillet asks for edges and radius; corner treatment belongs to the kernel.
+A form's picks are a table under its Picks heading: a count in the header, a row for
+each pick with its own remove button, and a grip under the rows that drags the table
+taller. Every form that takes picks uses the same table. A form that needs several
+groups of picks shows a table for each; the one with the accent edge takes the next
+click.
 
 Use the same bar and sheet pattern for Mate, drawing sheet properties, Repair and
 plane picking. Start sketch with a flat face, an origin plane or a plane feature
@@ -73,7 +78,10 @@ The tree and Values share one side area between the palette and viewport, with n
 tab row: the strip's tree and Values icons choose which one it shows. F9, the View
 workspace and the View menu also show or hide it. There is no separate Properties
 pane in Edit Suite. The tree holds structure, origin planes, visibility, the Material
-row and the rollback bar. Values holds named inputs and expressions.
+row and the rollback bar. Values holds named inputs and expressions. A part's
+manufacturing information has its own pane, PMI, whose button is on the rail below
+Props; it stacks in the side column with the other panes and never floats over the
+viewport or the tree. Its values are picked from lists and its items name themselves.
 
 ## Theme tokens
 

@@ -94,8 +94,8 @@ pub enum AppAction {
     /// Computes mass properties only after the user requests them.
     MeasureMassProperties,
     MeasureEntity,
-    /// Opens or closes the Manufacturing information panel.
-    ToggleManufacturingInformation,
+    /// Shows the Manufacturing information pane in the side column.
+    ShowManufacturingInformation,
     /// Writes the part's STEP file with its manufacturing information and a drawing of
     /// it as PDF and DXF, side by side.
     ManufacturingPackage,
@@ -1503,20 +1503,15 @@ impl AppState {
 
     /// Whether `pane` is currently open in the stacked side column.
     pub fn pane_shown(&self, pane: crate::panels::Pane) -> bool {
-        // An assembly has no part parameters: its side column never shows Values.
-        self.tree_shown()
-            && self.layout.panes.is_open(pane)
-            && !(self.assembly.is_active() && pane == crate::panels::Pane::Values)
+        // An assembly has no part parameters: its side column never shows Values. Only a
+        // part has manufacturing information.
+        self.tree_shown() && self.layout.panes.is_open(pane) && crate::left_bar::pane_offered(self, pane)
     }
 
     /// Opens `pane` in the stacked side column (leaving other open panes stacked beside it).
     pub fn show_pane(&mut self, pane: crate::panels::Pane) {
-        // An assembly has no part parameters: asking for Values there shows its tree.
-        let pane = if self.assembly.is_active() && pane == crate::panels::Pane::Values {
-            crate::panels::Pane::Tree
-        } else {
-            pane
-        };
+        // A pane the document does not have, such as an assembly's Values, shows its tree.
+        let pane = if crate::left_bar::pane_offered(self, pane) { pane } else { crate::panels::Pane::Tree };
         self.layout.panes.set(pane, true);
         self.layout.pane = pane;
         self.show_tree(true);

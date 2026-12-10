@@ -430,8 +430,11 @@ fn fillet_preview_tints_new_faces_and_names_the_radius() {
     });
 }
 
+/// The picks a form holds are a table under Picks: a row for every pick, each with its
+/// own remove button, nothing to open first. The grip under the rows drags the table
+/// taller, and the radius stays in view.
 #[test]
-fn a_long_pick_list_scrolls_and_keeps_the_radius_in_view() {
+fn the_picks_table_lists_every_pick_removes_one_and_resizes() {
     let mut case = Case::new("feature-panel/fillet-faces");
     let mut app = launch(ribbon::plate(), STANDARD);
     case.run(&mut app, |case, app| {
@@ -443,23 +446,40 @@ fn a_long_pick_list_scrolls_and_keeps_the_radius_in_view() {
         settle(app);
         let held = app.state().state.editor.as_ref().unwrap().edges().len();
         assert_eq!(held, 7, "the two faces hold seven edges");
-        app.get_by_label(&format!("{held} edges")).click();
-        app.run_steps(8);
-        let chips = app.query_all(By::new().predicate(|n| n.label().is_some_and(|l| l.starts_with("Remove ")))).count();
-        assert_eq!(chips, held, "every pick keeps its chip, in the list's own scroll box");
-        app.get_by_label(&format!("{held} edges")).click();
-        app.run_steps(8);
+        assert!(shows(app, "7 edges"), "the table's header counts the picks");
+        let removes = |app: &App| {
+            app.query_all(By::new().predicate(|n| n.label().is_some_and(|l| l.starts_with("Remove "))))
+                .map(|n| n.rect())
+                .collect::<Vec<Rect>>()
+        };
+        let rows = removes(app);
+        assert_eq!(rows.len(), held, "every pick has its row and its remove button");
+        let panel = ribbon::feature_panel(app);
+        assert!(rows.iter().all(|row| row.left() >= panel.left() && row.right() <= panel.right() + 1.0), "{rows:?}");
+        pointer_to_chrome(app);
+        case.frame(app, "fillet-faces");
 
-        // The list scrolls in its box, so the radius stays above the status bar.
+        // The first row's button takes that edge out, and the preview follows.
+        ribbon::click_at(app, rows[0].center());
+        settle(app);
+        assert_eq!(app.state().state.editor.as_ref().unwrap().edges().len(), held - 1, "one edge fewer");
+        assert!(shows(app, "6 edges"));
+
+        // The grip drags the table taller; the radius stays above the status bar.
+        let grip = app.get_by_label("Resize picks").rect();
+        drag(app, grip.center(), grip.center() + egui::vec2(0.0, 60.0));
+        settle(app);
+        let dragged = app.get_by_label("Resize picks").rect();
+        assert!(dragged.top() > grip.top() + 40.0, "the table grows with the drag: {grip:?} to {dragged:?}");
         let radius = app.get_by_label("Radius value").rect();
         let bar = ribbon::input_rect(app).top();
         assert!(radius.bottom() < bar, "the radius {radius:?} shows above the status bar at {bar}");
         ribbon::type_field(app, "Radius value", "2");
         settle(app);
         pointer_to_chrome(app);
-        case.frame(app, "fillet-faces");
+        case.frame(app, "fillet-faces-resized");
         let hud = app.get_by_label("Fillet preview").accesskit_node().value().unwrap_or_default();
-        assert_eq!(hud, "R 2 mm · 7 edges", "the typed radius reaches the preview");
+        assert_eq!(hud, "R 2 mm · 6 edges", "the typed radius reaches the preview");
     });
 }
 

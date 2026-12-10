@@ -578,6 +578,22 @@ pub fn show_pane(app: &mut App, pane: soliddraft_app::panels::Pane) {
     assert!(app.state().state.pane_shown(pane), "the {label} icon shows its pane");
 }
 
+/// Gives the Manufacturing information pane most of the side column, under a short tree
+/// that keeps the column's width while the pane is closed, with only the named sections
+/// of it unfolded, so what a check clicks is on screen.
+pub fn pmi_sections(app: &mut App, sections: &[&str]) {
+    use soliddraft_app::panels::{Pane, SidePanes};
+    let state = &mut app.state_mut().state;
+    state.layout.panes = SidePanes { tree: true, pmi: true, ..SidePanes::NONE };
+    state.layout.split_weights[Pane::Tree.index()] = 0.1;
+    state.layout.split_weights[Pane::Pmi.index()] = 4.0;
+    state.show_pane(Pane::Pmi);
+    for title in ["Add item", "Change item", "Items", "Part notes", "Views", "Interview", "Stack"] {
+        state.feature_panel.set_open("pmi", title, sections.contains(&title));
+    }
+    app.run_steps(8);
+}
+
 /// A press and release that stops on the frame the click lands in: the next `render` is
 /// the first paint of whatever it changed.
 pub fn click_for_first_paint(app: &mut App, point: Pos2) {

@@ -3,7 +3,7 @@
 //
 // STEP is the P1 bracket (ci/fixtures/pmi/p1-bracket-pmi.step), a plate with a boss and
 // fourteen items of manufacturing information. The visitor makes a part, imports the file
-// and opens Inspect > Manufacturing information. Then Hole from the command palette opens
+// and shows the Manufacturing information pane. Then Hole from the command palette opens
 // the Hole Wizard panel in the tree's place. A click on the plate's top places the first
 // hole there; the panel's Straight Tap tile makes it an ISO M6 coarse tapped hole through
 // all with a cosmetic thread; on the Positions tab a second click on the plate adds a

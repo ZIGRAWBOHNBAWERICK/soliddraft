@@ -1,4 +1,5 @@
-//! D1 Clear Bench slim 46px left toggle rail: `Tree`, `History`, `Values`, `Props`, plus a
+//! D1 Clear Bench slim 46px left toggle rail: `Tree`, `History`, `Values`, `Props` and, for a
+//! part, `PMI` (its manufacturing information), plus a
 //! bottom `Clear` action when any pane is open. Clicking a rail button toggles that pane in
 //! the single stacked side column; turning all toggles off leaves the side column completely
 //! clear (0px).
@@ -35,6 +36,7 @@ pub fn pane_icon(pane: Pane) -> Icon {
         Pane::History => Icon::History,
         Pane::Values => Icon::Formula,
         Pane::Props => Icon::Props,
+        Pane::Pmi => Icon::Tolerance,
     }
 }
 
@@ -45,6 +47,7 @@ pub fn short_label(pane: Pane) -> &'static str {
         Pane::History => "History",
         Pane::Values => "Params",
         Pane::Props => "Props",
+        Pane::Pmi => "PMI",
     }
 }
 
@@ -57,6 +60,17 @@ pub fn pane_label(state: &AppState, pane: Pane) -> &'static str {
         Pane::History => "History",
         Pane::Values => "Parameters & configurations",
         Pane::Props => "Props",
+        Pane::Pmi => "Manufacturing information",
+    }
+}
+
+/// True for a pane the active document has: an assembly has no part parameters, and
+/// only a part carries manufacturing information.
+pub fn pane_offered(state: &AppState, pane: Pane) -> bool {
+    match pane {
+        Pane::Values => !state.assembly.is_active(),
+        Pane::Pmi => !state.assembly.is_active() && !state.drawing.is_active(),
+        _ => true,
     }
 }
 
@@ -82,7 +96,7 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
     ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
 
     for pane in Pane::ALL {
-        if pane == Pane::Values && state.assembly.is_active() {
+        if !pane_offered(state, pane) {
             continue;
         }
         let accessible = pane_label(state, pane);

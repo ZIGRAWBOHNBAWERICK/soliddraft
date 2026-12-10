@@ -4,6 +4,7 @@
 use crate::document::{EndKind, ProfileKind, StartKind};
 use crate::form_bar::Field;
 use crate::icons::Icon;
+use crate::picks_table::Table;
 use crate::properties;
 use crate::state::EditorParams;
 use soliddraft_kernel_api::{Grade, HoleDepth as DrillDepth, HoleHead, HoleTip, OpKind};
@@ -269,14 +270,12 @@ pub fn spec(
             shared_fields(&mut fields, &p.choices, at, true);
             ("cut", Icon::Cut, fields)
         }
-        EditorParams::Fillet(_) => (
-            "fillet",
-            Icon::Fillet,
-            vec![field(Edges, "Edges", "Picks", 220.0), field(Radius, "Radius", "Size", 160.0)],
-        ),
+        EditorParams::Fillet(_) => {
+            ("fillet", Icon::Fillet, vec![field(Edges, "", "Picks", 220.0), field(Radius, "Radius", "Size", 160.0)])
+        }
         EditorParams::Chamfer(p) => {
             let mut fields = vec![
-                field(Edges, "Edges", "Picks", 220.0),
+                field(Edges, "", "Picks", 220.0),
                 field(Distance, "Distance", "Size", 170.0),
                 field(TwoDistances, "", "Size", 130.0),
             ];
@@ -360,7 +359,7 @@ pub fn spec(
             "draft",
             Icon::Draft,
             vec![
-                field(DraftFaces, "Faces", "Picks", 190.0),
+                field(DraftFaces, "", "Picks", 190.0),
                 field(NeutralPlane, "Neutral plane", "Neutral plane", 240.0),
                 field(PullDirection, "Pull", "Pull", 220.0),
                 field(Angle, "Angle", "Size", 150.0),
@@ -370,7 +369,7 @@ pub fn spec(
         EditorParams::Shell(_) => (
             "shell",
             Icon::Shell,
-            vec![field(OpenFaces, "Open faces", "Picks", 210.0), field(Thickness, "Thickness", "Wall", 180.0)],
+            vec![field(OpenFaces, "", "Picks", 210.0), field(Thickness, "Thickness", "Wall", 180.0)],
         ),
         EditorParams::Offset(_) => {
             ("offset", Icon::Cad("srf_offset"), vec![field(Offset, "Offset", "Distance", 170.0)])
@@ -379,7 +378,7 @@ pub fn spec(
             "thicken",
             Icon::Shell,
             vec![
-                field(ThickenFaces, "Faces", "Picks", 220.0),
+                field(ThickenFaces, "", "Picks", 220.0),
                 field(Thickness, "Thickness", "Size", 180.0),
                 field(ThickenSide, "Side", "Size", 160.0),
             ],
@@ -592,7 +591,7 @@ pub(crate) fn context(state: &crate::state::AppState) -> Option<Context> {
                         };
                         (
                             soliddraft_model::Contour::of(region),
-                            format!("Contour {} ({}{holes})", i + 1, counted(edges, "edge")),
+                            format!("Contour {} ({}{holes})", i + 1, crate::picks_table::counted(edges, "edge")),
                         )
                     })
                     .collect()
@@ -999,11 +998,6 @@ fn shared(
     }
 }
 
-/// A count with its noun: "1 face", "3 faces".
-fn counted(count: usize, noun: &str) -> String {
-    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
-}
-
 fn thickness(ui: &mut egui::Ui, label: &str, grade: &mut soliddraft_model::FieldGrade, available: bool) -> bool {
     match grade {
         Grade::Constant(value) => {
@@ -1026,21 +1020,13 @@ fn thickness(ui: &mut egui::Ui, label: &str, grade: &mut soliddraft_model::Field
     false
 }
 
+/// The edges a fillet or chamfer holds, in the picks table.
 fn picked_edges(ui: &mut egui::Ui, editor: &mut crate::state::FeatureEditor) {
-    let edges = editor.edges().to_vec();
-    let text = if edges.is_empty() { "Click edges or faces".into() } else { counted(edges.len(), "edge") };
-    ui.menu_button(text, |ui| {
-        ui.set_min_width(240.0);
-        if let Some(i) = crate::properties::pick_list(
-            ui,
-            "Click edges or faces in the viewport",
-            Icon::Axis,
-            edges.iter().map(|e| &*e.label),
-        ) && let Some(edges) = editor.edges_mut()
-        {
-            edges.remove(i);
-        }
-    });
+    let labels: Vec<String> = editor.edges().iter().map(|e| e.label.to_string()).collect();
+    let outcome = Table::new("edges", "edge", "Click edges or faces", Icon::Axis).show(ui, &labels);
+    if let Some(edges) = editor.edges_mut() {
+        outcome.apply(edges);
+    }
 }
 
 fn source_plane(source: &soliddraft_model::SketchPlane) -> soliddraft_model::PlaneRef {
@@ -1110,19 +1096,10 @@ pub(crate) fn render(
         }
         (EditorParams::Thicken(p), Key::ThickenSide) => properties::thicken_side(ui, &mut p.side),
         (EditorParams::Thicken(p), Key::ThickenFaces) => {
-            let count = p.faces.len();
-            let text = if count == 0 { "Click faces to thicken".into() } else { counted(count, "face") };
-            ui.menu_button(text, |ui| {
-                ui.set_min_width(240.0);
-                if let Some(index) = properties::pick_list(
-                    ui,
-                    "Click faces to thicken",
-                    Icon::Plane,
-                    p.faces.iter().map(|f| f.label.as_str()),
-                ) {
-                    p.faces.remove(index);
-                }
-            });
+            let labels: Vec<&str> = p.faces.iter().map(|f| f.label.as_str()).collect();
+            Table::new("thicken_faces", "face", "Click faces to thicken", Icon::Plane)
+                .show(ui, &labels)
+                .apply(&mut p.faces);
         }
         (EditorParams::Pattern(p), Key::PatternSource) => properties::pattern_source(ui, p, &context.pattern_choices),
         (EditorParams::Loft(l), Key::LoftProfiles) => {
@@ -1567,18 +1544,10 @@ pub(crate) fn render(
             ui.checkbox(&mut p.keep_original, "Keep original");
         }
         (EditorParams::Draft(p), Key::DraftFaces) => {
-            let text = if p.faces.is_empty() { "Click faces to draft".into() } else { counted(p.faces.len(), "face") };
-            ui.menu_button(text, |ui| {
-                ui.set_min_width(240.0);
-                if let Some(i) = properties::pick_list(
-                    ui,
-                    "Click faces in the viewport",
-                    Icon::Plane,
-                    p.faces.iter().map(|f| f.label.as_str()),
-                ) {
-                    p.faces.remove(i);
-                }
-            });
+            let labels: Vec<&str> = p.faces.iter().map(|f| f.label.as_str()).collect();
+            Table::new("draft_faces", "face", "Click faces to draft", Icon::Plane)
+                .show(ui, &labels)
+                .apply(&mut p.faces);
         }
         (EditorParams::Draft(p), Key::NeutralPlane) => {
             ui.menu_button(crate::document::plane_ref_label(&p.neutral), |ui| {
@@ -1622,34 +1591,20 @@ pub(crate) fn render(
             ui.checkbox(&mut p.reverse, "Reverse pull");
         }
         (EditorParams::Shell(p), Key::OpenFaces) => {
-            let label = if p.open_faces.is_all() {
-                "Every face".into()
-            } else if let soliddraft_model::ShellOpenings::Faces(faces) = &p.open_faces {
-                counted(faces.len(), "face")
-            } else {
-                "Faces".into()
-            };
-            ui.menu_button(label, |ui| {
-                ui.set_min_width(280.0);
-                let mut all = p.open_faces.is_all();
-                if ui.checkbox(&mut all, "Open every face").changed() {
-                    p.open_faces = if all {
-                        soliddraft_model::ShellOpenings::All
-                    } else {
-                        soliddraft_model::ShellOpenings::Faces(Vec::new())
-                    };
-                }
-                if let soliddraft_model::ShellOpenings::Faces(faces) = &mut p.open_faces
-                    && let Some(i) = properties::pick_list(
-                        ui,
-                        "Click faces to open; leave empty for a closed shell",
-                        Icon::Plane,
-                        faces.iter().map(|f| f.label.as_str()),
-                    )
-                {
-                    faces.remove(i);
-                }
-            });
+            let mut all = p.open_faces.is_all();
+            if ui.checkbox(&mut all, "Open every face").changed() {
+                p.open_faces = if all {
+                    soliddraft_model::ShellOpenings::All
+                } else {
+                    soliddraft_model::ShellOpenings::Faces(Vec::new())
+                };
+            }
+            if let soliddraft_model::ShellOpenings::Faces(faces) = &mut p.open_faces {
+                let labels: Vec<&str> = faces.iter().map(|f| f.label.as_str()).collect();
+                Table::new("open_faces", "face", "Click faces to open, or none for a closed shell", Icon::Plane)
+                    .show(ui, &labels)
+                    .apply(faces);
+            }
         }
         (EditorParams::Shell(p), Key::Thickness) => {
             return thickness(ui, "Wall thickness", &mut p.thickness, context.graded_thickness);

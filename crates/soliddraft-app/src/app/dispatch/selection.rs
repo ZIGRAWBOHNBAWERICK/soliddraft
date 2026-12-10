@@ -8,6 +8,10 @@ impl SolidDraftApp {
     pub(super) fn select(&mut self, ctx: &egui::Context, sel: Option<Selection>) {
         // The point of the viewport click that made this selection, if one did.
         let click_point = self.state.click_point.take().filter(|(clicked, _)| Some(*clicked) == sel).map(|(_, at)| at);
+        // The manufacturing form places a datum target where its face was clicked.
+        if self.state.pmi.open && matches!(sel, Some(Selection::Face(_))) {
+            self.state.pmi.point = click_point.map(|at| [f64::from(at.x), f64::from(at.y), f64::from(at.z)]);
+        }
         // Convert entities and Silhouette edges take a pick of the part into the sketch.
         if self.state.sketch.as_ref().is_some_and(|s| s.tool.picks_model()) {
             if let Some(edit) = sel.and_then(|pick| crate::sketch_links::pick(&mut self.state, pick)) {

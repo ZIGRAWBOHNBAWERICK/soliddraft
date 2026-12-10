@@ -252,7 +252,12 @@ fn action_button(ui: &mut egui::Ui, icon: Icon, text: &str, primary: bool) -> eg
 
 /// A section's header: a chevron that folds and unfolds it, then its title, or for a
 /// tick-box section the box with the title. Returns true when the box changed.
-fn section_header(ui: &mut egui::Ui, title: &'static str, open: &mut bool, toggle: Option<&mut bool>) -> bool {
+pub(crate) fn section_header(
+    ui: &mut egui::Ui,
+    title: &'static str,
+    open: &mut bool,
+    toggle: Option<&mut bool>,
+) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
     let painter = ui.painter();
     if response.hovered() {

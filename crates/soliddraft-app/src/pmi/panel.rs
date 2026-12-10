@@ -13,8 +13,11 @@ use soliddraft_model::pmi::stack::StackDirection;
 use soliddraft_model::pmi::{FaceTolerance, Outcome, PartPmi, PmiRow};
 
 use crate::document::{Document, Selection};
+use crate::icons::Icon;
+use crate::picks_table::Table;
 use crate::state::AppState;
 use crate::theme;
+use egui::vec2;
 
 /// What the form adds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,25 +84,99 @@ impl Kind {
     /// What to pick for this kind of item.
     pub fn prompt(self) -> &'static str {
         match self {
-            Kind::Datum => "Pick the face that is the datum.",
-            Kind::DatumTarget => "Pick one face in the declared datum.",
-            Kind::Diameter | Kind::Radius => "Pick the round face, or each round face of a pattern.",
-            Kind::Hole => "Pick the head wall first if there is one, then pick the cylindrical pilot wall.",
-            Kind::Distance => "Pick the faces it starts on, press From, then pick the faces it ends on.",
-            Kind::Slot => "Pick the slot's two flat sides and its two round ends.",
-            Kind::Width => "Pick the two opposed planar sides, assigning the first group before picking the second.",
-            Kind::Chamfer | Kind::EdgeBreak => "Assign the bevel and the first support, then pick the other support.",
-            Kind::BasicAngle => "Pick two angled planar groups, assigning the first before picking the second.",
-            Kind::Tolerance => "Pick the face it applies to, or each face of a pattern.",
-            Kind::PositionControl => {
-                "Pick each cylindrical feature group. For a projected zone, also pick the entry faces in feature order."
-            }
-            Kind::Finish => "Pick the face the finish applies to.",
-            Kind::Knurl => "Pick one face to knurl.",
-            Kind::FaceNote => "Pick one face for the note.",
+            Kind::Datum => "Click the datum face",
+            Kind::DatumTarget => "Click the face where the target is",
+            Kind::Diameter | Kind::Radius => "Click round faces",
+            Kind::Hole => "Click the hole's wall",
+            Kind::Distance => "Click where it starts, then where it ends",
+            Kind::Slot => "Click both sides and both ends",
+            Kind::Width | Kind::BasicAngle => "Click the two faces",
+            Kind::Chamfer | Kind::EdgeBreak => "Click the bevel, then its two sides",
+            Kind::Tolerance => "Click faces",
+            Kind::PositionControl => "Click each hole",
+            Kind::Finish | Kind::Knurl | Kind::FaceNote => "Click the face",
         }
     }
+
+    /// The kind to change to when the first face picked cannot carry this one, while the
+    /// user has not chosen a kind: a diameter for a round face, a datum for a flat one.
+    fn fitting(self, surface: SurfaceKind) -> Option<Kind> {
+        let round =
+            matches!(surface, SurfaceKind::Cylinder | SurfaceKind::Cone | SurfaceKind::Sphere | SurfaceKind::Torus);
+        match self {
+            Kind::Datum | Kind::Width | Kind::BasicAngle if round => Some(Kind::Diameter),
+            Kind::Diameter | Kind::Radius | Kind::Hole | Kind::PositionControl if surface == SurfaceKind::Plane => {
+                Some(Kind::Datum)
+            }
+            _ => None,
+        }
+    }
+
+    /// The item takes one face; a new pick replaces it.
+    fn one_face(self) -> bool {
+        matches!(self, Kind::DatumTarget | Kind::Knurl | Kind::FaceNote)
+    }
 }
+
+/// A group of faces an item needs, each picked into a table of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    Faces,
+    From,
+    To,
+    Head,
+    Pilot,
+    Bevel,
+    Side1,
+    Side2,
+    /// Each pick is one controlled feature.
+    Features,
+    Entries,
+}
+
+impl Slot {
+    fn title(self) -> &'static str {
+        match self {
+            Slot::Faces => "Faces",
+            Slot::From => "From",
+            Slot::To => "To",
+            Slot::Head => "Head",
+            Slot::Pilot => "Pilot",
+            Slot::Bevel => "Bevel",
+            Slot::Side1 => "Side 1",
+            Slot::Side2 => "Side 2",
+            Slot::Features => "Features",
+            Slot::Entries => "Entry faces",
+        }
+    }
+
+    /// Once this table has a face, the next pick goes to the table after it.
+    fn hands_on(self) -> bool {
+        matches!(self, Slot::From | Slot::Head | Slot::Bevel | Slot::Side1)
+    }
+}
+
+/// The tolerances a fitted size is usually given.
+const FITS: [&str; 9] = ["H7", "H8", "H9", "H11", "H13", "\u{b1}0.05", "\u{b1}0.1", "+0.1/0", "Basic"];
+/// The tolerances a length is usually given.
+const DEVIATIONS: [&str; 7] = ["\u{b1}0.05", "\u{b1}0.1", "\u{b1}0.2", "\u{b1}0.5", "+0.1/0", "+0.2/0", "Basic"];
+/// Geometric tolerance and zone values, in millimetres.
+const ZONES: [&str; 7] = ["0.01", "0.02", "0.05", "0.1", "0.2", "0.3", "0.5"];
+const ROUGHNESS: [&str; 7] = ["Ra 0.4", "Ra 0.8", "Ra 1.6", "Ra 3.2", "Ra 6.3", "Ra 12.5", "Ra 25"];
+const GENERAL: [&str; 6] = ["ISO 2768-f", "ISO 2768-m", "ISO 2768-c", "ISO 2768-fH", "ISO 2768-mK", "ISO 2768-cL"];
+const COMMON_NOTES: [&str; 3] = ["Break sharp edges", "Remove all burrs", "Do not scale the drawing"];
+const AXES: [(&str, [f64; 3]); 6] = [
+    ("+X", [1.0, 0.0, 0.0]),
+    ("-X", [-1.0, 0.0, 0.0]),
+    ("+Y", [0.0, 1.0, 0.0]),
+    ("-Y", [0.0, -1.0, 0.0]),
+    ("+Z", [0.0, 0.0, 1.0]),
+    ("-Z", [0.0, 0.0, -1.0]),
+];
+/// The width of a row's caption.
+const CAPTION: f32 = 78.0;
+/// The tallest a list gets before it scrolls: room for every tolerance and thread.
+const LIST_HEIGHT: f32 = 460.0;
 
 const ENDS: [(At, &str); 4] =
     [(At::Feature, "Face or axis"), (At::Middle, "Middle"), (At::Inner, "Near side"), (At::Outer, "Far side")];
@@ -175,15 +252,13 @@ impl SegmentDraft {
         })
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, title: &str) {
-        ui.label(title);
-        entry(ui, &mut self.value, "Zone diameter (mm)");
-        entry(ui, &mut self.datums, "Datums (A B(M) C(L))");
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.material, MaterialCondition::Regardless, "RFS");
-            ui.selectable_value(&mut self.material, MaterialCondition::Maximum, "MMC");
-            ui.selectable_value(&mut self.material, MaterialCondition::Least, "LMC");
-        });
+    /// The segment's zone, material condition and datums; `lower` for a composite frame's
+    /// second segment.
+    fn show(&mut self, ui: &mut egui::Ui, typing: &mut Option<&'static str>, letters: &[String], lower: bool) {
+        let (zone, prefix) = if lower { ("Lower zone", "Lower reference ") } else { ("Zone", "Reference ") };
+        pick_value(ui, typing, zone, &mut self.value, None, &ZONES);
+        caption(ui, "Condition", |ui| material(ui, &mut self.material));
+        caption(ui, "Datums", |ui| datum_chips(ui, prefix, letters, &mut self.datums));
     }
 }
 
@@ -204,13 +279,6 @@ fn vector(text: &str, label: &str) -> Result<[f64; 3], String> {
 
 fn decimal(text: &str, label: &str) -> Result<Decimal, String> {
     Decimal::parse(text).ok_or_else(|| format!("Enter the {label} as a decimal in mm."))
-}
-
-fn entry(ui: &mut egui::Ui, text: &mut String, label: &'static str) {
-    ui.horizontal(|ui| {
-        ui.label(format!("{label}:"));
-        labelled(ui.add(egui::TextEdit::singleline(text)), label);
-    });
 }
 
 /// The rows last listed, and what they were listed from.
@@ -258,9 +326,19 @@ fn shown(doc: &Document, rows: &[PmiRow]) -> String {
 }
 
 pub struct State {
+    /// The pane shows and its form takes the viewport's face picks.
     pub open: bool,
-    /// The faces picked for the item being made, in order.
+    /// The faces picked for the item being made, in order: the item's only group, or
+    /// its last one (To, Pilot, Side 2).
     pub picks: Vec<FaceId>,
+    /// The table the next face pick goes to, among the kind's groups of faces.
+    slot: usize,
+    /// The user chose the kind; a first pick no longer changes it.
+    kind_chosen: bool,
+    /// Where the last face pick was clicked on the model, in part millimetres.
+    pub point: Option<[f64; 3]>,
+    /// The field whose value is being typed instead of picked from its list.
+    typing: Option<&'static str>,
     /// The first group of a distance or planar dimension.
     from: Vec<FaceId>,
     bevel: Vec<FaceId>,
@@ -317,20 +395,14 @@ pub struct State {
     pub hidden: std::collections::BTreeSet<String>,
     /// The saved view the viewport was last put to.
     pub active_view: Option<String>,
-    /// The name typed for a view to save.
-    view_name: String,
     /// The part the hidden items and the shown view belong to.
     part: Option<soliddraft_document::DocumentId>,
     /// What the last update of the imported file did, or why it was refused. It stands
     /// until the part or its items change.
     pub imported: Option<Result<String, String>>,
-    /// The list shows the stack of dimensions above the items.
-    pub stacking: bool,
     /// The dimensions picked for the stack, in the order picked, each added or
     /// subtracted.
     pub stack: Vec<(String, StackDirection)>,
-    /// The interview is shown above the items.
-    pub interview: bool,
 }
 
 /// The selected face under its tolerances, and what it was worked out from.
@@ -378,6 +450,10 @@ impl Default for State {
         State {
             open: false,
             picks: Vec::new(),
+            slot: 0,
+            kind_chosen: false,
+            point: None,
+            typing: None,
             from: Vec::new(),
             seen: None,
             kind: Kind::Datum,
@@ -424,12 +500,9 @@ impl Default for State {
             overlay: false,
             hidden: std::collections::BTreeSet::new(),
             active_view: None,
-            view_name: String::new(),
             part: None,
             imported: None,
-            stacking: false,
             stack: Vec::new(),
-            interview: false,
         }
     }
 }
@@ -444,18 +517,21 @@ impl State {
         }
     }
 
-    /// Empties the form for the next item, keeping its kind.
+    /// Empties the form for the next item, keeping its kind and, for a geometric
+    /// tolerance, its characteristic.
     fn clear(&mut self) {
-        let (open, kind) = (self.open, self.kind);
+        let (open, kind, kind_chosen, characteristic) = (self.open, self.kind, self.kind_chosen, self.characteristic);
         let (seen, notes, listed) = (self.seen, self.notes.take(), self.listed.take());
         let face_status = self.face_status.take();
         let (overlay, hidden) = (self.overlay, std::mem::take(&mut self.hidden));
-        let (active_view, view_name, part) = (self.active_view.take(), std::mem::take(&mut self.view_name), self.part);
+        let (active_view, part) = (self.active_view.take(), self.part);
         let imported = self.imported.take();
-        let (stacking, stack) = (self.stacking, std::mem::take(&mut self.stack));
+        let stack = std::mem::take(&mut self.stack);
         *self = State {
             open,
             kind,
+            kind_chosen,
+            characteristic,
             seen,
             notes,
             listed,
@@ -463,10 +539,8 @@ impl State {
             overlay,
             hidden,
             active_view,
-            view_name,
             part,
             imported,
-            stacking,
             stack,
             ..State::default()
         };
@@ -475,6 +549,7 @@ impl State {
     /// Fills the form from an item of the part, to change it.
     fn load(&mut self, row: &PmiRow) {
         self.clear();
+        self.kind_chosen = true;
         self.replaces = Some(row.item.id.clone());
         self.name.clone_from(&row.item.id);
         match &row.item.kind {
@@ -544,7 +619,7 @@ impl State {
             PmiKind::Size { size, features, tolerance, through, thread, nominal } => {
                 self.kind = if *size == SizeKind::Diameter { Kind::Diameter } else { Kind::Radius };
                 self.design = nominal.map(soliddraft_kernel_api::pmi::length_text).unwrap_or_default();
-                self.tolerance = tolerance.suffix().trim().to_owned();
+                self.tolerance = tolerance_text(tolerance);
                 self.through = *through;
                 self.thread = thread.clone().unwrap_or_default();
                 self.pattern = features.len() > 1;
@@ -557,7 +632,7 @@ impl State {
                     self.head_kind = Some(head.kind);
                     self.head_faces.clone_from(&head.faces);
                 }
-                self.tolerance = tolerance.suffix().trim().to_owned();
+                self.tolerance = tolerance_text(tolerance);
                 self.through = *through;
                 if let Some(depth) = drill_depth {
                     self.drill_depth = depth.to_string();
@@ -572,7 +647,7 @@ impl State {
             PmiKind::Location { from, to, tolerance, nominal } => {
                 self.kind = Kind::Distance;
                 self.design = nominal.map(soliddraft_kernel_api::pmi::length_text).unwrap_or_default();
-                self.tolerance = tolerance.suffix().trim().to_owned();
+                self.tolerance = tolerance_text(tolerance);
                 self.from.clone_from(&from.feature);
                 self.from_at = from.at;
                 self.picks.clone_from(&to.feature);
@@ -580,14 +655,14 @@ impl State {
             }
             PmiKind::Slot { flats, ends, tolerance } => {
                 self.kind = Kind::Slot;
-                self.tolerance = tolerance.suffix().trim().to_owned();
+                self.tolerance = tolerance_text(tolerance);
                 self.picks = flats.iter().chain(ends).flatten().copied().collect();
             }
             PmiKind::Width { flats: [a, b], tolerance } => {
                 self.kind = Kind::Width;
                 self.from.clone_from(a);
                 self.picks.clone_from(b);
-                self.tolerance = tolerance.suffix().trim().to_owned();
+                self.tolerance = tolerance_text(tolerance);
             }
             PmiKind::BasicAngle { planes: [a, b] } => {
                 self.kind = Kind::BasicAngle;
@@ -623,6 +698,88 @@ impl State {
             }
             PmiKind::Knurl { face, .. } | PmiKind::FaceNote { face, .. } => self.picks.push(*face),
         }
+    }
+}
+
+/// A tolerance as its field holds it: `H7`, `+0.1/0`, `Basic`, or empty for none.
+fn tolerance_text(tolerance: &Tolerance) -> String {
+    match tolerance {
+        Tolerance::Basic => "Basic".to_owned(),
+        other => other.suffix().trim().to_owned(),
+    }
+}
+
+impl State {
+    /// The groups of faces the kind needs, each picked into a table of its own.
+    fn slots(&self) -> Vec<Slot> {
+        match self.kind {
+            Kind::Hole if self.head_kind.is_some() => vec![Slot::Head, Slot::Pilot],
+            Kind::Hole => vec![Slot::Pilot],
+            Kind::Distance => vec![Slot::From, Slot::To],
+            Kind::Width | Kind::BasicAngle => vec![Slot::Side1, Slot::Side2],
+            Kind::Chamfer | Kind::EdgeBreak => vec![Slot::Bevel, Slot::Side1, Slot::Side2],
+            Kind::PositionControl if self.frame_shape == FrameShape::Projected => vec![Slot::Features, Slot::Entries],
+            Kind::PositionControl => vec![Slot::Features],
+            _ => vec![Slot::Faces],
+        }
+    }
+
+    /// The faces of a group; the features of a position control are their own list.
+    fn faces_mut(&mut self, slot: Slot) -> &mut Vec<FaceId> {
+        match slot {
+            Slot::Faces | Slot::To | Slot::Pilot | Slot::Side2 | Slot::Features => &mut self.picks,
+            Slot::From | Slot::Side1 => &mut self.from,
+            Slot::Head => &mut self.head_faces,
+            Slot::Bevel => &mut self.bevel,
+            Slot::Entries => &mut self.entry_faces,
+        }
+    }
+
+    fn nothing_picked(&self) -> bool {
+        self.picks.is_empty()
+            && self.from.is_empty()
+            && self.bevel.is_empty()
+            && self.head_faces.is_empty()
+            && self.position_groups.is_empty()
+            && self.entry_faces.is_empty()
+    }
+
+    /// Puts a face picked on the model into the table taking picks, then moves on to
+    /// the next table when this one hands on after a face.
+    fn take_pick(&mut self, doc: &Document, face: FaceId) {
+        if self.nothing_picked()
+            && !self.kind_chosen
+            && let Some(kind) = doc.named_face(face).and_then(|named| self.kind.fitting(named.surface))
+        {
+            self.kind = kind;
+            self.slot = 0;
+        }
+        let slots = self.slots();
+        let index = self.slot.min(slots.len() - 1);
+        let slot = slots[index];
+        if slot == Slot::Features {
+            if !self.position_groups.iter().any(|group| group.contains(&face)) {
+                self.position_groups.push(vec![face]);
+            }
+        } else {
+            let one = self.kind.one_face();
+            let faces = self.faces_mut(slot);
+            if one {
+                faces.clear();
+            }
+            if !faces.contains(&face) {
+                faces.push(face);
+            }
+        }
+        if self.kind == Kind::DatumTarget
+            && let Some(point) = self.point
+        {
+            self.target_point = vector_text(point.map(|v| (v * 1000.0).round() / 1000.0 + 0.0));
+        }
+        if slot.hands_on() && index + 1 < slots.len() {
+            self.slot = index + 1;
+        }
+        self.error = None;
     }
 }
 
@@ -866,23 +1023,29 @@ fn item(doc: &Document, form: &State) -> Result<PmiItem<FaceRef>, String> {
     Ok(item)
 }
 
-/// Follows the viewport while the panel is open: a face selected since last frame joins
-/// the picks.
+/// True while the pane shows on a part outside a sketch and outside a feature form: then
+/// the form takes the viewport's face picks.
+pub fn pane_open(state: &AppState) -> bool {
+    state.start.is_none()
+        && state.pane_shown(crate::panels::Pane::Pmi)
+        && !state.in_sketch()
+        && !crate::feature_panel::active(state)
+        && !crate::hole_wizard_panel::active(state)
+}
+
+/// Follows the viewport while the pane shows: a face selected since last frame goes into
+/// the table taking picks.
 pub fn follow_selection(state: &mut AppState) {
     if !state.pmi.open {
         return;
     }
     let selection = state.doc.selection;
-    let form = &mut state.pmi;
-    if selection == form.seen {
+    if selection == state.pmi.seen {
         return;
     }
-    form.seen = selection;
-    if let Some(Selection::Face(face)) = selection
-        && !form.picks.contains(&face)
-    {
-        form.picks.push(face);
-        form.error = None;
+    state.pmi.seen = selection;
+    if let Some(Selection::Face(face)) = selection {
+        state.pmi.take_pick(&state.doc, face);
     }
 }
 
@@ -907,272 +1070,464 @@ pub(crate) fn rows(state: &mut AppState) -> Vec<PmiRow> {
     state.pmi.listed.as_ref().map(|listed| listed.rows.clone()).unwrap_or_default()
 }
 
-fn labelled(response: egui::Response, label: &'static str) -> egui::Response {
+fn labelled(response: egui::Response, label: &str) -> egui::Response {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, label));
     response
 }
 
-fn picked(ui: &mut egui::Ui, doc: &Document, title: &str, faces: &mut Vec<FaceId>) {
-    if faces.is_empty() {
+/// A row with its caption in a fixed column, then its control. The caption is painted:
+/// the control carries the name assistive technology reads.
+fn caption<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(CAPTION, 24.0), egui::Sense::hover());
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), theme::font(12.0), theme::muted());
+        job.wrap = egui::text::TextWrapping::truncate_at_width(CAPTION - 4.0);
+        let galley = ui.painter().layout_job(job);
+        ui.painter().galley(rect.left_center() - vec2(0.0, galley.size().y / 2.0), galley, theme::muted());
+        add(ui)
+    })
+    .inner
+}
+
+/// A text field in a caption row, for what only typing can say. `label` names it for
+/// assistive technology and checks.
+fn typed(ui: &mut egui::Ui, text: &str, label: &str, value: &mut String, hint: &str) -> egui::Response {
+    caption(ui, text, |ui| {
+        let field = egui::TextEdit::singleline(value).hint_text(hint).desired_width(ui.available_width());
+        labelled(ui.add(field), label)
+    })
+}
+
+/// A value picked from `options`, or typed after Other. An empty value reads as `none`
+/// when the field offers one. True when the value was picked, or typed and left.
+fn pick_value(
+    ui: &mut egui::Ui,
+    typing: &mut Option<&'static str>,
+    label: &'static str,
+    value: &mut String,
+    none: Option<&str>,
+    options: &[&str],
+) -> bool {
+    pick_value_as(ui, typing, label, label, value, none, options)
+}
+
+/// [`pick_value`] with a caption shorter than the field's name.
+fn pick_value_as(
+    ui: &mut egui::Ui,
+    typing: &mut Option<&'static str>,
+    text: &str,
+    label: &'static str,
+    value: &mut String,
+    none: Option<&str>,
+    options: &[&str],
+) -> bool {
+    let listed = |value: &str| value.trim().is_empty() || options.iter().any(|option| *option == value.trim());
+    let other = *typing == Some(label) || !listed(value);
+    let shown = if other {
+        "Other".to_owned()
+    } else if value.trim().is_empty() {
+        none.unwrap_or("Choose").to_owned()
+    } else {
+        value.trim().to_owned()
+    };
+    let mut picked = false;
+    caption(ui, text, |ui| {
+        let response = egui::ComboBox::from_id_salt(("pmi_value", label))
+            .width(ui.available_width())
+            .height(LIST_HEIGHT)
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                if let Some(none) = none
+                    && ui.selectable_label(!other && value.trim().is_empty(), none).clicked()
+                {
+                    value.clear();
+                    (*typing, picked) = (None, true);
+                }
+                for option in options {
+                    if ui.selectable_label(!other && value.trim() == *option, *option).clicked() {
+                        *value = (*option).to_owned();
+                        (*typing, picked) = (None, true);
+                    }
+                }
+                if ui.selectable_label(other, "Other").clicked() {
+                    *typing = Some(label);
+                }
+            })
+            .response;
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, label));
+    });
+    if *typing == Some(label) || !listed(value) {
+        let name = format!("Other {}", label.to_lowercase());
+        let field = caption(ui, "", |ui| {
+            labelled(ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width())), &name)
+        });
+        picked |= field.lost_focus();
+    }
+    picked
+}
+
+/// A direction along one of the part's axes, or typed as X, Y, Z after Other.
+fn direction(ui: &mut egui::Ui, typing: &mut Option<&'static str>, label: &'static str, text: &mut String) {
+    let along = vector(text, label).ok().and_then(|v| AXES.iter().find(|(_, axis)| *axis == v)).map(|(name, _)| *name);
+    let mut shown = along.map_or_else(|| text.clone(), str::to_owned);
+    let names: Vec<&str> = AXES.iter().map(|(name, _)| *name).collect();
+    pick_value(ui, typing, label, &mut shown, None, &names);
+    *text = AXES.iter().find(|(name, _)| *name == shown).map_or(shown, |(_, axis)| vector_text(*axis));
+}
+
+/// Regardless of feature size, or at maximum or least material.
+fn material(ui: &mut egui::Ui, condition: &mut MaterialCondition) {
+    ui.selectable_value(condition, MaterialCondition::Regardless, "RFS").on_hover_text("Regardless of feature size");
+    ui.selectable_value(condition, MaterialCondition::Maximum, "MMC").on_hover_text("Maximum material condition");
+    ui.selectable_value(condition, MaterialCondition::Least, "LMC").on_hover_text("Least material condition");
+}
+
+/// The part's datums as chips, clicked in order, primary first. `text` holds the
+/// references as the frame writes them, such as `A B(M) C`.
+fn datum_chips(ui: &mut egui::Ui, prefix: &str, letters: &[String], text: &mut String) {
+    if letters.is_empty() {
+        ui.label(egui::RichText::new("No datums yet").color(theme::muted()));
         return;
     }
-    ui.label(egui::RichText::new(title).color(theme::muted()));
-    let mut removed = None;
-    for (index, face) in faces.iter().enumerate() {
-        ui.horizontal(|ui| {
-            ui.label(face_title(doc, *face));
-            if ui.small_button("Remove").on_hover_text("Take this face out").clicked() {
-                removed = Some(index);
+    let mut refs: Vec<String> = text
+        .split(|c: char| c == '|' || c == ',' || c.is_whitespace())
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let letter_of = |word: &str| word.trim_end_matches("(M)").trim_end_matches("(L)").to_owned();
+    ui.horizontal_wrapped(|ui| {
+        for letter in letters {
+            let at = refs.iter().position(|word| letter_of(word) == *letter);
+            let shown = at.map_or_else(|| letter.clone(), |i| format!("{letter} {}", i + 1));
+            let chip = ui.add(egui::Button::selectable(at.is_some(), shown));
+            chip.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::Button, true, at.is_some(), format!("{prefix}{letter}"))
+            });
+            if chip.on_hover_text("Primary first; click again to take it out").clicked() {
+                match at {
+                    Some(i) => {
+                        refs.remove(i);
+                    }
+                    None => refs.push(letter.clone()),
+                }
             }
-        });
+        }
+    });
+    *text = refs.join(" ");
+}
+
+/// The letter of a new datum: the next free one, or another free one picked.
+fn datum_letter(ui: &mut egui::Ui, doc: &Document, form: &mut State) {
+    let pmi = doc.model().pmi();
+    let used = pmi.datum_letters();
+    // The letter of the datum being changed is its own to keep.
+    let own = form.replaces.as_deref().and_then(|name| pmi.item(name)).and_then(|item| match &item.kind {
+        PmiKind::Datum { letter, .. } => Some(letter.clone()),
+        _ => None,
+    });
+    let free_or_own = |letter: &str| own.as_deref() == Some(letter) || !used.contains(&letter);
+    // A letter left from a datum target names a declared datum: the next free one stands.
+    if form.letter.is_empty() || !free_or_own(&form.letter) {
+        form.letter = pmi.next_datum_letter();
     }
-    if let Some(index) = removed {
-        faces.remove(index);
+    let free: Vec<String> = ('A'..='Z')
+        .filter(|c| !matches!(c, 'I' | 'O' | 'Q'))
+        .map(String::from)
+        .filter(|letter| free_or_own(letter))
+        .take(8)
+        .collect();
+    caption(ui, "Letter", |ui| {
+        egui::ComboBox::from_id_salt("pmi_datum_letter")
+            .width(ui.available_width())
+            .selected_text(form.letter.clone())
+            .show_ui(ui, |ui| {
+                for letter in &free {
+                    ui.selectable_value(&mut form.letter, letter.clone(), letter);
+                }
+            })
+            .response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Datum letter"));
+    });
+}
+
+/// The datum a target belongs to, its number, the point clicked on the face and its
+/// shape.
+fn datum_target(ui: &mut egui::Ui, doc: &Document, form: &mut State) {
+    let pmi = doc.model().pmi();
+    let letters: Vec<String> = pmi.datum_letters().into_iter().map(str::to_owned).collect();
+    if !letters.contains(&form.letter) {
+        form.letter = letters.first().cloned().unwrap_or_default();
+        form.target_number.clear();
+    }
+    if letters.is_empty() {
+        caption(ui, "Datum", |ui| ui.label(egui::RichText::new("Add a datum first").color(theme::muted())));
+        return;
+    }
+    let before = form.letter.clone();
+    caption(ui, "Datum", |ui| {
+        egui::ComboBox::from_id_salt("pmi_target_datum")
+            .width(ui.available_width())
+            .selected_text(form.letter.clone())
+            .show_ui(ui, |ui| {
+                for letter in &letters {
+                    ui.selectable_value(&mut form.letter, letter.clone(), letter);
+                }
+            })
+            .response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Declared datum"));
+    });
+    if form.letter != before || form.target_number.trim().parse::<u32>().is_err() {
+        let last = pmi
+            .items
+            .iter()
+            .filter_map(|item| match &item.kind {
+                PmiKind::DatumTarget(target) if target.datum == form.letter => Some(target.number),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        form.target_number = (last + 1).to_string();
+    }
+    let mut number = form.target_number.trim().parse::<u32>().unwrap_or(1);
+    caption(ui, "Number", |ui| {
+        ui.add(egui::DragValue::new(&mut number).range(1..=999))
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Target number"));
+    });
+    form.target_number = number.to_string();
+    typed(ui, "Point", "Target point", &mut form.target_point, "Click the face where it is");
+    caption(ui, "Shape", |ui| {
+        for (shape, label) in [
+            (TargetShape::Point, "Point"),
+            (TargetShape::Line, "Line"),
+            (TargetShape::Circular, "Circle"),
+            (TargetShape::Rectangular, "Rectangle"),
+        ] {
+            ui.selectable_value(&mut form.target_shape, shape, label);
+        }
+    });
+    match form.target_shape {
+        TargetShape::Point => {}
+        TargetShape::Circular => {
+            typed(ui, "Diameter", "Target diameter", &mut form.gdt_length, "mm");
+        }
+        TargetShape::Line | TargetShape::Rectangular => {
+            typed(ui, "Length", "Target length", &mut form.gdt_length, "mm");
+            if form.target_shape == TargetShape::Rectangular {
+                typed(ui, "Width", "Target width", &mut form.gdt_width, "mm");
+            }
+            direction(ui, &mut form.typing, "Direction", &mut form.gdt_direction);
+        }
     }
 }
 
-fn form(ui: &mut egui::Ui, state: &mut AppState) {
-    let (doc, form) = (&mut state.doc, &mut state.pmi);
-    ui.horizontal_wrapped(|ui| {
-        for kind in Kind::ALL {
-            ui.selectable_value(&mut form.kind, kind, kind.label());
+/// One table for each group of faces the kind needs. The one taking picks has an accent
+/// edge; a click on another's header gives it the picks.
+fn pick_tables(ui: &mut egui::Ui, doc: &Document, form: &mut State) {
+    let slots = form.slots();
+    let current = form.slot.min(slots.len() - 1);
+    for (index, slot) in slots.iter().copied().enumerate() {
+        let rows: Vec<String> = match slot {
+            Slot::Features => form
+                .position_groups
+                .iter()
+                .map(|group| group.iter().map(|face| face_title(doc, *face)).collect::<Vec<_>>().join(" + "))
+                .collect(),
+            _ => form.faces_mut(slot).iter().map(|face| face_title(doc, *face)).collect(),
+        };
+        let prompt = if index == 0 { form.kind.prompt() } else { "Click a face" };
+        let mut table = Table::new(("pmi", slot.title()), "face", prompt, Icon::Plane);
+        if slots.len() > 1 {
+            table = table.title(slot.title()).active(index == current);
         }
-    });
-    ui.label(egui::RichText::new(form.kind.prompt()).color(theme::muted()));
-    if form.kind == Kind::Distance {
-        picked(ui, doc, "From", &mut form.from);
-        if !form.from.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                for (at, label) in ENDS {
-                    ui.selectable_value(&mut form.from_at, at, label);
-                }
+        let outcome = table.show(ui, &rows);
+        if outcome.activated {
+            form.slot = index;
+        }
+        match slot {
+            Slot::Features => outcome.apply(&mut form.position_groups),
+            _ => outcome.apply(form.faces_mut(slot)),
+        }
+        let end = match slot {
+            Slot::From if !form.from.is_empty() => Some(&mut form.from_at),
+            Slot::To if !form.picks.is_empty() => Some(&mut form.to_at),
+            _ => None,
+        };
+        if let Some(at) = end {
+            caption(ui, "At", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (end, label) in ENDS {
+                        ui.selectable_value(at, end, label);
+                    }
+                });
             });
         }
-        if ui.button("From").on_hover_text("The picked faces are where the distance starts").clicked() {
-            form.from = std::mem::take(&mut form.picks);
-        }
+        ui.add_space(4.0);
+    }
+}
+
+/// The ISO metric coarse threads up to M24, as a hole's callout writes them.
+fn threads() -> Vec<String> {
+    soliddraft_model::thread::METRIC
+        .iter()
+        .filter(|size| size.nominal <= 24.0)
+        .map(|size| soliddraft_model::thread::HoleThread::coarse(size).designation())
+        .collect()
+}
+
+/// The form that adds an item, or changes the one it was filled from.
+fn form(ui: &mut egui::Ui, state: &mut AppState) {
+    let letters: Vec<String> = state.doc.model().pmi().datum_letters().into_iter().map(str::to_owned).collect();
+    let (doc, form) = (&mut state.doc, &mut state.pmi);
+    let before = form.kind;
+    caption(ui, "Kind", |ui| {
+        egui::ComboBox::from_id_salt("pmi_kind")
+            .width(ui.available_width())
+            .selected_text(form.kind.label())
+            .height(LIST_HEIGHT)
+            .show_ui(ui, |ui| {
+                for (index, kind) in Kind::ALL.into_iter().enumerate() {
+                    // Datums, sizes, geometric tolerances, then what a face carries.
+                    if matches!(index, 2 | 11 | 13) {
+                        ui.separator();
+                    }
+                    ui.selectable_value(&mut form.kind, kind, kind.label());
+                }
+            })
+            .response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Kind"));
+    });
+    if form.kind != before {
+        (form.kind_chosen, form.slot, form.error) = (true, 0, None);
     }
     if form.kind == Kind::Hole {
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut form.head_kind, None, "No head");
+        let had = form.head_kind;
+        caption(ui, "Head", |ui| {
+            ui.selectable_value(&mut form.head_kind, None, "None");
             ui.selectable_value(&mut form.head_kind, Some(HoleHeadKind::Counterbore), "Counterbore");
             ui.selectable_value(&mut form.head_kind, Some(HoleHeadKind::Countersink), "Countersink");
         });
-        if form.head_kind.is_some() {
-            picked(ui, doc, "Head", &mut form.head_faces);
-            if ui.button("Use picks as head").clicked() && !form.picks.is_empty() {
-                form.head_faces = std::mem::take(&mut form.picks);
-            }
+        if had.is_none() != form.head_kind.is_none() {
+            form.slot = 0;
         }
     }
-    if matches!(form.kind, Kind::Chamfer | Kind::EdgeBreak) {
-        picked(ui, doc, "Bevel", &mut form.bevel);
-        if ui.button("Use picks as bevel").clicked() && !form.picks.is_empty() {
-            form.bevel = std::mem::take(&mut form.picks);
-        }
+    if form.kind == Kind::PositionControl {
+        caption(ui, "Frame", |ui| {
+            ui.selectable_value(&mut form.frame_shape, FrameShape::Single, "Single");
+            ui.selectable_value(&mut form.frame_shape, FrameShape::Composite, "Composite");
+            ui.selectable_value(&mut form.frame_shape, FrameShape::Projected, "Projected");
+        });
     }
-    if matches!(form.kind, Kind::Width | Kind::Chamfer | Kind::EdgeBreak | Kind::BasicAngle) {
-        picked(ui, doc, "First planar group", &mut form.from);
-        if ui.button("Use picks as first group").clicked() && !form.picks.is_empty() {
-            form.from = std::mem::take(&mut form.picks);
-        }
-    }
-    let label = match form.kind {
-        Kind::Distance => "To",
-        Kind::Hole => "Pilot",
-        Kind::Width | Kind::Chamfer | Kind::EdgeBreak | Kind::BasicAngle => "Second planar group",
-        _ => "Picked",
-    };
-    picked(ui, doc, label, &mut form.picks);
+    pick_tables(ui, doc, form);
     match form.kind {
-        Kind::Datum => {
-            let hint = doc.model().pmi().next_datum_letter();
-            labelled(
-                ui.add(egui::TextEdit::singleline(&mut form.letter).hint_text(format!("Letter, {hint} if empty"))),
-                "Datum letter",
-            );
-        }
-        Kind::DatumTarget => {
-            entry(ui, &mut form.letter, "Declared datum");
-            entry(ui, &mut form.target_number, "Target number");
-            entry(ui, &mut form.target_point, "Target point X, Y, Z (mm)");
-            ui.horizontal_wrapped(|ui| {
-                for (kind, label) in [
-                    (TargetShape::Point, "Point"),
-                    (TargetShape::Line, "Line"),
-                    (TargetShape::Circular, "Circular area"),
-                    (TargetShape::Rectangular, "Rectangular area"),
-                ] {
-                    ui.selectable_value(&mut form.target_shape, kind, label);
-                }
-            });
-            match form.target_shape {
-                TargetShape::Point => {}
-                TargetShape::Circular => entry(ui, &mut form.gdt_length, "Diameter (mm)"),
-                TargetShape::Line | TargetShape::Rectangular => {
-                    entry(ui, &mut form.gdt_length, "Length (mm)");
-                    entry(ui, &mut form.gdt_direction, "Tangent direction X, Y, Z");
-                    if form.target_shape == TargetShape::Rectangular {
-                        entry(ui, &mut form.gdt_width, "Width (mm)");
-                    }
-                }
-            }
-        }
+        Kind::Datum => datum_letter(ui, doc, form),
+        Kind::DatumTarget => datum_target(ui, doc, form),
         Kind::PositionControl => {
-            let mut empty = None;
-            for (i, faces) in form.position_groups.iter_mut().enumerate() {
-                picked(ui, doc, &format!("Controlled feature {}", i + 1), faces);
-                if faces.is_empty() {
-                    empty = Some(i);
-                }
-            }
-            if let Some(i) = empty {
-                form.position_groups.remove(i);
-            }
-            if ui.add_enabled(!form.picks.is_empty(), egui::Button::new("Use picks as feature")).clicked() {
-                form.position_groups.push(std::mem::take(&mut form.picks));
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut form.frame_shape, FrameShape::Single, "Single");
-                ui.selectable_value(&mut form.frame_shape, FrameShape::Composite, "Composite");
-                ui.selectable_value(&mut form.frame_shape, FrameShape::Projected, "Projected");
-            });
-            form.upper.show(ui, if form.frame_shape == FrameShape::Composite { "Upper segment" } else { "Segment" });
+            form.upper.show(ui, &mut form.typing, &letters, false);
             if form.frame_shape == FrameShape::Composite {
-                form.lower.show(ui, "Lower segment");
+                form.lower.show(ui, &mut form.typing, &letters, true);
             }
             if form.frame_shape == FrameShape::Projected {
-                picked(ui, doc, "Entry faces (feature order)", &mut form.entry_faces);
-                if ui.add_enabled(!form.picks.is_empty(), egui::Button::new("Use picks as entries")).clicked() {
-                    form.entry_faces = std::mem::take(&mut form.picks);
-                }
-                entry(ui, &mut form.gdt_length, "Projection height (mm)");
-                entry(ui, &mut form.gdt_direction, "Outward direction X, Y, Z");
+                typed(ui, "Height", "Projection height", &mut form.gdt_length, "mm");
+                direction(ui, &mut form.typing, "Outward", &mut form.gdt_direction);
             }
         }
         Kind::Diameter | Kind::Radius | Kind::Hole | Kind::Distance | Kind::Slot | Kind::Width => {
-            if form.kind == Kind::Distance && !form.picks.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    for (at, label) in ENDS {
-                        ui.selectable_value(&mut form.to_at, at, label);
-                    }
-                });
-            }
-            labelled(
-                ui.add(egui::TextEdit::singleline(&mut form.tolerance).hint_text("Tolerance: H7, \u{b1}0.1 or +0.1/0")),
-                "Tolerance",
-            );
-            if matches!(form.kind, Kind::Diameter | Kind::Radius | Kind::Distance) {
-                labelled(
-                    ui.add(
-                        egui::TextEdit::singleline(&mut form.design)
-                            .hint_text("Design size (mm), optional: the model is compared with it"),
-                    ),
-                    "Design size",
-                );
-            }
-            if matches!(form.kind, Kind::Diameter | Kind::Hole) {
-                ui.checkbox(&mut form.through, "Through hole");
-                labelled(
-                    ui.add(
-                        egui::TextEdit::singleline(&mut form.thread)
-                            .hint_text("Thread: M6x1-6H, empty for a plain hole"),
-                    ),
-                    "Thread",
-                );
-            }
-            if form.kind == Kind::Hole {
-                if !form.through {
-                    labelled(
-                        ui.add(
-                            egui::TextEdit::singleline(&mut form.drill_depth)
-                                .hint_text("Drill depth (mm), blank to measure"),
-                        ),
-                        "Drill depth",
-                    );
-                } else {
-                    form.drill_depth.clear();
-                }
-                labelled(
-                    ui.add(
-                        egui::TextEdit::singleline(&mut form.thread_depth)
-                            .hint_text("Usable thread depth (mm), optional"),
-                    ),
-                    "Usable thread depth",
-                );
+            let fitted = matches!(form.kind, Kind::Diameter | Kind::Hole);
+            let options: &[&str] = if fitted { &FITS } else { &DEVIATIONS };
+            pick_value(ui, &mut form.typing, "Tolerance", &mut form.tolerance, Some("General"), options);
+            if fitted {
+                let threads = threads();
+                let threads: Vec<&str> = threads.iter().map(String::as_str).collect();
+                pick_value(ui, &mut form.typing, "Thread", &mut form.thread, Some("None"), &threads);
+                caption(ui, "", |ui| ui.checkbox(&mut form.through, "Through"));
             }
             if matches!(form.kind, Kind::Diameter | Kind::Radius) && form.picks.len() > 1 {
-                ui.checkbox(&mut form.pattern, "Each picked face is one of a pattern");
+                caption(ui, "", |ui| {
+                    ui.checkbox(&mut form.pattern, "Pattern")
+                        .on_hover_text("One feature per face, such as 4\u{d7} \u{d8}4")
+                });
             }
+            if form.kind == Kind::Hole && form.through {
+                form.drill_depth.clear();
+            }
+            egui::CollapsingHeader::new("More").id_salt("pmi_more").show(ui, |ui| {
+                if matches!(form.kind, Kind::Diameter | Kind::Radius | Kind::Distance) {
+                    typed(ui, "Design size", "Design size", &mut form.design, "mm, compared with the model");
+                }
+                if form.kind == Kind::Hole {
+                    if !form.through {
+                        typed(ui, "Drill depth", "Drill depth", &mut form.drill_depth, "mm, measured if empty");
+                    }
+                    typed(ui, "Thread depth", "Usable thread depth", &mut form.thread_depth, "mm, optional");
+                }
+                if matches!(form.kind, Kind::Slot | Kind::Width) {
+                    ui.label(egui::RichText::new("Nothing more to set").color(theme::muted()));
+                }
+            });
         }
         Kind::EdgeBreak => {
-            labelled(
-                ui.add(egui::TextEdit::singleline(&mut form.min_mm).hint_text("Minimum setback (mm)")),
-                "Minimum setback",
-            );
-            labelled(
-                ui.add(egui::TextEdit::singleline(&mut form.max_mm).hint_text("Maximum setback (mm)")),
-                "Maximum setback",
-            );
+            typed(ui, "Minimum", "Minimum setback", &mut form.min_mm, "mm");
+            typed(ui, "Maximum", "Maximum setback", &mut form.max_mm, "mm");
         }
         Kind::Chamfer | Kind::BasicAngle => {}
         Kind::Tolerance => {
-            egui::ComboBox::from_id_salt("pmi_characteristic")
-                .selected_text(form.characteristic.name())
-                .show_ui(ui, |ui| {
-                    for characteristic in GdtCharacteristic::ALL {
-                        ui.selectable_value(&mut form.characteristic, characteristic, characteristic.name());
-                    }
-                })
-                .response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Characteristic"));
-            labelled(
-                ui.add(egui::TextEdit::singleline(&mut form.value).hint_text("Tolerance in mm, such as 0.05")),
-                "Tolerance value",
-            );
-            ui.checkbox(&mut form.diameter, "Cylindrical zone (\u{d8})");
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut form.material, MaterialCondition::Regardless, "No modifier");
-                ui.selectable_value(&mut form.material, MaterialCondition::Maximum, "Maximum material");
-                ui.selectable_value(&mut form.material, MaterialCondition::Least, "Least material");
+            caption(ui, "Control", |ui| {
+                egui::ComboBox::from_id_salt("pmi_characteristic")
+                    .width(ui.available_width())
+                    .height(LIST_HEIGHT)
+                    .selected_text(form.characteristic.name())
+                    .show_ui(ui, |ui| {
+                        for characteristic in GdtCharacteristic::ALL {
+                            ui.selectable_value(&mut form.characteristic, characteristic, characteristic.name());
+                        }
+                    })
+                    .response
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Characteristic"));
             });
-            labelled(
-                ui.add(egui::TextEdit::singleline(&mut form.datums).hint_text("Datums, primary first: A B C")),
-                "Datums",
-            );
+            pick_value(ui, &mut form.typing, "Value", &mut form.value, None, &ZONES);
+            caption(ui, "", |ui| ui.checkbox(&mut form.diameter, "\u{d8} zone"));
+            caption(ui, "Condition", |ui| material(ui, &mut form.material));
+            caption(ui, "Datums", |ui| datum_chips(ui, "Reference ", &letters, &mut form.datums));
             if form.picks.len() > 1 {
-                ui.checkbox(&mut form.pattern, "Each picked face is one of a pattern");
+                caption(ui, "", |ui| {
+                    ui.checkbox(&mut form.pattern, "Pattern").on_hover_text("One feature per face, such as 4 holes")
+                });
             }
         }
         Kind::Finish => {
-            labelled(
-                ui.add(egui::TextEdit::singleline(&mut form.roughness).hint_text("Roughness, such as Ra 1.6")),
-                "Roughness",
-            );
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut form.process, SurfaceProcess::Any, "Any process");
-                ui.selectable_value(&mut form.process, SurfaceProcess::Removal, "Material removed");
-                ui.selectable_value(&mut form.process, SurfaceProcess::NoRemoval, "No material removed");
+            pick_value(ui, &mut form.typing, "Roughness", &mut form.roughness, None, &ROUGHNESS);
+            caption(ui, "Process", |ui| {
+                ui.selectable_value(&mut form.process, SurfaceProcess::Any, "Any");
+                ui.selectable_value(&mut form.process, SurfaceProcess::Removal, "Removal");
+                ui.selectable_value(&mut form.process, SurfaceProcess::NoRemoval, "No removal");
             });
         }
         Kind::Knurl => {
-            labelled(ui.text_edit_singleline(&mut form.annotation_text), "Knurl designation");
+            typed(ui, "Knurl", "Knurl designation", &mut form.annotation_text, "Such as RGE 1.0");
         }
         Kind::FaceNote => {
-            labelled(ui.text_edit_multiline(&mut form.annotation_text), "Note text");
+            caption(ui, "Note", |ui| {
+                labelled(ui.add(egui::TextEdit::multiline(&mut form.annotation_text).desired_rows(2)), "Note text")
+            });
         }
     }
-    labelled(ui.add(egui::TextEdit::singleline(&mut form.name).hint_text("Name, made up if empty")), "Item name");
+    ui.add_space(4.0);
     ui.horizontal(|ui| {
         let action = if form.replaces.is_some() { "Change" } else { "Add" };
-        if ui.button(action).clicked() {
+        let button = egui::Button::new(egui::RichText::new(action).color(theme::on_accent()))
+            .fill(theme::accent())
+            .min_size(vec2(76.0, 26.0));
+        if ui.add(button).clicked() {
             match item(doc, form).and_then(|item| doc.put_pmi(item, form.replaces.clone())) {
                 Ok(()) => form.clear(),
                 Err(error) => form.error = Some(error),
             }
         }
-        if ui.button("Clear").on_hover_text("Empty the form and the picked faces").clicked() {
+        if ui.add(egui::Button::new("Clear").min_size(vec2(0.0, 26.0))).on_hover_text("Empty the form").clicked() {
             form.clear();
+        }
+        if let Some(name) = &form.replaces {
+            ui.label(egui::RichText::new(name).color(theme::muted()));
         }
     });
     if let Some(error) = &form.error {
@@ -1182,14 +1537,38 @@ fn form(ui: &mut egui::Ui, state: &mut AppState) {
 
 fn list(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
     if rows.is_empty() {
-        ui.label(egui::RichText::new("The part has no manufacturing information yet.").color(theme::muted()));
+        ui.label(egui::RichText::new("No items yet").color(theme::muted()));
         return;
     }
     for row in rows {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(row.callout()).family(theme::semibold()).color(theme::ink()));
-            ui.label(egui::RichText::new(&row.item.id).color(theme::muted()));
+        // One row an item: its callout, its name, and Edit and Delete at the right. The
+        // hole that states a thread is where that thread is changed.
+        let mut edit = false;
+        let mut delete = false;
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if row.feature.is_none() {
+                    delete = ui.small_button("Delete").on_hover_text(format!("Remove {}", row.item.id)).clicked();
+                    edit = ui.small_button("Edit").on_hover_text(format!("Change {}", row.item.id)).clicked();
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let text = row.callout();
+                    let named = text != row.item.id;
+                    let callout = egui::RichText::new(text).family(theme::semibold()).color(theme::ink());
+                    ui.add(egui::Label::new(callout).truncate());
+                    // A datum's name is its callout: it is said once.
+                    if named {
+                        ui.add(egui::Label::new(egui::RichText::new(&row.item.id).color(theme::muted())).truncate());
+                    }
+                });
+            });
         });
+        if edit {
+            state.pmi.load(row);
+        }
+        if delete {
+            state.pmi.error = state.doc.remove_pmi(&row.item.id).err();
+        }
         if !row.located.is_empty() {
             let located: Vec<String> = row
                 .located
@@ -1203,6 +1582,11 @@ fn list(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
         }
         if let Some(problem) = &row.problem {
             ui.colored_label(theme::error(), problem);
+        }
+        if let Some(feature) = row.feature {
+            let hole =
+                state.doc.feature(u64::from(feature.0)).map_or_else(|| "its hole".to_owned(), |f| f.name.clone());
+            ui.label(egui::RichText::new(format!("Set by {hole}")).color(theme::muted()));
         }
         if state.pmi.overlay {
             let mut shown = super::views::visible(state, &row.item.id);
@@ -1218,51 +1602,66 @@ fn list(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
                 }
             }
         }
-        if let Some(feature) = row.feature {
-            // The hole states it: the thread is changed in the hole, not here.
-            let hole =
-                state.doc.feature(u64::from(feature.0)).map_or_else(|| "its hole".to_owned(), |f| f.name.clone());
-            ui.label(egui::RichText::new(format!("From {hole}; change the thread in the hole")).color(theme::muted()));
-            continue;
-        }
-        ui.horizontal(|ui| {
-            if ui.small_button("Edit").on_hover_text(format!("Change {}", row.item.id)).clicked() {
-                state.pmi.load(row);
-            }
-            if ui.small_button("Delete").on_hover_text(format!("Remove {}", row.item.id)).clicked() {
-                state.pmi.error = state.doc.remove_pmi(&row.item.id).err();
-            }
-        });
     }
 }
 
+/// The part's notes: the standard, the general tolerance and the material are picked
+/// and apply at once; other notes apply when their field is left.
 fn notes(ui: &mut egui::Ui, state: &mut AppState) {
     let current = state.doc.model().pmi().part.clone();
     if state.pmi.notes.as_ref().is_none_or(|draft| draft.of != current) {
         state.pmi.notes = Some(NotesDraft::of(&current));
     }
-    let Some(draft) = state.pmi.notes.as_mut() else { return };
-    ui.checkbox(&mut draft.asme, format!("Dimension to {}", DimensioningStandard::AsmeY14_5_2018.name()))
-        .on_hover_text("A composite position frame needs it. Off leaves the part under ISO 1101.");
-    labelled(
-        ui.add(egui::TextEdit::singleline(&mut draft.general_tolerance).hint_text("General tolerance: ISO 2768-m")),
-        "General tolerance",
-    );
-    labelled(
-        ui.add(egui::TextEdit::singleline(&mut draft.material).hint_text("Material, as the drawing names it")),
-        "Material note",
-    );
-    labelled(
-        ui.add(egui::TextEdit::multiline(&mut draft.notes).desired_rows(2).hint_text("Other notes, one a line")),
-        "Part notes",
-    );
+    let assigned = state.doc.material().map(|material| material.name.clone());
+    let pmi = &mut state.pmi;
+    let Some(draft) = pmi.notes.as_mut() else { return };
+    let mut apply = false;
+    caption(ui, "Standard", |ui| {
+        apply |= ui.selectable_value(&mut draft.asme, false, "ISO 1101").clicked();
+        apply |= ui
+            .selectable_value(&mut draft.asme, true, "ASME Y14.5")
+            .on_hover_text(DimensioningStandard::AsmeY14_5_2018.name())
+            .clicked();
+    });
+    let general = &mut draft.general_tolerance;
+    apply |= pick_value_as(ui, &mut pmi.typing, "General", "General tolerance", general, Some("None"), &GENERAL);
+    let materials: Vec<&str> = assigned.as_deref().into_iter().collect();
+    apply |=
+        pick_value_as(ui, &mut pmi.typing, "Material", "Material note", &mut draft.material, Some("None"), &materials);
+    let mut add = None;
+    caption(ui, "Notes", |ui| {
+        let field = egui::TextEdit::multiline(&mut draft.notes).desired_rows(2).desired_width(ui.available_width());
+        apply |= labelled(ui.add(field), "Part notes").lost_focus();
+    });
+    caption(ui, "", |ui| {
+        egui::ComboBox::from_id_salt("pmi_common_note")
+            .width(ui.available_width())
+            .selected_text("Add a common note")
+            .show_ui(ui, |ui| {
+                for note in COMMON_NOTES {
+                    if ui.selectable_label(false, note).clicked() {
+                        add = Some(note);
+                    }
+                }
+            })
+            .response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Common note"));
+    });
+    if let Some(note) = add
+        && !draft.notes.lines().any(|line| line.trim() == note)
+    {
+        if !draft.notes.trim().is_empty() {
+            draft.notes.push('\n');
+        }
+        draft.notes.push_str(note);
+        apply = true;
+    }
     let typed = draft.typed();
-    if typed != current && ui.button("Apply notes").clicked() {
-        state.pmi.error = state.doc.set_part_notes(typed).err();
+    if apply && typed != current {
+        pmi.error = state.doc.set_part_notes(typed).err();
     }
 }
 
-/// The panel, in the property panel while it is open.
 /// The interview: each decision the part has not taken, with the proposal the rules
 /// make and why, and a button to take it.
 fn interview(ui: &mut egui::Ui, state: &mut AppState) {
@@ -1282,14 +1681,14 @@ fn interview(ui: &mut egui::Ui, state: &mut AppState) {
         return;
     }
     let mut accept: Option<serde_json::Value> = None;
-    if ui.button("Accept every proposal").clicked() {
+    if ui.button("Accept all").clicked() {
         accept = Some(serde_json::json!("all"));
     }
     for question in &questions {
         ui.add_space(4.0);
         ui.label(egui::RichText::new(&question.asks).family(theme::semibold()).color(theme::ink()));
         if question.proposes.is_empty() {
-            ui.label("No rule can say. Type it in the notes above.");
+            ui.label(egui::RichText::new("No proposal: set it under Part notes.").color(theme::muted()));
         } else {
             ui.horizontal(|ui| {
                 ui.label(format!("Proposed: {}", question.proposes));
@@ -1391,7 +1790,8 @@ fn stack(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
 /// full and stays until the part changes; nothing is written with one.
 fn imported(ui: &mut egui::Ui, state: &mut AppState) {
     let Some(file) = super::imported_step(&state.doc) else { return };
-    ui.horizontal(|ui| {
+    // The button under the file's name: the pane may be too narrow for both on a row.
+    ui.vertical(|ui| {
         ui.label(format!("Imported from {file}"));
         let update = ui.button("Update imported STEP").on_hover_text(
             "Write the tolerance values changed here into the imported file's own records. Every other record of \
@@ -1424,13 +1824,19 @@ fn imported(ui: &mut egui::Ui, state: &mut AppState) {
     ui.separator();
 }
 
-/// The viewport's share of the panel: whether it draws the items, and the saved views.
-/// A view keeps a camera and the items in view by name. An item a view names that the
-/// part no longer has is listed under it and is never given to another item.
+/// The first free view name: View 1, View 2 and on.
+fn free_view_name(state: &AppState) -> String {
+    let views = state.doc.saved_views();
+    (1..).map(|n| format!("View {n}")).find(|name| views.iter().all(|view| view.name != *name)).unwrap_or_default()
+}
+
+/// The viewport's share of the pane: whether it draws the items, and the saved views.
+/// A view keeps a camera and the items in view by name, under a name made up for it. An
+/// item a view names that the part no longer has is listed under it and is never given
+/// to another item.
 fn views(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
     ui.horizontal(|ui| {
-        ui.checkbox(&mut state.pmi.overlay, "Show items in the viewport")
-            .on_hover_text("Draw each item beside the face it is on");
+        ui.checkbox(&mut state.pmi.overlay, "Show in viewport").on_hover_text("Draw each item beside its face");
         if rows.iter().any(|row| !super::views::visible(state, &row.item.id))
             && ui.small_button("Show all items").on_hover_text("Bring every item back into view").clicked()
         {
@@ -1466,16 +1872,9 @@ fn views(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
         }
     }
     ui.horizontal(|ui| {
-        labelled(
-            ui.add(egui::TextEdit::singleline(&mut state.pmi.view_name).hint_text("View name").desired_width(180.0)),
-            "View name",
-        );
-        if ui.button("Save view").on_hover_text("Keep this camera and the items in view under the name").clicked() {
-            let name = state.pmi.view_name.clone();
-            match super::views::save(state, &name, None) {
-                Ok(()) => state.pmi.view_name.clear(),
-                Err(error) => state.pmi.error = Some(error),
-            }
+        if ui.button("Save view").on_hover_text("Keep this camera and the items in view").clicked() {
+            let name = free_view_name(state);
+            state.pmi.error = super::views::save(state, &name, None).err();
         }
         if ui
             .button("Export 3D PDF")
@@ -1532,76 +1931,60 @@ fn selected_face(state: &mut AppState) -> Option<(FaceId, FaceTolerance)> {
     state.pmi.face_status.as_ref().map(|kept| (kept.face, kept.status.clone()))
 }
 
-/// The selected face's standing: the worst of its controls, then each control with its
-/// measured value and limits, or the reason it is not determined.
+/// The selected face's standing when a tolerance names it: the worst of its controls,
+/// then each control with its measured value and limits, or the reason it is not
+/// determined.
 fn face_status(ui: &mut egui::Ui, state: &mut AppState) {
     let Some((face, status)) = selected_face(state) else { return };
+    let Some(outcome) = status.outcome else { return };
     let colour = |outcome: Outcome| match outcome {
         Outcome::InTolerance => theme::ok(),
         Outcome::OutOfTolerance => theme::error(),
         Outcome::NotDetermined => theme::warn(),
     };
-    ui.label(egui::RichText::new(format!("Selected face: {}", face_title(&state.doc, face))).color(theme::muted()));
-    match status.outcome {
-        None => {
-            ui.label(egui::RichText::new("No tolerance names this face.").color(theme::muted()));
-        }
-        Some(outcome) => {
-            ui.label(egui::RichText::new(outcome.label()).family(theme::semibold()).color(colour(outcome)));
-        }
-    }
+    ui.label(egui::RichText::new(face_title(&state.doc, face)).color(theme::muted()));
+    ui.label(egui::RichText::new(outcome.label()).family(theme::semibold()).color(colour(outcome)))
+        .on_hover_text("The model against its design sizes, not a made part");
     for control in &status.controls {
         ui.label(egui::RichText::new(control.summary()).color(colour(control.outcome)));
         if let Some(reason) = &control.reason {
             ui.label(egui::RichText::new(reason).color(theme::muted()));
         }
     }
-    if status.outcome.is_some() {
-        ui.label(
-            egui::RichText::new("This compares the model with its design sizes. It says nothing about a made part.")
-                .color(theme::muted()),
-        );
-    }
     ui.separator();
 }
 
+/// A folding section of the pane; true while it is open. The pane remembers each
+/// section's state for the session, as the feature panel does.
+fn section(ui: &mut egui::Ui, state: &mut AppState, title: &'static str, opens: bool) -> bool {
+    let mut open = state.feature_panel.is_open("pmi", title, opens);
+    crate::feature_panel::section_header(ui, title, &mut open, None);
+    state.feature_panel.set_open("pmi", title, open);
+    open
+}
+
+/// The pane: how the selected face stands, the form, the items, then the part's notes,
+/// its views, the interview and the stack, each in a section that folds.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     if !state.pmi.open {
         return;
     }
     follow_selection(state);
-    theme::section_label(ui, "Manufacturing information");
-    // Fields as wide as the sheet, so their hints read in full.
     ui.spacing_mut().text_edit_width = ui.available_width();
+    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
     face_status(ui, state);
-    form(ui, state);
-    ui.separator();
-    notes(ui, state);
-    ui.separator();
-    // The items take what is left of the sheet and scroll in it.
     let rows = rows(state);
     #[cfg(target_arch = "wasm32")]
     if let Some(listed) = &state.pmi.listed {
         crate::web::show_manufacturing_information(&listed.shown);
     }
-    views(ui, state, &rows);
-    ui.separator();
-    imported(ui, state);
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut state.pmi.interview, "Interview: ask for what is missing");
-        ui.checkbox(&mut state.pmi.stacking, "Stack dimensions")
-            .on_hover_text("Add and subtract dimensions with their limits");
-    });
-    let height = ui.available_height().max(120.0);
-    egui::ScrollArea::vertical().id_salt("pmi_items").auto_shrink([false, true]).max_height(height).show(ui, |ui| {
-        if state.pmi.interview {
-            interview(ui, state);
-            ui.separator();
-        }
-        if state.pmi.stacking {
-            stack(ui, state, &rows);
-            ui.separator();
-        }
+    let adding = if state.pmi.replaces.is_some() { "Change item" } else { "Add item" };
+    if section(ui, state, adding, true) {
+        form(ui, state);
+        ui.add_space(6.0);
+    }
+    if section(ui, state, "Items", true) {
+        imported(ui, state);
         list(ui, state, &rows);
         if let Some(report) = &state.doc.pmi_import
             && !report.left_out.is_empty()
@@ -1612,5 +1995,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.label(format!("{name}: {reason}"));
             }
         }
-    });
+        ui.add_space(6.0);
+    }
+    if section(ui, state, "Part notes", false) {
+        notes(ui, state);
+        ui.add_space(6.0);
+    }
+    if section(ui, state, "Views", false) {
+        views(ui, state, &rows);
+        ui.add_space(6.0);
+    }
+    if section(ui, state, "Interview", false) {
+        interview(ui, state);
+        ui.add_space(6.0);
+    }
+    if section(ui, state, "Stack", false) {
+        stack(ui, state, &rows);
+    }
 }

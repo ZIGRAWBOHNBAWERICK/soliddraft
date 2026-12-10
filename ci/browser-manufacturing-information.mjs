@@ -3,8 +3,8 @@
 //
 // STEP is the P1 bracket with its fourteen items of manufacturing information, as
 // SolidDraft writes it (ci/fixtures/pmi/p1-bracket-pmi.step). The visitor makes a part,
-// runs Import STEP and uploads the file, accepts the import and opens Inspect >
-// Manufacturing information. The panel must list the fourteen items with the part's
+// runs Import STEP and uploads the file, accepts the import and shows the Manufacturing
+// information pane from the command palette. The pane must list the fourteen items with the part's
 // notes, each on the face the file put it on. The visitor saves the part (a download),
 // loads the site again, opens the saved file and opens the panel again: the same
 // fourteen items must be on the same faces. Last, Inspect > Drawing and files must hand

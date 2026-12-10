@@ -68,10 +68,6 @@ fn small_button(ui: &mut egui::Ui, rect: Rect, icon: Icon, tip: &str, primary: b
 const LABEL_WIDTH: f32 = 96.0;
 /// The height of one row of a form table.
 const ROW_HEIGHT: f32 = 24.0;
-/// The height of a pick's chip, inside its margin.
-const CHIP_HEIGHT: f32 = 18.0;
-/// How many picks a list shows before it scrolls.
-const LIST_ROWS: usize = 4;
 
 /// One row of a form table: the caption in its column, and the cell the value goes in.
 fn row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui, Rect) -> R) -> R {
@@ -228,104 +224,6 @@ fn dimension_field(ui: &mut egui::Ui, state: &mut AppState, id: FeatureId, kind:
             theme::muted()
         }));
     }
-}
-
-/// What the viewport waits for: an accent-edged note.
-fn pick_prompt(ui: &mut egui::Ui, text: &str) {
-    egui::Frame::new()
-        .fill(theme::accent_soft())
-        .stroke(Stroke::new(1.0, theme::accent().gamma_multiply(0.6)))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(8, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                icons::paint(ui.painter(), Icon::Point, r, theme::accent());
-                ui.label(egui::RichText::new(text).size(11.5).color(theme::accent()));
-            });
-        });
-}
-
-/// A pick the form holds: its icon and name on a chip, with a remove button at its
-/// right when `remove` is offered. Returns whether the remove button was clicked.
-fn picked_chip(ui: &mut egui::Ui, icon: Icon, label: &str, remove: bool) -> bool {
-    let mut removed = false;
-    egui::Frame::new()
-        .fill(theme::accent_soft())
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin { left: 8, right: 3, top: 2, bottom: 2 })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                icons::paint(ui.painter(), icon, r, theme::accent());
-                // A long name is cut short with an ellipsis; the chip never grows past the card.
-                let room = (ui.available_width() - if remove { 26.0 } else { 0.0 }).max(0.0);
-                ui.allocate_ui_with_layout(
-                    vec2(room, CHIP_HEIGHT),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.set_width(room);
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(label).size(12.0).color(theme::selection_ink()))
-                                .truncate(),
-                        )
-                        .on_hover_text(label);
-                    },
-                );
-                if remove {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (rect, _) = ui.allocate_exact_size(vec2(CHIP_HEIGHT, CHIP_HEIGHT), Sense::hover());
-                        let tip = format!("Remove {label}");
-                        let r = ui.interact(rect, ui.id().with(("remove", label)), Sense::click());
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &tip));
-                        if r.hovered() {
-                            ui.painter().rect_filled(rect, CornerRadius::same(4), theme::hover());
-                        }
-                        icons::paint(ui.painter(), Icon::Close, rect.shrink(4.5), theme::muted());
-                        removed = r.on_hover_text("Remove").clicked();
-                    });
-                }
-            });
-        });
-    removed
-}
-
-/// The picks a form holds, as chips, or the prompt for the first one. Returns the index
-/// whose remove button was clicked.
-pub(crate) fn pick_list<'a>(
-    ui: &mut egui::Ui,
-    prompt: &str,
-    icon: Icon,
-    picks: impl Iterator<Item = &'a str>,
-) -> Option<usize> {
-    let picks: Vec<&str> = picks.collect();
-    if picks.is_empty() {
-        pick_prompt(ui, prompt);
-        return None;
-    }
-    let chips = |ui: &mut egui::Ui| {
-        let mut remove = None;
-        for (i, label) in picks.iter().enumerate() {
-            if picked_chip(ui, icon, label, true) {
-                remove = Some(i);
-            }
-        }
-        remove
-    };
-    if picks.len() <= LIST_ROWS {
-        return chips(ui);
-    }
-    // A long list scrolls in a box of its own, as CAD selection boxes do, so the
-    // parameters under it stay in view. Half a chip shows below the box's edge.
-    let pitch = CHIP_HEIGHT.max(ui.spacing().interact_size.y) + 4.0 + ui.spacing().item_spacing.y;
-    egui::ScrollArea::vertical()
-        .id_salt(("picks", prompt))
-        .max_height(pitch * (LIST_ROWS as f32 + 0.5))
-        .auto_shrink([false, true])
-        .show(ui, chips)
-        .inner
 }
 
 /// A row of mutually exclusive choices as one segmented control. Returns the index
@@ -559,11 +457,11 @@ pub(crate) fn grade_options(
                     }
                 });
             });
-            if let GradeFaces::Picked(faces) = &mut d.faces
-                && let Some(index) =
-                    pick_list(ui, "Click faces to grade from", Icon::Plane, faces.iter().map(|f| f.label.as_str()))
-            {
-                faces.remove(index);
+            if let GradeFaces::Picked(faces) = &mut d.faces {
+                let labels: Vec<&str> = faces.iter().map(|f| f.label.as_str()).collect();
+                crate::picks_table::Table::new("grade_faces", "face", "Click faces to grade from", Icon::Plane)
+                    .show(ui, &labels)
+                    .apply(faces);
             }
             value(ui, "near", &mut d.near, unit);
             value(ui, "far", &mut d.far, unit);
@@ -1068,11 +966,6 @@ fn sketch_panel(ui: &mut egui::Ui, state: &mut AppState) {
 
 fn selection(ui: &mut egui::Ui, state: &mut AppState) {
     crate::measure::panel::show(ui, state);
-    crate::pmi::panel::show(ui, state);
-    if state.pmi.open {
-        // The panel names the picked faces itself; the sheet is its own.
-        return;
-    }
     let Some(sel) = state.doc.selection else {
         ui.add_space(30.0);
         ui.vertical_centered(|ui| {

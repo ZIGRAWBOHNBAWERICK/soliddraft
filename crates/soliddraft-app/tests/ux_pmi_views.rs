@@ -168,8 +168,9 @@ fn the_bracket_shows_its_items_on_their_faces_and_keeps_two_views() {
         settle(app);
         assert!(callouts(app).is_empty(), "nothing is drawn until it is asked for");
 
-        // The panel's switch draws every item beside the face it is on.
-        click_named(app, "Show items in the viewport");
+        // The pane's switch draws every item beside the face it is on.
+        ribbon::pmi_sections(app, &["Views"]);
+        click_named(app, "Show in viewport");
         assert!(app.state().state.pmi.overlay, "the switch is on");
         settle(app);
         let shown = callouts(app);
@@ -228,11 +229,11 @@ fn the_bracket_shows_its_items_on_their_faces_and_keeps_two_views() {
         ribbon::run_command(app, "view_top");
         ribbon::run_command(app, "zoom_fit");
         settle(app);
-        ribbon::type_field(app, "View name", "Everything from above");
+        // The view takes the first free name.
         ribbon::click_button(app, "Save view", ribbon::window(app));
         app.run_steps(6);
         let saved = app.state().state.doc.saved_views().to_vec();
-        assert_eq!(saved.iter().map(|view| view.name.as_str()).collect::<Vec<_>>(), ["Bore", "Everything from above"]);
+        assert_eq!(saved.iter().map(|view| view.name.as_str()).collect::<Vec<_>>(), ["Bore", "View 1"]);
         assert_eq!(saved[0].visible_pmi_ids, BORE_ITEMS.map(str::to_owned).into());
         assert_eq!(saved[1].visible_pmi_ids.len(), 14);
         assert!((saved[0].camera.yaw + 0.9).abs() < 1e-6 && (saved[0].camera.distance - 95.0).abs() < 1e-4);
@@ -326,7 +327,7 @@ fn the_bracket_shows_its_items_on_their_faces_and_keeps_two_views() {
         settle(app);
         import(app, &step);
         let back = app.state().state.doc.saved_views().to_vec();
-        assert_eq!(back.iter().map(|view| view.name.as_str()).collect::<Vec<_>>(), ["Bore", "Everything from above"]);
+        assert_eq!(back.iter().map(|view| view.name.as_str()).collect::<Vec<_>>(), ["Bore", "View 1"]);
         assert_eq!(back[0].visible_pmi_ids, BORE_ITEMS.map(str::to_owned).into());
         assert_eq!(back[1].visible_pmi_ids, DRAWN.map(str::to_owned).into());
         for (view, sent) in back.iter().zip(&saved) {
@@ -339,7 +340,7 @@ fn the_bracket_shows_its_items_on_their_faces_and_keeps_two_views() {
             }
             assert_eq!(now.orthographic, then.orthographic, "{}", view.name);
         }
-        click_named(app, "Everything from above");
+        click_named(app, "View 1");
         settle(app);
         let shown = callouts(app);
         assert_eq!(names(&shown), DRAWN.map(str::to_owned).into());
@@ -374,6 +375,7 @@ fn the_panel_says_why_an_imported_file_cannot_take_a_change() {
         ribbon::run_command(app, "view_isometric");
         ribbon::run_command(app, "zoom_fit");
         settle(app);
+        ribbon::pmi_sections(app, &["Items"]);
         assert!(
             texts(app).iter().any(|text| text == "Imported from p1-bracket-bore-view.step"),
             "the panel names the file"

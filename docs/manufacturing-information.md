@@ -4,32 +4,40 @@ A part carries its manufacturing information itself: datums, dimensions with the
 
 ## In the app
 
-Open Inspect > Manufacturing information. The panel has a form, the part's notes and the list of items.
+Manufacturing information has its own pane in the side column. Its button, PMI, is on the side rail below Props, for a part. The pane stacks with the tree and the other panes and folds into sections: Add item, Items, Part notes, Views, Interview and Stack. The command line and the command palette show it too.
 
-To add an item, choose its kind, pick its faces in the viewport and fill in the values. A picked face is listed in the form; Remove takes one out and Clear empties the form.
+To add an item, choose its kind and click its faces in the viewport. Each group of faces the kind needs has its own table: a row for each face, with a button that takes it out. When the kind needs two or three groups, the table with the accent edge takes the next click and hands on to the next table once it has a face; a click on another table's header gives it the clicks. While no kind is chosen, a round face picked first makes the item a diameter, and a flat face a datum. Values are picked from lists. Other, at the end of a list, takes a typed value. Each item takes its name from its kind: `Diameter`, then `Diameter 2`. Clear empties the form.
 
-| Kind | Pick | Values |
+| Kind | Faces | Values |
 |---|---|---|
-| Datum | The face that is the datum | A letter; the next free one when left empty |
-| Diameter, Radius | The round face, or each round face of a pattern | A tolerance: a class (`H7`), a symmetric deviation (`±0.1`) or two deviations (`+0.1/0`). Through hole, for a diameter. A thread's designation, such as `M6x1-6H`, for a threaded hole's diameter, which then takes no tolerance |
-| Distance | The faces it starts on, then From, then the faces it ends on | Where each end is taken: the face or axis, the middle of two faces, the near or the far side of a round face. A tolerance |
+| Datum | The face that is the datum | A letter: the next free one, or another free one |
+| Diameter, Radius | The round face, or each round face of a pattern | A tolerance: a class (`H7`), a symmetric deviation (`±0.1`), two deviations (`+0.1/0`) or Basic. Through and a thread, such as `M6x1-6H`, for a diameter. Pattern makes one feature of each face |
+| Hole | The head, when it has one, then the pilot | A head kind, a tolerance, a thread and Through. More holds the drill and thread depths |
+| Distance | From: where it starts; To: where it ends | Where each end is taken: the face or axis, the middle of two faces, the near or the far side of a round face. A tolerance |
 | Slot | The two flat sides and the two round ends | A tolerance for the length and the width |
-| Geometric tolerance | The face, or each face of a pattern | The characteristic, the value, a cylindrical zone, a material condition and the datums, primary first |
+| Width, Basic angle | Side 1, then Side 2 | A tolerance, for a width |
+| Chamfer, Edge break | The bevel, then its two sides | The setbacks of an edge break |
+| Geometric tolerance | The face, or each face of a pattern | The characteristic, the value, a cylindrical zone, a material condition and the datums, clicked primary first |
+| Position control | Each hole, and the entry faces of a projected zone | A single, composite or projected frame, each segment's zone, material condition and datums |
+| Datum target | The face where the target is | The datum, the target's number (the next free one) and the point clicked on the face. A shape, its size and its direction along an axis |
 | Surface finish | The face | The requirement, such as `Ra 1.6`, and what the process may do |
+| Knurl, Face note | The face | The designation or the note, as typed |
 
-Dimension callouts show the value measured on the body. For example, `Ø8 H7` becomes `Ø10 H7` when the bore is edited. Set a separate [design size](#how-a-face-stands) to check the measurement against a target. A slot is one item, such as `20×6 +0.1/0 R3`.
+Dimension callouts show the value measured on the body. For example, `Ø8 H7` becomes `Ø10 H7` when the bore is edited. Set a separate [design size](#how-a-face-stands), under More, to check the measurement against a target. A slot is one item, such as `20×6 +0.1/0 R3`.
 
-A feature under a position tolerance is located from the datums of that tolerance. The panel lists the measured basic distances from the datum planes, such as `25 from B, 30 from C`. For a tolerance check, enter the [design position](#how-a-face-stands) as separate basic distances.
+A feature under a position tolerance is located from the datums of that tolerance. The pane lists the measured basic distances from the datum planes, such as `25 from B, 30 from C`. For a tolerance check, enter the [design position](#how-a-face-stands) as separate basic distances.
 
-Edit fills the form from an item; Change puts the edited item in its place. Delete removes one. A datum that a tolerance refers to stays until that tolerance lets go of it. Changing a datum's letter changes it in the tolerances that refer to it. Each change is one undo step.
+Edit fills the form from an item; Change puts the edited item in its place under its own name. Delete removes one. A datum that a tolerance refers to stays until that tolerance lets go of it. Changing a datum's letter changes it in the tolerances that refer to it. Each change is one undo step.
 
-Part notes hold the general tolerance, such as `ISO 2768-m`, the material as a drawing names it, and any other notes, one a line. A part with an assigned material and no material note uses the material's name. The notes also name the part's dimensioning standard: tick Dimension to ASME Y14.5-2018 for a part that follows it. Left off, the part is under ISO 1101. A composite position frame needs ASME Y14.5-2018.
+Part notes hold the dimensioning standard, the general tolerance, such as `ISO 2768-m`, the material as a drawing names it, and any other notes, one a line. The standard, the general tolerance, the material and a common note are picked and apply at once; other notes apply when their field is left. A part with an assigned material offers its name, and with no material note uses it. A part under ASME Y14.5-2018 says so; otherwise it is under ISO 1101. A composite position frame needs ASME Y14.5-2018.
+
+Save view in Views keeps the camera and the items in view as `View 1`, `View 2` and on.
 
 ## How a face stands
 
-Select a face with the panel open and the panel says how that face stands under the tolerances that name it: in tolerance, out of tolerance or not determined, then each control on its own line with the value on the model and its limits, or the reason it is not determined. One control that is out puts the face out. One that is not determined keeps the face from reading in tolerance. A face no tolerance names has no standing.
+Select a face with the pane open and the pane says how that face stands under the tolerances that name it: in tolerance, out of tolerance or not determined, then each control on its own line with the value on the model and its limits, or the reason it is not determined. One control that is out puts the face out. One that is not determined keeps the face from reading in tolerance. A face no tolerance names has no standing.
 
-The model is compared with a design size the part states apart from the body, never with itself. A diameter, a radius and a distance take a Design size in the form. A basic dimension with a design size is the target for a width, a slot or another size between the same faces, and a basic distance from each locating datum is the design position of a hole under a position tolerance. A control with no stated design size is not determined, and the panel says what would settle it. So is a fit class, a position at a material condition, a composite or projected position frame, a datum that does not apply and any other geometric tolerance.
+The model is compared with a design size the part states apart from the body, never with itself. A diameter, a radius and a distance take a Design size in the form. A basic dimension with a design size is the target for a width, a slot or another size between the same faces, and a basic distance from each locating datum is the design position of a hole under a position tolerance. A control with no stated design size is not determined, and the pane says what would settle it. So is a fit class, a position at a material condition, a composite or projected position frame, a datum that does not apply and any other geometric tolerance.
 
 This compares the model with its own requirements. It says nothing about a made part. `pmi_list` with `face` reports the same, and `pmi_add` takes `design_size`.
 
@@ -43,7 +51,7 @@ A view names its items by their own names. An item the part no longer has stays 
 
 ## The part as a 3D PDF
 
-Export 3D PDF in the panel, or `export_3d_pdf` with a path, writes the part as an interactive PDF in millimetres. The body is tessellated at the document's export accuracy, the setting the STL, 3MF and OBJ exports use. A preview mesh is never written. Each saved view is a named camera, perspective or parallel as it was saved, and the first is the one the file opens on. A part with no saved view gets one isometric view of every item.
+Export 3D PDF under Views, or `export_3d_pdf` with a path, writes the part as an interactive PDF in millimetres. The body is tessellated at the document's export accuracy, the setting the STL, 3MF and OBJ exports use. A preview mesh is never written. Each saved view is a named camera, perspective or parallel as it was saved, and the first is the one the file opens on. A part with no saved view gets one isometric view of every item.
 
 In each view the items that view shows are drawn as callouts: framed text in the lettering a STEP file's callouts use, on a sheet in front of the part as that view sees it, with a leader that ends on the item's own face. A flat face is pointed at in its middle, a round one where it comes nearest the eye. The callouts stand in two columns beside the part, in the order their faces are seen. Each callout is a named object of the file, such as Bore position (Bore), and a view of the file shows its own callouts and hides the others'. An item a view names that does not apply or is no longer in the part is not drawn, and the export's answer names it with the reason. A callout with a character the lettering has no strokes for stops the export, by name.
 
@@ -55,7 +63,7 @@ In Adobe Acrobat Reader, click the model to activate it, then rotate the part or
 
 ## Stacking dimensions
 
-Tick Stack dimensions in the panel and the list starts with every size on one feature and every distance the part has. Add puts a dimension into the stack as it is; Subtract puts it in the other way round, so its limits swap ends. The panel shows what each dimension adds, with its sign, and the total: the nominal, the least and the most, in millimetres. Each dimension stands at the value the part measures for it now, so the stack follows an edit.
+Unfold Stack in the pane and it lists every size on one feature and every distance the part has. Add puts a dimension into the stack as it is; Subtract puts it in the other way round, so its limits swap ends. The pane shows what each dimension adds, with its sign, and the total: the nominal, the least and the most, in millimetres. Each dimension stands at the value the part measures for it now, so the stack follows an edit.
 
 The stack is a worst case of independent limits: the least is the sum of each dimension's least, the most the sum of each one's most. The P1 bracket's slot 18 ±0.1 above datum A less its boss 15 ±0.1 gives 3, from 17.9 - 15.1 = 2.8 to 18.1 - 14.9 = 3.2.
 
@@ -71,7 +79,7 @@ Importing a STEP file brings its views with its items, beside the part's own. A 
 
 A part imported from a STEP file keeps the file. Each of its items is traced to the record of the file that states it, by the name the file gives it, each time it is asked for; `pmi_update_step` lists the records, and they are the same after a save and a reopen.
 
-Update imported STEP in the panel, or `pmi_update_step` with a path, writes each changed geometric tolerance value into the file's own records. All unrelated records keep their original bytes, including the geometry, saved views and callouts. The tolerance keeps its record number and points at a new value under a number the file did not use. If nothing changed, the panel reports that there is nothing to write. The scripted command writes a byte-for-byte copy when given a path.
+Update imported STEP under Items, or `pmi_update_step` with a path, writes each changed geometric tolerance value into the file's own records. All unrelated records keep their original bytes, including the geometry, saved views and callouts. The tolerance keeps its record number and points at a new value under a number the file did not use. If nothing changed, the pane reports that there is nothing to write. The scripted command writes a byte-for-byte copy when given a path.
 
 The update is refused, with the reason, and writes nothing whenever the file could not then state what the part states:
 
@@ -91,9 +99,9 @@ Manufacturing information is part of the part's revision and not of its shape: c
 
 ## Threads
 
-A threaded hole states its thread itself (see [threaded holes](modelling.md#threaded-holes)): each hole feature with a thread lists one item, the diameter of its walls with the designation and how deep the thread goes from where the hole starts now, such as `2× M6x1-6H DEEP 12` or `M8x1-6H THRU`, named after the hole (`Hole1 thread`). Holes of one feature that a later cut left different threads list an item each (`Hole1 thread 2`). The panel says which hole states it and offers no Edit or Delete: change the thread in the hole. The diameter it measures is the drill's.
+A threaded hole states its thread itself (see [threaded holes](modelling.md#threaded-holes)): each hole feature with a thread lists one item, the diameter of its walls with the designation and how deep the thread goes from where the hole starts now, such as `2× M6x1-6H DEEP 12` or `M8x1-6H THRU`, named after the hole (`Hole1 thread`). Holes of one feature that a later cut left different threads list an item each (`Hole1 thread 2`). The pane says which hole states it and offers no Edit or Delete: change the thread in the hole. The diameter it measures is the drill's.
 
-A diameter added in the panel can carry a designation too, for a threaded hole the part did not drill, such as one of an imported part.
+A diameter added in the pane can carry a designation too, for a threaded hole the part did not drill, such as one of an imported part.
 
 ## In STEP
 
@@ -107,7 +115,7 @@ In the file a slot is three dimensions (length, width, end radius), a hole that 
 
 Importing a STEP file reads its manufacturing information onto the imported faces, as one undo step after the import. A threaded diameter keeps its designation. A value the file states for a size is not kept, since the part measures its own; a hole's stated depths, an edge break's bounds and a file's dimensioning standard are requirements and stay as the file gives them. A knurl or a note the file puts on several faces is left out by name, since the part attaches each to one face.
 
-The Manufacturing information panel lists what was not read, by name, with the reason. Nothing is guessed: an item the reader cannot represent in full is left out. The locating distances a file of ours holds are not read as items, since the part measures its own. The file's notes fill only what the part does not say itself.
+The Manufacturing information pane lists what was not read, by name, with the reason. Nothing is guessed: an item the reader cannot represent in full is left out. The locating distances a file of ours holds are not read as items, since the part measures its own. The file's notes fill only what the part does not say itself.
 
 Replacing an imported file keeps the part's own items: they follow the faces the replacement matched.
 
@@ -117,7 +125,7 @@ A STEP file from elsewhere often has geometry and no requirements. Two things he
 
 **Recognition** reads the part's features off its faces: round holes, groups of equal holes, round bosses and round-ended slots. For each it gives the faces that are the feature, whether a hole or a slot goes through, the faces a hole opens onto and the ones that close it, and its sizes. It is geometry and nothing else: the same on a modelled part and on an imported one, whatever the part states. Not read yet: countersinks and counterbores as one feature, pockets, steps, fillets and chamfers.
 
-**The interview** lists the decisions the part has not taken, one at a time, each with a proposal and the reason for it. Tick Interview in the panel. Accept takes a proposal as it stands; to answer another way, add the item with the form, and the question goes away. A decision the part has already taken is not asked. A question about a hole, boss or slot names it by its faces, so two features of one size are asked and answered apart; its id ends with those faces' names, such as `hole Ø8 size: Import1 · Face 7`. Each hole of a pattern counts on its own: a size or position on some of its holes answers for those holes, and the question asks about the rest.
+**The interview** lists the decisions the part has not taken, one at a time, each with a proposal and the reason for it. Unfold Interview in the pane. Accept takes a proposal as it stands; to answer another way, add the item with the form, and the question goes away. A decision the part has already taken is not asked. A question about a hole, boss or slot names it by its faces, so two features of one size are asked and answered apart; its id ends with those faces' names, such as `hole Ø8 size: Import1 · Face 7`. Each hole of a pattern counts on its own: a size or position on some of its holes answers for those holes, and the question asks about the rest.
 
 | Question | Proposal | Rule |
 |---|---|---|

@@ -308,6 +308,7 @@ pub(super) fn relation(
                     Ok(OverlapVolume { volume: measurement(&overlap, marked), positive: Some(true) }),
                     Some(Ok(zero_gap(clearance))),
                 ),
+                queries::BodyRelation::Contact => (Ok(no_overlap()), Some(Ok(zero_gap(clearance)))),
                 queries::BodyRelation::Clear { gap } => {
                     let (exceeds_clearance, clearance_refusal) =
                         match threshold.as_ref().map_or(Ok(None), |c| exceeds(&mut model, [a, b], &gap, c)) {
@@ -326,8 +327,6 @@ pub(super) fn relation(
                 }
             }
         }
-        // Catallax answers contact only once it has proved the overlap empty.
-        Err(r) if r.code == "assembly.contact" => (Ok(no_overlap()), Some(Ok(zero_gap(clearance)))),
         Err(r) => {
             let refused_overlap = Err(refused("Overlap volume", r.code));
             // Shared faces prove a zero distance even when the overlap stays open.

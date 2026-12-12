@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_app::queries::{SectionPlane, SectionSolid, SectionSource};
-use catallax_app::views::{self, CONTOUR_FIT_MARK, DRAWING_FIT_MARK, DrawingCurve, StrokeSource};
+use catallax_app::views::{self, CONTOUR_FIT_MARK, DRAWING_FIT_MARK, DrawingCurve, StrokeSource, Visibility};
 use catallax_numbers::{Answer, Decider, MarkLog, Rational, Refusal};
 use catallax_shapes::{RPoint3, RVector3, Surface};
 use catallax_topology::{Loop, Model};
@@ -189,6 +189,16 @@ pub(super) fn drawing_solid(k: &CatallaxKernel, body: BodyId, query: &str) -> Ke
     Err(crate::query_error(query, Refusal::new("app.view-solid", "the body has no exact drawing solid")))
 }
 
+fn stroke_visible(visibility: Visibility) -> Result<bool, Refusal> {
+    match visibility {
+        Visibility::Visible => Ok(true),
+        Visibility::Hidden => Ok(false),
+        Visibility::Uncertain => {
+            Err(Refusal::new("app.view-visibility", "the view could not decide which edges are hidden"))
+        }
+    }
+}
+
 /// Catallax's hidden-line view, each stroke drawn as an exact or fitted curve. Tangent
 /// edges are left out unless `spec.smooth_edges`, seams unless `spec.seams`. A refusal
 /// reaches the caller as a refusal.
@@ -207,7 +217,7 @@ fn exact_view(solid: &Solid, spec: &ViewSpec) -> KernelResult<ViewCurves> {
             }
             let curve = views::stroke_drawing(&view.value, stroke, dec)?;
             marks.extend(&curve.marks);
-            drawn.push((stroke.source, stroke.seam, stroke.visible, stroke.smooth, curve.value));
+            drawn.push((stroke.source, stroke.seam, stroke_visible(stroke.visibility)?, stroke.smooth, curve.value));
         }
         Ok(Answer::with_marks(drawn, marks))
     })?;
@@ -485,7 +495,13 @@ pub(super) fn exact_section(k: &CatallaxKernel, body: BodyId, spec: &SectionSpec
                 StrokeSource::Edge(edge) => ids.edge(edge).map_or(unknown, CurveSource::Edge),
                 StrokeSource::Contour(face) => ids.face(face).map_or(unknown, CurveSource::Silhouette),
             };
-            curves.push((source, stroke.visible, stroke.smooth, curve.value.fit.is_some(), curve.value.curve));
+            curves.push((
+                source,
+                stroke_visible(stroke.visibility)?,
+                stroke.smooth,
+                curve.value.fit.is_some(),
+                curve.value.curve,
+            ));
         }
         // Each face the cut left on the plane is a region to hatch: its loops, each
         // curve naming the face of the uncut body it cuts.

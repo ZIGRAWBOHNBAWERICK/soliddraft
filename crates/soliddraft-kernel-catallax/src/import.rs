@@ -396,9 +396,9 @@ impl CatallaxKernel {
                     Edit::ReplaceFace { face: key, surface: Box::new(support.surface.clone()) }
                 }
             };
-            let edited = direct
-                .apply(edit, Default::default(), Default::default(), &mut dec)
-                .map_err(|error| KernelError::Failed { op: OpKind::DirectFace, code: 0, message: error.to_string() })?;
+            let edited = direct.apply(edit, Default::default(), Default::default(), &mut dec).map_err(|error| {
+                KernelError::Failed { op: OpKind::DirectFace, code: 0, message: format!("{error:?}") }
+            })?;
             Ok::<_, KernelError>((edited, previous))
         });
         if work.exhausted_here() {

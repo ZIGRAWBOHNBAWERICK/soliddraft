@@ -369,6 +369,21 @@ fn fillet_preview_tints_new_faces_and_names_the_radius() {
     case.run(&mut app, |case, app| {
         let before = ux_tools::facts(app);
         open(app, AppAction::Body(soliddraft_app::app::BodyAction::StartFillet));
+        let pick_profile = |app: &mut App, from: &str, to: &str| {
+            let profile = app.query_by_label(from).expect("the current profile is visible").rect().center();
+            ribbon::click_at(app, profile);
+            settle(app);
+            let option = app.query_by_label(to).expect("the profile is offered").rect().center();
+            ribbon::click_at(app, option);
+            settle(app);
+        };
+        pick_profile(app, "Circular", "G2 with setback corners");
+        assert_fields(app, "setback corner", &["Setback value"]);
+        ribbon::type_field(app, "Setback value", "3.5");
+        settle(app);
+        case.frame(app, "fillet-setback");
+        pick_profile(app, "G2 with setback corners", "Circular");
+        assert!(!shows(app, "Setback value"), "circular fillets have no setback");
         case.frame(app, "fillet-empty");
         assert!(app.query_by_label("Fillet preview").is_none(), "no preview without a pick");
 

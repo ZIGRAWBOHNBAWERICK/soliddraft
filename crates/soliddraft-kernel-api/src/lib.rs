@@ -202,8 +202,11 @@ pub enum FilletStyle {
     CurvatureContinuous,
     /// Curvature-continuous corner patches.
     CurvatureContinuousCorner,
-    /// Curvature-continuous setback corners.
-    CurvatureContinuousSetback,
+    /// Curvature-continuous corner patches with a custom setback.
+    CurvatureContinuousSetback {
+        /// Distance along each edge from the corner, in millimetres.
+        setback: f64,
+    },
 }
 
 impl FilletStyle {

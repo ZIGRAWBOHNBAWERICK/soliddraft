@@ -57,7 +57,7 @@ use request::RequestPolicy;
 pub use request::{APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, RequestWork, with_request_allowance};
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "e7cfc6d584eae2aac854a0177edc447393c3eafd";
+pub const CATALLAX_REVISION: &str = "0d6795408682971a92db04d16463c818831ea584";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -2156,26 +2156,35 @@ impl Kernel for CatallaxKernel {
         radius: f64,
         style: FilletStyle,
     ) -> KernelResult<OpResult> {
-        use catallax_recipe::{EdgeSelection, Operation, RadiusLaw, VariableFilletEdge};
+        use catallax_recipe::{EdgeSelection, FilletCorner, Operation, RadiusLaw, VariableFilletEdge};
 
         self.observe("fillet", || {
-            if matches!(style, FilletStyle::CurvatureContinuousCorner | FilletStyle::CurvatureContinuousSetback) {
-                return Err(gap("Curvature-continuous corners and setbacks"));
-            }
             if edges.is_empty() {
                 return Err(KernelError::InvalidInput("a fillet needs at least one edge".into()));
             }
+            let curvature_corner = matches!(
+                style,
+                FilletStyle::CurvatureContinuousCorner | FilletStyle::CurvatureContinuousSetback { .. }
+            );
             let state = self.state()?;
             let radius = native::number(radius, "fillet radius")?;
             let refs = state.edge_edit_refs(body, edges)?;
             let input = state.step(body)?;
             let operation = match style {
-                FilletStyle::Circular => Operation::Fillet {
+                FilletStyle::Circular
+                | FilletStyle::CurvatureContinuousCorner
+                | FilletStyle::CurvatureContinuousSetback { .. } => Operation::Fillet {
                     body: input,
                     edges: EdgeSelection::Refs(refs),
                     radius,
                     overflow: None,
-                    corner: None,
+                    corner: curvature_corner.then_some(FilletCorner::Curvature),
+                    setback: match style {
+                        FilletStyle::CurvatureContinuousSetback { setback } => {
+                            Some(native::number(setback, "fillet setback")?)
+                        }
+                        _ => None,
+                    },
                 },
                 FilletStyle::CurvatureContinuous => {
                     Operation::FilletG2 { body: input, edges: EdgeSelection::Refs(refs), radius, fullness: None }
@@ -2196,9 +2205,13 @@ impl Kernel for CatallaxKernel {
                         .collect::<KernelResult<Vec<_>>>()?;
                     Operation::FilletVariable { body: input, edges }
                 }
-                FilletStyle::CurvatureContinuousCorner | FilletStyle::CurvatureContinuousSetback => unreachable!(),
             };
             match self.native(state, tag, OpKind::Fillet, body, &[body], operation, None, edges) {
+                Err(KernelError::Failed { message, .. })
+                    if curvature_corner && message.contains("fillet.unsupported-corner") =>
+                {
+                    Err(gap("This corner on the selected edges"))
+                }
                 Err(KernelError::Failed { message, .. })
                     if !style.is_circular()
                         && (message.contains("numerical continuation refused features.numerical-embedding")

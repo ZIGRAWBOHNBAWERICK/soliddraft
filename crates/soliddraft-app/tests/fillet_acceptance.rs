@@ -462,17 +462,17 @@ fn phase6_cases(group: &str) {
         Variable,
         G2Ring,
         G2Corner,
-        G2Setback,
+        G2Setback(f64),
     }
 
-    fn block() -> Part {
+    fn block(width: f64, height: f64, depth: f64) -> Part {
         let mut part = Part::new("Phase 6 block");
         part.state
             .doc
             .apply_form(Command::AddExtrude {
                 params: ExtrudeParams {
-                    profile: ProfileKind::Rectangle { width: 30.0, height: 24.0 },
-                    depth: 12.0,
+                    profile: ProfileKind::Rectangle { width, height },
+                    depth,
                     ..Default::default()
                 },
                 via_assistant: false,
@@ -529,7 +529,9 @@ fn phase6_cases(group: &str) {
         ("P20 variable radius on a curved rim edge", Case::Variable),
         ("P20 G2 on a hole rim", Case::G2Ring),
         ("P20 G2 corner", Case::G2Corner),
-        ("P20 G2 setback", Case::G2Setback),
+        ("P20 G2 setback", Case::G2Setback(3.5)),
+        ("P20 setback equal to radius", Case::G2Setback(3.0)),
+        ("P20 setback longer than an edge", Case::G2Setback(21.0)),
     ] {
         if !name.starts_with(group) {
             continue;
@@ -548,7 +550,9 @@ fn phase6_cases(group: &str) {
                 imported_step(include_bytes!("fixtures/p13-pocket-supports.step").to_vec())
             }
             Case::MixedChamfer | Case::FourChamfer | Case::Variable => Part::new(name),
-            _ => block(),
+            Case::G2Corner => block(60.0, 40.0, 20.0),
+            Case::G2Setback(_) => block(40.0, 30.0, 20.0),
+            _ => block(30.0, 24.0, 12.0),
         };
         if matches!(case, Case::MixedChamfer) {
             // Catallax's mixed-triple-mitre: a wall on one edge of a wider plate.
@@ -805,7 +809,7 @@ fn phase6_cases(group: &str) {
                     assert!(result.bbox.max.x > shape.bbox.max.x + 0.9, "{name}");
                 }
             }
-            Case::Variable | Case::G2Ring | Case::G2Corner | Case::G2Setback => {
+            Case::Variable | Case::G2Ring | Case::G2Corner | Case::G2Setback(_) => {
                 let (edges, radius, style) = match case {
                     Case::Variable => {
                         let edge = before
@@ -829,26 +833,49 @@ fn phase6_cases(group: &str) {
                             .expect("top rim of the hole");
                         (picked(&part, [rim.id]), 1.0, FilletStyle::CurvatureContinuous)
                     }
-                    Case::G2Corner | Case::G2Setback => (
-                        picked(&part, [before.edges[0].id]),
-                        1.0,
-                        if matches!(case, Case::G2Corner) {
-                            FilletStyle::CurvatureContinuousCorner
+                    Case::G2Corner | Case::G2Setback(_) => {
+                        let corner = before
+                            .vertices
+                            .iter()
+                            .max_by(|a, b| {
+                                let sum = |p: Vec3| p.x + p.y + p.z;
+                                sum(a.position).total_cmp(&sum(b.position))
+                            })
+                            .unwrap();
+                        let edges = picked(
+                            &part,
+                            before.edges.iter().filter(|e| e.vertices.contains(&corner.id)).map(|e| e.id),
+                        );
+                        assert_eq!(edges.len(), 3, "{name}");
+                        if let Case::G2Setback(setback) = case {
+                            (edges, 3.0, FilletStyle::CurvatureContinuousSetback { setback })
                         } else {
-                            FilletStyle::CurvatureContinuousSetback
-                        },
-                    ),
+                            (edges, 5.0, FilletStyle::CurvatureContinuousCorner)
+                        }
+                    }
                     _ => unreachable!(),
                 };
                 let command = Command::AddFillet { params: FilletParams { edges, radius, style } };
-                if matches!(case, Case::G2Corner | Case::G2Setback) {
-                    let before = part.doc().display_body();
+                let refusal = match case {
+                    Case::G2Setback(setback) if setback <= radius => {
+                        Some("The setback must be greater than the fillet radius.")
+                    }
+                    Case::G2Setback(setback) if setback > 20.0 => {
+                        Some("The setback does not fit on the selected edges. Use a smaller setback.")
+                    }
+                    _ => None,
+                };
+                if let Some(message) = refusal {
+                    let body = part.doc().display_body();
                     let error = part.state.doc.apply_form(command).unwrap_err();
-                    assert_eq!(soliddraft_app::geometry_message::for_user(&error), "Coming soon", "{name}");
-                    assert_eq!(part.doc().display_body(), before);
+                    assert_eq!(soliddraft_app::geometry_message::for_user(&error), message, "{name}");
+                    assert_eq!(part.doc().display_body(), body, "{name}: the solid is unchanged");
                     continue;
                 }
                 edit(&mut part, name, command);
+                if matches!(case, Case::G2Corner | Case::G2Setback(_)) {
+                    assert_eq!(part.topology().faces.len(), before.faces.len() + 4, "{name}: three rounds and a patch");
+                }
             }
         }
 
@@ -864,6 +891,13 @@ fn phase6_cases(group: &str) {
             assert!(doc.faces.iter().any(|face| face.label == old), "{name}: lost {old}");
         }
         assert!(doc.model().export(soliddraft_exchange::Format::Step).is_ok(), "{name}: no STEP export");
+        if matches!(case, Case::G2Setback(_)) {
+            let bytes = doc.model().to_bytes().unwrap();
+            let reopened = soliddraft_model::Document::from_bytes(&bytes, soliddraft_app::startup::kernel()).unwrap();
+            let body = reopened.body().expect("the saved setback corner rebuilds");
+            assert_eq!(reopened.kernel().topology(body).unwrap().faces.len(), before.faces.len() + 4);
+            assert_eq!(reopened.geometry_hash(), doc.model().geometry_hash(), "{name}: the setback survives reopening");
+        }
         if group == "P3" {
             while part.doc().features.len() > before_features {
                 part.state.doc.undo().unwrap();

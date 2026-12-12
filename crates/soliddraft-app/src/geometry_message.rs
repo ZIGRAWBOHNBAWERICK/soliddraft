@@ -145,6 +145,10 @@ fn plain_message(message: &str) -> &str {
         "These faces could not be edited and healed together. Try another face or a smaller change."
     } else if message.contains("fillet.unsupported-end") {
         "Fillets ending here are not supported yet."
+    } else if message.contains("fillet.setback-too-short") {
+        "The setback must be greater than the fillet radius."
+    } else if message.contains("fillet.setback-too-long") {
+        "The setback does not fit on the selected edges. Use a smaller setback."
     } else if message.contains("fillet.unsupported-corner") {
         "Fillets meeting at this corner are not supported yet."
     } else if message.contains("fillet.contact-off-face") {

@@ -29,6 +29,7 @@ pub enum Key {
     FilletStyle,
     EndRadius,
     ReverseFillet,
+    FilletSetback,
     Distance,
     TwoDistances,
     Distance2,
@@ -285,9 +286,15 @@ pub fn spec(
                 field(FilletStyle, "", "Size", 190.0),
                 field(Radius, "Radius", "Size", 160.0),
             ];
-            if matches!(p.style, soliddraft_kernel_api::FilletStyle::Variable { .. }) {
-                fields.push(field(EndRadius, "End radius", "Size", 160.0));
-                fields.push(field(ReverseFillet, "", "Size", 160.0));
+            match p.style {
+                soliddraft_kernel_api::FilletStyle::Variable { .. } => {
+                    fields.push(field(EndRadius, "End radius", "Size", 160.0));
+                    fields.push(field(ReverseFillet, "", "Size", 160.0));
+                }
+                soliddraft_kernel_api::FilletStyle::CurvatureContinuousSetback { .. } => {
+                    fields.push(field(FilletSetback, "Setback", "Size", 160.0));
+                }
+                _ => {}
             }
             ("fillet", Icon::Fillet, fields)
         }
@@ -1397,9 +1404,14 @@ pub(crate) fn render(
             crate::sweep_panel::page(ui, &mut p.path, context.sweep_radius, false, properties::coord)
         }
         (EditorParams::Fillet(p), Key::FilletStyle) => {
-            let variable = match p.style {
+            let before = p.style;
+            let variable = match before {
                 FilletStyle::Variable { .. } => p.style,
                 _ => FilletStyle::Variable { end_radius: p.radius, reverse: false },
+            };
+            let setback = match before {
+                FilletStyle::CurvatureContinuousSetback { .. } => before,
+                _ => FilletStyle::CurvatureContinuousSetback { setback: p.radius * 1.5 },
             };
             choice(
                 ui,
@@ -1410,17 +1422,25 @@ pub(crate) fn render(
                     (variable, "Variable radius"),
                     (FilletStyle::CurvatureContinuous, "Curvature continuous (G2)"),
                     (FilletStyle::CurvatureContinuousCorner, "G2 with rounded corners"),
-                    (FilletStyle::CurvatureContinuousSetback, "G2 with setback corners"),
+                    (setback, "G2 with setback corners"),
                 ],
             );
+            if p.style != before {
+                editor.feedback.second_size = None;
+            }
         }
-        (EditorParams::Fillet(p), Key::EndRadius) => {
-            if let FilletStyle::Variable { end_radius, .. } = &mut p.style {
+        (EditorParams::Fillet(p), Key::EndRadius | Key::FilletSetback) => {
+            let second_size = match (&mut p.style, key) {
+                (FilletStyle::Variable { end_radius, .. }, Key::EndRadius) => Some(("End radius", end_radius)),
+                (FilletStyle::CurvatureContinuousSetback { setback }, Key::FilletSetback) => Some(("Setback", setback)),
+                _ => None,
+            };
+            if let Some((label, size)) = second_size {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
                 properties::size_input(
                     ui,
-                    "End radius",
-                    end_radius,
+                    label,
+                    size,
                     &mut editor.feedback.second_size,
                     rect,
                     egui::Id::new(("feature_size", editor.target, key)),

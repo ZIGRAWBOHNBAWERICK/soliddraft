@@ -2889,25 +2889,37 @@ impl Kernel for CatallaxKernel {
                 .get_or_init(|| {
                     let built = solid.app.checkpoint.built();
                     let accuracy = catallax_measure::Accuracy::default();
+                    let fitted = built.model.blend_base(built.result).is_some();
                     let mass = numerical("mass_properties", |dec| {
-                        // A fitted blend has no second moments, so it reports no inertia.
-                        if built.model.blend_base(built.result).is_some() {
-                            let measured =
-                                catallax_measure::volume_area_centroid(&built.model, built.result, &accuracy, dec)?;
-                            return Ok(catallax_numbers::Answer::with_marks(
-                                catallax_measure::MassProperties {
-                                    volume: measured.value.volume,
-                                    area: measured.value.area,
-                                    centroid: measured.value.centroid,
-                                    inertia: None,
-                                },
-                                measured.marks,
-                            ));
+                        match catallax_measure::mass_properties(&built.model, built.result, &accuracy, dec) {
+                            // A failure to enclose second moments must not hide measurements we already offer.
+                            Err(_) if fitted => {
+                                let measured =
+                                    catallax_measure::volume_area_centroid(&built.model, built.result, &accuracy, dec)?;
+                                Ok(catallax_numbers::Answer::with_marks(
+                                    catallax_measure::MassProperties {
+                                        volume: measured.value.volume,
+                                        area: measured.value.area,
+                                        centroid: measured.value.centroid,
+                                        inertia: None,
+                                    },
+                                    measured.marks,
+                                ))
+                            }
+                            result => result,
                         }
-                        catallax_measure::mass_properties(&built.model, built.result, &accuracy, dec)
                     })
                     .map_err(|e| query_error("mass_properties", e))?
                     .value;
+                    let inertia_enclosure = if fitted {
+                        mass.inertia.as_ref().map(|tensor| {
+                            tensor.each_ref().map(|row| {
+                                row.each_ref().map(|entry| [-step::f64_up(&(-&entry.lo)), step::f64_up(&entry.hi)])
+                            })
+                        })
+                    } else {
+                        None
+                    };
                     Ok(MassProperties {
                         volume: convert::midpoint(&mass.volume),
                         area: convert::midpoint(&mass.area),
@@ -2920,6 +2932,7 @@ impl Kernel for CatallaxKernel {
                             },
                         )?,
                         inertia: mass.inertia.map(|i| i.map(|row| row.each_ref().map(convert::midpoint))),
+                        inertia_enclosure,
                     })
                 })
                 .clone()
@@ -3204,10 +3217,9 @@ impl Kernel for CatallaxKernel {
         self.observe("lines_and_arcs", || Err(gap("Curve approximation for drawings")))
     }
 
-    fn export_iges(&self, body: BodyId, options: &IgesOptions) -> KernelResult<IgesExport> {
+    fn export_iges(&self, bodies: &[BodyId], options: &IgesOptions) -> KernelResult<IgesExport> {
         self.observe_export("export_iges", || {
-            let write = || iges::export(&self.solid(body)?.app, options);
-            lattice::export_allowance("export_iges", write).map(|(export, _)| export)
+            lattice::export_allowance("export_iges", || iges::export(self, bodies, options)).map(|(export, _)| export)
         })
     }
 

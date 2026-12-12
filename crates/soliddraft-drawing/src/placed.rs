@@ -427,7 +427,12 @@ impl<'k> PlacedBodies<'k> {
                 }
                 cuts.push(1.0);
                 if states.len() == 1 {
-                    out.push(ViewCurve { visible: !states[0], approximate: true, ..curve });
+                    out.push(ViewCurve {
+                        visible: !states[0],
+                        uncertain: !states[0] && curve.uncertain,
+                        approximate: true,
+                        ..curve
+                    });
                     continue;
                 }
                 for (k, h) in states.iter().enumerate() {
@@ -439,6 +444,7 @@ impl<'k> PlacedBodies<'k> {
                         curve: curve.curve.between(t0, t1),
                         source: curve.source,
                         visible: !h,
+                        uncertain: !h && curve.uncertain,
                         smooth: curve.smooth,
                         approximate: true,
                     });

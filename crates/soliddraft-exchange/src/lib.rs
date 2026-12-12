@@ -302,6 +302,12 @@ fn step(
     ))
 }
 
+/// Exports solids and sheets together as IGES without fusing their geometry.
+pub fn export_iges(kernel: &dyn Kernel, bodies: &[BodyId]) -> Result<Export, ExportError> {
+    let iges = kernel.export_iges(bodies, &soliddraft_kernel_api::IgesOptions::default())?;
+    Ok(Export { bytes: iges.text.into_bytes(), report: Report::Iges(iges.report), proof: None, pmi: None })
+}
+
 /// Exports `body` as `format`. `name` is written where the format supports it; meshes use
 /// `tolerance`, the document's export setting.
 pub fn export(
@@ -313,10 +319,7 @@ pub fn export(
 ) -> Result<Export, ExportError> {
     match format {
         Format::Step => step(kernel, body, name, None).map(|(out, _)| out),
-        Format::Iges => {
-            let iges = kernel.export_iges(body, &soliddraft_kernel_api::IgesOptions::default())?;
-            Ok(Export { bytes: iges.text.into_bytes(), report: Report::Iges(iges.report), proof: None, pmi: None })
-        }
+        Format::Iges => export_iges(kernel, &[body]),
         Format::StandIn => {
             Err(ExportError::Invalid("a mass stand-in comes from a part's active lattice or gyroid".into()))
         }

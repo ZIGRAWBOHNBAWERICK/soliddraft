@@ -10,3 +10,8 @@ and embeds a subset of it in the PDFs it writes.
 Sketch text also bundles unmodified Inter Regular and Medium from the existing
 application fonts, under SIL Open Font License 1.1. Copies and the full licence
 are in crates/soliddraft-sketch/fonts/. No font download is performed.
+
+The Phase 6 IGES tests use unmodified exchange inputs from SolidCraft's import
+kernel cases at fa961941203541412a870b17e5c72b2e594794ad, via Catallax.
+Copyright (c) 2026 SolidCraft contributors. MIT; see
+ci/fixtures/import/p6-iges/LICENSE-MIT.txt.

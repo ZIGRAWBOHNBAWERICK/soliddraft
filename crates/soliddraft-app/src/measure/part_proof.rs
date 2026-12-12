@@ -506,6 +506,9 @@ fn show_report(ui: &mut egui::Ui, report: &Report) {
                     ui.label("Mass: unknown (no material density)");
                     tensor(ui, mass.inertia, "mm⁵ at unit density");
                 }
+                if let Some(enclosure) = mass.inertia_enclosure {
+                    super::mass::show_inertia_enclosure(ui, enclosure);
+                }
             }
             Err(error) => {
                 ui.label(error);

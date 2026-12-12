@@ -3737,12 +3737,16 @@ impl CommandTools<'_> {
         let doc = &*self.doc;
         let id = feature_by_name(doc, name)?;
         let mass = doc.mass_properties(id).ok_or_else(|| format!("`{name}` has no measurable body"))?;
-        Ok(json!({
+        let mut result = json!({
             "feature": name,
             "volume_mm3": round(mass.volume),
             "area_mm2": round(mass.area),
             "centre_of_mass": kvec(mass.centroid),
-        }))
+        });
+        if let Some(enclosure) = mass.inertia_enclosure {
+            result["inertia_enclosure_mm5"] = json!(enclosure);
+        }
+        Ok(result)
     }
 
     fn propose(&mut self, input: &Value, caller: &Caller) -> Result<Value, String> {

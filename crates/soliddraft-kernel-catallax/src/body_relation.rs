@@ -19,6 +19,8 @@ fn refused(query: &str, code: &str) -> BodyQueryRefusal {
         "The check reached its calculation limit."
     } else if code == "app.relation-envelope" {
         "A lattice or gyroid part's material lies on its beams or sheet, not in the whole region its solid outlines."
+    } else if code == "app.relation-construction-bound" {
+        "The parts are too close to decide given the shape's fitting tolerance."
     } else if code == "body-relation.marked" {
         "The check returned an approximation or an unresolved accuracy bound."
     } else if code.contains("distance") || code.contains("surface") || code.contains("curve") {
@@ -73,12 +75,11 @@ fn motion(body: PlacedBody) -> KernelResult<Isometry> {
     Ok(Isometry::from(&Pose::from_rational(rotation, RVector3::new(exact(x)?, exact(y)?, exact(z)?))))
 }
 
-/// Both bodies in one model, and the refusal for relating them when either is only the
-/// envelope of a lattice or gyroid region.
+/// Both bodies in one model, with their material bounds if either contains a field.
 struct Operands {
     model: Model,
-    bodies: [catallax_topology::BodyId; 2],
-    envelope: Option<Refusal>,
+    bodies: [NativeBodyId; 2],
+    bounds: Result<Option<[queries::MaterialBounds; 2]>, Refusal>,
 }
 
 /// Both source chains already use unique operation ids in this kernel. Evaluate their
@@ -86,6 +87,7 @@ struct Operands {
 fn operands(k: &CatallaxKernel, a: BodyId, b: BodyId) -> KernelResult<Operands> {
     let state = k.state()?;
     let (first, second) = (state.get(a)?, state.get(b)?);
+    let fields = [a, b].map(|body| state.fields.contains_key(&body));
     // Their recipes would replay as exact bodies.
     if first.approximate.is_some() || second.approximate.is_some() {
         return Err(crate::approximate::not_yet());
@@ -116,10 +118,26 @@ fn operands(k: &CatallaxKernel, a: BodyId, b: BodyId) -> KernelResult<Operands> 
     )?;
     let crate::Outcome::Exact(app) = app else { return Err(crate::approximate::not_yet()) };
     let built = app.checkpoint.built();
-    // A part whose result reads a lattice or gyroid has only the region's envelope here.
-    let envelope = result_names.iter().find_map(|name| queries::field_only_envelope(built, &names[name]));
-    let bodies = result_names.map(|name| built.bodies[&names[&name]]);
-    Ok(Operands { model: built.model.clone(), bodies, envelope })
+    let steps = result_names.each_ref().map(|name| &names[name]);
+    let bodies = steps.map(|step| built.bodies[step]);
+    if !fields.into_iter().any(|field| field)
+        && steps.iter().all(|step| queries::field_only_envelope(built, step).is_none())
+    {
+        return Ok(Operands { model: built.model.clone(), bodies, bounds: Ok(None) });
+    }
+    let mut built = built.clone();
+    let bounds = numerical("body_material_bounds", |dec| {
+        let mut bound = |i: usize| {
+            if fields[i] {
+                Ok(queries::MaterialBounds { envelope: bodies[i], core: None })
+            } else {
+                queries::material_bounds(&mut built, steps[i], dec)
+            }
+        };
+        Ok(Answer::exact([bound(0)?, bound(1)?]))
+    })
+    .map(|answer| Some(answer.value));
+    Ok(Operands { model: built.model, bodies, bounds })
 }
 
 fn source_faces(solid: &Solid, contact: &queries::ContactFaces, patches: &[queries::ContactPatch]) -> Vec<FaceId> {
@@ -245,8 +263,7 @@ fn no_overlap() -> OverlapVolume {
 /// Clash, clear or unresolved, as Catallax's relation answers it for the two placed
 /// solids. A clash is a proved positive overlap however wide its volume enclosure; a
 /// clear pair has a proved positive gap. Anything Catallax leaves unresolved comes back
-/// refused, never clear. A lattice or gyroid part is refused: its B-rep is only the
-/// envelope of the region its beams or sheet fill.
+/// refused, never clear. A field contributes only the material bounds the model proves.
 pub(super) fn relation(
     k: &CatallaxKernel,
     a: PlacedBody,
@@ -256,27 +273,35 @@ pub(super) fn relation(
     if clearance.is_some_and(|c| !c.is_finite() || c < 0.0) {
         return Err(KernelError::InvalidInput("A clearance must be a finite length of zero or more".into()));
     }
-    let field = k.field(a.body)?.is_some() || k.field(b.body)?.is_some();
-    let operands = if field { None } else { Some(operands(k, a.body, b.body)?) };
-    let envelope = match &operands {
-        None => Some(Refusal::new("app.relation-envelope", "a lattice or gyroid part has only its envelope")),
-        Some(operands) => operands.envelope.clone(),
+    let Operands { mut model, bodies, bounds } = operands(k, a.body, b.body)?;
+    let bounds = match bounds {
+        Ok(bounds) => bounds,
+        Err(refusal) => {
+            return Ok(BodyRelation {
+                overlap: Err(refused("Overlap volume", refusal.code)),
+                contact: Err(refused("Contact faces", refusal.code)),
+                gap: clearance.map(|_| Err(refused("Minimum distance", refusal.code))),
+            });
+        }
     };
-    if let Some(refusal) = envelope {
-        return Ok(BodyRelation {
-            overlap: Err(refused("Overlap volume", refusal.code)),
-            contact: Err(refused("Contact faces", refusal.code)),
-            gap: clearance.map(|_| Err(refused("Minimum distance", refusal.code))),
-        });
-    }
-    let Operands { mut model, bodies, .. } = operands.expect("a part without a field has operands");
-    let (first, second) = (k.solid(a.body)?, k.solid(b.body)?);
+    let sources = [a.body, b.body];
     let motions = [motion(a)?, motion(b)?];
-    let [a, b] = std::array::from_fn(|i| transformed_body(&mut model, bodies[i], &motions[i], Clone::clone));
+    let placed_bounds =
+        bounds.map(|bounds| std::array::from_fn::<_, 2, _>(|i| bounds[i].placed(&mut model, &motions[i])));
+    let [a, b] = placed_bounds.map_or_else(
+        || std::array::from_fn(|i| transformed_body(&mut model, bodies[i], &motions[i], Clone::clone)),
+        |placed| placed.map(|material| material.envelope),
+    );
     // Match the decimal conversion used to build authored dimensions.
     let threshold = clearance.and_then(|c| crate::native::number(c, "clearance").ok().map(|n| n.value().clone()));
     let related = numerical("body_relation", |dec| {
-        queries::body_relation(&model, a, b, &Accuracy::default(), dec).map_err(|r| r.refusal)
+        let accuracy = Accuracy::default();
+        match &placed_bounds {
+            Some([first, second]) => {
+                queries::relation_within_bounds(&model, first, second, &accuracy, dec).map_err(|r| r.refusal)
+            }
+            None => queries::body_relation(&model, a, b, &accuracy, dec).map_err(|r| r.refusal),
+        }
     });
     #[cfg(test)]
     let related = related.map(tests::replace_native_enclosure);
@@ -289,7 +314,11 @@ pub(super) fn relation(
     let apart = related.as_ref().is_ok_and(|r| matches!(r.value, queries::BodyRelation::Clear { .. }));
     let contact = if apart {
         Ok(BodyContactFaces { first: Vec::new(), second: Vec::new() })
+    } else if placed_bounds.is_some() {
+        Err(refused("Contact faces", "app.relation-envelope"))
     } else {
+        let [first, second] = sources.map(|id| k.solid(id));
+        let (first, second) = (first?, second?);
         answer(
             "Contact faces",
             numerical("contact_faces", |dec| queries::contact_faces(&model, a, b, dec).map_err(|r| r.refusal)),
@@ -308,13 +337,23 @@ pub(super) fn relation(
                     Ok(OverlapVolume { volume: measurement(&overlap, marked), positive: Some(true) }),
                     Some(Ok(zero_gap(clearance))),
                 ),
-                queries::BodyRelation::Contact => (Ok(no_overlap()), Some(Ok(zero_gap(clearance)))),
                 queries::BodyRelation::Clear { gap } => {
-                    let (exceeds_clearance, clearance_refusal) =
-                        match threshold.as_ref().map_or(Ok(None), |c| exceeds(&mut model, [a, b], &gap, c)) {
-                            Ok(decision) => (decision, None),
-                            Err(refusal) => (None, Some(refusal)),
-                        };
+                    let (exceeds_clearance, clearance_refusal) = match threshold.as_ref().map_or(Ok(None), |c| {
+                        if placed_bounds.is_some() {
+                            Ok(if &gap.lo > c {
+                                Some(true)
+                            } else if &gap.hi <= c {
+                                Some(false)
+                            } else {
+                                None
+                            })
+                        } else {
+                            exceeds(&mut model, [a, b], &gap, c)
+                        }
+                    }) {
+                        Ok(decision) => (decision, None),
+                        Err(refusal) => (None, Some(refusal)),
+                    };
                     (
                         Ok(no_overlap()),
                         Some(Ok(BodyDistance {
@@ -325,6 +364,7 @@ pub(super) fn relation(
                         })),
                     )
                 }
+                queries::BodyRelation::Contact => (Ok(no_overlap()), Some(Ok(zero_gap(clearance)))),
             }
         }
         Err(r) => {

@@ -665,8 +665,8 @@ impl Kernel for Counting {
         self.inner.retained_bytes(body)
     }
 
-    fn export_iges(&self, body: BodyId, options: &crate::IgesOptions) -> KernelResult<crate::IgesExport> {
-        self.inner.export_iges(body, options)
+    fn export_iges(&self, bodies: &[BodyId], options: &crate::IgesOptions) -> KernelResult<crate::IgesExport> {
+        self.inner.export_iges(bodies, options)
     }
 
     fn export_step(&self, body: BodyId, options: &crate::StepOptions) -> KernelResult<crate::StepExport> {

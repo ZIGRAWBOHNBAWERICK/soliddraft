@@ -1652,7 +1652,16 @@ fn project_curves(
         let accuracy = accuracy.for_path(&path);
         let ends = (!xf.breaks.is_empty() || first_leg_curves.is_some())
             .then(|| [geometry.start(), geometry.end()].map(|p| xf.point(p)));
-        out.push(Curve2 { path, source, visible: c.visible, kind, tangent: c.smooth, accuracy, ends });
+        out.push(Curve2 {
+            path,
+            source,
+            visible: c.visible,
+            uncertain: c.uncertain,
+            kind,
+            tangent: c.smooth,
+            accuracy,
+            ends,
+        });
     }
     let geometry = ViewGeometry {
         source_digest: digest.to_owned(),

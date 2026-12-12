@@ -632,6 +632,9 @@ pub struct Curve2 {
     pub source: EntityRef,
     /// False when the model hides it.
     pub visible: bool,
+    /// Visibility could not be decided.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncertain: bool,
     /// What kind of curve it is.
     pub kind: CurveKind,
     /// True for an edge between tangent faces, drawn as the view's tangent edge option

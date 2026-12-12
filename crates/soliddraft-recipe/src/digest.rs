@@ -137,7 +137,13 @@ mod tests {
     }
 
     fn mass() -> MassProperties {
-        MassProperties { volume: 1000.0, area: 600.0, centroid: Vec3::new(5.0, 5.0, 5.0), inertia: Some([[0.0; 3]; 3]) }
+        MassProperties {
+            volume: 1000.0,
+            area: 600.0,
+            centroid: Vec3::new(5.0, 5.0, 5.0),
+            inertia: Some([[0.0; 3]; 3]),
+            inertia_enclosure: None,
+        }
     }
 
     #[test]

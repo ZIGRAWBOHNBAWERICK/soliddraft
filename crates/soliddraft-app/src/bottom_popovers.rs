@@ -400,6 +400,9 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                         );
                         ui.end_row();
                     });
+                    if let Some(enclosure) = mp.inertia_enclosure {
+                        crate::measure::mass::show_inertia_enclosure(ui, enclosure);
+                    }
                 } else {
                     // The measurement runs off the interface thread. Asking again while one
                     // is pending or refused does nothing, so this asks on every frame until

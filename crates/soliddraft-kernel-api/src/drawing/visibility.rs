@@ -180,6 +180,7 @@ pub fn refine_visibility(
                 curve: c.curve.between(t0, t1),
                 source: c.source,
                 visible,
+                uncertain: c.uncertain,
                 smooth: c.smooth,
                 approximate: c.approximate,
             });

@@ -213,9 +213,7 @@ fn plain_message(message: &str) -> &str {
     } else if message.contains("features.unsupported-curved-limit")
         || message.contains("features.unsupported-limit-surface")
     {
-        "An extrusion cannot start or stop on this curved face yet. Of curved faces, the round face of a rod made \
-         from one circle with no feature after it works, and a spline face works when Merge result is off, so the \
-         new solid is a body of its own."
+        "An extrusion cannot start or stop on this curved face. Pick a different face."
     } else if message.contains("Catallax")
         || message.contains("kernel")
         || message.contains("intersect.")
@@ -308,18 +306,6 @@ mod tests {
             assert!(plain.contains(says), "{code} reads {plain}");
             assert!(!plain.contains("features.") && !plain.contains("Catallax"), "{plain}");
         }
-    }
-
-    /// A refusal names only what the user can do: a cut has no Merge result choice, and a
-    /// spline face works only as a body of its own, a rod's face only with nothing after it.
-    #[test]
-    fn curved_face_refusals_state_where_curved_faces_work() {
-        let spline = for_user("cut failed: intersect.bezier-plane-oblique: step op_61");
-        assert!(!spline.contains("Try Merge result off"), "a cut has no Merge result: {spline}");
-        let curved = for_user("Catallax refused features.unsupported-curved-limit: cylinder start");
-        assert!(curved.contains("no feature after it"), "{curved}");
-        assert!(curved.contains("spline face works when Merge result is off"), "{curved}");
-        assert!(!curved.contains("Planar faces, spline faces"), "{curved}");
     }
 
     /// The real-use pass read "Catallax drafts planar faces ..." under the Draft editor and

@@ -816,10 +816,7 @@ fn phase6_cases(group: &str) {
                         (picked(&part, [edge.id]), 1.0, FilletStyle::Variable { end_radius: 2.0, reverse: true })
                     }
                     Case::G2Ring => {
-                        part.build(
-                            "sketch",
-                            r#"{"plane":"top","offset":12,"shapes":[{"shape":"circle","center":[0,0,12],"radius":5}]}"#,
-                        );
+                        part.build("sketch", r#"{"plane":"top","offset":12,"shapes":[{"shape":"circle","center":[0,0,12],"diameter":10}]}"#);
                         part.build("cut", r#"{"sketch":"Sketch2","through_all":true,"depth":12,"flip":false}"#);
                         let cut = part.topology();
                         let rim = cut

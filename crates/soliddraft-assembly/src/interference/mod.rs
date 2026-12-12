@@ -412,18 +412,18 @@ impl AssemblyDocument {
         // A sub-assembly whose structure could not be read hides parts nobody knows of, so
         // the check is not complete; it is listed as it stands, by path and cause.
         let mut skipped = unread;
-        let mut solids: Vec<(Entry, Solid, Arc<LocalMesh>, DocRef)> = Vec::new();
+        let mut solids = Vec::new();
         for entry in entries {
             match self.placed(&entry, request.chord) {
-                Ok((solid, mesh, source)) => {
+                Ok(placed) => {
                     parts.push(CheckedPart {
                         path: entry.path.clone(),
                         label: entry.label.clone(),
-                        document: source.id.expect("a proven part has an id"),
-                        revision: source.pinned.clone(),
-                        triangles: solid.count(),
+                        document: placed.source.id.expect("a proven part has an id"),
+                        revision: placed.source.pinned.clone(),
+                        triangles: placed.mesh.as_ref().map_or(0, |(solid, _)| solid.count()),
                     });
-                    solids.push((entry, solid, mesh, source));
+                    solids.push((entry, placed));
                 }
                 Err((code, message)) => {
                     skipped.push(SkippedPart { path: entry.path, label: entry.label, code, message })
@@ -439,26 +439,39 @@ impl AssemblyDocument {
             for j in i + 1..solids.len() {
                 pairs += 1;
                 let (a, b) = (&solids[i], &solids[j]);
-                let (mut result, near) = compare(&a.1, &b.1, request.clearance);
+                let mesh_pair = a.1.mesh.as_ref().zip(b.1.mesh.as_ref());
+                let (mut result, near) = mesh_pair.map_or_else(
+                    || (undecided_pair(request.clearance), Vec::new()),
+                    |((a, _), (b, _))| compare(a, b, request.clearance),
+                );
                 result.a = a.0.path.clone();
                 result.b = b.0.path.clone();
                 result.a_label = a.0.label.clone();
                 result.b_label = b.0.label.clone();
-                let label = |m: &LocalMesh, s: &Solid, t: u32| m.faces[s.face(t) as usize].1.clone();
-                result.faces = near
-                    .iter()
-                    .map(|(ta, tb)| FacePair { a: label(&a.2, &a.1, *ta), b: label(&b.2, &b.1, *tb) })
-                    .fold(Vec::new(), |mut v, p| {
-                        if !v.contains(&p) && v.len() < FACE_PAIRS {
-                            v.push(p);
-                        }
-                        v
-                    });
-                if result.outcome != Outcome::Clear {
-                    self.add_contacts(&mut result, &contacts, (&a.1, &a.2, &a.3), (&b.1, &b.2, &b.3));
+                if let Some(((solid_a, mesh_a), (solid_b, mesh_b))) = mesh_pair {
+                    let label = |m: &LocalMesh, s: &Solid, t: u32| m.faces[s.face(t) as usize].1.clone();
+                    result.faces = near
+                        .iter()
+                        .map(|(ta, tb)| FacePair { a: label(mesh_a, solid_a, *ta), b: label(mesh_b, solid_b, *tb) })
+                        .fold(Vec::new(), |mut v, p| {
+                            if !v.contains(&p) && v.len() < FACE_PAIRS {
+                                v.push(p);
+                            }
+                            v
+                        });
+                    if result.outcome != Outcome::Clear {
+                        self.add_contacts(
+                            &mut result,
+                            &contacts,
+                            (solid_a, mesh_a, &a.1.source),
+                            (solid_b, mesh_b, &b.1.source),
+                        );
+                    }
+                } else {
+                    result.why = "The parts' material bounds do not yet settle this comparison.".into();
                 }
                 if result.outcome != Outcome::Clear || result.clearance == Some(ClearanceOutcome::Undecided) {
-                    self.exact_pair(&mut result, (&a.0, &a.3), (&b.0, &b.3), request.clearance);
+                    self.exact_pair(&mut result, (&a.0, &a.1.source), (&b.0, &b.1.source), request.clearance);
                 }
                 match result.outcome {
                     Outcome::Clear => clear += 1,
@@ -493,7 +506,10 @@ impl AssemblyDocument {
             tier: "exact_and_certified_mesh",
             clearance_mm: request.clearance,
             chord_mm: request.chord,
-            rounding_mm: solids.iter().map(|s| s.1.rounding).fold(0.0, f64::max),
+            rounding_mm: solids
+                .iter()
+                .filter_map(|(_, part)| part.mesh.as_ref().map(|(solid, _)| solid.rounding))
+                .fold(0.0, f64::max),
             complete: skipped.is_empty(),
             parts,
             skipped,
@@ -586,8 +602,8 @@ impl AssemblyDocument {
         Ok((parts, unread))
     }
 
-    /// A part occurrence's certified mesh, placed in the root's frame.
-    fn placed(&mut self, entry: &Entry, chord: f64) -> Result<(Solid, Arc<LocalMesh>, DocRef), (CheckCode, String)> {
+    /// A part occurrence's certified mesh, or its exact-query source for a field.
+    fn placed(&mut self, entry: &Entry, chord: f64) -> Result<Placed, (CheckCode, String)> {
         let def = self.store.get(self.table.definition(entry.row));
         if def.kind == DocKind::Mesh {
             return Err((
@@ -602,7 +618,9 @@ impl AssemblyDocument {
             let chain = scope.chain(&seed);
             self.rebased_source(&source, &chain)
         };
-        let mesh = self.certified_mesh(&source, chord)?;
+        let Some(mesh) = self.certified_mesh(&source, chord)? else {
+            return Ok(Placed { mesh: None, source });
+        };
         let at = self.table.world(entry.row);
         let place = |i: u32| {
             let p = mesh.positions[i as usize];
@@ -616,20 +634,23 @@ impl AssemblyDocument {
             ));
         }
         let solid = Solid::new(tris, mesh.triangle_faces.clone(), mesh.chord);
-        Ok((solid, mesh, source))
+        Ok(Placed { mesh: Some((solid, mesh)), source })
     }
 
     /// The certified mesh of the part `r` pins, rebuilt from that revision's bytes.
-    fn certified_mesh(&mut self, r: &DocRef, chord: f64) -> Result<Arc<LocalMesh>, (CheckCode, String)> {
+    fn certified_mesh(&mut self, r: &DocRef, chord: f64) -> Result<Option<Arc<LocalMesh>>, (CheckCode, String)> {
         let id = r.id.ok_or((CheckCode::ProofUnavailable, "the reference has no document id".to_owned()))?;
         let key = (id, r.pinned.clone(), chord.to_bits());
         if let Some(mesh) = self.certified.meshes.get(&key) {
-            return Ok(mesh.clone());
+            return Ok(Some(mesh.clone()));
         }
         let part = self.proof_part(r).map_err(from_mate)?;
         let part = part.lock().expect("the part lock");
         let name = crate::occurrence::label_of(r);
         let body = part.body().ok_or((CheckCode::ProofUnavailable, format!("{name} has no body")))?;
+        if part.active_field().is_some() {
+            return Ok(None);
+        }
         let params = TessellationParams {
             chord_height: chord,
             curve_angle_deg: 0.0,
@@ -678,7 +699,7 @@ impl AssemblyDocument {
             self.certified.meshes.clear();
         }
         self.certified.meshes.insert(key, local.clone());
-        Ok(local)
+        Ok(Some(local))
     }
 
     /// The root's face mates that hold two opposed faces exactly on one plane, by proof
@@ -817,19 +838,19 @@ fn span(lo: f64, hi: f64) -> String {
     if round(lo) == round(hi) { mm(hi) } else { format!("{} to {}", round(lo), mm(hi)) }
 }
 
-/// What two placed solids are proven to be, and the triangle pairs within the clearance
-/// and margin, nearest first, for naming faces. The paths and labels are the caller's.
-fn compare(a: &Solid, b: &Solid, clearance: Option<f64>) -> (PairResult, Vec<(u32, u32)>) {
-    let margin = certified::add_up(a.slack(), b.slack());
-    let cutoff = margin + clearance.unwrap_or(0.0);
-    let gap = a.bounds.distance(&b.bounds);
-    let mut result = PairResult {
+struct Placed {
+    source: DocRef,
+    mesh: Option<(Solid, Arc<LocalMesh>)>,
+}
+
+fn undecided_pair(clearance: Option<f64>) -> PairResult {
+    PairResult {
         a: OccurrencePath::root(),
         b: OccurrencePath::root(),
         a_label: String::new(),
         b_label: String::new(),
         outcome: Outcome::TouchingOrUndecided,
-        clearance: None,
+        clearance: clearance.map(|_| ClearanceOutcome::Undecided),
         distance: DistanceBounds { lo: 0.0, hi: None },
         witness: None,
         faces: Vec::new(),
@@ -838,7 +859,16 @@ fn compare(a: &Solid, b: &Solid, clearance: Option<f64>) -> (PairResult, Vec<(u3
         contact_faces: None,
         exact_refused: Vec::new(),
         why: String::new(),
-    };
+    }
+}
+
+/// What two placed solids are proven to be, and the triangle pairs within the clearance
+/// and margin, nearest first, for naming faces. The paths and labels are the caller's.
+fn compare(a: &Solid, b: &Solid, clearance: Option<f64>) -> (PairResult, Vec<(u32, u32)>) {
+    let margin = certified::add_up(a.slack(), b.slack());
+    let cutoff = margin + clearance.unwrap_or(0.0);
+    let gap = a.bounds.distance(&b.bounds);
+    let mut result = undecided_pair(clearance);
     if gap > cutoff {
         // Every point of each mesh lies in its box, so the meshes are at least as far
         // apart as the boxes.

@@ -18,19 +18,24 @@ const CANONICAL: [&str; 5] = [
     include_str!("../../../ci/scenarios/canonical-p5.json"),
 ];
 
-struct Scratch(PathBuf);
+static CONFIG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+struct Scratch {
+    dir: PathBuf,
+    _config: std::sync::MutexGuard<'static, ()>,
+}
 impl Scratch {
     fn new() -> Self {
+        let config = CONFIG.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = std::env::temp_dir()
             .join(format!("soliddraft-analysis-exchange-{}", soliddraft_document::DocumentId::new()));
         std::fs::create_dir(&dir).unwrap();
         soliddraft_app::file::set_config_dir(Some(dir.join("config")));
-        Self(dir)
+        Self { dir, _config: config }
     }
 }
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -94,13 +99,32 @@ fn inertia(state: &mut AppState) {
     }
 }
 
-fn check_drawing(state: &mut AppState, dir: &Path) {
+fn drawing(state: &mut AppState, dir: &Path, name: &str) -> Value {
     tool(state, "make_drawing", json!({"template":"iso-a3"}));
-    let path = dir.join("housing.svg");
+    let path = dir.join(format!("{name}.svg"));
     let output = tool(state, "drawing_export_svg", json!({"path":path}));
-    assert_eq!(output["approximate"], true, "{output}");
-    assert!(output["accuracy"]["exact"].as_u64().is_some_and(|count| count > 0), "{output}");
     assert!(std::fs::read_to_string(path).unwrap().contains("<path"));
+    output
+}
+
+fn crossing_pipes() -> AppState {
+    let mut state = blank("Crossing pipes");
+    for (i, (plane, center)) in [("top", [0, 0, -10]), ("right", [-10, 0, 0])].into_iter().enumerate() {
+        if i == 1 {
+            state.doc.new_body();
+        }
+        tool(
+            &mut state,
+            "sketch",
+            json!({"plane":plane,"offset":-10,"shapes":[
+                {"shape":"circle","center":center,"diameter":10},
+                {"shape":"circle","center":center,"diameter":6}
+            ]}),
+        );
+        tool(&mut state, "extrude", json!({"sketch":format!("Sketch{}", i + 1),"depth":20,"flip":false}));
+    }
+    state.doc.combine(0, 1, soliddraft_kernel_api::BooleanOp::Union).unwrap();
+    state
 }
 
 fn model_cases(dir: &Path) {
@@ -121,7 +145,18 @@ fn model_cases(dir: &Path) {
     let mut housing = blank("Flanged housing");
     replay(&mut housing, CANONICAL[4], "fillet");
     inertia(&mut housing);
-    check_drawing(&mut housing, dir);
+    let output = drawing(&mut housing, dir, "housing");
+    assert_eq!(output["approximate"], true, "{output}");
+    let session = housing.drawing.session.as_ref().unwrap();
+    assert!(
+        session.doc.drawing.sheets[0].views.iter().any(|view| view.geometry.curves.iter().any(|curve| curve.uncertain))
+    );
+
+    let analytic = drawing(&mut countersink, dir, "countersink");
+    assert!(analytic["accuracy"]["exact"].as_u64().is_some_and(|count| count > 0), "{analytic}");
+    let result = drawing(&mut crossing_pipes(), dir, "crossing-pipes");
+    assert_eq!(result["views"], 4, "{result}");
+    assert_eq!(result["approximate"], true, "{result}");
 }
 
 fn interference_case(dir: &Path) {
@@ -276,12 +311,16 @@ fn iges_cases(dir: &Path) {
 }
 
 #[test]
-fn phase_six_analysis_and_exchange() {
-    let dir = Scratch::new();
-    for (name, run) in
-        [("model and drawing", model_cases as fn(&Path)), ("clash", interference_case), ("IGES", iges_cases)]
-    {
-        eprintln!("{name}");
-        run(&dir.0);
-    }
+fn modeling_and_drawing_cases() {
+    model_cases(&Scratch::new().dir);
+}
+
+#[test]
+fn clash_case() {
+    interference_case(&Scratch::new().dir);
+}
+
+#[test]
+fn iges_exchange_cases() {
+    iges_cases(&Scratch::new().dir);
 }

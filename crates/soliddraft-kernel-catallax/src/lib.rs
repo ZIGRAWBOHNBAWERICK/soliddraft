@@ -484,13 +484,22 @@ impl State {
         stored.solid.clone().ok_or_else(|| gap("Profile sheet queries"))
     }
 
-    /// The exact solid a feature builds on. A body built within a tolerance takes no
-    /// feature but a through hole yet, and the refusal says so in plain words.
+    /// The solid for operations that require an exact input.
     fn feature_solid(&self, body: BodyId) -> KernelResult<Arc<Solid>> {
         if self.bodies.get(&body).and_then(|stored| stored.approximate.as_ref()).is_some_and(|a| a.numerical()) {
             return Err(approximate::feature_after());
         }
         self.solid(body)
+    }
+
+    fn edge_edit_refs(&self, body: BodyId, edges: &[EdgeId]) -> KernelResult<Vec<catallax_recipe::EdgeRef>> {
+        if let Some(source) = &self.get(body)?.approximate
+            && source.numerical()
+        {
+            return edges.iter().map(|&edge| source.edge_ref(body, edge)).collect();
+        }
+        let solid = self.feature_solid(body)?;
+        edges.iter().map(|&edge| solid.edge_ref(edge, body)).collect()
     }
 
     fn step(&self, body: BodyId) -> KernelResult<StepId> {
@@ -821,16 +830,18 @@ impl CatallaxKernel {
         if let Some(field) = inputs.iter().chain(context).find(|body| state.fields.contains_key(body)) {
             return Err(terminal_field(*field));
         }
-        // An approximate body's recipe could replay here as an exact build, so neither an
-        // input nor a context body may be one. Profiles store no body and pass. A hole in a
-        // numerical build is the exception: Catallax drills it through its construction for
-        // bodies with tolerant entities, and a replay that comes back exact is refused below.
+        // Only operations with a tolerant construction may replay a numerical body.
+        // A replay that comes back exact is refused below.
         let approximate_of = |body: &BodyId| state.bodies.get(body).and_then(|s| s.approximate.as_ref());
-        if context.iter().any(|body| approximate_of(body).is_some())
-            || inputs.iter().any(|body| approximate_of(body).is_some_and(|a| op != OpKind::Hole || !a.numerical()))
+        let tolerant_edit = matches!(
+            op,
+            OpKind::Hole | OpKind::Union | OpKind::Subtract | OpKind::Fillet | OpKind::Chamfer | OpKind::Pattern
+        );
+        let numerical_base = inputs.first().and_then(approximate_of).is_some_and(|a| a.numerical());
+        if context.iter().any(|body| {
+            approximate_of(body).is_some_and(|a| op != OpKind::Pattern || !numerical_base || !a.numerical())
+        }) || inputs.iter().any(|body| approximate_of(body).is_some_and(|a| !tolerant_edit || !a.numerical()))
         {
-            // A body built within a tolerance takes only a through hole after it, and an
-            // approximate import takes no feature yet.
             let built = inputs.iter().chain(context).filter_map(approximate_of).any(|a| a.numerical());
             return Err(if built { approximate::feature_after() } else { approximate::not_yet() });
         }
@@ -2051,7 +2062,11 @@ impl Kernel for CatallaxKernel {
     fn boolean(&self, tag: &OpTag, op: BooleanOp, target: BodyId, tool: BodyId) -> KernelResult<OpResult> {
         self.observe("boolean", || {
             let state = self.state()?;
-            state.feature_solid(target)?;
+            if op == BooleanOp::Intersect
+                || !state.bodies.get(&target).and_then(|s| s.approximate.as_ref()).is_some_and(|a| a.numerical())
+            {
+                state.feature_solid(target)?;
+            }
             state.feature_solid(tool)?;
             let step =
                 json!({"op":"boolean","kind":op,"target":state.get(target)?.result,"tool":state.get(tool)?.result});
@@ -2060,23 +2075,60 @@ impl Kernel for CatallaxKernel {
     }
 
     fn fillet(&self, tag: &OpTag, body: BodyId, edges: &[EdgeId], radius: f64) -> KernelResult<OpResult> {
+        self.fillet_with_style(tag, body, edges, radius, FilletStyle::Circular)
+    }
+
+    fn fillet_with_style(
+        &self,
+        tag: &OpTag,
+        body: BodyId,
+        edges: &[EdgeId],
+        radius: f64,
+        style: FilletStyle,
+    ) -> KernelResult<OpResult> {
+        use catallax_recipe::{EdgeSelection, Operation, RadiusLaw, VariableFilletEdge};
+
         self.observe("fillet", || {
-            let state = self.state()?;
-            let solid = state.feature_solid(body)?;
+            if matches!(style, FilletStyle::CurvatureContinuousCorner | FilletStyle::CurvatureContinuousSetback) {
+                return Err(gap("Curvature-continuous corners and setbacks"));
+            }
             if edges.is_empty() {
                 return Err(KernelError::InvalidInput("a fillet needs at least one edge".into()));
             }
-            let refs = edges.iter().map(|e| solid.edge_ref(*e, body)).collect::<KernelResult<Vec<_>>>()?;
-            let native = catallax_recipe::Operation::Fillet {
-                body: state.step(body)?,
-                edges: catallax_recipe::EdgeSelection::Refs(refs),
-                radius: native::number(radius, "fillet radius")?,
-                // The user picks only edges and a radius. Continuation and corner
-                // closure stay at the recipe's defaults: roll over and cliff.
-                overflow: None,
-                corner: None,
+            let state = self.state()?;
+            let radius = native::number(radius, "fillet radius")?;
+            let refs = state.edge_edit_refs(body, edges)?;
+            let input = state.step(body)?;
+            let operation = match style {
+                FilletStyle::Circular => Operation::Fillet {
+                    body: input,
+                    edges: EdgeSelection::Refs(refs),
+                    radius,
+                    overflow: None,
+                    corner: None,
+                },
+                FilletStyle::CurvatureContinuous => {
+                    Operation::FilletG2 { body: input, edges: EdgeSelection::Refs(refs), radius, fullness: None }
+                }
+                FilletStyle::Variable { end_radius, reverse } => {
+                    let end = native::number(end_radius, "end radius")?;
+                    let solid = state.feature_solid(body)?;
+                    let edges = refs
+                        .into_iter()
+                        .zip(edges)
+                        .map(|(edge, &id)| {
+                            Ok(VariableFilletEdge {
+                                edge,
+                                from: solid.variable_start(body, id, reverse)?,
+                                radius: RadiusLaw::Linear { start: radius.clone(), end: end.clone() },
+                            })
+                        })
+                        .collect::<KernelResult<Vec<_>>>()?;
+                    Operation::FilletVariable { body: input, edges }
+                }
+                FilletStyle::CurvatureContinuousCorner | FilletStyle::CurvatureContinuousSetback => unreachable!(),
             };
-            self.native(state, tag, OpKind::Fillet, body, &[body], native, None, edges)
+            self.native(state, tag, OpKind::Fillet, body, &[body], operation, None, edges)
         })
     }
 
@@ -2094,11 +2146,10 @@ impl Kernel for CatallaxKernel {
     ) -> KernelResult<OpResult> {
         self.observe("chamfer", || {
             let state = self.state()?;
-            let solid = state.feature_solid(body)?;
             if edges.is_empty() {
                 return Err(KernelError::InvalidInput("a chamfer needs at least one edge".into()));
             }
-            let refs = edges.iter().map(|e| solid.edge_ref(*e, body)).collect::<KernelResult<Vec<_>>>()?;
+            let refs = state.edge_edit_refs(body, edges)?;
             let native = catallax_recipe::Operation::Chamfer {
                 body: state.step(body)?,
                 edges: catallax_recipe::EdgeSelection::Refs(refs),
@@ -2107,6 +2158,10 @@ impl Kernel for CatallaxKernel {
             };
             self.native(state, tag, OpKind::Chamfer, body, &[body], native, None, edges)
         })
+    }
+
+    fn edit_imported_face(&self, tag: &OpTag, body: BodyId, face: FaceId, edit: FaceEdit) -> KernelResult<OpResult> {
+        self.observe("edit_imported_face", || self.direct_face(tag, body, face, edit))
     }
 
     fn shell_all_faces(&self, body: BodyId, thickness: f64) -> KernelResult<()> {
@@ -2273,7 +2328,9 @@ impl Kernel for CatallaxKernel {
     ) -> KernelResult<OpResult> {
         self.observe("pattern_feature", || {
             let state = self.state()?;
-            state.feature_solid(body)?;
+            if !state.bodies.get(&body).and_then(|s| s.approximate.as_ref()).is_some_and(|a| a.numerical()) {
+                state.feature_solid(body)?;
+            }
             let source_body = state.get(source)?;
             let before_body = before.map(|id| state.get(id)).transpose()?;
             let graph = source_body

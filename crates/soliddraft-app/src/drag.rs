@@ -119,6 +119,7 @@ pub fn edit_command(id: FeatureId, kind: FeatureKind) -> Option<Command> {
         | FeatureKind::Pattern(_)
         | FeatureKind::Mirror(_)
         | FeatureKind::Draft(_)
+        | FeatureKind::DirectFace(_)
         | FeatureKind::Shell(_)
         | FeatureKind::Offset(_)
         | FeatureKind::Thicken(_)

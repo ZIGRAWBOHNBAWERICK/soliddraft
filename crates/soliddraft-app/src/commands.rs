@@ -2101,6 +2101,22 @@ fn registry() -> Vec<CommandSpec> {
                 tools::draft_params,
             )
             .undo(Undo::Step),
+        cmd("delete_face", "Delete Face", Icon::Plane, "Remove a face and extend its neighbours").outside_sketch()
+            .run(|_| AppAction::Body(crate::app::BodyAction::DeleteFace))
+            .when(|s| has_body(s) && field_open(s))
+            .undo(Undo::Step),
+        cmd("move_face", "Move Face", Icon::Plane, "Translate or turn an imported face").outside_sketch()
+            .run(|_| AppAction::Body(crate::app::BodyAction::MoveFace))
+            .when(|s| has_body(s) && field_open(s))
+            .undo(Undo::Step),
+        cmd("offset_face", "Offset Face", Icon::Plane, "Move an imported face along its normal").outside_sketch()
+            .run(|_| AppAction::Body(crate::app::BodyAction::OffsetFace))
+            .when(|s| has_body(s) && field_open(s))
+            .undo(Undo::Step),
+        cmd("replace_face", "Replace Face", Icon::Plane, "Rebuild an imported face on another face's surface").outside_sketch()
+            .run(|_| AppAction::Body(crate::app::BodyAction::ReplaceFace))
+            .when(|s| has_body(s) && field_open(s))
+            .undo(Undo::Step),
         // Pattern.
         cmd("linear_pattern", "Linear", Icon::Cad("linear"), "Repeat a feature or body along a direction").outside_sketch()
             .on(Solid, "Pattern", Large)

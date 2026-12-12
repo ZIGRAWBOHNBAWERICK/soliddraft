@@ -656,6 +656,7 @@ fn ridealong_second_distance_is_checked_at_the_document_boundary() {
     for other in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         let result = document.execute(Command::AddFeature {
             kind: FeatureKind::Chamfer(BlendFeature {
+                fillet_style: Default::default(),
                 edges: vec![edge.clone()],
                 size: 1.0,
                 other_distance: Some(other),
@@ -668,7 +669,12 @@ fn ridealong_second_distance_is_checked_at_the_document_boundary() {
         assert_eq!(document.part_json(), before);
     }
     let result = document.execute(Command::AddFeature {
-        kind: FeatureKind::Fillet(BlendFeature { edges: vec![edge], size: 1.0, other_distance: Some(1.0) }),
+        kind: FeatureKind::Fillet(BlendFeature {
+            edges: vec![edge],
+            size: 1.0,
+            other_distance: Some(1.0),
+            fillet_style: Default::default(),
+        }),
         name: None,
         position: None,
         via_assistant: false,

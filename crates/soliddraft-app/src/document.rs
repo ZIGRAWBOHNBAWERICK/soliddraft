@@ -540,12 +540,19 @@ impl CutParams {
 pub struct FilletParams {
     pub edges: Vec<EdgeRef>,
     pub radius: f64,
+    #[serde(default, skip_serializing_if = "soliddraft_kernel_api::FilletStyle::is_circular")]
+    pub style: soliddraft_kernel_api::FilletStyle,
 }
 
 impl FilletParams {
     /// The model's fillet these parameters make.
     pub fn blend(&self) -> model::BlendFeature {
-        model::BlendFeature { edges: self.edges.clone(), size: self.radius, other_distance: None }
+        model::BlendFeature {
+            edges: self.edges.clone(),
+            size: self.radius,
+            other_distance: None,
+            fillet_style: self.style,
+        }
     }
 }
 
@@ -560,7 +567,12 @@ pub struct ChamferParams {
 impl ChamferParams {
     /// The model's chamfer these parameters make.
     pub fn blend(&self) -> model::BlendFeature {
-        model::BlendFeature { edges: self.edges.clone(), size: self.distance, other_distance: self.other_distance }
+        model::BlendFeature {
+            edges: self.edges.clone(),
+            size: self.distance,
+            other_distance: self.other_distance,
+            fillet_style: Default::default(),
+        }
     }
 }
 
@@ -1140,6 +1152,7 @@ pub enum FeatureKind {
     Pattern(model::PatternFeature),
     Mirror(model::MirrorFeature),
     Draft(model::DraftFeature),
+    DirectFace(model::DirectFaceFeature),
     Shell(model::ShellFeature),
     Offset(model::OffsetFeature),
     Thicken(model::ThickenFeature),
@@ -1169,6 +1182,7 @@ impl FeatureKind {
             },
             FeatureKind::Mirror(_) => "Mirror",
             FeatureKind::Draft(_) => "Draft",
+            FeatureKind::DirectFace(d) => d.edit.name(),
             FeatureKind::Shell(_) => "Shell",
             FeatureKind::Offset(_) => "Offset",
             FeatureKind::Thicken(_) => "Thicken",
@@ -1199,6 +1213,7 @@ impl FeatureKind {
             },
             FeatureKind::Mirror(_) => "mirror",
             FeatureKind::Draft(_) => "draft",
+            FeatureKind::DirectFace(_) => "direct_face",
             FeatureKind::Shell(_) => "shell",
             FeatureKind::Offset(_) => "offset",
             FeatureKind::Thicken(_) => "thicken",
@@ -1256,6 +1271,7 @@ impl FeatureKind {
             FeatureKind::Pattern(p) => model::FeatureKind::Pattern(p.clone()),
             FeatureKind::Mirror(m) => model::FeatureKind::Mirror(m.clone()),
             FeatureKind::Draft(d) => model::FeatureKind::Draft(d.clone()),
+            FeatureKind::DirectFace(d) => model::FeatureKind::DirectFace(d.clone()),
             FeatureKind::Shell(s) => model::FeatureKind::Shell(s.clone()),
             FeatureKind::Offset(s) => model::FeatureKind::Offset(s.clone()),
             FeatureKind::Thicken(s) => model::FeatureKind::Thicken(s.clone()),
@@ -1345,7 +1361,7 @@ impl FeatureKind {
                 }
             }
             model::FeatureKind::Fillet(b) => {
-                FeatureKind::Fillet(FilletParams { edges: b.edges.clone(), radius: b.size })
+                FeatureKind::Fillet(FilletParams { edges: b.edges.clone(), radius: b.size, style: b.fillet_style })
             }
             model::FeatureKind::Chamfer(b) => FeatureKind::Chamfer(ChamferParams {
                 edges: b.edges.clone(),
@@ -1356,6 +1372,7 @@ impl FeatureKind {
             model::FeatureKind::Pattern(p) => FeatureKind::Pattern(p.clone()),
             model::FeatureKind::Mirror(m) => FeatureKind::Mirror(m.clone()),
             model::FeatureKind::Draft(d) => FeatureKind::Draft(d.clone()),
+            model::FeatureKind::DirectFace(d) => FeatureKind::DirectFace(d.clone()),
             model::FeatureKind::Shell(s) => FeatureKind::Shell(s.clone()),
             model::FeatureKind::Offset(s) => FeatureKind::Offset(s.clone()),
             model::FeatureKind::Thicken(s) => FeatureKind::Thicken(s.clone()),
@@ -1657,6 +1674,7 @@ impl Feature {
             },
             FeatureKind::Mirror(m) => plane_ref_label(&m.plane),
             FeatureKind::Draft(d) => format!("{}°", fmt_mm(d.angle)),
+            FeatureKind::DirectFace(d) => d.face.as_ref().map(|face| face.label.clone()).unwrap_or_default(),
             FeatureKind::Shell(s) => format!("{} wall", wall_thickness_text(&s.thickness)),
             FeatureKind::Offset(s) => format!("{} mm", fmt_mm(s.distance)),
             FeatureKind::Thicken(s) => format!(
@@ -4021,6 +4039,15 @@ impl Document {
                         };
                         *faces.get_mut(index).ok_or("no such reference")? = face;
                     }
+                    (model::FeatureKind::DirectFace(d), EntityRef::Face(face)) if index == 0 => {
+                        d.face = Some(face);
+                    }
+                    (model::FeatureKind::DirectFace(d), EntityRef::Face(face)) if index == 1 => {
+                        let model::DirectFaceOperation::Replace { support } = &mut d.edit else {
+                            return Err("no such reference".into());
+                        };
+                        *support = Some(face);
+                    }
                     (model::FeatureKind::Draft(d), EntityRef::Face(face)) if index < d.faces.len() => {
                         d.faces[index] = face;
                     }
@@ -6129,6 +6156,14 @@ impl Document {
                     FeatureKind::Draft(_) => {
                         details.push(("Angle".to_owned(), f.summary()));
                     }
+                    FeatureKind::DirectFace(d) => {
+                        if let Some(face) = &d.face {
+                            details.push(("Face".into(), face.label.clone()));
+                        }
+                        if let model::DirectFaceOperation::Replace { support: Some(face) } = &d.edit {
+                            details.push(("Replacement face".into(), face.label.clone()));
+                        }
+                    }
                     FeatureKind::Lattice(l) => {
                         // A constant lattice keeps the rows it always had; a grade is shown.
                         if let Some(radius) = &l.radius_mm
@@ -6489,6 +6524,16 @@ fn view_status(
                             let faces = s.open_faces.picked();
                             let label = faces.get(index as usize).map(|f| f.label.clone()).unwrap_or_default();
                             (index as usize, RefKind::Face, label)
+                        }
+                        (model::ReferenceSlot::Face { index }, model::FeatureKind::DirectFace(d)) => {
+                            let face = if index == 0 {
+                                d.face.as_ref()
+                            } else if let model::DirectFaceOperation::Replace { support } = &d.edit {
+                                support.as_ref()
+                            } else {
+                                None
+                            };
+                            (index as usize, RefKind::Face, face.map(|f| f.label.clone()).unwrap_or_default())
                         }
                         (model::ReferenceSlot::Face { index }, model::FeatureKind::Draft(d)) => {
                             let label = d.faces.get(index as usize).map(|f| f.label.clone()).unwrap_or_default();
@@ -7233,8 +7278,12 @@ mod tests {
             .unwrap();
         let r = d.edge_ref(inside.id).unwrap();
         assert!(r.label.contains("Boss-Extrude2"), "{}", r.label);
-        let fillet =
-            d.apply(Command::AddFillet { params: FilletParams { edges: vec![r], radius: 4.0 } }).unwrap().unwrap();
+        let fillet = d
+            .apply(Command::AddFillet {
+                params: FilletParams { edges: vec![r], radius: 4.0, style: Default::default() },
+            })
+            .unwrap()
+            .unwrap();
         let built = |d: &Document| {
             let status = &d.feature(fillet).unwrap().status;
             assert_eq!(*status, FeatureStatus::Ok, "{status:?}");

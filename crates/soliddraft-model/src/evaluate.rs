@@ -4,16 +4,17 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use soliddraft_kernel_api::{
-    Aabb, BodyId, BooleanOp, Draft, EdgeId, Extrude, ExtrudeLimit, FaceId, FacePoint, FaceRole, FaceSupport, Gyroid,
-    HistoryRecord, Hole, HoleDepth, HoleHead, HolePlacement, HoleTip, ImportOptions, ImportStepRequest,
+    Aabb, BodyId, BooleanOp, Draft, EdgeId, Extrude, ExtrudeLimit, FaceEdit, FaceId, FacePoint, FaceRole, FaceSupport,
+    Gyroid, HistoryRecord, Hole, HoleDepth, HoleHead, HolePlacement, HoleTip, ImportOptions, ImportStepRequest,
     ImportStepResult, KernelError, KernelResult, Lattice, Mirror, OpResult, OpTag, Origin, PatternLayout, Plane,
     Point2, Profile, Vec3, drawing::Curve3,
 };
 
 use crate::feature::{
-    BlendFeature, Contour, DraftFeature, EndCondition, ExtrudeFeature, ExtrudeOp, ExtrudeStart, Feature, FeatureId,
-    FeatureKind, GyroidFeature, HoleFeature, ImportStepFeature, LatticeFeature, MirrorFeature, PatternFeature,
-    PatternSpec, PlaneRef, ProfileSource, PullRef, RevolveFeature, SketchFeature, SketchPlane,
+    BlendFeature, Contour, DirectFaceFeature, DirectFaceOperation, DraftFeature, EndCondition, ExtrudeFeature,
+    ExtrudeOp, ExtrudeStart, Feature, FeatureId, FeatureKind, GyroidFeature, HoleFeature, ImportStepFeature,
+    LatticeFeature, MirrorFeature, PatternFeature, PatternSpec, PlaneRef, ProfileSource, PullRef, RevolveFeature,
+    SketchFeature, SketchPlane,
 };
 use crate::rebuild::BuildCache;
 use crate::reference::{self, Generator, NamedFace, ReferenceSlot, RepairNeeded, RepairReason, View};
@@ -368,6 +369,7 @@ impl Document {
                 FeatureKind::Pattern(p) => self.build_pattern(f, p, current),
                 FeatureKind::Mirror(m) => self.build_mirror(f, m, current),
                 FeatureKind::Draft(d) => self.build_draft(f, d, current),
+                FeatureKind::DirectFace(d) => self.build_direct_face(f, d, current),
                 FeatureKind::Offset(o) => self.build_offset(f, o, current),
                 FeatureKind::Thicken(t) => self.build_thicken(f, t, current),
                 FeatureKind::Shell(s) => self.build_shell(f, s, current),
@@ -1205,7 +1207,7 @@ impl Document {
         let result = if chamfer {
             self.kernel.chamfer_distances(&tag, body, &ids, b.size, b.other_distance)
         } else {
-            self.kernel.fillet(&tag, body, &ids, b.size)
+            self.kernel.fillet_with_style(&tag, body, &ids, b.size, b.fillet_style)
         };
         let result = match result {
             Ok(r) => r,
@@ -2421,6 +2423,45 @@ impl Document {
             Err(KernelError::InvalidInput(message)) => Built::failed(current, message),
             Err(err) => Built::failed(current, feature_error(err)),
         }
+    }
+
+    fn build_direct_face(&self, f: &Feature, params: &DirectFaceFeature, current: Option<BodyId>) -> Built {
+        let Some(body) = current else { return Built::failed(current, "Pick a face on an imported STEP body") };
+        let Some(face) = &params.face else { return Built::failed(current, "Pick a face to edit") };
+        let resolve = |face, index| {
+            self.resolve_face(face, body).map_err(|r| {
+                Built::pass(
+                    FeatureStatus::RepairNeeded(vec![RepairNeeded { slot: ReferenceSlot::Face { index }, ..r }]),
+                    current,
+                )
+            })
+        };
+        let face = match resolve(face, 0) {
+            Ok(face) => face,
+            Err(failed) => return failed,
+        };
+        let edit = match &params.edit {
+            DirectFaceOperation::Delete => FaceEdit::Delete,
+            DirectFaceOperation::DeleteRound => FaceEdit::DeleteRound,
+            DirectFaceOperation::DeleteHole => FaceEdit::DeleteHole,
+            DirectFaceOperation::Move { translation, turn } => {
+                FaceEdit::Move { translation: *translation, turn: *turn }
+            }
+            DirectFaceOperation::Offset { distance } => FaceEdit::Offset { distance: *distance },
+            DirectFaceOperation::Replace { support } => {
+                let Some(support) = support else { return Built::failed(current, "Pick the replacement face") };
+                let support = match resolve(support, 1) {
+                    Ok(support) => support,
+                    Err(failed) => return failed,
+                };
+                if face == support {
+                    return Built::failed(current, "Pick a different face as the replacement");
+                }
+                FaceEdit::Replace { support }
+            }
+        };
+        let result = self.kernel.edit_imported_face(&OpTag::new(format!("{}.direct_face", f.id)), body, face, edit);
+        self.finish(result, current, |_| Vec::new())
     }
 
     fn build_draft(&self, f: &Feature, d: &DraftFeature, current: Option<BodyId>) -> Built {

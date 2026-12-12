@@ -79,7 +79,15 @@ fn refused(d: &mut Document, command: Command, message: &str) {
 }
 
 fn fillet(d: &mut Document, reference: EdgeRef) -> FeatureId {
-    add(d, FeatureKind::Fillet(BlendFeature { edges: vec![reference], size: 2.0, other_distance: None }))
+    add(
+        d,
+        FeatureKind::Fillet(BlendFeature {
+            edges: vec![reference],
+            size: 2.0,
+            other_distance: None,
+            fillet_style: Default::default(),
+        }),
+    )
 }
 
 fn depth(d: &mut Document, id: FeatureId, depth: f64) {

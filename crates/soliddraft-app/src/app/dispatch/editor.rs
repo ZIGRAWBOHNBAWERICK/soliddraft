@@ -53,6 +53,7 @@ impl SolidDraftApp {
                     FeatureKind::Offset(s) => EditorParams::Offset(s.clone()),
                     FeatureKind::Thicken(s) => EditorParams::Thicken(s.clone()),
                     FeatureKind::Draft(d) => EditorParams::Draft(Box::new(DraftParams::of(d))),
+                    FeatureKind::DirectFace(d) => EditorParams::DirectFace(d.clone()),
                     // An import has no editor; its repair questions have their own dialog.
                     FeatureKind::ImportStep(_) => return,
                     FeatureKind::Scan(_) => {
@@ -207,6 +208,10 @@ impl SolidDraftApp {
                     (target, EditorParams::Shell(s)) => match target {
                         Some(id) => Command::EditFeature { id, kind: FeatureKind::Shell(s) },
                         None => Command::AddFeature(FeatureKind::Shell(s)),
+                    },
+                    (target, EditorParams::DirectFace(d)) => match target {
+                        Some(id) => Command::EditFeature { id, kind: FeatureKind::DirectFace(d) },
+                        None => Command::AddFeature(FeatureKind::DirectFace(d)),
                     },
                     (target, EditorParams::Draft(d)) => match target {
                         Some(id) => Command::EditFeature { id, kind: FeatureKind::Draft(d.to_model()) },

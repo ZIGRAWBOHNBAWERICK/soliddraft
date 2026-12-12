@@ -176,7 +176,12 @@ fn build_bracket(doc: &mut Document) -> Bracket {
     let fillet = add(
         doc,
         "Inside fillet",
-        FeatureKind::Fillet(BlendFeature { edges: vec![edge], size: 8.0, other_distance: None }),
+        FeatureKind::Fillet(BlendFeature {
+            edges: vec![edge],
+            size: 8.0,
+            other_distance: None,
+            fillet_style: Default::default(),
+        }),
     );
 
     let top = pick_face(doc, Vec3::new(0.0, 0.0, 10.0), Vec3::Z);

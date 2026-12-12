@@ -110,7 +110,7 @@ fn a_numerical_body_writes_its_own_approximate_step_file() {
 }
 
 #[test]
-fn a_feature_after_a_numerical_body_says_why_it_is_refused() {
+fn replay_cannot_turn_a_numerical_body_exact_with_an_edge_edit() {
     let k = CatallaxKernel::with_numerical_stand_in(&[OpKind::Extrude]);
     let body = numerical_block(&k).body;
     let edge = k.topology(body).unwrap().edges[0].id;

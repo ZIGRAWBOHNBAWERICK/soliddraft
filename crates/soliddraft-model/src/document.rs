@@ -889,7 +889,7 @@ impl Document {
                 .map_err(|e| e.to_string());
         }
         self.kernel
-            .fillet(tag, body, edges, b.size)
+            .fillet_with_style(tag, body, edges, b.size, b.fillet_style)
             .map_err(|e| self.fillet_reaches(&e, body).unwrap_or_else(|| e.to_string()))
     }
 

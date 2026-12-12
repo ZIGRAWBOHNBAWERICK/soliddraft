@@ -516,11 +516,9 @@ fn nodes_reading(app: &App, text: &str) -> usize {
         .count()
 }
 
-/// The fillet form asks only for the edges and the radius, as in SolidWorks. Overflow,
-/// corners and the rest are the kernel's to settle, so the form offers no choice of them
-/// and nothing in it waits as Coming soon.
+/// A circular fillet keeps the basic form and does not show unfinished options as warnings.
 #[test]
-fn the_fillet_form_asks_only_for_edges_and_radius() {
+fn the_circular_fillet_form_keeps_the_radius_control() {
     let mut case = Case::new("feature-panel/fillet-options");
     let mut app = launch(ribbon::plate(), STANDARD);
     case.run(&mut app, |case, app| {
@@ -539,13 +537,8 @@ fn the_fillet_form_asks_only_for_edges_and_radius() {
         assert!(app.query_by_label_contains("Remove ").is_some(), "the picked edge can be removed");
         app.get_by_label("1 edge").click();
         app.run_steps(8);
-        for gone in ["Setback parameters", "Fillet options"] {
-            assert!(!shows(app, gone), "the form has no {gone} card");
-        }
-        for gone in ["Constant", "Variable", "Roll over", "Keep neighbours", "Round corners", "Setback distance value"]
-        {
-            assert!(app.query_by_label(gone).is_none(), "the form offers no {gone} control");
-        }
+        assert!(shows(app, "Circular"), "the active profile is visible");
+        assert!(!shows(app, "End radius"), "the circular profile has only one radius");
         assert_eq!(nodes_reading(app, "Coming soon"), soon_before, "nothing in the form waits as Coming soon");
         assert_fields(app, "Fillet", &["Radius value"]);
 

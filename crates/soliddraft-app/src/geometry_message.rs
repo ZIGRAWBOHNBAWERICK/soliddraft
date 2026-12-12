@@ -64,6 +64,29 @@ fn translate(message: &str) -> String {
             None => "The radius is too large for this edge. Try a smaller radius.".into(),
         };
     }
+    if message.contains("chamfer.") {
+        fn limit(text: &str) -> Option<&str> {
+            let number = if let Some(rest) = text.strip_prefix("exactly ") {
+                rest.split_once(" mm")?.0
+            } else {
+                text.strip_prefix("in [")?.split_once(',')?.0
+            };
+            number.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0).map(|_| number)
+        }
+        if let Some((_, rest)) = message.rsplit_once("distances stay below ")
+            && let Some((a, b)) = rest.split_once(" and ")
+            && let (Some(a), Some(b)) = (limit(a), limit(b))
+        {
+            return format!("This chamfer is too wide at the corner. Try setbacks under {a} mm and {b} mm.");
+        }
+        if message.contains("limit 0 mm") || message.contains("limit at 0 mm") {
+            return "No chamfer at these proportions fits this corner. Change the ratio of the setbacks.".into();
+        }
+        if message.contains("not supported at any size") {
+            return "Coming soon".into();
+        }
+        return "This chamfer cannot be made on the selected edges. Try smaller setbacks or different edges.".into();
+    }
     // When the exact construction and the general one both refused, the general one's
     // reason is the one that holds: the exact one may only lack a construction.
     if let Some((exact, general)) = message.split_once(NUMERICAL_REFUSED) {

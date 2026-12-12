@@ -38,8 +38,12 @@ fn filleted(r: f64) -> (Document, FeatureId, FeatureId) {
         .unwrap()
         .unwrap();
     let edge = top_edge(&doc);
-    let fillet =
-        doc.apply_form(Command::AddFillet { params: FilletParams { edges: vec![edge], radius: r } }).unwrap().unwrap();
+    let fillet = doc
+        .apply_form(Command::AddFillet {
+            params: FilletParams { edges: vec![edge], radius: r, style: Default::default() },
+        })
+        .unwrap()
+        .unwrap();
     (doc, block, fillet)
 }
 
@@ -83,7 +87,7 @@ fn a_numerical_fillet_builds_names_its_round_and_says_approximate() {
 fn a_numerical_fillet_preview_marks_only_its_round() {
     let (doc, block, _) = filleted(2.0);
     let before = doc.feature(block).unwrap().body;
-    let params = FilletParams { edges: vec![top_edge_before(&doc, block)], radius: 3.0 };
+    let params = FilletParams { edges: vec![top_edge_before(&doc, block)], radius: 3.0, style: Default::default() };
     let preview = doc.preview_rounding(&params.blend(), false, before).unwrap();
     let mesh = preview.result.unwrap();
     let marked = mesh.face_features.iter().filter(|f| **f == PREVIEW_MADE).count();
@@ -104,15 +108,21 @@ fn a_numerical_fillet_takes_a_radius_edit_and_keeps_its_part_when_an_edit_is_ref
     let (mut doc, block, fillet) = filleted(2.0);
     let round = rounds(&doc, fillet);
     let edges = vec![top_edge_before(&doc, block)];
-    doc.apply_form(Command::EditFillet { id: fillet, params: FilletParams { edges: edges.clone(), radius: 3.0 } })
-        .unwrap();
+    doc.apply_form(Command::EditFillet {
+        id: fillet,
+        params: FilletParams { edges: edges.clone(), radius: 3.0, style: Default::default() },
+    })
+    .unwrap();
     assert_eq!(doc.feature(fillet).unwrap().status, FeatureStatus::Ok);
     assert_eq!(doc.body_name(0), APPROXIMATE_BODY_NAME);
     assert_eq!(rounds(&doc, fillet), round, "the round keeps its name through the edit");
     assert_volume(volume(&doc, fillet), 480.0 - removed(3.0, 10.0));
 
     // The block is 6 mm tall: no fillet of 7 mm fits along its top edge.
-    let refused = doc.apply_form(Command::EditFillet { id: fillet, params: FilletParams { edges, radius: 7.0 } });
+    let refused = doc.apply_form(Command::EditFillet {
+        id: fillet,
+        params: FilletParams { edges, radius: 7.0, style: Default::default() },
+    });
     let why = soliddraft_app::geometry_message::for_user(&refused.unwrap_err());
     assert!(why.starts_with("The radius is too large for this edge."), "{why}");
     assert_eq!(doc.feature(fillet).unwrap().status, FeatureStatus::Ok);
@@ -139,6 +149,8 @@ fn a_numerical_fillet_saves_reopens_and_edits_after_reopening() {
 
     let block = reopened.features[0].id;
     let edges = vec![top_edge_before(&reopened, block)];
-    reopened.apply_form(Command::EditFillet { id, params: FilletParams { edges, radius: 1.0 } }).unwrap();
+    reopened
+        .apply_form(Command::EditFillet { id, params: FilletParams { edges, radius: 1.0, style: Default::default() } })
+        .unwrap();
     assert_volume(volume(&reopened, id), 480.0 - removed(1.0, 10.0));
 }

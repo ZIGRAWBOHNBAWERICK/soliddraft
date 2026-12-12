@@ -215,7 +215,7 @@ impl Approximate {
             .map(Some)
     }
 
-    /// Whether Catallax built this body numerically, as against a tolerant import.
+    /// Return the imported solid before or after a direct edit.
     pub(crate) fn direct_input(&self, dec: &mut Decider) -> KernelResult<Arc<catallax_import::direct::DirectSolid>> {
         use catallax_import::direct::DirectSolid;
 
@@ -224,7 +224,9 @@ impl Approximate {
             Geometry::Imported { opened, index } => DirectSolid::from_opened(Arc::clone(opened), *index, dec)
                 .map(Arc::new)
                 .map_err(|_| crate::gap("Editing this imported solid")),
-            Geometry::Numerical(_) => Err(KernelError::InvalidInput("Pick a face on an imported STEP body".into())),
+            Geometry::Sheet(_) | Geometry::Numerical(_) => {
+                Err(KernelError::InvalidInput("Pick a face on an imported STEP body".into()))
+            }
         }
     }
 

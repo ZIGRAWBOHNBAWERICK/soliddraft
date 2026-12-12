@@ -370,10 +370,18 @@ fn fillet_preview_tints_new_faces_and_names_the_radius() {
         let before = ux_tools::facts(app);
         open(app, AppAction::Body(soliddraft_app::app::BodyAction::StartFillet));
         let pick_profile = |app: &mut App, from: &str, to: &str| {
-            let profile = app.query_by_label(from).expect("the current profile is visible").rect().center();
+            let panel_point = |app: &App, name| {
+                let panel_right = ux_tools::viewport(app).left();
+                app.query_all_by_label(name)
+                    .find(|node| node.rect().left() < panel_right)
+                    .unwrap_or_else(|| panic!("{name} is not visible in the Fillet panel"))
+                    .rect()
+                    .center()
+            };
+            let profile = panel_point(app, from);
             ribbon::click_at(app, profile);
             settle(app);
-            let option = app.query_by_label(to).expect("the profile is offered").rect().center();
+            let option = panel_point(app, to);
             ribbon::click_at(app, option);
             settle(app);
         };

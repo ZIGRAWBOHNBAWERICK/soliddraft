@@ -409,9 +409,12 @@ impl Approximate {
                     if self.kind() == BodyKind::Sheet
                         || catallax_features::general_sweep::requires_numerical(recipe)
                         || recipe.steps.iter().any(|step| {
+                            use catallax_recipe::{FilletCorner, Operation};
                             matches!(
                                 step.op,
-                                catallax_recipe::Operation::Bend { .. } | catallax_recipe::Operation::Twist { .. }
+                                Operation::Bend { .. }
+                                    | Operation::Twist { .. }
+                                    | Operation::Fillet { corner: Some(FilletCorner::Curvature), .. }
                             )
                         })
                     {

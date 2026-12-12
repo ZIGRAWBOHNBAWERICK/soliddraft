@@ -817,7 +817,10 @@ fn phase6_cases(group: &str) {
                     }
                     Case::G2Ring => {
                         part.build("sketch", r#"{"plane":"top","offset":12,"shapes":[{"shape":"circle","center":[0,0,12],"diameter":10}]}"#);
-                        part.build("cut", r#"{"sketch":"Sketch2","through_all":true,"depth":12,"flip":false}"#);
+                        let sketch = part.doc().features.last().unwrap().name.clone();
+                        let cut = part
+                            .tool("cut", json!({"sketch": sketch, "through_all": true, "depth": 12, "flip": false}));
+                        assert!(!cut.is_error, "{name}: {}", cut.content);
                         let cut = part.topology();
                         let rim = cut
                             .edges

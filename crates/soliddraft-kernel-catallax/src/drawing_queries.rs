@@ -64,13 +64,12 @@ pub(super) fn view_curves(k: &CatallaxKernel, body: BodyId, spec: &ViewSpec) -> 
         if k.approximate(body)?.is_some() {
             return Ok(approximate_line_work(mesh_hlr::view_curves(k, body, &approximate_spec(k, body, spec)?)?));
         }
-        return match catallax_numbers::refund_on_refusal(|| {
-            drawing_solid(k, body, "view_curves").and_then(|solid| exact_view(&solid, spec))
-        }) {
+        let solid = drawing_solid(k, body, "view_curves")?;
+        return match catallax_numbers::refund_on_refusal(|| exact_view(&solid, spec)) {
             Ok(view) => Ok(view),
-            Err(KernelError::QueryFailed { .. }) => {
+            Err(error @ KernelError::QueryFailed { .. }) => {
                 let fallback = approximate_spec(k, body, spec)?;
-                let mut view = mesh_hlr::view_curves(k, body, &fallback)?;
+                let mut view = mesh_hlr::view_curves(k, body, &fallback).map_err(|_| error)?;
                 view.unproved = false;
                 view.catallax = true;
                 for curve in &mut view.curves {

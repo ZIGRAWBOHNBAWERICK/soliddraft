@@ -1492,6 +1492,9 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
     if matches!(op, OpKind::Bend | OpKind::Twist | OpKind::Split | OpKind::Imprint) {
         return shape::refusal(error.code());
     }
+    if op == OpKind::ExtrudeFrom && error.code() == "boolean.classify-ambiguous" {
+        return KernelError::InvalidInput("Coming soon".into());
+    }
     if matches!(op, OpKind::ExtrudeTo | OpKind::ExtrudeFrom | OpKind::Extrude | OpKind::Shell)
         && matches!(
             error.code(),

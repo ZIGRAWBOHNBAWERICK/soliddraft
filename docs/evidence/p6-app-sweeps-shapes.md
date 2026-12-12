@@ -2,6 +2,8 @@
 
 Audit against the [Catallax roadmap at the shared revision](https://github.com/BohnBawerick/catallax/blob/e7cfc6d584eae2aac854a0177edc447393c3eafd/ROADMAP.md). The last two columns describe the starting point and the work needed, including limits that remain in Catallax.
 
+`cargo test -p soliddraft-app --test sweeps_shapes` runs the command cases together. It checks both signs of a spline offset, a circular section on a line–arc path, a closed spline section, screw motion, adding and removing a rail, a cylinder stop, both taper signs, split-side edits, imprint, sheet extension, bend and twist. The tests also check the split panel, saved body selection, and that failed commands leave the part unchanged. The model tests cover the joined dome start and the unavailable cone and offset-torus starts.
+
 | Item and done condition | Merged support and cases | SolidDraft before this change | Gap |
 |---|---|---|---|
 | P9: generated spline offsets stay within a whole-face bound; spline and oblique-cylinder shells pass solid checks. | [Signed offsets](https://github.com/BohnBawerick/catallax/pull/798) and [local bounds](https://github.com/BohnBawerick/catallax/pull/835), [sheet cases](https://github.com/BohnBawerick/catallax/blob/e7cfc6d584eae2aac854a0177edc447393c3eafd/docs/SURFACE-BODIES.md#certified-spline-offset). | Imports sheets and runs Shell with selected or all faces. | Expose signed offset on a spline sheet. Keep Shell for solids; general offset trimming and stitching for mixed shells remain incomplete. |

@@ -5,7 +5,7 @@ use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
 use soliddraft_app::document::Document;
 use soliddraft_app::import::{Preview, Review, commit};
 use soliddraft_assistant::{Caller, ToolHost, ToolOutput};
-use soliddraft_kernel_api::{BodyAccuracy, BodyKind, SurfaceKind};
+use soliddraft_kernel_api::{BodyAccuracy, BodyKind, ShapeEdit, SurfaceKind};
 
 fn blank() -> Document {
     Document::new("Shapes", soliddraft_app::startup::kernel())
@@ -155,6 +155,28 @@ fn extent_and_taper_examples() {
     );
     apply(&mut doc, "cut", json!({"sketch":"Sketch2","depth":1,"flip":false,"through_all":false,"up_to_face":stop}));
     assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
+}
+
+#[test]
+fn changing_the_retained_side_in_the_property_panel() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soliddraft_app::state::{AppState, EditorParams, FeatureEditor};
+
+    let mut doc = blank();
+    rectangle(&mut doc, 20.0, 20.0, [0.0; 3]);
+    extrude(&mut doc, 10.0);
+    let mut state = AppState::new(doc);
+    let edit = ShapeEdit::Split { point: [0.0, 0.0, 3.0], normal: [0.0, 0.0, 1.0], keep_above: true };
+    state.editor = Some(FeatureEditor::new(None, EditorParams::Shape(edit), None));
+    let mut panel = Harness::builder()
+        .with_size(egui::vec2(450.0, 760.0))
+        .build_ui_state(soliddraft_app::feature_panel::show, state);
+    panel.get_by_label("Keep below").click();
+    panel.run_steps(3);
+    assert!(matches!(
+        panel.state().editor.as_ref().unwrap().params,
+        EditorParams::Shape(ShapeEdit::Split { keep_above: false, .. })
+    ));
 }
 
 #[test]

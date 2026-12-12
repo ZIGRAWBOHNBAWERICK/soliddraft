@@ -810,7 +810,7 @@ fn spline_faces_start_extrusions_and_revolved_faces_are_refused_with_the_reason(
         let e = add(&mut d, extrude(s, ExtrudeOp::Boss, blind(5.0), false, from_surface(PlaneRef::Face { face })));
         match d.status(e) {
             Some(FeatureStatus::Failed(message)) => {
-                assert!(message.contains("features.unsupported-curved-limit"), "{what}: {message}")
+                assert_eq!(message, "Coming soon", "{what}")
             }
             other => panic!("{what}: refused with the reason: {other:?}"),
         }

@@ -64,6 +64,7 @@ impl Dimension {
             | FeatureKind::Draft(_)
             | FeatureKind::Shell(_)
             | FeatureKind::Offset(_)
+            | FeatureKind::Shape(_)
             | FeatureKind::Thicken(_)
             | FeatureKind::Scan(_)
             | FeatureKind::ImportStep(_)

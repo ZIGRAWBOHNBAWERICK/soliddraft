@@ -1,0 +1,203 @@
+//! Body edits that keep the target's history and any separate tool body.
+
+use std::sync::Arc;
+
+use catallax_numbers::Decider;
+use catallax_recipe::{Axis, Number, Operation, Pose, SplitSide};
+use catallax_shapes::spline_tools::RationalSplineSurface;
+use catallax_topology::numerical::surface::{SplineSurfaceBody, certified_offset};
+use soliddraft_kernel_api::*;
+
+use crate::{CatallaxKernel, RequestPolicy, Solid, Stored, approximate::Approximate, native};
+
+fn unavailable() -> KernelError {
+    KernelError::InvalidInput("Coming soon".into())
+}
+
+pub(super) fn refusal(code: &str) -> KernelError {
+    let reason = match code {
+        "deform.bend-axis" => "Move the bend axis outside the body",
+        "deform.bend-overlap" => "Use a larger radius so the body bends less than one turn",
+        "deform.definition" => "Check the axis, direction and dimensions",
+        "deform.fit" => "Try a smaller deformation or a larger radius",
+        "boolean.imprint-off-body" => "Choose a tool that crosses the target faces",
+        "boolean.imprint-open-end" => "The imprint must close or reach the edge of the face",
+        _ => return unavailable(),
+    };
+    KernelError::InvalidInput(reason.into())
+}
+
+fn direction(axis: [f64; 3]) -> KernelResult<catallax_recipe::Vector3> {
+    if axis.iter().all(|v| *v == 0.0) {
+        return Err(KernelError::InvalidInput("Choose a nonzero direction".into()));
+    }
+    native::vector(axis.into(), "Direction")
+}
+
+fn axis(point: [f64; 3], axis: [f64; 3]) -> KernelResult<Axis> {
+    Ok(Axis { point: native::point(point.into(), "Axis point")?, direction: direction(axis)? })
+}
+
+fn positive(value: f64, name: &str) -> KernelResult<Number> {
+    if value <= 0.0 {
+        return Err(KernelError::InvalidInput(format!("{name} must be positive")));
+    }
+    native::number(value, name)
+}
+
+fn plane(point: [f64; 3], normal: [f64; 3]) -> KernelResult<Pose> {
+    let [x, y, z] = normal;
+    let length = x.hypot(y).hypot(z);
+    if !length.is_finite() || length == 0.0 {
+        return Err(KernelError::InvalidInput("Choose a nonzero plane normal".into()));
+    }
+    // Rotate +Z to the normal. Use the opposite pole for the lower hemisphere
+    // to avoid cancellation near -Z. The recipe accepts non-unit quaternions.
+    let q = if z >= 0.0 { [length + z, -y, x, 0.0] } else { [-y, length - z, 0.0, x] };
+    let [w, x, y, z] = q.map(|v| native::number(v, "Plane normal"));
+    Ok(Pose { rotation: [w?, x?, y?, z?], translation: native::vector(point.into(), "Point on plane")? })
+}
+
+pub(super) fn apply(
+    kernel: &CatallaxKernel,
+    tag: &OpTag,
+    target: BodyId,
+    edit: ShapeEdit<BodyId>,
+) -> KernelResult<OpResult> {
+    let state = kernel.state()?;
+    let body = state.step(target)?;
+    let op = edit.kind();
+    let native = match edit {
+        ShapeEdit::Imprint { tool } => {
+            if target == tool {
+                return Err(KernelError::InvalidInput("Choose a different tool body".into()));
+            }
+            let native = Operation::Imprint { target: body, tool: state.step(tool)? };
+            return kernel.native(state, tag, op, target, &[target, tool], native, None, &[]);
+        }
+        ShapeEdit::Split { point, normal, keep_above } => Operation::Split {
+            target: body,
+            plane: plane(point, normal)?,
+            keep: if keep_above { SplitSide::Above } else { SplitSide::Below },
+        },
+        ShapeEdit::Bend { point, axis: vector, toward, radius } => Operation::Bend {
+            body,
+            axis: axis(point, vector)?,
+            toward: direction(toward)?,
+            radius: positive(radius, "Bend radius")?,
+        },
+        ShapeEdit::Twist { point, axis: vector, angle, length } => Operation::Twist {
+            body,
+            axis: axis(point, vector)?,
+            angle: native::number(angle, "Angle")?,
+            length: positive(length, "Twist length")?,
+        },
+        ShapeEdit::ExtendSurface { along_v, target: parameter } => {
+            drop(state);
+            return sheet(kernel, tag, target, SheetEdit::Extend { along_v, parameter });
+        }
+    };
+    kernel.native(state, tag, op, target, &[target], native, None, &[])
+}
+
+pub(super) enum SheetEdit {
+    Offset(f64),
+    Extend { along_v: bool, parameter: f64 },
+}
+
+fn imported_sheet(solid: &Solid, dec: &mut Decider) -> KernelResult<SplineSurfaceBody> {
+    let built = solid.app.checkpoint.built();
+    let model = &built.model;
+    let faces = model.faces_of_body(built.result);
+    let [face] = faces.as_slice() else { return Err(unavailable()) };
+    // This checks all four complete boundary rows. Never replace a trimmed face
+    // by its larger carrier or turn a solid into one of its boundary sheets.
+    let patch = catallax_topology::RationalPatchFace::of_chart_face(model, *face, dec)
+        .map_err(|_| unavailable())?
+        .ok_or_else(unavailable)?;
+    let carrier = patch.support().carrier();
+    let controls = carrier
+        .controls()
+        .iter()
+        .map(|p| Some([p.x.as_rational()?, p.y.as_rational()?, p.z.as_rational()?]))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(unavailable)?;
+    let weights =
+        carrier.weights().iter().map(|w| w.as_rational()).collect::<Option<Vec<_>>>().ok_or_else(unavailable)?;
+    let source = RationalSplineSurface::new(
+        carrier.degrees(),
+        carrier.knots().map(<[_]>::to_vec),
+        carrier.control_count(),
+        controls,
+        weights,
+        dec,
+    )
+    .map_err(|_| unavailable())?;
+    SplineSurfaceBody::new("Surface", source, Default::default(), dec).map_err(|_| unavailable())
+}
+
+fn change(sheet: &SplineSurfaceBody, edit: SheetEdit, dec: &mut Decider) -> KernelResult<SplineSurfaceBody> {
+    match edit {
+        SheetEdit::Extend { along_v, parameter } => {
+            let axis = usize::from(along_v);
+            let target = native::number(parameter, "Boundary")?;
+            let [low, high] = sheet.surface().domain()[axis];
+            if (low..=high).contains(&target.value()) {
+                return Err(KernelError::InvalidInput(format!("Choose a boundary below {low} or above {high}")));
+            }
+            sheet.extend(axis, target.value().clone(), dec).map_err(|_| unavailable())
+        }
+        SheetEdit::Offset(distance) => {
+            let distance = native::number(distance, "Distance")?;
+            let options = sheet.body().options();
+            let certified = certified_offset(sheet.surface(), distance.value().clone(), &options.tolerance_mm, dec)
+                .map_err(|_| unavailable())?;
+            SplineSurfaceBody::new("Offset", certified.net().clone(), options.clone(), dec).map_err(|_| unavailable())
+        }
+    }
+}
+
+pub(super) fn sheet(kernel: &CatallaxKernel, tag: &OpTag, target: BodyId, edit: SheetEdit) -> KernelResult<OpResult> {
+    let state = kernel.state()?;
+    let input = state.get(target)?;
+    let parent = input.solid.clone().filter(|s| s.app.is_surface());
+    let previous = input.approximate.clone();
+    let mut history = input.history.clone();
+    drop(state);
+    let op = match edit {
+        SheetEdit::Offset(_) => OpKind::Offset,
+        SheetEdit::Extend { .. } => OpKind::ExtendSurface,
+    };
+    let (result, work) = RequestPolicy::Edit.run(|| {
+        let mut dec = Decider::default();
+        let imported;
+        let source = if let Some(solid) = &parent {
+            imported = imported_sheet(solid, &mut dec)?;
+            &imported
+        } else {
+            previous.as_ref().and_then(|body| body.sheet()).ok_or_else(unavailable)?
+        };
+        change(source, edit, &mut dec)
+    });
+    if work.exhausted_here() {
+        return Err(unavailable());
+    }
+    let mut state = kernel.state()?;
+    let seq = state.id();
+    let body = BodyId::from_raw(state.id());
+    let approx = Approximate::from_sheet(result?, &mut state.next);
+    let parents = parent.iter().map(|p| &p.ids).collect::<Vec<_>>();
+    let record = approx.record(seq, tag, op, &parents, previous.as_deref());
+    history.push(record.clone());
+    state.bodies.insert(
+        body,
+        Stored {
+            steps: Default::default(),
+            result: format!("op_{seq}"),
+            history,
+            solid: None,
+            approximate: Some(Arc::new(approx)),
+        },
+    );
+    Ok(OpResult { body, record })
+}

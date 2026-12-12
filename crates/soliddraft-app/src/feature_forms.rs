@@ -7,11 +7,13 @@ use crate::icons::Icon;
 use crate::picks_table::Table;
 use crate::properties;
 use crate::state::EditorParams;
+use soliddraft_kernel_api::ShapeEdit;
 use soliddraft_kernel_api::{Grade, HoleDepth as DrillDepth, HoleHead, HoleTip, OpKind};
 use soliddraft_model::PatternSpec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
+    ShapeFields,
     Profile,
     Width,
     Height,
@@ -74,6 +76,7 @@ pub enum Key {
     Reverse,
     /// An extrusion's or cut's Draft option: on or off, its angle, and outward.
     TaperOn,
+    SharpTaper,
     TaperAngle,
     TaperOutward,
     PathStart,
@@ -82,6 +85,7 @@ pub enum Key {
     LoftProfiles,
     LoftShape,
     LoftProfileList,
+    LoftRails,
     PlaneDatum(u8),
     PlaneFeature(u64),
     SketchPrompt,
@@ -222,7 +226,12 @@ pub fn spec(
                 _ => {}
             }
             fields.push(field(Merge, "", DIRECTION_1, 130.0));
-            draft_fields(&mut fields, p.draft.is_some());
+            if p.choices.taper.is_none() {
+                draft_fields(&mut fields, p.draft.is_some());
+            }
+            if p.draft.is_none() {
+                fields.push(field(SharpTaper, "", DIRECTION_1, 194.0));
+            }
             shared_fields(&mut fields, &p.choices, at, p.sketch.is_some());
             ("extrude", Icon::Extrude, fields)
         }
@@ -254,6 +263,7 @@ pub fn spec(
                 field(LoftProfiles, "Profiles", "Profiles", 170.0),
                 field(LoftShape, "Sides", "Sides", 160.0),
                 field(LoftProfileList, "", "Profiles in order", 280.0).sheet().count(l.profiles.len()),
+                field(LoftRails, "", "Guide rails", 280.0).sheet().count(l.rails.len()),
             ],
         ),
         EditorParams::Cut(p) => {
@@ -266,7 +276,12 @@ pub fn spec(
                 EndKind::UpToFace(_) => fields.push(field(UpToFace, "To", DIRECTION_1, 190.0)),
                 _ => {}
             }
-            draft_fields(&mut fields, p.draft.is_some());
+            if p.choices.taper.is_none() {
+                draft_fields(&mut fields, p.draft.is_some());
+            }
+            if p.draft.is_none() {
+                fields.push(field(SharpTaper, "", DIRECTION_1, 194.0));
+            }
             shared_fields(&mut fields, &p.choices, at, true);
             ("cut", Icon::Cut, fields)
         }
@@ -371,6 +386,9 @@ pub fn spec(
             Icon::Shell,
             vec![field(OpenFaces, "", "Picks", 210.0), field(Thickness, "Thickness", "Wall", 180.0)],
         ),
+        EditorParams::Shape(edit) => {
+            (edit.kind().name(), shape_icon(edit), vec![field(ShapeFields, "", edit.label(), 285.0).sheet()])
+        }
         EditorParams::Offset(_) => {
             ("offset", Icon::Cad("srf_offset"), vec![field(Offset, "Offset", "Distance", 170.0)])
         }
@@ -454,7 +472,70 @@ pub fn spec(
     Spec { kind, icon, confirm: !matches!(params, EditorParams::PickPlane | EditorParams::PickSketch(_)), fields }
 }
 
+pub(crate) fn shape_icon(edit: &ShapeEdit) -> Icon {
+    match edit {
+        ShapeEdit::Split { .. } => Icon::Cut,
+        ShapeEdit::Imprint { .. } => Icon::Cad("srf_boundary"),
+        ShapeEdit::ExtendSurface { .. } => Icon::Cad("srf_extend"),
+        ShapeEdit::Bend { .. } => Icon::Draft,
+        ShapeEdit::Twist { .. } => Icon::Sweep,
+    }
+}
+
+fn shape_fields(ui: &mut egui::Ui, edit: &mut ShapeEdit, tools: &[(u32, String)]) {
+    let vector = |ui: &mut egui::Ui, label: &str, xyz: &mut [f64; 3]| {
+        ui.label(label);
+        ui.horizontal(|ui| {
+            for (axis, value) in ["X", "Y", "Z"].into_iter().zip(xyz) {
+                properties::coord(ui, &format!("{label} {axis}"), axis, value);
+            }
+        });
+    };
+    let scalar = |ui: &mut egui::Ui, label: &str, unit: &str, value: &mut f64| {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            ui.add(egui::DragValue::new(value).speed(0.1).suffix(unit));
+        });
+    };
+    match edit {
+        ShapeEdit::Split { point, normal, keep_above } => {
+            vector(ui, "Point on plane (mm)", point);
+            vector(ui, "Plane normal", normal);
+            ui.radio_value(keep_above, true, "Keep above");
+            ui.radio_value(keep_above, false, "Keep below");
+        }
+        ShapeEdit::Imprint { tool } => {
+            if tools.is_empty() {
+                ui.label("Create a second body to use as the imprint tool.");
+            }
+            for (key, name) in tools {
+                ui.radio_value(tool, *key, name.as_str());
+            }
+        }
+        ShapeEdit::ExtendSurface { along_v, target } => {
+            ui.horizontal(|ui| {
+                ui.radio_value(along_v, false, "Extend U");
+                ui.radio_value(along_v, true, "Extend V");
+            });
+            scalar(ui, "New boundary parameter", "", target);
+        }
+        ShapeEdit::Twist { point, axis, angle, length } => {
+            vector(ui, "Axis point (mm)", point);
+            vector(ui, "Axis direction", axis);
+            scalar(ui, "Rotation", "°", angle);
+            scalar(ui, "Over length", " mm", length);
+        }
+        ShapeEdit::Bend { point, axis, toward, radius } => {
+            vector(ui, "Axis point (mm)", point);
+            vector(ui, "Axis direction", axis);
+            vector(ui, "Bend toward", toward);
+            scalar(ui, "Radius", " mm", radius);
+        }
+    }
+}
+
 pub(crate) struct Context {
+    imprint_tools: Vec<(u32, String)>,
     sketches: Vec<(crate::document::FeatureId, String)>,
     /// The closed regions of the extruded sketch, with their names for people.
     contours: Vec<(soliddraft_model::Contour, String)>,
@@ -522,6 +603,18 @@ pub(crate) fn context(state: &crate::state::AppState) -> Option<Context> {
     };
     Some(Context {
         graded_thickness,
+        imprint_tools: if matches!(editor.params, EditorParams::Shape(ShapeEdit::Imprint { .. })) {
+            state
+                .doc
+                .model()
+                .live_bodies()
+                .into_iter()
+                .filter(|(key, _)| *key != state.doc.active_body)
+                .map(|(key, _)| (key, state.doc.body_name(key)))
+                .collect()
+        } else {
+            Vec::new()
+        },
         pattern_choices: if matches!(editor.params, EditorParams::Pattern(_)) {
             crate::properties::pattern_sources(&state.doc, target)
         } else {
@@ -825,6 +918,7 @@ fn shared_key(key: Key) -> bool {
     matches!(
         key,
         Key::From
+            | Key::SharpTaper
             | Key::StartPick
             | Key::StartOffset
             | Key::StartReverse
@@ -850,6 +944,18 @@ fn shared(
 ) {
     use soliddraft_model::ThinSide;
     match key {
+        Key::SharpTaper => {
+            let mut enabled = choices.taper.is_some();
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut enabled, "Sharp taper").changed() {
+                    choices.taper = enabled.then_some(3.0);
+                }
+                if let Some(angle) = &mut choices.taper {
+                    ui.add(egui::DragValue::new(angle).speed(0.1).suffix("°"))
+                        .on_hover_text("Positive narrows the material away from the sketch");
+                }
+            });
+        }
         Key::From => {
             let mut kind = match choices.from {
                 StartKind::SketchPlane => 0,
@@ -1088,6 +1194,7 @@ pub(crate) fn render(
         |id| context.sketches.iter().find(|(i, _)| *i == id).map(|(_, n)| n.as_str()).unwrap_or("Missing sketch");
     let mut editor_focus = key == Key::Depth && std::mem::take(&mut editor.focus_depth);
     match (&mut editor.params, key) {
+        (EditorParams::Shape(edit), Key::ShapeFields) => shape_fields(ui, edit, &context.imprint_tools),
         (EditorParams::Offset(p), Key::Offset) => {
             number(ui, "Offset", "mm", egui::DragValue::new(&mut p.distance).speed(0.1));
         }
@@ -1111,6 +1218,9 @@ pub(crate) fn render(
             choice(ui, "loft_shape", &mut l.shape, &[(LoftShape::Ruled, "Ruled"), (LoftShape::Smooth, "Smooth")]);
         }
         (EditorParams::Loft(l), Key::LoftProfileList) => crate::loft_panel::profiles(ui, l, &context.loft_choices),
+        (EditorParams::Loft(l), Key::LoftRails) => {
+            crate::sweep_panel::rails(ui, &mut l.rails, context.sweep_radius, properties::coord)
+        }
         (EditorParams::Extrude(p), Key::Profile) => match p.sketch {
             Some(id) => readout(ui, sketch_name(id)),
             None => {
@@ -1236,12 +1346,13 @@ pub(crate) fn render(
                 .selected_text(match p.path.orientation {
                     soliddraft_kernel_api::SweepOrientation::Fixed => "Keep direction",
                     soliddraft_kernel_api::SweepOrientation::FollowPath => "Turn with the path",
+                    soliddraft_kernel_api::SweepOrientation::Screw => "Screw",
                 })
                 .show_ui(ui, |ui| crate::sweep_panel::orientation(ui, &mut p.path));
             crate::sweep_panel::keep_valid(&mut p.path);
         }
         (EditorParams::Sweep(p), Key::SweepPath) => {
-            crate::sweep_panel::page(ui, &mut p.path, context.sweep_radius, properties::coord)
+            crate::sweep_panel::page(ui, &mut p.path, context.sweep_radius, false, properties::coord)
         }
         (EditorParams::Fillet(p), Key::Radius) => {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());

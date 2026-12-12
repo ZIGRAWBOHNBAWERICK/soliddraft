@@ -684,6 +684,29 @@ fn before_draft_pull(id: &str, current: &mut Value) {
     }
 }
 
+fn before_shape_options(id: &str, current: &mut Value) {
+    let remove = |verb: &str, schema: &mut Value| {
+        let properties = schema["properties"].as_object_mut().unwrap();
+        match verb {
+            "loft" | "edit_loft" => {
+                let rails = properties.remove("rails").expect("guide paths");
+                assert_eq!(rails["items"]["required"], json!(["start"]));
+            }
+            "extrude" | "cut" => assert_eq!(properties.remove("taper"), Some(json!({"type":"number"}))),
+            _ => {}
+        }
+    };
+    if id == "propose" {
+        let lines = current.pointer_mut("/tool/input/properties/commands/items/anyOf").unwrap().as_array_mut().unwrap();
+        for line in lines {
+            let op = line["properties"]["op"]["const"].as_str().unwrap().to_owned();
+            remove(&op, line);
+        }
+    } else if matches!(id, "loft" | "edit_loft" | "extrude" | "cut") {
+        remove(id, &mut current["tool"]["input"]);
+    }
+}
+
 fn before_loft_verbs(id: &str, current: &mut Value) {
     if id != "propose" {
         return;
@@ -860,7 +883,25 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
             ("Sketch", &["sketch"]),
             ("Create", &["extrude", "revolve", "sweep", "loft", "new_body"]),
             ("Remove", &["cut", "hole", "slot"]),
-            ("Modify", &["fillet", "chamfer", "shell", "draft", "lattice", "gyroid", "offset", "thicken", "combine"]),
+            (
+                "Modify",
+                &[
+                    "fillet",
+                    "chamfer",
+                    "shell",
+                    "draft",
+                    "lattice",
+                    "gyroid",
+                    "split",
+                    "imprint",
+                    "extend_surface",
+                    "bend",
+                    "twist",
+                    "offset",
+                    "thicken",
+                    "combine",
+                ],
+            ),
             ("Pattern", &["linear_pattern", "circular_pattern", "mirror"]),
             ("Reference", &["reference_plane", "reference_axis", "reference_point"]),
         ],
@@ -968,6 +1009,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
         before_retained_patterns(id, &mut current);
         before_retained_polygons(id, &mut current);
         before_circular_placement(id, &mut current);
+        before_shape_options(id, &mut current);
         before_loft_verbs(id, &mut current);
         before_ridealong_inputs(id, &mut current);
         before_wall_thickness(id, &mut current);

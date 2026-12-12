@@ -1503,6 +1503,7 @@ fn menu_relation(s: &AppState, name: &str) -> Option<Vec<crate::sketch::Constrai
 fn registry() -> Vec<CommandSpec> {
     use RibbonTab::{Inspect, Sketch, Solid, View};
     use Size::{Large, Small};
+    use soliddraft_kernel_api::ShapeEdit;
     let none = Modifiers::NONE;
     let ctrl = Modifiers::COMMAND;
     let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
@@ -1934,14 +1935,14 @@ fn registry() -> Vec<CommandSpec> {
         cmd("edit_revolve", "Edit revolve", Icon::Revolve, "Change a revolution angle")
             .agents(Agents::Verb, "Preserves the sketch and axis.", tools::edit_revolve_params)
             .undo(Undo::Step),
-        cmd("sweep", "Sweep", Icon::Cad("sweep"), "Add material: sweep a polygon profile along lines, arcs or a spline")
+        cmd("sweep", "Sweep", Icon::Cad("sweep"), "Sweep a closed profile along lines, arcs, a spline or a helix")
             .on(Solid, "Create", Small)
             .run(|_| AppAction::Profile(crate::app::ProfileAction::Sweep))
             .outside_sketch()
             .when(|s| !s.in_sketch() && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Sweep(_) | EditorParams::PickSketch(ProfileFeature::Sweep))))
             .hint(after_field)
-            .agents(Agents::Verb, "Sweep a closed polygon sketch along lines and arcs, or one rational spline with fixed orientation. The profile keeps its placement. `end` is a shorthand for one line.", tools::sweep_params)
+            .agents(Agents::Verb, "Sweep a closed sketch along lines and arcs, a fixed spline or a helix. Use one helix segment for a screw sweep. The profile keeps its placement. `end` is shorthand for one line.", tools::sweep_params)
             .undo(Undo::Step),
         cmd("edit_sweep", "Edit sweep", Icon::Sweep, "Change a sweep path")
             .agents(Agents::Verb, "Preserves the profile. Segments without an `id` keep the saved identity at their position.", tools::edit_sweep_params)
@@ -1953,7 +1954,7 @@ fn registry() -> Vec<CommandSpec> {
             .when(|s| !s.in_sketch() && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Loft(_))))
             .hint(after_field)
-            .agents(Agents::Verb, "Loft through two or more closed sketches or planar faces in the supplied order, with ruled or smooth sides.", tools::loft_params)
+            .agents(Agents::Verb, "Loft through ordered closed sketches or planar faces. Optionally guide the sides with one or two rails.", tools::loft_params)
             .undo(Undo::Step),
         cmd("edit_loft", "Edit loft", Icon::Loft, "Change loft profiles or side shape")
             .agents(Agents::Verb, "Change the ordered profiles and side shape of an existing loft.", tools::edit_loft_params)
@@ -2062,12 +2063,57 @@ fn registry() -> Vec<CommandSpec> {
             .hint(|s| (s.doc.model().live_bodies().len() < 2).then(|| "Combine needs two solid bodies".into()))
             .undo(Undo::Step)
             .app_only("Choose target and tool bodies in the Combine window"),
-        cmd("offset", "Offset", Icon::Cad("srf_offset"), "Grow or shrink the body by a signed distance")
+        cmd("split", "Split", Icon::Cut, "Split the body at a plane and keep one side")
+            .on(Solid, "Modify", Small).outside_sketch()
+            .run(|_| AppAction::Body(crate::app::BodyAction::StartShape(ShapeEdit::Split {
+                point: [0.0; 3], normal: [0.0, 0.0, 1.0], keep_above: true,
+            })))
+            .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
+            .lit(|s| editing(s, |p| matches!(p, EditorParams::Shape(ShapeEdit::Split { .. }))))
+            .agents(Agents::Verb, "Keep one side of a plane. Supply a feature name to edit the split.", tools::split_params)
+            .undo(Undo::Step),
+        cmd("imprint", "Imprint", Icon::Cad("srf_boundary"), "Divide faces where another body intersects them")
+            .on(Solid, "Modify", Small).outside_sketch()
+            .run(|s| {
+                let tool = s.doc.model().live_bodies().into_iter().map(|(key, _)| key)
+                    .find(|key| *key != s.doc.active_body).unwrap_or(s.doc.active_body);
+                AppAction::Body(crate::app::BodyAction::StartShape(ShapeEdit::Imprint { tool }))
+            })
+            .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
+            .lit(|s| editing(s, |p| matches!(p, EditorParams::Shape(ShapeEdit::Imprint { .. }))))
+            .agents(Agents::Verb, "Imprint the active body with a second body. Both bodies remain available.", tools::imprint_params)
+            .undo(Undo::Step),
+        cmd("extend_surface", "Extend surface", Icon::Cad("srf_extend"), "Extend a spline sheet beyond a boundary")
+            .on(Solid, "Modify", Small).outside_sketch()
+            .run(|_| AppAction::Body(crate::app::BodyAction::StartShape(ShapeEdit::ExtendSurface { along_v: false, target: 1.5 })))
+            .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
+            .lit(|s| editing(s, |p| matches!(p, EditorParams::Shape(ShapeEdit::ExtendSurface { .. }))))
+            .agents(Agents::Verb, "Extend a spline sheet to a new U or V parameter outside the current range.", tools::extend_surface_params)
+            .undo(Undo::Step),
+        cmd("bend", "Bend", Icon::Draft, "Bend the body around an axis")
+            .on(Solid, "Modify", Small).outside_sketch()
+            .run(|_| AppAction::Body(crate::app::BodyAction::StartShape(ShapeEdit::Bend {
+                point: [-20.0, 0.0, 0.0], axis: [0.0, 0.0, 1.0], toward: [1.0, 0.0, 0.0], radius: 20.0,
+            })))
+            .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
+            .lit(|s| editing(s, |p| matches!(p, EditorParams::Shape(ShapeEdit::Bend { .. }))))
+            .agents(Agents::Verb, "Bend about the given axis, toward the neutral plane at the specified radius.", tools::bend_params)
+            .undo(Undo::Step),
+        cmd("twist", "Twist", Icon::Sweep, "Twist the body along an axis")
+            .on(Solid, "Modify", Small).outside_sketch()
+            .run(|_| AppAction::Body(crate::app::BodyAction::StartShape(ShapeEdit::Twist {
+                point: [0.0; 3], axis: [0.0, 0.0, 1.0], angle: 30.0, length: 100.0,
+            })))
+            .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
+            .lit(|s| editing(s, |p| matches!(p, EditorParams::Shape(ShapeEdit::Twist { .. }))))
+            .agents(Agents::Verb, "Twist around the axis by a signed angle over a reference length.", tools::twist_params)
+            .undo(Undo::Step),
+        cmd("offset", "Offset", Icon::Cad("srf_offset"), "Offset a solid or spline sheet by a signed distance")
             .on(Solid, "Modify", Small).outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartOffset))
             .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Offset(_))))
-            .agents(Agents::Verb, "Positive grows the body; negative shrinks it.", tools::offset_params)
+            .agents(Agents::Verb, "Positive grows a solid; negative shrinks it. A sheet moves along its surface normals.", tools::offset_params)
             .undo(Undo::Step),
         cmd("thicken", "Thicken", Icon::Shell, "Create a solid from selected faces")
             .on(Solid, "Modify", Small).outside_sketch()

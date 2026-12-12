@@ -13,6 +13,7 @@ use catallax_app::{NumericalApplicationBody, NumericalBody};
 use catallax_mesh::{PreviewMesh, PreviewOptions};
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_shapes::CurveKind as CatCurve;
+use catallax_topology::numerical::surface::SplineSurfaceBody;
 use soliddraft_kernel_api::*;
 
 use crate::{RequestPolicy, convert};
@@ -20,6 +21,7 @@ use crate::{RequestPolicy, convert};
 mod imported;
 
 enum Geometry {
+    Sheet(Box<SplineSurfaceBody>),
     Numerical(Arc<NumericalApplicationBody>),
     Imported { opened: Arc<catallax_import::tolerant::opened::OpenedStep>, index: usize },
 }
@@ -147,8 +149,31 @@ impl Approximate {
         }
     }
 
+    pub(crate) fn from_sheet(sheet: SplineSurfaceBody, next: &mut u64) -> Self {
+        let definition = sheet.body().definition();
+        let mut id = || {
+            *next += 1;
+            *next
+        };
+        Self {
+            faces: entity_ids(definition.faces.iter().map(|f| &f.key), None, || FaceId::from_raw(id())),
+            edges: entity_ids(definition.edges.iter().map(|e| &e.key), None, || EdgeId::from_raw(id())),
+            vertices: entity_ids(definition.vertices.iter().map(|v| &v.key), None, || VertexId::from_raw(id())),
+            geometry: Geometry::Sheet(Box::new(sheet)),
+            face_origins: BTreeMap::new(),
+            samples: crate::MeshCache::new(),
+            topology: OnceLock::new(),
+            mass: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn sheet(&self) -> Option<&SplineSurfaceBody> {
+        if let Geometry::Sheet(sheet) = &self.geometry { Some(sheet) } else { None }
+    }
+
     pub(crate) fn body(&self) -> KernelResult<&NumericalBody> {
         match &self.geometry {
+            Geometry::Sheet(sheet) => Ok(sheet.body()),
             Geometry::Numerical(outcome) => Ok(outcome.body()),
             Geometry::Imported { opened, index } => match opened.body(*index) {
                 Some(catallax_import::tolerant::opened::BodyView::Numerical(body)) => Ok(body),
@@ -161,6 +186,9 @@ impl Approximate {
         match &self.geometry {
             Geometry::Numerical(outcome) => {
                 BodyAccuracy::Approximate { tolerance_mm: decimal(&outcome.body().options().tolerance_mm) }
+            }
+            Geometry::Sheet(sheet) => {
+                BodyAccuracy::Approximate { tolerance_mm: decimal(&sheet.body().options().tolerance_mm) }
             }
             Geometry::Imported { .. } => BodyAccuracy::Tolerant,
         }
@@ -206,6 +234,7 @@ impl Approximate {
 
     pub(crate) fn kind(&self) -> BodyKind {
         match &self.geometry {
+            Geometry::Sheet(_) => BodyKind::Sheet,
             Geometry::Imported { .. } => BodyKind::Solid,
             Geometry::Numerical(outcome) => match outcome.body().kind() {
                 catallax_topology::BodyKind::Surface => BodyKind::Sheet,
@@ -265,16 +294,15 @@ impl Approximate {
         HistoryRecord { seq, tag: tag.clone(), op, faces, edges, vertices, face_roles }
     }
 
-    /// The display sample for these controls. Catallax's STEP preview reads solids only,
-    /// so an approximate surface body has none yet.
+    /// Sheet geometry is sampled directly, without a round trip through solid STEP.
     pub(crate) fn sample(&self, options: &catallax_mesh::MeshOptions) -> KernelResult<Arc<Sample>> {
-        if self.kind() == BodyKind::Sheet {
-            return Err(crate::gap("Display of an approximate surface body"));
-        }
         self.samples.get(crate::display_key(options), || {
             on_request_allowance(RequestPolicy::Display, "approximate_display", |dec| match &self.geometry {
                 Geometry::Imported { opened, index } => {
                     imported::sample(opened, *index, &PreviewOptions::from(options), dec)
+                }
+                Geometry::Sheet(sheet) => {
+                    catallax_mesh::preview_numerical_body(sheet.body(), &PreviewOptions::from(options), dec)
                 }
                 Geometry::Numerical(outcome) => {
                     sample_through_step(outcome.body(), &PreviewOptions::from(options), dec)

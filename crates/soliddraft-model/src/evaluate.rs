@@ -115,7 +115,9 @@ impl Built {
 fn feature_error(error: KernelError) -> String {
     match error {
         KernelError::InvalidInput(message) => message,
-        KernelError::Unsupported(message) if message.ends_with(" is coming soon.") => message,
+        KernelError::Unsupported(message) if message == "Coming soon" || message.ends_with(" is coming soon.") => {
+            message
+        }
         other => other.to_string(),
     }
 }
@@ -320,6 +322,15 @@ impl Document {
         let mut result = None;
         let mut evaluate = || {
             result = Some(match &f.kind {
+                FeatureKind::Shape(edit) => match (current, edit.resolve(|key| reads.tool.filter(|_| key != f.body))) {
+                    (None, _) => Built::failed(current, "Select a body to edit"),
+                    (_, None) => Built::failed(current, "Choose a different body to imprint"),
+                    (Some(body), Some(edit)) => {
+                        let tag = OpTag::new(format!("{}.{}", f.id, edit.kind().name()));
+                        let result = self.kernel.edit_shape(&tag, body, edit);
+                        self.finish(result, current, |_| Vec::new())
+                    }
+                },
                 FeatureKind::Combine { operation, tool } => match (current, reads.tool) {
                     _ if f.body == *tool => Built::failed(current, "Choose two different bodies to combine."),
                     (Some(target), Some(tool)) => {
@@ -734,7 +745,8 @@ impl Document {
                 };
                 made.push(profile.body);
             }
-            let tool = self.kernel.loft(&OpTag::new(format!("{}.loft", f.id)), &made, loft.shape)?;
+            let tool =
+                self.kernel.guided_loft(&OpTag::new(format!("{}.loft", f.id)), &made, loft.shape, &loft.rails)?;
             names = number(
                 tool.record
                     .face_roles
@@ -777,6 +789,17 @@ impl Document {
     /// Builds an extrusion on `current`. `start` is the other body its start face or vertex
     /// lies on, when it lies on one (see [`crate::inputs`]).
     fn build_extrude(&self, f: &Feature, e: &ExtrudeFeature, current: Option<BodyId>, start: Option<BodyId>) -> Built {
+        if let Some(angle) = e.options.taper {
+            if !angle.is_finite() || angle.abs() >= 90.0 {
+                return Built::failed(current, "Choose a taper angle between -90° and 90°");
+            }
+            if !matches!(e.end, EndCondition::Blind { .. })
+                || e.options.direction2.is_some()
+                || e.options.from.is_some()
+            {
+                return Built::failed(current, "Use one blind direction from the sketch for a sharp taper");
+            }
+        }
         let shape_sketch;
         let sk = match &e.profile {
             ProfileSource::Sketch { feature } => match self.sketch_input(*feature, current, e.options.thin.is_some()) {
@@ -1064,6 +1087,13 @@ impl Document {
                     let plane = sk.plane.with_origin(sk.plane.origin + normal * *offset);
                     let profile = region.to_profile(plane);
                     let tool = match (reach, sk.support) {
+                        (Extent::Length(distance), _) if e.options.taper.is_some() => {
+                            let sheet = k.create_body_from_profile(&tag("profile"), &profile)?;
+                            let tool =
+                                k.extrude_tapered(&tag("sweep"), sheet.body, distance * way, e.options.taper.unwrap());
+                            let _ = k.release(sheet.body);
+                            tool?
+                        }
                         (Extent::Length(distance), _) if curved.is_some() => {
                             let Some((start_body, face)) = curved else { unreachable!("checked by the guard") };
                             // Both directions sweep along the first one from the same crossing

@@ -58,6 +58,8 @@ fn is_zero(v: &f64) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FeatureKind {
+    /// Plane split, imprint, surface extension or deformation.
+    Shape(soliddraft_kernel_api::ShapeEdit),
     /// Combines the target body with another body.
     Combine {
         /// Boolean operation.
@@ -109,6 +111,7 @@ impl FeatureKind {
     /// The tree's base name for the kind, numbered to make a feature name.
     pub fn base_name(&self) -> &'static str {
         match self {
+            FeatureKind::Shape(edit) => edit.label(),
             FeatureKind::Combine { .. } => "Combine",
             FeatureKind::ReferencePlane(_) => "Plane",
             FeatureKind::Sketch(_) => "Sketch",
@@ -226,6 +229,9 @@ pub struct LoftFeature {
     pub profiles: Vec<LoftProfile>,
     /// Straight or smooth sides between profiles.
     pub shape: soliddraft_kernel_api::LoftShape,
+    /// Guide paths in model coordinates. Empty preserves the original section matching.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rails: Vec<soliddraft_kernel_api::Sweep>,
 }
 
 /// A sketch and the plane it is drawn on.
@@ -466,6 +472,9 @@ pub struct ExtrudeFeature {
 /// starts on its sketch plane, goes one way, is solid and uses every closed region.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExtrudeOptions {
+    /// Sharp taper in degrees. Positive narrows the material away from the sketch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taper: Option<f64>,
     /// Where the extrusion starts. None starts on the sketch plane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<ExtrudeStart>,

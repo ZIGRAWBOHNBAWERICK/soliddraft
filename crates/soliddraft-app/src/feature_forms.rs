@@ -76,7 +76,6 @@ pub enum Key {
     Reverse,
     /// An extrusion's or cut's Draft option: on or off, its angle, and outward.
     TaperOn,
-    SharpTaper,
     TaperAngle,
     TaperOutward,
     PathStart,
@@ -144,7 +143,7 @@ pub struct Spec {
 
 /// The Draft option's fields: a tick box, then, when ticked, its angle and Outward.
 fn draft_fields(fields: &mut Vec<Field<Key>>, on: bool) {
-    fields.push(Field::new(Key::TaperOn, "", DIRECTION_1, 82.0));
+    fields.push(Field::new(Key::TaperOn, "", DIRECTION_1, 194.0));
     if on {
         fields.push(Field::new(Key::TaperAngle, "Draft angle", DIRECTION_1, 130.0));
         fields.push(Field::new(Key::TaperOutward, "", DIRECTION_1, 96.0));
@@ -226,12 +225,7 @@ pub fn spec(
                 _ => {}
             }
             fields.push(field(Merge, "", DIRECTION_1, 130.0));
-            if p.choices.taper.is_none() {
-                draft_fields(&mut fields, p.draft.is_some());
-            }
-            if p.draft.is_none() {
-                fields.push(field(SharpTaper, "", DIRECTION_1, 194.0));
-            }
+            draft_fields(&mut fields, p.draft.is_some());
             shared_fields(&mut fields, &p.choices, at, p.sketch.is_some());
             ("extrude", Icon::Extrude, fields)
         }
@@ -276,12 +270,7 @@ pub fn spec(
                 EndKind::UpToFace(_) => fields.push(field(UpToFace, "To", DIRECTION_1, 190.0)),
                 _ => {}
             }
-            if p.choices.taper.is_none() {
-                draft_fields(&mut fields, p.draft.is_some());
-            }
-            if p.draft.is_none() {
-                fields.push(field(SharpTaper, "", DIRECTION_1, 194.0));
-            }
+            draft_fields(&mut fields, p.draft.is_some());
             shared_fields(&mut fields, &p.choices, at, true);
             ("cut", Icon::Cut, fields)
         }
@@ -755,8 +744,24 @@ fn draft_with(
     ui: &mut egui::Ui,
     key: Key,
     draft: &mut Option<crate::document::ExtrudeDraft>,
-    choices: &crate::document::ExtrudeChoices,
+    choices: &mut crate::document::ExtrudeChoices,
 ) {
+    if key == Key::TaperOn && draft.is_none() && choices.direction2.is_none() && choices.thin.is_none() {
+        // Keep the alternatives on one row so the wall thickness field stays in reach.
+        ui.horizontal(|ui| {
+            if choices.taper.is_none() {
+                draft_option(ui, key, draft);
+            }
+            if draft.is_none() {
+                sharp_taper(ui, choices);
+            }
+        });
+        return;
+    }
+    if key == Key::TaperOn && choices.taper.is_some() {
+        sharp_taper(ui, choices);
+        return;
+    }
     let why = if choices.direction2.is_some() {
         Some("A draft in both directions is coming soon")
     } else if choices.thin.is_some() {
@@ -776,6 +781,17 @@ fn draft_with(
                 .on_disabled_hover_text(why);
             }
         }
+    }
+}
+
+fn sharp_taper(ui: &mut egui::Ui, choices: &mut crate::document::ExtrudeChoices) {
+    let mut enabled = choices.taper.is_some();
+    if ui.checkbox(&mut enabled, "Sharp taper").changed() {
+        choices.taper = enabled.then_some(3.0);
+    }
+    if let Some(angle) = &mut choices.taper {
+        ui.add(egui::DragValue::new(angle).speed(0.1).suffix("°"))
+            .on_hover_text("Positive narrows the material away from the sketch");
     }
 }
 
@@ -918,7 +934,6 @@ fn shared_key(key: Key) -> bool {
     matches!(
         key,
         Key::From
-            | Key::SharpTaper
             | Key::StartPick
             | Key::StartOffset
             | Key::StartReverse
@@ -944,18 +959,6 @@ fn shared(
 ) {
     use soliddraft_model::ThinSide;
     match key {
-        Key::SharpTaper => {
-            let mut enabled = choices.taper.is_some();
-            ui.horizontal(|ui| {
-                if ui.checkbox(&mut enabled, "Sharp taper").changed() {
-                    choices.taper = enabled.then_some(3.0);
-                }
-                if let Some(angle) = &mut choices.taper {
-                    ui.add(egui::DragValue::new(angle).speed(0.1).suffix("°"))
-                        .on_hover_text("Positive narrows the material away from the sketch");
-                }
-            });
-        }
         Key::From => {
             let mut kind = match choices.from {
                 StartKind::SketchPlane => 0,
@@ -1288,10 +1291,10 @@ pub(crate) fn render(
             ui.checkbox(&mut p.flip, "Flip direction");
         }
         (EditorParams::Extrude(p), key @ (Key::TaperOn | Key::TaperAngle | Key::TaperOutward)) => {
-            draft_with(ui, key, &mut p.draft, &p.choices)
+            draft_with(ui, key, &mut p.draft, &mut p.choices)
         }
         (EditorParams::Cut(p), key @ (Key::TaperOn | Key::TaperAngle | Key::TaperOutward)) => {
-            draft_with(ui, key, &mut p.draft, &p.choices)
+            draft_with(ui, key, &mut p.draft, &mut p.choices)
         }
         (EditorParams::Cut(p), Key::Profile) => readout(ui, sketch_name(p.sketch)),
         (EditorParams::Cut(p), Key::End) => {

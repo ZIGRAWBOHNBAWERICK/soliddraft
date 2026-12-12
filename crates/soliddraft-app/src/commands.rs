@@ -2063,6 +2063,45 @@ fn registry() -> Vec<CommandSpec> {
             .hint(|s| (s.doc.model().live_bodies().len() < 2).then(|| "Combine needs two solid bodies".into()))
             .undo(Undo::Step)
             .app_only("Choose target and tool bodies in the Combine window"),
+        cmd("offset", "Offset", Icon::Cad("srf_offset"), "Offset a solid or spline sheet by a signed distance")
+            .on(Solid, "Modify", Small).outside_sketch()
+            .run(|_| AppAction::Body(crate::app::BodyAction::StartOffset))
+            .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
+            .lit(|s| editing(s, |p| matches!(p, EditorParams::Offset(_))))
+            .agents(Agents::Verb, "Positive grows a solid; negative shrinks it. A sheet moves along its surface normals.", tools::offset_params)
+            .undo(Undo::Step),
+        cmd("thicken", "Thicken", Icon::Shell, "Create a solid from selected faces")
+            .on(Solid, "Modify", Small).outside_sketch()
+            .run(|_| AppAction::Body(crate::app::BodyAction::StartThicken))
+            .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
+            .lit(|s| editing(s, |p| matches!(p, EditorParams::Thicken(_))))
+            .agents(Agents::Verb, "Choose faces, thickness and front or back side.", tools::thicken_params)
+            .undo(Undo::Step),
+        cmd("edit_offset", "Edit offset", Icon::Cad("srf_offset"), "Change an offset distance").outside_sketch()
+            .agents(Agents::Verb, "Everything after it rebuilds.", tools::edit_offset_params).undo(Undo::Step),
+        cmd("edit_thicken", "Edit thicken", Icon::Shell, "Change thickness and side").outside_sketch()
+            .agents(Agents::Verb, "Selected faces stay the same; everything after it rebuilds.", tools::edit_thicken_params).undo(Undo::Step),
+        cmd("shell", "Shell", Icon::Cad("shell"), "Hollow the part, leaving walls of one thickness")
+            .on(Solid, "Modify", Small)
+            .run(|_| AppAction::Body(crate::app::BodyAction::StartShell))
+            .when(|s| has_body(s) && field_open(s))
+            .lit(|s| editing(s, |p| matches!(p, EditorParams::Shell(_))))
+            .hint(|s| after_field(s).or_else(|| (!has_body(s)).then(|| "Shell needs a body".into())))
+            .agents(Agents::Verb, "Selected faces are left open. An empty list makes a closed shell.", tools::shell_params)
+            .undo(Undo::Step),
+        cmd("draft", "Draft", Icon::Cad("draft"), "Taper faces by an angle about a neutral plane")
+            .on(Solid, "Modify", Small)
+            .run(|_| AppAction::Body(crate::app::BodyAction::StartDraft))
+            .when(|s| has_body(s) && field_open(s))
+            .lit(|s| editing(s, |p| matches!(p, EditorParams::Draft(_))))
+            .hint(|s| after_field(s).or_else(|| (!has_body(s)).then(|| "Draft needs a body".into())))
+            .agents(
+                Agents::Verb,
+                "The pull direction is the neutral plane's normal unless `pull` names an axis, edge or planar face; \
+                 `reverse` flips it. Catallax drafts planar faces and cylinders parallel to the pull.",
+                tools::draft_params,
+            )
+            .undo(Undo::Step),
         cmd("split", "Split", Icon::Cut, "Split the body at a plane and keep one side")
             .on(Solid, "Modify", Small).outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartShape(ShapeEdit::Split {
@@ -2107,45 +2146,6 @@ fn registry() -> Vec<CommandSpec> {
             .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Shape(ShapeEdit::Twist { .. }))))
             .agents(Agents::Verb, "Twist around the axis by a signed angle over a reference length.", tools::twist_params)
-            .undo(Undo::Step),
-        cmd("offset", "Offset", Icon::Cad("srf_offset"), "Offset a solid or spline sheet by a signed distance")
-            .on(Solid, "Modify", Small).outside_sketch()
-            .run(|_| AppAction::Body(crate::app::BodyAction::StartOffset))
-            .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
-            .lit(|s| editing(s, |p| matches!(p, EditorParams::Offset(_))))
-            .agents(Agents::Verb, "Positive grows a solid; negative shrinks it. A sheet moves along its surface normals.", tools::offset_params)
-            .undo(Undo::Step),
-        cmd("thicken", "Thicken", Icon::Shell, "Create a solid from selected faces")
-            .on(Solid, "Modify", Small).outside_sketch()
-            .run(|_| AppAction::Body(crate::app::BodyAction::StartThicken))
-            .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
-            .lit(|s| editing(s, |p| matches!(p, EditorParams::Thicken(_))))
-            .agents(Agents::Verb, "Choose faces, thickness and front or back side.", tools::thicken_params)
-            .undo(Undo::Step),
-        cmd("edit_offset", "Edit offset", Icon::Cad("srf_offset"), "Change an offset distance").outside_sketch()
-            .agents(Agents::Verb, "Everything after it rebuilds.", tools::edit_offset_params).undo(Undo::Step),
-        cmd("edit_thicken", "Edit thicken", Icon::Shell, "Change thickness and side").outside_sketch()
-            .agents(Agents::Verb, "Selected faces stay the same; everything after it rebuilds.", tools::edit_thicken_params).undo(Undo::Step),
-        cmd("shell", "Shell", Icon::Cad("shell"), "Hollow the part, leaving walls of one thickness")
-            .on(Solid, "Modify", Small)
-            .run(|_| AppAction::Body(crate::app::BodyAction::StartShell))
-            .when(|s| has_body(s) && field_open(s))
-            .lit(|s| editing(s, |p| matches!(p, EditorParams::Shell(_))))
-            .hint(|s| after_field(s).or_else(|| (!has_body(s)).then(|| "Shell needs a body".into())))
-            .agents(Agents::Verb, "Selected faces are left open. An empty list makes a closed shell.", tools::shell_params)
-            .undo(Undo::Step),
-        cmd("draft", "Draft", Icon::Cad("draft"), "Taper faces by an angle about a neutral plane")
-            .on(Solid, "Modify", Small)
-            .run(|_| AppAction::Body(crate::app::BodyAction::StartDraft))
-            .when(|s| has_body(s) && field_open(s))
-            .lit(|s| editing(s, |p| matches!(p, EditorParams::Draft(_))))
-            .hint(|s| after_field(s).or_else(|| (!has_body(s)).then(|| "Draft needs a body".into())))
-            .agents(
-                Agents::Verb,
-                "The pull direction is the neutral plane's normal unless `pull` names an axis, edge or planar face; \
-                 `reverse` flips it. Catallax drafts planar faces and cylinders parallel to the pull.",
-                tools::draft_params,
-            )
             .undo(Undo::Step),
         // Pattern.
         cmd("linear_pattern", "Linear", Icon::Cad("linear"), "Repeat a feature or body along a direction").outside_sketch()

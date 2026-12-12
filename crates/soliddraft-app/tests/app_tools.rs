@@ -932,6 +932,39 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
         !s.call("edit_loft", json!({"feature":"Loft1","profiles":["Sketch1","Sketch3"],"shape":"smooth"})).is_null()
     );
 
+    for (verb, center, width, height, depth, edit) in [
+        ("bend", [0, 20, 0], 30, 2, 20, json!({"point":[0,0,0],"axis":[0,0,1],"toward":[0,1,0],"radius":20})),
+        ("twist", [0, 0, 0], 10, 10, 100, json!({"point":[0,0,0],"axis":[0,0,1],"angle":15,"length":100})),
+        ("split", [10, 10, 0], 20, 20, 10, json!({"point":[0,0,5],"normal":[0,0,1],"keep_above":true})),
+    ] {
+        s.call("new_part", json!({}));
+        let shape = json!({"shape":"rectangle","center":center,"width":width,"height":height});
+        s.call("sketch", json!({"plane":"top","shapes":[shape]}));
+        s.call("extrude", json!({"sketch":"Sketch1","depth":depth,"flip":false}));
+        s.call(verb, edit);
+    }
+    let target = s.state.doc.active_body;
+    s.state.doc.new_body();
+    let tool = s.state.doc.active_body;
+    s.call(
+        "sketch",
+        json!({"plane":"top","offset":-10,"shapes":[{"shape":"circle","center":[10,10,-10],"diameter":6}]}),
+    );
+    s.call("extrude", json!({"sketch":"Sketch2","depth":30,"flip":false}));
+    s.state.doc.select_body(target);
+    s.call("imprint", json!({"tool_body":tool}));
+
+    s.call("new_part", json!({}));
+    let patch = include_str!("data/surface-square.step").replace(
+        "#9=PLANE('',#8);",
+        "#9=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#1,#4),(#2,#3)),.UNSPECIFIED.,.F.,.F.,.U.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);",
+    );
+    std::fs::write(s.dir.join("sheet.step"), patch).unwrap();
+    let source = s.path("sheet.step");
+    let preview = s.call("preview_import", json!({"path":source}));
+    s.call("import_step", json!({"path":source,"preview_token":preview["token"],"decline":[]}));
+    s.call("extend_surface", json!({"along_v":false,"target":1.25}));
+
     let tools: BTreeSet<String> = tool_specs(Surface::Mcp).into_iter().map(|t| t.name).collect();
     let missed: Vec<_> = tools.difference(&s.ran).collect();
     assert!(missed.is_empty(), "this test calls no {missed:?}; add each to it");

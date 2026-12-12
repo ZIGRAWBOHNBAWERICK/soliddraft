@@ -668,15 +668,24 @@ fn on_request_allowance<T>(
     result.map(|answer| answer.value)
 }
 
-/// The display sample of a numerical body: Catallax writes the body's numerical STEP file
-/// and previews that file. The preview names faces and edges by STEP entity; the writer
-/// labels each entity with its definition key, which names them here. Nothing about the
-/// sample is proved.
+/// Preserve the STEP preview for bodies it can draw. For unresolved trims use the
+/// retained body's charts, which do not have to be reconstructed from STEP.
 fn sample_through_step(body: &NumericalBody, options: &PreviewOptions, dec: &mut Decider) -> Result<Sample, Refusal> {
     let step = catallax_step::numerical::build(body, &Default::default(), dec)?;
     let step = step.bytes();
-    let preview = catallax_mesh::preview_step(step, options, dec)?;
     let definition = body.definition();
+    let preview = match catallax_mesh::preview_step(step, options, dec) {
+        Err(error) if error.code == "mesh.import-preview-unresolved" => {
+            let sample = catallax_mesh::preview_numerical_body(body, options, dec)?;
+            for face in &definition.faces {
+                if !sample.faces.iter().any(|f| f.face == face.key && !f.triangles.is_empty()) {
+                    return Err(Refusal::new(INCOMPLETE, format!("face {} has no display triangles", face.key)));
+                }
+            }
+            return Ok(sample);
+        }
+        result => result?,
+    };
     let labels = entity_labels(step, &["ADVANCED_FACE", "EDGE_CURVE"]);
     let keys: BTreeMap<String, &str> = definition
         .faces

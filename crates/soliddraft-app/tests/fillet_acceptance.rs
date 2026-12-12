@@ -544,6 +544,9 @@ fn phase6_cases(group: &str) {
                 })
             }
             Case::DeleteFace => imported_step(include_bytes!("fixtures/p13-boss-face-edits.step").to_vec()),
+            Case::MoveFace | Case::OffsetFace | Case::ReplaceFace => {
+                imported_step(include_bytes!("fixtures/p13-pocket-supports.step").to_vec())
+            }
             Case::MixedChamfer | Case::FourChamfer | Case::Variable => Part::new(name),
             _ => block(),
         };
@@ -707,12 +710,13 @@ fn phase6_cases(group: &str) {
                         edges
                     }
                     _ => {
-                        let lo = before.bbox.min;
-                        let z = before.bbox.max.z;
+                        let x = before.vertices.iter().map(|v| v.position.x).min_by(f64::total_cmp).unwrap();
+                        let y = before.vertices.iter().map(|v| v.position.y).min_by(f64::total_cmp).unwrap();
+                        let z = before.vertices.iter().map(|v| v.position.z).max_by(f64::total_cmp).unwrap();
                         let upright = before
                             .edges
                             .iter()
-                            .find(|e| near(e.midpoint.x, lo.x) && near(e.midpoint.y, lo.y))
+                            .find(|e| near(e.midpoint.x, x) && near(e.midpoint.y, y))
                             .expect("the corner's upright edge");
                         let edges = picked(&part, [upright.id]);
                         edit(
@@ -726,7 +730,7 @@ fn phase6_cases(group: &str) {
                         let ids = top
                             .edges
                             .iter()
-                            .filter(|e| near(e.midpoint.z, z) && (near(e.midpoint.x, lo.x) || near(e.midpoint.y, lo.y)))
+                            .filter(|e| near(e.midpoint.z, z) && (near(e.midpoint.x, x) || near(e.midpoint.y, y)))
                             .map(|e| e.id);
                         let edges = picked(&part, ids);
                         assert_eq!(edges.len(), 2, "{name}");
@@ -745,29 +749,7 @@ fn phase6_cases(group: &str) {
                 assert!(part.topology().faces.len() > before.faces.len(), "{name}");
             }
             Case::DeleteFace | Case::MoveFace | Case::OffsetFace | Case::ReplaceFace => {
-                if matches!(case, Case::ReplaceFace) {
-                    for (index, x, depth) in [(2, -8, 6), (3, 8, 4)] {
-                        let sketch = part.tool(
-                            "sketch",
-                            json!({"plane":"top","offset":12,
-                            "shapes":[{"shape":"rectangle","center":[x,0,12],"width":5,"height":4}]}),
-                        );
-                        assert!(!sketch.is_error, "{name}: {}", sketch.content);
-                        let cut = part.tool(
-                            "cut",
-                            json!({"sketch":format!("Sketch{index}"),
-                            "through_all":false,"depth":depth,"flip":false}),
-                        );
-                        assert!(!cut.is_error, "{name}: {}", cut.content);
-                    }
-                }
-                let mut imported = if matches!(case, Case::DeleteFace) {
-                    part
-                } else {
-                    let output = part.doc().model().export(soliddraft_exchange::Format::Step).unwrap();
-                    imported_step(output.bytes)
-                };
-                let shape = imported.topology();
+                let shape = before;
                 let face = shape
                     .faces
                     .iter()
@@ -778,12 +760,12 @@ fn phase6_cases(group: &str) {
                             } else if matches!(case, Case::ReplaceFace) {
                                 n.z > 0.99 && (f.centroid.z - 6.0).abs() < 0.05
                             } else {
-                                n.x > 0.99
+                                n.x > 0.99 && f.centroid.x > 14.0
                             }
                         })
                     })
                     .expect("the intended imported support");
-                let face = imported.doc().any_face_ref(face.id).unwrap();
+                let face = part.doc().any_face_ref(face.id).unwrap();
                 let operation = match case {
                     Case::DeleteFace => DirectFaceOperation::Delete,
                     Case::MoveFace => DirectFaceOperation::Move { translation: Vec3::X, turn: None },
@@ -793,19 +775,19 @@ fn phase6_cases(group: &str) {
                             .iter()
                             .find(|f| (f.centroid.z - 8.0).abs() < 0.05 && f.normal.is_some_and(|n| n.z > 0.99))
                             .expect("the other pocket floor");
-                        DirectFaceOperation::Replace { support: imported.doc().any_face_ref(support.id) }
+                        DirectFaceOperation::Replace { support: part.doc().any_face_ref(support.id) }
                     }
                     _ => DirectFaceOperation::Offset { distance: 1.0 },
                 };
                 edit(
-                    &mut imported,
+                    &mut part,
                     name,
                     Command::AddFeature(FeatureKind::DirectFace(DirectFaceFeature {
                         face: Some(face),
                         edit: operation,
                     })),
                 );
-                let result = imported.topology();
+                let result = part.topology();
                 if matches!(case, Case::DeleteFace) {
                     assert_eq!(result.faces.len() + 1, shape.faces.len(), "{name}");
                     assert!(
@@ -822,7 +804,6 @@ fn phase6_cases(group: &str) {
                 } else {
                     assert!(result.bbox.max.x > shape.bbox.max.x + 0.9, "{name}");
                 }
-                part = imported;
             }
             Case::Variable | Case::G2Ring | Case::G2Corner | Case::G2Setback => {
                 let (edges, radius, style) = match case {

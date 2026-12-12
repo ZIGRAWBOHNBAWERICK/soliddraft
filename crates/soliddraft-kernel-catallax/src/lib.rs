@@ -1145,7 +1145,7 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
         imports.push((tag, profile, native));
     }
     for step in legacy["steps"].as_array_mut().expect("generated recipe steps") {
-        if step["op"] == "feature_pattern" {
+        if step["op"] == "feature_pattern" || step["op"] == "tolerant_cut_pattern" {
             patterns.push(step.clone());
             *step =
                 json!({"id":step["id"], "op":"boolean", "kind":"union", "target":step["base"], "tool":step["base"]});
@@ -1267,7 +1267,11 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
         converted.recipe.steps.iter_mut().find(|s| &s.id == id).expect("converted loft").op = native;
     }
     for pattern in patterns {
-        feature_pattern::expand(&mut converted, &pattern)?;
+        if pattern["op"] == "tolerant_cut_pattern" {
+            feature_pattern::expand_cut_tool(&mut converted, &pattern)?;
+        } else {
+            feature_pattern::expand(&mut converted, &pattern)?;
+        }
     }
     Ok(converted)
 }
@@ -2328,11 +2332,26 @@ impl Kernel for CatallaxKernel {
     ) -> KernelResult<OpResult> {
         self.observe("pattern_feature", || {
             let state = self.state()?;
-            if !state.bodies.get(&body).and_then(|s| s.approximate.as_ref()).is_some_and(|a| a.numerical()) {
-                state.feature_solid(body)?;
-            }
             let source_body = state.get(source)?;
             let before_body = before.map(|id| state.get(id)).transpose()?;
+            if state.bodies.get(&body).and_then(|s| s.approximate.as_ref()).is_some_and(|a| a.numerical()) {
+                // Pattern the exact tool and subtract the whole set from the input of
+                // the original cut. Replaying the exact-feature expander would apply
+                // each cut separately and then self-union two numerical operands.
+                let cut = source_body.steps.last_key_value().map(|(_, step)| step);
+                if body != source
+                    || !matches!((cut, before_body), (Some(cut), Some(base))
+                        if cut["op"] == "boolean" && cut["kind"] == "subtract" && cut["target"] == base.result)
+                {
+                    return Err(approximate::feature_after());
+                }
+                let cut = cut.expect("a checked cut");
+                let base = before.expect("a checked cut has a target");
+                let step = json!({"op":"tolerant_cut_pattern", "base":cut["target"],
+                    "tool":cut["tool"], "layout":layout});
+                return self.operation_reading(state, tag, OpKind::Pattern, &[body], &[base], &[], step);
+            }
+            state.feature_solid(body)?;
             let graph = source_body
                 .steps
                 .keys()

@@ -417,7 +417,26 @@ fn owner_part() -> (Part, Vec<String>) {
 }
 
 #[test]
-fn phase6_edits_and_fillets_through_app_commands() {
+fn phase6_fitted_body_edits() {
+    phase6_cases("P3");
+}
+
+#[test]
+fn phase6_event_model_corners() {
+    phase6_cases("P6");
+}
+
+#[test]
+fn phase6_direct_step_edits() {
+    phase6_cases("P13");
+}
+
+#[test]
+fn phase6_fillet_profiles() {
+    phase6_cases("P20");
+}
+
+fn phase6_cases(group: &str) {
     use soliddraft_app::document::{
         ChamferParams, Command, ExtrudeParams, FeatureKind, FeatureStatus, FilletParams, ProfileKind,
     };
@@ -433,10 +452,13 @@ fn phase6_edits_and_fillets_through_app_commands() {
         SecondRound,
         SecondBevel,
         RoundCorner,
-        BevelCorner,
+        MixedChamfer,
+        FourChamfer,
+        CrossingChamfers,
         DeleteFace,
         MoveFace,
         OffsetFace,
+        ReplaceFace,
         Variable,
         G2Ring,
         G2Corner,
@@ -489,15 +511,21 @@ fn phase6_edits_and_fillets_through_app_commands() {
         ("P3 second fillet", Case::SecondRound),
         ("P3 second chamfer", Case::SecondBevel),
         ("P6 equal block rounds", Case::RoundCorner),
-        ("P6 planar three-edge chamfer", Case::BevelCorner),
+        ("P6 mixed-convexity chamfer triple", Case::MixedChamfer),
+        ("P6 four-chamfer facet", Case::FourChamfer),
+        ("P6 crossing chamfer ends", Case::CrossingChamfers),
         ("P13 delete an imported bevel", Case::DeleteFace),
         ("P13 move an imported wall", Case::MoveFace),
         ("P13 offset an imported wall", Case::OffsetFace),
+        ("P13 replace a pocket floor with another floor's support", Case::ReplaceFace),
         ("P20 variable radius on a curved rim edge", Case::Variable),
         ("P20 G2 on a hole rim", Case::G2Ring),
         ("P20 G2 corner", Case::G2Corner),
         ("P20 G2 setback", Case::G2Setback),
     ] {
+        if !name.starts_with(group) {
+            continue;
+        }
         let (mut part, rim) = match case {
             Case::Boss
             | Case::Cut
@@ -513,8 +541,45 @@ fn phase6_edits_and_fillets_through_app_commands() {
                 }
                 (part, rim)
             }
+            Case::MixedChamfer | Case::FourChamfer => (Part::new(name), vec![]),
             _ => (block(), vec![]),
         };
+        if matches!(case, Case::MixedChamfer) {
+            // Catallax's mixed-triple-mitre: a wall on one edge of a wider plate.
+            for (sketch, y, height, depth) in [("Sketch1", 10.0, 20, 5), ("Sketch2", 2.5, 5, 10)] {
+                let result = part.tool(
+                    "sketch",
+                    json!({"plane":"top",
+                    "shapes":[{"shape":"rectangle","center":[10,y,0],"width":20,"height":height}]}),
+                );
+                assert!(!result.is_error, "{name}: {}", result.content);
+                let result = part.tool("extrude", json!({"sketch":sketch,"depth":depth,"flip":false}));
+                assert!(!result.is_error, "{name}: {}", result.content);
+            }
+        } else if matches!(case, Case::FourChamfer) {
+            // Catallax's four-chamfer-facet: intersect perpendicular triangular prisms.
+            for (plane, offset) in [("front", -10.0), ("right", -10.0)] {
+                let result = part.tool("sketch_geometry", json!({"plane":plane, "offset":offset, "operations":[
+                    {"tool":"add","construction":false,"kind":{"type":"line","a":{"u":0,"v":10},"b":{"u":-10,"v":0}}},
+                    {"tool":"add","construction":false,"kind":{"type":"line","a":{"u":-10,"v":0},"b":{"u":10,"v":0}}},
+                    {"tool":"add","construction":false,"kind":{"type":"line","a":{"u":10,"v":0},"b":{"u":0,"v":10}}}
+                ]}));
+                assert!(!result.is_error, "{name}: {}", result.content);
+                let sketch = part.doc().features.last().unwrap().id;
+                edit(
+                    &mut part,
+                    name,
+                    Command::AddExtrude {
+                        params: ExtrudeParams { sketch: Some(sketch), depth: 20.0, merge: false, ..Default::default() },
+                        via_assistant: false,
+                    },
+                );
+            }
+            let [a, b] = part.doc().model().live_bodies().into_iter().map(|(id, _)| id).collect::<Vec<_>>()[..] else {
+                panic!("{name}: expected two prisms");
+            };
+            part.state.doc.combine(a, b, soliddraft_kernel_api::BooleanOp::Intersect).unwrap();
+        }
         let before = part.topology();
         let names: BTreeSet<_> = part
             .doc()
@@ -528,6 +593,8 @@ fn phase6_edits_and_fillets_through_app_commands() {
             Case::Boss | Case::Cut | Case::LinearCut | Case::CircularCut => {
                 let (centre, width, height, depth) = if matches!(case, Case::Boss) {
                     ([-2.0, -42.5, 55.0], 12.0, 5.0, 8.0)
+                } else if matches!(case, Case::CircularCut) {
+                    ([19.5, -49.5, 63.0], 3.0, 7.0, 8.0)
                 } else {
                     ([23.0, -49.5, 70.0], 6.0, 7.0, 30.0)
                 };
@@ -546,10 +613,10 @@ fn phase6_edits_and_fillets_through_app_commands() {
                 assert!(!out.is_error, "{name}: {}", out.content);
                 let out = match case {
                     Case::LinearCut => Some(part.tool("linear_pattern", json!({
-                        "source":"Cut-Extrude2","direction":[0,1,0],"count":2,"spacing":10
+                        "source":"Cut-Extrude2","direction":[-1,0,0],"count":2,"spacing":10
                     }))),
                     Case::CircularCut => Some(part.tool("circular_pattern", json!({
-                        "source":"Cut-Extrude2","axis_origin":[23,-38,0],"axis_direction":[0,0,1],"count":2,"angle":180
+                        "source":"Cut-Extrude2","axis_origin":[15,0,35],"axis_direction":[0,1,0],"count":2,"angle":15
                     }))),
                     _ => None,
                 };
@@ -583,27 +650,107 @@ fn phase6_edits_and_fillets_through_app_commands() {
                     bevel(&mut part, edges);
                 }
             }
-            Case::RoundCorner | Case::BevelCorner => {
+            Case::RoundCorner => {
                 let vertex = before.vertices[0].id;
                 let edges = picked(&part, before.edges.iter().filter(|e| e.vertices.contains(&vertex)).map(|e| e.id));
                 assert_eq!(edges.len(), 3);
-                if matches!(case, Case::RoundCorner) {
+                edit(
+                    &mut part,
+                    name,
+                    Command::AddFillet { params: FilletParams { edges, radius: 1.0, style: FilletStyle::Circular } },
+                );
+                assert!(part.topology().faces.len() > before.faces.len(), "{name}: no corner built");
+            }
+            Case::MixedChamfer | Case::FourChamfer | Case::CrossingChamfers => {
+                let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+                let edges = match case {
+                    Case::MixedChamfer => {
+                        let ids = before
+                            .edges
+                            .iter()
+                            .filter(|e| {
+                                let p = e.midpoint;
+                                (near(p.x, 0.0) && near(p.z, 5.0))
+                                    || (near(p.y, 5.0) && near(p.z, 5.0))
+                                    || (near(p.x, 0.0) && near(p.y, 5.0) && p.z > 5.0)
+                            })
+                            .map(|e| e.id);
+                        let edges = picked(&part, ids);
+                        assert_eq!(edges.len(), 3, "{name}");
+                        edges
+                    }
+                    Case::FourChamfer => {
+                        let ids = before
+                            .edges
+                            .iter()
+                            .filter(|e| {
+                                e.midpoint.z > 1.0
+                                    && e.faces.len() == 2
+                                    && part.feature_of(e.faces[0]) != part.feature_of(e.faces[1])
+                            })
+                            .map(|e| e.id);
+                        let edges = picked(&part, ids);
+                        assert_eq!(edges.len(), 4, "{name}");
+                        edges
+                    }
+                    _ => {
+                        let lo = before.bbox.min;
+                        let z = before.bbox.max.z;
+                        let upright = before
+                            .edges
+                            .iter()
+                            .find(|e| near(e.midpoint.x, lo.x) && near(e.midpoint.y, lo.y))
+                            .expect("the corner's upright edge");
+                        let edges = picked(&part, [upright.id]);
+                        edit(
+                            &mut part,
+                            name,
+                            Command::AddChamfer {
+                                params: ChamferParams { edges, distance: 2.0, other_distance: None },
+                            },
+                        );
+                        let top = part.topology();
+                        let ids = top
+                            .edges
+                            .iter()
+                            .filter(|e| near(e.midpoint.z, z) && (near(e.midpoint.x, lo.x) || near(e.midpoint.y, lo.y)))
+                            .map(|e| e.id);
+                        let edges = picked(&part, ids);
+                        assert_eq!(edges.len(), 2, "{name}");
+                        edges
+                    }
+                };
+                if matches!(case, Case::CrossingChamfers) {
                     edit(
                         &mut part,
                         name,
-                        Command::AddFillet {
-                            params: FilletParams { edges, radius: 1.0, style: FilletStyle::Circular },
-                        },
+                        Command::AddChamfer { params: ChamferParams { edges, distance: 1.5, other_distance: None } },
                     );
                 } else {
                     bevel(&mut part, edges);
                 }
-                assert!(part.topology().faces.len() > before.faces.len(), "{name}: no corner built");
+                assert!(part.topology().faces.len() > before.faces.len(), "{name}");
             }
-            Case::DeleteFace | Case::MoveFace | Case::OffsetFace => {
+            Case::DeleteFace | Case::MoveFace | Case::OffsetFace | Case::ReplaceFace => {
                 if matches!(case, Case::DeleteFace) {
                     let edges = picked(&part, [before.edges[0].id]);
                     bevel(&mut part, edges);
+                }
+                if matches!(case, Case::ReplaceFace) {
+                    for (index, x, depth) in [(2, -8, 6), (3, 8, 4)] {
+                        let sketch = part.tool(
+                            "sketch",
+                            json!({"plane":"top","offset":12,
+                            "shapes":[{"shape":"rectangle","center":[x,0,12],"width":5,"height":4}]}),
+                        );
+                        assert!(!sketch.is_error, "{name}: {}", sketch.content);
+                        let cut = part.tool(
+                            "cut",
+                            json!({"sketch":format!("Sketch{index}"),
+                            "through_all":false,"depth":depth,"flip":false}),
+                        );
+                        assert!(!cut.is_error, "{name}: {}", cut.content);
+                    }
                 }
                 let output = part.doc().model().export(soliddraft_exchange::Format::Step).unwrap();
                 let mut imported = Part::new("Imported phase 6 block");
@@ -618,6 +765,8 @@ fn phase6_edits_and_fillets_through_app_commands() {
                         f.normal.is_some_and(|n| {
                             if matches!(case, Case::DeleteFace) {
                                 [n.x, n.y, n.z].into_iter().filter(|n| n.abs() > 0.1).count() == 2
+                            } else if matches!(case, Case::ReplaceFace) {
+                                n.z > 0.99 && (f.centroid.z - 6.0).abs() < 0.05
                             } else {
                                 n.x > 0.99
                             }
@@ -628,6 +777,14 @@ fn phase6_edits_and_fillets_through_app_commands() {
                 let operation = match case {
                     Case::DeleteFace => DirectFaceOperation::Delete,
                     Case::MoveFace => DirectFaceOperation::Move { translation: Vec3::X, turn: None },
+                    Case::ReplaceFace => {
+                        let support = shape
+                            .faces
+                            .iter()
+                            .find(|f| (f.centroid.z - 8.0).abs() < 0.05 && f.normal.is_some_and(|n| n.z > 0.99))
+                            .expect("the other pocket floor");
+                        DirectFaceOperation::Replace { support: imported.doc().any_face_ref(support.id) }
+                    }
                     _ => DirectFaceOperation::Offset { distance: 1.0 },
                 };
                 edit(
@@ -641,6 +798,13 @@ fn phase6_edits_and_fillets_through_app_commands() {
                 let result = imported.topology();
                 if matches!(case, Case::DeleteFace) {
                     assert_eq!(result.faces.len() + 1, shape.faces.len(), "{name}");
+                } else if matches!(case, Case::ReplaceFace) {
+                    assert!(
+                        result.faces.iter().any(|f| f.centroid.x < -7.0
+                            && (f.centroid.z - 8.0).abs() < 0.05
+                            && f.normal.is_some_and(|n| n.z > 0.99)),
+                        "{name}: edited floor did not move"
+                    );
                 } else {
                     assert!(result.bbox.max.x > shape.bbox.max.x + 0.9, "{name}");
                 }
@@ -696,7 +860,7 @@ fn phase6_edits_and_fillets_through_app_commands() {
         let doc = part.doc();
         let body = doc.display_body().expect("the edited body displays");
         assert!(doc.kernel().validate(body).unwrap().manifold_solid, "{name}");
-        if matches!(case, Case::RoundCorner | Case::BevelCorner) {
+        if group == "P6" {
             assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Exact, "{name}");
         } else {
             assert!(matches!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Approximate { .. }), "{name}");

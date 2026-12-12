@@ -141,6 +141,33 @@ pub(super) fn expand(converted: &mut Converted, saved: &Value) -> KernelResult<(
     Ok(())
 }
 
+/// Subtract the exact tool's native pattern from the body before the original cut.
+pub(super) fn expand_cut_tool(converted: &mut Converted, saved: &Value) -> KernelResult<()> {
+    let pattern = id(saved["id"].as_str().ok_or_else(|| refusal("pattern.expansion"))?)?;
+    let base = id(saved["base"].as_str().ok_or_else(|| refusal("pattern.expansion"))?)?;
+    let tool = id(saved["tool"].as_str().ok_or_else(|| refusal("pattern.expansion"))?)?;
+    let layout: PatternLayout =
+        serde_json::from_value(saved["layout"].clone()).map_err(|_| refusal("pattern.expansion"))?;
+    let tools = id(&format!("{pattern}_tools"))?;
+    let index = converted
+        .recipe
+        .steps
+        .iter()
+        .position(|step| step.id == pattern)
+        .ok_or_else(|| refusal("pattern.expansion"))?;
+    converted.recipe.steps[index].op =
+        Operation::Boolean { kind: catallax_recipe::BooleanKind::Subtract, target: base, tool: tools.clone() };
+    converted.recipe.steps.insert(
+        index,
+        Step {
+            id: tools.clone(),
+            op: Operation::Pattern { body: tool, layout: crate::native::pattern_layout(&layout)? },
+        },
+    );
+    converted.steps.insert(tools.as_str().into(), tools);
+    converted.recipe.check().map_err(|_| refusal("pattern.expansion"))
+}
+
 /// The source operation and instance encoded by an expanded step's saved identity.
 pub(super) fn instance(step: &str) -> Option<(u32, &str)> {
     let (_, copy) = step.split_once("_copy")?;

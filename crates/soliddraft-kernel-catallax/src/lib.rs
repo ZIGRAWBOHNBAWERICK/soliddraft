@@ -2132,7 +2132,16 @@ impl Kernel for CatallaxKernel {
                 }
                 FilletStyle::CurvatureContinuousCorner | FilletStyle::CurvatureContinuousSetback => unreachable!(),
             };
-            self.native(state, tag, OpKind::Fillet, body, &[body], operation, None, edges)
+            match self.native(state, tag, OpKind::Fillet, body, &[body], operation, None, edges) {
+                Err(KernelError::Failed { message, .. })
+                    if !style.is_circular()
+                        && (message.contains("numerical continuation refused features.numerical-embedding")
+                            || message.contains("numerical continuation refused fillet.unsupported-end")) =>
+                {
+                    Err(gap("This fillet style on the selected edges"))
+                }
+                result => result,
+            }
         })
     }
 

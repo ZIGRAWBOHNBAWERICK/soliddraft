@@ -396,11 +396,9 @@ impl CatallaxKernel {
                     Edit::ReplaceFace { face: key, surface: Box::new(support.surface.clone()) }
                 }
             };
-            let edited = direct.apply(edit, Default::default(), Default::default(), &mut dec).map_err(|_| {
-                KernelError::InvalidInput(
-                    "These faces could not be edited and healed together. Try another face or a smaller change.".into(),
-                )
-            })?;
+            let edited = direct
+                .apply(edit, Default::default(), Default::default(), &mut dec)
+                .map_err(|error| KernelError::Failed { op: OpKind::DirectFace, code: 0, message: error.to_string() })?;
             Ok::<_, KernelError>((edited, previous))
         });
         if work.exhausted_here() {

@@ -2,6 +2,13 @@
 
 Kernel evidence is from the shared Phase 6 [Catallax pin](https://github.com/BohnBawerick/catallax/tree/e7cfc6d584eae2aac854a0177edc447393c3eafd).
 
+The app tests use the owner pocket from `fillet_acceptance.rs`, the P6
+corner geometry from Catallax's agreed cases, and the P13
+[`box_with_boss`](https://github.com/BohnBawerick/catallax/blob/e7cfc6d584eae2aac854a0177edc447393c3eafd/crates/catallax-import/tests/direct.rs)
+STEP fixture. They exercise app commands and check the resulting bodies. The
+kernel evidence covers raw OpenCASCADE admission; an app STEP write alone
+does not prove that admission.
+
 | Item | Done when | At the pin | Existing app | Gap at audit |
 | --- | --- | --- | --- | --- |
 | P3: edits after a fitted fillet | The rounded pocket takes a boss, cut, patterned cut, second fillet and chamfer. The results are numerical within tolerance, keep face names and write checked STEP that imports without healing. | [Tolerant Booleans](https://github.com/BohnBawerick/catallax/pull/802) and [tolerant edge edits](https://github.com/BohnBawerick/catallax/pull/804) cover these operations. | The commands, fitted-fillet display and numerical STEP export exist. Holes already replay on fitted bodies. | The adapter refuses numerical participants before dispatch, and its blend picks only resolve on exact bodies. |

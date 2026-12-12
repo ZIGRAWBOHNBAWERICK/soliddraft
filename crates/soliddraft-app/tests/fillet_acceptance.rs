@@ -503,6 +503,14 @@ fn phase6_cases(group: &str) {
         );
     }
 
+    fn imported_step(bytes: Vec<u8>) -> Part {
+        let mut imported = Part::new("Imported Phase 6 solid");
+        let preview = soliddraft_app::import::Preview::from_bytes(imported.doc(), "part.step", bytes).unwrap();
+        soliddraft_app::import::commit(&mut imported.state.doc, &preview, &Default::default()).unwrap();
+        imported
+    }
+
+    let mut fitted_seed = None;
     for (name, case) in [
         ("P3 boss across the rolled rim", Case::Boss),
         ("P3 cut across the rolled rim", Case::Cut),
@@ -514,7 +522,7 @@ fn phase6_cases(group: &str) {
         ("P6 mixed-convexity chamfer triple", Case::MixedChamfer),
         ("P6 four-chamfer facet", Case::FourChamfer),
         ("P6 crossing chamfer ends", Case::CrossingChamfers),
-        ("P13 delete an imported bevel", Case::DeleteFace),
+        ("P13 delete the imported boss corner facet", Case::DeleteFace),
         ("P13 move an imported wall", Case::MoveFace),
         ("P13 offset an imported wall", Case::OffsetFace),
         ("P13 replace a pocket floor with another floor's support", Case::ReplaceFace),
@@ -526,23 +534,18 @@ fn phase6_cases(group: &str) {
         if !name.starts_with(group) {
             continue;
         }
-        let (mut part, rim) = match case {
-            Case::Boss
-            | Case::Cut
-            | Case::LinearCut
-            | Case::CircularCut
-            | Case::SecondRound
-            | Case::SecondBevel
-            | Case::Variable => {
-                let (mut part, rim) = owner_part();
-                if !matches!(case, Case::Variable) {
+        let mut part = match case {
+            Case::Boss | Case::Cut | Case::LinearCut | Case::CircularCut | Case::SecondRound | Case::SecondBevel => {
+                fitted_seed.take().unwrap_or_else(|| {
+                    let (mut part, rim) = owner_part();
                     let answer = part.tool("fillet", json!({"edges": rim, "radius": 1.0}));
                     assert!(!answer.is_error, "{name}: {}", answer.content);
-                }
-                (part, rim)
+                    part
+                })
             }
-            Case::MixedChamfer | Case::FourChamfer => (Part::new(name), vec![]),
-            _ => (block(), vec![]),
+            Case::DeleteFace => imported_step(include_bytes!("fixtures/p13-boss-face-edits.step").to_vec()),
+            Case::MixedChamfer | Case::FourChamfer | Case::Variable => Part::new(name),
+            _ => block(),
         };
         if matches!(case, Case::MixedChamfer) {
             // Catallax's mixed-triple-mitre: a wall on one edge of a wider plate.
@@ -580,7 +583,17 @@ fn phase6_cases(group: &str) {
             };
             part.state.doc.combine(a, b, soliddraft_kernel_api::BooleanOp::Intersect).unwrap();
         }
+        if matches!(case, Case::Variable) {
+            // The pinned P20 variable-radius witness: a 10 mm quarter cylinder.
+            part.build("sketch_geometry", r#"{"plane":"top","operations":[
+                {"tool":"add","construction":false,"kind":{"type":"line","a":{"u":0,"v":0},"b":{"u":10,"v":0}}},
+                {"tool":"add","construction":false,"kind":{"type":"arc","center":{"u":0,"v":0},"start":{"u":10,"v":0},"end":{"u":0,"v":10}}},
+                {"tool":"add","construction":false,"kind":{"type":"line","a":{"u":0,"v":10},"b":{"u":0,"v":0}}}
+            ]}"#);
+            part.build("extrude", r#"{"sketch":"Sketch1","depth":10,"flip":false}"#);
+        }
         let before = part.topology();
+        let before_features = part.doc().features.len();
         let names: BTreeSet<_> = part
             .doc()
             .faces
@@ -670,8 +683,8 @@ fn phase6_cases(group: &str) {
                             .iter()
                             .filter(|e| {
                                 let p = e.midpoint;
-                                (near(p.x, 0.0) && near(p.z, 5.0))
-                                    || (near(p.y, 5.0) && near(p.z, 5.0))
+                                (near(p.x, 0.0) && near(p.z, 5.0) && p.y > 5.0)
+                                    || (near(p.y, 5.0) && near(p.z, 5.0) && p.x > 0.0 && p.x < 20.0)
                                     || (near(p.x, 0.0) && near(p.y, 5.0) && p.z > 5.0)
                             })
                             .map(|e| e.id);
@@ -732,10 +745,6 @@ fn phase6_cases(group: &str) {
                 assert!(part.topology().faces.len() > before.faces.len(), "{name}");
             }
             Case::DeleteFace | Case::MoveFace | Case::OffsetFace | Case::ReplaceFace => {
-                if matches!(case, Case::DeleteFace) {
-                    let edges = picked(&part, [before.edges[0].id]);
-                    bevel(&mut part, edges);
-                }
                 if matches!(case, Case::ReplaceFace) {
                     for (index, x, depth) in [(2, -8, 6), (3, 8, 4)] {
                         let sketch = part.tool(
@@ -752,11 +761,12 @@ fn phase6_cases(group: &str) {
                         assert!(!cut.is_error, "{name}: {}", cut.content);
                     }
                 }
-                let output = part.doc().model().export(soliddraft_exchange::Format::Step).unwrap();
-                let mut imported = Part::new("Imported phase 6 block");
-                let preview =
-                    soliddraft_app::import::Preview::from_bytes(imported.doc(), "block.step", output.bytes).unwrap();
-                soliddraft_app::import::commit(&mut imported.state.doc, &preview, &Default::default()).unwrap();
+                let mut imported = if matches!(case, Case::DeleteFace) {
+                    part
+                } else {
+                    let output = part.doc().model().export(soliddraft_exchange::Format::Step).unwrap();
+                    imported_step(output.bytes)
+                };
                 let shape = imported.topology();
                 let face = shape
                     .faces
@@ -764,7 +774,7 @@ fn phase6_cases(group: &str) {
                     .find(|f| {
                         f.normal.is_some_and(|n| {
                             if matches!(case, Case::DeleteFace) {
-                                [n.x, n.y, n.z].into_iter().filter(|n| n.abs() > 0.1).count() == 2
+                                n.x < -0.1 && n.y < -0.1 && n.z > 0.1
                             } else if matches!(case, Case::ReplaceFace) {
                                 n.z > 0.99 && (f.centroid.z - 6.0).abs() < 0.05
                             } else {
@@ -798,6 +808,10 @@ fn phase6_cases(group: &str) {
                 let result = imported.topology();
                 if matches!(case, Case::DeleteFace) {
                     assert_eq!(result.faces.len() + 1, shape.faces.len(), "{name}");
+                    assert!(
+                        result.vertices.iter().any(|v| v.position.distance(Vec3::new(10.0, 10.0, 16.0)) < 0.02),
+                        "{name}: the neighbouring planes did not meet at the restored corner"
+                    );
                 } else if matches!(case, Case::ReplaceFace) {
                     assert!(
                         result.faces.iter().any(|f| f.centroid.x < -7.0
@@ -816,9 +830,9 @@ fn phase6_cases(group: &str) {
                         let edge = before
                             .edges
                             .iter()
-                            .find(|edge| edge.curve != CurveKind::Line && rim.contains(&part.edge_name(edge.id)))
-                            .expect("curved open rim edge");
-                        (picked(&part, [edge.id]), 0.5, FilletStyle::Variable { end_radius: 1.0, reverse: false })
+                            .find(|edge| edge.curve == CurveKind::Circle && edge.midpoint.z > 9.9)
+                            .expect("the top arc of the quarter cylinder");
+                        (picked(&part, [edge.id]), 1.0, FilletStyle::Variable { end_radius: 2.0, reverse: true })
                     }
                     Case::G2Ring => {
                         part.build(
@@ -869,6 +883,12 @@ fn phase6_cases(group: &str) {
             assert!(doc.faces.iter().any(|face| face.label == old), "{name}: lost {old}");
         }
         assert!(doc.model().export(soliddraft_exchange::Format::Step).is_ok(), "{name}: no STEP export");
+        if group == "P3" {
+            while part.doc().features.len() > before_features {
+                part.state.doc.undo().unwrap();
+            }
+            fitted_seed = Some(part);
+        }
     }
 }
 

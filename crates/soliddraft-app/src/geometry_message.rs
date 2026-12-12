@@ -141,6 +141,8 @@ fn plain_message(message: &str) -> &str {
     } else if message.trim_end().ends_with("is coming soon.") {
         // Unfinished work says only Coming soon, not which part of it is unfinished.
         "Coming soon"
+    } else if message.contains("direct_face failed") {
+        "These faces could not be edited and healed together. Try another face or a smaller change."
     } else if message.contains("fillet.unsupported-end") {
         "Fillets ending here are not supported yet."
     } else if message.contains("fillet.unsupported-corner") {

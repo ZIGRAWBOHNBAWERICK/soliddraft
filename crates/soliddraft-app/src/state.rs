@@ -369,6 +369,7 @@ pub enum EditorParams {
     Draft(Box<DraftParams>),
     DirectFace(soliddraft_model::DirectFaceFeature),
     Shell(soliddraft_model::ShellFeature),
+    Shape(soliddraft_kernel_api::ShapeEdit),
     Offset(soliddraft_model::OffsetFeature),
     Thicken(soliddraft_model::ThickenFeature),
     Lattice(soliddraft_model::LatticeFeature),
@@ -454,6 +455,7 @@ impl FeatureEditor {
             EditorParams::Draft(_) => format!("{edit}Draft"),
             EditorParams::DirectFace(d) => format!("{edit}{}", d.edit.name()),
             EditorParams::Shell(_) => format!("{edit}Shell"),
+            EditorParams::Shape(shape) => format!("{edit}{}", shape.label()),
             EditorParams::Offset(_) => format!("{edit}Offset"),
             EditorParams::Thicken(_) => format!("{edit}Thicken"),
             EditorParams::Lattice(_) => format!("{edit}Lattice"),
@@ -556,6 +558,7 @@ impl FeatureEditor {
                 EditorParams::Fillet(f) => doc.preview_rounding(&f.blend(), false, before),
                 EditorParams::Chamfer(c) => doc.preview_rounding(&c.blend(), true, before),
                 EditorParams::Shell(s) => doc.preview_shell(s, before),
+                EditorParams::Shape(edit) => built(FeatureKind::Shape(*edit)),
                 EditorParams::Offset(s) => doc.preview_offset(s, before),
                 EditorParams::Thicken(s) => doc.preview_thicken(s, before),
                 // These preview as built, in a fork of the part.

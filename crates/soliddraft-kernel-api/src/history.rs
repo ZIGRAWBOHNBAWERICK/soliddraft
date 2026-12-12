@@ -33,6 +33,16 @@ pub enum OpKind {
     Sweep,
     /// `loft`.
     Loft,
+    /// Keep one side of a plane.
+    Split,
+    /// Divide the target's faces without changing its material.
+    Imprint,
+    /// Extend a spline surface.
+    ExtendSurface,
+    /// Bend around an axis.
+    Bend,
+    /// Twist along an axis.
+    Twist,
     /// `boolean` with [`BooleanOp::Union`](crate::BooleanOp::Union).
     Union,
     /// `boolean` with [`BooleanOp::Subtract`](crate::BooleanOp::Subtract).
@@ -84,6 +94,11 @@ impl OpKind {
             OpKind::Revolve => "revolve",
             OpKind::Sweep => "sweep",
             OpKind::Loft => "loft",
+            OpKind::Split => "split",
+            OpKind::Imprint => "imprint",
+            OpKind::ExtendSurface => "extend_surface",
+            OpKind::Bend => "bend",
+            OpKind::Twist => "twist",
             OpKind::Union => "union",
             OpKind::Subtract => "subtract",
             OpKind::Intersect => "intersect",

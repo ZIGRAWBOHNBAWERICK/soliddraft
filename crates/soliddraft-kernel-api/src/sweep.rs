@@ -15,6 +15,8 @@ pub enum SweepOrientation {
     Fixed,
     /// The profile turns with the path, including at sharp joins.
     FollowPath,
+    /// Turn about the helix axis as the section rises.
+    Screw,
 }
 
 /// How far an arc turns, counterclockwise about its axis.
@@ -45,6 +47,19 @@ impl ArcTurn {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PathSegment {
+    /// A screw motion in model coordinates.
+    Helix {
+        /// Stable segment name.
+        id: String,
+        /// Point on the axis in the start plane.
+        centre: [f64; 3],
+        /// Positive rotation axis.
+        axis: [f64; 3],
+        /// Total signed rotation in degrees.
+        angle: f64,
+        /// Total travel along the axis, in mm.
+        rise: f64,
+    },
     /// A straight line to `to`.
     Line {
         /// Stable saved identity. The faces this piece makes keep it across edits.
@@ -88,7 +103,10 @@ impl PathSegment {
     /// The stable saved identity.
     pub fn id(&self) -> &str {
         match self {
-            PathSegment::Line { id, .. } | PathSegment::Arc { id, .. } | PathSegment::Spline { id, .. } => id,
+            PathSegment::Helix { id, .. }
+            | PathSegment::Line { id, .. }
+            | PathSegment::Arc { id, .. }
+            | PathSegment::Spline { id, .. } => id,
         }
     }
 
@@ -96,7 +114,7 @@ impl PathSegment {
     pub fn corner_axis(&self) -> Option<[f64; 3]> {
         match self {
             PathSegment::Line { corner_axis, .. } | PathSegment::Arc { corner_axis, .. } => *corner_axis,
-            PathSegment::Spline { .. } => None,
+            PathSegment::Spline { .. } | PathSegment::Helix { .. } => None,
         }
     }
 
@@ -104,7 +122,7 @@ impl PathSegment {
     pub fn set_corner_axis(&mut self, axis: Option<[f64; 3]>) {
         match self {
             PathSegment::Line { corner_axis, .. } | PathSegment::Arc { corner_axis, .. } => *corner_axis = axis,
-            PathSegment::Spline { .. } => {}
+            PathSegment::Spline { .. } | PathSegment::Helix { .. } => {}
         }
     }
 }
@@ -194,6 +212,23 @@ impl Sweep {
             .iter()
             .map(|segment| {
                 let span = match segment {
+                    PathSegment::Helix { centre, axis, angle, rise, .. } => {
+                        let norm = length(*axis);
+                        let unit = if norm > 0.0 { scale(*axis, norm.recip()) } else { [0.0; 3] };
+                        let start = sub(previous, *centre);
+                        let radial = sub(start, scale(unit, dot(start, unit)));
+                        let radians = angle.to_radians();
+                        let (sin, cos) = radians.sin_cos();
+                        let rotated = add(scale(radial, cos), scale(cross(unit, radial), sin));
+                        let travel = scale(unit, *rise);
+                        let tangent = |r| add(scale(cross(unit, r), radians), travel);
+                        Span {
+                            end: add(add(previous, sub(rotated, radial)), travel),
+                            incoming: tangent(radial),
+                            outgoing: tangent(rotated),
+                            length: (length(radial) * radians).hypot(*rise),
+                        }
+                    }
                     PathSegment::Line { to, .. } => {
                         let delta = sub(*to, previous);
                         Span { end: *to, incoming: delta, outgoing: delta, length: length(delta) }

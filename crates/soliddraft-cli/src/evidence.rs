@@ -382,6 +382,7 @@ fn references(doc: &soliddraft_model::Document) -> Value {
                 .collect(),
             FeatureKind::Combine { .. }
             | FeatureKind::Offset(_)
+            | FeatureKind::Shape(_)
             | FeatureKind::Pattern(_)
             | FeatureKind::Revolve(_)
             | FeatureKind::Sweep(_)

@@ -50,6 +50,7 @@ impl SolidDraftApp {
                     FeatureKind::ReferencePlane(p) => EditorParams::ReferencePlane(p.clone()),
                     FeatureKind::Mirror(m) => EditorParams::Mirror(m.clone()),
                     FeatureKind::Shell(s) => EditorParams::Shell(s.clone()),
+                    FeatureKind::Shape(edit) => EditorParams::Shape(*edit),
                     FeatureKind::Offset(s) => EditorParams::Offset(s.clone()),
                     FeatureKind::Thicken(s) => EditorParams::Thicken(s.clone()),
                     FeatureKind::Draft(d) => EditorParams::Draft(Box::new(DraftParams::of(d))),
@@ -196,6 +197,10 @@ impl SolidDraftApp {
                     (target, EditorParams::Gyroid(g)) => match target {
                         Some(id) => Command::EditFeature { id, kind: FeatureKind::Gyroid(g) },
                         None => Command::AddFeature(FeatureKind::Gyroid(g)),
+                    },
+                    (target, EditorParams::Shape(edit)) => match target {
+                        Some(id) => Command::EditFeature { id, kind: FeatureKind::Shape(edit) },
+                        None => Command::AddFeature(FeatureKind::Shape(edit)),
                     },
                     (target, EditorParams::Offset(s)) => match target {
                         Some(id) => Command::EditFeature { id, kind: FeatureKind::Offset(s) },

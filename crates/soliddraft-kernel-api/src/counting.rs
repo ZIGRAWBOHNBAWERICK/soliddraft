@@ -218,6 +218,11 @@ impl Kernel for Counting {
         self.inner.create_body_from_profile(tag, profile)
     }
 
+    fn extrude_tapered(&self, tag: &OpTag, profile: BodyId, distance: f64, angle: f64) -> KernelResult<OpResult> {
+        self.op(tag);
+        self.inner.extrude_tapered(tag, profile, distance, angle)
+    }
+
     fn extrude(&self, tag: &OpTag, profile: BodyId, params: &Extrude) -> KernelResult<OpResult> {
         self.op(tag);
         self.inner.extrude(tag, profile, params)
@@ -242,6 +247,17 @@ impl Kernel for Counting {
     fn loft(&self, tag: &OpTag, profiles: &[BodyId], shape: crate::LoftShape) -> KernelResult<OpResult> {
         self.op(tag);
         self.inner.loft(tag, profiles, shape)
+    }
+
+    fn guided_loft(
+        &self,
+        tag: &OpTag,
+        profiles: &[BodyId],
+        shape: crate::LoftShape,
+        rails: &[crate::Sweep],
+    ) -> KernelResult<OpResult> {
+        self.op(tag);
+        self.inner.guided_loft(tag, profiles, shape, rails)
     }
 
     fn sweep(&self, tag: &OpTag, profile: BodyId, params: &crate::Sweep) -> KernelResult<OpResult> {
@@ -351,6 +367,11 @@ impl Kernel for Counting {
     fn hole(&self, tag: &OpTag, body: BodyId, params: &Hole) -> KernelResult<OpResult> {
         self.op(tag);
         self.inner.hole(tag, body, params)
+    }
+
+    fn edit_shape(&self, tag: &OpTag, body: BodyId, edit: crate::ShapeEdit<BodyId>) -> KernelResult<OpResult> {
+        self.op(tag);
+        self.inner.edit_shape(tag, body, edit)
     }
 
     fn offset(&self, tag: &OpTag, body: BodyId, distance: f64) -> KernelResult<OpResult> {

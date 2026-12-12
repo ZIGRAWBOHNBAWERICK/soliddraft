@@ -4,3 +4,10 @@ owner = "core"
 crate = "soliddraft-app"
 paths = ["crates/soliddraft-app/src/sweep_panel.rs"]
 module = ["sweep_panel"]
+
+[[areas]]
+name = "app.sweeps_shapes"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/tests/sweeps_shapes.rs"]
+module = []

@@ -79,7 +79,8 @@ fn sections<'a>(fields: &'a [Field<Key>], params: &crate::state::EditorParams) -
             }
         };
         let section = &mut out[index];
-        section.opens |= field.primary;
+        // The multi-row shape controls need the panel, not the compact form bar.
+        section.opens |= field.primary || field.id == Key::ShapeFields;
         if field.id != Key::SectionOff {
             section.fields.push(field);
         }

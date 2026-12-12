@@ -125,6 +125,10 @@ pub fn keep_valid(path: &mut Sweep) {
 
 /// Profile directions supported by the saved path.
 pub fn orientation(ui: &mut egui::Ui, path: &mut Sweep) {
+    if path.orientation == SweepOrientation::Screw {
+        ui.label("Rotate about the helix axis");
+        return;
+    }
     let spline = path.segments.iter().any(|s| matches!(s, PathSegment::Spline { .. }));
     let arcs = path.segments.iter().any(|s| matches!(s, PathSegment::Arc { .. }));
     if arcs {
@@ -144,11 +148,15 @@ pub fn page(
     ui: &mut egui::Ui,
     path: &mut Sweep,
     radius: f64,
+    guide: bool,
     coord: impl Fn(&mut egui::Ui, &str, &str, &mut f64) + Copy,
 ) {
     let spline = path.segments.iter().any(|s| matches!(s, PathSegment::Spline { .. }));
-    theme::section_label(ui, "Profile orientation");
-    orientation(ui, path);
+    let helix = path.orientation == SweepOrientation::Screw;
+    if !guide {
+        theme::section_label(ui, "Profile orientation");
+        orientation(ui, path);
+    }
     coords(ui, "sweep start", "Path start", &mut path.start, coord);
     let mut removed = None;
     let many = path.segments.len() > 1;
@@ -162,6 +170,7 @@ pub fn page(
                 PathSegment::Line { .. } => "line",
                 PathSegment::Arc { .. } => "arc",
                 PathSegment::Spline { .. } => "spline",
+                PathSegment::Helix { .. } => "helix",
             };
             ui.label(egui::RichText::new(format!("Segment {}: {kind}", index + 1)).size(12.0));
             if many && ui.small_button(format!("Remove segment {}", index + 1)).clicked() {
@@ -170,6 +179,13 @@ pub fn page(
         });
         match segment {
             PathSegment::Line { to, .. } => coords(ui, &field(index, "end"), "End", to, coord),
+            PathSegment::Helix { centre, axis, angle, rise, .. } => {
+                coords(ui, "helix centre", "Axis point", centre, coord);
+                coords(ui, "helix axis", "Axis direction", axis, coord);
+                theme::section_label(ui, "Total rotation and rise");
+                coord(ui, "helix angle", "Degrees", angle);
+                coord(ui, "helix rise", "Rise (mm)", rise);
+            }
             PathSegment::Spline { control_points, weights, .. } => {
                 if let Some(first) = control_points.first_mut() {
                     *first = path.start;
@@ -211,22 +227,59 @@ pub fn page(
     }
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
-        if ui.add_enabled(!spline, egui::Button::new("Add line")).clicked() {
+        if !guide && ui.add_enabled(!spline && !helix, egui::Button::new("Add line")).clicked() {
             add_line(path);
         }
-        if ui.add_enabled(!spline, egui::Button::new("Add arc")).clicked() {
+        if !guide && ui.add_enabled(!spline && !helix, egui::Button::new("Add arc")).clicked() {
+            add_arc(path, radius);
+        }
+        if guide && ui.button("Use arc").clicked() {
+            path.segments.clear();
             add_arc(path, radius);
         }
         if !spline && ui.button("Use spline path").clicked() {
             use_spline(path);
         }
-        if spline && ui.button("Use line path").clicked() {
+        if (guide || spline || helix) && ui.button("Use line path").clicked() {
             let id = path.segments[0].id().to_owned();
             *path = Sweep::line(path.start, path.end(), id);
         }
-        ui.add_enabled(false, egui::Button::new("Helix · Coming soon"));
+        if !guide && !helix && ui.button("Use helix").clicked() {
+            let [x, y, z] = path.start;
+            path.segments = vec![PathSegment::Helix {
+                id: path.segments[0].id().to_owned(),
+                centre: [x - radius, y, z],
+                axis: [0.0, 0.0, 1.0],
+                angle: 360.0,
+                rise: STEP_MM,
+            }];
+            path.orientation = SweepOrientation::Screw;
+        }
     });
     keep_valid(path);
+}
+
+pub(crate) fn rails(
+    ui: &mut egui::Ui,
+    rails: &mut Vec<Sweep>,
+    radius: f64,
+    coord: impl Fn(&mut egui::Ui, &str, &str, &mut f64) + Copy,
+) {
+    let mut remove = None;
+    for (index, rail) in rails.iter_mut().enumerate() {
+        ui.push_id(("loft rail", index), |ui| {
+            if ui.small_button(format!("Remove guide {}", index + 1)).clicked() {
+                remove = Some(index);
+            }
+            page(ui, rail, radius, true, coord);
+        });
+    }
+    if let Some(index) = remove {
+        rails.remove(index);
+    }
+    if rails.len() < 2 && ui.button("Add guide rail").clicked() {
+        rails.push(Sweep::line([0.0; 3], [0.0, 0.0, STEP_MM], "guide"));
+    }
 }
 
 #[cfg(test)]

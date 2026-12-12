@@ -149,7 +149,7 @@ fn sweep_ribbon_opens_property_page_commits_and_edits() {
 }
 
 #[test]
-fn refused_paths_and_curved_profiles_leave_the_document_unchanged() {
+fn refused_paths_leave_the_document_unchanged_and_circles_sweep() {
     let mut doc = profile();
     call(&mut doc, "sweep", json!({"sketch":"Sketch1","start":[0,0,0],"end":[2,1,3]}));
     let before = doc.features[1].kind.clone();
@@ -183,9 +183,8 @@ fn refused_paths_and_curved_profiles_leave_the_document_unchanged() {
                 json!({"sketch":"Sketch1","start":[0,0,0],"end":[2,1,3]}),
                 &Caller::Mcp { client: "sweep regression".into() },
             );
-    assert!(result.is_error);
-    assert!(result.content.contains("closed polygon profile with straight sides"), "{}", result.content);
-    assert_eq!(circle.features.len(), 1);
+    assert!(!result.is_error, "{}", result.content);
+    assert!(circle.model().body().is_some());
 }
 
 #[test]
@@ -377,7 +376,7 @@ fn property_page_builds_a_chain_and_offers_only_what_works() {
     assert!(harness.query_by_label("Spline · Coming soon").is_none());
     ribbon::open_options(&mut harness);
     assert!(harness.query_by_label("Use spline path").is_some());
-    assert!(harness.query_by_label("Helix · Coming soon").is_some());
+    assert!(harness.query_by_label("Use helix").is_some());
     assert!(harness.query_by_label("Keep direction").is_some());
     // The property page scrolls; bring the control into view as a user would.
     harness.get_by_label("Add arc").scroll_to_me();

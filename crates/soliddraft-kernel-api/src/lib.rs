@@ -75,6 +75,90 @@ pub use interrupt::{Interrupt, Registration, Stopper};
 pub use profile::{BezierControls, Loop, PROFILE_JOIN_TOLERANCE, Profile, ProfileError, Segment};
 pub use sweep::{ArcTurn, PathSegment, Sweep, SweepOrientation};
 
+/// Body edits use stable tool keys in a document and resolved handles at evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ShapeEdit<T = u32> {
+    /// Divide at a plane and keep one side.
+    Split {
+        /// Point on the plane, in mm.
+        point: [f64; 3],
+        /// Points toward the positive side.
+        normal: [f64; 3],
+        /// Keep the positive side instead of the negative side.
+        keep_above: bool,
+    },
+    /// Divide faces at their intersections with another body.
+    Imprint {
+        /// Separate tool body.
+        tool: T,
+    },
+    /// Extend the carrier of a single spline sheet.
+    ExtendSurface {
+        /// Extend in V instead of U.
+        along_v: bool,
+        /// New boundary parameter outside the current range.
+        target: f64,
+    },
+    /// Twist about a directed axis.
+    Twist {
+        /// Point on the axis, in mm.
+        point: [f64; 3],
+        /// Axis direction.
+        axis: [f64; 3],
+        /// Signed rotation in degrees over the reference length.
+        angle: f64,
+        /// Reference length in mm.
+        length: f64,
+    },
+    /// Bend toward the given direction.
+    Bend {
+        /// Point on the axis, in mm.
+        point: [f64; 3],
+        /// Axis direction.
+        axis: [f64; 3],
+        /// Direction perpendicular to the axis.
+        toward: [f64; 3],
+        /// Neutral radius in mm.
+        radius: f64,
+    },
+}
+
+impl<T> ShapeEdit<T> {
+    /// Operation recorded in the model history.
+    pub fn kind(&self) -> OpKind {
+        match self {
+            Self::Split { .. } => OpKind::Split,
+            Self::Imprint { .. } => OpKind::Imprint,
+            Self::ExtendSurface { .. } => OpKind::ExtendSurface,
+            Self::Bend { .. } => OpKind::Bend,
+            Self::Twist { .. } => OpKind::Twist,
+        }
+    }
+
+    /// Feature name shown in the history and editor.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Split { .. } => "Split",
+            Self::Imprint { .. } => "Imprint",
+            Self::ExtendSurface { .. } => "Extend surface",
+            Self::Bend { .. } => "Bend",
+            Self::Twist { .. } => "Twist",
+        }
+    }
+
+    /// Resolve an imprint's tool in the model state immediately before this step.
+    pub fn resolve(self, lookup: impl FnOnce(T) -> Option<BodyId>) -> Option<ShapeEdit<BodyId>> {
+        Some(match self {
+            Self::Split { point, normal, keep_above } => ShapeEdit::Split { point, normal, keep_above },
+            Self::Imprint { tool } => ShapeEdit::Imprint { tool: lookup(tool)? },
+            Self::ExtendSurface { along_v, target } => ShapeEdit::ExtendSurface { along_v, target },
+            Self::Twist { point, axis, angle, length } => ShapeEdit::Twist { point, axis, angle, length },
+            Self::Bend { point, axis, toward, radius } => ShapeEdit::Bend { point, axis, toward, radius },
+        })
+    }
+}
+
 use serde::{Deserialize, Serialize};
 
 /// Which boolean to run.
@@ -1141,6 +1225,12 @@ pub trait Kernel: Send + Sync {
     /// until a sweep and reports sheet queries as unsupported.
     fn create_body_from_profile(&self, tag: &OpTag, profile: &Profile) -> KernelResult<OpResult>;
 
+    /// Signed distance along the sketch normal, with sharp side intersections.
+    /// A positive angle in degrees narrows material away from the sketch.
+    fn extrude_tapered(&self, _tag: &OpTag, _profile: BodyId, _distance: f64, _angle: f64) -> KernelResult<OpResult> {
+        Err(KernelError::Unsupported("Coming soon".into()))
+    }
+
     /// Sweeps a profile body along a straight line into a solid.
     fn extrude(&self, tag: &OpTag, profile: BodyId, params: &Extrude) -> KernelResult<OpResult>;
 
@@ -1168,7 +1258,22 @@ pub trait Kernel: Send + Sync {
         Err(KernelError::Unsupported("Loft is coming soon.".into()))
     }
 
-    /// Sweeps a polygon profile along lines and arcs, or one fixed rational spline.
+    /// Builds a loft that follows guide paths between the sections.
+    fn guided_loft(
+        &self,
+        tag: &OpTag,
+        profiles: &[BodyId],
+        shape: LoftShape,
+        rails: &[Sweep],
+    ) -> KernelResult<OpResult> {
+        if rails.is_empty() {
+            self.loft(tag, profiles, shape)
+        } else {
+            Err(KernelError::Unsupported("Coming soon".into()))
+        }
+    }
+
+    /// Sweeps a closed profile along a path, including screw motion.
     fn sweep(&self, _tag: &OpTag, _profile: BodyId, _params: &Sweep) -> KernelResult<OpResult> {
         Err(KernelError::Unsupported("Sweep is coming soon.".into()))
     }
@@ -1252,6 +1357,11 @@ pub trait Kernel: Send + Sync {
     /// one. A refusal leaves `body` as it was.
     fn shell_all_faces(&self, _body: BodyId, _thickness: f64) -> KernelResult<()> {
         Err(KernelError::Unsupported("Opening every face is coming soon.".into()))
+    }
+
+    /// Edits the target, keeping any separate tool body available.
+    fn edit_shape(&self, _tag: &OpTag, _body: BodyId, _edit: ShapeEdit<BodyId>) -> KernelResult<OpResult> {
+        Err(KernelError::Unsupported("Coming soon".into()))
     }
 
     /// Offsets the body's boundary by a signed distance. Positive grows the body.

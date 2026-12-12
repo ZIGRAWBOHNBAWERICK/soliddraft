@@ -16,6 +16,11 @@ pub(super) fn before_configurations(id: &str, current: &Value, plain: fn(&Value)
         "edit_reference_plane",
         "sweep",
         "edit_sweep",
+        "split",
+        "imprint",
+        "extend_surface",
+        "bend",
+        "twist",
     ]);
     let mut found = BTreeSet::new();
     let lines = current.pointer_mut("/tool/input/properties/commands/items/anyOf").unwrap().as_array_mut().unwrap();

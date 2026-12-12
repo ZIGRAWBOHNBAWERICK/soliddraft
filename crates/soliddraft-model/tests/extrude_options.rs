@@ -555,7 +555,7 @@ fn starts_that_cannot_be_built_are_refused_by_name() {
     refused(&c, on_curve, "Up to next and Up to face cannot start on a curved face");
     let back = Document::from_bytes(&c.to_bytes().unwrap(), kernel()).unwrap();
     assert_eq!(back.part_json(), c.part_json(), "the refused start is saved as it was");
-    // An offset rectangle needs a torus section that cannot be built yet.
+    // This offset torus section still needs branch tracing.
     let mut r = doc();
     let ring = add(
         &mut r,
@@ -574,7 +574,7 @@ fn starts_that_cannot_be_built_are_refused_by_name() {
     );
     let on_torus =
         add(&mut r, extrude(s3, ExtrudeOp::Boss, blind(2.0), false, from_surface(PlaneRef::Face { face: torus })));
-    refused(&r, on_torus, "torus section");
+    refused(&r, on_torus, "Coming soon");
     close(volume(&r), before, "the refused start leaves the torus unchanged");
     // A parallel plane still starts it as before.
     let parallel = from_surface(PlaneRef::Datum { datum: DatumPlane::Top, offset: 31.0 });
@@ -810,14 +810,14 @@ fn spline_and_dome_faces_start_extrusions() {
                 s.rectangle(P2::new(5.0, 0.0), 6.0, 6.0).unwrap();
             }),
         );
-        let e = add(&mut d, extrude(s, ExtrudeOp::Boss, blind(5.0), false, from_surface(PlaneRef::Face { face })));
+        let boss = add(&mut d, extrude(s, ExtrudeOp::Boss, blind(5.0), false, from_surface(PlaneRef::Face { face })));
         if let Some(added_volume) = added_volume {
-            assert!(d.status(e).unwrap().is_ok(), "{what}: {:?}", d.status(e));
+            all_ok(&d);
             close(volume(&d), before + added_volume, what);
             reopened(&d);
         } else {
             let refused = |doc: &Document| {
-                assert!(matches!(doc.status(e), Some(FeatureStatus::Failed(_))), "{what}: {:?}", doc.status(e));
+                assert!(matches!(doc.status(boss), Some(FeatureStatus::Failed(message)) if message == "Coming soon"));
                 close(volume(doc), before, "the refused start leaves the cone unchanged");
             };
             refused(&d);

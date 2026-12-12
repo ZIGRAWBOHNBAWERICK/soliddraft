@@ -14,7 +14,7 @@ use soliddraft_kernel_api::*;
 use crate::{gap, native};
 
 const ENDPOINTS: &str = "Sweep needs two different finite endpoints";
-const REFUSAL: &str = "This sweep could not finish. Try a simpler polygon profile or path";
+const REFUSAL: &str = "This sweep could not finish. Try a simpler profile or path";
 /// The path motions this build cannot follow yet.
 const UNFINISHED: &str = "This sweep path";
 
@@ -95,6 +95,12 @@ pub(super) fn path_step(tag: &str, path: &Sweep) -> KernelResult<Value> {
     if path.segments.is_empty() {
         return Err(invalid("Sweep needs at least one path segment"));
     }
+    let screw = matches!(path.segments.as_slice(), [PathSegment::Helix { .. }]);
+    if screw != (path.orientation == SweepOrientation::Screw)
+        || (!screw && path.segments.iter().any(|s| matches!(s, PathSegment::Helix { .. })))
+    {
+        return Err(invalid("Use one helix for a screw sweep"));
+    }
     let start = point(path.start)?;
     let mut previous = start.clone();
     let mut names = BTreeSet::new();
@@ -107,6 +113,13 @@ pub(super) fn path_step(tag: &str, path: &Sweep) -> KernelResult<Value> {
             return Err(invalid("Sweep path segments need different names"));
         }
         let mut step = match segment {
+            PathSegment::Helix { id, centre, axis, angle, rise } => {
+                if !angle.is_finite() || *angle == 0.0 || !rise.is_finite() || *rise == 0.0 || *axis == [0.0; 3] {
+                    return Err(invalid("Choose a nonzero axis, rotation and rise for the helix"));
+                }
+                json!({"kind":"helix","id":id,"centre":numbers(*centre)?,"axis":numbers(*axis)?,
+                    "angle":native::number(*angle,"rotation")?,"rise":native::number(*rise,"rise")?})
+            }
             PathSegment::Line { id, to, .. } => {
                 let to = point(*to)?;
                 if to == previous {
@@ -178,6 +191,7 @@ pub(super) fn operation(tag: &str, profile: &Value, stored: &Value) -> KernelRes
     let orientation = match path.orientation {
         SweepOrientation::Fixed => "fixed",
         SweepOrientation::FollowPath => "rotation_minimising",
+        SweepOrientation::Screw => "screw",
     };
     serde_json::from_value(json!({
         "op":"sweep", "profile":profile, "path":format!("{tag}_path"), "orientation":orientation
@@ -186,6 +200,42 @@ pub(super) fn operation(tag: &str, profile: &Value, stored: &Value) -> KernelRes
 }
 
 /// What a person reads when a sweep does not build. `code` is Catallax's stable refusal.
+// Screw sweeps and rail lofts have a separate admission path. Keep the checked
+// numerical body and its origins, not the intermediate fitted display model.
+pub(super) fn build_fitted(
+    recipe: &catallax_recipe::Recipe,
+    dec: &mut catallax_numbers::Decider,
+) -> Result<catallax_app::EvaluatedApplicationOutcome, catallax_app::Error> {
+    use catallax_app::{Error, EvaluatedApplicationOutcome, NumericalApplicationBody, NumericalOptions};
+    use std::sync::Arc;
+    let candidate = catallax_features::general_sweep::prepare_recipe(recipe, NumericalOptions::default(), dec)
+        .map_err(Error::Build)?;
+    let (checked, ()) = candidate
+        .admit(
+            |model, id, options, dec| {
+                let (definition, trims) = catallax_features::numerical_embedding::definition_from_exact_model(
+                    &model,
+                    id,
+                    recipe.name.clone(),
+                    &options.tolerance_mm,
+                    dec,
+                )?;
+                let body =
+                    catallax_topology::numerical::build_with_native_trims(definition, trims, options.clone(), dec)?;
+                Ok((body, ()))
+            },
+            dec,
+        )
+        .map_err(|refusal| {
+            Error::Build(catallax_features::BuildError::Geometry { step: recipe.result.clone(), refusal })
+        })?;
+    Ok(EvaluatedApplicationOutcome::Numerical(Arc::new(NumericalApplicationBody::new(
+        checked.body,
+        Arc::new(checked.recipe),
+        checked.face_origins,
+    ))))
+}
+
 pub(super) fn refusal(code: &str) -> KernelError {
     match code {
         "features.unsupported-path" => gap(UNFINISHED),

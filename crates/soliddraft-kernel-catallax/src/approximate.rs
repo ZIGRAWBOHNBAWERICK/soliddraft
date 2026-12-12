@@ -3,8 +3,8 @@
 //! Numerical bodies have no exact model. Tolerant imports may retain a checked healed
 //! model, whose certificate does not cover the original source. Display, picking,
 //! measurements and mass properties use unproved samples and remain estimates.
-//! Numerical bodies currently reach the sampler through STEP. [`sample_through_step`]
-//! is the boundary to replace when direct sampling is available.
+//! Use native trims for fitted sweeps, deformations and sheets. A STEP round trip
+//! can lose their seam charts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -13,6 +13,7 @@ use catallax_app::{NumericalApplicationBody, NumericalBody};
 use catallax_mesh::{PreviewMesh, PreviewOptions};
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_shapes::CurveKind as CatCurve;
+use catallax_topology::numerical::surface::SplineSurfaceBody;
 use soliddraft_kernel_api::*;
 
 use crate::{RequestPolicy, convert};
@@ -20,6 +21,7 @@ use crate::{RequestPolicy, convert};
 mod imported;
 
 enum Geometry {
+    Sheet(Box<SplineSurfaceBody>),
     Numerical(Arc<NumericalApplicationBody>),
     Imported { opened: Arc<catallax_import::tolerant::opened::OpenedStep>, index: usize },
     Direct(Arc<catallax_import::direct::DirectSolid>),
@@ -147,8 +149,31 @@ impl Approximate {
         }
     }
 
+    pub(crate) fn from_sheet(sheet: SplineSurfaceBody, next: &mut u64) -> Self {
+        let definition = sheet.body().definition();
+        let mut id = || {
+            *next += 1;
+            *next
+        };
+        Self {
+            faces: entity_ids(definition.faces.iter().map(|f| &f.key), None, || FaceId::from_raw(id())),
+            edges: entity_ids(definition.edges.iter().map(|e| &e.key), None, || EdgeId::from_raw(id())),
+            vertices: entity_ids(definition.vertices.iter().map(|v| &v.key), None, || VertexId::from_raw(id())),
+            geometry: Geometry::Sheet(Box::new(sheet)),
+            face_origins: BTreeMap::new(),
+            samples: crate::MeshCache::new(),
+            topology: OnceLock::new(),
+            mass: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn sheet(&self) -> Option<&SplineSurfaceBody> {
+        if let Geometry::Sheet(sheet) = &self.geometry { Some(sheet) } else { None }
+    }
+
     pub(crate) fn body(&self) -> KernelResult<&NumericalBody> {
         match &self.geometry {
+            Geometry::Sheet(sheet) => Ok(sheet.body()),
             Geometry::Numerical(outcome) => Ok(outcome.body()),
             Geometry::Direct(solid) => match solid.body() {
                 catallax_import::tolerant::opened::BodyView::Numerical(body) => Ok(body),
@@ -165,6 +190,9 @@ impl Approximate {
         match &self.geometry {
             Geometry::Numerical(outcome) => {
                 BodyAccuracy::Approximate { tolerance_mm: decimal(&outcome.body().options().tolerance_mm) }
+            }
+            Geometry::Sheet(sheet) => {
+                BodyAccuracy::Approximate { tolerance_mm: decimal(&sheet.body().options().tolerance_mm) }
             }
             Geometry::Imported { .. } => BodyAccuracy::Tolerant,
             Geometry::Direct(_) => BodyAccuracy::Approximate {
@@ -303,6 +331,7 @@ impl Approximate {
 
     pub(crate) fn kind(&self) -> BodyKind {
         match &self.geometry {
+            Geometry::Sheet(_) => BodyKind::Sheet,
             Geometry::Imported { .. } | Geometry::Direct(_) => BodyKind::Solid,
             Geometry::Numerical(outcome) => match outcome.body().kind() {
                 catallax_topology::BodyKind::Surface => BodyKind::Sheet,
@@ -362,19 +391,32 @@ impl Approximate {
         HistoryRecord { seq, tag: tag.clone(), op, faces, edges, vertices, face_roles }
     }
 
-    /// The display sample for these controls. Catallax's STEP preview reads solids only,
-    /// so an approximate surface body has none yet.
+    /// Use the definition's face and edge keys for both sampling paths.
     pub(crate) fn sample(&self, options: &catallax_mesh::MeshOptions) -> KernelResult<Arc<Sample>> {
-        if self.kind() == BodyKind::Sheet {
-            return Err(crate::gap("Display of an approximate surface body"));
-        }
         self.samples.get(crate::display_key(options), || {
             on_request_allowance(RequestPolicy::Display, "approximate_display", |dec| match &self.geometry {
                 Geometry::Imported { opened, index } => {
                     imported::sample(opened, *index, &PreviewOptions::from(options), dec)
                 }
+                Geometry::Sheet(sheet) => {
+                    catallax_mesh::preview_numerical_body(sheet.body(), &PreviewOptions::from(options), dec)
+                }
                 Geometry::Numerical(outcome) => {
-                    sample_through_step(outcome.body(), &PreviewOptions::from(options), dec)
+                    let recipe = outcome.recipe();
+                    let preview = PreviewOptions::from(options);
+                    if self.kind() == BodyKind::Sheet
+                        || catallax_features::general_sweep::requires_numerical(recipe)
+                        || recipe.steps.iter().any(|step| {
+                            matches!(
+                                step.op,
+                                catallax_recipe::Operation::Bend { .. } | catallax_recipe::Operation::Twist { .. }
+                            )
+                        })
+                    {
+                        catallax_mesh::preview_numerical_body(outcome.body(), &preview, dec)
+                    } else {
+                        sample_through_step(outcome.body(), &preview, dec)
+                    }
                 }
                 Geometry::Direct(solid) => {
                     let catallax_import::tolerant::opened::BodyView::Numerical(body) = solid.body() else {
@@ -470,7 +512,7 @@ impl Approximate {
                 bbox: bounds(triangles.iter().flatten().copied(), chord),
                 edges,
                 normal,
-                origins: self.face_origins[&id].clone(),
+                origins: self.face_origins.get(&id).cloned().unwrap_or_default(),
             });
         }
         let polylines: BTreeMap<&str, Vec<Vec3>> = sample
@@ -1160,11 +1202,9 @@ mod tests {
         (definition, top, built.recipe().clone())
     }
 
-    /// An open numerical shell: a block's definition without its top face. Catallax's STEP
-    /// preview reads solids only, so its display says Coming soon rather than showing an
-    /// empty body that measures nothing.
+    /// A block without its top face displays as a sheet and encloses no volume.
     #[test]
-    fn an_open_numerical_sheet_says_its_display_is_coming() {
+    fn an_open_numerical_sheet_displays_without_a_volume() {
         let (mut definition, top, recipe) = block_definition();
         definition.faces.remove(top);
         let options = catallax_app::NumericalOptions::default();
@@ -1174,13 +1214,9 @@ mod tests {
         assert_eq!(approximate.kind(), BodyKind::Sheet);
         assert_eq!(approximate.accuracy(), BodyAccuracy::Approximate { tolerance_mm: "0.01".into() });
         let options = catallax_mesh::MeshOptions::default();
-        for refusal in [
-            approximate.mesh(&options).unwrap_err(),
-            approximate.edges(&options).unwrap_err(),
-            approximate.topology().unwrap_err(),
-        ] {
-            assert!(refusal.to_string().ends_with("is coming soon."), "{refusal}");
-        }
+        assert!(approximate.mesh(&options).unwrap().unproved);
+        assert_eq!(approximate.edges(&options).unwrap().len(), 12);
+        assert_eq!(approximate.topology().unwrap().faces.len(), 5);
         let mass = approximate.mass_properties().unwrap_err().to_string();
         assert!(mass.contains("surface body encloses no volume"), "{mass}");
     }

@@ -189,9 +189,6 @@ pub(super) fn drawing_solid(k: &CatallaxKernel, body: BodyId, query: &str) -> Ke
     Err(crate::query_error(query, Refusal::new("app.view-solid", "the body has no exact drawing solid")))
 }
 
-/// An undecided stroke is retained, never claimed to be hidden.
-const UNDECIDED_VISIBILITY: &str = "app.view-visibility";
-
 /// Catallax's hidden-line view, each stroke drawn as an exact or fitted curve. Tangent
 /// edges are left out unless `spec.smooth_edges`, seams unless `spec.seams`. A refusal
 /// reaches the caller as a refusal.
@@ -215,10 +212,7 @@ fn exact_view(solid: &Solid, spec: &ViewSpec) -> KernelResult<ViewCurves> {
         Ok(Answer::with_marks(drawn, marks))
     })?;
     let mut curves = Vec::with_capacity(drawn.value.len());
-    let mut undecided = false;
     for (source, seam, visibility, smooth, curve) in drawn.value {
-        let uncertain = visibility == Visibility::Uncertain;
-        undecided |= uncertain;
         let source = match source {
             StrokeSource::Edge(edge) if seam => CurveSource::Seam(face_id(solid, seam_face(model, edge)?)?),
             StrokeSource::Edge(edge) => CurveSource::Edge(edge_id(solid, edge)?),
@@ -227,16 +221,12 @@ fn exact_view(solid: &Solid, spec: &ViewSpec) -> KernelResult<ViewCurves> {
         curves.push(ViewCurve {
             curve: curve3(&curve.curve),
             source,
-            visible: visibility != Visibility::Hidden,
+            visible: visibility == Visibility::Visible,
             smooth,
-            approximate: curve.fit.is_some() || uncertain,
+            approximate: curve.fit.is_some() || visibility == Visibility::Uncertain,
         });
     }
-    let mut approximate = view_marks(&drawn.marks);
-    if undecided {
-        approximate.push(UNDECIDED_VISIBILITY.into());
-    }
-    Ok(ViewCurves { catallax: true, approximate, ..ViewCurves::new(curves, &frame) })
+    Ok(ViewCurves { catallax: true, approximate: view_marks(&drawn.marks), ..ViewCurves::new(curves, &frame) })
 }
 
 /// The outline of `body` seen from `direction`: Catallax's contour generators, each drawn
@@ -522,27 +512,19 @@ pub(super) fn exact_section(k: &CatallaxKernel, body: BodyId, spec: &SectionSpec
         }
         Ok(Answer::with_marks((curves, regions), marks))
     })?;
-    let mut whole = view_marks(&drawn.marks);
+    let whole = view_marks(&drawn.marks);
     let marked = !whole.is_empty();
     let (curves, regions) = drawn.value;
-    let mut undecided = false;
     let curves = curves
         .into_iter()
-        .map(|(source, visibility, smooth, fitted, curve)| {
-            let uncertain = visibility == Visibility::Uncertain;
-            undecided |= uncertain;
-            ViewCurve {
-                curve: curve3(&curve),
-                source,
-                visible: visibility != Visibility::Hidden,
-                smooth,
-                approximate: fitted || uncertain,
-            }
+        .map(|(source, visibility, smooth, fitted, curve)| ViewCurve {
+            curve: curve3(&curve),
+            source,
+            visible: visibility == Visibility::Visible,
+            smooth,
+            approximate: fitted || visibility == Visibility::Uncertain,
         })
         .collect();
-    if undecided {
-        whole.push(UNDECIDED_VISIBILITY.into());
-    }
     let regions = regions
         .into_iter()
         .filter_map(|loops| {

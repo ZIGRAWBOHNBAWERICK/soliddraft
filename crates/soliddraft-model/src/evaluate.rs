@@ -2428,17 +2428,15 @@ impl Document {
     fn build_direct_face(&self, f: &Feature, params: &DirectFaceFeature, current: Option<BodyId>) -> Built {
         let Some(body) = current else { return Built::failed(current, "Pick a face on an imported STEP body") };
         let Some(face) = &params.face else { return Built::failed(current, "Pick a face to edit") };
-        let resolve = |face, index| {
-            self.resolve_face(face, body).map_err(|r| {
-                Built::pass(
-                    FeatureStatus::RepairNeeded(vec![RepairNeeded { slot: ReferenceSlot::Face { index }, ..r }]),
-                    current,
-                )
-            })
+        let repair = |r, index| {
+            Built::pass(
+                FeatureStatus::RepairNeeded(vec![RepairNeeded { slot: ReferenceSlot::Face { index }, ..r }]),
+                current,
+            )
         };
-        let face = match resolve(face, 0) {
+        let face = match self.resolve_face(face, body) {
             Ok(face) => face,
-            Err(failed) => return failed,
+            Err(r) => return repair(r, 0),
         };
         let edit = match &params.edit {
             DirectFaceOperation::Delete => FaceEdit::Delete,
@@ -2450,9 +2448,9 @@ impl Document {
             DirectFaceOperation::Offset { distance } => FaceEdit::Offset { distance: *distance },
             DirectFaceOperation::Replace { support } => {
                 let Some(support) = support else { return Built::failed(current, "Pick the replacement face") };
-                let support = match resolve(support, 1) {
+                let support = match self.resolve_face(support, body) {
                     Ok(support) => support,
-                    Err(failed) => return failed,
+                    Err(r) => return repair(r, 1),
                 };
                 if face == support {
                     return Built::failed(current, "Pick a different face as the replacement");

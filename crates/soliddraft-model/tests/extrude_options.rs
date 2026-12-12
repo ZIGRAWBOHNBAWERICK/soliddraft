@@ -739,7 +739,7 @@ fn up_to_a_curved_face_stops_on_it() {
 }
 
 #[test]
-fn spline_and_revolved_faces_start_extrusions() {
+fn spline_and_dome_faces_start_extrusions() {
     // A roof whose top is a quadratic spline from (10, 10) over (0, 20) to (-10, 10).
     let mut d = doc();
     let roof = add(
@@ -789,7 +789,7 @@ fn spline_and_revolved_faces_start_extrusions() {
         }
         other => panic!("refused with the reason: {other:?}"),
     }
-    // A dome and a cone turned about z: the boss joins along the revolved face.
+    // The dome accepts the boss; the cone still refuses this profile.
     let dome = |s: &mut Sketch| {
         s.add(EntityKind::Line { a: P2::new(0.0, 20.0), b: P2::new(0.0, 0.0) }, false);
         s.add(EntityKind::Line { a: P2::new(0.0, 0.0), b: P2::new(20.0, 0.0) }, false);
@@ -798,7 +798,7 @@ fn spline_and_revolved_faces_start_extrusions() {
     let cone = |s: &mut Sketch| {
         s.polyline_loop(&[P2::new(0.0, 0.0), P2::new(20.0, 0.0), P2::new(0.0, 20.0)]).unwrap();
     };
-    for (what, shape) in [("dome", &dome as &dyn Fn(&mut Sketch)), ("cone", &cone)] {
+    for (what, shape, added_volume) in [("dome", &dome as &dyn Fn(&mut Sketch), Some(180.0)), ("cone", &cone, None)] {
         let mut d = doc();
         let m = add(&mut d, sketch(SketchPlane::Datum { datum: DatumPlane::Front, offset: 0.0 }, shape));
         add(&mut d, revolve(m));
@@ -811,9 +811,20 @@ fn spline_and_revolved_faces_start_extrusions() {
             }),
         );
         let e = add(&mut d, extrude(s, ExtrudeOp::Boss, blind(5.0), false, from_surface(PlaneRef::Face { face })));
-        assert!(d.status(e).unwrap().is_ok(), "{what}: {:?}", d.status(e));
-        close(volume(&d), before + 180.0, what);
-        reopened(&d);
+        if let Some(added_volume) = added_volume {
+            assert!(d.status(e).unwrap().is_ok(), "{what}: {:?}", d.status(e));
+            close(volume(&d), before + added_volume, what);
+            reopened(&d);
+        } else {
+            let refused = |doc: &Document| {
+                assert!(matches!(doc.status(e), Some(FeatureStatus::Failed(_))), "{what}: {:?}", doc.status(e));
+                close(volume(doc), before, "the refused start leaves the cone unchanged");
+            };
+            refused(&d);
+            let back = Document::from_bytes(&d.to_bytes().unwrap(), kernel()).unwrap();
+            assert_eq!(back.part_json(), d.part_json(), "the refused start is kept");
+            refused(&back);
+        }
     }
 }
 

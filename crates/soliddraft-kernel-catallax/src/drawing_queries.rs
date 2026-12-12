@@ -449,7 +449,7 @@ pub(super) fn exact_section(k: &CatallaxKernel, body: BodyId, spec: &SectionSpec
         None => direction(spec.view.direction)?,
     };
     let plane = SectionPlane { origin: RPoint3::new(x?, y?, z?), normal: towards_eye.clone() };
-    type Drawn = (CurveSource, bool, bool, bool, DrawingCurve);
+    type Drawn = (CurveSource, Visibility, bool, bool, DrawingCurve);
     type Region = Vec<Vec<(CurveSource, bool, Curve3)>>;
     let drawn = catallax("section_view", |dec| {
         // A refusal says which step it came from, for whoever reads the log.

@@ -175,22 +175,43 @@ impl FeatureKind {
 /// A face and its edit, saved by persistent face name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DirectFaceFeature {
+    /// The face to change; empty until picked in the editor.
     pub face: Option<FaceRef>,
+    /// How the selected face and its neighbours change.
     pub edit: DirectFaceOperation,
 }
 
+/// The saved options for a direct edit on an imported solid.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DirectFaceOperation {
+    /// Remove the face and extend its neighbouring faces.
     Delete,
+    /// Remove the connected cylindrical round.
     DeleteRound,
+    /// Close the cavity containing the selected wall.
     DeleteHole,
-    Move { translation: Vec3, turn: Option<soliddraft_kernel_api::FaceTurn> },
-    Offset { distance: f64 },
-    Replace { support: Option<FaceRef> },
+    /// Reconstruct the face after an optional turn and a translation.
+    Move {
+        /// Translation applied after the turn, in millimetres.
+        translation: Vec3,
+        /// Optional rotation.
+        turn: Option<soliddraft_kernel_api::FaceTurn>,
+    },
+    /// Slide the face along its outward normal.
+    Offset {
+        /// Signed displacement in millimetres.
+        distance: f64,
+    },
+    /// Rebuild against the surface of a second face on the body.
+    Replace {
+        /// The replacement face, by persistent name.
+        support: Option<FaceRef>,
+    },
 }
 
 impl DirectFaceOperation {
+    /// The command and feature name.
     pub fn name(&self) -> &'static str {
         match self {
             Self::Delete => "Delete Face",

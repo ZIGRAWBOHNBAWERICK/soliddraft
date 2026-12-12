@@ -62,6 +62,7 @@ impl Dimension {
             | FeatureKind::Pattern(_)
             | FeatureKind::Mirror(_)
             | FeatureKind::Draft(_)
+            | FeatureKind::DirectFace(_)
             | FeatureKind::Shell(_)
             | FeatureKind::Offset(_)
             | FeatureKind::Thicken(_)

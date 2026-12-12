@@ -104,19 +104,26 @@ impl BooleanOp {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FilletStyle {
+    /// A circular section of constant radius.
     #[default]
     Circular,
     /// Interpolate the two radii by arc length, starting at the lower X/Y/Z endpoint.
     Variable {
+        /// The radius at the other end, in millimetres.
         end_radius: f64,
+        /// Start at the higher endpoint instead.
         reverse: bool,
     },
+    /// A section that matches the support curvature at both rails.
     CurvatureContinuous,
+    /// Curvature-continuous corner patches.
     CurvatureContinuousCorner,
+    /// Curvature-continuous setback corners.
     CurvatureContinuousSetback,
 }
 
 impl FilletStyle {
+    /// Whether this is the legacy default profile.
     pub fn is_circular(&self) -> bool {
         matches!(self, Self::Circular)
     }
@@ -125,20 +132,40 @@ impl FilletStyle {
 /// A right-handed turn of an imported face about a model-space line.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FaceTurn {
+    /// A point on the axis, in millimetres.
     pub origin: Vec3,
+    /// The axis direction.
     pub axis: Vec3,
+    /// Signed angle in degrees.
     pub degrees: f64,
 }
 
 /// A direct edit to a picked face of an imported solid.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FaceEdit {
+    /// Remove the face and extend its neighbouring faces.
     Delete,
+    /// Remove the connected cylindrical round.
     DeleteRound,
+    /// Close the cavity containing the selected wall.
     DeleteHole,
-    Move { translation: Vec3, turn: Option<FaceTurn> },
-    Offset { distance: f64 },
-    Replace { support: FaceId },
+    /// Reconstruct the face after an optional turn and a translation.
+    Move {
+        /// Translation applied after the turn, in millimetres.
+        translation: Vec3,
+        /// Optional rotation.
+        turn: Option<FaceTurn>,
+    },
+    /// Slide the face along its outward normal.
+    Offset {
+        /// Signed displacement in millimetres.
+        distance: f64,
+    },
+    /// Rebuild against the support of a second face on the body.
+    Replace {
+        /// The face providing the replacement surface.
+        support: FaceId,
+    },
 }
 
 /// Parameters of a linear extrusion of a profile body.

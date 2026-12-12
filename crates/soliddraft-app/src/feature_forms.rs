@@ -780,12 +780,15 @@ fn noted_choice<T: Clone + PartialEq>(ui: &mut egui::Ui, label: &str, value: &mu
 
 fn direct_face_pick(ui: &mut egui::Ui, face: &mut Option<soliddraft_model::FaceRef>, prompt: &str) {
     if let Some(selected) = face {
-        ui.horizontal(|ui| {
-            ui.label(&selected.label);
-            if ui.small_button("Clear").clicked() {
-                *face = None;
-            }
-        });
+        let clear = ui
+            .horizontal(|ui| {
+                ui.label(&selected.label);
+                ui.small_button("Clear").clicked()
+            })
+            .inner;
+        if clear {
+            *face = None;
+        }
     } else {
         ui.label(prompt);
     }

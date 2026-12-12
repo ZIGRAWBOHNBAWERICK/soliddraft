@@ -62,12 +62,8 @@ fn outside_sweep_domain_has_plain_messages_and_preserves_profile() {
         .create_body_from_profile(&OpTag::new("circle"), &Profile::circle(Plane::XY, [0.0, 0.0].into(), 1.0))
         .unwrap()
         .body;
-    assert!(
-        k.sweep(&OpTag::new("bad"), circle, &path())
-            .unwrap_err()
-            .to_string()
-            .contains("closed polygon profile with straight sides")
-    );
+    let swept = k.sweep(&OpTag::new("circle_sweep"), circle, &path()).unwrap();
+    assert_eq!(k.validate(swept.body).unwrap().kind, BodyKind::Solid);
     assert!(k.sweep(&OpTag::new("valid"), polygon, &path()).is_ok());
 }
 

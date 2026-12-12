@@ -32,6 +32,7 @@ mod proof_clock;
 mod recognition;
 mod request;
 mod scan;
+mod shape;
 mod shell;
 mod step;
 mod sweep;
@@ -56,7 +57,7 @@ use request::RequestPolicy;
 pub use request::{APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, RequestWork, with_request_allowance};
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "8a5601a458361467ae34f5e7cccc90f8ff8f9959";
+pub const CATALLAX_REVISION: &str = "e7cfc6d584eae2aac854a0177edc447393c3eafd";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -821,16 +822,15 @@ impl CatallaxKernel {
         if let Some(field) = inputs.iter().chain(context).find(|body| state.fields.contains_key(body)) {
             return Err(terminal_field(*field));
         }
-        // An approximate body's recipe could replay here as an exact build, so neither an
-        // input nor a context body may be one. Profiles store no body and pass. A hole in a
-        // numerical build is the exception: Catallax drills it through its construction for
-        // bodies with tolerant entities, and a replay that comes back exact is refused below.
+        // Only operations that consume a numerical construction may continue it.
+        // A replay that comes back exact is refused below.
         let approximate_of = |body: &BodyId| state.bodies.get(body).and_then(|s| s.approximate.as_ref());
         if context.iter().any(|body| approximate_of(body).is_some())
-            || inputs.iter().any(|body| approximate_of(body).is_some_and(|a| op != OpKind::Hole || !a.numerical()))
+            || inputs.iter().any(|body| {
+                approximate_of(body)
+                    .is_some_and(|a| !matches!(op, OpKind::Hole | OpKind::Bend | OpKind::Twist) || !a.numerical())
+            })
         {
-            // A body built within a tolerance takes only a through hole after it, and an
-            // approximate import takes no feature yet.
             let built = inputs.iter().chain(context).filter_map(approximate_of).any(|a| a.numerical());
             return Err(if built { approximate::feature_after() } else { approximate::not_yet() });
         }
@@ -1154,6 +1154,14 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
             *step = json!({"id":tag,"op":"extrude","profile":first,"distance":1.0});
             continue;
         }
+        if step["op"] == "extrude_tapered" {
+            let tag = step["id"].as_str().expect("stored taper id").to_owned();
+            let native = serde_json::from_value(step["native"].clone())
+                .map_err(|_| KernelError::InvalidInput("Check the taper angle and depth".into()))?;
+            natives.push((tag.clone(), native, Value::Null));
+            *step = json!({"id":tag, "op":"extrude", "profile":step["native"]["profile"], "distance":1.0});
+            continue;
+        }
         if step["op"] == "path_sweep" {
             let tag = step["id"].as_str().expect("stored sweep id").to_owned();
             let profile = step["profile"].clone();
@@ -1251,9 +1259,19 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
             .map_err(|_| loft::refusal("loft.incompatible-sections"))?;
         let shape: LoftShape =
             serde_json::from_value(source["shape"].clone()).map_err(|_| loft::refusal("loft.incompatible-sections"))?;
-        let native = loft::operation(&profiles, shape, &converted.recipe)?;
-        let id = &converted.steps[source["id"].as_str().expect("stored loft id")];
-        converted.recipe.steps.iter_mut().find(|s| &s.id == id).expect("converted loft").op = native;
+        let tag = source["id"].as_str().expect("stored loft id");
+        let id = &converted.steps[tag];
+        let index = converted.recipe.steps.iter().position(|s| &s.id == id).expect("converted loft");
+        let mut rails = Vec::new();
+        for (i, rail) in source["rails"].as_array().into_iter().flatten().enumerate() {
+            let path: catallax_recipe::Step =
+                serde_json::from_value(sweep::stored_path(&format!("{tag}_rail{i}"), rail)?)
+                    .map_err(|_| loft::refusal("loft.rail"))?;
+            rails.push(path.id.clone());
+            converted.recipe.steps.insert(index + i, path);
+        }
+        let at = index + rails.len();
+        converted.recipe.steps[at].op = loft::operation(&profiles, shape, &converted.recipe, rails)?;
     }
     for pattern in patterns {
         feature_pattern::expand(&mut converted, &pattern)?;
@@ -1339,7 +1357,11 @@ fn build(
     // as Catallax built it, never turned into a refusal or the other kind.
     let mut decider = Decider::default();
     let (outcome, work) = RequestPolicy::Edit.run(|| {
-        catallax_app::build_incremental_with_files_without_display(&converted.recipe, prefix, files, &mut decider)
+        if catallax_features::general_sweep::requires_numerical(&converted.recipe) {
+            sweep::build_fitted(&converted.recipe, &mut decider)
+        } else {
+            catallax_app::build_incremental_with_files_without_display(&converted.recipe, prefix, files, &mut decider)
+        }
     });
     if work.exhausted_here() && work.request.limit == request::EDIT_STOPGAP_WORK {
         return Err(KernelError::Failed { op, code: 0, message: request::EDIT_STOPGAP_REFUSAL.into() });
@@ -1467,6 +1489,25 @@ fn loft_fillet_refusal(error: &Error) -> Option<&'static str> {
 }
 
 fn build_error(op: OpKind, error: Error) -> KernelError {
+    if matches!(op, OpKind::Bend | OpKind::Twist | OpKind::Split | OpKind::Imprint) {
+        return shape::refusal(error.code());
+    }
+    if op == OpKind::ExtrudeFrom && error.code() == "boolean.classify-ambiguous" {
+        return KernelError::InvalidInput("Coming soon".into());
+    }
+    if matches!(op, OpKind::ExtrudeTo | OpKind::ExtrudeFrom | OpKind::Extrude | OpKind::Shell)
+        && matches!(
+            error.code(),
+            "features.unsupported-curved-limit"
+                | "features.unsupported-limit-surface"
+                | "intersect.traced-pair-required"
+                | "distance.unsupported-envelope"
+                | "distance.cylinder-domain"
+                | "features.unsupported-taper"
+        )
+    {
+        return KernelError::InvalidInput("Coming soon".into());
+    }
     if op == OpKind::Sweep {
         return sweep::refusal(error.code());
     }
@@ -1896,6 +1937,18 @@ impl Kernel for CatallaxKernel {
         })
     }
 
+    fn extrude_tapered(&self, tag: &OpTag, profile: BodyId, distance: f64, angle: f64) -> KernelResult<OpResult> {
+        self.observe("extrude", || {
+            let state = self.state()?;
+            let native = catallax_recipe::Operation::ExtrudeTapered {
+                profile: state.step(profile)?,
+                distance: native::number(distance, "Depth")?,
+                angle: native::number(angle, "Taper angle")?,
+            };
+            self.operation(state, tag, OpKind::Extrude, &[profile], json!({"op":"extrude_tapered","native":native}))
+        })
+    }
+
     fn extrude(&self, tag: &OpTag, profile: BodyId, params: &Extrude) -> KernelResult<OpResult> {
         self.observe("extrude", || {
             let state = self.state()?;
@@ -1973,7 +2026,22 @@ impl Kernel for CatallaxKernel {
     }
 
     fn loft(&self, tag: &OpTag, profiles: &[BodyId], shape: LoftShape) -> KernelResult<OpResult> {
+        self.guided_loft(tag, profiles, shape, &[])
+    }
+
+    fn guided_loft(
+        &self,
+        tag: &OpTag,
+        profiles: &[BodyId],
+        shape: LoftShape,
+        rails: &[Sweep],
+    ) -> KernelResult<OpResult> {
         self.observe("loft", || {
+            if rails.len() > 2
+                || rails.iter().any(|rail| rail.segments.len() != 1 || rail.orientation == SweepOrientation::Screw)
+            {
+                return Err(loft::refusal("loft.rail"));
+            }
             if profiles.len() < 2 {
                 return Err(loft::refusal("loft.sections"));
             }
@@ -1986,7 +2054,11 @@ impl Kernel for CatallaxKernel {
                 }
                 names.push(p.result.clone());
             }
-            self.operation(state, tag, OpKind::Loft, profiles, json!({"op":"loft","profiles":names,"shape":shape}))
+            let mut step = json!({"op":"loft","profiles":names,"shape":shape});
+            if !rails.is_empty() {
+                step["rails"] = json!(rails);
+            }
+            self.operation(state, tag, OpKind::Loft, profiles, step)
         })
         .map_err(|error| match error {
             KernelError::Unavailable(_) => loft::refusal(""),
@@ -1999,22 +2071,8 @@ impl Kernel for CatallaxKernel {
             sweep::path_step("checked", params)?;
             let state = self.state()?;
             let p = state.get(profile)?;
-            if p.solid.is_some() {
-                return Err(KernelError::InvalidInput("Select a closed polygon sketch to sweep".into()));
-            }
-            let source = p.steps.values().find(|step| step["id"] == p.result).expect("stored profile");
-            let shape: Profile = serde_json::from_value(
-                json!({"plane":source["plane"], "outer":source["loops"]["outer"], "holes":source["loops"]["holes"]}),
-            )
-            .map_err(|e| KernelError::InvalidInput(e.to_string()))?;
-            if std::iter::once(&shape.outer)
-                .chain(&shape.holes)
-                .flat_map(|l| &l.0)
-                .any(|s| !matches!(s, soliddraft_kernel_api::Segment::Line { .. }))
-            {
-                return Err(KernelError::InvalidInput(
-                    "Sweep currently needs a closed polygon profile with straight sides".into(),
-                ));
+            if p.solid.is_some() || p.approximate.is_some() {
+                return Err(KernelError::InvalidInput("Select a closed sketch to sweep".into()));
             }
             let result = p.result.clone();
             self.operation(
@@ -2234,9 +2292,20 @@ impl Kernel for CatallaxKernel {
         })
     }
 
+    fn edit_shape(&self, tag: &OpTag, body: BodyId, edit: ShapeEdit<BodyId>) -> KernelResult<OpResult> {
+        self.observe(edit.kind().name(), || shape::apply(self, tag, body, edit))
+    }
+
     fn offset(&self, tag: &OpTag, body: BodyId, distance: f64) -> KernelResult<OpResult> {
         self.observe("offset", || {
             let state = self.state()?;
+            let input = state.get(body)?;
+            if input.solid.as_ref().is_some_and(|s| s.app.is_surface())
+                || input.approximate.as_ref().is_some_and(|a| a.sheet().is_some())
+            {
+                drop(state);
+                return shape::sheet(self, tag, body, shape::SheetEdit::Offset(distance));
+            }
             state.feature_solid(body)?;
             let operation = distance::offset(state.step(body)?, distance)?;
             self.native(state, tag, OpKind::Offset, body, &[body], operation, None, &[])

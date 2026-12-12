@@ -155,12 +155,11 @@ fn plain_message(message: &str) -> &str {
         // Catallax built an approximate body but could not sample its surfaces.
         "The approximate surfaces of this shape could not be displayed. Try a different size or select \
          different edges."
-    } else if has_code(message, "measure") || has_code(message, "iges") {
-        // Measurements and IGES output the kernel does not cover yet.
-        "Coming soon"
-    } else if message.contains("distance.unsupported-envelope") || message.contains("distance.cylinder-domain") {
-        "This shell arrangement is not supported yet. Try different openings or a smaller wall thickness."
-    } else if message.contains("step.unsupported-geometry")
+    } else if has_code(message, "measure")
+        || has_code(message, "iges")
+        || message.contains("distance.unsupported-envelope")
+        || message.contains("distance.cylinder-domain")
+        || message.contains("step.unsupported-geometry")
         || message.contains("numbers.geometric-gap-unproven")
         || (message.contains("export_step") && message.contains("unsupported"))
     {
@@ -188,9 +187,7 @@ fn plain_message(message: &str) -> &str {
     } else if message.contains("features.unsupported-curved-limit")
         || message.contains("features.unsupported-limit-surface")
     {
-        "An extrusion cannot start or stop on this curved face yet. Of curved faces, the round face of a rod made \
-         from one circle with no feature after it works, and a spline face works when Merge result is off, so the \
-         new solid is a body of its own."
+        "Coming soon"
     } else if message.contains("Catallax")
         || message.contains("kernel")
         || message.contains("intersect.")
@@ -271,11 +268,8 @@ mod tests {
         for (code, says) in [
             ("features.limit-missed: the selected start face does not cover the profile", "Keep the sketch inside"),
             ("features.limit-parallel: direction lies in the limiting plane", "never reaches it"),
-            (
-                "Catallax refused features.unsupported-curved-limit: torus start",
-                "cannot start or stop on this curved face",
-            ),
-            ("kernel: features.unsupported-limit-surface: curved wall", "cannot start or stop on this curved face"),
+            ("Catallax refused features.unsupported-curved-limit: torus start", "Coming soon"),
+            ("kernel: features.unsupported-limit-surface: curved wall", "Coming soon"),
             ("union failed: intersect.bezier-plane-oblique: step op_61", "For a boss, turn Merge result off"),
             ("cut failed: intersect.bezier-plane-oblique: step op_61", "For a cut, pick another face"),
         ] {
@@ -285,16 +279,12 @@ mod tests {
         }
     }
 
-    /// A refusal names only what the user can do: a cut has no Merge result choice, and a
-    /// spline face works only as a body of its own, a rod's face only with nothing after it.
     #[test]
-    fn curved_face_refusals_state_where_curved_faces_work() {
+    fn curved_face_refusals_do_not_suggest_controls_a_cut_lacks() {
         let spline = for_user("cut failed: intersect.bezier-plane-oblique: step op_61");
         assert!(!spline.contains("Try Merge result off"), "a cut has no Merge result: {spline}");
         let curved = for_user("Catallax refused features.unsupported-curved-limit: cylinder start");
-        assert!(curved.contains("no feature after it"), "{curved}");
-        assert!(curved.contains("spline face works when Merge result is off"), "{curved}");
-        assert!(!curved.contains("Planar faces, spline faces"), "{curved}");
+        assert_eq!(curved, "Coming soon");
     }
 
     /// The real-use pass read "Catallax drafts planar faces ..." under the Draft editor and

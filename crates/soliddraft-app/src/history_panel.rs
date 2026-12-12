@@ -37,6 +37,7 @@ fn feature_icon(kind: &FeatureKind) -> Icon {
         FeatureKind::ReferencePlane(_) => Icon::Plane,
         FeatureKind::Draft(_) => Icon::Draft,
         FeatureKind::Shell(_) => Icon::Shell,
+        FeatureKind::Shape(edit) => crate::feature_forms::shape_icon(edit),
         FeatureKind::Offset(_) | FeatureKind::Thicken(_) => Icon::Offset,
         FeatureKind::Lattice(_) | FeatureKind::Gyroid(_) => Icon::Extrude,
         FeatureKind::ImportStep(_) => Icon::Import,

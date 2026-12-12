@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_app::queries::{SectionPlane, SectionSolid, SectionSource};
-use catallax_app::views::{self, CONTOUR_FIT_MARK, DRAWING_FIT_MARK, DrawingCurve, StrokeSource};
+use catallax_app::views::{self, CONTOUR_FIT_MARK, DRAWING_FIT_MARK, DrawingCurve, StrokeSource, Visibility};
 use catallax_numbers::{Answer, Decider, MarkLog, Rational, Refusal};
 use catallax_shapes::{RPoint3, RVector3, Surface};
 use catallax_topology::{Loop, Model};
@@ -207,12 +207,12 @@ fn exact_view(solid: &Solid, spec: &ViewSpec) -> KernelResult<ViewCurves> {
             }
             let curve = views::stroke_drawing(&view.value, stroke, dec)?;
             marks.extend(&curve.marks);
-            drawn.push((stroke.source, stroke.seam, stroke.visible, stroke.smooth, curve.value));
+            drawn.push((stroke.source, stroke.seam, stroke.visibility, stroke.smooth, curve.value));
         }
         Ok(Answer::with_marks(drawn, marks))
     })?;
     let mut curves = Vec::with_capacity(drawn.value.len());
-    for (source, seam, visible, smooth, curve) in drawn.value {
+    for (source, seam, visibility, smooth, curve) in drawn.value {
         let source = match source {
             StrokeSource::Edge(edge) if seam => CurveSource::Seam(face_id(solid, seam_face(model, edge)?)?),
             StrokeSource::Edge(edge) => CurveSource::Edge(edge_id(solid, edge)?),
@@ -221,9 +221,9 @@ fn exact_view(solid: &Solid, spec: &ViewSpec) -> KernelResult<ViewCurves> {
         curves.push(ViewCurve {
             curve: curve3(&curve.curve),
             source,
-            visible,
+            visible: visibility == Visibility::Visible,
             smooth,
-            approximate: curve.fit.is_some(),
+            approximate: curve.fit.is_some() || visibility == Visibility::Uncertain,
         });
     }
     Ok(ViewCurves { catallax: true, approximate: view_marks(&drawn.marks), ..ViewCurves::new(curves, &frame) })
@@ -449,7 +449,7 @@ pub(super) fn exact_section(k: &CatallaxKernel, body: BodyId, spec: &SectionSpec
         None => direction(spec.view.direction)?,
     };
     let plane = SectionPlane { origin: RPoint3::new(x?, y?, z?), normal: towards_eye.clone() };
-    type Drawn = (CurveSource, bool, bool, bool, DrawingCurve);
+    type Drawn = (CurveSource, Visibility, bool, bool, DrawingCurve);
     type Region = Vec<Vec<(CurveSource, bool, Curve3)>>;
     let drawn = catallax("section_view", |dec| {
         // A refusal says which step it came from, for whoever reads the log.
@@ -485,7 +485,7 @@ pub(super) fn exact_section(k: &CatallaxKernel, body: BodyId, spec: &SectionSpec
                 StrokeSource::Edge(edge) => ids.edge(edge).map_or(unknown, CurveSource::Edge),
                 StrokeSource::Contour(face) => ids.face(face).map_or(unknown, CurveSource::Silhouette),
             };
-            curves.push((source, stroke.visible, stroke.smooth, curve.value.fit.is_some(), curve.value.curve));
+            curves.push((source, stroke.visibility, stroke.smooth, curve.value.fit.is_some(), curve.value.curve));
         }
         // Each face the cut left on the plane is a region to hatch: its loops, each
         // curve naming the face of the uncut body it cuts.
@@ -517,12 +517,12 @@ pub(super) fn exact_section(k: &CatallaxKernel, body: BodyId, spec: &SectionSpec
     let (curves, regions) = drawn.value;
     let curves = curves
         .into_iter()
-        .map(|(source, visible, smooth, fitted, curve)| ViewCurve {
+        .map(|(source, visibility, smooth, fitted, curve)| ViewCurve {
             curve: curve3(&curve),
             source,
-            visible,
+            visible: visibility == Visibility::Visible,
             smooth,
-            approximate: fitted,
+            approximate: fitted || visibility == Visibility::Uncertain,
         })
         .collect();
     let regions = regions

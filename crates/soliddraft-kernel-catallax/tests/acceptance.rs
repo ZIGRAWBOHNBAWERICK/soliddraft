@@ -519,14 +519,21 @@ fn the_flange_s_inclined_leg_names_faces_and_edges_of_the_uncut_flange() {
     }
     assert!(edges > 0, "the flange's own edges behind the cut are drawn");
 
-    // The same two points with the up vector exactly along the flange's axis give a
-    // plane exactly parallel to hole 3's axis and about 3e-16 mm from it. Catallax
-    // cuts that plane but refuses to view the cut body, and the subtraction's view is
-    // refused too. The answer is a refusal, never a view from a mesh.
+    // With an exactly upright frame the plane misses hole 3's axis by about 3e-16 mm.
+    // The cut still has the same regions. Visibility is uncertain on some strokes.
     let upright = SectionSpec { view: ViewSpec::new(towards_eye, Vec3::Z), ..spec };
-    let refused = k.section_view(body, &upright).unwrap_err();
-    assert!(matches!(refused, KernelError::QueryFailed { .. }), "{refused}");
-    assert!(refused.to_string().contains("numbers."), "{refused}");
+    let cut = k.section_view(body, &upright).unwrap();
+    assert!(cut.curves.catallax);
+    assert!(cut.curves.approximate.iter().any(|mark| mark == catallax_app::views::VIEW_UNCERTAIN_MARK));
+    assert!(cut.curves.curves.iter().any(|curve| curve.approximate));
+    assert!(cut.curves.curves.iter().all(|curve| !matches!(curve.source, CurveSource::Unknown)));
+    let frame = upright.view.frame().unwrap();
+    let mut upright_areas: Vec<_> = cut.regions.iter().map(|region| region.area(&frame)).collect();
+    upright_areas.sort_by(|a, b| b.total_cmp(a));
+    assert_eq!(upright_areas.len(), areas.len());
+    for (area, expected) in upright_areas.iter().zip(areas) {
+        assert!((area - expected).abs() < 1e-6, "upright cut areas {upright_areas:?}");
+    }
     k.release(body).unwrap();
 }
 

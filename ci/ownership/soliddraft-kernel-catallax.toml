@@ -32,3 +32,10 @@ owner = "core"
 crate = "soliddraft-kernel-catallax"
 paths = ["crates/soliddraft-kernel-catallax/src/proof_clock.rs"]
 module = ["proof_clock"]
+
+[[areas]]
+name = "kernel_catallax.shape"
+owner = "core"
+crate = "soliddraft-kernel-catallax"
+paths = ["crates/soliddraft-kernel-catallax/src/shape.rs"]
+module = ["shape"]

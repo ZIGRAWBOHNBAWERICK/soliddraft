@@ -48,6 +48,7 @@ impl SolidDraftApp {
                     EditorParams::Loft(soliddraft_model::LoftFeature {
                         profiles,
                         shape: soliddraft_kernel_api::LoftShape::Ruled,
+                        rails: Vec::new(),
                     }),
                 );
             }

@@ -19,6 +19,7 @@ pub enum BodyAction {
     SelectBody(u32),
     RenameBody,
     StartCombine,
+    StartShape(soliddraft_kernel_api::ShapeEdit),
     StartOffset,
     StartThicken,
     StartLattice,
@@ -140,6 +141,10 @@ impl SolidDraftApp {
             BodyAction::RenameBody => crate::tree::rename_body(&mut self.state),
             BodyAction::StartCombine => {
                 self.state.doc.combine_form = crate::multibody::CombineForm::new(&self.state.doc);
+            }
+            BodyAction::StartShape(edit) => {
+                self.open_editor(None, EditorParams::Shape(edit));
+                self.state.doc.selection = None;
             }
             BodyAction::StartOffset => {
                 self.open_editor(None, EditorParams::Offset(soliddraft_model::OffsetFeature { distance: 1.0 }));

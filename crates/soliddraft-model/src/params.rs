@@ -291,6 +291,7 @@ pub fn parameters(feature: &Feature) -> Vec<Param> {
             out.push(param(Parameter::MinDetail, Unit::Length, g.min_detail_mm));
         }
         FeatureKind::Combine { .. }
+        | FeatureKind::Shape(_)
         | FeatureKind::Scan(_)
         | FeatureKind::Loft(_)
         | FeatureKind::Sweep(_)

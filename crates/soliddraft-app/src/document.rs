@@ -382,6 +382,8 @@ impl Default for Direction2 {
 /// Direction 2, Thin feature and Selected contours.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExtrudeChoices {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taper: Option<f64>,
     #[serde(default, skip_serializing_if = "is_sketch_plane")]
     pub from: StartKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -422,6 +424,7 @@ impl ExtrudeChoices {
         Ok(model::ExtrudeOptions {
             from: self.from.to_model()?,
             direction2,
+            taper: self.taper,
             thin: self.thin,
             contours: self.contours.clone(),
         })
@@ -433,6 +436,7 @@ impl ExtrudeChoices {
         model::ExtrudeOptions {
             from: self.from.to_model().ok().flatten(),
             direction2: self.direction2.as_ref().map(|d| d.end.to_model(d.depth)),
+            taper: self.taper,
             thin: self.thin,
             contours: self.contours.clone(),
         }
@@ -445,6 +449,7 @@ impl ExtrudeChoices {
                 let (end, depth) = EndKind::from_model(end);
                 Direction2 { end, depth: depth.unwrap_or(10.0) }
             }),
+            taper: options.taper,
             thin: options.thin,
             contours: options.contours.clone(),
         }
@@ -1141,6 +1146,7 @@ pub enum FeatureKind {
     Mirror(model::MirrorFeature),
     Draft(model::DraftFeature),
     Shell(model::ShellFeature),
+    Shape(soliddraft_kernel_api::ShapeEdit),
     Offset(model::OffsetFeature),
     Thicken(model::ThickenFeature),
     ImportStep(model::ImportStepFeature),
@@ -1170,6 +1176,7 @@ impl FeatureKind {
             FeatureKind::Mirror(_) => "Mirror",
             FeatureKind::Draft(_) => "Draft",
             FeatureKind::Shell(_) => "Shell",
+            FeatureKind::Shape(edit) => edit.label(),
             FeatureKind::Offset(_) => "Offset",
             FeatureKind::Thicken(_) => "Thicken",
             FeatureKind::ImportStep(_) => "Import",
@@ -1200,6 +1207,8 @@ impl FeatureKind {
             FeatureKind::Mirror(_) => "mirror",
             FeatureKind::Draft(_) => "draft",
             FeatureKind::Shell(_) => "shell",
+            FeatureKind::Shape(soliddraft_kernel_api::ShapeEdit::ExtendSurface { .. }) => "extend surface",
+            FeatureKind::Shape(edit) => edit.kind().name(),
             FeatureKind::Offset(_) => "offset",
             FeatureKind::Thicken(_) => "thicken",
             FeatureKind::ImportStep(_) => "import",
@@ -1257,6 +1266,7 @@ impl FeatureKind {
             FeatureKind::Mirror(m) => model::FeatureKind::Mirror(m.clone()),
             FeatureKind::Draft(d) => model::FeatureKind::Draft(d.clone()),
             FeatureKind::Shell(s) => model::FeatureKind::Shell(s.clone()),
+            FeatureKind::Shape(edit) => model::FeatureKind::Shape(*edit),
             FeatureKind::Offset(s) => model::FeatureKind::Offset(s.clone()),
             FeatureKind::Thicken(s) => model::FeatureKind::Thicken(s.clone()),
             FeatureKind::Combine { operation, tool } => {
@@ -1357,6 +1367,7 @@ impl FeatureKind {
             model::FeatureKind::Mirror(m) => FeatureKind::Mirror(m.clone()),
             model::FeatureKind::Draft(d) => FeatureKind::Draft(d.clone()),
             model::FeatureKind::Shell(s) => FeatureKind::Shell(s.clone()),
+            model::FeatureKind::Shape(edit) => FeatureKind::Shape(*edit),
             model::FeatureKind::Offset(s) => FeatureKind::Offset(s.clone()),
             model::FeatureKind::Thicken(s) => FeatureKind::Thicken(s.clone()),
             model::FeatureKind::Combine { operation, tool } => {
@@ -1658,6 +1669,20 @@ impl Feature {
             FeatureKind::Mirror(m) => plane_ref_label(&m.plane),
             FeatureKind::Draft(d) => format!("{}°", fmt_mm(d.angle)),
             FeatureKind::Shell(s) => format!("{} wall", wall_thickness_text(&s.thickness)),
+            FeatureKind::Shape(edit) => {
+                use soliddraft_kernel_api::ShapeEdit;
+                match edit {
+                    ShapeEdit::Split { keep_above, .. } => if *keep_above { "Keep above" } else { "Keep below" }.into(),
+                    ShapeEdit::Imprint { tool } => format!("Tool body {tool}"),
+                    ShapeEdit::ExtendSurface { along_v, target } => {
+                        format!("{} = {}", if *along_v { "V" } else { "U" }, fmt_mm(*target))
+                    }
+                    ShapeEdit::Bend { radius, .. } => format!("Radius {} mm", fmt_mm(*radius)),
+                    ShapeEdit::Twist { angle, length, .. } => {
+                        format!("{}° over {} mm", fmt_mm(*angle), fmt_mm(*length))
+                    }
+                }
+            }
             FeatureKind::Offset(s) => format!("{} mm", fmt_mm(s.distance)),
             FeatureKind::Thicken(s) => format!(
                 "{} {}, {}",
@@ -5572,7 +5597,7 @@ impl Document {
             soliddraft_kernel_api::KernelError::Unsupported(message) if message.ends_with(" is coming soon.") => {
                 "Coming soon".into()
             }
-            _ => "This sweep could not finish. Try a simpler polygon profile or path".into(),
+            _ => "This sweep could not finish. Try a simpler profile or path".into(),
         };
         let mut made = Vec::new();
         let result = (|| -> Result<Arc<DisplayMesh>, String> {
@@ -5593,8 +5618,8 @@ impl Document {
                     }
                 });
             }
-            self.mesh_of(body.ok_or("Select a closed polygon sketch to sweep")?)
-                .map_err(|_| "This sweep could not be displayed. Try a simpler polygon profile".into())
+            self.mesh_of(body.ok_or("Select a closed sketch to sweep")?)
+                .map_err(|_| "This sweep could not be displayed. Try a simpler profile".into())
         })();
         self.release_all(&made);
         Ok(Preview { result: None, tool: Some(result?), removes: false, guides: Default::default() })
@@ -6110,6 +6135,9 @@ impl Document {
                         if let Some(thread) = &h.thread {
                             details.push(("Thread".to_owned(), hole_thread_text(thread)));
                         }
+                    }
+                    FeatureKind::Shape(_) => {
+                        details.push(("Operation".into(), f.summary()));
                     }
                     FeatureKind::Offset(_) | FeatureKind::Thicken(_) => {
                         details.push(("Size".into(), f.summary()));

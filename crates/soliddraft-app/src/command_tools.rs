@@ -27,7 +27,7 @@ use soliddraft_assistant::tools::schema::{
 };
 use soliddraft_assistant::{Caller, ToolHost, ToolOutput, ToolSpec};
 use soliddraft_kernel_api::{ArcTurn, FaceId, PathSegment, Plane, SurfaceKind, Sweep, SweepOrientation};
-use soliddraft_kernel_api::{HoleDepth, HoleHead, HoleTip};
+use soliddraft_kernel_api::{HoleDepth, HoleHead, HoleTip, ShapeEdit};
 use soliddraft_model::thread::HoleThread;
 use soliddraft_model::{DatumPlane, PatternSpec, PlaneRef, ShellOpenings};
 
@@ -96,6 +96,20 @@ pub enum SweepSegment {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         corner_axis: Option<[f64; 3]>,
     },
+    /// A screw motion about an axis through the centre.
+    Helix {
+        /// Saved identity.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// Axis point in the plane of the path start.
+        centre: [f64; 3],
+        /// Positive rotation axis.
+        axis: [f64; 3],
+        /// Total signed angle in degrees.
+        angle: f64,
+        /// Total rise in millimetres.
+        rise: f64,
+    },
     /// A rational B-spline path.
     Spline {
         /// Saved identity.
@@ -110,6 +124,24 @@ pub enum SweepSegment {
         /// Nondecreasing knot vector.
         knots: Vec<f64>,
     },
+}
+
+/// A single path through successive loft profiles.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoftRail {
+    start: [f64; 3],
+    #[serde(default)]
+    end: Option<[f64; 3]>,
+    #[serde(default)]
+    segments: Option<Vec<SweepSegment>>,
+}
+
+impl LoftRail {
+    fn path(&self) -> Result<Sweep, String> {
+        SweepInput { start: self.start, end: self.end, segments: self.segments.as_deref(), orientation: None }
+            .path(None)
+    }
 }
 
 /// The path as a sweep verb spells it: one `end`, or a chain of `segments`.
@@ -127,7 +159,10 @@ impl SweepInput<'_> {
         let segments = match (self.end, self.segments) {
             (Some(end), None) => {
                 let mut path = Sweep::line(self.start, end, kept(0).unwrap_or_else(|| "travel".into()));
-                path.orientation = self.orientation.or(saved.map(|s| s.orientation)).unwrap_or_default();
+                path.orientation = self
+                    .orientation
+                    .or(saved.map(|s| s.orientation).filter(|o| *o != SweepOrientation::Screw))
+                    .unwrap_or_default();
                 return Ok(path);
             }
             (None, Some(segments)) => segments,
@@ -137,15 +172,19 @@ impl SweepInput<'_> {
             .iter()
             .enumerate()
             .filter_map(|(index, segment)| {
-                let (SweepSegment::Line { id, .. } | SweepSegment::Arc { id, .. } | SweepSegment::Spline { id, .. }) =
-                    segment;
+                let (SweepSegment::Line { id, .. }
+                | SweepSegment::Arc { id, .. }
+                | SweepSegment::Spline { id, .. }
+                | SweepSegment::Helix { id, .. }) = segment;
                 id.clone().or_else(|| kept(index))
             })
             .collect();
         let mut chain = Vec::with_capacity(segments.len());
         for (index, segment) in segments.iter().enumerate() {
-            let (SweepSegment::Line { id, .. } | SweepSegment::Arc { id, .. } | SweepSegment::Spline { id, .. }) =
-                segment;
+            let (SweepSegment::Line { id, .. }
+            | SweepSegment::Arc { id, .. }
+            | SweepSegment::Spline { id, .. }
+            | SweepSegment::Helix { id, .. }) = segment;
             let id = id.clone().or_else(|| kept(index)).unwrap_or_else(|| {
                 let id = (1..).map(|n| format!("segment{n}")).find(|c| !taken.contains(c)).expect("a free name");
                 taken.push(id.clone());
@@ -154,6 +193,9 @@ impl SweepInput<'_> {
             chain.push(match segment {
                 SweepSegment::Line { to, corner_axis, .. } => {
                     PathSegment::Line { id, to: *to, corner_axis: *corner_axis }
+                }
+                SweepSegment::Helix { centre, axis, angle, rise, .. } => {
+                    PathSegment::Helix { id, centre: *centre, axis: *axis, angle: *angle, rise: *rise }
                 }
                 SweepSegment::Spline { degree, control_points, weights, knots, .. } => PathSegment::Spline {
                     id,
@@ -168,8 +210,14 @@ impl SweepInput<'_> {
             });
         }
         let arcs = segments.iter().any(|s| matches!(s, SweepSegment::Arc { .. }));
-        let fallback = saved.map(|s| s.orientation).unwrap_or_default();
-        let orientation = self.orientation.unwrap_or(if arcs { SweepOrientation::FollowPath } else { fallback });
+        let fallback = saved.map(|s| s.orientation).filter(|o| *o != SweepOrientation::Screw).unwrap_or_default();
+        let orientation = self.orientation.unwrap_or(if matches!(segments, [SweepSegment::Helix { .. }]) {
+            SweepOrientation::Screw
+        } else if arcs {
+            SweepOrientation::FollowPath
+        } else {
+            fallback
+        });
         Ok(Sweep { start: self.start, segments: chain, orientation })
     }
 
@@ -321,6 +369,9 @@ pub enum Line {
         /// Stop at the first hit on this face; `depth` is ignored.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         up_to_face: Option<String>,
+        /// Signed sharp taper angle in degrees.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        taper: Option<f64>,
     },
     /// Revolves a meridian sketch around a model-space axis.
     Revolve { sketch: String, axis_origin: [f64; 3], axis_direction: [f64; 3], angle_deg: f64 },
@@ -335,6 +386,9 @@ pub enum Line {
         /// Ruled sides by default.
         #[serde(default)]
         shape: soliddraft_kernel_api::LoftShape,
+        /// Guide paths between sections.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rails: Option<Vec<LoftRail>>,
     },
     /// Changes a loft while retaining its feature identity.
     EditLoft {
@@ -344,6 +398,9 @@ pub enum Line {
         profiles: Vec<String>,
         /// Straight or smooth sides.
         shape: soliddraft_kernel_api::LoftShape,
+        /// Omit to retain existing guides, or pass an empty list to remove them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rails: Option<Vec<LoftRail>>,
     },
     /// Changes endpoints while retaining the path segment's identity.
     EditSweep(EditSweepLine),
@@ -363,6 +420,9 @@ pub enum Line {
         /// Stop at the first hit on this face.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         up_to_face: Option<String>,
+        /// Signed sharp taper angle in degrees.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        taper: Option<f64>,
     },
     /// Drills holes into a planar face.
     Hole {
@@ -453,6 +513,45 @@ pub enum Line {
     /// Grades a terminal field linearly along one part axis: a lattice's beam radius or a
     /// gyroid's level is `start` at part coordinate `from` and `end` at `to`.
     GradeField { feature: String, axis: soliddraft_kernel_api::GradeAxis, from: f64, to: f64, start: f64, end: f64 },
+    /// Keep one side of a plane through a point.
+    Split {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feature: Option<String>,
+        point: [f64; 3],
+        normal: [f64; 3],
+        keep_above: bool,
+    },
+    /// Divide faces at a second body's intersection with the target.
+    Imprint {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feature: Option<String>,
+        tool_body: u32,
+    },
+    /// Extend one side of a spline sheet in parameter space.
+    ExtendSurface {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feature: Option<String>,
+        along_v: bool,
+        target: f64,
+    },
+    /// Bend the body about the supplied axis.
+    Bend {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feature: Option<String>,
+        point: [f64; 3],
+        axis: [f64; 3],
+        toward: [f64; 3],
+        radius: f64,
+    },
+    /// Twist the body by the supplied rotation per reference length.
+    Twist {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feature: Option<String>,
+        point: [f64; 3],
+        axis: [f64; 3],
+        angle: f64,
+        length: f64,
+    },
     /// Offsets every face by a signed distance.
     Offset { distance: f64 },
     /// Builds a solid from selected faces.
@@ -801,6 +900,14 @@ fn sweep_segment_schema() -> Value {
             ("corner_axis", corner()),
         ]),
         object(&[
+            ("kind", constant("helix")),
+            ("id", id()),
+            ("centre", array(number("component"), "Axis point [x, y, z] in the start plane")),
+            ("axis", array(number("component"), "Axis direction")),
+            ("angle", number("Total signed rotation in degrees")),
+            ("rise", number("Total rise in mm")),
+        ]),
+        object(&[
             ("kind", constant("spline")),
             ("id", id()),
             ("degree", integer("Polynomial degree, greater than zero")),
@@ -833,14 +940,14 @@ fn sweep_path_params() -> Vec<(&'static str, Value)> {
             "segments",
             optional(non_empty_array(
                 sweep_segment_schema(),
-                "Lines and arcs, or one spline with fixed orientation, instead of `end`",
+                "Lines and arcs, one fixed spline or one helix, instead of `end`",
             )),
         ),
         (
             "orientation",
             optional(one_of(
-                &["fixed", "follow_path"],
-                "`fixed` keeps the profile direction along lines or one spline; `follow_path` turns along lines and arcs",
+                &["fixed", "follow_path", "screw"],
+                "Keep direction, turn with the path, or rotate about a helix axis",
             )),
         ),
     ]
@@ -870,10 +977,40 @@ fn loft_profiles_param() -> (&'static str, Value) {
     )
 }
 
+fn loft_rails_param() -> (&'static str, Value) {
+    // Both loft verbs appear in the assistant's proposal schema. Keep guide pieces
+    // flat there to stay within its union limit; SweepSegment checks each kind.
+    let point = || array(number("component"), "Point [x, y, z], mm");
+    let piece = object(&[
+        ("kind", one_of(&["line", "arc", "spline"], "Line to a point, circular turn or spline")),
+        ("id", optional(string("Saved segment identity"))),
+        ("to", optional(point())),
+        ("centre", optional(point())),
+        ("axis", optional(array(number("component"), "Normal of the arc's plane"))),
+        ("turn", optional(one_of(&["quarter", "half", "three_quarter"], "Arc turn"))),
+        ("degree", optional(integer("Spline degree"))),
+        ("control_points", optional(non_empty_array(point(), "Spline control points including both ends"))),
+        ("weights", optional(non_empty_array(number("Positive weight"), "One weight per control point"))),
+        ("knots", optional(non_empty_array(number("Knot"), "Clamped knot vector"))),
+    ]);
+    (
+        "rails",
+        optional(array(
+            object(&[
+                ("start", array(number("component"), "Guide start [x, y, z]")),
+                ("end", optional(array(number("component"), "End of a straight guide"))),
+                ("segments", optional(non_empty_array(piece, "One line, short arc or spline"))),
+            ]),
+            "One or two guides in profile order. An empty list clears the guides.",
+        )),
+    )
+}
+
 /// The `loft` verb's parameters.
 pub fn loft_params() -> Vec<(&'static str, Value)> {
     vec![
         loft_profiles_param(),
+        loft_rails_param(),
         ("shape", optional(one_of(&["ruled", "smooth"], "How the sides pass between profiles; defaults to ruled"))),
     ]
 }
@@ -883,6 +1020,7 @@ pub fn edit_loft_params() -> Vec<(&'static str, Value)> {
     vec![
         feature_param(),
         loft_profiles_param(),
+        loft_rails_param(),
         ("shape", one_of(&["ruled", "smooth"], "How the sides pass between profiles")),
     ]
 }
@@ -899,8 +1037,9 @@ pub fn cut_params() -> Vec<(&'static str, Value)> {
     params
 }
 
-fn up_to_params() -> [(&'static str, Value); 2] {
+fn up_to_params() -> [(&'static str, Value); 3] {
     [
+        ("taper", optional(number("Signed sharp taper in degrees for a blind depth. Positive narrows the material."))),
         ("up_to_next", optional(boolean("true stops at the first place the sweep crosses the part's boundary"))),
         ("up_to_face", optional(string("Stops at the first hit on this face, by name"))),
     ]
@@ -1027,6 +1166,61 @@ pub fn edit_gyroid_params() -> Vec<(&'static str, Value)> {
     params
 }
 
+fn shape_target() -> (&'static str, Value) {
+    ("feature", optional(string("Name of the feature to edit. Omit to add a new feature.")))
+}
+
+fn xyz(label: &str) -> Value {
+    array(number("component"), label)
+}
+
+/// Parameters for a plane split.
+pub fn split_params() -> Vec<(&'static str, Value)> {
+    vec![
+        shape_target(),
+        ("point", xyz("Point on the plane in mm")),
+        ("normal", xyz("Plane normal")),
+        ("keep_above", boolean("Keep the side the normal points to")),
+    ]
+}
+
+/// Parameters for a body imprint.
+pub fn imprint_params() -> Vec<(&'static str, Value)> {
+    vec![shape_target(), ("tool_body", integer("Stable body key of the imprint tool"))]
+}
+
+/// Parameters for a surface extension.
+pub fn extend_surface_params() -> Vec<(&'static str, Value)> {
+    vec![
+        shape_target(),
+        ("along_v", boolean("Extend V instead of U")),
+        ("target", number("Boundary parameter outside the current range")),
+    ]
+}
+
+/// Parameters for a bend.
+pub fn bend_params() -> Vec<(&'static str, Value)> {
+    vec![
+        shape_target(),
+        ("point", xyz("Axis point in mm")),
+        ("axis", xyz("Axis direction")),
+        ("toward", xyz("Direction perpendicular to the axis")),
+        ("radius", number("Neutral radius in mm")),
+    ]
+}
+
+/// Parameters for a twist.
+pub fn twist_params() -> Vec<(&'static str, Value)> {
+    vec![
+        shape_target(),
+        ("point", xyz("Axis point in mm")),
+        ("axis", xyz("Axis direction")),
+        ("angle", number("Signed angle in degrees")),
+        ("length", number("Reference length in mm")),
+    ]
+}
+
+/// The signed distance for a solid or surface offset.
 pub fn offset_params() -> Vec<(&'static str, Value)> {
     vec![("distance", number("Signed offset in mm, nonzero; positive grows, negative shrinks"))]
 }
@@ -1649,6 +1843,16 @@ fn value_command(doc: &Document, name: &str, input: &Value) -> Result<Command, S
     }
 }
 
+fn shape_command(doc: &Document, feature: &Option<String>, edit: ShapeEdit) -> Result<Command, String> {
+    let kind = FeatureKind::Shape(edit);
+    let Some(feature) = feature else { return Ok(Command::AddFeature(kind)) };
+    let id = feature_by_name(doc, feature)?;
+    if !matches!(doc.feature(id).map(|f| &f.kind), Some(FeatureKind::Shape(saved)) if saved.kind() == edit.kind()) {
+        return Err(format!("Select a {} feature to edit", edit.label()));
+    }
+    Ok(Command::EditFeature { id, kind })
+}
+
 impl Line {
     /// Runs the line on `doc` through the command layer.
     fn run(&self, doc: &mut Document, run: &mut Run) -> Result<(), String> {
@@ -1707,18 +1911,19 @@ impl Line {
                 run.apply(doc, Command::EditSketch { id, sketch: s })?;
                 run.last_sketch = Some(id);
             }
-            Line::Extrude { sketch, depth, flip, up_to_next, up_to_face } => {
+            Line::Extrude { sketch, depth, flip, up_to_next, up_to_face, taper } => {
                 let end = end_of(doc, *up_to_next, up_to_face)?;
                 let params = ExtrudeParams {
                     sketch: Some(run.sketch(doc, sketch)?),
                     depth: if end.is_some() { depth.clamp(1.0, MAX_LENGTH_MM) } else { positive("depth", *depth)? },
                     flip: *flip,
                     end: end.unwrap_or_default(),
+                    choices: crate::document::ExtrudeChoices { taper: *taper, ..Default::default() },
                     ..Default::default()
                 };
                 run.apply(doc, Command::AddExtrude { params, via_assistant: true })?;
             }
-            Line::Loft { profiles, shape } | Line::EditLoft { profiles, shape, .. } => {
+            Line::Loft { profiles, shape, rails } | Line::EditLoft { profiles, shape, rails, .. } => {
                 if profiles.len() < 2 {
                     return Err("Loft needs at least two profiles in order".into());
                 }
@@ -1734,11 +1939,18 @@ impl Line {
                         }
                     })
                     .collect::<Result<Vec<_>, String>>()?;
-                let loft = soliddraft_model::LoftFeature { profiles, shape: *shape };
+                let mut loft = soliddraft_model::LoftFeature {
+                    profiles,
+                    shape: *shape,
+                    rails: rails.iter().flatten().map(LoftRail::path).collect::<Result<_, _>>()?,
+                };
                 let command = if let Line::EditLoft { feature, .. } = self {
                     let id = feature_by_name(doc, feature)?;
-                    if !matches!(doc.feature(id).map(|f| &f.kind), Some(FeatureKind::Loft(_))) {
+                    let Some(FeatureKind::Loft(saved)) = doc.feature(id).map(|f| &f.kind) else {
                         return Err(format!("{feature} is not a loft"));
+                    };
+                    if rails.is_none() {
+                        loft.rails.clone_from(&saved.rails);
                     }
                     Command::EditFeature { id, kind: FeatureKind::Loft(loft) }
                 } else {
@@ -1785,7 +1997,7 @@ impl Line {
                 r.angle_deg = *angle_deg;
                 run.apply(doc, Command::EditFeature { id, kind: FeatureKind::Revolve(r) })?;
             }
-            Line::Cut { sketch, through_all, depth, flip, up_to_next, up_to_face } => {
+            Line::Cut { sketch, through_all, depth, flip, up_to_next, up_to_face, taper } => {
                 let end = end_of(doc, *up_to_next, up_to_face)?;
                 let free = *through_all || end.is_some();
                 let params = CutParams {
@@ -1795,7 +2007,7 @@ impl Line {
                     flip: *flip,
                     up_to: end,
                     draft: None,
-                    choices: Default::default(),
+                    choices: crate::document::ExtrudeChoices { taper: *taper, ..Default::default() },
                 };
                 run.apply(doc, Command::AddCut { params })?;
             }
@@ -1965,6 +2177,45 @@ impl Line {
                     _ => return Err(format!("{feature} is not a lattice or a gyroid")),
                 };
                 run.apply(doc, Command::EditFeature { id, kind })?;
+            }
+            Line::Split { feature, point, normal, keep_above } => {
+                run.apply(
+                    doc,
+                    shape_command(
+                        doc,
+                        feature,
+                        ShapeEdit::Split { point: *point, normal: *normal, keep_above: *keep_above },
+                    )?,
+                )?;
+            }
+            Line::Imprint { feature, tool_body } => {
+                run.apply(doc, shape_command(doc, feature, ShapeEdit::Imprint { tool: *tool_body })?)?;
+            }
+            Line::ExtendSurface { feature, along_v, target } => {
+                run.apply(
+                    doc,
+                    shape_command(doc, feature, ShapeEdit::ExtendSurface { along_v: *along_v, target: *target })?,
+                )?;
+            }
+            Line::Bend { feature, point, axis, toward, radius } => {
+                run.apply(
+                    doc,
+                    shape_command(
+                        doc,
+                        feature,
+                        ShapeEdit::Bend { point: *point, axis: *axis, toward: *toward, radius: *radius },
+                    )?,
+                )?;
+            }
+            Line::Twist { feature, point, axis, angle, length } => {
+                run.apply(
+                    doc,
+                    shape_command(
+                        doc,
+                        feature,
+                        ShapeEdit::Twist { point: *point, axis: *axis, angle: *angle, length: *length },
+                    )?,
+                )?;
             }
             Line::Offset { distance } => {
                 run.apply(
@@ -2209,6 +2460,11 @@ impl Line {
                 | Line::Mirror { .. }
                 | Line::Draft { .. }
                 | Line::Shell { .. }
+                | Line::Split { feature: None, .. }
+                | Line::Imprint { feature: None, .. }
+                | Line::ExtendSurface { feature: None, .. }
+                | Line::Bend { feature: None, .. }
+                | Line::Twist { feature: None, .. }
                 | Line::Offset { .. }
                 | Line::Thicken { .. }
         )
@@ -2254,6 +2510,11 @@ impl Line {
             Line::EditGyroid { .. } => "edit_gyroid",
             Line::GradeField { .. } => "grade_field",
             Line::Shell { .. } => "shell",
+            Line::Split { .. } => "split",
+            Line::Imprint { .. } => "imprint",
+            Line::ExtendSurface { .. } => "extend_surface",
+            Line::Bend { .. } => "bend",
+            Line::Twist { .. } => "twist",
             Line::Offset { .. } => "offset",
             Line::Thicken { .. } => "thicken",
             Line::EditOffset { .. } => "edit_offset",
@@ -2327,18 +2588,18 @@ impl Line {
                 };
                 (title, format!("{} tool operations", operations.len()))
             }
-            Line::Loft { profiles, shape } => ("Loft".into(), format!("{}, {shape:?}", profiles.join(", "))),
-            Line::EditLoft { feature, profiles, shape } => {
+            Line::Loft { profiles, shape, .. } => ("Loft".into(), format!("{}, {shape:?}", profiles.join(", "))),
+            Line::EditLoft { feature, profiles, shape, .. } => {
                 (format!("Edit {feature}"), format!("{}, {shape:?}", profiles.join(", ")))
             }
             Line::Sweep(line) => ("Sweep".into(), format!("{}, {}", line.sketch, line.input().text())),
             Line::EditSweep(line) => (format!("Edit {}", line.feature), line.input().text()),
             Line::Revolve { sketch, angle_deg, .. } => ("Revolve".into(), format!("{sketch}, {}°", fmt_mm(*angle_deg))),
             Line::EditRevolve { feature, angle_deg } => (format!("Edit {feature}"), format!("{}°", fmt_mm(*angle_deg))),
-            Line::Extrude { sketch, depth, flip, up_to_next, up_to_face } => {
+            Line::Extrude { sketch, depth, flip, up_to_next, up_to_face, .. } => {
                 ("Extrude".into(), format!("{sketch}, {}", up_to(*up_to_next, up_to_face, end(false, *depth, *flip))))
             }
-            Line::Cut { sketch, through_all, depth, flip, up_to_next, up_to_face } => (
+            Line::Cut { sketch, through_all, depth, flip, up_to_next, up_to_face, .. } => (
                 "Cut".into(),
                 format!("{sketch}, {}", up_to(*up_to_next, up_to_face, end(*through_all, *depth, *flip))),
             ),
@@ -2390,6 +2651,15 @@ impl Line {
             Line::GradeField { feature, axis, from, to, start, end } => {
                 (format!("Grade {feature}"), format!("{start} to {end} along {} from {from} to {to} mm", axis.name()))
             }
+            Line::Split { point, keep_above, .. } => {
+                ("Split".into(), format!("Keep {} {point:?}", if *keep_above { "above" } else { "below" }))
+            }
+            Line::Imprint { tool_body, .. } => ("Imprint".into(), format!("Tool body {tool_body}")),
+            Line::ExtendSurface { along_v, target, .. } => {
+                ("Extend surface".into(), format!("{} = {target}", if *along_v { "V" } else { "U" }))
+            }
+            Line::Bend { radius, .. } => ("Bend".into(), format!("Radius {radius} mm")),
+            Line::Twist { angle, length, .. } => ("Twist".into(), format!("{angle}° over {length} mm")),
             Line::Offset { distance } => ("Offset".into(), format!("{distance} mm")),
             Line::Thicken { faces, thickness, side } => (
                 "Thicken".into(),
@@ -3236,6 +3506,9 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
                 }),
             };
             end_json(&mut v, &p.end);
+            if let Some(angle) = p.choices.taper {
+                v["taper"] = json!(angle);
+            }
             v
         }
         FeatureKind::Cut(p) => {
@@ -3243,12 +3516,15 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
                 "type": "cut", "sketch": name(p.sketch), "through_all": p.through_all, "depth": p.depth, "flip": p.flip,
             });
             end_json(&mut v, &p.end());
+            if let Some(angle) = p.choices.taper {
+                v["taper"] = json!(angle);
+            }
             v
         }
         FeatureKind::Loft(l) => json!({"type":"loft", "profiles": l.profiles.iter().map(|p| match p {
             soliddraft_model::LoftProfile::Sketch { feature } => name(feature.0 as u64),
             soliddraft_model::LoftProfile::Face { face } => face.label.clone(),
-        }).collect::<Vec<_>>(), "shape":l.shape}),
+        }).collect::<Vec<_>>(), "shape":l.shape, "rails": l.rails}),
         FeatureKind::Sweep(s) => {
             json!({"type":"sweep","sketch":name(s.sketch.0 as u64),"path":s.path})
         }
@@ -3299,6 +3575,16 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
         },
         FeatureKind::Mirror(m) => {
             json!({ "type": "mirror", "plane": match &m.plane { PlaneRef::Feature { feature } => name(feature.0 as _), _ => plane_ref_label(&m.plane) }, "keep_original": m.keep_original })
+        }
+        FeatureKind::Shape(edit) => {
+            let mut value = json!(edit);
+            value["type"] = edit.kind().name().into();
+            value.as_object_mut().unwrap().remove("operation");
+            if let ShapeEdit::Imprint { tool } = edit {
+                value.as_object_mut().unwrap().remove("tool");
+                value["tool_body"] = json!(tool);
+            }
+            value
         }
         FeatureKind::Offset(s) => json!({ "type":"offset", "distance":s.distance }),
         FeatureKind::Thicken(s) => {
@@ -3761,11 +4047,25 @@ pub fn board_bracket() -> Document {
     let steps = [
         vec![
             Line::Sketch { plane: "top".into(), offset: 0.0, shapes: vec![rect([60.0, 45.0, 0.0], 120.0, 90.0)] },
-            Line::Extrude { sketch: "previous".into(), depth: 10.0, flip: false, up_to_next: false, up_to_face: None },
+            Line::Extrude {
+                sketch: "previous".into(),
+                depth: 10.0,
+                flip: false,
+                up_to_next: false,
+                up_to_face: None,
+                taper: None,
+            },
         ],
         vec![
             Line::Sketch { plane: "front".into(), offset: 0.0, shapes: vec![rect([60.0, 0.0, 30.0], 120.0, 60.0)] },
-            Line::Extrude { sketch: "previous".into(), depth: 10.0, flip: true, up_to_next: false, up_to_face: None },
+            Line::Extrude {
+                sketch: "previous".into(),
+                depth: 10.0,
+                flip: true,
+                up_to_next: false,
+                up_to_face: None,
+                taper: None,
+            },
         ],
         vec![
             Line::Sketch {
@@ -3773,7 +4073,14 @@ pub fn board_bracket() -> Document {
                 offset: 0.0,
                 shapes: vec![circle([85.0, 55.0, 10.0], 24.0)],
             },
-            Line::Extrude { sketch: "previous".into(), depth: 24.0, flip: false, up_to_next: false, up_to_face: None },
+            Line::Extrude {
+                sketch: "previous".into(),
+                depth: 24.0,
+                flip: false,
+                up_to_next: false,
+                up_to_face: None,
+                taper: None,
+            },
         ],
         vec![
             Line::Sketch {
@@ -3788,6 +4095,7 @@ pub fn board_bracket() -> Document {
                 flip: false,
                 up_to_next: false,
                 up_to_face: None,
+                taper: None,
             },
         ],
     ];

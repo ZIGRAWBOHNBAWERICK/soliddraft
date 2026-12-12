@@ -270,7 +270,7 @@ mod tests {
             ("features.limit-missed: the selected start face does not cover the profile", "Keep the sketch inside"),
             ("features.limit-parallel: direction lies in the limiting plane", "never reaches it"),
             ("Catallax refused features.unsupported-curved-limit: torus start", "Coming soon"),
-            ("kernel: features.unsupported-limit-surface: curved wall", "cannot start or stop on this curved face"),
+            ("kernel: features.unsupported-limit-surface: curved wall", "Coming soon"),
             ("union failed: intersect.bezier-plane-oblique: step op_61", "For a boss, turn Merge result off"),
             ("cut failed: intersect.bezier-plane-oblique: step op_61", "For a cut, pick another face"),
         ] {

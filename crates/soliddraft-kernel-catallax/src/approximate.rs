@@ -307,7 +307,8 @@ impl Approximate {
                 Geometry::Numerical(outcome) => {
                     let recipe = outcome.recipe();
                     let preview = PreviewOptions::from(options);
-                    if catallax_features::general_sweep::requires_numerical(recipe)
+                    if self.kind() == BodyKind::Sheet
+                        || catallax_features::general_sweep::requires_numerical(recipe)
                         || recipe.steps.iter().any(|step| {
                             matches!(
                                 step.op,
@@ -1089,11 +1090,9 @@ mod tests {
         (definition, top, built.recipe().clone())
     }
 
-    /// An open numerical shell: a block's definition without its top face. Catallax's STEP
-    /// preview reads solids only, so its display says Coming soon rather than showing an
-    /// empty body that measures nothing.
+    /// A block without its top face displays as a sheet and encloses no volume.
     #[test]
-    fn an_open_numerical_sheet_says_its_display_is_coming() {
+    fn an_open_numerical_sheet_displays_without_a_volume() {
         let (mut definition, top, recipe) = block_definition();
         definition.faces.remove(top);
         let options = catallax_app::NumericalOptions::default();
@@ -1103,13 +1102,9 @@ mod tests {
         assert_eq!(approximate.kind(), BodyKind::Sheet);
         assert_eq!(approximate.accuracy(), BodyAccuracy::Approximate { tolerance_mm: "0.01".into() });
         let options = catallax_mesh::MeshOptions::default();
-        for refusal in [
-            approximate.mesh(&options).unwrap_err(),
-            approximate.edges(&options).unwrap_err(),
-            approximate.topology().unwrap_err(),
-        ] {
-            assert!(refusal.to_string().ends_with("is coming soon."), "{refusal}");
-        }
+        assert!(approximate.mesh(&options).unwrap().unproved);
+        assert_eq!(approximate.edges(&options).unwrap().len(), 12);
+        assert_eq!(approximate.topology().unwrap().faces.len(), 5);
         let mass = approximate.mass_properties().unwrap_err().to_string();
         assert!(mass.contains("surface body encloses no volume"), "{mass}");
     }

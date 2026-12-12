@@ -126,7 +126,6 @@ pub enum SweepSegment {
     },
 }
 
-/// The path as a sweep verb spells it: one `end`, or a chain of `segments`.
 /// A single path through successive loft profiles.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -145,6 +144,7 @@ impl LoftRail {
     }
 }
 
+/// The path as a sweep verb spells it: one `end`, or a chain of `segments`.
 struct SweepInput<'a> {
     start: [f64; 3],
     end: Option<[f64; 3]>,
@@ -978,13 +978,28 @@ fn loft_profiles_param() -> (&'static str, Value) {
 }
 
 fn loft_rails_param() -> (&'static str, Value) {
+    // Both loft verbs appear in the assistant's proposal schema. Keep guide pieces
+    // flat there to stay within its union limit; SweepSegment checks each kind.
+    let point = || array(number("component"), "Point [x, y, z], mm");
+    let piece = object(&[
+        ("kind", one_of(&["line", "arc", "spline"], "Line to a point, circular turn or spline")),
+        ("id", optional(string("Saved segment identity"))),
+        ("to", optional(point())),
+        ("centre", optional(point())),
+        ("axis", optional(array(number("component"), "Normal of the arc's plane"))),
+        ("turn", optional(one_of(&["quarter", "half", "three_quarter"], "Arc turn"))),
+        ("degree", optional(integer("Spline degree"))),
+        ("control_points", optional(non_empty_array(point(), "Spline control points including both ends"))),
+        ("weights", optional(non_empty_array(number("Positive weight"), "One weight per control point"))),
+        ("knots", optional(non_empty_array(number("Knot"), "Clamped knot vector"))),
+    ]);
     (
         "rails",
         optional(array(
             object(&[
                 ("start", array(number("component"), "Guide start [x, y, z]")),
                 ("end", optional(array(number("component"), "End of a straight guide"))),
-                ("segments", optional(non_empty_array(sweep_segment_schema(), "One line, short arc or spline"))),
+                ("segments", optional(non_empty_array(piece, "One line, short arc or spline"))),
             ]),
             "One or two guides in profile order. An empty list clears the guides.",
         )),

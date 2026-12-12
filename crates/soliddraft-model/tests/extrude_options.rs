@@ -555,7 +555,7 @@ fn starts_that_cannot_be_built_are_refused_by_name() {
     refused(&c, on_curve, "Up to next and Up to face cannot start on a curved face");
     let back = Document::from_bytes(&c.to_bytes().unwrap(), kernel()).unwrap();
     assert_eq!(back.part_json(), c.part_json(), "the refused start is saved as it was");
-    // A torus takes only a ring-shaped profile around its axis: the reason is the kernel's.
+    // This offset torus section still needs branch tracing.
     let mut r = doc();
     let ring = add(
         &mut r,
@@ -573,7 +573,7 @@ fn starts_that_cannot_be_built_are_refused_by_name() {
     );
     let on_torus =
         add(&mut r, extrude(s3, ExtrudeOp::Boss, blind(2.0), false, from_surface(PlaneRef::Face { face: torus })));
-    refused(&r, on_torus, "features.");
+    refused(&r, on_torus, "Coming soon");
     // A parallel plane still starts it as before.
     let parallel = from_surface(PlaneRef::Datum { datum: DatumPlane::Top, offset: 31.0 });
     edit(&mut d, e, extrude(s, ExtrudeOp::Boss, blind(5.0), false, parallel));
@@ -737,7 +737,7 @@ fn up_to_a_curved_face_stops_on_it() {
 }
 
 #[test]
-fn spline_faces_start_extrusions_and_revolved_faces_are_refused_with_the_reason() {
+fn spline_and_revolved_faces_start_extrusions() {
     // A roof whose top is a quadratic spline from (10, 10) over (0, 20) to (-10, 10).
     let mut d = doc();
     let roof = add(
@@ -787,7 +787,7 @@ fn spline_faces_start_extrusions_and_revolved_faces_are_refused_with_the_reason(
         }
         other => panic!("refused with the reason: {other:?}"),
     }
-    // A dome and a cone turned about z: Catallax has no proof for their faces yet.
+    // A dome and a cone turned about z, each with a boss starting on its curved face.
     let dome = |s: &mut Sketch| {
         s.add(EntityKind::Line { a: P2::new(0.0, 20.0), b: P2::new(0.0, 0.0) }, false);
         s.add(EntityKind::Line { a: P2::new(0.0, 0.0), b: P2::new(20.0, 0.0) }, false);
@@ -807,15 +807,13 @@ fn spline_faces_start_extrusions_and_revolved_faces_are_refused_with_the_reason(
                 s.rectangle(P2::new(5.0, 0.0), 6.0, 6.0).unwrap();
             }),
         );
-        let e = add(&mut d, extrude(s, ExtrudeOp::Boss, blind(5.0), false, from_surface(PlaneRef::Face { face })));
-        match d.status(e) {
-            Some(FeatureStatus::Failed(message)) => {
-                assert_eq!(message, "Coming soon", "{what}")
-            }
-            other => panic!("{what}: refused with the reason: {other:?}"),
-        }
+        let before = in_body(&d, 0);
+        add(&mut d, extrude(s, ExtrudeOp::Boss, blind(5.0), false, from_surface(PlaneRef::Face { face })));
+        all_ok(&d);
+        assert!(in_body(&d, 0) > before, "{what}: the joined boss adds material");
         let back = Document::from_bytes(&d.to_bytes().unwrap(), kernel()).unwrap();
-        assert_eq!(back.part_json(), d.part_json(), "{what}: the refused start is kept");
+        assert_eq!(back.part_json(), d.part_json(), "{what}: the start is kept");
+        all_ok(&back);
     }
 }
 

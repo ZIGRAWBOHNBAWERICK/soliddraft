@@ -1497,6 +1497,7 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
             error.code(),
             "features.unsupported-curved-limit"
                 | "features.unsupported-limit-surface"
+                | "intersect.traced-pair-required"
                 | "distance.unsupported-envelope"
                 | "distance.cylinder-domain"
                 | "features.unsupported-taper"

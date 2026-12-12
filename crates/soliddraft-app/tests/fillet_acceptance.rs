@@ -753,7 +753,7 @@ fn phase6_cases(group: &str) {
                 assert!(part.topology().faces.len() > before.faces.len(), "{name}");
             }
             Case::DeleteFace | Case::MoveFace | Case::OffsetFace | Case::ReplaceFace => {
-                let shape = before;
+                let shape = &before;
                 let face = shape
                     .faces
                     .iter()

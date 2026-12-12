@@ -911,11 +911,16 @@ fn direct_face_pick(ui: &mut egui::Ui, face: &mut Option<soliddraft_model::FaceR
 
 fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, name: &str, value: &mut T, choices: &[(T, &str)]) {
     let text = choices.iter().find(|(v, _)| v == value).map_or("Custom", |(_, s)| *s);
-    egui::ComboBox::from_id_salt(name).width(ui.available_width().max(40.0)).selected_text(text).show_ui(ui, |ui| {
-        for (v, label) in choices {
-            ui.selectable_value(value, *v, *label);
-        }
-    });
+    egui::ComboBox::from_id_salt(name)
+        .width(ui.available_width().max(40.0))
+        .selected_text(text)
+        .show_ui(ui, |ui| {
+            for (v, label) in choices {
+                ui.selectable_value(value, *v, *label);
+            }
+        })
+        .response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, name));
 }
 
 fn readout(ui: &mut egui::Ui, text: impl Into<String>) {
@@ -1415,7 +1420,7 @@ pub(crate) fn render(
             };
             choice(
                 ui,
-                "Profile",
+                "Fillet profile",
                 &mut p.style,
                 &[
                     (FilletStyle::Circular, "Circular"),

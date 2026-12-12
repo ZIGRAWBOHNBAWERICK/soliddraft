@@ -2208,7 +2208,11 @@ impl Kernel for CatallaxKernel {
             };
             match self.native(state, tag, OpKind::Fillet, body, &[body], operation, None, edges) {
                 Err(KernelError::Failed { message, .. })
-                    if curvature_corner && message.contains("fillet.unsupported-corner") =>
+                    if curvature_corner
+                        && message
+                            .rsplit_once("numerical continuation refused ")
+                            .map_or(message.as_str(), |(_, reason)| reason)
+                            .contains("fillet.unsupported-corner") =>
                 {
                     Err(gap("This corner on the selected edges"))
                 }

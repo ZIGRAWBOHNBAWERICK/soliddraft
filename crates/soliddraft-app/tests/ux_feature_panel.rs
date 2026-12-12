@@ -369,28 +369,25 @@ fn fillet_preview_tints_new_faces_and_names_the_radius() {
     case.run(&mut app, |case, app| {
         let before = ux_tools::facts(app);
         open(app, AppAction::Body(soliddraft_app::app::BodyAction::StartFillet));
-        let pick_profile = |app: &mut App, from: &str, to: &str| {
-            let panel_point = |app: &App, name| {
-                let panel_right = ux_tools::viewport(app).left();
-                app.query_all_by_label(name)
-                    .find(|node| node.rect().left() < panel_right)
-                    .unwrap_or_else(|| panic!("{name} is not visible in the Fillet panel"))
-                    .rect()
-                    .center()
-            };
-            let profile = panel_point(app, from);
-            ribbon::click_at(app, profile);
+        let pick_profile = |app: &mut App, name: &str| {
+            let combo = app.get_by_label("Fillet profile").rect();
+            ribbon::click_at(app, combo.center());
             settle(app);
-            let option = panel_point(app, to);
+            let option = app
+                .query_all_by_label(name)
+                .find(|node| node.rect().left() < combo.right())
+                .unwrap_or_else(|| panic!("{name} is not offered in the Fillet profile"))
+                .rect()
+                .center();
             ribbon::click_at(app, option);
             settle(app);
         };
-        pick_profile(app, "Circular", "G2 with setback corners");
+        pick_profile(app, "G2 with setback corners");
         assert_fields(app, "setback corner", &["Setback value"]);
         ribbon::type_field(app, "Setback value", "3.5");
         settle(app);
         case.frame(app, "fillet-setback");
-        pick_profile(app, "G2 with setback corners", "Circular");
+        pick_profile(app, "Circular");
         assert!(!shows(app, "Setback value"), "circular fillets have no setback");
         case.frame(app, "fillet-empty");
         assert!(app.query_by_label("Fillet preview").is_none(), "no preview without a pick");

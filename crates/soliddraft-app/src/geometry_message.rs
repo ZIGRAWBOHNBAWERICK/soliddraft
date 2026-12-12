@@ -155,12 +155,11 @@ fn plain_message(message: &str) -> &str {
         // Catallax built an approximate body but could not sample its surfaces.
         "The approximate surfaces of this shape could not be displayed. Try a different size or select \
          different edges."
-    } else if has_code(message, "measure") || has_code(message, "iges") {
-        // Measurements and IGES output the kernel does not cover yet.
-        "Coming soon"
-    } else if message.contains("distance.unsupported-envelope") || message.contains("distance.cylinder-domain") {
-        "Coming soon"
-    } else if message.contains("step.unsupported-geometry")
+    } else if has_code(message, "measure")
+        || has_code(message, "iges")
+        || message.contains("distance.unsupported-envelope")
+        || message.contains("distance.cylinder-domain")
+        || message.contains("step.unsupported-geometry")
         || message.contains("numbers.geometric-gap-unproven")
         || (message.contains("export_step") && message.contains("unsupported"))
     {

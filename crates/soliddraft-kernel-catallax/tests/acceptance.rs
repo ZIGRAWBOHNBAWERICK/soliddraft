@@ -519,14 +519,14 @@ fn the_flange_s_inclined_leg_names_faces_and_edges_of_the_uncut_flange() {
     }
     assert!(edges > 0, "the flange's own edges behind the cut are drawn");
 
-    // The same two points with the up vector exactly along the flange's axis give a
-    // plane exactly parallel to hole 3's axis and about 3e-16 mm from it. Catallax
-    // cuts that plane but refuses to view the cut body, and the subtraction's view is
-    // refused too. The answer is a refusal, never a view from a mesh.
+    // The upright cut goes almost through hole 3's axis. Catallax can keep the
+    // section even when it cannot decide visibility for every stroke.
     let upright = SectionSpec { view: ViewSpec::new(towards_eye, Vec3::Z), ..spec };
-    let refused = k.section_view(body, &upright).unwrap_err();
-    assert!(matches!(refused, KernelError::QueryFailed { .. }), "{refused}");
-    assert!(refused.to_string().contains("numbers."), "{refused}");
+    let upright = k.section_view(body, &upright).unwrap();
+    assert!(upright.curves.catallax && !upright.curves.unproved);
+    assert!(upright.curves.approximate.iter().any(|code| code == "app.view-visibility"));
+    assert!(upright.curves.curves.iter().any(|curve| curve.visible && curve.approximate));
+    assert_eq!(upright.regions.len(), section.regions.len());
     k.release(body).unwrap();
 }
 

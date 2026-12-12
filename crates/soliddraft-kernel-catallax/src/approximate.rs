@@ -3,8 +3,8 @@
 //! Numerical bodies have no exact model. Tolerant imports may retain a checked healed
 //! model, whose certificate does not cover the original source. Display, picking,
 //! measurements and mass properties use unproved samples and remain estimates.
-//! Numerical bodies currently reach the sampler through STEP. [`sample_through_step`]
-//! is the boundary to replace when direct sampling is available.
+//! Use native trims for fitted sweeps, deformations and sheets. A STEP round trip
+//! can lose their seam charts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -294,7 +294,7 @@ impl Approximate {
         HistoryRecord { seq, tag: tag.clone(), op, faces, edges, vertices, face_roles }
     }
 
-    /// Sheet geometry is sampled directly, without a round trip through solid STEP.
+    /// Use the definition's face and edge keys for both sampling paths.
     pub(crate) fn sample(&self, options: &catallax_mesh::MeshOptions) -> KernelResult<Arc<Sample>> {
         self.samples.get(crate::display_key(options), || {
             on_request_allowance(RequestPolicy::Display, "approximate_display", |dec| match &self.geometry {
@@ -305,7 +305,20 @@ impl Approximate {
                     catallax_mesh::preview_numerical_body(sheet.body(), &PreviewOptions::from(options), dec)
                 }
                 Geometry::Numerical(outcome) => {
-                    sample_through_step(outcome.body(), &PreviewOptions::from(options), dec)
+                    let recipe = outcome.recipe();
+                    let preview = PreviewOptions::from(options);
+                    if catallax_features::general_sweep::requires_numerical(recipe)
+                        || recipe.steps.iter().any(|step| {
+                            matches!(
+                                step.op,
+                                catallax_recipe::Operation::Bend { .. } | catallax_recipe::Operation::Twist { .. }
+                            )
+                        })
+                    {
+                        catallax_mesh::preview_numerical_body(outcome.body(), &preview, dec)
+                    } else {
+                        sample_through_step(outcome.body(), &preview, dec)
+                    }
                 }
             })
             .map_err(|refusal| match refusal.code {
@@ -395,7 +408,7 @@ impl Approximate {
                 bbox: bounds(triangles.iter().flatten().copied(), chord),
                 edges,
                 normal,
-                origins: self.face_origins[&id].clone(),
+                origins: self.face_origins.get(&id).cloned().unwrap_or_default(),
             });
         }
         let polylines: BTreeMap<&str, Vec<Vec3>> = sample

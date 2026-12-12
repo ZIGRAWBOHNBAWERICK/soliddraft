@@ -2137,7 +2137,6 @@
     "soliddraft-model::extrude_options\tediting_a_named_start_plane_moves_the_extrusion_before_the_part_is_saved": 0.918,
     "soliddraft-model::extrude_options\tformat_6_is_written_only_for_options_and_older_files_still_open": 0.023,
     "soliddraft-model::extrude_options\tselected_contours_extrude_only_the_chosen_regions": 0.071,
-    "soliddraft-model::extrude_options\tspline_faces_start_extrusions_and_revolved_faces_are_refused_with_the_reason": 5.159,
     "soliddraft-model::extrude_options\tstarts_that_cannot_be_built_are_refused_by_name": 2.5,
     "soliddraft-model::extrude_options\tthin_walls_follow_closed_and_open_sketches": 0.44,
     "soliddraft-model::extrude_options\tup_to_a_curved_face_stops_on_it": 4.165,

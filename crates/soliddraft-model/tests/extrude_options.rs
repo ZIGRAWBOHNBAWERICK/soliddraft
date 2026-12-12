@@ -555,7 +555,7 @@ fn starts_that_cannot_be_built_are_refused_by_name() {
     refused(&c, on_curve, "Up to next and Up to face cannot start on a curved face");
     let back = Document::from_bytes(&c.to_bytes().unwrap(), kernel()).unwrap();
     assert_eq!(back.part_json(), c.part_json(), "the refused start is saved as it was");
-    // This offset torus section still needs branch tracing.
+    // This offset profile still cannot be joined to the torus.
     let mut r = doc();
     let ring = add(
         &mut r,
@@ -789,7 +789,7 @@ fn spline_and_dome_faces_start_extrusions() {
         }
         other => panic!("refused with the reason: {other:?}"),
     }
-    // The dome accepts the boss; the cone still refuses this profile.
+    // The dome accepts the boss; the cone still cannot join the offset profile.
     let dome = |s: &mut Sketch| {
         s.add(EntityKind::Line { a: P2::new(0.0, 20.0), b: P2::new(0.0, 0.0) }, false);
         s.add(EntityKind::Line { a: P2::new(0.0, 0.0), b: P2::new(20.0, 0.0) }, false);
@@ -823,6 +823,7 @@ fn spline_and_dome_faces_start_extrusions() {
             refused(&d);
             let back = Document::from_bytes(&d.to_bytes().unwrap(), kernel()).unwrap();
             assert_eq!(back.part_json(), d.part_json(), "the refused start is kept");
+            assert_eq!(back.geometry_hash(), d.geometry_hash(), "the unchanged cone reopens");
             refused(&back);
         }
     }

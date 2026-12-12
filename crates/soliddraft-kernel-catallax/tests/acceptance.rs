@@ -519,14 +519,15 @@ fn the_flange_s_inclined_leg_names_faces_and_edges_of_the_uncut_flange() {
     }
     assert!(edges > 0, "the flange's own edges behind the cut are drawn");
 
-    // With an exactly upright frame the plane misses hole 3's axis by about 3e-16 mm.
-    // The cut still has the same regions. Visibility is uncertain on some strokes.
+    // The upright frame puts hole 3's wall almost on the cut plane. Keep the
+    // same cut regions and draw undecided strokes with their uncertainty marked.
     let upright = SectionSpec { view: ViewSpec::new(towards_eye, Vec3::Z), ..spec };
     let cut = k.section_view(body, &upright).unwrap();
-    assert!(cut.curves.catallax);
-    assert!(cut.curves.approximate.iter().any(|mark| mark == catallax_app::views::VIEW_UNCERTAIN_MARK));
-    assert!(cut.curves.curves.iter().any(|curve| curve.approximate));
+    assert!(cut.curves.catallax && !cut.curves.unproved);
     assert!(cut.curves.curves.iter().all(|curve| !matches!(curve.source, CurveSource::Unknown)));
+    let mut uncertain = cut.curves.curves.iter().filter(|curve| curve.uncertain).peekable();
+    assert!(uncertain.peek().is_some());
+    assert!(uncertain.all(|curve| curve.visible && curve.approximate));
     let frame = upright.view.frame().unwrap();
     let mut upright_areas: Vec<_> = cut.regions.iter().map(|region| region.area(&frame)).collect();
     upright_areas.sort_by(|a, b| b.total_cmp(a));

@@ -168,9 +168,19 @@ fn changing_the_retained_side_in_the_property_panel() {
     let mut state = AppState::new(doc);
     let edit = ShapeEdit::Split { point: [0.0, 0.0, 3.0], normal: [0.0, 0.0, 1.0], keep_above: true };
     state.editor = Some(FeatureEditor::new(None, EditorParams::Shape(edit), None));
-    let mut panel = Harness::builder()
-        .with_size(egui::vec2(450.0, 760.0))
-        .build_ui_state(soliddraft_app::feature_panel::show, state);
+    let mut install_fonts = true;
+    let mut panel = Harness::builder().with_size(egui::vec2(450.0, 760.0)).build_ui_state(
+        move |ui, state| {
+            if install_fonts {
+                install_fonts = false;
+                soliddraft_app::theme::install(ui.ctx(), soliddraft_app::theme::Mode::Light);
+            } else {
+                soliddraft_app::feature_panel::show(ui, state);
+            }
+        },
+        state,
+    );
+    panel.run_steps(3);
     panel.get_by_label("Keep below").click();
     panel.run_steps(3);
     assert!(matches!(

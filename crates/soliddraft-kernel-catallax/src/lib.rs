@@ -2891,7 +2891,8 @@ impl Kernel for CatallaxKernel {
                     let accuracy = catallax_measure::Accuracy::default();
                     let fitted = built.model.blend_base(built.result).is_some();
                     let mass = numerical("mass_properties", |dec| {
-                        let measure = || catallax_measure::mass_properties(&built.model, built.result, &accuracy, dec);
+                        let mut measure =
+                            || catallax_measure::mass_properties(&built.model, built.result, &accuracy, dec);
                         let result = if fitted { catallax_numbers::refund_on_refusal(measure) } else { measure() };
                         match result {
                             // A failure to enclose second moments must not hide measurements we already offer.

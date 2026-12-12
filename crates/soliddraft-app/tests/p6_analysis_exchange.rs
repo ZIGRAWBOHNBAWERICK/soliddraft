@@ -292,7 +292,8 @@ fn iges_cases(dir: &Path) {
         }
         let export = dir.join(format!("{case}.igs"));
         let exported = tool(&mut state, "export_iges", json!({"path":export}));
-        assert!(exported["report"].as_str().is_some_and(|text| text.contains("IGES")), "{exported}");
+        assert_eq!(exported["evidence"]["kind"], "iges", "{exported}");
+        assert_eq!(exported["evidence"]["within_tolerance"], true, "{exported}");
         if case == "3912" {
             let written = std::fs::read_to_string(&export).unwrap();
             let entries: Vec<_> = written.lines().filter(|line| line.as_bytes().get(72) == Some(&b'D')).collect();

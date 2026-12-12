@@ -18,6 +18,14 @@
       "test-macos",
       "application-loop"
     ],
+    "ci/fixtures/import/p6-iges/3359-iges-trim-pieces-written-end-to-start.igs": ["lint", "test-linux", "test-macos"],
+    "ci/fixtures/import/p6-iges/3806-iges-revolved-arc-spherical-cap-dome.igs": ["lint", "test-linux", "test-macos"],
+    "ci/fixtures/import/p6-iges/3845-iges-trim-pieces-miss-by-a-gap.igs": ["lint", "test-linux", "test-macos"],
+    "ci/fixtures/import/p6-iges/3886-iges-bspline-curve-over-tiny-knot-span.igs": ["lint", "test-linux", "test-macos"],
+    "ci/fixtures/import/p6-iges/3912-iges-hole-trim-first-piece-reversed.igs": ["lint", "test-linux", "test-macos"],
+    "ci/fixtures/import/p6-iges/3913-iges-trim-curve-first-piece-reversed.igs": ["lint", "test-linux", "test-macos"],
+    "ci/fixtures/import/p6-iges/3972-iges-two-separate-closed-boxes.igs": ["lint", "test-linux", "test-macos"],
+    "ci/fixtures/import/p6-iges/LICENSE-MIT.txt": ["lint"],
     "ci/fixtures/import/block-closed.step": [
       "lint",
       "kernel",

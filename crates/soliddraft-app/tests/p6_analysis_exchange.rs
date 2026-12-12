@@ -50,7 +50,7 @@ fn call(state: &mut AppState, name: &str, arguments: Value) -> ToolOutput {
 fn tool(state: &mut AppState, name: &str, arguments: Value) -> Value {
     let answer = call(state, name, arguments);
     assert!(!answer.is_error, "{name}: {}", answer.content);
-    serde_json::from_str(&answer.content).unwrap_or_else(|_| Value::String(answer.content))
+    serde_json::from_str(&answer.content).expect("command returned a structured result")
 }
 
 fn replay(state: &mut AppState, scenario: &str, last: &str) {
@@ -189,11 +189,28 @@ fn interference_case(dir: &Path) {
     tool(&mut lattice, "lattice", json!({"cell":"cubic","cell_size":2,"radius":0.3,"accuracy":0.1,"min_detail":0.1}));
     tool(&mut lattice, "save", json!({"path":dir.join("p6.dwprt")}));
 
-    for (name, diameter, depth) in [("pin7", 14., 34.), ("pin35", 7., 20.), ("bolt", 5., 9.), ("ball", 0.2, 0.2)] {
+    for (name, diameter, depth) in [("pin7", 14., 34.), ("pin35", 7., 20.), ("bolt", 5., 9.)] {
         let mut state = blank(name);
         circle(&mut state, "top", [0., 0., 0.], diameter, depth, "Sketch1");
         tool(&mut state, "save", json!({"path":dir.join(format!("{name}.dwprt"))}));
     }
+    let mut ball = blank("Ball");
+    let pole = |v: f64| json!({"u":0,"v":v});
+    tool(
+        &mut ball,
+        "sketch_geometry",
+        json!({"plane":"top","operations":[
+            {"tool":"add","construction":false,"kind":{"type":"arc","center":pole(0.),"start":pole(-0.1),"end":pole(0.1)}},
+            {"tool":"add","construction":false,"kind":{"type":"line","a":pole(0.1),"b":pole(-0.1)}}
+        ]}),
+    );
+    tool(
+        &mut ball,
+        "revolve",
+        json!({"sketch":"Sketch1","axis_origin":[0,0,0],"axis_direction":[0,1,0],"angle_deg":360}),
+    );
+    tool(&mut ball, "save", json!({"path":dir.join("ball.dwprt")}));
+
     let mut block = blank("Block");
     tool(
         &mut block,
@@ -299,7 +316,9 @@ fn iges_cases(dir: &Path) {
             let entries: Vec<_> = written.lines().filter(|line| line.as_bytes().get(72) == Some(&b'D')).collect();
             assert!(
                 entries
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .any(|entry| { entry[0][32..40].trim() == "12" && entry[1][16..24].trim() == "2" }),
                 "export lost the face colour or layer"
             );

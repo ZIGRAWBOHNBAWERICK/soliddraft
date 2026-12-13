@@ -75,7 +75,8 @@ if version(required) > version(floor):
       lipo -create target/{aarch64,x86_64}-apple-darwin/release/soliddraft-app -output "$universal"
       lipo "$universal" -verify_arch arm64 x86_64
       python3 packaging/release.py configure macos
-      cargo packager --config packaging/Packager.generated.json --formats dmg
+      # Match Actions' CI environment; cargo-packager then skips GUI Finder styling.
+      CI=true cargo packager --config packaging/Packager.generated.json --formats dmg
       python3 packaging/release.py collect macos
       ;;
     *) exit 2 ;;

@@ -30,7 +30,10 @@ describe("SolidDraft landing contract", () => {
     expect(html).toContain("support@zigrawbohnbawerick.org");
     expect(html).toContain("Catallax");
     // The clear button to the app, the downloads and the repository.
-    expect(html).toContain(`href="${site.links.app}"`);
+    const appOrigin = import.meta.env.VITE_SOLIDDRAFT_CLOUDFLARE === "true"
+      ? "/app/"
+      : "https://zigrawbohnbawerick.github.io/soliddraft/app/";
+    expect(html).toContain(`href="${appOrigin}"`);
     expect(html).toContain(`href="${site.links.releases}"`);
     expect(html).toContain(`href="${site.links.repo}"`);
     // The company's credit and licence line; no personal name, nothing about other work.
@@ -43,8 +46,6 @@ describe("SolidDraft landing contract", () => {
     expect(html.replaceAll(site.links.kofi, "")).not.toMatch(/Pedro|De Paiva/i);
     expect(html).not.toContain("CareerForge");
     expect(html).not.toContain("MRB");
-    // The app opens beside the page on GitHub Pages.
-    expect(site.links.app).toBe("https://zigrawbohnbawerick.github.io/soliddraft/app/");
     // Unbuilt features only appear with the in-design label.
     expect(html).toContain("In design");
     expect(html).not.toMatch(/<[^>]*>[^<]*—/);

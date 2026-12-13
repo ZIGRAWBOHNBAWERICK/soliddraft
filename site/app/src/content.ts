@@ -22,8 +22,8 @@ export const site = {
     "SolidDraft is a free, open-source parametric CAD app for mechanical parts. It runs on the desktop and in the browser, on Catallax, an exact geometry kernel written in Rust. MIT licence.",
   publicUrl,
   links: {
-    /** The browser app: the released WebAssembly build, served beside this page. One setting. */
-    app: `${publicUrl}app/`,
+    /** Direct uploads serve the app beside the site, without the GitHub Pages prefix. */
+    app: import.meta.env.VITE_SOLIDDRAFT_CLOUDFLARE === "true" ? "/app/" : `${publicUrl}app/`,
     releases: "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/releases",
     repo: "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft",
     catallax: "https://github.com/BohnBawerick/catallax",

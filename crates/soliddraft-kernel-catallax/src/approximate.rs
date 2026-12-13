@@ -1029,7 +1029,7 @@ fn mass_of_closed(
     if !finite {
         return Err("The mass of this approximate body could not be estimated in floating point.");
     }
-    Ok(MassProperties { volume, area, centroid, inertia: Some(inertia) })
+    Ok(MassProperties { volume, area, centroid, inertia: Some(inertia), inertia_enclosure: None })
 }
 
 #[cfg(test)]

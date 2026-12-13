@@ -5,7 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_app::queries::{SectionPlane, SectionSolid, SectionSource};
-use catallax_app::views::{self, CONTOUR_FIT_MARK, DRAWING_FIT_MARK, DrawingCurve, StrokeSource, Visibility};
+use catallax_app::views::{
+    self, CONTOUR_FIT_MARK, DRAWING_FIT_MARK, DrawingCurve, StrokeSource, VIEW_UNCERTAIN_MARK, Visibility,
+};
 use catallax_numbers::{Answer, Decider, MarkLog, Rational, Refusal};
 use catallax_shapes::{RPoint3, RVector3, Surface};
 use catallax_topology::{Loop, Model};
@@ -62,7 +64,21 @@ pub(super) fn view_curves(k: &CatallaxKernel, body: BodyId, spec: &ViewSpec) -> 
         if k.approximate(body)?.is_some() {
             return Ok(approximate_line_work(mesh_hlr::view_curves(k, body, &approximate_spec(k, body, spec)?)?));
         }
-        return exact_view(drawing_solid(k, body, "view_curves")?.as_ref(), spec);
+        let solid = drawing_solid(k, body, "view_curves")?;
+        return match catallax_numbers::refund_on_refusal(|| exact_view(&solid, spec)) {
+            Ok(view) => Ok(view),
+            Err(error @ KernelError::QueryFailed { .. }) => {
+                let fallback = approximate_spec(k, body, spec)?;
+                let mut view = mesh_hlr::view_curves(k, body, &fallback).map_err(|_| error)?;
+                view.unproved = false;
+                view.catallax = true;
+                for curve in &mut view.curves {
+                    curve.approximate = true;
+                }
+                Ok(view)
+            }
+            Err(error) => Err(error),
+        };
     }
     if k.topology(body)?.kind != BodyKind::Solid {
         return Err(KernelError::Unsupported("view_curves of a sheet body".into()));
@@ -221,7 +237,8 @@ fn exact_view(solid: &Solid, spec: &ViewSpec) -> KernelResult<ViewCurves> {
         curves.push(ViewCurve {
             curve: curve3(&curve.curve),
             source,
-            visible: visibility == Visibility::Visible,
+            visible: visibility != Visibility::Hidden,
+            uncertain: visibility == Visibility::Uncertain,
             smooth,
             approximate: curve.fit.is_some() || visibility == Visibility::Uncertain,
         });
@@ -520,7 +537,8 @@ pub(super) fn exact_section(k: &CatallaxKernel, body: BodyId, spec: &SectionSpec
         .map(|(source, visibility, smooth, fitted, curve)| ViewCurve {
             curve: curve3(&curve),
             source,
-            visible: visibility == Visibility::Visible,
+            visible: visibility != Visibility::Hidden,
+            uncertain: visibility == Visibility::Uncertain,
             smooth,
             approximate: fitted || visibility == Visibility::Uncertain,
         })
@@ -643,7 +661,7 @@ fn view_marks(marks: &MarkLog) -> Vec<String> {
     let codes: BTreeSet<&str> = marks
         .iter()
         .map(|mark| mark.code)
-        .filter(|code| ![DRAWING_FIT_MARK, CONTOUR_FIT_MARK].contains(code))
+        .filter(|code| ![DRAWING_FIT_MARK, CONTOUR_FIT_MARK, VIEW_UNCERTAIN_MARK].contains(code))
         .collect();
     codes.into_iter().map(str::to_owned).collect()
 }

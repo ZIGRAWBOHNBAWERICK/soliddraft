@@ -937,6 +937,9 @@ pub struct MassProperties {
     /// Absent when the backend cannot yet compute inertia.
     #[serde(default)]
     pub inertia: Option<[[f64; 3]; 3]>,
+    /// Outward-rounded lower and upper endpoints for each fitted inertia component, in mm⁵.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inertia_enclosure: Option<[[[f64; 2]; 3]; 3]>,
 }
 
 /// The result of [`Kernel::validate`].
@@ -1989,8 +1992,8 @@ pub trait Kernel: Send + Sync {
 
     /// Writes exact supported surfaces as IGES 5.3, refusing unsupported definitions
     /// and bounds above the requested tolerance before returning any file.
-    fn export_iges(&self, body: BodyId, options: &IgesOptions) -> KernelResult<IgesExport> {
-        let _ = (body, options);
+    fn export_iges(&self, bodies: &[BodyId], options: &IgesOptions) -> KernelResult<IgesExport> {
+        let _ = (bodies, options);
         Err(KernelError::Unsupported("export_iges".into()))
     }
 

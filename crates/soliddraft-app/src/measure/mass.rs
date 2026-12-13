@@ -277,6 +277,14 @@ impl State {
     }
 }
 
+pub(crate) fn show_inertia_enclosure(ui: &mut egui::Ui, enclosure: [[[f64; 2]; 3]; 3]) {
+    ui.collapsing("Inertia about centroid (mm⁵ at unit density)", |ui| {
+        for (axis, row) in ["X", "Y", "Z"].into_iter().zip(enclosure) {
+            ui.monospace(format!("{axis}: {}", row.map(|[lo, hi]| format!("[{lo}, {hi}]")).join("  ")));
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,7 +352,13 @@ mod tests {
     }
 
     fn properties(volume: f64) -> MassProperties {
-        MassProperties { volume, area: 1.0, centroid: soliddraft_kernel_api::Vec3::new(0.0, 0.0, 0.0), inertia: None }
+        MassProperties {
+            volume,
+            area: 1.0,
+            centroid: soliddraft_kernel_api::Vec3::new(0.0, 0.0, 0.0),
+            inertia: None,
+            inertia_enclosure: None,
+        }
     }
 
     #[test]

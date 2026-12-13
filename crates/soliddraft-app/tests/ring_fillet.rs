@@ -57,7 +57,13 @@ fn a_ring_rounds_exports_edits_undoes_and_reopens_and_its_refusals_are_the_ordin
 
     let mass = doc.kernel().mass_properties(body).unwrap();
     assert!(mass.volume > plain && mass.volume < plain + 10.0, "{mass:?}");
-    assert!(mass.inertia.is_none(), "a fitted band has no second moments");
+    let inertia = mass.inertia.unwrap();
+    let bounds = mass.inertia_enclosure.unwrap();
+    for (row, bounds) in inertia.into_iter().zip(bounds) {
+        for (entry, [lo, hi]) in row.into_iter().zip(bounds) {
+            assert!((lo..=hi).contains(&entry));
+        }
+    }
     let step = doc.model().export(Format::Step).unwrap();
     let Report::Step(report) = &step.report else { panic!("a STEP report") };
     eprintln!("{report:?}");

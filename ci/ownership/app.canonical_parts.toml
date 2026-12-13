@@ -2,5 +2,8 @@
 name = "app.canonical_parts"
 owner = "core"
 crate = "soliddraft-app"
-paths = ["crates/soliddraft-app/tests/canonical_parts.rs"]
+paths = [
+    "crates/soliddraft-app/tests/canonical_parts.rs",
+    "crates/soliddraft-app/tests/p6_analysis_exchange.rs",
+]
 module = []

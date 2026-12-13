@@ -444,7 +444,16 @@ struct Lines {
 
 impl Lines {
     fn push(&mut self, path: BezPath, source: EntityRef, visible: bool, kind: CurveKind) {
-        self.curves.push(Curve2 { path, source, visible, kind, tangent: false, accuracy: Accuracy::Exact, ends: None });
+        self.curves.push(Curve2 {
+            path,
+            source,
+            visible,
+            uncertain: false,
+            kind,
+            tangent: false,
+            accuracy: Accuracy::Exact,
+            ends: None,
+        });
     }
 
     fn segment(&self, a: Vec3, b: Vec3) -> BezPath {

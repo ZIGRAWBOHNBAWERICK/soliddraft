@@ -221,7 +221,9 @@ fn parts(doc: &mut AssemblyDocument, cancelled: &AtomicBool) -> Result<Vec<Part>
             if cancelled.load(Ordering::Relaxed) {
                 return Err("drag cancelled".into());
             }
-            let (_, mesh, _) = doc.placed(&entry, request.chord).map_err(|(_, e)| e)?;
+            let placed = doc.placed(&entry, request.chord).map_err(|(_, e)| e)?;
+            let (_, mesh) =
+                placed.mesh.ok_or_else(|| format!("{} has no shape suitable for guarded drag", entry.label))?;
             let radius =
                 mesh.positions.iter().map(|p| DVec3::from_array(p.map(f64::from)).length()).fold(0.0, f64::max);
             Ok(Part { row: entry.row, path: entry.path, mesh, radius })

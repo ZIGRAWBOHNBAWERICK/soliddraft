@@ -102,8 +102,11 @@ pub struct ViewCurve {
     pub curve: Curve3,
     /// What it comes from.
     pub source: CurveSource,
-    /// False when the body hides it from the eye.
+    /// Draw this curve even when hidden lines are removed.
     pub visible: bool,
+    /// The exact visibility could not be decided. Such curves are shown separately.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncertain: bool,
     /// True for an edge between two tangent faces, such as where a fillet meets a wall,
     /// which drawings show thin or leave out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -116,7 +119,7 @@ pub struct ViewCurve {
 impl ViewCurve {
     /// A curve that is not a tangent edge.
     pub fn new(curve: Curve3, source: CurveSource, visible: bool) -> ViewCurve {
-        ViewCurve { curve, source, visible, smooth: false, approximate: false }
+        ViewCurve { curve, source, visible, uncertain: false, smooth: false, approximate: false }
     }
 }
 
@@ -323,7 +326,13 @@ impl ViewCurves {
                 };
                 format!(
                     "{} {source} {kind} {:?} {:?} {:?} {}",
-                    if c.visible { "visible" } else { "hidden" },
+                    if c.uncertain {
+                        "uncertain"
+                    } else if c.visible {
+                        "visible"
+                    } else {
+                        "hidden"
+                    },
                     qp(c.curve.start()),
                     qp(c.curve.point_at(0.5)),
                     qp(c.curve.end()),

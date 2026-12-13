@@ -375,7 +375,8 @@ impl Document {
         format: soliddraft_exchange::Format,
         accuracy_mm: Option<f64>,
     ) -> Result<soliddraft_exchange::Export, String> {
-        if self.live_bodies().len() > 1 {
+        let live = self.live_bodies();
+        if live.len() > 1 && format != soliddraft_exchange::Format::Iges {
             return Err("Several-body export is coming soon. Combine the bodies before exporting.".into());
         }
         let mut tolerance = self.settings.export;
@@ -392,6 +393,10 @@ impl Document {
         let field = self.active_field().is_some();
         if field && format != soliddraft_exchange::Format::Stl {
             return Err("field parts export as meshes; use labelled STL".into());
+        }
+        if format == soliddraft_exchange::Format::Iges && live.len() > 1 {
+            let bodies: Vec<_> = live.into_iter().map(|(_, body)| body).collect();
+            return soliddraft_exchange::export_iges(self.kernel.as_ref(), &bodies).map_err(|error| error.to_string());
         }
         let body = self.built_body()?;
         if field {

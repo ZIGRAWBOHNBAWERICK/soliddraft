@@ -228,18 +228,18 @@ fn iges_refuses_unsupported_definitions_and_unmet_accuracy_without_changing_the_
     let recipe = soliddraft_recipe::parse(include_str!("../../../recipes/turned-collar.json")).unwrap();
     let body = soliddraft_recipe::build(&k, &recipe).unwrap().1;
     let original = k.export_step(body, &StepOptions::default()).unwrap();
-    let report = k.export_iges(body, &IgesOptions::default()).unwrap().report;
+    let report = k.export_iges(&[body], &IgesOptions::default()).unwrap().report;
     assert!(report.max_deviation_mm > 0.0 && report.within_tolerance, "{report:?}");
-    let refusal = k.export_iges(body, &IgesOptions { tolerance: 0.0 }).unwrap_err().to_string();
+    let refusal = k.export_iges(&[body], &IgesOptions { tolerance: 0.0 }).unwrap_err().to_string();
     assert!(refusal.contains("iges.tolerance-exceeded"), "{refusal}");
     for tolerance in [-1.0, f64::NAN, f64::INFINITY] {
-        assert!(k.export_iges(body, &IgesOptions { tolerance }).is_err());
+        assert!(k.export_iges(&[body], &IgesOptions { tolerance }).is_err());
     }
     assert_eq!(original, k.export_step(body, &StepOptions::default()).unwrap());
     let recipe = soliddraft_recipe::parse(include_str!("../../../recipes/fillet.json")).unwrap();
     let rounded = soliddraft_recipe::build(&k, &recipe).unwrap().1;
-    let refusal = k.export_iges(rounded, &IgesOptions::default()).unwrap_err().to_string();
+    let refusal = k.export_iges(&[rounded], &IgesOptions::default()).unwrap_err().to_string();
     assert!(refusal.contains("iges."), "{refusal}");
     k.release(body).unwrap();
-    assert!(k.export_iges(body, &IgesOptions::default()).is_err());
+    assert!(k.export_iges(&[body], &IgesOptions::default()).is_err());
 }

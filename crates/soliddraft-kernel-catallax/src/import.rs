@@ -97,18 +97,14 @@ fn refusal(format: ImportFormat, error: catallax_import::ImportRefusal) -> Kerne
         Unsupported { type_name, .. } => {
             if type_name.contains("orthonormal") {
                 "This IGES file uses a transform that changes lengths or angles. It cannot be imported without changing the shape.".into()
-            } else if type_name.contains("144") || type_name.contains("143") {
-                "This IGES file contains trimmed surfaces rather than a supported closed solid. Export it as a solid and try again.".into()
             } else {
-                "This IGES file contains a shape or transform that cannot be imported yet. Try exporting it as a STEP solid.".into()
+                "Coming soon".into()
             }
         }
         UnknownUnit { .. } => {
             "This IGES file's length units could not be read. Export it with millimetre, inch or metre units.".into()
         }
-        NotSolid { .. } => {
-            "This IGES file does not form a supported closed solid. Check that its faces and edges meet exactly.".into()
-        }
+        NotSolid { .. } => "Coming soon".into(),
         SelfIntersectionNotVerified { faces, .. } => {
             format!(
                 "SolidDraft could not tell whether this IGES solid crosses itself at faces {} and {}.",

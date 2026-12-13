@@ -204,6 +204,7 @@ mod tests {
                 [0.0, v * (a * a + c * c) / 12.0, 0.0],
                 [0.0, 0.0, v * (a * a + b * b) / 12.0],
             ]),
+            inertia_enclosure: None,
         }
     }
 

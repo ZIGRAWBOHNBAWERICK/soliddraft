@@ -837,7 +837,9 @@ fn view_items(drawing: &Drawing, sheet: &Sheet, view: &View, ctx: &Context<'_>, 
     let items = &mut list.items;
     views::hatch_items(drawing, view, ctx, items, &mut list.hatches);
     for (i, c) in view.geometry.curves.iter().enumerate() {
-        let (role, width, dash) = if !c.visible {
+        let (role, width, dash) = if c.uncertain {
+            (Role::Visible, lines.thin, Some(vec![0.5, 1.0]))
+        } else if !c.visible {
             if view.display.hidden == HiddenLines::Removed {
                 continue;
             }

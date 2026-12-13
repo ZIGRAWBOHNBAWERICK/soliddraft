@@ -5,6 +5,10 @@ set -euo pipefail
 if [[ ${1:-} == --worker ]]; then
   platform=$2
   [[ $platform == linux || $platform == macos ]] || exit 2
+  if [[ $platform == linux ]] && ! command -v file >/dev/null; then
+    echo 'Install the file package in the Linux build environment; AppImage packaging requires it.' >&2
+    exit 1
+  fi
   export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0 RUSTUP_TOOLCHAIN="${4:-stable}"
   : "${CARGO_TARGET_DIR:?Run through sd-offload}"
   results=$CARGO_TARGET_DIR/release-assets

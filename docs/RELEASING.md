@@ -60,6 +60,28 @@ The Linux smoke starts the AppImage under Xvfb with a software Vulkan adapter, o
 
 Before release, also download the AppImage and browser zip from the successful run and exercise them on the validation machine. The browser can use a local static HTTP server, not a public self-hosted service. Use `/usr/bin/chromium` for the local headless check. Keep screenshots and logs attached to the pull request or workflow run, not in the repository.
 
+### When GitHub Actions is unavailable
+
+Use an existing tag and an empty output location. On a Linux coordinator with `gh`, `jq`, Python 3.12 and the tag history:
+
+```sh
+bash ci/local-release.sh --dry-run v0.9.1 /tmp/soliddraft-v0.9.1
+```
+
+The script builds the tagged source, not your current branch. It uses `sd-offload` on `bm-dsk-037-wsl` (Linux desktop and browser) and `mac-air` (universal DMG). Both hosts need Python 3.11 or newer, Rust and the workflow's native packaging prerequisites. The script installs the tool versions pinned by the current workflow checkout, including when rebuilding an older tag. Set `SOLIDDRAFT_LINUX_HOST` to a prepared Linux SSH host or an admitted `oci-build target` alias to override the work PC. Set `SOLIDDRAFT_MAC_HOST` to override the Mac. `GH_CLI=gh-axi` selects the alternate forge CLI.
+
+Linux must match the workflow's Ubuntu 22.04 ABI. On a newer host, set `SOLIDDRAFT_LINUX_WRAPPER` to the absolute path of a host-side launcher for a prepared compatible environment. It must preserve the offload checkout, `CARGO_TARGET_DIR`, arguments and stdin. `SOLIDDRAFT_LINUX_TOOLCHAIN` selects an installed stable version when the host uses versioned Rust toolchains.
+
+After the same release acceptance and explicit approval, use `--publish` instead of `--dry-run` and a fresh output location to create or update the release for a tag already pushed from its versioned release branch. The manual path provides no GitHub Actions attestations or repository signing secrets. Packaging is not source acceptance.
+
+With Bun 1.4.3, Node, and Wrangler authentication for the Cloudflare account:
+
+```sh
+bash ci/deploy-pages.sh v0.9.1
+```
+
+Set `CLOUDFLARE_ACCOUNT_ID` and use a scoped Pages token from the credential store or Wrangler OAuth. The script deploys to the existing `soliddraft` Pages project for `soliddraft.zigrawbohnbawerick.org`. It uses the published tag's browser zip and has no AI assistant. The browser decompresses WASM files that exceed Pages' 25 MiB asset limit back to the original module bytes. Custom-domain and DNS setup are separate, one-time operations. This does not deploy to GitHub Pages or the private `sd` host.
+
 ## Release checklist
 
 1. Confirm the first-release gate above and record the landed/parked scope and frozen base commits. Create the versioned release branches without holding development on `main`.

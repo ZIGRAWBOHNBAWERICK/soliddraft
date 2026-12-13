@@ -219,7 +219,18 @@ title="SolidDraft $version"
 release_args=(--prerelease=false)
 if [[ $version == 0.* ]]; then title="$title alpha"; release_args=(--prerelease); fi
 if "$forge" release view "$tag" --repo "$repo" >/dev/null 2>&1; then
-  "$forge" release upload "$tag" "$out"/* --clobber --repo "$repo"
+  if [[ ${forge##*/} == gh-axi ]]; then
+    # gh-axi has no --clobber. Remove only assets the next upload will replace.
+    assets=$("$forge" api "repos/$repo/releases/tags/$tag" --jq '.assets[] | [.name, .id] | @tsv')
+    while IFS=$'\t' read -r name id; do
+      if [[ $id =~ ^[0-9]+$ && $name != .* && $name != */* && -f $out/$name ]]; then
+        "$forge" api -X DELETE "repos/$repo/releases/assets/$id" >/dev/null
+      fi
+    done <<< "$assets"
+    "$forge" release upload "$tag" "$out"/* --repo "$repo"
+  else
+    "$forge" release upload "$tag" "$out"/* --clobber --repo "$repo"
+  fi
   "$forge" release edit "$tag" --repo "$repo" --title "$title" --notes-file "$scratch/release-body.md" "${release_args[@]}"
 else
   [[ $version == 0.* ]] || release_args=()

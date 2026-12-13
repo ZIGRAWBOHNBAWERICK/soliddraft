@@ -747,6 +747,17 @@ impl Document {
             FeatureKind::Chamfer(b) if b.other_distance.is_some_and(|d| !d.is_finite() || d <= 0.0) => {
                 Err(CommandError::Invalid("the second chamfer distance must be positive and finite".into()))
             }
+            FeatureKind::Fillet(b) if matches!(b.fillet_style,
+                soliddraft_kernel_api::FilletStyle::Variable { end_radius, .. } if !end_radius.is_finite() || end_radius <= 0.0
+            ) => {
+                Err(CommandError::Invalid("the end radius must be positive and finite".into()))
+            }
+            FeatureKind::Fillet(b) if matches!(b.fillet_style,
+                soliddraft_kernel_api::FilletStyle::CurvatureContinuousSetback { setback }
+                    if !setback.is_finite() || setback <= 0.0
+            ) => {
+                Err(CommandError::Invalid("the setback must be positive and finite".into()))
+            }
             FeatureKind::Fillet(b) if b.other_distance.is_some() => {
                 Err(CommandError::Invalid("a fillet has no second distance".into()))
             }

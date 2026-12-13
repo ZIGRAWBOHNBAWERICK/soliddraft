@@ -254,6 +254,18 @@ impl SolidDraftApp {
                     }
                     return;
                 }
+                (EditorParams::DirectFace(d), Some(Selection::Face(f))) => {
+                    if let Some(reference) = self.state.doc.any_face_ref(f) {
+                        if d.face.is_some()
+                            && let soliddraft_model::DirectFaceOperation::Replace { support } = &mut d.edit
+                        {
+                            *support = Some(reference);
+                        } else {
+                            d.face = Some(reference);
+                        }
+                    }
+                    return;
+                }
                 (EditorParams::Draft(d), Some(Selection::Face(f))) if d.picking_pull => {
                     match self.state.doc.face_ref(f) {
                         Some(face) => {

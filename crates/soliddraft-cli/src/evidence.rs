@@ -370,6 +370,16 @@ fn references(doc: &soliddraft_model::Document) -> Value {
                     PullRef::Axis { .. } => None,
                 }))
                 .collect(),
+            FeatureKind::DirectFace(d) => d
+                .face
+                .iter()
+                .chain(match &d.edit {
+                    soliddraft_model::DirectFaceOperation::Replace { support } => support.as_ref(),
+                    _ => None,
+                })
+                .enumerate()
+                .map(|(i, face)| (ReferenceSlot::Face { index: i as u32 }, origin(face), vec![face]))
+                .collect(),
             FeatureKind::Combine { .. }
             | FeatureKind::Offset(_)
             | FeatureKind::Shape(_)

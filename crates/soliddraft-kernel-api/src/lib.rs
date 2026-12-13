@@ -184,6 +184,77 @@ impl BooleanOp {
     }
 }
 
+/// Radius law or section for an edge fillet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FilletStyle {
+    /// A circular section of constant radius.
+    #[default]
+    Circular,
+    /// Interpolate the two radii by arc length, starting at the lower X/Y/Z endpoint.
+    Variable {
+        /// The radius at the other end, in millimetres.
+        end_radius: f64,
+        /// Start at the higher endpoint instead.
+        reverse: bool,
+    },
+    /// A section that matches the support curvature at both rails.
+    CurvatureContinuous,
+    /// Curvature-continuous corner patches.
+    CurvatureContinuousCorner,
+    /// Curvature-continuous corner patches with a custom setback.
+    CurvatureContinuousSetback {
+        /// Distance along each edge from the corner, in millimetres.
+        setback: f64,
+    },
+}
+
+impl FilletStyle {
+    /// Whether this is the legacy default profile.
+    pub fn is_circular(&self) -> bool {
+        matches!(self, Self::Circular)
+    }
+}
+
+/// A right-handed turn of an imported face about a model-space line.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FaceTurn {
+    /// A point on the axis, in millimetres.
+    pub origin: Vec3,
+    /// The axis direction.
+    pub axis: Vec3,
+    /// Signed angle in degrees.
+    pub degrees: f64,
+}
+
+/// A direct edit to a picked face of an imported solid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FaceEdit {
+    /// Remove the face and extend its neighbouring faces.
+    Delete,
+    /// Remove the connected cylindrical round.
+    DeleteRound,
+    /// Close the cavity containing the selected wall.
+    DeleteHole,
+    /// Reconstruct the face after an optional turn and a translation.
+    Move {
+        /// Translation applied after the turn, in millimetres.
+        translation: Vec3,
+        /// Optional rotation.
+        turn: Option<FaceTurn>,
+    },
+    /// Slide the face along its outward normal.
+    Offset {
+        /// Signed displacement in millimetres.
+        distance: f64,
+    },
+    /// Rebuild against the support of a second face on the body.
+    Replace {
+        /// The face providing the replacement surface.
+        support: FaceId,
+    },
+}
+
 /// Parameters of a linear extrusion of a profile body.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Extrude {
@@ -1216,6 +1287,22 @@ pub trait Kernel: Send + Sync {
     /// Rounds the given edges with a circular cross section of `radius`.
     fn fillet(&self, tag: &OpTag, body: BodyId, edges: &[EdgeId], radius: f64) -> KernelResult<OpResult>;
 
+    /// Rounds edges with the chosen radius law or section.
+    fn fillet_with_style(
+        &self,
+        tag: &OpTag,
+        body: BodyId,
+        edges: &[EdgeId],
+        radius: f64,
+        style: FilletStyle,
+    ) -> KernelResult<OpResult> {
+        if style.is_circular() {
+            self.fillet(tag, body, edges, radius)
+        } else {
+            Err(KernelError::Unsupported("This fillet style is coming soon.".into()))
+        }
+    }
+
     /// Bevels the given edges with a flat cross section `distance` wide.
     fn chamfer(&self, tag: &OpTag, body: BodyId, edges: &[EdgeId], distance: f64) -> KernelResult<OpResult>;
 
@@ -1233,6 +1320,17 @@ pub trait Kernel: Send + Sync {
             return Err(KernelError::InvalidInput("two-distance chamfer is unavailable".into()));
         }
         self.chamfer(tag, body, edges, distance)
+    }
+
+    /// Edits one face on an imported STEP body and returns the healed solid.
+    fn edit_imported_face(
+        &self,
+        _tag: &OpTag,
+        _body: BodyId,
+        _face: FaceId,
+        _edit: FaceEdit,
+    ) -> KernelResult<OpResult> {
+        Err(KernelError::Unsupported("Editing imported faces is coming soon.".into()))
     }
 
     /// Hollows a solid to wall `thickness`, leaving `open_faces` open.

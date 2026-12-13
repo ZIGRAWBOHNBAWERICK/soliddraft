@@ -31,7 +31,7 @@ pub(super) fn point(v: Vec3, what: &str) -> KernelResult<Point3> {
 }
 
 /// A point exactly at a binary64 display position.
-fn exact_point(p: [f64; 3]) -> Option<Point3> {
+pub(super) fn exact_point(p: [f64; 3]) -> Option<Point3> {
     let n = |v: f64| Rational::from_f64_exact(v).map(Number::new);
     Some(Point3([n(p[0])?, n(p[1])?, n(p[2])?]))
 }
@@ -114,6 +114,37 @@ impl Solid {
             return Err(KernelError::InvalidInput(format!("{edge} does not separate two named faces")));
         };
         Ok(EdgeRef { between: [a, b], touching: vec![], near: Some(self.point_on_edge(cat, edge)?) })
+    }
+
+    pub(super) fn variable_start(
+        &self,
+        body: BodyId,
+        edge: EdgeId,
+        reverse: bool,
+    ) -> KernelResult<catallax_recipe::VertexName> {
+        let model = &self.app.checkpoint.built().model;
+        let edge = model.edge(self.cat_edge(edge, body)?);
+        let (Some(a), Some(b)) = (edge.start, edge.end) else {
+            return Err(crate::gap("Variable radius on a closed edge"));
+        };
+        if a == b {
+            return Err(crate::gap("Variable radius on a closed edge"));
+        }
+        let position = |v| model.geom().approx_point(model.vertex(v).point);
+        let [a_pos, b_pos] = [position(a), position(b)];
+        let order = a_pos
+            .into_iter()
+            .zip(b_pos)
+            .map(|(a, b)| a.total_cmp(&b))
+            .find(|o| !o.is_eq())
+            .unwrap_or(std::cmp::Ordering::Equal);
+        let first = if order.is_gt() == reverse { a } else { b };
+        self.app
+            .names
+            .vertices
+            .get(&first)
+            .and_then(Clone::clone)
+            .ok_or_else(|| KernelError::InvalidInput("Pick an edge with two distinct ends".into()))
     }
 
     fn point_on_edge(&self, cat: catallax_topology::EdgeId, edge: EdgeId) -> KernelResult<Point3> {

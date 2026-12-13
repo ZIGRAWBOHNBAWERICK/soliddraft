@@ -288,6 +288,150 @@ pub(super) fn replace_file(request: &FileReplacementRequest<'_>) -> KernelResult
 }
 
 impl CatallaxKernel {
+    pub(super) fn direct_face(
+        &self,
+        tag: &OpTag,
+        body: BodyId,
+        face: FaceId,
+        edit: FaceEdit,
+    ) -> KernelResult<OpResult> {
+        use catallax_import::direct::{DirectSolid, Edit, Turn};
+
+        let (approximate, exact, source, steps, result, mut history) = {
+            let state = self.state()?;
+            let stored = state.get(body)?;
+            let source = if stored.approximate.is_none() && stored.steps.len() == 1 {
+                let (_, step) = stored.steps.first_key_value().expect("one import step");
+                if step["op"] != "import_step" || step["decisions"].as_object().is_some_and(|o| !o.is_empty()) {
+                    return Err(crate::gap("Direct editing on this body"));
+                }
+                let sha = step["file"]["sha256"].as_str().expect("an import records its source hash");
+                let bytes = state
+                    .files
+                    .get(sha)
+                    .ok_or_else(|| KernelError::InvalidInput("The original STEP file is no longer loaded".into()))?;
+                Some((bytes.clone(), step["source_solid"].as_str().map(str::to_owned)))
+            } else {
+                None
+            };
+            (
+                stored.approximate.clone(),
+                stored.solid.clone(),
+                source,
+                stored.steps.clone(),
+                stored.result.clone(),
+                stored.history.clone(),
+            )
+        };
+
+        let opened = source.as_ref().map(|(bytes, _)| self.opened_step(bytes)).transpose()?;
+        let (edited, work) = crate::RequestPolicy::Edit.run(|| {
+            let mut dec = Decider::default();
+            let (direct, previous) = if let Some(approx) = &approximate {
+                (approx.direct_input(&mut dec)?, approx.faces.clone())
+            } else if let (Some(opened), Some((_, selected)), Some(solid)) = (&opened, &source, &exact) {
+                let bodies = opened.source().bodies();
+                let index = selected
+                    .as_ref()
+                    .map_or_else(
+                        || (bodies.len() == 1).then_some(0),
+                        |name| bodies.iter().position(|body| body.name() == name),
+                    )
+                    .ok_or_else(|| KernelError::InvalidInput("Choose one solid from the STEP file".into()))?;
+                let direct = DirectSolid::from_opened(opened.clone(), index, &mut dec)
+                    .map_err(|_| crate::gap("Editing this imported solid"))?;
+                let previous = solid
+                    .ids
+                    .face_origins
+                    .iter()
+                    .filter_map(|(id, origins)| {
+                        origins.iter().find_map(|origin| match &origin.role {
+                            FaceRole::Imported { key } => Some((key.clone(), *id)),
+                            _ => None,
+                        })
+                    })
+                    .collect();
+                (Arc::new(direct), previous)
+            } else {
+                return Err(KernelError::InvalidInput("Pick a face on an imported STEP body".into()));
+            };
+
+            let face_key = |id| {
+                previous
+                    .iter()
+                    .find_map(|(key, &saved)| (saved == id).then_some(key))
+                    .ok_or(KernelError::UnknownFace { body, face: id })
+            };
+            let key = face_key(face)?.clone();
+            let scalar = |n, what| crate::native::number(n, what).map(|n| n.value().clone());
+            let vector =
+                |v: Vec3, what| Ok::<_, KernelError>([scalar(v.x, what)?, scalar(v.y, what)?, scalar(v.z, what)?]);
+            let edit = match edit {
+                FaceEdit::Delete => Edit::DeleteFace { face: key },
+                FaceEdit::DeleteRound => Edit::DeleteFillet { face: key },
+                FaceEdit::DeleteHole => Edit::DeleteHole { face: key },
+                FaceEdit::Offset { distance } => {
+                    Edit::OffsetFace { face: key, distance_mm: scalar(distance, "offset")? }
+                }
+                FaceEdit::Move { translation, turn } => Edit::MoveFace {
+                    face: key,
+                    translation_mm: vector(translation, "translation")?,
+                    turn: turn
+                        .map(|turn| {
+                            Ok::<_, KernelError>(Box::new(Turn {
+                                origin_mm: vector(turn.origin, "pivot")?,
+                                axis: vector(turn.axis, "axis")?,
+                                angle_degrees: scalar(turn.degrees, "angle")?,
+                            }))
+                        })
+                        .transpose()?,
+                },
+                FaceEdit::Replace { support } => {
+                    let support_key = face_key(support)?;
+                    let support = direct
+                        .faces()
+                        .iter()
+                        .find(|f| &f.name == support_key)
+                        .ok_or(KernelError::UnknownFace { body, face: support })?;
+                    Edit::ReplaceFace { face: key, surface: Box::new(support.surface.clone()) }
+                }
+            };
+            let edited = direct.apply(edit, Default::default(), Default::default(), &mut dec).map_err(|error| {
+                KernelError::Failed { op: OpKind::DirectFace, code: 0, message: format!("{error:?}") }
+            })?;
+            Ok::<_, KernelError>((edited, previous))
+        });
+        if work.exhausted_here() {
+            return Err(KernelError::InvalidInput(
+                "This face edit reached its calculation limit. Try a smaller change.".into(),
+            ));
+        }
+        let (edited, previous) = edited?;
+        let origins = match (&approximate, &exact) {
+            (Some(body), _) => &body.face_origins,
+            (_, Some(body)) => &body.ids.face_origins,
+            _ => unreachable!("an imported STEP body is exact or approximate"),
+        };
+        let mut state = self.state()?;
+        let seq = state.id();
+        let output = crate::approximate::Approximate::direct_result(
+            edited,
+            &previous,
+            origins,
+            tag,
+            seq,
+            &mut history,
+            &mut state.next,
+        );
+        drop(state);
+        output.topology()?;
+        let mut state = self.state()?;
+        let record = history.last().expect("the edit recorded its history").clone();
+        let body = BodyId::from_raw(state.id());
+        state.bodies.insert(body, Stored { steps, result, history, solid: None, approximate: Some(Arc::new(output)) });
+        Ok(OpResult { body, record })
+    }
+
     pub(super) fn import_body(
         &self,
         format: ImportFormat,

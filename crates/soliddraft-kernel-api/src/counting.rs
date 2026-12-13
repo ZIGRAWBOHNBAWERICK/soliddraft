@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex};
 
 use crate::{
     BackendInfo, BodyId, BooleanOp, Draft, EdgeId, EdgePolyline, EnclosedSupport, ExactAxisPlane, ExactSupport,
-    Extrude, ExtrudeLimit, FaceCarrier, FaceId, HistoryRecord, Hole, Kernel, KernelResult, MassProperties, Measurement,
-    Mesh, Mirror, OpResult, OpTag, PairEndpoint, PairQuantity, PatternLayout, Plane, PointProof, Profile, Revolve,
-    SupportEntity, TessellationParams, Topology, Validation, Vec3, drawing,
+    Extrude, ExtrudeLimit, FaceCarrier, FaceEdit, FaceId, FilletStyle, HistoryRecord, Hole, Kernel, KernelResult,
+    MassProperties, Measurement, Mesh, Mirror, OpResult, OpTag, PairEndpoint, PairQuantity, PatternLayout, Plane,
+    PointProof, Profile, Revolve, SupportEntity, TessellationParams, Topology, Validation, Vec3, drawing,
 };
 
 /// One piece of work a kernel was asked for.
@@ -280,6 +280,18 @@ impl Kernel for Counting {
         self.inner.fillet(tag, body, edges, radius)
     }
 
+    fn fillet_with_style(
+        &self,
+        tag: &OpTag,
+        body: BodyId,
+        edges: &[EdgeId],
+        radius: f64,
+        style: FilletStyle,
+    ) -> KernelResult<OpResult> {
+        self.op(tag);
+        self.inner.fillet_with_style(tag, body, edges, radius, style)
+    }
+
     fn chamfer(&self, tag: &OpTag, body: BodyId, edges: &[EdgeId], distance: f64) -> KernelResult<OpResult> {
         self.op(tag);
         self.inner.chamfer(tag, body, edges, distance)
@@ -295,6 +307,11 @@ impl Kernel for Counting {
     ) -> KernelResult<OpResult> {
         self.op(tag);
         self.inner.chamfer_distances(tag, body, edges, distance, other_distance)
+    }
+
+    fn edit_imported_face(&self, tag: &OpTag, body: BodyId, face: FaceId, edit: FaceEdit) -> KernelResult<OpResult> {
+        self.op(tag);
+        self.inner.edit_imported_face(tag, body, face, edit)
     }
 
     fn shell(&self, tag: &OpTag, body: BodyId, open_faces: &[FaceId], thickness: f64) -> KernelResult<OpResult> {

@@ -2102,6 +2102,26 @@ fn registry() -> Vec<CommandSpec> {
                 tools::draft_params,
             )
             .undo(Undo::Step),
+        cmd("delete_face", "Delete Face", Icon::Plane, "Remove a face and extend its neighbours").outside_sketch()
+            .run(|_| AppAction::Body(crate::app::BodyAction::DeleteFace))
+            .when(|s| has_body(s) && field_open(s))
+            .app_only("Pick the face to remove and preview the healed solid")
+            .undo(Undo::Step),
+        cmd("move_face", "Move Face", Icon::Plane, "Translate or turn an imported face").outside_sketch()
+            .run(|_| AppAction::Body(crate::app::BodyAction::MoveFace))
+            .when(|s| has_body(s) && field_open(s))
+            .app_only("Pick the face to move and preview the healed solid")
+            .undo(Undo::Step),
+        cmd("offset_face", "Offset Face", Icon::Plane, "Move an imported face along its normal").outside_sketch()
+            .run(|_| AppAction::Body(crate::app::BodyAction::OffsetFace))
+            .when(|s| has_body(s) && field_open(s))
+            .app_only("Pick the face to offset and preview the healed solid")
+            .undo(Undo::Step),
+        cmd("replace_face", "Replace Face", Icon::Plane, "Rebuild an imported face on another face's surface").outside_sketch()
+            .run(|_| AppAction::Body(crate::app::BodyAction::ReplaceFace))
+            .when(|s| has_body(s) && field_open(s))
+            .app_only("Pick the target and replacement faces in the viewport")
+            .undo(Undo::Step),
         cmd("split", "Split", Icon::Cut, "Split the body at a plane and keep one side")
             .on(Solid, "Modify", Small).outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartShape(ShapeEdit::Split {

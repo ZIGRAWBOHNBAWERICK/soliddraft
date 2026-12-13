@@ -367,6 +367,7 @@ pub enum EditorParams {
     Mirror(soliddraft_model::MirrorFeature),
     ReferencePlane(soliddraft_model::SketchPlane),
     Draft(Box<DraftParams>),
+    DirectFace(soliddraft_model::DirectFaceFeature),
     Shell(soliddraft_model::ShellFeature),
     Shape(soliddraft_kernel_api::ShapeEdit),
     Offset(soliddraft_model::OffsetFeature),
@@ -452,6 +453,7 @@ impl FeatureEditor {
             EditorParams::Mirror(_) => format!("{edit}Mirror"),
             EditorParams::ReferencePlane(_) => format!("{edit}Reference Plane"),
             EditorParams::Draft(_) => format!("{edit}Draft"),
+            EditorParams::DirectFace(d) => format!("{edit}{}", d.edit.name()),
             EditorParams::Shell(_) => format!("{edit}Shell"),
             EditorParams::Shape(shape) => format!("{edit}{}", shape.label()),
             EditorParams::Offset(_) => format!("{edit}Offset"),
@@ -561,6 +563,12 @@ impl FeatureEditor {
                 EditorParams::Thicken(s) => doc.preview_thicken(s, before),
                 // These preview as built, in a fork of the part.
                 EditorParams::Draft(d) if !d.faces.is_empty() => built(FeatureKind::Draft(d.to_model())),
+                EditorParams::DirectFace(d)
+                    if d.face.is_some()
+                        && !matches!(d.edit, soliddraft_model::DirectFaceOperation::Replace { support: None }) =>
+                {
+                    built(FeatureKind::DirectFace(d.clone()))
+                }
                 EditorParams::Pattern(p) => built(FeatureKind::Pattern(p.clone())),
                 EditorParams::Mirror(m) => built(FeatureKind::Mirror(m.clone())),
                 EditorParams::Hole(h) if h.face.is_some() => {
@@ -573,6 +581,7 @@ impl FeatureEditor {
                 | EditorParams::Hole(_)
                 | EditorParams::ReferencePlane(_)
                 | EditorParams::Draft(_)
+                | EditorParams::DirectFace(_)
                 | EditorParams::PickPlane
                 | EditorParams::PickSketch(_)
                 | EditorParams::Repair { .. } => Ok(Preview::default()),

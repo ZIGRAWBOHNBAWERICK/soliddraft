@@ -957,6 +957,7 @@ mod tests {
             edges: vec![edge(imported(2), other.clone()), edge(other.clone(), imported(7))],
             size: 1.0,
             other_distance: None,
+            fillet_style: Default::default(),
         });
         assert_eq!(face_refs(&kind), vec![imported(2), other.clone(), other, imported(7)]);
     }

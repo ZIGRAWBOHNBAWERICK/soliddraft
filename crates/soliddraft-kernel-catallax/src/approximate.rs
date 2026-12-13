@@ -24,6 +24,7 @@ enum Geometry {
     Sheet(Box<SplineSurfaceBody>),
     Numerical(Arc<NumericalApplicationBody>),
     Imported { opened: Arc<catallax_import::tolerant::opened::OpenedStep>, index: usize },
+    Direct(Arc<catallax_import::direct::DirectSolid>),
 }
 
 /// The display sample of a numerical body, keyed by its definition's face and edge keys.
@@ -48,8 +49,7 @@ pub(crate) struct Approximate {
 /// the face's material normal runs with the normal.
 pub(crate) type FacePlane = ([Rational; 3], [Rational; 3], bool);
 
-/// A feature that reads an approximate body. Catallax builds only a through hole on one
-/// for now, so every other feature is refused in words that say why and what to do.
+/// A feature that has no construction for a body built within a tolerance.
 pub(crate) fn feature_after() -> KernelError {
     KernelError::Unsupported(AFTER_APPROXIMATE_BODY.into())
 }
@@ -175,6 +175,10 @@ impl Approximate {
         match &self.geometry {
             Geometry::Sheet(sheet) => Ok(sheet.body()),
             Geometry::Numerical(outcome) => Ok(outcome.body()),
+            Geometry::Direct(solid) => match solid.body() {
+                catallax_import::tolerant::opened::BodyView::Numerical(body) => Ok(body),
+                _ => unreachable!("a completed direct edit is numerical"),
+            },
             Geometry::Imported { opened, index } => match opened.body(*index) {
                 Some(catallax_import::tolerant::opened::BodyView::Numerical(body)) => Ok(body),
                 _ => Err(not_yet()),
@@ -191,6 +195,11 @@ impl Approximate {
                 BodyAccuracy::Approximate { tolerance_mm: decimal(&sheet.body().options().tolerance_mm) }
             }
             Geometry::Imported { .. } => BodyAccuracy::Tolerant,
+            Geometry::Direct(_) => BodyAccuracy::Approximate {
+                tolerance_mm: decimal(
+                    &self.body().expect("a completed direct edit is numerical").options().tolerance_mm,
+                ),
+            },
         }
     }
 
@@ -206,7 +215,67 @@ impl Approximate {
             .map(Some)
     }
 
-    /// Whether Catallax built this body numerically, as against a tolerant import.
+    /// Return the imported solid before or after a direct edit.
+    pub(crate) fn direct_input(&self, dec: &mut Decider) -> KernelResult<Arc<catallax_import::direct::DirectSolid>> {
+        use catallax_import::direct::DirectSolid;
+
+        match &self.geometry {
+            Geometry::Direct(solid) => Ok(Arc::clone(solid)),
+            Geometry::Imported { opened, index } => DirectSolid::from_opened(Arc::clone(opened), *index, dec)
+                .map(Arc::new)
+                .map_err(|_| crate::gap("Editing this imported solid")),
+            Geometry::Sheet(_) | Geometry::Numerical(_) => {
+                Err(KernelError::InvalidInput("Pick a face on an imported STEP body".into()))
+            }
+        }
+    }
+
+    pub(crate) fn direct_result(
+        solid: catallax_import::direct::DirectSolid,
+        previous: &BTreeMap<String, FaceId>,
+        previous_origins: &BTreeMap<FaceId, Vec<Origin>>,
+        tag: &OpTag,
+        seq: u64,
+        history: &mut Vec<HistoryRecord>,
+        next: &mut u64,
+    ) -> Self {
+        let catallax_import::tolerant::opened::BodyView::Numerical(body) = solid.body() else {
+            unreachable!("a completed direct edit is numerical")
+        };
+        let mut id = || {
+            *next += 1;
+            *next
+        };
+        let definition = body.definition();
+        let faces = entity_ids(definition.faces.iter().map(|f| &f.key), Some(previous), || FaceId::from_raw(id()));
+        let edges = entity_ids(definition.edges.iter().map(|e| &e.key), None, || EdgeId::from_raw(id()));
+        let vertices = entity_ids(definition.vertices.iter().map(|v| &v.key), None, || VertexId::from_raw(id()));
+        let face_origins =
+            faces.values().map(|face| (*face, previous_origins.get(face).cloned().unwrap_or_default())).collect();
+        let edited = solid.history().last().expect("a completed edit has a record");
+        let mut face_changes = changes(&faces, std::iter::empty(), Some(previous));
+        face_changes.modified = edited.modified_faces.iter().filter_map(|key| faces.get(key).copied()).collect();
+        history.push(HistoryRecord {
+            seq,
+            tag: tag.clone(),
+            op: OpKind::DirectFace,
+            faces: face_changes,
+            edges: changes(&edges, std::iter::empty(), None),
+            vertices: changes(&vertices, std::iter::empty(), None),
+            face_roles: vec![],
+        });
+        Self {
+            geometry: Geometry::Direct(Arc::new(solid)),
+            faces,
+            edges,
+            vertices,
+            face_origins,
+            samples: crate::MeshCache::new(),
+            topology: OnceLock::new(),
+            mass: OnceLock::new(),
+        }
+    }
+
     pub(crate) fn numerical(&self) -> bool {
         matches!(self.geometry, Geometry::Numerical(_))
     }
@@ -232,10 +301,40 @@ impl Approximate {
         Ok(Some((normal, origin, face.sense == catallax_topology::Sense::Same)))
     }
 
+    /// Resolves a picked edge against the numerical definition, not against a
+    /// replay of its exact ancestors.
+    pub(crate) fn edge_ref(&self, body: BodyId, edge: EdgeId) -> KernelResult<catallax_recipe::EdgeRef> {
+        let Geometry::Numerical(outcome) = &self.geometry else { return Err(not_yet()) };
+        let definition = outcome.body().definition();
+        let index = definition
+            .edges
+            .iter()
+            .position(|e| self.edges[&e.key] == edge)
+            .ok_or(KernelError::UnknownEdge { body, edge })?;
+        let key = &definition.edges[index].key;
+        let mut origins = definition
+            .faces
+            .iter()
+            .filter(|f| f.loops.iter().flatten().any(|trim| trim.edge == index))
+            .filter_map(|f| outcome.face_origins().get(&f.key)?.first())
+            .map(crate::native::pattern);
+        let [Some(a), Some(b)] = [origins.next(), origins.next()] else {
+            return Err(KernelError::InvalidInput("Pick an edge between two faces".into()));
+        };
+        let sample = self.sample(&catallax_mesh::MeshOptions::default())?;
+        let near = sample
+            .edges
+            .iter()
+            .find(|e| &e.edge == key)
+            .and_then(|e| e.vertices.get(e.vertices.len() / 2))
+            .and_then(|&v| crate::native::exact_point(sample.positions[v]));
+        Ok(catallax_recipe::EdgeRef { between: [a, b], touching: vec![], near })
+    }
+
     pub(crate) fn kind(&self) -> BodyKind {
         match &self.geometry {
             Geometry::Sheet(_) => BodyKind::Sheet,
-            Geometry::Imported { .. } => BodyKind::Solid,
+            Geometry::Imported { .. } | Geometry::Direct(_) => BodyKind::Solid,
             Geometry::Numerical(outcome) => match outcome.body().kind() {
                 catallax_topology::BodyKind::Surface => BodyKind::Sheet,
                 _ => BodyKind::Solid,
@@ -310,9 +409,12 @@ impl Approximate {
                     if self.kind() == BodyKind::Sheet
                         || catallax_features::general_sweep::requires_numerical(recipe)
                         || recipe.steps.iter().any(|step| {
+                            use catallax_recipe::{FilletCorner, Operation};
                             matches!(
                                 step.op,
-                                catallax_recipe::Operation::Bend { .. } | catallax_recipe::Operation::Twist { .. }
+                                Operation::Bend { .. }
+                                    | Operation::Twist { .. }
+                                    | Operation::Fillet { corner: Some(FilletCorner::Curvature), .. }
                             )
                         })
                     {
@@ -320,6 +422,12 @@ impl Approximate {
                     } else {
                         sample_through_step(outcome.body(), &preview, dec)
                     }
+                }
+                Geometry::Direct(solid) => {
+                    let catallax_import::tolerant::opened::BodyView::Numerical(body) = solid.body() else {
+                        unreachable!("a completed direct edit is numerical")
+                    };
+                    sample_through_step(body, &PreviewOptions::from(options), dec)
                 }
             })
             .map_err(|refusal| match refusal.code {
@@ -607,15 +715,24 @@ fn on_request_allowance<T>(
     result.map(|answer| answer.value)
 }
 
-/// The display sample of a numerical body: Catallax writes the body's numerical STEP file
-/// and previews that file. The preview names faces and edges by STEP entity; the writer
-/// labels each entity with its definition key, which names them here. Nothing about the
-/// sample is proved.
+/// Preserve the STEP preview for bodies it can draw. For unresolved trims use the
+/// retained body's charts, which do not have to be reconstructed from STEP.
 fn sample_through_step(body: &NumericalBody, options: &PreviewOptions, dec: &mut Decider) -> Result<Sample, Refusal> {
     let step = catallax_step::numerical::build(body, &Default::default(), dec)?;
     let step = step.bytes();
-    let preview = catallax_mesh::preview_step(step, options, dec)?;
     let definition = body.definition();
+    let preview = match catallax_mesh::preview_step(step, options, dec) {
+        Err(error) if error.code == "mesh.import-preview-unresolved" => {
+            let sample = catallax_mesh::preview_numerical_body(body, options, dec)?;
+            for face in &definition.faces {
+                if !sample.faces.iter().any(|f| f.face == face.key && !f.triangles.is_empty()) {
+                    return Err(Refusal::new(INCOMPLETE, format!("face {} has no display triangles", face.key)));
+                }
+            }
+            return Ok(sample);
+        }
+        result => result?,
+    };
     let labels = entity_labels(step, &["ADVANCED_FACE", "EDGE_CURVE"]);
     let keys: BTreeMap<String, &str> = definition
         .faces

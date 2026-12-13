@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use soliddraft_kernel_api::{Decision, Grade, HoleDepth, HoleHead, HoleTip, Plane, Vec3, question_index};
+use soliddraft_kernel_api::{Decision, FilletStyle, Grade, HoleDepth, HoleHead, HoleTip, Plane, Vec3, question_index};
 use soliddraft_sketch::{P2, Sketch};
 
 use crate::context::ContextFace;
@@ -91,6 +91,8 @@ pub enum FeatureKind {
     Mirror(MirrorFeature),
     /// Tilts faces of the part away from a pull direction.
     Draft(DraftFeature),
+    /// Reconstructs adjacent boundaries after editing an imported STEP face.
+    DirectFace(DirectFaceFeature),
     /// Moves the complete body boundary by a signed distance.
     Offset(OffsetFeature),
     /// Makes a solid from selected faces at a constant thickness.
@@ -129,6 +131,7 @@ impl FeatureKind {
             },
             FeatureKind::Mirror(_) => "Mirror",
             FeatureKind::Draft(_) => "Draft",
+            FeatureKind::DirectFace(d) => d.edit.name(),
             FeatureKind::Offset(_) => "Offset",
             FeatureKind::Thicken(_) => "Thicken",
             FeatureKind::Shell(_) => "Shell",
@@ -169,6 +172,58 @@ impl FeatureKind {
     /// and edges it references. [`crate::inputs`] declares them.
     pub fn dependencies(&self) -> Vec<FeatureId> {
         crate::inputs::features_read(self)
+    }
+}
+
+/// A face and its edit, saved by persistent face name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DirectFaceFeature {
+    /// The face to change; empty until picked in the editor.
+    pub face: Option<FaceRef>,
+    /// How the selected face and its neighbours change.
+    pub edit: DirectFaceOperation,
+}
+
+/// The saved options for a direct edit on an imported solid.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DirectFaceOperation {
+    /// Remove the face and extend its neighbouring faces.
+    Delete,
+    /// Remove the connected cylindrical round.
+    DeleteRound,
+    /// Close the cavity containing the selected wall.
+    DeleteHole,
+    /// Reconstruct the face after an optional turn and a translation.
+    Move {
+        /// Translation applied after the turn, in millimetres.
+        translation: Vec3,
+        /// Optional rotation.
+        turn: Option<soliddraft_kernel_api::FaceTurn>,
+    },
+    /// Slide the face along its outward normal.
+    Offset {
+        /// Signed displacement in millimetres.
+        distance: f64,
+    },
+    /// Rebuild against the surface of a second face on the body.
+    Replace {
+        /// The replacement face, by persistent name.
+        support: Option<FaceRef>,
+    },
+}
+
+impl DirectFaceOperation {
+    /// The command and feature name.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Delete => "Delete Face",
+            Self::DeleteRound => "Delete Round",
+            Self::DeleteHole => "Delete Hole",
+            Self::Move { .. } => "Move Face",
+            Self::Offset { .. } => "Offset Face",
+            Self::Replace { .. } => "Replace Face",
+        }
     }
 }
 
@@ -592,6 +647,9 @@ pub struct BlendFeature {
     /// and fillets. Old files retain their equal-distance behaviour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other_distance: Option<f64>,
+    /// Fillet profile; absent in older files.
+    #[serde(default, skip_serializing_if = "FilletStyle::is_circular")]
+    pub fillet_style: FilletStyle,
 }
 
 /// Holes drilled into a planar face, one per point (or per point in an absorbed

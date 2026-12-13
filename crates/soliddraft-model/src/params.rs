@@ -296,6 +296,7 @@ pub fn parameters(feature: &Feature) -> Vec<Param> {
         | FeatureKind::Loft(_)
         | FeatureKind::Sweep(_)
         | FeatureKind::Mirror(_)
+        | FeatureKind::DirectFace(_)
         | FeatureKind::ImportStep(_) => {}
     }
     out

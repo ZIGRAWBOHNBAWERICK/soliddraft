@@ -7,8 +7,7 @@ use crate::icons::Icon;
 use crate::picks_table::Table;
 use crate::properties;
 use crate::state::EditorParams;
-use soliddraft_kernel_api::ShapeEdit;
-use soliddraft_kernel_api::{Grade, HoleDepth as DrillDepth, HoleHead, HoleTip, OpKind};
+use soliddraft_kernel_api::{FilletStyle, Grade, HoleDepth as DrillDepth, HoleHead, HoleTip, OpKind, ShapeEdit};
 use soliddraft_model::PatternSpec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +26,10 @@ pub enum Key {
     Angle,
     Edges,
     Radius,
+    FilletStyle,
+    EndRadius,
+    ReverseFillet,
+    FilletSetback,
     Distance,
     TwoDistances,
     Distance2,
@@ -71,6 +74,9 @@ pub enum Key {
     Thickness,
     ThicknessGrade,
     DraftFaces,
+    DirectFace,
+    DirectFaceSupport,
+    DirectFaceValues,
     NeutralPlane,
     PullDirection,
     Reverse,
@@ -274,8 +280,23 @@ pub fn spec(
             shared_fields(&mut fields, &p.choices, at, true);
             ("cut", Icon::Cut, fields)
         }
-        EditorParams::Fillet(_) => {
-            ("fillet", Icon::Fillet, vec![field(Edges, "", "Picks", 220.0), field(Radius, "Radius", "Size", 160.0)])
+        EditorParams::Fillet(p) => {
+            let mut fields = vec![
+                field(Edges, "", "Picks", 220.0),
+                field(FilletStyle, "", "Size", 190.0),
+                field(Radius, "Radius", "Size", 160.0),
+            ];
+            match p.style {
+                soliddraft_kernel_api::FilletStyle::Variable { .. } => {
+                    fields.push(field(EndRadius, "End radius", "Size", 160.0));
+                    fields.push(field(ReverseFillet, "", "Size", 160.0));
+                }
+                soliddraft_kernel_api::FilletStyle::CurvatureContinuousSetback { .. } => {
+                    fields.push(field(FilletSetback, "Setback", "Size", 160.0));
+                }
+                _ => {}
+            }
+            ("fillet", Icon::Fillet, fields)
         }
         EditorParams::Chamfer(p) => {
             let mut fields = vec![
@@ -359,6 +380,15 @@ pub fn spec(
             Icon::Mirror,
             vec![field(PlaneSource, "Plane", "Plane", 220.0), field(KeepOriginal, "", "Plane", 150.0)],
         ),
+        EditorParams::DirectFace(d) => {
+            let mut fields = vec![field(DirectFace, "", "Picks", 220.0)];
+            if matches!(d.edit, soliddraft_model::DirectFaceOperation::Replace { .. }) {
+                fields.push(field(DirectFaceSupport, "", "Picks", 220.0));
+            } else {
+                fields.push(field(DirectFaceValues, "", "Edit", 220.0));
+            }
+            ("direct_face", Icon::Plane, fields)
+        }
         EditorParams::Draft(_) => (
             "draft",
             Icon::Draft,
@@ -863,13 +893,34 @@ fn noted_choice<T: Clone + PartialEq>(ui: &mut egui::Ui, label: &str, value: &mu
     shown.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, label));
 }
 
+fn direct_face_pick(ui: &mut egui::Ui, face: &mut Option<soliddraft_model::FaceRef>, prompt: &str) {
+    if let Some(selected) = face {
+        let clear = ui
+            .horizontal(|ui| {
+                ui.label(&selected.label);
+                ui.small_button("Clear").clicked()
+            })
+            .inner;
+        if clear {
+            *face = None;
+        }
+    } else {
+        ui.label(prompt);
+    }
+}
+
 fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, name: &str, value: &mut T, choices: &[(T, &str)]) {
     let text = choices.iter().find(|(v, _)| v == value).map_or("Custom", |(_, s)| *s);
-    egui::ComboBox::from_id_salt(name).width(ui.available_width().max(40.0)).selected_text(text).show_ui(ui, |ui| {
-        for (v, label) in choices {
-            ui.selectable_value(value, *v, *label);
-        }
-    });
+    egui::ComboBox::from_id_salt(name)
+        .width(ui.available_width().max(40.0))
+        .selected_text(text)
+        .show_ui(ui, |ui| {
+            for (v, label) in choices {
+                ui.selectable_value(value, *v, *label);
+            }
+        })
+        .response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, name));
 }
 
 fn readout(ui: &mut egui::Ui, text: impl Into<String>) {
@@ -1357,6 +1408,56 @@ pub(crate) fn render(
         (EditorParams::Sweep(p), Key::SweepPath) => {
             crate::sweep_panel::page(ui, &mut p.path, context.sweep_radius, false, properties::coord)
         }
+        (EditorParams::Fillet(p), Key::FilletStyle) => {
+            let before = p.style;
+            let variable = match before {
+                FilletStyle::Variable { .. } => p.style,
+                _ => FilletStyle::Variable { end_radius: p.radius, reverse: false },
+            };
+            let setback = match before {
+                FilletStyle::CurvatureContinuousSetback { .. } => before,
+                _ => FilletStyle::CurvatureContinuousSetback { setback: p.radius * 1.5 },
+            };
+            choice(
+                ui,
+                "Fillet profile",
+                &mut p.style,
+                &[
+                    (FilletStyle::Circular, "Circular"),
+                    (variable, "Variable radius"),
+                    (FilletStyle::CurvatureContinuous, "Curvature continuous (G2)"),
+                    (FilletStyle::CurvatureContinuousCorner, "G2 with rounded corners"),
+                    (setback, "G2 with setback corners"),
+                ],
+            );
+            if p.style != before {
+                editor.feedback.second_size = None;
+            }
+        }
+        (EditorParams::Fillet(p), Key::EndRadius | Key::FilletSetback) => {
+            let second_size = match (&mut p.style, key) {
+                (FilletStyle::Variable { end_radius, .. }, Key::EndRadius) => Some(("End radius", end_radius)),
+                (FilletStyle::CurvatureContinuousSetback { setback }, Key::FilletSetback) => Some(("Setback", setback)),
+                _ => None,
+            };
+            if let Some((label, size)) = second_size {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
+                properties::size_input(
+                    ui,
+                    label,
+                    size,
+                    &mut editor.feedback.second_size,
+                    rect,
+                    egui::Id::new(("feature_size", editor.target, key)),
+                );
+            }
+        }
+        (EditorParams::Fillet(p), Key::ReverseFillet) => {
+            if let FilletStyle::Variable { reverse, .. } = &mut p.style {
+                ui.checkbox(reverse, "Reverse taper")
+                    .on_hover_text("The start radius is at the lower X, Y, Z endpoint unless reversed.");
+            }
+        }
         (EditorParams::Fillet(p), Key::Radius) => {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
             properties::size_input(
@@ -1656,6 +1757,55 @@ pub(crate) fn render(
         }
         (EditorParams::Mirror(p), Key::KeepOriginal) => {
             ui.checkbox(&mut p.keep_original, "Keep original");
+        }
+        (EditorParams::DirectFace(p), Key::DirectFace) => {
+            direct_face_pick(ui, &mut p.face, "Click the face to edit");
+        }
+        (EditorParams::DirectFace(p), Key::DirectFaceSupport) => {
+            if let soliddraft_model::DirectFaceOperation::Replace { support } = &mut p.edit {
+                direct_face_pick(ui, support, "Click the replacement face");
+            }
+        }
+        (EditorParams::DirectFace(p), Key::DirectFaceValues) => {
+            use soliddraft_model::DirectFaceOperation::{Delete, DeleteHole, DeleteRound, Move, Offset, Replace};
+            match &mut p.edit {
+                Move { translation, turn } => {
+                    properties::coord(ui, "direct_move_x", "Translate X", &mut translation.x);
+                    properties::coord(ui, "direct_move_y", "Translate Y", &mut translation.y);
+                    properties::coord(ui, "direct_move_z", "Translate Z", &mut translation.z);
+                    let mut turning = turn.is_some();
+                    if ui.checkbox(&mut turning, "Rotate").changed() {
+                        *turn = turning.then_some(soliddraft_kernel_api::FaceTurn {
+                            origin: soliddraft_kernel_api::Vec3::ZERO,
+                            axis: soliddraft_kernel_api::Vec3::Z,
+                            degrees: 1.0,
+                        });
+                    }
+                    if let Some(turn) = turn {
+                        use soliddraft_kernel_api::Vec3;
+                        choice(ui, "Rotate about", &mut turn.axis, &[(Vec3::X, "X"), (Vec3::Y, "Y"), (Vec3::Z, "Z")]);
+                        number(ui, "Angle", "°", egui::DragValue::new(&mut turn.degrees).speed(0.1));
+                        properties::coord(ui, "direct_pivot_x", "Pivot X", &mut turn.origin.x);
+                        properties::coord(ui, "direct_pivot_y", "Pivot Y", &mut turn.origin.y);
+                        properties::coord(ui, "direct_pivot_z", "Pivot Z", &mut turn.origin.z);
+                    }
+                }
+                Offset { distance } => properties::coord(ui, "direct_offset", "Distance", distance),
+                Delete | DeleteRound | DeleteHole => {
+                    let mut mode = match p.edit {
+                        Delete => 0,
+                        DeleteRound => 1,
+                        _ => 2,
+                    };
+                    choice(ui, "Remove", &mut mode, &[(0, "Face and heal"), (1, "Round"), (2, "Hole")]);
+                    p.edit = match mode {
+                        0 => Delete,
+                        1 => DeleteRound,
+                        _ => DeleteHole,
+                    };
+                }
+                Replace { .. } => {}
+            }
         }
         (EditorParams::Draft(p), Key::DraftFaces) => {
             let labels: Vec<&str> = p.faces.iter().map(|f| f.label.as_str()).collect();

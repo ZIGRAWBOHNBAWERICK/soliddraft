@@ -1066,6 +1066,7 @@ pub(crate) fn feature_icon(kind: &FeatureKind) -> Icon {
         },
         FeatureKind::Mirror(_) => Icon::Mirror,
         FeatureKind::Draft(_) => Icon::Draft,
+        FeatureKind::DirectFace(_) => Icon::Plane,
         FeatureKind::Combine { .. } => Icon::Extrude,
         FeatureKind::Shell(_) | FeatureKind::Thicken(_) => Icon::Shell,
         FeatureKind::Shape(edit) => crate::feature_forms::shape_icon(edit),

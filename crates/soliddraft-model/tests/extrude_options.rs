@@ -564,6 +564,7 @@ fn starts_that_cannot_be_built_are_refused_by_name() {
         }),
     );
     add(&mut r, revolve(ring));
+    let before = volume(&r);
     let torus = r.face_ref(curved_faces(&r)[0]).unwrap();
     let s3 = add(
         &mut r,
@@ -574,6 +575,7 @@ fn starts_that_cannot_be_built_are_refused_by_name() {
     let on_torus =
         add(&mut r, extrude(s3, ExtrudeOp::Boss, blind(2.0), false, from_surface(PlaneRef::Face { face: torus })));
     refused(&r, on_torus, "Coming soon");
+    close(volume(&r), before, "the refused start leaves the torus unchanged");
     // A parallel plane still starts it as before.
     let parallel = from_surface(PlaneRef::Datum { datum: DatumPlane::Top, offset: 31.0 });
     edit(&mut d, e, extrude(s, ExtrudeOp::Boss, blind(5.0), false, parallel));
@@ -737,7 +739,7 @@ fn up_to_a_curved_face_stops_on_it() {
 }
 
 #[test]
-fn spline_and_revolved_faces_start_extrusions() {
+fn spline_and_dome_faces_start_extrusions() {
     // A roof whose top is a quadratic spline from (10, 10) over (0, 20) to (-10, 10).
     let mut d = doc();
     let roof = add(
@@ -787,7 +789,7 @@ fn spline_and_revolved_faces_start_extrusions() {
         }
         other => panic!("refused with the reason: {other:?}"),
     }
-    // A dome and a cone turned about z, each with a boss starting on its curved face.
+    // The dome accepts the boss; the cone still refuses this profile.
     let dome = |s: &mut Sketch| {
         s.add(EntityKind::Line { a: P2::new(0.0, 20.0), b: P2::new(0.0, 0.0) }, false);
         s.add(EntityKind::Line { a: P2::new(0.0, 0.0), b: P2::new(20.0, 0.0) }, false);
@@ -796,10 +798,11 @@ fn spline_and_revolved_faces_start_extrusions() {
     let cone = |s: &mut Sketch| {
         s.polyline_loop(&[P2::new(0.0, 0.0), P2::new(20.0, 0.0), P2::new(0.0, 20.0)]).unwrap();
     };
-    for (what, shape) in [("dome", &dome as &dyn Fn(&mut Sketch)), ("cone", &cone)] {
+    for (what, shape, added_volume) in [("dome", &dome as &dyn Fn(&mut Sketch), Some(180.0)), ("cone", &cone, None)] {
         let mut d = doc();
         let m = add(&mut d, sketch(SketchPlane::Datum { datum: DatumPlane::Front, offset: 0.0 }, shape));
         add(&mut d, revolve(m));
+        let before = volume(&d);
         let face = d.face_ref(curved_faces(&d)[0]).unwrap();
         let s = add(
             &mut d,
@@ -807,18 +810,20 @@ fn spline_and_revolved_faces_start_extrusions() {
                 s.rectangle(P2::new(5.0, 0.0), 6.0, 6.0).unwrap();
             }),
         );
-        let before = in_body(&d, 0);
         let boss = add(&mut d, extrude(s, ExtrudeOp::Boss, blind(5.0), false, from_surface(PlaneRef::Face { face })));
-        let back = Document::from_bytes(&d.to_bytes().unwrap(), kernel()).unwrap();
-        assert_eq!(back.part_json(), d.part_json(), "{what}: the start is kept");
-        for part in [&d, &back] {
-            if what == "cone" {
-                // The cone's apex still makes the joined boss ambiguous.
-                assert!(matches!(part.status(boss), Some(FeatureStatus::Failed(message)) if message == "Coming soon"));
-            } else {
-                all_ok(part);
-                assert!(in_body(part, 0) > before, "the joined boss adds material");
-            }
+        if let Some(added_volume) = added_volume {
+            all_ok(&d);
+            close(volume(&d), before + added_volume, what);
+            reopened(&d);
+        } else {
+            let refused = |doc: &Document| {
+                assert!(matches!(doc.status(boss), Some(FeatureStatus::Failed(message)) if message == "Coming soon"));
+                close(volume(doc), before, "the refused start leaves the cone unchanged");
+            };
+            refused(&d);
+            let back = Document::from_bytes(&d.to_bytes().unwrap(), kernel()).unwrap();
+            assert_eq!(back.part_json(), d.part_json(), "the refused start is kept");
+            refused(&back);
         }
     }
 }

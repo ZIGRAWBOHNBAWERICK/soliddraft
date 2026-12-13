@@ -14,6 +14,10 @@ pub enum BodyAction {
     StartMirror,
     StartReferencePlane,
     StartDraft,
+    DeleteFace,
+    MoveFace,
+    OffsetFace,
+    ReplaceFace,
     StartShell,
     NewBody,
     SelectBody(u32),
@@ -35,7 +39,7 @@ impl SolidDraftApp {
                 let params = if chamfer {
                     EditorParams::Chamfer(ChamferParams { edges: Vec::new(), distance: 2.0, other_distance: None })
                 } else {
-                    EditorParams::Fillet(FilletParams { edges: Vec::new(), radius: 4.0 })
+                    EditorParams::Fillet(FilletParams { edges: Vec::new(), radius: 4.0, style: Default::default() })
                 };
                 self.open_editor(None, params);
                 // A picked edge or face is the panel's first pick, as if made with it open.
@@ -185,6 +189,23 @@ impl SolidDraftApp {
                     _ => Vec::new(),
                 };
                 self.open_editor(None, EditorParams::Draft(Box::new(DraftParams { faces, ..Default::default() })));
+                self.state.doc.selection = None;
+            }
+            BodyAction::DeleteFace | BodyAction::MoveFace | BodyAction::OffsetFace | BodyAction::ReplaceFace => {
+                use soliddraft_model::{DirectFaceFeature, DirectFaceOperation};
+
+                let face = match self.state.doc.selection {
+                    Some(Selection::Face(face)) => self.state.doc.any_face_ref(face),
+                    _ => None,
+                };
+                let edit = match action {
+                    BodyAction::DeleteFace => DirectFaceOperation::Delete,
+                    BodyAction::MoveFace => DirectFaceOperation::Move { translation: Default::default(), turn: None },
+                    BodyAction::OffsetFace => DirectFaceOperation::Offset { distance: 1.0 },
+                    BodyAction::ReplaceFace => DirectFaceOperation::Replace { support: None },
+                    _ => unreachable!(),
+                };
+                self.open_editor(None, EditorParams::DirectFace(DirectFaceFeature { face, edit }));
                 self.state.doc.selection = None;
             }
             BodyAction::StartRepair(id) => {

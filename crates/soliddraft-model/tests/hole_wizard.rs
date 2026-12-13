@@ -237,7 +237,12 @@ fn iso_m6_four_hole_counterbore_edit_positions_switch_to_ansi_inch_save_reopen_a
     let edge_ref = reopened.edge_ref(vertical_edge).unwrap();
     let fillet = add(
         &mut reopened,
-        FeatureKind::Fillet(BlendFeature { edges: vec![edge_ref], size: 2.0, other_distance: None }),
+        FeatureKind::Fillet(BlendFeature {
+            edges: vec![edge_ref],
+            size: 2.0,
+            other_distance: None,
+            fillet_style: Default::default(),
+        }),
     );
     assert_eq!(reopened.status(fillet), Some(&FeatureStatus::Ok));
     assert!(volume(&reopened) < vol_inch);

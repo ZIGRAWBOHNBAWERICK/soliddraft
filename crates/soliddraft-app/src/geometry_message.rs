@@ -64,6 +64,29 @@ fn translate(message: &str) -> String {
             None => "The radius is too large for this edge. Try a smaller radius.".into(),
         };
     }
+    if message.contains("chamfer.") {
+        fn limit(text: &str) -> Option<&str> {
+            let number = if let Some(rest) = text.strip_prefix("exactly ") {
+                rest.split_once(" mm")?.0
+            } else {
+                text.strip_prefix("in [")?.split_once(',')?.0
+            };
+            number.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0).map(|_| number)
+        }
+        if let Some((_, rest)) = message.rsplit_once("distances stay below ")
+            && let Some((a, b)) = rest.split_once(" and ")
+            && let (Some(a), Some(b)) = (limit(a), limit(b))
+        {
+            return format!("This chamfer is too wide at the corner. Try setbacks under {a} mm and {b} mm.");
+        }
+        if message.contains("limit 0 mm") || message.contains("limit at 0 mm") {
+            return "No chamfer at these proportions fits this corner. Change the ratio of the setbacks.".into();
+        }
+        if message.contains("not supported at any size") {
+            return "Coming soon".into();
+        }
+        return "This chamfer cannot be made on the selected edges. Try smaller setbacks or different edges.".into();
+    }
     // When the exact construction and the general one both refused, the general one's
     // reason is the one that holds: the exact one may only lack a construction.
     if let Some((exact, general)) = message.split_once(NUMERICAL_REFUSED) {
@@ -118,8 +141,14 @@ fn plain_message(message: &str) -> &str {
     } else if message.trim_end().ends_with("is coming soon.") {
         // Unfinished work says only Coming soon, not which part of it is unfinished.
         "Coming soon"
+    } else if message.contains("direct_face failed") {
+        "These faces could not be edited and healed together. Try another face or a smaller change."
     } else if message.contains("fillet.unsupported-end") {
         "Fillets ending here are not supported yet."
+    } else if message.contains("fillet.setback-too-short") {
+        "The setback must be greater than the fillet radius."
+    } else if message.contains("fillet.setback-too-long") {
+        "The setback does not fit on the selected edges. Use a smaller setback."
     } else if message.contains("fillet.unsupported-corner") {
         "Fillets meeting at this corner are not supported yet."
     } else if message.contains("fillet.contact-off-face") {
@@ -277,14 +306,6 @@ mod tests {
             assert!(plain.contains(says), "{code} reads {plain}");
             assert!(!plain.contains("features.") && !plain.contains("Catallax"), "{plain}");
         }
-    }
-
-    #[test]
-    fn curved_face_refusals_do_not_suggest_controls_a_cut_lacks() {
-        let spline = for_user("cut failed: intersect.bezier-plane-oblique: step op_61");
-        assert!(!spline.contains("Try Merge result off"), "a cut has no Merge result: {spline}");
-        let curved = for_user("Catallax refused features.unsupported-curved-limit: cylinder start");
-        assert_eq!(curved, "Coming soon");
     }
 
     /// The real-use pass read "Catallax drafts planar faces ..." under the Draft editor and

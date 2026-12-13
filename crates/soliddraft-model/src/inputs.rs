@@ -156,6 +156,12 @@ pub(crate) fn reads(kind: &FeatureKind) -> Vec<Read> {
         FeatureKind::Gyroid(g) => out.extend(g.level.picked_faces().iter().map(|f| Read::Name(f.feature))),
         FeatureKind::Mirror(MirrorFeature { plane, .. }) => out.extend(plane_read(plane)),
         FeatureKind::Shell(s) => out.extend(s.open_faces.picked().iter().map(|f| Read::Name(f.feature))),
+        FeatureKind::DirectFace(params) => {
+            out.extend(params.face.iter().map(|f| Read::Name(f.feature)));
+            if let crate::DirectFaceOperation::Replace { support } = &params.edit {
+                out.extend(support.iter().map(|f| Read::Name(f.feature)));
+            }
+        }
         FeatureKind::Draft(DraftFeature { faces, neutral, pull, .. }) => {
             out.extend(faces.iter().map(|f| Read::Name(f.feature)));
             out.extend(plane_read(neutral));

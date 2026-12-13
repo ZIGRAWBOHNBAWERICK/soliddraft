@@ -108,8 +108,7 @@ pub struct ViewCurve {
     /// which drawings show thin or leave out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub smooth: bool,
-    /// True when the kernel fitted the curve within a stated tolerance in place of the
-    /// exact curve, which drawings label approximate.
+    /// True for a fitted curve or an undecided visibility, which drawings label approximate.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approximate: bool,
 }
@@ -270,10 +269,8 @@ pub struct ViewCurves {
     /// The line work came from Catallax drawing queries.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub catallax: bool,
-    /// The kernel's codes for what it measured rather than proved across the whole
-    /// view, such as where it placed a cut between two crossing curves or decided a
-    /// piece's visibility. Empty for a view the kernel proved. Every curve of a view
-    /// with a code here is approximate.
+    /// Reasons the whole view is labelled approximate, such as a measured cut or
+    /// undecided visibility. Empty for a view whose whole-view decisions were proved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approximate: Vec<String>,
 }

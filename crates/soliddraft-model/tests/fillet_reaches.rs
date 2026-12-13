@@ -101,7 +101,12 @@ fn a_fillet_that_reaches_a_face_names_it_in_its_status_and_its_preview() {
     assert_eq!(top, "Boss-Extrude1 · End cap");
     let t = d.kernel().topology(body).unwrap();
     let edge = t.edges.iter().find(|e| e.midpoint.z > 10.0 - 1e-6).unwrap();
-    let blend = BlendFeature { edges: vec![d.edge_ref(edge.id).unwrap()], size: 5.0, other_distance: None };
+    let blend = BlendFeature {
+        edges: vec![d.edge_ref(edge.id).unwrap()],
+        size: 5.0,
+        other_distance: None,
+        fillet_style: Default::default(),
+    };
 
     let preview = d.round(&OpTag::new("preview"), &blend, false, &[edge.id], body).unwrap_err();
     assert!(preview.ends_with(&format!("{RUNS_INTO}{top}")), "{preview}");

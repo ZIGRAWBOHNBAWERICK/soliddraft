@@ -67,6 +67,8 @@ pub enum OpKind {
     Mirror,
     /// `draft`.
     Draft,
+    /// A direct edit to a face of an imported STEP body.
+    DirectFace,
     /// An imported STEP body.
     ImportStep,
     /// An imported IGES body.
@@ -109,6 +111,7 @@ impl OpKind {
             OpKind::Pattern => "pattern",
             OpKind::Mirror => "mirror",
             OpKind::Draft => "draft",
+            OpKind::DirectFace => "direct_face",
             OpKind::Lattice => "lattice",
             OpKind::Gyroid => "gyroid",
             OpKind::ImportStep => "import_step",

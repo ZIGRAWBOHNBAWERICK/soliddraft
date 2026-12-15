@@ -211,7 +211,7 @@ class DeferredWindowsTests(unittest.TestCase):
                 self.assertIn(present, text)
                 self.assertNotIn(absent, text)
                 self.assertIn("macOS Gatekeeper", text)
-                self.assertIn("[SolidDraft website](https://zigrawbohnbawerick.github.io/soliddraft/)", text)
+                self.assertIn("[SolidDraft website](https://soliddraft.zigrawbohnbawerick.org/)", text)
 
     def test_pr_inventory_omits_only_macos_and_still_rejects_incomplete_packages(self):
         pr_names = tuple(name for name in self.NAMES if name != 'macos-universal.dmg')

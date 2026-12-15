@@ -239,7 +239,7 @@ def notes(pulls, previous, windows):
     revision, kernel = source_revisions()
     lines = [f"# SolidDraft {version()}{' alpha' if version().startswith('0.') else ''}", "",
              "Alpha software. Keep backups of your documents before opening or saving them in a newer release.", "",
-             "[SolidDraft website](https://zigrawbohnbawerick.github.io/soliddraft/)", "",
+             "[SolidDraft website](https://soliddraft.zigrawbohnbawerick.org/)", "",
              "## Source revisions", "",
              f"- SolidDraft: `{revision}`.",
              f"- Catallax dependency and lockfile: `{kernel}`.", "",

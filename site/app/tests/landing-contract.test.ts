@@ -32,7 +32,7 @@ describe("SolidDraft landing contract", () => {
     // The clear button to the app, the downloads and the repository.
     const appOrigin = import.meta.env.VITE_SOLIDDRAFT_CLOUDFLARE === "true"
       ? "/app/"
-      : "https://zigrawbohnbawerick.github.io/soliddraft/app/";
+      : "https://soliddraft.zigrawbohnbawerick.org/app/";
     expect(html).toContain(`href="${appOrigin}"`);
     expect(html).toContain(`href="${site.links.releases}"`);
     expect(html).toContain(`href="${site.links.repo}"`);

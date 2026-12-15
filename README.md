@@ -4,7 +4,7 @@ Free, open-source parametric CAD for mechanical parts. It runs on your desktop a
 
 We support free markets and reject intellectual property. Copying a program does not deprive anyone of their copy. Geometry is mathematics, and a CAD tool should not need permission from a closed kernel's owner to exist. SolidDraft and Catallax are one project in two repositories, free to use, change and share.
 
-[Open in the browser](https://zigrawbohnbawerick.github.io/soliddraft/app/) · [Download for the desktop](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/releases) · [Website](https://zigrawbohnbawerick.github.io/soliddraft/)
+[Open in the browser](https://soliddraft.zigrawbohnbawerick.org/app/) · [Download for the desktop](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/releases) · [Website](https://soliddraft.zigrawbohnbawerick.org/)
 
 ## What works today
 
@@ -24,7 +24,7 @@ Broader modelling domains remain in design; a working command can still refuse u
 
 ## Get SolidDraft
 
-[Open the browser app](https://zigrawbohnbawerick.github.io/soliddraft/app/). The kernel runs inside your tab. Files open by upload and save by download. Nothing to install. Assemblies open in the browser when you upload the assembly file together with its part files; Form subassembly stays on the desktop. Long kernel work runs in a worker, and other browser geometry calculations run on the interface thread. See [the browser build](docs/web.md) for local builds and optional self-hosted assistant support.
+[Open the browser app](https://soliddraft.zigrawbohnbawerick.org/app/). The kernel runs inside your tab. Files open by upload and save by download. Nothing to install. Assemblies open in the browser when you upload the assembly file together with its part files; Form subassembly stays on the desktop. Long kernel work runs in a worker, and other browser geometry calculations run on the interface thread. See [the browser build](docs/web.md) for local builds and optional self-hosted assistant support.
 
 [Desktop downloads](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/releases) include Linux AppImage, Debian package and portable archive, and a macOS disk image. Builds are unsigned for now, with checksums and build attestations. Windows downloads are deferred.
 

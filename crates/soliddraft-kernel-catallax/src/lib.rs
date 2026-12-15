@@ -2185,6 +2185,7 @@ impl Kernel for CatallaxKernel {
                         }
                         _ => None,
                     },
+                    fit: None,
                 },
                 FilletStyle::CurvatureContinuous => {
                     Operation::FilletG2 { body: input, edges: EdgeSelection::Refs(refs), radius, fullness: None }

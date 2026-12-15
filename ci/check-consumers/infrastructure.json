@@ -37,6 +37,16 @@
       "web"
     ],
     "ci/cargo-cache.sh": [],
+    "ci/deploy-pages.sh": [
+      "lint",
+      "package-web"
+    ],
+    "ci/local-release.sh": [
+      "lint",
+      "package-linux",
+      "package-macos",
+      "package-web"
+    ],
     "ci/bootstrap": "all",
     "ci/hooks/pre-push": [
       "lint"

@@ -10,8 +10,7 @@ export const asset = (path: string) => `${import.meta.env.BASE_URL}${path.replac
 const releasedVersion = (import.meta.env.VITE_SOLIDDRAFT_VERSION as string | undefined) || "0.1.0";
 const prerelease = (import.meta.env.VITE_SOLIDDRAFT_PRERELEASE as string | undefined) !== "false";
 
-/** The public address of this site: the GitHub Pages address of the repository, with the browser app under `app/`. */
-const publicUrl = "https://zigrawbohnbawerick.github.io/soliddraft/";
+const publicUrl = "https://soliddraft.zigrawbohnbawerick.org/";
 
 export const site = {
   name: "SolidDraft",
@@ -22,7 +21,7 @@ export const site = {
     "SolidDraft is a free, open-source parametric CAD app for mechanical parts. It runs on the desktop and in the browser, on Catallax, an exact geometry kernel written in Rust. MIT licence.",
   publicUrl,
   links: {
-    /** Direct uploads serve the app beside the site, without the GitHub Pages prefix. */
+    /** Cloudflare serves the app on the same origin as the landing page. */
     app: import.meta.env.VITE_SOLIDDRAFT_CLOUDFLARE === "true" ? "/app/" : `${publicUrl}app/`,
     releases: "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/releases",
     repo: "https://github.com/ZIGRAWBOHNBAWERICK/soliddraft",

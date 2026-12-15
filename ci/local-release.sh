@@ -14,18 +14,24 @@ if [[ ${1:-} == --worker ]]; then
   results=$CARGO_TARGET_DIR/release-assets
   tools=$CARGO_TARGET_DIR/release-tools
   export PATH="$CARGO_TARGET_DIR/python/bin:/opt/homebrew/bin:$HOME/.local/bin:$PATH"
-  python3 -c 'import tomllib; from hashlib import file_digest'
+  python=python3
+  if ! "$python" -c 'import tomllib; from hashlib import file_digest' 2>/dev/null; then
+    python=$(uv python find --offline '>=3.11' 2>/dev/null) || {
+      echo 'Install Python 3.11 or newer as python3 or make it discoverable by uv.' >&2
+      exit 1
+    }
+  fi
   manifest="$tools/manifest/ci"
   mkdir -p "$results" "$manifest"
   cp ci/install-tool.py "$manifest/"
-  python3 -c 'import base64, sys; sys.stdout.buffer.write(base64.b64decode(sys.argv[1]))' "$3" > "$manifest/tools"
+  "$python" -c 'import base64, sys; sys.stdout.buffer.write(base64.b64decode(sys.argv[1]))' "$3" > "$manifest/tools"
   [[ ! -e dist && ! -L dist && ! -e target && ! -L target ]]
   ln -s "$CARGO_TARGET_DIR" target
   ln -s "$results" dist
   trap 'rm -f -- dist target packaging/Packager.generated.json' EXIT
 
   pinned() {
-    python3 "$manifest/install-tool.py" "$tools/manifest" "$tools/$1" "$1"
+    "$python" "$manifest/install-tool.py" "$tools/manifest" "$tools/$1" "$1"
     export PATH="$tools/$1/bin:$PATH"
   }
 
@@ -45,7 +51,7 @@ if [[ ${1:-} == --worker ]]; then
       export LDAI_RUNTIME_FILE="$helpers/runtime-x86_64"
       cargo build --release --locked -p soliddraft-app --target x86_64-unknown-linux-gnu
       # A newer build host must not silently raise the published Debian ABI floor.
-      readelf --version-info target/x86_64-unknown-linux-gnu/release/soliddraft-app | python3 -c '
+      readelf --version-info target/x86_64-unknown-linux-gnu/release/soliddraft-app | "$python" -c '
 import json, re, sys
 def version(text):
     return tuple(map(int, (text.split(".") + ["0"])[:3]))
@@ -56,11 +62,11 @@ required = max(re.findall(r"\bGLIBC_([\d.]+)", sys.stdin.read()), key=version)
 if version(required) > version(floor):
     sys.exit(f"Linux build requires GLIBC {required}; rebuild in the workflow environment (GLIBC {floor})")
 '
-      python3 packaging/release.py configure linux
+      "$python" packaging/release.py configure linux
       cargo packager --config packaging/Packager.generated.json --formats appimage,deb
-      python3 packaging/release.py collect linux
+      "$python" packaging/release.py collect linux
       dpkg-deb --extract dist/*-linux-x86_64.deb "$tools/deb-associations"
-      python3 packaging/smoke-linux-associations.py "$tools/deb-associations"
+      "$python" packaging/smoke-linux-associations.py "$tools/deb-associations"
 
       rustup target add --toolchain "$RUSTUP_TOOLCHAIN" wasm32-unknown-unknown
       pinned trunk-release
@@ -68,7 +74,7 @@ if version(required) > version(floor):
       pinned wasm-opt-release
       export SOLIDDRAFT_COMMIT; SOLIDDRAFT_COMMIT=$(git rev-parse HEAD)
       (cd crates/soliddraft-web && trunk build --release --locked --public-url ./ --dist ../../target/web-dist)
-      python3 packaging/release.py web target/web-dist
+      "$python" packaging/release.py web target/web-dist
       ;;
     macos)
       export MACOSX_DEPLOYMENT_TARGET=11.0 CARGO_BUILD_JOBS=2
@@ -80,10 +86,10 @@ if version(required) > version(floor):
       mkdir -p "$(dirname "$universal")"
       lipo -create target/{aarch64,x86_64}-apple-darwin/release/soliddraft-app -output "$universal"
       lipo "$universal" -verify_arch arm64 x86_64
-      python3 packaging/release.py configure macos
+      "$python" packaging/release.py configure macos
       # Match Actions' CI environment; cargo-packager then skips GUI Finder styling.
       CI=true cargo packager --config packaging/Packager.generated.json --formats dmg
-      python3 packaging/release.py collect macos
+      "$python" packaging/release.py collect macos
       ;;
     *) exit 2 ;;
   esac

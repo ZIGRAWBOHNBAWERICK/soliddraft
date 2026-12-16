@@ -27,11 +27,10 @@ unzip -q "$scratch/soliddraft-$version-web.zip" -d "$scratch/web"
 )
 payload=$root/site/app/dist/pages
 headers=$payload/_headers
-# GitHub Pages ignores _headers. Cloudflare applies the landing-page CSP to app/
-# too, so restore the same policy there with WebAssembly compilation enabled.
+# Allow WebAssembly compilation and the blob-backed kernel worker only in /app/.
 app_csp=$(sed -n "/^  Content-Security-Policy: /s/script-src /script-src 'wasm-unsafe-eval' /p" "$headers")
 [[ -n $app_csp ]]
-printf '\n/app/*\n  ! Content-Security-Policy\n%s\n' "$app_csp" >> "$headers"
+printf '\n/app/*\n  ! Content-Security-Policy\n%s\n' "${app_csp%;}; worker-src 'self' blob:" >> "$headers"
 # Pages caps each stored asset at 25 MiB and recompresses .wasm responses.
 # Serve oversized modules as gzip files and stream-decode them in the Trunk glue.
 limit=$((25 * 1024 * 1024))

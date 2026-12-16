@@ -57,7 +57,7 @@ use request::RequestPolicy;
 pub use request::{APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, RequestWork, with_request_allowance};
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "0d6795408682971a92db04d16463c818831ea584";
+pub const CATALLAX_REVISION: &str = "b24bbee1d2ae246b490920e523fd82c1fedf8e4b";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -2185,6 +2185,7 @@ impl Kernel for CatallaxKernel {
                         }
                         _ => None,
                     },
+                    fit: None,
                 },
                 FilletStyle::CurvatureContinuous => {
                     Operation::FilletG2 { body: input, edges: EdgeSelection::Refs(refs), radius, fullness: None }

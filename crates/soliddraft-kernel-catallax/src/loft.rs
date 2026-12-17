@@ -12,7 +12,10 @@ use crate::Solid;
 pub(super) fn refusal(code: &str) -> KernelError {
     let message = match code {
         "recipe.loft-sections" | "loft.sections" => "Loft needs at least two profiles in order",
-        "loft.rail" => "Use one or two guides, each a line, spline or short arc",
+        "loft.rail" | "loft.rail-kind" | "sweep.numerical-definition" => {
+            "Make each guide one line, spline or arc of less than a half turn"
+        }
+        "loft.rails-unsupported" => "Coming soon",
         code if code.starts_with("loft.rail") => "Make each guide meet every profile in order",
         "recipe.loft-starts" | "recipe.loft-loops" | "loft.incompatible-sections" | "loft.incompatible-nesting" => {
             "Loft profiles need matching closed regions and holes in the same order"
@@ -30,46 +33,35 @@ pub(super) fn refusal(code: &str) -> KernelError {
 }
 
 /// Chooses correspondence starts from the converted sketches, never from display edges.
+///
+/// Catallax's section matching proposal keeps the first section's starts and starts each
+/// later loop where its points best match the first section's, so a profile drawn or read
+/// from a face starting at another corner lofts straight instead of twisting.
 pub(super) fn operation(
     profiles: &[String],
     shape: LoftShape,
     recipe: &catallax_recipe::Recipe,
     rails: Vec<catallax_recipe::StepId>,
 ) -> KernelResult<Operation> {
+    let ids = profiles
+        .iter()
+        .map(|s| catallax_recipe::StepId::new(s.clone()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| refusal("loft.incompatible-sections"))?;
+    let proposal = catallax_features::loft_proposal::propose(recipe, &ids, &mut catallax_numbers::Decider::default())
+        .map_err(|_| refusal("loft.incompatible-sections"))?;
+    let mut op = json!({"op":"loft","sections":proposal.sections,"shape":shape});
     if !rails.is_empty() {
-        let ids = profiles
-            .iter()
-            .map(|s| catallax_recipe::StepId::new(s.clone()))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| refusal("loft.incompatible-sections"))?;
-        let proposal =
-            catallax_features::loft_proposal::propose(recipe, &ids, &mut catallax_numbers::Decider::default())
-                .map_err(|_| refusal("loft.incompatible-sections"))?;
-        return serde_json::from_value(json!({"op":"loft","sections":proposal.sections,"shape":shape,"rails":rails}))
-            .map_err(|_| refusal("loft.incompatible-sections"));
+        op["rails"] = json!(rails);
     }
-    let mut sections = Vec::new();
-    for profile in profiles {
-        let sketch = recipe
-            .steps
-            .iter()
-            .find(|s| s.id.as_str() == profile)
-            .ok_or_else(|| refusal("loft.incompatible-sections"))?;
-        let Operation::Sketch { loops, .. } = &sketch.op else {
-            return Err(refusal("loft.incompatible-sections"));
-        };
-        let start: Vec<_> = loops.iter().filter_map(|lp| lp.0.first().map(|s| s.id())).collect();
-        sections.push(json!({"profile":profile,"start":start}));
-    }
-    serde_json::from_value(json!({"op":"loft","sections":sections,"shape":shape}))
-        .map_err(|_| refusal("loft.incompatible-sections"))
+    serde_json::from_value(op).map_err(|_| refusal("loft.incompatible-sections"))
 }
 
-/// Retains rational polygon and full-circle boundaries without using a display mesh.
+/// Retains rational boundaries of lines, arcs and full circles without using a display mesh.
 pub(super) fn face_profile(solid: &Solid, body: BodyId, face: FaceId) -> KernelResult<Value> {
     let unsupported = || {
         KernelError::InvalidInput(
-            "Loft cannot read an exact polygon or circle profile from this face. Use a closed sketch for this profile"
+            "Loft cannot read an exact profile of lines and arcs from this face. Use a closed sketch for this profile"
                 .into(),
         )
     };
@@ -127,6 +119,24 @@ pub(super) fn face_profile(solid: &Solid, body: BodyId, face: FaceId) -> KernelR
                         .ok_or_else(unsupported)?;
                     let radius = Number::new(radius);
                     segments.push(json!({"kind":"circle","id":name,"centre":project(&circle.center)?,"radius":radius}));
+                }
+                // An arc runs counter-clockwise about its circle's normal when the coedge
+                // follows the circle's own direction, and the sketch turns about the face's.
+                Curve::Circle(circle) => {
+                    let end = if c.sense == Sense::Same { e.end } else { e.start }.ok_or_else(unsupported)?;
+                    let PointDef::Explicit(point) = model.geom().point(model.vertex(end).point) else {
+                        return Err(unsupported());
+                    };
+                    let facing = circle.normal.dot(normal);
+                    let facing = facing.rational_ref().ok_or_else(unsupported)?.sign();
+                    if facing == catallax_numbers::Sign::Zero {
+                        return Err(unsupported());
+                    }
+                    let natural = (e.sense == Sense::Same) == (c.sense == Sense::Same);
+                    let turn = if natural == (facing == catallax_numbers::Sign::Positive) { "ccw" } else { "cw" };
+                    segments.push(json!({
+                        "kind":"arc","id":name,"centre":project(&circle.center)?,"to":project(point)?,"turn":turn
+                    }));
                 }
                 _ => return Err(unsupported()),
             }

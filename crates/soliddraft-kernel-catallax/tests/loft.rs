@@ -229,3 +229,76 @@ fn three_section_smooth_display_fits_the_application_allowance() {
         k.release(body).unwrap();
     }
 }
+
+/// A square loop starting at `start`, a corner index counter-clockwise from (-1, -1),
+/// with half width `half`.
+fn square_from(plane: Plane, half: f64, start: usize) -> Profile {
+    let corners = [(-half, -half), (half, -half), (half, half), (-half, half)].map(|(u, v)| Point2::new(u, v));
+    let segments = (0..4)
+        .map(|i| {
+            let (a, b) = ((start + i) % 4, (start + i + 1) % 4);
+            Segment::Line { from: corners[a], to: corners[b] }
+        })
+        .collect();
+    Profile { plane, outer: Loop(segments), holes: Vec::new() }
+}
+
+/// ROADMAP 6.8: a loft between squares whose loops start at opposite corners. Paired by
+/// their first segments the ruled sides turn half a turn and close to a point, so the loft
+/// refused. The section matching proposal pairs corresponding corners, and the loft is
+/// the frustum of 10/3 (4 + 16 + 8).
+#[test]
+fn loops_drawn_from_other_corners_loft_without_a_twist() {
+    let k = CatallaxKernel::new();
+    let upper = Plane { origin: Vec3::new(0.0, 0.0, 10.0), ..Plane::XY };
+    for start in 0..4 {
+        let a = k.create_body_from_profile(&OpTag::new("a"), &square_from(Plane::XY, 1.0, 0)).unwrap();
+        let b = k.create_body_from_profile(&OpTag::new("b"), &square_from(upper, 2.0, start)).unwrap();
+        let loft = k.loft(&OpTag::new("loft"), &[a.body, b.body], LoftShape::Ruled).unwrap();
+        let volume = k.mass_properties(loft.body).unwrap().volume;
+        assert!((volume - 280.0 / 3.0).abs() < 1e-7, "upper loop from corner {start}: {volume}");
+        for body in [a.body, b.body, loft.body] {
+            k.release(body).unwrap();
+        }
+    }
+}
+
+fn slot(plane: Plane) -> Profile {
+    let p = Point2::new;
+    let segments = vec![
+        Segment::Line { from: p(-10.0, -5.0), to: p(10.0, -5.0) },
+        Segment::Arc { center: p(10.0, 0.0), from: p(10.0, -5.0), to: p(10.0, 5.0), clockwise: false },
+        Segment::Line { from: p(10.0, 5.0), to: p(-10.0, 5.0) },
+        Segment::Arc { center: p(-10.0, 0.0), from: p(-10.0, 5.0), to: p(-10.0, -5.0), clockwise: false },
+    ];
+    Profile { plane, outer: Loop(segments), holes: Vec::new() }
+}
+
+/// ROADMAP 6.8: a face bounded by lines and arcs, such as a slot's end, is an exact loft
+/// profile. Before, only polygons and full circles were read and this loft was refused.
+#[test]
+fn a_face_of_lines_and_arcs_is_a_loft_profile() {
+    let k = CatallaxKernel::new();
+    let area = 200.0 + 25.0 * std::f64::consts::PI;
+    let base = k.create_body_from_profile(&OpTag::new("slot"), &slot(Plane::XY)).unwrap();
+    let block = k.extrude(&OpTag::new("block"), base.body, &Extrude { distance: 1.0, direction: None }).unwrap();
+    for role in [FaceRole::EndCap, FaceRole::StartCap] {
+        let face = block.record.face_roles.iter().find(|f| f.role == role).unwrap().face;
+        let profile = k.create_profile_from_face(&OpTag::new("face"), block.body, face).unwrap();
+        let again = k.extrude(&OpTag::new("again"), profile.body, &Extrude { distance: 2.0, direction: None }).unwrap();
+        assert!((k.mass_properties(again.body).unwrap().volume - area * 2.0).abs() < 1e-7, "{role:?}");
+        // A loft from the top face to the same slot 10 mm above it is the prism between.
+        if role == FaceRole::EndCap {
+            let plane = Plane { origin: Vec3::new(0.0, 0.0, 11.0), ..Plane::XY };
+            let upper = k.create_body_from_profile(&OpTag::new("upper"), &slot(plane)).unwrap();
+            let loft = k.loft(&OpTag::new("loft"), &[profile.body, upper.body], LoftShape::Ruled).unwrap();
+            assert!((k.mass_properties(loft.body).unwrap().volume - area * 10.0).abs() < 1e-6);
+            for body in [upper.body, loft.body] {
+                k.release(body).unwrap();
+            }
+        }
+        for body in [profile.body, again.body] {
+            k.release(body).unwrap();
+        }
+    }
+}

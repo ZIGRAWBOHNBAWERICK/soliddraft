@@ -1954,7 +1954,7 @@ fn registry() -> Vec<CommandSpec> {
             .when(|s| !s.in_sketch() && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Loft(_))))
             .hint(after_field)
-            .agents(Agents::Verb, "Loft through ordered closed sketches or planar faces. Optionally guide the sides with one or two rails.", tools::loft_params)
+            .agents(Agents::Verb, "Loft through ordered closed sketches or planar faces. Optionally guide the sides with rails.", tools::loft_params)
             .undo(Undo::Step),
         cmd("edit_loft", "Edit loft", Icon::Loft, "Change loft profiles or side shape")
             .agents(Agents::Verb, "Change the ordered profiles and side shape of an existing loft.", tools::edit_loft_params)

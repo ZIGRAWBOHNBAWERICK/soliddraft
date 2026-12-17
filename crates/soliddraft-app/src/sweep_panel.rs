@@ -277,7 +277,7 @@ pub(crate) fn rails(
     if let Some(index) = remove {
         rails.remove(index);
     }
-    if rails.len() < 2 && ui.button("Add guide rail").clicked() {
+    if ui.button("Add guide rail").clicked() {
         rails.push(Sweep::line([0.0; 3], [0.0, 0.0, STEP_MM], "guide"));
     }
 }

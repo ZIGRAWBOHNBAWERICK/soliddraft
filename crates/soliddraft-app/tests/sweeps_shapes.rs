@@ -405,7 +405,7 @@ fn extrusions_stop_on_curved_faces_and_tapers_run_through_all() {
     assert!((volume(&doc) - dome - gap).abs() < 1e-6 * dome, "{} is not {}", volume(&doc), dome + gap);
     assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
 
-    // A ring cannot be reached yet: the command says so and leaves the part.
+    // A column from 20 mm down to the top of a ring's tube, where z = sqrt(100 - (r - 30)²).
     let mut doc = blank();
     apply(&mut doc, "sketch", json!({"plane":"front","shapes":[{"shape":"circle","center":[30,0,0],"diameter":20}]}));
     apply(
@@ -413,10 +413,14 @@ fn extrusions_stop_on_curved_faces_and_tapers_run_through_all() {
         "revolve",
         json!({"sketch":"Sketch1","axis_origin":[0,0,0],"axis_direction":[0,0,1],"angle_deg":360}),
     );
+    let ring = volume(&doc);
     let face = doc.faces.iter().find(|face| face.surface == SurfaceKind::Torus).unwrap();
     let stop = format!("{} · {}", doc.feature(face.feature).unwrap().name, face.label);
     rectangle(&mut doc, 2.0, 2.0, [0.0, 35.0, 20.0]);
-    refused(&mut doc, "extrude", json!({"sketch":"Sketch2","depth":1,"flip":true,"up_to_face":stop}), "Coming soon");
+    apply(&mut doc, "extrude", json!({"sketch":"Sketch2","depth":1,"flip":true,"up_to_face":stop}));
+    let gap = integral(|x, y| 20.0 - (100.0 - (x.hypot(y) - 30.0).powi(2)).sqrt(), [-1.0, 1.0], [34.0, 36.0]);
+    assert!((volume(&doc) - ring - gap).abs() < 1e-6 * ring, "{} is not {}", volume(&doc), ring + gap);
+    checked(&doc, BodyKind::Solid);
 
     // A sharp taper of 45 degrees cut through all of a 20 mm block: a frustum from a
     // 50 mm square at the top to a 10 mm square at the bottom.

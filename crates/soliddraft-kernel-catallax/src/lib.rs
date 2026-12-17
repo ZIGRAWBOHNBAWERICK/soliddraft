@@ -1588,6 +1588,23 @@ fn query_error(query: &str, error: catallax_numbers::Refusal) -> KernelError {
     KernelError::QueryFailed { query: query.into(), code: 0, message: format!("{}: {}", error.code, error.detail) }
 }
 
+/// A spline body's mass properties estimated on its display mesh, for when the measure
+/// cannot enclose them within its budget.
+fn display_mass(solid: &Solid) -> KernelResult<MassProperties> {
+    let answer = solid.rendering()?;
+    let mesh = match answer.as_ref() {
+        catallax_numbers::OperationResult::Proven(answer) => &answer.value,
+        catallax_numbers::OperationResult::Bounded(answer) => answer.value(),
+        catallax_numbers::OperationResult::Refused(refusal) => {
+            return Err(query_error("mass_properties", refusal.clone()));
+        }
+    };
+    let positions: Vec<Vec3> = mesh.geometry.positions.iter().copied().map(Vec3::from).collect();
+    let triangles: Vec<[usize; 3]> = mesh.geometry.triangles.iter().map(|t| t.vertices).collect();
+    let chord = MeshOptions::default().chord_tolerance.to_f64_nearest();
+    approximate::mass_of_closed(&positions, &triangles, chord).map_err(|why| KernelError::Unsupported(why.into()))
+}
+
 /// Refuses a certified mesh whose chord bound the interface's f32 positions would break.
 fn survives_f32(mesh: &catallax_mesh::Mesh, options: &MeshOptions) -> KernelResult<()> {
     let rounding_budget = options.chord_tolerance.to_f64_nearest();
@@ -2178,7 +2195,7 @@ impl Kernel for CatallaxKernel {
         radius: f64,
         style: FilletStyle,
     ) -> KernelResult<OpResult> {
-        use catallax_recipe::{EdgeSelection, FilletCorner, Operation, RadiusLaw, VariableFilletEdge};
+        use catallax_recipe::{EdgeSelection, FilletCorner, FilletFit, Operation, RadiusLaw, VariableFilletEdge};
 
         self.observe("fillet", || {
             if edges.is_empty() {
@@ -2202,12 +2219,20 @@ impl Kernel for CatallaxKernel {
                     overflow: None,
                     corner: curvature_corner.then_some(FilletCorner::Curvature),
                     setback: match style {
-                        FilletStyle::CurvatureContinuousSetback { setback } => {
+                        FilletStyle::CurvatureContinuousSetback { setback, .. } => {
                             Some(native::number(setback, "fillet setback")?)
                         }
                         _ => None,
                     },
-                    fit: None,
+                    fit: match style {
+                        FilletStyle::CurvatureContinuousSetback { fit: SetbackFit::Reduce, .. } => {
+                            Some(FilletFit::Reduce)
+                        }
+                        FilletStyle::CurvatureContinuousSetback { fit: SetbackFit::Taper, .. } => {
+                            Some(FilletFit::Taper)
+                        }
+                        _ => None,
+                    },
                 },
                 FilletStyle::CurvatureContinuous => {
                     Operation::FilletG2 { body: input, edges: EdgeSelection::Refs(refs), radius, fullness: None }
@@ -2395,15 +2420,42 @@ impl Kernel for CatallaxKernel {
             } else {
                 state.get(body)?.approximate.clone().filter(|approximate| approximate.numerical())
             };
+            // A stage of a stepped hole is placed from a face of an earlier body.
+            enum Held {
+                Exact(Arc<Solid>),
+                Approximate(Arc<approximate::Approximate>),
+            }
+            let mut held = BTreeMap::new();
+            for of in params.placements.iter().filter_map(|p| p.on_face.and_then(|on| on.of)) {
+                if of == body || held.contains_key(&of) {
+                    continue;
+                }
+                let earlier = match state.get(of)?.approximate.clone().filter(|approximate| approximate.numerical()) {
+                    Some(approximate) => Held::Approximate(approximate),
+                    None => Held::Exact(state.solid(of)?),
+                };
+                held.insert(of, earlier);
+            }
+            let others = held
+                .iter()
+                .map(|(of, earlier)| {
+                    let drilled = match earlier {
+                        Held::Exact(solid) => native::Drilled::Exact(solid),
+                        Held::Approximate(approximate) => native::Drilled::Approximate(approximate),
+                    };
+                    (*of, drilled)
+                })
+                .collect();
             let native = match &approximate {
                 Some(approximate) => {
-                    native::hole(state.step(body)?, native::Drilled::Approximate(approximate), body, params)?
+                    native::hole(state.step(body)?, native::Drilled::Approximate(approximate), &others, body, params)?
                 }
                 None => {
                     let solid = state.solid(body)?;
-                    native::hole(state.step(body)?, native::Drilled::Exact(&solid), body, params)?
+                    native::hole(state.step(body)?, native::Drilled::Exact(&solid), &others, body, params)?
                 }
             };
+            drop(others);
             self.native(state, tag, OpKind::Hole, body, &[body], native, None, &[])
         })
     }
@@ -2934,9 +2986,17 @@ impl Kernel for CatallaxKernel {
                             }
                             result => result,
                         }
-                    })
-                    .map_err(|e| query_error("mass_properties", e))?
-                    .value;
+                    });
+                    let mass = match mass {
+                        Ok(answer) => answer.value,
+                        // A spline face whose moments the measure cannot enclose within its
+                        // budget: the display estimates them, as it does for an approximate
+                        // body.
+                        Err(refusal) if refusal.code == "measure.budget-exhausted" && solid.has_splines() => {
+                            return display_mass(&solid);
+                        }
+                        Err(refusal) => return Err(query_error("mass_properties", refusal)),
+                    };
                     let inertia_enclosure = if fitted {
                         mass.inertia.as_ref().map(|tensor| {
                             tensor.each_ref().map(|row| {

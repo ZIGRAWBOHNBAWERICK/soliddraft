@@ -1589,7 +1589,7 @@ fn query_error(query: &str, error: catallax_numbers::Refusal) -> KernelError {
 }
 
 /// A spline body's mass properties estimated on its display mesh, for when the measure
-/// cannot enclose them within its budget.
+/// cannot enclose them within its budget or has no measure for a trimmed spline face.
 fn display_mass(solid: &Solid) -> KernelResult<MassProperties> {
     let answer = solid.rendering()?;
     let mesh = match answer.as_ref() {
@@ -2990,9 +2990,16 @@ impl Kernel for CatallaxKernel {
                     let mass = match mass {
                         Ok(answer) => answer.value,
                         // A spline face whose moments the measure cannot enclose within its
-                        // budget: the display estimates them, as it does for an approximate
-                        // body.
-                        Err(refusal) if refusal.code == "measure.budget-exhausted" && solid.has_splines() => {
+                        // budget, or a trimmed piece of a spline face it has no measure for:
+                        // the display estimates them, as it does for an approximate body.
+                        Err(refusal)
+                            if matches!(
+                                refusal.code,
+                                "measure.budget-exhausted"
+                                    | "measure.unsupported-surface"
+                                    | "numbers.geometric-gap-unproven"
+                            ) && solid.has_splines() =>
+                        {
                             return display_mass(&solid);
                         }
                         Err(refusal) => return Err(query_error("mass_properties", refusal)),

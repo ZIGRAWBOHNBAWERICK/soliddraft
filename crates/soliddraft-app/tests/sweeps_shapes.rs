@@ -493,7 +493,8 @@ fn an_extrusion_stops_on_a_bezier_extrusion_roof() {
     );
     let post = post_up_to(&mut doc, roof, true);
     let expected = 9.0 * std::f64::consts::PI / 8.0;
-    assert!((post - expected).abs() < 1e-3, "the post: {post} != {expected}");
+    // The post's end is a trimmed piece of the roof, so its volume comes from the display.
+    assert!((post - expected).abs() < 3e-3 * expected, "the post: {post} != {expected}");
     let reopened = saved_and_reopened(&mut doc, "spline-stop");
     let bodies = reopened.model().live_bodies();
     assert_eq!(bodies.len(), 2);
@@ -539,7 +540,8 @@ fn an_extrusion_stops_on_a_twisted_loft_side() {
         10.0 - 10.0 * u * v
     };
     let expected = integral(|y, z| 30.0 - hit(y, z), [-2.0, 2.0], [8.0, 12.0]);
-    assert!((post - expected).abs() < 1e-3, "the post: {post} != {expected}");
+    // The post's end is a trimmed piece of the side, so its volume comes from the display.
+    assert!((post - expected).abs() < 3e-3 * expected, "the post: {post} != {expected}");
 }
 #[test]
 fn changing_the_retained_side_in_the_property_panel() {

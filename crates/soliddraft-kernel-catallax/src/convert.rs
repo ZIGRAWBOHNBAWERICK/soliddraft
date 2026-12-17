@@ -658,10 +658,12 @@ fn face_accuracy(surface: &Surface) -> FaceAccuracy {
     }
 }
 
-// A fitted blend's rails and the faces they trim have no single-entity proof.
-// Those entities keep their display estimates, as an unproven topology does.
+// A fitted blend's rails and the faces they trim have no single-entity proof, and a piece
+// of a rational patch that other edges trim, such as the end of an extrusion up to a spline
+// face, has no exact measure. Those entities keep their display estimates, as an unproven
+// topology does.
 fn display_only(error: &catallax_numbers::Refusal) -> bool {
-    error.code == "measure.unsupported-surface"
+    matches!(error.code, "measure.unsupported-surface" | "numbers.geometric-gap-unproven")
 }
 
 /// A face whose exact area Catallax cannot enclose: a fillet's cap cut without the derivatives

@@ -109,6 +109,20 @@ fn spline_sketch_sweeps_as_a_closed_profile() {
     assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
 }
 
+/// A quadratic spline guide through `via`, as Catallax's guided loft cases draw them.
+fn arch(from: [f64; 3], via: [f64; 3], to: [f64; 3]) -> Value {
+    json!({"start":from,"segments":[{"kind":"spline","degree":2,"control_points":[from,via,to],
+        "weights":[1,1,1],"knots":[0,0,0,1,1,1]}]})
+}
+
+fn volume(doc: &Document) -> f64 {
+    doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume
+}
+
+/// ROADMAP 6.8: the agreed lofts build with and without guide rails. These are Catallax's
+/// guided loft cases: a straight rail through corresponding corners of similar squares
+/// gives the frustum, and arched rails swell the sides of a square loft to 72 mm³ where
+/// the plain prism holds 40. A guided loft is fitted; without rails it is exact again.
 #[test]
 fn loft_rail_edit_preserves_the_unguided_path() {
     let mut doc = blank();
@@ -117,14 +131,39 @@ fn loft_rail_edit_preserves_the_unguided_path() {
     }
     let profiles = ["Sketch1", "Sketch2"];
     apply(&mut doc, "loft", json!({"profiles":profiles}));
-    let before = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    let before = volume(&doc);
+    assert!((before - 280.0 / 3.0).abs() < 1e-7, "the plain frustum: {before}");
     let rail = json!({"start":[1,-1,0],"end":[2,-2,10]});
     for (rails, guided) in [(json!([rail]), true), (json!([]), false)] {
         apply(&mut doc, "edit_loft", json!({"feature":"Loft1","profiles":profiles,"shape":"ruled","rails":rails}));
         assert_eq!(matches!(checked(&doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }), guided);
-        let volume = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
-        assert!((volume - before).abs() < if guided { 0.05 } else { 1e-9 });
+        assert!((volume(&doc) - before).abs() < if guided { 0.05 } else { 1e-9 });
     }
+
+    // Equal squares: the plain loft is the prism, and arched rails swell it.
+    let mut doc = blank();
+    for z in [0.0, 10.0] {
+        rectangle(&mut doc, 2.0, 2.0, [0.0, 0.0, z]);
+    }
+    apply(&mut doc, "loft", json!({"profiles":profiles}));
+    assert!((volume(&doc) - 40.0).abs() < 1e-7, "the plain prism: {}", volume(&doc));
+    let one = json!([arch([1.0, -1.0, 0.0], [2.0, -2.0, 2.0], [1.0, -1.0, 10.0])]);
+    apply(&mut doc, "edit_loft", json!({"feature":"Loft1","profiles":profiles,"shape":"ruled","rails":one}));
+    assert!((volume(&doc) - 72.0).abs() < 0.2, "one arched rail: {}", volume(&doc));
+    let two = json!([
+        arch([1.0, -1.0, 0.0], [2.0, -2.0, 5.0], [1.0, -1.0, 10.0]),
+        arch([-1.0, 1.0, 0.0], [-2.0, 2.0, 5.0], [-1.0, 1.0, 10.0]),
+    ]);
+    apply(&mut doc, "edit_loft", json!({"feature":"Loft1","profiles":profiles,"shape":"ruled","rails":two}));
+    assert!((volume(&doc) - 72.0).abs() < 0.2, "two arched rails: {}", volume(&doc));
+    assert!(matches!(checked(&doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }));
+    let path = std::env::temp_dir().join(format!("guided-loft-{}.dwprt", std::process::id()));
+    assert!(!invoke(&mut doc, "save", json!({"path":path})).is_error);
+    let mut reopened = blank();
+    assert!(!invoke(&mut reopened, "open", json!({"path":path})).is_error);
+    assert_eq!(doc.features[2].kind, reopened.features[2].kind);
+    assert!((volume(&reopened) - volume(&doc)).abs() < 1e-9);
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -157,6 +196,95 @@ fn extent_and_taper_examples() {
     assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
 }
 
+/// The integral of `f` over a rectangle by 48-point Gauss-Legendre quadrature each way.
+fn integral(f: impl Fn(f64, f64) -> f64, [x0, x1]: [f64; 2], [y0, y1]: [f64; 2]) -> f64 {
+    const N: usize = 48;
+    let mut rule = Vec::with_capacity(N);
+    for i in 0..N {
+        let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (N as f64 + 0.5)).cos();
+        let mut slope = 0.0;
+        for _ in 0..100 {
+            let (mut p0, mut p1) = (1.0, x);
+            for k in 2..=N {
+                let k = k as f64;
+                (p0, p1) = (p1, ((2.0 * k - 1.0) * x * p1 - (k - 1.0) * p0) / k);
+            }
+            slope = N as f64 * (x * p1 - p0) / (x * x - 1.0);
+            let step = p1 / slope;
+            x -= step;
+            if step.abs() < 1e-16 {
+                break;
+            }
+        }
+        rule.push((x, 2.0 / ((1.0 - x * x) * slope * slope)));
+    }
+    let (hx, cx) = ((x1 - x0) / 2.0, (x1 + x0) / 2.0);
+    let (hy, cy) = ((y1 - y0) / 2.0, (y1 + y0) / 2.0);
+    let mut sum = 0.0;
+    for &(u, wu) in &rule {
+        for &(v, wv) in &rule {
+            sum += wu * wv * f(cx + hx * u, cy + hy * v);
+        }
+    }
+    sum * hx * hy
+}
+
+/// ROADMAP 6.9: extrusions stop on the curved faces of the agreed analytic examples, and a
+/// sharp taper runs through all, through the extrude and cut commands.
+#[test]
+fn extrusions_stop_on_curved_faces_and_tapers_run_through_all() {
+    // A dome of radius 20, revolved from a quarter disc in the Front plane.
+    let mut doc = blank();
+    let point = |u: f64, v: f64| json!({"u":u,"v":v});
+    apply(
+        &mut doc,
+        "sketch_geometry",
+        json!({"plane":"front","operations":[
+            {"tool":"add","kind":{"type":"line","a":point(0.0, 20.0),"b":point(0.0, 0.0)},"construction":false},
+            {"tool":"add","kind":{"type":"line","a":point(0.0, 0.0),"b":point(20.0, 0.0)},"construction":false},
+            {"tool":"add","kind":{"type":"arc","center":point(0.0, 0.0),"start":point(20.0, 0.0),"end":point(0.0, 20.0)},
+                "construction":false}
+        ]}),
+    );
+    apply(
+        &mut doc,
+        "revolve",
+        json!({"sketch":"Sketch1","axis_origin":[0,0,0],"axis_direction":[0,0,1],"angle_deg":360}),
+    );
+    let dome = volume(&doc);
+    let face = doc.faces.iter().find(|face| face.surface == SurfaceKind::Sphere).unwrap();
+    let stop = format!("{} · {}", doc.feature(face.feature).unwrap().name, face.label);
+    rectangle(&mut doc, 6.0, 6.0, [0.0, 5.0, 30.0]);
+    apply(&mut doc, "extrude", json!({"sketch":"Sketch2","depth":1,"flip":true,"up_to_face":stop}));
+    let gap = integral(|x, y| 30.0 - (400.0 - x * x - y * y).sqrt(), [-3.0, 3.0], [2.0, 8.0]);
+    assert!((volume(&doc) - dome - gap).abs() < 1e-6 * dome, "{} is not {}", volume(&doc), dome + gap);
+    assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
+
+    // A ring cannot be reached yet: the command says so and leaves the part.
+    let mut doc = blank();
+    apply(&mut doc, "sketch", json!({"plane":"front","shapes":[{"shape":"circle","center":[30,0,0],"diameter":20}]}));
+    apply(
+        &mut doc,
+        "revolve",
+        json!({"sketch":"Sketch1","axis_origin":[0,0,0],"axis_direction":[0,0,1],"angle_deg":360}),
+    );
+    let face = doc.faces.iter().find(|face| face.surface == SurfaceKind::Torus).unwrap();
+    let stop = format!("{} · {}", doc.feature(face.feature).unwrap().name, face.label);
+    rectangle(&mut doc, 2.0, 2.0, [0.0, 35.0, 20.0]);
+    refused(&mut doc, "extrude", json!({"sketch":"Sketch2","depth":1,"flip":true,"up_to_face":stop}), "Coming soon");
+
+    // A sharp taper of 45 degrees cut through all of a 20 mm block: a frustum from a
+    // 50 mm square at the top to a 10 mm square at the bottom.
+    let mut doc = blank();
+    rectangle(&mut doc, 80.0, 80.0, [0.0, 0.0, 0.0]);
+    extrude(&mut doc, 20.0);
+    let block = volume(&doc);
+    rectangle(&mut doc, 50.0, 50.0, [0.0, 0.0, 20.0]);
+    apply(&mut doc, "cut", json!({"sketch":"Sketch2","depth":1,"flip":false,"through_all":true,"taper":45}));
+    let frustum = 20.0 / 3.0 * (2500.0 + 100.0 + 500.0);
+    assert!((block - volume(&doc) - frustum).abs() < 1e-6 * block, "{} removed", block - volume(&doc));
+    assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
+}
 #[test]
 fn changing_the_retained_side_in_the_property_panel() {
     use egui_kittest::{Harness, kittest::Queryable};

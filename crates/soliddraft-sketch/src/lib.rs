@@ -13,6 +13,7 @@
 
 mod dimension;
 pub mod ellipse;
+pub mod fit;
 pub mod inference;
 mod links;
 pub mod profile;

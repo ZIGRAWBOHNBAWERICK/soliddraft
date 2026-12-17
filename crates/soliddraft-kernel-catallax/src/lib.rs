@@ -1549,6 +1549,15 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
     if op == OpKind::ExtrudeFrom && error.code() == "boolean.classify-ambiguous" {
         return KernelError::InvalidInput("Coming soon".into());
     }
+    // A sharp taper is the draft arrangement of an extrusion's sides.
+    if op == OpKind::Extrude && error.code().starts_with("draft.") {
+        let message = if error.code().starts_with("draft.unsupported") {
+            "Coming soon"
+        } else {
+            "The sharp taper closes up or crosses itself before the end. Use a smaller angle or depth"
+        };
+        return KernelError::InvalidInput(message.into());
+    }
     if matches!(op, OpKind::ExtrudeTo | OpKind::ExtrudeFrom | OpKind::Extrude | OpKind::Shell)
         && matches!(
             error.code(),
@@ -2091,9 +2100,7 @@ impl Kernel for CatallaxKernel {
         rails: &[Sweep],
     ) -> KernelResult<OpResult> {
         self.observe("loft", || {
-            if rails.len() > 2
-                || rails.iter().any(|rail| rail.segments.len() != 1 || rail.orientation == SweepOrientation::Screw)
-            {
+            if rails.iter().any(|rail| rail.segments.len() != 1 || rail.orientation == SweepOrientation::Screw) {
                 return Err(loft::refusal("loft.rail"));
             }
             if profiles.len() < 2 {

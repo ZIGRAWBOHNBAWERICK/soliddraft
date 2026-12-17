@@ -74,15 +74,19 @@ An extrusion or cut has these choices besides its end and depth:
   curved face that the sketch reaches past, and curved faces of other bodies, such as a
   revolved sphere, cone or torus, or a cylinder with other features on it, are refused
   with the reason.
-- Up to face also stops on a spline face or on the round face of a rod made from one
-  circle.
+- Up to face stops where each line of the profile first meets the picked face: a planar
+  face at any angle, a cylinder, a sphere, a cone without its tip, or the wall of a
+  spline extrusion. The face may lie on another body, so a new body with Merge result
+  off can grow up to a face of the part. A profile that reaches past the face is refused
+  with the reason. A ring (torus) face and the tip of a cone are coming soon, and joining
+  a new solid along a spline face is refused with the reason.
 - Flip direction turns the first direction round. An offset start turns with it.
 - Merge result joins an extrusion or revolve to the body it grows from. Off makes it the
   first feature of a new body. Turning it on again moves it back into the body of the
   nearest solid feature above it.
 - Direction 2 also goes against the first direction from the same start, blind, through
   all, up to the next face or up to a face. With a length both ways the extrusion is one
-  sweep through its start. With a face limit it is one sweep each way.
+  sweep through its start. With a face limit or a sharp taper it is one sweep each way.
 - Thin feature sweeps a wall along the sketch's lines, arcs and circles instead of the
   closed regions: on one side (outside a closed contour unless reversed), centred, or on
   both sides with two thicknesses. An open chain's wall gets a straight end at each end.
@@ -93,6 +97,21 @@ An extrusion or cut has these choices besides its end and depth:
 
 The Draft option works without Direction 2 and Thin feature. A draft with either is
 coming soon.
+
+Sharp taper narrows the sides by its angle as they leave the start, with sharp corners
+where they meet; a negative angle widens them, and each hole in the profile widens as
+the outside narrows. It starts on the sketch plane, at an offset, or on a parallel plane
+or face, goes a set depth or through all, and with Direction 2 tapers each way from the
+start. Outlines of lines and full circles, with or without holes, take a sharp taper.
+An outline with arcs, an ellipse or a spline, a sharp taper up to the next face or up to
+a face, one from a tilted or curved start, and one on a thin feature are coming soon.
+
+Hole stops Up to surface on a curved face or on a planar face at any angle, where each
+hole's sweep first meets it, as Up to face does for an extrusion. Offset from surface on
+a planar face at an angle
+ends on that face's plane moved the offset across it. Holes with a counterbore build
+both ways; a countersink or drill point with these ends, and an offset from a curved
+face, are coming soon.
 
 From, Direction 2, Thin feature and Selected contours require `soliddraft-part/6` or
 later. See [Native files](#native-files) for the full version chain.
@@ -106,8 +125,18 @@ between each pair; Smooth passes a smooth curve through all profiles. The previe
 uses the same exact build as Apply. Loft is hidden while a sketch is open.
 
 Each sketch must contain one closed region, including any holes. Corresponding holes
-must have the same nesting. Face profiles currently accept exact polygon and full-circle
-boundaries with an exact frame. Other faces need a closed sketch instead.
+must have the same nesting. Face profiles accept exact boundaries of lines, arcs and
+full circles with an exact frame. Other faces need a closed sketch instead.
+
+Loft pairs the profiles by shape. Each later loop starts at the point that best matches
+where the first profile's loop starts, so profiles drawn from different corners, or read
+from faces, loft without a twist.
+
+Guide rails steer the sides between profiles. Add them in the Loft editor or with the
+`rails` list of the `loft` and `edit_loft` commands. Each rail is one line, spline or
+arc of less than a half turn. It starts on the first profile and meets the matching
+point of every later profile. A guided loft is fitted within 0.01 mm. Removing the rails
+gives the exact loft back. Three or more rails are coming soon.
 Catallax refuses profiles it cannot verify as a solid without crossing or folding.
 The editor explains the refusal and keeps the existing part.
 

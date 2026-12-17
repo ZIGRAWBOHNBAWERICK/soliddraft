@@ -1808,6 +1808,12 @@ fn registry() -> Vec<CommandSpec> {
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Offset))
             .app_only(SKETCHER),
+        cmd("sketch_fit_curve", "Fit spline", Icon::Arc, "Replace the selected points, or a chain of curves, by one smooth spline")
+            .on(Sketch, "Modify", Small)
+            .run(|_| AppAction::SketchTool(Tool::FitCurve))
+            .when(can_sketch_tool)
+            .lit(|s| tool_is(s, Tool::FitCurve))
+            .app_only(SKETCHER),
         cmd("sketch_mirror", "Mirror entities", Icon::Mirror, "Mirror: copy the selected entities across an axis")
             .on(Sketch, "Modify", Small)
             .run(|_| AppAction::SketchTool(Tool::Mirror))
@@ -1954,7 +1960,7 @@ fn registry() -> Vec<CommandSpec> {
             .when(|s| !s.in_sketch() && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Loft(_))))
             .hint(after_field)
-            .agents(Agents::Verb, "Loft through ordered closed sketches or planar faces. Optionally guide the sides with one or two rails.", tools::loft_params)
+            .agents(Agents::Verb, "Loft through ordered closed sketches or planar faces. Optionally guide the sides with rails.", tools::loft_params)
             .undo(Undo::Step),
         cmd("edit_loft", "Edit loft", Icon::Loft, "Change loft profiles or side shape")
             .agents(Agents::Verb, "Change the ordered profiles and side shape of an existing loft.", tools::edit_loft_params)

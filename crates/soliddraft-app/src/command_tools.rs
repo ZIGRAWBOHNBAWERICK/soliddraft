@@ -1079,7 +1079,7 @@ fn loft_rails_param() -> (&'static str, Value) {
         "rails",
         optional(array(
             guide_schema("A guide rail the loft's sides follow"),
-            "One or two guides in profile order. An empty list clears the guides.",
+            "Guides in profile order, each meeting every profile. An empty list clears the guides.",
         )),
     )
 }
@@ -1117,7 +1117,12 @@ pub fn cut_params() -> Vec<(&'static str, Value)> {
 
 fn up_to_params() -> [(&'static str, Value); 3] {
     [
-        ("taper", optional(number("Signed sharp taper in degrees for a blind depth. Positive narrows the material."))),
+        (
+            "taper",
+            optional(number(
+                "Signed sharp taper in degrees for a blind depth or through all. Positive narrows the material.",
+            )),
+        ),
         ("up_to_next", optional(boolean("true stops at the first place the sweep crosses the part's boundary"))),
         ("up_to_face", optional(string("Stops at the first hit on this face, by name"))),
     ]

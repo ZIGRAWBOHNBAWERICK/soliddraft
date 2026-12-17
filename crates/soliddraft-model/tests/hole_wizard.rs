@@ -491,3 +491,160 @@ fn old_v2_hole_file_opens_and_rebuilds_identically() {
     assert_eq!(reopened.part_json(), v2_json);
     assert!((volume(&reopened) - volume(&d)).abs() < 1e-4);
 }
+
+/// The integral of `f` over `a..b` by 48-point Gauss-Legendre quadrature.
+fn integral(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
+    const N: usize = 48;
+    let (h, c) = ((b - a) / 2.0, (b + a) / 2.0);
+    let mut sum = 0.0;
+    for i in 0..N {
+        let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (N as f64 + 0.5)).cos();
+        let mut slope = 0.0;
+        for _ in 0..100 {
+            let (mut p0, mut p1) = (1.0, x);
+            for k in 2..=N {
+                let k = k as f64;
+                (p0, p1) = (p1, ((2.0 * k - 1.0) * x * p1 - (k - 1.0) * p0) / k);
+            }
+            slope = N as f64 * (x * p1 - p0) / (x * x - 1.0);
+            let step = p1 / slope;
+            x -= step;
+            if step.abs() < 1e-16 {
+                break;
+            }
+        }
+        sum += 2.0 / ((1.0 - x * x) * slope * slope) * f(c + h * x);
+    }
+    sum * h
+}
+
+fn sketch_on(doc: &mut Document, plane: SketchPlane, build: impl FnOnce(&mut Sketch)) -> FeatureId {
+    let mut s = Sketch::new();
+    build(&mut s);
+    solve(&mut s, None, true);
+    add(doc, FeatureKind::Sketch(SketchFeature { plane, sketch: s }))
+}
+
+fn extrusion(
+    sketch: FeatureId,
+    operation: ExtrudeOp,
+    end: EndCondition,
+    options: soliddraft_model::ExtrudeOptions,
+) -> FeatureKind {
+    FeatureKind::Extrude(ExtrudeFeature {
+        profile: ProfileSource::Sketch { feature: sketch },
+        operation,
+        end,
+        reverse: false,
+        options,
+    })
+}
+
+fn simple_m6(face: soliddraft_model::FaceRef, at: P2, end: HoleEndCondition) -> HoleFeature {
+    let mut spec = HoleWizardSpec::new(HoleStandard::Iso, HoleType::Simple);
+    spec.size = "M6".into();
+    spec.end_condition = end;
+    let mut h = hole_from_spec(face, None, vec![at], spec);
+    h.tip = HoleTip::Flat;
+    h
+}
+
+#[test]
+fn holes_end_on_a_curved_or_tilted_surface() {
+    // A 40 mm cube from z = -20 to 20 over y = -40 to 0, bored along y with radius 10.
+    let mut d = doc();
+    let block = sketch_on(&mut d, SketchPlane::Datum { datum: DatumPlane::Top, offset: -20.0 }, |s| {
+        s.rectangle(P2::new(0.0, -20.0), 40.0, 40.0).unwrap();
+    });
+    add(&mut d, extrusion(block, ExtrudeOp::Boss, EndCondition::Blind { depth: 40.0 }, Default::default()));
+    let bore = sketch_on(&mut d, SketchPlane::Datum { datum: DatumPlane::Front, offset: 0.0 }, |s| {
+        s.circle_at(P2::ZERO, 20.0).unwrap();
+    });
+    add(&mut d, extrusion(bore, ExtrudeOp::Cut, EndCondition::ThroughAll, Default::default()));
+    all_ok(&d);
+    let before = volume(&d);
+    let top = d.face_ref(face_facing(&d, Vec3::Z, 20.0)).unwrap();
+    let topo = d.kernel().topology(d.body().unwrap()).unwrap();
+    let curved = topo.faces.iter().find(|f| f.surface == SurfaceKind::Cylinder).unwrap().id;
+    let curved = d.face_ref(curved).unwrap();
+    // Up to the bore's top: each hole ends where it first meets the curved face.
+    let h = simple_m6(top.clone(), P2::new(0.0, -20.0), HoleEndCondition::UpToSurface { face: curved.clone() });
+    let r = h.diameter / 2.0;
+    let id = add(&mut d, FeatureKind::Hole(h));
+    all_ok(&d);
+    let chord = |x: f64| 2.0 * (r * r - x * x).max(0.0).sqrt();
+    let removed = integral(
+        |t| chord(r * t.sin()) * (20.0 - (100.0 - (r * t.sin()).powi(2)).sqrt()) * r * t.cos(),
+        -std::f64::consts::FRAC_PI_2,
+        std::f64::consts::FRAC_PI_2,
+    );
+    let tol = 1e-6 * before;
+    assert!((before - volume(&d) - removed).abs() < tol, "{} removed, not {removed}", before - volume(&d));
+    let reopened = Document::from_bytes(&d.to_bytes().unwrap(), Arc::new(CatallaxKernel::new())).unwrap();
+    all_ok(&reopened);
+    assert!((volume(&reopened) - volume(&d)).abs() < tol);
+    // Offset from a curved face, and a countersink up to one, are not built yet.
+    d.execute(Command::DeleteFeature { id }).unwrap();
+    let offset = HoleEndCondition::OffsetFromSurface { face: curved.clone(), offset: 2.0, reverse_offset: false };
+    let id = add(&mut d, FeatureKind::Hole(simple_m6(top.clone(), P2::new(0.0, -20.0), offset)));
+    assert!(matches!(d.status(id), Some(FeatureStatus::Failed(m)) if m.contains("coming soon")));
+    d.execute(Command::DeleteFeature { id }).unwrap();
+    let mut csk = simple_m6(top, P2::new(0.0, -20.0), HoleEndCondition::UpToSurface { face: curved });
+    csk.wizard.as_mut().unwrap().options.near_side_csk = Some(CountersinkOption { diameter: 9.0, angle_deg: 90.0 });
+    let id = add(&mut d, FeatureKind::Hole(csk));
+    assert!(matches!(d.status(id), Some(FeatureStatus::Failed(m)) if m.contains("coming soon")));
+    assert!((volume(&d) - before).abs() < tol, "the refused holes leave the block");
+}
+
+#[test]
+fn holes_end_on_and_short_of_a_tilted_face() {
+    // A wedge 40 mm wide and 40 mm deep whose top falls from 30 mm at x = -20 to 10 mm
+    // at x = 20, so z = 20 - x / 2 over it.
+    let mut d = doc();
+    let wedge = sketch_on(&mut d, SketchPlane::Datum { datum: DatumPlane::Front, offset: 0.0 }, |s| {
+        s.polyline_loop(&[P2::new(-20.0, 0.0), P2::new(20.0, 0.0), P2::new(20.0, 10.0), P2::new(-20.0, 30.0)]).unwrap();
+    });
+    let both = soliddraft_model::ExtrudeOptions {
+        direction2: Some(EndCondition::Blind { depth: 20.0 }),
+        ..Default::default()
+    };
+    add(&mut d, extrusion(wedge, ExtrudeOp::Boss, EndCondition::Blind { depth: 20.0 }, both));
+    all_ok(&d);
+    let mut expected = volume(&d);
+    let bottom = d.face_ref(face_facing(&d, -Vec3::Z, 0.0)).unwrap();
+    let topo = d.kernel().topology(d.body().unwrap()).unwrap();
+    let slope = topo.faces.iter().find(|f| f.normal.is_some_and(|n| n.x > 0.1 && n.z > 0.1)).unwrap().id;
+    let slope = d.face_ref(slope).unwrap();
+    // On the bottom face u runs along x. Up to the slope at x = -10: 25 mm at its axis.
+    let h = simple_m6(bottom.clone(), P2::new(-10.0, 0.0), HoleEndCondition::UpToSurface { face: slope.clone() });
+    let area = std::f64::consts::PI * (h.diameter / 2.0).powi(2);
+    add(&mut d, FeatureKind::Hole(h));
+    all_ok(&d);
+    expected -= area * 25.0;
+    assert!((volume(&d) - expected).abs() < 1e-6 * expected, "{} is not {expected}", volume(&d));
+    // 5 mm short of the slope, measured across it, at x = 10: 15 mm less the drop.
+    let short = HoleEndCondition::OffsetFromSurface { face: slope.clone(), offset: 5.0, reverse_offset: false };
+    let h = simple_m6(bottom.clone(), P2::new(10.0, 0.0), short);
+    add(&mut d, FeatureKind::Hole(h));
+    all_ok(&d);
+    expected -= area * (15.0 - 5.0 * 1.25f64.sqrt());
+    assert!((volume(&d) - expected).abs() < 1e-6 * expected, "{} is not {expected}", volume(&d));
+    // A counterbore up to the slope at x = 0: the bore 20 mm at its axis, the counterbore
+    // its own depth from the bottom.
+    let mut spec = HoleWizardSpec::new(HoleStandard::Iso, HoleType::Counterbore);
+    spec.size = "M6".into();
+    spec.end_condition = HoleEndCondition::UpToSurface { face: slope };
+    let mut h = hole_from_spec(bottom, None, vec![P2::new(0.0, 12.0)], spec);
+    h.tip = HoleTip::Flat;
+    let Some(soliddraft_kernel_api::HoleHead::Counterbore { diameter, depth }) = h.effective_head() else {
+        panic!("a counterbore head")
+    };
+    let bore = std::f64::consts::PI * (h.diameter / 2.0).powi(2);
+    add(&mut d, FeatureKind::Hole(h));
+    all_ok(&d);
+    expected -= bore * 20.0 + (std::f64::consts::PI * (diameter / 2.0).powi(2) - bore) * depth;
+    assert!((volume(&d) - expected).abs() < 1e-6 * expected, "{} is not {expected}", volume(&d));
+    let reopened = Document::from_bytes(&d.to_bytes().unwrap(), Arc::new(CatallaxKernel::new())).unwrap();
+    all_ok(&reopened);
+    assert!((volume(&reopened) - volume(&d)).abs() < 1e-6 * expected);
+}

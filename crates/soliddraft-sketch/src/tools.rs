@@ -18,6 +18,7 @@ pub(crate) use patterns::pattern_axes;
 pub use patterns::{PatternDefinition, PatternDirection, PatternInstance, PatternSpec};
 
 mod finishing;
+mod fit_spline;
 pub use finishing::{ChamferSize, JunctionPreview, SplitPreview};
 mod offset;
 pub use offset::{OffsetCap, OffsetOptions};
@@ -262,6 +263,16 @@ pub enum Operation {
         /// Chain selection, opposite side, caps and source construction choices.
         #[serde(default, skip_serializing_if = "OffsetOptions::is_default")]
         options: OffsetOptions,
+    },
+    /// Replace picked points, or a connected chain of lines, arcs and splines in walking
+    /// order, by one control-point spline within the tolerance of them. The chain's curves
+    /// become construction, so the new spline takes their place in profiles.
+    FitSpline {
+        /// Points in the order the spline passes them, or the chain's curves.
+        entities: Vec<EntityId>,
+        /// Largest distance from the points or curves, mm; 0.001 when left out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tolerance: Option<f64>,
     },
     /// Change a linked offset group's distance while retaining its entity ids.
     EditOffset {
@@ -839,6 +850,7 @@ impl Sketch {
             Operation::Extend { entity: id, end, boundary } => self.extend_to(*id, *end, *boundary),
             Operation::Offset { entities, distance, options } => self.offset_chain(entities, *distance, *options),
             Operation::EditOffset { group, distance } => self.edit_offset(*group, *distance),
+            Operation::FitSpline { entities, tolerance } => self.fit_spline(entities, *tolerance),
             Operation::Move { entities, displacement } => {
                 if !finite(*displacement) || displacement.len() <= EPS {
                     return refuse("move needs a finite nonzero displacement");

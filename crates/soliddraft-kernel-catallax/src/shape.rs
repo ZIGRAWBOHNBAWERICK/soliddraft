@@ -73,12 +73,12 @@ fn path_placeholder() -> catallax_recipe::StepId {
     catallax_recipe::StepId::new("path").expect("constant step id")
 }
 
-/// The stored form of a path a shape edit reads, checked as a Catallax path first.
+/// The stored form of a path a shape edit reads, refused first if Catallax cannot read it.
 fn stored_path(path: &Sweep) -> KernelResult<serde_json::Value> {
     if path.orientation == SweepOrientation::Screw {
         return Err(KernelError::InvalidInput("Use lines, arcs and splines for the path".into()));
     }
-    crate::sweep::path_step("checked", path)?;
+    crate::sweep::path_step("stored", path)?;
     serde_json::to_value(path).map_err(|e| KernelError::InvalidInput(format!("path: {e}")))
 }
 

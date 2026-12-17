@@ -790,51 +790,79 @@ fn p20_apexes_of_four_and_five_edges() {
 
 #[test]
 fn p20_rolling_corners_at_a_tangent_wall_take_a_later_bore() {
-    // report-fillet-g2-corner-of-bar-running-into-cylinder(-outside-setback) and the
-    // same with the bar's left end off square by solver residue.
-    for (left, case) in [(0.0, "Rolling bar"), (0.000_000_008, "Rolling bar, solver residue")] {
-        let mut part = peg(left);
-        let corner = part.at_vertex([left, 0.0, 10.0]);
-        part.rounded(case, round(corner, 2.0, G2_CORNER), false, 1);
-        // A 4 mm bore outside the setback, after the fitted corner, started above the bar.
-        let volume = part.volume();
-        let labels = part.labels();
-        part.bore([20.0, 8.0], 4.0, 11.0);
-        // A fitted body's volume is estimated on its display, so the bore is checked by
-        // its wall: a cylinder of radius 2 through the bar's 10 mm.
-        let removed = volume - part.volume();
-        assert!(removed > 0.0, "{case}: the bore removed {removed}");
-        // The wall may come in pieces: together they fill the bore's box.
-        let wall: Vec<_> = part
-            .topology()
-            .faces
-            .into_iter()
-            .filter(|f| {
-                f.normal.is_none()
-                    && f.bbox.min.x > 17.9
-                    && f.bbox.max.x < 22.1
-                    && f.bbox.min.y > 5.9
-                    && f.bbox.max.y < 10.1
-            })
-            .collect();
-        let span = |get: fn(&soliddraft_kernel_api::FaceInfo) -> (f64, f64)| {
-            wall.iter().map(get).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)))
-        };
-        let (x, y, z) = (
-            span(|f| (f.bbox.min.x, f.bbox.max.x)),
-            span(|f| (f.bbox.min.y, f.bbox.max.y)),
-            span(|f| (f.bbox.min.z, f.bbox.max.z)),
-        );
-        let through = (x.0 - 18.0).abs() < 0.05
-            && (x.1 - 22.0).abs() < 0.05
-            && (y.0 - 6.0).abs() < 0.05
-            && (y.1 - 10.0).abs() < 0.05
-            && z.0 < 0.05
-            && z.1 > 9.95;
-        let summary: Vec<_> = wall.iter().map(|f| (f.surface, f.bbox)).collect();
-        assert!(through, "{case}: no bore wall through the bar: {summary:?}");
-        part.finished(&format!("{case}, bored"), &labels, true);
-    }
+    // report-fillet-g2-corner-of-bar-running-into-cylinder(-outside-setback).
+    rolling_corner_takes_a_later_bore(0.0, "Rolling bar");
+}
+
+#[test]
+fn p20_rolling_corners_off_square_by_solver_residue_take_a_later_bore() {
+    // The same with the bar's left end off square by solver residue:
+    // report-fillet-curvature-three-edges-at-bar-corner-solver-residues(-outside-setback).
+    rolling_corner_takes_a_later_bore(0.000_000_008, "Rolling bar, solver residue");
+}
+
+/// Closes the peg's bar corner with a fitted curvature patch, then drills a 4 mm hole
+/// through the bar outside the setback.
+fn rolling_corner_takes_a_later_bore(left: f64, case: &str) {
+    let mut part = peg(left);
+    let corner = part.at_vertex([left, 0.0, 10.0]);
+    part.rounded(case, round(corner, 2.0, G2_CORNER), false, 1);
+    let volume = part.volume();
+    let labels = part.labels();
+    // The Hole command drills the bore from the bar's top face. Catallax drills a body with
+    // a fitted corner by a construction of its own. A sketched circle cut takes the general
+    // Boolean instead, which on this bar uses most of the work allowance (see
+    // docs/needs-catallax.md).
+    let top = part.face(case, |f| f.normal.is_some_and(|n| n.z > 0.99) && f.bbox.max.z < 10.5);
+    part.command(
+        &format!("{case}, bored"),
+        Command::AddFeature(FeatureKind::Hole(HoleFeature {
+            face: top,
+            points: vec![P2::new(20.0, 8.0)],
+            diameter: 4.0,
+            depth: HoleDepth::Through,
+            tip: HoleTip::Flat,
+            head: None,
+            thread: None,
+            sketch: None,
+            wizard: None,
+            stages: Vec::new(),
+        })),
+    );
+    // A fitted body's volume is estimated on its display, so the bore is checked by
+    // its wall: a cylinder of radius 2 through the bar's 10 mm.
+    let removed = volume - part.volume();
+    assert!(removed > 0.0, "{case}: the bore removed {removed}");
+    // The wall may come in pieces: together they fill the bore's box.
+    let wall: Vec<_> = part
+        .topology()
+        .faces
+        .into_iter()
+        .filter(|f| {
+            f.normal.is_none()
+                && f.bbox.min.x > 17.9
+                && f.bbox.max.x < 22.1
+                && f.bbox.min.y > 5.9
+                && f.bbox.max.y < 10.1
+        })
+        .collect();
+    let span = |get: fn(&soliddraft_kernel_api::FaceInfo) -> (f64, f64)| {
+        wall.iter().map(get).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)))
+    };
+    let (x, y, z) = (
+        span(|f| (f.bbox.min.x, f.bbox.max.x)),
+        span(|f| (f.bbox.min.y, f.bbox.max.y)),
+        span(|f| (f.bbox.min.z, f.bbox.max.z)),
+    );
+    let through = (x.0 - 18.0).abs() < 0.05
+        && (x.1 - 22.0).abs() < 0.05
+        && (y.0 - 6.0).abs() < 0.05
+        && (y.1 - 10.0).abs() < 0.05
+        && z.0 < 0.05
+        && z.1 > 9.95;
+    let summary: Vec<_> = wall.iter().map(|f| (f.surface, f.bbox)).collect();
+    assert!(through, "{case}: no bore wall through the bar: {summary:?}");
+    part.finished(&format!("{case}, bored"), &labels, true);
 }
 
 #[test]

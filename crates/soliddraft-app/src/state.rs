@@ -363,6 +363,7 @@ pub enum EditorParams {
     Fillet(FilletParams),
     Chamfer(ChamferParams),
     Hole(Box<HoleParams>),
+    Slot(soliddraft_model::slot::SlotFeature),
     Pattern(soliddraft_model::PatternFeature),
     Mirror(soliddraft_model::MirrorFeature),
     ReferencePlane(soliddraft_model::SketchPlane),
@@ -446,6 +447,7 @@ impl FeatureEditor {
             EditorParams::Fillet(_) => format!("{edit}Fillet"),
             EditorParams::Chamfer(_) => format!("{edit}Chamfer"),
             EditorParams::Hole(_) => format!("{edit}Hole"),
+            EditorParams::Slot(_) => format!("{edit}Slot"),
             EditorParams::Pattern(p) => match p.layout {
                 soliddraft_model::PatternSpec::Linear { .. } => format!("{edit}Linear Pattern"),
                 soliddraft_model::PatternSpec::Circular { .. } => format!("{edit}Circular Pattern"),
@@ -565,12 +567,16 @@ impl FeatureEditor {
                 EditorParams::Draft(d) if !d.faces.is_empty() => built(FeatureKind::Draft(d.to_model())),
                 EditorParams::DirectFace(d)
                     if d.face.is_some()
-                        && !matches!(d.edit, soliddraft_model::DirectFaceOperation::Replace { support: None }) =>
+                        && !matches!(
+                            d.edit,
+                            soliddraft_model::DirectFaceOperation::Replace { support: None, plane: None }
+                        ) =>
                 {
                     built(FeatureKind::DirectFace(d.clone()))
                 }
                 EditorParams::Pattern(p) => built(FeatureKind::Pattern(p.clone())),
                 EditorParams::Mirror(m) => built(FeatureKind::Mirror(m.clone())),
+                EditorParams::Slot(s) => built(FeatureKind::Slot(s.clone())),
                 EditorParams::Hole(h) if h.face.is_some() => {
                     h.to_preview_model().and_then(|h| built(FeatureKind::Hole(h)))
                 }

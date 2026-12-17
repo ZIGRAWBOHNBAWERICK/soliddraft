@@ -290,6 +290,15 @@ pub fn parameters(feature: &Feature) -> Vec<Param> {
             out.push(param(Parameter::Accuracy, Unit::Length, g.accuracy_mm));
             out.push(param(Parameter::MinDetail, Unit::Length, g.min_detail_mm));
         }
+        FeatureKind::Slot(s) => {
+            out.push(param(Parameter::Width, Unit::Length, s.width));
+            if let HoleDepth::Blind { depth } = s.depth {
+                out.push(param(Parameter::Depth, Unit::Length, depth));
+            }
+            if let crate::slot::SlotSection::RoundedU { radius } = s.section {
+                out.push(param(Parameter::Radius, Unit::Length, radius));
+            }
+        }
         FeatureKind::Combine { .. }
         | FeatureKind::Shape(_)
         | FeatureKind::Scan(_)
@@ -385,6 +394,14 @@ fn write_parameter(
         (FeatureKind::Chamfer(b), Parameter::OtherDistance) if b.other_distance.is_some() => {
             b.other_distance = Some(positive("second distance")?);
         }
+        (FeatureKind::Slot(s), Parameter::Width) => s.width = positive("width")?,
+        (FeatureKind::Slot(s), Parameter::Depth) if matches!(s.depth, HoleDepth::Blind { .. }) => {
+            s.depth = HoleDepth::Blind { depth: positive("depth")? };
+        }
+        (FeatureKind::Slot(s), Parameter::Radius) => match &mut s.section {
+            crate::slot::SlotSection::RoundedU { radius } => *radius = positive("radius")?,
+            _ => return missing(),
+        },
         (FeatureKind::Hole(h), Parameter::Diameter) => h.diameter = positive("diameter")?,
         (FeatureKind::Hole(h), Parameter::Depth) if matches!(h.specified_depth(), Some(HoleDepth::Blind { .. })) => {
             h.set_depth(HoleDepth::Blind { depth: positive("depth")? });

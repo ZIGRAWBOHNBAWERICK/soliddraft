@@ -32,12 +32,18 @@ fn id(value: &str) -> KernelResult<StepId> {
     StepId::new(value).map_err(|_| refusal("pattern.expansion"))
 }
 
-fn placement(layout: &PatternLayout, index: u32, dec: &mut Decider) -> KernelResult<Isometry> {
+fn placement(layout: &PatternLayout, [index, row]: [u32; 2], dec: &mut Decider) -> KernelResult<Isometry> {
     let n = Rational::from_i64(i64::from(index));
     Ok(match *layout {
         PatternLayout::Linear { step, .. } => {
             let [x, y, z] = crate::native::vector(step, "pattern step")?.0.map(|v| v.value().clone());
             Isometry::translation(RVector3::new(&x * &n, &y * &n, &z * &n))
+        }
+        PatternLayout::Grid { step, second_step, .. } => {
+            let m = Rational::from_i64(i64::from(row));
+            let [x, y, z] = crate::native::vector(step, "pattern step")?.0.map(|v| v.value().clone());
+            let [u, v, w] = crate::native::vector(second_step, "pattern step")?.0.map(|v| v.value().clone());
+            Isometry::translation(RVector3::new(&x * &n + &u * &m, &y * &n + &v * &m, &z * &n + &w * &m))
         }
         PatternLayout::Circular { axis_origin, axis_direction, angle_deg, .. } => {
             let [x, y, z] = crate::native::point(axis_origin, "pattern axis")?.0.map(|v| v.value().clone());
@@ -62,10 +68,12 @@ pub(super) fn expand(converted: &mut Converted, saved: &Value) -> KernelResult<(
     let before = saved["before"].as_str().map(id).transpose()?;
     let layout: PatternLayout =
         serde_json::from_value(saved["layout"].clone()).map_err(|_| refusal("pattern.expansion"))?;
-    let count = match layout {
-        PatternLayout::Linear { count, .. } | PatternLayout::Circular { count, .. } => count,
+    let sizes = match &layout {
+        PatternLayout::Linear { count, .. } | PatternLayout::Circular { count, .. } => [*count, 1],
+        PatternLayout::Grid { count, second_count, .. } => [*count, *second_count],
     };
-    if !(2..=1000).contains(&count) {
+    let copies = layout.copies();
+    if sizes.iter().any(|n| !(1..=1000).contains(n)) || !(1..=999).contains(&copies.len()) {
         return Err(KernelError::InvalidInput("A feature pattern needs between 2 and 1000 copies".into()));
     }
     let selected = saved["graph"]
@@ -106,7 +114,7 @@ pub(super) fn expand(converted: &mut Converted, saved: &Value) -> KernelResult<(
         .map(|s| (s.id.clone(), s.id.clone()))
         .collect::<BTreeMap<_, _>>();
     let mut dec = Decider::default();
-    for copy in 1..count {
+    for (copy, cell) in copies {
         let previous = recipe.result.clone();
         let steps = graph
             .iter()
@@ -117,7 +125,7 @@ pub(super) fn expand(converted: &mut Converted, saved: &Value) -> KernelResult<(
             inputs.insert(before.clone(), previous.clone());
         }
         let instance = FeatureInstance {
-            placement: placement(&layout, copy, &mut dec)?,
+            placement: placement(&layout, cell, &mut dec)?,
             steps: steps.clone(),
             inputs,
             origins: external.clone(),

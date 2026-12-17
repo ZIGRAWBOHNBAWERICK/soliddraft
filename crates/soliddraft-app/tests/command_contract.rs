@@ -479,6 +479,50 @@ fn before_circular_placement(id: &str, current: &mut Value) {
     }
 }
 
+/// Linear patterns gained a second direction and left-out copies, and Slot became a
+/// command with an agent verb. Pin both before comparing the older contract.
+fn before_slots_and_grids(id: &str, current: &mut Value) {
+    let grid = json!({
+        "second_count": {"type": "number"},
+        "second_direction": {"items": {"type": "number"}, "type": "array"},
+        "second_spacing": {"type": "number"},
+        "skip": {"items": {"items": {"type": "integer"}, "type": "array"}, "type": "array"},
+    });
+    let strip = |properties: &mut Value| {
+        let properties = properties.as_object_mut().expect("the verb's properties");
+        for (key, schema) in grid.as_object().unwrap() {
+            assert_eq!(properties.remove(key).as_ref(), Some(schema), "{id}: {key}");
+        }
+    };
+    match id {
+        "linear_pattern" | "edit_pattern" => strip(current.pointer_mut("/tool/input/properties").unwrap()),
+        "propose" => {
+            let lines = current
+                .pointer_mut("/tool/input/properties/commands/items/anyOf")
+                .and_then(Value::as_array_mut)
+                .expect("the proposal lines");
+            let slot =
+                lines.iter().position(|line| line["properties"]["op"]["const"] == "slot").expect("the slot line");
+            lines.remove(slot);
+            for line in lines.iter_mut() {
+                if matches!(line["properties"]["op"]["const"].as_str(), Some("linear_pattern" | "edit_pattern")) {
+                    strip(&mut line["properties"]);
+                }
+            }
+        }
+        "slot" => {
+            assert_eq!((&current["agents"], &current["undo"]), (&json!("verb"), &json!("step")));
+            assert_eq!(current["tool"]["name"], "slot");
+            assert_eq!(current["availability"]["plate"]["enabled"], true, "Slot cuts a part");
+            current["agents"] = json!("none");
+            current["undo"] = json!("none");
+            current["tool"] = Value::Null;
+            current["availability"]["plate"]["enabled"] = json!(false);
+        }
+        _ => {}
+    }
+}
+
 fn before_linked_mirror(id: &str, current: &mut Value) {
     let variants = match id {
         "sketch_geometry" => current.pointer_mut("/tool/input/properties/operations/items/anyOf"),
@@ -1048,6 +1092,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
         before_hole_thread(id, &mut current);
         before_print_accuracy(id, &mut current);
         before_agent_derived_views(id, &mut current);
+        before_slots_and_grids(id, &mut current);
         if id == "check" {
             assert_eq!(current["agents"], "app", "Check opens its own report");
             current["agents"] = row["agents"].clone();

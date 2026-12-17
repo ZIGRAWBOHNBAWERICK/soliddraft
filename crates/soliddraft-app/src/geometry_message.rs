@@ -103,6 +103,43 @@ fn translate(message: &str) -> String {
     plain_message(message).to_owned()
 }
 
+/// Why a face edit on an imported solid did not heal, in the user's terms.
+fn direct_face(message: &str) -> &'static str {
+    let says = |codes: &[&str]| codes.iter().any(|code| message.contains(code));
+    if says(&["direct.support-family"]) {
+        // Moving, offsetting or turning this kind of face is unfinished work.
+        "Coming soon"
+    } else if says(&["direct.no-change"]) {
+        "This edit leaves the face where it is. Enter a change or choose a different replacement."
+    } else if says(&["direct.turn-axis"]) {
+        "Choose a turn axis with a direction."
+    } else if says(&["direct.radius"]) {
+        "This change would shrink a round face to nothing. Try a smaller change."
+    } else if says(&["direct.topology-change"]) {
+        "This change would make the face meet different faces. Try a smaller change."
+    } else if says(&["direct.intersection"]) {
+        "The faces around this face no longer meet after this change. Try a smaller change or another face."
+    } else if says(&["direct.hole-wall", "direct.hole-mouth"]) {
+        "Pick a wall of the hole to remove it."
+    } else if says(&["direct.fillet-family", "direct.fillet-tangency", "direct.fillet-end"]) {
+        "Pick a round face to remove its round."
+    } else if says(&["direct.body-kind", "direct.not-solid"]) {
+        "Face edits need an imported solid."
+    } else if says(&[
+        "direct.neighbourhood",
+        "direct.four-sided",
+        "direct.planar-corner",
+        "direct.boundary-curve",
+        "direct.side-curve",
+        "direct.edge-correspondence",
+        "direct.line-repair",
+    ]) {
+        "The faces around this face cannot be extended to heal the gap. Try another face."
+    } else {
+        "These faces could not be edited and healed together. Try another face or a smaller change."
+    }
+}
+
 /// A fillet refused for a reason with no plainer words of its own.
 const GENERIC_FILLET: &str =
     "This fillet cannot be made on the selected edges. Reduce the radius or select different edges.";
@@ -142,13 +179,13 @@ fn plain_message(message: &str) -> &str {
         // Unfinished work says only Coming soon, not which part of it is unfinished.
         "Coming soon"
     } else if message.contains("direct_face failed") {
-        "These faces could not be edited and healed together. Try another face or a smaller change."
+        direct_face(message)
     } else if message.contains("fillet.unsupported-end") {
         "Fillets ending here are not supported yet."
     } else if message.contains("fillet.setback-too-short") {
         "The setback must be greater than the fillet radius."
     } else if message.contains("fillet.setback-too-long") {
-        "The setback does not fit on the selected edges. Use a smaller setback."
+        "The setback does not fit on the selected edges. Use a smaller setback, or shorten it on short edges."
     } else if message.contains("fillet.unsupported-corner") {
         "Fillets meeting at this corner are not supported yet."
     } else if message.contains("fillet.contact-off-face") {

@@ -93,7 +93,8 @@ impl<'a> PartContext<'a> {
     fn callout_feature(&self, circle: &CircleInfo) -> Option<(u64, Option<usize>)> {
         if let Some(ModelEntity::Edge(edge)) = &circle.entity.model {
             let hole = edge.faces.iter().find_map(|face| match face.generator {
-                soliddraft_model::Generator::Hole { placement, .. } => {
+                soliddraft_model::Generator::Hole { placement, .. }
+                | soliddraft_model::Generator::HoleStage { placement, .. } => {
                     let id = u64::from(face.feature.0);
                     self.doc
                         .feature(id)
@@ -267,6 +268,7 @@ pub fn format_built_hole_callout(
     built: Option<&BuiltHole>,
 ) -> String {
     use soliddraft_kernel_api::{HoleDepth, HoleHead};
+    use soliddraft_model::hole_stack::StageShape;
     use soliddraft_model::hole_wizard::{CalloutParam, HoleEndCondition};
 
     let fmt = |param: CalloutParam, value: f64| -> String {
@@ -366,34 +368,60 @@ pub fn format_built_hole_callout(
         (None, _) => lines.push(format!("{count}{drilled}")),
     }
 
-    // The head as it is now: a cut off the top makes a counterbore shallower and a
-    // countersink narrower, and one that went deeper took the head away.
-    match h.effective_head() {
-        Some(HoleHead::Counterbore { diameter, depth }) if depth > top + 1e-9 => {
-            lines.push(format!(
-                "{} {}{} {} {}",
-                symbols.counterbore,
-                symbols.diameter,
-                fmt(CalloutParam::CounterboreDiameter, diameter),
-                symbols.depth,
-                fmt(CalloutParam::CounterboreDepth, depth - top)
-            ));
-        }
-        Some(HoleHead::Countersink { diameter, angle_deg }) => {
-            let now = diameter - 2.0 * top * (angle_deg.to_radians() / 2.0).tan();
-            if now > h.diameter + 1e-9 {
-                lines.push(format!(
-                    "{} {}{} {} {}{}",
-                    symbols.countersink,
+    // The stack as it is now, from the near mouth inward, then the far end's stages: a
+    // cut off the top takes away a stage above it, makes the bore it stops in shallower
+    // and the countersink it stops in narrower.
+    let stage_line = |shape: StageShape, start: f64, cut: f64| -> Option<String> {
+        let past = (cut - start).max(0.0);
+        let bore = |symbol: &str, diameter: f64, depth: f64| {
+            (depth > past + 1e-9).then(|| {
+                format!(
+                    "{symbol} {}{} {} {}",
                     symbols.diameter,
-                    fmt(CalloutParam::CountersinkDiameter, now),
-                    symbols.times,
-                    fmt(CalloutParam::CountersinkAngle, angle_deg),
-                    symbols.degree
-                ));
+                    fmt(CalloutParam::CounterboreDiameter, diameter),
+                    symbols.depth,
+                    fmt(CalloutParam::CounterboreDepth, depth - past)
+                )
+            })
+        };
+        match shape {
+            StageShape::Bore { diameter, depth } => bore(&symbols.counterbore, diameter, depth),
+            StageShape::Spotface { diameter, depth } => bore(&symbols.spotface, diameter, depth),
+            StageShape::Cone { diameter, angle_deg } => {
+                let now = diameter - 2.0 * past * (angle_deg.to_radians() / 2.0).tan();
+                (now > h.diameter + 1e-9).then(|| {
+                    format!(
+                        "{} {}{} {} {}{}",
+                        symbols.countersink,
+                        symbols.diameter,
+                        fmt(CalloutParam::CountersinkDiameter, now),
+                        symbols.times,
+                        fmt(CalloutParam::CountersinkAngle, angle_deg),
+                        symbols.degree
+                    )
+                })
             }
         }
-        _ => {}
+    };
+    let stack = h.stack();
+    for (stage, start, _) in stack.near_stages(h.diameter) {
+        lines.extend(stage_line(stage.shape, start, top));
+    }
+    let head_start = stack.head_start();
+    match stack.head {
+        Some(HoleHead::Counterbore { diameter, depth }) => {
+            lines.extend(stage_line(StageShape::Bore { diameter, depth }, head_start, top));
+        }
+        Some(HoleHead::Countersink { diameter, angle_deg }) => {
+            lines.extend(stage_line(StageShape::Cone { diameter, angle_deg }, head_start + stack.clearance, top));
+        }
+        None => {}
+    }
+    if let Some((stage, start)) = stack.under_head_stage() {
+        lines.extend(stage_line(stage.shape, start, top));
+    }
+    for (stage, start, _) in stack.far_stages(h.diameter) {
+        lines.extend(stage_line(stage.shape, start, 0.0).map(|line| format!("{} {line}", symbols.far_side)));
     }
 
     lines.join("\n")
@@ -518,6 +546,7 @@ mod hole_callout_tests {
             thread: None,
             sketch: None,
             wizard: Some(spec),
+            stages: Vec::new(),
         };
         let text = format_hole_callout(&cb, "4× ", symbols);
         assert!(text.contains("4× Ø6.6 THRU"), "{text}");
@@ -535,6 +564,7 @@ mod hole_callout_tests {
             thread: resolved.thread,
             sketch: None,
             wizard: Some(tap_spec),
+            stages: Vec::new(),
         };
         let tap_text = format_hole_callout(&tapped, "2× ", symbols);
         assert_eq!(tap_text, "2× 1/4-20 UNC-2B THRU");

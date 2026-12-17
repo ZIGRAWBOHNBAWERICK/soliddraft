@@ -27,8 +27,13 @@ pub(super) fn recognise(solid: &Solid) -> KernelResult<Recognised> {
             })
         };
     let faces = |cats: &[catallax_topology::FaceId]| cats.iter().map(face).collect::<KernelResult<Vec<FaceId>>>();
-    let compound_walls: BTreeSet<_> =
+    let mut compound_walls: BTreeSet<_> =
         out.compound_holes.iter().flat_map(|hole| hole.pilot_faces.iter().chain(&hole.head_faces).copied()).collect();
+    for hole in &out.stepped_holes {
+        compound_walls.extend(hole.core_faces.iter().copied());
+        compound_walls
+            .extend(hole.ends.iter().flat_map(|end| &end.stages).flat_map(|stage| stage.faces.iter().copied()));
+    }
     let mut indices = Vec::with_capacity(found.holes.len());
     for hole in &found.holes {
         let wall = faces(&hole.faces)?;
@@ -84,6 +89,7 @@ pub(super) fn recognise(solid: &Solid) -> KernelResult<Recognised> {
 #[cfg(test)]
 mod tests {
     use catallax_shapes::Surface;
+    use soliddraft_kernel_api::recognition::ChannelSection;
     use soliddraft_kernel_api::*;
 
     use crate::CatallaxKernel;
@@ -242,6 +248,104 @@ mod tests {
             assert!(!f.head_faces.is_empty());
             close(f.head_depth, 2.0);
         }
+    }
+
+    /// Cuts a channel along X out of `body`: `outline` is its section on the YZ plane at
+    /// `x` (u along Y, v along Z), swept `length` along X.
+    fn channel(k: &CatallaxKernel, body: BodyId, tag: &str, x: f64, length: f64, outline: Vec<Segment>) -> BodyId {
+        let plane = Plane { origin: Vec3::new(x, 0.0, 0.0), normal: Vec3::X, x_dir: Vec3::Y };
+        let profile = Profile { plane, outer: Loop(outline), holes: Vec::new() };
+        let sheet = k.create_body_from_profile(&OpTag::new(tag), &profile).unwrap().body;
+        let tool = k.extrude(&OpTag::new(tag), sheet, &Extrude { distance: length, direction: None }).unwrap().body;
+        k.boolean(&OpTag::new(tag), BooleanOp::Subtract, body, tool).unwrap().body
+    }
+
+    #[test]
+    fn bare_step_reads_rounded_u_and_half_round_channels() {
+        let k = CatallaxKernel::new();
+        let plate = block(&k, "plate", Vec3::ZERO, 60.0, 30.0, 10.0);
+        let p = Point2::new;
+        let line = |from, to| Segment::Line { from, to };
+        let arc = |center, from, to| Segment::Arc { center, from, to, clockwise: false };
+        // 8 wide and 5 deep, with R2 rounds at its floor, from x = -20 to 0.
+        let u = vec![
+            line(p(-11.0, 12.0), p(-11.0, 7.0)),
+            arc(p(-9.0, 7.0), p(-11.0, 7.0), p(-9.0, 5.0)),
+            line(p(-9.0, 5.0), p(-5.0, 5.0)),
+            arc(p(-5.0, 7.0), p(-5.0, 5.0), p(-3.0, 7.0)),
+            line(p(-3.0, 7.0), p(-3.0, 12.0)),
+            line(p(-3.0, 12.0), p(-11.0, 12.0)),
+        ];
+        let body = channel(&k, plate, "rounded", -20.0, 20.0, u);
+        // 8 wide and 6 deep with a half-round floor, from x = 5 to 25.
+        let half = vec![
+            line(p(3.0, 12.0), p(3.0, 8.0)),
+            arc(p(7.0, 8.0), p(3.0, 8.0), p(11.0, 8.0)),
+            line(p(11.0, 8.0), p(11.0, 12.0)),
+            line(p(11.0, 12.0), p(3.0, 12.0)),
+        ];
+        let body = channel(&k, body, "half", 5.0, 20.0, half);
+        let (k, body) = bare_step(&k, body);
+        let got = k.recognise(body).unwrap();
+        assert!(got.recesses.is_empty() && got.holes.is_empty(), "{got:#?}");
+        let [a, b] = got.channels.as_slice() else { panic!("two channels: {got:#?}") };
+        let (u, half) = if matches!(a.section, ChannelSection::RoundedU { .. }) { (a, b) } else { (b, a) };
+        assert_eq!(u.section, ChannelSection::RoundedU { radius: 2.0 });
+        assert_eq!((u.walls.len(), u.ends.len(), u.open_ends), (4, 2, 0));
+        close(u.width, 8.0);
+        close(u.depth, 5.0);
+        close(u.length.unwrap(), 20.0);
+        assert_eq!(half.section, ChannelSection::HalfRound { radius: 4.0 });
+        assert_eq!((half.walls.len(), half.ends.len(), half.open_ends), (2, 2, 0));
+        close(half.width, 8.0);
+        close(half.depth, 6.0);
+        close(half.length.unwrap(), 20.0);
+        for c in [u, half] {
+            close(c.run.x.abs(), 1.0);
+            assert_eq!(c.opens_onto.len(), 1);
+            planar_z(&k, body, c.opens_onto[0], 10.0);
+        }
+    }
+
+    #[test]
+    fn bare_step_open_recess_is_not_also_a_channel() {
+        let k = CatallaxKernel::new();
+        let plate = block(&k, "plate", Vec3::ZERO, 60.0, 30.0, 10.0);
+        let step = block(&k, "step", Vec3::new(26.0, 0.0, 7.0), 16.0, 12.0, 5.0);
+        let body = k.boolean(&OpTag::new("step"), BooleanOp::Subtract, plate, step).unwrap().body;
+        let (k, body) = bare_step(&k, body);
+        let got = k.recognise(body).unwrap();
+        assert_eq!(got.recesses.len(), 1, "{got:#?}");
+        assert!(got.channels.is_empty(), "{:#?}", got.channels);
+    }
+
+    #[test]
+    fn a_recess_along_a_round_bar_reads_as_a_channel() {
+        // A 30 mm bar up the Z axis with a recess 8 wide and 4 deep from z = 15 to 45.
+        let k = CatallaxKernel::new();
+        let profile = Profile::circle(Plane::XY, Point2::new(0.0, 0.0), 15.0);
+        let sheet = k.create_body_from_profile(&OpTag::new("rod"), &profile).unwrap().body;
+        let rod = k.extrude(&OpTag::new("rod"), sheet, &Extrude { distance: 60.0, direction: None }).unwrap().body;
+        let plane = Plane { origin: Vec3::new(11.0, 0.0, 30.0), normal: Vec3::X, x_dir: Vec3::Y };
+        let profile = Profile::rectangle(plane, Point2::new(0.0, 0.0), 8.0, 30.0);
+        let sheet = k.create_body_from_profile(&OpTag::new("recess"), &profile).unwrap().body;
+        let tool = k.extrude(&OpTag::new("recess"), sheet, &Extrude { distance: 6.0, direction: None }).unwrap().body;
+        let body = k.boolean(&OpTag::new("recess"), BooleanOp::Subtract, rod, tool).unwrap().body;
+        let got = k.recognise(body).unwrap();
+        assert!(got.recesses.is_empty(), "{got:#?}");
+        let [channel] = got.channels.as_slice() else { panic!("one channel: {got:#?}") };
+        assert_eq!(channel.section, ChannelSection::Flat);
+        assert_eq!((channel.walls.len(), channel.ends.len(), channel.open_ends), (2, 2, 0));
+        close(channel.width, 8.0);
+        // From the top of the bar over the recess's middle down to its floor.
+        close(channel.depth, 4.0);
+        close(channel.length.unwrap(), 30.0);
+        close(channel.run.z.abs(), 1.0);
+        let solid = k.solid(body).unwrap();
+        let model = &solid.app.checkpoint.built().model;
+        let [bar] = channel.opens_onto.as_slice() else { panic!("one rim face: {channel:?}") };
+        let native = *solid.ids.faces.iter().find(|(_, face)| *face == bar).unwrap().0;
+        assert!(matches!(model.geom().surface(model.face(native).surface), Surface::Cylinder(_)));
     }
 
     #[test]

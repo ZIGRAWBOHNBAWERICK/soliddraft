@@ -81,6 +81,7 @@ fn tapped_plate() -> (Document, FeatureId) {
             thread: Some(thread),
             sketch: None,
             wizard: None,
+            stages: Vec::new(),
         }),
     );
     for (id, status) in d.statuses() {
@@ -273,6 +274,7 @@ fn a_thread_that_does_not_fit_its_hole_is_refused_by_name() {
             thread: Some(thread),
             sketch: None,
             wizard: None,
+            stages: Vec::new(),
         })
     };
     let clearance = add(&mut d, hole(6.6, HoleDepth::Through, m6(None)));
@@ -345,6 +347,7 @@ fn through_plate(thread: HoleThread, head: Option<HoleHead>) -> (Document, Featu
             thread: Some(thread),
             sketch: None,
             wizard: None,
+            stages: Vec::new(),
         }),
     );
     (d, hole)

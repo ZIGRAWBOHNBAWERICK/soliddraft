@@ -1,0 +1,6 @@
+[[areas]]
+name = "model.slot"
+owner = "core"
+crate = "soliddraft-model"
+paths = ["crates/soliddraft-model/src/slot.rs"]
+module = ["slot"]

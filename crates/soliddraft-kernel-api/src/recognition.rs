@@ -23,9 +23,17 @@ pub struct Recognised {
     /// Stepped or conical mouths with a single coaxial pilot. Not repeated in `holes`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compound_holes: Vec<CompoundHole>,
+    /// Holes with more than one head: several steps and cones at one end, or stages at
+    /// both ends of one core. Not repeated in `holes` or `compound_holes`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stepped_holes: Vec<SteppedHole>,
     /// Shallow recesses with a flat floor and straight walls.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recesses: Vec<Recess>,
+    /// Cuts of one straight section along a straight run that are not recesses: those
+    /// with a shaped floor, and those that open onto curved stock.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<Channel>,
     /// Edge treatments with proved analytic support on both sides.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edge_treatments: Vec<EdgeTreatment>,
@@ -107,6 +115,66 @@ pub struct CompoundHole {
     pub head: CompoundHead,
 }
 
+/// A hole whose core has stages at one or both ends: steps and cones that widen from the
+/// core to each mouth, all on one axis.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SteppedHole {
+    /// The core's wall: the narrowest cylinder, between the two ends' stages.
+    pub core_faces: Vec<FaceId>,
+    /// The core's diameter in millimetres.
+    pub core_diameter: f64,
+    /// True when both ends open.
+    pub through: bool,
+    /// Unit direction along the axis from the first end's mouth toward the second end.
+    pub direction: Vec3,
+    /// The two ends. The first opens; the second opens too when the hole goes through,
+    /// and is the core's flat floor otherwise.
+    pub ends: [HoleEnd; 2],
+}
+
+/// One end of a stepped hole.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HoleEnd {
+    /// The face the end opens onto, or the floor that closes the core.
+    pub face: FaceId,
+    /// True when the end opens through the body.
+    pub open: bool,
+    /// Centre of the mouth circle, or of the core's rim on its floor.
+    pub center: Vec3,
+    /// The stages from the mouth inward.
+    pub stages: Vec<HoleStageFound>,
+}
+
+/// One stage of a stepped hole.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HoleStageFound {
+    /// The stage's wall faces.
+    pub faces: Vec<FaceId>,
+    /// Its shape.
+    pub shape: StageFound,
+}
+
+/// The shape of a stage of a stepped hole.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum StageFound {
+    /// A cylinder ending in a flat annular shoulder.
+    Bore {
+        /// Diameter in millimetres.
+        diameter: f64,
+        /// Axial length in millimetres.
+        depth: f64,
+        /// The shoulder at its inner end.
+        shoulder: FaceId,
+    },
+    /// A cone narrowing inward to the next stage or the core.
+    Cone {
+        /// Diameter at its mouth in millimetres.
+        diameter: f64,
+        /// Included angle in degrees.
+        angle_deg: f64,
+    },
+}
+
 /// Geometry of a compound hole's head.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum CompoundHead {
@@ -135,6 +203,50 @@ pub struct Recess {
     pub depth: f64,
     /// True when at least one side of the floor is open.
     pub open_sided: bool,
+}
+
+/// A cut of one straight section along a straight run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Channel {
+    /// Its floor: a plane, or the half cylinder of a half-round channel.
+    pub floor: FaceId,
+    /// Its walls and floor rounds, across the run from one rim to the other.
+    pub walls: Vec<FaceId>,
+    /// The faces that close its ends, one for each closed end.
+    pub ends: Vec<FaceId>,
+    /// The faces it opens onto along its rims.
+    pub opens_onto: Vec<FaceId>,
+    /// The section across the run.
+    pub section: ChannelSection,
+    /// The width between its walls, in millimetres.
+    pub width: f64,
+    /// The depth from the highest point of the stock over its middle to its floor, in
+    /// millimetres.
+    pub depth: f64,
+    /// The length between its end faces when both ends are closed, in millimetres.
+    pub length: Option<f64>,
+    /// The unit direction of its run.
+    pub run: Vec3,
+    /// How many of its ends run out of the part: 0, 1 or 2.
+    pub open_ends: u8,
+}
+
+/// The section across a channel's run.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ChannelSection {
+    /// A flat floor meeting straight walls.
+    Flat,
+    /// A flat floor joined to straight walls by rounds of this radius.
+    RoundedU {
+        /// The rounds' radius in millimetres.
+        radius: f64,
+    },
+    /// A half-circle floor of this radius, with straight walls above it when deeper.
+    HalfRound {
+        /// The floor's radius in millimetres.
+        radius: f64,
+    },
 }
 
 /// An analytic band between two perpendicular flat supports.

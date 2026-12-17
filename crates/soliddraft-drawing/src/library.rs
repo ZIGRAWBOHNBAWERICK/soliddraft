@@ -320,6 +320,12 @@ pub struct Symbols {
     pub counterbore: String,
     /// Countersink.
     pub countersink: String,
+    /// Spotface: a shallow counterbore that faces the surface.
+    #[serde(default = "spotface_symbol")]
+    pub spotface: String,
+    /// Before a stage cut from the far end of a through hole.
+    #[serde(default = "far_side_words")]
+    pub far_side: String,
     /// Between a count and what it counts, as in "4× Ø9".
     pub times: String,
     /// After a through hole.
@@ -327,6 +333,14 @@ pub struct Symbols {
     /// Write reference dimensions in parentheses.
     #[serde(default)]
     pub reference_parentheses: bool,
+}
+
+fn spotface_symbol() -> String {
+    "SF".into()
+}
+
+fn far_side_words() -> String {
+    "FAR SIDE".into()
 }
 
 /// Centre mark sizes in millimetres.

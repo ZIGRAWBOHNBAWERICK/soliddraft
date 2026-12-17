@@ -208,8 +208,9 @@ arc traversed against its own direction, such as a concave bite out of an edge, 
 | Extrude | a profile (a sketch, or a built-in rectangle or circle on a reference plane), boss or cut, blind depth or through all, reversed or not |
 | Extrude end | blind, through all, up to the next boundary, or up to a face by persistent name |
 | Fillet, Chamfer | edges by persistent name, radius or distance |
-| Hole | a planar face by persistent name, centres in the face's sketch frame, diameter, blind depth or through, flat or drill-point tip, counterbore or countersink, and a cosmetic thread |
-| Linear and circular pattern | a direction and spacing, or an axis and angle, and the number of copies; copies the body and unites the copies with it |
+| Hole | a planar face by persistent name, centres in the face's sketch frame, diameter, blind depth or through, flat or drill-point tip, counterbore or countersink, stages at either end, and a cosmetic thread |
+| Slot | a reference plane or planar face, the centres of the run's two ends in its sketch frame, a width, a flat, rounded-U or half-round floor, round or square ends, and a blind depth or through |
+| Linear and circular pattern | a direction and spacing, or an axis and angle, and the number of copies; a linear pattern can add a second direction and leave copies out; copies the body and unites the copies with it |
 | Mirror | a reference plane or a planar face, and whether the original stays |
 | Draft | faces by persistent name, a neutral plane (reference plane or planar face), an angle and the pull's sense |
 
@@ -237,7 +238,65 @@ normals. Without an offset, the tool starts on that face; no epsilon moves it ou
 The kernel's coplanar Boolean rules decide the shared face. Boundary-limited extrusions
 and sketches on separate reference-plane features still use the world-space frame path.
 
-A hole's faces are named by the hole's place in the point list and the part of the hole: entry, counterbore wall and floor, countersink, wall, floor or tip. A pattern's or mirror's copy faces are named by the copy number and ranked by the names of the faces they copy, so editing the spacing, the count or an earlier feature keeps them. A drafted face keeps the name of the face it tilts. An extrusion up to a boundary starts on its sketch face like every other extrusion.
+A hole's faces are named by the hole's place in the point list and the part of the hole: entry, counterbore wall and floor, countersink, wall, floor or tip. A stage's faces add the stage: `Hole 1 stage 2 wall`, `Hole 1 far countersink`. A slot's faces are named by the part of the slot they are: floor, left and right wall, left and right round, start end and far end. Left is on the left of the run seen from the side the slot is cut from. A pattern's or mirror's copy faces are named by the copy number and ranked by the names of the faces they copy, so editing the spacing, the count or an earlier feature keeps them. A grid's copy in row `j` is `Copy i,j`; the first row keeps the plain number. A drafted face keeps the name of the face it tilts. An extrusion up to a boundary starts on its sketch face like every other extrusion.
+
+### Hole stages
+
+A hole can carry stages at its near end, where it starts, and at its far end, where a
+through hole comes out. Each stage is a bore, a spotface or a countersink with its own
+diameter and depth or angle. Open Stages in the Hole form and use Add near stage or Add
+far stage. Near stages are listed from the face inward and far stages from the far
+face inward. The Hole Wizard's head, its countersink under a counterbore, its clearance
+above a countersink and its far side countersink become stages of the same stack.
+
+Each end's diameters shrink toward the core, and the stages from both ends must not
+meet. Far stages need a through hole. "Coming soon" shows for a countersink directly
+inside another countersink, and for stages on a slot hole or on a hole that ends at the
+next face or on a curved or tilted face. The core keeps its diameter and its faces keep their
+names when a stage changes, and a stage keeps its name when another stage at the same end
+changes size.
+
+A drawing's hole callout lists the stack from the near face: the core, then each stage
+with its symbol, then the far stages after `FAR SIDE`. Bores show the counterbore
+symbol, spotfaces `SF` and countersinks their diameter and angle. A style can change
+the spotface and far-side text.
+
+### Grid patterns
+
+A linear pattern can copy its seed in a second direction. Tick Second direction in the
+pattern's form and set the rows, the row spacing and the row direction. The seed is one
+feature, such as a hole, a slot or a cut. Leave out lists every copy as a check box; clear
+a box to leave that copy out. A grid of more than 400 copies shows how many are left out
+instead, and the `edit_pattern` verb's `skip` list sets them. The original cannot be left out. A grid copies at most 1000
+times in each direction.
+
+Copies are numbered by column and row from the seed. A reference to a copy holds through
+a spacing or count edit, and so does a reference to any copy that is left in when another
+is left out.
+
+### Slots
+
+The Remove group's Slot command cuts a slot, a recess or a channel along a straight run.
+Pick a planar face or a reference plane, or the command starts on the face that is
+selected. The run goes between two centres in the plane's sketch frame. Kind chooses:
+
+| Kind | Ends | Floor |
+|---|---|---|
+| Mounting slot | Round | Flat, or through |
+| Recess | Square | Flat, or through |
+| Rounded U | Square | Flat, joined to the walls by rounds |
+| Half round | Square | A half circle as wide as the slot |
+
+A rounded U or half round needs a depth, and a half round must be at least half its
+width deep. A run whose end lies past the edge of the part leaves that end open. Cut the
+other way cuts along the plane's normal instead of into it. The `slot` assistant verb
+takes the same choices.
+
+Feature recognition reads these cuts back from a STEP file without the part's history:
+a mounting slot as a slot, a flat recess in flat stock as a recess, and the others as
+channels with their section, width, depth and length. A channel's depth is measured
+from the highest point of the stock above its middle, so a recess along a round bar
+reads from the top of the bar.
 
 ### Threaded holes
 
@@ -472,6 +531,7 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/6` | Extrusion options and references to Thin feature walls and ends. |
 | `soliddraft-part/7` | Hole Wizard features. |
 | `soliddraft-part/8` | Graded Shell and Thicken thicknesses. Constant thicknesses still use a number. |
+| `soliddraft-part/9` | Slots, stepped holes, linear patterns with a second direction or left-out copies, fillet setback fits and faces replaced onto a plane. |
 
 From format 5 onward, a file whose payload requires a newer version is refused.
 Graded walls in files tagged /1 through /4 still open and resave as format 8, including

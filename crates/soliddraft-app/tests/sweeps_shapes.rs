@@ -166,6 +166,150 @@ fn loft_rail_edit_preserves_the_unguided_path() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// ROADMAP 6.8, Catallax's agreed guided loft list (P16): three to sixteen guides warp
+/// each station. Four guides up the corners of two equal squares bulge through
+/// (±1.5, ±1.5, 5) and swell the 40 mm³ prism to 72 (case 8). Three straight guides up a
+/// column of three squares keep the 16000 mm³ prism (case 10). Seventeen guides, and two
+/// from one corner, are refused in plain words and leave the part as it was.
+#[test]
+fn three_or_more_guides_warp_each_station() {
+    let mut doc = blank();
+    for z in [0.0, 10.0] {
+        rectangle(&mut doc, 2.0, 2.0, [0.0, 0.0, z]);
+    }
+    let profiles = ["Sketch1", "Sketch2"];
+    let corners = [[1.0, -1.0], [1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0]];
+    let four: Vec<Value> =
+        corners.iter().map(|&[x, y]| arch([x, y, 0.0], [2.0 * x, 2.0 * y, 5.0], [x, y, 10.0])).collect();
+    apply(&mut doc, "loft", json!({"profiles":profiles,"rails":four}));
+    assert!((volume(&doc) - 72.0).abs() < 0.2, "four arched guides: {}", volume(&doc));
+    assert!(matches!(checked(&doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }));
+    let straight = |[x, y]: [f64; 2]| json!({"start":[x, y, 0.0],"end":[x, y, 10.0]});
+    let seventeen: Vec<Value> = (0..17).map(|_| straight([1.0, -1.0])).collect();
+    let edit = |rails: Value| json!({"feature":"Loft1","profiles":profiles,"shape":"ruled","rails":rails});
+    refused(&mut doc, "edit_loft", edit(json!(seventeen)), "Use sixteen guides or fewer");
+    let twins = json!([straight([1.0, -1.0]), straight([1.0, -1.0]), straight([-1.0, 1.0])]);
+    refused(&mut doc, "edit_loft", edit(twins), "Start each guide at a different point");
+
+    let mut doc = blank();
+    for z in [0.0, 20.0, 40.0] {
+        rectangle(&mut doc, 20.0, 20.0, [0.0, 0.0, z]);
+    }
+    let column = |[x, y]: [f64; 2]| json!({"start":[x, y, 0.0],"end":[x, y, 40.0]});
+    let three = json!([column([10.0, -10.0]), column([10.0, 10.0]), column([-10.0, 10.0])]);
+    apply(&mut doc, "loft", json!({"profiles":["Sketch1","Sketch2","Sketch3"],"rails":three}));
+    assert!((volume(&doc) - 16000.0).abs() < 1.0, "three guides up a column: {}", volume(&doc));
+    let reopened = saved_and_reopened(&mut doc, "three-guides");
+    assert_eq!(doc.features.last().unwrap().kind, reopened.features.last().unwrap().kind);
+    assert!((volume(&reopened) - volume(&doc)).abs() < 1e-9);
+}
+
+/// ROADMAP 6.8: ellipses loft like circles. Similar ellipses, 8 by 4 mm at z = 0 and
+/// 4 by 2 mm at z = 10, make the frustum of an elliptic cone, 140π/3 mm³.
+#[test]
+fn ellipses_loft_into_an_elliptic_frustum() {
+    let mut doc = blank();
+    for (offset, a, b) in [(0.0, 4.0, 2.0), (10.0, 2.0, 1.0)] {
+        apply(
+            &mut doc,
+            "sketch_geometry",
+            json!({"plane":"top","offset":offset,"operations":[{"tool":"add","kind":{"type":"ellipse",
+                "center":{"u":0,"v":0},"major":{"u":a,"v":0},"minor":{"u":0,"v":b}},"construction":false}]}),
+        );
+    }
+    apply(&mut doc, "loft", json!({"profiles":["Sketch1","Sketch2"]}));
+    assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
+    // The display mesh, as the exact volume of a rational loft is slow to enclose.
+    let mesh = doc.kernel().tessellate(doc.display_body().unwrap(), &Default::default()).unwrap();
+    let corner = |i: u32| mesh.positions[i as usize].map(f64::from);
+    let enclosed: f64 = mesh
+        .indices
+        .chunks(3)
+        .map(|t| {
+            let [a, b, c] = [corner(t[0]), corner(t[1]), corner(t[2])];
+            (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                / 6.0
+        })
+        .sum();
+    let frustum = 140.0 * std::f64::consts::PI / 3.0;
+    assert!((enclosed - frustum).abs() < 0.003 * frustum, "{enclosed} != {frustum}");
+}
+
+/// ROADMAP 6.9, Catallax's P17 sector cut: a wall revolved from the (r, z) section below
+/// has an exit cone z = 18 - r, 3 mm above the cone under it, for r from 6 to 13. An
+/// annular sector between radii 10 and 12.5, on the rays through (±3, -4), cut up from
+/// z = -10 to the exit cone removes 3 mm of wall under the whole sector. Its corners are
+/// exact binary fractions, as Catallax's sector cases are exact rationals.
+#[test]
+fn a_sector_cut_up_to_a_revolved_cone_removes_the_wall_under_it() {
+    let section = [
+        [17.0, -10.0],
+        [17.0, 7.0],
+        [13.0, 7.0],
+        [13.0, 5.0],
+        [6.0, 12.0],
+        [6.0, 14.0],
+        [3.0, 14.0],
+        [3.0, 10.0],
+        [5.0, 10.0],
+        [15.0, 0.0],
+        [15.0, -10.0],
+    ];
+    let mut doc = blank();
+    let lines: Vec<Value> = (0..section.len())
+        .map(|i| {
+            let ([a, b], [c, d]) = (section[i], section[(i + 1) % section.len()]);
+            json!({"tool":"add","kind":{"type":"line","a":{"u":a,"v":b},"b":{"u":c,"v":d}},"construction":false})
+        })
+        .collect();
+    apply(&mut doc, "sketch_geometry", json!({"plane":"front","operations":lines}));
+    apply(
+        &mut doc,
+        "revolve",
+        json!({"sketch":"Sketch1","axis_origin":[0,0,0],"axis_direction":[0,0,1],"angle_deg":360}),
+    );
+    // Pappus: 2π times the section's first moment about the axis.
+    let moment: f64 = (0..section.len())
+        .map(|i| {
+            let ([r0, z0], [r1, z1]) = (section[i], section[(i + 1) % section.len()]);
+            (r0 + r1) * (r0 * z1 - r1 * z0) / 6.0
+        })
+        .sum();
+    let wall = 2.0 * std::f64::consts::PI * moment.abs();
+    assert!((volume(&doc) - wall).abs() < 1e-6 * wall, "{} != {wall}", volume(&doc));
+
+    let body = doc.display_body().unwrap();
+    let exit = doc
+        .kernel()
+        .topology(body)
+        .unwrap()
+        .faces
+        .into_iter()
+        .find(|face| face.surface == SurfaceKind::Cone && (face.bbox.max.x - 13.0).abs() < 0.1)
+        .expect("the exit cone")
+        .id;
+    let exit = doc.faces.iter().find(|face| face.id == exit).unwrap();
+    let exit = format!("{} · {}", doc.feature(exit.feature).unwrap().name, exit.label);
+    let (inner, outer) = ([6.0, -8.0], [7.5, -10.0]);
+    let at = |[u, v]: [f64; 2]| json!({"u":u,"v":v});
+    let add = |kind: Value| json!({"tool":"add","kind":kind,"construction":false});
+    apply(
+        &mut doc,
+        "sketch_geometry",
+        json!({"plane":"top","offset":-10,"operations":[
+            add(json!({"type":"arc","center":at([0.0, 0.0]),"start":at([-outer[0], outer[1]]),"end":at(outer)})),
+            add(json!({"type":"line","a":at(outer),"b":at(inner)})),
+            add(json!({"type":"arc","center":at([0.0, 0.0]),"start":at([-inner[0], inner[1]]),"end":at(inner)})),
+            add(json!({"type":"line","a":at([-inner[0], inner[1]]),"b":at([-outer[0], outer[1]])})),
+        ]}),
+    );
+    apply(&mut doc, "cut", json!({"sketch":"Sketch2","through_all":false,"depth":1,"flip":true,"up_to_face":exit}));
+    let theta = 2.0 * (3.0_f64 / 4.0).atan();
+    let removed = 3.0 * theta / 2.0 * (12.5 * 12.5 - 10.0 * 10.0);
+    assert!((volume(&doc) - (wall - removed)).abs() < 1e-6 * wall, "{} != {}", volume(&doc), wall - removed);
+}
+
 #[test]
 fn extent_and_taper_examples() {
     for angle in [-45, 45] {

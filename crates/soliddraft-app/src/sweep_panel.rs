@@ -271,6 +271,9 @@ pub fn page(
     keep_valid(path);
 }
 
+/// The most guide rails a loft takes.
+pub const MOST_RAILS: usize = 16;
+
 pub(crate) fn rails(
     ui: &mut egui::Ui,
     rails: &mut Vec<Sweep>,
@@ -289,7 +292,7 @@ pub(crate) fn rails(
     if let Some(index) = remove {
         rails.remove(index);
     }
-    if ui.button("Add guide rail").clicked() {
+    if ui.add_enabled(rails.len() < MOST_RAILS, egui::Button::new("Add guide rail")).clicked() {
         rails.push(Sweep::line([0.0; 3], [0.0, 0.0, STEP_MM], "guide"));
     }
 }

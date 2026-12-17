@@ -1058,3 +1058,367 @@ fn a_face_that_a_combine_carried_onto_another_body_starts_a_new_body() {
     all_ok(&back);
     close(mass(&back, 2).1.z, 10.5, "the reopened new body");
 }
+
+// ROADMAP 6.9: up to a curved face, on the agreed analytic and spline examples. The
+// columns' volumes are integrals of the gap between a flat start and the face, worked
+// out by Gauss-Legendre quadrature, which is exact to rounding for these smooth gaps.
+
+/// The integral of `f` over the rectangle `x0..x1` by `y0..y1`, by 48-point
+/// Gauss-Legendre quadrature in each direction.
+fn integral(f: impl Fn(f64, f64) -> f64, [x0, x1]: [f64; 2], [y0, y1]: [f64; 2]) -> f64 {
+    const N: usize = 48;
+    // Nodes and weights on [-1, 1]: Newton's method on the Legendre polynomial.
+    let mut rule = Vec::with_capacity(N);
+    for i in 0..N {
+        let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (N as f64 + 0.5)).cos();
+        let mut slope = 0.0;
+        for _ in 0..100 {
+            let (mut p0, mut p1) = (1.0, x);
+            for k in 2..=N {
+                let k = k as f64;
+                (p0, p1) = (p1, ((2.0 * k - 1.0) * x * p1 - (k - 1.0) * p0) / k);
+            }
+            slope = N as f64 * (x * p1 - p0) / (x * x - 1.0);
+            let step = p1 / slope;
+            x -= step;
+            if step.abs() < 1e-16 {
+                break;
+            }
+        }
+        rule.push((x, 2.0 / ((1.0 - x * x) * slope * slope)));
+    }
+    let (hx, cx) = ((x1 - x0) / 2.0, (x1 + x0) / 2.0);
+    let (hy, cy) = ((y1 - y0) / 2.0, (y1 + y0) / 2.0);
+    let mut sum = 0.0;
+    for &(u, wu) in &rule {
+        for &(v, wv) in &rule {
+            sum += wu * wv * f(cx + hx * u, cy + hy * v);
+        }
+    }
+    sum * hx * hy
+}
+
+/// The part saved and opened again, in whatever format it needs, to the same bodies.
+fn reopens(doc: &Document) {
+    let back = Document::from_bytes(&doc.to_bytes().unwrap(), kernel()).unwrap();
+    assert_eq!(back.part_json(), doc.part_json(), "the truth round-trips");
+    assert_eq!(back.geometry_hash(), doc.geometry_hash());
+    all_ok(&back);
+    let volumes = |d: &Document| {
+        d.live_bodies()
+            .into_iter()
+            .map(|(key, body)| (key, d.kernel().mass_properties(body).unwrap().volume))
+            .collect::<Vec<_>>()
+    };
+    let (before, after) = (volumes(doc), volumes(&back));
+    assert_eq!(before.len(), after.len(), "the reopened bodies");
+    for ((key, a), (again, b)) in before.into_iter().zip(after) {
+        assert_eq!(key, again);
+        close(b, a, "the reopened volume");
+    }
+}
+
+/// A revolved part about the Z axis from a meridian in the Front plane's +X half.
+fn revolved(meridian: impl FnOnce(&mut Sketch)) -> (Document, f64) {
+    let mut d = doc();
+    let m = add(&mut d, sketch(SketchPlane::Datum { datum: DatumPlane::Front, offset: 0.0 }, meridian));
+    add(&mut d, revolve(m));
+    all_ok(&d);
+    let v = volume(&d);
+    (d, v)
+}
+
+/// A rectangle on a Top plane `z` up, centred at `(x, y)`.
+fn rectangle_at(doc: &mut Document, z: f64, [x, y]: [f64; 2], [w, h]: [f64; 2]) -> FeatureId {
+    add(
+        doc,
+        sketch(top(z), |s| {
+            s.rectangle(P2::new(x, y), w, h).unwrap();
+        }),
+    )
+}
+
+#[test]
+fn up_to_a_sphere_follows_it() {
+    // A dome of radius 20 on the Top plane: 6 x 6 columns from 30 mm down to it, one
+    // across the revolve's seam half-plane and one clear of it.
+    for centre in [[5.0, 0.0], [0.0, 5.0]] {
+        let (mut d, dome) = revolved(|s| {
+            s.add(EntityKind::Line { a: P2::new(0.0, 20.0), b: P2::new(0.0, 0.0) }, false);
+            s.add(EntityKind::Line { a: P2::new(0.0, 0.0), b: P2::new(20.0, 0.0) }, false);
+            s.add(
+                EntityKind::Arc { center: P2::new(0.0, 0.0), start: P2::new(20.0, 0.0), end: P2::new(0.0, 20.0) },
+                false,
+            );
+        });
+        close(dome, 16000.0 * std::f64::consts::PI / 3.0, "the dome");
+        let face = d.face_ref(curved_faces(&d)[0]).unwrap();
+        let s = rectangle_at(&mut d, 30.0, centre, [6.0, 6.0]);
+        add(&mut d, extrude(s, ExtrudeOp::Boss, EndCondition::UpToFace { face }, true, ExtrudeOptions::default()));
+        all_ok(&d);
+        let [x, y] = centre;
+        let gap = integral(|x, y| 30.0 - (400.0 - x * x - y * y).sqrt(), [x - 3.0, x + 3.0], [y - 3.0, y + 3.0]);
+        close(volume(&d), dome + gap, "the column from 30 mm down to the dome");
+        reopens(&d);
+    }
+}
+
+#[test]
+fn up_to_a_cone_follows_it() {
+    // A frustum from radius 20 at the Top plane to radius 10 at 20 mm: a column from
+    // 30 mm down to its sloping side, where z = 40 - 2r.
+    let (mut d, frustum) = revolved(|s| {
+        s.polyline_loop(&[P2::new(0.0, 0.0), P2::new(20.0, 0.0), P2::new(10.0, 20.0), P2::new(0.0, 20.0)]).unwrap();
+    });
+    let face = d.face_ref(curved_faces(&d)[0]).unwrap();
+    let s = rectangle_at(&mut d, 30.0, [0.0, 15.0], [4.0, 4.0]);
+    add(&mut d, extrude(s, ExtrudeOp::Boss, EndCondition::UpToFace { face }, true, ExtrudeOptions::default()));
+    all_ok(&d);
+    let gap = integral(|x, y| 2.0 * x.hypot(y) - 10.0, [-2.0, 2.0], [13.0, 17.0]);
+    close(volume(&d), frustum + gap, "the column from 30 mm down to the frustum");
+    reopens(&d);
+}
+
+#[test]
+fn up_to_a_torus_says_coming_soon_and_keeps_the_part() {
+    // A ring of major radius 30 and tube radius 10.
+    let (mut d, ring) = revolved(|s| {
+        s.circle_at(P2::new(30.0, 0.0), 20.0).unwrap();
+    });
+    let face = d.face_ref(curved_faces(&d)[0]).unwrap();
+    let s = rectangle_at(&mut d, 20.0, [0.0, 35.0], [2.0, 2.0]);
+    let e = add(&mut d, extrude(s, ExtrudeOp::Boss, EndCondition::UpToFace { face }, true, ExtrudeOptions::default()));
+    assert!(matches!(d.status(e), Some(FeatureStatus::Failed(message)) if message == "Coming soon"));
+    close(volume(&d), ring, "the refused column leaves the ring");
+}
+
+#[test]
+fn up_to_a_spline_face_follows_it() {
+    // A roof whose top is the quadratic z = 15 - x^2 / 20 from x = -10 to 10.
+    let mut d = doc();
+    let roof = add(
+        &mut d,
+        sketch(SketchPlane::Datum { datum: DatumPlane::Front, offset: 0.0 }, |s| {
+            s.add(EntityKind::Line { a: P2::new(-10.0, 10.0), b: P2::new(-10.0, 0.0) }, false);
+            s.add(EntityKind::Line { a: P2::new(-10.0, 0.0), b: P2::new(10.0, 0.0) }, false);
+            s.add(EntityKind::Line { a: P2::new(10.0, 0.0), b: P2::new(10.0, 10.0) }, false);
+            let points = vec![P2::new(10.0, 10.0), P2::new(0.0, 20.0), P2::new(-10.0, 10.0)];
+            s.add(EntityKind::Spline { mode: soliddraft_model::sketch::SplineMode::Control, points }, false);
+        }),
+    );
+    add(&mut d, extrude(roof, ExtrudeOp::Boss, blind(20.0), false, ExtrudeOptions::default()));
+    let before = volume(&d);
+    let t = d.kernel().topology(d.body().unwrap()).unwrap();
+    let mid = (t.bbox.min.y + t.bbox.max.y) / 2.0;
+    let face = d.face_ref(curved_faces(&d)[0]).unwrap();
+    let s = rectangle_at(&mut d, 30.0, [0.0, mid], [6.0, 6.0]);
+    // Merge result off: the column is a body of its own that stops on the roof.
+    d.execute(Command::AddFeatureInBody {
+        body: 1,
+        kind: extrude(s, ExtrudeOp::Boss, EndCondition::UpToFace { face }, true, ExtrudeOptions::default()),
+        via_assistant: false,
+        position: None,
+    })
+    .unwrap();
+    all_ok(&d);
+    let in_body = |d: &Document, key: u32| {
+        let body = d.live_bodies().into_iter().find(|(body, _)| *body == key).unwrap().1;
+        d.kernel().mass_properties(body).unwrap().volume
+    };
+    // 6 mm deep times the gap from 30 mm down to the roof over -3 <= x <= 3.
+    close(in_body(&d, 1), 6.0 * (15.0 * 6.0 + 2.0 * 27.0 / 60.0), "the column from 30 mm down to the roof");
+    close(in_body(&d, 0), before, "the roof is untouched");
+    reopens(&d);
+}
+
+#[test]
+fn both_directions_and_a_new_body_stop_on_a_curved_face() {
+    // Direction 2 also stops on the rod: one sweep each way from the plane 30 mm up.
+    let mut d = doc();
+    rod(&mut d);
+    let face = d.face_ref(curved_faces(&d)[0]).unwrap();
+    let s = square_over(&mut d, 30.0);
+    let up = ExtrudeOptions { direction2: Some(EndCondition::UpToFace { face: face.clone() }), ..Default::default() };
+    let e = add(&mut d, extrude(s, ExtrudeOp::Boss, blind(5.0), false, up));
+    all_ok(&d);
+    let column = 6.0 * (6.0 * 30.0 - under_rod());
+    close(volume(&d), ROD + column + 36.0 * 5.0, "5 mm up and down to the rod");
+    reopens(&d);
+    // Merge result off: the column is a body of its own that stops on the rod.
+    d.execute(Command::DeleteFeature { id: e }).unwrap();
+    d.execute(Command::AddFeatureInBody {
+        body: 1,
+        kind: extrude(s, ExtrudeOp::Boss, EndCondition::UpToFace { face }, true, ExtrudeOptions::default()),
+        via_assistant: false,
+        position: None,
+    })
+    .unwrap();
+    all_ok(&d);
+    let in_body = |d: &Document, key: u32| {
+        let body = d.live_bodies().into_iter().find(|(body, _)| *body == key).unwrap().1;
+        d.kernel().mass_properties(body).unwrap().volume
+    };
+    close(in_body(&d, 1), column, "a new body from 30 mm down to the rod");
+    close(in_body(&d, 0), ROD, "the rod is untouched");
+}
+
+#[test]
+fn a_cut_to_the_far_side_of_a_curved_wall_takes_the_wall_and_refuses_a_miss() {
+    // A tube of radius 20 with a bore of radius 10, along y from 0 to -40.
+    let mut d = doc();
+    let tube = add(
+        &mut d,
+        sketch(SketchPlane::Datum { datum: DatumPlane::Front, offset: 0.0 }, |s| {
+            s.circle_at(P2::new(0.0, 0.0), 40.0).unwrap();
+            s.circle_at(P2::new(0.0, 0.0), 20.0).unwrap();
+        }),
+    );
+    add(&mut d, extrude(tube, ExtrudeOp::Boss, blind(40.0), false, ExtrudeOptions::default()));
+    all_ok(&d);
+    let solid = volume(&d);
+    close(solid, 12000.0 * std::f64::consts::PI, "the tube");
+    let t = d.kernel().topology(d.body().unwrap()).unwrap();
+    let bore = t.faces.iter().filter(|f| f.normal.is_none()).min_by(|a, b| a.area.total_cmp(&b.area)).unwrap().id;
+    let bore = d.face_ref(bore).unwrap();
+    // A cut from 30 mm down to the bore's top takes the wall over the bore.
+    let s = square_over(&mut d, 30.0);
+    let up_to = EndCondition::UpToFace { face: bore };
+    add(&mut d, extrude(s, ExtrudeOp::Cut, up_to.clone(), true, ExtrudeOptions::default()));
+    all_ok(&d);
+    let wall = integral(|x, _| (400.0 - x * x).sqrt() - (100.0 - x * x).sqrt(), [2.0, 8.0], [-23.0, -17.0]);
+    close(volume(&d), solid - wall, "the wall over the bore");
+    reopens(&d);
+    // A profile wider than the bore is refused: part of it never meets the bore.
+    let cut_volume = volume(&d);
+    let wide = rectangle_at(&mut d, 30.0, [0.0, -20.0], [30.0, 6.0]);
+    let missed = add(&mut d, extrude(wide, ExtrudeOp::Cut, up_to, true, ExtrudeOptions::default()));
+    match d.status(missed) {
+        Some(FeatureStatus::Failed(_)) => close(volume(&d), cut_volume, "the refused cut leaves the tube as it was"),
+        other => panic!("refused: {other:?}"),
+    }
+}
+
+// ROADMAP 6.9: a sharp taper on any outline, from any parallel start, each way.
+
+/// The volume of a sharp taper of `angle` degrees over `depth` from an outline of area
+/// `area` and perimeter `perimeter` whose corners, if any, add `corners` times the
+/// squared inset to its area: 4 for a rectangle, pi for a smooth convex outline.
+fn tapered(area: f64, perimeter: f64, corners: f64, angle: f64, depth: f64) -> f64 {
+    let t = angle.to_radians().tan();
+    area * depth - perimeter * t * depth * depth / 2.0 + corners * t * t * depth.powi(3) / 3.0
+}
+
+#[test]
+fn a_sharp_taper_starts_anywhere_parallel_and_goes_both_ways() {
+    let taper = |options: ExtrudeOptions| ExtrudeOptions { taper: Some(10.0), ..options };
+    let square = |d: &mut Document| rectangle_at(d, 0.0, [0.0, 0.0], [10.0, 10.0]);
+    // A taper of zero from a start 5 mm up is the straight prism from 5 to 15 mm.
+    let mut d = doc();
+    let s = square(&mut d);
+    let offset =
+        ExtrudeOptions { from: Some(ExtrudeStart::Offset { distance: 5.0, reverse: false }), ..Default::default() };
+    let e = add(
+        &mut d,
+        extrude(s, ExtrudeOp::Boss, blind(10.0), false, ExtrudeOptions { taper: Some(0.0), ..offset.clone() }),
+    );
+    all_ok(&d);
+    close(volume(&d), 1000.0, "the straight prism");
+    let (lo, hi) = bounds(&d);
+    close(lo.z, 5.0, "it starts 5 mm up");
+    close(hi.z, 15.0, "and ends 15 mm up");
+    // Tapered 10 degrees from the same start: a frustum from the start plane.
+    edit(&mut d, e, extrude(s, ExtrudeOp::Boss, blind(10.0), false, taper(offset.clone())));
+    all_ok(&d);
+    close(volume(&d), tapered(100.0, 40.0, 4.0, 10.0, 10.0), "the frustum from 5 mm up");
+    close(bounds(&d).0.z, 5.0, "the taper starts on the offset plane");
+    // Direction 2 tapers its own way from the same start: two frustums back to back.
+    let both = ExtrudeOptions { direction2: Some(blind(4.0)), ..Default::default() };
+    edit(&mut d, e, extrude(s, ExtrudeOp::Boss, blind(4.0), false, taper(both)));
+    all_ok(&d);
+    close(volume(&d), 2.0 * tapered(100.0, 40.0, 4.0, 10.0, 4.0), "a frustum each way");
+    let (lo, hi) = bounds(&d);
+    close(lo.z, -4.0, "4 mm down from the sketch");
+    close(hi.z, 4.0, "4 mm up from it");
+    reopened(&d);
+
+    // A tapered cut through all narrows the hole down through a 20 mm block.
+    let mut d = doc();
+    let block = rectangle_at(&mut d, 0.0, [0.0, 0.0], [80.0, 80.0]);
+    add(&mut d, extrude(block, ExtrudeOp::Boss, blind(20.0), false, ExtrudeOptions::default()));
+    let solid = volume(&d);
+    let s = rectangle_at(&mut d, 20.0, [0.0, 0.0], [50.0, 50.0]);
+    add(
+        &mut d,
+        extrude(
+            s,
+            ExtrudeOp::Cut,
+            EndCondition::ThroughAll,
+            true,
+            ExtrudeOptions { taper: Some(45.0), ..Default::default() },
+        ),
+    );
+    all_ok(&d);
+    close(volume(&d), solid - tapered(2500.0, 200.0, 4.0, 45.0, 20.0), "the tapered hole through the block");
+    reopened(&d);
+}
+
+#[test]
+fn a_sharp_taper_follows_any_outline() {
+    let check = |what: &str, build: &dyn Fn(&mut Sketch), expected: Option<f64>| {
+        let mut d = doc();
+        let s = add(&mut d, sketch(top(0.0), build));
+        let e = add(
+            &mut d,
+            extrude(s, ExtrudeOp::Boss, blind(10.0), false, ExtrudeOptions { taper: Some(5.0), ..Default::default() }),
+        );
+        assert_eq!(d.status(e), Some(&FeatureStatus::Ok), "{what}");
+        let straight = {
+            let mut p = doc();
+            let s = add(&mut p, sketch(top(0.0), build));
+            add(&mut p, extrude(s, ExtrudeOp::Boss, blind(10.0), false, ExtrudeOptions::default()));
+            volume(&p)
+        };
+        match expected {
+            Some(v) => close(volume(&d), v, what),
+            None => assert!(volume(&d) < straight - 1.0, "{what}: the taper narrows it"),
+        }
+        reopened(&d);
+    };
+    // A square with a round hole: the outside narrows and the hole widens.
+    check(
+        "a square with a hole",
+        &|s| {
+            s.rectangle(P2::new(0.0, 0.0), 30.0, 30.0).unwrap();
+            s.circle_at(P2::new(0.0, 0.0), 10.0).unwrap();
+        },
+        Some(
+            tapered(900.0, 120.0, 4.0, 5.0, 10.0)
+                - tapered(25.0 * std::f64::consts::PI, 10.0 * std::f64::consts::PI, std::f64::consts::PI, -5.0, 10.0),
+        ),
+    );
+    // A round boss: its wall is a cone.
+    check(
+        "a circle",
+        &|s| {
+            s.circle_at(P2::new(0.0, 0.0), 20.0).unwrap();
+        },
+        Some(tapered(100.0 * std::f64::consts::PI, 20.0 * std::f64::consts::PI, std::f64::consts::PI, 5.0, 10.0)),
+    );
+    // An outline with arcs, an ellipse or a spline is not tapered yet, and says so.
+    let mut d = doc();
+    let s = add(
+        &mut d,
+        sketch(top(0.0), |s| {
+            s.add(EntityKind::Line { a: P2::new(-10.0, 0.0), b: P2::new(10.0, 0.0) }, false);
+            s.add(
+                EntityKind::Arc { center: P2::new(0.0, 0.0), start: P2::new(10.0, 0.0), end: P2::new(-10.0, 0.0) },
+                false,
+            );
+        }),
+    );
+    let e = add(
+        &mut d,
+        extrude(s, ExtrudeOp::Boss, blind(10.0), false, ExtrudeOptions { taper: Some(5.0), ..Default::default() }),
+    );
+    assert!(matches!(d.status(e), Some(FeatureStatus::Failed(message)) if message == "Coming soon"));
+}

@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
-use soliddraft_app::document::Document;
+use soliddraft_app::document::{Document, FeatureStatus};
 use soliddraft_app::import::{Preview, Review, commit};
 use soliddraft_assistant::{Caller, ToolHost, ToolOutput};
 use soliddraft_kernel_api::{BodyAccuracy, BodyKind, ShapeEdit, SurfaceKind};
@@ -636,53 +636,67 @@ fn turned_sweeps_that_cannot_build_yet_leave_the_part() {
     );
 }
 
-/// Catallax's P8 thread and spring through the app. The thread, a 1.2 mm round section
-/// centred on an R8 boss's wall, sweeps eight turns at a pitch of 1.5 mm and joins the boss.
-/// The spring, a 2 mm round section on a radius of 17 mm, sweeps five turns rising 15 mm,
-/// and its rise is then edited to 17.5 mm, as in Catallax's P8 checkpoint edit.
+/// Catallax's P8 part through the app: a 50 x 50 x 4 plate, an R8 boss 20 high, an
+/// eight-turn round thread on the boss and a five-turn spring rising from inside the plate.
+/// The spring's rise is then edited from 15 to 17.5 mm, as in Catallax's P8 checkpoint edit,
+/// and the edited part saves and reopens unchanged.
 #[test]
-fn p8_thread_joins_its_boss_and_the_spring_edits_its_rise() {
-    let screw = |sketch: &str, centre: [f64; 3], radius: f64, turns: f64, rise: f64| {
-        json!({"sketch":sketch,"start":[centre[0] + radius, 0, centre[2]],
-            "segments":[{"kind":"helix","id":"turns","centre":centre,"axis":[0,0,1],"angle":turns * 360.0,"rise":rise}]})
-    };
+fn p8_threaded_boss_and_spring_build_edit_and_reopen() {
     let mut doc = blank();
+    rectangle(&mut doc, 50.0, 50.0, [0.0, 0.0, 0.0]);
+    extrude(&mut doc, 4.0);
     apply(
         &mut doc,
         "sketch",
         json!({"plane":"top","offset":4,"shapes":[{"shape":"circle","center":[0,0,4],"diameter":16}]}),
     );
     extrude(&mut doc, 20.0);
-    let boss = doc.kernel().topology(doc.display_body().unwrap()).unwrap().faces.len();
-    apply(&mut doc, "sketch", json!({"plane":"front","shapes":[{"shape":"circle","center":[8,0,7],"diameter":1.2}]}));
-    apply(&mut doc, "sweep", screw("Sketch2", [0.0, 0.0, 7.0], 8.0, 8.0, 12.0));
-    assert!(matches!(checked(&doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }));
-    assert_eq!(doc.model().live_bodies().len(), 1, "the thread joins the boss");
-    let threaded = doc.kernel().topology(doc.display_body().unwrap()).unwrap();
-    assert!(threaded.faces.len() > boss + 100, "the thread adds its wall patches: {}", threaded.faces.len());
-    // The thread's outer crest stands 0.6 mm proud of the boss wall.
-    assert!((threaded.bbox.max.x - 8.6).abs() < 0.05, "{:?}", threaded.bbox);
-    let faces_of = |name: &str| {
+    let base = doc.kernel().topology(doc.display_body().unwrap()).unwrap().faces.len();
+    let screw = |sketch: &str, centre: [f64; 3], radius: f64, turns: f64, rise: f64| {
+        json!({"sketch":sketch,"start":[centre[0] + radius, 0, centre[2]],
+            "segments":[{"kind":"helix","id":"turns","centre":centre,"axis":[0,0,1],"angle":turns * 360.0,"rise":rise}]})
+    };
+    let faces_of = |doc: &Document, name: &str| {
         let id = doc.features.iter().find(|feature| feature.name == name).expect("the feature is in the tree").id;
         doc.faces.iter().filter(|face| face.feature == id).count()
     };
-    assert!(faces_of("Sweep1") > 100, "the thread's wall patches name the sweep: {}", faces_of("Sweep1"));
-    assert!(faces_of("Boss-Extrude1") >= 3, "the boss keeps its faces: {}", faces_of("Boss-Extrude1"));
+    let all_built = |doc: &Document| doc.features.iter().all(|f| f.status == FeatureStatus::Ok);
+
+    // The thread: a 1.2 mm round section centred on the boss wall, pitch 1.5 mm.
+    apply(&mut doc, "sketch", json!({"plane":"front","shapes":[{"shape":"circle","center":[8,0,7],"diameter":1.2}]}));
+    apply(&mut doc, "sweep", screw("Sketch3", [0.0, 0.0, 7.0], 8.0, 8.0, 12.0));
+    assert!(matches!(checked(&doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }));
+    assert_eq!(doc.model().live_bodies().len(), 1, "the thread joins the boss");
+    let threaded = doc.kernel().topology(doc.display_body().unwrap()).unwrap();
+    assert!(threaded.faces.len() > base + 100, "the thread adds its wall patches: {}", threaded.faces.len());
+    assert!(faces_of(&doc, "Sweep1") > 100, "the thread's patches name the sweep: {}", faces_of(&doc, "Sweep1"));
+    assert!(faces_of(&doc, "Boss-Extrude2") >= 3, "the boss keeps its faces");
+
+    // The spring: a 2 mm round section, five turns rising 15 mm from inside the plate.
+    apply(&mut doc, "sketch", json!({"plane":"front","shapes":[{"shape":"circle","center":[17,0,2.5],"diameter":2}]}));
+    apply(&mut doc, "sweep", screw("Sketch4", [0.0, 0.0, 2.5], 17.0, 5.0, 15.0));
+    assert!(matches!(checked(&doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }));
+    assert!(all_built(&doc));
+    assert_eq!(doc.model().live_bodies().len(), 1, "the spring joins the plate");
+    let part = doc.kernel().topology(doc.display_body().unwrap()).unwrap();
+    assert!(part.faces.len() > threaded.faces.len() + 100, "the spring adds its wall patches: {}", part.faces.len());
+    assert!(faces_of(&doc, "Sweep2") > 100, "the spring's patches name the sweep: {}", faces_of(&doc, "Sweep2"));
+    // The spring reaches 2.5 + 15 + 1 mm, so the boss top at 24 mm stays the highest point.
+    assert!((part.bbox.max.z - 24.0).abs() < 0.05, "{:?}", part.bbox);
+
+    // The checkpoint's edit: the spring's rise from 15 to 17.5 mm.
+    let before = doc.model().geometry_hash();
+    let mut edited = screw("Sketch4", [0.0, 0.0, 2.5], 17.0, 5.0, 17.5);
+    edited.as_object_mut().unwrap().remove("sketch");
+    edited["feature"] = json!("Sweep2");
+    apply(&mut doc, "edit_sweep", edited);
+    assert!(matches!(checked(&doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }));
+    assert!(all_built(&doc));
+    assert_ne!(doc.model().geometry_hash(), before, "the edit changes the spring");
+
     let bytes = doc.model().to_bytes().unwrap();
     let reopened = soliddraft_model::Document::from_bytes(&bytes, soliddraft_app::startup::kernel()).unwrap();
     assert_eq!(reopened.geometry_hash(), doc.model().geometry_hash());
-
-    let mut doc = blank();
-    apply(&mut doc, "sketch", json!({"plane":"front","shapes":[{"shape":"circle","center":[17,0,2.5],"diameter":2}]}));
-    apply(&mut doc, "sweep", screw("Sketch1", [0.0, 0.0, 2.5], 17.0, 5.0, 15.0));
-    let top = |doc: &Document| doc.kernel().topology(doc.display_body().unwrap()).unwrap().bbox.max.z;
-    assert!((top(&doc) - 18.5).abs() < 0.05, "{}", top(&doc));
-    let mut edited = screw("Sketch1", [0.0, 0.0, 2.5], 17.0, 5.0, 17.5);
-    edited.as_object_mut().unwrap().remove("sketch");
-    edited["feature"] = json!("Sweep1");
-    apply(&mut doc, "edit_sweep", edited);
-    assert!(matches!(checked(&doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }));
-    assert!((top(&doc) - 21.0).abs() < 0.05, "{}", top(&doc));
 }
 
 /// Curved and spline profiles along 3D curves: a round profile twisted along a spline

@@ -28,11 +28,7 @@ fn refused(query: &str, code: &str) -> BodyQueryRefusal {
     } else {
         "The check could not settle the geometric comparisons these parts need."
     };
-    BodyQueryRefusal {
-        query: query.into(),
-        code: code.into(),
-        message: format!("{query} was not determined. {reason}"),
-    }
+    BodyQueryRefusal { query: query.into(), code: code.into(), message: format!("{query}: not determined. {reason}") }
 }
 
 fn answer<T>(query: &str, result: Result<Answer<T>, Refusal>) -> Result<T, BodyQueryRefusal> {

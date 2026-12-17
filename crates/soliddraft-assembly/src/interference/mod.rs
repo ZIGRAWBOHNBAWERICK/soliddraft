@@ -777,7 +777,7 @@ impl AssemblyDocument {
             let c = &result.contact[0];
             result.why = format!(
                 "Exactly touching: mate {} holds {} and {} on one plane, opposed, and the faces share the point {}. \
-                 Overlap is not ruled out; ruling it out needs the exact tier.",
+                 Overlap elsewhere is not ruled out.",
                 c.mate,
                 c.a,
                 c.b,

@@ -220,21 +220,8 @@ fn ellipses_loft_into_an_elliptic_frustum() {
     }
     apply(&mut doc, "loft", json!({"profiles":["Sketch1","Sketch2"]}));
     assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
-    // The display mesh, as the exact volume of a rational loft is slow to enclose.
-    let mesh = doc.kernel().tessellate(doc.display_body().unwrap(), &Default::default()).unwrap();
-    let corner = |i: u32| mesh.positions[i as usize].map(f64::from);
-    let enclosed: f64 = mesh
-        .indices
-        .chunks(3)
-        .map(|t| {
-            let [a, b, c] = [corner(t[0]), corner(t[1]), corner(t[2])];
-            (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
-                + a[2] * (b[0] * c[1] - b[1] * c[0]))
-                / 6.0
-        })
-        .sum();
     let frustum = 140.0 * std::f64::consts::PI / 3.0;
-    assert!((enclosed - frustum).abs() < 0.003 * frustum, "{enclosed} != {frustum}");
+    assert!((volume(&doc) - frustum).abs() < 1e-6 * frustum, "{} != {frustum}", volume(&doc));
 }
 
 /// ROADMAP 6.9, Catallax's P17 sector cut: a wall revolved from the (r, z) section below

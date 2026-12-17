@@ -8,10 +8,10 @@
 // returns the part to its last accepted state. In CI this is regression detection, not
 // the 250 ms target: that target is measured separately on a Mac's real GPU. A CI runner
 // is slower and varies from run to run. A fixed loop scales the 250 ms regression
-// budget by how much slower the runner is than the Apple M3. The depth edit, Undo
-// and Redo check elapsed task time here. The edit after Cancel checks renderer
-// main-thread CPU and elapsed time in the Chrome trace (see check-edit-off-thread-trace.py).
-// Elapsed time gets extra headroom for waits that are not page CPU work.
+// budget by how much slower the runner is than the Apple M3. The depth edit, Undo, Redo
+// and the edit after Cancel check renderer main-thread CPU and elapsed time in the Chrome
+// trace (see check-edit-off-thread-trace.py). Elapsed time gets extra headroom for waits
+// that are not page CPU work: a shared runner can take the page's thread away mid-frame.
 // Every step still logs elapsed task time. Opening the bracket and Cancel are only
 // logged: under software rendering the viewport's pick readback can take up to 0.8 s.
 // The check reads the build state through the read-only `shown_build` export,
@@ -197,7 +197,7 @@ await window_('Changing the base depth to 12 mm', async () => {
   sawBusy = Boolean(state.cancel);
   await usable('The depth edit', entered);
   await depthShown(12, 'The depth edit');
-});
+}, 'trace');
 check(sawBusy, 'The page showed no busy state with a Cancel while the edit built');
 
 await window_('Undo', async () => {
@@ -205,13 +205,13 @@ await window_('Undo', async () => {
   await until(building, state => state && state.pending, 'Undo started no build', 50).catch(() => null);
   await idle('Undo');
   await depthShown(10, 'Undo');
-});
+}, 'trace');
 
 await window_('Redo', async () => {
   await page.press('Control+y');
   await idle('Redo');
   await depthShown(12, 'Redo');
-});
+}, 'trace');
 
 await window_('Cancelling a depth edit', async () => {
   const before = await page.eval(() => window.sdKernelTrace.length);

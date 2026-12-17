@@ -57,7 +57,7 @@ use request::RequestPolicy;
 pub use request::{APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, RequestWork, with_request_allowance};
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "b24bbee1d2ae246b490920e523fd82c1fedf8e4b";
+pub const CATALLAX_REVISION: &str = "1eee9d0eb544ee75cd77566ad875baabfe0dd3e0";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]

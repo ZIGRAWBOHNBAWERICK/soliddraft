@@ -72,12 +72,20 @@ pub(super) fn apply(
             if target == tool {
                 return Err(KernelError::InvalidInput("Choose a different tool body".into()));
             }
-            let native = Operation::Imprint { target: body, tool: state.step(tool)? };
+            let native = Operation::Imprint {
+                target: body,
+                tool: Some(state.step(tool)?),
+                path: None,
+                direction: None,
+                faces: Vec::new(),
+            };
             return kernel.native(state, tag, op, target, &[target, tool], native, None, &[]);
         }
         ShapeEdit::Split { point, normal, keep_above } => Operation::Split {
             target: body,
-            plane: plane(point, normal)?,
+            plane: Some(plane(point, normal)?),
+            path: None,
+            direction: None,
             keep: if keep_above { SplitSide::Above } else { SplitSide::Below },
         },
         ShapeEdit::Bend { point, axis: vector, toward, radius } => Operation::Bend {

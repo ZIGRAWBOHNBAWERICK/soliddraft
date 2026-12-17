@@ -429,6 +429,101 @@ fn extrusions_stop_on_curved_faces_and_tapers_run_through_all() {
     assert!((block - volume(&doc) - frustum).abs() < 1e-6 * block, "{} removed", block - volume(&doc));
     assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
 }
+
+/// The full label of the first face of the built body, other than a plane, whose box `pick`
+/// accepts.
+fn curved_face(doc: &Document, pick: impl Fn(&soliddraft_kernel_api::Aabb) -> bool) -> String {
+    let id = doc
+        .kernel()
+        .topology(doc.display_body().unwrap())
+        .unwrap()
+        .faces
+        .into_iter()
+        .find(|face| face.surface != SurfaceKind::Plane && pick(&face.bbox))
+        .expect("the stop face")
+        .id;
+    let face = doc.faces.iter().find(|face| face.id == id).unwrap();
+    format!("{} · {}", doc.feature(face.feature).unwrap().name, face.label)
+}
+
+/// ROADMAP 6.9, the first agreed spline up-to example (P17): a round post runs down to the
+/// roof of a Bézier extrusion. The quadratic from (0, 0) over (2, 4) to (4, 0) in the Front
+/// plane, extruded 4, has the roof z = 2 - (x - 2)² / 2, and a unit circle about x = 2 from
+/// z = 3 adds 9π/8 mm³.
+#[test]
+fn an_extrusion_stops_on_a_bezier_extrusion_roof() {
+    let point = |u: f64, v: f64| json!({"u":u,"v":v});
+    let add = |kind: Value| json!({"tool":"add","kind":kind,"construction":false});
+
+    let mut doc = blank();
+    apply(
+        &mut doc,
+        "sketch_geometry",
+        json!({"plane":"front","operations":[
+            add(json!({"type":"spline","mode":"control","points":[point(0.0, 0.0),point(2.0, 4.0),point(4.0, 0.0)]})),
+            add(json!({"type":"line","a":point(4.0, 0.0),"b":point(0.0, 0.0)})),
+        ]}),
+    );
+    extrude(&mut doc, 4.0);
+    let wall = volume(&doc);
+    assert!((wall - 64.0 / 3.0).abs() < 1e-3, "the wall: {wall}");
+    let roof = curved_face(&doc, |_| true);
+    let bbox = doc.kernel().topology(doc.display_body().unwrap()).unwrap().bbox;
+    let middle = (bbox.min.y + bbox.max.y) / 2.0;
+    apply(
+        &mut doc,
+        "sketch",
+        json!({"plane":"top","offset":3,"shapes":[{"shape":"circle","center":[2,middle,3],"diameter":2}]}),
+    );
+    apply(&mut doc, "extrude", json!({"sketch":"Sketch2","depth":1,"flip":true,"up_to_face":roof}));
+    checked(&doc, BodyKind::Solid);
+    let post = 9.0 * std::f64::consts::PI / 8.0;
+    assert!((volume(&doc) - wall - post).abs() < 1e-3, "the post: {} != {post}", volume(&doc) - wall);
+    let reopened = saved_and_reopened(&mut doc, "spline-stop");
+    assert!((volume(&reopened) - volume(&doc)).abs() < 1e-9);
+}
+
+/// ROADMAP 6.9, the second agreed spline up-to example (P17): a 4 by 4 post from x = 30 runs
+/// back to the side of a ruled loft from a 20 mm square at z = 0 to a diamond through
+/// (±10, 0) and (0, ±10) at z = 20. With v = z / 20 the side meets the post at
+/// x = 10 - 10uv, where u = (y + 10 - 10v) / (20 - 10v) for one of the two equal twists and
+/// the same with -y for the other; the post is symmetric in y, so it holds the same volume
+/// either way.
+#[test]
+fn an_extrusion_stops_on_a_twisted_loft_side() {
+    let point = |u: f64, v: f64| json!({"u":u,"v":v});
+    let add = |kind: Value| json!({"tool":"add","kind":kind,"construction":false});
+    let mut doc = blank();
+    rectangle(&mut doc, 20.0, 20.0, [0.0, 0.0, 0.0]);
+    let diamond = [[10.0, 0.0], [0.0, 10.0], [-10.0, 0.0], [0.0, -10.0]];
+    let lines: Vec<Value> = (0..4)
+        .map(|i| {
+            let ([a, b], [c, d]) = (diamond[i], diamond[(i + 1) % 4]);
+            add(json!({"type":"line","a":point(a, b),"b":point(c, d)}))
+        })
+        .collect();
+    apply(&mut doc, "sketch_geometry", json!({"plane":"top","offset":20,"operations":lines}));
+    apply(&mut doc, "loft", json!({"profiles":["Sketch1","Sketch2"],"shape":"ruled"}));
+    // Each section is the bilinear blend of the two loops, so the prismoidal rule is exact:
+    // the middle section is a 250 mm² quadrilateral.
+    let loft = volume(&doc);
+    assert!((loft - 20.0 / 6.0 * (400.0 + 4.0 * 250.0 + 200.0)).abs() < 1e-3, "the loft: {loft}");
+    let side = curved_face(&doc, |b| b.max.x > 9.9 && b.min.y < -9.9 && b.max.y > 9.9);
+    apply(
+        &mut doc,
+        "sketch",
+        json!({"plane":"right","offset":30,"shapes":[{"shape":"rectangle","center":[30,0,10],"width":4,"height":4}]}),
+    );
+    apply(&mut doc, "extrude", json!({"sketch":"Sketch3","depth":1,"flip":true,"up_to_face":side}));
+    checked(&doc, BodyKind::Solid);
+    let hit = |y: f64, z: f64| {
+        let v = z / 20.0;
+        let u = (y + 10.0 - 10.0 * v) / (20.0 - 10.0 * v);
+        10.0 - 10.0 * u * v
+    };
+    let post = integral(|y, z| 30.0 - hit(y, z), [-2.0, 2.0], [8.0, 12.0]);
+    assert!((volume(&doc) - loft - post).abs() < 1e-3, "the post: {} != {post}", volume(&doc) - loft);
+}
 #[test]
 fn changing_the_retained_side_in_the_property_panel() {
     use egui_kittest::{Harness, kittest::Queryable};

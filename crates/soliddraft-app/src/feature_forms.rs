@@ -534,17 +534,17 @@ pub fn spec(
     Spec { kind, icon, confirm: !matches!(params, EditorParams::PickPlane | EditorParams::PickSketch(_)), fields }
 }
 
-pub(crate) fn shape_icon(edit: &ShapeEdit) -> Icon {
+pub(crate) fn shape_icon(edit: &soliddraft_model::ShapeEdit) -> Icon {
     match edit {
-        ShapeEdit::Split { .. } => Icon::Cut,
-        ShapeEdit::Imprint { .. } => Icon::Cad("srf_boundary"),
+        ShapeEdit::Split { .. } | ShapeEdit::SplitBySheet { .. } => Icon::Cut,
+        ShapeEdit::Imprint { .. } | ShapeEdit::ImprintPath { .. } => Icon::Cad("srf_boundary"),
         ShapeEdit::ExtendSurface { .. } => Icon::Cad("srf_extend"),
         ShapeEdit::Bend { .. } => Icon::Draft,
         ShapeEdit::Twist { .. } => Icon::Sweep,
     }
 }
 
-fn shape_fields(ui: &mut egui::Ui, edit: &mut ShapeEdit, tools: &[(u32, String)]) {
+fn shape_fields(ui: &mut egui::Ui, edit: &mut soliddraft_model::ShapeEdit, tools: &[(u32, String)]) {
     let vector = |ui: &mut egui::Ui, label: &str, xyz: &mut [f64; 3]| {
         ui.label(label);
         ui.horizontal(|ui| {
@@ -559,11 +559,42 @@ fn shape_fields(ui: &mut egui::Ui, edit: &mut ShapeEdit, tools: &[(u32, String)]
             ui.add(egui::DragValue::new(value).speed(0.1).suffix(unit));
         });
     };
+    // Split and Imprint each cut with a plane or a body, or with a path.
+    let by_path = matches!(edit, ShapeEdit::SplitBySheet { .. } | ShapeEdit::ImprintPath { .. });
+    let switch = match edit {
+        ShapeEdit::Split { .. } | ShapeEdit::SplitBySheet { .. } => Some(("Cut with a plane", "Cut with a path")),
+        ShapeEdit::Imprint { .. } | ShapeEdit::ImprintPath { .. } => Some(("Imprint a body", "Imprint a path")),
+        _ => None,
+    };
+    if let Some((whole, path)) = switch {
+        let mut chosen = by_path;
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut chosen, false, whole);
+            ui.radio_value(&mut chosen, true, path);
+        });
+        if chosen != by_path {
+            *edit = switched(edit, tools);
+        }
+    }
     match edit {
         ShapeEdit::Split { point, normal, keep_above } => {
             vector(ui, "Point on plane (mm)", point);
             vector(ui, "Plane normal", normal);
             ui.radio_value(keep_above, true, "Keep above");
+            ui.radio_value(keep_above, false, "Keep below");
+        }
+        ShapeEdit::SplitBySheet { path, direction, keep_above } => {
+            crate::sweep_panel::page(ui, path, 10.0, crate::sweep_panel::PathRole::Sheet, properties::coord);
+            vector(ui, "Sweep direction", direction);
+            ui.label(
+                egui::RichText::new(
+                    "The path sweeps a sheet both ways along the direction. It must cut through the body.",
+                )
+                .size(11.0)
+                .color(crate::theme::muted()),
+            );
+            ui.radio_value(keep_above, true, "Keep above")
+                .on_hover_text("The side the path's direction turned toward the sweep direction faces");
             ui.radio_value(keep_above, false, "Keep below");
         }
         ShapeEdit::Imprint { tool } => {
@@ -572,6 +603,32 @@ fn shape_fields(ui: &mut egui::Ui, edit: &mut ShapeEdit, tools: &[(u32, String)]
             }
             for (key, name) in tools {
                 ui.radio_value(tool, *key, name.as_str());
+            }
+        }
+        ShapeEdit::ImprintPath { path, direction, faces } => {
+            crate::sweep_panel::page(ui, path, 10.0, crate::sweep_panel::PathRole::Sheet, properties::coord);
+            let mut project = direction.is_some();
+            if ui.checkbox(&mut project, "Project along a direction").changed() {
+                *direction = project.then_some([0.0, 0.0, 1.0]);
+                faces.clear();
+            }
+            match direction {
+                Some(direction) => {
+                    vector(ui, "Projection direction", direction);
+                    let picked = match faces.len() {
+                        0 => "Click faces to divide. With none, every face the projection meets is divided.".to_owned(),
+                        1 => "1 face picked. Click a face again to remove it.".to_owned(),
+                        n => format!("{n} faces picked. Click a face again to remove it."),
+                    };
+                    ui.label(egui::RichText::new(picked).size(11.0).color(crate::theme::muted()));
+                }
+                None => {
+                    ui.label(
+                        egui::RichText::new("The path's curves divide the faces they lie on.")
+                            .size(11.0)
+                            .color(crate::theme::muted()),
+                    );
+                }
             }
         }
         ShapeEdit::ExtendSurface { along_v, target } => {
@@ -593,6 +650,24 @@ fn shape_fields(ui: &mut egui::Ui, edit: &mut ShapeEdit, tools: &[(u32, String)]
             vector(ui, "Bend toward", toward);
             scalar(ui, "Radius", " mm", radius);
         }
+    }
+}
+
+/// The other form of a Split or an Imprint: a plane or a body becomes a path, and back.
+fn switched(edit: &soliddraft_model::ShapeEdit, tools: &[(u32, String)]) -> soliddraft_model::ShapeEdit {
+    let path = || soliddraft_kernel_api::Sweep::line([-50.0, 0.0, 0.0], [50.0, 0.0, 0.0], String::from("travel"));
+    match edit {
+        ShapeEdit::Split { keep_above, .. } => {
+            ShapeEdit::SplitBySheet { path: path(), direction: [0.0, 0.0, 1.0], keep_above: *keep_above }
+        }
+        ShapeEdit::SplitBySheet { keep_above, .. } => {
+            ShapeEdit::Split { point: [0.0; 3], normal: [0.0, 0.0, 1.0], keep_above: *keep_above }
+        }
+        ShapeEdit::Imprint { .. } => {
+            ShapeEdit::ImprintPath { path: path(), direction: Some([0.0, 0.0, 1.0]), faces: Vec::new() }
+        }
+        ShapeEdit::ImprintPath { .. } => ShapeEdit::Imprint { tool: tools.first().map_or(0, |(key, _)| *key) },
+        other => other.clone(),
     }
 }
 
@@ -665,7 +740,10 @@ pub(crate) fn context(state: &crate::state::AppState) -> Option<Context> {
     };
     Some(Context {
         graded_thickness,
-        imprint_tools: if matches!(editor.params, EditorParams::Shape(ShapeEdit::Imprint { .. })) {
+        imprint_tools: if matches!(
+            editor.params,
+            EditorParams::Shape(ShapeEdit::Imprint { .. } | ShapeEdit::ImprintPath { .. })
+        ) {
             state
                 .doc
                 .model()
@@ -1492,9 +1570,13 @@ pub(crate) fn render(
                 .show_ui(ui, |ui| crate::sweep_panel::orientation(ui, &mut p.path));
             crate::sweep_panel::keep_valid(&mut p.path);
         }
-        (EditorParams::Sweep(p), Key::SweepPath) => {
-            crate::sweep_panel::page(ui, &mut p.path, context.sweep_radius, false, properties::coord)
-        }
+        (EditorParams::Sweep(p), Key::SweepPath) => crate::sweep_panel::page(
+            ui,
+            &mut p.path,
+            context.sweep_radius,
+            crate::sweep_panel::PathRole::Sweep,
+            properties::coord,
+        ),
         (EditorParams::Sweep(p), Key::SweepTwist) => {
             // A twist already saved stays editable, so it can be cleared after the path changes.
             if crate::sweep_panel::turnable(&p.path) || p.twist_deg != 0.0 {

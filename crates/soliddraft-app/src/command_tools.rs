@@ -23,7 +23,7 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use soliddraft_assistant::tools::schema::{
-    any_of, array, boolean, constant, integer, non_empty_array, number, object, one_of, optional, string,
+    any_of, array, boolean, constant, described, integer, non_empty_array, number, object, one_of, optional, string,
 };
 use soliddraft_assistant::{Caller, ToolHost, ToolOutput, ToolSpec};
 use soliddraft_kernel_api::{ArcTurn, FaceId, PathSegment, Plane, SurfaceKind, Sweep, SweepOrientation};
@@ -637,19 +637,33 @@ pub enum Line {
     /// Grades a terminal field linearly along one part axis: a lattice's beam radius or a
     /// gyroid's level is `start` at part coordinate `from` and `end` at `to`.
     GradeField { feature: String, axis: soliddraft_kernel_api::GradeAxis, from: f64, to: f64, start: f64, end: f64 },
-    /// Keep one side of a plane through a point.
+    /// Keep one side of a plane through a point, or of the sheet a path sweeps along a
+    /// direction.
     Split {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         feature: Option<String>,
-        point: [f64; 3],
-        normal: [f64; 3],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        point: Option<[f64; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normal: Option<[f64; 3]>,
         keep_above: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<LoftRail>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<[f64; 3]>,
     },
-    /// Divide faces at a second body's intersection with the target.
+    /// Divide faces at a second body's intersection with the target, or along a path.
     Imprint {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         feature: Option<String>,
-        tool_body: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_body: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<LoftRail>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<[f64; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<Vec<String>>,
     },
     /// Extend one side of a spline sheet in parameter space.
     ExtendSurface {
@@ -1096,7 +1110,8 @@ fn sweep_turn_params() -> Vec<(&'static str, Value)> {
     vec![
         (
             "guide",
-            optional(guide_schema(
+            optional(path_object(
+                "Guide start [x, y, z]",
                 "A guide path the profile keeps facing: one line, arc or spline that starts beside the profile. \
                  Needs a path of one line, arc or spline.",
             )),
@@ -1138,9 +1153,10 @@ fn loft_profiles_param() -> (&'static str, Value) {
     )
 }
 
-/// One guide path. Loft and sweep verbs appear in the assistant's proposal schema. Keep
-/// guide pieces flat there to stay within its union limit; SweepSegment checks each kind.
-fn guide_schema(description: &str) -> Value {
+/// A path as a start and one end, or a chain of pieces. The verbs that take one appear in
+/// the assistant's proposal schema, so the pieces stay flat there to keep within its
+/// union limit; SweepSegment checks each kind.
+fn path_object(start: &str, what: &str) -> Value {
     let point = || array(number("component"), "Point [x, y, z], mm");
     let piece = object(&[
         ("kind", one_of(&["line", "arc", "spline"], "Line to a point, circular turn or spline")),
@@ -1154,20 +1170,21 @@ fn guide_schema(description: &str) -> Value {
         ("weights", optional(non_empty_array(number("Positive weight"), "One weight per control point"))),
         ("knots", optional(non_empty_array(number("Knot"), "Clamped knot vector"))),
     ]);
-    let mut guide = object(&[
-        ("start", array(number("component"), "Guide start [x, y, z]")),
-        ("end", optional(array(number("component"), "End of a straight guide"))),
-        ("segments", optional(non_empty_array(piece, "One line, short arc or spline"))),
-    ]);
-    guide["description"] = json!(description);
-    guide
+    described(
+        object(&[
+            ("start", array(number("component"), start)),
+            ("end", optional(array(number("component"), "End of a straight path"))),
+            ("segments", optional(non_empty_array(piece, "Lines, arcs or a spline"))),
+        ]),
+        what,
+    )
 }
 
 fn loft_rails_param() -> (&'static str, Value) {
     (
         "rails",
         optional(array(
-            guide_schema("A guide rail the loft's sides follow"),
+            path_object("Guide start [x, y, z]", "One line, short arc or spline"),
             "Guides in profile order, each meeting every profile. An empty list clears the guides.",
         )),
     )
@@ -1380,15 +1397,38 @@ fn xyz(label: &str) -> Value {
 pub fn split_params() -> Vec<(&'static str, Value)> {
     vec![
         shape_target(),
-        ("point", xyz("Point on the plane in mm")),
-        ("normal", xyz("Plane normal")),
-        ("keep_above", boolean("Keep the side the normal points to")),
+        ("point", optional(xyz("Point on the plane in mm; give it with normal, or give path and direction"))),
+        ("normal", optional(xyz("Plane normal"))),
+        (
+            "keep_above",
+            boolean("Keep the side the normal points to; for a path, its direction crossed with the sweep direction"),
+        ),
+        ("path", optional(path_object("Path start [x, y, z]", "The path whose sheet cuts the body"))),
+        ("direction", optional(xyz("The direction the path sweeps along, both ways"))),
     ]
 }
 
-/// Parameters for a body imprint.
+/// Parameters for an imprint by a body or a path.
 pub fn imprint_params() -> Vec<(&'static str, Value)> {
-    vec![shape_target(), ("tool_body", integer("Stable body key of the imprint tool"))]
+    vec![
+        shape_target(),
+        ("tool_body", optional(integer("Stable body key of the imprint tool; or give a path"))),
+        (
+            "path",
+            optional(path_object(
+                "Path start [x, y, z]",
+                "Curves lying on the body's faces, or projected along direction",
+            )),
+        ),
+        ("direction", optional(xyz("Project the path along this direction, both ways"))),
+        (
+            "faces",
+            optional(array(
+                string("Full face label"),
+                "Faces the projection divides; every face it meets when empty. An edit that leaves them out keeps its faces",
+            )),
+        ),
+    ]
 }
 
 /// Parameters for a surface extension.
@@ -2055,12 +2095,26 @@ fn value_command(doc: &Document, name: &str, input: &Value) -> Result<Command, S
     }
 }
 
-fn shape_command(doc: &Document, feature: &Option<String>, edit: ShapeEdit) -> Result<Command, String> {
+/// The faces a saved path imprint divides, for an edit that leaves them out.
+fn saved_imprint_faces(doc: &Document, feature: &Option<String>) -> Vec<crate::document::FaceRef> {
+    let saved = feature.as_ref().and_then(|name| feature_by_name(doc, name).ok()).and_then(|id| doc.feature(id));
+    match saved.map(|f| &f.kind) {
+        Some(FeatureKind::Shape(ShapeEdit::ImprintPath { faces, .. })) => faces.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn shape_command(
+    doc: &Document,
+    feature: &Option<String>,
+    edit: soliddraft_model::ShapeEdit,
+) -> Result<Command, String> {
+    let (op, label) = (edit.kind(), edit.label());
     let kind = FeatureKind::Shape(edit);
     let Some(feature) = feature else { return Ok(Command::AddFeature(kind)) };
     let id = feature_by_name(doc, feature)?;
-    if !matches!(doc.feature(id).map(|f| &f.kind), Some(FeatureKind::Shape(saved)) if saved.kind() == edit.kind()) {
-        return Err(format!("Select a {} feature to edit", edit.label()));
+    if !matches!(doc.feature(id).map(|f| &f.kind), Some(FeatureKind::Shape(saved)) if saved.kind() == op) {
+        return Err(format!("Select a {label} feature to edit"));
     }
     Ok(Command::EditFeature { id, kind })
 }
@@ -2428,18 +2482,37 @@ impl Line {
                 };
                 run.apply(doc, Command::EditFeature { id, kind })?;
             }
-            Line::Split { feature, point, normal, keep_above } => {
-                run.apply(
-                    doc,
-                    shape_command(
-                        doc,
-                        feature,
-                        ShapeEdit::Split { point: *point, normal: *normal, keep_above: *keep_above },
-                    )?,
-                )?;
+            Line::Split { feature, point, normal, keep_above, path, direction } => {
+                let edit = match (point, normal, path, direction) {
+                    (Some(point), Some(normal), None, None) => {
+                        ShapeEdit::Split { point: *point, normal: *normal, keep_above: *keep_above }
+                    }
+                    (None, None, Some(path), Some(direction)) => {
+                        ShapeEdit::SplitBySheet { path: path.path()?, direction: *direction, keep_above: *keep_above }
+                    }
+                    _ => return Err("Give a split a `point` and `normal`, or a `path` and `direction`".into()),
+                };
+                run.apply(doc, shape_command(doc, feature, edit)?)?;
             }
-            Line::Imprint { feature, tool_body } => {
-                run.apply(doc, shape_command(doc, feature, ShapeEdit::Imprint { tool: *tool_body })?)?;
+            Line::Imprint { feature, tool_body, path, direction, faces } => {
+                let edit = match (tool_body, path) {
+                    (Some(tool), None) if direction.is_none() && faces.is_none() => ShapeEdit::Imprint { tool: *tool },
+                    (None, Some(path)) => {
+                        // An edit that leaves the faces out keeps the ones it has.
+                        let faces = match faces {
+                            Some(names) => {
+                                names.iter().map(|face| face_ref_by_name(doc, face)).collect::<Result<_, _>>()?
+                            }
+                            None => saved_imprint_faces(doc, feature),
+                        };
+                        if direction.is_none() && !faces.is_empty() {
+                            return Err("Give a `direction` to project the path onto chosen faces".into());
+                        }
+                        ShapeEdit::ImprintPath { path: path.path()?, direction: *direction, faces }
+                    }
+                    _ => return Err("Give an imprint a `tool_body`, or a `path`".into()),
+                };
+                run.apply(doc, shape_command(doc, feature, edit)?)?;
             }
             Line::ExtendSurface { feature, along_v, target } => {
                 run.apply(
@@ -2941,9 +3014,15 @@ impl Line {
                 (format!("Grade {feature}"), format!("{start} to {end} along {} from {from} to {to} mm", axis.name()))
             }
             Line::Split { point, keep_above, .. } => {
-                ("Split".into(), format!("Keep {} {point:?}", if *keep_above { "above" } else { "below" }))
+                let side = if *keep_above { "above" } else { "below" };
+                (
+                    "Split".into(),
+                    point.map_or_else(|| format!("Keep {side} a swept path"), |p| format!("Keep {side} {p:?}")),
+                )
             }
-            Line::Imprint { tool_body, .. } => ("Imprint".into(), format!("Tool body {tool_body}")),
+            Line::Imprint { tool_body, .. } => {
+                ("Imprint".into(), tool_body.map_or_else(|| "A path".into(), |tool| format!("Tool body {tool}")))
+            }
             Line::ExtendSurface { along_v, target, .. } => {
                 ("Extend surface".into(), format!("{} = {target}", if *along_v { "V" } else { "U" }))
             }
@@ -3912,9 +3991,19 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
             let mut value = json!(edit);
             value["type"] = edit.kind().name().into();
             value.as_object_mut().unwrap().remove("operation");
-            if let ShapeEdit::Imprint { tool } = edit {
-                value.as_object_mut().unwrap().remove("tool");
-                value["tool_body"] = json!(tool);
+            match edit {
+                ShapeEdit::Imprint { tool } => {
+                    value.as_object_mut().unwrap().remove("tool");
+                    value["tool_body"] = json!(tool);
+                }
+                // `feature` lists the faces a feature made under `faces`.
+                ShapeEdit::ImprintPath { faces, .. } => {
+                    value.as_object_mut().unwrap().remove("faces");
+                    if !faces.is_empty() {
+                        value["picked_faces"] = json!(faces.iter().map(|f| &f.label).collect::<Vec<_>>());
+                    }
+                }
+                _ => {}
             }
             value
         }

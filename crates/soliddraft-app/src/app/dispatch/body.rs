@@ -7,7 +7,7 @@ use crate::document::{
 use crate::state::{EditorParams, NoteKind};
 use soliddraft_model::sketch::P2;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum BodyAction {
     StartFillet,
     StartChamfer,
@@ -25,7 +25,7 @@ pub enum BodyAction {
     SelectBody(u32),
     RenameBody,
     StartCombine,
-    StartShape(soliddraft_kernel_api::ShapeEdit),
+    StartShape(soliddraft_model::ShapeEdit),
     StartOffset,
     StartThicken,
     StartLattice,

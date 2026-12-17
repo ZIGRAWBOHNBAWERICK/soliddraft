@@ -51,7 +51,7 @@ impl SolidDraftApp {
                     FeatureKind::Mirror(m) => EditorParams::Mirror(m.clone()),
                     FeatureKind::Slot(s) => EditorParams::Slot(s.clone()),
                     FeatureKind::Shell(s) => EditorParams::Shell(s.clone()),
-                    FeatureKind::Shape(edit) => EditorParams::Shape(*edit),
+                    FeatureKind::Shape(edit) => EditorParams::Shape(edit.clone()),
                     FeatureKind::Offset(s) => EditorParams::Offset(s.clone()),
                     FeatureKind::Thicken(s) => EditorParams::Thicken(s.clone()),
                     FeatureKind::Draft(d) => EditorParams::Draft(Box::new(DraftParams::of(d))),

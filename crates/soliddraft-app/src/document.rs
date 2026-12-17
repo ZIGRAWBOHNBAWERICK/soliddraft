@@ -1165,7 +1165,7 @@ pub enum FeatureKind {
     Draft(model::DraftFeature),
     DirectFace(model::DirectFaceFeature),
     Shell(model::ShellFeature),
-    Shape(soliddraft_kernel_api::ShapeEdit),
+    Shape(soliddraft_model::ShapeEdit),
     Offset(model::OffsetFeature),
     Thicken(model::ThickenFeature),
     ImportStep(model::ImportStepFeature),
@@ -1291,7 +1291,7 @@ impl FeatureKind {
             FeatureKind::Draft(d) => model::FeatureKind::Draft(d.clone()),
             FeatureKind::DirectFace(d) => model::FeatureKind::DirectFace(d.clone()),
             FeatureKind::Shell(s) => model::FeatureKind::Shell(s.clone()),
-            FeatureKind::Shape(edit) => model::FeatureKind::Shape(*edit),
+            FeatureKind::Shape(edit) => model::FeatureKind::Shape(edit.clone()),
             FeatureKind::Offset(s) => model::FeatureKind::Offset(s.clone()),
             FeatureKind::Thicken(s) => model::FeatureKind::Thicken(s.clone()),
             FeatureKind::Combine { operation, tool } => {
@@ -1394,7 +1394,7 @@ impl FeatureKind {
             model::FeatureKind::Draft(d) => FeatureKind::Draft(d.clone()),
             model::FeatureKind::DirectFace(d) => FeatureKind::DirectFace(d.clone()),
             model::FeatureKind::Shell(s) => FeatureKind::Shell(s.clone()),
-            model::FeatureKind::Shape(edit) => FeatureKind::Shape(*edit),
+            model::FeatureKind::Shape(edit) => FeatureKind::Shape(edit.clone()),
             model::FeatureKind::Offset(s) => FeatureKind::Offset(s.clone()),
             model::FeatureKind::Thicken(s) => FeatureKind::Thicken(s.clone()),
             model::FeatureKind::Combine { operation, tool } => {
@@ -1712,8 +1712,16 @@ impl Feature {
             FeatureKind::Shape(edit) => {
                 use soliddraft_kernel_api::ShapeEdit;
                 match edit {
-                    ShapeEdit::Split { keep_above, .. } => if *keep_above { "Keep above" } else { "Keep below" }.into(),
+                    ShapeEdit::Split { keep_above, .. } | ShapeEdit::SplitBySheet { keep_above, .. } => {
+                        if *keep_above { "Keep above" } else { "Keep below" }.into()
+                    }
                     ShapeEdit::Imprint { tool } => format!("Tool body {tool}"),
+                    ShapeEdit::ImprintPath { direction: None, .. } => "Path on the faces".into(),
+                    ShapeEdit::ImprintPath { faces, .. } if faces.is_empty() => "Projected path".into(),
+                    ShapeEdit::ImprintPath { faces, .. } => match faces.len() {
+                        1 => "Projected onto 1 face".into(),
+                        n => format!("Projected onto {n} faces"),
+                    },
                     ShapeEdit::ExtendSurface { along_v, target } => {
                         format!("{} = {}", if *along_v { "V" } else { "U" }, fmt_mm(*target))
                     }
@@ -4081,6 +4089,12 @@ impl Document {
                     }
                     (model::FeatureKind::Thicken(s), EntityRef::Face(face)) => {
                         *s.faces.get_mut(index).ok_or("no such reference")? = face;
+                    }
+                    (
+                        model::FeatureKind::Shape(soliddraft_kernel_api::ShapeEdit::ImprintPath { faces, .. }),
+                        EntityRef::Face(face),
+                    ) => {
+                        *faces.get_mut(index).ok_or("no such reference")? = face;
                     }
                     (
                         model::FeatureKind::Lattice(model::LatticeFeature { radius_mm: Some(grade), .. }),
@@ -6588,6 +6602,10 @@ fn view_status(
                         }
                         (model::ReferenceSlot::Face { index }, model::FeatureKind::Thicken(s)) => {
                             let label = s.faces.get(index as usize).map(|f| f.label.clone()).unwrap_or_default();
+                            (index as usize, RefKind::Face, label)
+                        }
+                        (model::ReferenceSlot::Face { index }, model::FeatureKind::Shape(edit)) => {
+                            let label = edit.faces().get(index as usize).map(|f| f.label.clone()).unwrap_or_default();
                             (index as usize, RefKind::Face, label)
                         }
                         (model::ReferenceSlot::Face { index }, model::FeatureKind::Shell(s)) => {

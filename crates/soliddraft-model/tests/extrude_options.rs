@@ -789,7 +789,7 @@ fn spline_and_dome_faces_start_extrusions() {
         }
         other => panic!("refused with the reason: {other:?}"),
     }
-    // The dome accepts the boss; the cone still cannot join the offset profile.
+    // A boss starts on a dome and on a cone alike, 6 by 6 and 5 mm out of each.
     let dome = |s: &mut Sketch| {
         s.add(EntityKind::Line { a: P2::new(0.0, 20.0), b: P2::new(0.0, 0.0) }, false);
         s.add(EntityKind::Line { a: P2::new(0.0, 0.0), b: P2::new(20.0, 0.0) }, false);
@@ -798,7 +798,7 @@ fn spline_and_dome_faces_start_extrusions() {
     let cone = |s: &mut Sketch| {
         s.polyline_loop(&[P2::new(0.0, 0.0), P2::new(20.0, 0.0), P2::new(0.0, 20.0)]).unwrap();
     };
-    for (what, shape, added_volume) in [("dome", &dome as &dyn Fn(&mut Sketch), Some(180.0)), ("cone", &cone, None)] {
+    for (what, shape) in [("dome", &dome as &dyn Fn(&mut Sketch)), ("cone", &cone)] {
         let mut d = doc();
         let m = add(&mut d, sketch(SketchPlane::Datum { datum: DatumPlane::Front, offset: 0.0 }, shape));
         add(&mut d, revolve(m));
@@ -810,22 +810,10 @@ fn spline_and_dome_faces_start_extrusions() {
                 s.rectangle(P2::new(5.0, 0.0), 6.0, 6.0).unwrap();
             }),
         );
-        let boss = add(&mut d, extrude(s, ExtrudeOp::Boss, blind(5.0), false, from_surface(PlaneRef::Face { face })));
-        if let Some(added_volume) = added_volume {
-            all_ok(&d);
-            close(volume(&d), before + added_volume, what);
-            reopened(&d);
-        } else {
-            let refused = |doc: &Document| {
-                assert!(matches!(doc.status(boss), Some(FeatureStatus::Failed(message)) if message == "Coming soon"));
-                close(volume(doc), before, "the refused start leaves the cone unchanged");
-            };
-            refused(&d);
-            let back = Document::from_bytes(&d.to_bytes().unwrap(), kernel()).unwrap();
-            assert_eq!(back.part_json(), d.part_json(), "the refused start is kept");
-            assert_eq!(back.geometry_hash(), d.geometry_hash(), "the unchanged cone reopens");
-            refused(&back);
-        }
+        add(&mut d, extrude(s, ExtrudeOp::Boss, blind(5.0), false, from_surface(PlaneRef::Face { face })));
+        all_ok(&d);
+        close(volume(&d), before + 180.0, what);
+        reopened(&d);
     }
 }
 

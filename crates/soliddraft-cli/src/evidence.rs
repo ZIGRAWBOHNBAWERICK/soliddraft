@@ -341,6 +341,7 @@ fn references(doc: &soliddraft_model::Document) -> Value {
                 .collect(),
             FeatureKind::Hole(h) => vec![(ReferenceSlot::Plane, origin(&h.face), vec![&h.face])],
             FeatureKind::Mirror(m) => plane(&m.plane).into_iter().collect(),
+            FeatureKind::Slot(s) => plane(&s.plane).into_iter().collect(),
             FeatureKind::Thicken(t) => t
                 .faces
                 .iter()
@@ -374,7 +375,7 @@ fn references(doc: &soliddraft_model::Document) -> Value {
                 .face
                 .iter()
                 .chain(match &d.edit {
-                    soliddraft_model::DirectFaceOperation::Replace { support } => support.as_ref(),
+                    soliddraft_model::DirectFaceOperation::Replace { support, .. } => support.as_ref(),
                     _ => None,
                 })
                 .enumerate()

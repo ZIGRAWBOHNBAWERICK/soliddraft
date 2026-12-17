@@ -752,18 +752,6 @@ impl HoleWizardSpec {
         if let Some(why) = self.hole_type.coming_soon_reason() {
             return Some(why);
         }
-        if self.options.under_head_csk.is_some() {
-            return Some("Under head countersink is coming soon.");
-        }
-        if self.options.far_side_csk.is_some() {
-            return Some("Far side countersink is coming soon.");
-        }
-        if self.options.head_clearance.is_some_and(|c| c > 0.0) && self.hole_type.has_countersink() {
-            return Some("Head clearance on a countersink is coming soon.");
-        }
-        if self.options.near_side_csk.is_some() && self.hole_type.has_counterbore() {
-            return Some("Near side countersink on a counterbore is coming soon.");
-        }
         None
     }
 }

@@ -664,11 +664,13 @@ fn display_only(error: &catallax_numbers::Refusal) -> bool {
     error.code == "measure.unsupported-surface"
 }
 
-/// A fillet's cap cut that Catallax cannot enclose to the derivatives an exact area needs,
-/// such as a cap tangent along a ruled loft. Its rendering mesh is still measured, so the
-/// display view takes the mesh's area.
-fn cap_cut_unresolved(error: &catallax_numbers::Refusal) -> bool {
-    error.code == "intersect.fillet-cut-derivative" || error.code == catallax_shapes::SPLINE_FILLET_CUT
+/// A face whose exact area Catallax cannot enclose: a fillet's cap cut without the derivatives
+/// an exact area needs, such as a cap tangent along a ruled loft, or a spline face the measure
+/// cannot enclose within its budget. Its rendering mesh is still measured, so the display view
+/// takes the mesh's area, as it takes its centre.
+fn area_unresolved(error: &catallax_numbers::Refusal) -> bool {
+    matches!(error.code, "intersect.fillet-cut-derivative" | "measure.budget-exhausted")
+        || error.code == catallax_shapes::SPLINE_FILLET_CUT
 }
 
 // A face's display area and area-weighted centre.
@@ -788,7 +790,7 @@ fn topology_view(
         let (display_area, display_center) = display_face(mesh.positions, triangles);
         let area = match super::face_areas::measure(model, id, &accuracy, areas) {
             Ok(area) => area,
-            Err(e) if display_only(&e) || (!proven && cap_cut_unresolved(&e)) => display_area,
+            Err(e) if display_only(&e) || (!proven && area_unresolved(&e)) => display_area,
             Err(e) => return Err(query("face_area", e)),
         };
         let measured = if proven {

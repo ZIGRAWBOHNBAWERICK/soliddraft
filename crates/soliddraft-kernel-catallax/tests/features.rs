@@ -210,7 +210,7 @@ fn a_hole_on_a_tilted_face_keeps_its_exact_centre_and_direction() {
     let placement = HolePlacement {
         point: frame.origin + frame.x_dir * u + frame.y_dir() * v,
         direction: -frame.normal,
-        on_face: Some(FacePoint { face: face.id, u, v }),
+        on_face: Some(FacePoint::new(face.id, u, v)),
     };
     assert!(placement.point.distance(Vec3::new(-2.0, 36.0, 15.0)) < 1e-9, "the frames agree");
     let params = Hole {

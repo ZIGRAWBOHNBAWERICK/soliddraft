@@ -779,7 +779,7 @@ fn phase6_cases(group: &str) {
                             .iter()
                             .find(|f| (f.centroid.z - 8.0).abs() < 0.05 && f.normal.is_some_and(|n| n.z > 0.99))
                             .expect("the other pocket floor");
-                        DirectFaceOperation::Replace { support: part.doc().any_face_ref(support.id) }
+                        DirectFaceOperation::Replace { support: part.doc().any_face_ref(support.id), plane: None }
                     }
                     _ => DirectFaceOperation::Offset { distance: 1.0 },
                 };
@@ -848,7 +848,7 @@ fn phase6_cases(group: &str) {
                         );
                         assert_eq!(edges.len(), 3, "{name}");
                         if let Case::G2Setback(setback) = case {
-                            (edges, 3.0, FilletStyle::CurvatureContinuousSetback { setback })
+                            (edges, 3.0, FilletStyle::CurvatureContinuousSetback { setback, fit: Default::default() })
                         } else {
                             (edges, 5.0, FilletStyle::CurvatureContinuousCorner)
                         }
@@ -860,9 +860,9 @@ fn phase6_cases(group: &str) {
                     Case::G2Setback(setback) if setback <= radius => {
                         Some("The setback must be greater than the fillet radius.")
                     }
-                    Case::G2Setback(setback) if setback > 20.0 => {
-                        Some("The setback does not fit on the selected edges. Use a smaller setback.")
-                    }
+                    Case::G2Setback(setback) if setback > 20.0 => Some(
+                        "The setback does not fit on the selected edges. Use a smaller setback, or shorten it on short edges.",
+                    ),
                     _ => None,
                 };
                 if let Some(message) = refusal {

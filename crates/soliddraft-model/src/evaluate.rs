@@ -406,6 +406,7 @@ impl Document {
                 FeatureKind::Fillet(b) => self.build_blend(f, b, false, current),
                 FeatureKind::Chamfer(b) => self.build_blend(f, b, true, current),
                 FeatureKind::Hole(h) => self.build_hole(f, h, current),
+                FeatureKind::Slot(s) => self.build_slot(f, s, current),
                 FeatureKind::Pattern(p) => self.build_pattern(f, p, current),
                 FeatureKind::Mirror(m) => self.build_mirror(f, m, current),
                 FeatureKind::Draft(d) => self.build_draft(f, d, current),
@@ -1689,6 +1690,9 @@ impl Document {
             UpToNext,
         }
 
+        // A hole with stages ends on a plane square to it. Ending on a curved or tilted face
+        // is coming soon for it.
+        let staged = !h.stack().is_plain();
         let resolved_end = if let Some(wizard) = &h.wizard {
             match &wizard.end_condition {
                 HoleEndCondition::Blind { depth } => {
@@ -1745,6 +1749,9 @@ impl Document {
                     };
                     // A curved or tilted face: the kernel finds where each sweep meets it.
                     if tinfo.normal.is_none_or(|n| n.dot(plane.normal).abs() < 1.0 - 1e-6) {
+                        if staged {
+                            return Built::failed(current, "Coming soon");
+                        }
                         return self.build_holes_to_limit(
                             f,
                             h,
@@ -1784,6 +1791,9 @@ impl Document {
                         return Built::failed(current, "Offset from surface on a curved face is coming soon.");
                     };
                     if tnormal.dot(plane.normal).abs() < 1.0 - 1e-6 {
+                        if staged {
+                            return Built::failed(current, "Coming soon");
+                        }
                         // A tilted plane: the hole ends on the face's plane moved the offset
                         // along its normal, short of the face or, reversed, past it.
                         let toward =
@@ -1809,6 +1819,13 @@ impl Document {
         };
 
         let effective_head = h.effective_head();
+        let stack = h.stack();
+        if staged
+            && (h.wizard.as_ref().is_some_and(|w| w.hole_type.is_slot())
+                || matches!(resolved_end, ResolvedEnd::UpToNext))
+        {
+            return Built::failed(current, "Coming soon");
+        }
 
         // Slot and CounterboreSlot build via exact stadium profile extrusion + boolean subtraction.
         if let Some(wizard) = &h.wizard
@@ -1883,12 +1900,19 @@ impl Document {
         {
             return Built::failed(current, problem);
         }
+        if !stack.is_plain() {
+            if let Some(problem) = stack.problem(h.diameter, &depth) {
+                return Built::failed(current, problem);
+            }
+            let drilled = Drilling { body, face: face_id, plane, direction: drill_dir, flip, points: &points };
+            return self.build_stepped_hole(f, h, &drilled, depth, &stack);
+        }
         let placements = points
             .iter()
             .map(|p| HolePlacement {
                 point: plane.origin + plane.x_dir * p.u + plane.y_dir() * p.v,
                 direction: drill_dir,
-                on_face: (!flip).then_some(FacePoint { face: face_id, u: p.u, v: p.v }),
+                on_face: (!flip).then_some(FacePoint::new(face_id, p.u, p.v)),
             })
             .collect();
         let params = Hole { placements, diameter: h.diameter, depth, tip: h.tip, head: effective_head };
@@ -1978,6 +2002,277 @@ impl Document {
             common = Some(depth);
         }
         common
+    }
+
+    /// A slot: its tool swept down from above the plane for a flat floor, or its section
+    /// swept along the run for a shaped one, then taken from the body. Every face the
+    /// tool leaves is named by the part of the slot it is, so a depth or an end that moves
+    /// keeps the names.
+    fn build_slot(&self, f: &Feature, s: &crate::slot::SlotFeature, current: Option<BodyId>) -> Built {
+        use crate::slot::{SlotPart, SlotSection};
+        let Some(body) = current else { return Built::failed(current, "there is no body to cut") };
+        if let Some(problem) = s.problem() {
+            return Built::failed(current, problem);
+        }
+        let plane = match self.plane_of(&s.plane, body) {
+            Ok(plane) => plane,
+            Err(r) => return Built::pass(FeatureStatus::RepairNeeded(vec![*r]), current),
+        };
+        let topology = match self.view_of(body) {
+            Ok(topology) => topology,
+            Err(err) => return Built::failed(current, feature_error(err)),
+        };
+        let down = if s.flip { plane.normal } else { -plane.normal };
+        let start = plane.origin + plane.x_dir * s.start.u + plane.y_dir() * s.start.v;
+        // The tool reaches above the plane, so nothing of it lies in the plane.
+        let lift = s.width.max(1.0);
+        let depth = match s.depth {
+            HoleDepth::Blind { depth } => depth,
+            HoleDepth::Through => {
+                let reach = through_reach(&topology.bbox, start, down);
+                if reach <= 1e-9 {
+                    return Built::failed(current, "The part lies entirely on the other side of the slot's plane.");
+                }
+                reach
+            }
+        };
+        let k = &self.kernel;
+        let tag = |step: &str| OpTag::new(format!("{}.slot.{step}", f.id));
+        let run = (|| -> KernelResult<(OpResult, Vec<Option<SlotPart>>, bool)> {
+            let flat = matches!(s.section, SlotSection::Flat);
+            let (tool, parts) = if flat {
+                // Seen from above, swept down past the floor. The plane keeps its own
+                // frame, where the slot's ends are given.
+                let above = Plane { origin: plane.origin - down * lift, ..plane };
+                let (profile, parts) = s.plan(&above, 0.0);
+                let sheet = k.create_body_from_profile(&tag("profile"), &profile)?;
+                let tool =
+                    k.extrude(&tag("sweep"), sheet.body, &Extrude { distance: lift + depth, direction: Some(down) });
+                let _ = k.release(sheet.body);
+                (tool?, parts)
+            } else {
+                let (profile, parts) = s.section(&plane, down, lift, depth);
+                let run = profile.plane.normal;
+                let sheet = k.create_body_from_profile(&tag("profile"), &profile)?;
+                let tool =
+                    k.extrude(&tag("sweep"), sheet.body, &Extrude { distance: s.length(), direction: Some(run) });
+                let _ = k.release(sheet.body);
+                (tool?, parts)
+            };
+            Ok((tool, parts, flat))
+        })();
+        let (tool, parts, flat) = match run {
+            Ok(made) => made,
+            Err(err) => return Built::failed(current, feature_error(err)),
+        };
+        let mut faces = Vec::new();
+        for o in &tool.record.face_roles {
+            let part = match (&o.role, flat) {
+                (FaceRole::Side { loop_index: 0, segment, .. }, _) => parts.get(*segment as usize).copied().flatten(),
+                (FaceRole::EndCap, true) => Some(SlotPart::Floor),
+                (FaceRole::StartCap, false) => Some(SlotPart::StartEnd),
+                (FaceRole::EndCap, false) => Some(SlotPart::FarEnd),
+                _ => None,
+            };
+            if let Some(part) = part {
+                faces.push((
+                    Origin { tag: tool.record.tag.clone(), role: o.role.clone() },
+                    Generator::Slot { part },
+                    0,
+                ));
+            }
+        }
+        let cut = k.boolean(&tag("cut"), BooleanOp::Subtract, body, tool.body);
+        let _ = k.release(tool.body);
+        match cut {
+            Ok(result) => Built {
+                body_key: 0,
+                consumed_tool: None,
+                status: FeatureStatus::Ok,
+                output: Some(result.body),
+                owned: Some(result.body),
+                names: number(faces),
+                sketch: None,
+                plane: None,
+                version: 0,
+                work_used: None,
+                import_record: None,
+            },
+            Err(err) => Built::failed(current, feature_error(err)),
+        }
+    }
+
+    /// A hole with stages: its core and head as one cut, then each stage as a cut of its
+    /// own on the same exact axis, the near stages from the mouth inward and the far ones
+    /// from where the core comes out. Every stage's faces are named by the stage.
+    fn build_stepped_hole(
+        &self,
+        f: &Feature,
+        h: &HoleFeature,
+        drilled: &Drilling<'_>,
+        depth: HoleDepth,
+        stack: &crate::hole_stack::HoleStack,
+    ) -> Built {
+        use crate::hole_stack::{StackStage, StageId};
+        let current = Some(drilled.body);
+        let k = &self.kernel;
+        let mut names = Vec::new();
+        let mut made: Vec<BodyId> = Vec::new();
+        let run = (|| -> Result<BodyId, String> {
+            let core_start = stack.core_start();
+            let core_depth = match depth {
+                HoleDepth::Blind { depth } => HoleDepth::Blind { depth: depth - core_start },
+                HoleDepth::Through => HoleDepth::Through,
+            };
+            let core = Hole {
+                placements: drilled.points.iter().map(|p| drilled.near(p, core_start)).collect(),
+                diameter: h.diameter,
+                depth: core_depth,
+                tip: h.tip,
+                head: stack.head,
+            };
+            let first = k.hole(&OpTag::new(format!("{}.hole", f.id)), drilled.body, &core).map_err(feature_error)?;
+            names.extend(hole_faces(&first, |placement, part| Generator::Hole { placement, part }));
+            made.push(first.body);
+            // Where each centre's core comes out, for far stages and cones on the core.
+            let exits = match depth {
+                HoleDepth::Through => Some(self.hole_exits(&first, drilled)?),
+                HoleDepth::Blind { .. } => None,
+            };
+            let thickness =
+                exits.as_ref().map(|exits| exits.iter().map(|exit| exit.depth).fold(f64::INFINITY, f64::min));
+            if let Some(thickness) = thickness
+                && core_start + stack.far_length() >= thickness
+            {
+                return Err("The stages from both ends of the hole meet. Make them shallower.".into());
+            }
+            // How far the void past a stage's start reaches along the core.
+            let core_reach = |from: f64| match depth {
+                HoleDepth::Blind { depth } => depth - from,
+                HoleDepth::Through => thickness.unwrap_or(f64::INFINITY) - from,
+            };
+            let mut cut = |stage: StackStage,
+                           placements: Vec<HolePlacement>,
+                           inner: crate::hole_stack::Inner,
+                           reach: f64,
+                           at: &mut BodyId|
+             -> Result<(), String> {
+                let params = stage_hole(stage, placements, inner.diameter, inner.length.unwrap_or(reach))?;
+                let tag = match stage.id {
+                    StageId::Listed(index) => format!("{}.hole.stage{index}", f.id),
+                    StageId::NearCountersink => format!("{}.hole.near_csk", f.id),
+                    StageId::UnderHead => format!("{}.hole.under_csk", f.id),
+                    StageId::FarCountersink => format!("{}.hole.far_csk", f.id),
+                };
+                let r = k.hole(&OpTag::new(tag), *at, &params).map_err(feature_error)?;
+                names.extend(hole_faces(&r, |placement, part| Generator::HoleStage {
+                    placement,
+                    stage: stage.id,
+                    part,
+                }));
+                made.push(r.body);
+                *at = r.body;
+                Ok(())
+            };
+            let mut at = first.body;
+            for (stage, start, inner) in stack.near_stages(h.diameter) {
+                let placements = drilled.points.iter().map(|p| drilled.near(p, start)).collect();
+                cut(stage, placements, inner, core_reach(start), &mut at)?;
+            }
+            if let Some((stage, start)) = stack.under_head_stage() {
+                let placements = drilled.points.iter().map(|p| drilled.near(p, start)).collect();
+                let inner = crate::hole_stack::Inner { diameter: h.diameter, length: None, cone: false };
+                cut(stage, placements, inner, core_reach(start), &mut at)?;
+            }
+            if let Some(exits) = &exits {
+                for (stage, start, inner) in stack.far_stages(h.diameter) {
+                    let placements = exits.iter().map(|exit| exit.far(first.body, drilled, start)).collect();
+                    let reach = thickness.unwrap_or(f64::INFINITY) - start;
+                    cut(stage, placements, inner, reach, &mut at)?;
+                }
+            }
+            Ok(at)
+        })();
+        match run {
+            Ok(body) => {
+                for earlier in made.iter().filter(|b| **b != body) {
+                    let _ = self.kernel.release(*earlier);
+                }
+                Built {
+                    body_key: 0,
+                    consumed_tool: None,
+                    status: FeatureStatus::Ok,
+                    output: Some(body),
+                    owned: Some(body),
+                    names: number(names),
+                    sketch: None,
+                    plane: None,
+                    version: 0,
+                    work_used: None,
+                    import_record: None,
+                }
+            }
+            Err(message) => {
+                for b in made {
+                    let _ = self.kernel.release(b);
+                }
+                Built::failed(current, message)
+            }
+        }
+    }
+
+    /// Where the core of each hole comes out of the body: the flat face its wall meets at
+    /// the far end, square to the hole.
+    fn hole_exits(&self, first: &OpResult, drilled: &Drilling<'_>) -> Result<Vec<Exit>, String> {
+        let topology = self.view_of(first.body).map_err(feature_error)?;
+        let walls = |placement: u32| {
+            first.record.face_roles.iter().filter_map(move |o| match o.role {
+                FaceRole::Hole { placement: p, part: soliddraft_kernel_api::HolePart::Wall } if p == placement => {
+                    Some(o.face)
+                }
+                _ => None,
+            })
+        };
+        drilled
+            .points
+            .iter()
+            .enumerate()
+            .map(|(placement, p)| {
+                let mouth = drilled.plane.origin + drilled.plane.x_dir * p.u + drilled.plane.y_dir() * p.v;
+                let mut best: Option<(f64, &soliddraft_kernel_api::FaceInfo, Vec3)> = None;
+                for wall in walls(placement as u32) {
+                    let Some(wall) = topology.face(wall) else { continue };
+                    for edge in wall.edges.iter().filter_map(|e| topology.edge(*e)) {
+                        for other in edge.faces.iter().filter(|f| **f != wall.id).filter_map(|f| topology.face(*f)) {
+                            let Some(normal) = other.normal else { continue };
+                            let facing = normal.dot(drilled.direction);
+                            if facing <= 1e-9 {
+                                continue;
+                            }
+                            let along = (other.centroid - mouth).dot(normal) / facing;
+                            if best.as_ref().is_none_or(|(d, ..)| along > *d) {
+                                best = Some((along, other, normal));
+                            }
+                        }
+                    }
+                }
+                let Some((depth, face, normal)) = best else {
+                    return Err("The far end of this hole could not be found.".to_owned());
+                };
+                if normal.dot(drilled.direction) < 1.0 - 1e-9 {
+                    return Err("Coming soon".to_owned());
+                }
+                let frame = plane_on_face(normal, face.centroid);
+                let out = mouth + drilled.direction * depth - frame.origin;
+                Ok(Exit {
+                    face: face.id,
+                    u: out.dot(frame.x_dir),
+                    v: out.dot(frame.y_dir()),
+                    point: mouth + drilled.direction * depth,
+                    depth,
+                })
+            })
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2293,11 +2588,33 @@ impl Document {
     fn build_pattern(&self, f: &Feature, p: &PatternFeature, current: Option<BodyId>) -> Built {
         let Some(body) = current else { return Built::failed(current, "there is no body to pattern") };
         let layout = match p.layout {
-            PatternSpec::Linear { direction, spacing, count } => {
+            PatternSpec::Linear { direction, spacing, count, second } => {
                 let Some(unit) = direction.normalized() else {
                     return Built::failed(current, "the pattern direction is zero");
                 };
-                PatternLayout::Linear { step: unit * spacing, count }
+                if second.is_none() && p.skipped.is_empty() {
+                    PatternLayout::Linear { step: unit * spacing, count }
+                } else {
+                    let row = second.unwrap_or(crate::PatternRow { direction: Vec3::Z, spacing: 0.0, count: 1 });
+                    let Some(across) = row.direction.normalized() else {
+                        return Built::failed(current, "the second pattern direction is zero");
+                    };
+                    if p.skips([0, 0]) {
+                        return Built::failed(current, "The original cannot be left out of its pattern");
+                    }
+                    if row.count > 1 && unit.cross(across).length() < 1e-9 {
+                        return Built::failed(current, "Choose a second direction across the first");
+                    }
+                    // Cells outside the grid stay saved, so a larger grid leaves them out again.
+                    let skipped = p.skipped.iter().copied().filter(|[i, j]| *i < count && *j < row.count).collect();
+                    PatternLayout::Grid {
+                        step: unit * spacing,
+                        count,
+                        second_step: across * row.spacing,
+                        second_count: row.count,
+                        skipped,
+                    }
+                }
             }
             PatternSpec::Circular { axis_origin, axis_direction, count, angle } => {
                 PatternLayout::Circular { axis_origin, axis_direction, count, angle_deg: angle }
@@ -2674,8 +2991,14 @@ impl Document {
                 FaceEdit::Move { translation: *translation, turn: *turn }
             }
             DirectFaceOperation::Offset { distance } => FaceEdit::Offset { distance: *distance },
-            DirectFaceOperation::Replace { support } => {
-                let Some(support) = support else { return Built::failed(current, "Pick the replacement face") };
+            DirectFaceOperation::Replace { plane: Some(plane), .. } => match self.plane_of(plane, body) {
+                Ok(plane) => FaceEdit::ReplacePlane { origin: plane.origin, normal: plane.normal },
+                Err(r) => return Built::pass(FeatureStatus::RepairNeeded(vec![*r]), current),
+            },
+            DirectFaceOperation::Replace { support, plane: None } => {
+                let Some(support) = support else {
+                    return Built::failed(current, "Pick the replacement face or plane");
+                };
                 let support = match self.resolve_face(support, body) {
                     Ok(support) => support,
                     Err(r) => return repair(r, 1),
@@ -2738,6 +3061,100 @@ pub(crate) fn kernel_repair(slot: ReferenceSlot, e: KernelError) -> RepairNeeded
 
 /// Ordinals: faces with the same generator are ranked by the region that made them. A
 /// region makes each generator once, so the rank never depends on geometry.
+/// The face and frame a hole is drilled from, for the cuts of a stepped hole.
+struct Drilling<'a> {
+    body: BodyId,
+    face: FaceId,
+    plane: Plane,
+    direction: Vec3,
+    flip: bool,
+    points: &'a [soliddraft_sketch::P2],
+}
+
+impl Drilling<'_> {
+    /// A placement `depth` below this centre's mouth, on the exact axis of the face it
+    /// was drawn on.
+    fn near(&self, p: &soliddraft_sketch::P2, depth: f64) -> HolePlacement {
+        let mouth = self.plane.origin + self.plane.x_dir * p.u + self.plane.y_dir() * p.v;
+        HolePlacement {
+            point: mouth + self.direction * depth,
+            direction: self.direction,
+            on_face: (!self.flip).then_some(FacePoint { face: self.face, u: p.u, v: p.v, depth, of: Some(self.body) }),
+        }
+    }
+}
+
+/// Where one hole's core comes out of the body.
+struct Exit {
+    face: FaceId,
+    u: f64,
+    v: f64,
+    point: Vec3,
+    /// From the near mouth, along the hole.
+    depth: f64,
+}
+
+impl Exit {
+    /// A far stage's placement `depth` in from this exit, drilled back toward the near end.
+    fn far(&self, cored: BodyId, drilled: &Drilling<'_>, depth: f64) -> HolePlacement {
+        HolePlacement {
+            point: self.point - drilled.direction * depth,
+            direction: -drilled.direction,
+            on_face: (!drilled.flip).then_some(FacePoint {
+                face: self.face,
+                u: self.u,
+                v: self.v,
+                depth,
+                of: Some(cored),
+            }),
+        }
+    }
+}
+
+/// The cut for one stage of a stepped hole. A bore is a blind hole of its own; a cone is
+/// a countersink whose shank stays inside the stage it sits on, of `inner` diameter and
+/// reaching `length` past the cone's start.
+fn stage_hole(
+    stage: crate::hole_stack::StackStage,
+    placements: Vec<HolePlacement>,
+    inner: f64,
+    length: f64,
+) -> Result<Hole, String> {
+    use crate::hole_stack::StageShape;
+    Ok(match stage.shape {
+        StageShape::Bore { diameter, depth } | StageShape::Spotface { diameter, depth } => {
+            Hole { placements, diameter, depth: HoleDepth::Blind { depth }, tip: HoleTip::Flat, head: None }
+        }
+        StageShape::Cone { diameter, angle_deg } => {
+            let cut = crate::hole_stack::cone_cut(diameter, angle_deg, inner, length)?;
+            Hole {
+                placements,
+                diameter: cut.shank,
+                depth: HoleDepth::Blind { depth: cut.depth },
+                tip: HoleTip::Flat,
+                head: Some(HoleHead::Countersink { diameter, angle_deg }),
+            }
+        }
+    })
+}
+
+/// The hole faces an operation made, named by `generator`.
+fn hole_faces(
+    r: &OpResult,
+    generator: impl Fn(u32, soliddraft_kernel_api::HolePart) -> Generator,
+) -> Vec<(Origin, Generator, usize)> {
+    r.record
+        .face_roles
+        .iter()
+        .filter_map(|o| match o.role {
+            FaceRole::Hole { placement, part } => {
+                Some((Origin { tag: r.record.tag.clone(), role: o.role.clone() }, generator(placement, part), 0))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn number(mut faces: Vec<(Origin, Generator, usize)>) -> Vec<NamedFace> {
     faces.sort_by_key(|f| (f.1.clone(), f.2));
     let mut counts: HashMap<Generator, u32> = HashMap::new();

@@ -16,7 +16,7 @@ use soliddraft_kernel_api::{FaceId, HoleDepth, HoleTip, SurfaceKind, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::file::{FORMAT, HOLE_WIZARD_FORMAT};
 use soliddraft_model::hole_wizard::{
-    CalloutParam, CalloutTolerance, CountersinkOption, HoleEndCondition, HoleFit, HoleOptions, HoleStandard, HoleType,
+    CalloutParam, CalloutTolerance, CountersinkOption, HoleEndCondition, HoleFit, HoleStandard, HoleType,
     HoleWizardSpec, ToleranceMode,
 };
 use soliddraft_model::sketch::{
@@ -102,6 +102,7 @@ fn hole_from_spec(
         thread: resolved.thread,
         sketch,
         wizard: Some(spec),
+        stages: Vec::new(),
     }
 }
 
@@ -422,26 +423,6 @@ fn non_planar_face_and_coming_soon_options_refuse_by_name() {
     let cases = [
         (HoleWizardSpec::new(HoleStandard::AnsiInch, HoleType::TaperedTap), "Tapered (pipe) tap"),
         (HoleWizardSpec::new(HoleStandard::Iso, HoleType::CountersinkSlot), "Countersink slot"),
-        (
-            HoleWizardSpec {
-                options: HoleOptions {
-                    under_head_csk: Some(CountersinkOption { diameter: 8.0, angle_deg: 90.0 }),
-                    ..Default::default()
-                },
-                ..HoleWizardSpec::new(HoleStandard::Iso, HoleType::Counterbore)
-            },
-            "Under head countersink",
-        ),
-        (
-            HoleWizardSpec {
-                options: HoleOptions {
-                    far_side_csk: Some(CountersinkOption { diameter: 8.0, angle_deg: 90.0 }),
-                    ..Default::default()
-                },
-                ..HoleWizardSpec::new(HoleStandard::Iso, HoleType::Simple)
-            },
-            "Far side countersink",
-        ),
     ];
     for (spec, expected_name) in cases {
         let id = add(&mut d, FeatureKind::Hole(hole_from_spec(top_ref.clone(), None, vec![P2::ZERO], spec)));
@@ -472,6 +453,7 @@ fn old_v2_hole_file_opens_and_rebuilds_identically() {
             thread: None,
             sketch: None,
             wizard: None,
+            stages: Vec::new(),
         }),
     );
     all_ok(&d);

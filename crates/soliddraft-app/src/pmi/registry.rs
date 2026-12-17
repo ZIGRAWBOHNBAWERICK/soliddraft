@@ -326,7 +326,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         row(
             "pmi_recognise",
             "Recognise features",
-            "List the recognised holes, bosses, slots, recesses and edge treatments",
+            "List the recognised holes, bosses, slots, recesses, channels and edge treatments",
         )
         .agents(
             Agents::Tool,

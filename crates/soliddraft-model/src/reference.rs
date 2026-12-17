@@ -62,6 +62,20 @@ pub enum Generator {
         /// Which face of the hole.
         part: HolePart,
     },
+    /// A face of one stage of a stepped hole.
+    HoleStage {
+        /// Index of the hole in the feature's point list.
+        placement: u32,
+        /// Which stage.
+        stage: crate::hole_stack::StageId,
+        /// Which face of the stage.
+        part: HolePart,
+    },
+    /// A face of a slot.
+    Slot {
+        /// Which face of the slot.
+        part: crate::slot::SlotPart,
+    },
     /// A face of a pattern's or mirror's copy. Faces of one copy are ranked by the
     /// names of the faces they copy.
     Copy {
@@ -125,7 +139,16 @@ impl fmt::Display for Generator {
             Generator::Side { entity, path: Some(path) } => write!(f, "Side of {entity} along {path}"),
             Generator::Blend { edge } => write!(f, "Blend of edge {}", edge + 1),
             Generator::Hole { placement, part } => write!(f, "Hole {} {}", placement + 1, part.label().to_lowercase()),
-            Generator::Copy { instance } => write!(f, "Copy {instance} face"),
+            Generator::HoleStage { placement, stage, part } => match (stage, part) {
+                // A countersink stage names its cone already.
+                (crate::hole_stack::StageId::Listed(_), HolePart::Countersink) => {
+                    write!(f, "Hole {} {} cone", placement + 1, stage.label())
+                }
+                (_, HolePart::Countersink) => write!(f, "Hole {} {}", placement + 1, stage.label()),
+                _ => write!(f, "Hole {} {} {}", placement + 1, stage.label(), part.label().to_lowercase()),
+            },
+            Generator::Slot { part } => write!(f, "Slot {}", part.label().to_lowercase()),
+            Generator::Copy { instance } => write!(f, "Copy {} face", soliddraft_kernel_api::copy_label(*instance)),
             Generator::Other | Generator::Imported { .. } => f.write_str("Face"),
             Generator::OffsetFace => f.write_str("Offset face"),
             Generator::OffsetRound => f.write_str("Offset round"),

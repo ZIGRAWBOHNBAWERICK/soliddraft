@@ -49,6 +49,7 @@ impl SolidDraftApp {
                     FeatureKind::Pattern(p) => EditorParams::Pattern(p.clone()),
                     FeatureKind::ReferencePlane(p) => EditorParams::ReferencePlane(p.clone()),
                     FeatureKind::Mirror(m) => EditorParams::Mirror(m.clone()),
+                    FeatureKind::Slot(s) => EditorParams::Slot(s.clone()),
                     FeatureKind::Shell(s) => EditorParams::Shell(s.clone()),
                     FeatureKind::Shape(edit) => EditorParams::Shape(edit.clone()),
                     FeatureKind::Offset(s) => EditorParams::Offset(s.clone()),
@@ -189,6 +190,10 @@ impl SolidDraftApp {
                     (target, EditorParams::Mirror(m)) => match target {
                         Some(id) => Command::EditFeature { id, kind: FeatureKind::Mirror(m) },
                         None => Command::AddFeature(FeatureKind::Mirror(m)),
+                    },
+                    (target, EditorParams::Slot(s)) => match target {
+                        Some(id) => Command::EditFeature { id, kind: FeatureKind::Slot(s) },
+                        None => Command::AddFeature(FeatureKind::Slot(s)),
                     },
                     (target, EditorParams::Lattice(l)) => match target {
                         Some(id) => Command::EditFeature { id, kind: FeatureKind::Lattice(l) },

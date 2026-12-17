@@ -9,8 +9,9 @@
 //! - `part.json`: the truth. The format tag (`soliddraft-part/2`, `/3` for explicit
 //!   body identities, `/4` from development builds that wrote extrusion options or the
 //!   first part options or Hole Wizard features, `/5` for parameter, configuration and
-//!   appearance data, `/6` for extrusion options, `/7` for Hole Wizard features, or
-//!   `/8` for graded wall thickness), the part's name and
+//!   appearance data, `/6` for extrusion options, `/7` for Hole Wizard features,
+//!   `/8` for graded wall thickness, or `/9` for slots, stepped holes, grid patterns,
+//!   fillet setback fits and faces replaced onto a plane), the part's name and
 //!   units, every feature in tree order with its parameters, sketch and persistent
 //!   references, the rollback bar and the next free feature id, and when it has them
 //!   the part's text properties and its material and appearance assignments with copies
@@ -87,12 +88,17 @@ const HOLE_WIZARD_VERSION: u32 = 7;
 /// Parts with a graded thickness in Shell or Thicken require this version.
 pub const GRADED_WALL_FORMAT: &str = "soliddraft-part/8";
 const GRADED_WALL_VERSION: u32 = 8;
+/// Parts with slots, stepped holes, grid patterns or left-out copies, fillet setback
+/// fits or faces replaced onto a plane require this version. An older reader would drop
+/// the stages, rows, left-out copies or fit and build a different part, so it must refuse.
+pub const SLOTS_AND_GRIDS_FORMAT: &str = "soliddraft-part/9";
+const SLOTS_AND_GRIDS_VERSION: u32 = 9;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
 const EARLY_OPTIONS_VERSION: u32 = 4;
 /// The newest part major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = GRADED_WALL_VERSION;
+pub const NEWEST_FORMAT: u32 = SLOTS_AND_GRIDS_VERSION;
 /// The format tag of part files from before the document envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-part/1";
 /// The file name extension parts are saved under.
@@ -117,7 +123,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -226,7 +232,9 @@ impl Document {
     }
 
     fn recipe(&self) -> Recipe {
-        let format = if uses_graded_walls(&self.features) {
+        let format = if uses_slots_and_grids(&self.features) {
+            SLOTS_AND_GRIDS_FORMAT
+        } else if uses_graded_walls(&self.features) {
             GRADED_WALL_FORMAT
         } else if let Some(tag) = feature_options_after(&self.features, EARLY_OPTIONS_VERSION) {
             tag
@@ -493,6 +501,11 @@ impl Document {
         if version > EARLY_OPTIONS_VERSION && version < GRADED_WALL_VERSION && uses_graded_walls(&recipe.features) {
             return Err(FileError::Invalid(format!("graded walls require {GRADED_WALL_FORMAT} or later")));
         }
+        if version < SLOTS_AND_GRIDS_VERSION && uses_slots_and_grids(&recipe.features) {
+            return Err(FileError::Invalid(format!(
+                "slots, stepped holes, grid patterns, setback fits and faces replaced onto a plane require {SLOTS_AND_GRIDS_FORMAT} or later"
+            )));
+        }
         materials.snapshots.normalise();
         materials.check().map_err(FileError::Invalid)?;
         let mut doc = Document::new(recipe.name, kernel);
@@ -536,6 +549,25 @@ impl Document {
     pub fn open(path: impl AsRef<Path>, kernel: Arc<dyn Kernel>) -> Result<Document, FileError> {
         Self::from_bytes(&std::fs::read(path)?, kernel)
     }
+}
+
+fn uses_slots_and_grids(features: &[Feature]) -> bool {
+    use soliddraft_kernel_api::{FilletStyle, SetbackFit};
+    features.iter().any(|f| match &f.kind {
+        crate::FeatureKind::Slot(_) => true,
+        crate::FeatureKind::Hole(hole) => !hole.stages.is_empty(),
+        crate::FeatureKind::Pattern(pattern) => {
+            !pattern.skipped.is_empty() || matches!(pattern.layout, crate::PatternSpec::Linear { second: Some(_), .. })
+        }
+        crate::FeatureKind::Fillet(blend) => matches!(
+            blend.fillet_style,
+            FilletStyle::CurvatureContinuousSetback { fit: SetbackFit::Reduce | SetbackFit::Taper, .. }
+        ),
+        crate::FeatureKind::DirectFace(face) => {
+            matches!(face.edit, crate::DirectFaceOperation::Replace { plane: Some(_), .. })
+        }
+        _ => false,
+    })
 }
 
 fn uses_graded_walls(features: &[Feature]) -> bool {

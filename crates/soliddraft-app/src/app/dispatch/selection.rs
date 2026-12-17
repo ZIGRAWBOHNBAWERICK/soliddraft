@@ -166,6 +166,43 @@ impl SolidDraftApp {
                 (EditorParams::Mirror(m), Some(Selection::Reference(Reference::Plane(plane)))) => {
                     m.plane = soliddraft_model::PlaneRef::Datum { datum: plane.to_model(), offset: 0.0 };
                 }
+                (EditorParams::Slot(s), Some(Selection::Reference(Reference::Plane(plane)))) => {
+                    s.plane = soliddraft_model::PlaneRef::Datum { datum: plane.to_model(), offset: 0.0 };
+                }
+                (EditorParams::Slot(s), Some(Selection::Feature(id)))
+                    if self.state.doc.model().reference_plane(soliddraft_model::FeatureId(id as u32)).is_some() =>
+                {
+                    s.plane = soliddraft_model::PlaneRef::Feature { feature: soliddraft_model::FeatureId(id as u32) };
+                }
+                (EditorParams::Slot(s), Some(Selection::Face(f))) => {
+                    match self.state.doc.face_ref(f) {
+                        Some(face) => s.plane = soliddraft_model::PlaneRef::Face { face },
+                        None => e.error = Some("Draw a slot on a planar face or a reference plane".into()),
+                    }
+                    return;
+                }
+                (EditorParams::DirectFace(d), Some(Selection::Reference(Reference::Plane(datum)))) => {
+                    if d.face.is_some()
+                        && let soliddraft_model::DirectFaceOperation::Replace { support, plane } = &mut d.edit
+                    {
+                        *plane = Some(soliddraft_model::PlaneRef::Datum { datum: datum.to_model(), offset: 0.0 });
+                        *support = None;
+                    }
+                    return;
+                }
+                (EditorParams::DirectFace(d), Some(Selection::Feature(id)))
+                    if self.state.doc.model().reference_plane(soliddraft_model::FeatureId(id as u32)).is_some() =>
+                {
+                    if d.face.is_some()
+                        && let soliddraft_model::DirectFaceOperation::Replace { support, plane } = &mut d.edit
+                    {
+                        *plane = Some(soliddraft_model::PlaneRef::Feature {
+                            feature: soliddraft_model::FeatureId(id as u32),
+                        });
+                        *support = None;
+                    }
+                    return;
+                }
                 (EditorParams::ReferencePlane(p), Some(Selection::Face(f))) => {
                     if let Some(face) = self.state.doc.face_ref(f) {
                         *p = soliddraft_model::SketchPlane::FaceOffset { face, offset: p.offset() };
@@ -277,9 +314,10 @@ impl SolidDraftApp {
                 (EditorParams::DirectFace(d), Some(Selection::Face(f))) => {
                     if let Some(reference) = self.state.doc.any_face_ref(f) {
                         if d.face.is_some()
-                            && let soliddraft_model::DirectFaceOperation::Replace { support } = &mut d.edit
+                            && let soliddraft_model::DirectFaceOperation::Replace { support, plane } = &mut d.edit
                         {
                             *support = Some(reference);
+                            *plane = None;
                         } else {
                             d.face = Some(reference);
                         }

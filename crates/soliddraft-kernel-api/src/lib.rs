@@ -273,7 +273,30 @@ pub enum FilletStyle {
     CurvatureContinuousSetback {
         /// Distance along each edge from the corner, in millimetres.
         setback: f64,
+        /// What to do when an edge is too short for the setback.
+        #[serde(default, skip_serializing_if = "SetbackFit::is_keep")]
+        fit: SetbackFit,
     },
+}
+
+/// How a setback corner fits an edge shorter than its setback.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetbackFit {
+    /// Keep every setback; an edge that is too short refuses.
+    #[default]
+    Keep,
+    /// Shorten every transition to the shortest run that fits.
+    Reduce,
+    /// Shorten only the transitions that do not fit, each to its own run.
+    Taper,
+}
+
+impl SetbackFit {
+    /// Whether this is the default, which saved parts leave out.
+    pub fn is_keep(&self) -> bool {
+        matches!(self, Self::Keep)
+    }
 }
 
 impl FilletStyle {
@@ -319,6 +342,13 @@ pub enum FaceEdit {
     Replace {
         /// The face providing the replacement surface.
         support: FaceId,
+    },
+    /// Rebuild a planar face on another plane.
+    ReplacePlane {
+        /// A point on the new plane, in millimetres.
+        origin: Vec3,
+        /// The new plane's normal; either sense gives the same face.
+        normal: Vec3,
     },
 }
 
@@ -367,7 +397,8 @@ pub struct HolePlacement {
     pub on_face: Option<FacePoint>,
 }
 
-/// A point in the sketch frame of a planar face of the body being drilled.
+/// A point in the sketch frame of a planar face of the body being drilled, or of the body
+/// `of` names.
 ///
 /// That frame has its origin at the world origin projected onto the face. Its X axis is the
 /// world Z axis crossed with the face's outward normal, or the world X axis projected onto
@@ -380,6 +411,22 @@ pub struct FacePoint {
     pub u: f64,
     /// Along the frame's Y axis, mm.
     pub v: f64,
+    /// How far into the face, against its outward normal, the placement's depth zero lies,
+    /// mm: where a later stage of a stepped hole starts.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub depth: f64,
+    /// The body whose face this is, when it is not the body being drilled: a stage of a
+    /// stepped hole is placed from the face the hole started on, which an earlier stage
+    /// has since cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<BodyId>,
+}
+
+impl FacePoint {
+    /// A point on a face of the body being drilled.
+    pub fn new(face: FaceId, u: f64, v: f64) -> Self {
+        FacePoint { face, u, v, depth: 0.0, of: None }
+    }
 }
 
 /// How deep a hole's main wall goes.
@@ -444,8 +491,26 @@ pub struct Hole {
     pub head: Option<HoleHead>,
 }
 
+/// The copy number of grid cell (i, j) is `i + GRID_STRIDE * j`. A row keeps its numbers
+/// when the grid gains or loses rows or columns, and a one-row grid numbers its copies as
+/// a linear pattern does.
+pub const GRID_STRIDE: u32 = 1000;
+
+/// The grid cell (i, j) of a pattern copy number.
+pub fn grid_cell(instance: u32) -> [u32; 2] {
+    [instance % GRID_STRIDE, instance / GRID_STRIDE]
+}
+
+/// How a copy is named to the user: its number along a row, or "i,j" off the first row.
+pub fn copy_label(instance: u32) -> String {
+    match grid_cell(instance) {
+        [i, 0] => i.to_string(),
+        [i, j] => format!("{i},{j}"),
+    }
+}
+
 /// Where a pattern's copies go. Copy `k` runs from 0, the body itself.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PatternLayout {
     /// Copy `k` is translated by `k` times `step`.
@@ -466,6 +531,37 @@ pub enum PatternLayout {
         /// The angle between neighbouring copies, in degrees.
         angle_deg: f64,
     },
+    /// Copies on a grid. Cell (i, j) moves by `i` times `step` plus `j` times
+    /// `second_step` and is copy number `i + GRID_STRIDE * j`. Cell (0, 0) is the body
+    /// itself.
+    Grid {
+        /// The translation between neighbouring copies along the first direction.
+        step: Vec3,
+        /// Number of columns along the first direction, including the original's.
+        count: u32,
+        /// The translation between neighbouring rows.
+        second_step: Vec3,
+        /// Number of rows, including the original's.
+        second_count: u32,
+        /// Cells left out, as (i, j).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skipped: Vec<[u32; 2]>,
+    },
+}
+
+impl PatternLayout {
+    /// Each copy's number and grid cell, the original left out, in the order copies are
+    /// made: along the first direction, then row by row.
+    pub fn copies(&self) -> Vec<(u32, [u32; 2])> {
+        match self {
+            Self::Linear { count, .. } | Self::Circular { count, .. } => (1..*count).map(|k| (k, [k, 0])).collect(),
+            Self::Grid { count, second_count, skipped, .. } => (0..*second_count)
+                .flat_map(|j| (0..*count).map(move |i| [i, j]))
+                .filter(|cell| *cell != [0, 0] && !skipped.contains(cell))
+                .map(|[i, j]| (i + GRID_STRIDE * j, [i, j]))
+                .collect(),
+        }
+    }
 }
 
 /// Which side of selected faces receives the thickened material.

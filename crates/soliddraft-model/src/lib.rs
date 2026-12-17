@@ -36,6 +36,7 @@ mod evaluate;
 mod exact;
 mod feature;
 pub mod file;
+pub mod hole_stack;
 pub mod hole_wizard;
 mod inputs;
 pub mod interview;
@@ -45,6 +46,7 @@ pub mod pmi;
 pub mod rebuild;
 pub mod reference;
 mod sketch_links;
+pub mod slot;
 mod thin;
 pub mod thread;
 mod tilted_start;
@@ -61,9 +63,9 @@ pub use feature::{
     BlendFeature, BuiltinShape, Contour, DatumAxis, DatumPlane, DirectFaceFeature, DirectFaceOperation, DraftFeature,
     EndCondition, ExtrudeFeature, ExtrudeOp, ExtrudeOptions, ExtrudeStart, Feature, FeatureId, FeatureKind, FieldGrade,
     GyroidFeature, HoleFeature, ImportStepFeature, InheritedName, LatticeFeature, LoftFeature, LoftProfile,
-    MirrorFeature, OffsetFeature, PatternFeature, PatternSpec, PlaneRef, ProfileSource, PullRef, RevolveFeature,
-    ScanFeature, ShapeEdit, ShellFeature, ShellOpenings, SketchFeature, SketchPlane, SweepFeature, ThickenFeature,
-    ThinFeature, ThinSide, sha256_hex,
+    MirrorFeature, OffsetFeature, PatternFeature, PatternRow, PatternSpec, PlaneRef, ProfileSource, PullRef,
+    RevolveFeature, ScanFeature, ShapeEdit, ShellFeature, ShellOpenings, SketchFeature, SketchPlane, SweepFeature,
+    ThickenFeature, ThinFeature, ThinSide, sha256_hex,
 };
 pub use file::FileError;
 pub use materials::{

@@ -59,6 +59,14 @@ pub(crate) enum Read {
     /// The face or vertex an extrusion starts on, made by this feature. It may lie on
     /// another body, which the extrusion then reads.
     Start(FeatureId),
+    /// The face one direction of an extrusion ends on, made by `maker`. It may lie on
+    /// another body, which the extrusion then reads: the sweep stops on that body's face.
+    Limit {
+        /// The feature that made the face.
+        maker: FeatureId,
+        /// The face ends Direction 2 rather than the first direction.
+        second: bool,
+    },
     /// Another body, by its stable key: a Combine's tool.
     Body(u32),
 }
@@ -74,7 +82,8 @@ impl Read {
             | Read::LoftProfile(id)
             | Read::PositionSketch(id)
             | Read::OnFace(id)
-            | Read::Start(id) => Some(id),
+            | Read::Start(id)
+            | Read::Limit { maker: id, .. } => Some(id),
             Read::Body(_) => None,
         }
     }
@@ -110,7 +119,7 @@ pub(crate) fn reads(kind: &FeatureKind) -> Vec<Read> {
                 out.push(Read::Profile { sketch: *feature, open: options.thin.is_some() });
             }
             if let EndCondition::UpToFace { face } = end {
-                out.push(Read::Name(face.feature));
+                out.push(Read::Limit { maker: face.feature, second: false });
             }
             match &options.from {
                 Some(ExtrudeStart::Surface { plane: PlaneRef::Face { face } }) => out.push(Read::Start(face.feature)),
@@ -125,7 +134,7 @@ pub(crate) fn reads(kind: &FeatureKind) -> Vec<Read> {
                 Some(ExtrudeStart::Surface { plane: PlaneRef::Datum { .. } } | ExtrudeStart::Offset { .. }) | None => {}
             }
             if let Some(EndCondition::UpToFace { face }) = &options.direction2 {
-                out.push(Read::Name(face.feature));
+                out.push(Read::Limit { maker: face.feature, second: true });
             }
         }
         FeatureKind::Fillet(b) | FeatureKind::Chamfer(b) => {
@@ -213,6 +222,9 @@ pub(crate) struct Resolved {
     pub start: Option<BodyId>,
     /// A Combine's tool body as it stands before the Combine.
     pub tool: Option<BodyId>,
+    /// The other bodies an extrusion's first direction and Direction 2 end on. None for a
+    /// direction that ends on the extrusion's own body or names no face.
+    pub limits: [Option<BodyId>; 2],
 }
 
 impl Document {
@@ -262,6 +274,11 @@ impl Document {
                 Read::Start(maker) => {
                     out.start = self.other_body(f, maker);
                     out.versions.extend(out.start.and_then(owner));
+                }
+                Read::Limit { maker, second } => {
+                    let other = self.other_body(f, maker);
+                    out.limits[usize::from(second)] = other;
+                    out.versions.extend(other.and_then(owner));
                 }
                 Read::Body(key) => {
                     let end = self.index_of(f.id).unwrap_or(self.built.len());

@@ -394,6 +394,33 @@ fn before_linked_offsets(id: &str, current: &mut Value) {
     );
 }
 
+fn before_fit_spline(id: &str, current: &mut Value) {
+    let variants = match id {
+        "sketch_geometry" => current.pointer_mut("/tool/input/properties/operations/items/anyOf"),
+        "propose" => current
+            .pointer_mut("/tool/input/properties/commands/items/anyOf")
+            .and_then(Value::as_array_mut)
+            .and_then(|lines| lines.iter_mut().find(|line| line["properties"]["op"]["const"] == "sketch_geometry"))
+            .and_then(|line| line.pointer_mut("/properties/operations/items/anyOf")),
+        _ => return,
+    }
+    .and_then(Value::as_array_mut)
+    .expect("sketch operation variants");
+    let index = variants.iter().position(|v| v["properties"]["tool"]["const"] == "fit_spline").unwrap();
+    assert_eq!(
+        variants.remove(index),
+        json!({
+            "type":"object", "additionalProperties":false,
+            "properties": {
+                "tool":{"type":"string", "const":"fit_spline"},
+                "entities":{"type":"array", "items":{"type":"integer"}, "minItems":1},
+                "tolerance":{"type":"number"},
+            }, "required":["tool", "entities"]
+        }),
+        "fit spline takes entities and an optional tolerance"
+    );
+}
+
 fn before_selection_transforms(id: &str, current: &mut Value) {
     let variants = match id {
         "sketch_geometry" => current.pointer_mut("/tool/input/properties/operations/items/anyOf"),
@@ -950,6 +977,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
                     "sketch_silhouette",
                     "sketch_unlink",
                     "sketch_offset",
+                    "sketch_fit_curve",
                     "sketch_mirror",
                     "sketch_linear_pattern",
                     "sketch_circular_pattern",
@@ -1005,6 +1033,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
         before_corner_finishing(id, &mut current);
         before_selection_transforms(id, &mut current);
         before_linked_offsets(id, &mut current);
+        before_fit_spline(id, &mut current);
         before_linked_mirror(id, &mut current);
         before_retained_patterns(id, &mut current);
         before_retained_polygons(id, &mut current);

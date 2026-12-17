@@ -769,22 +769,29 @@ pub fn set_section(params: &mut EditorParams, group: &str, on: bool) {
 }
 
 /// The Draft option beside the other choices. A draft of a thin wall, or of both
-/// directions, is coming soon: the box is greyed and says why.
+/// directions, is coming soon: the box is greyed and says why. A sharp taper works in
+/// both directions.
 fn draft_with(
     ui: &mut egui::Ui,
     key: Key,
     draft: &mut Option<crate::document::ExtrudeDraft>,
     choices: &mut crate::document::ExtrudeChoices,
 ) {
-    if key == Key::TaperOn && draft.is_none() && choices.direction2.is_none() && choices.thin.is_none() {
+    if key == Key::TaperOn && draft.is_none() && choices.thin.is_none() {
         // Keep the alternatives on one row so the wall thickness field stays in reach.
         ui.horizontal(|ui| {
             if choices.taper.is_none() {
-                draft_option(ui, key, draft);
+                if choices.direction2.is_some() {
+                    ui.add_enabled_ui(false, |ui| {
+                        ui.checkbox(&mut false, "Draft");
+                    })
+                    .response
+                    .on_disabled_hover_text("A draft in both directions is coming soon");
+                } else {
+                    draft_option(ui, key, draft);
+                }
             }
-            if draft.is_none() {
-                sharp_taper(ui, choices);
-            }
+            sharp_taper(ui, choices);
         });
         return;
     }

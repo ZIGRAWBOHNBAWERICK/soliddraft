@@ -124,6 +124,7 @@ pub fn operation_for(s: &SketchSession) -> Option<Operation> {
     let m = &s.modify;
     Some(match s.tool {
         Tool::Offset => Operation::Offset { entities, distance: m.distance, options: m.offset },
+        Tool::FitCurve => Operation::FitSpline { entities, tolerance: Some(m.fit_tolerance) },
         Tool::Mirror if m.keep_symmetry => Operation::MirrorLinked {
             entities,
             axis: m.mirror_axis.map_or(MirrorAxis::Points { start: m.axis_start, end: m.axis_end }, |entity| {
@@ -513,6 +514,20 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
             }
             hint(ui, "Dynamic mirror draws reflected pairs about an existing line. Esc stops it.");
         }
+        Tool::FitCurve => {
+            hint(
+                ui,
+                "Select points in the order the spline passes them, or curves along one chain. The spline takes the curves' place in profiles; they stay as construction.",
+            );
+            ui.add(
+                egui::DragValue::new(&mut s.modify.fit_tolerance)
+                    .speed(0.001)
+                    .range(0.000_001..=10.0)
+                    .max_decimals(6)
+                    .prefix("Tolerance ")
+                    .suffix(" mm"),
+            );
+        }
         Tool::LinearPattern | Tool::CircularPattern => patterns::panel(ui, s),
         Tool::Move | Tool::Copy => {
             hint(
@@ -549,6 +564,8 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
             ui,
             if tool == Tool::Offset {
                 "Offsets retain their source links. Select a resulting curve or relation to edit the distance."
+            } else if tool == Tool::FitCurve {
+                "The spline passes within the tolerance of every point and curve."
             } else if tool == Tool::Mirror && s.modify.keep_symmetry {
                 "Mirrored entities keep symmetry about the chosen axis. Coordinates are u, v in mm."
             } else if matches!(tool, Tool::LinearPattern | Tool::CircularPattern) {
@@ -916,6 +933,17 @@ pub fn operation_schema() -> Value {
             ("tool", constant("edit_offset")),
             ("group", integer("An existing offset group constraint id")),
             ("distance", number("New signed offset distance, mm")),
+        ]),
+        object(&[
+            ("tool", constant("fit_spline")),
+            (
+                "entities",
+                non_empty_array(
+                    integer("An existing entity id, greater than 0"),
+                    "Points in the order the spline passes them, or lines, arcs and splines along one chain",
+                ),
+            ),
+            ("tolerance", optional(number("Largest distance from the points or curves, mm; 0.001 when left out"))),
         ]),
         object(&[
             ("tool", constant("mirror_linked")),

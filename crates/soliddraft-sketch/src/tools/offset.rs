@@ -43,7 +43,16 @@ struct Plan {
 }
 
 fn endpoint(kind: &EntityKind, reverse: bool, end: bool) -> usize {
-    usize::from(matches!(kind, EntityKind::Arc { .. })) + usize::from(end != reverse)
+    match kind {
+        EntityKind::Spline { points, .. } => {
+            if end != reverse {
+                points.len() - 1
+            } else {
+                0
+            }
+        }
+        _ => usize::from(matches!(kind, EntityKind::Arc { .. })) + usize::from(end != reverse),
+    }
 }
 
 fn point(kind: &EntityKind, index: usize) -> P2 {
@@ -54,6 +63,14 @@ fn outward(kind: &EntityKind, reverse: bool, end: bool) -> P2 {
     let direction = match *kind {
         EntityKind::Line { a, b } => (b - a).normalized(),
         EntityKind::Arc { center, .. } => (point(kind, endpoint(kind, reverse, end)) - center).normalized().perp(),
+        EntityKind::Spline { mode, ref points } => {
+            let spans = crate::spline::spans(mode, points).expect("validated spline");
+            if end != reverse {
+                spans.last().expect("a spline has a span").derivative(1.0).normalized()
+            } else {
+                spans[0].derivative(0.0).normalized()
+            }
+        }
         _ => unreachable!(),
     };
     direction.scale(if reverse { -1.0 } else { 1.0 }).scale(if end { 1.0 } else { -1.0 })
@@ -63,10 +80,8 @@ impl Sketch {
     /// Find a nonbranching connected chain, walking through the seed in its stored direction.
     pub fn offset_chain_from(&self, seed: EntityId) -> Result<Vec<(EntityId, bool)>> {
         let seed = self.tool_entity(seed)?;
-        if matches!(seed.kind, EntityKind::Spline { .. }) {
-            return refuse("spline offset is unsupported");
-        }
-        if matches!(seed.kind, EntityKind::Circle { .. }) {
+        // A circle or a spline is offset on its own.
+        if matches!(seed.kind, EntityKind::Circle { .. } | EntityKind::Spline { .. }) {
             return Ok(vec![(seed.id, false)]);
         }
         let Some([start, end]) = ends(&seed.kind) else {
@@ -117,7 +132,10 @@ impl Sketch {
     fn offset_sources(&self, ids: &[EntityId], chain: bool) -> Result<Vec<(Entity, bool)>> {
         let selected = self.tool_selection(ids)?;
         if selected.iter().any(|e| matches!(e.kind, EntityKind::Spline { .. })) {
-            return refuse("spline offset is unsupported");
+            if selected.len() > 1 {
+                return refuse("offset a spline on its own, not together with other curves");
+            }
+            return Ok(vec![(selected[0].clone(), false)]);
         }
         if chain {
             let ordered = self.offset_chain_from(selected[0].id)?;
@@ -167,6 +185,15 @@ fn shifted(source: &[(Entity, bool)], distance: f64, closed: bool) -> Result<Vec
         let reverse = *reverse;
         let d = if reverse { -distance } else { distance };
         out.push(match e.kind {
+            // A spline's offset is a fitted spline within the sketch's fit tolerance.
+            EntityKind::Spline { mode, ref points } => {
+                if closed {
+                    return refuse("an offset of a closed spline is coming soon");
+                }
+                let points = crate::fit::offset(mode, points, d, crate::fit::FIT_TOLERANCE)
+                    .map_err(|error| ToolError(error.reason().into()))?;
+                EntityKind::Spline { mode: crate::spline::SplineMode::Control, points }
+            }
             EntityKind::Line { a, b } => {
                 let n = (b - a).normalized().perp().scale(d);
                 let kind = EntityKind::Line { a: a + n, b: b + n };
@@ -234,8 +261,8 @@ fn validate_crossings(curves: &[EntityKind]) -> Result<()> {
 
 impl Sketch {
     fn offset_plan(&self, source: &[(Entity, bool)], distance: f64, options: OffsetOptions) -> Result<Plan> {
-        if source.iter().any(|(entity, _)| matches!(entity.kind, EntityKind::Spline { .. })) {
-            return refuse("spline offset is unsupported");
+        if source.len() > 1 && source.iter().any(|(entity, _)| matches!(entity.kind, EntityKind::Spline { .. })) {
+            return refuse("offset a spline on its own, not together with other curves");
         }
         if source.is_empty() || !distance.is_finite() || distance.abs() <= EPS {
             return refuse("offset distance must be finite and nonzero");
@@ -450,7 +477,18 @@ impl Sketch {
         let reference = |p: PointRef| PointRef::new(map(p.entity), p.index);
         let mut trial = self.clone();
         for (&id, (kind, _)) in targets.iter().zip(plan.geometry) {
-            trial.entity_mut(id).expect("validated target").kind = kind;
+            let target = trial.entity_mut(id).expect("validated target");
+            // A spline's refit may use another number of points: its end moves with it.
+            if let (EntityKind::Spline { points: old, .. }, EntityKind::Spline { points: new, .. }) =
+                (&target.kind, &kind)
+                && old.len() != new.len()
+            {
+                let (from, to) = (PointRef::new(id, old.len() - 1), PointRef::new(id, new.len() - 1));
+                target.kind = kind;
+                trial.move_point_refs(from, to);
+            } else {
+                target.kind = kind;
+            }
         }
         for kind in plan.relations {
             let (kind, owner) = match kind {
@@ -503,5 +541,73 @@ impl Sketch {
         }
         *self = trial;
         Ok(targets)
+    }
+}
+
+impl Sketch {
+    /// Refits each spline's offset to its source as the source now stands. A refit keeps the
+    /// offset's point count while that still meets the fit tolerance, so its points stay put;
+    /// when it takes more, references to the offset's last point move to its new last point.
+    /// Returns whether any offset moved. An offset that no longer fits keeps its last shape.
+    pub(crate) fn refit_spline_offsets(&mut self) -> bool {
+        let rows: Vec<_> = self
+            .constraints
+            .iter()
+            .filter_map(|c| match c.kind {
+                ConstraintKind::Offset { a, b, distance, reverse, opposite, .. } => {
+                    Some((a, b, distance * if reverse { -1.0 } else { 1.0 } * if opposite { -1.0 } else { 1.0 }))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut moved = false;
+        for (a, b, distance) in rows {
+            let (Some(source), Some(target)) = (self.entity(a), self.entity(b)) else { continue };
+            let (EntityKind::Spline { mode, points: from }, EntityKind::Spline { points: old, .. }) =
+                (&source.kind, &target.kind)
+            else {
+                continue;
+            };
+            let Ok(points) = crate::fit::offset_with(*mode, from, distance, crate::fit::FIT_TOLERANCE, Some(old.len()))
+            else {
+                continue;
+            };
+            let (old_last, new_last) = (old.len() - 1, points.len() - 1);
+            if points.len() == old.len() && points.iter().zip(old).all(|(p, q)| p.dist(*q) <= 1e-12) {
+                continue;
+            }
+            if new_last != old_last {
+                self.move_point_refs(PointRef::new(b, old_last), PointRef::new(b, new_last));
+            }
+            self.entity_mut(b).expect("an offset target").kind =
+                EntityKind::Spline { mode: crate::spline::SplineMode::Control, points };
+            moved = true;
+        }
+        moved
+    }
+
+    /// Points every relation that names `from` at `to` instead.
+    fn move_point_refs(&mut self, from: PointRef, to: PointRef) {
+        // Every relation names its points as {entity, index} objects, so a walk of its
+        // serialized form reaches each point reference, whatever the relation.
+        fn walk(value: &mut serde_json::Value, from: &serde_json::Value, to: &serde_json::Value) {
+            if value == from {
+                *value = to.clone();
+                return;
+            }
+            match value {
+                serde_json::Value::Object(fields) => fields.values_mut().for_each(|v| walk(v, from, to)),
+                serde_json::Value::Array(items) => items.iter_mut().for_each(|v| walk(v, from, to)),
+                _ => {}
+            }
+        }
+        let (from, to) = (serde_json::json!(from), serde_json::json!(to));
+        for c in &mut self.constraints {
+            let Ok(mut value) = serde_json::to_value(&c.kind) else { continue };
+            walk(&mut value, &from, &to);
+            if let Ok(kind) = serde_json::from_value(value) {
+                c.kind = kind;
+            }
+        }
     }
 }

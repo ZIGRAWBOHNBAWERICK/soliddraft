@@ -60,7 +60,8 @@ impl SolidDraftApp {
                         h.picking_target = None;
                     }
                     if h.picking_target == Some(crate::document::HolePickTarget::Surface) && h.face.is_some() {
-                        match self.state.doc.face_ref(f) {
+                        // The end surface may be curved or tilted.
+                        match self.state.doc.any_face_ref(f) {
                             Some(target_face) => {
                                 match h.unresolved_end.and_then(|end| end.with_face(target_face.clone())) {
                                     Some(end) => {
@@ -81,7 +82,7 @@ impl SolidDraftApp {
                                 e.refresh(&self.state.doc);
                             }
                             None => {
-                                e.error = Some("Up to surface on a non-parallel or curved face is coming soon.".into());
+                                e.error = Some("Pick a face of the part as the end surface.".into());
                             }
                         }
                         return;

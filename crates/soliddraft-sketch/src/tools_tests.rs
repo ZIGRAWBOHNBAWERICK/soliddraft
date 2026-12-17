@@ -927,3 +927,128 @@ fn polygon_corners_match_the_polygon_tool() {
     assert!(super::tools::polygon_corners(P2::ZERO, P2::ZERO, 6).is_err());
     assert!(super::tools::polygon_corners(P2::ZERO, p(1.0, 0.0), 2).is_err());
 }
+
+fn out_last(s: &Sketch, id: u32) -> usize {
+    s.entity(id).unwrap().point_count() - 1
+}
+
+/// The largest gap between `distance` and how far points of spline `b` lie from spline `a`.
+fn offset_gap(s: &Sketch, a: u32, b: u32, distance: f64) -> f64 {
+    let spans = |id: u32| match s.entity(id).unwrap().kind {
+        EntityKind::Spline { mode, ref points } => crate::spline::spans(mode, points).unwrap(),
+        ref other => panic!("{other:?} is not a spline"),
+    };
+    let (source, offset) = (spans(a), spans(b));
+    offset
+        .iter()
+        .flat_map(|span| (0..=32).map(move |i| span.at(i as f64 / 32.0)))
+        .map(|p| (crate::spline::nearest_spans(&source, p).point.dist(p) - distance).abs())
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn a_spline_offsets_within_the_fit_tolerance_and_follows_its_source() {
+    let mut s = Sketch::new();
+    let points = vec![p(0.0, 0.0), p(10.0, 8.0), p(20.0, -4.0), p(30.0, 6.0)];
+    let wave = s.add(EntityKind::Spline { mode: crate::spline::SplineMode::Fit, points }, false);
+    let out =
+        s.apply_operation(&Operation::Offset { entities: vec![wave], distance: 2.0, options: Default::default() });
+    let out = out.unwrap();
+    assert_eq!(out.len(), 1);
+    assert!(offset_gap(&s, wave, out[0], 2.0) <= crate::fit::FIT_TOLERANCE);
+    // Moving the source moves the offset with it at the next solve.
+    solve::solve(&mut s, None, true);
+    let EntityKind::Spline { ref mut points, .. } = s.entity_mut(wave).unwrap().kind else { panic!() };
+    points[1] = p(10.0, 12.0);
+    solve::solve(&mut s, None, true);
+    assert!(offset_gap(&s, wave, out[0], 2.0) <= crate::fit::FIT_TOLERANCE, "the offset follows its source");
+    // Both sides with round caps make a closed slot round the spline.
+    let mut s = Sketch::new();
+    let arch = s.add(
+        EntityKind::Spline {
+            mode: crate::spline::SplineMode::Control,
+            points: vec![p(0.0, 0.0), p(10.0, 10.0), p(20.0, 0.0)],
+        },
+        false,
+    );
+    let options = crate::tools::OffsetOptions {
+        both_sides: true,
+        cap: crate::tools::OffsetCap::Round,
+        make_base_construction: true,
+        ..Default::default()
+    };
+    let out = s.apply_operation(&Operation::Offset { entities: vec![arch], distance: 1.0, options }).unwrap();
+    assert_eq!(out.len(), 4, "two offsets and two caps");
+    for &side in &out[..2] {
+        assert!(offset_gap(&s, arch, side, 1.0) <= crate::fit::FIT_TOLERANCE);
+    }
+    solve::solve(&mut s, None, true);
+    assert_eq!(profile::regions(&s).unwrap().len(), 1, "the slot closes");
+    // A spline cannot be offset together with other curves, or past its tightest bend.
+    let mut s = Sketch::new();
+    let hairpin = s.add(
+        EntityKind::Spline {
+            mode: crate::spline::SplineMode::Fit,
+            points: vec![p(0.0, 0.0), p(1.0, 1.0), p(0.0, 2.0)],
+        },
+        false,
+    );
+    let other = line(&mut s, p(0.0, 2.0), p(-5.0, 2.0), false);
+    let before = s.clone();
+    for (entities, distance) in [(vec![hairpin, other], 0.1), (vec![hairpin], 5.0)] {
+        assert!(s.apply_operation(&Operation::Offset { entities, distance, options: Default::default() }).is_err());
+        assert_eq!(s, before);
+    }
+}
+
+#[test]
+fn points_and_chains_fit_one_spline_within_the_tolerance() {
+    // Points on a wave: the spline runs from the first to the last, near every one.
+    let mut s = Sketch::new();
+    let picked: Vec<_> = (0..=12)
+        .map(|i| {
+            let u = i as f64 * 2.0;
+            s.add(EntityKind::Point { p: p(u, (u / 4.0).sin() * 5.0) }, false)
+        })
+        .collect();
+    let out = s.apply_operation(&Operation::FitSpline { entities: picked.clone(), tolerance: Some(0.01) }).unwrap();
+    let EntityKind::Spline { mode, ref points } = s.entity(out[0]).unwrap().kind else { panic!() };
+    let spans = crate::spline::spans(mode, points).unwrap();
+    for id in &picked {
+        let EntityKind::Point { p: at } = s.entity(*id).unwrap().kind else { panic!() };
+        assert!(crate::spline::nearest_spans(&spans, at).point.dist(at) <= 0.01);
+    }
+    assert_eq!(points[0], p(0.0, 0.0));
+    // A line running into a tangent arc: one spline in their place, the curves kept as guides.
+    let mut s = Sketch::new();
+    let straight = line(&mut s, p(-10.0, 0.0), p(0.0, 0.0), false);
+    let bend = s.add(EntityKind::Arc { center: p(0.0, 5.0), start: p(0.0, 0.0), end: p(5.0, 5.0) }, false);
+    let out = s.apply_operation(&Operation::FitSpline { entities: vec![straight, bend], tolerance: None }).unwrap();
+    assert!(s.entity(straight).unwrap().construction && s.entity(bend).unwrap().construction);
+    for (index, end) in [(0, PointRef::new(straight, 0)), (out_last(&s, out[0]), PointRef::new(bend, 2))] {
+        let start = PointRef::new(out[0], index);
+        assert!(
+            s.constraints.iter().any(|c| c.kind == ConstraintKind::Coincident { a: start, b: end }),
+            "the spline keeps to the chain's ends"
+        );
+    }
+    let EntityKind::Spline { mode, ref points } = s.entity(out[0]).unwrap().kind else { panic!() };
+    let spans = crate::spline::spans(mode, points).unwrap();
+    for i in 0..=20 {
+        let on_line = p(-10.0 + i as f64 * 0.5, 0.0);
+        assert!(crate::spline::nearest_spans(&spans, on_line).point.dist(on_line) <= crate::fit::FIT_TOLERANCE);
+        let angle = -std::f64::consts::FRAC_PI_2 + std::f64::consts::FRAC_PI_2 * i as f64 / 20.0;
+        let on_arc = p(0.0, 5.0) + P2::from_angle(angle).scale(5.0);
+        assert!(crate::spline::nearest_spans(&spans, on_arc).point.dist(on_arc) <= crate::fit::FIT_TOLERANCE);
+    }
+    // Points and curves together, and curves that do not meet, are refused.
+    let mut s = Sketch::new();
+    let a = line(&mut s, p(0.0, 0.0), p(1.0, 0.0), false);
+    let b = line(&mut s, p(5.0, 5.0), p(6.0, 5.0), false);
+    let dot = s.add(EntityKind::Point { p: p(3.0, 3.0) }, false);
+    let before = s.clone();
+    for entities in [vec![a, dot], vec![a, b]] {
+        assert!(s.apply_operation(&Operation::FitSpline { entities, tolerance: None }).is_err());
+        assert_eq!(s, before);
+    }
+}

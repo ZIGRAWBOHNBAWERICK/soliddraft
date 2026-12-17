@@ -7,7 +7,7 @@ use soliddraft_kernel_api::{
     Aabb, BodyId, BooleanOp, Draft, EdgeId, Extrude, ExtrudeLimit, FaceEdit, FaceId, FacePoint, FaceRole, FaceSupport,
     Gyroid, HistoryRecord, Hole, HoleDepth, HoleHead, HolePlacement, HoleTip, ImportOptions, ImportStepRequest,
     ImportStepResult, KernelError, KernelResult, Lattice, Mirror, OpResult, OpTag, Origin, PatternLayout, Plane,
-    Point2, Profile, Vec3, drawing::Curve3,
+    Point2, Profile, ShapeEdit, Vec3, drawing::Curve3,
 };
 
 use crate::feature::{
@@ -27,8 +27,23 @@ use crate::document::{BuiltSketch, Document, FeatureStatus};
 enum Extent {
     /// A length along the direction.
     Length(f64),
-    /// To a face the kernel finds on the body.
-    Limit(ExtrudeLimit),
+    /// To a face the kernel finds on a body: the extrusion's own, or the other body the
+    /// limit face lies on.
+    Limit(ExtrudeLimit, BodyId),
+}
+
+/// Where a hole drilled to a curved or tilted surface ends.
+#[derive(Clone, Copy, Debug)]
+enum HoleLimit {
+    /// Where each hole's sweep first meets this face of the body.
+    Face(FaceId),
+    /// On a plane, keeping the side `toward` points to, where the holes start.
+    Plane {
+        /// A point on the plane.
+        origin: Vec3,
+        /// The plane's unit normal, toward the holes' start.
+        toward: Vec3,
+    },
 }
 
 /// Which caps of one sweep of an extrusion keep their names.
@@ -369,7 +384,7 @@ impl Document {
                     }
                 },
                 FeatureKind::Sketch(s) => self.build_sketch(f, s, current),
-                FeatureKind::Extrude(e) => self.build_extrude(f, e, current, reads.start),
+                FeatureKind::Extrude(e) => self.build_extrude(f, e, current, reads.start, reads.limits),
                 FeatureKind::Revolve(r) => self.build_revolve(f, r, current),
                 FeatureKind::Sweep(s) => self
                     .build_profile_tool(f, s.sketch, current, |tag, profile| self.kernel.sweep(tag, profile, &s.path)),
@@ -789,17 +804,27 @@ impl Document {
     }
 
     /// Builds an extrusion on `current`. `start` is the other body its start face or vertex
-    /// lies on, when it lies on one (see [`crate::inputs`]).
-    fn build_extrude(&self, f: &Feature, e: &ExtrudeFeature, current: Option<BodyId>, start: Option<BodyId>) -> Built {
+    /// lies on, and `limits` the other bodies its two directions end on, when they lie on
+    /// one (see [`crate::inputs`]).
+    fn build_extrude(
+        &self,
+        f: &Feature,
+        e: &ExtrudeFeature,
+        current: Option<BodyId>,
+        start: Option<BodyId>,
+        limits: [Option<BodyId>; 2],
+    ) -> Built {
         if let Some(angle) = e.options.taper {
             if !angle.is_finite() || angle.abs() >= 90.0 {
                 return Built::failed(current, "Choose a taper angle between -90° and 90°");
             }
-            if !matches!(e.end, EndCondition::Blind { .. })
-                || e.options.direction2.is_some()
-                || e.options.from.is_some()
-            {
-                return Built::failed(current, "Use one blind direction from the sketch for a sharp taper");
+            // Each direction tapers from the start over a length, set or through all.
+            let length = |end: &EndCondition| matches!(end, EndCondition::Blind { .. } | EndCondition::ThroughAll);
+            if !length(&e.end) || e.options.direction2.as_ref().is_some_and(|end| !length(end)) {
+                return Built::failed(current, "A sharp taper up to the next face or up to a face is coming soon.");
+            }
+            if e.options.thin.is_some() {
+                return Built::failed(current, "A sharp taper on a thin feature is coming soon.");
             }
         }
         let shape_sketch;
@@ -950,6 +975,9 @@ impl Document {
                 }
             }
         };
+        if e.options.taper.is_some() && (tilted.is_some() || curved.is_some()) {
+            return Built::failed(current, "A sharp taper from a tilted or curved start is coming soon.");
+        }
         let start = sk.plane.with_origin(sk.plane.origin + normal * shift);
         // The box of the body a curved start face lies on: no point of the face lies
         // behind it.
@@ -973,7 +1001,11 @@ impl Document {
             (None, None) => (point - start.origin).dot(along),
         };
         // How far each direction goes: a length, or a limit the kernel finds on the body.
-        let extent = |end: &EndCondition, along: Vec3, slot: ReferenceSlot| -> Result<Extent, Box<Built>> {
+        let extent = |end: &EndCondition,
+                      along: Vec3,
+                      slot: ReferenceSlot,
+                      other: Option<BodyId>|
+         -> Result<Extent, Box<Built>> {
             let failed = |message: String| Err(Box::new(Built::failed(current, message)));
             match end {
                 EndCondition::Blind { depth } if depth.is_finite() && *depth > 0.0 => Ok(Extent::Length(*depth)),
@@ -1012,14 +1044,17 @@ impl Document {
                      Through all"
                         .into(),
                 ),
-                EndCondition::UpToNext if current.is_some() => Ok(Extent::Limit(ExtrudeLimit::UpToNext)),
-                EndCondition::UpToNext => failed("an extrusion up to the next face needs a body".into()),
+                EndCondition::UpToNext => match current {
+                    Some(body) => Ok(Extent::Limit(ExtrudeLimit::UpToNext, body)),
+                    None => failed("an extrusion up to the next face needs a body".into()),
+                },
                 EndCondition::UpToFace { face } => {
-                    let Some(body) = current else {
+                    // The face may lie on another body, as when Merge result is off.
+                    let Some(body) = other.or(current) else {
                         return failed("an extrusion up to a face needs a body".into());
                     };
                     match self.resolve_face(face, body) {
-                        Ok(face) => Ok(Extent::Limit(ExtrudeLimit::UpToFace { face })),
+                        Ok(face) => Ok(Extent::Limit(ExtrudeLimit::UpToFace { face }, body)),
                         Err(r) => {
                             let r = RepairNeeded { slot, ..r };
                             Err(Box::new(Built::pass(FeatureStatus::RepairNeeded(vec![r]), current)))
@@ -1028,15 +1063,16 @@ impl Document {
                 }
             }
         };
-        let first = match extent(&e.end, dir, ReferenceSlot::Limit) {
+        let first = match extent(&e.end, dir, ReferenceSlot::Limit, limits[0]) {
             Ok(x) => x,
             Err(refused) => return *refused,
         };
-        let second = match e.options.direction2.as_ref().map(|end| extent(end, -dir, ReferenceSlot::SecondLimit)) {
-            None => None,
-            Some(Ok(x)) => Some(x),
-            Some(Err(refused)) => return *refused,
-        };
+        let second =
+            match e.options.direction2.as_ref().map(|end| extent(end, -dir, ReferenceSlot::SecondLimit, limits[1])) {
+                None => None,
+                Some(Ok(x)) => Some(x),
+                Some(Err(refused)) => return *refused,
+            };
         // Through all that finds no body on its side is refused alone and skipped beside
         // Direction 2.
         let empty = |x: &Extent| matches!(x, Extent::Length(d) if *d <= 0.0);
@@ -1048,8 +1084,9 @@ impl Document {
         // Each is (start offset along the normal, direction sense, extent, which names).
         let sweeps: Vec<(f64, f64, Extent, Caps)> = match (&first, &second) {
             (_, None) => vec![(shift, sense, first.clone(), Caps::Both)],
-            // From a curved start each direction is its own sweep from the face.
-            (Extent::Length(d1), Some(Extent::Length(d2))) if curved.is_none() => {
+            // From a curved start each direction is its own sweep from the face, and a taper
+            // narrows each direction from the start.
+            (Extent::Length(d1), Some(Extent::Length(d2))) if curved.is_none() && e.options.taper.is_none() => {
                 vec![(shift - d2 * sense, sense, Extent::Length(d1 + d2), Caps::Both)]
             }
             (_, Some(other)) => {
@@ -1077,7 +1114,7 @@ impl Document {
                     if let Some(p) = tilted {
                         let start = p.with_origin(p.origin + normal * *offset);
                         let (tool, named) =
-                            self.tilted_sweep(&tag, region, names, sk.plane, start, along, reach, *caps, current)?;
+                            self.tilted_sweep(&tag, region, names, sk.plane, start, along, reach, *caps)?;
                         faces.extend(named.into_iter().map(|(origin, generator)| (origin, generator, i)));
                         let next = self.join_tool(e.operation, body, tool, &tag)?;
                         if let Some(old) = mine.replace(next) {
@@ -1126,12 +1163,9 @@ impl Document {
                             let _ = k.release(sheet.body);
                             tool?
                         }
-                        (Extent::Limit(limit), _) => {
-                            let Some(target) = current else {
-                                return Err(KernelError::InvalidInput("an extrusion up to a face needs a body".into()));
-                            };
+                        (Extent::Limit(limit, target), _) => {
                             let sheet = k.create_body_from_profile(&tag("profile"), &profile)?;
-                            let tool = k.extrude_to(&tag("sweep"), sheet.body, target, Some(along), limit);
+                            let tool = k.extrude_to(&tag("sweep"), sheet.body, *target, Some(along), limit);
                             let _ = k.release(sheet.body);
                             tool?
                         }
@@ -1335,23 +1369,22 @@ impl Document {
         along: Vec3,
         reach: &Extent,
         caps: Caps,
-        target: Option<BodyId>,
     ) -> KernelResult<(BodyId, Vec<(Origin, Generator)>)> {
         let k = &self.kernel;
         let Some(span) = crate::tilted_start::span(&region.to_profile(sketch), &start, along) else {
             return Err(KernelError::InvalidInput(START_HOLDS_DIRECTION.into()));
         };
-        if let (Extent::Limit(ExtrudeLimit::UpToFace { face }), Some(body)) = (reach, target)
-            && !self.limit_clears_start(body, *face, &region.to_profile(sketch), &start, along, &span)?
+        if let Extent::Limit(ExtrudeLimit::UpToFace { face }, body) = reach
+            && !self.limit_clears_start(*body, *face, &region.to_profile(sketch), &start, along, &span)?
         {
             return Err(KernelError::InvalidInput(LIMIT_CROSSES_START.into()));
         }
         let margin = crate::tilted_start::margin(&span);
         // How far the slab goes from the start: the length, or past the body for a limit.
-        let length = match (reach, target) {
-            (Extent::Length(d), _) => *d,
-            (Extent::Limit(_), Some(body)) => {
-                let bbox = k.topology(body)?.bbox;
+        let length = match reach {
+            Extent::Length(d) => *d,
+            Extent::Limit(_, body) => {
+                let bbox = k.topology(*body)?.bbox;
                 let (lo, hi) = (bbox.min, bbox.max);
                 let rate = along.dot(start.normal);
                 let past = (0..8)
@@ -1366,9 +1399,6 @@ impl Document {
                     .fold(f64::NEG_INFINITY, f64::max);
                 past.max(span.far - span.near) + margin + 0.01 * bbox.diagonal()
             }
-            (Extent::Limit(_), None) => {
-                return Err(KernelError::InvalidInput("an extrusion up to a face needs a body".into()));
-            }
         };
         if !(length.is_finite() && length > 0.0) {
             return Err(KernelError::InvalidInput("the body lies entirely behind the start plane".into()));
@@ -1376,14 +1406,13 @@ impl Document {
         // The prism starts behind the nearest point of the start plane over the profile.
         let base = sketch.with_origin(sketch.origin + along * (span.near - margin));
         let sheet = k.create_body_from_profile(&tag("profile"), &region.to_profile(base))?;
-        let prism = match (reach, target) {
-            (Extent::Length(d), _) => k.extrude(
+        let prism = match reach {
+            Extent::Length(d) => k.extrude(
                 &tag("sweep"),
                 sheet.body,
                 &Extrude { distance: span.far - span.near + d + 2.0 * margin, direction: Some(along) },
             ),
-            (Extent::Limit(limit), Some(body)) => k.extrude_to(&tag("sweep"), sheet.body, body, Some(along), limit),
-            (Extent::Limit(_), None) => unreachable!("a limit without a body is refused above"),
+            Extent::Limit(limit, body) => k.extrude_to(&tag("sweep"), sheet.body, *body, Some(along), limit),
         };
         let _ = k.release(sheet.body);
         let prism = prism?;
@@ -1406,7 +1435,7 @@ impl Document {
         let clipped = clipped?;
         // The sides come from the prism. The start cap is the slab's near face; the end
         // cap is the slab's far face, or the prism's for a limit.
-        let limited = matches!(reach, Extent::Limit(_));
+        let limited = matches!(reach, Extent::Limit(..));
         let mut named = Vec::new();
         for o in &prism.record.face_roles {
             let generator = match (&o.role, caps) {
@@ -1700,16 +1729,18 @@ impl Document {
                     let Some(tinfo) = topology.face(tid) else {
                         return Built::failed(current, "the target surface is no longer in the body");
                     };
-                    let Some(tnormal) = tinfo.normal else {
-                        return Built::failed(
-                            current,
-                            "Up to surface on a non-parallel or curved face is coming soon.",
-                        );
-                    };
-                    if tnormal.dot(plane.normal).abs() < 1.0 - 1e-6 {
-                        return Built::failed(
-                            current,
-                            "Up to surface on a non-parallel or curved face is coming soon.",
+                    // A curved or tilted face: the kernel finds where each sweep meets it.
+                    if tinfo.normal.is_none_or(|n| n.dot(plane.normal).abs() < 1.0 - 1e-6) {
+                        return self.build_holes_to_limit(
+                            f,
+                            h,
+                            body,
+                            face_id,
+                            plane,
+                            drill_dir,
+                            flip,
+                            &points,
+                            HoleLimit::Face(tid),
                         );
                     }
                     let depth = (tinfo.centroid - plane.origin).dot(drill_dir);
@@ -1736,16 +1767,16 @@ impl Document {
                         return Built::failed(current, "the target surface is no longer in the body");
                     };
                     let Some(tnormal) = tinfo.normal else {
-                        return Built::failed(
-                            current,
-                            "Offset from surface on a non-parallel or curved face is coming soon.",
-                        );
+                        return Built::failed(current, "Offset from surface on a curved face is coming soon.");
                     };
                     if tnormal.dot(plane.normal).abs() < 1.0 - 1e-6 {
-                        return Built::failed(
-                            current,
-                            "Offset from surface on a non-parallel or curved face is coming soon.",
-                        );
+                        // A tilted plane: the hole ends on the face's plane moved the offset
+                        // along its normal, short of the face or, reversed, past it.
+                        let toward =
+                            if (plane.origin - tinfo.centroid).dot(tnormal) >= 0.0 { tnormal } else { -tnormal };
+                        let shift = if *reverse_offset { -*offset } else { *offset };
+                        let limit = HoleLimit::Plane { origin: tinfo.centroid + toward * shift, toward };
+                        return self.build_holes_to_limit(f, h, body, face_id, plane, drill_dir, flip, &points, limit);
                     }
                     let dist = (tinfo.centroid - plane.origin).dot(drill_dir);
                     let signed = if *reverse_offset { *offset } else { -*offset };
@@ -2088,6 +2119,159 @@ impl Document {
                     let _ = self.kernel.release(b);
                 }
                 Built::failed(Some(target), feature_error(err))
+            }
+        }
+    }
+
+    /// Drills each hole of `h` from its placement to `limit`: a curved or tilted face, or a
+    /// plane offset from one. Each hole's profile, a circle or a slot, is swept to the limit
+    /// and cut away, then a counterbore is cut to its depth from the start.
+    #[allow(clippy::too_many_arguments)]
+    fn build_holes_to_limit(
+        &self,
+        f: &Feature,
+        h: &HoleFeature,
+        target: BodyId,
+        face_id: FaceId,
+        plane: Plane,
+        drill_dir: Vec3,
+        flip: bool,
+        points: &[soliddraft_sketch::P2],
+        limit: HoleLimit,
+    ) -> Built {
+        let current = Some(target);
+        let head = h.effective_head();
+        if matches!(head, Some(HoleHead::Countersink { .. })) || !matches!(h.tip, HoleTip::Flat) {
+            return Built::failed(
+                current,
+                "Up to or offset from a curved or tilted surface with a countersink or drill point is coming soon.",
+            );
+        }
+        if let Some(thread) = &h.thread
+            && let Some(problem) = thread.problem(h.diameter, &HoleDepth::Through, head.as_ref())
+        {
+            return Built::failed(current, problem);
+        }
+        let slot = h
+            .wizard
+            .as_ref()
+            .filter(|w| w.hole_type.is_slot())
+            .map(|w| (w.slot_length.unwrap_or_else(|| w.size_row().default_slot_length_mm()), w.slot_angle_deg));
+        if let Some((length, _)) = slot
+            && !(length.is_finite() && length > 0.0)
+        {
+            return Built::failed(current, "slot length must be positive and finite");
+        }
+        let profile = |u: f64, v: f64, width: f64| match slot {
+            Some((length, angle)) => stadium_profile(plane, u, v, width, length, angle),
+            None => Profile::circle(plane, Point2::new(u, v), width / 2.0),
+        };
+        let topology = match self.view_of(target) {
+            Ok(t) => t,
+            Err(err) => return Built::failed(current, feature_error(err)),
+        };
+        let reach = through_reach(&topology.bbox, plane.origin, drill_dir);
+        // A plane limit must lie ahead of every placement's start, or part of a hole would
+        // end before it begins.
+        if let HoleLimit::Plane { origin, toward } = limit {
+            let rate = -drill_dir.dot(toward);
+            if rate <= 1e-9 {
+                return Built::failed(current, "The holes run along the offset surface and never reach it.");
+            }
+            // The profile's nearest point to the plane lies its radius from the centre,
+            // across the start plane in the direction the limit plane leans.
+            let radius = slot.map_or(h.diameter / 2.0, |(length, _)| (h.diameter + length) / 2.0);
+            let lean = (1.0 - rate * rate).max(0.0).sqrt();
+            let behind = points.iter().any(|p| {
+                let centre = plane.origin + plane.x_dir * p.u + plane.y_dir() * p.v;
+                (centre - origin).dot(toward) - radius * lean <= 1e-6
+            });
+            if behind {
+                return Built::failed(current, "The offset surface does not lie ahead of the hole's start face.");
+            }
+        }
+        let mut mine: Option<BodyId> = None;
+        let run = (|| -> KernelResult<BodyId> {
+            let k = &self.kernel;
+            let mut body = target;
+            let mut cut = |tool: BodyId, tag: &dyn Fn(&str) -> OpTag, body: &mut BodyId| -> KernelResult<()> {
+                let joined = k.boolean(&tag("cut"), BooleanOp::Subtract, *body, tool);
+                let _ = k.release(tool);
+                let next = joined?.body;
+                if let Some(prev) = mine.replace(next) {
+                    let _ = k.release(prev);
+                }
+                *body = next;
+                Ok(())
+            };
+            for (i, pt) in points.iter().enumerate() {
+                let tag = |step: &str| OpTag::new(format!("{}.h{i}.{step}", f.id));
+                let sheet = k.create_body_from_profile(&tag("profile"), &profile(pt.u, pt.v, h.diameter))?;
+                let tool = match limit {
+                    HoleLimit::Face(face) => k.extrude_to(
+                        &tag("sweep"),
+                        sheet.body,
+                        target,
+                        Some(drill_dir),
+                        &ExtrudeLimit::UpToFace { face },
+                    ),
+                    HoleLimit::Plane { origin, toward } => {
+                        let long = k.extrude(
+                            &tag("sweep"),
+                            sheet.body,
+                            &Extrude { distance: reach, direction: Some(drill_dir) },
+                        );
+                        long.and_then(|long| {
+                            let split =
+                                ShapeEdit::Split { point: origin.into(), normal: toward.into(), keep_above: true };
+                            let ended = k.edit_shape(&tag("end"), long.body, split);
+                            let _ = k.release(long.body);
+                            ended
+                        })
+                    }
+                };
+                let _ = k.release(sheet.body);
+                cut(tool?.body, &tag, &mut body)?;
+                if let Some(HoleHead::Counterbore { diameter, depth }) = head {
+                    let tag = |step: &str| OpTag::new(format!("{}.h{i}.cb.{step}", f.id));
+                    let bore = profile(pt.u, pt.v, diameter);
+                    let tool = if !flip {
+                        let support = FaceSupport { body: target, face: face_id, offset: 0.0 };
+                        k.extrude_on_face(&tag("sweep"), &bore, support, -depth)?
+                    } else {
+                        let sheet = k.create_body_from_profile(&tag("profile"), &bore)?;
+                        let swept = k.extrude(
+                            &tag("sweep"),
+                            sheet.body,
+                            &Extrude { distance: depth, direction: Some(drill_dir) },
+                        );
+                        let _ = k.release(sheet.body);
+                        swept?
+                    };
+                    cut(tool.body, &tag, &mut body)?;
+                }
+            }
+            Ok(body)
+        })();
+        match run {
+            Ok(body) => Built {
+                body_key: 0,
+                consumed_tool: None,
+                status: FeatureStatus::Ok,
+                output: Some(body),
+                owned: mine,
+                names: Vec::new(),
+                sketch: None,
+                plane: None,
+                version: 0,
+                work_used: None,
+                import_record: None,
+            },
+            Err(err) => {
+                if let Some(b) = mine {
+                    let _ = self.kernel.release(b);
+                }
+                Built::failed(current, feature_error(err))
             }
         }
     }

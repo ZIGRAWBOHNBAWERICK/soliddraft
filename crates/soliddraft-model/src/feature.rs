@@ -240,14 +240,39 @@ pub struct RevolveFeature {
     pub angle_deg: f64,
 }
 
-/// A polygon sketch swept along a saved chain of lines and arcs.
+/// A closed sketch swept along a saved path of lines, arcs, a spline or a helix.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SweepFeature {
-    /// The closed polygon sketch.
+    /// The closed sketch.
     pub sketch: FeatureId,
     /// The saved path, including its segment identity.
     pub path: soliddraft_kernel_api::Sweep,
+    /// A second path that turns the profile: at each point along the path the profile
+    /// keeps facing the guide at the same fraction of its length. `None` turns the
+    /// profile as the path's orientation says. Parts saved without one keep their bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<soliddraft_kernel_api::Sweep>,
+    /// A signed rotation about the path in degrees, spread evenly along it and added to
+    /// the profile's turn. Zero adds none and is not saved.
+    #[serde(default, skip_serializing_if = "no_twist")]
+    pub twist_deg: f64,
+}
+
+fn no_twist(degrees: &f64) -> bool {
+    *degrees == 0.0
+}
+
+impl SweepFeature {
+    /// A sweep along `path` with no guide and no twist.
+    pub fn along(sketch: FeatureId, path: soliddraft_kernel_api::Sweep) -> Self {
+        Self { sketch, path, guide: None, twist_deg: 0.0 }
+    }
+
+    /// Whether a guide or a twist turns the profile beyond the path's orientation.
+    pub fn turned(&self) -> bool {
+        self.guide.is_some() || self.twist_deg != 0.0
+    }
 }
 
 /// A persistent source for one loft profile.

@@ -184,8 +184,50 @@ pub(super) fn stored_path(tag: &str, stored: &Value) -> KernelResult<Value> {
     path_step(tag, &path)
 }
 
-/// The Catallax `sweep` step reading `{tag}_path`.
-pub(super) fn operation(tag: &str, profile: &Value, stored: &Value) -> KernelResult<Operation> {
+/// The tag whose `path` step holds the guide of the sweep tagged `tag`.
+pub(super) fn guide_tag(tag: &str) -> String {
+    format!("{tag}_guide")
+}
+
+/// Checks a guide and a twist before Catallax reads them. A turned sweep follows one
+/// line, arc or spline, and its guide is one such piece too. A helix already turns its
+/// profile about the helix axis.
+pub(super) fn check_turn(path: &Sweep, guide: Option<&Sweep>, twist_deg: f64) -> KernelResult<()> {
+    if !twist_deg.is_finite() {
+        return Err(invalid("Choose a finite twist angle"));
+    }
+    if guide.is_none() && twist_deg == 0.0 {
+        return Ok(());
+    }
+    if path.orientation == SweepOrientation::Screw {
+        return Err(gap("A guide or twist on a helix"));
+    }
+    if path.segments.len() != 1 {
+        return Err(gap("A guide or twist along a path of several segments"));
+    }
+    let Some(guide) = guide else { return Ok(()) };
+    match guide.segments.as_slice() {
+        [PathSegment::Helix { .. }] => return Err(gap("A helix guide")),
+        [_] => {}
+        _ => return Err(gap("A guide of several segments")),
+    }
+    // The guide's own turn has no meaning: check its pieces as a path that keeps direction.
+    path_step(&guide_tag("new"), &Sweep { orientation: SweepOrientation::Fixed, ..guide.clone() })?;
+    if guide.start == path.start {
+        return Err(invalid("Start the guide away from the path, beside the profile"));
+    }
+    Ok(())
+}
+
+/// The Catallax `sweep` step reading `{tag}_path`, and `{tag}_guide_path` when
+/// `guide` is set. `twist` is the saved twist in degrees, or null.
+pub(super) fn operation(
+    tag: &str,
+    profile: &Value,
+    stored: &Value,
+    guide: bool,
+    twist: &Value,
+) -> KernelResult<Operation> {
     let path: Sweep = serde_json::from_value(stored.clone())
         .map_err(|e| KernelError::InvalidInput(format!("stored sweep path: {e}")))?;
     let orientation = match path.orientation {
@@ -193,10 +235,16 @@ pub(super) fn operation(tag: &str, profile: &Value, stored: &Value) -> KernelRes
         SweepOrientation::FollowPath => "rotation_minimising",
         SweepOrientation::Screw => "screw",
     };
-    serde_json::from_value(json!({
+    let mut step = json!({
         "op":"sweep", "profile":profile, "path":format!("{tag}_path"), "orientation":orientation
-    }))
-    .map_err(|e| KernelError::InvalidInput(format!("stored sweep: {e}")))
+    });
+    if guide {
+        step["guide"] = json!(format!("{}_path", guide_tag(tag)));
+    }
+    if let Some(degrees) = twist.as_f64().filter(|degrees| *degrees != 0.0) {
+        step["twist"] = json!(native::number(degrees, "twist")?);
+    }
+    serde_json::from_value(step).map_err(|e| KernelError::InvalidInput(format!("stored sweep: {e}")))
 }
 
 /// What a person reads when a sweep does not build. `code` is Catallax's stable refusal.
@@ -238,7 +286,18 @@ pub(super) fn build_fitted(
 
 pub(super) fn refusal(code: &str) -> KernelError {
     match code {
-        "features.unsupported-path" => gap(UNFINISHED),
+        "features.unsupported-path"
+        | "sweep.spline-transport"
+        | "sweep.ellipse-profile"
+        | "features.bezier-profile"
+        | "shapes.rational-patch-unproven" => gap(UNFINISHED),
+        "sweep.screw-section" => invalid("Draw the profile in a plane through the helix axis, clear of the axis"),
+        "sweep.screw-turns-meet" => {
+            invalid("The turns of this helix would meet. Use a larger rise per turn or a smaller profile")
+        }
+        "sweep.motion-sample-tolerance" | "sweep.scale-sample-tolerance" => invalid(
+            "The profile turns too sharply along this path to follow it closely. Use a gentler guide or a smaller twist",
+        ),
         "sweep.spline-admissibility-unproven" => invalid(
             "This spline sweep was refused because the path may turn back or cross itself. Use a path that keeps moving away from the profile plane",
         ),
@@ -293,6 +352,54 @@ mod tests {
             Sweep { start: [0.1, 0.2, 0.0], segments: vec![line, arc], orientation: SweepOrientation::FollowPath };
         let step = path_step("t", &path).unwrap();
         assert_eq!(step["segments"][1]["to"], json!(["0.1", "0.7", "0.8"]));
+    }
+
+    #[test]
+    fn a_turned_sweep_names_its_guide_and_keeps_its_twist() {
+        let path = json!(Sweep::line([0.0; 3], [0.0, 0.0, 10.0], "travel"));
+        let turned =
+            serde_json::to_value(operation("t", &json!("t_profile"), &path, true, &json!(22.5)).unwrap()).unwrap();
+        assert_eq!(turned["guide"], "t_guide_path");
+        assert!(turned["twist"].to_string().contains("22.5"), "{turned}");
+        // A plain sweep writes neither, so its step stays the one saved before guides.
+        let plain =
+            serde_json::to_value(operation("t", &json!("t_profile"), &path, false, &Value::Null).unwrap()).unwrap();
+        assert!(plain.get("guide").is_none() && plain.get("twist").is_none(), "{plain}");
+        let zero =
+            serde_json::to_value(operation("t", &json!("t_profile"), &path, false, &json!(0.0)).unwrap()).unwrap();
+        assert_eq!(zero, plain);
+    }
+
+    #[test]
+    fn turns_the_kernel_cannot_follow_yet_are_coming_soon() {
+        let line = Sweep::line([0.0; 3], [0.0, 0.0, 10.0], "travel");
+        let beside = Sweep::line([5.0, 0.0, 0.0], [0.0, 5.0, 10.0], "guide");
+        assert!(check_turn(&line, None, 0.0).is_ok());
+        assert!(check_turn(&line, Some(&beside), 30.0).is_ok());
+        let mut chain = line.clone();
+        chain.segments.push(PathSegment::Line { id: "more".into(), to: [0.0, 0.0, 20.0], corner_axis: None });
+        let helix = Sweep {
+            start: [8.0, 0.0, 0.0],
+            segments: vec![PathSegment::Helix {
+                id: "turns".into(),
+                centre: [0.0; 3],
+                axis: [0.0, 0.0, 1.0],
+                angle: 720.0,
+                rise: 3.0,
+            }],
+            orientation: SweepOrientation::Screw,
+        };
+        let mut long_guide = beside.clone();
+        long_guide.segments.push(PathSegment::Line { id: "more".into(), to: [0.0, 5.0, 20.0], corner_axis: None });
+        for (path, guide, twist) in
+            [(&chain, None, 10.0), (&helix, None, 10.0), (&helix, Some(&beside), 0.0), (&line, Some(&long_guide), 0.0)]
+        {
+            let refused = check_turn(path, guide, twist).unwrap_err().to_string();
+            assert!(refused.ends_with("is coming soon."), "{refused}");
+        }
+        let on_path = Sweep::line([0.0; 3], [5.0, 0.0, 10.0], "guide");
+        assert!(check_turn(&line, Some(&on_path), 0.0).unwrap_err().to_string().contains("away from the path"));
+        assert!(check_turn(&line, None, f64::NAN).unwrap_err().to_string().contains("finite"));
     }
 
     #[test]

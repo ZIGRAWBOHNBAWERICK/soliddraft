@@ -140,6 +140,23 @@ impl Stored {
         json!({"format":"soliddraft-recipe/1", "name":"SolidDraft",
             "steps":self.steps.values().collect::<Vec<_>>(), "result":self.result})
     }
+
+    /// Whether Catallax's sweep evaluator builds this body's whole recipe at once: a
+    /// helix, a guide, a twist or a loft with rails is in it. Joins and cuts with such a
+    /// body then go into that one recipe, as Catallax's thread and spring part does.
+    fn swept(&self) -> bool {
+        self.steps.values().any(|step| match step["op"].as_str() {
+            Some("path_sweep") => {
+                !step["guide"].is_null()
+                    || step["twist"].as_f64().is_some_and(|twist| twist != 0.0)
+                    || step["path"]["segments"]
+                        .as_array()
+                        .is_some_and(|segments| segments.iter().any(|segment| segment["kind"] == "helix"))
+            }
+            Some("loft") => step["rails"].as_array().is_some_and(|rails| !rails.is_empty()),
+            _ => false,
+        })
+    }
 }
 
 struct Solid {
@@ -1120,6 +1137,8 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
     // steps during conversion, then restore their native definitions before building.
     let mut legacy = input.clone();
     let mut natives = Vec::new();
+    // Guide paths of turned sweeps, by sweep tag; each becomes a path step before its sweep.
+    let mut guides = Vec::new();
     let mut patterns = Vec::new();
     // An import has no counterpart there. A unit block stands in for it, built from a
     // stand-in profile that is dropped again once the import step is back.
@@ -1185,7 +1204,12 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
             let tag = step["id"].as_str().expect("stored sweep id").to_owned();
             let profile = step["profile"].clone();
             let path = step["path"].clone();
-            natives.push((tag.clone(), sweep::operation(&tag, &profile, &path)?, path));
+            let guide = step["guide"].clone();
+            let operation = sweep::operation(&tag, &profile, &path, !guide.is_null(), &step["twist"])?;
+            natives.push((tag.clone(), operation, path));
+            if !guide.is_null() {
+                guides.push((tag.clone(), guide));
+            }
             *step = json!({"id":tag,"op":"extrude","profile":profile,"distance":1.0});
             continue;
         }
@@ -1272,6 +1296,13 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
                 .map_err(|e| KernelError::InvalidInput(format!("stored sweep path: {e}")))?;
             converted.recipe.steps.insert(index, path);
         }
+    }
+    for (tag, guide) in guides {
+        let id = converted.steps[&tag].clone();
+        let index = converted.recipe.steps.iter().position(|s| s.id == id).expect("converted sweep step");
+        let guide = serde_json::from_value(sweep::stored_path(&sweep::guide_tag(&tag), &guide)?)
+            .map_err(|e| KernelError::InvalidInput(format!("stored sweep guide: {e}")))?;
+        converted.recipe.steps.insert(index, guide);
     }
     for source in sources.iter().filter(|s| s["op"] == "loft") {
         let profiles: Vec<String> = serde_json::from_value(source["profiles"].clone())
@@ -2090,23 +2121,35 @@ impl Kernel for CatallaxKernel {
     }
 
     fn sweep(&self, tag: &OpTag, profile: BodyId, params: &soliddraft_kernel_api::Sweep) -> KernelResult<OpResult> {
+        self.guided_sweep(tag, profile, params, None, 0.0)
+    }
+
+    fn guided_sweep(
+        &self,
+        tag: &OpTag,
+        profile: BodyId,
+        path: &soliddraft_kernel_api::Sweep,
+        guide: Option<&soliddraft_kernel_api::Sweep>,
+        twist_deg: f64,
+    ) -> KernelResult<OpResult> {
         self.observe("sweep", || {
-            sweep::path_step("checked", params)?;
+            sweep::path_step("checked", path)?;
+            sweep::check_turn(path, guide, twist_deg)?;
             let state = self.state()?;
             let p = state.get(profile)?;
             if p.solid.is_some() || p.approximate.is_some() {
                 return Err(KernelError::InvalidInput("Select a closed sketch to sweep".into()));
             }
             let result = p.result.clone();
-            self.operation(
-                state,
-                tag,
-                OpKind::Sweep,
-                &[profile],
-                json!({
-                    "op":"path_sweep", "profile":result, "path":params
-                }),
-            )
+            // A plain sweep keeps the step it always had, so its saved builds still match.
+            let mut step = json!({"op":"path_sweep", "profile":result, "path":path});
+            if let Some(guide) = guide {
+                step["guide"] = json!(guide);
+            }
+            if twist_deg != 0.0 {
+                step["twist"] = json!(twist_deg);
+            }
+            self.operation(state, tag, OpKind::Sweep, &[profile], step)
         })
         .map_err(|error| match error {
             KernelError::Unavailable(_) => sweep::refusal(""),
@@ -2132,12 +2175,17 @@ impl Kernel for CatallaxKernel {
     fn boolean(&self, tag: &OpTag, op: BooleanOp, target: BodyId, tool: BodyId) -> KernelResult<OpResult> {
         self.observe("boolean", || {
             let state = self.state()?;
-            if op == BooleanOp::Intersect
-                || !state.bodies.get(&target).and_then(|s| s.approximate.as_ref()).is_some_and(|a| a.numerical())
-            {
+            let numerical = |body: BodyId| {
+                state.bodies.get(&body).and_then(|s| s.approximate.as_ref()).is_some_and(|a| a.numerical())
+            };
+            if op == BooleanOp::Intersect || !numerical(target) {
                 state.feature_solid(target)?;
             }
-            state.feature_solid(tool)?;
+            // A numerical tool joins or cuts only where the sweep evaluator rebuilds the whole
+            // recipe, Boolean included; other numerical tools have no construction yet.
+            if op == BooleanOp::Intersect || !numerical(tool) || !state.get(tool)?.swept() {
+                state.feature_solid(tool)?;
+            }
             let step =
                 json!({"op":"boolean","kind":op,"target":state.get(target)?.result,"tool":state.get(tool)?.result});
             self.operation(state, tag, op.kind(), &[target, tool], step)

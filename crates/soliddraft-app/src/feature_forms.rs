@@ -87,6 +87,10 @@ pub enum Key {
     PathStart,
     Orientation,
     SweepPath,
+    /// A sweep's twist about its path, in degrees.
+    SweepTwist,
+    /// A sweep's guide path.
+    SweepGuide,
     LoftProfiles,
     LoftShape,
     LoftProfileList,
@@ -253,7 +257,9 @@ pub fn spec(
                 field(Profile, "Profile", "Profile", 175.0),
                 field(PathStart, "Path start", "Path", 210.0),
                 field(Orientation, "Profile", "Path", 200.0),
+                field(SweepTwist, "Twist", "Path", 140.0),
                 field(SweepPath, "", "Path", 280.0).sheet().count(s.path.segments.len()),
+                field(SweepGuide, "", "Guide", 280.0).sheet().count(usize::from(s.guide.is_some())),
             ],
         ),
         EditorParams::Loft(l) => (
@@ -1407,6 +1413,17 @@ pub(crate) fn render(
         }
         (EditorParams::Sweep(p), Key::SweepPath) => {
             crate::sweep_panel::page(ui, &mut p.path, context.sweep_radius, false, properties::coord)
+        }
+        (EditorParams::Sweep(p), Key::SweepTwist) => {
+            // A twist already saved stays editable, so it can be cleared after the path changes.
+            if crate::sweep_panel::turnable(&p.path) || p.twist_deg != 0.0 {
+                number(ui, "Twist", "°", egui::DragValue::new(&mut p.twist_deg).speed(1.0).range(-3600.0..=3600.0));
+            } else {
+                readout(ui, "Coming soon");
+            }
+        }
+        (EditorParams::Sweep(p), Key::SweepGuide) => {
+            crate::sweep_panel::guide(ui, &mut p.guide, &p.path, context.sweep_radius, properties::coord)
         }
         (EditorParams::Fillet(p), Key::FilletStyle) => {
             let before = p.style;

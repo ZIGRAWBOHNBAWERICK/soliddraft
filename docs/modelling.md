@@ -125,6 +125,33 @@ Profile sources, order, and shape are saved in the part and restored by undo and
 through square profiles of width 2, 4 and 2 mm at z = 0, 3 and 6 mm. It checks the
 `4596/70 mm³` volume, refused edits, fresh-process reopening and STEP export.
 
+## Sweep
+
+Sweep carries a closed sketch along a path: a chain of lines and arcs, one spline, or
+one helix. The path starts on the profile, and the profile keeps its placement. Round
+profiles sweep through chains of lines and arcs as polygons do. Ellipse and spline-edged
+profiles sweep along a line or along a spline that keeps direction. Through an arc, or
+turned by a twist or a guide, they show Coming soon.
+
+The Profile setting says how the profile turns. Keep direction moves it without
+turning it. Turn with the path turns it only as much as the path turns, with a turn
+axis to set where the path doubles back. A helix turns the profile about the helix
+axis as it rises, which a thread or a spring needs. Keep direction along an arc and
+Turn with the path along a spline show Coming soon.
+
+Along one line, arc or spline, the profile can also turn by a twist or follow a guide.
+Twist adds a rotation about the path, in degrees, spread evenly along it. A guide is a
+second path that the profile keeps facing at the same fraction of their lengths. Add
+guide starts it as a copy of the path beside the profile, so nothing turns until its
+points move. A twisted or guided sweep builds within the part's accuracy rather than
+exactly, like a helix. Along a path of several segments or a helix, Twist and Add guide
+show Coming soon.
+
+The `sweep` and `edit_sweep` commands take `twist_deg` and a `guide`, given as
+`{"start":[...],"end":[...]}` or `{"start":[...],"segments":[...]}` with one line, arc or
+spline. `edit_sweep` keeps the saved guide and twist unless they are given again, and
+`clear_guide` removes the guide. A part saved with neither keeps the bytes it had.
+
 ## Crates
 
 | Crate | What it holds |

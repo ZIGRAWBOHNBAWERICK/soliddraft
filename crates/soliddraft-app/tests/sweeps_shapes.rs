@@ -260,3 +260,216 @@ fn spline_sheet_extensions_and_signed_offsets() {
         doc.undo().unwrap();
     }
 }
+
+/// A guide or a twist turns the profile along one line, arc or spline. Both save and reopen,
+/// edit like any other sweep input, and leave a plain sweep exact.
+#[test]
+fn guided_and_twisted_sweeps_build_edit_and_reopen() {
+    let mut doc = blank();
+    rectangle(&mut doc, 4.0, 2.0, [0.0, 0.0, 0.0]);
+    apply(&mut doc, "sweep", json!({"sketch":"Sketch1","start":[0,0,0],"end":[0,0,20]}));
+    assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
+    let plain = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    assert!((plain - 160.0).abs() < 1e-6, "{plain}");
+    let sweep = |doc: &Document| match &doc.features[1].kind {
+        soliddraft_app::document::FeatureKind::Sweep(s) => s.clone(),
+        other => panic!("not a sweep: {other:?}"),
+    };
+
+    // A quarter twist keeps the section's area at every height, so the volume holds.
+    apply(&mut doc, "edit_sweep", json!({"feature":"Sweep1","start":[0,0,0],"end":[0,0,20],"twist_deg":90}));
+    assert!(matches!(checked(&doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }));
+    assert_eq!(sweep(&doc).twist_deg, 90.0);
+    let twisted = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    assert!((twisted - plain).abs() < 0.5, "{twisted}");
+    let names: Vec<String> = doc.faces.iter().map(|face| face.label.clone()).collect();
+    assert!(
+        names.iter().any(|name| name.contains("Start")) && names.iter().any(|name| name.contains("End")),
+        "{names:?}"
+    );
+
+    // A guide that leans a quarter turn round the path turns the profile with it.
+    apply(
+        &mut doc,
+        "edit_sweep",
+        json!({"feature":"Sweep1","start":[0,0,0],"end":[0,0,20],"twist_deg":0,
+            "guide":{"start":[6,0,0],"end":[0,6,20]}}),
+    );
+    assert!(matches!(checked(&doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }));
+    let guided = sweep(&doc);
+    assert_eq!((guided.twist_deg, guided.guide.as_ref().map(|g| g.segments.len())), (0.0, Some(1)));
+    let topology = doc.kernel().topology(doc.display_body().unwrap()).unwrap();
+    let top = topology.faces.iter().filter(|face| face.centroid.z > 19.99).count();
+    assert!(top >= 1, "the end cap is at the top");
+
+    // Saved and reopened, the guide and the twist come back and the part rebuilds the same.
+    apply(&mut doc, "edit_sweep", json!({"feature":"Sweep1","start":[0,0,0],"end":[0,0,20],"twist_deg":-45}));
+    let before = sweep(&doc);
+    let bytes = doc.model().to_bytes().unwrap();
+    let reopened = soliddraft_model::Document::from_bytes(&bytes, soliddraft_app::startup::kernel()).unwrap();
+    let Some(soliddraft_model::FeatureKind::Sweep(saved)) = reopened.features().get(1).map(|f| f.kind.clone()) else {
+        panic!("the reopened part has its sweep");
+    };
+    assert_eq!(saved, before);
+    assert_eq!(reopened.geometry_hash(), doc.model().geometry_hash());
+
+    // Clearing both gives back the exact sweep.
+    apply(
+        &mut doc,
+        "edit_sweep",
+        json!({"feature":"Sweep1","start":[0,0,0],"end":[0,0,20],"twist_deg":0,"clear_guide":true}),
+    );
+    assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
+    assert_eq!(sweep(&doc), soliddraft_model::SweepFeature::along(sweep(&doc).sketch, sweep(&doc).path));
+    let again = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    assert!((again - plain).abs() < 1e-9);
+}
+
+/// What a guide or twist cannot follow yet is coming soon, and the part stays as it was.
+#[test]
+fn turned_sweeps_that_cannot_build_yet_leave_the_part() {
+    let mut doc = blank();
+    rectangle(&mut doc, 4.0, 2.0, [0.0, 0.0, 0.0]);
+    apply(&mut doc, "sweep", json!({"sketch":"Sketch1","start":[0,0,0],"end":[0,0,20]}));
+    for input in [
+        // Two pieces of path.
+        json!({"feature":"Sweep1","start":[0,0,0],"twist_deg":30,
+            "segments":[{"kind":"line","to":[0,0,10]},{"kind":"line","to":[0,0,20]}]}),
+        // A guide of two pieces.
+        json!({"feature":"Sweep1","start":[0,0,0],"end":[0,0,20],
+            "guide":{"start":[6,0,0],"segments":[{"kind":"line","to":[6,0,10]},{"kind":"line","to":[6,0,20]}]}}),
+    ] {
+        refused(&mut doc, "edit_sweep", input, "coming soon");
+    }
+    refused(
+        &mut doc,
+        "edit_sweep",
+        json!({"feature":"Sweep1","start":[0,0,0],"end":[0,0,20],"guide":{"start":[0,0,0],"end":[0,6,20]}}),
+        "Start the guide away from the path",
+    );
+    let mut screw = blank();
+    apply(&mut screw, "sketch", json!({"plane":"front","shapes":[{"shape":"circle","center":[8,0,0],"diameter":1}]}));
+    apply(
+        &mut screw,
+        "sweep",
+        json!({"sketch":"Sketch1","start":[8,0,0],
+            "segments":[{"kind":"helix","centre":[0,0,0],"axis":[0,0,1],"angle":720,"rise":3}]}),
+    );
+    refused(
+        &mut screw,
+        "edit_sweep",
+        json!({"feature":"Sweep1","start":[8,0,0],"twist_deg":10,
+            "segments":[{"kind":"helix","centre":[0,0,0],"axis":[0,0,1],"angle":720,"rise":3}]}),
+        "coming soon",
+    );
+}
+
+/// Catallax's P8 thread and spring through the app. The thread, a 1.2 mm round section
+/// centred on an R8 boss's wall, sweeps eight turns at a pitch of 1.5 mm and joins the boss.
+/// The spring, a 2 mm round section on a radius of 17 mm, sweeps five turns rising 15 mm,
+/// and its rise is then edited to 17.5 mm, as in Catallax's P8 checkpoint edit.
+#[test]
+fn p8_thread_joins_its_boss_and_the_spring_edits_its_rise() {
+    let screw = |sketch: &str, centre: [f64; 3], radius: f64, turns: f64, rise: f64| {
+        json!({"sketch":sketch,"start":[centre[0] + radius, 0, centre[2]],
+            "segments":[{"kind":"helix","id":"turns","centre":centre,"axis":[0,0,1],"angle":turns * 360.0,"rise":rise}]})
+    };
+    let mut doc = blank();
+    apply(
+        &mut doc,
+        "sketch",
+        json!({"plane":"top","offset":4,"shapes":[{"shape":"circle","center":[0,0,4],"diameter":16}]}),
+    );
+    extrude(&mut doc, 20.0);
+    let boss = doc.kernel().topology(doc.display_body().unwrap()).unwrap().faces.len();
+    apply(&mut doc, "sketch", json!({"plane":"front","shapes":[{"shape":"circle","center":[8,0,7],"diameter":1.2}]}));
+    apply(&mut doc, "sweep", screw("Sketch2", [0.0, 0.0, 7.0], 8.0, 8.0, 12.0));
+    assert!(matches!(checked(&doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }));
+    assert_eq!(doc.model().live_bodies().len(), 1, "the thread joins the boss");
+    let threaded = doc.kernel().topology(doc.display_body().unwrap()).unwrap();
+    assert!(threaded.faces.len() > boss + 100, "the thread adds its wall patches: {}", threaded.faces.len());
+    // The thread's outer crest stands 0.6 mm proud of the boss wall.
+    assert!((threaded.bbox.max.x - 8.6).abs() < 0.05, "{:?}", threaded.bbox);
+    let faces_of = |name: &str| {
+        let id = doc.features.iter().find(|feature| feature.name == name).expect("the feature is in the tree").id;
+        doc.faces.iter().filter(|face| face.feature == id).count()
+    };
+    assert!(faces_of("Sweep1") > 100, "the thread's wall patches name the sweep: {}", faces_of("Sweep1"));
+    assert!(faces_of("Boss-Extrude1") >= 3, "the boss keeps its faces: {}", faces_of("Boss-Extrude1"));
+    let bytes = doc.model().to_bytes().unwrap();
+    let reopened = soliddraft_model::Document::from_bytes(&bytes, soliddraft_app::startup::kernel()).unwrap();
+    assert_eq!(reopened.geometry_hash(), doc.model().geometry_hash());
+
+    let mut doc = blank();
+    apply(&mut doc, "sketch", json!({"plane":"front","shapes":[{"shape":"circle","center":[17,0,2.5],"diameter":2}]}));
+    apply(&mut doc, "sweep", screw("Sketch1", [0.0, 0.0, 2.5], 17.0, 5.0, 15.0));
+    let top = |doc: &Document| doc.kernel().topology(doc.display_body().unwrap()).unwrap().bbox.max.z;
+    assert!((top(&doc) - 18.5).abs() < 0.05, "{}", top(&doc));
+    let mut edited = screw("Sketch1", [0.0, 0.0, 2.5], 17.0, 5.0, 17.5);
+    edited.as_object_mut().unwrap().remove("sketch");
+    edited["feature"] = json!("Sweep1");
+    apply(&mut doc, "edit_sweep", edited);
+    assert!(matches!(checked(&doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }));
+    assert!((top(&doc) - 21.0).abs() < 0.05, "{}", top(&doc));
+}
+
+/// Curved and spline profiles along 3D curves: a round profile twisted along a spline
+/// path and one kept facing a guide along an arc build within the part's tolerance and
+/// keep their start where the sketch lies. A spline-edged profile sweeps exactly along a
+/// line; turned, it is coming soon.
+#[test]
+fn curved_and_spline_profiles_turn_along_spline_and_arc_paths() {
+    let mut doc = blank();
+    apply(&mut doc, "sketch", json!({"plane":"top","shapes":[{"shape":"circle","center":[0,0,0],"diameter":2}]}));
+    apply(
+        &mut doc,
+        "sweep",
+        json!({"sketch":"Sketch1","start":[0,0,0],"twist_deg":45,"segments":[{"kind":"spline","degree":3,
+            "control_points":[[0,0,0],[2,0,10],[2,2,20],[0,2,30]],"weights":[1,1,1,1],"knots":[0,0,0,0,1,1,1,1]}]}),
+    );
+    assert!(matches!(checked(&doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }));
+    let topology = doc.kernel().topology(doc.display_body().unwrap()).unwrap();
+    assert!(topology.bbox.min.z.abs() < 0.05 && (topology.bbox.max.z - 30.0).abs() < 1.1, "{:?}", topology.bbox);
+
+    // A round profile on the front plane, kept facing a guide that runs 4 mm above the path
+    // round the same quarter arc.
+    let mut doc = blank();
+    apply(&mut doc, "sketch", json!({"plane":"front","shapes":[{"shape":"circle","center":[0,0,1],"diameter":2}]}));
+    apply(
+        &mut doc,
+        "sweep",
+        json!({"sketch":"Sketch1","start":[0,0,0],
+            "segments":[{"kind":"arc","centre":[0,0,20],"axis":[1,0,0],"turn":"quarter"}],
+            "guide":{"start":[0,0,4],"segments":[{"kind":"arc","centre":[0,0,20],"axis":[1,0,0],"turn":"quarter"}]}}),
+    );
+    assert!(matches!(checked(&doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }));
+    let topology = doc.kernel().topology(doc.display_body().unwrap()).unwrap();
+    // The profile's points lie 18 to 20 mm from the arc's axis, so the quarter turn ends
+    // with them at most 20 mm along Y and up to Z 20.
+    assert!(
+        (topology.bbox.max.y - 20.0).abs() < 0.05 && (topology.bbox.max.z - 20.0).abs() < 0.05,
+        "{:?}",
+        topology.bbox
+    );
+
+    // A profile with a spline edge sweeps exactly along a line.
+    let mut doc = blank();
+    apply(
+        &mut doc,
+        "sketch_geometry",
+        json!({"plane":"front","operations":[
+            {"tool":"add","kind":{"type":"spline","mode":"control","points":[
+                {"u":-1,"v":0},{"u":-1,"v":1.5},{"u":1,"v":1.5},{"u":1,"v":0}]},"construction":false},
+            {"tool":"add","kind":{"type":"line","a":{"u":1,"v":0},"b":{"u":-1,"v":0}},"construction":false}
+        ]}),
+    );
+    apply(&mut doc, "sweep", json!({"sketch":"Sketch1","start":[0,0,0],"end":[0,20,0]}));
+    assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
+    // Turned, its spline wall is coming soon.
+    refused(
+        &mut doc,
+        "edit_sweep",
+        json!({"feature":"Sweep1","start":[0,0,0],"end":[0,20,0],"twist_deg":30}),
+        "coming soon",
+    );
+}

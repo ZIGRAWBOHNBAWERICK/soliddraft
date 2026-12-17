@@ -69,10 +69,10 @@ impl SolidDraftApp {
                     let end = soliddraft_kernel_api::Vec3::from(start) + normal * 10.0;
                     self.open_editor(
                         None,
-                        EditorParams::Sweep(soliddraft_model::SweepFeature {
-                            sketch: soliddraft_model::FeatureId(id as u32),
-                            path: soliddraft_kernel_api::Sweep::line(start, end.into(), "travel"),
-                        }),
+                        EditorParams::Sweep(soliddraft_model::SweepFeature::along(
+                            soliddraft_model::FeatureId(id as u32),
+                            soliddraft_kernel_api::Sweep::line(start, end.into(), "travel"),
+                        )),
                     );
                 }
             }

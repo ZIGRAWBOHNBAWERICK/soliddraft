@@ -631,3 +631,70 @@ fn pinned_sweep_hides_during_sketch_and_returns_in_edit_suite() {
         });
     }
 }
+
+/// The sweep page twists the profile and adds a guide beside the path, both on the same
+/// form as the path. The guide starts as a copy of the path beside the profile; leaning
+/// its end a quarter turn round the path turns the profile with it.
+#[test]
+fn sweep_page_twists_the_profile_and_follows_a_guide() {
+    use egui_kittest::kittest::Queryable;
+    use soliddraft_kernel_api::BodyAccuracy;
+    let case = ribbon::case("sweep-guide-twist");
+    let mut doc = profile();
+    doc.selection = Some(Selection::Feature(doc.features[0].id));
+    let mut app = ribbon::app(doc);
+    app.run_steps(4);
+    ribbon::run_command(&mut app, "sweep");
+    ribbon::type_field(&mut app, "Twist value", "90");
+    ribbon::open_options(&mut app);
+    assert!(app.query_by_label("Add guide · Coming soon").is_none(), "a one-line path takes a guide");
+    app.get_by_label("Add guide").scroll_to_me();
+    app.run_steps(24);
+    app.get_by_label("Add guide").click();
+    app.run_steps(6);
+    // The profile sits on Z 11 round X 9, Y -2; the guide starts 5 mm along X from it.
+    for (label, value) in [("guide end X value", "9"), ("guide end Y value", "3")] {
+        app.get_by_label(label).scroll_to_me();
+        app.run_steps(24);
+        app.get_by_label(label).click();
+        app.run_steps(2);
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        app.get_by_label(label).type_text(value);
+        app.run_steps(3);
+        app.key_press(egui::Key::Enter);
+        app.run_steps(4);
+    }
+    let Some(soliddraft_app::state::EditorParams::Sweep(page)) =
+        app.state().state.editor.as_ref().map(|e| e.params.clone())
+    else {
+        panic!("the sweep page is open")
+    };
+    assert_eq!(page.twist_deg, 90.0);
+    let guide = page.guide.clone().expect("the page holds the guide");
+    assert_eq!((guide.start, guide.end()), ([14.0, -2.0, 11.0], [9.0, 3.0, 21.0]));
+    case.frame(&mut app, "guide-and-twist");
+    app.get_by_label("OK").click();
+    app.run_steps(6);
+    ribbon::until(&mut app, "the turned sweep", |app| {
+        app.state().state.editor.is_none() && app.state().state.doc.display_body().is_some()
+    });
+    let doc = &app.state().state.doc;
+    let FeatureKind::Sweep(saved) = &doc.features[1].kind else { panic!("the sweep is saved") };
+    assert_eq!(*saved, page);
+    let id = doc.features[1].id;
+    assert!(doc.features.iter().all(|f| matches!(f.status, soliddraft_app::document::FeatureStatus::Ok)));
+    let body = doc.display_body().unwrap();
+    assert!(matches!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Approximate { .. }));
+    case.frame(&mut app, "turned-sweep");
+
+    // Removing the guide and the twist gives back the straight 4 x 2 x 10 block.
+    let plain = FeatureKind::Sweep(soliddraft_model::SweepFeature::along(page.sketch, page.path));
+    app.state_mut().state.doc.apply(soliddraft_app::document::Command::EditFeature { id, kind: plain }).unwrap();
+    app.run_steps(4);
+    ribbon::until(&mut app, "the plain sweep", |app| {
+        app.state().state.doc.display_body().is_some_and(|body| {
+            app.state().state.doc.kernel().body_accuracy(body).is_ok_and(|a| a == BodyAccuracy::Exact)
+        })
+    });
+    check(&app.state().state.doc, 80.0);
+}

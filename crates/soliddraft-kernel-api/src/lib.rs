@@ -1284,6 +1284,24 @@ pub trait Kernel: Send + Sync {
         Err(KernelError::Unsupported("Sweep is coming soon.".into()))
     }
 
+    /// Sweeps a closed profile along `path` while a `guide` path turns it, or
+    /// `twist_deg` adds a signed rotation about the path spread evenly along it.
+    /// Without either it is [`Kernel::sweep`].
+    fn guided_sweep(
+        &self,
+        tag: &OpTag,
+        profile: BodyId,
+        path: &Sweep,
+        guide: Option<&Sweep>,
+        twist_deg: f64,
+    ) -> KernelResult<OpResult> {
+        if guide.is_none() && twist_deg == 0.0 {
+            self.sweep(tag, profile, path)
+        } else {
+            Err(KernelError::Unsupported("Coming soon".into()))
+        }
+    }
+
     /// Combines two solids. Both inputs stay as they are.
     fn boolean(&self, tag: &OpTag, op: BooleanOp, target: BodyId, tool: BodyId) -> KernelResult<OpResult>;
 

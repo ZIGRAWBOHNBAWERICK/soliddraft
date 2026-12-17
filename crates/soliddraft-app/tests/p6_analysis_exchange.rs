@@ -252,6 +252,26 @@ fn interference_case(dir: &Path) {
         assert!(!pair.a_label.is_empty() && !pair.b_label.is_empty() && !pair.why.is_empty(), "{pair:?}");
     }
     assert_eq!(undecided.count(), report.touching_or_undecided);
+    // Every line the panel shows for a pair is plain: no codes, kernel names or proof words.
+    for pair in &report.results {
+        let shown = std::iter::once(pair.why.as_str()).chain(pair.exact_refused.iter().map(|r| r.message.as_str()));
+        for text in shown {
+            eprintln!("{:?} {} and {}: {text}", pair.outcome, pair.a_label, pair.b_label);
+            let lower = text.to_lowercase();
+            for word in ["catallax", "kernel", " tier", "stage", "certif", "proved", "proven", "verified"] {
+                assert!(!lower.contains(word), "{} and {}: {text}", pair.a_label, pair.b_label);
+            }
+            assert!(
+                !text.split_whitespace().any(|w| {
+                    let w = w.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+                    w.contains('.')
+                        && w.contains('-')
+                        && w.chars().all(|c| c.is_ascii_lowercase() || c == '.' || c == '-')
+                }),
+                "a code reaches the panel: {text}"
+            );
+        }
+    }
 }
 
 fn iges_cases(dir: &Path) {

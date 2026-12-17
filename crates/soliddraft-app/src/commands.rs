@@ -1994,7 +1994,19 @@ fn registry() -> Vec<CommandSpec> {
                 tools::hole_params,
             )
             .undo(Undo::Step),
-        cmd("slot", "Slot", Icon::Cad("slot"), "Cut a slot").on(Solid, "Remove", Large),
+        cmd("slot", "Slot", Icon::Cad("slot"), "Cut a slot, a recess or a channel along a straight run")
+            .on(Solid, "Remove", Large)
+            .run(|_| AppAction::Body(crate::app::BodyAction::StartSlot))
+            .when(|s| has_body(s) && field_open(s))
+            .lit(|s| editing(s, |p| matches!(p, EditorParams::Slot(_))))
+            .hint(|s| after_field(s).or_else(|| (!has_body(s)).then(|| "Slot needs a body".into())))
+            .agents(
+                Agents::Verb,
+                "Start and end are the centres of the run's ends on the plane. A mounting slot has round ends; \
+                 recesses and channels have square ends, and a shaped floor needs square ends and a depth.",
+                tools::slot_params,
+            )
+            .undo(Undo::Step),
         // Finish.
         cmd("fillet", "Fillet", Icon::Cad("fillet"), "Round edges with a circular fillet of one radius")
             .on(Solid, "Modify", Large)

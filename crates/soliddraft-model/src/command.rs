@@ -753,7 +753,7 @@ impl Document {
                 Err(CommandError::Invalid("the end radius must be positive and finite".into()))
             }
             FeatureKind::Fillet(b) if matches!(b.fillet_style,
-                soliddraft_kernel_api::FilletStyle::CurvatureContinuousSetback { setback }
+                soliddraft_kernel_api::FilletStyle::CurvatureContinuousSetback { setback, .. }
                     if !setback.is_finite() || setback <= 0.0
             ) => {
                 Err(CommandError::Invalid("the setback must be positive and finite".into()))
@@ -778,12 +778,27 @@ impl Document {
                 Err(CommandError::Invalid("slot length must be positive and finite".into()))
             }
             FeatureKind::Pattern(p) => match p.layout {
-                PatternSpec::Linear { count, .. } | PatternSpec::Circular { count, .. } if count < 2 => {
+                PatternSpec::Linear { count, second: Some(row), .. }
+                    if count < 1 || row.count < 1 || count.saturating_mul(row.count) < 2 =>
+                {
+                    Err(CommandError::Invalid(format!(
+                        "a pattern needs at least 2 copies, got {}",
+                        count.saturating_mul(row.count)
+                    )))
+                }
+                PatternSpec::Linear { count, second: None, .. } | PatternSpec::Circular { count, .. } if count < 2 => {
                     Err(CommandError::Invalid(format!("a pattern needs at least 2 copies, got {count}")))
                 }
                 PatternSpec::Linear { spacing, .. } if !(spacing.is_finite() && spacing > 0.0) => {
                     Err(CommandError::Invalid(format!("pattern spacing must be positive, got {spacing}")))
                 }
+                PatternSpec::Linear { second: Some(row), .. } if !(row.spacing.is_finite() && row.spacing > 0.0) => {
+                    Err(CommandError::Invalid(format!("the spacing between rows must be positive, got {}", row.spacing)))
+                }
+                PatternSpec::Linear { count, second, .. } if count > 1000 || second.is_some_and(|r| r.count > 1000) => {
+                    Err(CommandError::Invalid("a pattern takes at most 1000 copies along each direction".into()))
+                }
+                _ if p.skips([0, 0]) => Err(CommandError::Invalid("the original cannot be left out of its pattern".into())),
                 _ => Ok(()),
             },
             FeatureKind::Offset(o) if !o.distance.is_finite() || o.distance == 0.0 => {

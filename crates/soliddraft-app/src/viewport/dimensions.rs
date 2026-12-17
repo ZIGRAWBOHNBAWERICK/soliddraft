@@ -339,6 +339,7 @@ fn values(kind: &FeatureKind) -> Vec<(AnnotationValue, String)> {
         | FeatureKind::Extrude(_)
         | FeatureKind::Cut(_)
         | FeatureKind::Mirror(_)
+        | FeatureKind::Slot(_)
         | FeatureKind::Lattice(_)
         | FeatureKind::Gyroid(_)
         | FeatureKind::Scan(_)

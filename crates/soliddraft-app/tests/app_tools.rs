@@ -288,6 +288,12 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     s.call("edit_mirror", json!({ "feature": "Mirror1", "keep_original": false }));
     s.call("undo", json!({}));
     s.call("undo", json!({}));
+    s.call(
+        "slot",
+        json!({ "plane": "Boss-Extrude1 · End cap", "start": [40, 60], "end": [70, 60], "width": 6,
+                "kind": "recess", "depth": 2 }),
+    );
+    s.call("undo", json!({}));
     s.call("edit_extrude", json!({ "feature": "Boss-Extrude4", "depth": 6, "flip": false }));
     s.call("edit_cut", json!({ "feature": "Cut-Extrude2", "through_all": true, "depth": 1, "flip": false }));
     s.call("suppress", json!({ "feature": "Boss-Extrude4", "suppressed": true }));

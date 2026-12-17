@@ -696,6 +696,7 @@ fn hole_roles_checked_nominals_and_independent_depths_survive_native_reopen() {
                 thread: None,
                 sketch: None,
                 wizard: None,
+                stages: Vec::new(),
             }),
         );
         assert!(d.status(feature).unwrap().is_ok(), "{id}: {:?}", d.status(feature));

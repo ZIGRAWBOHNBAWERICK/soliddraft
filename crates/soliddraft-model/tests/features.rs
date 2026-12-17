@@ -113,6 +113,7 @@ fn holes_build_edit_and_keep_later_references() {
             thread: None,
             sketch: None,
             wizard: None,
+            stages: Vec::new(),
         }),
     );
     all_ok(&d);
@@ -140,7 +141,8 @@ fn patterns_and_mirrors_build_edit_and_keep_later_references() {
         &mut d,
         FeatureKind::Pattern(PatternFeature {
             source: None,
-            layout: PatternSpec::Linear { direction: Vec3::X, spacing: 20.0, count: 3 },
+            layout: PatternSpec::Linear { direction: Vec3::X, spacing: 20.0, count: 3, second: None },
+            skipped: Vec::new(),
         }),
     );
     all_ok(&d);
@@ -159,7 +161,7 @@ fn patterns_and_mirrors_build_edit_and_keep_later_references() {
     let boss = boss_on(&mut d, last);
     all_ok(&d);
     let FeatureKind::Pattern(mut p) = kind(&d, pattern) else { panic!() };
-    p.layout = PatternSpec::Linear { direction: Vec3::X, spacing: 25.0, count: 3 };
+    p.layout = PatternSpec::Linear { direction: Vec3::X, spacing: 25.0, count: 3, second: None };
     edit(&mut d, pattern, FeatureKind::Pattern(p));
     all_ok(&d);
     assert_eq!(d.status(boss), Some(&FeatureStatus::Ok));

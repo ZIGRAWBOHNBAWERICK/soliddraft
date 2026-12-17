@@ -30,6 +30,18 @@ pub enum Key {
     EndRadius,
     ReverseFillet,
     FilletSetback,
+    SetbackFit,
+    SecondRow,
+    SlotKind,
+    SlotStart,
+    SlotEnd,
+    SlotDepth,
+    SlotRadius,
+    SlotFlip,
+    Count2,
+    Spacing2,
+    Direction2,
+    SkipCells,
     Distance,
     TwoDistances,
     Distance2,
@@ -299,6 +311,7 @@ pub fn spec(
                 }
                 soliddraft_kernel_api::FilletStyle::CurvatureContinuousSetback { .. } => {
                     fields.push(field(FilletSetback, "Setback", "Size", 160.0));
+                    fields.push(field(SetbackFit, "Short edges", "Size", 190.0));
                 }
                 _ => {}
             }
@@ -363,8 +376,15 @@ pub fn spec(
                 field(Count, "Copies", "Layout", 135.0),
             ];
             let icon = match &p.layout {
-                PatternSpec::Linear { .. } => {
+                PatternSpec::Linear { second, .. } => {
                     fields.push(field(Spacing, "Spacing", "Layout", 150.0));
+                    fields.push(field(SecondRow, "", "Layout", 170.0));
+                    if second.is_some() {
+                        fields.push(field(Count2, "Rows", "Layout", 135.0));
+                        fields.push(field(Spacing2, "Row spacing", "Layout", 170.0));
+                        fields.push(field(Direction2, "Row direction", "Direction", 180.0).sheet());
+                    }
+                    fields.push(field(SkipCells, "Copies", "Leave out", 220.0).sheet());
                     Icon::LinearPattern
                 }
                 PatternSpec::Circular { .. } => {
@@ -386,6 +406,23 @@ pub fn spec(
             Icon::Mirror,
             vec![field(PlaneSource, "Plane", "Plane", 220.0), field(KeepOriginal, "", "Plane", 150.0)],
         ),
+        EditorParams::Slot(s) => {
+            let mut fields = vec![
+                field(PlaneSource, "Plane", "Plane", 220.0),
+                field(SlotKind, "Kind", "Shape", 170.0),
+                field(Width, "Width", "Shape", 150.0),
+            ];
+            if matches!(s.section, soliddraft_model::slot::SlotSection::RoundedU { .. }) {
+                fields.push(field(SlotRadius, "Floor round", "Shape", 150.0));
+            }
+            fields.extend([
+                field(SlotDepth, "Depth", "Shape", 190.0),
+                field(SlotStart, "Start", "Run", 220.0).sheet(),
+                field(SlotEnd, "End", "Run", 220.0).sheet(),
+                field(SlotFlip, "", "Plane", 150.0),
+            ]);
+            ("slot", Icon::Slot, fields)
+        }
         EditorParams::DirectFace(d) => {
             let mut fields = vec![field(DirectFace, "", "Picks", 220.0)];
             if matches!(d.edit, soliddraft_model::DirectFaceOperation::Replace { .. }) {
@@ -922,6 +959,43 @@ fn direct_face_pick(ui: &mut egui::Ui, face: &mut Option<soliddraft_model::FaceR
     }
 }
 
+/// The copies of a linear pattern or grid, one switch each, rows from the top. A copy
+/// switched off is left out; the original always stays.
+fn pattern_cells(ui: &mut egui::Ui, p: &mut soliddraft_model::PatternFeature) {
+    let PatternSpec::Linear { count, second, .. } = p.layout else { return };
+    let rows = second.map_or(1, |row| row.count);
+    if count.saturating_mul(rows) > 400 {
+        readout(ui, format!("{} left out", p.skipped.len()));
+        return;
+    }
+    egui::Grid::new("pattern_cells").spacing([2.0, 2.0]).show(ui, |ui| {
+        for j in (0..rows).rev() {
+            for i in 0..count {
+                let cell = [i, j];
+                let mut kept = !p.skips(cell);
+                let name =
+                    format!("Copy {}", soliddraft_kernel_api::copy_label(i + soliddraft_kernel_api::GRID_STRIDE * j));
+                let response = ui
+                    .add_enabled(cell != [0, 0], egui::Checkbox::without_text(&mut kept))
+                    .on_hover_text(&name)
+                    .on_disabled_hover_text("The original stays");
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::WidgetType::Checkbox, cell != [0, 0], kept, &name)
+                });
+                if response.changed() {
+                    if kept {
+                        p.skipped.retain(|c| *c != cell);
+                    } else {
+                        p.skipped.push(cell);
+                        p.skipped.sort();
+                    }
+                }
+            }
+            ui.end_row();
+        }
+    });
+}
+
 fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, name: &str, value: &mut T, choices: &[(T, &str)]) {
     let text = choices.iter().find(|(v, _)| v == value).map_or("Custom", |(_, s)| *s);
     egui::ComboBox::from_id_salt(name)
@@ -1440,7 +1514,7 @@ pub(crate) fn render(
             };
             let setback = match before {
                 FilletStyle::CurvatureContinuousSetback { .. } => before,
-                _ => FilletStyle::CurvatureContinuousSetback { setback: p.radius * 1.5 },
+                _ => FilletStyle::CurvatureContinuousSetback { setback: p.radius * 1.5, fit: Default::default() },
             };
             choice(
                 ui,
@@ -1461,7 +1535,9 @@ pub(crate) fn render(
         (EditorParams::Fillet(p), Key::EndRadius | Key::FilletSetback) => {
             let second_size = match (&mut p.style, key) {
                 (FilletStyle::Variable { end_radius, .. }, Key::EndRadius) => Some(("End radius", end_radius)),
-                (FilletStyle::CurvatureContinuousSetback { setback }, Key::FilletSetback) => Some(("Setback", setback)),
+                (FilletStyle::CurvatureContinuousSetback { setback, .. }, Key::FilletSetback) => {
+                    Some(("Setback", setback))
+                }
                 _ => None,
             };
             if let Some((label, size)) = second_size {
@@ -1473,6 +1549,21 @@ pub(crate) fn render(
                     &mut editor.feedback.second_size,
                     rect,
                     egui::Id::new(("feature_size", editor.target, key)),
+                );
+            }
+        }
+        (EditorParams::Fillet(p), Key::SetbackFit) => {
+            if let FilletStyle::CurvatureContinuousSetback { fit, .. } = &mut p.style {
+                use soliddraft_kernel_api::SetbackFit;
+                choice(
+                    ui,
+                    "Setback fit",
+                    fit,
+                    &[
+                        (SetbackFit::Keep, "Keep the setback"),
+                        (SetbackFit::Reduce, "Shorten every setback"),
+                        (SetbackFit::Taper, "Shorten where needed"),
+                    ],
                 );
             }
         }
@@ -1735,6 +1826,34 @@ pub(crate) fn render(
                 mm(ui, "Spacing", spacing);
             }
         }
+        (EditorParams::Pattern(p), Key::SecondRow) => {
+            if let PatternSpec::Linear { direction, spacing, second, .. } = &mut p.layout {
+                let mut grid = second.is_some();
+                if ui.checkbox(&mut grid, "Second direction").changed() {
+                    use soliddraft_kernel_api::Vec3;
+                    // Rows run along the first axis square to the copies' direction.
+                    let across = if direction.cross(Vec3::Y).length() > 1e-9 { Vec3::Y } else { Vec3::X };
+                    *second =
+                        grid.then_some(soliddraft_model::PatternRow { direction: across, spacing: *spacing, count: 2 });
+                }
+            }
+        }
+        (EditorParams::Pattern(p), Key::Count2) => {
+            if let PatternSpec::Linear { second: Some(row), .. } = &mut p.layout {
+                number(ui, "Rows", "", egui::DragValue::new(&mut row.count).speed(1.0).range(1..=1000));
+            }
+        }
+        (EditorParams::Pattern(p), Key::Spacing2) => {
+            if let PatternSpec::Linear { second: Some(row), .. } = &mut p.layout {
+                mm(ui, "Row spacing", &mut row.spacing);
+            }
+        }
+        (EditorParams::Pattern(p), Key::Direction2) => {
+            if let PatternSpec::Linear { second: Some(row), .. } = &mut p.layout {
+                axis(ui, "pattern_row_dir", &mut row.direction);
+            }
+        }
+        (EditorParams::Pattern(p), Key::SkipCells) => pattern_cells(ui, p),
         (EditorParams::Pattern(p), Key::Angle) => {
             if let PatternSpec::Circular { angle, .. } = &mut p.layout {
                 number(
@@ -1782,12 +1901,98 @@ pub(crate) fn render(
         (EditorParams::Mirror(p), Key::KeepOriginal) => {
             ui.checkbox(&mut p.keep_original, "Keep original");
         }
+        (EditorParams::Slot(s), Key::PlaneSource) => {
+            properties::plane_combo(ui, "slot_plane", &mut s.plane, &context.planes)
+        }
+        (EditorParams::Slot(s), Key::SlotKind) => {
+            use soliddraft_model::slot::{SlotEnds, SlotSection};
+            // The kinds a slot comes in: a mounting slot, a recess, and two channels.
+            let mut kind = match (s.section, s.ends) {
+                (SlotSection::Flat, SlotEnds::Round) => 0,
+                (SlotSection::Flat, SlotEnds::Square) => 1,
+                (SlotSection::RoundedU { .. }, _) => 2,
+                (SlotSection::HalfRound, _) => 3,
+            };
+            let was = kind;
+            choice(
+                ui,
+                "slot_kind",
+                &mut kind,
+                &[(0, "Mounting slot"), (1, "Recess"), (2, "Rounded U"), (3, "Half round")],
+            );
+            if kind != was {
+                let depth = match s.depth {
+                    soliddraft_kernel_api::HoleDepth::Blind { depth } => depth,
+                    soliddraft_kernel_api::HoleDepth::Through => s.width,
+                };
+                (s.section, s.ends) = match kind {
+                    0 => (SlotSection::Flat, SlotEnds::Round),
+                    1 => (SlotSection::Flat, SlotEnds::Square),
+                    2 => (SlotSection::RoundedU { radius: (s.width / 4.0).min(depth / 2.0) }, SlotEnds::Square),
+                    _ => (SlotSection::HalfRound, SlotEnds::Square),
+                };
+                // A shaped floor needs a depth, at least half the width for a half round.
+                if kind >= 2 {
+                    let least = if kind == 3 { s.width / 2.0 } else { 0.0 };
+                    s.depth = soliddraft_kernel_api::HoleDepth::Blind { depth: depth.max(least) };
+                }
+            }
+        }
+        (EditorParams::Slot(s), Key::Width) => {
+            mm(ui, "Width", &mut s.width);
+        }
+        (EditorParams::Slot(s), Key::SlotRadius) => {
+            if let soliddraft_model::slot::SlotSection::RoundedU { radius } = &mut s.section {
+                mm(ui, "Floor round", radius);
+            }
+        }
+        (EditorParams::Slot(s), Key::SlotDepth) => {
+            use soliddraft_kernel_api::HoleDepth;
+            let shaped = !matches!(s.section, soliddraft_model::slot::SlotSection::Flat);
+            ui.horizontal(|ui| {
+                let mut through = matches!(s.depth, HoleDepth::Through);
+                if !shaped && ui.checkbox(&mut through, "Through").changed() {
+                    s.depth = if through { HoleDepth::Through } else { HoleDepth::Blind { depth: s.width } };
+                }
+                if let HoleDepth::Blind { depth } = &mut s.depth {
+                    mm(ui, "Depth", depth);
+                }
+            });
+        }
+        (EditorParams::Slot(s), Key::SlotStart) => {
+            ui.horizontal(|ui| {
+                properties::coord(ui, "slot start X", "X", &mut s.start.u);
+                properties::coord(ui, "slot start Y", "Y", &mut s.start.v);
+            });
+        }
+        (EditorParams::Slot(s), Key::SlotEnd) => {
+            ui.horizontal(|ui| {
+                properties::coord(ui, "slot end X", "X", &mut s.end.u);
+                properties::coord(ui, "slot end Y", "Y", &mut s.end.v);
+            });
+        }
+        (EditorParams::Slot(s), Key::SlotFlip) => {
+            ui.checkbox(&mut s.flip, "Cut the other way");
+        }
         (EditorParams::DirectFace(p), Key::DirectFace) => {
             direct_face_pick(ui, &mut p.face, "Click the face to edit");
         }
         (EditorParams::DirectFace(p), Key::DirectFaceSupport) => {
-            if let soliddraft_model::DirectFaceOperation::Replace { support } = &mut p.edit {
-                direct_face_pick(ui, support, "Click the replacement face");
+            if let soliddraft_model::DirectFaceOperation::Replace { support, plane } = &mut p.edit {
+                if let Some(chosen) = plane {
+                    let label = crate::document::plane_ref_label(chosen);
+                    let clear = ui
+                        .horizontal(|ui| {
+                            ui.label(label);
+                            ui.small_button("Clear").clicked()
+                        })
+                        .inner;
+                    if clear {
+                        *plane = None;
+                    }
+                } else {
+                    direct_face_pick(ui, support, "Click the replacement face or a plane");
+                }
             }
         }
         (EditorParams::DirectFace(p), Key::DirectFaceValues) => {

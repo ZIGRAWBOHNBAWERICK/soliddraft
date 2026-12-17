@@ -224,6 +224,7 @@ fn multi_value_document(hole: bool) -> (Document, FeatureId, usize) {
             thread: None,
             sketch: None,
             wizard: None,
+            stages: Vec::new(),
         })
     } else {
         FeatureKind::Pattern(soliddraft_model::PatternFeature {
@@ -232,7 +233,9 @@ fn multi_value_document(hole: bool) -> (Document, FeatureId, usize) {
                 direction: soliddraft_kernel_api::Vec3::X,
                 spacing: 80.0,
                 count: 3,
+                second: None,
             },
+            skipped: Vec::new(),
         })
     };
     let feature = doc.apply(Command::AddFeature(kind)).unwrap().unwrap();

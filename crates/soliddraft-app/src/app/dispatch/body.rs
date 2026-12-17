@@ -5,6 +5,7 @@ use crate::document::{
     ChamferParams, DraftParams, FeatureId, FeatureKind, FeatureStatus, FilletParams, Reference, Selection,
 };
 use crate::state::{EditorParams, NoteKind};
+use soliddraft_model::sketch::P2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BodyAction {
@@ -12,6 +13,7 @@ pub enum BodyAction {
     StartChamfer,
     StartPattern { circular: bool },
     StartMirror,
+    StartSlot,
     StartReferencePlane,
     StartDraft,
     DeleteFace,
@@ -64,6 +66,7 @@ impl SolidDraftApp {
                         direction: soliddraft_kernel_api::Vec3::X,
                         spacing: 20.0,
                         count: 3,
+                        second: None,
                     }
                 };
                 self.open_editor(
@@ -79,6 +82,7 @@ impl SolidDraftApp {
                                 .map(|_| soliddraft_model::FeatureId(id as u32)),
                             _ => None,
                         }),
+                        skipped: Vec::new(),
                     }),
                 );
             }
@@ -129,6 +133,33 @@ impl SolidDraftApp {
                 self.open_editor(
                     None,
                     EditorParams::Mirror(soliddraft_model::MirrorFeature { plane, keep_original: true }),
+                );
+                self.state.doc.selection = None;
+            }
+            BodyAction::StartSlot => {
+                // On a picked planar face, a 20 mm mounting slot across its middle; else on
+                // the Top plane at the origin.
+                let picked = self.state.doc.selection.and_then(|s| match s {
+                    Selection::Face(f) => {
+                        let face = self.state.doc.face_ref(f)?;
+                        let plane = self.state.doc.face_plane(f)?;
+                        let body = self.state.doc.display_body()?;
+                        let centre = self.state.doc.kernel().topology(body).ok()?.face(f)?.centroid - plane.origin;
+                        Some((face, P2::new(centre.dot(plane.x_dir), centre.dot(plane.y_dir()))))
+                    }
+                    _ => None,
+                });
+                let (plane, middle) = match picked {
+                    Some((face, middle)) => (soliddraft_model::PlaneRef::Face { face }, middle),
+                    None => (
+                        soliddraft_model::PlaneRef::Datum { datum: soliddraft_model::DatumPlane::Top, offset: 0.0 },
+                        P2::ZERO,
+                    ),
+                };
+                let (start, end) = (middle - P2::new(10.0, 0.0), middle + P2::new(10.0, 0.0));
+                self.open_editor(
+                    None,
+                    EditorParams::Slot(soliddraft_model::slot::SlotFeature::mounting(plane, start, end, 6.0)),
                 );
                 self.state.doc.selection = None;
             }
@@ -202,7 +233,7 @@ impl SolidDraftApp {
                     BodyAction::DeleteFace => DirectFaceOperation::Delete,
                     BodyAction::MoveFace => DirectFaceOperation::Move { translation: Default::default(), turn: None },
                     BodyAction::OffsetFace => DirectFaceOperation::Offset { distance: 1.0 },
-                    BodyAction::ReplaceFace => DirectFaceOperation::Replace { support: None },
+                    BodyAction::ReplaceFace => DirectFaceOperation::Replace { support: None, plane: None },
                     _ => unreachable!(),
                 };
                 self.open_editor(None, EditorParams::DirectFace(DirectFaceFeature { face, edit }));

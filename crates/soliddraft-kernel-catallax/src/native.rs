@@ -5,6 +5,8 @@
 //! the input body, never by numeric handles, so the operation means the same thing on
 //! every rebuild of the stored chain.
 
+use std::collections::BTreeMap;
+
 use catallax_numbers::{Integer, Rational};
 use catallax_recipe::{
     Axis, EdgeRef, ElementId, FaceRef, HoleDepth, HoleHead, HolePlacement, HoleTip, Number, Origin, OriginPattern,
@@ -288,9 +290,22 @@ impl FaceFrame {
 
 /// A hole's centre and direction. One authored on a face is built from the local point and
 /// the face's exact frame, so literal inputs stay exact and the centre lies on the plane.
-fn hole_axis(drilled: &Drilled<'_>, body: BodyId, p: &crate::HolePlacement) -> KernelResult<(Point3, Vector3)> {
+/// A stage of a stepped hole starts its depth below that point, on the same exact axis.
+fn hole_axis(
+    drilled: &Drilled<'_>,
+    others: &BTreeMap<BodyId, Drilled<'_>>,
+    body: BodyId,
+    p: &crate::HolePlacement,
+) -> KernelResult<(Point3, Vector3)> {
     let frame = match p.on_face {
-        Some(on) => drilled.frame(body, on.face)?.map(|frame| (on, frame)),
+        Some(on) => {
+            let of = on.of.unwrap_or(body);
+            let source = if of == body { Some(drilled) } else { others.get(&of) };
+            match source {
+                Some(source) => source.frame(of, on.face)?.map(|frame| (on, frame)),
+                None => None,
+            }
+        }
         None => None,
     };
     let Some((on, frame)) = frame else {
@@ -299,6 +314,7 @@ fn hole_axis(drilled: &Drilled<'_>, body: BodyId, p: &crate::HolePlacement) -> K
     let numbers = |v: Exact| v.map(Number::new);
     let centre = frame.point(number(on.u, "hole position")?.value(), number(on.v, "hole position")?.value());
     let into = times(&frame.normal, &Rational::from_i64(-1));
+    let centre = plus(&centre, &times(&into, number(on.depth, "hole stage depth")?.value()));
     Ok((Point3(numbers(centre)), Vector3(numbers(into))))
 }
 
@@ -324,6 +340,7 @@ impl Drilled<'_> {
 pub(super) fn hole(
     target: catallax_recipe::StepId,
     drilled: Drilled<'_>,
+    others: &BTreeMap<BodyId, Drilled<'_>>,
     body: BodyId,
     params: &Hole,
 ) -> KernelResult<catallax_recipe::Operation> {
@@ -332,7 +349,7 @@ pub(super) fn hole(
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            let (point, direction) = hole_axis(&drilled, body, p)?;
+            let (point, direction) = hole_axis(&drilled, others, body, p)?;
             Ok(HolePlacement { id: ElementId::new(format!("h{i}")).expect("placement id"), point, direction })
         })
         .collect::<KernelResult<Vec<_>>>()?;
@@ -374,6 +391,8 @@ pub(super) fn pattern_layout(layout: &PatternLayout) -> KernelResult<catallax_re
         PatternLayout::Linear { step, count } => {
             catallax_recipe::PatternLayout::Linear { vector: vector(step, "pattern step")?, count }
         }
+        // A whole body or a numerical body's tool has no grid copy of its own yet.
+        PatternLayout::Grid { .. } => return Err(crate::gap("A pattern in two directions of this body")),
         PatternLayout::Circular { axis_origin, axis_direction, count, angle_deg } => {
             catallax_recipe::PatternLayout::Circular {
                 axis: Axis {

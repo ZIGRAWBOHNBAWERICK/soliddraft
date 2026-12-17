@@ -85,6 +85,8 @@ pub enum FeatureKind {
     Chamfer(BlendFeature),
     /// Drills holes into a planar face of the part.
     Hole(HoleFeature),
+    /// Cuts a slot or a straight-section recess along a straight run.
+    Slot(crate::slot::SlotFeature),
     /// Repeats a feature or copies the body along a line or around an axis.
     Pattern(PatternFeature),
     /// Reflects the part's body in a plane.
@@ -125,6 +127,7 @@ impl FeatureKind {
             FeatureKind::Fillet(_) => "Fillet",
             FeatureKind::Chamfer(_) => "Chamfer",
             FeatureKind::Hole(_) => "Hole",
+            FeatureKind::Slot(_) => "Slot",
             FeatureKind::Pattern(p) => match p.layout {
                 PatternSpec::Linear { .. } => "LPattern",
                 PatternSpec::Circular { .. } => "CirPattern",
@@ -206,10 +209,13 @@ pub enum DirectFaceOperation {
         /// Signed displacement in millimetres.
         distance: f64,
     },
-    /// Rebuild against the surface of a second face on the body.
+    /// Rebuild against the surface of a second face on the body, or against a plane.
     Replace {
         /// The replacement face, by persistent name.
         support: Option<FaceRef>,
+        /// A reference plane to rebuild the face on. When set, it replaces `support`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plane: Option<PlaneRef>,
     },
 }
 
@@ -708,6 +714,10 @@ pub struct HoleFeature {
     /// end condition, options, and callout tolerances).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wizard: Option<crate::hole_wizard::HoleWizardSpec>,
+    /// Steps and cones cut from either end: near ones outside the head, far ones from
+    /// the mouth of a through hole, each end's from its mouth inward.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<crate::hole_stack::HoleStage>,
 }
 
 impl HoleFeature {
@@ -741,7 +751,8 @@ impl HoleFeature {
     }
 
     /// The effective entry head, accounting for Hole Wizard head clearance and
-    /// near-side countersink options.
+    /// near-side countersink options. Clearance above a countersink is a bore of its own:
+    /// see [`HoleFeature::stack`].
     pub fn effective_head(&self) -> Option<HoleHead> {
         let Some(wizard) = &self.wizard else {
             return self.head;
@@ -771,7 +782,7 @@ impl HoleFeature {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PatternSpec {
-    /// Copies along a direction.
+    /// Copies along a direction, and along a second one for a grid.
     Linear {
         /// The direction, of any length.
         direction: Vec3,
@@ -779,6 +790,9 @@ pub enum PatternSpec {
         spacing: f64,
         /// Number of copies, including the original.
         count: u32,
+        /// The grid's rows: each copies the first row along a second direction.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        second: Option<PatternRow>,
     },
     /// Copies around an axis.
     Circular {
@@ -793,6 +807,17 @@ pub enum PatternSpec {
     },
 }
 
+/// The second direction of a grid pattern.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PatternRow {
+    /// The direction, of any length.
+    pub direction: Vec3,
+    /// Distance between neighbouring rows, in millimetres.
+    pub spacing: f64,
+    /// Number of rows, including the original's.
+    pub count: u32,
+}
+
 /// A repeated feature operation, or copies of the whole body.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PatternFeature {
@@ -801,6 +826,17 @@ pub struct PatternFeature {
     /// The local feature to repeat. Missing in older parts, which pattern the whole body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<FeatureId>,
+    /// Copies left out, by their place (i, j): `i` along the first direction and `j` along
+    /// the second, both from 0 at the original. A linear pattern's copies are (i, 0).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<[u32; 2]>,
+}
+
+impl PatternFeature {
+    /// Whether the copy at this place is left out.
+    pub fn skips(&self, cell: [u32; 2]) -> bool {
+        self.skipped.contains(&cell)
+    }
 }
 
 /// A plane a feature reads: a reference plane or a planar face of the part.

@@ -96,7 +96,7 @@ pub(crate) fn reads(kind: &FeatureKind) -> Vec<Read> {
     match kind {
         FeatureKind::Combine { tool, .. } => out.push(Read::Body(*tool)),
         FeatureKind::Shape(soliddraft_kernel_api::ShapeEdit::Imprint { tool }) => out.push(Read::Body(*tool)),
-        FeatureKind::Shape(_) => {}
+        FeatureKind::Shape(edit) => out.extend(edit.faces().iter().map(|f| Read::Name(f.feature))),
         FeatureKind::Sketch(SketchFeature { plane, .. }) => match plane {
             SketchPlane::Feature { feature, .. } => {
                 out.push(Read::Plane { feature: *feature, slot: Some(ReferenceSlot::SketchPlane) });

@@ -388,3 +388,203 @@ fn spline_sheet_extensions_and_signed_offsets() {
         doc.undo().unwrap();
     }
 }
+
+fn saved_and_reopened(doc: &mut Document, name: &str) -> Document {
+    let path = std::env::temp_dir().join(format!("{name}-{}.dwprt", std::process::id()));
+    assert!(!invoke(doc, "save", json!({"path":path})).is_error);
+    let mut reopened = blank();
+    assert!(!invoke(&mut reopened, "open", json!({"path":path})).is_error);
+    std::fs::remove_file(path).unwrap();
+    reopened
+}
+
+fn face_count(doc: &Document) -> usize {
+    doc.kernel().topology(doc.display_body().unwrap()).unwrap().faces.len()
+}
+
+/// The full label of the face of `feature` whose label is `label`, or the first one
+/// that is not a cap when `label` is empty.
+fn face_label(doc: &Document, feature: &str, label: &str) -> String {
+    let id = doc.features.iter().find(|f| f.name == feature).unwrap().id;
+    let face = doc
+        .faces
+        .iter()
+        .find(|f| f.feature == id && if label.is_empty() { !f.label.contains("cap") } else { f.label == label })
+        .unwrap_or_else(|| panic!("{feature} has no face {label:?}"));
+    format!("{feature} · {}", face.label)
+}
+
+/// ROADMAP 6.10: Catallax's agreed surface tool examples (P19) through the commands.
+/// A1: an open line across a 20 by 20 by 10 block's top divides it where it lies, keeps
+/// the volume and follows an edit; a cut that stops inside the face is refused. A line
+/// projected along -z divides every face its sheet meets, or only the faces picked.
+#[test]
+fn a_path_imprints_where_it_lies_and_projects_onto_chosen_faces() {
+    let block = || {
+        let mut doc = blank();
+        rectangle(&mut doc, 20.0, 20.0, [10.0, 10.0, 0.0]);
+        extrude(&mut doc, 10.0);
+        doc
+    };
+    let mut doc = block();
+    apply(&mut doc, "imprint", json!({"path":{"start":[5,0,10],"end":[5,20,10]}}));
+    assert_eq!(face_count(&doc), 7, "the top in two");
+    assert!((volume(&doc) - 4000.0).abs() < 1e-6);
+    let imprint = doc.features.last().unwrap().name.clone();
+    apply(&mut doc, "imprint", json!({"feature":imprint,"path":{"start":[12,0,10],"end":[5,20,10]}}));
+    assert_eq!(face_count(&doc), 7);
+    assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
+    refused(
+        &mut doc,
+        "imprint",
+        json!({"path":{"start":[5,5,10],"end":[15,5,10]}}),
+        "The imprint must close or reach the edge of the face",
+    );
+
+    let mut doc = block();
+    let line = json!({"start":[-5,5,20],"end":[25,5,20]});
+    apply(&mut doc, "imprint", json!({"path":line,"direction":[0,0,-1]}));
+    assert_eq!(face_count(&doc), 10, "the top, the bottom and both ends in two");
+
+    let mut doc = block();
+    let top = face_label(&doc, "Boss-Extrude1", "End cap");
+    refused(&mut doc, "imprint", json!({"path":line,"faces":[top]}), "direction");
+    apply(&mut doc, "imprint", json!({"path":line,"direction":[0,0,-1],"faces":[top]}));
+    assert_eq!(face_count(&doc), 7, "only the top in two");
+    // An edit that leaves the faces out keeps the ones picked.
+    let imprint = doc.features.last().unwrap().name.clone();
+    let moved = json!({"start":[-5,12,20],"end":[25,8,20]});
+    apply(&mut doc, "imprint", json!({"feature":imprint,"path":moved,"direction":[0,0,-1]}));
+    assert_eq!(face_count(&doc), 7);
+    assert!((volume(&doc) - 4000.0).abs() < 1e-6);
+    assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
+    let read = invoke(&mut doc, "feature", json!({"name":imprint}));
+    let read: Value = serde_json::from_str(&read.content).unwrap();
+    assert_eq!(read["type"], "imprint", "{read}");
+    assert_eq!(read["picked_faces"], json!([top]), "{read}");
+    let reopened = saved_and_reopened(&mut doc, "path-imprint");
+    assert_eq!(reopened.features.last().unwrap().kind, doc.features.last().unwrap().kind);
+    assert_eq!(face_count(&reopened), 7);
+
+    // B1: a line projected across a round bar cuts its wall where the sheet meets it, on
+    // both sides, and leaves the caps the sheet also crosses.
+    let mut doc = blank();
+    apply(&mut doc, "sketch", json!({"plane":"top","shapes":[{"shape":"circle","center":[0,0,0],"diameter":20}]}));
+    extrude(&mut doc, 40.0);
+    let wall = face_label(&doc, "Boss-Extrude1", "");
+    apply(
+        &mut doc,
+        "imprint",
+        json!({"path":{"start":[-3,20,-5],"end":[-3,20,45]},"direction":[0,-1,0],"faces":[wall]}),
+    );
+    assert_eq!(face_count(&doc), 4, "the wall in two");
+    assert!((volume(&doc) - 4000.0 * std::f64::consts::PI).abs() < 1e-6);
+}
+
+/// ROADMAP 6.10, Catallax's C1: a block split by the sheet a half arc sweeps along z.
+/// Above, the side the sheet's normal faces, is the part inside the circle; the two
+/// sides sum to the block, and moving the arc follows the edit.
+#[test]
+fn a_block_splits_by_the_sheet_a_path_sweeps() {
+    // Catallax's C1 paths: half arcs about (10, centre_y, 5), clockwise seen from above.
+    let arc = |centre_y: f64, radius: f64| {
+        json!({"start":[10.0 - radius,centre_y,5],"segments":[
+            {"kind":"arc","centre":[10,centre_y,5],"axis":[0,0,-1],"turn":"half"}]})
+    };
+    // The block's part inside a circle that reaches y = 10 from below, times 10 mm.
+    let inside = |centre_y: f64, radius: f64| {
+        let half = 10.0_f64;
+        10.0 * (half * (radius * radius - half * half).sqrt()
+            + radius * radius * (half / radius).asin()
+            + 2.0 * half * centre_y)
+    };
+    let mut sides = Vec::new();
+    for keep_above in [true, false] {
+        let mut doc = blank();
+        rectangle(&mut doc, 20.0, 20.0, [10.0, 10.0, 0.0]);
+        extrude(&mut doc, 10.0);
+        apply(&mut doc, "split", json!({"path":arc(-5.0, 15.0),"direction":[0,0,1],"keep_above":keep_above}));
+        assert_eq!(face_count(&doc), 6);
+        assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
+        sides.push(volume(&doc));
+        if !keep_above {
+            let split = doc.features.last().unwrap().name.clone();
+            apply(
+                &mut doc,
+                "split",
+                json!({"feature":split,"path":arc(-15.0, 25.0),"direction":[0,0,1],"keep_above":false}),
+            );
+            assert!((volume(&doc) - (4000.0 - inside(-15.0, 25.0))).abs() < 1e-6);
+            let reopened = saved_and_reopened(&mut doc, "sheet-split");
+            assert_eq!(reopened.features.last().unwrap().kind, doc.features.last().unwrap().kind);
+            assert!((volume(&reopened) - volume(&doc)).abs() < 1e-9);
+        }
+    }
+    assert!((sides[0] - inside(-5.0, 15.0)).abs() < 1e-6, "{} != {}", sides[0], inside(-5.0, 15.0));
+    assert!((sides[0] + sides[1] - 4000.0).abs() < 1e-6);
+    // A sheet that ends inside the body does not cut through and is refused.
+    let mut doc = blank();
+    rectangle(&mut doc, 20.0, 20.0, [10.0, 10.0, 0.0]);
+    extrude(&mut doc, 10.0);
+    refused(
+        &mut doc,
+        "split",
+        json!({"path":{"start":[-5,10,5],"end":[10,10,5]},"direction":[0,0,1],"keep_above":true}),
+        "cuts all the way through",
+    );
+}
+
+#[test]
+fn split_and_imprint_switch_to_a_path_in_the_property_panel() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soliddraft_app::state::{AppState, EditorParams, FeatureEditor};
+
+    let mut doc = blank();
+    rectangle(&mut doc, 20.0, 20.0, [0.0; 3]);
+    extrude(&mut doc, 10.0);
+    let mut state = AppState::new(doc);
+    let edit = ShapeEdit::Split { point: [0.0, 0.0, 3.0], normal: [0.0, 0.0, 1.0], keep_above: true };
+    state.editor = Some(FeatureEditor::new(None, EditorParams::Shape(edit), None));
+    let mut install_fonts = true;
+    let mut panel = Harness::builder().with_size(egui::vec2(450.0, 900.0)).build_ui_state(
+        move |ui, state| {
+            if install_fonts {
+                install_fonts = false;
+                soliddraft_app::theme::install(ui.ctx(), soliddraft_app::theme::Mode::Light);
+            } else {
+                soliddraft_app::feature_panel::show(ui, state);
+            }
+        },
+        state,
+    );
+    panel.run_steps(3);
+    panel.get_by_label("Cut with a path").click();
+    panel.run_steps(3);
+    assert!(matches!(
+        panel.state().editor.as_ref().unwrap().params,
+        EditorParams::Shape(ShapeEdit::SplitBySheet { keep_above: true, direction: [0.0, 0.0, 1.0], .. })
+    ));
+    panel.get_by_label("Keep below").click();
+    panel.run_steps(3);
+    panel.get_by_label("Cut with a plane").click();
+    panel.run_steps(3);
+    assert!(matches!(
+        panel.state().editor.as_ref().unwrap().params,
+        EditorParams::Shape(ShapeEdit::Split { keep_above: false, .. })
+    ));
+    panel.state_mut().editor.as_mut().unwrap().params =
+        EditorParams::Shape(ShapeEdit::Imprint { tool: panel.state().doc.active_body });
+    panel.run_steps(3);
+    panel.get_by_label("Imprint a path").click();
+    panel.run_steps(3);
+    assert!(matches!(
+        panel.state().editor.as_ref().unwrap().params,
+        EditorParams::Shape(ShapeEdit::ImprintPath { direction: Some(_), .. })
+    ));
+    panel.get_by_label("Project along a direction").click();
+    panel.run_steps(3);
+    assert!(matches!(
+        panel.state().editor.as_ref().unwrap().params,
+        EditorParams::Shape(ShapeEdit::ImprintPath { direction: None, .. })
+    ));
+}

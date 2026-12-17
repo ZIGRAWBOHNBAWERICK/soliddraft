@@ -338,14 +338,28 @@ impl Document {
         let mut result = None;
         let mut evaluate = || {
             result = Some(match &f.kind {
-                FeatureKind::Shape(edit) => match (current, edit.resolve(|key| reads.tool.filter(|_| key != f.body))) {
-                    (None, _) => Built::failed(current, "Select a body to edit"),
-                    (_, None) => Built::failed(current, "Choose a different body to imprint"),
-                    (Some(body), Some(edit)) => {
-                        let tag = OpTag::new(format!("{}.{}", f.id, edit.kind().name()));
-                        let result = self.kernel.edit_shape(&tag, body, edit);
-                        self.finish(result, current, |_| Vec::new())
-                    }
+                FeatureKind::Shape(edit) => match current {
+                    None => Built::failed(current, "Select a body to edit"),
+                    Some(body) => match edit.clone().try_map_faces(|face| self.resolve_face(&face, body)) {
+                        Err(lost) => {
+                            let repairs = lost
+                                .into_iter()
+                                .map(|(i, repair)| RepairNeeded {
+                                    slot: ReferenceSlot::Face { index: i as u32 },
+                                    ..repair
+                                })
+                                .collect();
+                            Built::pass(FeatureStatus::RepairNeeded(repairs), current)
+                        }
+                        Ok(edit) => match edit.resolve(|key| reads.tool.filter(|_| key != f.body)) {
+                            None => Built::failed(current, "Choose a different body to imprint"),
+                            Some(edit) => {
+                                let tag = OpTag::new(format!("{}.{}", f.id, edit.kind().name()));
+                                let result = self.kernel.edit_shape(&tag, body, edit);
+                                self.finish(result, current, |_| Vec::new())
+                            }
+                        },
+                    },
                 },
                 FeatureKind::Combine { operation, tool } => match (current, reads.tool) {
                     _ if f.body == *tool => Built::failed(current, "Choose two different bodies to combine."),

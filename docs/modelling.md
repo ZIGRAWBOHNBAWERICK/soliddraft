@@ -311,6 +311,29 @@ to true with an empty `open_faces` opens every face; naming faces as well is ref
 openings. Missing faces, invalid thickness, wrong feature kinds and malformed arguments
 are refused without changing the part.
 
+
+### Split and Imprint
+
+Split keeps one side of the body. It cuts at a plane, or at the sheet a path sweeps both
+ways along a direction. The path is lines, arcs or a spline in model millimetres, edited
+in the property panel like a sweep's path. Keep above keeps the side the sheet faces: the
+path's direction turned toward the sweep direction. The sheet must cut all the way
+through: a path that ends inside the body, or one that leaves a piece on both sides of the
+sheet, is refused and the part stays as it was.
+
+Imprint divides faces and keeps the volume. It cuts where a second body meets the faces,
+or along a path. A path with no direction divides the faces its curves lie on, and each
+cut must close or run from edge to edge of its face. With a direction, the path is
+projected both ways along it. Click faces in the viewport to divide only those; with none
+picked, every face the projection meets is divided. A picked face that a later edit
+removes asks for repair like other face references.
+
+Scripts and MCP use `split` and `imprint`. `split` takes `point` and `normal` for a
+plane, or `path` and `direction` for a sheet, and `keep_above`. `imprint` takes a
+`tool_body`, or a `path` with an optional `direction` and `faces`, an array of
+persistent face labels. A `path` is a `start` with an `end`, or a `start` with
+`segments`, as for a loft's rails. Give `feature` to edit a saved Split or Imprint; an
+Imprint edit that leaves out `faces` keeps the ones it has.
 ## Commands, undo and redo
 
 Every change is a `Command`: add, insert, edit, set a sketch dimension, rename, delete,

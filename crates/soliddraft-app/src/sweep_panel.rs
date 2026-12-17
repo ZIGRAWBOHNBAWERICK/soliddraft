@@ -143,17 +143,29 @@ pub fn orientation(ui: &mut egui::Ui, path: &mut Sweep) {
     }
 }
 
+/// What a path is for, which decides the controls it offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathRole {
+    /// A sweep's path: lines, arcs, a spline or a helix, and how the profile turns.
+    Sweep,
+    /// A loft's guide rail: one line, arc or spline.
+    Guide,
+    /// A path that sweeps a sheet or marks cuts: lines, arcs or a spline.
+    Sheet,
+}
+
 /// The path controls. `radius` is the default for a new arc.
 pub fn page(
     ui: &mut egui::Ui,
     path: &mut Sweep,
     radius: f64,
-    guide: bool,
+    role: PathRole,
     coord: impl Fn(&mut egui::Ui, &str, &str, &mut f64) + Copy,
 ) {
+    let guide = role == PathRole::Guide;
     let spline = path.segments.iter().any(|s| matches!(s, PathSegment::Spline { .. }));
     let helix = path.orientation == SweepOrientation::Screw;
-    if !guide {
+    if role == PathRole::Sweep {
         theme::section_label(ui, "Profile orientation");
         orientation(ui, path);
     }
@@ -244,7 +256,7 @@ pub fn page(
             let id = path.segments[0].id().to_owned();
             *path = Sweep::line(path.start, path.end(), id);
         }
-        if !guide && !helix && ui.button("Use helix").clicked() {
+        if role == PathRole::Sweep && !helix && ui.button("Use helix").clicked() {
             let [x, y, z] = path.start;
             path.segments = vec![PathSegment::Helix {
                 id: path.segments[0].id().to_owned(),
@@ -271,7 +283,7 @@ pub(crate) fn rails(
             if ui.small_button(format!("Remove guide {}", index + 1)).clicked() {
                 remove = Some(index);
             }
-            page(ui, rail, radius, true, coord);
+            page(ui, rail, radius, PathRole::Guide, coord);
         });
     }
     if let Some(index) = remove {

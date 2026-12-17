@@ -75,10 +75,11 @@ pub use interrupt::{Interrupt, Registration, Stopper};
 pub use profile::{BezierControls, Loop, PROFILE_JOIN_TOLERANCE, Profile, ProfileError, Segment};
 pub use sweep::{ArcTurn, PathSegment, Sweep, SweepOrientation};
 
-/// Body edits use stable tool keys in a document and resolved handles at evaluation.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Body edits use stable tool keys and face references in a document and resolved
+/// handles at evaluation.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ShapeEdit<T = u32> {
+pub enum ShapeEdit<T = u32, F = FaceId> {
     /// Divide at a plane and keep one side.
     Split {
         /// Point on the plane, in mm.
@@ -92,6 +93,28 @@ pub enum ShapeEdit<T = u32> {
     Imprint {
         /// Separate tool body.
         tool: T,
+    },
+    /// Divide at the sheet a path sweeps along a direction, both ways, and keep one side.
+    SplitBySheet {
+        /// The path, in model coordinates.
+        path: Sweep,
+        /// The direction the path sweeps along.
+        direction: [f64; 3],
+        /// Keep the side the sheet's normal points to: the path's tangent crossed with the
+        /// direction.
+        keep_above: bool,
+    },
+    /// Divide faces along a path: where its curves lie on the body, or, with a direction,
+    /// where the sheet the path sweeps along it, both ways, meets the chosen faces.
+    ImprintPath {
+        /// The path, in model coordinates.
+        path: Sweep,
+        /// Projects the path along this direction.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<[f64; 3]>,
+        /// The faces a projection divides; every face it meets when empty.
+        #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+        faces: Vec<F>,
     },
     /// Extend the carrier of a single spline sheet.
     ExtendSurface {
@@ -124,12 +147,12 @@ pub enum ShapeEdit<T = u32> {
     },
 }
 
-impl<T> ShapeEdit<T> {
+impl<T, F> ShapeEdit<T, F> {
     /// Operation recorded in the model history.
     pub fn kind(&self) -> OpKind {
         match self {
-            Self::Split { .. } => OpKind::Split,
-            Self::Imprint { .. } => OpKind::Imprint,
+            Self::Split { .. } | Self::SplitBySheet { .. } => OpKind::Split,
+            Self::Imprint { .. } | Self::ImprintPath { .. } => OpKind::Imprint,
             Self::ExtendSurface { .. } => OpKind::ExtendSurface,
             Self::Bend { .. } => OpKind::Bend,
             Self::Twist { .. } => OpKind::Twist,
@@ -139,8 +162,8 @@ impl<T> ShapeEdit<T> {
     /// Feature name shown in the history and editor.
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Split { .. } => "Split",
-            Self::Imprint { .. } => "Imprint",
+            Self::Split { .. } | Self::SplitBySheet { .. } => "Split",
+            Self::Imprint { .. } | Self::ImprintPath { .. } => "Imprint",
             Self::ExtendSurface { .. } => "Extend surface",
             Self::Bend { .. } => "Bend",
             Self::Twist { .. } => "Twist",
@@ -148,14 +171,58 @@ impl<T> ShapeEdit<T> {
     }
 
     /// Resolve an imprint's tool in the model state immediately before this step.
-    pub fn resolve(self, lookup: impl FnOnce(T) -> Option<BodyId>) -> Option<ShapeEdit<BodyId>> {
+    pub fn resolve(self, lookup: impl FnOnce(T) -> Option<BodyId>) -> Option<ShapeEdit<BodyId, F>> {
         Some(match self {
             Self::Split { point, normal, keep_above } => ShapeEdit::Split { point, normal, keep_above },
             Self::Imprint { tool } => ShapeEdit::Imprint { tool: lookup(tool)? },
+            Self::SplitBySheet { path, direction, keep_above } => {
+                ShapeEdit::SplitBySheet { path, direction, keep_above }
+            }
+            Self::ImprintPath { path, direction, faces } => ShapeEdit::ImprintPath { path, direction, faces },
             Self::ExtendSurface { along_v, target } => ShapeEdit::ExtendSurface { along_v, target },
             Self::Twist { point, axis, angle, length } => ShapeEdit::Twist { point, axis, angle, length },
             Self::Bend { point, axis, toward, radius } => ShapeEdit::Bend { point, axis, toward, radius },
         })
+    }
+
+    /// Resolve the faces an edit chooses, one at a time. Every face that fails is
+    /// reported, with its index, so each can be repaired.
+    pub fn try_map_faces<G, E>(
+        self,
+        mut face: impl FnMut(F) -> Result<G, E>,
+    ) -> Result<ShapeEdit<T, G>, Vec<(usize, E)>> {
+        Ok(match self {
+            Self::ImprintPath { path, direction, faces } => {
+                let mut mapped = Vec::with_capacity(faces.len());
+                let mut failed = Vec::new();
+                for (index, f) in faces.into_iter().enumerate() {
+                    match face(f) {
+                        Ok(g) => mapped.push(g),
+                        Err(error) => failed.push((index, error)),
+                    }
+                }
+                if !failed.is_empty() {
+                    return Err(failed);
+                }
+                ShapeEdit::ImprintPath { path, direction, faces: mapped }
+            }
+            Self::Split { point, normal, keep_above } => ShapeEdit::Split { point, normal, keep_above },
+            Self::Imprint { tool } => ShapeEdit::Imprint { tool },
+            Self::SplitBySheet { path, direction, keep_above } => {
+                ShapeEdit::SplitBySheet { path, direction, keep_above }
+            }
+            Self::ExtendSurface { along_v, target } => ShapeEdit::ExtendSurface { along_v, target },
+            Self::Twist { point, axis, angle, length } => ShapeEdit::Twist { point, axis, angle, length },
+            Self::Bend { point, axis, toward, radius } => ShapeEdit::Bend { point, axis, toward, radius },
+        })
+    }
+
+    /// The faces this edit chooses.
+    pub fn faces(&self) -> &[F] {
+        match self {
+            Self::ImprintPath { faces, .. } => faces,
+            _ => &[],
+        }
     }
 }
 

@@ -2128,16 +2128,16 @@ fn registry() -> Vec<CommandSpec> {
             .when(|s| has_body(s) && field_open(s))
             .app_only("Pick the target and replacement faces in the viewport")
             .undo(Undo::Step),
-        cmd("split", "Split", Icon::Cut, "Split the body at a plane and keep one side")
+        cmd("split", "Split", Icon::Cut, "Split the body at a plane, or at the sheet a path sweeps, and keep one side")
             .on(Solid, "Modify", Small).outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartShape(ShapeEdit::Split {
                 point: [0.0; 3], normal: [0.0, 0.0, 1.0], keep_above: true,
             })))
             .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Shape(ShapeEdit::Split { .. }))))
-            .agents(Agents::Verb, "Keep one side of a plane. Supply a feature name to edit the split.", tools::split_params)
+            .agents(Agents::Verb, "Keep one side of a plane, or of the sheet a path sweeps along a direction. Supply a feature name to edit the split.", tools::split_params)
             .undo(Undo::Step),
-        cmd("imprint", "Imprint", Icon::Cad("srf_boundary"), "Divide faces where another body intersects them")
+        cmd("imprint", "Imprint", Icon::Cad("srf_boundary"), "Divide faces where another body or a path meets them")
             .on(Solid, "Modify", Small).outside_sketch()
             .run(|s| {
                 let tool = s.doc.model().live_bodies().into_iter().map(|(key, _)| key)
@@ -2146,7 +2146,7 @@ fn registry() -> Vec<CommandSpec> {
             })
             .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Shape(ShapeEdit::Imprint { .. }))))
-            .agents(Agents::Verb, "Imprint the active body with a second body. Both bodies remain available.", tools::imprint_params)
+            .agents(Agents::Verb, "Imprint the active body with a second body, or with a path that lies on its faces or is projected along a direction. Both bodies remain available.", tools::imprint_params)
             .undo(Undo::Step),
         cmd("extend_surface", "Extend surface", Icon::Cad("srf_extend"), "Extend a spline sheet beyond a boundary")
             .on(Solid, "Modify", Small).outside_sketch()

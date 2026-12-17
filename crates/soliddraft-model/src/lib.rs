@@ -62,8 +62,8 @@ pub use feature::{
     EndCondition, ExtrudeFeature, ExtrudeOp, ExtrudeOptions, ExtrudeStart, Feature, FeatureId, FeatureKind, FieldGrade,
     GyroidFeature, HoleFeature, ImportStepFeature, InheritedName, LatticeFeature, LoftFeature, LoftProfile,
     MirrorFeature, OffsetFeature, PatternFeature, PatternSpec, PlaneRef, ProfileSource, PullRef, RevolveFeature,
-    ScanFeature, ShellFeature, ShellOpenings, SketchFeature, SketchPlane, SweepFeature, ThickenFeature, ThinFeature,
-    ThinSide, sha256_hex,
+    ScanFeature, ShapeEdit, ShellFeature, ShellOpenings, SketchFeature, SketchPlane, SweepFeature, ThickenFeature,
+    ThinFeature, ThinSide, sha256_hex,
 };
 pub use file::FileError;
 pub use materials::{

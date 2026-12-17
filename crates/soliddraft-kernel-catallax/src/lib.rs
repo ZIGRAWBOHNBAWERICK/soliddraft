@@ -1115,6 +1115,18 @@ fn gap(what: &str) -> KernelError {
 }
 
 /// Converts retained application definitions, preserving native steps and frames.
+/// Points an imprint or split that reads a stored path at the path step the conversion
+/// inserts before it, `{tag}_path`.
+fn named_path(native: &mut catallax_recipe::Operation, tag: &str) -> KernelResult<()> {
+    if let catallax_recipe::Operation::Imprint { path: Some(path), .. }
+    | catallax_recipe::Operation::Split { path: Some(path), .. } = native
+    {
+        *path = catallax_recipe::StepId::new(format!("{tag}_path"))
+            .map_err(|_| KernelError::InvalidInput("stored path name".into()))?;
+    }
+    Ok(())
+}
+
 fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::soliddraft::Converted> {
     // The shared converter reads `soliddraft-recipe/1` only. Replace unsupported
     // steps during conversion, then restore their native definitions before building.
@@ -1266,6 +1278,9 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
             *d = Some(direction);
         }
         let index = converted.recipe.steps.iter().position(|s| s.id == id).expect("converted native step");
+        if stored_sweep["segments"].is_array() {
+            named_path(&mut native, &tag)?;
+        }
         converted.recipe.steps[index].op = native;
         if stored_sweep["segments"].is_array() {
             let path = serde_json::from_value(sweep::stored_path(&tag, &stored_sweep)?)

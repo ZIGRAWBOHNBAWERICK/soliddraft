@@ -233,6 +233,25 @@ impl SolidDraftApp {
                     }
                     return;
                 }
+                // A projected imprint divides the faces picked for it, or every face the
+                // projection meets while none are.
+                (
+                    EditorParams::Shape(soliddraft_kernel_api::ShapeEdit::ImprintPath {
+                        direction: Some(_),
+                        faces,
+                        ..
+                    }),
+                    Some(Selection::Face(f)),
+                ) => {
+                    if let Some(reference) = self.state.doc.any_face_ref(f) {
+                        if let Some(i) = faces.iter().position(|face| face == &reference) {
+                            faces.remove(i);
+                        } else {
+                            faces.push(reference);
+                        }
+                    }
+                    return;
+                }
                 (EditorParams::Thicken(s), Some(Selection::Face(f))) => {
                     if let Some(reference) = self.state.doc.any_face_ref(f) {
                         if let Some(i) = s.faces.iter().position(|face| face == &reference) {

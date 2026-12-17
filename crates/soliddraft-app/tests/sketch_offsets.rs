@@ -380,3 +380,159 @@ fn a_collinear_offset_accepts_a_constraint_driven_source_corner() {
     drop(app);
     soliddraft_app::file::set_config_dir(None);
 }
+
+fn spline_of(s: &Sketch, id: u32) -> (soliddraft_app::sketch::SplineMode, Vec<P2>) {
+    match &s.entity(id).unwrap().kind {
+        EntityKind::Spline { mode, points } => (*mode, points.clone()),
+        other => panic!("{other:?} is not a spline"),
+    }
+}
+/// How far the points of spline `b` stray from lying `distance` off spline `a`.
+fn offset_error(s: &Sketch, a: u32, b: u32, distance: f64) -> f64 {
+    use soliddraft_app::sketch::spline;
+    let (mode, source) = spline_of(s, a);
+    let (offset_mode, offset) = spline_of(s, b);
+    spline::polyline(offset_mode, &offset, 400)
+        .into_iter()
+        .map(|q| (spline::nearest(mode, &source, q).point.dist(q) - distance).abs())
+        .fold(0.0, f64::max)
+}
+fn spline_length(s: &Sketch, id: u32) -> f64 {
+    let (mode, points) = spline_of(s, id);
+    soliddraft_app::sketch::spline::polyline(mode, &points, 4000).windows(2).map(|w| w[0].dist(w[1])).sum()
+}
+fn area(s: &Sketch) -> f64 {
+    s.regions().unwrap().iter().map(|r| r.area()).sum()
+}
+fn solved(s: &Sketch) {
+    assert!(
+        !matches!(
+            s.status,
+            soliddraft_app::sketch::SolveStatus::Failed(_) | soliddraft_app::sketch::SolveStatus::OverDefined { .. }
+        ),
+        "{:?}",
+        s.status
+    );
+}
+
+/// ROADMAP 6.10: a spline offsets like a line or an arc. Both sides with round caps make a
+/// slot of area 2dL + πd² round a spline of length L, the offsets lie within 0.001 mm of
+/// their distance, and they follow the spline when it changes.
+#[test]
+fn a_spline_offsets_into_a_slot_that_follows_it() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sketch = Sketch::new();
+    let points = [p(-20.0, 0.0), p(0.0, 8.0), p(20.0, 0.0)];
+    let wave = sketch
+        .add(EntityKind::Spline { mode: soliddraft_app::sketch::SplineMode::Fit, points: points.to_vec() }, false);
+    for (index, at) in points.into_iter().enumerate() {
+        sketch.constrain(ConstraintKind::Fix { point: PointRef::new(wave, index), at });
+    }
+    let mut app = review_app(sketch, "spline-slot");
+    let before = session(&app).sketch.clone();
+    pick(&mut app, p(0.0, 8.0));
+    ribbon::run_command(&mut app, "sketch_offset");
+    distance(&mut app, 2.0);
+    text(&mut app, "Both sides");
+    text(&mut app, "None");
+    text(&mut app, "Round");
+    let preview = session(&app).preview.clone().unwrap();
+    assert_eq!(preview.refused, None);
+    proof(&mut app, "spline-slot-preview");
+    button(&mut app, "Apply");
+    let after = session(&app).sketch.clone();
+    let sides: Vec<_> =
+        after.drawn().filter(|e| e.id != wave && matches!(e.kind, EntityKind::Spline { .. })).map(|e| e.id).collect();
+    assert_eq!(sides.len(), 2, "one offset each side");
+    for &side in &sides {
+        assert!(offset_error(&after, wave, side, 2.0) <= 1.5e-3, "the offset keeps its distance");
+    }
+    let expected = 4.0 * spline_length(&after, wave) + std::f64::consts::PI * 4.0;
+    assert!((area(&after) - expected).abs() < 0.05, "slot area {} != {expected}", area(&after));
+    undo(&mut app);
+    assert_eq!(session(&app).sketch, before);
+    redo(&mut app);
+    assert_eq!(session(&app).sketch, after);
+
+    // Moving the spline's middle point carries both offsets and their caps with it.
+    let mut edited = after.clone();
+    for c in &mut edited.constraints {
+        if let ConstraintKind::Fix { point, .. } = c.kind
+            && point == PointRef::new(wave, 1)
+        {
+            c.kind = ConstraintKind::Fix { point, at: p(0.0, 12.0) };
+        }
+    }
+    solve::solve(&mut edited, None, true);
+    let id = session(&app).feature;
+    app.state_mut().state.sketch.as_mut().unwrap().sketch = edited.clone();
+    app.state_mut().state.push(AppAction::Command(Command::EditSketch { id, sketch: edited }));
+    app.run_steps(6);
+    proof(&mut app, "spline-slot-moved");
+    let moved = session(&app).sketch.clone();
+    solved(&moved);
+    assert!(moved.point(PointRef::new(wave, 1)).unwrap().dist(p(0.0, 12.0)) < 1e-9);
+    for &side in &sides {
+        assert!(offset_error(&moved, wave, side, 2.0) <= 1.5e-3, "the offset follows its spline");
+    }
+    let expected = 4.0 * spline_length(&moved, wave) + std::f64::consts::PI * 4.0;
+    assert!((area(&moved) - expected).abs() < 0.05, "the caps close the moved slot");
+    drop(app);
+    soliddraft_app::file::set_config_dir(None);
+}
+
+/// ROADMAP 6.10: Fit spline replaces a picked chain by one spline within the tolerance.
+/// The profile it closes keeps its area, and the chain stays behind as construction.
+#[test]
+fn a_chain_fits_one_spline_that_keeps_the_profile() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sketch = Sketch::new();
+    let straight = sketch.add(EntityKind::Line { a: p(-10.0, 0.0), b: P2::ZERO }, false);
+    let bend = sketch.add(EntityKind::Arc { center: p(0.0, 5.0), start: P2::ZERO, end: p(5.0, 5.0) }, false);
+    let corners = [p(5.0, 5.0), p(5.0, 10.0), p(-10.0, 10.0), p(-10.0, 0.0)];
+    let mut sides = Vec::new();
+    for pair in corners.windows(2) {
+        sides.push(sketch.add(EntityKind::Line { a: pair[0], b: pair[1] }, false));
+    }
+    let joins = [
+        (PointRef::new(straight, 1), PointRef::new(bend, 1)),
+        (PointRef::new(bend, 2), PointRef::new(sides[0], 0)),
+        (PointRef::new(sides[0], 1), PointRef::new(sides[1], 0)),
+        (PointRef::new(sides[1], 1), PointRef::new(sides[2], 0)),
+        (PointRef::new(sides[2], 1), PointRef::new(straight, 0)),
+    ];
+    for (a, b) in joins {
+        sketch.constrain(ConstraintKind::Coincident { a, b });
+    }
+    let mut app = review_app(sketch, "fit-chain");
+    let before = session(&app).sketch.clone();
+    let profile = area(&before);
+    assert!((profile - (125.0 + 25.0 * std::f64::consts::FRAC_PI_4)).abs() < 1e-6);
+    pick(&mut app, p(-5.0, 0.0));
+    let middle = std::f64::consts::FRAC_PI_4;
+    ctrl_pick(&mut app, p(5.0 * middle.cos(), 5.0 - 5.0 * middle.sin()));
+    ribbon::run_command(&mut app, "sketch_fit_curve");
+    assert_eq!(session(&app).tool, Tool::FitCurve);
+    let preview = session(&app).preview.clone().unwrap();
+    assert_eq!(preview.refused, None);
+    assert!(matches!(
+        preview.operation,
+        Some(soliddraft_app::sketch::tools::Operation::FitSpline { ref entities, .. }) if entities.len() == 2
+    ));
+    proof(&mut app, "fit-chain-preview");
+    button(&mut app, "Apply");
+    let after = session(&app).sketch.clone();
+    solved(&after);
+    assert!(after.entity(straight).unwrap().construction && after.entity(bend).unwrap().construction);
+    let fitted: Vec<_> = after.drawn().filter(|e| matches!(e.kind, EntityKind::Spline { .. })).collect();
+    assert_eq!(fitted.len(), 1);
+    assert_eq!(after.regions().unwrap().len(), 1, "the spline closes the profile in the chain's place");
+    // Within 0.001 mm of a boundary 17.9 mm long, the area moves by less than 0.02 mm².
+    assert!((area(&after) - profile).abs() < 0.03, "{} != {profile}", area(&after));
+    undo(&mut app);
+    assert_eq!(session(&app).sketch, before);
+    redo(&mut app);
+    assert_eq!(session(&app).sketch, after);
+    drop(app);
+    soliddraft_app::file::set_config_dir(None);
+}

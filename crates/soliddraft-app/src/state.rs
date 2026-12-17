@@ -652,6 +652,8 @@ pub enum Tool {
     Extend,
     /// Copies the selected chain at a distance.
     Offset,
+    /// Replaces the selected points, or a chain of curves, by one spline within a tolerance.
+    FitCurve,
     /// Copies the selection across an axis.
     Mirror,
     /// Copies the selection along a step.
@@ -710,6 +712,7 @@ impl Tool {
             Tool::TrimOutside => "Trim outside",
             Tool::Extend => "Extend",
             Tool::Offset => "Offset",
+            Tool::FitCurve => "Fit spline",
             Tool::Mirror => "Mirror entities",
             Tool::LinearPattern => "Linear pattern",
             Tool::CircularPattern => "Circular pattern",
@@ -805,8 +808,10 @@ impl Tool {
 
     /// Tools that keep the selection as their input.
     pub fn selects(self) -> bool {
-        matches!(self, Tool::Select | Tool::Offset | Tool::Mirror | Tool::LinearPattern | Tool::CircularPattern)
-            || self.transforms()
+        matches!(
+            self,
+            Tool::Select | Tool::Offset | Tool::FitCurve | Tool::Mirror | Tool::LinearPattern | Tool::CircularPattern
+        ) || self.transforms()
     }
 
     /// Selection transforms with a numeric panel and pointer placement.
@@ -827,6 +832,7 @@ impl Tool {
                     | Tool::Split
                     | Tool::Extend
                     | Tool::Offset
+                    | Tool::FitCurve
                     | Tool::Mirror
                     | Tool::LinearPattern
                     | Tool::CircularPattern
@@ -884,6 +890,8 @@ pub struct ModifyInputs {
     pub skipped: Vec<[u32; 2]>,
     /// Existing definition being edited; None creates a new pattern.
     pub pattern_group: Option<u32>,
+    /// Largest distance from a fitted spline to what it replaces, mm.
+    pub fit_tolerance: f64,
 }
 
 impl Default for ModifyInputs {
@@ -914,6 +922,7 @@ impl Default for ModifyInputs {
             total_angle: false,
             skipped: Vec::new(),
             pattern_group: None,
+            fit_tolerance: soliddraft_sketch::fit::FIT_TOLERANCE,
         }
     }
 }

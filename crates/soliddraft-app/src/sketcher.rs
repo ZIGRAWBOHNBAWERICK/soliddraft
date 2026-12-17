@@ -1253,6 +1253,7 @@ fn draw_click(
         | Tool::TrimOutside
         | Tool::Extend
         | Tool::Offset
+        | Tool::FitCurve
         | Tool::Mirror
         | Tool::LinearPattern
         | Tool::CircularPattern
@@ -2802,6 +2803,7 @@ fn paint_status(ui: &mut egui::Ui, s: &mut SketchSession, rect: Rect) {
         (Tool::Trim, _) => "Trim: click or drag",
         (Tool::Extend, _) => "Extend: click the end of a line or arc to lengthen; Esc or right-click ends",
         (Tool::Offset, _) => "Offset: drag a selected curve to set distance and side, then Apply",
+        (Tool::FitCurve, _) => "Fit spline: select points, or curves along one chain, then Apply",
         (Tool::Mirror, _) if s.modify.mirror_axis.is_some() => "Mirror: select entities, then Apply",
         (Tool::Mirror, 0) => "Mirror: click the axis start; Ctrl-click selects entities",
         (Tool::Mirror, 1) => "Mirror: click the axis end, then Apply",

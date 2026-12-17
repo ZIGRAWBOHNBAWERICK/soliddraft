@@ -1808,6 +1808,12 @@ fn registry() -> Vec<CommandSpec> {
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Offset))
             .app_only(SKETCHER),
+        cmd("sketch_fit_curve", "Fit spline", Icon::Arc, "Replace the selected points, or a chain of curves, by one smooth spline")
+            .on(Sketch, "Modify", Small)
+            .run(|_| AppAction::SketchTool(Tool::FitCurve))
+            .when(can_sketch_tool)
+            .lit(|s| tool_is(s, Tool::FitCurve))
+            .app_only(SKETCHER),
         cmd("sketch_mirror", "Mirror entities", Icon::Mirror, "Mirror: copy the selected entities across an axis")
             .on(Sketch, "Modify", Small)
             .run(|_| AppAction::SketchTool(Tool::Mirror))

@@ -115,7 +115,19 @@ pub fn solve(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool) {
         }
     }
     let anchors = offset_join_anchors(sketch);
-    solve_inner(sketch, drag, analyse, &anchors);
+    // A spline's offset is refitted to its solved source, then solved again so what meets
+    // the offset follows it. The analysis waits for that second solve.
+    let refits = sketch.constraints.iter().any(|c| match c.kind {
+        ConstraintKind::Offset { a, .. } => {
+            sketch.entity(a).is_some_and(|e| matches!(e.kind, EntityKind::Spline { .. }))
+        }
+        _ => false,
+    });
+    solve_inner(sketch, drag, analyse && !refits, &anchors);
+    if refits && !matches!(sketch.status, SolveStatus::Failed(_)) {
+        sketch.refit_spline_offsets();
+        solve_inner(sketch, drag, analyse, &anchors);
+    }
 }
 
 fn offset_join_anchors(sketch: &Sketch) -> Vec<ConstraintId> {
@@ -393,7 +405,18 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
             }
             ConstraintKind::Offset { a, b, distance, reverse, opposite, ends, join, .. } => {
                 let distance = distance * if reverse { -1.0 } else { 1.0 } * if opposite { -1.0 } else { 1.0 };
-                if let (Some(first), Some(second)) = (datums.get(&a).copied(), datums.get(&b).copied()) {
+                // A spline's offset is refitted after the solve (see [`Sketch::refit_spline_offsets`]):
+                // the solver holds it where it is.
+                if let (Some(source), Some(target)) = (sketch.entity(a), sketch.entity(b))
+                    && matches!(source.kind, EntityKind::Spline { .. })
+                {
+                    for index in 0..target.point_count() {
+                        if let (Some(p), Some(at)) = (pt(&vars, PointRef::new(b, index)), target.point(index)) {
+                            reqs.push(Constraint::Fixed(p.id_x(), at.u));
+                            reqs.push(Constraint::Fixed(p.id_y(), at.v));
+                        }
+                    }
+                } else if let (Some(first), Some(second)) = (datums.get(&a).copied(), datums.get(&b).copied()) {
                     if let (Some(source), Some(_)) = (first.line(), second.line()) {
                         for index in 0..2 {
                             if let Some(point) = pt(&vars, PointRef::new(b, index)) {

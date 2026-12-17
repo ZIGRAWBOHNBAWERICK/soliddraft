@@ -104,6 +104,7 @@ fn invalid_relation(sketch: &Sketch, constraint: &Constraint) -> Option<String> 
     let centered =
         |id| sketch.entity(id).is_some_and(|e| e.is_curve() || crate::ellipse::Ellipse::of(&e.kind).is_some());
     let circular = |id| sketch.entity(id).is_some_and(|e| tools::circle(&e.kind).is_some());
+    let spline = |id| sketch.entity(id).is_some_and(|e| matches!(e.kind, EntityKind::Spline { .. }));
     let reason = match constraint.geometry_kind() {
         ConstraintKind::Horizontal { target: Align::Line(id) }
         | ConstraintKind::Vertical { target: Align::Line(id) }
@@ -135,7 +136,7 @@ fn invalid_relation(sketch: &Sketch, constraint: &Constraint) -> Option<String> 
         ConstraintKind::Offset { a, b, distance, .. }
             if !distance.is_finite()
                 || distance.abs() <= 1e-6
-                || !((line(a) && line(b)) || (circular(a) && circular(b))) =>
+                || !((line(a) && line(b)) || (circular(a) && circular(b)) || (spline(a) && spline(b))) =>
         {
             Some("Offset requires two matching curves and a nonzero finite distance")
         }

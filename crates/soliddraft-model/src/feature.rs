@@ -54,12 +54,15 @@ fn is_zero(v: &f64) -> bool {
     *v == 0.0
 }
 
+/// A body edit as a document saves it: tool bodies by key, faces by persistent name.
+pub type ShapeEdit = soliddraft_kernel_api::ShapeEdit<u32, FaceRef>;
+
 /// What a feature does.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FeatureKind {
-    /// Plane split, imprint, surface extension or deformation.
-    Shape(soliddraft_kernel_api::ShapeEdit),
+    /// Split by a plane or a sheet, imprint, surface extension or deformation.
+    Shape(ShapeEdit),
     /// Combines the target body with another body.
     Combine {
         /// Boolean operation.

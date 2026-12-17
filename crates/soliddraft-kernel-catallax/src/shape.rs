@@ -20,8 +20,17 @@ pub(super) fn refusal(code: &str) -> KernelError {
         "deform.bend-overlap" => "Use a larger radius so the body bends less than one turn",
         "deform.definition" => "Check the axis, direction and dimensions",
         "deform.fit" => "Try a smaller deformation or a larger radius",
-        "boolean.imprint-off-body" => "Choose a tool that crosses the target faces",
+        "boolean.imprint-off-body" => "Choose a tool or path that crosses the body's faces",
         "boolean.imprint-open-end" => "The imprint must close or reach the edge of the face",
+        "boolean.imprint-slit" => "One cut from edge to edge of a closed band leaves it in one piece. Add a second cut",
+        "boolean.split-sheet-open" => "The path must sweep a sheet that cuts all the way through the body",
+        "boolean.split-sheet-joins" | "features.split-side" => {
+            "The sheet leaves one piece on both of its sides. Choose a path that divides the body"
+        }
+        "features.sheet-along-direction" => "A line along the direction sweeps no sheet. Choose another direction",
+        "features.sheet-arc-in-plane" => {
+            "An arc whose plane holds the direction sweeps no sheet. Choose another direction"
+        }
         _ => return unavailable(),
     };
     KernelError::InvalidInput(reason.into())
@@ -58,6 +67,21 @@ fn plane(point: [f64; 3], normal: [f64; 3]) -> KernelResult<Pose> {
     Ok(Pose { rotation: [w?, x?, y?, z?], translation: native::vector(point.into(), "Point on plane")? })
 }
 
+/// The name a stored path's step takes once the recipe is converted; see
+/// [`crate::named_path`].
+fn path_placeholder() -> catallax_recipe::StepId {
+    catallax_recipe::StepId::new("path").expect("constant step id")
+}
+
+/// The stored form of a path a shape edit reads, refused first if Catallax cannot read it.
+fn stored_path(path: &Sweep) -> KernelResult<serde_json::Value> {
+    if path.orientation == SweepOrientation::Screw {
+        return Err(KernelError::InvalidInput("Use lines, arcs and splines for the path".into()));
+    }
+    crate::sweep::path_step("stored", path)?;
+    serde_json::to_value(path).map_err(|e| KernelError::InvalidInput(format!("path: {e}")))
+}
+
 pub(super) fn apply(
     kernel: &CatallaxKernel,
     tag: &OpTag,
@@ -72,14 +96,51 @@ pub(super) fn apply(
             if target == tool {
                 return Err(KernelError::InvalidInput("Choose a different tool body".into()));
             }
-            let native = Operation::Imprint { target: body, tool: state.step(tool)? };
+            let native = Operation::Imprint {
+                target: body,
+                tool: Some(state.step(tool)?),
+                path: None,
+                direction: None,
+                faces: Vec::new(),
+            };
             return kernel.native(state, tag, op, target, &[target, tool], native, None, &[]);
         }
         ShapeEdit::Split { point, normal, keep_above } => Operation::Split {
             target: body,
-            plane: plane(point, normal)?,
+            plane: Some(plane(point, normal)?),
+            path: None,
+            direction: None,
             keep: if keep_above { SplitSide::Above } else { SplitSide::Below },
         },
+        ShapeEdit::SplitBySheet { path, direction: along, keep_above } => {
+            let native = Operation::Split {
+                target: body,
+                plane: None,
+                path: Some(path_placeholder()),
+                direction: Some(direction(along)?),
+                keep: if keep_above { SplitSide::Above } else { SplitSide::Below },
+            };
+            let stored = stored_path(&path)?;
+            return kernel.native(state, tag, op, target, &[target], native, Some(stored), &[]);
+        }
+        ShapeEdit::ImprintPath { path, direction: along, faces } => {
+            if along.is_none() && !faces.is_empty() {
+                return Err(KernelError::InvalidInput(
+                    "Choose a direction to project the path onto chosen faces".into(),
+                ));
+            }
+            let solid = state.feature_solid(target)?;
+            let faces = faces.into_iter().map(|face| solid.face_ref(face, target)).collect::<KernelResult<Vec<_>>>()?;
+            let native = Operation::Imprint {
+                target: body,
+                tool: None,
+                path: Some(path_placeholder()),
+                direction: along.map(direction).transpose()?,
+                faces,
+            };
+            let stored = stored_path(&path)?;
+            return kernel.native(state, tag, op, target, &[target], native, Some(stored), &[]);
+        }
         ShapeEdit::Bend { point, axis: vector, toward, radius } => Operation::Bend {
             body,
             axis: axis(point, vector)?,

@@ -15,7 +15,10 @@ pub(super) fn refusal(code: &str) -> KernelError {
         "loft.rail" | "loft.rail-kind" | "sweep.numerical-definition" => {
             "Make each guide one line, spline or arc of less than a half turn"
         }
-        "loft.rails-unsupported" => "Coming soon",
+        "loft.rails-unsupported" => "Use sixteen guides or fewer",
+        "loft.rails-meet" => "Start each guide at a different point of the first profile",
+        "loft.rails-in-line" => "Three or more guides cross a profile along one straight line. Move one of them off it",
+        "loft.rails-too-close" => "Two guides are too close together. Move them apart",
         code if code.starts_with("loft.rail") => "Make each guide meet every profile in order",
         "recipe.loft-starts" | "recipe.loft-loops" | "loft.incompatible-sections" | "loft.incompatible-nesting" => {
             "Loft profiles need matching closed regions and holes in the same order"

@@ -604,11 +604,14 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
             *radius = r.abs();
         }
     }
-    // Keep arc ends exactly on their circle whatever the residual was.
+    // Keep arc ends exactly on their circle whatever the residual was. Ends already the
+    // same distance from the centre stay as they are: rescaling a unit direction would
+    // move an exact end such as (-6, -8) to -6.000000000000001.
     for e in &mut sketch.entities {
         if let EntityKind::Arc { center, start, end } = &mut e.kind {
-            let r = (center.dist(*start) + center.dist(*end)) / 2.0;
-            if r > 1e-9 {
+            let (to_start, to_end) = (center.dist(*start), center.dist(*end));
+            let r = (to_start + to_end) / 2.0;
+            if r > 1e-9 && to_start != to_end {
                 *start = center.add(start.sub(*center).normalized().scale(r));
                 *end = center.add(end.sub(*center).normalized().scale(r));
             }

@@ -64,16 +64,15 @@ An extrusion or cut has these choices besides its end and depth:
   to face and Direction 2 work from it. A curved face starts each line of the profile
   where it first crosses the face along the first direction, and the end is the face
   moved the depth along that direction. This works on the round face of a rod made from
-  one circle, and on spline faces with Merge result off: joining the new solid along the
-  spline face is refused with the reason. Flip turns
+  one circle, on a revolved dome or cone, and on spline faces with Merge result off:
+  joining the new solid along the spline face is refused with the reason. Flip turns
   the direction, so the crossing may change. Blind, Through all and Direction 2 work from
   a curved face. A face or vertex of another body works as a start when Merge result is
   off.
 - Some starts are refused by name: a plane that contains the extrusion direction, Up to
   next from a plane at an angle, and Up to next or Up to face from a curved face. A
-  curved face that the sketch reaches past, and curved faces of other bodies, such as a
-  revolved sphere, cone or torus, or a cylinder with other features on it, are refused
-  with the reason.
+  curved face that the sketch reaches past, and a cylinder with other features on it,
+  are refused with the reason. A start on a ring (torus) face is coming soon.
 - Up to face stops where each line of the profile first meets the picked face: a planar
   face at any angle, a cylinder, a sphere, a cone without its tip, or the wall of a
   spline extrusion. The face may lie on another body, so a new body with Merge result
@@ -135,8 +134,9 @@ from faces, loft without a twist.
 Guide rails steer the sides between profiles. Add them in the Loft editor or with the
 `rails` list of the `loft` and `edit_loft` commands. Each rail is one line, spline or
 arc of less than a half turn. It starts on the first profile and meets the matching
-point of every later profile. A guided loft is fitted within 0.01 mm. Removing the rails
-gives the exact loft back. Three or more rails are coming soon.
+point of every later profile. A loft takes up to sixteen rails, each from its own point;
+with three or more, each section between the profiles bends to meet every rail. A guided
+loft is fitted within 0.01 mm. Removing the rails gives the exact loft back.
 Catallax refuses profiles it cannot verify as a solid without crossing or folding.
 The editor explains the refusal and keeps the existing part.
 
@@ -370,6 +370,29 @@ to true with an empty `open_faces` opens every face; naming faces as well is ref
 openings. Missing faces, invalid thickness, wrong feature kinds and malformed arguments
 are refused without changing the part.
 
+
+### Split and Imprint
+
+Split keeps one side of the body. It cuts at a plane, or at the sheet a path sweeps both
+ways along a direction. The path is lines, arcs or a spline in model millimetres, edited
+in the property panel like a sweep's path. Keep above keeps the side the sheet faces: the
+path's direction turned toward the sweep direction. The sheet must cut all the way
+through: a path that ends inside the body, or one that leaves a piece on both sides of the
+sheet, is refused and the part stays as it was.
+
+Imprint divides faces and keeps the volume. It cuts where a second body meets the faces,
+or along a path. A path with no direction divides the faces its curves lie on, and each
+cut must close or run from edge to edge of its face. With a direction, the path is
+projected both ways along it. Click faces in the viewport to divide only those; with none
+picked, every face the projection meets is divided. A picked face that a later edit
+removes asks for repair like other face references.
+
+Scripts and MCP use `split` and `imprint`. `split` takes `point` and `normal` for a
+plane, or `path` and `direction` for a sheet, and `keep_above`. `imprint` takes a
+`tool_body`, or a `path` with an optional `direction` and `faces`, an array of
+persistent face labels. A `path` is a `start` with an `end`, or a `start` with
+`segments`, as for a loft's rails. Give `feature` to edit a saved Split or Imprint; an
+Imprint edit that leaves out `faces` keeps the ones it has.
 ## Commands, undo and redo
 
 Every change is a `Command`: add, insert, edit, set a sketch dimension, rename, delete,

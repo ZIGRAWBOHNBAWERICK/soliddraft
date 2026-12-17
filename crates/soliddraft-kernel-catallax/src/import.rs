@@ -391,6 +391,20 @@ impl CatallaxKernel {
                         .ok_or(KernelError::UnknownFace { body, face: support })?;
                     Edit::ReplaceFace { face: key, surface: Box::new(support.surface.clone()) }
                 }
+                FaceEdit::ReplacePlane { origin, normal } => {
+                    let axis = vector(normal, "plane normal")?;
+                    if axis.iter().all(Rational::is_zero) {
+                        return Err(KernelError::InvalidInput("Choose a plane with a direction".into()));
+                    }
+                    // Any direction square to the normal; it only orients the plane's frame.
+                    let ref_dir = if axis[0].is_zero() && axis[1].is_zero() {
+                        [Rational::from_i64(1), Rational::zero(), Rational::zero()]
+                    } else {
+                        [-&axis[1], axis[0].clone(), Rational::zero()]
+                    };
+                    let plane = catallax_import::Placement { origin: vector(origin, "plane point")?, axis, ref_dir };
+                    Edit::ReplaceFace { face: key, surface: Box::new(catallax_import::Surface::Plane(plane)) }
+                }
             };
             let edited = direct.apply(edit, Default::default(), Default::default(), &mut dec).map_err(|error| {
                 KernelError::Failed { op: OpKind::DirectFace, code: 0, message: format!("{error:?}") }

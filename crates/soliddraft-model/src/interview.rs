@@ -33,7 +33,7 @@ use soliddraft_kernel_api::pmi::{
     Anchor, At, Feature, GdtCharacteristic, HoleHead, HoleHeadKind, HoleHeadNominals, HoleNominals, PmiItem, PmiKind,
     SizeKind, Tolerance, length_text,
 };
-use soliddraft_kernel_api::recognition::{CompoundHead, EdgeTreatmentKind, Recognised};
+use soliddraft_kernel_api::recognition::{ChannelSection, CompoundHead, EdgeTreatmentKind, Recognised};
 use soliddraft_kernel_api::{FaceId, FaceInfo, SurfaceKind, Topology, Vec3};
 
 use crate::document::Document;
@@ -298,6 +298,34 @@ impl Document {
                 opens_onto: recess.opens_onto,
                 closed_by: vec![recess.floor],
                 sizes: vec![("depth".into(), recess.depth)],
+                angle_deg: None,
+            });
+        }
+        for channel in found.channels {
+            let kind = match channel.section {
+                ChannelSection::Flat if channel.open_ends > 0 => "step",
+                ChannelSection::Flat => "pocket",
+                ChannelSection::RoundedU { .. } => "rounded-U slot",
+                ChannelSection::HalfRound { .. } => "half-round slot",
+            };
+            let mut sizes = vec![("width".into(), channel.width), ("depth".into(), channel.depth)];
+            if let Some(length) = channel.length {
+                sizes.push(("length".into(), length));
+            }
+            match channel.section {
+                ChannelSection::RoundedU { radius } | ChannelSection::HalfRound { radius } => {
+                    sizes.push(("radius".into(), radius));
+                }
+                ChannelSection::Flat => {}
+            }
+            out.push(RecognisedFeature {
+                kind: kind.into(),
+                name: capital(kind),
+                faces: std::iter::once(channel.floor).chain(channel.walls).collect(),
+                through: None,
+                opens_onto: channel.opens_onto,
+                closed_by: std::iter::once(channel.floor).chain(channel.ends).collect(),
+                sizes,
                 angle_deg: None,
             });
         }

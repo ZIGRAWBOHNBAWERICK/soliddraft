@@ -809,13 +809,6 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                             changed = true;
                         }
                     });
-                    if htype.has_countersink() {
-                        ui.label(
-                            RichText::new("Head clearance on a countersink is coming soon.")
-                                .size(10.5)
-                                .color(theme::warn()),
-                        );
-                    }
                 }
             }
 
@@ -831,19 +824,12 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                 && let Some(csk) = &mut w.options.near_side_csk
             {
                 changed |= csk_fields(ui, "near", csk);
-                if htype.has_counterbore() {
-                    ui.label(
-                        RichText::new("Near side countersink on a counterbore is coming soon.")
-                            .size(10.5)
-                            .color(theme::warn()),
-                    );
-                }
             }
 
-            // Under head countersink (coming soon)
+            // Under head countersink
             if htype.has_counterbore() {
                 let mut under_on = params.wizard.as_ref().and_then(|w| w.options.under_head_csk).is_some();
-                if ui.checkbox(&mut under_on, "Under head countersink (coming soon)").changed() {
+                if ui.checkbox(&mut under_on, "Under head countersink").changed() {
                     let default_dia = ((params.diameter + 1.0) * 10.0).round() / 10.0;
                     params.ensure_wizard().options.under_head_csk =
                         under_on.then_some(CountersinkOption { diameter: default_dia, angle_deg: 90.0 });
@@ -853,13 +839,12 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                     && let Some(csk) = &mut w.options.under_head_csk
                 {
                     changed |= csk_fields(ui, "under", csk);
-                    ui.label(RichText::new("Under head countersink is coming soon.").size(10.5).color(theme::warn()));
                 }
             }
 
-            // Far side countersink (coming soon)
+            // Far side countersink
             let mut far_on = params.wizard.as_ref().and_then(|w| w.options.far_side_csk).is_some();
-            if ui.checkbox(&mut far_on, "Far side countersink (coming soon)").changed() {
+            if ui.checkbox(&mut far_on, "Far side countersink").changed() {
                 let default_dia = ((params.diameter + 1.5) * 10.0).round() / 10.0;
                 params.ensure_wizard().options.far_side_csk =
                     far_on.then_some(CountersinkOption { diameter: default_dia, angle_deg: 90.0 });
@@ -869,7 +854,6 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                 && let Some(csk) = &mut w.options.far_side_csk
             {
                 changed |= csk_fields(ui, "far", csk);
-                ui.label(RichText::new("Far side countersink is coming soon.").size(10.5).color(theme::warn()));
             }
 
             // Cosmetic thread controls for tapped holes.
@@ -914,6 +898,16 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                 }
             }
         });
+
+    ui.add_space(4.0);
+
+    // -----------------------------------------------------------------------
+    // 5b. Stages: steps and cones at the near end outside the head, and at the far end
+    // -----------------------------------------------------------------------
+    egui::CollapsingHeader::new(RichText::new("Stages").family(theme::semibold()))
+        .id_salt("hw_stages")
+        .default_open(!params.stages.is_empty())
+        .show(ui, |ui| changed |= stage_rows(ui, params));
 
     ui.add_space(4.0);
 
@@ -1041,6 +1035,103 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
             }
         });
 
+    changed
+}
+
+/// The hole's stages, each end's from its mouth inward, with the controls that add,
+/// change and remove them. A new stage at an end is wider than everything inside it.
+fn stage_rows(ui: &mut egui::Ui, params: &mut HoleParams) -> bool {
+    use soliddraft_model::hole_stack::{HoleSide, HoleStage, StageShape};
+    let mut changed = false;
+    let mut remove = None;
+    for side in [HoleSide::Near, HoleSide::Far] {
+        let end = match side {
+            HoleSide::Near => "Near end",
+            HoleSide::Far => "Far end",
+        };
+        ui.label(RichText::new(end).size(11.5).color(theme::muted()));
+        for (index, stage) in params.stages.iter_mut().enumerate().filter(|(_, s)| s.side == side) {
+            ui.push_id(("hw_stage", index), |ui| {
+                ui.horizontal(|ui| {
+                    let kinds = [("Bore", 0), ("Spotface", 1), ("Countersink", 2)];
+                    let mut kind = match stage.shape {
+                        StageShape::Bore { .. } => 0,
+                        StageShape::Spotface { .. } => 1,
+                        StageShape::Cone { .. } => 2,
+                    };
+                    let was = kind;
+                    egui::ComboBox::from_id_salt("kind").width(96.0).selected_text(kinds[kind].0).show_ui(ui, |ui| {
+                        for (label, value) in kinds {
+                            ui.selectable_value(&mut kind, value, label);
+                        }
+                    });
+                    if kind != was {
+                        let diameter = stage.shape.diameter();
+                        stage.shape = match kind {
+                            0 => StageShape::Bore { diameter, depth: stage.shape.length().max(1.0) },
+                            1 => StageShape::Spotface { diameter, depth: stage.shape.length().clamp(0.1, 1.0) },
+                            _ => StageShape::Cone { diameter, angle_deg: 90.0 },
+                        };
+                        changed = true;
+                    }
+                    let name = |what: &str| format!("Stage {} {what}", index + 1);
+                    match &mut stage.shape {
+                        StageShape::Bore { diameter, depth } | StageShape::Spotface { diameter, depth } => {
+                            ui.label("Ø");
+                            let r = ui.add(egui::DragValue::new(diameter).speed(0.1).range(0.2..=600.0).suffix(" mm"));
+                            let label = name("diameter");
+                            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, &label));
+                            changed |= r.changed();
+                            ui.label("↧");
+                            let r = ui.add(egui::DragValue::new(depth).speed(0.1).range(0.01..=500.0).suffix(" mm"));
+                            let label = name("depth");
+                            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, &label));
+                            changed |= r.changed();
+                        }
+                        StageShape::Cone { diameter, angle_deg } => {
+                            ui.label("Ø");
+                            let r = ui.add(egui::DragValue::new(diameter).speed(0.1).range(0.2..=600.0).suffix(" mm"));
+                            let label = name("diameter");
+                            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, &label));
+                            changed |= r.changed();
+                            ui.label("∠");
+                            let r = ui.add(egui::DragValue::new(angle_deg).speed(1.0).range(10.0..=175.0).suffix("°"));
+                            let label = name("angle");
+                            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, &label));
+                            changed |= r.changed();
+                        }
+                    }
+                    if ui.small_button("✕").on_hover_text("Remove this stage").clicked() {
+                        remove = Some(index);
+                    }
+                });
+            });
+        }
+        let add = match side {
+            HoleSide::Near => "Add near stage",
+            HoleSide::Far => "Add far stage",
+        };
+        if ui.button(add).clicked() {
+            // Wider than everything already at this end, and than the head and the core.
+            let head = match (side, params.head) {
+                (
+                    HoleSide::Near,
+                    Some(HoleHead::Counterbore { diameter, .. } | HoleHead::Countersink { diameter, .. }),
+                ) => diameter,
+                _ => params.diameter,
+            };
+            let widest =
+                params.stages.iter().filter(|s| s.side == side).map(|s| s.shape.diameter()).fold(head, f64::max);
+            let diameter = ((widest + 4.0) * 10.0).round() / 10.0;
+            // The widest stage of an end is at its mouth, so a new one goes first.
+            params.stages.insert(0, HoleStage { side, shape: StageShape::Bore { diameter, depth: 1.0 } });
+            changed = true;
+        }
+    }
+    if let Some(index) = remove {
+        params.stages.remove(index);
+        changed = true;
+    }
     changed
 }
 

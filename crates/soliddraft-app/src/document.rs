@@ -685,6 +685,8 @@ pub struct HoleParams {
     /// Hole Wizard specification (`None` for legacy quick-bar plain/tapped holes until
     /// any Hole Wizard control is touched).
     pub wizard: Option<model::hole_wizard::HoleWizardSpec>,
+    /// Steps and cones at either end, outside the head.
+    pub stages: Vec<model::hole_stack::HoleStage>,
     /// Active tab in the Hole Wizard panel.
     pub wizard_tab: HoleWizardTab,
     /// Existing absorbed position sketch id when editing a Hole Wizard feature.
@@ -719,6 +721,7 @@ impl Default for HoleParams {
             head: None,
             thread: None,
             wizard: None,
+            stages: Vec::new(),
             wizard_tab: HoleWizardTab::Type,
             sketch_feature: None,
             position_sketch: None,
@@ -746,6 +749,7 @@ impl HoleParams {
             head: h.head,
             thread: h.thread.clone(),
             wizard: h.wizard.clone(),
+            stages: h.stages.clone(),
             sketch_feature: h.sketch.map(app_id),
             position_sketch: sketch_body,
             show_custom_sizing: h.wizard.as_ref().is_some_and(|w| w.custom_sizing),
@@ -1024,6 +1028,7 @@ impl HoleParams {
             thread: self.thread.clone(),
             sketch: None,
             wizard: self.wizard.clone(),
+            stages: self.stages.clone(),
         };
         if let Some(reason) = hole.wizard.as_ref().and_then(|w| w.coming_soon_refusal()) {
             return Err(reason.to_owned());
@@ -1154,6 +1159,7 @@ pub enum FeatureKind {
     Fillet(FilletParams),
     Chamfer(ChamferParams),
     Hole(model::HoleFeature),
+    Slot(model::slot::SlotFeature),
     Pattern(model::PatternFeature),
     Mirror(model::MirrorFeature),
     Draft(model::DraftFeature),
@@ -1182,6 +1188,7 @@ impl FeatureKind {
             FeatureKind::Fillet(_) => "Fillet",
             FeatureKind::Chamfer(_) => "Chamfer",
             FeatureKind::Hole(_) => "Hole",
+            FeatureKind::Slot(_) => "Slot",
             FeatureKind::Pattern(p) => match p.layout {
                 model::PatternSpec::Linear { .. } => "LPattern",
                 model::PatternSpec::Circular { .. } => "CirPattern",
@@ -1214,6 +1221,7 @@ impl FeatureKind {
             FeatureKind::Fillet(_) => "fillet",
             FeatureKind::Chamfer(_) => "chamfer",
             FeatureKind::Hole(_) => "hole",
+            FeatureKind::Slot(_) => "slot",
             FeatureKind::Pattern(p) => match p.layout {
                 model::PatternSpec::Linear { .. } => "linear pattern",
                 model::PatternSpec::Circular { .. } => "circular pattern",
@@ -1277,6 +1285,7 @@ impl FeatureKind {
             FeatureKind::Sweep(s) => model::FeatureKind::Sweep(s.clone()),
             FeatureKind::Loft(l) => model::FeatureKind::Loft(l.clone()),
             FeatureKind::Hole(h) => model::FeatureKind::Hole(h.clone()),
+            FeatureKind::Slot(s) => model::FeatureKind::Slot(s.clone()),
             FeatureKind::Pattern(p) => model::FeatureKind::Pattern(p.clone()),
             FeatureKind::Mirror(m) => model::FeatureKind::Mirror(m.clone()),
             FeatureKind::Draft(d) => model::FeatureKind::Draft(d.clone()),
@@ -1379,6 +1388,7 @@ impl FeatureKind {
                 other_distance: b.other_distance,
             }),
             model::FeatureKind::Hole(h) => FeatureKind::Hole(h.clone()),
+            model::FeatureKind::Slot(s) => FeatureKind::Slot(s.clone()),
             model::FeatureKind::Pattern(p) => FeatureKind::Pattern(p.clone()),
             model::FeatureKind::Mirror(m) => FeatureKind::Mirror(m.clone()),
             model::FeatureKind::Draft(d) => FeatureKind::Draft(d.clone()),
@@ -1680,9 +1690,21 @@ impl Feature {
                 }
             }
             FeatureKind::Pattern(p) => match p.layout {
-                model::PatternSpec::Linear { spacing, count, .. } => format!("{count} × {} mm", fmt_mm(spacing)),
+                model::PatternSpec::Linear { spacing, count, second: None, .. } => {
+                    format!("{count} × {} mm", fmt_mm(spacing))
+                }
+                model::PatternSpec::Linear { spacing, count, second: Some(row), .. } => {
+                    format!("{count} × {} by {} × {} mm", fmt_mm(spacing), row.count, fmt_mm(row.spacing))
+                }
                 model::PatternSpec::Circular { count, angle, .. } => format!("{count} × {}°", fmt_mm(angle)),
             },
+            FeatureKind::Slot(s) => {
+                let depth = match s.depth {
+                    soliddraft_kernel_api::HoleDepth::Blind { depth } => format!("{} deep", fmt_mm(depth)),
+                    soliddraft_kernel_api::HoleDepth::Through => "through".into(),
+                };
+                format!("{} × {} mm, {depth}", fmt_mm(s.width), fmt_mm(s.length()))
+            }
             FeatureKind::Mirror(m) => plane_ref_label(&m.plane),
             FeatureKind::Draft(d) => format!("{}°", fmt_mm(d.angle)),
             FeatureKind::DirectFace(d) => d.face.as_ref().map(|face| face.label.clone()).unwrap_or_default(),
@@ -4025,6 +4047,16 @@ impl Document {
                         }
                         s.plane = plane;
                     }
+                    (model::FeatureKind::Slot(s), EntityRef::Plane { plane, .. }) if index == 0 => {
+                        s.plane = match plane {
+                            model::SketchPlane::Datum { datum, offset } => model::PlaneRef::Datum { datum, offset },
+                            model::SketchPlane::Feature { feature, .. } => model::PlaneRef::Feature { feature },
+                            _ => return Err("choose a reference plane".into()),
+                        };
+                    }
+                    (model::FeatureKind::Slot(s), EntityRef::Face(face)) if index == 0 => {
+                        s.plane = model::PlaneRef::Face { face };
+                    }
                     (model::FeatureKind::Mirror(m), EntityRef::Plane { plane, .. }) if index == 0 => {
                         m.plane = match plane {
                             model::SketchPlane::Datum { datum, offset } => model::PlaneRef::Datum { datum, offset },
@@ -4068,10 +4100,11 @@ impl Document {
                         d.face = Some(face);
                     }
                     (model::FeatureKind::DirectFace(d), EntityRef::Face(face)) if index == 1 => {
-                        let model::DirectFaceOperation::Replace { support } = &mut d.edit else {
+                        let model::DirectFaceOperation::Replace { support, plane } = &mut d.edit else {
                             return Err("no such reference".into());
                         };
                         *support = Some(face);
+                        *plane = None;
                     }
                     (model::FeatureKind::Draft(d), EntityRef::Face(face)) if index < d.faces.len() => {
                         d.faces[index] = face;
@@ -5545,7 +5578,7 @@ impl Document {
         let mut guides = PreviewGuides::default();
         for (instance, (sum, area)) in copies {
             if area > 0.0 {
-                guides.labels.push((sum / area as f32, instance.to_string()));
+                guides.labels.push((sum / area as f32, soliddraft_kernel_api::copy_label(instance)));
             }
         }
         for id in &built {
@@ -6180,6 +6213,9 @@ impl Document {
                     FeatureKind::Pattern(_) | FeatureKind::Mirror(_) => {
                         details.push(("Layout".to_owned(), f.summary()));
                     }
+                    FeatureKind::Slot(_) => {
+                        details.push(("Size".to_owned(), f.summary()));
+                    }
                     // A draft has an angle, not a layout of copies.
                     FeatureKind::Draft(_) => {
                         details.push(("Angle".to_owned(), f.summary()));
@@ -6188,8 +6224,14 @@ impl Document {
                         if let Some(face) = &d.face {
                             details.push(("Face".into(), face.label.clone()));
                         }
-                        if let model::DirectFaceOperation::Replace { support: Some(face) } = &d.edit {
-                            details.push(("Replacement face".into(), face.label.clone()));
+                        match &d.edit {
+                            model::DirectFaceOperation::Replace { plane: Some(plane), .. } => {
+                                details.push(("Replacement plane".into(), plane_ref_label(plane)));
+                            }
+                            model::DirectFaceOperation::Replace { support: Some(face), .. } => {
+                                details.push(("Replacement face".into(), face.label.clone()));
+                            }
+                            _ => {}
                         }
                     }
                     FeatureKind::Lattice(l) => {
@@ -6556,7 +6598,7 @@ fn view_status(
                         (model::ReferenceSlot::Face { index }, model::FeatureKind::DirectFace(d)) => {
                             let face = if index == 0 {
                                 d.face.as_ref()
-                            } else if let model::DirectFaceOperation::Replace { support } = &d.edit {
+                            } else if let model::DirectFaceOperation::Replace { support, .. } = &d.edit {
                                 support.as_ref()
                             } else {
                                 None
@@ -6612,6 +6654,9 @@ fn view_status(
                         }
                         (model::ReferenceSlot::Plane, model::FeatureKind::Mirror(m)) => {
                             (0, RefKind::Plane, plane_ref_label(&m.plane))
+                        }
+                        (model::ReferenceSlot::Plane, model::FeatureKind::Slot(s)) => {
+                            (0, RefKind::Plane, plane_ref_label(&s.plane))
                         }
                         (model::ReferenceSlot::Limit, model::FeatureKind::Extrude(e)) => {
                             let label = match &e.end {

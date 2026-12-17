@@ -295,6 +295,7 @@ fn a_hole_head_takes_globals_and_formulas() {
         thread: None,
         sketch: None,
         wizard: None,
+        stages: Vec::new(),
     };
     add(&mut doc, FeatureKind::Hole(hole));
     let table = doc.values_table();

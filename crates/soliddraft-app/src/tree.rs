@@ -1065,6 +1065,7 @@ pub(crate) fn feature_icon(kind: &FeatureKind) -> Icon {
             soliddraft_model::PatternSpec::Circular { .. } => Icon::CircularPattern,
         },
         FeatureKind::Mirror(_) => Icon::Mirror,
+        FeatureKind::Slot(_) => Icon::Slot,
         FeatureKind::Draft(_) => Icon::Draft,
         FeatureKind::DirectFace(_) => Icon::Plane,
         FeatureKind::Combine { .. } => Icon::Extrude,

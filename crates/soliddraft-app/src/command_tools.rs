@@ -290,6 +290,66 @@ impl EditSweepLine {
     }
 }
 
+/// A linear pattern's grid rows and left-out copies, as the pattern verbs spell them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GridLine {
+    /// The rows' direction, [x, y, z].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_direction: Option<Point>,
+    /// Distance between rows, mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_spacing: Option<f64>,
+    /// Rows, including the original's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_count: Option<u32>,
+    /// Copies left out, as [i, j] from 0 at the original.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip: Option<Vec<[u32; 2]>>,
+}
+
+impl GridLine {
+    /// The rows a line asks for: all three of direction, spacing and count, or none.
+    fn row(&self) -> Result<Option<soliddraft_model::PatternRow>, String> {
+        match (self.second_direction, self.second_spacing, self.second_count) {
+            (None, None, None) => Ok(None),
+            (Some(direction), Some(spacing), Some(count)) if count >= 1 => Ok(Some(soliddraft_model::PatternRow {
+                direction: vec3_of(direction, "second direction")?,
+                spacing: positive("second spacing", spacing)?,
+                count,
+            })),
+            (Some(_), Some(_), Some(_)) => Err("second_count must be at least 1".into()),
+            (Some(_), _, _) => Err("a second direction needs second_spacing and second_count".into()),
+            (None, ..) => Ok(None),
+        }
+    }
+
+    fn describe(&self) -> String {
+        let mut text = String::new();
+        if let (Some(count), Some(spacing)) = (self.second_count, self.second_spacing) {
+            text.push_str(&format!(", {count} rows {} mm apart", fmt_mm(spacing)));
+        }
+        if let Some(skip) = self.skip.as_ref().filter(|s| !s.is_empty()) {
+            text.push_str(&format!(", {} left out", skip.len()));
+        }
+        text
+    }
+}
+
+/// The kinds of slot the `slot` verb cuts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotKindLine {
+    /// Round ends, a flat floor.
+    #[default]
+    MountingSlot,
+    /// Square ends, a flat floor.
+    Recess,
+    /// Square ends, a flat floor with a round at each wall.
+    RoundedU,
+    /// Square ends, a half-round floor.
+    HalfRound,
+}
+
 /// One recipe line: a command-layer verb with every reference by name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -459,6 +519,9 @@ pub enum Line {
         spacing: f64,
         /// Copies, including the original.
         count: u32,
+        /// A grid's rows, and the copies left out.
+        #[serde(flatten)]
+        grid: GridLine,
     },
     /// Repeats a feature or copies the body around an axis.
     CircularPattern {
@@ -472,6 +535,29 @@ pub enum Line {
         count: u32,
         /// Angle between copies, degrees.
         angle: f64,
+    },
+    /// Cuts a slot, a recess or a channel along a straight run.
+    Slot {
+        /// `top`, `front`, `right`, a reusable plane name, or a planar face's name.
+        plane: String,
+        /// The run's start centre, in the plane's sketch frame.
+        start: [f64; 2],
+        /// The run's end centre.
+        end: [f64; 2],
+        /// Width across the run, mm.
+        width: f64,
+        /// Mounting slot, recess, rounded U or half round.
+        #[serde(default)]
+        kind: SlotKindLine,
+        /// Depth from the plane, or through when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth: Option<f64>,
+        /// A rounded U's floor rounds, mm.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
+        /// Cut along the plane's normal.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip: bool,
     },
     /// Reflects the part's body in a plane.
     Mirror {
@@ -670,6 +756,9 @@ pub enum Line {
         count: u32,
         /// Spacing in mm for a linear pattern, angle in degrees for a circular one.
         step: f64,
+        /// A grid's rows, and the copies left out; what is left out stays as it was.
+        #[serde(flatten)]
+        grid: GridLine,
     },
     /// Changes whether a mirror keeps the original.
     EditMirror {
@@ -1084,6 +1173,16 @@ pub fn linear_pattern_params() -> Vec<(&'static str, Value)> {
         ("direction", array(number("component"), "Direction [x, y, z]")),
         ("spacing", number("Distance between copies, mm, greater than 0")),
         ("count", number("Copies including the original, at least 2")),
+        ("second_direction", optional(array(number("component"), "A grid's second direction [x, y, z]"))),
+        ("second_spacing", optional(number("Distance between a grid's rows, mm, greater than 0"))),
+        ("second_count", optional(number("Rows including the original's, at least 1"))),
+        (
+            "skip",
+            optional(array(
+                array(integer("index"), "[i, j]: i along the first direction, j along the second, from 0"),
+                "Copies to leave out; the original [0, 0] stays",
+            )),
+        ),
     ]
 }
 
@@ -1111,6 +1210,26 @@ pub fn edit_reference_plane_params() -> Vec<(&'static str, Value)> {
     let mut params = vec![("feature", string("Reference plane feature name"))];
     params.extend(reference_plane_params());
     params
+}
+
+/// The `slot` verb's parameters.
+pub fn slot_params() -> Vec<(&'static str, Value)> {
+    vec![
+        ("plane", string("`top`, `front`, `right`, a reusable plane name, or a planar face's name")),
+        ("start", array(number("coordinate"), "The run's start centre [x, y] in the plane's sketch frame, mm")),
+        ("end", array(number("coordinate"), "The run's end centre [x, y] in the plane's sketch frame, mm")),
+        ("width", number("Width across the run, mm, greater than 0")),
+        (
+            "kind",
+            optional(string(
+                "mounting_slot (round ends, flat floor; the default), recess (square ends, flat floor), \
+                 rounded_u or half_round (square ends, shaped floor)",
+            )),
+        ),
+        ("depth", optional(number("Depth from the plane, mm; omit to cut through a mounting slot or recess"))),
+        ("radius", optional(number("The floor rounds' radius of a rounded_u slot, mm"))),
+        ("flip", optional(boolean("true cuts along the plane's normal instead of against it"))),
+    ]
 }
 
 /// The `mirror` verb's parameters.
@@ -1315,6 +1434,16 @@ pub fn edit_pattern_params() -> Vec<(&'static str, Value)> {
         feature_param(),
         ("count", number("Copies including the original, at least 2")),
         ("step", number("Spacing in mm for a linear pattern, angle in degrees for a circular one")),
+        ("second_direction", optional(array(number("component"), "A grid's second direction [x, y, z]"))),
+        ("second_spacing", optional(number("Distance between a grid's rows, mm, greater than 0"))),
+        ("second_count", optional(number("Rows including the original's, at least 1"))),
+        (
+            "skip",
+            optional(array(
+                array(integer("index"), "[i, j]: i along the first direction, j along the second, from 0"),
+                "Copies to leave out; the original [0, 0] stays",
+            )),
+        ),
     ]
 }
 
@@ -2060,23 +2189,26 @@ impl Line {
                     thread,
                     sketch: None,
                     wizard: None,
+                    stages: Vec::new(),
                 };
                 if let Some(problem) = hole.thread_problem() {
                     return Err(problem);
                 }
                 run.apply(doc, Command::AddFeature(FeatureKind::Hole(hole)))?;
             }
-            Line::LinearPattern { direction, spacing, count, source } => {
+            Line::LinearPattern { direction, spacing, count, source, grid } => {
                 let layout = PatternSpec::Linear {
                     direction: vec3_of(*direction, "direction")?,
                     spacing: positive("spacing", *spacing)?,
                     count: *count,
+                    second: grid.row()?,
                 };
                 run.apply(
                     doc,
                     Command::AddFeature(FeatureKind::Pattern(soliddraft_model::PatternFeature {
                         layout,
                         source: pattern_source(doc, source.as_deref())?,
+                        skipped: grid.skip.clone().unwrap_or_default(),
                     })),
                 )?;
             }
@@ -2092,6 +2224,7 @@ impl Line {
                     Command::AddFeature(FeatureKind::Pattern(soliddraft_model::PatternFeature {
                         layout,
                         source: pattern_source(doc, source.as_deref())?,
+                        skipped: Vec::new(),
                     })),
                 )?;
             }
@@ -2099,6 +2232,35 @@ impl Line {
                 let mirror =
                     soliddraft_model::MirrorFeature { plane: plane_ref(doc, plane)?, keep_original: *keep_original };
                 run.apply(doc, Command::AddFeature(FeatureKind::Mirror(mirror)))?;
+            }
+            Line::Slot { plane, start, end, width, kind, depth, radius, flip } => {
+                use soliddraft_model::slot::{SlotEnds, SlotFeature, SlotSection};
+                let (section, ends) = match kind {
+                    SlotKindLine::MountingSlot => (SlotSection::Flat, SlotEnds::Round),
+                    SlotKindLine::Recess => (SlotSection::Flat, SlotEnds::Square),
+                    SlotKindLine::RoundedU => (
+                        SlotSection::RoundedU { radius: radius.ok_or("a rounded_u slot needs its floor radius")? },
+                        SlotEnds::Square,
+                    ),
+                    SlotKindLine::HalfRound => (SlotSection::HalfRound, SlotEnds::Square),
+                };
+                let slot = SlotFeature {
+                    plane: plane_ref(doc, plane)?,
+                    start: soliddraft_model::sketch::P2::new(start[0], start[1]),
+                    end: soliddraft_model::sketch::P2::new(end[0], end[1]),
+                    width: positive("width", *width)?,
+                    section,
+                    ends,
+                    depth: match depth {
+                        Some(depth) => soliddraft_kernel_api::HoleDepth::Blind { depth: positive("depth", *depth)? },
+                        None => soliddraft_kernel_api::HoleDepth::Through,
+                    },
+                    flip: *flip,
+                };
+                if let Some(problem) = slot.problem() {
+                    return Err(problem);
+                }
+                run.apply(doc, Command::AddFeature(FeatureKind::Slot(slot)))?;
             }
             Line::Lattice { cell, cell_size, radius, accuracy, min_detail } => {
                 let lattice = soliddraft_model::LatticeFeature {
@@ -2361,7 +2523,7 @@ impl Line {
                 }
                 run.apply(doc, Command::EditFeature { id, kind: FeatureKind::Hole(h) })?;
             }
-            Line::EditPattern { feature, count, step, source } => {
+            Line::EditPattern { feature, count, step, source, grid } => {
                 let id = feature_by_name(doc, feature)?;
                 let Some(FeatureKind::Pattern(mut p)) = doc.feature(id).map(|f| f.kind.clone()) else {
                     return Err(format!("{feature} is not a pattern"));
@@ -2369,10 +2531,24 @@ impl Line {
                 if source.is_some() {
                     p.source = pattern_source(doc, source.as_deref())?;
                 }
+                if let Some(skip) = &grid.skip {
+                    p.skipped = skip.clone();
+                }
                 match &mut p.layout {
-                    PatternSpec::Linear { spacing, count: c, .. } => {
+                    PatternSpec::Linear { spacing, count: c, second, .. } => {
                         *spacing = positive("spacing", *step)?;
                         *c = *count;
+                        if let Some(row) = grid.row()? {
+                            *second = Some(row);
+                        } else if let Some(row) = second {
+                            // Only the spacing or the count of the rows can change alone.
+                            if let Some(spacing) = grid.second_spacing {
+                                row.spacing = positive("second spacing", spacing)?;
+                            }
+                            if let Some(count) = grid.second_count {
+                                row.count = count;
+                            }
+                        }
                     }
                     PatternSpec::Circular { angle, count: c, .. } => {
                         *angle = *step;
@@ -2463,6 +2639,7 @@ impl Line {
                 | Line::LinearPattern { .. }
                 | Line::CircularPattern { .. }
                 | Line::Mirror { .. }
+                | Line::Slot { .. }
                 | Line::Draft { .. }
                 | Line::Shell { .. }
                 | Line::Split { feature: None, .. }
@@ -2508,6 +2685,7 @@ impl Line {
             Line::LinearPattern { .. } => "linear_pattern",
             Line::CircularPattern { .. } => "circular_pattern",
             Line::Mirror { .. } => "mirror",
+            Line::Slot { .. } => "slot",
             Line::Draft { .. } => "draft",
             Line::Lattice { .. } => "lattice",
             Line::EditLattice { .. } => "edit_lattice",
@@ -2539,6 +2717,7 @@ impl Line {
         let source_prefix =
             |source: &Option<String>| source.as_ref().map_or_else(String::new, |name| format!("{name}, "));
         let pt = |p: &Point| format!("({}, {}, {})", fmt_mm(p[0]), fmt_mm(p[1]), fmt_mm(p[2]));
+        let pt2 = |p: &[f64; 2]| format!("({}, {})", fmt_mm(p[0]), fmt_mm(p[1]));
         let end = |through: bool, depth: f64, flip: bool| {
             let mut s = if through { "through all".to_owned() } else { format!("{} mm", fmt_mm(depth)) };
             if flip {
@@ -2633,9 +2812,15 @@ impl Line {
                 };
                 ("Hole".into(), format!("{} × {size} {depth}{head} on {face}", points.len()))
             }
-            Line::LinearPattern { direction, spacing, count, source } => (
+            Line::LinearPattern { direction, spacing, count, source, grid } => (
                 "Linear pattern".into(),
-                format!("{}{count} × {} mm along {}", source_prefix(source), fmt_mm(*spacing), pt(direction)),
+                format!(
+                    "{}{count} × {} mm along {}{}",
+                    source_prefix(source),
+                    fmt_mm(*spacing),
+                    pt(direction),
+                    grid.describe()
+                ),
             ),
             Line::CircularPattern { axis_direction, count, angle, source, .. } => (
                 "Circular pattern".into(),
@@ -2644,6 +2829,16 @@ impl Line {
             Line::Mirror { plane, keep_original } => {
                 ("Mirror".into(), format!("in {plane}{}", if *keep_original { ", keeping the original" } else { "" }))
             }
+            Line::Slot { plane, width, depth, start, end, .. } => (
+                "Slot".into(),
+                format!(
+                    "{} mm wide from {} to {} on {plane}, {}",
+                    fmt_mm(*width),
+                    pt2(start),
+                    pt2(end),
+                    depth.map_or("through".to_owned(), |depth| format!("{} deep", fmt_mm(depth)))
+                ),
+            ),
             Line::Lattice { cell, cell_size, radius, .. } => (
                 "Lattice".into(),
                 format!("{} cell {} mm, beam radius {} mm", cell.label(), fmt_mm(*cell_size), fmt_mm(*radius)),
@@ -2722,9 +2917,10 @@ impl Line {
                     }
                 ),
             ),
-            Line::EditPattern { feature, count, step, source } => {
-                (format!("Edit {feature}"), format!("{}{count} × {}", source_prefix(source), fmt_mm(*step)))
-            }
+            Line::EditPattern { feature, count, step, source, grid } => (
+                format!("Edit {feature}"),
+                format!("{}{count} × {}{}", source_prefix(source), fmt_mm(*step), grid.describe()),
+            ),
             Line::EditMirror { feature, keep_original } => {
                 (format!("Edit {feature}"), if *keep_original { "keep the original" } else { "reflection only" }.into())
             }
@@ -3570,9 +3766,20 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
             v
         }
         FeatureKind::Pattern(p) => match p.layout {
-            PatternSpec::Linear { direction, spacing, count } => json!({
-                "type": "linear_pattern", "direction": kvec(direction), "spacing": spacing, "count": count, "source":p.source.map(|id| name(id.0 as _)),
-            }),
+            PatternSpec::Linear { direction, spacing, count, second } => {
+                let mut v = json!({
+                    "type": "linear_pattern", "direction": kvec(direction), "spacing": spacing, "count": count, "source":p.source.map(|id| name(id.0 as _)),
+                });
+                if let Some(row) = second {
+                    v["second_direction"] = json!(kvec(row.direction));
+                    v["second_spacing"] = json!(row.spacing);
+                    v["second_count"] = json!(row.count);
+                }
+                if !p.skipped.is_empty() {
+                    v["skip"] = json!(p.skipped);
+                }
+                v
+            }
             PatternSpec::Circular { axis_origin, axis_direction, count, angle } => json!({
                 "type": "circular_pattern", "axis_origin": kvec(axis_origin), "axis_direction": kvec(axis_direction),
                 "count": count, "angle": angle, "source":p.source.map(|id| name(id.0 as _)),
@@ -3580,6 +3787,30 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
         },
         FeatureKind::Mirror(m) => {
             json!({ "type": "mirror", "plane": match &m.plane { PlaneRef::Feature { feature } => name(feature.0 as _), _ => plane_ref_label(&m.plane) }, "keep_original": m.keep_original })
+        }
+        FeatureKind::Slot(s) => {
+            use soliddraft_model::slot::{SlotEnds, SlotSection};
+            let kind = match (s.section, s.ends) {
+                (SlotSection::Flat, SlotEnds::Round) => "mounting_slot",
+                (SlotSection::Flat, SlotEnds::Square) => "recess",
+                (SlotSection::RoundedU { .. }, _) => "rounded_u",
+                (SlotSection::HalfRound, _) => "half_round",
+            };
+            let mut v = json!({
+                "type": "slot",
+                "plane": match &s.plane { PlaneRef::Feature { feature } => name(feature.0 as _), _ => plane_ref_label(&s.plane) },
+                "start": [s.start.u, s.start.v], "end": [s.end.u, s.end.v], "width": s.width, "kind": kind,
+            });
+            if let soliddraft_kernel_api::HoleDepth::Blind { depth } = s.depth {
+                v["depth"] = json!(depth);
+            }
+            if let SlotSection::RoundedU { radius } = s.section {
+                v["radius"] = json!(radius);
+            }
+            if s.flip {
+                v["flip"] = json!(true);
+            }
+            v
         }
         FeatureKind::Shape(edit) => {
             let mut value = json!(edit);

@@ -991,6 +991,7 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
         (Selection::Feature(_), Some(crate::document::FeatureKind::Hole(_))) => Icon::Hole,
         (Selection::Feature(_), Some(crate::document::FeatureKind::Pattern(_))) => Icon::LinearPattern,
         (Selection::Feature(_), Some(crate::document::FeatureKind::Mirror(_))) => Icon::Mirror,
+        (Selection::Feature(_), Some(crate::document::FeatureKind::Slot(_))) => Icon::Slot,
         (Selection::Feature(_), Some(crate::document::FeatureKind::Draft(_))) => Icon::Draft,
         (
             Selection::Feature(_),

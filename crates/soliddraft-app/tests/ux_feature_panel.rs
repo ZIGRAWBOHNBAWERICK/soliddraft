@@ -777,3 +777,51 @@ fn pattern_mirror_and_draft_preview_before_ok() {
         open(app, AppAction::Editor(soliddraft_app::app::EditorAction::Cancel));
     });
 }
+
+/// The ribbon's Slot command starts on the selected face with a mounting slot across its
+/// middle and shows the cut before OK. Its width field changes the slot, and OK adds a
+/// Slot whose faces are named for the parts of the slot.
+#[test]
+fn slot_starts_on_the_selected_face_and_shows_its_cut_before_ok() {
+    let mut case = Case::new("feature-panel/slot");
+    let mut app = launch(ribbon::plate(), STANDARD);
+    case.run(&mut app, |case, app| {
+        let top = app
+            .state()
+            .state
+            .doc
+            .faces
+            .iter()
+            .find(|f| f.surface == soliddraft_kernel_api::SurfaceKind::Plane && (f.centroid.z - TOP).abs() < 1e-3)
+            .expect("the plate's top face")
+            .id;
+        app.state_mut().state.push(AppAction::Select(Some(Selection::Face(top))));
+        settle(app);
+        ribbon::run_command(app, "slot");
+        settle(app);
+        open_sheet(app);
+        pointer_to_chrome(app);
+        let editor = app.state().state.editor.as_ref().expect("the Slot form");
+        let EditorParams::Slot(slot) = &editor.params else { panic!("not the Slot form: {:?}", editor.params) };
+        assert!(matches!(slot.plane, soliddraft_model::PlaneRef::Face { .. }), "it starts on the picked face");
+        assert!(editor.preview.result.is_some(), "the slot shows its cut: {:?}", editor.error);
+        case.frame(app, "slot");
+        ribbon::type_field(app, "Width value", "10");
+        let editor = app.state().state.editor.as_ref().expect("the Slot form");
+        let EditorParams::Slot(slot) = &editor.params else { unreachable!() };
+        assert_eq!(slot.width, 10.0);
+        open(app, AppAction::Editor(soliddraft_app::app::EditorAction::Commit));
+        rebuilt(app);
+        let doc = &app.state().state.doc;
+        let feature = doc.features.last().unwrap();
+        assert!(matches!(feature.kind, soliddraft_app::document::FeatureKind::Slot(_)), "{:?}", feature.kind);
+        assert_eq!(feature.status, soliddraft_app::document::FeatureStatus::Ok);
+        let labels: std::collections::BTreeSet<&str> =
+            doc.faces.iter().filter(|f| f.feature == feature.id).map(|f| f.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Slot far end", "Slot left wall", "Slot right wall", "Slot start end"].into_iter().collect(),
+            "a mounting slot through the plate"
+        );
+    });
+}

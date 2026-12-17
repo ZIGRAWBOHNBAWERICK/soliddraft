@@ -782,7 +782,18 @@ fn topology_view(
         let area = match super::face_areas::measure(model, id, &accuracy, areas) {
             Ok(area) => area,
             // Position-only cap cuts still have a measured rendering mesh, not exact area derivatives.
-            Err(e) if display_only(&e) || (!proven && e.code == "intersect.fillet-cut-derivative") => display_area,
+            // A spline face whose area the measure cannot enclose within its budget is still
+            // drawn; the display gives its area, as it gives its centre.
+            Err(e)
+                if display_only(&e)
+                    || (!proven
+                        && matches!(
+                            e.code,
+                            "intersect.fillet-cut-derivative" | "fillet.spline-cut" | "measure.budget-exhausted"
+                        )) =>
+            {
+                display_area
+            }
             Err(e) => return Err(query("face_area", e)),
         };
         let measured = if proven {

@@ -406,6 +406,8 @@ impl Approximate {
                 Geometry::Numerical(outcome) => {
                     let recipe = outcome.recipe();
                     let preview = PreviewOptions::from(options);
+                    // A fitted fillet keeps its charts, so it is drawn from them. Reading
+                    // a temporary STEP file of it ran out of the display's work allowance.
                     if self.kind() == BodyKind::Sheet
                         || catallax_features::general_sweep::requires_numerical(recipe)
                         || recipe.steps.iter().any(|step| {
@@ -415,6 +417,8 @@ impl Approximate {
                                 Operation::Bend { .. }
                                     | Operation::Twist { .. }
                                     | Operation::Fillet { corner: Some(FilletCorner::Curvature), .. }
+                                    | Operation::FilletG2 { .. }
+                                    | Operation::FilletVariable { .. }
                             )
                         })
                     {
@@ -929,7 +933,7 @@ fn width([a, b, c]: [Vec3; 3]) -> f64 {
 /// A sliver no wider than `fold_tolerance` whose every side is used more often forward
 /// than back is a fold of the display over its neighbour, and is left out first.
 /// A mesh wound inward gives the same answer. The reason in words when it cannot answer.
-fn mass_of_closed(
+pub(crate) fn mass_of_closed(
     positions: &[Vec3],
     triangles: &[[usize; 3]],
     fold_tolerance: f64,

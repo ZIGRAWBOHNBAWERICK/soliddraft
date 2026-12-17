@@ -8,7 +8,8 @@ use catallax_numbers::{Decider, Outcome, Real, StrictSign};
 use catallax_shapes::{Circle, Curve, Plane, Point3, Surface, Vector3};
 use catallax_topology::{CoedgeId, EdgeId, FaceId, Loop, Model, Sense};
 use soliddraft_kernel_api::recognition::{
-    CompoundHead, CompoundHole, EdgeTreatment, EdgeTreatmentKind, Recess, Recognised,
+    Channel, ChannelSection, CompoundHead, CompoundHole, EdgeTreatment, EdgeTreatmentKind, HoleEnd, HoleStageFound,
+    Recess, Recognised, StageFound, SteppedHole,
 };
 use soliddraft_kernel_api::{FaceId as AppFace, Vec3};
 
@@ -18,6 +19,7 @@ pub(super) fn recognise(model: &Model, ids: &Ids, dec: &mut Decider) -> Recognis
     let mut query = Query { model, ids, dec };
     let mut seen = BTreeSet::new();
     let mut rounds = Vec::new();
+    let mut channels = Vec::new();
     let mut out = Recognised::default();
     for &face in ids.faces.keys() {
         if !query.exact(face) {
@@ -31,11 +33,22 @@ pub(super) fn recognise(model: &Model, ids: &Ids, dec: &mut Decider) -> Recognis
         }
         if let Some(recess) = query.recess(face) {
             out.recesses.push(recess);
+        } else if let Some(channel) = query.channel(face) {
+            channels.push(channel);
         }
         if let Some(treatment) = query.edge_treatment(face) {
             out.edge_treatments.push(treatment);
         }
     }
+
+    // A flat cut in flat stock is a recess. A recess that runs out of the part's side also
+    // reads as a channel standing on its end wall; that reading is the same cut.
+    let recessed: BTreeSet<AppFace> =
+        out.recesses.iter().flat_map(|r| std::iter::once(r.floor).chain(r.walls.iter().copied())).collect();
+    out.channels = channels
+        .into_iter()
+        .filter(|c| !std::iter::once(&c.floor).chain(&c.walls).any(|face| recessed.contains(face)))
+        .collect();
 
     let mut by_wall = BTreeMap::new();
     for (index, round) in rounds.iter().enumerate() {
@@ -43,9 +56,23 @@ pub(super) fn recognise(model: &Model, ids: &Ids, dec: &mut Decider) -> Recognis
             by_wall.insert(face, index);
         }
     }
+    // Holes with several stages come first: a compound hole never takes their faces.
+    let mut staged = BTreeSet::new();
+    for (core, round) in rounds.iter().enumerate() {
+        if !matches!(query.surface(round.faces[0]), Surface::Cylinder(_)) {
+            continue;
+        }
+        if let Some((hole, members)) = query.stepped_hole(&rounds, &by_wall, core) {
+            staged.extend(members);
+            out.stepped_holes.push(hole);
+        }
+    }
     let mut candidates = Vec::new();
     let mut uses = vec![0; rounds.len()];
     for (pilot_index, pilot) in rounds.iter().enumerate() {
+        if staged.contains(&pilot_index) {
+            continue;
+        }
         if !matches!(query.surface(pilot.faces[0]), Surface::Cylinder(_)) {
             continue;
         }
@@ -59,9 +86,20 @@ pub(super) fn recognise(model: &Model, ids: &Ids, dec: &mut Decider) -> Recognis
         }
     }
     // A wall that belongs to two proposals does not determine a unique head and pilot.
-    out.compound_holes =
-        candidates.into_iter().filter_map(|(p, h, f)| (uses[p] == 1 && uses[h] == 1).then_some(f)).collect();
+    out.compound_holes = candidates
+        .into_iter()
+        .filter_map(|(p, h, f)| (uses[p] == 1 && uses[h] == 1 && !staged.contains(&h)).then_some(f))
+        .collect();
     out
+}
+
+/// One end of a stepped hole as the walk from its core found it.
+struct EndWalk {
+    stages: Vec<HoleStageFound>,
+    rounds: Vec<usize>,
+    face: FaceId,
+    open: bool,
+    mouth: Circle,
 }
 
 struct Query<'a> {
@@ -401,6 +439,177 @@ impl Query<'_> {
         ))
     }
 
+    /// A core cylinder and the stages it has at its ends, when it has more than one head:
+    /// several stages at one end, or stages at both. Each end is walked outward from the
+    /// core, across flat shoulders into wider coaxial bores and across cones that widen,
+    /// until a face the end opens onto, or a flat floor right at the core.
+    fn stepped_hole(
+        &mut self,
+        rounds: &[Round],
+        by_wall: &BTreeMap<FaceId, usize>,
+        core: usize,
+    ) -> Option<(SteppedHole, Vec<usize>)> {
+        let ends = [self.walk_out(rounds, by_wall, core, 0)?, self.walk_out(rounds, by_wall, core, 1)?];
+        let staged = ends.iter().filter(|end| !end.stages.is_empty()).count();
+        let total: usize = ends.iter().map(|end| end.stages.len()).sum();
+        if !(total >= 2 && staged >= 1 || staged == 2) || ends.iter().all(|end| !end.open) {
+            return None;
+        }
+        // The first end opens.
+        let [a, b] = ends;
+        let [first, second] = if a.open { [a, b] } else { [b, a] };
+        let along = second.mouth.center.minus(&first.mouth.center);
+        let distance = length(&along)?;
+        let point = |c: &Circle| Vec3::new(c.center.x.to_f64(), c.center.y.to_f64(), c.center.z.to_f64());
+        let mut members = vec![core];
+        members.extend(first.rounds.iter().chain(&second.rounds));
+        let end = |walk: EndWalk| HoleEnd {
+            face: self.id(walk.face),
+            open: walk.open,
+            center: point(&walk.mouth),
+            stages: walk.stages,
+        };
+        let through = second.open;
+        let hole = SteppedHole {
+            core_faces: rounds[core].faces.iter().map(|&f| self.id(f)).collect(),
+            core_diameter: 2.0 * root(&rounds[core].rims[0].circle.radius_sq)?,
+            through,
+            direction: Vec3::new(along.x.to_f64() / distance, along.y.to_f64() / distance, along.z.to_f64() / distance),
+            ends: [end(first), end(second)],
+        };
+        Some((hole, members))
+    }
+
+    fn walk_out(
+        &mut self,
+        rounds: &[Round],
+        by_wall: &BTreeMap<FaceId, usize>,
+        core: usize,
+        from: usize,
+    ) -> Option<EndWalk> {
+        let (axis_point, axis) = self.round_axis(rounds[core].faces[0])?;
+        let (axis_point, axis) = (axis_point.clone(), axis.clone());
+        // From this end toward the other: the shoulders and the mouth face against it.
+        let inward = rounds[core].rims[1 - from].circle.center.minus(&rounds[core].rims[from].circle.center);
+        let mut stages = Vec::new();
+        let mut members = Vec::new();
+        let (mut current, mut at) = (core, from);
+        loop {
+            let rim = &rounds[current].rims[at];
+            let face = only(&rim.neighbors)?;
+            if let Some(&index) = by_wall.get(&face)
+                && index != current
+            {
+                // A cone that widens outward from this rim.
+                let cone = &rounds[index];
+                let Surface::Cone(_) = self.surface(cone.faces[0]) else { return None };
+                let inner = cone.rims.iter().position(|r| r.edges == rim.edges)?;
+                let outer = &cone.rims[1 - inner];
+                let height = outer.circle.center.minus(&rim.circle.center);
+                if !self.coaxial(&outer.circle, &axis_point, &axis)
+                    || self.sign(&(&outer.circle.radius_sq - &rim.circle.radius_sq)) != Some(Greater)
+                    || self.sign(&height.dot(&inward)) != Some(Less)
+                    || members.len() > 16
+                {
+                    return None;
+                }
+                let (big, small) = (root(&outer.circle.radius_sq)?, root(&rim.circle.radius_sq)?);
+                let angle_deg = 2.0 * (big - small).atan2(length(&height)?).to_degrees();
+                stages.push(HoleStageFound {
+                    faces: cone.faces.iter().map(|&f| self.id(f)).collect(),
+                    shape: StageFound::Cone { diameter: 2.0 * big, angle_deg },
+                });
+                members.push(index);
+                (current, at) = (index, 1 - inner);
+                continue;
+            }
+            let (_, normal) = self.plane(face)?;
+            if !self.parallel(&normal, &axis) {
+                return None;
+            }
+            if !self.aperture(face, rim, &normal)? {
+                // A flat floor closes the core itself, and nothing else.
+                return (current == core && self.one_boundary(face).is_some()).then(|| EndWalk {
+                    stages: Vec::new(),
+                    rounds: Vec::new(),
+                    face,
+                    open: false,
+                    mouth: rim.circle.clone(),
+                });
+            }
+            if self.sign(&normal.dot(&inward)) != Some(Less) {
+                return None;
+            }
+            match self.shoulder_round(rounds, by_wall, face, rim) {
+                Some((index, inner)) => {
+                    let bore = &rounds[index];
+                    let outer = &bore.rims[1 - inner];
+                    let along = outer.circle.center.minus(&bore.rims[inner].circle.center);
+                    if index == current
+                        || !self.coaxial(&outer.circle, &axis_point, &axis)
+                        || self.sign(&(&outer.circle.radius_sq - &rim.circle.radius_sq)) != Some(Greater)
+                        || self.sign(&along.dot(&inward)) != Some(Less)
+                        || members.len() > 16
+                    {
+                        return None;
+                    }
+                    stages.push(HoleStageFound {
+                        faces: bore.faces.iter().map(|&f| self.id(f)).collect(),
+                        shape: StageFound::Bore {
+                            diameter: 2.0 * root(&outer.circle.radius_sq)?,
+                            depth: length(&along)?,
+                            shoulder: self.id(face),
+                        },
+                    });
+                    members.push(index);
+                    (current, at) = (index, 1 - inner);
+                }
+                // A plane the rim opens in, with no wider bore round it: the mouth.
+                None => {
+                    stages.reverse();
+                    return Some(EndWalk { stages, rounds: members, face, open: true, mouth: rim.circle.clone() });
+                }
+            }
+        }
+    }
+
+    /// The wider coaxial bore a flat shoulder joins to `inner`, with the index of its rim
+    /// on the shoulder: the shoulder's two loops are `inner` and that rim.
+    fn shoulder_round(
+        &mut self,
+        rounds: &[Round],
+        by_wall: &BTreeMap<FaceId, usize>,
+        shoulder: FaceId,
+        inner: &Rim,
+    ) -> Option<(usize, usize)> {
+        let [a, b] = self.model.face(shoulder).loops.as_slice() else { return None };
+        let (Loop::Coedges(a), Loop::Coedges(b)) = (self.model.loop_(*a), self.model.loop_(*b)) else {
+            return None;
+        };
+        let outer = if self.loop_matches(a, inner) {
+            b
+        } else if self.loop_matches(b, inner) {
+            a
+        } else {
+            return None;
+        };
+        let c = self.model.coedge(*outer.first()?);
+        let index = *by_wall.get(&self.neighbor(shoulder, c.edge)?)?;
+        if !matches!(self.surface(rounds[index].faces[0]), Surface::Cylinder(_)) {
+            return None;
+        }
+        let at = rounds[index]
+            .rims
+            .iter()
+            .position(|rim| only(&rim.neighbors) == Some(shoulder) && self.loop_matches(outer, rim))?;
+        Some((index, at))
+    }
+
+    /// A circle about the axis through `point` along `axis`.
+    fn coaxial(&mut self, circle: &Circle, point: &Point3, axis: &Vector3) -> bool {
+        self.parallel(&circle.normal, axis) && self.parallel(&circle.center.minus(point), axis)
+    }
+
     fn one_boundary(&self, face: FaceId) -> Option<&'_ [CoedgeId]> {
         let &[id] = self.model.face(face).loops.as_slice() else { return None };
         match self.model.loop_(id) {
@@ -508,6 +717,334 @@ impl Query<'_> {
         })
     }
 
+    /// A cut of one straight section along a run whose floor is `floor`: a plane, or a
+    /// concave half cylinder. Every section face, seam, rim and end must fit.
+    fn channel(&mut self, floor: FaceId) -> Option<Channel> {
+        let model = self.model;
+        let runs = match model.geom().surface(model.face(floor).surface) {
+            Surface::Plane(_) => {
+                let edges: Vec<EdgeId> = self.one_boundary(floor)?.iter().map(|&c| model.coedge(c).edge).collect();
+                let mut runs: Vec<Vector3> = Vec::new();
+                for edge in edges {
+                    let Curve::Line(line) = model.geom().curve(model.edge(edge).curve) else { continue };
+                    if !runs.iter().any(|run| self.parallel(run, &line.dir)) {
+                        runs.push(line.dir.clone());
+                    }
+                }
+                runs
+            }
+            Surface::Cylinder(c) if model.face(floor).sense == Sense::Reversed => vec![c.axis.clone()],
+            _ => return None,
+        };
+        runs.iter().find_map(|run| self.channel_along(floor, run))
+    }
+
+    fn channel_along(&mut self, floor: FaceId, run: &Vector3) -> Option<Channel> {
+        let model = self.model;
+        let (sides, _) = self.run_sides(floor, run)?;
+        let (walked, up, section, middle, radius) = match model.geom().surface(model.face(floor).surface) {
+            Surface::Plane(_) => {
+                let up = self.plane(floor).map(|(_, n)| n)?;
+                let walked =
+                    [self.walk_from_flat(floor, &up, sides[0], run)?, self.walk_from_flat(floor, &up, sides[1], run)?];
+                let section = match (&walked[0].round, &walked[1].round) {
+                    (None, None) => ChannelSection::Flat,
+                    (Some(a), Some(b)) if self.zero(&(a - b)) => ChannelSection::RoundedU { radius: root(a)? },
+                    _ => return None,
+                };
+                let [a, _] = self.endpoints(sides[0])?;
+                let [b, _] = self.endpoints(sides[1])?;
+                let middle = [0.5 * (f(&a.x) + f(&b.x)), 0.5 * (f(&a.y) + f(&b.y)), 0.5 * (f(&a.z) + f(&b.z))];
+                (walked, up, section, middle, None)
+            }
+            Surface::Cylinder(c) => {
+                // A half circle: its two sides lie on opposite sides of the axis.
+                let [p, _] = self.endpoints(sides[0])?;
+                let [q, _] = self.endpoints(sides[1])?;
+                let (rp, rq) = (across(&p.minus(&c.origin), run), across(&q.minus(&c.origin), run));
+                if !self.parallel(&rp, &rq) || self.sign(&rp.dot(&rq)) != Some(Less) {
+                    return None;
+                }
+                let walked = [
+                    self.walk_from_round(floor, sides[0], &rp, run)?,
+                    self.walk_from_round(floor, sides[1], &rq, run)?,
+                ];
+                // Up is square to the run and to the chord, towards the stock.
+                let up = run.cross(&q.minus(&p));
+                let outward = self.outward_at(walked[0].rim, &walked[0].rim_point, run)?;
+                let up = match self.sign(&up.dot(&outward))? {
+                    Greater => up,
+                    Less => up.scaled(&Real::from_i64(-1)),
+                    Equal => return None,
+                };
+                let radius = root(&c.radius_sq)?;
+                let u = unit(&up)?;
+                let o = [f(&c.origin.x), f(&c.origin.y), f(&c.origin.z)];
+                let middle = [o[0] - radius * u[0], o[1] - radius * u[1], o[2] - radius * u[2]];
+                (walked, up, ChannelSection::HalfRound { radius }, middle, Some(radius))
+            }
+            _ => return None,
+        };
+        let mut faces = vec![floor];
+        faces.extend(walked.iter().flat_map(|side| side.faces.iter().copied()));
+        // Both rims open onto stock facing up out of the channel.
+        for side in &walked {
+            if faces.contains(&side.rim) {
+                return None;
+            }
+            let outward = self.outward_at(side.rim, &side.rim_point, run)?;
+            if self.sign(&outward.dot(&up)) != Some(Greater) {
+                return None;
+            }
+        }
+        // Flat and rounded floors need a wall on each side, and the walls face each other.
+        let width = match radius {
+            Some(radius) => 2.0 * radius,
+            None => {
+                let (&[.., a], &[.., b]) = (walked[0].faces.as_slice(), walked[1].faces.as_slice()) else {
+                    return None;
+                };
+                let (na, nb) = (self.plane(a).map(|(_, n)| n)?, self.plane(b).map(|(_, n)| n)?);
+                if !self.parallel(&na, &nb) || self.sign(&na.dot(&nb)) != Some(Less) {
+                    return None;
+                }
+                let gap = walked[1].rim_point.minus(&walked[0].rim_point).dot(&na);
+                root(&(gap.square() / na.norm_squared()))?
+            }
+        };
+        let starts = self.run_end(&faces, 0, run)?;
+        let ends = self.run_end(&faces, 1, run)?;
+        if starts.is_some_and(|face| faces.contains(&face)) || ends.is_some_and(|face| faces.contains(&face)) {
+            return None;
+        }
+        let u = unit(&up)?;
+        let along = unit(run)?;
+        let mut depth = 0.0_f64;
+        for side in &walked {
+            depth = depth.max(self.rise(side, middle, u, along)?);
+        }
+        let length = match (starts, ends) {
+            (Some(_), Some(_)) => {
+                // The floor's two ends lie on the two end faces.
+                let (_, ends) = self.run_sides(floor, run)?;
+                let [a, _] = self.endpoints(*ends[0].first()?)?;
+                let [b, _] = self.endpoints(*ends[1].first()?)?;
+                Some(root(&(b.minus(&a).dot(run).square() / run.norm_squared()))?)
+            }
+            _ => None,
+        };
+        let opens_onto: BTreeSet<_> = walked.iter().map(|side| self.id(side.rim)).collect();
+        Some(Channel {
+            floor: self.id(floor),
+            walls: faces[1..].iter().map(|&face| self.id(face)).collect(),
+            ends: starts.into_iter().chain(ends).map(|face| self.id(face)).collect(),
+            opens_onto: opens_onto.into_iter().collect(),
+            section,
+            width,
+            depth,
+            length,
+            run: Vec3::new(along[0], along[1], along[2]),
+            open_ends: u8::from(starts.is_none()) + u8::from(ends.is_none()),
+        })
+    }
+
+    /// The two lines along `run` on a section face's one boundary, and the rest of the
+    /// boundary in two groups: at the run's start, then at its end.
+    fn run_sides(&mut self, face: FaceId, run: &Vector3) -> Option<([EdgeId; 2], [Vec<EdgeId>; 2])> {
+        let model = self.model;
+        let edges: Vec<EdgeId> = self.one_boundary(face)?.iter().map(|&c| model.coedge(c).edge).collect();
+        let mut along = Vec::new();
+        for (i, &edge) in edges.iter().enumerate() {
+            if self.runs_along(face, edge, run) {
+                along.push(i);
+            }
+        }
+        let &[i, j] = along.as_slice() else { return None };
+        let first = edges[i + 1..j].to_vec();
+        let second: Vec<EdgeId> = edges[j + 1..].iter().chain(&edges[..i]).copied().collect();
+        let [a, _] = self.endpoints(*first.first()?)?;
+        let [b, _] = self.endpoints(*second.first()?)?;
+        let ends = match self.sign(&b.minus(&a).dot(run))? {
+            Greater => [first, second],
+            Less => [second, first],
+            Equal => return None,
+        };
+        Some(([edges[i], edges[j]], ends))
+    }
+
+    /// True when `edge` of `face` is a straight piece along `run`: a line along it, or
+    /// where two faces that both run along it meet between two points apart along it. Such
+    /// faces meet only in lines along the run, as a wall meets a bar's round face.
+    fn runs_along(&mut self, face: FaceId, edge: EdgeId, run: &Vector3) -> bool {
+        let model = self.model;
+        if let Curve::Line(line) = model.geom().curve(model.edge(edge).curve) {
+            return self.parallel(&line.dir, run);
+        }
+        let (Some(other), Some([a, b])) = (self.neighbor(face, edge), self.endpoints(edge)) else { return false };
+        let along = b.minus(&a);
+        [face, other].into_iter().all(|f| match model.geom().surface(model.face(f).surface) {
+            Surface::Plane(plane) => self.zero(&plane.normal.dot(run)),
+            Surface::Cylinder(cylinder) => self.parallel(&cylinder.axis, run),
+            _ => false,
+        }) && self.parallel(&along, run)
+            && !self.zero(&along.dot(run))
+    }
+
+    /// The other line along the run on a section face, across from `from`.
+    fn across_face(&mut self, face: FaceId, from: EdgeId, run: &Vector3) -> Option<EdgeId> {
+        let (sides, _) = self.run_sides(face, run)?;
+        if sides[0] == from {
+            Some(sides[1])
+        } else if sides[1] == from {
+            Some(sides[0])
+        } else {
+            None
+        }
+    }
+
+    /// One side of a flat floor out to its rim: a wall square to the floor, or a round
+    /// tangent to the floor and to the wall above it.
+    fn walk_from_flat(&mut self, floor: FaceId, up: &Vector3, side: EdgeId, run: &Vector3) -> Option<ChannelSide> {
+        let model = self.model;
+        let [corner, _] = self.endpoints(side)?;
+        let next = self.neighbor(floor, side)?;
+        let mut faces = Vec::new();
+        let (wall, base, round) = match model.geom().surface(model.face(next).surface) {
+            Surface::Cylinder(c) if model.face(next).sense == Sense::Reversed && self.parallel(&c.axis, run) => {
+                // Tangent to the floor along the side: the axis lies one radius above it.
+                let rise = c.origin.minus(&corner).dot(up);
+                if self.sign(&rise) != Some(Greater)
+                    || !self.zero(&(&rise.square() - &(&c.radius_sq * &up.norm_squared())))
+                {
+                    return None;
+                }
+                let out = self.across_face(next, side, run)?;
+                faces.push(next);
+                (self.neighbor(next, out)?, out, Some(c))
+            }
+            _ => (next, side, None),
+        };
+        // The wall lies along the run, square to the floor, facing into the channel.
+        let normal = self.plane(wall).map(|(_, n)| n)?;
+        if !self.zero(&normal.dot(run)) || !self.zero(&normal.dot(up)) {
+            return None;
+        }
+        match round {
+            Some(c) => {
+                let [at, _] = self.endpoints(base)?;
+                let inward = c.origin.minus(&at).dot(&normal);
+                if self.sign(&inward) != Some(Greater)
+                    || !self.zero(&(&inward.square() - &(&c.radius_sq * &normal.norm_squared())))
+                {
+                    return None;
+                }
+            }
+            None => {
+                let points: Vec<[Point3; 2]> = self.edges(floor).map(|e| self.endpoints(e)).collect::<Option<_>>()?;
+                if self.side(&points, &corner, &normal)? != Greater {
+                    return None;
+                }
+            }
+        }
+        let rim_edge = self.across_face(wall, base, run)?;
+        faces.push(wall);
+        let [rim_point, _] = self.endpoints(rim_edge)?;
+        Some(ChannelSide {
+            faces,
+            rim: self.neighbor(wall, rim_edge)?,
+            rim_point,
+            round: round.map(|c| c.radius_sq.clone()),
+        })
+    }
+
+    /// One side of a half-round floor out to its rim: a wall tangent to it, or the rim at
+    /// once. `radial` points from the axis out to this side.
+    fn walk_from_round(&mut self, floor: FaceId, side: EdgeId, radial: &Vector3, run: &Vector3) -> Option<ChannelSide> {
+        let next = self.neighbor(floor, side)?;
+        let wall = match self.plane(next).map(|(_, n)| n) {
+            Some(normal) => {
+                self.zero(&normal.dot(run))
+                    && self.parallel(&normal, radial)
+                    && self.sign(&normal.dot(radial)) == Some(Less)
+            }
+            None => false,
+        };
+        if !wall {
+            let [rim_point, _] = self.endpoints(side)?;
+            return Some(ChannelSide { faces: Vec::new(), rim: next, rim_point, round: None });
+        }
+        let rim_edge = self.across_face(next, side, run)?;
+        let [rim_point, _] = self.endpoints(rim_edge)?;
+        Some(ChannelSide { faces: vec![next], rim: self.neighbor(next, rim_edge)?, rim_point, round: None })
+    }
+
+    /// A stock face's outward normal at a point on a rim along the run: a plane's, or a
+    /// cylinder's that lies along the run.
+    fn outward_at(&mut self, face: FaceId, at: &Point3, run: &Vector3) -> Option<Vector3> {
+        let model = self.model;
+        match model.geom().surface(model.face(face).surface) {
+            Surface::Plane(_) => self.plane(face).map(|(_, n)| n),
+            Surface::Cylinder(c) if self.parallel(&c.axis, run) => {
+                let radial = across(&at.minus(&c.origin), run);
+                Some(if model.face(face).sense == Sense::Same { radial } else { radial.scaled(&Real::from_i64(-1)) })
+            }
+            _ => None,
+        }
+    }
+
+    /// How the section faces finish at one end of the run (0 the start, 1 the end): closed
+    /// by one plane facing back along the run, or running out through planes that face
+    /// out of the part. `Some(None)` is open.
+    fn run_end(&mut self, section: &[FaceId], end: usize, run: &Vector3) -> Option<Option<FaceId>> {
+        let mut neighbors = BTreeSet::new();
+        for &face in section {
+            let (_, ends) = self.run_sides(face, run)?;
+            for &edge in &ends[end] {
+                neighbors.insert(self.neighbor(face, edge)?);
+            }
+        }
+        let inward = if end == 0 { Greater } else { Less };
+        if let Some(face) = only(&neighbors) {
+            let normal = self.plane(face).map(|(_, n)| n)?;
+            if self.parallel(&normal, run) && self.sign(&normal.dot(run)) == Some(inward) {
+                return Some(Some(face));
+            }
+        }
+        for &face in &neighbors {
+            let normal = self.plane(face).map(|(_, n)| n)?;
+            if section.contains(&face) || self.sign(&normal.dot(run)) != Some(inward.reverse()) {
+                return None;
+            }
+        }
+        Some(None)
+    }
+
+    /// How far a side's rim stock rises above the floor, over the channel's middle.
+    fn rise(&mut self, side: &ChannelSide, middle: [f64; 3], up: [f64; 3], run: [f64; 3]) -> Option<f64> {
+        let model = self.model;
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let at = |p: &Point3| [f(&p.x), f(&p.y), f(&p.z)];
+        match model.geom().surface(model.face(side.rim).surface) {
+            Surface::Plane(_) => {
+                let n = self.plane(side.rim).map(|(_, n)| [f(&n.x), f(&n.y), f(&n.z)])?;
+                let p = at(&side.rim_point);
+                let to = [p[0] - middle[0], p[1] - middle[1], p[2] - middle[2]];
+                Some(dot(to, n) / dot(up, n))
+            }
+            Surface::Cylinder(c) => {
+                // Where the line up from the middle meets the cylinder, square to the run.
+                let o = at(&c.origin);
+                let q = [middle[0] - o[0], middle[1] - o[1], middle[2] - o[2]];
+                let along = dot(q, run);
+                let q = [q[0] - along * run[0], q[1] - along * run[1], q[2] - along * run[2]];
+                let b = dot(q, up);
+                let disc = b * b - dot(q, q) + f(&c.radius_sq);
+                (disc >= 0.0).then(|| disc.sqrt() - b)
+            }
+            _ => None,
+        }
+    }
+
     fn edge_treatment(&mut self, face: FaceId) -> Option<EdgeTreatment> {
         let model = self.model;
         let &[a, b, c, d] = self.one_boundary(face)? else { return None };
@@ -579,6 +1116,32 @@ impl Query<'_> {
         let minor = if self.model.edge(edge).sense == Sense::Same { Greater } else { Less };
         self.zero(&from.dot(&to)) && self.sign(&sweep) == Some(minor)
     }
+}
+
+/// One side of a channel's section, walked out from its floor.
+struct ChannelSide {
+    /// Section faces past the floor, outward: a round and a wall, a wall, or none.
+    faces: Vec<FaceId>,
+    /// The stock face along the rim.
+    rim: FaceId,
+    /// A point on the rim.
+    rim_point: Point3,
+    /// A floor round's squared radius.
+    round: Option<Real>,
+}
+
+/// `v` without its part along `run`, scaled by the run's squared length.
+fn across(v: &Vector3, run: &Vector3) -> Vector3 {
+    v.scaled(&run.norm_squared()).minus(&run.scaled(&v.dot(run)))
+}
+
+fn f(value: &Real) -> f64 {
+    value.to_f64()
+}
+
+fn unit(v: &Vector3) -> Option<[f64; 3]> {
+    let length = length(v)?;
+    Some([f(&v.x) / length, f(&v.y) / length, f(&v.z) / length])
 }
 
 fn only(set: &BTreeSet<FaceId>) -> Option<FaceId> {

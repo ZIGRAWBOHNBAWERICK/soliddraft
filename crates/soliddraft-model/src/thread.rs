@@ -350,7 +350,10 @@ impl Document {
     /// The persistent name of part `part` of hole `placement` of feature `feature`, a face
     /// of the surface `surface`.
     fn hole_face(&self, feature: &Feature, placement: usize, part: HolePart, surface: SurfaceKind) -> FaceRef {
-        let generator = Generator::Hole { placement: placement as u32, part };
+        Self::named_face(feature, Generator::Hole { placement: placement as u32, part }, surface)
+    }
+
+    fn named_face(feature: &Feature, generator: Generator, surface: SurfaceKind) -> FaceRef {
         FaceRef {
             feature: feature.id,
             label: format!("{} \u{b7} {generator}", feature.name),
@@ -400,12 +403,28 @@ impl Document {
             (!faces.is_empty()).then_some((*body, topology, faces))
         })?;
         let view = View { topology };
-        // Where the hole starts now: the top of what is left of its head and wall.
+        // Where the hole starts now: the top of what is left of its near stages, its head
+        // and its wall.
+        let stack = match &feature.kind {
+            FeatureKind::Hole(hole) => hole.stack(),
+            _ => Default::default(),
+        };
+        let stages = stack.near.iter().chain(&stack.under_head).flat_map(|stage| {
+            [(HolePart::Wall, SurfaceKind::Cylinder), (HolePart::Countersink, SurfaceKind::Cone)].map(
+                |(part, surface)| {
+                    let generator = Generator::HoleStage { placement: placement as u32, stage: stage.id, part };
+                    Self::named_face(feature, generator, surface)
+                },
+            )
+        });
+        // A countersink's clearance bore is the core's entry, above the cone.
+        let clearance = (stack.clearance > 0.0).then_some((HolePart::Entry, SurfaceKind::Cylinder));
         let head = [(HolePart::CounterboreWall, SurfaceKind::Cylinder), (HolePart::Countersink, SurfaceKind::Cone)]
             .into_iter()
-            .filter_map(|(part, surface)| {
-                reference::resolve_faces(&self.hole_face(feature, placement, part, surface), &view, names).ok()
-            })
+            .chain(clearance)
+            .map(|(part, surface)| self.hole_face(feature, placement, part, surface))
+            .chain(stages)
+            .filter_map(|face| reference::resolve_faces(&face, &view, names).ok())
             .flatten();
         let reach_of_wall: Vec<(f64, f64)> =
             faces.iter().filter_map(|face| reach(topology, *face, entry, direction)).collect();

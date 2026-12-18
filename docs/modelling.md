@@ -103,9 +103,12 @@ Sharp taper narrows the sides by its angle as they leave the start, with sharp c
 where they meet; a negative angle widens them, and each hole in the profile widens as
 the outside narrows. It starts on the sketch plane, at an offset, or on a parallel plane
 or face, goes a set depth or through all, and with Direction 2 tapers each way from the
-start. Outlines of lines and full circles, with or without holes, take a sharp taper.
-An outline with arcs, an ellipse or a spline, a sharp taper up to the next face or up to
-a face, one from a tilted or curved start, and one on a thin feature are coming soon.
+start. Outlines of lines, arcs and full circles, with or without holes, taper exactly:
+each line wall is a plane and each arc wall a cone of the taper angle, and two walls
+that meet at a sharp corner share the curve where they cross. Outlines with an ellipse
+or a spline taper too, with each wall fitted within 0.01 mm of the true tapered wall.
+A sharp taper up to the next face or up to a face, one from a tilted or curved start,
+and one on a thin feature are coming soon.
 
 Hole stops Up to surface on a curved face or on a planar face at any angle, where each
 hole's sweep first meets it, as Up to face does for an extrusion. Offset from surface on
@@ -400,6 +403,26 @@ openings. Missing faces, invalid thickness, wrong feature kinds and malformed ar
 are refused without changing the part.
 
 
+### Wrap
+
+Wrap lays a sketch's closed region onto one face of the body by arc length. The face is
+a flat face, with the sketch on a plane parallel to it, or a whole round face between two
+circular edges, with the sketch on a plane parallel to its axis. Distances across the
+sketch become distances round the face. Emboss raises the region off the face by its
+height and Deboss sinks it into the body. Scribe draws the outline on the face and
+divides it, with no height. Start Wrap with the sketch selected, or pick the sketch when
+the panel asks for it, then click the face. A sketch with more than one region is
+refused: put each region in a sketch of its own.
+
+A wrap onto a flat face is exact. On a round face arc length becomes an angle, so the
+wrapped faces are fitted within 0.01 mm of the true ones, as described in
+[Precision](#precision).
+
+Scripts and MCP use `wrap` with `sketch`, `face` (a persistent face label), `mode`
+(`emboss`, `deboss` or `scribe`, emboss by default) and `height`, which a scribe leaves
+out. Give `feature` to edit a saved Wrap; an edit that leaves out `face` keeps the face
+it has. Parts with a wrap save as `soliddraft-part/10`.
+
 ### Split and Imprint
 
 Split keeps one side of the body. It cuts at a plane, or at the sheet a path sweeps both
@@ -422,6 +445,20 @@ plane, or `path` and `direction` for a sheet, and `keep_above`. `imprint` takes 
 persistent face labels. A `path` is a `start` with an `end`, or a `start` with
 `segments`, as for a loft's rails. Give `feature` to edit a saved Split or Imprint; an
 Imprint edit that leaves out `faces` keeps the ones it has.
+
+### Fill
+
+Fill spans a closed path with a sheet of patches, or fills a face of the body again from
+its edges. The path is three or more lines and quarter-turn arcs in model millimetres,
+edited in the property panel like a sweep's path, and it must end where it starts. Four
+sides fill with one patch; any other number fills with one patch from each side, meeting
+in the middle. The sheet meets its path exactly and is a body of its own. To fill a face,
+click it in the viewport: Fill leaves it out and spans its four edges again, so the body
+stays closed. A new Fill switches between the two; a Fill in the tree keeps its kind.
+
+Scripts and MCP use `fill` with a `path`, as for Split, or a `face`, a persistent face
+label. Give `feature` to edit a saved Fill. Parts with a fill save as `soliddraft-part/10`.
+
 ## Commands, undo and redo
 
 Every change is a `Command`: add, insert, edit, set a sketch dimension, rename, delete,
@@ -584,6 +621,7 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/7` | Hole Wizard features. |
 | `soliddraft-part/8` | Graded Shell and Thicken thicknesses. Constant thicknesses still use a number. |
 | `soliddraft-part/9` | Slots, stepped holes, linear patterns with a second direction or left-out copies, fillet setback fits and faces replaced onto a plane. |
+| `soliddraft-part/10` | Wraps and fills. |
 
 From format 5 onward, a file whose payload requires a newer version is refused.
 Graded walls in files tagged /1 through /4 still open and resave as format 8, including

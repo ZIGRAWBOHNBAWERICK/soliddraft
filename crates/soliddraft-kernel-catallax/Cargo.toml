@@ -13,23 +13,23 @@ soliddraft-kernel-api.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 sha2.workspace = true
-catallax-import = { git = "https://github.com/BohnBawerick/catallax", rev = "3c5aeec46310d1d8e91c2850453334e387a8e543" }
-catallax-app = { git = "https://github.com/BohnBawerick/catallax", rev = "3c5aeec46310d1d8e91c2850453334e387a8e543" }
-catallax-mesh = { git = "https://github.com/BohnBawerick/catallax", rev = "3c5aeec46310d1d8e91c2850453334e387a8e543" }
-catallax-numbers = { git = "https://github.com/BohnBawerick/catallax", rev = "3c5aeec46310d1d8e91c2850453334e387a8e543" }
-catallax-topology = { git = "https://github.com/BohnBawerick/catallax", rev = "3c5aeec46310d1d8e91c2850453334e387a8e543" }
-catallax-recipe = { git = "https://github.com/BohnBawerick/catallax", rev = "3c5aeec46310d1d8e91c2850453334e387a8e543" }
-catallax-shapes = { git = "https://github.com/BohnBawerick/catallax", rev = "3c5aeec46310d1d8e91c2850453334e387a8e543" }
-catallax-measure = { git = "https://github.com/BohnBawerick/catallax", rev = "3c5aeec46310d1d8e91c2850453334e387a8e543" }
-catallax-iges = { git = "https://github.com/BohnBawerick/catallax", rev = "3c5aeec46310d1d8e91c2850453334e387a8e543" }
-catallax-step = { git = "https://github.com/BohnBawerick/catallax", rev = "3c5aeec46310d1d8e91c2850453334e387a8e543" }
+catallax-import = { git = "https://github.com/BohnBawerick/catallax", rev = "2dc0757dee49d5c350ac88c50a3eeea2623a9606" }
+catallax-app = { git = "https://github.com/BohnBawerick/catallax", rev = "2dc0757dee49d5c350ac88c50a3eeea2623a9606" }
+catallax-mesh = { git = "https://github.com/BohnBawerick/catallax", rev = "2dc0757dee49d5c350ac88c50a3eeea2623a9606" }
+catallax-numbers = { git = "https://github.com/BohnBawerick/catallax", rev = "2dc0757dee49d5c350ac88c50a3eeea2623a9606" }
+catallax-topology = { git = "https://github.com/BohnBawerick/catallax", rev = "2dc0757dee49d5c350ac88c50a3eeea2623a9606" }
+catallax-recipe = { git = "https://github.com/BohnBawerick/catallax", rev = "2dc0757dee49d5c350ac88c50a3eeea2623a9606" }
+catallax-shapes = { git = "https://github.com/BohnBawerick/catallax", rev = "2dc0757dee49d5c350ac88c50a3eeea2623a9606" }
+catallax-measure = { git = "https://github.com/BohnBawerick/catallax", rev = "2dc0757dee49d5c350ac88c50a3eeea2623a9606" }
+catallax-iges = { git = "https://github.com/BohnBawerick/catallax", rev = "2dc0757dee49d5c350ac88c50a3eeea2623a9606" }
+catallax-step = { git = "https://github.com/BohnBawerick/catallax", rev = "2dc0757dee49d5c350ac88c50a3eeea2623a9606" }
 
-catallax-field = { git = "https://github.com/BohnBawerick/catallax", rev = "3c5aeec46310d1d8e91c2850453334e387a8e543" }
-catallax-features = { git = "https://github.com/BohnBawerick/catallax", rev = "3c5aeec46310d1d8e91c2850453334e387a8e543" }
+catallax-field = { git = "https://github.com/BohnBawerick/catallax", rev = "2dc0757dee49d5c350ac88c50a3eeea2623a9606" }
+catallax-features = { git = "https://github.com/BohnBawerick/catallax", rev = "2dc0757dee49d5c350ac88c50a3eeea2623a9606" }
 
-catallax-compare = { git = "https://github.com/BohnBawerick/catallax", rev = "3c5aeec46310d1d8e91c2850453334e387a8e543" }
+catallax-compare = { git = "https://github.com/BohnBawerick/catallax", rev = "2dc0757dee49d5c350ac88c50a3eeea2623a9606" }
 # The unproved GPU preview mesher, on the renderer's own wgpu device.
-catallax-preview = { git = "https://github.com/BohnBawerick/catallax", rev = "3c5aeec46310d1d8e91c2850453334e387a8e543" }
+catallax-preview = { git = "https://github.com/BohnBawerick/catallax", rev = "2dc0757dee49d5c350ac88c50a3eeea2623a9606" }
 wgpu.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -41,7 +41,7 @@ rustix = { version = "1.1.5", features = ["time"] }
 numerical-stand-in = []
 
 [dev-dependencies]
-catallax-boolean = { git = "https://github.com/BohnBawerick/catallax", rev = "3c5aeec46310d1d8e91c2850453334e387a8e543" }
+catallax-boolean = { git = "https://github.com/BohnBawerick/catallax", rev = "2dc0757dee49d5c350ac88c50a3eeea2623a9606" }
 soliddraft-model.workspace = true
 soliddraft-recipe.workspace = true
 soliddraft-kernel-api = { workspace = true, features = ["contract"] }

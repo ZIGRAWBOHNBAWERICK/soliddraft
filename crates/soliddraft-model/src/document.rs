@@ -82,6 +82,10 @@ pub const FITS_BETWEEN: &str = "; does not fit between ";
 /// only joining it to the body, or cutting it away, failed along that face.
 pub const AT_LIMIT_FACE: &str = "; along the limit face";
 
+/// What a refused extrusion's message adds when its sweep started on a curved face and
+/// only joining it to the body, or cutting it away, failed along that face.
+pub const AT_START_FACE: &str = "; along the start face";
+
 /// How a face is named for people.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FaceLabel {

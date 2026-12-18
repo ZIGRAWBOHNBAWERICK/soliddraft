@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
-use soliddraft_app::document::{Command, Document, EndKind, ExtrudeParams, FeatureStatus};
+use soliddraft_app::document::{Command, Document, EndKind, ExtrudeParams, FeatureKind, FeatureStatus};
 use soliddraft_app::geometry_message::for_user;
 use soliddraft_app::import::{Preview, Review, commit};
 use soliddraft_assistant::{Caller, ToolHost, ToolOutput};
@@ -220,21 +220,8 @@ fn ellipses_loft_into_an_elliptic_frustum() {
     }
     apply(&mut doc, "loft", json!({"profiles":["Sketch1","Sketch2"]}));
     assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
-    // The display mesh, as the exact volume of a rational loft is slow to enclose.
-    let mesh = doc.kernel().tessellate(doc.display_body().unwrap(), &Default::default()).unwrap();
-    let corner = |i: u32| mesh.positions[i as usize].map(f64::from);
-    let enclosed: f64 = mesh
-        .indices
-        .chunks(3)
-        .map(|t| {
-            let [a, b, c] = [corner(t[0]), corner(t[1]), corner(t[2])];
-            (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
-                + a[2] * (b[0] * c[1] - b[1] * c[0]))
-                / 6.0
-        })
-        .sum();
     let frustum = 140.0 * std::f64::consts::PI / 3.0;
-    assert!((enclosed - frustum).abs() < 0.003 * frustum, "{enclosed} != {frustum}");
+    assert!((volume(&doc) - frustum).abs() < 1e-6 * frustum, "{} != {frustum}", volume(&doc));
 }
 
 /// ROADMAP 6.9, Catallax's P17 sector cut: a wall revolved from the (r, z) section below
@@ -341,6 +328,254 @@ fn extent_and_taper_examples() {
     assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
 }
 
+/// A sketch on the Top plane from these lines, counter-clockwise arcs, circles and ellipses.
+fn outline(doc: &mut Document, kinds: Vec<Value>) -> String {
+    let operations: Vec<Value> =
+        kinds.into_iter().map(|kind| json!({"tool":"add","kind":kind,"construction":false})).collect();
+    apply(doc, "sketch_geometry", json!({"plane":"top","operations":operations}));
+    doc.features.last().unwrap().name.clone()
+}
+
+fn uv([u, v]: [f64; 2]) -> Value {
+    json!({"u":u,"v":v})
+}
+
+fn segment(a: [f64; 2], b: [f64; 2]) -> Value {
+    json!({"type":"line","a":uv(a),"b":uv(b)})
+}
+
+fn arc(center: [f64; 2], start: [f64; 2], end: [f64; 2]) -> Value {
+    json!({"type":"arc","center":uv(center),"start":uv(start),"end":uv(end)})
+}
+
+/// Simpson's rule on `n` panels.
+fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64, n: usize) -> f64 {
+    let h = (b - a) / n as f64;
+    let mut sum = f(a) + f(b);
+    for i in 1..n {
+        sum += f(a + i as f64 * h) * if i % 2 == 1 { 4.0 } else { 2.0 };
+    }
+    sum * h / 3.0
+}
+
+fn tangent(degrees: f64) -> f64 {
+    degrees.to_radians().tan()
+}
+
+/// Sets an extrusion's sharp taper through its form, as the Taper field does.
+fn taper_to(doc: &mut Document, name: &str, degrees: f64) {
+    let id = doc.features.iter().find(|f| f.name == name).unwrap().id;
+    let Some(FeatureKind::Extrude(mut params)) = doc.feature(id).map(|f| f.kind.clone()) else {
+        panic!("{name} is not an extrusion")
+    };
+    params.choices.taper = Some(degrees);
+    doc.apply_form(Command::EditExtrude { id, params }).unwrap();
+}
+
+/// Checks an exact tapered body's volume against `expected`.
+fn exact_taper(doc: &Document, expected: f64, case: &str) {
+    assert_eq!(checked(doc, BodyKind::Solid), BodyAccuracy::Exact, "{case}");
+    assert!((volume(doc) - expected).abs() < 1e-6, "{case}: {} != {expected}", volume(doc));
+}
+
+/// Catallax's agreed T1 slot, 10 by 4: two lines and two half circles of radius 2.
+fn slot() -> Vec<Value> {
+    vec![
+        segment([-3.0, -2.0], [3.0, -2.0]),
+        arc([3.0, 0.0], [3.0, -2.0], [3.0, 2.0]),
+        segment([3.0, 2.0], [-3.0, 2.0]),
+        arc([-3.0, 0.0], [-3.0, 2.0], [-3.0, -2.0]),
+    ]
+}
+
+/// At height z the slot keeps its straight length 6 and its half circles have radius
+/// 2 - z tan(angle).
+fn slot_volume(depth: f64, degrees: f64) -> f64 {
+    simpson(
+        |z| {
+            let r = 2.0 - z * tangent(degrees);
+            12.0 * r + std::f64::consts::PI * r * r
+        },
+        0.0,
+        depth,
+        4000,
+    )
+}
+
+/// ROADMAP 6.9, Catallax's agreed taper T1: a slot's lines taper to planes and its half
+/// circles to cones of the draft angle, and the agreed edits of angle, depth and direction
+/// rebuild it. Each volume is a Simpson rule of the exact section area.
+#[test]
+fn the_agreed_slot_tapers_exactly_and_edits() {
+    let mut doc = blank();
+    let sketch = outline(&mut doc, slot());
+    apply(&mut doc, "extrude", json!({"sketch":sketch,"depth":10,"flip":false,"taper":5}));
+    exact_taper(&doc, slot_volume(10.0, 5.0), "T1");
+    taper_to(&mut doc, "Boss-Extrude1", 3.0);
+    exact_taper(&doc, slot_volume(10.0, 3.0), "T1 at 3 degrees");
+    taper_to(&mut doc, "Boss-Extrude1", 5.0);
+    apply(&mut doc, "edit_extrude", json!({"feature":"Boss-Extrude1","depth":6,"flip":false}));
+    exact_taper(&doc, slot_volume(6.0, 5.0), "T1 6 deep");
+    apply(&mut doc, "edit_extrude", json!({"feature":"Boss-Extrude1","depth":10,"flip":true}));
+    exact_taper(&doc, slot_volume(10.0, 5.0), "T1 the other way");
+    let reopened = saved_and_reopened(&mut doc, "tapered-slot");
+    assert!((volume(&reopened) - volume(&doc)).abs() < 1e-9);
+}
+
+/// T4: the same slot tapered outward.
+#[test]
+fn the_agreed_slot_tapers_outward() {
+    let mut doc = blank();
+    let sketch = outline(&mut doc, slot());
+    apply(&mut doc, "extrude", json!({"sketch":sketch,"depth":10,"flip":false,"taper":-5}));
+    exact_taper(&doc, slot_volume(10.0, -5.0), "T4");
+}
+
+/// T2: a D of radius 5 meets its diameter at two sharp corners, whose seams are the
+/// exact curves where the drafted plane and cone meet. At height z the flat moves to
+/// y = d and the round to radius 5 - d, d = z tan(angle).
+#[test]
+fn the_agreed_d_shape_tapers_to_sharp_corners() {
+    for degrees in [5.0, -5.0] {
+        let mut doc = blank();
+        let sketch =
+            outline(&mut doc, vec![segment([-5.0, 0.0], [5.0, 0.0]), arc([0.0, 0.0], [5.0, 0.0], [-5.0, 0.0])]);
+        apply(&mut doc, "extrude", json!({"sketch":sketch,"depth":10,"flip":false,"taper":degrees}));
+        let section = |z: f64| {
+            let d = z * tangent(degrees);
+            let r = 5.0 - d;
+            r * r * (d / r).acos() - d * (r * r - d * d).sqrt()
+        };
+        exact_taper(&doc, simpson(section, 0.0, 10.0, 4000), &format!("T2 at {degrees} degrees"));
+    }
+}
+
+/// T3: a rounded rectangle 20 by 12 with corners of radius 3 and a hole of diameter 6
+/// that widens as the outside narrows.
+#[test]
+fn the_agreed_rounded_rectangle_tapers_with_its_hole() {
+    for degrees in [5.0, -5.0] {
+        let mut doc = blank();
+        let sketch = outline(
+            &mut doc,
+            vec![
+                segment([-7.0, -6.0], [7.0, -6.0]),
+                arc([7.0, -3.0], [7.0, -6.0], [10.0, -3.0]),
+                segment([10.0, -3.0], [10.0, 3.0]),
+                arc([7.0, 3.0], [10.0, 3.0], [7.0, 6.0]),
+                segment([7.0, 6.0], [-7.0, 6.0]),
+                arc([-7.0, 3.0], [-7.0, 6.0], [-10.0, 3.0]),
+                segment([-10.0, 3.0], [-10.0, -3.0]),
+                arc([-7.0, -3.0], [-10.0, -3.0], [-7.0, -6.0]),
+                json!({"type":"circle","center":uv([0.0, 0.0]),"radius":3}),
+            ],
+        );
+        apply(&mut doc, "extrude", json!({"sketch":sketch,"depth":10,"flip":false,"taper":degrees}));
+        let section = |z: f64| {
+            let d = z * tangent(degrees);
+            let (a, b, round, hole) = (10.0 - d, 6.0 - d, 3.0 - d, 3.0 + d);
+            4.0 * a * b - (4.0 - std::f64::consts::PI) * round * round - std::f64::consts::PI * hole * hole
+        };
+        exact_taper(&doc, simpson(section, 0.0, 10.0, 4000), &format!("T3 at {degrees} degrees"));
+    }
+}
+
+/// The area of the region under the cubic arch from (0, 0) over controls (0, 4) and
+/// (4, 4) to (4, 0), closed by its base, with every wall moved in by `d` (out for a
+/// negative `d`) and sharp corners kept: the region is convex, so that is the
+/// intersection of its supporting half-planes moved in by `d`, here clipped from a box
+/// at 4000 points along the arch.
+fn arch_section(d: f64) -> f64 {
+    let arch = |u: f64| {
+        let p = [[0.0, 0.0], [0.0, 4.0], [4.0, 4.0], [4.0, 0.0]];
+        let s = 1.0 - u;
+        let b = [s * s * s, 3.0 * s * s * u, 3.0 * s * u * u, u * u * u];
+        let t = [3.0 * s * s, 6.0 * s * u, 3.0 * u * u];
+        let point: [f64; 2] = [0, 1].map(|k| (0..4).map(|i| b[i] * p[i][k]).sum());
+        let tangent: [f64; 2] = [0, 1].map(|k| (0..3).map(|i| t[i] * (p[i + 1][k] - p[i][k])).sum());
+        (point, tangent)
+    };
+    let mut polygon: Vec<[f64; 2]> = vec![[-10.0, -10.0], [14.0, -10.0], [14.0, 14.0], [-10.0, 14.0]];
+    let clip = |polygon: &mut Vec<[f64; 2]>, point: [f64; 2], inward: [f64; 2]| {
+        let side = |q: &[f64; 2]| (q[0] - point[0]) * inward[0] + (q[1] - point[1]) * inward[1] - d;
+        let mut kept = Vec::with_capacity(polygon.len() + 1);
+        for i in 0..polygon.len() {
+            let (a, b) = (polygon[i], polygon[(i + 1) % polygon.len()]);
+            let (sa, sb) = (side(&a), side(&b));
+            if sa >= 0.0 {
+                kept.push(a);
+            }
+            if (sa >= 0.0) != (sb >= 0.0) {
+                let t = sa / (sa - sb);
+                kept.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+            }
+        }
+        *polygon = kept;
+    };
+    clip(&mut polygon, [0.0, 0.0], [0.0, 1.0]);
+    for i in 0..=4000 {
+        let (point, tangent) = arch(i as f64 / 4000.0);
+        let length = tangent[0].hypot(tangent[1]);
+        // Going from (0, 0) over the top to (4, 0), the region is on the right.
+        clip(&mut polygon, point, [tangent[1] / length, -tangent[0] / length]);
+    }
+    let mut area = 0.0;
+    for i in 0..polygon.len() {
+        let (a, b) = (polygon[i], polygon[(i + 1) % polygon.len()]);
+        area += a[0] * b[1] - a[1] * b[0];
+    }
+    area.abs() / 2.0
+}
+
+/// ROADMAP 6.9, Catallax's agreed tapers T5 and T6: an ellipse or a Bézier curve has no
+/// exact tapered wall, so each wall is fitted within the 0.01 mm tolerance and the body is
+/// approximate. Its volume may differ from the true drafted solid's by that tolerance
+/// times the wall area.
+#[test]
+fn the_agreed_tapers_of_an_ellipse_and_an_arch_build_within_the_tolerance() {
+    let fitted = |doc: &Document, ideal: f64, wall: f64, case: &str| {
+        assert!(matches!(checked(doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }), "{case}");
+        let allowed = 0.01 * wall;
+        assert!((volume(doc) - ideal).abs() <= allowed, "{case}: {} != {ideal} within {allowed}", volume(doc));
+    };
+    // T5: a full ellipse 8 by 4. Moved in by d its area is A - P d + pi d^2 (Steiner),
+    // while d stays below the least radius of curvature, 1.
+    let perimeter =
+        simpson(|t: f64| (16.0 * t.sin().powi(2) + 4.0 * t.cos().powi(2)).sqrt(), 0.0, std::f64::consts::TAU, 20_000);
+    let mut doc = blank();
+    let ellipse = json!({"type":"ellipse","center":uv([0.0, 0.0]),"major":uv([4.0, 0.0]),"minor":uv([0.0, 2.0])});
+    let sketch = outline(&mut doc, vec![ellipse]);
+    apply(&mut doc, "extrude", json!({"sketch":sketch,"depth":10,"flip":false,"taper":5}));
+    for (depth, degrees) in [(10.0, 5.0), (10.0, 3.0), (6.0, 5.0), (10.0, -5.0)] {
+        taper_to(&mut doc, "Boss-Extrude1", degrees);
+        apply(&mut doc, "edit_extrude", json!({"feature":"Boss-Extrude1","depth":depth,"flip":false}));
+        let t = tangent(degrees);
+        let pi = std::f64::consts::PI;
+        let ideal = 8.0 * pi * depth - perimeter * t * depth * depth / 2.0 + pi * t * t * depth * depth * depth / 3.0;
+        fitted(&doc, ideal, perimeter * depth * 1.01, &format!("T5 {depth} deep at {degrees} degrees"));
+    }
+
+    // T6: the cubic arch and its base line, meeting at two sharp corners.
+    let arch_length = simpson(
+        |u: f64| {
+            let s = 1.0 - u;
+            let (x, y) = (12.0 * s * u + 12.0 * u * u, 12.0 * s * s - 12.0 * u * u);
+            x.hypot(y)
+        },
+        0.0,
+        1.0,
+        4000,
+    );
+    for degrees in [5.0, -5.0] {
+        let mut doc = blank();
+        let arch = json!({"type":"spline","mode":"control","points":[uv([0.0, 0.0]),uv([0.0, 4.0]),uv([4.0, 4.0]),uv([4.0, 0.0])]});
+        let sketch = outline(&mut doc, vec![arch, segment([4.0, 0.0], [0.0, 0.0])]);
+        apply(&mut doc, "extrude", json!({"sketch":sketch,"depth":10,"flip":false,"taper":degrees}));
+        let ideal = simpson(|z| arch_section(z * tangent(degrees)), 0.0, 10.0, 200);
+        fitted(&doc, ideal, (arch_length + 4.0) * 10.0 * 1.01, &format!("T6 at {degrees} degrees"));
+    }
+}
+
 /// The integral of `f` over a rectangle by 48-point Gauss-Legendre quadrature each way.
 fn integral(f: impl Fn(f64, f64) -> f64, [x0, x1]: [f64; 2], [y0, y1]: [f64; 2]) -> f64 {
     const N: usize = 48;
@@ -405,7 +640,7 @@ fn extrusions_stop_on_curved_faces_and_tapers_run_through_all() {
     assert!((volume(&doc) - dome - gap).abs() < 1e-6 * dome, "{} is not {}", volume(&doc), dome + gap);
     assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
 
-    // A ring cannot be reached yet: the command says so and leaves the part.
+    // A column from 20 mm down to the top of a ring's tube, where z = sqrt(100 - (r - 30)²).
     let mut doc = blank();
     apply(&mut doc, "sketch", json!({"plane":"front","shapes":[{"shape":"circle","center":[30,0,0],"diameter":20}]}));
     apply(
@@ -413,10 +648,14 @@ fn extrusions_stop_on_curved_faces_and_tapers_run_through_all() {
         "revolve",
         json!({"sketch":"Sketch1","axis_origin":[0,0,0],"axis_direction":[0,0,1],"angle_deg":360}),
     );
+    let ring = volume(&doc);
     let face = doc.faces.iter().find(|face| face.surface == SurfaceKind::Torus).unwrap();
     let stop = format!("{} · {}", doc.feature(face.feature).unwrap().name, face.label);
     rectangle(&mut doc, 2.0, 2.0, [0.0, 35.0, 20.0]);
-    refused(&mut doc, "extrude", json!({"sketch":"Sketch2","depth":1,"flip":true,"up_to_face":stop}), "Coming soon");
+    apply(&mut doc, "extrude", json!({"sketch":"Sketch2","depth":1,"flip":true,"up_to_face":stop}));
+    let gap = integral(|x, y| 20.0 - (100.0 - (x.hypot(y) - 30.0).powi(2)).sqrt(), [-1.0, 1.0], [34.0, 36.0]);
+    assert!((volume(&doc) - ring - gap).abs() < 1e-6 * ring, "{} is not {}", volume(&doc), ring + gap);
+    checked(&doc, BodyKind::Solid);
 
     // A sharp taper of 45 degrees cut through all of a 20 mm block: a frustum from a
     // 50 mm square at the top to a 10 mm square at the bottom.
@@ -1072,4 +1311,364 @@ fn split_and_imprint_switch_to_a_path_in_the_property_panel() {
         panel.state().editor.as_ref().unwrap().params,
         EditorParams::Shape(ShapeEdit::ImprintPath { direction: None, .. })
     ));
+}
+
+/// A closed path of lines through `corners` and back to the first, as the `fill` verb takes it.
+fn closed_lines(corners: &[[f64; 3]]) -> Value {
+    let segments: Vec<Value> =
+        corners[1..].iter().chain(&corners[..1]).map(|to| json!({"kind":"line","to":to})).collect();
+    json!({"start":corners[0],"segments":segments})
+}
+
+/// The area of the bilinear patch through four corners, by a 400 by 400 midpoint rule on
+/// the cross product of its partial derivatives.
+fn bilinear_area([a, b, c, d]: [[f64; 3]; 4]) -> f64 {
+    let n = 400;
+    let mut sum = 0.0;
+    for i in 0..n {
+        for j in 0..n {
+            let (u, v) = ((i as f64 + 0.5) / n as f64, (j as f64 + 0.5) / n as f64);
+            let du: [f64; 3] = std::array::from_fn(|k| (1.0 - v) * (b[k] - a[k]) + v * (c[k] - d[k]));
+            let dv: [f64; 3] = std::array::from_fn(|k| (1.0 - u) * (d[k] - a[k]) + u * (c[k] - b[k]));
+            let cross = [du[1] * dv[2] - du[2] * dv[1], du[2] * dv[0] - du[0] * dv[2], du[0] * dv[1] - du[1] * dv[0]];
+            sum += cross.iter().map(|x| x * x).sum::<f64>().sqrt();
+        }
+    }
+    sum / (n * n) as f64
+}
+
+fn area(doc: &Document) -> f64 {
+    doc.kernel().topology(doc.display_body().unwrap()).unwrap().faces.iter().map(|face| face.area).sum()
+}
+
+/// ROADMAP 6.10, Catallax's agreed fills F1 to F3 through the Fill command: each closed path
+/// fills with a sheet of exact patches in a body of its own, and the agreed edits rebuild it.
+#[test]
+fn the_agreed_paths_fill_with_sheets_and_edit() {
+    // F1: a twisted quad of four lines fills with one bilinear patch; the edit raises a corner.
+    let quad = |z: f64| [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, z], [0.0, 10.0, 0.0]];
+    let mut doc = blank();
+    apply(&mut doc, "fill", json!({"path":closed_lines(&quad(5.0))}));
+    assert_eq!(checked(&doc, BodyKind::Sheet), BodyAccuracy::Exact);
+    assert_eq!(face_count(&doc), 1);
+    for z in [5.0, 8.0] {
+        if z != 5.0 {
+            apply(&mut doc, "fill", json!({"feature":"Fill1","path":closed_lines(&quad(z))}));
+        }
+        let expected = bilinear_area(quad(z));
+        assert!((area(&doc) - expected).abs() < 1e-4 * expected, "F1 at {z}: {} != {expected}", area(&doc));
+    }
+    let reopened = saved_and_reopened(&mut doc, "filled-quad");
+    assert!((area(&reopened) - area(&doc)).abs() < 1e-9);
+
+    // F2: three quarter circles of radius 10 that bound a sphere's octant fill with three
+    // patches.
+    let mut doc = blank();
+    let quarter = |axis: [f64; 3]| json!({"kind":"arc","centre":[0,0,0],"axis":axis,"turn":"quarter"});
+    let octant = [quarter([0.0, 0.0, 1.0]), quarter([1.0, 0.0, 0.0]), quarter([0.0, 1.0, 0.0])];
+    apply(&mut doc, "fill", json!({"path":{"start":[10,0,0],"segments":octant}}));
+    checked(&doc, BodyKind::Sheet);
+    assert_eq!(face_count(&doc), 3);
+
+    // F3: a non-planar pentagon of lines fills with five patches, one from each side; the
+    // edit adds a sixth side.
+    let mut doc = blank();
+    let mut corners = vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [13.0, 9.0, 4.0], [5.0, 15.0, 0.0], [-3.0, 9.0, 4.0]];
+    apply(&mut doc, "fill", json!({"path":closed_lines(&corners)}));
+    assert_eq!(face_count(&doc), 5);
+    corners.rotate_left(1);
+    corners.insert(0, [4.0, -4.0, 2.0]);
+    apply(&mut doc, "fill", json!({"feature":"Fill1","path":closed_lines(&corners)}));
+    assert_eq!(face_count(&doc), 6);
+    checked(&doc, BodyKind::Sheet);
+
+    // A path that stays open, or turns half a circle in one arc, is refused by name.
+    let open = json!({"start":[0,0,0],"segments":[
+        {"kind":"line","to":[10,0,0]},{"kind":"line","to":[10,10,0]},{"kind":"line","to":[0,10,0]}]});
+    refused(&mut doc, "fill", json!({"path":open}), "end where it starts");
+    let half = json!({"start":[10,0,0],"segments":[
+        {"kind":"arc","centre":[0,0,0],"axis":[0,0,1],"turn":"half"},{"kind":"line","to":[0,-5,0]},
+        {"kind":"line","to":[10,0,0]}]});
+    refused(&mut doc, "fill", json!({"path":half}), "quarter turn");
+}
+
+/// F4: a box 10 by 20 by 30 with its top face left out and filled again keeps its six faces
+/// and its volume, exactly.
+#[test]
+fn a_box_top_fills_again_and_keeps_its_volume() {
+    let mut doc = blank();
+    rectangle(&mut doc, 10.0, 20.0, [5.0, 10.0, 0.0]);
+    extrude(&mut doc, 30.0);
+    let top = face_label(&doc, "Boss-Extrude1", "End cap");
+    apply(&mut doc, "fill", json!({"face":top}));
+    assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
+    assert_eq!(face_count(&doc), 6);
+    assert!((volume(&doc) - 6000.0).abs() < 1e-9, "{}", volume(&doc));
+    refused(
+        &mut doc,
+        "fill",
+        json!({"feature":"Fill1","path":closed_lines(&[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])}),
+        "keeps its kind",
+    );
+}
+
+/// A new Fill switches between a path and a face; a made one keeps its kind.
+#[test]
+fn fill_switches_between_a_path_and_a_face_in_the_property_panel() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soliddraft_app::state::{AppState, EditorParams, FeatureEditor};
+
+    let mut doc = blank();
+    rectangle(&mut doc, 20.0, 20.0, [0.0; 3]);
+    extrude(&mut doc, 10.0);
+    apply(
+        &mut doc,
+        "fill",
+        json!({"path":closed_lines(&[[0.0; 3], [10.0, 0.0, 0.0], [10.0, 10.0, 2.0], [0.0, 10.0, 0.0]])}),
+    );
+    let made = doc.features.iter().find(|f| f.name == "Fill1").unwrap().id;
+    let mut state = AppState::new(doc);
+    let edit = ShapeEdit::Fill { path: closed_path() };
+    state.editor = Some(FeatureEditor::new(None, EditorParams::Shape(edit), None));
+    let mut install_fonts = true;
+    let mut panel = Harness::builder().with_size(egui::vec2(450.0, 900.0)).build_ui_state(
+        move |ui, state| {
+            if install_fonts {
+                install_fonts = false;
+                soliddraft_app::theme::install(ui.ctx(), soliddraft_app::theme::Mode::Light);
+            } else {
+                soliddraft_app::feature_panel::show(ui, state);
+            }
+        },
+        state,
+    );
+    panel.run_steps(3);
+    panel.get_by_label("Fill a face").click();
+    panel.run_steps(3);
+    assert!(matches!(
+        panel.state().editor.as_ref().unwrap().params,
+        EditorParams::Shape(ShapeEdit::FillFace { face: None })
+    ));
+    panel.get_by_label("Fill a path").click();
+    panel.run_steps(3);
+    assert!(matches!(panel.state().editor.as_ref().unwrap().params, EditorParams::Shape(ShapeEdit::Fill { .. })));
+
+    // Editing a fill in the tree offers no switch.
+    panel.state_mut().editor =
+        Some(FeatureEditor::new(Some(made), EditorParams::Shape(ShapeEdit::Fill { path: closed_path() }), None));
+    panel.run_steps(3);
+    assert!(panel.query_by_label("Fill a face").is_none());
+}
+
+/// A closed square path in model coordinates.
+fn closed_path() -> soliddraft_kernel_api::Sweep {
+    let corners = [[10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 0.0]];
+    soliddraft_kernel_api::Sweep {
+        start: [0.0; 3],
+        segments: corners
+            .iter()
+            .enumerate()
+            .map(|(i, to)| soliddraft_kernel_api::PathSegment::Line {
+                id: format!("side{i}"),
+                to: *to,
+                corner_axis: None,
+            })
+            .collect(),
+        orientation: soliddraft_kernel_api::SweepOrientation::Fixed,
+    }
+}
+
+/// A rod of `radius` on the top plane, 40 long up the z axis.
+fn rod(doc: &mut Document, radius: f64) -> String {
+    let circle = json!({"shape":"circle","center":[0,0,0],"diameter":2.0 * radius});
+    apply(doc, "sketch", json!({"plane":"top","shapes":[circle]}));
+    extrude(doc, 40.0);
+    face_label(doc, "Boss-Extrude1", "")
+}
+
+/// The last sketch's name.
+fn last_sketch(doc: &Document) -> String {
+    doc.features.last().unwrap().name.clone()
+}
+
+/// A fitted wrap: an approximate solid whose volume is within 0.01 mm of the true wrapped
+/// solid's over `area`, the area of its fitted walls and cap.
+fn wrapped(doc: &Document, ideal: f64, area: f64, case: &str) {
+    assert!(matches!(checked(doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }), "{case}");
+    let allowed = 0.01 * area;
+    assert!((volume(doc) - ideal).abs() <= allowed, "{case}: {} != {ideal} within {allowed}", volume(doc));
+}
+
+/// A rod 40 across with a rectangle 10 round it and 6 along it sketched on a plane that
+/// touches it, and the names of the rod's wall and the sketch.
+fn rod_and_label(doc: &mut Document) -> (String, String) {
+    let wall = rod(doc, 20.0);
+    let rectangle = json!({"shape":"rectangle","center":[20,0,20],"width":10,"height":6});
+    apply(doc, "sketch", json!({"plane":"right","offset":20,"shapes":[rectangle]}));
+    (wall, last_sketch(doc))
+}
+
+/// ROADMAP 6.10: Catallax's agreed wraps (W1 to W4). On a round face arc length becomes an
+/// angle in radians, so the wrap is fitted within 0.01 mm. A region of area A raised or
+/// sunk by h on a radius R adds or takes A h (1 + h / 2R) away from the axis and
+/// A h (1 - h / 2R) toward it. W1: a rectangle 10 round a 40 mm rod and 6 along it,
+/// scribed, which divides the wall and keeps the volume.
+#[test]
+fn the_agreed_rectangle_scribes_onto_a_rod() {
+    let mut doc = blank();
+    let (wall, sketch) = rod_and_label(&mut doc);
+    apply(&mut doc, "wrap", json!({"sketch":sketch,"face":wall,"mode":"scribe"}));
+    wrapped(&doc, std::f64::consts::PI * 400.0 * 40.0, 2.0 * 60.0 + 32.0, "W1 scribe");
+    assert!(face_count(&doc) > 3, "the scribe divides the rod's wall");
+}
+
+/// W1 raised and sunk: a sketch across the rod's axis does not wrap onto it. The rectangle
+/// embossed by 1, then edited to a deboss by 1 and an emboss by 2, and reopened. A scribe
+/// takes no height.
+#[test]
+fn the_agreed_rectangle_embosses_and_debosses_onto_a_rod() {
+    let rod = std::f64::consts::PI * 400.0 * 40.0;
+    let mut doc = blank();
+    let (wall, sketch) = rod_and_label(&mut doc);
+    let across = json!({"shape":"rectangle","center":[0,15,10],"width":6,"height":4});
+    apply(&mut doc, "sketch", json!({"plane":"top","offset":10,"shapes":[across]}));
+    let across = last_sketch(&doc);
+    refused(
+        &mut doc,
+        "wrap",
+        json!({"sketch":across,"face":wall,"mode":"emboss","height":1}),
+        "Sketch on a plane parallel to the flat face, or to the round face's axis",
+    );
+    apply(&mut doc, "wrap", json!({"sketch":sketch,"face":wall,"mode":"emboss","height":1}));
+    wrapped(&doc, rod + 61.5, 2.0 * 60.0 + 32.0, "W1 emboss 1");
+    for (mode, height, change) in [("deboss", 1.0, -58.5), ("emboss", 2.0, 126.0)] {
+        let edit = json!({"feature":"Wrap1","sketch":sketch,"face":wall,"mode":mode,"height":height});
+        apply(&mut doc, "wrap", edit);
+        wrapped(&doc, rod + change, 2.0 * 60.0 + 32.0 * height, &format!("W1 {mode} {height}"));
+    }
+    let reopened = saved_and_reopened(&mut doc, "wrap-w1");
+    wrapped(&reopened, rod + 126.0, 2.0 * 60.0 + 64.0, "W1 reopened");
+    refused(
+        &mut doc,
+        "wrap",
+        json!({"feature":"Wrap1","sketch":sketch,"face":wall,"mode":"scribe","height":1}),
+        "A scribe has no",
+    );
+}
+
+/// W2: a slot 12 round the rod and 4 along it, with half circle ends, embossed by 1.
+#[test]
+fn the_agreed_slot_embosses_onto_a_rod() {
+    let pi = std::f64::consts::PI;
+    let mut doc = blank();
+    let wall = rod(&mut doc, 20.0);
+    let slot = json!({"shape":"slot","start":[20,-4,20],"end":[20,4,20],"width":4});
+    apply(&mut doc, "sketch", json!({"plane":"right","offset":20,"shapes":[slot]}));
+    let sketch = last_sketch(&doc);
+    apply(&mut doc, "wrap", json!({"sketch":sketch,"face":wall,"mode":"emboss","height":1}));
+    let area = 32.0 + 4.0 * pi;
+    wrapped(&doc, pi * 400.0 * 40.0 + area * 1.025, 2.0 * area + 30.0, "W2 slot");
+}
+
+/// W3: a parallelogram whose slanted sides wrap to helices, scribed and embossed by 1.
+#[test]
+fn the_agreed_parallelogram_wraps_with_helical_sides() {
+    let rod_volume = std::f64::consts::PI * 400.0 * 40.0;
+    let mut doc = blank();
+    let wall = rod(&mut doc, 20.0);
+    let corners = [[-5.0, 23.0], [3.0, 23.0], [5.0, 17.0], [-3.0, 17.0]];
+    let sides: Vec<Value> = (0..4).map(|i| segment(corners[i], corners[(i + 1) % 4])).collect();
+    let operations: Vec<Value> =
+        sides.into_iter().map(|kind| json!({"tool":"add","kind":kind,"construction":false})).collect();
+    apply(&mut doc, "sketch_geometry", json!({"plane":"right","offset":20,"operations":operations}));
+    let sketch = last_sketch(&doc);
+    apply(&mut doc, "wrap", json!({"sketch":sketch,"face":wall,"mode":"emboss","height":1}));
+    wrapped(&doc, rod_volume + 48.0 * 1.025, 2.0 * 48.0 + 30.0, "W3 emboss 1");
+    apply(&mut doc, "wrap", json!({"feature":"Wrap1","sketch":sketch,"face":wall,"mode":"scribe"}));
+    wrapped(&doc, rod_volume, 2.0 * 48.0 + 30.0, "W3 scribe");
+}
+
+/// W4: a rectangle debossed by 1 into the wall of a 30 mm bore through a 50 mm tube. The
+/// deboss runs away from the bore's axis, so it takes A h (1 + h / 2R).
+#[test]
+fn the_agreed_rectangle_debosses_inside_a_bore() {
+    let pi = std::f64::consts::PI;
+    let mut doc = blank();
+    rod(&mut doc, 25.0);
+    let bore = json!({"shape":"circle","center":[0,0,40],"diameter":30});
+    apply(&mut doc, "sketch", json!({"plane":"top","offset":40,"shapes":[bore]}));
+    let sketch = last_sketch(&doc);
+    apply(&mut doc, "cut", json!({"sketch":sketch,"through_all":true,"depth":1,"flip":false}));
+    let wall = face_label(&doc, "Cut-Extrude1", "");
+    let rectangle = json!({"shape":"rectangle","center":[15,0,20],"width":10,"height":6});
+    apply(&mut doc, "sketch", json!({"plane":"right","offset":15,"shapes":[rectangle]}));
+    let sketch = last_sketch(&doc);
+    apply(&mut doc, "wrap", json!({"sketch":sketch,"face":wall,"mode":"deboss","height":1}));
+    let tube = pi * (625.0 - 225.0) * 40.0;
+    wrapped(&doc, tube - 60.0 * (1.0 + 1.0 / 30.0), 2.0 * 60.0 + 32.0, "W4 bore");
+}
+
+/// On a flat face the wrap is exact: a rectangle 6 by 10 sketched 6 below a block's top
+/// moves onto it and embosses by 1 or debosses by 2, and a scribe divides the top in two.
+#[test]
+fn a_wrap_onto_a_flat_face_is_exact() {
+    let mut doc = blank();
+    rectangle(&mut doc, 40.0, 40.0, [20.0, 20.0, 0.0]);
+    extrude(&mut doc, 10.0);
+    let top = face_label(&doc, "Boss-Extrude1", "End cap");
+    rectangle(&mut doc, 6.0, 10.0, [20.0, 20.0, 4.0]);
+    let sketch = last_sketch(&doc);
+    apply(&mut doc, "wrap", json!({"sketch":sketch,"face":top,"mode":"emboss","height":1}));
+    for (mode, height, ideal) in [("emboss", 1.0, 16060.0), ("deboss", 2.0, 15880.0)] {
+        apply(&mut doc, "wrap", json!({"feature":"Wrap1","sketch":sketch,"face":top,"mode":mode,"height":height}));
+        assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact, "{mode}");
+        assert!((volume(&doc) - ideal).abs() < 1e-6, "{mode}: {}", volume(&doc));
+    }
+    apply(&mut doc, "wrap", json!({"feature":"Wrap1","sketch":sketch,"face":top,"mode":"scribe"}));
+    assert!((volume(&doc) - 16000.0).abs() < 1e-6);
+    assert_eq!(face_count(&doc), 7, "the scribe divides the top");
+    let reopened = saved_and_reopened(&mut doc, "wrap-flat");
+    assert_eq!(face_count(&reopened), 7);
+}
+
+/// A wrap's form offers emboss, deboss and scribe, and a scribe has no height to type.
+#[test]
+fn the_wrap_form_hides_the_height_of_a_scribe() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soliddraft_app::state::{AppState, EditorParams, FeatureEditor};
+
+    let mut doc = blank();
+    rectangle(&mut doc, 40.0, 40.0, [20.0, 20.0, 0.0]);
+    extrude(&mut doc, 10.0);
+    rectangle(&mut doc, 6.0, 10.0, [20.0, 20.0, 4.0]);
+    let sketch = doc.features.last().unwrap().id;
+    let mut state = AppState::new(doc);
+    let wrap = soliddraft_model::WrapFeature {
+        sketch: soliddraft_model::FeatureId(sketch as u32),
+        face: None,
+        mode: soliddraft_kernel_api::WrapMode::Emboss,
+        height: 1.0,
+    };
+    state.editor = Some(FeatureEditor::new(None, EditorParams::Wrap(wrap), None));
+    let mut install_fonts = true;
+    let mut panel = Harness::builder().with_size(egui::vec2(450.0, 900.0)).build_ui_state(
+        move |ui, state| {
+            if install_fonts {
+                install_fonts = false;
+                soliddraft_app::theme::install(ui.ctx(), soliddraft_app::theme::Mode::Light);
+            } else {
+                soliddraft_app::feature_panel::show(ui, state);
+            }
+        },
+        state,
+    );
+    panel.run_steps(3);
+    assert!(panel.query_by_label("Height value").is_some());
+    panel.get_by_label("Wrap mode").click();
+    panel.run_steps(5);
+    panel.get_by_label("Scribe").click();
+    panel.run_steps(3);
+    let EditorParams::Wrap(w) = &panel.state().editor.as_ref().unwrap().params else { panic!("the wrap form") };
+    assert_eq!(w.mode, soliddraft_kernel_api::WrapMode::Scribe);
+    assert!(panel.query_by_label("Height value").is_none(), "a scribe has no height");
 }

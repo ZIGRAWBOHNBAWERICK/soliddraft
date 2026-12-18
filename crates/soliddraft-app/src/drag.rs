@@ -68,6 +68,7 @@ impl Dimension {
             | FeatureKind::Offset(_)
             | FeatureKind::Shape(_)
             | FeatureKind::Thicken(_)
+            | FeatureKind::Wrap(_)
             | FeatureKind::Scan(_)
             | FeatureKind::ImportStep(_)
             | FeatureKind::Lattice(_)
@@ -128,6 +129,7 @@ pub fn edit_command(id: FeatureId, kind: FeatureKind) -> Option<Command> {
         | FeatureKind::Offset(_)
         | FeatureKind::Shape(_)
         | FeatureKind::Thicken(_)
+        | FeatureKind::Wrap(_)
         | FeatureKind::Revolve(_)
         | FeatureKind::Loft(_)
         | FeatureKind::Sweep(_)) => Command::EditFeature { id, kind },

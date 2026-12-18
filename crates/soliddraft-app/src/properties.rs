@@ -1001,6 +1001,7 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
                 | crate::document::FeatureKind::Thicken(_),
             ),
         ) => Icon::Shell,
+        (Selection::Feature(_), Some(crate::document::FeatureKind::Wrap(_))) => Icon::Wrap,
         (Selection::Feature(_), Some(crate::document::FeatureKind::Shape(edit))) => {
             crate::feature_forms::shape_icon(edit)
         }

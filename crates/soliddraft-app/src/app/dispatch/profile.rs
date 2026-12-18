@@ -12,6 +12,8 @@ pub enum ProfileAction {
     /// Opens a loft between ordered sketch or face profiles.
     Loft,
     Cut,
+    /// Lays a sketch onto a face of the body.
+    Wrap,
 }
 
 impl SolidDraftApp {
@@ -99,6 +101,22 @@ impl SolidDraftApp {
                 if let Some(id) = self.sketch_for(ProfileFeature::Cut) {
                     self.open_editor(None, EditorParams::Cut(CutParams::new(id)));
                     self.show_depth_of(id);
+                }
+            }
+            ProfileAction::Wrap => {
+                if self.state.in_sketch() {
+                    return;
+                }
+                if let Some(id) = self.sketch_for(ProfileFeature::Wrap) {
+                    self.open_editor(
+                        None,
+                        EditorParams::Wrap(soliddraft_model::WrapFeature {
+                            sketch: soliddraft_model::FeatureId(id as u32),
+                            face: None,
+                            mode: soliddraft_kernel_api::WrapMode::Emboss,
+                            height: 1.0,
+                        }),
+                    );
                 }
             }
         }

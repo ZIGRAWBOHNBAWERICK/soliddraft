@@ -116,6 +116,18 @@ pub enum ShapeEdit<T = u32, F = FaceId> {
         #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
         faces: Vec<F>,
     },
+    /// A sheet of patches spanning a closed path of lines and arcs. It is a body of its own,
+    /// built by [`Kernel::fill`], never an edit of another body.
+    Fill {
+        /// The closed path, in model coordinates.
+        path: Sweep,
+    },
+    /// Leave one face out of the body and fill it again from its edges.
+    FillFace {
+        /// The face: one loop of four line or arc edges. None until one is picked.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        face: Option<F>,
+    },
     /// Extend the carrier of a single spline sheet.
     ExtendSurface {
         /// Extend in V instead of U.
@@ -154,6 +166,7 @@ impl<T, F> ShapeEdit<T, F> {
             Self::Split { .. } | Self::SplitBySheet { .. } => OpKind::Split,
             Self::Imprint { .. } | Self::ImprintPath { .. } => OpKind::Imprint,
             Self::ExtendSurface { .. } => OpKind::ExtendSurface,
+            Self::Fill { .. } | Self::FillFace { .. } => OpKind::Fill,
             Self::Bend { .. } => OpKind::Bend,
             Self::Twist { .. } => OpKind::Twist,
         }
@@ -165,6 +178,7 @@ impl<T, F> ShapeEdit<T, F> {
             Self::Split { .. } | Self::SplitBySheet { .. } => "Split",
             Self::Imprint { .. } | Self::ImprintPath { .. } => "Imprint",
             Self::ExtendSurface { .. } => "Extend surface",
+            Self::Fill { .. } | Self::FillFace { .. } => "Fill",
             Self::Bend { .. } => "Bend",
             Self::Twist { .. } => "Twist",
         }
@@ -180,6 +194,8 @@ impl<T, F> ShapeEdit<T, F> {
             }
             Self::ImprintPath { path, direction, faces } => ShapeEdit::ImprintPath { path, direction, faces },
             Self::ExtendSurface { along_v, target } => ShapeEdit::ExtendSurface { along_v, target },
+            Self::Fill { path } => ShapeEdit::Fill { path },
+            Self::FillFace { face } => ShapeEdit::FillFace { face },
             Self::Twist { point, axis, angle, length } => ShapeEdit::Twist { point, axis, angle, length },
             Self::Bend { point, axis, toward, radius } => ShapeEdit::Bend { point, axis, toward, radius },
         })
@@ -212,6 +228,10 @@ impl<T, F> ShapeEdit<T, F> {
                 ShapeEdit::SplitBySheet { path, direction, keep_above }
             }
             Self::ExtendSurface { along_v, target } => ShapeEdit::ExtendSurface { along_v, target },
+            Self::Fill { path } => ShapeEdit::Fill { path },
+            Self::FillFace { face: f } => {
+                ShapeEdit::FillFace { face: f.map(&mut face).transpose().map_err(|error| vec![(0, error)])? }
+            }
             Self::Twist { point, axis, angle, length } => ShapeEdit::Twist { point, axis, angle, length },
             Self::Bend { point, axis, toward, radius } => ShapeEdit::Bend { point, axis, toward, radius },
         })
@@ -221,6 +241,7 @@ impl<T, F> ShapeEdit<T, F> {
     pub fn faces(&self) -> &[F] {
         match self {
             Self::ImprintPath { faces, .. } => faces,
+            Self::FillFace { face } => face.as_slice(),
             _ => &[],
         }
     }
@@ -573,6 +594,39 @@ pub enum ThickenSide {
     Front,
     /// Against the outward face normals.
     Back,
+}
+
+/// What a wrap does to its face.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WrapMode {
+    /// Raises the wrapped region off the face.
+    #[default]
+    Emboss,
+    /// Sinks the wrapped region into the body.
+    Deboss,
+    /// Divides the face along the wrapped outline.
+    Scribe,
+}
+
+impl WrapMode {
+    /// The name people read.
+    pub fn label(self) -> &'static str {
+        match self {
+            WrapMode::Emboss => "Emboss",
+            WrapMode::Deboss => "Deboss",
+            WrapMode::Scribe => "Scribe",
+        }
+    }
+}
+
+/// A sketch region laid onto one face of a body by arc length.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Wrap {
+    /// Emboss, deboss or scribe.
+    pub mode: WrapMode,
+    /// How far an emboss rises or a deboss sinks, in mm. A scribe has none.
+    pub height: f64,
 }
 
 fn graded_thickness_unavailable() -> KernelError {
@@ -1548,6 +1602,24 @@ pub trait Kernel: Send + Sync {
 
     /// Edits the target, keeping any separate tool body available.
     fn edit_shape(&self, _tag: &OpTag, _body: BodyId, _edit: ShapeEdit<BodyId>) -> KernelResult<OpResult> {
+        Err(KernelError::Unsupported("Coming soon".into()))
+    }
+
+    /// Lays the `profile` region onto `face` of `body` by arc length: a plane face, or a
+    /// whole band of a cylinder.
+    fn wrap(
+        &self,
+        _tag: &OpTag,
+        _body: BodyId,
+        _profile: BodyId,
+        _face: FaceId,
+        _params: &Wrap,
+    ) -> KernelResult<OpResult> {
+        Err(KernelError::Unsupported("Coming soon".into()))
+    }
+
+    /// A new sheet body of patches spanning `boundary`, a closed path of lines and arcs.
+    fn fill(&self, _tag: &OpTag, _boundary: &Sweep) -> KernelResult<OpResult> {
         Err(KernelError::Unsupported("Coming soon".into()))
     }
 

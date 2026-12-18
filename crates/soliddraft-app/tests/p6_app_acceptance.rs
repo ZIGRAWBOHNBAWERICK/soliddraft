@@ -306,9 +306,13 @@ fn p13_delete_hole_takes_its_chamfer_with_it() {
 fn p13_delete_round_removes_its_whole_chain() {
     // 5368: a 35 x 25 x 25 block whose four top edges have mitred r2 rounds. Deleting
     // one round deletes all four and restores the sharp block.
-    // Catallax's own tests write this part; the app's STEP of it does not reopen yet, see
-    // `p13_app_written_rounds_wait_on_catallax`.
-    let mut part = agreed("Rounded top", include_bytes!("fixtures/p13-rounded-top.step"));
+    let mut part = received("Rounded top", |source| {
+        source.box_at([0.0; 3], [35.0, 25.0, 25.0]);
+        let top = source.edges(|e| e.curve == CurveKind::Line && near(e.bbox.min.z, 25.0) && near(e.bbox.max.z, 25.0));
+        source.command("Round the top edges", round(top, 2.0, FilletStyle::Circular));
+    });
+    let body = part.doc().display_body().expect("the rounded top reopens");
+    assert_eq!(part.doc().kernel().body_accuracy(body).unwrap(), BodyAccuracy::Exact, "it reopens exactly");
     let rounds = part.topology().faces.iter().filter(|f| f.surface == SurfaceKind::Cylinder).count();
     assert_eq!(rounds, 4);
     let round = part.topology().faces.into_iter().find(|f| f.surface == SurfaceKind::Cylinder).expect("a round");
@@ -360,9 +364,12 @@ fn p13_offset_carries_a_round_and_grows_a_base_fillet() {
 
     // 3468: a 60 x 40 x 10 box with an r10 boss whose base has an r2 fillet. The boss
     // wall moves out 1 mm and the fillet's rim on the box grows from r12 to r13.
-    // Catallax's own tests write this part; the app's STEP of it reopens, but the wall
-    // offset is refused, see `p13_app_written_rounds_wait_on_catallax`.
-    let mut part = agreed("Filleted boss", include_bytes!("fixtures/p13-filleted-boss.step"));
+    let mut part = received("Filleted boss", |source| {
+        source.box_at([0.0; 3], [60.0, 40.0, 10.0]);
+        source.rod([30.0, 20.0], 20.0, 10.0, 10.0, None);
+        let root = source.edges(|e| e.curve == CurveKind::Circle && near(e.midpoint.z, 10.0));
+        source.command("Round the boss root", round(root, 2.0, FilletStyle::Circular));
+    });
     let labels = part.labels();
     let (wall, _) = part.pick("boss wall", |f| f.surface == SurfaceKind::Cylinder);
     part.command("Offset the boss wall", direct(wall, DirectFaceOperation::Offset { distance: 1.0 }));
@@ -435,38 +442,6 @@ fn p13_refusals_say_what_to_change() {
     assert_eq!(message, "This change would make the face meet different faces. Try a smaller change.");
     let message = part.refused("A move of nothing", direct(low, DirectFaceOperation::Offset { distance: 0.0 }));
     assert!(!message.contains("direct.") && !message.is_empty(), "{message}");
-}
-
-/// Two of the agreed parts, built in the app and written to STEP, still stop in Catallax
-/// (see docs/needs-catallax.md), so their edits above run on the files Catallax's tests
-/// write. Each stop reads in plain words. When Catallax takes them, these become the parts
-/// the edits run on.
-#[test]
-fn p13_app_written_rounds_wait_on_catallax() {
-    // The rounded top's four rounds meet in ellipses at its corners, and the file does
-    // not reopen.
-    let mut source = Part::new("Rounded top");
-    source.box_at([0.0; 3], [35.0, 25.0, 25.0]);
-    let top = source.edges(|e| e.curve == CurveKind::Line && near(e.bbox.min.z, 25.0) && near(e.bbox.max.z, 25.0));
-    source.command("Round the top edges", round(top, 2.0, FilletStyle::Circular));
-    let mut opened = Part::new("Rounded top STEP");
-    let preview =
-        soliddraft_app::import::Preview::from_bytes(opened.doc(), "part.step", source.step("Rounded top")).unwrap();
-    let error = soliddraft_app::import::commit(&mut opened.state.doc, &preview, &Default::default())
-        .expect_err("the rounded top does not reopen yet");
-    assert_eq!(error, "This STEP body's edges could not be fitted to its faces within the allowed tolerance.");
-    assert!(opened.doc().display_body().is_none(), "the refused file leaves the part empty");
-
-    // The filleted boss reopens, but its wall cannot grow against the round at its root.
-    let mut part = received("Filleted boss", |source| {
-        source.box_at([0.0; 3], [60.0, 40.0, 10.0]);
-        source.rod([30.0, 20.0], 20.0, 10.0, 10.0, None);
-        let root = source.edges(|e| e.curve == CurveKind::Circle && near(e.midpoint.z, 10.0));
-        source.command("Round the boss root", round(root, 2.0, FilletStyle::Circular));
-    });
-    let wall = part.face("boss wall", |f| f.surface == SurfaceKind::Cylinder);
-    let message = part.refused("Offset the boss wall", direct(wall, DirectFaceOperation::Offset { distance: 1.0 }));
-    assert_eq!(message, "The faces around this face cannot be extended to heal the gap. Try another face.");
 }
 
 // ------------------------------------------------------------------------------------

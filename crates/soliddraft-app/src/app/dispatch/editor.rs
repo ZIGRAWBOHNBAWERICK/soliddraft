@@ -54,6 +54,7 @@ impl SolidDraftApp {
                     FeatureKind::Shape(edit) => EditorParams::Shape(edit.clone()),
                     FeatureKind::Offset(s) => EditorParams::Offset(s.clone()),
                     FeatureKind::Thicken(s) => EditorParams::Thicken(s.clone()),
+                    FeatureKind::Wrap(w) => EditorParams::Wrap(w.clone()),
                     FeatureKind::Draft(d) => EditorParams::Draft(Box::new(DraftParams::of(d))),
                     FeatureKind::DirectFace(d) => EditorParams::DirectFace(d.clone()),
                     // An import has no editor; its repair questions have their own dialog.
@@ -210,6 +211,10 @@ impl SolidDraftApp {
                     (target, EditorParams::Offset(s)) => match target {
                         Some(id) => Command::EditFeature { id, kind: FeatureKind::Offset(s) },
                         None => Command::AddFeature(FeatureKind::Offset(s)),
+                    },
+                    (target, EditorParams::Wrap(w)) => match target {
+                        Some(id) => Command::EditFeature { id, kind: FeatureKind::Wrap(w) },
+                        None => Command::AddFeature(FeatureKind::Wrap(w)),
                     },
                     (target, EditorParams::Thicken(s)) => match target {
                         Some(id) => Command::EditFeature { id, kind: FeatureKind::Thicken(s) },

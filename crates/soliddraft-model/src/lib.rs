@@ -58,7 +58,8 @@ pub mod view;
 pub use command::{Command, CommandError, Executed};
 pub use context::ContextFace;
 pub use document::{
-    AT_LIMIT_FACE, BuiltSketch, Document, FITS_BETWEEN, FaceLabel, FeatureStatus, RUNS_INTO, feature_of_tag,
+    AT_LIMIT_FACE, AT_START_FACE, BuiltSketch, Document, FITS_BETWEEN, FaceLabel, FeatureStatus, RUNS_INTO,
+    feature_of_tag,
 };
 pub use evaluate::{plane_on_face, shell_refusal};
 pub use feature::{
@@ -67,7 +68,7 @@ pub use feature::{
     GyroidFeature, HoleFeature, ImportStepFeature, InheritedName, LatticeFeature, LoftFeature, LoftProfile,
     MirrorFeature, OffsetFeature, PatternFeature, PatternRow, PatternSpec, PlaneRef, ProfileSource, PullRef,
     RevolveFeature, ScanFeature, ShapeEdit, ShellFeature, ShellOpenings, SketchFeature, SketchPlane, SweepFeature,
-    ThickenFeature, ThinFeature, ThinSide, sha256_hex,
+    ThickenFeature, ThinFeature, ThinSide, WrapFeature, sha256_hex,
 };
 pub use file::FileError;
 pub use materials::{

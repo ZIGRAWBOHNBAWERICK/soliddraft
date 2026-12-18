@@ -73,6 +73,9 @@ pub enum Key {
     PatternSource,
     ThickenFaces,
     ThickenSide,
+    WrapFace,
+    WrapMode,
+    WrapHeight,
     Cell,
     CellSize,
     BeamRadius,
@@ -454,6 +457,17 @@ pub fn spec(
         EditorParams::Offset(_) => {
             ("offset", Icon::Cad("srf_offset"), vec![field(Offset, "Offset", "Distance", 170.0)])
         }
+        EditorParams::Wrap(w) => {
+            let mut fields = vec![
+                field(Profile, "Sketch", "Sketch", 175.0),
+                field(WrapFace, "", "Picks", 240.0),
+                field(WrapMode, "", "Size", 240.0),
+            ];
+            if w.mode != soliddraft_kernel_api::WrapMode::Scribe {
+                fields.push(field(WrapHeight, "Height", "Size", 160.0));
+            }
+            ("wrap", Icon::Wrap, fields)
+        }
         EditorParams::Thicken(_) => (
             "thicken",
             Icon::Shell,
@@ -517,6 +531,7 @@ pub fn spec(
                 crate::state::ProfileFeature::Cut => Icon::Cut,
                 crate::state::ProfileFeature::Revolve => Icon::Revolve,
                 crate::state::ProfileFeature::Sweep => Icon::Sweep,
+                crate::state::ProfileFeature::Wrap => Icon::Wrap,
             };
             ("pick_sketch", icon, fields)
         }
@@ -539,12 +554,27 @@ pub(crate) fn shape_icon(edit: &soliddraft_model::ShapeEdit) -> Icon {
         ShapeEdit::Split { .. } | ShapeEdit::SplitBySheet { .. } => Icon::Cut,
         ShapeEdit::Imprint { .. } | ShapeEdit::ImprintPath { .. } => Icon::Cad("srf_boundary"),
         ShapeEdit::ExtendSurface { .. } => Icon::Cad("srf_extend"),
+        ShapeEdit::Fill { .. } | ShapeEdit::FillFace { .. } => Icon::Fill,
         ShapeEdit::Bend { .. } => Icon::Draft,
         ShapeEdit::Twist { .. } => Icon::Sweep,
     }
 }
 
-fn shape_fields(ui: &mut egui::Ui, edit: &mut soliddraft_model::ShapeEdit, tools: &[(u32, String)]) {
+/// A fill's first path: a closed 20 mm square on the Top plane.
+pub(crate) fn fill_square() -> soliddraft_kernel_api::Sweep {
+    let corners = [[20.0, 0.0, 0.0], [20.0, 20.0, 0.0], [0.0, 20.0, 0.0], [0.0, 0.0, 0.0]];
+    soliddraft_kernel_api::Sweep {
+        start: [0.0; 3],
+        segments: corners
+            .iter()
+            .zip(["side1", "side2", "side3", "side4"])
+            .map(|(to, id)| soliddraft_kernel_api::PathSegment::Line { id: id.into(), to: *to, corner_axis: None })
+            .collect(),
+        orientation: soliddraft_kernel_api::SweepOrientation::Fixed,
+    }
+}
+
+fn shape_fields(ui: &mut egui::Ui, edit: &mut soliddraft_model::ShapeEdit, tools: &[(u32, String)], editing: bool) {
     let vector = |ui: &mut egui::Ui, label: &str, xyz: &mut [f64; 3]| {
         ui.label(label);
         ui.horizontal(|ui| {
@@ -559,20 +589,23 @@ fn shape_fields(ui: &mut egui::Ui, edit: &mut soliddraft_model::ShapeEdit, tools
             ui.add(egui::DragValue::new(value).speed(0.1).suffix(unit));
         });
     };
-    // Split and Imprint each cut with a plane or a body, or with a path.
-    let by_path = matches!(edit, ShapeEdit::SplitBySheet { .. } | ShapeEdit::ImprintPath { .. });
+    // Split and Imprint each cut with a plane or a body, or with a path. A new Fill fills
+    // a path or a face; a made one keeps its kind, since a filled path is a body of its own.
+    let second =
+        matches!(edit, ShapeEdit::SplitBySheet { .. } | ShapeEdit::ImprintPath { .. } | ShapeEdit::FillFace { .. });
     let switch = match edit {
         ShapeEdit::Split { .. } | ShapeEdit::SplitBySheet { .. } => Some(("Cut with a plane", "Cut with a path")),
         ShapeEdit::Imprint { .. } | ShapeEdit::ImprintPath { .. } => Some(("Imprint a body", "Imprint a path")),
+        ShapeEdit::Fill { .. } | ShapeEdit::FillFace { .. } if !editing => Some(("Fill a path", "Fill a face")),
         _ => None,
     };
-    if let Some((whole, path)) = switch {
-        let mut chosen = by_path;
+    if let Some((first, other)) = switch {
+        let mut chosen = second;
         ui.horizontal(|ui| {
-            ui.radio_value(&mut chosen, false, whole);
-            ui.radio_value(&mut chosen, true, path);
+            ui.radio_value(&mut chosen, false, first);
+            ui.radio_value(&mut chosen, true, other);
         });
-        if chosen != by_path {
+        if chosen != second {
             *edit = switched(edit, tools);
         }
     }
@@ -631,6 +664,21 @@ fn shape_fields(ui: &mut egui::Ui, edit: &mut soliddraft_model::ShapeEdit, tools
                 }
             }
         }
+        ShapeEdit::Fill { path } => {
+            crate::sweep_panel::page(ui, path, 10.0, crate::sweep_panel::PathRole::Sheet, properties::coord);
+            ui.label(
+                egui::RichText::new("The path ends where it starts. The fill is a body of its own.")
+                    .size(11.0)
+                    .color(crate::theme::muted()),
+            );
+        }
+        ShapeEdit::FillFace { face } => {
+            let picked = match face {
+                None => "Click the face to fill.".to_owned(),
+                Some(face) => format!("{} picked. Click another face to fill it instead.", face.label),
+            };
+            ui.label(egui::RichText::new(picked).size(11.0).color(crate::theme::muted()));
+        }
         ShapeEdit::ExtendSurface { along_v, target } => {
             ui.horizontal(|ui| {
                 ui.radio_value(along_v, false, "Extend U");
@@ -653,7 +701,8 @@ fn shape_fields(ui: &mut egui::Ui, edit: &mut soliddraft_model::ShapeEdit, tools
     }
 }
 
-/// The other form of a Split or an Imprint: a plane or a body becomes a path, and back.
+/// The other form of a Split, an Imprint or a Fill: a plane or a body becomes a path, a
+/// path to fill becomes a face, and back.
 fn switched(edit: &soliddraft_model::ShapeEdit, tools: &[(u32, String)]) -> soliddraft_model::ShapeEdit {
     let path = || soliddraft_kernel_api::Sweep::line([-50.0, 0.0, 0.0], [50.0, 0.0, 0.0], String::from("travel"));
     match edit {
@@ -667,11 +716,15 @@ fn switched(edit: &soliddraft_model::ShapeEdit, tools: &[(u32, String)]) -> soli
             ShapeEdit::ImprintPath { path: path(), direction: Some([0.0, 0.0, 1.0]), faces: Vec::new() }
         }
         ShapeEdit::ImprintPath { .. } => ShapeEdit::Imprint { tool: tools.first().map_or(0, |(key, _)| *key) },
+        ShapeEdit::Fill { .. } => ShapeEdit::FillFace { face: None },
+        ShapeEdit::FillFace { .. } => ShapeEdit::Fill { path: fill_square() },
         other => other.clone(),
     }
 }
 
 pub(crate) struct Context {
+    /// The form edits a feature already in the tree.
+    editing: bool,
     imprint_tools: Vec<(u32, String)>,
     sketches: Vec<(crate::document::FeatureId, String)>,
     /// The closed regions of the extruded sketch, with their names for people.
@@ -739,6 +792,7 @@ pub(crate) fn context(state: &crate::state::AppState) -> Option<Context> {
         _ => None,
     };
     Some(Context {
+        editing: editor.target.is_some(),
         graded_thickness,
         imprint_tools: if matches!(
             editor.params,
@@ -1413,7 +1467,9 @@ pub(crate) fn render(
         |id| context.sketches.iter().find(|(i, _)| *i == id).map(|(_, n)| n.as_str()).unwrap_or("Missing sketch");
     let mut editor_focus = key == Key::Depth && std::mem::take(&mut editor.focus_depth);
     match (&mut editor.params, key) {
-        (EditorParams::Shape(edit), Key::ShapeFields) => shape_fields(ui, edit, &context.imprint_tools),
+        (EditorParams::Shape(edit), Key::ShapeFields) => {
+            shape_fields(ui, edit, &context.imprint_tools, context.editing)
+        }
         (EditorParams::Offset(p), Key::Offset) => {
             number(ui, "Offset", "mm", egui::DragValue::new(&mut p.distance).speed(0.1));
         }
@@ -1421,6 +1477,26 @@ pub(crate) fn render(
             return thickness(ui, "Thickness", &mut p.thickness, context.graded_thickness);
         }
         (EditorParams::Thicken(p), Key::ThickenSide) => properties::thicken_side(ui, &mut p.side),
+        (EditorParams::Wrap(w), Key::Profile) => readout(ui, sketch_name(w.sketch.0 as u64)),
+        (EditorParams::Wrap(w), Key::WrapFace) => {
+            let picked = match &w.face {
+                None => "Click the face to wrap onto: a flat face, or a round one.".to_owned(),
+                Some(face) => format!("{} picked. Click another face to wrap onto it instead.", face.label),
+            };
+            ui.label(egui::RichText::new(picked).size(11.0).color(crate::theme::muted()));
+        }
+        (EditorParams::Wrap(w), Key::WrapMode) => {
+            use soliddraft_kernel_api::WrapMode;
+            choice(
+                ui,
+                "Wrap mode",
+                &mut w.mode,
+                &[(WrapMode::Emboss, "Emboss"), (WrapMode::Deboss, "Deboss"), (WrapMode::Scribe, "Scribe")],
+            );
+        }
+        (EditorParams::Wrap(w), Key::WrapHeight) => {
+            number(ui, "Height", "mm", egui::DragValue::new(&mut w.height).speed(0.1).range(0.0..=f64::MAX));
+        }
         (EditorParams::Thicken(p), Key::ThickenFaces) => {
             let labels: Vec<&str> = p.faces.iter().map(|f| f.label.as_str()).collect();
             Table::new("thicken_faces", "face", "Click faces to thicken", Icon::Plane)

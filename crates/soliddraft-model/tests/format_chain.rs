@@ -164,7 +164,7 @@ fn historical_format_four_opens_and_incompatible_tags_are_refused() {
     );
     assert!(
         error.to_string().ends_with(
-            "soliddraft-part/9, soliddraft-part/8, soliddraft-part/7, soliddraft-part/6, soliddraft-part/5, \
+            "soliddraft-part/10, soliddraft-part/9, soliddraft-part/8, soliddraft-part/7, soliddraft-part/6, soliddraft-part/5, \
              soliddraft-part/4, soliddraft-part/3, soliddraft-part/2 and soliddraft-part/1"
         ),
         "{error}"

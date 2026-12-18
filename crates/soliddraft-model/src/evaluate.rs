@@ -20,7 +20,7 @@ use crate::rebuild::BuildCache;
 use crate::reference::{self, Generator, NamedFace, ReferenceSlot, RepairNeeded, RepairReason, View};
 use soliddraft_sketch::{EntityId, Region};
 
-use crate::document::{AT_LIMIT_FACE, BuiltSketch, Document, FeatureStatus};
+use crate::document::{AT_LIMIT_FACE, AT_START_FACE, BuiltSketch, Document, FeatureStatus};
 
 /// How far one direction of an extrusion goes.
 #[derive(Clone, Debug)]
@@ -129,11 +129,15 @@ impl Built {
 }
 
 /// Marks a failed join or cut of a sweep that stopped on a chosen face with
-/// [`AT_LIMIT_FACE`]: the sweep built, and only combining it with the body failed.
-fn along_limit(error: KernelError, reach: &Extent) -> KernelError {
+/// [`AT_LIMIT_FACE`], or started on a curved face with [`AT_START_FACE`]: the sweep built,
+/// and only combining it with the body failed.
+fn along_face(error: KernelError, reach: &Extent, curved_start: bool) -> KernelError {
     match (error, reach) {
         (KernelError::Failed { op, code, message }, Extent::Limit(ExtrudeLimit::UpToFace { .. }, _)) => {
             KernelError::Failed { op, code, message: format!("{message}{AT_LIMIT_FACE}") }
+        }
+        (KernelError::Failed { op, code, message }, _) if curved_start => {
+            KernelError::Failed { op, code, message: format!("{message}{AT_START_FACE}") }
         }
         (error, _) => error,
     }
@@ -349,6 +353,14 @@ impl Document {
         let mut result = None;
         let mut evaluate = || {
             result = Some(match &f.kind {
+                // A filled path is a sheet in a body of its own.
+                FeatureKind::Shape(soliddraft_kernel_api::ShapeEdit::Fill { path }) => match current {
+                    Some(_) => Built::failed(current, "Fill a path in a body of its own"),
+                    None => {
+                        let result = self.kernel.fill(&OpTag::new(format!("{}.fill", f.id)), path);
+                        self.finish(result, current, |_| Vec::new())
+                    }
+                },
                 FeatureKind::Shape(edit) => match current {
                     None => Built::failed(current, "Select a body to edit"),
                     Some(body) => match edit.clone().try_map_faces(|face| self.resolve_face(&face, body)) {
@@ -425,6 +437,7 @@ impl Document {
                 FeatureKind::DirectFace(d) => self.build_direct_face(f, d, current),
                 FeatureKind::Offset(o) => self.build_offset(f, o, current),
                 FeatureKind::Thicken(t) => self.build_thicken(f, t, current),
+                FeatureKind::Wrap(w) => self.build_wrap(f, w, current),
                 FeatureKind::Shell(s) => self.build_shell(f, s, current),
                 FeatureKind::ImportStep(i) => self.build_import(f, i, current),
                 FeatureKind::Scan(scan) => {
@@ -1143,8 +1156,9 @@ impl Document {
                         let (tool, named) =
                             self.tilted_sweep(&tag, region, names, sk.plane, start, along, reach, *caps)?;
                         faces.extend(named.into_iter().map(|(origin, generator)| (origin, generator, i)));
-                        let next =
-                            self.join_tool(e.operation, body, tool, &tag).map_err(|error| along_limit(error, reach))?;
+                        let next = self
+                            .join_tool(e.operation, body, tool, &tag)
+                            .map_err(|error| along_face(error, reach, curved.is_some()))?;
                         if let Some(old) = mine.replace(next) {
                             let _ = k.release(old);
                         }
@@ -1231,7 +1245,7 @@ impl Document {
                             };
                             let joined = k.boolean(&tag(step), kind, b, tool.body);
                             let _ = k.release(tool.body);
-                            joined.map_err(|error| along_limit(error, reach))?.body
+                            joined.map_err(|error| along_face(error, reach, curved.is_some()))?.body
                         }
                     };
                     if let Some(old) = mine.replace(next) {
@@ -2755,6 +2769,38 @@ impl Document {
         let Some(body) = current else { return Built::failed(current, "There is no body to offset") };
         let result = self.kernel.offset(&OpTag::new(format!("{}.offset", f.id)), body, o.distance);
         self.finish(result, current, |r| self.distance_names(r, body, false))
+    }
+
+    /// Lays the sketch's closed region onto the picked face. The kernel takes one region,
+    /// with its holes.
+    fn build_wrap(&self, f: &Feature, w: &crate::WrapFeature, current: Option<BodyId>) -> Built {
+        let Some(body) = current else { return Built::failed(current, "Wrap needs a body to wrap onto") };
+        let Some(face) = &w.face else { return Built::failed(current, "Pick the face to wrap onto") };
+        let face = match self.resolve_face(face, body) {
+            Ok(face) => face,
+            Err(repair) => {
+                let repair = RepairNeeded { slot: ReferenceSlot::Face { index: 0 }, ..repair };
+                return Built::pass(FeatureStatus::RepairNeeded(vec![repair]), current);
+            }
+        };
+        let input = match self.profile_input(w.sketch, current) {
+            Ok(input) => input,
+            Err(refused) => return *refused,
+        };
+        let sk = input.sketch.as_ref().expect("a profile input is a built sketch");
+        let region = match &sk.regions {
+            Ok(regions) if regions.len() == 1 => &regions[0],
+            _ => return Built::failed(current, "Wrap one closed region. Put each other region in a sketch of its own"),
+        };
+        let params = soliddraft_kernel_api::Wrap { mode: w.mode, height: w.height };
+        let tag = |step: &str| OpTag::new(format!("{}.{step}", f.id));
+        let result =
+            self.kernel.create_body_from_profile(&tag("profile"), &region.to_profile(sk.plane)).and_then(|sheet| {
+                let wrapped = self.kernel.wrap(&tag("wrap"), body, sheet.body, face, &params);
+                let _ = self.kernel.release(sheet.body);
+                wrapped
+            });
+        self.finish(result, current, |_| Vec::new())
     }
 
     fn build_thicken(&self, f: &Feature, t: &crate::ThickenFeature, current: Option<BodyId>) -> Built {

@@ -555,7 +555,8 @@ fn starts_that_cannot_be_built_are_refused_by_name() {
     refused(&c, on_curve, "Up to next and Up to face cannot start on a curved face");
     let back = Document::from_bytes(&c.to_bytes().unwrap(), kernel()).unwrap();
     assert_eq!(back.part_json(), c.part_json(), "the refused start is saved as it was");
-    // This offset profile still cannot be joined to the torus.
+    // A square under the tube of a ring starts on its underside. Two millimetres up stay in
+    // the tube; Direction 2 adds the same cap, translated 2 mm down, below it: 4 x 4 x 2.
     let mut r = doc();
     let ring = add(
         &mut r,
@@ -572,10 +573,10 @@ fn starts_that_cannot_be_built_are_refused_by_name() {
             s.rectangle(P2::new(30.0, 0.0), 4.0, 4.0).unwrap();
         }),
     );
-    let on_torus =
-        add(&mut r, extrude(s3, ExtrudeOp::Boss, blind(2.0), false, from_surface(PlaneRef::Face { face: torus })));
-    refused(&r, on_torus, "Coming soon");
-    close(volume(&r), before, "the refused start leaves the torus unchanged");
+    let under = ExtrudeOptions { direction2: Some(blind(2.0)), ..from_surface(PlaneRef::Face { face: torus }) };
+    add(&mut r, extrude(s3, ExtrudeOp::Boss, blind(2.0), false, under));
+    all_ok(&r);
+    close(volume(&r), before + 32.0, "the cap under the ring");
     // A parallel plane still starts it as before.
     let parallel = from_surface(PlaneRef::Datum { datum: DatumPlane::Top, offset: 31.0 });
     edit(&mut d, e, extrude(s, ExtrudeOp::Boss, blind(5.0), false, parallel));
@@ -781,11 +782,12 @@ fn spline_and_dome_faces_start_extrusions() {
     assert_eq!(back.part_json(), d.part_json(), "the truth round-trips");
     assert_eq!(back.geometry_hash(), d.geometry_hash());
     all_ok(&back);
-    // Joined to the roof, the union along the spline face is refused with its reason.
+    // Joined to the roof, the union along the spline face is refused, and says it failed
+    // along the start face.
     let merged = add(&mut d, extrude(s, ExtrudeOp::Boss, blind(4.0), false, from));
     match d.status(merged) {
         Some(FeatureStatus::Failed(message)) => {
-            assert!(message.contains("intersect.bezier-plane-oblique"), "{message}")
+            assert!(message.contains("intersect.") && message.ends_with(soliddraft_model::AT_START_FACE), "{message}")
         }
         other => panic!("refused with the reason: {other:?}"),
     }
@@ -1168,16 +1170,20 @@ fn up_to_a_cone_follows_it() {
 }
 
 #[test]
-fn up_to_a_torus_says_coming_soon_and_keeps_the_part() {
-    // A ring of major radius 30 and tube radius 10.
+fn up_to_a_torus_follows_it() {
+    // A ring of major radius 30 and tube radius 10: a column from 20 mm down to the top of
+    // its tube, where z = sqrt(100 - (r - 30)^2).
     let (mut d, ring) = revolved(|s| {
         s.circle_at(P2::new(30.0, 0.0), 20.0).unwrap();
     });
+    close(ring, 6000.0 * std::f64::consts::PI.powi(2), "the ring");
     let face = d.face_ref(curved_faces(&d)[0]).unwrap();
     let s = rectangle_at(&mut d, 20.0, [0.0, 35.0], [2.0, 2.0]);
-    let e = add(&mut d, extrude(s, ExtrudeOp::Boss, EndCondition::UpToFace { face }, true, ExtrudeOptions::default()));
-    assert!(matches!(d.status(e), Some(FeatureStatus::Failed(message)) if message == "Coming soon"));
-    close(volume(&d), ring, "the refused column leaves the ring");
+    add(&mut d, extrude(s, ExtrudeOp::Boss, EndCondition::UpToFace { face }, true, ExtrudeOptions::default()));
+    all_ok(&d);
+    let gap = integral(|x, y| 20.0 - (100.0 - (x.hypot(y) - 30.0).powi(2)).sqrt(), [-1.0, 1.0], [34.0, 36.0]);
+    close(volume(&d), ring + gap, "the column from 20 mm down to the ring");
+    reopens(&d);
 }
 
 #[test]
@@ -1392,21 +1398,17 @@ fn a_sharp_taper_follows_any_outline() {
         },
         Some(tapered(100.0 * std::f64::consts::PI, 20.0 * std::f64::consts::PI, std::f64::consts::PI, 5.0, 10.0)),
     );
-    // An outline with arcs, an ellipse or a spline is not tapered yet, and says so.
-    let mut d = doc();
-    let s = add(
-        &mut d,
-        sketch(top(0.0), |s| {
+    // A D of a line and a half circle: a plane and a cone of the angle meeting at two sharp
+    // corners.
+    check(
+        "a D",
+        &|s| {
             s.add(EntityKind::Line { a: P2::new(-10.0, 0.0), b: P2::new(10.0, 0.0) }, false);
             s.add(
                 EntityKind::Arc { center: P2::new(0.0, 0.0), start: P2::new(10.0, 0.0), end: P2::new(-10.0, 0.0) },
                 false,
             );
-        }),
+        },
+        None,
     );
-    let e = add(
-        &mut d,
-        extrude(s, ExtrudeOp::Boss, blind(10.0), false, ExtrudeOptions { taper: Some(5.0), ..Default::default() }),
-    );
-    assert!(matches!(d.status(e), Some(FeatureStatus::Failed(message)) if message == "Coming soon"));
 }

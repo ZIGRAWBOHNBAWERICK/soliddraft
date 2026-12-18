@@ -665,6 +665,28 @@ pub enum Line {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<String>>,
     },
+    /// Lay a sketch's closed region onto a face of the active body by arc length.
+    Wrap {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feature: Option<String>,
+        sketch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face: Option<String>,
+        #[serde(default)]
+        mode: soliddraft_kernel_api::WrapMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<f64>,
+    },
+    /// Fill a closed path with a sheet, a body of its own, or fill a face of the active body
+    /// again from its edges.
+    Fill {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feature: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<LoftRail>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face: Option<String>,
+    },
     /// Extend one side of a spline sheet in parameter space.
     ExtendSurface {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1428,6 +1450,44 @@ pub fn imprint_params() -> Vec<(&'static str, Value)> {
                 "Faces the projection divides; every face it meets when empty. An edit that leaves them out keeps its faces",
             )),
         ),
+    ]
+}
+
+/// Parameters for a wrap.
+pub fn wrap_params() -> Vec<(&'static str, Value)> {
+    vec![
+        shape_target(),
+        sketch_param(),
+        (
+            "face",
+            optional(string(
+                "Full face label of a flat face, or of a whole round face, of the active body; an edit that \
+                 leaves it out keeps the face it has",
+            )),
+        ),
+        (
+            "mode",
+            optional(one_of(
+                &["emboss", "deboss", "scribe"],
+                "Raise it, sink it or draw it on the face; emboss by default",
+            )),
+        ),
+        ("height", optional(number("How far an emboss rises or a deboss sinks, in mm; a scribe has none"))),
+    ]
+}
+
+/// Parameters for a fill of a path or a face.
+pub fn fill_params() -> Vec<(&'static str, Value)> {
+    vec![
+        shape_target(),
+        (
+            "path",
+            optional(path_object(
+                "Path start [x, y, z]",
+                "Three or more lines and quarter-turn arcs that end at the start; the fill is a body of its own",
+            )),
+        ),
+        ("face", optional(string("Full face label of the active body's face to fill again; or give a path"))),
     ]
 }
 
@@ -2514,6 +2574,67 @@ impl Line {
                 };
                 run.apply(doc, shape_command(doc, feature, edit)?)?;
             }
+            Line::Wrap { feature, sketch, face, mode, height } => {
+                let height = match (mode, height) {
+                    (soliddraft_kernel_api::WrapMode::Scribe, None) => 0.0,
+                    (soliddraft_kernel_api::WrapMode::Scribe, Some(_)) => {
+                        return Err("A scribe has no `height`".into());
+                    }
+                    (_, Some(height)) => *height,
+                    (_, None) => return Err("Give an emboss or a deboss a `height`".into()),
+                };
+                let saved = match feature {
+                    None => None,
+                    Some(name) => {
+                        let id = feature_by_name(doc, name)?;
+                        let Some(FeatureKind::Wrap(saved)) = doc.feature(id).map(|f| f.kind.clone()) else {
+                            return Err(format!("{name} is not a wrap"));
+                        };
+                        Some((id, saved.face))
+                    }
+                };
+                // An edit keeps its face unless given another. Once a wrap onto a round face
+                // is built, the part is built within a tolerance and its faces cannot be
+                // picked again, so the face's own name keeps it too.
+                let kept = saved.as_ref().and_then(|(_, face)| face.clone());
+                let face = match (face, kept) {
+                    (None, Some(kept)) => kept,
+                    (Some(label), Some(kept)) if &kept.label == label => kept,
+                    (Some(label), _) => face_ref_by_name(doc, label)?,
+                    (None, None) => return Err("Give a wrap the `face` to wrap onto".into()),
+                };
+                let wrap = soliddraft_model::WrapFeature {
+                    sketch: soliddraft_model::FeatureId(run.sketch(doc, sketch)? as u32),
+                    face: Some(face),
+                    mode: *mode,
+                    height,
+                };
+                let command = match saved {
+                    None => Command::AddFeature(FeatureKind::Wrap(wrap)),
+                    Some((id, _)) => Command::EditFeature { id, kind: FeatureKind::Wrap(wrap) },
+                };
+                run.apply(doc, command)?;
+            }
+            Line::Fill { feature, path, face } => {
+                let edit = match (path, face) {
+                    (Some(path), None) => ShapeEdit::Fill { path: path.path()? },
+                    (None, Some(face)) => ShapeEdit::FillFace { face: Some(face_ref_by_name(doc, face)?) },
+                    _ => return Err("Give a fill a closed `path`, or a `face`".into()),
+                };
+                // A filled path is a body of its own, so a fill keeps its kind.
+                let saved =
+                    feature.as_ref().and_then(|name| feature_by_name(doc, name).ok()).and_then(|id| doc.feature(id));
+                if let Some(FeatureKind::Shape(saved @ (ShapeEdit::Fill { .. } | ShapeEdit::FillFace { .. }))) =
+                    saved.map(|f| &f.kind)
+                    && matches!(saved, ShapeEdit::Fill { .. }) != matches!(edit, ShapeEdit::Fill { .. })
+                {
+                    return Err(
+                        "A fill keeps its kind: edit a filled path with a `path` and a filled face with a `face`"
+                            .into(),
+                    );
+                }
+                run.apply(doc, shape_command(doc, feature, edit)?)?;
+            }
             Line::ExtendSurface { feature, along_v, target } => {
                 run.apply(
                     doc,
@@ -2801,6 +2922,8 @@ impl Line {
                 | Line::Split { feature: None, .. }
                 | Line::Imprint { feature: None, .. }
                 | Line::ExtendSurface { feature: None, .. }
+                | Line::Wrap { feature: None, .. }
+                | Line::Fill { feature: None, .. }
                 | Line::Bend { feature: None, .. }
                 | Line::Twist { feature: None, .. }
                 | Line::Offset { .. }
@@ -2852,6 +2975,8 @@ impl Line {
             Line::Split { .. } => "split",
             Line::Imprint { .. } => "imprint",
             Line::ExtendSurface { .. } => "extend_surface",
+            Line::Wrap { .. } => "wrap",
+            Line::Fill { .. } => "fill",
             Line::Bend { .. } => "bend",
             Line::Twist { .. } => "twist",
             Line::Offset { .. } => "offset",
@@ -3025,6 +3150,16 @@ impl Line {
             }
             Line::ExtendSurface { along_v, target, .. } => {
                 ("Extend surface".into(), format!("{} = {target}", if *along_v { "V" } else { "U" }))
+            }
+            Line::Wrap { sketch, face, mode, .. } => (
+                "Wrap".into(),
+                match face {
+                    Some(face) => format!("{} {sketch} onto {face}", mode.label()),
+                    None => format!("{} {sketch}", mode.label()),
+                },
+            ),
+            Line::Fill { face, .. } => {
+                ("Fill".into(), face.as_ref().map_or_else(|| "A closed path".into(), |face| format!("Face {face}")))
             }
             Line::Bend { radius, .. } => ("Bend".into(), format!("Radius {radius} mm")),
             Line::Twist { angle, length, .. } => ("Twist".into(), format!("{angle}° over {length} mm")),
@@ -4003,11 +4138,21 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
                         value["picked_faces"] = json!(faces.iter().map(|f| &f.label).collect::<Vec<_>>());
                     }
                 }
+                ShapeEdit::FillFace { face } => {
+                    value.as_object_mut().unwrap().remove("face");
+                    if let Some(face) = face {
+                        value["picked_face"] = json!(face.label);
+                    }
+                }
                 _ => {}
             }
             value
         }
         FeatureKind::Offset(s) => json!({ "type":"offset", "distance":s.distance }),
+        FeatureKind::Wrap(w) => json!({
+            "type": "wrap", "sketch": name(w.sketch.0 as _), "face": w.face.as_ref().map(|f| &f.label),
+            "mode": w.mode, "height": w.height,
+        }),
         FeatureKind::Thicken(s) => {
             json!({ "type":"thicken", "faces":s.faces.iter().map(|f| &f.label).collect::<Vec<_>>(), "thickness":s.thickness, "side":s.side })
         }

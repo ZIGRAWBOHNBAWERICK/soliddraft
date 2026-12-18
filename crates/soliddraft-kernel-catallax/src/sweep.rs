@@ -248,17 +248,24 @@ pub(super) fn operation(
 }
 
 /// What a person reads when a sweep does not build. `code` is Catallax's stable refusal.
+/// The rational fit Catallax admitted a numerical body from: a B-rep of the fitted
+/// surfaces, kept to measure the body within Catallax's enclosures.
+pub(crate) struct Fitted {
+    pub(crate) model: catallax_topology::Model,
+    pub(crate) body: catallax_topology::BodyId,
+}
+
 // Screw sweeps and rail lofts have a separate admission path. Keep the checked
-// numerical body and its origins, not the intermediate fitted display model.
+// numerical body and its origins, and the rational fit it was admitted from.
 pub(super) fn build_fitted(
     recipe: &catallax_recipe::Recipe,
     dec: &mut catallax_numbers::Decider,
-) -> Result<catallax_app::EvaluatedApplicationOutcome, catallax_app::Error> {
+) -> Result<(catallax_app::EvaluatedApplicationOutcome, std::sync::Arc<Fitted>), catallax_app::Error> {
     use catallax_app::{Error, EvaluatedApplicationOutcome, NumericalApplicationBody, NumericalOptions};
     use std::sync::Arc;
     let candidate = catallax_features::general_sweep::prepare_recipe(recipe, NumericalOptions::default(), dec)
         .map_err(Error::Build)?;
-    let (checked, ()) = candidate
+    let (checked, (model, body)) = candidate
         .admit(
             |model, id, options, dec| {
                 let (definition, trims) = catallax_features::numerical_embedding::definition_from_exact_model(
@@ -270,18 +277,19 @@ pub(super) fn build_fitted(
                 )?;
                 let body =
                     catallax_topology::numerical::build_with_native_trims(definition, trims, options.clone(), dec)?;
-                Ok((body, ()))
+                Ok((body, (model, id)))
             },
             dec,
         )
         .map_err(|refusal| {
             Error::Build(catallax_features::BuildError::Geometry { step: recipe.result.clone(), refusal })
         })?;
-    Ok(EvaluatedApplicationOutcome::Numerical(Arc::new(NumericalApplicationBody::new(
+    let outcome = EvaluatedApplicationOutcome::Numerical(Arc::new(NumericalApplicationBody::new(
         checked.body,
         Arc::new(checked.recipe),
         checked.face_origins,
-    ))))
+    )));
+    Ok((outcome, Arc::new(Fitted { model, body })))
 }
 
 pub(super) fn refusal(code: &str) -> KernelError {

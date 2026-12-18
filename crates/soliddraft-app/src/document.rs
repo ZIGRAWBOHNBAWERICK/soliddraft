@@ -1168,6 +1168,7 @@ pub enum FeatureKind {
     Shape(soliddraft_model::ShapeEdit),
     Offset(model::OffsetFeature),
     Thicken(model::ThickenFeature),
+    Wrap(model::WrapFeature),
     ImportStep(model::ImportStepFeature),
     Scan(model::ScanFeature),
     Lattice(model::LatticeFeature),
@@ -1200,6 +1201,7 @@ impl FeatureKind {
             FeatureKind::Shape(edit) => edit.label(),
             FeatureKind::Offset(_) => "Offset",
             FeatureKind::Thicken(_) => "Thicken",
+            FeatureKind::Wrap(_) => "Wrap",
             FeatureKind::ImportStep(_) => "Import",
             FeatureKind::Scan(_) => "Scan",
             FeatureKind::Lattice(_) => "Lattice",
@@ -1234,6 +1236,7 @@ impl FeatureKind {
             FeatureKind::Shape(edit) => edit.kind().name(),
             FeatureKind::Offset(_) => "offset",
             FeatureKind::Thicken(_) => "thicken",
+            FeatureKind::Wrap(_) => "wrap",
             FeatureKind::ImportStep(_) => "import",
             FeatureKind::Scan(_) => "scan",
             FeatureKind::Lattice(_) => "lattice",
@@ -1247,6 +1250,7 @@ impl FeatureKind {
             FeatureKind::Extrude(p) => p.sketch,
             FeatureKind::Revolve(r) => Some(app_id(r.sketch)),
             FeatureKind::Sweep(s) => Some(app_id(s.sketch)),
+            FeatureKind::Wrap(w) => Some(app_id(w.sketch)),
             FeatureKind::Cut(p) => Some(p.sketch),
             FeatureKind::Hole(h) => h.sketch.map(app_id),
             _ => None,
@@ -1294,6 +1298,7 @@ impl FeatureKind {
             FeatureKind::Shape(edit) => model::FeatureKind::Shape(edit.clone()),
             FeatureKind::Offset(s) => model::FeatureKind::Offset(s.clone()),
             FeatureKind::Thicken(s) => model::FeatureKind::Thicken(s.clone()),
+            FeatureKind::Wrap(w) => model::FeatureKind::Wrap(w.clone()),
             FeatureKind::Combine { operation, tool } => {
                 model::FeatureKind::Combine { operation: *operation, tool: *tool }
             }
@@ -1397,6 +1402,7 @@ impl FeatureKind {
             model::FeatureKind::Shape(edit) => FeatureKind::Shape(edit.clone()),
             model::FeatureKind::Offset(s) => FeatureKind::Offset(s.clone()),
             model::FeatureKind::Thicken(s) => FeatureKind::Thicken(s.clone()),
+            model::FeatureKind::Wrap(w) => FeatureKind::Wrap(w.clone()),
             model::FeatureKind::Combine { operation, tool } => {
                 FeatureKind::Combine { operation: *operation, tool: *tool }
             }
@@ -1725,6 +1731,11 @@ impl Feature {
                     ShapeEdit::ExtendSurface { along_v, target } => {
                         format!("{} = {}", if *along_v { "V" } else { "U" }, fmt_mm(*target))
                     }
+                    ShapeEdit::Fill { path } => match path.segments.len() {
+                        1 => "1 side".into(),
+                        n => format!("{n} sides"),
+                    },
+                    ShapeEdit::FillFace { face } => face.as_ref().map(|face| face.label.clone()).unwrap_or_default(),
                     ShapeEdit::Bend { radius, .. } => format!("Radius {} mm", fmt_mm(*radius)),
                     ShapeEdit::Twist { angle, length, .. } => {
                         format!("{}° over {} mm", fmt_mm(*angle), fmt_mm(*length))
@@ -1732,6 +1743,10 @@ impl Feature {
                 }
             }
             FeatureKind::Offset(s) => format!("{} mm", fmt_mm(s.distance)),
+            FeatureKind::Wrap(w) => match w.mode {
+                soliddraft_kernel_api::WrapMode::Scribe => "Scribe".into(),
+                mode => format!("{} {} mm", mode.label(), fmt_mm(w.height)),
+            },
             FeatureKind::Thicken(s) => format!(
                 "{} {}, {}",
                 s.faces.len(),
@@ -3862,6 +3877,10 @@ impl Document {
             Command::EditFillet { id, params } => vec![edit(id, &FeatureKind::Fillet(params))],
             Command::AddChamfer { params } => vec![add(FeatureKind::Chamfer(params).to_model(), false)],
             Command::EditChamfer { id, params } => vec![edit(id, &FeatureKind::Chamfer(params))],
+            // A filled path is a sheet in a body of its own.
+            Command::AddFeature(kind @ FeatureKind::Shape(soliddraft_kernel_api::ShapeEdit::Fill { .. })) => {
+                vec![add_merged(kind.to_model(), false, false)]
+            }
             Command::AddFeature(kind) => vec![add(kind.to_model(), false)],
             Command::AddHoleWithSketch { mut sketch, mut hole } => {
                 sketch::solve::solve(&mut sketch, None, true);
@@ -4090,11 +4109,18 @@ impl Document {
                     (model::FeatureKind::Thicken(s), EntityRef::Face(face)) => {
                         *s.faces.get_mut(index).ok_or("no such reference")? = face;
                     }
+                    (model::FeatureKind::Wrap(w), EntityRef::Face(face)) if index == 0 => w.face = Some(face),
                     (
                         model::FeatureKind::Shape(soliddraft_kernel_api::ShapeEdit::ImprintPath { faces, .. }),
                         EntityRef::Face(face),
                     ) => {
                         *faces.get_mut(index).ok_or("no such reference")? = face;
+                    }
+                    (
+                        model::FeatureKind::Shape(soliddraft_kernel_api::ShapeEdit::FillFace { face: saved }),
+                        EntityRef::Face(face),
+                    ) if index == 0 => {
+                        *saved = Some(face);
                     }
                     (
                         model::FeatureKind::Lattice(model::LatticeFeature { radius_mm: Some(grade), .. }),
@@ -6220,6 +6246,7 @@ impl Document {
                     FeatureKind::Offset(_) | FeatureKind::Thicken(_) => {
                         details.push(("Size".into(), f.summary()));
                     }
+                    FeatureKind::Wrap(_) => details.push(("Operation".into(), f.summary())),
                     FeatureKind::Shell(s) => {
                         let open = match &s.open_faces {
                             model::ShellOpenings::All => "All".to_owned(),
@@ -6603,6 +6630,10 @@ fn view_status(
                         ) => {
                             let label = b.edges.get(index as usize).map(|e| e.label.to_string()).unwrap_or_default();
                             (index as usize, RefKind::Edge, label)
+                        }
+                        (model::ReferenceSlot::Face { index }, model::FeatureKind::Wrap(w)) => {
+                            let label = w.face.as_ref().map(|f| f.label.clone()).unwrap_or_default();
+                            (index as usize, RefKind::Face, label)
                         }
                         (model::ReferenceSlot::Face { index }, model::FeatureKind::Thicken(s)) => {
                             let label = s.faces.get(index as usize).map(|f| f.label.clone()).unwrap_or_default();

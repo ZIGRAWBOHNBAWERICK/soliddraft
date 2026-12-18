@@ -289,6 +289,23 @@ impl SolidDraftApp {
                     }
                     return;
                 }
+                // A wrap takes the face clicked last.
+                (EditorParams::Wrap(w), Some(Selection::Face(f))) => {
+                    if let Some(reference) = self.state.doc.any_face_ref(f) {
+                        w.face = Some(reference);
+                    }
+                    return;
+                }
+                // A fill takes the face clicked last.
+                (
+                    EditorParams::Shape(soliddraft_kernel_api::ShapeEdit::FillFace { face }),
+                    Some(Selection::Face(f)),
+                ) => {
+                    if let Some(reference) = self.state.doc.any_face_ref(f) {
+                        *face = Some(reference);
+                    }
+                    return;
+                }
                 (EditorParams::Thicken(s), Some(Selection::Face(f))) => {
                     if let Some(reference) = self.state.doc.any_face_ref(f) {
                         if let Some(i) = s.faces.iter().position(|face| face == &reference) {

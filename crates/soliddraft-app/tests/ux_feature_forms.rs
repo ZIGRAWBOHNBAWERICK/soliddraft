@@ -61,6 +61,7 @@ fn every_feature_form_opens_in_the_panel_with_its_actions_on_top() {
         ("thicken", false),
         ("lattice", false),
         ("gyroid", false),
+        ("fill", false),
     ] {
         let mut doc = if sketch { ribbon::sketch() } else { ribbon::plate() };
         if id == "cut" {
@@ -106,6 +107,31 @@ fn every_feature_form_opens_in_the_panel_with_its_actions_on_top() {
             assert_eq!(ribbon::fingerprint(app).features, before.features);
         });
     }
+}
+
+/// A filled path is a sheet in a body of its own, beside the part's solid.
+#[test]
+fn a_filled_path_shows_as_a_sheet_beside_the_solid() {
+    use soliddraft_kernel_api::{PathSegment, ShapeEdit, Sweep, SweepOrientation};
+    let mut case = Case::new("fill");
+    let mut doc = ribbon::plate();
+    let corners = [[60.0, 0.0, 30.0], [60.0, 40.0, 45.0], [0.0, 40.0, 30.0], [0.0, 0.0, 30.0]];
+    let path = Sweep {
+        start: [0.0, 0.0, 30.0],
+        segments: corners
+            .iter()
+            .enumerate()
+            .map(|(i, to)| PathSegment::Line { id: format!("side{}", i + 1), to: *to, corner_axis: None })
+            .collect(),
+        orientation: SweepOrientation::Fixed,
+    };
+    doc.apply(soliddraft_app::document::Command::AddFeature(FeatureKind::Shape(ShapeEdit::Fill { path }))).unwrap();
+    let mut app = launch(doc, STANDARD);
+    suite(&mut app);
+    case.run(&mut app, |case, app| {
+        assert_eq!(app.state().state.doc.model().live_bodies().len(), 2, "the sheet is a body of its own");
+        case.frame(app, "filled-path");
+    });
 }
 
 #[test]
@@ -358,5 +384,99 @@ fn assembly_and_drawing_panes_start_open_and_keep_part_visibility_separate() {
         assert!(app.state().state.tree_shown());
         assert!(!ribbon::painted(app).iter().any(|p| p.text == "Properties"));
         case.frame(app, "drawing-pane");
+    });
+}
+
+/// Wrap asks for its sketch, then for the face. A click on the plate's top fills the form,
+/// and OK raises the sketched rectangle off it by 1.
+#[test]
+fn a_wrap_takes_its_sketch_then_a_face_and_raises_the_outline() {
+    use soliddraft_assistant::ToolHost;
+    let mut case = Case::new("wrap");
+    let mut doc = ribbon::plate();
+    let rectangle = serde_json::json!({"shape":"rectangle","center":[0,0,12],"width":24,"height":12});
+    let answer = soliddraft_app::command_tools::CommandTools {
+        doc: &mut doc,
+        book: &mut soliddraft_app::command_tools::ProposalBook::default(),
+        surface: soliddraft_app::command_tools::Surface::Mcp,
+        drawing: None,
+    }
+    .call(
+        "sketch",
+        serde_json::json!({"plane":"top","offset":12,"shapes":[rectangle]}),
+        &soliddraft_assistant::Caller::Mcp { client: "wrap form".into() },
+    );
+    assert!(!answer.is_error, "{}", answer.content);
+    let sketch = doc.features.last().unwrap().id;
+    let body = doc.display_body().unwrap();
+    let before = doc.kernel().mass_properties(body).unwrap().volume;
+    let top = doc
+        .kernel()
+        .topology(body)
+        .unwrap()
+        .faces
+        .into_iter()
+        .find(|f| f.surface == soliddraft_kernel_api::SurfaceKind::Plane && f.bbox.min.z > 19.9)
+        .expect("the plate's top")
+        .id;
+    let mut app = launch(doc, STANDARD);
+    suite(&mut app);
+    case.run(&mut app, |case, app| {
+        app.state_mut().state.doc.selection = Some(Selection::Feature(sketch));
+        ribbon::run_command(app, "wrap");
+        settle(app);
+        assert!(matches!(
+            app.state().state.editor.as_ref().map(|e| &e.params),
+            Some(EditorParams::Wrap(w)) if w.face.is_none()
+        ));
+        case.frame(app, "wrap-form");
+        app.state_mut().state.push(AppAction::Select(Some(Selection::Face(top))));
+        settle(app);
+        let Some(EditorParams::Wrap(w)) = app.state().state.editor.as_ref().map(|e| &e.params) else {
+            panic!("the wrap form stays open")
+        };
+        assert!(w.face.is_some(), "the click picks the face");
+        case.frame(app, "wrap-face-picked");
+        click_panel(app, "OK");
+        assert!(app.state().state.editor.is_none());
+        let doc = &app.state().state.doc;
+        let after = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+        assert!((after - before - 24.0 * 12.0).abs() < 1e-6, "{before} -> {after}");
+        assert!(doc.features.iter().any(|f| f.name == "Wrap1"));
+        case.frame(app, "wrapped-plate");
+    });
+}
+
+/// A label 10 round a 40 mm rod and 6 along it, raised 1 mm off the rod's wall.
+#[test]
+fn a_label_wraps_round_a_rod() {
+    use soliddraft_assistant::ToolHost;
+    let mut case = Case::new("wrap-rod");
+    let mut doc = soliddraft_app::document::Document::new("Wrapped rod", soliddraft_app::startup::kernel());
+    let call = |doc: &mut soliddraft_app::document::Document, verb: &str, input: serde_json::Value| {
+        let answer = soliddraft_app::command_tools::CommandTools {
+            doc,
+            book: &mut soliddraft_app::command_tools::ProposalBook::default(),
+            surface: soliddraft_app::command_tools::Surface::Mcp,
+            drawing: None,
+        }
+        .call(verb, input, &soliddraft_assistant::Caller::Mcp { client: "wrap rod".into() });
+        assert!(!answer.is_error, "{verb}: {}", answer.content);
+    };
+    let circle = serde_json::json!({"shape":"circle","center":[0,0,0],"diameter":40});
+    call(&mut doc, "sketch", serde_json::json!({"plane":"top","shapes":[circle]}));
+    call(&mut doc, "extrude", serde_json::json!({"sketch":"Sketch1","depth":40,"flip":false}));
+    let label = serde_json::json!({"shape":"rectangle","center":[20,0,20],"width":10,"height":6});
+    call(&mut doc, "sketch", serde_json::json!({"plane":"right","offset":20,"shapes":[label]}));
+    let wall = format!(
+        "Boss-Extrude1 · {}",
+        doc.faces.iter().find(|f| !f.label.contains("cap")).map(|f| f.label.clone()).expect("the rod's wall")
+    );
+    call(&mut doc, "wrap", serde_json::json!({"sketch":"Sketch2","face":wall,"mode":"emboss","height":1}));
+    let mut app = launch(doc, STANDARD);
+    suite(&mut app);
+    case.run(&mut app, |case, app| {
+        assert!(app.state().state.doc.features.iter().any(|f| f.name == "Wrap1"));
+        case.frame(app, "wrapped-rod");
     });
 }

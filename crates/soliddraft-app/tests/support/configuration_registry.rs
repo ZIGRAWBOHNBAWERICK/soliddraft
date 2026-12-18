@@ -19,8 +19,10 @@ pub(super) fn before_configurations(id: &str, current: &Value, plain: fn(&Value)
         "split",
         "imprint",
         "extend_surface",
+        "fill",
         "bend",
         "twist",
+        "wrap",
     ]);
     let mut found = BTreeSet::new();
     let lines = current.pointer_mut("/tool/input/properties/commands/items/anyOf").unwrap().as_array_mut().unwrap();

@@ -971,6 +971,19 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     s.call("import_step", json!({"path":source,"preview_token":preview["token"],"decline":[]}));
     s.call("extend_surface", json!({"along_v":false,"target":1.25}));
 
+    s.call("new_part", json!({}));
+    s.call("sketch", json!({"plane":"top","shapes":[{"shape":"rectangle","center":[0,0,0],"width":20,"height":20}]}));
+    s.call("extrude", json!({"sketch":"Sketch1","depth":10,"flip":false}));
+    s.call(
+        "sketch",
+        json!({"plane":"top","offset":4,"shapes":[{"shape":"rectangle","center":[0,0,4],"width":6,"height":10}]}),
+    );
+    s.call("wrap", json!({"sketch":"Sketch2","face":"Boss-Extrude1 · End cap","mode":"emboss","height":1}));
+    assert_eq!(s.call("mass_properties", json!({"name":"Wrap1"}))["volume_mm3"], 4060.0);
+    let square = json!({"start":[0,0,0],"segments":[
+        {"kind":"line","to":[10,0,0]},{"kind":"line","to":[10,10,3]},{"kind":"line","to":[0,10,0]},{"kind":"line","to":[0,0,0]}]});
+    assert!(!s.call("fill", json!({"path":square})).is_null());
+
     let tools: BTreeSet<String> = tool_specs(Surface::Mcp).into_iter().map(|t| t.name).collect();
     let missed: Vec<_> = tools.difference(&s.ran).collect();
     assert!(missed.is_empty(), "this test calls no {missed:?}; add each to it");

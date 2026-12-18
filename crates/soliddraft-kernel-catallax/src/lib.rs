@@ -57,7 +57,7 @@ use request::RequestPolicy;
 pub use request::{APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, RequestWork, with_request_allowance};
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "3c5aeec46310d1d8e91c2850453334e387a8e543";
+pub const CATALLAX_REVISION: &str = "2dc0757dee49d5c350ac88c50a3eeea2623a9606";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -609,6 +609,7 @@ impl CatallaxKernel {
                             | "import_mesh"
                             | "loft"
                             | "native_profile"
+                            | "native_body"
                             | "feature_pattern"
                     )
                 )
@@ -711,14 +712,21 @@ impl CatallaxKernel {
         }
         let app = match app {
             Outcome::Exact(app) => app,
-            Outcome::Approximate(outcome) => {
+            Outcome::Approximate(outcome, fitted) => {
                 let parent_ids = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
                 if outcome.body().definition().faces.is_empty() {
                     return Err(KernelError::Unsupported(NOTHING_LEFT.into()));
                 }
                 let before = approximate_parent.as_deref();
-                let approximate =
-                    approximate::Approximate::new(outcome, &parent_ids, before, &tags, selected_edges, &mut state.next);
+                let approximate = approximate::Approximate::new(
+                    outcome,
+                    fitted,
+                    &parent_ids,
+                    before,
+                    &tags,
+                    selected_edges,
+                    &mut state.next,
+                );
                 let record = approximate.record(seq, tag, op, &parent_ids, before);
                 history.insert(seq, record.clone());
                 let body = BodyId::from_raw(state.id());
@@ -946,7 +954,7 @@ impl CatallaxKernel {
             list.push((key, bytes, None));
         }
         if matches!(&built, Ok((Outcome::Exact(app), _, _, _, _)) if matches!(app.checkpoint, Exact::Checkpoint(_)))
-            || matches!(&built, Ok((Outcome::Approximate(_), _, _, _, _)))
+            || matches!(&built, Ok((Outcome::Approximate(..), _, _, _, _)))
         {
             state.fresh += 1;
         }
@@ -1132,11 +1140,12 @@ fn gap(what: &str) -> KernelError {
 }
 
 /// Converts retained application definitions, preserving native steps and frames.
-/// Points an imprint or split that reads a stored path at the path step the conversion
-/// inserts before it, `{tag}_path`.
+/// Points an imprint, split or fill that reads a stored path at the path step the
+/// conversion inserts before it, `{tag}_path`.
 fn named_path(native: &mut catallax_recipe::Operation, tag: &str) -> KernelResult<()> {
     if let catallax_recipe::Operation::Imprint { path: Some(path), .. }
-    | catallax_recipe::Operation::Split { path: Some(path), .. } = native
+    | catallax_recipe::Operation::Split { path: Some(path), .. }
+    | catallax_recipe::Operation::Fill { boundary: Some(path), .. } = native
     {
         *path = catallax_recipe::StepId::new(format!("{tag}_path"))
             .map_err(|_| KernelError::InvalidInput("stored path name".into()))?;
@@ -1155,6 +1164,9 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
     // An import has no counterpart there. A unit block stands in for it, built from a
     // stand-in profile that is dropped again once the import step is back.
     let mut imports = Vec::new();
+    // A native step that makes a body from nothing, such as a filled path, stands in as a
+    // unit block too, with its stored path, if any, restored beside it.
+    let mut bodies = Vec::new();
     let mut scan_fits = Vec::new();
     let steps = legacy["steps"].as_array_mut().expect("generated recipe steps");
     for index in (0..steps.len()).rev() {
@@ -1167,6 +1179,17 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
                 index,
                 json!({"id":profile,"op":"profile","plane":"XY","rectangle":{"width":1,"height":1,"center":[0,0]}}),
             );
+            continue;
+        }
+        if steps[index]["op"] == "native_body" {
+            let tag = steps[index]["id"].as_str().expect("generated body id").to_owned();
+            let native: catallax_recipe::Operation = serde_json::from_value(steps[index]["native"].clone())
+                .map_err(|e| KernelError::InvalidInput(format!("stored Catallax step: {e}")))?;
+            let profile = format!("{tag}_body_profile");
+            bodies.push((tag.clone(), profile.clone(), native, steps[index]["sweep"].clone()));
+            steps[index] = json!({"id":tag, "op":"extrude", "profile":profile, "distance":1.0});
+            let rectangle = json!({"center":[0.0, 0.0], "width":1.0, "height":1.0});
+            steps.insert(index, json!({"id":profile, "op":"profile", "plane":"XY", "rectangle":rectangle}));
             continue;
         }
         if !matches!(steps[index]["op"].as_str(), Some("import_step" | "import_iges" | "import_mesh")) {
@@ -1243,6 +1266,11 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
         let id = &converted.steps[&tag];
         let step = converted.recipe.steps.iter_mut().find(|s| &s.id == id).expect("converted import step");
         step.op = native;
+    }
+    for (tag, profile, native, sweep) in bodies {
+        let stand_in = converted.steps.remove(&profile).expect("converted stand-in profile");
+        converted.recipe.steps.retain(|s| s.id != stand_in);
+        natives.push((tag, native, sweep));
     }
     for (tag, recipe) in scan_fits {
         scan::expand(&mut converted, &tag, recipe)?;
@@ -1349,17 +1377,24 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
 }
 
 /// What a build made: exact geometry, or geometry built within a stated tolerance.
+/// A numerical body built from a rational fit keeps that fit to be measured on.
 enum Outcome {
     Exact(AppBody),
-    Approximate(Arc<NumericalApplicationBody>),
+    Approximate(Arc<NumericalApplicationBody>, Option<Arc<sweep::Fitted>>),
+}
+
+impl Outcome {
+    fn new(outcome: EvaluatedApplicationOutcome, fitted: Option<Arc<sweep::Fitted>>) -> Self {
+        match outcome {
+            EvaluatedApplicationOutcome::Exact(app) => Outcome::Exact(app.into()),
+            EvaluatedApplicationOutcome::Numerical(body) => Outcome::Approximate(body, fitted),
+        }
+    }
 }
 
 impl From<EvaluatedApplicationOutcome> for Outcome {
     fn from(outcome: EvaluatedApplicationOutcome) -> Self {
-        match outcome {
-            EvaluatedApplicationOutcome::Exact(app) => Outcome::Exact(app.into()),
-            EvaluatedApplicationOutcome::Numerical(body) => Outcome::Approximate(body),
-        }
+        Outcome::new(outcome, None)
     }
 }
 
@@ -1427,15 +1462,28 @@ fn build(
     let mut decider = Decider::default();
     let (outcome, work) = RequestPolicy::Edit.run(|| {
         if catallax_features::general_sweep::requires_numerical(&converted.recipe) {
-            sweep::build_fitted(&converted.recipe, &mut decider)
+            sweep::build_fitted(&converted.recipe, &mut decider).map(|(outcome, fitted)| (outcome, Some(fitted)))
         } else {
-            catallax_app::build_incremental_with_files_without_display(&converted.recipe, prefix, files, &mut decider)
+            // A wrap onto a cylinder has no exact build. Catallax says so, and builds it
+            // within its stated tolerance instead.
+            match catallax_app::build_incremental_with_files_without_display(
+                &converted.recipe,
+                prefix,
+                files,
+                &mut decider,
+            ) {
+                Err(error) if error.code() == "wrap.requires-numerical-evaluation" => {
+                    sweep::build_fitted(&converted.recipe, &mut decider)
+                        .map(|(outcome, fitted)| (outcome, Some(fitted)))
+                }
+                built => built.map(|outcome| (outcome, None)),
+            }
         }
     });
     if work.exhausted_here() && work.request.limit == request::EDIT_STOPGAP_WORK {
         return Err(KernelError::Failed { op, code: 0, message: request::EDIT_STOPGAP_REFUSAL.into() });
     }
-    let outcome = if work.exhausted_here() { Err(Error::ResourceLimit) } else { outcome }.map_err(|e| {
+    let (outcome, fitted) = if work.exhausted_here() { Err(Error::ResourceLimit) } else { outcome }.map_err(|e| {
         let spline = input["steps"].as_array()
             .and_then(|steps| steps.iter().find(|step| step["id"] == input["result"]))
             .and_then(|step| step["path"]["segments"].as_array())
@@ -1458,18 +1506,19 @@ fn build(
         return Err(refusal);
     }
     #[cfg(feature = "numerical-stand-in")]
-    let outcome = if stand_in.contains(&op) {
-        stand_in::numerical(outcome, &converted.recipe).map_err(|e| KernelError::Failed {
+    let (outcome, fitted) = if stand_in.contains(&op) {
+        let outcome = stand_in::numerical(outcome, &converted.recipe).map_err(|e| KernelError::Failed {
             op,
             code: 0,
             message: format!("{}: {}", e.code, e.detail),
-        })?
+        })?;
+        (outcome, None)
     } else {
-        outcome
+        (outcome, fitted)
     };
     #[cfg(not(feature = "numerical-stand-in"))]
     let _ = stand_in;
-    Ok((outcome.into(), converted.steps, key, None, continued))
+    Ok((Outcome::new(outcome, fitted), converted.steps, key, None, continued))
 }
 
 /// What a Catallax fillet refusal writes before each face of the input body the fillet
@@ -1560,6 +1609,12 @@ fn loft_fillet_refusal(error: &Error) -> Option<&'static str> {
 fn build_error(op: OpKind, error: Error) -> KernelError {
     if matches!(op, OpKind::Bend | OpKind::Twist | OpKind::Split | OpKind::Imprint) {
         return shape::refusal(error.code());
+    }
+    if op == OpKind::Wrap && error.code().starts_with("wrap.") {
+        return shape::wrap_refusal(error.code());
+    }
+    if op == OpKind::Fill && (error.code().starts_with("fill.") || error.code() == "shapes.rational-patch-unproven") {
+        return shape::fill_refusal(error.code());
     }
     if op == OpKind::ExtrudeFrom && error.code() == "boolean.classify-ambiguous" {
         return KernelError::InvalidInput("Coming soon".into());
@@ -2367,7 +2422,7 @@ impl Kernel for CatallaxKernel {
             drop(state);
             let empty = match &evaluated.app {
                 Outcome::Exact(app) => is_empty(app),
-                Outcome::Approximate(outcome) => outcome.body().definition().faces.is_empty(),
+                Outcome::Approximate(outcome, _) => outcome.body().definition().faces.is_empty(),
             };
             if empty {
                 Ok(())
@@ -2510,6 +2565,14 @@ impl Kernel for CatallaxKernel {
 
     fn edit_shape(&self, tag: &OpTag, body: BodyId, edit: ShapeEdit<BodyId>) -> KernelResult<OpResult> {
         self.observe(edit.kind().name(), || shape::apply(self, tag, body, edit))
+    }
+
+    fn wrap(&self, tag: &OpTag, body: BodyId, profile: BodyId, face: FaceId, params: &Wrap) -> KernelResult<OpResult> {
+        self.observe("wrap", || shape::wrap(self, tag, body, profile, face, params))
+    }
+
+    fn fill(&self, tag: &OpTag, boundary: &soliddraft_kernel_api::Sweep) -> KernelResult<OpResult> {
+        self.observe("fill", || shape::fill(self, tag, boundary))
     }
 
     fn offset(&self, tag: &OpTag, body: BodyId, distance: f64) -> KernelResult<OpResult> {

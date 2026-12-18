@@ -33,6 +33,9 @@ pub(crate) type Sample = PreviewMesh<String, String>;
 /// A numerical body, its interface ids and what has been read from its sample.
 pub(crate) struct Approximate {
     geometry: Geometry,
+    /// The rational fit a numerical body was admitted from, when the adapter built it,
+    /// which measures it within Catallax's enclosures.
+    fitted: Option<Arc<crate::sweep::Fitted>>,
     pub faces: BTreeMap<String, FaceId>,
     pub edges: BTreeMap<String, EdgeId>,
     pub vertices: BTreeMap<String, VertexId>,
@@ -100,6 +103,7 @@ impl Approximate {
     /// when two edges share its name.
     pub(crate) fn new(
         outcome: Arc<NumericalApplicationBody>,
+        fitted: Option<Arc<crate::sweep::Fitted>>,
         parents: &[&convert::Ids],
         before: Option<&Self>,
         tags: &BTreeMap<String, OpTag>,
@@ -139,6 +143,7 @@ impl Approximate {
             .collect();
         Approximate {
             geometry: Geometry::Numerical(outcome),
+            fitted,
             faces,
             edges,
             vertices,
@@ -160,6 +165,7 @@ impl Approximate {
             edges: entity_ids(definition.edges.iter().map(|e| &e.key), None, || EdgeId::from_raw(id())),
             vertices: entity_ids(definition.vertices.iter().map(|v| &v.key), None, || VertexId::from_raw(id())),
             geometry: Geometry::Sheet(Box::new(sheet)),
+            fitted: None,
             face_origins: BTreeMap::new(),
             samples: crate::MeshCache::new(),
             topology: OnceLock::new(),
@@ -266,6 +272,7 @@ impl Approximate {
         });
         Self {
             geometry: Geometry::Direct(Arc::new(solid)),
+            fitted: None,
             faces,
             edges,
             vertices,
@@ -408,6 +415,8 @@ impl Approximate {
                     let preview = PreviewOptions::from(options);
                     // A fitted fillet keeps its charts, so it is drawn from them. Reading
                     // a temporary STEP file of it ran out of the display's work allowance.
+                    // A wrap onto a round face is drawn from its charts too: its fitted
+                    // walls came back from that file creased, and the display did not close.
                     if self.kind() == BodyKind::Sheet
                         || catallax_features::general_sweep::requires_numerical(recipe)
                         || recipe.steps.iter().any(|step| {
@@ -416,6 +425,7 @@ impl Approximate {
                                 step.op,
                                 Operation::Bend { .. }
                                     | Operation::Twist { .. }
+                                    | Operation::Wrap { .. }
                                     | Operation::Fillet { corner: Some(FilletCorner::Curvature), .. }
                                     | Operation::FilletG2 { .. }
                                     | Operation::FilletVariable { .. }
@@ -596,6 +606,36 @@ impl Approximate {
                 "A surface body encloses no volume, so it has no mass properties.".into(),
             ));
         }
+        match self.fitted_mass() {
+            Some(mass) => Ok(mass),
+            None => self.display_mass(),
+        }
+    }
+
+    /// Volume, area and centroid measured on the rational fit the body was admitted from,
+    /// with the display sample's inertia when that sample closes. None when the body has
+    /// no fit, or the measure does not answer within the query allowance.
+    fn fitted_mass(&self) -> Option<MassProperties> {
+        let fitted = self.fitted.as_ref()?;
+        let measured = on_request_allowance(RequestPolicy::Query, "mass_properties", |dec| {
+            let accuracy = catallax_measure::Accuracy::default();
+            catallax_measure::swept_volume_area_centroid(&fitted.model, fitted.body, &accuracy, dec)
+                .map(|answer| answer.value)
+        })
+        .ok()?;
+        let middle = |e: &catallax_measure::Enclosure| (e.lo.to_f64_nearest() + e.hi.to_f64_nearest()) / 2.0;
+        let [x, y, z] = measured.centroid.as_ref()?.each_ref().map(middle);
+        Some(MassProperties {
+            volume: middle(&measured.volume),
+            area: middle(&measured.area),
+            centroid: Vec3::new(x, y, z),
+            inertia: self.display_mass().ok().and_then(|sampled| sampled.inertia),
+            inertia_enclosure: None,
+        })
+    }
+
+    /// Volume, area, centroid and inertia of the closed display sample.
+    fn display_mass(&self) -> KernelResult<MassProperties> {
         let options = catallax_mesh::MeshOptions::default();
         let sample = self.sample(&options)?;
         let positions: Vec<Vec3> = sample.positions.iter().copied().map(Vec3::from).collect();
@@ -1219,7 +1259,7 @@ mod tests {
         let options = catallax_app::NumericalOptions::default();
         let sheet = catallax_topology::numerical::build_surface(definition, options, &mut Decider::default()).unwrap();
         let outcome = NumericalApplicationBody::new(sheet, Arc::new(recipe), std::collections::BTreeMap::new());
-        let approximate = Approximate::new(Arc::new(outcome), &[], None, &BTreeMap::new(), &[], &mut 0);
+        let approximate = Approximate::new(Arc::new(outcome), None, &[], None, &BTreeMap::new(), &[], &mut 0);
         assert_eq!(approximate.kind(), BodyKind::Sheet);
         assert_eq!(approximate.accuracy(), BodyAccuracy::Approximate { tolerance_mm: "0.01".into() });
         let options = catallax_mesh::MeshOptions::default();
@@ -1238,7 +1278,7 @@ mod tests {
         let options = catallax_app::NumericalOptions::default();
         let block = catallax_topology::numerical::build(definition, options, &mut Decider::default()).unwrap();
         let outcome = NumericalApplicationBody::new(block, Arc::new(recipe), std::collections::BTreeMap::new());
-        let approximate = Approximate::new(Arc::new(outcome), &[], None, &BTreeMap::new(), &[], &mut 0);
+        let approximate = Approximate::new(Arc::new(outcome), None, &[], None, &BTreeMap::new(), &[], &mut 0);
         let (starved, work) = catallax_numbers::with_operation_budget(1, || approximate.topology());
         assert!(work.exhausted, "{work:?}");
         assert!(starved.unwrap_err().to_string().contains("numbers.operation-budget"));
@@ -1260,7 +1300,7 @@ mod tests {
         let options = catallax_app::NumericalOptions::default();
         let body = catallax_topology::numerical::build(definition, options, &mut Decider::default()).unwrap();
         let outcome = NumericalApplicationBody::new(body, Arc::new(recipe), std::collections::BTreeMap::new());
-        let approximate = Approximate::new(Arc::new(outcome), &[], None, &BTreeMap::new(), &[], &mut 0);
+        let approximate = Approximate::new(Arc::new(outcome), None, &[], None, &BTreeMap::new(), &[], &mut 0);
         let topology = approximate.topology().unwrap();
         let top = topology.face(approximate.faces["cap;top"]).unwrap();
         assert!((top.area - 80.0).abs() < 1e-6 && (top.centroid.z - 6.0).abs() < 1e-6, "{top:?}");

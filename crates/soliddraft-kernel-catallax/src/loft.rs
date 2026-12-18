@@ -154,10 +154,12 @@ fn follow_guides(sections: &mut [LoftSection], recipe: &catallax_recipe::Recipe,
         loops.iter().enumerate().find_map(|(i, l)| Some((i, l.ids.iter().position(|id| id == start.as_str())?)))
     };
     let mut decided = vec![vec![false; sections[0].start.len()]; sections.len()];
+    // The first section keeps its starts: only later ones move.
+    let first_starts = sections[0].start.clone();
     for guide in guides {
         let line = guide.points(GUIDE_SAMPLES);
-        for place in 0..sections[0].start.len() {
-            let Some((l0, s0)) = loop_of(first, &sections[0].start[place]) else { continue };
+        for (place, first_start) in first_starts.iter().enumerate() {
+            let Some((l0, s0)) = loop_of(first, first_start) else { continue };
             let lp = &first[l0];
             let Some(k0) = lp.at.iter().position(|p| distance_to(*p, &[guide.start, guide.start]) <= ON_GUIDE_MM)
             else {

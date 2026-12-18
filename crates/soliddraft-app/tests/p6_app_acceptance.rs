@@ -17,7 +17,7 @@
 use serde_json::{Value, json};
 use soliddraft_app::{
     app_tools::AppTools,
-    document::{Command, Document, FeatureKind, FeatureStatus, FilletParams},
+    document::{ChamferParams, Command, Document, FeatureKind, FeatureStatus, FilletParams},
     state::AppState,
 };
 use soliddraft_assistant::{Caller, tools::call_checked};
@@ -248,7 +248,16 @@ fn p13_delete_face_extends_the_planar_neighbours() {
 fn p13_delete_face_leaves_a_ridge_on_a_drafted_boss() {
     // A 40 x 30 x 10 box with a 20 x 8 boss whose walls lean in at 45 degrees to a
     // 16 x 4 top at height 12. Deleting the top lets the long walls meet in a ridge.
-    let mut part = agreed("Drafted boss", include_bytes!("fixtures/p13-drafted-boss.step"));
+    let mut part = received("Drafted boss", |source| {
+        source.box_at([0.0; 3], [40.0, 30.0, 10.0]);
+        source.tool(
+            "sketch",
+            json!({"plane":"top","offset":10,"shapes":[
+                {"shape":"rectangle","center":[20,14,10],"width":20,"height":8}]}),
+        );
+        let sketch = source.last_name();
+        source.tool("extrude", json!({"sketch":sketch,"depth":2,"flip":false,"taper":45}));
+    });
     let labels = part.labels();
     let (top, top_label) = part.pick("boss top", |f| f.normal.is_some_and(|n| n.z > 0.99) && near(f.centroid.z, 12.0));
     part.command("Delete the boss top", direct(top, DirectFaceOperation::Delete));
@@ -261,7 +270,7 @@ fn p13_delete_face_leaves_a_ridge_on_a_drafted_boss() {
 fn p13_move_turns_a_cube_top_between_its_walls() {
     // transform-face-tilt: the top of a 10 mm cube turns 45 degrees about the x line at
     // y = 0, z = 10, then rises 2 mm. Its roof becomes z = 12 + y.
-    let mut part = agreed("Cube", include_bytes!("fixtures/p13-cube.step"));
+    let mut part = received("Cube", |source| source.box_at([0.0; 3], [10.0, 10.0, 10.0]));
     let labels = part.labels();
     let (top, _) = part.pick("top", |f| f.normal.is_some_and(|n| n.z > 0.99));
     let turn = FaceTurn { origin: Vec3::new(0.0, 0.0, 10.0), axis: Vec3::X, degrees: 45.0 };
@@ -279,7 +288,13 @@ fn p13_move_turns_a_cube_top_between_its_walls() {
 fn p13_delete_hole_takes_its_chamfer_with_it() {
     // 5182: a 40 x 40 x 20 block with a 6 mm through hole whose top mouth has a 1 mm
     // chamfer. Picking the chamfer removes the whole hole.
-    let mut part = agreed("Chamfered hole", include_bytes!("fixtures/p13-chamfered-hole.step"));
+    let mut part = received("Chamfered hole", |source| {
+        source.box_at([0.0; 3], [40.0, 40.0, 20.0]);
+        source.bore([20.0, 20.0], 6.0, 20.0);
+        let mouth = source.edges(|e| e.curve == CurveKind::Circle && near(e.midpoint.z, 20.0));
+        let params = ChamferParams { edges: mouth, distance: 1.0, other_distance: None };
+        source.command("Chamfer the mouth", Command::AddChamfer { params });
+    });
     let (chamfer, _) = part.pick("chamfer", |f| f.surface == SurfaceKind::Cone);
     part.command("Delete the hole", direct(chamfer, DirectFaceOperation::DeleteHole));
     assert_eq!(part.topology().faces.len(), 6, "the block closes");
@@ -291,7 +306,11 @@ fn p13_delete_hole_takes_its_chamfer_with_it() {
 fn p13_delete_round_removes_its_whole_chain() {
     // 5368: a 35 x 25 x 25 block whose four top edges have mitred r2 rounds. Deleting
     // one round deletes all four and restores the sharp block.
-    let mut part = agreed("Rounded top", include_bytes!("fixtures/p13-rounded-top.step"));
+    let mut part = received("Rounded top", |source| {
+        source.box_at([0.0; 3], [35.0, 25.0, 25.0]);
+        let top = source.edges(|e| e.curve == CurveKind::Line && near(e.bbox.min.z, 25.0) && near(e.bbox.max.z, 25.0));
+        source.command("Round the top edges", round(top, 2.0, FilletStyle::Circular));
+    });
     let rounds = part.topology().faces.iter().filter(|f| f.surface == SurfaceKind::Cylinder).count();
     assert_eq!(rounds, 4);
     let round = part.topology().faces.into_iter().find(|f| f.surface == SurfaceKind::Cylinder).expect("a round");
@@ -306,7 +325,7 @@ fn p13_delete_round_removes_its_whole_chain() {
 fn p13_offset_slides_a_cap_along_its_cone() {
     // 14412: an r10 frustum 30 mm tall whose wall leans out 10 degrees. Its top moves
     // out 2 mm and its rim slides along the cone.
-    let mut part = agreed("Frustum", include_bytes!("fixtures/p13-frustum.step"));
+    let mut part = received("Frustum", |source| source.rod([0.0, 0.0], 20.0, 0.0, 30.0, Some(-10.0)));
     let labels = part.labels();
     let (top, _) = part.pick("top", |f| f.normal.is_some_and(|n| n.z > 0.99) && near(f.centroid.z, 30.0));
     part.command("Offset the top", direct(top, DirectFaceOperation::Offset { distance: 2.0 }));
@@ -321,7 +340,17 @@ fn p13_offset_slides_a_cap_along_its_cone() {
 fn p13_offset_carries_a_round_and_grows_a_base_fillet() {
     // 4492: a 40 x 30 x 10 block with one r3 round along its top edge at y = 0. Its top
     // goes up 19 mm and the round rides up with it.
-    let mut part = agreed("One round", include_bytes!("fixtures/p13-one-round.step"));
+    let mut part = received("One round", |source| {
+        source.box_at([0.0; 3], [40.0, 30.0, 10.0]);
+        let edge = source.edges(|e| {
+            e.curve == CurveKind::Line
+                && near(e.bbox.min.y, 0.0)
+                && near(e.bbox.max.y, 0.0)
+                && near(e.bbox.min.z, 10.0)
+                && near(e.bbox.max.z, 10.0)
+        });
+        source.command("Round the front top edge", round(edge, 3.0, FilletStyle::Circular));
+    });
     let labels = part.labels();
     let faces = part.topology().faces.len();
     let (top, _) = part.pick("top", |f| f.normal.is_some_and(|n| n.z > 0.99));
@@ -333,7 +362,12 @@ fn p13_offset_carries_a_round_and_grows_a_base_fillet() {
 
     // 3468: a 60 x 40 x 10 box with an r10 boss whose base has an r2 fillet. The boss
     // wall moves out 1 mm and the fillet's rim on the box grows from r12 to r13.
-    let mut part = agreed("Filleted boss", include_bytes!("fixtures/p13-filleted-boss.step"));
+    let mut part = received("Filleted boss", |source| {
+        source.box_at([0.0; 3], [60.0, 40.0, 10.0]);
+        source.rod([30.0, 20.0], 20.0, 10.0, 10.0, None);
+        let root = source.edges(|e| e.curve == CurveKind::Circle && near(e.midpoint.z, 10.0));
+        source.command("Round the boss root", round(root, 2.0, FilletStyle::Circular));
+    });
     let labels = part.labels();
     let (wall, _) = part.pick("boss wall", |f| f.surface == SurfaceKind::Cylinder);
     part.command("Offset the boss wall", direct(wall, DirectFaceOperation::Offset { distance: 1.0 }));
@@ -355,7 +389,7 @@ fn p13_offset_carries_a_round_and_grows_a_base_fillet() {
 fn p13_offset_two_adjacent_walls_out() {
     // 14412-offset-face-adjacent-walls-out: two offsets in a row move two walls of a
     // 20 x 20 x 10 box that share an edge.
-    let mut part = agreed("Box", include_bytes!("fixtures/p13-block.step"));
+    let mut part = received("Box", |source| source.box_at([0.0; 3], [20.0, 20.0, 10.0]));
     let labels = part.labels();
     for (axis, case) in [(0, "+X wall"), (1, "+Y wall")] {
         let (wall, _) = part.pick(case, |f| f.normal.is_some_and(|n| if axis == 0 { n.x > 0.99 } else { n.y > 0.99 }));
@@ -372,7 +406,7 @@ fn p13_replace_puts_a_face_on_a_reference_plane() {
     // cov-replace-face-top-onto-a-plane: the box's top is rebuilt on z = 15, picked as
     // the Top plane with an offset or as a reference plane.
     for (case, datum) in [("datum", true), ("reference plane", false)] {
-        let mut part = agreed("Block", include_bytes!("fixtures/p13-block.step"));
+        let mut part = received("Block", |source| source.box_at([0.0; 3], [20.0, 20.0, 10.0]));
         let labels = part.labels();
         let plane = if datum {
             PlaneRef::Datum { datum: soliddraft_model::DatumPlane::Top, offset: 15.0 }
@@ -809,26 +843,9 @@ fn rolling_corner_takes_a_later_bore(left: f64, case: &str) {
     part.rounded(case, round(corner, 2.0, G2_CORNER), false, 1);
     let volume = part.volume();
     let labels = part.labels();
-    // The Hole command drills the bore from the bar's top face. Catallax drills a body with
-    // a fitted corner by a construction of its own. A sketched circle cut takes the general
-    // Boolean instead, which on this bar uses most of the work allowance (see
-    // docs/needs-catallax.md).
-    let top = part.face(case, |f| f.normal.is_some_and(|n| n.z > 0.99) && f.bbox.max.z < 10.5);
-    part.command(
-        &format!("{case}, bored"),
-        Command::AddFeature(FeatureKind::Hole(HoleFeature {
-            face: top,
-            points: vec![P2::new(20.0, 8.0)],
-            diameter: 4.0,
-            depth: HoleDepth::Through,
-            tip: HoleTip::Flat,
-            head: None,
-            thread: None,
-            sketch: None,
-            wizard: None,
-            stages: Vec::new(),
-        })),
-    );
+    // A circle sketched on the bar's top and cut through all, as a user draws it. Catallax
+    // bores a body with a fitted corner by a construction of its own.
+    part.bore([20.0, 8.0], 4.0, 10.0);
     // A fitted body's volume is estimated on its display, so the bore is checked by
     // its wall: a cylinder of radius 2 through the bar's 10 mm.
     let removed = volume - part.volume();
@@ -1615,10 +1632,9 @@ fn c_a_recess_in_round_stock_keeps_its_faces_through_depth_and_stop_edits() {
     assert!((cut - 35.0 * segment(5.0)).abs() < 1e-6 * base, "the edited recess took {cut}");
     part.finished("Edited bar recess", &labels, false);
 
-    // The recogniser reads the recess as a channel that opens onto the bar. The bar's STEP
-    // file opens as an approximate body at this Catallax pin, which recognition does not
-    // read; see docs/needs-catallax.md.
-    let found = part.recognised();
+    // What a user receives in STEP reads back as a channel that opens onto the bar.
+    let received = Part::imported("Recessed bar STEP", part.step("Edited bar recess"));
+    let found = received.recognised();
     let [channel] = found.channels.as_slice() else { panic!("one channel, not {found:#?}") };
     use soliddraft_kernel_api::recognition::ChannelSection;
     assert_eq!(channel.section, ChannelSection::Flat);

@@ -4,3 +4,10 @@ owner = "core"
 crate = "soliddraft-app"
 paths = ["crates/soliddraft-app/src/multibody.rs"]
 module = ["multibody"]
+
+[[areas]]
+name = "app.mesh_booleans"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/tests/mesh_booleans.rs"]
+module = []

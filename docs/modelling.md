@@ -16,6 +16,13 @@ replaces the target and consumes the tool. Other bodies stay unchanged. Undo res
 both inputs. Edit the Combine feature to change its operation or tool. A refused
 Combine leaves the part and its undo history unchanged.
 
+When both bodies are imported meshes, or Combines of them, Combine joins and cuts them
+triangle by triangle and the result stays a mesh. Faces of the two that lie in one plane
+are kept once or dropped, as the operation needs. A result that would touch itself only
+along an edge or at a point is refused, since no solid holds it, and so is one with no
+material left. A mesh combined with a modelled body, or with a body that has later
+features, combines as any two solids do.
+
 Part files save every body's features and their stable body identities. Existing
 single-body files keep their format and load into the original body. Parts with new
 bodies use `soliddraft-part/3`, so older applications refuse them instead of joining

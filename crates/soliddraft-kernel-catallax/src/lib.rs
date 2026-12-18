@@ -157,6 +157,14 @@ impl Stored {
             _ => false,
         })
     }
+
+    /// Whether this body is a closed triangle mesh as it was read or combined: an imported
+    /// mesh, or the mesh Boolean of two. Two such bodies combine as meshes.
+    fn mesh(&self) -> bool {
+        self.steps.values().find(|step| step["id"] == self.result.as_str()).is_some_and(|step| {
+            step["op"] == "import_mesh" || (step["op"] == "native" && step["native"]["op"] == "mesh_boolean")
+        })
+    }
 }
 
 struct Solid {
@@ -1615,6 +1623,11 @@ fn loft_fillet_refusal(error: &Error) -> Option<&'static str> {
 }
 
 fn build_error(op: OpKind, error: Error) -> KernelError {
+    if error.code() == "mesh-boolean.non-manifold" {
+        return KernelError::InvalidInput(
+            "These meshes would meet only along an edge or at a point. Move one so they overlap or stand apart".into(),
+        );
+    }
     if let Some(refused) = sweep::offset_refusal(error.code()) {
         return refused;
     }
@@ -2280,6 +2293,20 @@ impl Kernel for CatallaxKernel {
     fn boolean(&self, tag: &OpTag, op: BooleanOp, target: BodyId, tool: BodyId) -> KernelResult<OpResult> {
         self.observe("boolean", || {
             let state = self.state()?;
+            // Two meshes combine triangle by triangle and stay a mesh. The general Boolean
+            // would treat each triangle as a face of its own and take far longer.
+            if state.get(target)?.mesh() && state.get(tool)?.mesh() {
+                let native = catallax_recipe::Operation::MeshBoolean {
+                    kind: match op {
+                        BooleanOp::Union => catallax_recipe::BooleanKind::Union,
+                        BooleanOp::Subtract => catallax_recipe::BooleanKind::Subtract,
+                        BooleanOp::Intersect => catallax_recipe::BooleanKind::Intersect,
+                    },
+                    target: state.step(target)?,
+                    tool: state.step(tool)?,
+                };
+                return self.native(state, tag, op.kind(), target, &[target, tool], native, None, &[]);
+            }
             let numerical = |body: BodyId| {
                 state.bodies.get(&body).and_then(|s| s.approximate.as_ref()).is_some_and(|a| a.numerical())
             };

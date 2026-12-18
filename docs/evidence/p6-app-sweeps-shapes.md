@@ -12,3 +12,46 @@ Audit against the [Catallax roadmap at the shared revision](https://github.com/B
 | P17: up-to and taper build the agreed analytic and spline examples. | [Curved first hits and tapered bores](https://github.com/BohnBawerick/catallax/pull/813), [P2 extent results](https://github.com/BohnBawerick/catallax/blob/e7cfc6d584eae2aac854a0177edc447393c3eafd/docs/evidence/p17-extents.md). | Extrude and Cut already store face references and draft. | Preserve those commands, pass selected curved faces and distinguish misses from unsupported limits. Arbitrary spline stops and general taper corners are not covered by the analytic first-hit and bore work. |
 | P19: split, imprint and extension build and edit the agreed examples. | [Plane split, tool imprint and exact extension](https://github.com/BohnBawerick/catallax/pull/816), [cube and saddle cases](https://github.com/BohnBawerick/catallax/blob/e7cfc6d584eae2aac854a0177edc447393c3eafd/docs/evidence/p19-imprint-split-extension.md). | Sketch extension and solid Booleans do not represent these operations. | Add editable plane and side, imprint tool body and spline sheet edge and extent. The recipe imprint takes a body, not an open wire. |
 | P21: bend and twist take general bodies through the app at the C12 accuracy bar. | [General refit](https://github.com/BohnBawerick/catallax/pull/824), [enclosure and domain cases](https://github.com/BohnBawerick/catallax/blob/e7cfc6d584eae2aac854a0177edc447393c3eafd/docs/evidence/p21-bend-twist.md). | No body deformation command. | Pass the active body, axis and bend or twist parameters through rebuild. Use the numerical result with its proved tolerances, not a mesh substitute. |
+
+## The agreed lists
+
+The owner agreed Catallax's [guided loft list](https://github.com/BohnBawerick/catallax/blob/2dc0757dee49d5c350ac88c50a3eeea2623a9606/docs/evidence/p16-guided-lofts.md) and [surface tool examples](https://github.com/BohnBawerick/catallax/blob/2dc0757dee49d5c350ac88c50a3eeea2623a9606/docs/evidence/p19-surface-tools.md) on 17 December 2026. `cargo test -p soliddraft-app --test sweeps_shapes --test agreed_cases` runs every case through the app's commands. Each loft builds without its guides, then with them. Each surface example builds, then follows one edit.
+
+| Case | Test | Checked |
+|---|---|---|
+| P16 1: frustum, one straight guide | `sweeps_shapes` `loft_rail_edit_preserves_the_unguided_path` | 280/3 mm³ both ways |
+| P16 2: equal squares, one arched guide | the same test | the prism of 40 plain, 72 guided |
+| P16 3: twisted loft, two guides | `agreed_cases` `p16_two_guides_turn_and_size_a_twisted_loft` | 40 plain, 128/3 guided, reopened |
+| P16 4: circles, one arc guide | `p16_an_arc_guide_bulges_a_loft_between_circles` | 10π plain, π (1130/3 − 100π) guided |
+| P16 5: half frustum, two guides | `p16_two_straight_guides_follow_a_half_frustum` | 875π both ways |
+| P16 6: half nose, two guides | `p16_a_half_nose_on_two_guides_keeps_its_flat_sides` | exact plain loft; the guided mesh keeps x ≥ 0 and z ≥ 10 |
+| P16 7: sections at right angles | `p16_sections_at_right_angles_build_with_and_without_a_guide` | 700 both ways, fitted, reopened |
+| P16 8: four bulging guides | `sweeps_shapes` `three_or_more_guides_warp_each_station` | 72 |
+| P16 9: circle frustum, six guides | `p16_six_guides_round_a_circle_frustum` | 1750π/3 both ways |
+| P16 10: three squares, three guides | `sweeps_shapes` `three_or_more_guides_warp_each_station` | 16000, reopened |
+| P16 11: three triangles, three guides | `p16_three_guides_up_a_column_of_triangles_keep_the_prism` | 4000 both ways |
+| P16 12: chord to quarter arc, three guides | `p16_three_guides_join_a_chord_to_a_quarter_arc` | the section-area integral both ways |
+| P16 13 and 14: eleven and sixteen guides | `p16_eleven_guides_on_quarter_arcs_one_bulging`, `p16_sixteen_guides_on_quarter_arcs_one_bulging` | 70A/3 plain, more guided |
+| P16 15: fuselage, four guides | `p16_four_guides_follow_a_fuselage_of_ellipses` | 276200π plain, more guided |
+| P16 refusals: seventeen guides, two from one point | `sweeps_shapes` `three_or_more_guides_warp_each_station` | plain messages, part unchanged |
+| P19 A1 and B1 | `sweeps_shapes` `a_path_imprints_where_it_lies_and_projects_onto_chosen_faces` | top in two; bar wall in two |
+| P19 A2: path over an edge | `agreed_cases` `p19_a_path_over_an_edge_divides_both_faces` | top and side in two, after the edit |
+| P19 A3: open spline on the top | `p19_an_open_spline_on_the_top_divides_it` | top in two, after the edit |
+| P19 B2: across a top and a round | `p19_a_line_projected_across_a_round_divides_the_top_and_the_round` | 9 faces, 16000 − 40 (36 − 9π), reopened |
+| P19 B3: line and circle on a dome | `p19_a_line_and_a_circle_projected_onto_a_dome_divide_it_in_three` | dome in three, 2000π/3 |
+| P19 B4: across a rounded rim | `p19_a_line_through_the_axis_divides_a_rounded_rim` | band in two, volume kept |
+| P19 B5: onto the face a split leaves | `p19_a_line_projected_onto_a_spline_face_divides_it` | the spline face in two |
+| P19 C1: arc sheet | `sweeps_shapes` `a_block_splits_by_the_sheet_a_path_sweeps` | the sides sum to the block |
+| P19 C2: spline sheet | `agreed_cases` `p19_a_spline_sheet_splits_a_block` | each side, the edit, reopened |
+| P19 C3: cylinder across a round bar | `p19_a_cylinder_across_a_round_bar_splits_it`, held | Catallax builds both sides, but the display mesh of the side below does not close |
+| P19 C4: wavy sheet | `p19_a_wavy_sheet_cuts_two_lenses_from_a_slab` | two lenses above, one piece below, the edit |
+
+C5 splits by a sheet the app cannot draw, so it stays a kernel case.
+
+The cases needed five app changes:
+
+- Guides decide which corners pair. A guide that starts at a corner of the first profile meets the matching corner of each later one, so each later loop starts where that makes the guide's corners match. Before, the loft always paired the profiles by shape, and the twisted loft of case 3 was refused.
+- A loft without guides that Catallax cannot prove exact is fitted within 0.01 mm, as a wrap onto a round face is. Case 7 was refused before.
+- A split names the faces it leaves on its plane or sheet, `Split1 · Cut face`, so a projection can pick the spline face of B5.
+- A projected imprint takes every piece of a picked face, so B3's circle divides both halves of the dome the line divided.
+- A control-point spline of one span keeps its typed controls exactly. Each Bézier control is now the spline's blossom; before, it was rebuilt from the curve's derivative, and 25.95 became 25.949999999999996, so the half nose of case 6 lost its exact build.

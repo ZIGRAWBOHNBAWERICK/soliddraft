@@ -139,9 +139,13 @@ from faces, loft without a twist.
 Guide rails steer the sides between profiles. Add them in the Loft editor or with the
 `rails` list of the `loft` and `edit_loft` commands. Each rail is one line, spline or
 arc of less than a half turn. It starts on the first profile and meets the matching
-point of every later profile. A loft takes up to sixteen rails, each from its own point;
+point of every later profile. A rail that starts at a corner of the first profile decides
+which corner of each later profile it matches, so rails through corners a quarter turn
+apart twist the loft with them. A loft takes up to sixteen rails, each from its own point;
 with three or more, each section between the profiles bends to meet every rail. A guided
 loft is fitted within 0.01 mm. Removing the rails gives the exact loft back.
+Where Catallax cannot prove a loft without rails exact, as between profiles at right
+angles, it fits that loft within 0.01 mm instead.
 Catallax refuses profiles it cannot verify as a solid without crossing or folding.
 The editor explains the refusal and keeps the existing part.
 
@@ -430,14 +434,16 @@ ways along a direction. The path is lines, arcs or a spline in model millimetres
 in the property panel like a sweep's path. Keep above keeps the side the sheet faces: the
 path's direction turned toward the sweep direction. The sheet must cut all the way
 through: a path that ends inside the body, or one that leaves a piece on both sides of the
-sheet, is refused and the part stays as it was.
+sheet, is refused and the part stays as it was. The faces the cut leaves are named after
+the split, such as `Split1 · Cut face`, so later features can pick them.
 
 Imprint divides faces and keeps the volume. It cuts where a second body meets the faces,
 or along a path. A path with no direction divides the faces its curves lie on, and each
 cut must close or run from edge to edge of its face. With a direction, the path is
 projected both ways along it. Click faces in the viewport to divide only those; with none
-picked, every face the projection meets is divided. A picked face that a later edit
-removes asks for repair like other face references.
+picked, every face the projection meets is divided. A picked face takes all of its pieces,
+so after an earlier imprint divided it, the projection divides each piece. A picked face that
+a later edit removes asks for repair like other face references.
 
 Scripts and MCP use `split` and `imprint`. `split` takes `point` and `normal` for a
 plane, or `path` and `direction` for a sheet, and `keep_above`. `imprint` takes a
@@ -621,7 +627,7 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/7` | Hole Wizard features. |
 | `soliddraft-part/8` | Graded Shell and Thicken thicknesses. Constant thicknesses still use a number. |
 | `soliddraft-part/9` | Slots, stepped holes, linear patterns with a second direction or left-out copies, fillet setback fits and faces replaced onto a plane. |
-| `soliddraft-part/10` | Wraps and fills. |
+| `soliddraft-part/10` | Wraps, fills and references to the faces a split leaves. |
 
 From format 5 onward, a file whose payload requires a newer version is refused.
 Graded walls in files tagged /1 through /4 still open and resave as format 8, including

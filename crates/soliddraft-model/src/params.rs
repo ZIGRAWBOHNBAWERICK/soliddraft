@@ -72,7 +72,8 @@ pub enum Parameter {
     ThicknessStartAt,
     /// Part coordinate of the second thickness anchor.
     ThicknessEndAt,
-    /// A plane's distance from what it is offset from.
+    /// A plane's distance from what it is offset from, or how far a sweep's, a split's or
+    /// an imprint's path is offset.
     Offset,
     /// A lattice's cell edge.
     CellSize,
@@ -303,11 +304,19 @@ pub fn parameters(feature: &Feature) -> Vec<Param> {
                 out.push(param(Parameter::Radius, Unit::Length, radius));
             }
         }
+        FeatureKind::Shape(edit) => {
+            if let Some(offset) = path_offset(edit) {
+                out.push(param(Parameter::Offset, Unit::Length, offset.distance));
+            }
+        }
+        FeatureKind::Sweep(s) => {
+            if let Some(offset) = &s.path.offset {
+                out.push(param(Parameter::Offset, Unit::Length, offset.distance));
+            }
+        }
         FeatureKind::Combine { .. }
-        | FeatureKind::Shape(_)
         | FeatureKind::Scan(_)
         | FeatureKind::Loft(_)
-        | FeatureKind::Sweep(_)
         | FeatureKind::Mirror(_)
         | FeatureKind::DirectFace(_)
         | FeatureKind::ImportStep(_) => {}
@@ -501,9 +510,33 @@ fn write_parameter(
             l.cell_size_mm = Some(positive("cell size")?)
         }
         (FeatureKind::Gyroid(g), Parameter::Period) => g.period_mm = positive("period")?,
+        (
+            FeatureKind::Shape(
+                soliddraft_kernel_api::ShapeEdit::SplitBySheet { path, .. }
+                | soliddraft_kernel_api::ShapeEdit::ImprintPath { path, .. },
+            )
+            | FeatureKind::Sweep(crate::SweepFeature { path, .. }),
+            Parameter::Offset,
+        ) => match &mut path.offset {
+            // Catallax fits the offset within a thousandth of a millimetre.
+            Some(_) if !value.is_finite() || value.abs() <= 0.001 => {
+                return Err("an offset path's distance must be more than 0.001 mm either way".into());
+            }
+            Some(offset) => offset.distance = value,
+            None => return missing(),
+        },
         _ => return missing(),
     }
     Ok(())
+}
+
+/// The offset of a split's or an imprint's path, when it has one.
+fn path_offset(edit: &crate::ShapeEdit) -> Option<&soliddraft_kernel_api::PathOffset> {
+    match edit {
+        soliddraft_kernel_api::ShapeEdit::SplitBySheet { path, .. }
+        | soliddraft_kernel_api::ShapeEdit::ImprintPath { path, .. } => path.offset.as_ref(),
+        _ => None,
+    }
 }
 
 /// A feature name as the first part of a parameter name: letters, digits and underscores.
@@ -569,4 +602,44 @@ fn write_grade<F>(grade: &mut Grade<F>, names: GradeNames, parameter: Parameter,
     };
     *slot = value;
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soliddraft_kernel_api::{PathOffset, ShapeEdit, Sweep};
+
+    #[test]
+    fn an_offset_path_offers_its_distance_as_the_offset_value() {
+        let split = |path: Sweep| Feature {
+            body: 0,
+            id: crate::FeatureId(3),
+            name: "Split1".into(),
+            kind: FeatureKind::Shape(ShapeEdit::SplitBySheet { path, direction: [0.0, 0.0, 1.0], keep_above: true }),
+            suppressed: false,
+            via_assistant: false,
+        };
+        let mut path = Sweep::line([0.0; 3], [10.0, 0.0, 0.0], "travel");
+        assert!(parameters(&split(path.clone())).is_empty(), "a path used as drawn has no offset to drive");
+        path.offset = Some(PathOffset { distance: 3.0, direction: [0.0, 0.0, 1.0] });
+        let mut feature = split(path);
+        let [offset]: [Param; 1] = parameters(&feature).try_into().unwrap();
+        assert_eq!((offset.label.as_str(), offset.unit, offset.value), ("Offset", Unit::Length, 3.0));
+        write(&mut feature, &offset.input, -2.5).unwrap();
+        assert_eq!(read(std::slice::from_ref(&feature), &offset.input), Some((-2.5, Unit::Length)));
+        // Catallax fits the offset within a thousandth of a millimetre.
+        assert!(write(&mut feature, &offset.input, 0.0005).is_err());
+        assert_eq!(parameters(&feature)[0].value, -2.5);
+        // A sweep's path offers its offset the same way.
+        let mut path = Sweep::line([0.0; 3], [10.0, 0.0, 0.0], "travel");
+        path.offset = Some(PathOffset { distance: 4.0, direction: [0.0, 0.0, 1.0] });
+        let mut sweep = Feature {
+            kind: FeatureKind::Sweep(crate::SweepFeature::along(crate::FeatureId(1), path)),
+            ..feature.clone()
+        };
+        let [offset]: [Param; 1] = parameters(&sweep).try_into().unwrap();
+        assert_eq!((offset.label.as_str(), offset.value), ("Offset", 4.0));
+        write(&mut sweep, &offset.input, 6.0).unwrap();
+        assert!(matches!(&sweep.kind, FeatureKind::Sweep(s) if s.path.offset.unwrap().distance == 6.0));
+    }
 }

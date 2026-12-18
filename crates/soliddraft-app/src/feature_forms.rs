@@ -571,6 +571,7 @@ pub(crate) fn fill_square() -> soliddraft_kernel_api::Sweep {
             .map(|(to, id)| soliddraft_kernel_api::PathSegment::Line { id: id.into(), to: *to, corner_axis: None })
             .collect(),
         orientation: soliddraft_kernel_api::SweepOrientation::Fixed,
+        offset: None,
     }
 }
 
@@ -618,6 +619,7 @@ fn shape_fields(ui: &mut egui::Ui, edit: &mut soliddraft_model::ShapeEdit, tools
         }
         ShapeEdit::SplitBySheet { path, direction, keep_above } => {
             crate::sweep_panel::page(ui, path, 10.0, crate::sweep_panel::PathRole::Sheet, properties::coord);
+            crate::sweep_panel::offset(ui, path, *direction, properties::coord);
             vector(ui, "Sweep direction", direction);
             ui.label(
                 egui::RichText::new(
@@ -640,6 +642,7 @@ fn shape_fields(ui: &mut egui::Ui, edit: &mut soliddraft_model::ShapeEdit, tools
         }
         ShapeEdit::ImprintPath { path, direction, faces } => {
             crate::sweep_panel::page(ui, path, 10.0, crate::sweep_panel::PathRole::Sheet, properties::coord);
+            crate::sweep_panel::offset(ui, path, direction.unwrap_or([0.0, 0.0, 1.0]), properties::coord);
             let mut project = direction.is_some();
             if ui.checkbox(&mut project, "Project along a direction").changed() {
                 *direction = project.then_some([0.0, 0.0, 1.0]);
@@ -1646,13 +1649,19 @@ pub(crate) fn render(
                 .show_ui(ui, |ui| crate::sweep_panel::orientation(ui, &mut p.path));
             crate::sweep_panel::keep_valid(&mut p.path);
         }
-        (EditorParams::Sweep(p), Key::SweepPath) => crate::sweep_panel::page(
-            ui,
-            &mut p.path,
-            context.sweep_radius,
-            crate::sweep_panel::PathRole::Sweep,
-            properties::coord,
-        ),
+        (EditorParams::Sweep(p), Key::SweepPath) => {
+            crate::sweep_panel::page(
+                ui,
+                &mut p.path,
+                context.sweep_radius,
+                crate::sweep_panel::PathRole::Sweep,
+                properties::coord,
+            );
+            // A helix has no offset.
+            if p.path.orientation != soliddraft_kernel_api::SweepOrientation::Screw {
+                crate::sweep_panel::offset(ui, &mut p.path, [0.0, 0.0, 1.0], properties::coord);
+            }
+        }
         (EditorParams::Sweep(p), Key::SweepTwist) => {
             // A twist already saved stays editable, so it can be cleared after the path changes.
             if crate::sweep_panel::turnable(&p.path) || p.twist_deg != 0.0 {

@@ -55,3 +55,27 @@ The cases needed five app changes:
 - A split names the faces it leaves on its plane or sheet, `Split1 · Cut face`, so a projection can pick the spline face of B5.
 - A projected imprint takes every piece of a picked face, so B3's circle divides both halves of the dome the line divided.
 - A control-point spline of one span keeps its typed controls exactly. Each Bézier control is now the spline's blossom; before, it was rebuilt from the curve's derivative, and 25.95 became 25.949999999999996, so the half nose of case 6 lost its exact build.
+
+## Offset spline curves
+
+The owner agreed Catallax's [offset curve examples](https://github.com/BohnBawerick/catallax/blob/522948f6445024bb74070f368d19ea4a6e529a74/docs/evidence/p6-offset-curves.md) on 18 December 2026. Sweep, Split and Imprint take the offset of their path ([Split and Imprint](../modelling.md#split-and-imprint)), which Catallax builds as its `offset_path` step. `cargo test -p soliddraft-app --test offset_paths` runs O5 through the Sweep command and the other examples through the Imprint and Split commands on a 40 × 30 × 10 block. Each curve an imprint or a split leaves on the top is sampled along its exact curve and measured in plan against the path as drawn: every sample lies at the offset distance within 0.0011 mm, on the path's right for a positive distance.
+
+| Case | Test | Checked |
+|---|---|---|
+| O1: open spline, offsets 3 either way, all imprinted | `o1_a_band_round_a_spline_divides_the_top_and_follows_an_edit` | top in four, volume 12000 mm³, STEP, curves at −3, 0 and 3; after the edit at −2, 0 and 2; reopened as `soliddraft-part/11` |
+| O2: line, cubic, arc and line, offsets 2 either way | `o2_a_smooth_mixed_path_offsets_both_ways_and_follows_an_edit` | top in three, volume, STEP, curves at ±2, then ±5/2 |
+| O3: line into a spline at a corner | `o3_corners_round_outside_and_trim_inside` | an arc of radius 3 about the corner outside it; the inside offset of the line ends short of the corner; with the corner at x = 15 and at 18 |
+| O4: closed loop of four splines, offsets 2 either way | `o4_a_closed_loop_offsets_to_closed_loops_and_follows_an_edit` | top in four; the two rings between the offsets hold 2 s L of the loop's length within 0.01 mm², at 2 and 3 |
+| O5: spline rising from z = 2, offset 4 square to z | `o5_a_rising_spline_offsets_square_to_the_direction_and_follows_an_edit` | a 1 mm square swept along the offset: every sample of the edges its corners trace lies within 0.0011 mm of the true offset, which keeps the path's heights and lies 4 from it in plan; volume 50 mm³; at rises 6 and 9; reopened |
+| O6: refusals | `o6_offsets_that_cannot_build_refuse_in_plain_words` | past the tightest bend, a normal along the path, a distance under the fit's 0.001 mm: plain words, part unchanged |
+| O7: curved wall from two splits | `o7_two_splits_cut_a_curved_wall_and_follow_an_edit` | each split leaves three or more cut faces; the wall's top lies between curves at ±3, then ±5/2; its volume is 2 s L times its height within 1% |
+
+Split and Imprint read only a path's shadow along their direction, so O5 runs through Sweep, which keeps the offset's heights. At this pin a rising path split or imprinted along z is refused, offset or not ([Catallax backend gaps](../needs-catallax.md#phase-6-app-acceptance-at-this-pin)).
+
+The generated set of 200 offsets checks Catallax's fit and proof directly and stays a kernel test.
+
+The cases needed three app changes:
+
+- A saved path keeps an optional offset, a distance and a plane normal. Sweep, Split and Imprint offer it as Offset the path, their tools take it as `offset`, and its distance is the feature's `Offset` value. Parts with one save as `soliddraft-part/11`.
+- The adapter writes the path as drawn, then Catallax's offset of it, and points the sweep, split or imprint at the offset. A guide, a loft rail or a fill refuses an offset path, and so does a helix.
+- Catallax's offset refusals read as plain words that say what to change.

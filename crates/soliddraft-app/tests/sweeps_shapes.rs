@@ -1475,6 +1475,7 @@ fn closed_path() -> soliddraft_kernel_api::Sweep {
             })
             .collect(),
         orientation: soliddraft_kernel_api::SweepOrientation::Fixed,
+        offset: None,
     }
 }
 

@@ -124,6 +124,7 @@ fn a_filled_path_shows_as_a_sheet_beside_the_solid() {
             .map(|(i, to)| PathSegment::Line { id: format!("side{}", i + 1), to: *to, corner_axis: None })
             .collect(),
         orientation: SweepOrientation::Fixed,
+        offset: None,
     };
     doc.apply(soliddraft_app::document::Command::AddFeature(FeatureKind::Shape(ShapeEdit::Fill { path }))).unwrap();
     let mut app = launch(doc, STANDARD);

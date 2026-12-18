@@ -96,12 +96,16 @@ const SLOTS_AND_GRIDS_VERSION: u32 = 9;
 /// Parts with a wrap or a fill require this version. An older reader does not know either.
 pub const SURFACE_TOOLS_FORMAT: &str = "soliddraft-part/10";
 const SURFACE_TOOLS_VERSION: u32 = 10;
+/// Parts with an offset path require this version. An older reader does not know a
+/// path's offset.
+pub const OFFSET_PATHS_FORMAT: &str = "soliddraft-part/11";
+const OFFSET_PATHS_VERSION: u32 = 11;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
 const EARLY_OPTIONS_VERSION: u32 = 4;
 /// The newest part major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = SURFACE_TOOLS_VERSION;
+pub const NEWEST_FORMAT: u32 = OFFSET_PATHS_VERSION;
 /// The format tag of part files from before the document envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-part/1";
 /// The file name extension parts are saved under.
@@ -126,7 +130,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -237,7 +241,9 @@ impl Document {
     fn recipe(&self) -> Recipe {
         let cut_faces_named =
             self.stored_face_refs().iter().any(|(_, r)| r.generator == crate::reference::Generator::Cut);
-        let format = if uses_surface_tools(&self.features) || cut_faces_named {
+        let format = if uses_offset_paths(&self.features) {
+            OFFSET_PATHS_FORMAT
+        } else if uses_surface_tools(&self.features) || cut_faces_named {
             SURFACE_TOOLS_FORMAT
         } else if uses_slots_and_grids(&self.features) {
             SLOTS_AND_GRIDS_FORMAT
@@ -518,6 +524,9 @@ impl Document {
                 "wraps, fills and named split faces require {SURFACE_TOOLS_FORMAT} or later"
             )));
         }
+        if version < OFFSET_PATHS_VERSION && uses_offset_paths(&recipe.features) {
+            return Err(FileError::Invalid(format!("offset paths require {OFFSET_PATHS_FORMAT} or later")));
+        }
         materials.snapshots.normalise();
         materials.check().map_err(FileError::Invalid)?;
         let mut doc = Document::new(recipe.name, kernel);
@@ -561,6 +570,22 @@ impl Document {
     pub fn open(path: impl AsRef<Path>, kernel: Arc<dyn Kernel>) -> Result<Document, FileError> {
         Self::from_bytes(&std::fs::read(path)?, kernel)
     }
+}
+
+/// Whether any saved path is offset.
+fn uses_offset_paths(features: &[Feature]) -> bool {
+    use soliddraft_kernel_api::ShapeEdit;
+    features.iter().any(|f| {
+        let paths: Vec<&soliddraft_kernel_api::Sweep> = match &f.kind {
+            crate::FeatureKind::Shape(
+                ShapeEdit::SplitBySheet { path, .. } | ShapeEdit::ImprintPath { path, .. } | ShapeEdit::Fill { path },
+            ) => vec![path],
+            crate::FeatureKind::Sweep(sweep) => std::iter::once(&sweep.path).chain(&sweep.guide).collect(),
+            crate::FeatureKind::Loft(loft) => loft.rails.iter().collect(),
+            _ => Vec::new(),
+        };
+        paths.iter().any(|path| path.offset.is_some())
+    })
 }
 
 fn uses_surface_tools(features: &[Feature]) -> bool {

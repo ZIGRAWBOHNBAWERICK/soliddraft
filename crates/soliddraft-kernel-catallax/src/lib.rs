@@ -1335,9 +1335,12 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
         }
         converted.recipe.steps[index].op = native;
         if stored_sweep["segments"].is_array() {
-            let path = serde_json::from_value(sweep::stored_path(&tag, &stored_sweep)?)
-                .map_err(|e| KernelError::InvalidInput(format!("stored sweep path: {e}")))?;
-            converted.recipe.steps.insert(index, path);
+            // The path as drawn, then its offset when it has one, so the step reads the last.
+            for (at, path) in sweep::stored_path_steps(&tag, &stored_sweep)?.into_iter().enumerate() {
+                let path = serde_json::from_value(path)
+                    .map_err(|e| KernelError::InvalidInput(format!("stored sweep path: {e}")))?;
+                converted.recipe.steps.insert(index + at, path);
+            }
         }
     }
     for (tag, guide) in guides {
@@ -1612,6 +1615,9 @@ fn loft_fillet_refusal(error: &Error) -> Option<&'static str> {
 }
 
 fn build_error(op: OpKind, error: Error) -> KernelError {
+    if let Some(refused) = sweep::offset_refusal(error.code()) {
+        return refused;
+    }
     if matches!(op, OpKind::Bend | OpKind::Twist | OpKind::Split | OpKind::Imprint) {
         return shape::refusal(error.code());
     }
@@ -2232,7 +2238,7 @@ impl Kernel for CatallaxKernel {
         twist_deg: f64,
     ) -> KernelResult<OpResult> {
         self.observe("sweep", || {
-            sweep::path_step("checked", path)?;
+            sweep::path_steps("checked", path)?;
             sweep::check_turn(path, guide, twist_deg)?;
             let state = self.state()?;
             let p = state.get(profile)?;
@@ -3666,6 +3672,7 @@ mod tests {
                 weights: vec![1.0; 4],
                 knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
             }],
+            offset: None,
         };
         let run = |height| kernel.sweep(&OpTag::new("sweep"), sheet, &sweep(height)).unwrap().body;
         let before = run(10.0);

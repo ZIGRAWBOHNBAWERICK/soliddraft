@@ -4,14 +4,17 @@
 //!
 //! Tags: `/2` plain, `/3` several bodies, `/4` development files of the extrusion-option,
 //! part-option and Hole Wizard work (read only), `/5` parameter, configuration and
-//! appearance data, `/6` extrusion options, `/7` Hole Wizard features, `/8` graded walls.
+//! appearance data, `/6` extrusion options, `/7` Hole Wizard features, `/8` graded walls,
+//! `/9` slots and grids, `/10` surface tools, `/11` offset paths.
 
 use std::sync::Arc;
 
 use soliddraft_document::manifest::{self, Entry};
-use soliddraft_kernel_api::{FaceId, Kernel, Vec3};
+use soliddraft_kernel_api::{FaceId, Kernel, PathOffset, ShapeEdit, Sweep, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
-use soliddraft_model::file::{FORMAT, HOLE_WIZARD_FORMAT, NEWEST_FORMAT, OPTIONS_FORMAT, PART_OPTIONS_FORMAT};
+use soliddraft_model::file::{
+    FORMAT, HOLE_WIZARD_FORMAT, NEWEST_FORMAT, OFFSET_PATHS_FORMAT, OPTIONS_FORMAT, PART_OPTIONS_FORMAT,
+};
 use soliddraft_model::hole_wizard::{HoleStandard, HoleType, HoleWizardSpec};
 use soliddraft_model::sketch::{P2, Sketch, solve::solve};
 use soliddraft_model::{
@@ -169,6 +172,24 @@ fn historical_format_four_opens_and_incompatible_tags_are_refused() {
         ),
         "{error}"
     );
+}
+
+/// A split by an offset path writes format 11, and an older tag, which cannot carry the
+/// offset, is refused.
+#[test]
+fn an_offset_path_writes_format_11() {
+    let mut d = Document::new("Offset", kernel());
+    plate(&mut d);
+    let mut path = Sweep::line([-100.0, 5.0, 20.0], [100.0, 5.0, 20.0], "travel");
+    path.offset = Some(PathOffset { distance: 2.0, direction: [0.0, 0.0, 1.0] });
+    add(&mut d, FeatureKind::Shape(ShapeEdit::SplitBySheet { path, direction: [0.0, 0.0, 1.0], keep_above: true }));
+    all_ok(&d);
+    assert_eq!(d.truth()["format"], OFFSET_PATHS_FORMAT);
+    let back = round_trip(&d);
+    assert_eq!(back.to_bytes().unwrap(), d.to_bytes().unwrap(), "saving the opened part gives the same bytes");
+    let older = d.part_json().replace(OFFSET_PATHS_FORMAT, "soliddraft-part/10");
+    let Err(error) = Document::from_part_json(&older, kernel()) else { panic!("format 10 carried an offset") };
+    assert!(error.to_string().contains("offset paths require soliddraft-part/11"), "{error}");
 }
 
 #[test]

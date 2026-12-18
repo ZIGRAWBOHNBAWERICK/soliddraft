@@ -1667,7 +1667,10 @@ impl Feature {
                 p.draft,
             ),
             FeatureKind::Revolve(r) => format!("{}°", fmt_mm(r.angle_deg)),
-            FeatureKind::Sweep(s) => format!("{} mm", fmt_mm(s.path.length())),
+            FeatureKind::Sweep(s) => match &s.path.offset {
+                Some(offset) => format!("{} mm, offset {} mm", fmt_mm(s.path.length()), fmt_mm(offset.distance)),
+                None => format!("{} mm", fmt_mm(s.path.length())),
+            },
             FeatureKind::Loft(l) => format!(
                 "{} profiles, {}",
                 l.profiles.len(),
@@ -1717,7 +1720,7 @@ impl Feature {
             FeatureKind::Shell(s) => format!("{} wall", wall_thickness_text(&s.thickness)),
             FeatureKind::Shape(edit) => {
                 use soliddraft_kernel_api::ShapeEdit;
-                match edit {
+                let summary: String = match edit {
                     ShapeEdit::Split { keep_above, .. } | ShapeEdit::SplitBySheet { keep_above, .. } => {
                         if *keep_above { "Keep above" } else { "Keep below" }.into()
                     }
@@ -1740,6 +1743,13 @@ impl Feature {
                     ShapeEdit::Twist { angle, length, .. } => {
                         format!("{}° over {} mm", fmt_mm(*angle), fmt_mm(*length))
                     }
+                };
+                match edit {
+                    ShapeEdit::SplitBySheet { path, .. } | ShapeEdit::ImprintPath { path, .. } => match &path.offset {
+                        Some(offset) => format!("{summary}, offset {} mm", fmt_mm(offset.distance)),
+                        None => summary,
+                    },
+                    _ => summary,
                 }
             }
             FeatureKind::Offset(s) => format!("{} mm", fmt_mm(s.distance)),

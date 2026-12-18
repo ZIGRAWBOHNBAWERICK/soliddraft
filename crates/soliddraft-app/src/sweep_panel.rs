@@ -1,6 +1,6 @@
 //! Sweep path controls and edits that keep saved path identities.
 
-use soliddraft_kernel_api::{ArcTurn, PathSegment, Sweep, SweepOrientation};
+use soliddraft_kernel_api::{ArcTurn, PathOffset, PathSegment, Sweep, SweepOrientation};
 
 use crate::theme;
 
@@ -158,6 +158,7 @@ pub fn guide_beside(path: &Sweep, radius: f64) -> Sweep {
     let mut guide = path.clone();
     guide.start = shift(guide.start);
     guide.orientation = SweepOrientation::Fixed;
+    guide.offset = None;
     for segment in &mut guide.segments {
         match segment {
             PathSegment::Line { id, to, corner_axis } => {
@@ -354,6 +355,34 @@ fn named_page(
     keep_valid(path);
 }
 
+/// The offset of a split's or an imprint's path: none, or a signed distance measured in
+/// the plane square to a normal. Turning it on starts with `normal`, the direction the
+/// feature sweeps or projects along.
+pub fn offset(
+    ui: &mut egui::Ui,
+    path: &mut Sweep,
+    normal: [f64; 3],
+    coord: impl Fn(&mut egui::Ui, &str, &str, &mut f64) + Copy,
+) {
+    ui.add_space(6.0);
+    let mut on = path.offset.is_some();
+    if ui.checkbox(&mut on, "Offset the path").changed() {
+        path.offset = on.then_some(PathOffset { distance: 1.0, direction: normal });
+    }
+    if let Some(offset) = &mut path.offset {
+        ui.horizontal(|ui| coord(ui, "offset distance", "Distance (mm)", &mut offset.distance));
+        coords(ui, "offset normal", "Offset plane normal", &mut offset.direction, coord);
+        ui.label(
+            egui::RichText::new(
+                "A positive distance moves the path to its right, seen from the tip of the normal. \
+                 Each point keeps its height along the normal.",
+            )
+            .size(11.0)
+            .color(theme::muted()),
+        );
+    }
+}
+
 /// The most guide rails a loft takes.
 pub const MOST_RAILS: usize = 16;
 
@@ -386,6 +415,13 @@ mod tests {
 
     fn straight() -> Sweep {
         Sweep::line([9.0, -2.0, 11.0], [9.0, -2.0, 21.0], "travel")
+    }
+
+    #[test]
+    fn a_guide_beside_an_offset_path_is_drawn_without_the_offset() {
+        let mut path = straight();
+        path.offset = Some(PathOffset { distance: 2.0, direction: [1.0, 0.0, 0.0] });
+        assert_eq!(guide_beside(&path, 5.0).offset, None);
     }
 
     #[test]

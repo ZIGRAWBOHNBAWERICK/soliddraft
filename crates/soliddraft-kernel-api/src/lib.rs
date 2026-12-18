@@ -73,7 +73,7 @@ pub use import::{
 };
 pub use interrupt::{Interrupt, Registration, Stopper};
 pub use profile::{BezierControls, Loop, PROFILE_JOIN_TOLERANCE, Profile, ProfileError, Segment};
-pub use sweep::{ArcTurn, PathSegment, Sweep, SweepOrientation};
+pub use sweep::{ArcTurn, PathOffset, PathSegment, Sweep, SweepOrientation};
 
 /// Body edits use stable tool keys and face references in a document and resolved
 /// handles at evaluation.

@@ -670,7 +670,8 @@ pub enum Line {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         feature: Option<String>,
         sketch: String,
-        face: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face: Option<String>,
         #[serde(default)]
         mode: soliddraft_kernel_api::WrapMode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1457,7 +1458,13 @@ pub fn wrap_params() -> Vec<(&'static str, Value)> {
     vec![
         shape_target(),
         sketch_param(),
-        ("face", string("Full face label of a flat face, or of a whole round face, of the active body")),
+        (
+            "face",
+            optional(string(
+                "Full face label of a flat face, or of a whole round face, of the active body; an edit that \
+                 leaves it out keeps the face it has",
+            )),
+        ),
         (
             "mode",
             optional(one_of(
@@ -2576,21 +2583,35 @@ impl Line {
                     (_, Some(height)) => *height,
                     (_, None) => return Err("Give an emboss or a deboss a `height`".into()),
                 };
+                let saved = match feature {
+                    None => None,
+                    Some(name) => {
+                        let id = feature_by_name(doc, name)?;
+                        let Some(FeatureKind::Wrap(saved)) = doc.feature(id).map(|f| f.kind.clone()) else {
+                            return Err(format!("{name} is not a wrap"));
+                        };
+                        Some((id, saved.face))
+                    }
+                };
+                // An edit keeps its face unless given another. Once a wrap onto a round face
+                // is built, the part is built within a tolerance and its faces cannot be
+                // picked again, so the face's own name keeps it too.
+                let kept = saved.as_ref().and_then(|(_, face)| face.clone());
+                let face = match (face, kept) {
+                    (None, Some(kept)) => kept,
+                    (Some(label), Some(kept)) if &kept.label == label => kept,
+                    (Some(label), _) => face_ref_by_name(doc, label)?,
+                    (None, None) => return Err("Give a wrap the `face` to wrap onto".into()),
+                };
                 let wrap = soliddraft_model::WrapFeature {
                     sketch: soliddraft_model::FeatureId(run.sketch(doc, sketch)? as u32),
-                    face: Some(face_ref_by_name(doc, face)?),
+                    face: Some(face),
                     mode: *mode,
                     height,
                 };
-                let command = match feature {
+                let command = match saved {
                     None => Command::AddFeature(FeatureKind::Wrap(wrap)),
-                    Some(name) => {
-                        let id = feature_by_name(doc, name)?;
-                        if !matches!(doc.feature(id).map(|f| &f.kind), Some(FeatureKind::Wrap(_))) {
-                            return Err(format!("{name} is not a wrap"));
-                        }
-                        Command::EditFeature { id, kind: FeatureKind::Wrap(wrap) }
-                    }
+                    Some((id, _)) => Command::EditFeature { id, kind: FeatureKind::Wrap(wrap) },
                 };
                 run.apply(doc, command)?;
             }
@@ -3130,7 +3151,13 @@ impl Line {
             Line::ExtendSurface { along_v, target, .. } => {
                 ("Extend surface".into(), format!("{} = {target}", if *along_v { "V" } else { "U" }))
             }
-            Line::Wrap { sketch, face, mode, .. } => ("Wrap".into(), format!("{} {sketch} onto {face}", mode.label())),
+            Line::Wrap { sketch, face, mode, .. } => (
+                "Wrap".into(),
+                match face {
+                    Some(face) => format!("{} {sketch} onto {face}", mode.label()),
+                    None => format!("{} {sketch}", mode.label()),
+                },
+            ),
             Line::Fill { face, .. } => {
                 ("Fill".into(), face.as_ref().map_or_else(|| "A closed path".into(), |face| format!("Face {face}")))
             }

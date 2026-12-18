@@ -420,7 +420,8 @@ wrapped faces are fitted within 0.01 mm of the true ones, as described in
 
 Scripts and MCP use `wrap` with `sketch`, `face` (a persistent face label), `mode`
 (`emboss`, `deboss` or `scribe`, emboss by default) and `height`, which a scribe leaves
-out. Give `feature` to edit a saved Wrap. Parts with a wrap save as `soliddraft-part/10`.
+out. Give `feature` to edit a saved Wrap; an edit that leaves out `face` keeps the face
+it has. Parts with a wrap save as `soliddraft-part/10`.
 
 ### Split and Imprint
 

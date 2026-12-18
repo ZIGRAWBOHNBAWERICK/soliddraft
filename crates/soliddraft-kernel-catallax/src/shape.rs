@@ -50,6 +50,19 @@ pub(super) fn wrap_refusal(code: &str) -> KernelError {
     KernelError::InvalidInput(reason.into())
 }
 
+/// What a fill of a face says when Catallax cannot fill it.
+const FILL_FACE: &str = "Fill a face with four straight or arc edges, at least one of them straight";
+
+pub(super) fn fill_refusal(code: &str) -> KernelError {
+    let reason = match code {
+        "fill.unsupported-boundary" => FILL_FACE,
+        "fill.face" => "Pick one face of the body to fill",
+        "shapes.rational-patch-unproven" => "This boundary cannot be filled without folding. Move its corners apart",
+        _ => return unavailable(),
+    };
+    KernelError::InvalidInput(reason.into())
+}
+
 /// Lays the profile region onto a face of `target` by arc length.
 pub(super) fn wrap(
     kernel: &CatallaxKernel,
@@ -85,6 +98,44 @@ pub(super) fn wrap(
         height,
     };
     kernel.native(state, tag, OpKind::Wrap, target, &[target, profile], native, None, &[])
+}
+
+/// The stored form of a fill's boundary, refused first unless it is a closed path of three
+/// or more lines and quarter-turn arcs. Catallax fills arcs under half a turn.
+fn fill_boundary(path: &Sweep) -> KernelResult<serde_json::Value> {
+    let invalid = |message: &str| KernelError::InvalidInput(message.into());
+    if path.orientation == SweepOrientation::Screw
+        || path.segments.iter().any(|s| matches!(s, PathSegment::Helix { .. } | PathSegment::Spline { .. }))
+    {
+        return Err(invalid("Use lines and arcs for the path to fill"));
+    }
+    if path.segments.len() < 3 {
+        return Err(invalid("Fill a closed path of three or more lines and arcs"));
+    }
+    if path.segments.iter().any(|s| matches!(s, PathSegment::Arc { turn, .. } if *turn != ArcTurn::Quarter)) {
+        return Err(invalid("Use arcs of a quarter turn. Split a longer arc into quarter turns"));
+    }
+    // Exact ends, so a path closes only where its last end is its start.
+    let step = crate::sweep::path_step("checked", path)?;
+    if step["segments"].as_array().and_then(|segments| segments.last()).map(|last| &last["to"]) != Some(&step["start"])
+    {
+        return Err(invalid("The path must end where it starts"));
+    }
+    stored_path(path)
+}
+
+/// A new sheet body of patches spanning a closed path.
+pub(super) fn fill(kernel: &CatallaxKernel, tag: &OpTag, boundary: &Sweep) -> KernelResult<OpResult> {
+    let stored = fill_boundary(boundary)?;
+    let native = Operation::Fill { boundary: Some(path_placeholder()), body: None, face: None };
+    let state = kernel.state()?;
+    let step = serde_json::json!({"op":"native_body","native":native,"sweep":stored});
+    kernel.operation(state, tag, OpKind::Fill, &[], step).map_err(|error| match error {
+        KernelError::InvalidInput(message) if message == FILL_FACE => KernelError::InvalidInput(
+            "This path cannot be filled. Try another arrangement of its lines and arcs".into(),
+        ),
+        other => other,
+    })
 }
 
 fn direction(axis: [f64; 3]) -> KernelResult<catallax_recipe::Vector3> {
@@ -204,6 +255,18 @@ pub(super) fn apply(
             angle: native::number(angle, "Angle")?,
             length: positive(length, "Twist length")?,
         },
+        ShapeEdit::FillFace { face } => {
+            let face = face.ok_or_else(|| KernelError::InvalidInput("Pick the face to fill".into()))?;
+            let solid = state.feature_solid(target)?;
+            // Catallax fills the one face a pattern of origins matches.
+            let catallax_recipe::FaceRef { face: Some(face), near: None, .. } = solid.face_ref(face, target)? else {
+                return Err(unavailable());
+            };
+            Operation::Fill { boundary: None, body: Some(body), face: Some(face) }
+        }
+        ShapeEdit::Fill { .. } => {
+            return Err(KernelError::InvalidInput("A filled path is a body of its own".into()));
+        }
         ShapeEdit::ExtendSurface { along_v, target: parameter } => {
             drop(state);
             return sheet(kernel, tag, target, SheetEdit::Extend { along_v, parameter });

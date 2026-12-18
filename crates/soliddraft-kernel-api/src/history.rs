@@ -45,6 +45,8 @@ pub enum OpKind {
     Twist,
     /// Lay a sketch onto a face by arc length.
     Wrap,
+    /// Fill a closed path, or a face of a body again.
+    Fill,
     /// `boolean` with [`BooleanOp::Union`](crate::BooleanOp::Union).
     Union,
     /// `boolean` with [`BooleanOp::Subtract`](crate::BooleanOp::Subtract).
@@ -102,6 +104,7 @@ impl OpKind {
             OpKind::Bend => "bend",
             OpKind::Twist => "twist",
             OpKind::Wrap => "wrap",
+            OpKind::Fill => "fill",
             OpKind::Union => "union",
             OpKind::Subtract => "subtract",
             OpKind::Intersect => "intersect",

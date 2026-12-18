@@ -61,6 +61,7 @@ fn every_feature_form_opens_in_the_panel_with_its_actions_on_top() {
         ("thicken", false),
         ("lattice", false),
         ("gyroid", false),
+        ("fill", false),
     ] {
         let mut doc = if sketch { ribbon::sketch() } else { ribbon::plate() };
         if id == "cut" {
@@ -106,6 +107,31 @@ fn every_feature_form_opens_in_the_panel_with_its_actions_on_top() {
             assert_eq!(ribbon::fingerprint(app).features, before.features);
         });
     }
+}
+
+/// A filled path is a sheet in a body of its own, beside the part's solid.
+#[test]
+fn a_filled_path_shows_as_a_sheet_beside_the_solid() {
+    use soliddraft_kernel_api::{PathSegment, ShapeEdit, Sweep, SweepOrientation};
+    let mut case = Case::new("fill");
+    let mut doc = ribbon::plate();
+    let corners = [[60.0, 0.0, 30.0], [60.0, 40.0, 45.0], [0.0, 40.0, 30.0], [0.0, 0.0, 30.0]];
+    let path = Sweep {
+        start: [0.0, 0.0, 30.0],
+        segments: corners
+            .iter()
+            .enumerate()
+            .map(|(i, to)| PathSegment::Line { id: format!("side{}", i + 1), to: *to, corner_axis: None })
+            .collect(),
+        orientation: SweepOrientation::Fixed,
+    };
+    doc.apply(soliddraft_app::document::Command::AddFeature(FeatureKind::Shape(ShapeEdit::Fill { path }))).unwrap();
+    let mut app = launch(doc, STANDARD);
+    suite(&mut app);
+    case.run(&mut app, |case, app| {
+        assert_eq!(app.state().state.doc.model().live_bodies().len(), 2, "the sheet is a body of its own");
+        case.frame(app, "filled-path");
+    });
 }
 
 #[test]

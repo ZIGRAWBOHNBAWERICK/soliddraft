@@ -444,6 +444,20 @@ plane, or `path` and `direction` for a sheet, and `keep_above`. `imprint` takes 
 persistent face labels. A `path` is a `start` with an `end`, or a `start` with
 `segments`, as for a loft's rails. Give `feature` to edit a saved Split or Imprint; an
 Imprint edit that leaves out `faces` keeps the ones it has.
+
+### Fill
+
+Fill spans a closed path with a sheet of patches, or fills a face of the body again from
+its edges. The path is three or more lines and quarter-turn arcs in model millimetres,
+edited in the property panel like a sweep's path, and it must end where it starts. Four
+sides fill with one patch; any other number fills with one patch from each side, meeting
+in the middle. The sheet meets its path exactly and is a body of its own. To fill a face,
+click it in the viewport: Fill leaves it out and spans its four edges again, so the body
+stays closed. A new Fill switches between the two; a Fill in the tree keeps its kind.
+
+Scripts and MCP use `fill` with a `path`, as for Split, or a `face`, a persistent face
+label. Give `feature` to edit a saved Fill.
+
 ## Commands, undo and redo
 
 Every change is a `Command`: add, insert, edit, set a sketch dimension, rename, delete,

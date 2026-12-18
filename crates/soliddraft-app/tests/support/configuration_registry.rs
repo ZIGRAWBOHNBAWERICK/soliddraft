@@ -19,6 +19,7 @@ pub(super) fn before_configurations(id: &str, current: &Value, plain: fn(&Value)
         "split",
         "imprint",
         "extend_surface",
+        "fill",
         "bend",
         "twist",
         "wrap",

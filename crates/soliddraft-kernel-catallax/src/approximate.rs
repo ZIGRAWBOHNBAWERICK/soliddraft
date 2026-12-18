@@ -408,6 +408,8 @@ impl Approximate {
                     let preview = PreviewOptions::from(options);
                     // A fitted fillet keeps its charts, so it is drawn from them. Reading
                     // a temporary STEP file of it ran out of the display's work allowance.
+                    // A wrap onto a round face is drawn from its charts too: its fitted
+                    // walls came back from that file creased, and the display did not close.
                     if self.kind() == BodyKind::Sheet
                         || catallax_features::general_sweep::requires_numerical(recipe)
                         || recipe.steps.iter().any(|step| {
@@ -416,6 +418,7 @@ impl Approximate {
                                 step.op,
                                 Operation::Bend { .. }
                                     | Operation::Twist { .. }
+                                    | Operation::Wrap { .. }
                                     | Operation::Fillet { corner: Some(FilletCorner::Curvature), .. }
                                     | Operation::FilletG2 { .. }
                                     | Operation::FilletVariable { .. }

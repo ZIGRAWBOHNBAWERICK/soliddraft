@@ -239,7 +239,54 @@
         ],
         "diameter": 2
       },
-      "refused": "mesh.precision-or-budget",
+      "label": "collar hole into the outer bevel",
+      "checks": [
+        {
+          "pointer": "/result/status",
+          "equals": "applied"
+        },
+        {
+          "pointer": "/result/made/0",
+          "equals": "Hole2"
+        }
+      ]
+    },
+    {
+      "tool": "feature",
+      "arguments": {
+        "name": "Hole2"
+      },
+      "checks": [
+        {
+          "pointer": "/result/faces/0/name",
+          "equals": "Hole2 · Hole 1 wall"
+        },
+        {
+          "pointer": "/result/faces/0/surface",
+          "equals": "cylinder"
+        }
+      ]
+    },
+    {
+      "tool": "undo",
+      "arguments": {},
+      "checks": [
+        {
+          "pointer": "/measurement/volume_mm3",
+          "approx": 3939.295388213802,
+          "tolerance": 0.005
+        }
+      ],
+      "same_geometry_as_step": 12
+    },
+    {
+      "tool": "edit_hole",
+      "arguments": {
+        "feature": "Hole1",
+        "diameter": 0
+      },
+      "label": "refused hole of no width",
+      "refused": "diameter must be greater than 0",
       "checks": [
         {
           "pointer": "/measurement/volume_mm3",

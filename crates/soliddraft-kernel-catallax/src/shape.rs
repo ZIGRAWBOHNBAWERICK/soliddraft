@@ -116,7 +116,7 @@ fn fill_boundary(path: &Sweep) -> KernelResult<serde_json::Value> {
         return Err(invalid("Use arcs of a quarter turn. Split a longer arc into quarter turns"));
     }
     // Exact ends, so a path closes only where its last end is its start.
-    let step = crate::sweep::path_step("checked", path)?;
+    let step = crate::sweep::path_step("closure", path)?;
     if step["segments"].as_array().and_then(|segments| segments.last()).map(|last| &last["to"]) != Some(&step["start"])
     {
         return Err(invalid("The path must end where it starts"));

@@ -328,6 +328,7 @@ pub enum ProfileFeature {
     Cut,
     Revolve,
     Sweep,
+    Wrap,
 }
 
 impl ProfileFeature {
@@ -338,6 +339,7 @@ impl ProfileFeature {
             ProfileFeature::Cut => "Cut-Extrude",
             ProfileFeature::Revolve => "Revolve",
             ProfileFeature::Sweep => "Sweep",
+            ProfileFeature::Wrap => "Wrap",
         }
     }
 
@@ -348,6 +350,7 @@ impl ProfileFeature {
             ProfileFeature::Cut => AppAction::Profile(crate::app::ProfileAction::Cut),
             ProfileFeature::Revolve => AppAction::Profile(crate::app::ProfileAction::Revolve),
             ProfileFeature::Sweep => AppAction::Profile(crate::app::ProfileAction::Sweep),
+            ProfileFeature::Wrap => AppAction::Profile(crate::app::ProfileAction::Wrap),
         }
     }
 }
@@ -373,6 +376,7 @@ pub enum EditorParams {
     Shape(soliddraft_model::ShapeEdit),
     Offset(soliddraft_model::OffsetFeature),
     Thicken(soliddraft_model::ThickenFeature),
+    Wrap(soliddraft_model::WrapFeature),
     Lattice(soliddraft_model::LatticeFeature),
     Gyroid(soliddraft_model::GyroidFeature),
     /// Picking a plane or planar face for a new sketch.
@@ -460,6 +464,7 @@ impl FeatureEditor {
             EditorParams::Shape(shape) => format!("{edit}{}", shape.label()),
             EditorParams::Offset(_) => format!("{edit}Offset"),
             EditorParams::Thicken(_) => format!("{edit}Thicken"),
+            EditorParams::Wrap(_) => format!("{edit}Wrap"),
             EditorParams::Lattice(_) => format!("{edit}Lattice"),
             EditorParams::Gyroid(_) => format!("{edit}Gyroid"),
             EditorParams::PickPlane => "Sketch".to_owned(),
@@ -563,6 +568,7 @@ impl FeatureEditor {
                 EditorParams::Shape(edit) => built(FeatureKind::Shape(edit.clone())),
                 EditorParams::Offset(s) => doc.preview_offset(s, before),
                 EditorParams::Thicken(s) => doc.preview_thicken(s, before),
+                EditorParams::Wrap(w) if w.face.is_some() => built(FeatureKind::Wrap(w.clone())),
                 // These preview as built, in a fork of the part.
                 EditorParams::Draft(d) if !d.faces.is_empty() => built(FeatureKind::Draft(d.to_model())),
                 EditorParams::DirectFace(d)
@@ -584,6 +590,7 @@ impl FeatureEditor {
                 // pointer instead.
                 EditorParams::Lattice(_)
                 | EditorParams::Gyroid(_)
+                | EditorParams::Wrap(_)
                 | EditorParams::Hole(_)
                 | EditorParams::ReferencePlane(_)
                 | EditorParams::Draft(_)

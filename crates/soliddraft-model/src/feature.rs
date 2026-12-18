@@ -104,6 +104,8 @@ pub enum FeatureKind {
     Thicken(ThickenFeature),
     /// Hollows the body, leaving the selected faces open.
     Shell(ShellFeature),
+    /// Lays a sketch region onto one face of the body by arc length.
+    Wrap(WrapFeature),
     /// A body read from an external STEP file, with the answers to its repair questions.
     ImportStep(ImportStepFeature),
     /// A scan reference, optionally fitted to a clean part.
@@ -141,6 +143,7 @@ impl FeatureKind {
             FeatureKind::Offset(_) => "Offset",
             FeatureKind::Thicken(_) => "Thicken",
             FeatureKind::Shell(_) => "Shell",
+            FeatureKind::Wrap(_) => "Wrap",
             FeatureKind::ImportStep(_) => "Import",
             FeatureKind::Scan(_) => "Scan",
             FeatureKind::Lattice(_) => "Lattice",
@@ -1033,6 +1036,23 @@ pub struct ThickenFeature {
     pub thickness: FieldGrade,
     /// Which side of the selected faces receives material.
     pub side: soliddraft_kernel_api::ThickenSide,
+}
+
+/// A sketch region laid onto one face of the body by arc length: raised off it, sunk into
+/// it or drawn on it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WrapFeature {
+    /// The sketch whose closed region is wrapped.
+    pub sketch: FeatureId,
+    /// The face: a plane, or a whole band of a cylinder. None until one is picked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<FaceRef>,
+    /// Emboss, deboss or scribe.
+    #[serde(default)]
+    pub mode: soliddraft_kernel_api::WrapMode,
+    /// How far an emboss rises or a deboss sinks, in mm. A scribe has none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub height: f64,
 }
 
 /// A terminal field's grade as a part saves it: a distance grade names its faces by

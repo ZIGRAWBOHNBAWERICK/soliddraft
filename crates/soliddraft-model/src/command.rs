@@ -808,6 +808,11 @@ impl Document {
                 Err(CommandError::Invalid("select at least one face to thicken".into()))
             }
             FeatureKind::Thicken(t) => t.thickness.check_thickness().map_err(|e| CommandError::Invalid(e.into())),
+            FeatureKind::Wrap(w)
+                if w.mode != soliddraft_kernel_api::WrapMode::Scribe && !(w.height.is_finite() && w.height > 0.0) =>
+            {
+                Err(CommandError::Invalid(format!("an emboss or a deboss needs a positive height, got {}", w.height)))
+            }
             FeatureKind::Shell(s) => s.check_thickness().map_err(|e| CommandError::Invalid(e.into())),
             FeatureKind::Draft(d) if d.faces.is_empty() => {
                 Err(CommandError::Invalid("a draft needs at least one face".into()))

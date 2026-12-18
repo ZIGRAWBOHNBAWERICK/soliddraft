@@ -1429,7 +1429,19 @@ fn build(
         if catallax_features::general_sweep::requires_numerical(&converted.recipe) {
             sweep::build_fitted(&converted.recipe, &mut decider)
         } else {
-            catallax_app::build_incremental_with_files_without_display(&converted.recipe, prefix, files, &mut decider)
+            // A wrap onto a cylinder has no exact build. Catallax says so, and builds it
+            // within its stated tolerance instead.
+            match catallax_app::build_incremental_with_files_without_display(
+                &converted.recipe,
+                prefix,
+                files,
+                &mut decider,
+            ) {
+                Err(error) if error.code() == "wrap.requires-numerical-evaluation" => {
+                    sweep::build_fitted(&converted.recipe, &mut decider)
+                }
+                built => built,
+            }
         }
     });
     if work.exhausted_here() && work.request.limit == request::EDIT_STOPGAP_WORK {
@@ -1560,6 +1572,9 @@ fn loft_fillet_refusal(error: &Error) -> Option<&'static str> {
 fn build_error(op: OpKind, error: Error) -> KernelError {
     if matches!(op, OpKind::Bend | OpKind::Twist | OpKind::Split | OpKind::Imprint) {
         return shape::refusal(error.code());
+    }
+    if op == OpKind::Wrap && error.code().starts_with("wrap.") {
+        return shape::wrap_refusal(error.code());
     }
     if op == OpKind::ExtrudeFrom && error.code() == "boolean.classify-ambiguous" {
         return KernelError::InvalidInput("Coming soon".into());
@@ -2510,6 +2525,10 @@ impl Kernel for CatallaxKernel {
 
     fn edit_shape(&self, tag: &OpTag, body: BodyId, edit: ShapeEdit<BodyId>) -> KernelResult<OpResult> {
         self.observe(edit.kind().name(), || shape::apply(self, tag, body, edit))
+    }
+
+    fn wrap(&self, tag: &OpTag, body: BodyId, profile: BodyId, face: FaceId, params: &Wrap) -> KernelResult<OpResult> {
+        self.observe("wrap", || shape::wrap(self, tag, body, profile, face, params))
     }
 
     fn offset(&self, tag: &OpTag, body: BodyId, distance: f64) -> KernelResult<OpResult> {

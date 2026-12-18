@@ -360,3 +360,62 @@ fn assembly_and_drawing_panes_start_open_and_keep_part_visibility_separate() {
         case.frame(app, "drawing-pane");
     });
 }
+
+/// Wrap asks for its sketch, then for the face. A click on the plate's top fills the form,
+/// and OK raises the sketched rectangle off it by 1.
+#[test]
+fn a_wrap_takes_its_sketch_then_a_face_and_raises_the_outline() {
+    let mut case = Case::new("wrap");
+    let mut doc = ribbon::plate();
+    let rectangle = serde_json::json!({"shape":"rectangle","center":[0,0,12],"width":24,"height":12});
+    let answer = soliddraft_app::command_tools::CommandTools {
+        doc: &mut doc,
+        book: &mut soliddraft_app::command_tools::ProposalBook::default(),
+        surface: soliddraft_app::command_tools::Surface::Mcp,
+        drawing: None,
+    }
+    .call(
+        "sketch",
+        serde_json::json!({"plane":"top","offset":12,"shapes":[rectangle]}),
+        &soliddraft_assistant::Caller::Mcp { client: "wrap form".into() },
+    );
+    assert!(!answer.is_error, "{}", answer.content);
+    let sketch = doc.features.last().unwrap().id;
+    let body = doc.display_body().unwrap();
+    let before = doc.kernel().mass_properties(body).unwrap().volume;
+    let top = doc
+        .kernel()
+        .topology(body)
+        .unwrap()
+        .faces
+        .into_iter()
+        .find(|f| f.surface == soliddraft_kernel_api::SurfaceKind::Plane && f.bbox.min[2] > 19.9)
+        .expect("the plate's top")
+        .id;
+    let mut app = launch(doc, STANDARD);
+    suite(&mut app);
+    case.run(&mut app, |case, app| {
+        app.state_mut().state.doc.selection = Some(Selection::Feature(sketch));
+        ribbon::run_command(app, "wrap");
+        settle(app);
+        assert!(matches!(
+            app.state().state.editor.as_ref().map(|e| &e.params),
+            Some(EditorParams::Wrap(w)) if w.face.is_none()
+        ));
+        case.frame(app, "wrap-form");
+        app.state_mut().state.push(AppAction::Select(Some(Selection::Face(top))));
+        settle(app);
+        let Some(EditorParams::Wrap(w)) = app.state().state.editor.as_ref().map(|e| &e.params) else {
+            panic!("the wrap form stays open")
+        };
+        assert!(w.face.is_some(), "the click picks the face");
+        case.frame(app, "wrap-face-picked");
+        click_panel(app, "OK");
+        assert!(app.state().state.editor.is_none());
+        let doc = &app.state().state.doc;
+        let after = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+        assert!((after - before - 24.0 * 12.0).abs() < 1e-6, "{before} -> {after}");
+        assert!(doc.features.iter().any(|f| f.name == "Wrap1"));
+        case.frame(app, "wrapped-plate");
+    });
+}

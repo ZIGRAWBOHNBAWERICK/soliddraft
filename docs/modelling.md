@@ -403,6 +403,25 @@ openings. Missing faces, invalid thickness, wrong feature kinds and malformed ar
 are refused without changing the part.
 
 
+### Wrap
+
+Wrap lays a sketch's closed region onto one face of the body by arc length. The face is
+a flat face, with the sketch on a plane parallel to it, or a whole round face between two
+circular edges, with the sketch on a plane parallel to its axis. Distances across the
+sketch become distances round the face. Emboss raises the region off the face by its
+height and Deboss sinks it into the body. Scribe draws the outline on the face and
+divides it, with no height. Start Wrap with the sketch selected, or pick the sketch when
+the panel asks for it, then click the face. A sketch with more than one region is
+refused: put each region in a sketch of its own.
+
+A wrap onto a flat face is exact. On a round face arc length becomes an angle, so the
+wrapped faces are fitted within 0.01 mm of the true ones, as described in
+[Precision](#precision).
+
+Scripts and MCP use `wrap` with `sketch`, `face` (a persistent face label), `mode`
+(`emboss`, `deboss` or `scribe`, emboss by default) and `height`, which a scribe leaves
+out. Give `feature` to edit a saved Wrap. Parts with a wrap save as `soliddraft-part/10`.
+
 ### Split and Imprint
 
 Split keeps one side of the body. It cuts at a plane, or at the sheet a path sweeps both
@@ -587,6 +606,7 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/7` | Hole Wizard features. |
 | `soliddraft-part/8` | Graded Shell and Thicken thicknesses. Constant thicknesses still use a number. |
 | `soliddraft-part/9` | Slots, stepped holes, linear patterns with a second direction or left-out copies, fillet setback fits and faces replaced onto a plane. |
+| `soliddraft-part/10` | Wraps. |
 
 From format 5 onward, a file whose payload requires a newer version is refused.
 Graded walls in files tagged /1 through /4 still open and resave as format 8, including

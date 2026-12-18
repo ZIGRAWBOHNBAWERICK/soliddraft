@@ -575,6 +575,39 @@ pub enum ThickenSide {
     Back,
 }
 
+/// What a wrap does to its face.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WrapMode {
+    /// Raises the wrapped region off the face.
+    #[default]
+    Emboss,
+    /// Sinks the wrapped region into the body.
+    Deboss,
+    /// Divides the face along the wrapped outline.
+    Scribe,
+}
+
+impl WrapMode {
+    /// The name people read.
+    pub fn label(self) -> &'static str {
+        match self {
+            WrapMode::Emboss => "Emboss",
+            WrapMode::Deboss => "Deboss",
+            WrapMode::Scribe => "Scribe",
+        }
+    }
+}
+
+/// A sketch region laid onto one face of a body by arc length.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Wrap {
+    /// Emboss, deboss or scribe.
+    pub mode: WrapMode,
+    /// How far an emboss rises or a deboss sinks, in mm. A scribe has none.
+    pub height: f64,
+}
+
 fn graded_thickness_unavailable() -> KernelError {
     KernelError::Unsupported("Field-driven thickness is unavailable in this kernel.".into())
 }
@@ -1548,6 +1581,19 @@ pub trait Kernel: Send + Sync {
 
     /// Edits the target, keeping any separate tool body available.
     fn edit_shape(&self, _tag: &OpTag, _body: BodyId, _edit: ShapeEdit<BodyId>) -> KernelResult<OpResult> {
+        Err(KernelError::Unsupported("Coming soon".into()))
+    }
+
+    /// Lays the `profile` region onto `face` of `body` by arc length: a plane face, or a
+    /// whole band of a cylinder.
+    fn wrap(
+        &self,
+        _tag: &OpTag,
+        _body: BodyId,
+        _profile: BodyId,
+        _face: FaceId,
+        _params: &Wrap,
+    ) -> KernelResult<OpResult> {
         Err(KernelError::Unsupported("Coming soon".into()))
     }
 

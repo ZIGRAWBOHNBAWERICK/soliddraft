@@ -348,6 +348,9 @@ fn references(doc: &soliddraft_model::Document) -> Value {
                 .enumerate()
                 .map(|(i, face)| (ReferenceSlot::Face { index: i as u32 }, origin(face), vec![face]))
                 .collect(),
+            FeatureKind::Wrap(w) => {
+                w.face.iter().map(|face| (ReferenceSlot::Face { index: 0 }, origin(face), vec![face])).collect()
+            }
             FeatureKind::Shell(s) => s
                 .open_faces
                 .picked()

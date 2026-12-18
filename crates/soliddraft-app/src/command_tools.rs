@@ -665,6 +665,17 @@ pub enum Line {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<String>>,
     },
+    /// Lay a sketch's closed region onto a face of the active body by arc length.
+    Wrap {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feature: Option<String>,
+        sketch: String,
+        face: String,
+        #[serde(default)]
+        mode: soliddraft_kernel_api::WrapMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<f64>,
+    },
     /// Extend one side of a spline sheet in parameter space.
     ExtendSurface {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1428,6 +1439,23 @@ pub fn imprint_params() -> Vec<(&'static str, Value)> {
                 "Faces the projection divides; every face it meets when empty. An edit that leaves them out keeps its faces",
             )),
         ),
+    ]
+}
+
+/// Parameters for a wrap.
+pub fn wrap_params() -> Vec<(&'static str, Value)> {
+    vec![
+        shape_target(),
+        sketch_param(),
+        ("face", string("Full face label of a flat face, or of a whole round face, of the active body")),
+        (
+            "mode",
+            optional(one_of(
+                &["emboss", "deboss", "scribe"],
+                "Raise it, sink it or draw it on the face; emboss by default",
+            )),
+        ),
+        ("height", optional(number("How far an emboss rises or a deboss sinks, in mm; a scribe has none"))),
     ]
 }
 
@@ -2514,6 +2542,33 @@ impl Line {
                 };
                 run.apply(doc, shape_command(doc, feature, edit)?)?;
             }
+            Line::Wrap { feature, sketch, face, mode, height } => {
+                let height = match (mode, height) {
+                    (soliddraft_kernel_api::WrapMode::Scribe, None) => 0.0,
+                    (soliddraft_kernel_api::WrapMode::Scribe, Some(_)) => {
+                        return Err("A scribe has no `height`".into());
+                    }
+                    (_, Some(height)) => *height,
+                    (_, None) => return Err("Give an emboss or a deboss a `height`".into()),
+                };
+                let wrap = soliddraft_model::WrapFeature {
+                    sketch: soliddraft_model::FeatureId(run.sketch(doc, sketch)? as u32),
+                    face: Some(face_ref_by_name(doc, face)?),
+                    mode: *mode,
+                    height,
+                };
+                let command = match feature {
+                    None => Command::AddFeature(FeatureKind::Wrap(wrap)),
+                    Some(name) => {
+                        let id = feature_by_name(doc, name)?;
+                        if !matches!(doc.feature(id).map(|f| &f.kind), Some(FeatureKind::Wrap(_))) {
+                            return Err(format!("{name} is not a wrap"));
+                        }
+                        Command::EditFeature { id, kind: FeatureKind::Wrap(wrap) }
+                    }
+                };
+                run.apply(doc, command)?;
+            }
             Line::ExtendSurface { feature, along_v, target } => {
                 run.apply(
                     doc,
@@ -2801,6 +2856,7 @@ impl Line {
                 | Line::Split { feature: None, .. }
                 | Line::Imprint { feature: None, .. }
                 | Line::ExtendSurface { feature: None, .. }
+                | Line::Wrap { feature: None, .. }
                 | Line::Bend { feature: None, .. }
                 | Line::Twist { feature: None, .. }
                 | Line::Offset { .. }
@@ -2852,6 +2908,7 @@ impl Line {
             Line::Split { .. } => "split",
             Line::Imprint { .. } => "imprint",
             Line::ExtendSurface { .. } => "extend_surface",
+            Line::Wrap { .. } => "wrap",
             Line::Bend { .. } => "bend",
             Line::Twist { .. } => "twist",
             Line::Offset { .. } => "offset",
@@ -3026,6 +3083,7 @@ impl Line {
             Line::ExtendSurface { along_v, target, .. } => {
                 ("Extend surface".into(), format!("{} = {target}", if *along_v { "V" } else { "U" }))
             }
+            Line::Wrap { sketch, face, mode, .. } => ("Wrap".into(), format!("{} {sketch} onto {face}", mode.label())),
             Line::Bend { radius, .. } => ("Bend".into(), format!("Radius {radius} mm")),
             Line::Twist { angle, length, .. } => ("Twist".into(), format!("{angle}° over {length} mm")),
             Line::Offset { distance } => ("Offset".into(), format!("{distance} mm")),
@@ -4008,6 +4066,10 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
             value
         }
         FeatureKind::Offset(s) => json!({ "type":"offset", "distance":s.distance }),
+        FeatureKind::Wrap(w) => json!({
+            "type": "wrap", "sketch": name(w.sketch.0 as _), "face": w.face.as_ref().map(|f| &f.label),
+            "mode": w.mode, "height": w.height,
+        }),
         FeatureKind::Thicken(s) => {
             json!({ "type":"thicken", "faces":s.faces.iter().map(|f| &f.label).collect::<Vec<_>>(), "thickness":s.thickness, "side":s.side })
         }

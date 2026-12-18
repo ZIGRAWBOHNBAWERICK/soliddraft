@@ -106,6 +106,8 @@ pub enum Icon {
     Trim,
     Extend,
     Offset,
+    /// A label laid round a rod, for Wrap.
+    Wrap,
     /// One part in front of another, for the Assembly workspace.
     Assembly,
     /// A drawing sheet with its title block, for the drawing's Sheet workspace.
@@ -687,6 +689,14 @@ fn paint_drawn(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             g.line(p, &[(7.5, 13.5), (7.5, 9.0), (12.0, 9.0)]);
             g.arrow_head(p, (12.0, 5.5), vec2(1.0, 0.0), 1.8);
             g.arrow_head(p, (12.0, 9.0), vec2(1.0, 0.0), 1.8);
+        }
+        Icon::Wrap => {
+            // A rod with a label wrapped round it.
+            g.line(p, &[(4.0, 3.5), (4.0, 12.5)]);
+            g.line(p, &[(12.0, 3.5), (12.0, 12.5)]);
+            g.line(p, &[(4.0, 3.5), (6.0, 2.5), (10.0, 2.5), (12.0, 3.5)]);
+            g.line(p, &[(4.0, 12.5), (6.0, 13.5), (10.0, 13.5), (12.0, 12.5)]);
+            g.closed(p, &[(6.0, 6.0), (10.0, 6.0), (10.0, 10.0), (6.0, 10.0)]);
         }
         Icon::History => {
             g.circle(p, 8.0, 8.0, 5.8);

@@ -966,6 +966,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
                     "split",
                     "imprint",
                     "extend_surface",
+                    "wrap",
                     "bend",
                     "twist",
                     "offset",

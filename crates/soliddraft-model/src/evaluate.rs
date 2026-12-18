@@ -425,6 +425,7 @@ impl Document {
                 FeatureKind::DirectFace(d) => self.build_direct_face(f, d, current),
                 FeatureKind::Offset(o) => self.build_offset(f, o, current),
                 FeatureKind::Thicken(t) => self.build_thicken(f, t, current),
+                FeatureKind::Wrap(w) => self.build_wrap(f, w, current),
                 FeatureKind::Shell(s) => self.build_shell(f, s, current),
                 FeatureKind::ImportStep(i) => self.build_import(f, i, current),
                 FeatureKind::Scan(scan) => {
@@ -2755,6 +2756,38 @@ impl Document {
         let Some(body) = current else { return Built::failed(current, "There is no body to offset") };
         let result = self.kernel.offset(&OpTag::new(format!("{}.offset", f.id)), body, o.distance);
         self.finish(result, current, |r| self.distance_names(r, body, false))
+    }
+
+    /// Lays the sketch's closed region onto the picked face. The kernel takes one region,
+    /// with its holes.
+    fn build_wrap(&self, f: &Feature, w: &crate::WrapFeature, current: Option<BodyId>) -> Built {
+        let Some(body) = current else { return Built::failed(current, "Wrap needs a body to wrap onto") };
+        let Some(face) = &w.face else { return Built::failed(current, "Pick the face to wrap onto") };
+        let face = match self.resolve_face(face, body) {
+            Ok(face) => face,
+            Err(repair) => {
+                let repair = RepairNeeded { slot: ReferenceSlot::Face { index: 0 }, ..repair };
+                return Built::pass(FeatureStatus::RepairNeeded(vec![repair]), current);
+            }
+        };
+        let input = match self.profile_input(w.sketch, current) {
+            Ok(input) => input,
+            Err(refused) => return *refused,
+        };
+        let sk = input.sketch.as_ref().expect("a profile input is a built sketch");
+        let region = match &sk.regions {
+            Ok(regions) if regions.len() == 1 => &regions[0],
+            _ => return Built::failed(current, "Wrap one closed region. Put each other region in a sketch of its own"),
+        };
+        let params = soliddraft_kernel_api::Wrap { mode: w.mode, height: w.height };
+        let tag = |step: &str| OpTag::new(format!("{}.{step}", f.id));
+        let result =
+            self.kernel.create_body_from_profile(&tag("profile"), &region.to_profile(sk.plane)).and_then(|sheet| {
+                let wrapped = self.kernel.wrap(&tag("wrap"), body, sheet.body, face, &params);
+                let _ = self.kernel.release(sheet.body);
+                wrapped
+            });
+        self.finish(result, current, |_| Vec::new())
     }
 
     fn build_thicken(&self, f: &Feature, t: &crate::ThickenFeature, current: Option<BodyId>) -> Built {

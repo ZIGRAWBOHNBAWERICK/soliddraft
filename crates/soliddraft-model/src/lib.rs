@@ -67,7 +67,7 @@ pub use feature::{
     GyroidFeature, HoleFeature, ImportStepFeature, InheritedName, LatticeFeature, LoftFeature, LoftProfile,
     MirrorFeature, OffsetFeature, PatternFeature, PatternRow, PatternSpec, PlaneRef, ProfileSource, PullRef,
     RevolveFeature, ScanFeature, ShapeEdit, ShellFeature, ShellOpenings, SketchFeature, SketchPlane, SweepFeature,
-    ThickenFeature, ThinFeature, ThinSide, sha256_hex,
+    ThickenFeature, ThinFeature, ThinSide, WrapFeature, sha256_hex,
 };
 pub use file::FileError;
 pub use materials::{

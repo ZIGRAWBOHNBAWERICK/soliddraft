@@ -1312,3 +1312,181 @@ fn split_and_imprint_switch_to_a_path_in_the_property_panel() {
         EditorParams::Shape(ShapeEdit::ImprintPath { direction: None, .. })
     ));
 }
+
+/// A rod of `radius` on the top plane, 40 long up the z axis.
+fn rod(doc: &mut Document, radius: f64) -> String {
+    let circle = json!({"shape":"circle","center":[0,0,0],"diameter":2.0 * radius});
+    apply(doc, "sketch", json!({"plane":"top","shapes":[circle]}));
+    extrude(doc, 40.0);
+    face_label(doc, "Boss-Extrude1", "")
+}
+
+/// The last sketch's name.
+fn last_sketch(doc: &Document) -> String {
+    doc.features.last().unwrap().name.clone()
+}
+
+/// A fitted wrap: an approximate solid whose volume is within 0.01 mm of the true wrapped
+/// solid's over `area`, the area of its fitted walls and cap.
+fn wrapped(doc: &Document, ideal: f64, area: f64, case: &str) {
+    assert!(matches!(checked(doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }), "{case}");
+    let allowed = 0.01 * area;
+    assert!((volume(doc) - ideal).abs() <= allowed, "{case}: {} != {ideal} within {allowed}", volume(doc));
+}
+
+/// ROADMAP 6.10: Catallax's agreed wraps (W1 to W4). On a round face arc length becomes an
+/// angle in radians, so the wrap is fitted within 0.01 mm. A region of area A raised or
+/// sunk by h on a radius R adds or takes A h (1 + h / 2R) away from the axis and
+/// A h (1 - h / 2R) toward it. W1: a rectangle 10 round a 40 mm rod and 6 along it,
+/// scribed, then edited to an emboss and a deboss by 1 and an emboss by 2, and reopened.
+#[test]
+fn the_agreed_rectangle_wraps_onto_a_rod_and_edits() {
+    let pi = std::f64::consts::PI;
+    let mut doc = blank();
+    let wall = rod(&mut doc, 20.0);
+    let rectangle = json!({"shape":"rectangle","center":[20,0,20],"width":10,"height":6});
+    apply(&mut doc, "sketch", json!({"plane":"right","offset":20,"shapes":[rectangle]}));
+    let sketch = last_sketch(&doc);
+    let rod = pi * 400.0 * 40.0;
+    apply(&mut doc, "wrap", json!({"sketch":sketch,"face":wall,"mode":"scribe"}));
+    wrapped(&doc, rod, 2.0 * 60.0 + 32.0, "W1 scribe");
+    assert_eq!(face_count(&doc), 4, "the scribe divides the rod's wall");
+    for (mode, height, change) in [("emboss", 1.0, 61.5), ("deboss", 1.0, -58.5), ("emboss", 2.0, 126.0)] {
+        let edit = json!({"feature":"Wrap1","sketch":sketch,"face":wall,"mode":mode,"height":height});
+        apply(&mut doc, "wrap", edit);
+        wrapped(&doc, rod + change, 2.0 * 60.0 + 32.0 * height, &format!("W1 {mode} {height}"));
+    }
+    let reopened = saved_and_reopened(&mut doc, "wrap-w1");
+    wrapped(&reopened, rod + 126.0, 2.0 * 60.0 + 64.0, "W1 reopened");
+    refused(
+        &mut doc,
+        "wrap",
+        json!({"feature":"Wrap1","sketch":sketch,"face":wall,"mode":"scribe","height":1}),
+        "A scribe has no",
+    );
+}
+
+/// W2: a slot 12 round the rod and 4 along it, with half circle ends, embossed by 1.
+/// W3: a parallelogram whose slanted sides wrap to helices, scribed and embossed by 1.
+/// A sketch across the rod's axis does not wrap onto it.
+#[test]
+fn the_agreed_slot_and_parallelogram_wrap_onto_a_rod() {
+    let pi = std::f64::consts::PI;
+    let rod_volume = pi * 400.0 * 40.0;
+    let mut doc = blank();
+    let wall = rod(&mut doc, 20.0);
+    let slot = json!({"shape":"slot","start":[20,-4,20],"end":[20,4,20],"width":4});
+    apply(&mut doc, "sketch", json!({"plane":"right","offset":20,"shapes":[slot]}));
+    let sketch = last_sketch(&doc);
+    apply(&mut doc, "wrap", json!({"sketch":sketch,"face":wall,"mode":"emboss","height":1}));
+    let area = 32.0 + 4.0 * pi;
+    wrapped(&doc, rod_volume + area * 1.025, 2.0 * area + 30.0, "W2 slot");
+
+    let mut doc = blank();
+    let wall = rod(&mut doc, 20.0);
+    let corners = [[-5.0, 23.0], [3.0, 23.0], [5.0, 17.0], [-3.0, 17.0]];
+    let sides: Vec<Value> = (0..4).map(|i| segment(corners[i], corners[(i + 1) % 4])).collect();
+    let operations: Vec<Value> =
+        sides.into_iter().map(|kind| json!({"tool":"add","kind":kind,"construction":false})).collect();
+    apply(&mut doc, "sketch_geometry", json!({"plane":"right","offset":20,"operations":operations}));
+    let sketch = last_sketch(&doc);
+    apply(&mut doc, "wrap", json!({"sketch":sketch,"face":wall,"mode":"scribe"}));
+    wrapped(&doc, rod_volume, 2.0 * 48.0 + 30.0, "W3 scribe");
+    apply(&mut doc, "wrap", json!({"feature":"Wrap1","sketch":sketch,"face":wall,"mode":"emboss","height":1}));
+    wrapped(&doc, rod_volume + 48.0 * 1.025, 2.0 * 48.0 + 30.0, "W3 emboss 1");
+
+    let across = json!({"shape":"rectangle","center":[0,15,10],"width":6,"height":4});
+    apply(&mut doc, "sketch", json!({"plane":"top","offset":10,"shapes":[across]}));
+    let across = last_sketch(&doc);
+    refused(
+        &mut doc,
+        "wrap",
+        json!({"sketch":across,"face":wall,"mode":"emboss","height":1}),
+        "Sketch on a plane parallel to the flat face, or to the round face's axis",
+    );
+}
+
+/// W4: a rectangle debossed by 1 into the wall of a 30 mm bore through a 50 mm tube. The
+/// deboss runs away from the bore's axis, so it takes A h (1 + h / 2R).
+#[test]
+fn the_agreed_rectangle_debosses_inside_a_bore() {
+    let pi = std::f64::consts::PI;
+    let mut doc = blank();
+    rod(&mut doc, 25.0);
+    let bore = json!({"shape":"circle","center":[0,0,40],"diameter":30});
+    apply(&mut doc, "sketch", json!({"plane":"top","offset":40,"shapes":[bore]}));
+    let sketch = last_sketch(&doc);
+    apply(&mut doc, "cut", json!({"sketch":sketch,"through_all":true,"depth":1,"flip":false}));
+    let wall = face_label(&doc, "Cut-Extrude1", "");
+    let rectangle = json!({"shape":"rectangle","center":[15,0,20],"width":10,"height":6});
+    apply(&mut doc, "sketch", json!({"plane":"right","offset":15,"shapes":[rectangle]}));
+    let sketch = last_sketch(&doc);
+    apply(&mut doc, "wrap", json!({"sketch":sketch,"face":wall,"mode":"deboss","height":1}));
+    let tube = pi * (625.0 - 225.0) * 40.0;
+    wrapped(&doc, tube - 60.0 * (1.0 + 1.0 / 30.0), 2.0 * 60.0 + 32.0, "W4 bore");
+}
+
+/// On a flat face the wrap is exact: a rectangle 6 by 10 sketched 6 below a block's top
+/// moves onto it and embosses by 1 or debosses by 2, and a scribe divides the top in two.
+#[test]
+fn a_wrap_onto_a_flat_face_is_exact() {
+    let mut doc = blank();
+    rectangle(&mut doc, 40.0, 40.0, [20.0, 20.0, 0.0]);
+    extrude(&mut doc, 10.0);
+    let top = face_label(&doc, "Boss-Extrude1", "End cap");
+    rectangle(&mut doc, 6.0, 10.0, [20.0, 20.0, 4.0]);
+    let sketch = last_sketch(&doc);
+    apply(&mut doc, "wrap", json!({"sketch":sketch,"face":top,"mode":"emboss","height":1}));
+    for (mode, height, ideal) in [("emboss", 1.0, 16060.0), ("deboss", 2.0, 15880.0)] {
+        apply(&mut doc, "wrap", json!({"feature":"Wrap1","sketch":sketch,"face":top,"mode":mode,"height":height}));
+        assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact, "{mode}");
+        assert!((volume(&doc) - ideal).abs() < 1e-6, "{mode}: {}", volume(&doc));
+    }
+    apply(&mut doc, "wrap", json!({"feature":"Wrap1","sketch":sketch,"face":top,"mode":"scribe"}));
+    assert!((volume(&doc) - 16000.0).abs() < 1e-6);
+    assert_eq!(face_count(&doc), 7, "the scribe divides the top");
+    let reopened = saved_and_reopened(&mut doc, "wrap-flat");
+    assert_eq!(face_count(&reopened), 7);
+}
+
+/// A wrap's form offers emboss, deboss and scribe, and a scribe has no height to type.
+#[test]
+fn the_wrap_form_hides_the_height_of_a_scribe() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soliddraft_app::state::{AppState, EditorParams, FeatureEditor};
+
+    let mut doc = blank();
+    rectangle(&mut doc, 40.0, 40.0, [20.0, 20.0, 0.0]);
+    extrude(&mut doc, 10.0);
+    rectangle(&mut doc, 6.0, 10.0, [20.0, 20.0, 4.0]);
+    let sketch = doc.features.last().unwrap().id;
+    let mut state = AppState::new(doc);
+    let wrap = soliddraft_model::WrapFeature {
+        sketch: soliddraft_model::FeatureId(sketch as u32),
+        face: None,
+        mode: soliddraft_kernel_api::WrapMode::Emboss,
+        height: 1.0,
+    };
+    state.editor = Some(FeatureEditor::new(None, EditorParams::Wrap(wrap), None));
+    let mut install_fonts = true;
+    let mut panel = Harness::builder().with_size(egui::vec2(450.0, 900.0)).build_ui_state(
+        move |ui, state| {
+            if install_fonts {
+                install_fonts = false;
+                soliddraft_app::theme::install(ui.ctx(), soliddraft_app::theme::Mode::Light);
+            } else {
+                soliddraft_app::feature_panel::show(ui, state);
+            }
+        },
+        state,
+    );
+    panel.run_steps(3);
+    assert!(panel.query_by_label("Height value").is_some());
+    panel.get_by_label("Wrap mode").click();
+    panel.run_steps(5);
+    panel.get_by_label("Scribe").click();
+    panel.run_steps(3);
+    let EditorParams::Wrap(w) = &panel.state().editor.as_ref().unwrap().params else { panic!("the wrap form") };
+    assert_eq!(w.mode, soliddraft_kernel_api::WrapMode::Scribe);
+    assert!(panel.query_by_label("Height value").is_none(), "a scribe has no height");
+}

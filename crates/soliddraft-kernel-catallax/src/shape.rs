@@ -36,6 +36,57 @@ pub(super) fn refusal(code: &str) -> KernelError {
     KernelError::InvalidInput(reason.into())
 }
 
+pub(super) fn wrap_refusal(code: &str) -> KernelError {
+    let reason = match code {
+        "wrap.face" => "Pick a flat face, or a whole round face between two circular edges",
+        "wrap.face-shape" => "Pick a whole round face between two circular edges",
+        "wrap.sketch-plane" => "Sketch on a plane parallel to the flat face, or to the round face's axis",
+        "wrap.height" => "The wrap reaches the round face's axis. Choose a smaller height",
+        "wrap.overlap" => "The sketch reaches all the way round. Make it shorter round the axis",
+        "wrap.outside-face" => "The wrapped sketch runs off the face. Move it onto the face",
+        "wrap.unsupported-outline" => "Wrap a region and its holes, with no region inside a hole",
+        _ => return unavailable(),
+    };
+    KernelError::InvalidInput(reason.into())
+}
+
+/// Lays the profile region onto a face of `target` by arc length.
+pub(super) fn wrap(
+    kernel: &CatallaxKernel,
+    tag: &OpTag,
+    target: BodyId,
+    profile: BodyId,
+    face: FaceId,
+    params: &Wrap,
+) -> KernelResult<OpResult> {
+    let height = match params.mode {
+        WrapMode::Scribe => None,
+        WrapMode::Emboss | WrapMode::Deboss => Some(positive(params.height, "Height")?),
+    };
+    let state = kernel.state()?;
+    let sketch = state.get(profile)?;
+    if sketch.solid.is_some() || sketch.approximate.is_some() {
+        return Err(KernelError::InvalidInput("Select a closed sketch to wrap".into()));
+    }
+    let solid = state.feature_solid(target)?;
+    // Catallax wraps onto the one face a pattern of origins matches.
+    let catallax_recipe::FaceRef { face: Some(face), near: None, .. } = solid.face_ref(face, target)? else {
+        return Err(unavailable());
+    };
+    let native = Operation::Wrap {
+        profile: state.step(profile)?,
+        body: state.step(target)?,
+        face,
+        mode: match params.mode {
+            WrapMode::Emboss => catallax_recipe::WrapMode::Emboss,
+            WrapMode::Deboss => catallax_recipe::WrapMode::Deboss,
+            WrapMode::Scribe => catallax_recipe::WrapMode::Scribe,
+        },
+        height,
+    };
+    kernel.native(state, tag, OpKind::Wrap, target, &[target, profile], native, None, &[])
+}
+
 fn direction(axis: [f64; 3]) -> KernelResult<catallax_recipe::Vector3> {
     if axis.iter().all(|v| *v == 0.0) {
         return Err(KernelError::InvalidInput("Choose a nonzero direction".into()));

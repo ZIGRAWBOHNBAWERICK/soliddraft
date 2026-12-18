@@ -2167,6 +2167,19 @@ fn registry() -> Vec<CommandSpec> {
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Shape(ShapeEdit::ExtendSurface { .. }))))
             .agents(Agents::Verb, "Extend a spline sheet to a new U or V parameter outside the current range.", tools::extend_surface_params)
             .undo(Undo::Step),
+        cmd("wrap", "Wrap", Icon::Wrap, "Lay a sketch onto a face: raised off it, sunk into it or drawn on it")
+            .on(Solid, "Modify", Small).outside_sketch()
+            .run(|_| AppAction::Profile(crate::app::ProfileAction::Wrap))
+            .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
+            .lit(|s| editing(s, |p| matches!(p, EditorParams::Wrap(_) | EditorParams::PickSketch(ProfileFeature::Wrap))))
+            .agents(
+                Agents::Verb,
+                "Lay a sketch's closed region onto a face of the active body by arc length: a flat face, or a whole \
+                 round face, with the sketch on a plane parallel to its axis. Emboss raises it, deboss sinks it, by \
+                 height; scribe draws it on the face. Supply a feature name to edit the wrap.",
+                tools::wrap_params,
+            )
+            .undo(Undo::Step),
         cmd("bend", "Bend", Icon::Draft, "Bend the body around an axis")
             .on(Solid, "Modify", Small).outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartShape(ShapeEdit::Bend {

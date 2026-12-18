@@ -73,6 +73,9 @@ pub enum Key {
     PatternSource,
     ThickenFaces,
     ThickenSide,
+    WrapFace,
+    WrapMode,
+    WrapHeight,
     Cell,
     CellSize,
     BeamRadius,
@@ -454,6 +457,17 @@ pub fn spec(
         EditorParams::Offset(_) => {
             ("offset", Icon::Cad("srf_offset"), vec![field(Offset, "Offset", "Distance", 170.0)])
         }
+        EditorParams::Wrap(w) => {
+            let mut fields = vec![
+                field(Profile, "Sketch", "Sketch", 175.0),
+                field(WrapFace, "", "Picks", 240.0),
+                field(WrapMode, "", "Size", 240.0),
+            ];
+            if w.mode != soliddraft_kernel_api::WrapMode::Scribe {
+                fields.push(field(WrapHeight, "Height", "Size", 160.0));
+            }
+            ("wrap", Icon::Wrap, fields)
+        }
         EditorParams::Thicken(_) => (
             "thicken",
             Icon::Shell,
@@ -517,6 +531,7 @@ pub fn spec(
                 crate::state::ProfileFeature::Cut => Icon::Cut,
                 crate::state::ProfileFeature::Revolve => Icon::Revolve,
                 crate::state::ProfileFeature::Sweep => Icon::Sweep,
+                crate::state::ProfileFeature::Wrap => Icon::Wrap,
             };
             ("pick_sketch", icon, fields)
         }
@@ -1421,6 +1436,26 @@ pub(crate) fn render(
             return thickness(ui, "Thickness", &mut p.thickness, context.graded_thickness);
         }
         (EditorParams::Thicken(p), Key::ThickenSide) => properties::thicken_side(ui, &mut p.side),
+        (EditorParams::Wrap(w), Key::Profile) => readout(ui, sketch_name(w.sketch.0 as u64)),
+        (EditorParams::Wrap(w), Key::WrapFace) => {
+            let picked = match &w.face {
+                None => "Click the face to wrap onto: a flat face, or a round one.".to_owned(),
+                Some(face) => format!("{} picked. Click another face to wrap onto it instead.", face.label),
+            };
+            ui.label(egui::RichText::new(picked).size(11.0).color(crate::theme::muted()));
+        }
+        (EditorParams::Wrap(w), Key::WrapMode) => {
+            use soliddraft_kernel_api::WrapMode;
+            choice(
+                ui,
+                "Wrap mode",
+                &mut w.mode,
+                &[(WrapMode::Emboss, "Emboss"), (WrapMode::Deboss, "Deboss"), (WrapMode::Scribe, "Scribe")],
+            );
+        }
+        (EditorParams::Wrap(w), Key::WrapHeight) => {
+            number(ui, "Height", "mm", egui::DragValue::new(&mut w.height).speed(0.1).range(0.0..=f64::MAX));
+        }
         (EditorParams::Thicken(p), Key::ThickenFaces) => {
             let labels: Vec<&str> = p.faces.iter().map(|f| f.label.as_str()).collect();
             Table::new("thicken_faces", "face", "Click faces to thicken", Icon::Plane)

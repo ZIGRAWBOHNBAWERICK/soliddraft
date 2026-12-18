@@ -41,6 +41,7 @@ fn feature_icon(kind: &FeatureKind) -> Icon {
         FeatureKind::Shell(_) => Icon::Shell,
         FeatureKind::Shape(edit) => crate::feature_forms::shape_icon(edit),
         FeatureKind::Offset(_) | FeatureKind::Thicken(_) => Icon::Offset,
+        FeatureKind::Wrap(_) => Icon::Wrap,
         FeatureKind::Lattice(_) | FeatureKind::Gyroid(_) => Icon::Extrude,
         FeatureKind::ImportStep(_) => Icon::Import,
         FeatureKind::Combine { .. } => Icon::Assembly,

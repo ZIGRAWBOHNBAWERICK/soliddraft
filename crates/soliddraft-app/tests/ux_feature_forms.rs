@@ -446,3 +446,37 @@ fn a_wrap_takes_its_sketch_then_a_face_and_raises_the_outline() {
         case.frame(app, "wrapped-plate");
     });
 }
+
+/// A label 10 round a 40 mm rod and 6 along it, raised 1 mm off the rod's wall.
+#[test]
+fn a_label_wraps_round_a_rod() {
+    use soliddraft_assistant::ToolHost;
+    let mut case = Case::new("wrap-rod");
+    let mut doc = soliddraft_app::document::Document::new("Wrapped rod", soliddraft_app::startup::kernel());
+    let mut call = |doc: &mut soliddraft_app::document::Document, verb: &str, input: serde_json::Value| {
+        let answer = soliddraft_app::command_tools::CommandTools {
+            doc,
+            book: &mut soliddraft_app::command_tools::ProposalBook::default(),
+            surface: soliddraft_app::command_tools::Surface::Mcp,
+            drawing: None,
+        }
+        .call(verb, input, &soliddraft_assistant::Caller::Mcp { client: "wrap rod".into() });
+        assert!(!answer.is_error, "{verb}: {}", answer.content);
+    };
+    let circle = serde_json::json!({"shape":"circle","center":[0,0,0],"diameter":40});
+    call(&mut doc, "sketch", serde_json::json!({"plane":"top","shapes":[circle]}));
+    call(&mut doc, "extrude", serde_json::json!({"sketch":"Sketch1","depth":40,"flip":false}));
+    let label = serde_json::json!({"shape":"rectangle","center":[20,0,20],"width":10,"height":6});
+    call(&mut doc, "sketch", serde_json::json!({"plane":"right","offset":20,"shapes":[label]}));
+    let wall = format!(
+        "Boss-Extrude1 · {}",
+        doc.faces.iter().find(|f| !f.label.contains("cap")).map(|f| f.label.clone()).expect("the rod's wall")
+    );
+    call(&mut doc, "wrap", serde_json::json!({"sketch":"Sketch2","face":wall,"mode":"emboss","height":1}));
+    let mut app = launch(doc, STANDARD);
+    suite(&mut app);
+    case.run(&mut app, |case, app| {
+        assert!(app.state().state.doc.features.iter().any(|f| f.name == "Wrap1"));
+        case.frame(app, "wrapped-rod");
+    });
+}

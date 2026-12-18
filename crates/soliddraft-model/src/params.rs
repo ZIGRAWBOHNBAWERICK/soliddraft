@@ -16,7 +16,7 @@ use crate::{BuiltinShape, EndCondition, Feature, FeatureKind, PatternSpec, Profi
 pub enum Parameter {
     /// A built-in rectangle's width.
     Width,
-    /// A built-in rectangle's height.
+    /// A built-in rectangle's height, or how far a wrap rises or sinks.
     Height,
     /// A built-in circle's or a hole's diameter.
     Diameter,
@@ -262,6 +262,10 @@ pub fn parameters(feature: &Feature) -> Vec<Param> {
         },
         FeatureKind::Draft(d) => out.push(param(Parameter::Angle, Unit::Angle, d.angle)),
         FeatureKind::Offset(o) => out.push(param(Parameter::Distance, Unit::Length, o.distance)),
+        FeatureKind::Wrap(w) if w.mode != soliddraft_kernel_api::WrapMode::Scribe => {
+            out.push(param(Parameter::Height, Unit::Length, w.height))
+        }
+        FeatureKind::Wrap(_) => {}
         FeatureKind::Thicken(crate::ThickenFeature { thickness, .. })
         | FeatureKind::Shell(crate::ShellFeature { thickness, .. }) => {
             for (parameter, value) in grade_values(thickness, THICKNESS) {
@@ -473,6 +477,9 @@ fn write_parameter(
             PatternSpec::Linear { .. } => return missing(),
         },
         (FeatureKind::Draft(d), Parameter::Angle) => d.angle = value,
+        (FeatureKind::Wrap(w), Parameter::Height) if w.mode != soliddraft_kernel_api::WrapMode::Scribe => {
+            w.height = positive("height")?
+        }
         (FeatureKind::Offset(o), Parameter::Distance) => {
             if value == 0.0 {
                 return Err("offset distance must not be zero".into());

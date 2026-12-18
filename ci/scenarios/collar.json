@@ -239,7 +239,7 @@
         ],
         "diameter": 2
       },
-      "refusal": "intersect.trace-native-window",
+      "refused": "mesh.precision-or-budget",
       "checks": [
         {
           "pointer": "/measurement/volume_mm3",

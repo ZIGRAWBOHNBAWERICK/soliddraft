@@ -16,8 +16,8 @@
     "step",
     "verify"
   ],
-  "catallax_revision": "76cdf97f3e85d22ea74868b77d849498ebdfcf1c",
+  "catallax_revision": "db6acb1d5834a773f8a5e477e7a9a433e4dfc1c7",
   "route": "MCP document commands -> Catallax adapter -> pinned kernel",
-  "supported_limits": "60 x 40 x 5 mm plate at the origin corner, two 90-degree countersinks, a radius-8 boss and a third countersink 14 mm from its axis; volume tolerance 0.005 mm3 and bounds tolerance 0.001 mm; true cone/cylinder meeting retains intersect.traced-pair-required; partial M7 evidence",
-  "evidence": "result.json, protocol.json and commands/NNNN/{part.dwprt,command.json,kernel.json,measurement.json,viewport.png,view.svg}; steps 12 and 15 Hole2 face names; countersink-boss.dwprt; commands/0014/{part.step,step-report.json,check-step.stdout,check-step.stderr,raw-step.stdout,raw-step.stderr}; geometry-info.stdout recipe hashes"
+  "supported_limits": "60 x 40 x 5 mm plate at the origin corner, two 90-degree countersinks, a radius-8 boss, a third countersink 14 mm from its axis and a fourth 6 mm from it that runs out through the boss wall, then a refused bore of no width; volume tolerance 0.005 mm3 and bounds tolerance 0.001 mm; partial M7 evidence",
+  "evidence": "result.json, protocol.json and commands/NNNN/{part.dwprt,command.json,kernel.json,measurement.json,viewport.png,view.svg}; steps 12 and 15 Hole2 face names; steps 17 and 20 Hole3 face names; countersink-boss.dwprt and countersink-wall.dwprt; commands/0014/{part.step,step-report.json,check-step.stdout,check-step.stderr,raw-step.stdout,raw-step.stderr}; geometry-info.stdout recipe hashes"
 }

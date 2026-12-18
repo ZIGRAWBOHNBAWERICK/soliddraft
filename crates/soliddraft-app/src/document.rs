@@ -4765,12 +4765,16 @@ impl Document {
     /// The tolerance kernel body `body` was built within, as [`Document::body_tolerance`].
     /// Whether a body that failed its topology query is refused for it. An approximate
     /// body's faces, edges and picks all come from its display sample, so a body Catallax
-    /// built and cannot sample is withdrawn. An exact body is treated as it was before
-    /// this rule: an edit that leaves an exact loft whose face-area measurement runs out
-    /// of budget is still accepted, as `loft_app` expects.
+    /// built and cannot sample is withdrawn. So is any body Catallax's mesher cannot
+    /// triangulate, which leaves nothing to draw or pick. An exact body whose query fails
+    /// for another reason is accepted as it was before this rule: an edit that leaves an
+    /// exact loft whose face-area measurement runs out of budget is still accepted, as
+    /// `loft_app` expects.
     fn sampled_only(&self, body: BodyId, error: &soliddraft_kernel_api::KernelError) -> bool {
+        use soliddraft_kernel_api::KernelError::QueryFailed;
         self.kernel_body_tolerance(body).is_some()
-            || matches!(error, soliddraft_kernel_api::KernelError::QueryFailed { query, .. } if query == "approximate_display")
+            || matches!(error, QueryFailed { query, .. } if query == "approximate_display")
+            || matches!(error, QueryFailed { message, .. } if unmeshable(message))
     }
 
     pub fn kernel_body_tolerance(&self, body: BodyId) -> Option<String> {
@@ -6715,6 +6719,12 @@ fn view_status(
                 .collect(),
         ),
     }
+}
+
+/// Whether a refused query's `message` is Catallax's mesher refusing to triangulate the
+/// body's faces. A display that ran out of work is not: more work can still draw it.
+fn unmeshable(message: &str) -> bool {
+    message.starts_with("mesh.") && !message.starts_with("mesh.spline-display-budget")
 }
 
 /// The display mesh of a body that is only previewed: no picks, so nothing in it can be

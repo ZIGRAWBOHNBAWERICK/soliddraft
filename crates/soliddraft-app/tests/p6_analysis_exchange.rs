@@ -404,12 +404,13 @@ fn countersink_through_the_boss_wall_builds_exactly() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The collar scenario's last hole runs from the top annulus into the outer bevel. Catallax
-/// builds it but its mesher cannot triangulate the result, which would leave an empty part
-/// on screen, so the app refuses the hole and keeps the collar as it was. The user reads
-/// plain words; the tool's reply keeps the reason for diagnostics.
+/// The collar scenario's hole that runs from the top annulus into the outer bevel. Before
+/// Catallax 522948f6 its mesher could not triangulate the result and the app refused the
+/// hole; now the hole builds and shows, its wall is a named cylinder, and undo returns
+/// the collar. The holed part's exact mass takes far longer than a click in a debug
+/// build, so only the collar before and after is measured.
 #[test]
-fn a_hole_catallax_cannot_mesh_leaves_the_collar_as_it_was() {
+fn a_hole_into_the_collar_bevel_builds_and_shows() {
     let _scratch = Scratch::new();
     let mut state = blank("Collar hole into the bevel");
     let scenario: Value = serde_json::from_str(include_str!("../../../ci/scenarios/collar.json")).unwrap();
@@ -420,16 +421,17 @@ fn a_hole_catallax_cannot_mesh_leaves_the_collar_as_it_was() {
         |state: &AppState| state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume;
     let before = volume(&state);
     let features = state.doc.features.len();
-    let faces = state.doc.faces.len();
     let answer =
         call(&mut state, "hole", json!({"face":"Revolve1 · Side of line 3","points":[[-10.5,12,0]],"diameter":2}));
-    assert!(answer.is_error, "{}", answer.content);
-    assert!(answer.content.contains("mesh.precision-or-budget"), "{}", answer.content);
-    assert_eq!(
-        soliddraft_app::geometry_message::for_user(&answer.content),
-        "This shape could not be displayed. Try suppressing a feature."
-    );
+    assert!(!answer.is_error, "{}", answer.content);
+    assert_eq!(state.doc.features.len(), features + 1);
+    assert_eq!(state.doc.display_failure(), None, "the holed collar shows");
+    let body = state.doc.display_body().expect("the holed collar reaches the viewport");
+    assert!(!state.doc.meshes[&body].indices.is_empty());
+    let wall = tool(&mut state, "feature", json!({"name":"Hole2"}));
+    assert_eq!(wall["faces"][0]["name"], "Hole2 · Hole 1 wall", "{wall}");
+    assert_eq!(wall["faces"][0]["surface"], "cylinder", "{wall}");
+    tool(&mut state, "undo", json!({}));
     assert_eq!(state.doc.features.len(), features);
-    assert_eq!(state.doc.faces.len(), faces, "the collar keeps its named faces");
     assert!((volume(&state) - before).abs() < 1e-9);
 }

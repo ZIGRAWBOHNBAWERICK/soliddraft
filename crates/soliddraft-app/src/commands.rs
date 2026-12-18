@@ -2167,6 +2167,21 @@ fn registry() -> Vec<CommandSpec> {
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Shape(ShapeEdit::ExtendSurface { .. }))))
             .agents(Agents::Verb, "Extend a spline sheet to a new U or V parameter outside the current range.", tools::extend_surface_params)
             .undo(Undo::Step),
+        cmd("fill", "Fill", Icon::Fill, "Fill a closed path with a sheet, or fill a face of the body again")
+            .on(Solid, "Modify", Small).outside_sketch()
+            .run(|_| AppAction::Body(crate::app::BodyAction::StartShape(ShapeEdit::Fill {
+                path: crate::feature_forms::fill_square(),
+            })))
+            .when(|s| !s.in_sketch() && field_open(s))
+            .lit(|s| editing(s, |p| matches!(p, EditorParams::Shape(ShapeEdit::Fill { .. } | ShapeEdit::FillFace { .. }))))
+            .agents(
+                Agents::Verb,
+                "Fill a closed path of three or more lines and quarter-turn arcs with a sheet, a body of its own, \
+                 or leave out one face of the active body, bounded by four lines and arcs, and fill it again. \
+                 Supply a feature name to edit the fill; it keeps its kind.",
+                tools::fill_params,
+            )
+            .undo(Undo::Step),
         cmd("bend", "Bend", Icon::Draft, "Bend the body around an axis")
             .on(Solid, "Modify", Small).outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartShape(ShapeEdit::Bend {

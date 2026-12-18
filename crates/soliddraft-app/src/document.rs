@@ -1725,6 +1725,11 @@ impl Feature {
                     ShapeEdit::ExtendSurface { along_v, target } => {
                         format!("{} = {}", if *along_v { "V" } else { "U" }, fmt_mm(*target))
                     }
+                    ShapeEdit::Fill { path } => match path.segments.len() {
+                        1 => "1 side".into(),
+                        n => format!("{n} sides"),
+                    },
+                    ShapeEdit::FillFace { face } => face.as_ref().map(|face| face.label.clone()).unwrap_or_default(),
                     ShapeEdit::Bend { radius, .. } => format!("Radius {} mm", fmt_mm(*radius)),
                     ShapeEdit::Twist { angle, length, .. } => {
                         format!("{}° over {} mm", fmt_mm(*angle), fmt_mm(*length))
@@ -3862,6 +3867,10 @@ impl Document {
             Command::EditFillet { id, params } => vec![edit(id, &FeatureKind::Fillet(params))],
             Command::AddChamfer { params } => vec![add(FeatureKind::Chamfer(params).to_model(), false)],
             Command::EditChamfer { id, params } => vec![edit(id, &FeatureKind::Chamfer(params))],
+            // A filled path is a sheet in a body of its own.
+            Command::AddFeature(kind @ FeatureKind::Shape(soliddraft_kernel_api::ShapeEdit::Fill { .. })) => {
+                vec![add_merged(kind.to_model(), false, false)]
+            }
             Command::AddFeature(kind) => vec![add(kind.to_model(), false)],
             Command::AddHoleWithSketch { mut sketch, mut hole } => {
                 sketch::solve::solve(&mut sketch, None, true);
@@ -4095,6 +4104,12 @@ impl Document {
                         EntityRef::Face(face),
                     ) => {
                         *faces.get_mut(index).ok_or("no such reference")? = face;
+                    }
+                    (
+                        model::FeatureKind::Shape(soliddraft_kernel_api::ShapeEdit::FillFace { face: saved }),
+                        EntityRef::Face(face),
+                    ) if index == 0 => {
+                        *saved = Some(face);
                     }
                     (
                         model::FeatureKind::Lattice(model::LatticeFeature { radius_mm: Some(grade), .. }),

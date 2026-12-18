@@ -665,6 +665,16 @@ pub enum Line {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         faces: Option<Vec<String>>,
     },
+    /// Fill a closed path with a sheet, a body of its own, or fill a face of the active body
+    /// again from its edges.
+    Fill {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feature: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<LoftRail>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face: Option<String>,
+    },
     /// Extend one side of a spline sheet in parameter space.
     ExtendSurface {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1428,6 +1438,21 @@ pub fn imprint_params() -> Vec<(&'static str, Value)> {
                 "Faces the projection divides; every face it meets when empty. An edit that leaves them out keeps its faces",
             )),
         ),
+    ]
+}
+
+/// Parameters for a fill of a path or a face.
+pub fn fill_params() -> Vec<(&'static str, Value)> {
+    vec![
+        shape_target(),
+        (
+            "path",
+            optional(path_object(
+                "Path start [x, y, z]",
+                "Three or more lines and quarter-turn arcs that end at the start; the fill is a body of its own",
+            )),
+        ),
+        ("face", optional(string("Full face label of the active body's face to fill again; or give a path"))),
     ]
 }
 
@@ -2514,6 +2539,26 @@ impl Line {
                 };
                 run.apply(doc, shape_command(doc, feature, edit)?)?;
             }
+            Line::Fill { feature, path, face } => {
+                let edit = match (path, face) {
+                    (Some(path), None) => ShapeEdit::Fill { path: path.path()? },
+                    (None, Some(face)) => ShapeEdit::FillFace { face: Some(face_ref_by_name(doc, face)?) },
+                    _ => return Err("Give a fill a closed `path`, or a `face`".into()),
+                };
+                // A filled path is a body of its own, so a fill keeps its kind.
+                let saved =
+                    feature.as_ref().and_then(|name| feature_by_name(doc, name).ok()).and_then(|id| doc.feature(id));
+                if let Some(FeatureKind::Shape(saved @ (ShapeEdit::Fill { .. } | ShapeEdit::FillFace { .. }))) =
+                    saved.map(|f| &f.kind)
+                    && matches!(saved, ShapeEdit::Fill { .. }) != matches!(edit, ShapeEdit::Fill { .. })
+                {
+                    return Err(
+                        "A fill keeps its kind: edit a filled path with a `path` and a filled face with a `face`"
+                            .into(),
+                    );
+                }
+                run.apply(doc, shape_command(doc, feature, edit)?)?;
+            }
             Line::ExtendSurface { feature, along_v, target } => {
                 run.apply(
                     doc,
@@ -2801,6 +2846,7 @@ impl Line {
                 | Line::Split { feature: None, .. }
                 | Line::Imprint { feature: None, .. }
                 | Line::ExtendSurface { feature: None, .. }
+                | Line::Fill { feature: None, .. }
                 | Line::Bend { feature: None, .. }
                 | Line::Twist { feature: None, .. }
                 | Line::Offset { .. }
@@ -2852,6 +2898,7 @@ impl Line {
             Line::Split { .. } => "split",
             Line::Imprint { .. } => "imprint",
             Line::ExtendSurface { .. } => "extend_surface",
+            Line::Fill { .. } => "fill",
             Line::Bend { .. } => "bend",
             Line::Twist { .. } => "twist",
             Line::Offset { .. } => "offset",
@@ -3025,6 +3072,9 @@ impl Line {
             }
             Line::ExtendSurface { along_v, target, .. } => {
                 ("Extend surface".into(), format!("{} = {target}", if *along_v { "V" } else { "U" }))
+            }
+            Line::Fill { face, .. } => {
+                ("Fill".into(), face.as_ref().map_or_else(|| "A closed path".into(), |face| format!("Face {face}")))
             }
             Line::Bend { radius, .. } => ("Bend".into(), format!("Radius {radius} mm")),
             Line::Twist { angle, length, .. } => ("Twist".into(), format!("{angle}° over {length} mm")),
@@ -4001,6 +4051,12 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
                     value.as_object_mut().unwrap().remove("faces");
                     if !faces.is_empty() {
                         value["picked_faces"] = json!(faces.iter().map(|f| &f.label).collect::<Vec<_>>());
+                    }
+                }
+                ShapeEdit::FillFace { face } => {
+                    value.as_object_mut().unwrap().remove("face");
+                    if let Some(face) = face {
+                        value["picked_face"] = json!(face.label);
                     }
                 }
                 _ => {}

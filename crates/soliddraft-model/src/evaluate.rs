@@ -349,6 +349,14 @@ impl Document {
         let mut result = None;
         let mut evaluate = || {
             result = Some(match &f.kind {
+                // A filled path is a sheet in a body of its own.
+                FeatureKind::Shape(soliddraft_kernel_api::ShapeEdit::Fill { path }) => match current {
+                    Some(_) => Built::failed(current, "Fill a path in a body of its own"),
+                    None => {
+                        let result = self.kernel.fill(&OpTag::new(format!("{}.fill", f.id)), path);
+                        self.finish(result, current, |_| Vec::new())
+                    }
+                },
                 FeatureKind::Shape(edit) => match current {
                     None => Built::failed(current, "Select a body to edit"),
                     Some(body) => match edit.clone().try_map_faces(|face| self.resolve_face(&face, body)) {

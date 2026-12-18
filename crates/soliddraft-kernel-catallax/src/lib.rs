@@ -712,14 +712,21 @@ impl CatallaxKernel {
         }
         let app = match app {
             Outcome::Exact(app) => app,
-            Outcome::Approximate(outcome) => {
+            Outcome::Approximate(outcome, fitted) => {
                 let parent_ids = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
                 if outcome.body().definition().faces.is_empty() {
                     return Err(KernelError::Unsupported(NOTHING_LEFT.into()));
                 }
                 let before = approximate_parent.as_deref();
-                let approximate =
-                    approximate::Approximate::new(outcome, &parent_ids, before, &tags, selected_edges, &mut state.next);
+                let approximate = approximate::Approximate::new(
+                    outcome,
+                    fitted,
+                    &parent_ids,
+                    before,
+                    &tags,
+                    selected_edges,
+                    &mut state.next,
+                );
                 let record = approximate.record(seq, tag, op, &parent_ids, before);
                 history.insert(seq, record.clone());
                 let body = BodyId::from_raw(state.id());
@@ -947,7 +954,7 @@ impl CatallaxKernel {
             list.push((key, bytes, None));
         }
         if matches!(&built, Ok((Outcome::Exact(app), _, _, _, _)) if matches!(app.checkpoint, Exact::Checkpoint(_)))
-            || matches!(&built, Ok((Outcome::Approximate(_), _, _, _, _)))
+            || matches!(&built, Ok((Outcome::Approximate(..), _, _, _, _)))
         {
             state.fresh += 1;
         }
@@ -1370,17 +1377,24 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
 }
 
 /// What a build made: exact geometry, or geometry built within a stated tolerance.
+/// A numerical body built from a rational fit keeps that fit to be measured on.
 enum Outcome {
     Exact(AppBody),
-    Approximate(Arc<NumericalApplicationBody>),
+    Approximate(Arc<NumericalApplicationBody>, Option<Arc<sweep::Fitted>>),
+}
+
+impl Outcome {
+    fn new(outcome: EvaluatedApplicationOutcome, fitted: Option<Arc<sweep::Fitted>>) -> Self {
+        match outcome {
+            EvaluatedApplicationOutcome::Exact(app) => Outcome::Exact(app.into()),
+            EvaluatedApplicationOutcome::Numerical(body) => Outcome::Approximate(body, fitted),
+        }
+    }
 }
 
 impl From<EvaluatedApplicationOutcome> for Outcome {
     fn from(outcome: EvaluatedApplicationOutcome) -> Self {
-        match outcome {
-            EvaluatedApplicationOutcome::Exact(app) => Outcome::Exact(app.into()),
-            EvaluatedApplicationOutcome::Numerical(body) => Outcome::Approximate(body),
-        }
+        Outcome::new(outcome, None)
     }
 }
 
@@ -1448,7 +1462,7 @@ fn build(
     let mut decider = Decider::default();
     let (outcome, work) = RequestPolicy::Edit.run(|| {
         if catallax_features::general_sweep::requires_numerical(&converted.recipe) {
-            sweep::build_fitted(&converted.recipe, &mut decider)
+            sweep::build_fitted(&converted.recipe, &mut decider).map(|(outcome, fitted)| (outcome, Some(fitted)))
         } else {
             // A wrap onto a cylinder has no exact build. Catallax says so, and builds it
             // within its stated tolerance instead.
@@ -1460,15 +1474,16 @@ fn build(
             ) {
                 Err(error) if error.code() == "wrap.requires-numerical-evaluation" => {
                     sweep::build_fitted(&converted.recipe, &mut decider)
+                        .map(|(outcome, fitted)| (outcome, Some(fitted)))
                 }
-                built => built,
+                built => built.map(|outcome| (outcome, None)),
             }
         }
     });
     if work.exhausted_here() && work.request.limit == request::EDIT_STOPGAP_WORK {
         return Err(KernelError::Failed { op, code: 0, message: request::EDIT_STOPGAP_REFUSAL.into() });
     }
-    let outcome = if work.exhausted_here() { Err(Error::ResourceLimit) } else { outcome }.map_err(|e| {
+    let (outcome, fitted) = if work.exhausted_here() { Err(Error::ResourceLimit) } else { outcome }.map_err(|e| {
         let spline = input["steps"].as_array()
             .and_then(|steps| steps.iter().find(|step| step["id"] == input["result"]))
             .and_then(|step| step["path"]["segments"].as_array())
@@ -1491,18 +1506,19 @@ fn build(
         return Err(refusal);
     }
     #[cfg(feature = "numerical-stand-in")]
-    let outcome = if stand_in.contains(&op) {
-        stand_in::numerical(outcome, &converted.recipe).map_err(|e| KernelError::Failed {
+    let (outcome, fitted) = if stand_in.contains(&op) {
+        let outcome = stand_in::numerical(outcome, &converted.recipe).map_err(|e| KernelError::Failed {
             op,
             code: 0,
             message: format!("{}: {}", e.code, e.detail),
-        })?
+        })?;
+        (outcome, None)
     } else {
-        outcome
+        (outcome, fitted)
     };
     #[cfg(not(feature = "numerical-stand-in"))]
     let _ = stand_in;
-    Ok((outcome.into(), converted.steps, key, None, continued))
+    Ok((Outcome::new(outcome, fitted), converted.steps, key, None, continued))
 }
 
 /// What a Catallax fillet refusal writes before each face of the input body the fillet
@@ -2406,7 +2422,7 @@ impl Kernel for CatallaxKernel {
             drop(state);
             let empty = match &evaluated.app {
                 Outcome::Exact(app) => is_empty(app),
-                Outcome::Approximate(outcome) => outcome.body().definition().faces.is_empty(),
+                Outcome::Approximate(outcome, _) => outcome.body().definition().faces.is_empty(),
             };
             if empty {
                 Ok(())

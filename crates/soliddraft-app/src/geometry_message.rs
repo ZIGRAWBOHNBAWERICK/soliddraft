@@ -178,7 +178,7 @@ fn plain_message(message: &str) -> &str {
     } else if message.trim_end().ends_with("is coming soon.") {
         // Unfinished work says only Coming soon, not which part of it is unfinished.
         "Coming soon"
-    } else if message.contains(soliddraft_model::AT_LIMIT_FACE) || message.contains("intersect.bezier-plane-oblique") {
+    } else if message.contains(soliddraft_model::AT_LIMIT_FACE) || message.contains(soliddraft_model::AT_START_FACE) {
         // The sweep reached the face; only joining it to the body there, or cutting it away,
         // failed.
         "Joining or cutting along this face is not supported yet. For a boss, turn Merge result off so the new \
@@ -338,8 +338,15 @@ mod tests {
             ("features.limit-parallel: direction lies in the limiting plane", "never reaches it"),
             ("Catallax refused features.unsupported-curved-limit: torus start", "Coming soon"),
             ("kernel: features.unsupported-limit-surface: curved wall", "Coming soon"),
-            ("union failed: intersect.bezier-plane-oblique: step op_61", "For a boss, turn Merge result off"),
-            ("cut failed: intersect.bezier-plane-oblique: step op_61", "For a cut, pick another face"),
+            (
+                "union failed: intersect.unsupported-pair: Bezier extrusion spline with Bezier extrusion spline; \
+                 along the start face",
+                "For a boss, turn Merge result off",
+            ),
+            (
+                "cut failed: intersect.bezier-plane-oblique: step op_61; along the start face",
+                "For a cut, pick another face",
+            ),
             (
                 "union failed in the kernel (status 0): intersect.unsupported-pair: Bezier extrusion spline with \
                  cylinder; along the limit face",

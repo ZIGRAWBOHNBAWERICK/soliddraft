@@ -365,6 +365,7 @@ fn assembly_and_drawing_panes_start_open_and_keep_part_visibility_separate() {
 /// and OK raises the sketched rectangle off it by 1.
 #[test]
 fn a_wrap_takes_its_sketch_then_a_face_and_raises_the_outline() {
+    use soliddraft_assistant::ToolHost;
     let mut case = Case::new("wrap");
     let mut doc = ribbon::plate();
     let rectangle = serde_json::json!({"shape":"rectangle","center":[0,0,12],"width":24,"height":12});
@@ -389,7 +390,7 @@ fn a_wrap_takes_its_sketch_then_a_face_and_raises_the_outline() {
         .unwrap()
         .faces
         .into_iter()
-        .find(|f| f.surface == soliddraft_kernel_api::SurfaceKind::Plane && f.bbox.min[2] > 19.9)
+        .find(|f| f.surface == soliddraft_kernel_api::SurfaceKind::Plane && f.bbox.min.z > 19.9)
         .expect("the plate's top")
         .id;
     let mut app = launch(doc, STANDARD);

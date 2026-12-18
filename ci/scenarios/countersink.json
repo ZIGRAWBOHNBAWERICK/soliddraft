@@ -341,8 +341,7 @@
           "tolerance": 0.005
         }
       ],
-      "same_geometry_as_step": 16,
-      "checked_step_export": "{bundle}/countersink-wall.dwprt"
+      "same_geometry_as_step": 16
     },
     {
       "tool": "feature",

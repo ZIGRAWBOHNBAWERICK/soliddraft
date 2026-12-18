@@ -16,6 +16,13 @@ replaces the target and consumes the tool. Other bodies stay unchanged. Undo res
 both inputs. Edit the Combine feature to change its operation or tool. A refused
 Combine leaves the part and its undo history unchanged.
 
+When both bodies are imported meshes, or Combines of them, Combine joins and cuts them
+triangle by triangle and the result stays a mesh. Faces of the two that lie in one plane
+are kept once or dropped, as the operation needs. A result that would touch itself only
+along an edge or at a point is refused, since no solid holds it, and so is one with no
+material left. A mesh combined with a modelled body, or with a body that has later
+features, combines as any two solids do.
+
 Part files save every body's features and their stable body identities. Existing
 single-body files keep their format and load into the original body. Parts with new
 bodies use `soliddraft-part/3`, so older applications refuse them instead of joining
@@ -185,10 +192,16 @@ points move. A twisted or guided sweep builds within the part's accuracy rather 
 exactly, like a helix. Along a path of several segments or a helix, Twist and Add guide
 show Coming soon.
 
+Offset the path sweeps along the path's offset instead of the path as drawn, measured as
+for Split and Imprint below. The profile keeps its placement and moves as the offset does,
+so draw it where the offset starts for a body that runs beside the path. A helix has no
+offset, and a guide is always used as drawn.
+
 The `sweep` and `edit_sweep` commands take `twist_deg` and a `guide`, given as
 `{"start":[...],"end":[...]}` or `{"start":[...],"segments":[...]}` with one line, arc or
 spline. `edit_sweep` keeps the saved guide and twist unless they are given again, and
-`clear_guide` removes the guide. A part saved with neither keeps the bytes it had.
+`clear_guide` removes the guide. A part saved with neither keeps the bytes it had. Both
+take an optional `offset`, as `split` does; `edit_sweep` without it uses the path as drawn.
 
 ## Crates
 
@@ -437,6 +450,18 @@ through: a path that ends inside the body, or one that leaves a piece on both si
 sheet, is refused and the part stays as it was. The faces the cut leaves are named after
 the split, such as `Split1 · Cut face`, so later features can pick them.
 
+Split and Imprint, like Sweep, can use the path's offset instead of the path as drawn:
+turn on Offset the path and give a signed distance and a plane normal. Each point moves
+square to the normal and keeps its height along it, so seen along the normal the offset
+is the plane offset of the path. A positive distance moves the path to its right, seen
+from the tip of the normal. Outside a corner an arc about the corner joins the two
+offsets; inside, both stop where they cross. A spline's offset is fitted within 0.001 mm,
+so the distance must be larger than that. An offset that reaches past the tightest bend
+of the path, a normal along the path, or a path that doubles back at a corner is refused
+in plain words. To mark a band round a path, imprint the path and its offsets either way
+as three Imprints; to cut a wall along it, split by the offset either way and keep the
+side between. The offset distance is the feature's `Offset` value in the values table.
+
 Imprint divides faces and keeps the volume. It cuts where a second body meets the faces,
 or along a path. A path with no direction divides the faces its curves lie on, and each
 cut must close or run from edge to edge of its face. With a direction, the path is
@@ -449,8 +474,10 @@ Scripts and MCP use `split` and `imprint`. `split` takes `point` and `normal` fo
 plane, or `path` and `direction` for a sheet, and `keep_above`. `imprint` takes a
 `tool_body`, or a `path` with an optional `direction` and `faces`, an array of
 persistent face labels. A `path` is a `start` with an `end`, or a `start` with
-`segments`, as for a loft's rails. Give `feature` to edit a saved Split or Imprint; an
-Imprint edit that leaves out `faces` keeps the ones it has.
+`segments`, as for a loft's rails, and for a split or an imprint an optional `offset`
+with a `distance` and a `direction`, the plane normal. Give `feature` to edit a saved
+Split or Imprint; an Imprint edit that leaves out `faces` keeps the ones it has. Parts
+with an offset path, or a Sweep with one, save as `soliddraft-part/11`.
 
 ### Fill
 
@@ -628,6 +655,7 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/8` | Graded Shell and Thicken thicknesses. Constant thicknesses still use a number. |
 | `soliddraft-part/9` | Slots, stepped holes, linear patterns with a second direction or left-out copies, fillet setback fits and faces replaced onto a plane. |
 | `soliddraft-part/10` | Wraps, fills and references to the faces a split leaves. |
+| `soliddraft-part/11` | Sweep, Split and Imprint paths with an offset. |
 
 From format 5 onward, a file whose payload requires a newer version is refused.
 Graded walls in files tagged /1 through /4 still open and resave as format 8, including

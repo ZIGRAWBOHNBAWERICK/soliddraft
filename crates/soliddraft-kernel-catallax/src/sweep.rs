@@ -90,8 +90,42 @@ fn arc_end(start: &RPoint3, centre: &RPoint3, axis: &RVector3, turn: ArcTurn) ->
     }))
 }
 
-/// The Catallax `path` step for `path`, with exact arc ends. Refuses an invalid path.
+/// The Catallax `path` step for `path`, with exact arc ends. Refuses an invalid path,
+/// and a path with an offset: a guide or a rail is used as drawn, and a sweep, a split
+/// or an imprint reads its offset through [`path_steps`].
 pub(super) fn path_step(tag: &str, path: &Sweep) -> KernelResult<Value> {
+    if path.offset.is_some() {
+        return Err(invalid("Use a guide or a rail as drawn, without an offset"));
+    }
+    drawn_step(&format!("{tag}_path"), path)
+}
+
+/// The steps that give a sweep, a split or an imprint its path, the last one named
+/// `{tag}_path`: the path as drawn, then Catallax's offset of it when the path has one.
+/// Refuses an invalid path or offset; a helix has no offset.
+pub(super) fn path_steps(tag: &str, path: &Sweep) -> KernelResult<Vec<Value>> {
+    let Some(offset) = &path.offset else { return Ok(vec![drawn_step(&format!("{tag}_path"), path)?]) };
+    if path.segments.iter().any(|s| matches!(s, PathSegment::Helix { .. })) {
+        return Err(invalid("Offset a path of lines, arcs and splines. A helix has no offset"));
+    }
+    // Catallax fits the offset within a thousandth of a millimetre, which must stay below
+    // the distance.
+    if !offset.distance.is_finite() || offset.distance.abs() <= 0.001 {
+        return Err(invalid("Use an offset distance of more than 0.001 mm"));
+    }
+    if !offset.direction.iter().all(|v| v.is_finite()) || offset.direction == [0.0; 3] {
+        return Err(invalid("Choose a nonzero plane normal for the offset"));
+    }
+    let drawn = format!("{tag}_drawn_path");
+    Ok(vec![
+        drawn_step(&drawn, path)?,
+        json!({"id":format!("{tag}_path"), "op":"offset_path", "path":drawn,
+            "direction":numbers(offset.direction)?, "distance":native::number(offset.distance, "offset distance")?}),
+    ])
+}
+
+/// The Catallax `path` step `id` for the segments of `path` as drawn.
+fn drawn_step(id: &str, path: &Sweep) -> KernelResult<Value> {
     if path.segments.is_empty() {
         return Err(invalid("Sweep needs at least one path segment"));
     }
@@ -174,14 +208,22 @@ pub(super) fn path_step(tag: &str, path: &Sweep) -> KernelResult<Value> {
         }
         segments.push(step);
     }
-    Ok(json!({"id":format!("{tag}_path"), "op":"path", "start":text(&start), "segments":segments}))
+    Ok(json!({"id":id, "op":"path", "start":text(&start), "segments":segments}))
 }
 
 /// The Catallax `path` step of a stored sweep's parameters.
 pub(super) fn stored_path(tag: &str, stored: &Value) -> KernelResult<Value> {
-    let path: Sweep = serde_json::from_value(stored.clone())
-        .map_err(|e| KernelError::InvalidInput(format!("stored sweep path: {e}")))?;
-    path_step(tag, &path)
+    path_step(tag, &stored_sweep(stored)?)
+}
+
+/// The steps of the path a split, an imprint, a fill or a sweep stored: see
+/// [`path_steps`].
+pub(super) fn stored_path_steps(tag: &str, stored: &Value) -> KernelResult<Vec<Value>> {
+    path_steps(tag, &stored_sweep(stored)?)
+}
+
+fn stored_sweep(stored: &Value) -> KernelResult<Sweep> {
+    serde_json::from_value(stored.clone()).map_err(|e| KernelError::InvalidInput(format!("stored sweep path: {e}")))
 }
 
 /// The tag whose `path` step holds the guide of the sweep tagged `tag`.
@@ -245,6 +287,25 @@ pub(super) fn operation(
         step["twist"] = json!(native::number(degrees, "twist")?);
     }
     serde_json::from_value(step).map_err(|e| KernelError::InvalidInput(format!("stored sweep: {e}")))
+}
+
+/// What a person reads when Catallax refuses the offset of a path, whichever feature reads
+/// it. `None` for other refusals and for an offset Catallax could not fit, which the
+/// feature's own refusal covers.
+pub(super) fn offset_refusal(code: &str) -> Option<KernelError> {
+    let reason = match code {
+        "offset.curve-folds" => "The offset reaches past the tightest bend of the path. Use a smaller distance",
+        "offset.direction-along-tangent" => {
+            "The path runs along the offset's plane normal. Choose a normal square to the path"
+        }
+        "offset.corner-trim" => {
+            "The offsets beside a corner do not meet there. Use a smaller distance or a longer segment"
+        }
+        "offset.path-reverses" => "The path doubles back at a corner. Offset a path that turns less than a half turn",
+        "offset.spline-corner" => "The spline has a sharp corner inside it. Split it there into two segments",
+        _ => return None,
+    };
+    Some(invalid(reason))
 }
 
 /// What a person reads when a sweep does not build. `code` is Catallax's stable refusal.
@@ -356,8 +417,12 @@ mod tests {
             turn: ArcTurn::Quarter,
             corner_axis: None,
         };
-        let path =
-            Sweep { start: [0.1, 0.2, 0.0], segments: vec![line, arc], orientation: SweepOrientation::FollowPath };
+        let path = Sweep {
+            start: [0.1, 0.2, 0.0],
+            segments: vec![line, arc],
+            orientation: SweepOrientation::FollowPath,
+            offset: None,
+        };
         let step = path_step("t", &path).unwrap();
         assert_eq!(step["segments"][1]["to"], json!(["0.1", "0.7", "0.8"]));
     }
@@ -396,6 +461,7 @@ mod tests {
                 rise: 3.0,
             }],
             orientation: SweepOrientation::Screw,
+            offset: None,
         };
         let mut long_guide = beside.clone();
         long_guide.segments.push(PathSegment::Line { id: "more".into(), to: [0.0, 5.0, 20.0], corner_axis: None });
@@ -411,11 +477,62 @@ mod tests {
     }
 
     #[test]
+    fn an_offset_path_reads_its_offset_of_the_path_as_drawn() {
+        let mut path = Sweep::line([0.0, 12.0, 10.0], [40.0, 12.0, 10.0], "travel");
+        assert_eq!(path_steps("t", &path).unwrap(), vec![path_step("t", &path).unwrap()]);
+        path.offset = Some(PathOffset { distance: -2.5, direction: [0.0, 0.0, 1.0] });
+        let steps = path_steps("t", &path).unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!((&steps[0]["id"], &steps[0]["op"]), (&json!("t_drawn_path"), &json!("path")));
+        assert_eq!(
+            (&steps[1]["id"], &steps[1]["op"], &steps[1]["path"]),
+            (&json!("t_path"), &json!("offset_path"), &json!("t_drawn_path"))
+        );
+        let number = |value: &Value| serde_json::from_value::<Number>(value.clone()).unwrap().value().clone();
+        assert_eq!(number(&steps[1]["distance"]), Number::parse("-2.5").unwrap().value().clone());
+        let direction: Vec<_> = steps[1]["direction"].as_array().unwrap().iter().map(number).collect();
+        assert_eq!(direction, ["0", "0", "1"].map(|n| Number::parse(n).unwrap().value().clone()));
+        for step in steps {
+            serde_json::from_value::<catallax_recipe::Step>(step).expect("a recipe step");
+        }
+        // A guide or a rail is used as drawn.
+        assert!(path_step("t", &path).unwrap_err().to_string().contains("without an offset"));
+        let guide = Sweep { offset: path.offset, ..Sweep::line([5.0, 0.0, 0.0], [5.0, 0.0, 10.0], "guide") };
+        let refused = check_turn(&Sweep::line([0.0; 3], [0.0, 0.0, 10.0], "travel"), Some(&guide), 0.0);
+        assert!(refused.unwrap_err().to_string().contains("without an offset"));
+        let helix = Sweep {
+            start: [5.0, 0.0, 0.0],
+            segments: vec![PathSegment::Helix {
+                id: "h".into(),
+                centre: [0.0; 3],
+                axis: [0.0, 0.0, 1.0],
+                angle: 720.0,
+                rise: 4.0,
+            }],
+            orientation: SweepOrientation::Screw,
+            offset: path.offset,
+        };
+        assert!(path_steps("t", &helix).unwrap_err().to_string().contains("A helix has no offset"));
+        assert!(offset_refusal("offset.curve-folds").unwrap().to_string().contains("tightest bend"));
+        assert!(offset_refusal("offset.not-certified").is_none() && offset_refusal("sweep.screw-section").is_none());
+        for (distance, direction, expected) in [
+            (0.0005, [0.0, 0.0, 1.0], "more than 0.001 mm"),
+            (f64::NAN, [0.0, 0.0, 1.0], "more than 0.001 mm"),
+            (2.0, [0.0; 3], "nonzero plane normal"),
+        ] {
+            path.offset = Some(PathOffset { distance, direction });
+            let refused = path_steps("t", &path).unwrap_err().to_string();
+            assert!(refused.contains(expected), "{refused}");
+        }
+    }
+
+    #[test]
     fn invalid_paths_are_refused_in_plain_words() {
         let arc = |centre, axis| Sweep {
             start: [0.0; 3],
             segments: vec![PathSegment::Arc { id: "a".into(), centre, axis, turn: ArcTurn::Half, corner_axis: None }],
             orientation: SweepOrientation::FollowPath,
+            offset: None,
         };
         for (path, expected) in [
             (arc([0.0, 5.0, 0.0], [0.0; 3]), "nonzero axis"),

@@ -104,6 +104,9 @@ pub(super) fn wrap(
 /// or more lines and quarter-turn arcs. Catallax fills arcs under half a turn.
 fn fill_boundary(path: &Sweep) -> KernelResult<serde_json::Value> {
     let invalid = |message: &str| KernelError::InvalidInput(message.into());
+    if path.offset.is_some() {
+        return Err(invalid("Fill the path as drawn, without an offset"));
+    }
     if path.orientation == SweepOrientation::Screw
         || path.segments.iter().any(|s| matches!(s, PathSegment::Helix { .. } | PathSegment::Spline { .. }))
     {
@@ -180,7 +183,7 @@ fn stored_path(path: &Sweep) -> KernelResult<serde_json::Value> {
     if path.orientation == SweepOrientation::Screw {
         return Err(KernelError::InvalidInput("Use lines, arcs and splines for the path".into()));
     }
-    crate::sweep::path_step("stored", path)?;
+    crate::sweep::path_steps("stored", path)?;
     serde_json::to_value(path).map_err(|e| KernelError::InvalidInput(format!("path: {e}")))
 }
 

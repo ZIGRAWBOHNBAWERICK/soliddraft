@@ -784,8 +784,9 @@ fn a_slot_wall_pick_leaves_out_its_tangent_edges() {
 
 /// The hole's rim at R2 is refused by both fillet constructions: the exact one cannot trim
 /// the round against the faces around it (an `intersect.` refusal, which stays the
-/// kernel's code), and the general one does not take this edge. The panel gives the
-/// general construction's reason, the one that holds, in plain words and without either code.
+/// kernel's code), and the general one's trimmed round would cross another boundary
+/// (`numerical.invalid-trim` at Catallax 522948f6). The panel gives the general
+/// construction's reason, the one that holds, in plain words and without either code.
 #[test]
 fn a_fillet_both_constructions_refuse_says_so_in_the_panel() {
     let _gpu = gpu();
@@ -804,7 +805,10 @@ fn a_fillet_both_constructions_refuse_says_so_in_the_panel() {
         editor.error.clone().expect("the panel shows the refusal")
     };
     assert!(diagnostic.contains("intersect."), "the exact construction cannot trim: {diagnostic}");
-    assert!(diagnostic.contains("numerical continuation refused fillet."), "nor can the general one: {diagnostic}");
+    assert!(
+        diagnostic.contains("numerical continuation refused numerical.invalid-trim"),
+        "nor can the general one: {diagnostic}"
+    );
     let shown = "This fillet cannot be made on the selected edges. Reduce the radius or select different edges.";
     assert!(app.query_all_by_label(shown).next().is_some(), "the panel gives the general reason: {diagnostic}");
     assert!(app.query_all_by_label("This operation is unavailable for the selected shape.").next().is_none());

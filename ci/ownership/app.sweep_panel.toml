@@ -18,3 +18,10 @@ owner = "core"
 crate = "soliddraft-app"
 paths = ["crates/soliddraft-app/tests/agreed_cases.rs"]
 module = []
+
+[[areas]]
+name = "app.offset_paths"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/tests/offset_paths.rs"]
+module = []

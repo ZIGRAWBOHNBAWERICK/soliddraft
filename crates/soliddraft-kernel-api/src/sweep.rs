@@ -127,6 +127,20 @@ impl PathSegment {
     }
 }
 
+/// A path moved square to a direction by a signed distance. Seen along the direction, it
+/// is the plane offset of the path: each point keeps its height along the direction.
+/// Outside a corner an arc about the corner joins the two offsets; inside, both stop where
+/// they cross.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathOffset {
+    /// Signed distance in millimetres. A positive one moves the path to its right as seen
+    /// from the tip of `direction`: the side its tangent crossed with `direction` points to.
+    pub distance: f64,
+    /// The normal of the plane the offset is measured in.
+    pub direction: [f64; 3],
+}
+
 /// A saved path. The profile stays at its authored placement.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "SavedSweep")]
@@ -137,6 +151,10 @@ pub struct Sweep {
     pub segments: Vec<PathSegment>,
     /// How the profile turns along the path.
     pub orientation: SweepOrientation,
+    /// Uses the path's offset instead of the path as drawn. Paths saved without one keep
+    /// their bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<PathOffset>,
 }
 
 /// A saved path. Parts from before chains hold one straight segment.
@@ -148,6 +166,8 @@ enum SavedSweep {
         segments: Vec<PathSegment>,
         #[serde(default)]
         orientation: SweepOrientation,
+        #[serde(default)]
+        offset: Option<PathOffset>,
     },
     Straight {
         start: [f64; 3],
@@ -159,7 +179,9 @@ enum SavedSweep {
 impl From<SavedSweep> for Sweep {
     fn from(saved: SavedSweep) -> Self {
         match saved {
-            SavedSweep::Chain { start, segments, orientation } => Sweep { start, segments, orientation },
+            SavedSweep::Chain { start, segments, orientation, offset } => {
+                Sweep { start, segments, orientation, offset }
+            }
             SavedSweep::Straight { start, end, segment_id } => Sweep::line(start, end, segment_id),
         }
     }
@@ -256,7 +278,7 @@ impl Sweep {
     /// One straight segment. Orientation has no effect on a single line.
     pub fn line(start: [f64; 3], end: [f64; 3], id: impl Into<String>) -> Self {
         let segments = vec![PathSegment::Line { id: id.into(), to: end, corner_axis: None }];
-        Sweep { start, segments, orientation: SweepOrientation::Fixed }
+        Sweep { start, segments, orientation: SweepOrientation::Fixed, offset: None }
     }
 
     fn spans(&self) -> Vec<Span> {
@@ -408,6 +430,7 @@ mod tests {
                 weights: vec![1.0, 2.0, 2.0, 1.0],
                 knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
             }],
+            offset: None,
         };
         assert_eq!(path.end(), [0.0, 0.0, 3.0]);
         assert!((path.length() - 3.0).abs() < 1e-9);
@@ -424,6 +447,18 @@ mod tests {
         assert_eq!(sweep, Sweep::line([1.0, 2.0, 3.0], [1.0, 2.0, 9.0], "travel"));
         let again: Sweep = serde_json::from_str(&serde_json::to_string(&sweep).unwrap()).unwrap();
         assert_eq!(sweep, again);
+    }
+
+    #[test]
+    fn an_offset_is_saved_only_when_given_and_read_back() {
+        let mut path = Sweep::line([0.0; 3], [10.0, 0.0, 0.0], "travel");
+        assert!(serde_json::to_value(&path).unwrap().get("offset").is_none());
+        path.offset = Some(PathOffset { distance: -2.5, direction: [0.0, 0.0, 1.0] });
+        let saved = serde_json::to_value(&path).unwrap();
+        assert_eq!(saved["offset"], serde_json::json!({"distance":-2.5,"direction":[0.0, 0.0, 1.0]}));
+        assert_eq!(serde_json::from_value::<Sweep>(saved).unwrap(), path);
+        let unknown = r#"{"start":[0,0,0],"segments":[],"offset":{"distance":1,"direction":[0,0,1],"tolerance":1}}"#;
+        assert!(serde_json::from_str::<Sweep>(unknown).is_err());
     }
 
     #[test]
@@ -444,6 +479,7 @@ mod tests {
                 corner_axis: None,
             }],
             orientation: SweepOrientation::FollowPath,
+            offset: None,
         };
         assert!(close(arc(ArcTurn::Quarter).end(), [0.0, 5.0, 9.0]));
         assert!(close(arc(ArcTurn::Half).end(), [0.0, 10.0, 4.0]));
@@ -460,6 +496,7 @@ mod tests {
             start: [0.0; 3],
             segments: vec![line("a", [0.0, 0.0, 4.0]), line("b", [0.0, 0.0, 1.0]), line("c", [0.0, 3.0, 1.0])],
             orientation: SweepOrientation::FollowPath,
+            offset: None,
         };
         assert_eq!((0..4).map(|i| chain.reverses_at(i)).collect::<Vec<_>>(), [false, true, false, false]);
     }

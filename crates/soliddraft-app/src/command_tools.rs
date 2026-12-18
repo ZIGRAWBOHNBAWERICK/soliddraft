@@ -126,8 +126,9 @@ pub enum SweepSegment {
     },
 }
 
-/// A guide path: one `end`, or `segments`. A loft follows it through successive
-/// profiles; a sweep turns its profile to keep facing it.
+/// A path: one `end`, or `segments`. A loft follows it through successive profiles as a
+/// guide; a sweep turns its profile to keep facing it. A split's or an imprint's path can
+/// be offset.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoftRail {
@@ -136,12 +137,20 @@ pub struct LoftRail {
     end: Option<[f64; 3]>,
     #[serde(default)]
     segments: Option<Vec<SweepSegment>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offset: Option<soliddraft_kernel_api::PathOffset>,
 }
 
 impl LoftRail {
     fn path(&self) -> Result<Sweep, String> {
-        SweepInput { start: self.start, end: self.end, segments: self.segments.as_deref(), orientation: None }
-            .path(None)
+        SweepInput {
+            start: self.start,
+            end: self.end,
+            segments: self.segments.as_deref(),
+            orientation: None,
+            offset: self.offset,
+        }
+        .path(None)
     }
 }
 
@@ -151,6 +160,7 @@ struct SweepInput<'a> {
     end: Option<[f64; 3]>,
     segments: Option<&'a [SweepSegment]>,
     orientation: Option<SweepOrientation>,
+    offset: Option<soliddraft_kernel_api::PathOffset>,
 }
 
 impl SweepInput<'_> {
@@ -164,6 +174,7 @@ impl SweepInput<'_> {
                     .orientation
                     .or(saved.map(|s| s.orientation).filter(|o| *o != SweepOrientation::Screw))
                     .unwrap_or_default();
+                path.offset = self.offset;
                 return Ok(path);
             }
             (None, Some(segments)) => segments,
@@ -219,14 +230,18 @@ impl SweepInput<'_> {
         } else {
             fallback
         });
-        Ok(Sweep { start: self.start, segments: chain, orientation })
+        Ok(Sweep { start: self.start, segments: chain, orientation, offset: self.offset })
     }
 
     fn text(&self) -> String {
-        match (self.end, self.segments) {
+        let path = match (self.end, self.segments) {
             (Some(end), _) => format!("{:?} to {end:?}", self.start),
             (_, Some(segments)) => format!("{:?}, {} path segments", self.start, segments.len()),
             _ => format!("{:?}", self.start),
+        };
+        match self.offset {
+            Some(offset) => format!("{path}, offset {} mm", offset.distance),
+            None => path,
         }
     }
 }
@@ -254,6 +269,9 @@ pub struct SweepLine {
     /// Signed rotation about the path in degrees, spread evenly along it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub twist_deg: Option<f64>,
+    /// Sweeps along the path's offset instead of the path as drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<soliddraft_kernel_api::PathOffset>,
 }
 
 impl SweepLine {
@@ -263,6 +281,7 @@ impl SweepLine {
             end: self.end,
             segments: self.segments.as_deref(),
             orientation: self.orientation,
+            offset: self.offset,
         }
     }
 }
@@ -315,6 +334,9 @@ pub struct EditSweepLine {
     /// A new twist in degrees. Without it, the saved twist stays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub twist_deg: Option<f64>,
+    /// Sweeps along the new path's offset. Without it, the path is used as drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<soliddraft_kernel_api::PathOffset>,
 }
 
 impl EditSweepLine {
@@ -324,6 +346,7 @@ impl EditSweepLine {
             end: self.end,
             segments: self.segments.as_deref(),
             orientation: self.orientation,
+            offset: self.offset,
         }
     }
 }
@@ -1113,6 +1136,7 @@ fn sweep_path_params() -> Vec<(&'static str, Value)> {
                 "Keep direction, turn with the path, or rotate about a helix axis",
             )),
         ),
+        ("offset", optional(offset_schema())),
     ]
 }
 
@@ -1179,6 +1203,15 @@ fn loft_profiles_param() -> (&'static str, Value) {
 /// the assistant's proposal schema, so the pieces stay flat there to keep within its
 /// union limit; SweepSegment checks each kind.
 fn path_object(start: &str, what: &str) -> Value {
+    path_schema(start, what, false)
+}
+
+/// A split's or an imprint's path, which may be offset.
+fn offset_path_object(start: &str, what: &str) -> Value {
+    path_schema(start, what, true)
+}
+
+fn path_schema(start: &str, what: &str, offset: bool) -> Value {
     let point = || array(number("component"), "Point [x, y, z], mm");
     let piece = object(&[
         ("kind", one_of(&["line", "arc", "spline"], "Line to a point, circular turn or spline")),
@@ -1192,14 +1225,29 @@ fn path_object(start: &str, what: &str) -> Value {
         ("weights", optional(non_empty_array(number("Positive weight"), "One weight per control point"))),
         ("knots", optional(non_empty_array(number("Knot"), "Clamped knot vector"))),
     ]);
-    described(
-        object(&[
-            ("start", array(number("component"), start)),
-            ("end", optional(array(number("component"), "End of a straight path"))),
-            ("segments", optional(non_empty_array(piece, "Lines, arcs or a spline"))),
-        ]),
-        what,
-    )
+    let mut fields = vec![
+        ("start", array(number("component"), start)),
+        ("end", optional(array(number("component"), "End of a straight path"))),
+        ("segments", optional(non_empty_array(piece, "Lines, arcs or a spline"))),
+    ];
+    if offset {
+        fields.push(("offset", optional(offset_schema())));
+    }
+    described(object(&fields), what)
+}
+
+/// A path's offset: the path moved square to a plane normal by a signed distance.
+fn offset_schema() -> Value {
+    object(&[
+        (
+            "distance",
+            number(
+                "Signed distance, mm, more than 0.001 either way; positive moves the path to its right seen from the \
+                 tip of direction",
+            ),
+        ),
+        ("direction", xyz("Normal of the plane the offset is measured in; each point keeps its height along it")),
+    ])
 }
 
 fn loft_rails_param() -> (&'static str, Value) {
@@ -1425,7 +1473,10 @@ pub fn split_params() -> Vec<(&'static str, Value)> {
             "keep_above",
             boolean("Keep the side the normal points to; for a path, its direction crossed with the sweep direction"),
         ),
-        ("path", optional(path_object("Path start [x, y, z]", "The path whose sheet cuts the body"))),
+        (
+            "path",
+            optional(offset_path_object("Path start [x, y, z]", "The path, or its offset, whose sheet cuts the body")),
+        ),
         ("direction", optional(xyz("The direction the path sweeps along, both ways"))),
     ]
 }
@@ -1437,9 +1488,9 @@ pub fn imprint_params() -> Vec<(&'static str, Value)> {
         ("tool_body", optional(integer("Stable body key of the imprint tool; or give a path"))),
         (
             "path",
-            optional(path_object(
+            optional(offset_path_object(
                 "Path start [x, y, z]",
-                "Curves lying on the body's faces, or projected along direction",
+                "Curves lying on the body's faces, or projected along direction; or their offset",
             )),
         ),
         ("direction", optional(xyz("Project the path along this direction, both ways"))),
@@ -3146,16 +3197,22 @@ impl Line {
             Line::GradeField { feature, axis, from, to, start, end } => {
                 (format!("Grade {feature}"), format!("{start} to {end} along {} from {from} to {to} mm", axis.name()))
             }
-            Line::Split { point, keep_above, .. } => {
+            Line::Split { point, keep_above, path, .. } => {
                 let side = if *keep_above { "above" } else { "below" };
-                (
-                    "Split".into(),
-                    point.map_or_else(|| format!("Keep {side} a swept path"), |p| format!("Keep {side} {p:?}")),
-                )
+                let swept = match path.as_ref().and_then(|path| path.offset) {
+                    Some(offset) => format!("Keep {side} a swept path offset {} mm", fmt_mm(offset.distance)),
+                    None => format!("Keep {side} a swept path"),
+                };
+                ("Split".into(), point.map_or(swept, |p| format!("Keep {side} {p:?}")))
             }
-            Line::Imprint { tool_body, .. } => {
-                ("Imprint".into(), tool_body.map_or_else(|| "A path".into(), |tool| format!("Tool body {tool}")))
-            }
+            Line::Imprint { tool_body, path, .. } => (
+                "Imprint".into(),
+                match (tool_body, path.as_ref().and_then(|path| path.offset)) {
+                    (Some(tool), _) => format!("Tool body {tool}"),
+                    (None, Some(offset)) => format!("A path offset {} mm", fmt_mm(offset.distance)),
+                    (None, None) => "A path".into(),
+                },
+            ),
             Line::ExtendSurface { along_v, target, .. } => {
                 ("Extend surface".into(), format!("{} = {target}", if *along_v { "V" } else { "U" }))
             }

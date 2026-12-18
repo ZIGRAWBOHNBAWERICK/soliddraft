@@ -91,7 +91,7 @@ fn arc(id: &str, centre: [f64; 3], axis: [f64; 3], turn: ArcTurn) -> PathSegment
 }
 
 fn following(segments: Vec<PathSegment>) -> Sweep {
-    Sweep { start: [0.0; 3], segments, orientation: SweepOrientation::FollowPath }
+    Sweep { start: [0.0; 3], segments, orientation: SweepOrientation::FollowPath, offset: None }
 }
 
 /// The public example: a 2 by 1 profile at radii 1 to 2 from the path.
@@ -196,6 +196,7 @@ fn fixed_line_chain_is_a_regularised_union_with_a_join_face_name() {
         start: [0.0; 3],
         segments: vec![line("rise", [0.0, 0.0, 4.0]), line("back", [0.0, 0.0, 2.0])],
         orientation: SweepOrientation::Fixed,
+        offset: None,
     };
     let swept = k.sweep(&OpTag::new("retrace"), sheet, &path).unwrap();
     volume_is(&k, swept.body, 8.0);
@@ -251,6 +252,7 @@ fn spline() -> Sweep {
             weights: vec![1.0; 4],
             knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
         }],
+        offset: None,
     }
 }
 

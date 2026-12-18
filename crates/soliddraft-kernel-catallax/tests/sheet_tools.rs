@@ -34,6 +34,7 @@ fn half_arc(centre_y: f64) -> Sweep {
             corner_axis: None,
         }],
         orientation: SweepOrientation::Fixed,
+        offset: None,
     }
 }
 

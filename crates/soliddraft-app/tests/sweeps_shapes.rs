@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
-use soliddraft_app::document::{Command, Document, EndKind, ExtrudeParams, FeatureStatus};
+use soliddraft_app::document::{Command, Document, EndKind, ExtrudeParams, FeatureKind, FeatureStatus};
 use soliddraft_app::geometry_message::for_user;
 use soliddraft_app::import::{Preview, Review, commit};
 use soliddraft_assistant::{Caller, ToolHost, ToolOutput};
@@ -326,6 +326,254 @@ fn extent_and_taper_examples() {
     );
     apply(&mut doc, "cut", json!({"sketch":"Sketch2","depth":1,"flip":false,"through_all":false,"up_to_face":stop}));
     assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
+}
+
+/// A sketch on the Top plane from these lines, counter-clockwise arcs, circles and ellipses.
+fn outline(doc: &mut Document, kinds: Vec<Value>) -> String {
+    let operations: Vec<Value> =
+        kinds.into_iter().map(|kind| json!({"tool":"add","kind":kind,"construction":false})).collect();
+    apply(doc, "sketch_geometry", json!({"plane":"top","operations":operations}));
+    doc.features.last().unwrap().name.clone()
+}
+
+fn uv([u, v]: [f64; 2]) -> Value {
+    json!({"u":u,"v":v})
+}
+
+fn segment(a: [f64; 2], b: [f64; 2]) -> Value {
+    json!({"type":"line","a":uv(a),"b":uv(b)})
+}
+
+fn arc(center: [f64; 2], start: [f64; 2], end: [f64; 2]) -> Value {
+    json!({"type":"arc","center":uv(center),"start":uv(start),"end":uv(end)})
+}
+
+/// Simpson's rule on `n` panels.
+fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64, n: usize) -> f64 {
+    let h = (b - a) / n as f64;
+    let mut sum = f(a) + f(b);
+    for i in 1..n {
+        sum += f(a + i as f64 * h) * if i % 2 == 1 { 4.0 } else { 2.0 };
+    }
+    sum * h / 3.0
+}
+
+fn tangent(degrees: f64) -> f64 {
+    degrees.to_radians().tan()
+}
+
+/// Sets an extrusion's sharp taper through its form, as the Taper field does.
+fn taper_to(doc: &mut Document, name: &str, degrees: f64) {
+    let id = doc.features.iter().find(|f| f.name == name).unwrap().id;
+    let Some(FeatureKind::Extrude(mut params)) = doc.feature(id).map(|f| f.kind.clone()) else {
+        panic!("{name} is not an extrusion")
+    };
+    params.choices.taper = Some(degrees);
+    doc.apply_form(Command::EditExtrude { id, params }).unwrap();
+}
+
+/// Checks an exact tapered body's volume against `expected`.
+fn exact_taper(doc: &Document, expected: f64, case: &str) {
+    assert_eq!(checked(doc, BodyKind::Solid), BodyAccuracy::Exact, "{case}");
+    assert!((volume(doc) - expected).abs() < 1e-6, "{case}: {} != {expected}", volume(doc));
+}
+
+/// Catallax's agreed T1 slot, 10 by 4: two lines and two half circles of radius 2.
+fn slot() -> Vec<Value> {
+    vec![
+        segment([-3.0, -2.0], [3.0, -2.0]),
+        arc([3.0, 0.0], [3.0, -2.0], [3.0, 2.0]),
+        segment([3.0, 2.0], [-3.0, 2.0]),
+        arc([-3.0, 0.0], [-3.0, 2.0], [-3.0, -2.0]),
+    ]
+}
+
+/// At height z the slot keeps its straight length 6 and its half circles have radius
+/// 2 - z tan(angle).
+fn slot_volume(depth: f64, degrees: f64) -> f64 {
+    simpson(
+        |z| {
+            let r = 2.0 - z * tangent(degrees);
+            12.0 * r + std::f64::consts::PI * r * r
+        },
+        0.0,
+        depth,
+        4000,
+    )
+}
+
+/// ROADMAP 6.9, Catallax's agreed taper T1: a slot's lines taper to planes and its half
+/// circles to cones of the draft angle, and the agreed edits of angle, depth and direction
+/// rebuild it. Each volume is a Simpson rule of the exact section area.
+#[test]
+fn the_agreed_slot_tapers_exactly_and_edits() {
+    let mut doc = blank();
+    let sketch = outline(&mut doc, slot());
+    apply(&mut doc, "extrude", json!({"sketch":sketch,"depth":10,"flip":false,"taper":5}));
+    exact_taper(&doc, slot_volume(10.0, 5.0), "T1");
+    taper_to(&mut doc, "Boss-Extrude1", 3.0);
+    exact_taper(&doc, slot_volume(10.0, 3.0), "T1 at 3 degrees");
+    taper_to(&mut doc, "Boss-Extrude1", 5.0);
+    apply(&mut doc, "edit_extrude", json!({"feature":"Boss-Extrude1","depth":6,"flip":false}));
+    exact_taper(&doc, slot_volume(6.0, 5.0), "T1 6 deep");
+    apply(&mut doc, "edit_extrude", json!({"feature":"Boss-Extrude1","depth":10,"flip":true}));
+    exact_taper(&doc, slot_volume(10.0, 5.0), "T1 the other way");
+    let reopened = saved_and_reopened(&mut doc, "tapered-slot");
+    assert!((volume(&reopened) - volume(&doc)).abs() < 1e-9);
+}
+
+/// T4: the same slot tapered outward.
+#[test]
+fn the_agreed_slot_tapers_outward() {
+    let mut doc = blank();
+    let sketch = outline(&mut doc, slot());
+    apply(&mut doc, "extrude", json!({"sketch":sketch,"depth":10,"flip":false,"taper":-5}));
+    exact_taper(&doc, slot_volume(10.0, -5.0), "T4");
+}
+
+/// T2: a D of radius 5 meets its diameter at two sharp corners, whose seams are the
+/// exact curves where the drafted plane and cone meet. At height z the flat moves to
+/// y = d and the round to radius 5 - d, d = z tan(angle).
+#[test]
+fn the_agreed_d_shape_tapers_to_sharp_corners() {
+    for degrees in [5.0, -5.0] {
+        let mut doc = blank();
+        let sketch =
+            outline(&mut doc, vec![segment([-5.0, 0.0], [5.0, 0.0]), arc([0.0, 0.0], [5.0, 0.0], [-5.0, 0.0])]);
+        apply(&mut doc, "extrude", json!({"sketch":sketch,"depth":10,"flip":false,"taper":degrees}));
+        let section = |z: f64| {
+            let d = z * tangent(degrees);
+            let r = 5.0 - d;
+            r * r * (d / r).acos() - d * (r * r - d * d).sqrt()
+        };
+        exact_taper(&doc, simpson(section, 0.0, 10.0, 4000), &format!("T2 at {degrees} degrees"));
+    }
+}
+
+/// T3: a rounded rectangle 20 by 12 with corners of radius 3 and a hole of diameter 6
+/// that widens as the outside narrows.
+#[test]
+fn the_agreed_rounded_rectangle_tapers_with_its_hole() {
+    for degrees in [5.0, -5.0] {
+        let mut doc = blank();
+        let sketch = outline(
+            &mut doc,
+            vec![
+                segment([-7.0, -6.0], [7.0, -6.0]),
+                arc([7.0, -3.0], [7.0, -6.0], [10.0, -3.0]),
+                segment([10.0, -3.0], [10.0, 3.0]),
+                arc([7.0, 3.0], [10.0, 3.0], [7.0, 6.0]),
+                segment([7.0, 6.0], [-7.0, 6.0]),
+                arc([-7.0, 3.0], [-7.0, 6.0], [-10.0, 3.0]),
+                segment([-10.0, 3.0], [-10.0, -3.0]),
+                arc([-7.0, -3.0], [-10.0, -3.0], [-7.0, -6.0]),
+                json!({"type":"circle","center":uv([0.0, 0.0]),"radius":3}),
+            ],
+        );
+        apply(&mut doc, "extrude", json!({"sketch":sketch,"depth":10,"flip":false,"taper":degrees}));
+        let section = |z: f64| {
+            let d = z * tangent(degrees);
+            let (a, b, round, hole) = (10.0 - d, 6.0 - d, 3.0 - d, 3.0 + d);
+            4.0 * a * b - (4.0 - std::f64::consts::PI) * round * round - std::f64::consts::PI * hole * hole
+        };
+        exact_taper(&doc, simpson(section, 0.0, 10.0, 4000), &format!("T3 at {degrees} degrees"));
+    }
+}
+
+/// The area of the region under the cubic arch from (0, 0) over controls (0, 4) and
+/// (4, 4) to (4, 0), closed by its base, with every wall moved in by `d` (out for a
+/// negative `d`) and sharp corners kept: the region is convex, so that is the
+/// intersection of its supporting half-planes moved in by `d`, here clipped from a box
+/// at 4000 points along the arch.
+fn arch_section(d: f64) -> f64 {
+    let arch = |u: f64| {
+        let p = [[0.0, 0.0], [0.0, 4.0], [4.0, 4.0], [4.0, 0.0]];
+        let s = 1.0 - u;
+        let b = [s * s * s, 3.0 * s * s * u, 3.0 * s * u * u, u * u * u];
+        let t = [3.0 * s * s, 6.0 * s * u, 3.0 * u * u];
+        let point: [f64; 2] = [0, 1].map(|k| (0..4).map(|i| b[i] * p[i][k]).sum());
+        let tangent: [f64; 2] = [0, 1].map(|k| (0..3).map(|i| t[i] * (p[i + 1][k] - p[i][k])).sum());
+        (point, tangent)
+    };
+    let mut polygon: Vec<[f64; 2]> = vec![[-10.0, -10.0], [14.0, -10.0], [14.0, 14.0], [-10.0, 14.0]];
+    let clip = |polygon: &mut Vec<[f64; 2]>, point: [f64; 2], inward: [f64; 2]| {
+        let side = |q: &[f64; 2]| (q[0] - point[0]) * inward[0] + (q[1] - point[1]) * inward[1] - d;
+        let mut kept = Vec::with_capacity(polygon.len() + 1);
+        for i in 0..polygon.len() {
+            let (a, b) = (polygon[i], polygon[(i + 1) % polygon.len()]);
+            let (sa, sb) = (side(&a), side(&b));
+            if sa >= 0.0 {
+                kept.push(a);
+            }
+            if (sa >= 0.0) != (sb >= 0.0) {
+                let t = sa / (sa - sb);
+                kept.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+            }
+        }
+        *polygon = kept;
+    };
+    clip(&mut polygon, [0.0, 0.0], [0.0, 1.0]);
+    for i in 0..=4000 {
+        let (point, tangent) = arch(i as f64 / 4000.0);
+        let length = tangent[0].hypot(tangent[1]);
+        // Going from (0, 0) over the top to (4, 0), the region is on the right.
+        clip(&mut polygon, point, [tangent[1] / length, -tangent[0] / length]);
+    }
+    let mut area = 0.0;
+    for i in 0..polygon.len() {
+        let (a, b) = (polygon[i], polygon[(i + 1) % polygon.len()]);
+        area += a[0] * b[1] - a[1] * b[0];
+    }
+    area.abs() / 2.0
+}
+
+/// ROADMAP 6.9, Catallax's agreed tapers T5 and T6: an ellipse or a Bézier curve has no
+/// exact tapered wall, so each wall is fitted within the 0.01 mm tolerance and the body is
+/// approximate. Its volume may differ from the true drafted solid's by that tolerance
+/// times the wall area.
+#[test]
+fn the_agreed_tapers_of_an_ellipse_and_an_arch_build_within_the_tolerance() {
+    let fitted = |doc: &Document, ideal: f64, wall: f64, case: &str| {
+        assert!(matches!(checked(doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }), "{case}");
+        let allowed = 0.01 * wall;
+        assert!((volume(doc) - ideal).abs() <= allowed, "{case}: {} != {ideal} within {allowed}", volume(doc));
+    };
+    // T5: a full ellipse 8 by 4. Moved in by d its area is A - P d + pi d^2 (Steiner),
+    // while d stays below the least radius of curvature, 1.
+    let perimeter =
+        simpson(|t: f64| (16.0 * t.sin().powi(2) + 4.0 * t.cos().powi(2)).sqrt(), 0.0, std::f64::consts::TAU, 20_000);
+    let mut doc = blank();
+    let ellipse = json!({"type":"ellipse","center":uv([0.0, 0.0]),"major":uv([4.0, 0.0]),"minor":uv([0.0, 2.0])});
+    let sketch = outline(&mut doc, vec![ellipse]);
+    apply(&mut doc, "extrude", json!({"sketch":sketch,"depth":10,"flip":false,"taper":5}));
+    for (depth, degrees) in [(10.0, 5.0), (10.0, 3.0), (6.0, 5.0), (10.0, -5.0)] {
+        taper_to(&mut doc, "Boss-Extrude1", degrees);
+        apply(&mut doc, "edit_extrude", json!({"feature":"Boss-Extrude1","depth":depth,"flip":false}));
+        let t = tangent(degrees);
+        let pi = std::f64::consts::PI;
+        let ideal = 8.0 * pi * depth - perimeter * t * depth * depth / 2.0 + pi * t * t * depth * depth * depth / 3.0;
+        fitted(&doc, ideal, perimeter * depth * 1.01, &format!("T5 {depth} deep at {degrees} degrees"));
+    }
+
+    // T6: the cubic arch and its base line, meeting at two sharp corners.
+    let arch_length = simpson(
+        |u: f64| {
+            let s = 1.0 - u;
+            let (x, y) = (12.0 * s * u + 12.0 * u * u, 12.0 * s * s - 12.0 * u * u);
+            x.hypot(y)
+        },
+        0.0,
+        1.0,
+        4000,
+    );
+    for degrees in [5.0, -5.0] {
+        let mut doc = blank();
+        let arch = json!({"type":"spline","mode":"control","points":[uv([0.0, 0.0]),uv([0.0, 4.0]),uv([4.0, 4.0]),uv([4.0, 0.0])]});
+        let sketch = outline(&mut doc, vec![arch, segment([4.0, 0.0], [0.0, 0.0])]);
+        apply(&mut doc, "extrude", json!({"sketch":sketch,"depth":10,"flip":false,"taper":degrees}));
+        let ideal = simpson(|z| arch_section(z * tangent(degrees)), 0.0, 10.0, 200);
+        fitted(&doc, ideal, (arch_length + 4.0) * 10.0 * 1.01, &format!("T6 at {degrees} degrees"));
+    }
 }
 
 /// The integral of `f` over a rectangle by 48-point Gauss-Legendre quadrature each way.

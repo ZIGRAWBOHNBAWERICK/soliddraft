@@ -103,9 +103,12 @@ Sharp taper narrows the sides by its angle as they leave the start, with sharp c
 where they meet; a negative angle widens them, and each hole in the profile widens as
 the outside narrows. It starts on the sketch plane, at an offset, or on a parallel plane
 or face, goes a set depth or through all, and with Direction 2 tapers each way from the
-start. Outlines of lines and full circles, with or without holes, take a sharp taper.
-An outline with arcs, an ellipse or a spline, a sharp taper up to the next face or up to
-a face, one from a tilted or curved start, and one on a thin feature are coming soon.
+start. Outlines of lines, arcs and full circles, with or without holes, taper exactly:
+each line wall is a plane and each arc wall a cone of the taper angle, and two walls
+that meet at a sharp corner share the curve where they cross. Outlines with an ellipse
+or a spline taper too, with each wall fitted within 0.01 mm of the true tapered wall.
+A sharp taper up to the next face or up to a face, one from a tilted or curved start,
+and one on a thin feature are coming soon.
 
 Hole stops Up to surface on a curved face or on a planar face at any angle, where each
 hole's sweep first meets it, as Up to face does for an extrusion. Offset from surface on

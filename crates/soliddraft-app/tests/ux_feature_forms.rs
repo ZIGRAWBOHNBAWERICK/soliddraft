@@ -453,7 +453,7 @@ fn a_label_wraps_round_a_rod() {
     use soliddraft_assistant::ToolHost;
     let mut case = Case::new("wrap-rod");
     let mut doc = soliddraft_app::document::Document::new("Wrapped rod", soliddraft_app::startup::kernel());
-    let mut call = |doc: &mut soliddraft_app::document::Document, verb: &str, input: serde_json::Value| {
+    let call = |doc: &mut soliddraft_app::document::Document, verb: &str, input: serde_json::Value| {
         let answer = soliddraft_app::command_tools::CommandTools {
             doc,
             book: &mut soliddraft_app::command_tools::ProposalBook::default(),

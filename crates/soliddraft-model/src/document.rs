@@ -756,6 +756,17 @@ impl Document {
         Ok(r)
     }
 
+    /// A persistent name for a face that every piece a later feature splits it into
+    /// answers to, as a projected imprint's picked faces take. Unlike
+    /// [`face_ref`](Self::face_ref) it accepts a piece of a split face and names the
+    /// whole face.
+    pub fn face_pieces_ref(&self, face: FaceId) -> Result<FaceRef, NamingError> {
+        let t = self.body_with(|t| t.face(face).is_some()).ok_or(NamingError::NotInModel(face.to_string()))?;
+        let mut r = reference::name_pieces(face, &View { topology: &t }, &self.name_map())?;
+        r.label = self.face_label(face).map(|l| l.text).unwrap_or_default();
+        Ok(r)
+    }
+
     /// Every face reference the part stores, with what holds it: a feature's name, an
     /// appearance, or a tracked measurement's name. Edge and vertex references are
     /// listed by their faces.
@@ -820,6 +831,13 @@ impl Document {
     pub fn resolve_face(&self, r: &FaceRef, body: BodyId) -> Result<FaceId, RepairNeeded> {
         let t = self.view_of(body).map_err(|e| kernel_repair(ReferenceSlot::SketchPlane, e))?;
         reference::resolve_face(r, &View { topology: &t }, &self.name_map())
+            .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane))
+    }
+
+    /// Finds every face a reference names in a body, each piece of a split face included.
+    pub fn resolve_face_pieces(&self, r: &FaceRef, body: BodyId) -> Result<Vec<FaceId>, RepairNeeded> {
+        let t = self.view_of(body).map_err(|e| kernel_repair(ReferenceSlot::SketchPlane, e))?;
+        reference::resolve_faces(r, &View { topology: &t }, &self.name_map())
             .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane))
     }
 

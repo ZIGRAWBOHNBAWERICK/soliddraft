@@ -1920,6 +1920,14 @@ fn face_ref_by_name(doc: &Document, name: &str) -> Result<crate::document::FaceR
     doc.any_face_ref(face).ok_or_else(|| format!("`{name}` cannot be referenced"))
 }
 
+/// A face by name, with every piece a later feature splits it into, as a projected
+/// imprint takes its faces.
+fn face_pieces_ref_by_name(doc: &Document, name: &str) -> Result<crate::document::FaceRef, String> {
+    let face = face_by_name(doc, name)
+        .ok_or_else(|| format!("no face named `{name}`; `feature` lists each feature's faces"))?;
+    doc.face_pieces_ref(face).ok_or_else(|| format!("`{name}` cannot be referenced"))
+}
+
 /// A reference plane or a planar face, by name.
 fn plane_ref(doc: &Document, plane: &str) -> Result<PlaneRef, String> {
     Ok(match sketch_plane(doc, plane, 0.0)? {
@@ -2561,7 +2569,7 @@ impl Line {
                         // An edit that leaves the faces out keeps the ones it has.
                         let faces = match faces {
                             Some(names) => {
-                                names.iter().map(|face| face_ref_by_name(doc, face)).collect::<Result<_, _>>()?
+                                names.iter().map(|face| face_pieces_ref_by_name(doc, face)).collect::<Result<_, _>>()?
                             }
                             None => saved_imprint_faces(doc, feature),
                         };

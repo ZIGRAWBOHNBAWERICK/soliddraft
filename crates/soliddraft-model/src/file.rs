@@ -235,7 +235,9 @@ impl Document {
     }
 
     fn recipe(&self) -> Recipe {
-        let format = if uses_surface_tools(&self.features) {
+        let cut_faces_named =
+            self.stored_face_refs().iter().any(|(_, r)| r.generator == crate::reference::Generator::Cut);
+        let format = if uses_surface_tools(&self.features) || cut_faces_named {
             SURFACE_TOOLS_FORMAT
         } else if uses_slots_and_grids(&self.features) {
             SLOTS_AND_GRIDS_FORMAT
@@ -512,7 +514,9 @@ impl Document {
             )));
         }
         if version < SURFACE_TOOLS_VERSION && uses_surface_tools(&recipe.features) {
-            return Err(FileError::Invalid(format!("wraps and fills require {SURFACE_TOOLS_FORMAT} or later")));
+            return Err(FileError::Invalid(format!(
+                "wraps, fills and named split faces require {SURFACE_TOOLS_FORMAT} or later"
+            )));
         }
         materials.snapshots.normalise();
         materials.check().map_err(FileError::Invalid)?;
@@ -567,7 +571,12 @@ fn uses_surface_tools(features: &[Feature]) -> bool {
             crate::FeatureKind::Wrap(_)
                 | crate::FeatureKind::Shape(ShapeEdit::Fill { .. } | ShapeEdit::FillFace { .. })
         )
-    })
+    }) || names_cut_faces(features)
+}
+
+/// Whether anything saved names a face a split left on its plane or sheet.
+fn names_cut_faces(features: &[Feature]) -> bool {
+    crate::reference::face_refs(&features).iter().any(|r| r.generator == crate::reference::Generator::Cut)
 }
 
 fn uses_slots_and_grids(features: &[Feature]) -> bool {

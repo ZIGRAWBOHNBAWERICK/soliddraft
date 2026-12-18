@@ -363,7 +363,7 @@ impl Document {
                 },
                 FeatureKind::Shape(edit) => match current {
                     None => Built::failed(current, "Select a body to edit"),
-                    Some(body) => match edit.clone().try_map_faces(|face| self.resolve_face(&face, body)) {
+                    Some(body) => match self.shape_faces(edit, body) {
                         Err(lost) => {
                             let repairs = lost
                                 .into_iter()
@@ -379,7 +379,14 @@ impl Document {
                             Some(edit) => {
                                 let tag = OpTag::new(format!("{}.{}", f.id, edit.kind().name()));
                                 let result = self.kernel.edit_shape(&tag, body, edit);
-                                self.finish(result, current, |_| Vec::new())
+                                // A split names the faces it leaves on its plane or sheet.
+                                self.finish(result, current, |r| {
+                                    let cut = r.record.face_roles.iter().any(|o| o.role == FaceRole::Cut);
+                                    let origin = Origin { tag: r.record.tag.clone(), role: FaceRole::Cut };
+                                    cut.then_some(NamedFace { origin, generator: Generator::Cut, ordinal: 0 })
+                                        .into_iter()
+                                        .collect()
+                                })
                             }
                         },
                     },
@@ -2937,6 +2944,33 @@ impl Document {
             return Err(repairs);
         }
         Ok(grade.try_map_faces(|i, _| Ok::<_, std::convert::Infallible>(ids[i])).unwrap_or_else(|never| match never {}))
+    }
+
+    /// The faces a body edit picks, found in `body`. A projected imprint divides every
+    /// piece of each face picked for it, as Catallax's face patterns do, so a face an
+    /// earlier imprint divided takes the next one whole. Any other pick names one face.
+    fn shape_faces(
+        &self,
+        edit: &crate::ShapeEdit,
+        body: BodyId,
+    ) -> Result<ShapeEdit<u32, FaceId>, Vec<(usize, RepairNeeded)>> {
+        let ShapeEdit::ImprintPath { path, direction, faces } = edit else {
+            return edit.clone().try_map_faces(|face| self.resolve_face(&face, body));
+        };
+        let mut found = Vec::new();
+        let mut lost = Vec::new();
+        for (index, face) in faces.iter().enumerate() {
+            match self.resolve_face_pieces(face, body) {
+                Ok(pieces) => {
+                    found.extend(pieces.into_iter().filter(|piece| !found.contains(piece)).collect::<Vec<_>>())
+                }
+                Err(repair) => lost.push((index, repair)),
+            }
+        }
+        if !lost.is_empty() {
+            return Err(lost);
+        }
+        Ok(ShapeEdit::ImprintPath { path: path.clone(), direction: *direction, faces: found })
     }
 
     /// A terminal field names one display region and no analytic face.

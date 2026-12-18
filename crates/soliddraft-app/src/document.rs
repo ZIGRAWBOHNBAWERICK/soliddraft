@@ -5975,6 +5975,15 @@ impl Document {
         self.model.face_ref(face).ok()
     }
 
+    /// A reference to a face and every piece a later feature splits it into, as a
+    /// projected imprint takes its faces. A piece of a split face names the whole face.
+    pub fn face_pieces_ref(&self, face: FaceId) -> Option<FaceRef> {
+        if !self.current_exact_display() {
+            return None;
+        }
+        self.model.face_pieces_ref(face).ok()
+    }
+
     /// The sketch plane on a planar face of the displayed part.
     pub fn face_plane(&self, face: FaceId) -> Option<Plane> {
         if !self.current_exact_display() {

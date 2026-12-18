@@ -128,6 +128,9 @@ pub enum Generator {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         last: bool,
     },
+    /// A face a split leaves on its plane or sheet. Every piece of it answers to this
+    /// one name.
+    Cut,
 }
 
 impl fmt::Display for Generator {
@@ -162,6 +165,7 @@ impl fmt::Display for Generator {
             Generator::ThinWall { entity, second: true } => write!(f, "Second thin wall of {entity}"),
             Generator::ThinEnd { entity, last: false } => write!(f, "Thin end at {entity}"),
             Generator::ThinEnd { entity, last: true } => write!(f, "Thin end after {entity}"),
+            Generator::Cut => f.write_str("Cut face"),
         }
     }
 }
@@ -853,6 +857,18 @@ pub(crate) fn name_plane(face: FaceId, view: &View, names: &NameMap) -> Result<F
     match plane_of(back) {
         Some((m, e)) if m == n && (e - d).abs() <= SAME_PLANE => Ok(r),
         _ => Err(NamingError::NotUnique(face.to_string(), format!("the name finds {back}"))),
+    }
+}
+
+/// A persistent name for a face and every piece a later feature splits it into,
+/// checked to find that face among them. A piece of a split face names its whole
+/// origin, where [`name_face`] refuses it.
+pub(crate) fn name_pieces(face: FaceId, view: &View, names: &NameMap) -> Result<FaceRef, NamingError> {
+    let r = origin_name(face, view, names)?;
+    match resolve_faces(&r, view, names) {
+        Ok(found) if found.contains(&face) => Ok(r),
+        Ok(_) => Err(NamingError::NotUnique(face.to_string(), "its name finds other faces".into())),
+        Err(u) => Err(NamingError::NotUnique(face.to_string(), u.message)),
     }
 }
 

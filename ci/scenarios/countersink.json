@@ -287,15 +287,111 @@
           "angle": 90
         }
       },
-      "refusal": "intersect.trace-native-window",
       "checks": [
         {
           "pointer": "/measurement/volume_mm3",
-          "approx": 13615.302223,
+          "approx": 13472.321416,
           "tolerance": 0.005
         }
       ],
-      "same_geometry_as_step": 14
+      "label": "countersink through the boss wall"
+    },
+    {
+      "tool": "feature",
+      "arguments": {
+        "name": "Hole3"
+      },
+      "checks": [
+        {
+          "pointer": "/result/faces/0/name",
+          "equals": "Hole3 \u00b7 Hole 1 countersink"
+        },
+        {
+          "pointer": "/result/faces/0/surface",
+          "equals": "cone"
+        },
+        {
+          "pointer": "/result/faces/1/name",
+          "equals": "Hole3 \u00b7 Hole 1 wall"
+        },
+        {
+          "pointer": "/result/faces/1/surface",
+          "equals": "cylinder"
+        }
+      ]
+    },
+    {
+      "tool": "save",
+      "arguments": {
+        "path": "{bundle}/countersink-wall.dwprt"
+      },
+      "files": [
+        "{bundle}/countersink-wall.dwprt"
+      ]
+    },
+    {
+      "tool": "open",
+      "arguments": {
+        "path": "{bundle}/countersink-wall.dwprt"
+      },
+      "checks": [
+        {
+          "pointer": "/measurement/volume_mm3",
+          "approx": 13472.321416,
+          "tolerance": 0.005
+        }
+      ],
+      "same_geometry_as_step": 16,
+      "checked_step_export": "{bundle}/countersink-wall.dwprt"
+    },
+    {
+      "tool": "feature",
+      "arguments": {
+        "name": "Hole3"
+      },
+      "checks": [
+        {
+          "pointer": "/result/faces/0/name",
+          "equals": "Hole3 \u00b7 Hole 1 countersink"
+        },
+        {
+          "pointer": "/result/faces/0/surface",
+          "equals": "cone"
+        },
+        {
+          "pointer": "/result/faces/1/name",
+          "equals": "Hole3 \u00b7 Hole 1 wall"
+        },
+        {
+          "pointer": "/result/faces/1/surface",
+          "equals": "cylinder"
+        }
+      ]
+    },
+    {
+      "tool": "edit_hole",
+      "arguments": {
+        "feature": "Hole3",
+        "diameter": 0
+      },
+      "label": "refused bore of no width",
+      "refused": "diameter must be greater than 0",
+      "checks": [
+        {
+          "pointer": "/measurement/volume_mm3",
+          "approx": 13472.321416,
+          "tolerance": 0.005
+        },
+        {
+          "pointer": "/revision",
+          "same_as_step": 19
+        },
+        {
+          "pointer": "/summary/features",
+          "same_as_step": 19
+        }
+      ],
+      "same_geometry_as_step": 19
     }
   ]
 }

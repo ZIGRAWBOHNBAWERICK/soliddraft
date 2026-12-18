@@ -1397,21 +1397,17 @@ fn a_sharp_taper_follows_any_outline() {
         },
         Some(tapered(100.0 * std::f64::consts::PI, 20.0 * std::f64::consts::PI, std::f64::consts::PI, 5.0, 10.0)),
     );
-    // An outline with arcs, an ellipse or a spline is not tapered yet, and says so.
-    let mut d = doc();
-    let s = add(
-        &mut d,
-        sketch(top(0.0), |s| {
+    // A D of a line and a half circle: a plane and a cone of the angle meeting at two sharp
+    // corners.
+    check(
+        "a D",
+        &|s| {
             s.add(EntityKind::Line { a: P2::new(-10.0, 0.0), b: P2::new(10.0, 0.0) }, false);
             s.add(
                 EntityKind::Arc { center: P2::new(0.0, 0.0), start: P2::new(10.0, 0.0), end: P2::new(-10.0, 0.0) },
                 false,
             );
-        }),
+        },
+        None,
     );
-    let e = add(
-        &mut d,
-        extrude(s, ExtrudeOp::Boss, blind(10.0), false, ExtrudeOptions { taper: Some(5.0), ..Default::default() }),
-    );
-    assert!(matches!(d.status(e), Some(FeatureStatus::Failed(message)) if message == "Coming soon"));
 }

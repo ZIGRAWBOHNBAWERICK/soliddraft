@@ -106,6 +106,8 @@ pub enum Icon {
     Trim,
     Extend,
     Offset,
+    /// A closed boundary with a patch spanning it, for Fill.
+    Fill,
     /// One part in front of another, for the Assembly workspace.
     Assembly,
     /// A drawing sheet with its title block, for the drawing's Sheet workspace.
@@ -687,6 +689,13 @@ fn paint_drawn(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             g.line(p, &[(7.5, 13.5), (7.5, 9.0), (12.0, 9.0)]);
             g.arrow_head(p, (12.0, 5.5), vec2(1.0, 0.0), 1.8);
             g.arrow_head(p, (12.0, 9.0), vec2(1.0, 0.0), 1.8);
+        }
+        Icon::Fill => {
+            // A closed boundary, and the patch across it.
+            g.closed(p, &[(2.5, 5.0), (8.0, 2.5), (13.5, 5.0), (13.5, 11.0), (8.0, 13.5), (2.5, 11.0)]);
+            for y in [6.0, 8.0, 10.0] {
+                g.line(p, &[(5.0, y), (11.0, y)]);
+            }
         }
         Icon::History => {
             g.circle(p, 8.0, 8.0, 5.8);

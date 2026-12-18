@@ -609,6 +609,7 @@ impl CatallaxKernel {
                             | "import_mesh"
                             | "loft"
                             | "native_profile"
+                            | "native_body"
                             | "feature_pattern"
                     )
                 )
@@ -1132,11 +1133,12 @@ fn gap(what: &str) -> KernelError {
 }
 
 /// Converts retained application definitions, preserving native steps and frames.
-/// Points an imprint or split that reads a stored path at the path step the conversion
-/// inserts before it, `{tag}_path`.
+/// Points an imprint, split or fill that reads a stored path at the path step the
+/// conversion inserts before it, `{tag}_path`.
 fn named_path(native: &mut catallax_recipe::Operation, tag: &str) -> KernelResult<()> {
     if let catallax_recipe::Operation::Imprint { path: Some(path), .. }
-    | catallax_recipe::Operation::Split { path: Some(path), .. } = native
+    | catallax_recipe::Operation::Split { path: Some(path), .. }
+    | catallax_recipe::Operation::Fill { boundary: Some(path), .. } = native
     {
         *path = catallax_recipe::StepId::new(format!("{tag}_path"))
             .map_err(|_| KernelError::InvalidInput("stored path name".into()))?;
@@ -1155,6 +1157,9 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
     // An import has no counterpart there. A unit block stands in for it, built from a
     // stand-in profile that is dropped again once the import step is back.
     let mut imports = Vec::new();
+    // A native step that makes a body from nothing, such as a filled path, stands in as a
+    // unit block too, with its stored path, if any, restored beside it.
+    let mut bodies = Vec::new();
     let mut scan_fits = Vec::new();
     let steps = legacy["steps"].as_array_mut().expect("generated recipe steps");
     for index in (0..steps.len()).rev() {
@@ -1167,6 +1172,17 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
                 index,
                 json!({"id":profile,"op":"profile","plane":"XY","rectangle":{"width":1,"height":1,"center":[0,0]}}),
             );
+            continue;
+        }
+        if steps[index]["op"] == "native_body" {
+            let tag = steps[index]["id"].as_str().expect("generated body id").to_owned();
+            let native: catallax_recipe::Operation = serde_json::from_value(steps[index]["native"].clone())
+                .map_err(|e| KernelError::InvalidInput(format!("stored Catallax step: {e}")))?;
+            let profile = format!("{tag}_body_profile");
+            bodies.push((tag.clone(), profile.clone(), native, steps[index]["sweep"].clone()));
+            steps[index] = json!({"id":tag, "op":"extrude", "profile":profile, "distance":1.0});
+            let rectangle = json!({"center":[0.0, 0.0], "width":1.0, "height":1.0});
+            steps.insert(index, json!({"id":profile, "op":"profile", "plane":"XY", "rectangle":rectangle}));
             continue;
         }
         if !matches!(steps[index]["op"].as_str(), Some("import_step" | "import_iges" | "import_mesh")) {
@@ -1243,6 +1259,11 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
         let id = &converted.steps[&tag];
         let step = converted.recipe.steps.iter_mut().find(|s| &s.id == id).expect("converted import step");
         step.op = native;
+    }
+    for (tag, profile, native, sweep) in bodies {
+        let stand_in = converted.steps.remove(&profile).expect("converted stand-in profile");
+        converted.recipe.steps.retain(|s| s.id != stand_in);
+        natives.push((tag, native, sweep));
     }
     for (tag, recipe) in scan_fits {
         scan::expand(&mut converted, &tag, recipe)?;
@@ -1560,6 +1581,9 @@ fn loft_fillet_refusal(error: &Error) -> Option<&'static str> {
 fn build_error(op: OpKind, error: Error) -> KernelError {
     if matches!(op, OpKind::Bend | OpKind::Twist | OpKind::Split | OpKind::Imprint) {
         return shape::refusal(error.code());
+    }
+    if op == OpKind::Fill && (error.code().starts_with("fill.") || error.code() == "shapes.rational-patch-unproven") {
+        return shape::fill_refusal(error.code());
     }
     if op == OpKind::ExtrudeFrom && error.code() == "boolean.classify-ambiguous" {
         return KernelError::InvalidInput("Coming soon".into());
@@ -2510,6 +2534,10 @@ impl Kernel for CatallaxKernel {
 
     fn edit_shape(&self, tag: &OpTag, body: BodyId, edit: ShapeEdit<BodyId>) -> KernelResult<OpResult> {
         self.observe(edit.kind().name(), || shape::apply(self, tag, body, edit))
+    }
+
+    fn fill(&self, tag: &OpTag, boundary: &soliddraft_kernel_api::Sweep) -> KernelResult<OpResult> {
+        self.observe("fill", || shape::fill(self, tag, boundary))
     }
 
     fn offset(&self, tag: &OpTag, body: BodyId, distance: f64) -> KernelResult<OpResult> {

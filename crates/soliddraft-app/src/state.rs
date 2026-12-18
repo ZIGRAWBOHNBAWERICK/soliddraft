@@ -560,6 +560,17 @@ impl FeatureEditor {
                 EditorParams::Fillet(f) => doc.preview_rounding(&f.blend(), false, before),
                 EditorParams::Chamfer(c) => doc.preview_rounding(&c.blend(), true, before),
                 EditorParams::Shell(s) => doc.preview_shell(s, before),
+                // A face to fill previews once it is picked.
+                EditorParams::Shape(soliddraft_kernel_api::ShapeEdit::FillFace { face: None }) => {
+                    Ok(Preview::default())
+                }
+                // A filled path is a body of its own: the part stays and the sheet shows beside it.
+                EditorParams::Shape(edit @ soliddraft_kernel_api::ShapeEdit::Fill { .. }) => {
+                    built(FeatureKind::Shape(edit.clone())).map(|mut preview| {
+                        preview.tool = preview.result.take();
+                        preview
+                    })
+                }
                 EditorParams::Shape(edit) => built(FeatureKind::Shape(edit.clone())),
                 EditorParams::Offset(s) => doc.preview_offset(s, before),
                 EditorParams::Thicken(s) => doc.preview_thicken(s, before),

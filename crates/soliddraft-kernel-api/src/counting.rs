@@ -386,6 +386,11 @@ impl Kernel for Counting {
         self.inner.edit_shape(tag, body, edit)
     }
 
+    fn fill(&self, tag: &OpTag, boundary: &crate::Sweep) -> KernelResult<OpResult> {
+        self.op(tag);
+        self.inner.fill(tag, boundary)
+    }
+
     fn offset(&self, tag: &OpTag, body: BodyId, distance: f64) -> KernelResult<OpResult> {
         self.op(tag);
         self.inner.offset(tag, body, distance)

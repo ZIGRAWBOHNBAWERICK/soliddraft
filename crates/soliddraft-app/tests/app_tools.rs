@@ -971,6 +971,11 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     s.call("import_step", json!({"path":source,"preview_token":preview["token"],"decline":[]}));
     s.call("extend_surface", json!({"along_v":false,"target":1.25}));
 
+    s.call("new_part", json!({}));
+    let square = json!({"start":[0,0,0],"segments":[
+        {"kind":"line","to":[10,0,0]},{"kind":"line","to":[10,10,3]},{"kind":"line","to":[0,10,0]},{"kind":"line","to":[0,0,0]}]});
+    assert!(!s.call("fill", json!({"path":square})).is_null());
+
     let tools: BTreeSet<String> = tool_specs(Surface::Mcp).into_iter().map(|t| t.name).collect();
     let missed: Vec<_> = tools.difference(&s.ran).collect();
     assert!(missed.is_empty(), "this test calls no {missed:?}; add each to it");

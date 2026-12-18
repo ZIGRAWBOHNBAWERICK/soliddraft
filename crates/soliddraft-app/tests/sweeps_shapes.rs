@@ -1312,3 +1312,168 @@ fn split_and_imprint_switch_to_a_path_in_the_property_panel() {
         EditorParams::Shape(ShapeEdit::ImprintPath { direction: None, .. })
     ));
 }
+
+/// A closed path of lines through `corners` and back to the first, as the `fill` verb takes it.
+fn closed_lines(corners: &[[f64; 3]]) -> Value {
+    let segments: Vec<Value> =
+        corners[1..].iter().chain(&corners[..1]).map(|to| json!({"kind":"line","to":to})).collect();
+    json!({"start":corners[0],"segments":segments})
+}
+
+/// The area of the bilinear patch through four corners, by a 400 by 400 midpoint rule on
+/// the cross product of its partial derivatives.
+fn bilinear_area([a, b, c, d]: [[f64; 3]; 4]) -> f64 {
+    let n = 400;
+    let mut sum = 0.0;
+    for i in 0..n {
+        for j in 0..n {
+            let (u, v) = ((i as f64 + 0.5) / n as f64, (j as f64 + 0.5) / n as f64);
+            let du: [f64; 3] = std::array::from_fn(|k| (1.0 - v) * (b[k] - a[k]) + v * (c[k] - d[k]));
+            let dv: [f64; 3] = std::array::from_fn(|k| (1.0 - u) * (d[k] - a[k]) + u * (c[k] - b[k]));
+            let cross = [du[1] * dv[2] - du[2] * dv[1], du[2] * dv[0] - du[0] * dv[2], du[0] * dv[1] - du[1] * dv[0]];
+            sum += cross.iter().map(|x| x * x).sum::<f64>().sqrt();
+        }
+    }
+    sum / (n * n) as f64
+}
+
+fn area(doc: &Document) -> f64 {
+    doc.kernel().topology(doc.display_body().unwrap()).unwrap().faces.iter().map(|face| face.area).sum()
+}
+
+/// ROADMAP 6.10, Catallax's agreed fills F1 to F3 through the Fill command: each closed path
+/// fills with a sheet of exact patches in a body of its own, and the agreed edits rebuild it.
+#[test]
+fn the_agreed_paths_fill_with_sheets_and_edit() {
+    // F1: a twisted quad of four lines fills with one bilinear patch; the edit raises a corner.
+    let quad = |z: f64| [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, z], [0.0, 10.0, 0.0]];
+    let mut doc = blank();
+    apply(&mut doc, "fill", json!({"path":closed_lines(&quad(5.0))}));
+    assert_eq!(checked(&doc, BodyKind::Sheet), BodyAccuracy::Exact);
+    assert_eq!(face_count(&doc), 1);
+    for z in [5.0, 8.0] {
+        if z != 5.0 {
+            apply(&mut doc, "fill", json!({"feature":"Fill1","path":closed_lines(&quad(z))}));
+        }
+        let expected = bilinear_area(quad(z));
+        assert!((area(&doc) - expected).abs() < 1e-4 * expected, "F1 at {z}: {} != {expected}", area(&doc));
+    }
+    let reopened = saved_and_reopened(&mut doc, "filled-quad");
+    assert!((area(&reopened) - area(&doc)).abs() < 1e-9);
+
+    // F2: three quarter circles of radius 10 that bound a sphere's octant fill with three
+    // patches.
+    let mut doc = blank();
+    let quarter = |axis: [f64; 3]| json!({"kind":"arc","centre":[0,0,0],"axis":axis,"turn":"quarter"});
+    let octant = [quarter([0.0, 0.0, 1.0]), quarter([1.0, 0.0, 0.0]), quarter([0.0, 1.0, 0.0])];
+    apply(&mut doc, "fill", json!({"path":{"start":[10,0,0],"segments":octant}}));
+    checked(&doc, BodyKind::Sheet);
+    assert_eq!(face_count(&doc), 3);
+
+    // F3: a non-planar pentagon of lines fills with five patches, one from each side; the
+    // edit adds a sixth side.
+    let mut doc = blank();
+    let mut corners = vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [13.0, 9.0, 4.0], [5.0, 15.0, 0.0], [-3.0, 9.0, 4.0]];
+    apply(&mut doc, "fill", json!({"path":closed_lines(&corners)}));
+    assert_eq!(face_count(&doc), 5);
+    corners.rotate_left(1);
+    corners.insert(0, [4.0, -4.0, 2.0]);
+    apply(&mut doc, "fill", json!({"feature":"Fill1","path":closed_lines(&corners)}));
+    assert_eq!(face_count(&doc), 6);
+    checked(&doc, BodyKind::Sheet);
+
+    // A path that stays open, or turns half a circle in one arc, is refused by name.
+    let open = json!({"start":[0,0,0],"segments":[
+        {"kind":"line","to":[10,0,0]},{"kind":"line","to":[10,10,0]},{"kind":"line","to":[0,10,0]}]});
+    refused(&mut doc, "fill", json!({"path":open}), "end where it starts");
+    let half = json!({"start":[10,0,0],"segments":[
+        {"kind":"arc","centre":[0,0,0],"axis":[0,0,1],"turn":"half"},{"kind":"line","to":[0,-5,0]},
+        {"kind":"line","to":[10,0,0]}]});
+    refused(&mut doc, "fill", json!({"path":half}), "quarter turn");
+}
+
+/// F4: a box 10 by 20 by 30 with its top face left out and filled again keeps its six faces
+/// and its volume, exactly.
+#[test]
+fn a_box_top_fills_again_and_keeps_its_volume() {
+    let mut doc = blank();
+    rectangle(&mut doc, 10.0, 20.0, [5.0, 10.0, 0.0]);
+    extrude(&mut doc, 30.0);
+    let top = face_label(&doc, "Boss-Extrude1", "End cap");
+    apply(&mut doc, "fill", json!({"face":top}));
+    assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
+    assert_eq!(face_count(&doc), 6);
+    assert!((volume(&doc) - 6000.0).abs() < 1e-9, "{}", volume(&doc));
+    refused(
+        &mut doc,
+        "fill",
+        json!({"feature":"Fill1","path":closed_lines(&[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])}),
+        "keeps its kind",
+    );
+}
+
+/// A new Fill switches between a path and a face; a made one keeps its kind.
+#[test]
+fn fill_switches_between_a_path_and_a_face_in_the_property_panel() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soliddraft_app::state::{AppState, EditorParams, FeatureEditor};
+
+    let mut doc = blank();
+    rectangle(&mut doc, 20.0, 20.0, [0.0; 3]);
+    extrude(&mut doc, 10.0);
+    apply(
+        &mut doc,
+        "fill",
+        json!({"path":closed_lines(&[[0.0; 3], [10.0, 0.0, 0.0], [10.0, 10.0, 2.0], [0.0, 10.0, 0.0]])}),
+    );
+    let made = doc.features.iter().find(|f| f.name == "Fill1").unwrap().id;
+    let mut state = AppState::new(doc);
+    let edit = ShapeEdit::Fill { path: closed_path() };
+    state.editor = Some(FeatureEditor::new(None, EditorParams::Shape(edit), None));
+    let mut install_fonts = true;
+    let mut panel = Harness::builder().with_size(egui::vec2(450.0, 900.0)).build_ui_state(
+        move |ui, state| {
+            if install_fonts {
+                install_fonts = false;
+                soliddraft_app::theme::install(ui.ctx(), soliddraft_app::theme::Mode::Light);
+            } else {
+                soliddraft_app::feature_panel::show(ui, state);
+            }
+        },
+        state,
+    );
+    panel.run_steps(3);
+    panel.get_by_label("Fill a face").click();
+    panel.run_steps(3);
+    assert!(matches!(
+        panel.state().editor.as_ref().unwrap().params,
+        EditorParams::Shape(ShapeEdit::FillFace { face: None })
+    ));
+    panel.get_by_label("Fill a path").click();
+    panel.run_steps(3);
+    assert!(matches!(panel.state().editor.as_ref().unwrap().params, EditorParams::Shape(ShapeEdit::Fill { .. })));
+
+    // Editing a fill in the tree offers no switch.
+    panel.state_mut().editor =
+        Some(FeatureEditor::new(Some(made), EditorParams::Shape(ShapeEdit::Fill { path: closed_path() }), None));
+    panel.run_steps(3);
+    assert!(panel.query_by_label("Fill a face").is_none());
+}
+
+/// A closed square path in model coordinates.
+fn closed_path() -> soliddraft_kernel_api::Sweep {
+    let corners = [[10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 0.0]];
+    soliddraft_kernel_api::Sweep {
+        start: [0.0; 3],
+        segments: corners
+            .iter()
+            .enumerate()
+            .map(|(i, to)| soliddraft_kernel_api::PathSegment::Line {
+                id: format!("side{i}"),
+                to: *to,
+                corner_axis: None,
+            })
+            .collect(),
+        orientation: soliddraft_kernel_api::SweepOrientation::Fixed,
+    }
+}

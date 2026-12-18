@@ -20,7 +20,7 @@ use crate::rebuild::BuildCache;
 use crate::reference::{self, Generator, NamedFace, ReferenceSlot, RepairNeeded, RepairReason, View};
 use soliddraft_sketch::{EntityId, Region};
 
-use crate::document::{AT_LIMIT_FACE, BuiltSketch, Document, FeatureStatus};
+use crate::document::{AT_LIMIT_FACE, AT_START_FACE, BuiltSketch, Document, FeatureStatus};
 
 /// How far one direction of an extrusion goes.
 #[derive(Clone, Debug)]
@@ -129,11 +129,15 @@ impl Built {
 }
 
 /// Marks a failed join or cut of a sweep that stopped on a chosen face with
-/// [`AT_LIMIT_FACE`]: the sweep built, and only combining it with the body failed.
-fn along_limit(error: KernelError, reach: &Extent) -> KernelError {
+/// [`AT_LIMIT_FACE`], or started on a curved face with [`AT_START_FACE`]: the sweep built,
+/// and only combining it with the body failed.
+fn along_face(error: KernelError, reach: &Extent, curved_start: bool) -> KernelError {
     match (error, reach) {
         (KernelError::Failed { op, code, message }, Extent::Limit(ExtrudeLimit::UpToFace { .. }, _)) => {
             KernelError::Failed { op, code, message: format!("{message}{AT_LIMIT_FACE}") }
+        }
+        (KernelError::Failed { op, code, message }, _) if curved_start => {
+            KernelError::Failed { op, code, message: format!("{message}{AT_START_FACE}") }
         }
         (error, _) => error,
     }
@@ -1151,8 +1155,9 @@ impl Document {
                         let (tool, named) =
                             self.tilted_sweep(&tag, region, names, sk.plane, start, along, reach, *caps)?;
                         faces.extend(named.into_iter().map(|(origin, generator)| (origin, generator, i)));
-                        let next =
-                            self.join_tool(e.operation, body, tool, &tag).map_err(|error| along_limit(error, reach))?;
+                        let next = self
+                            .join_tool(e.operation, body, tool, &tag)
+                            .map_err(|error| along_face(error, reach, curved.is_some()))?;
                         if let Some(old) = mine.replace(next) {
                             let _ = k.release(old);
                         }
@@ -1239,7 +1244,7 @@ impl Document {
                             };
                             let joined = k.boolean(&tag(step), kind, b, tool.body);
                             let _ = k.release(tool.body);
-                            joined.map_err(|error| along_limit(error, reach))?.body
+                            joined.map_err(|error| along_face(error, reach, curved.is_some()))?.body
                         }
                     };
                     if let Some(old) = mine.replace(next) {

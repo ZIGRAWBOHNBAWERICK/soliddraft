@@ -1,7 +1,7 @@
 //! Exact loft recipes and plain messages for Catallax's typed refusals.
 
 use catallax_numbers::Rational;
-use catallax_recipe::{Number, Operation};
+use catallax_recipe::{ElementId, LoftSection, Number, Operation};
 use catallax_shapes::{Curve, PointDef, Surface};
 use catallax_topology::{Loop, Sense};
 use serde_json::{Value, json};
@@ -40,11 +40,14 @@ pub(super) fn refusal(code: &str) -> KernelError {
 /// Catallax's section matching proposal keeps the first section's starts and starts each
 /// later loop where its points best match the first section's, so a profile drawn or read
 /// from a face starting at another corner lofts straight instead of twisting.
+///
+/// Guides decide instead where they meet the profiles at corners: see [`follow_guides`].
 pub(super) fn operation(
     profiles: &[String],
     shape: LoftShape,
     recipe: &catallax_recipe::Recipe,
     rails: Vec<catallax_recipe::StepId>,
+    guides: &[Sweep],
 ) -> KernelResult<Operation> {
     let ids = profiles
         .iter()
@@ -53,11 +56,131 @@ pub(super) fn operation(
         .map_err(|_| refusal("loft.incompatible-sections"))?;
     let proposal = catallax_features::loft_proposal::propose(recipe, &ids, &mut catallax_numbers::Decider::default())
         .map_err(|_| refusal("loft.incompatible-sections"))?;
-    let mut op = json!({"op":"loft","sections":proposal.sections,"shape":shape});
+    let mut sections = proposal.sections;
+    follow_guides(&mut sections, recipe, guides);
+    let mut op = json!({"op":"loft","sections":sections,"shape":shape});
     if !rails.is_empty() {
         op["rails"] = json!(rails);
     }
     serde_json::from_value(op).map_err(|_| refusal("loft.incompatible-sections"))
+}
+
+/// How far, in millimetres, a profile's corner may lie from a guide and still be the
+/// corner it passes through. Corners of one profile lie much further apart.
+const ON_GUIDE_MM: f64 = 1e-3;
+
+/// Points sampled along each piece of a guide, to find the corners it passes.
+const GUIDE_SAMPLES: usize = 256;
+
+type P = [f64; 3];
+
+/// One loop of a profile: its segments' ids, and the corner each segment starts at.
+struct Corners {
+    ids: Vec<String>,
+    at: Vec<P>,
+}
+
+/// A recipe number, written as a decimal or a fraction, as a float.
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::String(text) => match text.split_once('/') {
+            Some((p, q)) => Some(p.trim().parse::<f64>().ok()? / q.trim().parse::<f64>().ok()?),
+            None => text.trim().parse().ok(),
+        },
+        other => other.as_f64(),
+    }
+}
+
+/// The corners of each loop of a profile sketch, in model millimetres. A loop with a
+/// closed curve, such as a full circle, has none.
+fn profile_corners(recipe: &catallax_recipe::Recipe, profile: &catallax_recipe::StepId) -> Option<Vec<Corners>> {
+    let step = recipe.step(profile)?;
+    let sketch = serde_json::to_value(&step.op).ok()?;
+    let rotation: Vec<f64> = sketch["plane"]["rotation"].as_array()?.iter().map(number).collect::<Option<_>>()?;
+    let origin: Vec<f64> = sketch["plane"]["translation"].as_array()?.iter().map(number).collect::<Option<_>>()?;
+    let [w, x, y, z] = rotation[..] else { return None };
+    let [ox, oy, oz] = origin[..] else { return None };
+    let n = (w * w + x * x + y * y + z * z).sqrt();
+    let (w, x, y, z) = (w / n, x / n, y / n, z / n);
+    // The plane's local x and y axes in the model.
+    let u = [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + w * z), 2.0 * (x * z - w * y)];
+    let v = [2.0 * (x * y - w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + w * x)];
+    let place = |p: &Value| -> Option<P> {
+        let (a, b) = (number(&p[0])?, number(&p[1])?);
+        Some([ox + a * u[0] + b * v[0], oy + a * u[1] + b * v[1], oz + a * u[2] + b * v[2]])
+    };
+    let mut loops = Vec::new();
+    for segments in sketch["loops"].as_array()? {
+        let segments = segments.as_array()?;
+        let ends: Option<Vec<P>> = segments.iter().map(|s| place(&s["to"])).collect();
+        let ids: Option<Vec<String>> = segments.iter().map(|s| s["id"].as_str().map(str::to_owned)).collect();
+        let (Some(ends), Some(ids)) = (ends, ids) else {
+            loops.push(Corners { ids: Vec::new(), at: Vec::new() });
+            continue;
+        };
+        // Each segment starts where the one before it ends.
+        let at = (0..ends.len()).map(|i| ends[(i + ends.len() - 1) % ends.len()]).collect();
+        loops.push(Corners { ids, at });
+    }
+    Some(loops)
+}
+
+/// How far `point` lies from the polyline through `line`.
+fn distance_to(point: P, line: &[P]) -> f64 {
+    let sub = |a: P, b: P| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: P, b: P| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    line.windows(2)
+        .map(|pair| {
+            let (a, b) = (pair[0], pair[1]);
+            let (ab, ap) = (sub(b, a), sub(point, a));
+            let t = if dot(ab, ab) > 0.0 { (dot(ap, ab) / dot(ab, ab)).clamp(0.0, 1.0) } else { 0.0 };
+            let d = sub(ap, [ab[0] * t, ab[1] * t, ab[2] * t]);
+            dot(d, d).sqrt()
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Starts each later loop where the guides say. A guide that starts at a corner of the
+/// first profile passes through the corresponding corner of every later one, so a later
+/// loop that the guide meets at a corner starts as many corners before it as the first
+/// loop's start is before the guide's start. Two guides through opposite corners of
+/// squares a quarter turn apart so turn the loft with them. Where no guide meets
+/// corners of both loops, the proposal's start stays; guides that disagree are left to
+/// Catallax, which refuses them.
+fn follow_guides(sections: &mut [LoftSection], recipe: &catallax_recipe::Recipe, guides: &[Sweep]) {
+    let corners: Vec<Option<Vec<Corners>>> = sections.iter().map(|s| profile_corners(recipe, &s.profile)).collect();
+    let Some(first) = &corners[0] else { return };
+    let loop_of = |loops: &[Corners], start: &ElementId| {
+        loops.iter().enumerate().find_map(|(i, l)| Some((i, l.ids.iter().position(|id| id == start.as_str())?)))
+    };
+    let mut decided = vec![vec![false; sections[0].start.len()]; sections.len()];
+    for guide in guides {
+        let line = guide.points(GUIDE_SAMPLES);
+        for place in 0..sections[0].start.len() {
+            let Some((l0, s0)) = loop_of(first, &sections[0].start[place]) else { continue };
+            let lp = &first[l0];
+            let Some(k0) = lp.at.iter().position(|p| distance_to(*p, &[guide.start, guide.start]) <= ON_GUIDE_MM)
+            else {
+                continue;
+            };
+            let n = lp.at.len();
+            let behind = (k0 + n - s0) % n;
+            for (i, section) in sections.iter_mut().enumerate().skip(1) {
+                let Some(loops) = &corners[i] else { continue };
+                let Some(start) = section.start.get(place) else { continue };
+                let Some((m, _)) = loop_of(loops, start) else { continue };
+                let target = &loops[m];
+                let on: Vec<usize> =
+                    (0..target.at.len()).filter(|c| distance_to(target.at[*c], &line) <= ON_GUIDE_MM).collect();
+                if decided[i][place] || target.at.len() != n || on.len() != 1 {
+                    continue;
+                }
+                let Ok(id) = ElementId::new(target.ids[(on[0] + n - behind) % n].clone()) else { continue };
+                section.start[place] = id;
+                decided[i][place] = true;
+            }
+        }
+    }
 }
 
 /// Retains rational boundaries of lines, arcs and full circles without using a display mesh.

@@ -93,7 +93,7 @@ const GRADED_WALL_VERSION: u32 = 8;
 /// the stages, rows, left-out copies or fit and build a different part, so it must refuse.
 pub const SLOTS_AND_GRIDS_FORMAT: &str = "soliddraft-part/9";
 const SLOTS_AND_GRIDS_VERSION: u32 = 9;
-/// Parts with a wrap require this version. An older reader does not know the feature.
+/// Parts with a wrap or a fill require this version. An older reader does not know either.
 pub const SURFACE_TOOLS_FORMAT: &str = "soliddraft-part/10";
 const SURFACE_TOOLS_VERSION: u32 = 10;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
@@ -512,7 +512,7 @@ impl Document {
             )));
         }
         if version < SURFACE_TOOLS_VERSION && uses_surface_tools(&recipe.features) {
-            return Err(FileError::Invalid(format!("wraps require {SURFACE_TOOLS_FORMAT} or later")));
+            return Err(FileError::Invalid(format!("wraps and fills require {SURFACE_TOOLS_FORMAT} or later")));
         }
         materials.snapshots.normalise();
         materials.check().map_err(FileError::Invalid)?;
@@ -560,7 +560,14 @@ impl Document {
 }
 
 fn uses_surface_tools(features: &[Feature]) -> bool {
-    features.iter().any(|f| matches!(&f.kind, crate::FeatureKind::Wrap(_)))
+    use soliddraft_kernel_api::ShapeEdit;
+    features.iter().any(|f| {
+        matches!(
+            &f.kind,
+            crate::FeatureKind::Wrap(_)
+                | crate::FeatureKind::Shape(ShapeEdit::Fill { .. } | ShapeEdit::FillFace { .. })
+        )
+    })
 }
 
 fn uses_slots_and_grids(features: &[Feature]) -> bool {

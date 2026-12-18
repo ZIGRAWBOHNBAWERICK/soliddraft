@@ -456,7 +456,7 @@ click it in the viewport: Fill leaves it out and spans its four edges again, so 
 stays closed. A new Fill switches between the two; a Fill in the tree keeps its kind.
 
 Scripts and MCP use `fill` with a `path`, as for Split, or a `face`, a persistent face
-label. Give `feature` to edit a saved Fill.
+label. Give `feature` to edit a saved Fill. Parts with a fill save as `soliddraft-part/10`.
 
 ## Commands, undo and redo
 
@@ -620,7 +620,7 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/7` | Hole Wizard features. |
 | `soliddraft-part/8` | Graded Shell and Thicken thicknesses. Constant thicknesses still use a number. |
 | `soliddraft-part/9` | Slots, stepped holes, linear patterns with a second direction or left-out copies, fillet setback fits and faces replaced onto a plane. |
-| `soliddraft-part/10` | Wraps. |
+| `soliddraft-part/10` | Wraps and fills. |
 
 From format 5 onward, a file whose payload requires a newer version is refused.
 Graded walls in files tagged /1 through /4 still open and resave as format 8, including

@@ -204,40 +204,50 @@ fn knots(count: usize, degree: usize) -> Vec<f64> {
         .collect()
 }
 
-fn de_boor(points: &[P2], knots: &[f64], degree: usize, t: f64) -> P2 {
-    let span = (degree..points.len()).find(|&i| t < knots[i + 1]).unwrap_or(points.len() - 1);
+/// The point a fraction `alpha` of the way from `a` to `b`, exactly `a` or `b` at the
+/// ends of the range.
+fn mix(a: P2, b: P2, alpha: f64) -> P2 {
+    if alpha == 0.0 {
+        a
+    } else if alpha == 1.0 {
+        b
+    } else {
+        a.lerp(b, alpha)
+    }
+}
+
+/// The blossom of a clamped B-spline at `params`, one per degree, on the knot span
+/// `span`: de Boor's algorithm with each level at its own parameter.
+fn blossom(points: &[P2], knots: &[f64], degree: usize, span: usize, params: &[f64]) -> P2 {
     let mut row = points[span - degree..=span].to_vec();
-    for step in 1..=degree {
+    for (step, t) in (1..=degree).zip(params) {
         for j in (step..=degree).rev() {
             let i = span - degree + j;
             let alpha = (t - knots[i]) / (knots[i + degree + 1 - step] - knots[i]);
-            row[j] = row[j - 1].lerp(row[j], alpha);
+            row[j] = mix(row[j - 1], row[j], alpha);
         }
     }
     row[degree]
 }
 
+/// The Bézier spans of a control-point spline. Each control is the blossom at the span's
+/// ends, so a spline of one span keeps its own control points exactly, and the end
+/// controls of a longer one are its own first and last two.
 fn control_spans(points: &[P2]) -> Vec<BezierSpan> {
     let degree = 3.min(points.len() - 1);
     if degree == 1 {
         return vec![BezierSpan { controls: points.to_vec() }];
     }
     let knots = knots(points.len(), degree);
-    let derivatives: Vec<_> = points
-        .windows(2)
-        .enumerate()
-        .map(|(i, p)| (p[1] - p[0]).scale(degree as f64 / (knots[i + degree + 1] - knots[i + 1])))
-        .collect();
-    let tangent = |t| de_boor(&derivatives, &knots[1..knots.len() - 1], degree - 1, t);
     (0..points.len() - degree)
         .map(|i| {
-            let a = de_boor(points, &knots, degree, i as f64);
-            let b = de_boor(points, &knots, degree, (i + 1) as f64);
-            let mut controls = vec![a, a + tangent(i as f64).scale(1.0 / degree as f64)];
-            if degree == 3 {
-                controls.push(b - tangent((i + 1) as f64).scale(1.0 / 3.0));
-            }
-            controls.push(b);
+            let (start, end) = (i as f64, (i + 1) as f64);
+            let controls = (0..=degree)
+                .map(|j| {
+                    let params: Vec<f64> = (0..degree).map(|k| if k < degree - j { start } else { end }).collect();
+                    blossom(points, &knots, degree, i + degree, &params)
+                })
+                .collect();
             BezierSpan { controls }
         })
         .collect()
@@ -393,6 +403,20 @@ mod tests {
             close(pair[0].second_derivative(1.0), pair[1].second_derivative(0.0));
         }
     }
+    #[test]
+    fn control_spans_keep_exact_controls_where_the_spline_has_them() {
+        // Typed decimals that rounding through the curve's derivatives would move.
+        let one = [P2::new(19.5, 10.0), P2::new(19.5, 25.95), P2::new(10.725, 39.0), P2::new(0.0, 39.0)];
+        assert_eq!(spans(SplineMode::Control, &one).unwrap()[0].controls, one);
+        let three = [P2::new(19.5, 10.0), P2::new(25.95, 10.725), P2::new(4.675, 3.025)];
+        assert_eq!(spans(SplineMode::Control, &three).unwrap()[0].controls, three);
+        let long: Vec<P2> = points();
+        let spans = spans(SplineMode::Control, &long).unwrap();
+        assert_eq!(spans[0].controls[..2], long[..2]);
+        let last = &spans.last().unwrap().controls;
+        assert_eq!(last[last.len() - 2..], long[long.len() - 2..]);
+    }
+
     #[test]
     fn control_spans_agree_with_independent_cox_de_boor_basis() {
         fn basis(i: usize, degree: usize, t: f64, k: &[f64]) -> f64 {

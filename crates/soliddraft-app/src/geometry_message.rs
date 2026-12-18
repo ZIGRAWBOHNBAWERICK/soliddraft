@@ -178,6 +178,11 @@ fn plain_message(message: &str) -> &str {
     } else if message.trim_end().ends_with("is coming soon.") {
         // Unfinished work says only Coming soon, not which part of it is unfinished.
         "Coming soon"
+    } else if message.contains(soliddraft_model::AT_LIMIT_FACE) || message.contains("intersect.bezier-plane-oblique") {
+        // The sweep reached the face; only joining it to the body there, or cutting it away,
+        // failed.
+        "Joining or cutting along this face is not supported yet. For a boss, turn Merge result off so the new \
+         solid is a body of its own. For a cut, pick another face."
     } else if message.contains("direct_face failed") {
         direct_face(message)
     } else if message.contains("fillet.unsupported-end") {
@@ -242,9 +247,6 @@ fn plain_message(message: &str) -> &str {
         "This operation reached its calculation limit. Try a simpler shape or suppress a feature."
     } else if message.contains("mass_properties") {
         "These properties could not be calculated. Try again or choose another feature."
-    } else if message.contains("intersect.bezier-plane-oblique") {
-        "Joining or cutting along this spline face is not supported yet. For a boss, turn Merge result off so the \
-         new solid is a body of its own. For a cut, pick another face."
     } else if message.contains("features.limit-missed") {
         "The sketch reaches past the start or limit face along the extrusion. Keep the sketch inside the face, or \
          pick a larger face."
@@ -338,6 +340,16 @@ mod tests {
             ("kernel: features.unsupported-limit-surface: curved wall", "Coming soon"),
             ("union failed: intersect.bezier-plane-oblique: step op_61", "For a boss, turn Merge result off"),
             ("cut failed: intersect.bezier-plane-oblique: step op_61", "For a cut, pick another face"),
+            (
+                "union failed in the kernel (status 0): intersect.unsupported-pair: Bezier extrusion spline with \
+                 cylinder; along the limit face",
+                "For a boss, turn Merge result off",
+            ),
+            (
+                "union failed in the kernel (status 0): numbers.operation-budget: rational atlas with rational \
+                 atlas; along the limit face",
+                "For a boss, turn Merge result off",
+            ),
         ] {
             let plain = for_user(code);
             assert!(plain.contains(says), "{code} reads {plain}");

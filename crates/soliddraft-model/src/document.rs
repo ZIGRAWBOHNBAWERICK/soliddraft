@@ -78,6 +78,10 @@ pub const RUNS_INTO: &str = "; runs into ";
 /// Side of arc 3 and Cut-Extrude1 · Side of line 2".
 pub const FITS_BETWEEN: &str = "; does not fit between ";
 
+/// What a refused extrusion's message adds when its sweep stopped on the chosen face and
+/// only joining it to the body, or cutting it away, failed along that face.
+pub const AT_LIMIT_FACE: &str = "; along the limit face";
+
 /// How a face is named for people.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FaceLabel {

@@ -2,10 +2,11 @@
 
 use serde_json::{Value, json};
 use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
-use soliddraft_app::document::{Document, FeatureStatus};
+use soliddraft_app::document::{Command, Document, EndKind, ExtrudeParams, FeatureStatus};
+use soliddraft_app::geometry_message::for_user;
 use soliddraft_app::import::{Preview, Review, commit};
 use soliddraft_assistant::{Caller, ToolHost, ToolOutput};
-use soliddraft_kernel_api::{BodyAccuracy, BodyKind, ShapeEdit, SurfaceKind};
+use soliddraft_kernel_api::{BodyAccuracy, BodyKind, FaceId, ShapeEdit, SurfaceKind};
 
 fn blank() -> Document {
     Document::new("Shapes", soliddraft_app::startup::kernel())
@@ -428,6 +429,119 @@ fn extrusions_stop_on_curved_faces_and_tapers_run_through_all() {
     let frustum = 20.0 / 3.0 * (2500.0 + 100.0 + 500.0);
     assert!((block - volume(&doc) - frustum).abs() < 1e-6 * block, "{} removed", block - volume(&doc));
     assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
+}
+
+/// The first face of the built body, other than a plane, whose box `pick` accepts.
+fn curved_face(doc: &Document, pick: impl Fn(&soliddraft_kernel_api::Aabb) -> bool) -> FaceId {
+    doc.kernel()
+        .topology(doc.display_body().unwrap())
+        .unwrap()
+        .faces
+        .into_iter()
+        .find(|face| face.surface != SurfaceKind::Plane && pick(&face.bbox))
+        .expect("the stop face")
+        .id
+}
+
+/// Extrudes the last sketch up to `face`, against the sketch normal when `flip`, through the
+/// extrude form's OK. With Merge result on, joining the new solid to the body along the face
+/// is refused in plain words and the part stays as it was. With it off, the new solid is a
+/// body of its own. Returns that body's volume.
+fn post_up_to(doc: &mut Document, face: FaceId, flip: bool) -> f64 {
+    let sketch = doc.features.last().unwrap().id;
+    let end = EndKind::UpToFace(Some(doc.any_face_ref(face).expect("the face is named")));
+    let params =
+        |merge| ExtrudeParams { sketch: Some(sketch), depth: 1.0, flip, end: end.clone(), merge, ..Default::default() };
+    let before = doc.model().geometry_hash();
+    let error = doc.apply_form(Command::AddExtrude { params: params(true), via_assistant: false }).expect_err("joined");
+    assert!(for_user(&error).contains("turn Merge result off"), "{error}");
+    assert_eq!(doc.model().geometry_hash(), before, "the refused join changed the part");
+    let id = doc.apply_form(Command::AddExtrude { params: params(false), via_assistant: false }).unwrap().unwrap();
+    assert_eq!(doc.feature(id).unwrap().status, FeatureStatus::Ok);
+    let bodies = doc.model().live_bodies();
+    assert_eq!(bodies.len(), 2, "the post is a body of its own");
+    let check = doc.kernel().validate(bodies[1].1).unwrap();
+    assert!(check.valid && check.kind == BodyKind::Solid, "{:?}", check.issues);
+    doc.kernel().mass_properties(bodies[1].1).unwrap().volume
+}
+
+/// ROADMAP 6.9, the first agreed spline up-to example (P17): a round post runs down to the
+/// roof of a Bézier extrusion. The quadratic from (0, 0) over (2, 4) to (4, 0) in the Front
+/// plane, extruded 4, has the roof z = 2 - (x - 2)² / 2, and a unit circle about x = 2 from
+/// z = 3 holds 9π/8 mm³ above it.
+#[test]
+fn an_extrusion_stops_on_a_bezier_extrusion_roof() {
+    let point = |u: f64, v: f64| json!({"u":u,"v":v});
+    let add = |kind: Value| json!({"tool":"add","kind":kind,"construction":false});
+    let mut doc = blank();
+    apply(
+        &mut doc,
+        "sketch_geometry",
+        json!({"plane":"front","operations":[
+            add(json!({"type":"spline","mode":"control","points":[point(0.0, 0.0),point(2.0, 4.0),point(4.0, 0.0)]})),
+            add(json!({"type":"line","a":point(4.0, 0.0),"b":point(0.0, 0.0)})),
+        ]}),
+    );
+    extrude(&mut doc, 4.0);
+    let roof = curved_face(&doc, |_| true);
+    let bbox = doc.kernel().topology(doc.display_body().unwrap()).unwrap().bbox;
+    let middle = (bbox.min.y + bbox.max.y) / 2.0;
+    apply(
+        &mut doc,
+        "sketch",
+        json!({"plane":"top","offset":3,"shapes":[{"shape":"circle","center":[2,middle,3],"diameter":2}]}),
+    );
+    let post = post_up_to(&mut doc, roof, true);
+    let expected = 9.0 * std::f64::consts::PI / 8.0;
+    // The post's end is a trimmed piece of the roof, so its volume comes from the display.
+    assert!((post - expected).abs() < 3e-3 * expected, "the post: {post} != {expected}");
+    let reopened = saved_and_reopened(&mut doc, "spline-stop");
+    let bodies = reopened.model().live_bodies();
+    assert_eq!(bodies.len(), 2);
+    assert!((reopened.kernel().mass_properties(bodies[1].1).unwrap().volume - post).abs() < 1e-9);
+}
+
+/// ROADMAP 6.9, the second agreed spline up-to example (P17): a 4 by 4 post from x = 30 runs
+/// back to the side of a ruled loft from a 20 mm square at z = 0 to a diamond through
+/// (±10, 0) and (0, ±10) at z = 20. With v = z / 20 the side meets the post at
+/// x = 10 - 10uv, where u = (y + 10 - 10v) / (20 - 10v) for one of the two equal twists and
+/// the same with -y for the other; the post is symmetric in y, so it holds the same volume
+/// either way.
+#[test]
+fn an_extrusion_stops_on_a_twisted_loft_side() {
+    let point = |u: f64, v: f64| json!({"u":u,"v":v});
+    let add = |kind: Value| json!({"tool":"add","kind":kind,"construction":false});
+    let mut doc = blank();
+    rectangle(&mut doc, 20.0, 20.0, [0.0, 0.0, 0.0]);
+    let diamond = [[10.0, 0.0], [0.0, 10.0], [-10.0, 0.0], [0.0, -10.0]];
+    let lines: Vec<Value> = (0..4)
+        .map(|i| {
+            let ([a, b], [c, d]) = (diamond[i], diamond[(i + 1) % 4]);
+            add(json!({"type":"line","a":point(a, b),"b":point(c, d)}))
+        })
+        .collect();
+    apply(&mut doc, "sketch_geometry", json!({"plane":"top","offset":20,"operations":lines}));
+    apply(&mut doc, "loft", json!({"profiles":["Sketch1","Sketch2"],"shape":"ruled"}));
+    // Each section blends the two loops linearly, so the prismoidal rule is exact: the middle
+    // section is a 250 mm² quadrilateral.
+    let loft = volume(&doc);
+    let prismoid = 20.0 / 6.0 * (400.0 + 4.0 * 250.0 + 200.0);
+    assert!((loft - prismoid).abs() < 1e-4 * prismoid, "the loft: {loft} != {prismoid}");
+    let side = curved_face(&doc, |b| b.max.x > 9.9 && b.min.y < -9.9 && b.max.y > 9.9);
+    apply(
+        &mut doc,
+        "sketch",
+        json!({"plane":"right","offset":30,"shapes":[{"shape":"rectangle","center":[30,0,10],"width":4,"height":4}]}),
+    );
+    let post = post_up_to(&mut doc, side, true);
+    let hit = |y: f64, z: f64| {
+        let v = z / 20.0;
+        let u = (y + 10.0 - 10.0 * v) / (20.0 - 10.0 * v);
+        10.0 - 10.0 * u * v
+    };
+    let expected = integral(|y, z| 30.0 - hit(y, z), [-2.0, 2.0], [8.0, 12.0]);
+    // The post's end is a trimmed piece of the side, so its volume comes from the display.
+    assert!((post - expected).abs() < 3e-3 * expected, "the post: {post} != {expected}");
 }
 #[test]
 fn changing_the_retained_side_in_the_property_panel() {

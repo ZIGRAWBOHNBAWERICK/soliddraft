@@ -74,11 +74,13 @@ An extrusion or cut has these choices besides its end and depth:
   curved face that the sketch reaches past, and a cylinder with other features on it,
   are refused with the reason. A start on a ring (torus) face is coming soon.
 - Up to face stops where each line of the profile first meets the picked face: a planar
-  face at any angle, a cylinder, a sphere, a cone without its tip, or the wall of a
-  spline extrusion. The face may lie on another body, so a new body with Merge result
-  off can grow up to a face of the part. A profile that reaches past the face is refused
-  with the reason. A ring (torus) face and the tip of a cone are coming soon, and joining
-  a new solid along a spline face is refused with the reason.
+  face at any angle, a cylinder, a sphere, a cone without its tip, or a spline face such
+  as the wall of a spline extrusion or the side of a loft. The face may lie on another
+  body, so a new body with Merge result off can grow up to a face of the part. A profile
+  that reaches past the face is refused with the reason. A ring (torus) face and the tip
+  of a cone are coming soon. Joining the new solid to the part along a spline face, or
+  cutting along one, is refused with the reason; with Merge result off the new solid is a
+  body of its own.
 - Flip direction turns the first direction round. An offset start turns with it.
 - Merge result joins an extrusion or revolve to the body it grows from. Off makes it the
   first feature of a new body. Turning it on again moves it back into the body of the

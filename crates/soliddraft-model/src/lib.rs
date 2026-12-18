@@ -57,7 +57,9 @@ pub mod view;
 
 pub use command::{Command, CommandError, Executed};
 pub use context::ContextFace;
-pub use document::{BuiltSketch, Document, FITS_BETWEEN, FaceLabel, FeatureStatus, RUNS_INTO, feature_of_tag};
+pub use document::{
+    AT_LIMIT_FACE, BuiltSketch, Document, FITS_BETWEEN, FaceLabel, FeatureStatus, RUNS_INTO, feature_of_tag,
+};
 pub use evaluate::{plane_on_face, shell_refusal};
 pub use feature::{
     BlendFeature, BuiltinShape, Contour, DatumAxis, DatumPlane, DirectFaceFeature, DirectFaceOperation, DraftFeature,

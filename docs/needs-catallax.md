@@ -78,7 +78,7 @@ A full symmetric union of equal crossing cylinders can stop at an ambiguous appl
 
 The app acceptance for direct face edits (P13), variable and curvature-continuous fillets (P20), bend and twist (P21) and the selected follow-ups is in [`p6_app_acceptance.rs`](../crates/soliddraft-app/tests/p6_app_acceptance.rs). See the [evidence page](evidence/p6-app-acceptance.md). Three kernel limits remain at this pin.
 
-- Delete, Move, Offset and Replace Face work on the STEP files SolidDraft writes of its own parts, and the app tests build those parts as a user does. One of the agreed parts still stops when SolidDraft writes it, so its edit runs on the file Catallax's `direct.rs` tests write: a block whose four top rounds meet in ellipses at its corners does not reopen ("edges could not be fitted to its faces").
+- A block whose four top rounds meet in ellipses at its corners reopens from the STEP file SolidDraft writes as a repaired solid, built within a stated tolerance rather than exactly. Its direct edits work on it, as on the other parts SolidDraft writes.
 - The exact area of a curvature-continuous fillet face, and the exact mass of a body that has one, can use up the application's work allowance. The adapter then reads both from the display mesh, as it does for fitted bodies. On the rolling-corner bar the two volumes differ by under 1%. At this pin the area of a fillet that cuts a spline face's cap can refuse with `fillet.spline-cut`. The display topology reads that area from the mesh, as it does for `intersect.fillet-cut-derivative`.
 - A fitted fillet body is displayed from the charts it keeps. Displaying it through a temporary STEP file used up the display allowance.
 

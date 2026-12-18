@@ -306,9 +306,11 @@ fn p13_delete_hole_takes_its_chamfer_with_it() {
 fn p13_delete_round_removes_its_whole_chain() {
     // 5368: a 35 x 25 x 25 block whose four top edges have mitred r2 rounds. Deleting
     // one round deletes all four and restores the sharp block.
-    // Catallax's own tests write this part; the app's STEP of it does not reopen yet, see
-    // `p13_app_written_rounded_top_waits_on_catallax`.
-    let mut part = agreed("Rounded top", include_bytes!("fixtures/p13-rounded-top.step"));
+    let mut part = received("Rounded top", |source| {
+        source.box_at([0.0; 3], [35.0, 25.0, 25.0]);
+        let top = source.edges(|e| e.curve == CurveKind::Line && near(e.bbox.min.z, 25.0) && near(e.bbox.max.z, 25.0));
+        source.command("Round the top edges", round(top, 2.0, FilletStyle::Circular));
+    });
     let rounds = part.topology().faces.iter().filter(|f| f.surface == SurfaceKind::Cylinder).count();
     assert_eq!(rounds, 4);
     let round = part.topology().faces.into_iter().find(|f| f.surface == SurfaceKind::Cylinder).expect("a round");
@@ -438,27 +440,6 @@ fn p13_refusals_say_what_to_change() {
     assert_eq!(message, "This change would make the face meet different faces. Try a smaller change.");
     let message = part.refused("A move of nothing", direct(low, DirectFaceOperation::Offset { distance: 0.0 }));
     assert!(!message.contains("direct.") && !message.is_empty(), "{message}");
-}
-
-/// One of the agreed parts, built in the app and written to STEP, still stops in Catallax
-/// (see docs/needs-catallax.md), so its edit above runs on the file Catallax's tests write.
-/// The stop reads in plain words. When Catallax takes it, this becomes the part the edit
-/// runs on.
-#[test]
-fn p13_app_written_rounded_top_waits_on_catallax() {
-    // The rounded top's four rounds meet in ellipses at its corners, and the file does
-    // not reopen.
-    let mut source = Part::new("Rounded top");
-    source.box_at([0.0; 3], [35.0, 25.0, 25.0]);
-    let top = source.edges(|e| e.curve == CurveKind::Line && near(e.bbox.min.z, 25.0) && near(e.bbox.max.z, 25.0));
-    source.command("Round the top edges", round(top, 2.0, FilletStyle::Circular));
-    let mut opened = Part::new("Rounded top STEP");
-    let preview =
-        soliddraft_app::import::Preview::from_bytes(opened.doc(), "part.step", source.step("Rounded top")).unwrap();
-    let error = soliddraft_app::import::commit(&mut opened.state.doc, &preview, &Default::default())
-        .expect_err("the rounded top does not reopen yet");
-    assert_eq!(error, "This STEP body's edges could not be fitted to its faces within the allowed tolerance.");
-    assert!(opened.doc().display_body().is_none(), "the refused file leaves the part empty");
 }
 
 // ------------------------------------------------------------------------------------

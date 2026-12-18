@@ -43,10 +43,10 @@ The owner agreed Catallax's [guided loft list](https://github.com/BohnBawerick/c
 | P19 B5: onto the face a split leaves | `p19_a_line_projected_onto_a_spline_face_divides_it` | the spline face in two |
 | P19 C1: arc sheet | `sweeps_shapes` `a_block_splits_by_the_sheet_a_path_sweeps` | the sides sum to the block |
 | P19 C2: spline sheet | `agreed_cases` `p19_a_spline_sheet_splits_a_block` | each side, the edit, reopened |
-| P19 C3: cylinder across a round bar | `p19_a_cylinder_across_a_round_bar_splits_it`, held | Catallax builds both sides, but the display mesh of the side below does not close |
+| P19 C3: cylinder across a round bar | `p19_a_cylinder_across_a_round_bar_splits_it` | the sides sum to 1000π; each shows on screen with a display mesh that encloses its volume within 1%; lowering the arc's centre by 1 mm shrinks the side below, which still shows and reopens |
 | P19 C4: wavy sheet | `p19_a_wavy_sheet_cuts_two_lenses_from_a_slab` | two lenses above, one piece below, the edit |
 
-C5 splits by a sheet the app cannot draw, so it stays a kernel case.
+C5 splits by a sheet the app cannot draw, so it stays a kernel case. C3's side below displays since Catallax [938](https://github.com/BohnBawerick/catallax/pull/938), which keeps one copy of each lattice cell across a periodic face's seam.
 
 The cases needed five app changes:
 

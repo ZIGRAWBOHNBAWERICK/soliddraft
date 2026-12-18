@@ -58,6 +58,24 @@ fn volume(doc: &Document) -> f64 {
     doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume
 }
 
+/// The part is on screen, and its display mesh closes: the volume its triangles enclose
+/// is the body's within 1%.
+fn displayed(doc: &Document) {
+    assert_eq!(doc.display_failure(), None);
+    let mesh = &doc.meshes[&doc.display_body().expect("the edit must reach the viewport")];
+    assert!(!mesh.indices.is_empty());
+    let enclosed = mesh
+        .indices
+        .chunks(3)
+        .map(|t| {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|i| mesh.positions[i as usize].as_dvec3());
+            a.dot(b.cross(c))
+        })
+        .sum::<f64>()
+        / 6.0;
+    assert!((enclosed - volume(doc)).abs() < 0.01 * volume(doc), "{enclosed} against {}", volume(doc));
+}
+
 fn saved_and_reopened(doc: &mut Document, name: &str) -> Document {
     let path = std::env::temp_dir().join(format!("agreed-{name}-{}.dwprt", std::process::id()));
     assert!(!invoke(doc, "save", json!({"path":path})).is_error);
@@ -715,9 +733,10 @@ fn p19_a_spline_sheet_splits_a_block() {
 
 /// P19 C3: a round bar of radius 5 along x from 0 to 40, split by the cylinder of radius
 /// 22 an arc in the xz plane sweeps along y. The two sides make up the bar's 1000π mm³,
-/// and moving the arc's centre down follows.
+/// and each shows on screen with a display mesh that closes. The side below is the lens
+/// inside the cylinder, whose piece of the bar's cylinder crosses that cylinder's seam
+/// inside the face; moving the arc's centre down shrinks it.
 #[test]
-#[ignore = "waits on Catallax: the display of the side below the cylinder refuses to close its mesh"]
 fn p19_a_cylinder_across_a_round_bar_splits_it() {
     let path = |z: f64| json!({"start":[-2.0,0.0,z],"segments":[{"kind":"arc","centre":[20.0,0.0,z],"axis":[0,1,0],"turn":"half"}]});
     let mut sides = Vec::new();
@@ -734,6 +753,7 @@ fn p19_a_cylinder_across_a_round_bar_splits_it() {
         apply(&mut doc, "extrude", json!({"sketch":"Sketch1","depth":40,"flip":false}));
         apply(&mut doc, "split", json!({"path":path(-20.0),"direction":[0,1,0],"keep_above":keep_above}));
         assert_eq!(checked(&doc), BodyAccuracy::Exact);
+        displayed(&doc);
         sides.push(volume(&doc));
         if !keep_above {
             let split = last_feature(&doc);
@@ -743,7 +763,10 @@ fn p19_a_cylinder_across_a_round_bar_splits_it() {
                 json!({"feature":split,"path":path(-21.0),"direction":[0,1,0],"keep_above":false}),
             );
             assert_eq!(checked(&doc), BodyAccuracy::Exact);
-            assert!(volume(&doc) > sides[1], "a lower arc leaves more below it");
+            displayed(&doc);
+            assert!(volume(&doc) < sides[1], "a lower arc leaves less of the bar inside it");
+            let reopened = saved_and_reopened(&mut doc, "bar-below");
+            displayed(&reopened);
         }
     }
     assert!((sides[0] + sides[1] - 1000.0 * std::f64::consts::PI).abs() < 1e-6, "{sides:?}");

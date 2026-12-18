@@ -311,6 +311,8 @@ fn p13_delete_round_removes_its_whole_chain() {
         let top = source.edges(|e| e.curve == CurveKind::Line && near(e.bbox.min.z, 25.0) && near(e.bbox.max.z, 25.0));
         source.command("Round the top edges", round(top, 2.0, FilletStyle::Circular));
     });
+    let body = part.doc().display_body().expect("the rounded top reopens");
+    assert_eq!(part.doc().kernel().body_accuracy(body).unwrap(), BodyAccuracy::Exact, "it reopens exactly");
     let rounds = part.topology().faces.iter().filter(|f| f.surface == SurfaceKind::Cylinder).count();
     assert_eq!(rounds, 4);
     let round = part.topology().faces.into_iter().find(|f| f.surface == SurfaceKind::Cylinder).expect("a round");

@@ -3,7 +3,8 @@
 //! a drawing's Save and history act on the drawing, the Hole Wizard keeps its chosen end
 //! condition until its target is picked, Show shows a body its base view hid, and
 //! Physical Analysis measures the active body with its own material, names why a
-//! finished preview is not measured, and converts yards as yards.
+//! finished preview is not measured, converts yards as yards, and shows the inertia of
+//! fitted blends.
 
 #[path = "support/ui.rs"]
 mod ribbon;
@@ -444,4 +445,73 @@ fn physical_analysis_converts_yards_as_yards() {
     assert!(centre.ends_with(" yd"), "the centre of mass is not in yards: {centre}");
     assert!(texts.iter().any(|t| t.ends_with(" yd²")), "area is not in square yards: {texts:?}");
     assert!(texts.iter().any(|t| t.ends_with(" yd³")), "volume is not in cubic yards: {texts:?}");
+}
+
+/// A body with fitted blends builds a body within a stated bound only where the kernel
+/// draws it; its model is exact, so Physical analysis measures it and shows the inertia
+/// range the kernel gives. The two cases are Catallax's P10 bodies: the ring fillet where
+/// two equal cylinders cross, and the flanged housing with its fillets.
+#[test]
+fn physical_analysis_shows_the_inertia_of_fitted_blends() {
+    use soliddraft_app::{app_tools::AppTools, state::AppState};
+    use soliddraft_assistant::{Caller, tools::call_checked};
+    let _case = ribbon::case("physical-analysis-fitted-inertia");
+    let tool = |state: &mut AppState, name: &str, arguments: serde_json::Value| {
+        let answer = call_checked(&mut AppTools { state }, name, arguments, &Caller::Mcp { client: "p10".into() });
+        assert!(!answer.is_error, "{name}: {}", answer.content);
+    };
+    let ring = |state: &mut AppState| {
+        for (plane, center, diameter, depth, sketch) in
+            [("top", [0., 0., 0.], 20., 40., "Sketch1"), ("front", [0., 0., 20.], 8., 20., "Sketch2")]
+        {
+            tool(
+                state,
+                "sketch",
+                serde_json::json!({"plane":plane,"shapes":[{"shape":"circle","center":center,"diameter":diameter}]}),
+            );
+            tool(state, "extrude", serde_json::json!({"sketch":sketch,"depth":depth,"flip":false}));
+        }
+        let doc = &state.doc;
+        let topology = doc.kernel().topology(doc.display_body().unwrap()).unwrap();
+        let edge = topology.edges.iter().find(|edge| edge.curve == soliddraft_kernel_api::CurveKind::Other).unwrap();
+        let named = doc.named_edge(edge.id).unwrap();
+        let edge = format!("{} · {}", doc.feature(named.feature).unwrap().name, named.label);
+        tool(state, "fillet", serde_json::json!({"edges":[edge],"radius":1}));
+    };
+    let housing = |state: &mut AppState| {
+        let scenario: serde_json::Value =
+            serde_json::from_str(include_str!("../../../ci/scenarios/canonical-p5.json")).unwrap();
+        for step in scenario["steps"].as_array().unwrap() {
+            let name = step["tool"].as_str().unwrap();
+            tool(state, name, step["arguments"].clone());
+            if name == "fillet" {
+                return;
+            }
+        }
+        panic!("the housing has no fillet step");
+    };
+    for (name, build) in [("ring fillet", &ring as &dyn Fn(&mut AppState)), ("flanged housing", &housing)] {
+        let mut state = AppState::new(Document::new(name, soliddraft_app::startup::kernel()));
+        build(&mut state);
+        let mut app = ribbon::app(state.doc);
+        ribbon::until(&mut app, "the settled display", |app| {
+            let proof = app.state().state.doc.proof_state();
+            proof.current_proved_model() && proof.display_ready && proof.displayed_revision == proof.requested_revision
+        });
+        open_physical_analysis(&mut app);
+        ribbon::until(&mut app, "a measurement or a refusal", |app| {
+            let texts = painted_texts(app);
+            texts.iter().any(|t| t.contains("Inertia about centroid")) || texts.iter().any(|t| t == "Not measured")
+        });
+        let texts = painted_texts(&app);
+        assert!(texts.iter().any(|t| t.contains("Inertia about centroid")), "{name}: no inertia shown: {texts:?}");
+        app.get_by_label("Inertia about centroid (mm⁵ at unit density)").click();
+        app.run_steps(6);
+        let texts = painted_texts(&app);
+        for axis in ["X: [", "Y: [", "Z: ["] {
+            assert!(texts.iter().any(|t| t.starts_with(axis)), "{name}: no {axis} row: {texts:?}");
+        }
+        app.key_press(egui::Key::Escape);
+        app.run_steps(4);
+    }
 }

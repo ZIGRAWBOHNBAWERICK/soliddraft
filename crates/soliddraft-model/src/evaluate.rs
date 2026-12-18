@@ -411,8 +411,9 @@ impl Document {
                 FeatureKind::Sketch(s) => self.build_sketch(f, s, current),
                 FeatureKind::Extrude(e) => self.build_extrude(f, e, current, reads.start, reads.limits),
                 FeatureKind::Revolve(r) => self.build_revolve(f, r, current),
-                FeatureKind::Sweep(s) => self
-                    .build_profile_tool(f, s.sketch, current, |tag, profile| self.kernel.sweep(tag, profile, &s.path)),
+                FeatureKind::Sweep(s) => self.build_profile_tool(f, s.sketch, current, |tag, profile| {
+                    self.kernel.guided_sweep(tag, profile, &s.path, s.guide.as_ref(), s.twist_deg)
+                }),
                 FeatureKind::Loft(l) => self.build_loft(f, l, current),
                 FeatureKind::Fillet(b) => self.build_blend(f, b, false, current),
                 FeatureKind::Chamfer(b) => self.build_blend(f, b, true, current),

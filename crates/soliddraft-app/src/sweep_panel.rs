@@ -7,8 +7,9 @@ use crate::theme;
 const STEP_MM: f64 = 10.0;
 
 /// A label an accessibility tree can tell apart, keeping "sweep end Z" for the first piece.
-fn field(index: usize, what: &str) -> String {
-    if index == 0 { format!("sweep {what}") } else { format!("sweep {} {what}", index + 1) }
+/// `name` tells the sweep's path ("sweep") from its guide ("guide").
+fn field(name: &str, index: usize, what: &str) -> String {
+    if index == 0 { format!("{name} {what}") } else { format!("{name} {} {what}", index + 1) }
 }
 
 fn coords(
@@ -143,12 +144,82 @@ pub fn orientation(ui: &mut egui::Ui, path: &mut Sweep) {
     }
 }
 
+/// Whether a guide or a twist can turn the profile along `path`: one line, arc or spline.
+pub fn turnable(path: &Sweep) -> bool {
+    matches!(path.segments.as_slice(), [segment] if !matches!(segment, PathSegment::Helix { .. }))
+}
+
+/// A guide beside `path`: a copy of it moved `radius` to one side, so the profile does
+/// not turn until the guide is edited.
+pub fn guide_beside(path: &Sweep, radius: f64) -> Sweep {
+    let direction = path.start_tangent(0).and_then(unit).unwrap_or([0.0, 0.0, 1.0]);
+    let side = unit(square_to(direction)).unwrap_or([1.0, 0.0, 0.0]);
+    let shift = |p: [f64; 3]| clean(std::array::from_fn(|i| p[i] + side[i] * radius));
+    let mut guide = path.clone();
+    guide.start = shift(guide.start);
+    guide.orientation = SweepOrientation::Fixed;
+    for segment in &mut guide.segments {
+        match segment {
+            PathSegment::Line { id, to, corner_axis } => {
+                *id = "guide".into();
+                *to = shift(*to);
+                *corner_axis = None;
+            }
+            PathSegment::Arc { id, centre, corner_axis, .. } => {
+                *id = "guide".into();
+                *centre = shift(*centre);
+                *corner_axis = None;
+            }
+            PathSegment::Spline { id, control_points, .. } => {
+                *id = "guide".into();
+                for point in control_points.iter_mut() {
+                    *point = shift(*point);
+                }
+            }
+            PathSegment::Helix { id, centre, .. } => {
+                *id = "guide".into();
+                *centre = shift(*centre);
+            }
+        }
+    }
+    guide
+}
+
+/// A sweep's guide: a button that adds one beside `path`, or its controls and a button
+/// that removes it. Along a path that no guide can follow yet it says Coming soon.
+pub(crate) fn guide(
+    ui: &mut egui::Ui,
+    guide: &mut Option<Sweep>,
+    path: &Sweep,
+    radius: f64,
+    coord: impl Fn(&mut egui::Ui, &str, &str, &mut f64) + Copy,
+) {
+    let Some(saved) = guide else {
+        if turnable(path) {
+            if ui.button("Add guide").clicked() {
+                *guide = Some(guide_beside(path, radius));
+            }
+        } else {
+            ui.add_enabled(false, egui::Button::new("Add guide · Coming soon"));
+        }
+        return;
+    };
+    let mut remove = false;
+    ui.push_id("sweep guide", |ui| {
+        remove = ui.small_button("Remove guide").clicked();
+        named_page(ui, saved, radius, PathRole::Guide, "guide", coord);
+    });
+    if remove {
+        *guide = None;
+    }
+}
+
 /// What a path is for, which decides the controls it offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathRole {
     /// A sweep's path: lines, arcs, a spline or a helix, and how the profile turns.
     Sweep,
-    /// A loft's guide rail: one line, arc or spline.
+    /// A guide that a loft's sides or a sweep's profile follows: one line, arc or spline.
     Guide,
     /// A path that sweeps a sheet or marks cuts: lines, arcs or a spline.
     Sheet,
@@ -162,6 +233,18 @@ pub fn page(
     role: PathRole,
     coord: impl Fn(&mut egui::Ui, &str, &str, &mut f64) + Copy,
 ) {
+    named_page(ui, path, radius, role, "sweep", coord);
+}
+
+/// As [`page`], with the field labels starting `name`.
+fn named_page(
+    ui: &mut egui::Ui,
+    path: &mut Sweep,
+    radius: f64,
+    role: PathRole,
+    name: &str,
+    coord: impl Fn(&mut egui::Ui, &str, &str, &mut f64) + Copy,
+) {
     let guide = role == PathRole::Guide;
     let spline = path.segments.iter().any(|s| matches!(s, PathSegment::Spline { .. }));
     let helix = path.orientation == SweepOrientation::Screw;
@@ -169,7 +252,7 @@ pub fn page(
         theme::section_label(ui, "Profile orientation");
         orientation(ui, path);
     }
-    coords(ui, "sweep start", "Path start", &mut path.start, coord);
+    coords(ui, &format!("{name} start"), if guide { "Guide start" } else { "Path start" }, &mut path.start, coord);
     let mut removed = None;
     let many = path.segments.len() > 1;
     let ends = path.ends();
@@ -190,7 +273,7 @@ pub fn page(
             }
         });
         match segment {
-            PathSegment::Line { to, .. } => coords(ui, &field(index, "end"), "End", to, coord),
+            PathSegment::Line { to, .. } => coords(ui, &field(name, index, "end"), "End", to, coord),
             PathSegment::Helix { centre, axis, angle, rise, .. } => {
                 coords(ui, "helix centre", "Axis point", centre, coord);
                 coords(ui, "helix axis", "Axis direction", axis, coord);
@@ -205,19 +288,19 @@ pub fn page(
                 for (i, point) in control_points.iter_mut().enumerate().skip(1) {
                     coords(
                         ui,
-                        &field(index, &format!("control {}", i + 1)),
+                        &field(name, index, &format!("control {}", i + 1)),
                         &format!("Control point {}", i + 1),
                         point,
                         coord,
                     );
                 }
                 for (i, weight) in weights.iter_mut().enumerate() {
-                    coord(ui, &field(index, &format!("weight {}", i + 1)), &format!("Weight {}", i + 1), weight);
+                    coord(ui, &field(name, index, &format!("weight {}", i + 1)), &format!("Weight {}", i + 1), weight);
                 }
             }
             PathSegment::Arc { centre, axis, turn, .. } => {
-                coords(ui, &field(index, "centre"), "Centre", centre, coord);
-                coords(ui, &field(index, "axis"), "Axis", axis, coord);
+                coords(ui, &field(name, index, "centre"), "Centre", centre, coord);
+                coords(ui, &field(name, index, "axis"), "Axis", axis, coord);
                 theme::section_label(ui, "Turn");
                 ui.horizontal(|ui| {
                     ui.selectable_value(turn, ArcTurn::Quarter, "Quarter");
@@ -230,7 +313,7 @@ pub fn page(
         }
         if turning && reversals[index] {
             let mut axis = segment.corner_axis().unwrap_or([1.0, 0.0, 0.0]);
-            coords(ui, &field(index, "turn axis"), "Turn axis where the path doubles back", &mut axis, coord);
+            coords(ui, &field(name, index, "turn axis"), "Turn axis where the path doubles back", &mut axis, coord);
             segment.set_corner_axis(Some(axis));
         }
     }

@@ -151,81 +151,111 @@ fn assert_picked_distance(app: &App) {
     assert_eq!(faces.len(), 1, "the clicked face");
 }
 
-#[test]
-fn catallax_grades_build_and_reopen_from_both_field_editors() {
+/// One grade on one field editor: picked in the form, built, saved and reopened from the
+/// region part's saved file. Each grade is its own test so that each stays well inside the
+/// per-test time limit.
+fn grade_builds_and_reopens(command: &str, kind: GradeKind) {
+    let (label, near, far) =
+        if command == "Lattice" { ("Beam radius", "2", "1") } else { ("Network level", "0", "0.1") };
     let mut app = renderer();
     region(&mut app);
     let dir = std::env::temp_dir().join(format!("soliddraft-more-grades-{}", std::process::id()));
-    let source = dir.join("region.dwprt");
+    let source = dir.join(format!("region-{command}-{}.dwprt", kind.name()));
     tool(&mut app, "save", json!({"path": source})).unwrap();
 
-    for (command, label, near, far) in [("Lattice", "Beam radius", "2", "1"), ("Gyroid", "Network level", "0", "0.1")] {
-        for kind in NEW_GRADES {
-            tool(&mut app, "open", json!({"path": source})).unwrap();
-            app.run_steps(12);
-            assert_eq!(app.state().state.doc.features.len(), 2);
-            if command == "Lattice" && kind == GradeKind::Distance {
-                app.key_press(Key::Z);
-                app.run_steps(30);
-            }
-            open(&mut app, command);
-            if command == "Lattice" {
-                field(&mut app, "Cell size value", "100");
-            }
-            app.get_by_label(&format!("{label} grade")).click();
-            app.run_steps(4);
-            for offered in GradeKind::ALL {
-                assert!(shown(&app, offered.label()), "{command}: {} is offered", offered.label());
-            }
-            app.get_by_label(kind.label()).click();
-            app.run_steps(4);
-
-            let (first, last_value) = if kind == GradeKind::Distance { ("near", "far") } else { ("start", "end") };
-            field(&mut app, &format!("{label} {first} value"), near);
-            field(&mut app, &format!("{label} {last_value} value"), far);
-            if command == "Lattice" && kind == GradeKind::Distance {
-                button(&mut app, "Picked faces");
-                field(&mut app, "Beam radius span value", "5");
-                button(&mut app, "OK");
-                assert!(refusal(&app).is_some_and(|why| why.contains("at least one face")), "{:?}", refusal(&app));
-                unfold(&mut app);
-                click_model(&mut app, glam::Vec3::new(1.0, 1.0, 30.0));
-                assert_picked_distance(&app);
-
-                field(&mut app, "Beam radius span value", "1");
-                let invalid = app.state().state.editor.as_ref().unwrap().params.clone();
-                button(&mut app, "OK");
-                assert!(
-                    refusal(&app).is_some_and(|why| why.contains("lattice.grade-range-unsupported")),
-                    "{:?}",
-                    refusal(&app)
-                );
-                assert_eq!(app.state().state.editor.as_ref().unwrap().params, invalid);
-                assert_eq!(app.state().state.doc.features.len(), 2);
-                field(&mut app, "Beam radius span value", "5");
-                assert_picked_distance(&app);
-            }
-
-            let editor = app.state().state.editor.as_ref().unwrap();
-            let (expected, grade) = match &editor.params {
-                EditorParams::Lattice(l) => (FeatureKind::Lattice(l.clone()), l.radius_mm.as_ref().unwrap()),
-                EditorParams::Gyroid(g) => (FeatureKind::Gyroid(g.clone()), &g.level),
-                _ => panic!("{command} form"),
-            };
-            assert_eq!(grade.kind(), kind);
-            assert_eq!(grade.endpoints(), [near.parse::<f64>().unwrap(), far.parse::<f64>().unwrap()]);
-            button(&mut app, "OK");
-            assert!(app.state().state.editor.is_none(), "{command} {kind:?}: {:?}", refusal(&app));
-            let built = last(&app);
-            assert_eq!(built, (expected, FeatureStatus::Ok), "{command} {kind:?}");
-
-            let path = dir.join(format!("{command}-{}.dwprt", kind.name()));
-            tool(&mut app, "save", json!({"path": path})).unwrap();
-            tool(&mut app, "open", json!({"path": path})).unwrap();
-            app.run_steps(12);
-            assert_eq!(last(&app), built, "{command} {kind:?} reopened");
-            std::fs::remove_file(path).unwrap();
-        }
+    tool(&mut app, "open", json!({"path": source})).unwrap();
+    app.run_steps(12);
+    assert_eq!(app.state().state.doc.features.len(), 2);
+    if command == "Lattice" && kind == GradeKind::Distance {
+        app.key_press(Key::Z);
+        app.run_steps(30);
     }
+    open(&mut app, command);
+    if command == "Lattice" {
+        field(&mut app, "Cell size value", "100");
+    }
+    app.get_by_label(&format!("{label} grade")).click();
+    app.run_steps(4);
+    for offered in GradeKind::ALL {
+        assert!(shown(&app, offered.label()), "{command}: {} is offered", offered.label());
+    }
+    app.get_by_label(kind.label()).click();
+    app.run_steps(4);
+
+    let (first, last_value) = if kind == GradeKind::Distance { ("near", "far") } else { ("start", "end") };
+    field(&mut app, &format!("{label} {first} value"), near);
+    field(&mut app, &format!("{label} {last_value} value"), far);
+    if command == "Lattice" && kind == GradeKind::Distance {
+        button(&mut app, "Picked faces");
+        field(&mut app, "Beam radius span value", "5");
+        button(&mut app, "OK");
+        assert!(refusal(&app).is_some_and(|why| why.contains("at least one face")), "{:?}", refusal(&app));
+        unfold(&mut app);
+        click_model(&mut app, glam::Vec3::new(1.0, 1.0, 30.0));
+        assert_picked_distance(&app);
+
+        field(&mut app, "Beam radius span value", "1");
+        let invalid = app.state().state.editor.as_ref().unwrap().params.clone();
+        button(&mut app, "OK");
+        assert!(
+            refusal(&app).is_some_and(|why| why.contains("lattice.grade-range-unsupported")),
+            "{:?}",
+            refusal(&app)
+        );
+        assert_eq!(app.state().state.editor.as_ref().unwrap().params, invalid);
+        assert_eq!(app.state().state.doc.features.len(), 2);
+        field(&mut app, "Beam radius span value", "5");
+        assert_picked_distance(&app);
+    }
+
+    let editor = app.state().state.editor.as_ref().unwrap();
+    let (expected, grade) = match &editor.params {
+        EditorParams::Lattice(l) => (FeatureKind::Lattice(l.clone()), l.radius_mm.as_ref().unwrap()),
+        EditorParams::Gyroid(g) => (FeatureKind::Gyroid(g.clone()), &g.level),
+        _ => panic!("{command} form"),
+    };
+    assert_eq!(grade.kind(), kind);
+    assert_eq!(grade.endpoints(), [near.parse::<f64>().unwrap(), far.parse::<f64>().unwrap()]);
+    button(&mut app, "OK");
+    assert!(app.state().state.editor.is_none(), "{command} {kind:?}: {:?}", refusal(&app));
+    let built = last(&app);
+    assert_eq!(built, (expected, FeatureStatus::Ok), "{command} {kind:?}");
+
+    let path = dir.join(format!("{command}-{}.dwprt", kind.name()));
+    tool(&mut app, "save", json!({"path": path})).unwrap();
+    tool(&mut app, "open", json!({"path": path})).unwrap();
+    app.run_steps(12);
+    assert_eq!(last(&app), built, "{command} {kind:?} reopened");
+    std::fs::remove_file(path).unwrap();
     std::fs::remove_file(source).unwrap();
+}
+
+#[test]
+fn lattice_distance_grade_builds_and_reopens() {
+    grade_builds_and_reopens("Lattice", GradeKind::Distance);
+}
+
+#[test]
+fn lattice_radial_grade_builds_and_reopens() {
+    grade_builds_and_reopens("Lattice", GradeKind::Radial);
+}
+
+#[test]
+fn lattice_point_grade_builds_and_reopens() {
+    grade_builds_and_reopens("Lattice", GradeKind::Point);
+}
+
+#[test]
+fn gyroid_distance_grade_builds_and_reopens() {
+    grade_builds_and_reopens("Gyroid", GradeKind::Distance);
+}
+
+#[test]
+fn gyroid_radial_grade_builds_and_reopens() {
+    grade_builds_and_reopens("Gyroid", GradeKind::Radial);
+}
+
+#[test]
+fn gyroid_point_grade_builds_and_reopens() {
+    grade_builds_and_reopens("Gyroid", GradeKind::Point);
 }

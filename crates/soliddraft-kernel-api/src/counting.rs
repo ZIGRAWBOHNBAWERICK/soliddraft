@@ -265,6 +265,18 @@ impl Kernel for Counting {
         self.inner.sweep(tag, profile, params)
     }
 
+    fn guided_sweep(
+        &self,
+        tag: &OpTag,
+        profile: BodyId,
+        path: &crate::Sweep,
+        guide: Option<&crate::Sweep>,
+        twist_deg: f64,
+    ) -> KernelResult<OpResult> {
+        self.op(tag);
+        self.inner.guided_sweep(tag, profile, path, guide, twist_deg)
+    }
+
     fn revolve(&self, tag: &OpTag, profile: BodyId, params: &Revolve) -> KernelResult<OpResult> {
         self.op(tag);
         self.inner.revolve(tag, profile, params)

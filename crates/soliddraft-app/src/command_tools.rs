@@ -126,7 +126,8 @@ pub enum SweepSegment {
     },
 }
 
-/// A single path through successive loft profiles.
+/// A guide path: one `end`, or `segments`. A loft follows it through successive
+/// profiles; a sweep turns its profile to keep facing it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoftRail {
@@ -247,6 +248,12 @@ pub struct SweepLine {
     /// How the profile turns. Without it, arcs turn the profile and lines keep it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orientation: Option<SweepOrientation>,
+    /// A guide path the profile keeps facing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<LoftRail>,
+    /// Signed rotation about the path in degrees, spread evenly along it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twist_deg: Option<f64>,
 }
 
 impl SweepLine {
@@ -258,6 +265,28 @@ impl SweepLine {
             orientation: self.orientation,
         }
     }
+}
+
+/// The guide and twist a sweep verb asks for, applied over `saved`: an absent field keeps
+/// the saved one, `guide: null` is the same as absent, and `clear_guide` removes it.
+fn sweep_turn(
+    saved: &mut soliddraft_model::SweepFeature,
+    guide: Option<&LoftRail>,
+    clear_guide: bool,
+    twist_deg: Option<f64>,
+) -> Result<(), String> {
+    if let Some(guide) = guide {
+        saved.guide = Some(guide.path()?);
+    } else if clear_guide {
+        saved.guide = None;
+    }
+    if let Some(twist) = twist_deg {
+        if !twist.is_finite() {
+            return Err("twist_deg must be finite".into());
+        }
+        saved.twist_deg = twist;
+    }
+    Ok(())
 }
 
 /// A new path for an existing sweep.
@@ -277,6 +306,15 @@ pub struct EditSweepLine {
     /// How the profile turns. Without it, the saved orientation stays, and arcs turn it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orientation: Option<SweepOrientation>,
+    /// A new guide path. Without it, the saved guide stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<LoftRail>,
+    /// Removes the saved guide.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_guide: bool,
+    /// A new twist in degrees. Without it, the saved twist stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twist_deg: Option<f64>,
 }
 
 impl EditSweepLine {
@@ -1056,10 +1094,43 @@ fn sweep_path_params() -> Vec<(&'static str, Value)> {
     ]
 }
 
+/// A sweep's guide and twist, for a proposal's summary.
+fn turn_text(guide: bool, twist_deg: Option<f64>) -> String {
+    let mut text = String::new();
+    if guide {
+        text.push_str(", with a guide");
+    }
+    if let Some(twist) = twist_deg.filter(|t| *t != 0.0) {
+        text.push_str(&format!(", twisted {}°", fmt_mm(twist)));
+    }
+    text
+}
+
+fn sweep_turn_params() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "guide",
+            optional(path_object(
+                "Guide start [x, y, z]",
+                "A guide path the profile keeps facing: one line, arc or spline that starts beside the profile. \
+                 Needs a path of one line, arc or spline.",
+            )),
+        ),
+        (
+            "twist_deg",
+            optional(number(
+                "Signed rotation about the path in degrees, spread evenly along it. Needs a path of one line, arc or \
+                 spline.",
+            )),
+        ),
+    ]
+}
+
 /// The `sweep` verb's parameters.
 pub fn sweep_params() -> Vec<(&'static str, Value)> {
     let mut params = vec![sketch_param()];
     params.extend(sweep_path_params());
+    params.extend(sweep_turn_params());
     params
 }
 
@@ -1067,6 +1138,8 @@ pub fn sweep_params() -> Vec<(&'static str, Value)> {
 pub fn edit_sweep_params() -> Vec<(&'static str, Value)> {
     let mut params = vec![feature_param()];
     params.extend(sweep_path_params());
+    params.extend(sweep_turn_params());
+    params.push(("clear_guide", optional(boolean("Remove the saved guide"))));
     params
 }
 
@@ -2152,10 +2225,11 @@ impl Line {
                 run.apply(doc, command)?;
             }
             Line::Sweep(line) => {
-                let s = soliddraft_model::SweepFeature {
-                    sketch: soliddraft_model::FeatureId(run.sketch(doc, &line.sketch)? as u32),
-                    path: line.input().path(None)?,
-                };
+                let mut s = soliddraft_model::SweepFeature::along(
+                    soliddraft_model::FeatureId(run.sketch(doc, &line.sketch)? as u32),
+                    line.input().path(None)?,
+                );
+                sweep_turn(&mut s, line.guide.as_ref(), false, line.twist_deg)?;
                 run.apply(doc, Command::AddFeature(FeatureKind::Sweep(s)))?;
             }
             Line::EditSweep(line) => {
@@ -2165,6 +2239,10 @@ impl Line {
                     return Err(format!("{feature} is not a sweep"));
                 };
                 s.path = line.input().path(Some(&s.path))?;
+                if line.guide.is_some() && line.clear_guide {
+                    return Err("Give a new guide or clear_guide, not both".into());
+                }
+                sweep_turn(&mut s, line.guide.as_ref(), line.clear_guide, line.twist_deg)?;
                 run.apply(doc, Command::EditFeature { id, kind: FeatureKind::Sweep(s) })?;
             }
             Line::Revolve { sketch, axis_origin, axis_direction, angle_deg } => {
@@ -2854,8 +2932,14 @@ impl Line {
             Line::EditLoft { feature, profiles, shape, .. } => {
                 (format!("Edit {feature}"), format!("{}, {shape:?}", profiles.join(", ")))
             }
-            Line::Sweep(line) => ("Sweep".into(), format!("{}, {}", line.sketch, line.input().text())),
-            Line::EditSweep(line) => (format!("Edit {}", line.feature), line.input().text()),
+            Line::Sweep(line) => (
+                "Sweep".into(),
+                format!("{}, {}{}", line.sketch, line.input().text(), turn_text(line.guide.is_some(), line.twist_deg)),
+            ),
+            Line::EditSweep(line) => (
+                format!("Edit {}", line.feature),
+                format!("{}{}", line.input().text(), turn_text(line.guide.is_some(), line.twist_deg)),
+            ),
             Line::Revolve { sketch, angle_deg, .. } => ("Revolve".into(), format!("{sketch}, {}°", fmt_mm(*angle_deg))),
             Line::EditRevolve { feature, angle_deg } => (format!("Edit {feature}"), format!("{}°", fmt_mm(*angle_deg))),
             Line::Extrude { sketch, depth, flip, up_to_next, up_to_face, .. } => {
@@ -3811,7 +3895,14 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
             soliddraft_model::LoftProfile::Face { face } => face.label.clone(),
         }).collect::<Vec<_>>(), "shape":l.shape, "rails": l.rails}),
         FeatureKind::Sweep(s) => {
-            json!({"type":"sweep","sketch":name(s.sketch.0 as u64),"path":s.path})
+            let mut v = json!({"type":"sweep","sketch":name(s.sketch.0 as u64),"path":s.path});
+            if let Some(guide) = &s.guide {
+                v["guide"] = json!(guide);
+            }
+            if s.twist_deg != 0.0 {
+                v["twist_deg"] = json!(s.twist_deg);
+            }
+            v
         }
         FeatureKind::Revolve(r) => {
             json!({"type":"revolve","sketch":name(r.sketch.0 as u64),"axis_origin":r.axis_origin,"axis_direction":r.axis_direction,"angle_deg":r.angle_deg})

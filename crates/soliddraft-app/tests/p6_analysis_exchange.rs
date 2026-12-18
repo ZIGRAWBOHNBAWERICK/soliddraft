@@ -252,6 +252,26 @@ fn interference_case(dir: &Path) {
         assert!(!pair.a_label.is_empty() && !pair.b_label.is_empty() && !pair.why.is_empty(), "{pair:?}");
     }
     assert_eq!(undecided.count(), report.touching_or_undecided);
+    // Every line the panel shows for a pair is plain: no codes, kernel names or proof words.
+    for pair in &report.results {
+        let shown = std::iter::once(pair.why.as_str()).chain(pair.exact_refused.iter().map(|r| r.message.as_str()));
+        for text in shown {
+            eprintln!("{:?} {} and {}: {text}", pair.outcome, pair.a_label, pair.b_label);
+            let lower = text.to_lowercase();
+            for word in ["catallax", "kernel", " tier", "stage", "certif", "proved", "proven", "verified"] {
+                assert!(!lower.contains(word), "{} and {}: {text}", pair.a_label, pair.b_label);
+            }
+            assert!(
+                !text.split_whitespace().any(|w| {
+                    let w = w.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+                    w.contains('.')
+                        && w.contains('-')
+                        && w.chars().all(|c| c.is_ascii_lowercase() || c == '.' || c == '-')
+                }),
+                "a code reaches the panel: {text}"
+            );
+        }
+    }
 }
 
 fn iges_cases(dir: &Path) {
@@ -343,4 +363,73 @@ fn clash_case() {
 #[test]
 fn iges_exchange_cases() {
     iges_cases(&Scratch::new().dir);
+}
+
+/// The countersink scenario's last hole stands 6 mm off the R8 boss's axis, so its 90°
+/// countersink runs out through the boss wall: a cone and a cylinder on parallel axes.
+/// The countersink cuts only where the boss has material; the expected volume integrates
+/// the cone's overlap with the boss in closed-form circle sections.
+#[test]
+fn countersink_through_the_boss_wall_builds_exactly() {
+    let _scratch = Scratch::new();
+    let mut state = blank("Countersink beside the boss wall");
+    replay(&mut state, include_str!("../../../ci/scenarios/countersink.json"), "feature");
+    let hole = tool(
+        &mut state,
+        "hole",
+        json!({"face":"Boss-Extrude2 · End cap","points":[[30,26,15]],"diameter":3,
+            "countersink":{"diameter":8,"angle":90}}),
+    );
+    let doc = &state.doc;
+    let body = doc.display_body().unwrap();
+    assert!(!doc.faces.is_empty(), "{hole}");
+    assert!(doc.kernel().validate(body).unwrap().manifold_solid);
+    assert_eq!(doc.kernel().body_accuracy(body).unwrap(), soliddraft_kernel_api::BodyAccuracy::Exact, "{hole}");
+    let volume = doc.kernel().mass_properties(body).unwrap().volume;
+    assert!((volume - 13472.321416).abs() < 0.001, "{volume}");
+    // A bore of no width is refused and leaves the part as it was.
+    let refused = call(&mut state, "edit_hole", json!({"feature":"Hole3","diameter":0}));
+    eprintln!("countersink with no bore: {}", refused.content);
+    assert!(refused.is_error, "{}", refused.content);
+    let doc = &state.doc;
+    assert!((doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume - volume).abs() < 1e-9);
+    let faces = tool(&mut state, "feature", json!({"name":"Hole3"}));
+    let surfaces: Vec<_> = faces["faces"].as_array().unwrap().iter().map(|f| f["surface"].clone()).collect();
+    assert!(surfaces.contains(&json!("cone")) && surfaces.contains(&json!("cylinder")), "{faces}");
+    let dir = std::env::temp_dir().join(format!("soliddraft-countersink-wall-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("countersink-wall.step");
+    tool(&mut state, "export_step", json!({"path":path}));
+    assert!(std::fs::read_to_string(&path).unwrap().contains("CONICAL_SURFACE"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The collar scenario's last hole runs from the top annulus into the outer bevel. Catallax
+/// builds it but its mesher cannot triangulate the result, which would leave an empty part
+/// on screen, so the app refuses the hole and keeps the collar as it was. The user reads
+/// plain words; the tool's reply keeps the reason for diagnostics.
+#[test]
+fn a_hole_catallax_cannot_mesh_leaves_the_collar_as_it_was() {
+    let _scratch = Scratch::new();
+    let mut state = blank("Collar hole into the bevel");
+    let scenario: Value = serde_json::from_str(include_str!("../../../ci/scenarios/collar.json")).unwrap();
+    for step in scenario["steps"].as_array().unwrap().iter().take(9) {
+        tool(&mut state, step["tool"].as_str().unwrap(), step["arguments"].clone());
+    }
+    let volume =
+        |state: &AppState| state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume;
+    let before = volume(&state);
+    let features = state.doc.features.len();
+    let faces = state.doc.faces.len();
+    let answer =
+        call(&mut state, "hole", json!({"face":"Revolve1 · Side of line 3","points":[[-10.5,12,0]],"diameter":2}));
+    assert!(answer.is_error, "{}", answer.content);
+    assert!(answer.content.contains("mesh.precision-or-budget"), "{}", answer.content);
+    assert_eq!(
+        soliddraft_app::geometry_message::for_user(&answer.content),
+        "This shape could not be displayed. Try suppressing a feature."
+    );
+    assert_eq!(state.doc.features.len(), features);
+    assert_eq!(state.doc.faces.len(), faces, "the collar keeps its named faces");
+    assert!((volume(&state) - before).abs() < 1e-9);
 }

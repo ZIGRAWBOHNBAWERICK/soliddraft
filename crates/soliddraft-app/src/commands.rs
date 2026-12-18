@@ -1948,7 +1948,7 @@ fn registry() -> Vec<CommandSpec> {
             .when(|s| !s.in_sketch() && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Sweep(_) | EditorParams::PickSketch(ProfileFeature::Sweep))))
             .hint(after_field)
-            .agents(Agents::Verb, "Sweep a closed sketch along lines and arcs, a fixed spline or a helix. Use one helix segment for a screw sweep. The profile keeps its placement. `end` is shorthand for one line.", tools::sweep_params)
+            .agents(Agents::Verb, "Sweep a closed sketch along lines and arcs, a fixed spline or a helix. Use one helix segment for a screw sweep. A guide or a twist turns the profile along one line, arc or spline. The profile keeps its placement. `end` is shorthand for one line.", tools::sweep_params)
             .undo(Undo::Step),
         cmd("edit_sweep", "Edit sweep", Icon::Sweep, "Change a sweep path")
             .agents(Agents::Verb, "Preserves the profile. Segments without an `id` keep the saved identity at their position.", tools::edit_sweep_params)

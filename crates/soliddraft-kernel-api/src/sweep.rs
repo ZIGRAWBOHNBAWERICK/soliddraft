@@ -191,6 +191,59 @@ fn scale(a: P, k: f64) -> P {
     [a[0] * k, a[1] * k, a[2] * k]
 }
 
+/// The point of a clamped rational B-spline at `t`, a parameter between its first and
+/// last knots. `None` for a spline whose parts disagree in length.
+fn spline_point(degree: usize, control_points: &[P], weights: &[f64], knots: &[f64], t: f64) -> Option<P> {
+    let count = control_points.len();
+    if degree == 0 || degree >= count || weights.len() != count || knots.len() != count + degree + 1 {
+        return None;
+    }
+    let span = (degree..count).rev().find(|&j| knots[j] <= t).unwrap_or(degree);
+    let mut row: Vec<[f64; 4]> = (span - degree..=span)
+        .map(|j| {
+            let p = control_points[j];
+            [p[0] * weights[j], p[1] * weights[j], p[2] * weights[j], weights[j]]
+        })
+        .collect();
+    for r in 1..=degree {
+        for j in (r..=degree).rev() {
+            let k = span - degree + j;
+            let width = knots[k + degree + 1 - r] - knots[k];
+            let a = if width > 0.0 { (t - knots[k]) / width } else { 0.0 };
+            row[j] = std::array::from_fn(|c| (1.0 - a) * row[j - 1][c] + a * row[j][c]);
+        }
+    }
+    let h = row[degree];
+    (h[3] > 0.0).then(|| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+}
+
+/// The point a fraction `t` of the way along one piece that starts at `from`.
+fn piece_point(segment: &PathSegment, from: P, t: f64) -> P {
+    match segment {
+        PathSegment::Line { to, .. } => add(from, scale(sub(*to, from), t)),
+        PathSegment::Arc { centre, axis, turn, .. } => {
+            let a = sub(from, *centre);
+            let unit = scale(*axis, 1.0 / length(*axis));
+            let (sin, cos) = (turn.degrees().to_radians() * t).sin_cos();
+            add(*centre, add(scale(a, cos), scale(cross(unit, a), sin)))
+        }
+        PathSegment::Spline { degree, control_points, weights, knots, .. } => {
+            let (lo, hi) = (knots.get(*degree).copied(), knots.get(control_points.len()).copied());
+            let at = lo.zip(hi).map(|(lo, hi)| lo + (hi - lo) * t);
+            at.and_then(|at| spline_point(*degree, control_points, weights, knots, at)).unwrap_or(from)
+        }
+        PathSegment::Helix { centre, axis, angle, rise, .. } => {
+            let norm = length(*axis);
+            let unit = if norm > 0.0 { scale(*axis, norm.recip()) } else { [0.0; 3] };
+            let start = sub(from, *centre);
+            let radial = sub(start, scale(unit, dot(start, unit)));
+            let (sin, cos) = (angle.to_radians() * t).sin_cos();
+            let rotated = add(scale(radial, cos), scale(cross(unit, radial), sin));
+            add(add(from, sub(rotated, radial)), scale(unit, rise * t))
+        }
+    }
+}
+
 /// The ends and tangents of one piece, for display.
 struct Span {
     end: P,
@@ -239,34 +292,12 @@ impl Sweep {
                         let outgoing = control_points.iter().rev().nth(1).map(|p| sub(end, *p)).unwrap_or([0.0; 3]);
                         let mut length_mm = 0.0;
                         let mut last = previous;
-                        if *degree > 0
-                            && *degree < control_points.len()
-                            && weights.len() == control_points.len()
-                            && knots.len() == control_points.len() + degree + 1
-                        {
+                        if knots.len() == control_points.len() + degree + 1 {
                             let lo = knots[*degree];
                             let hi = knots[control_points.len()];
                             for i in 1..=64 {
                                 let t = lo + (hi - lo) * i as f64 / 64.0;
-                                let span =
-                                    (*degree..control_points.len()).rev().find(|&j| knots[j] <= t).unwrap_or(*degree);
-                                let mut row: Vec<[f64; 4]> = (span - degree..=span)
-                                    .map(|j| {
-                                        let p = control_points[j];
-                                        [p[0] * weights[j], p[1] * weights[j], p[2] * weights[j], weights[j]]
-                                    })
-                                    .collect();
-                                for r in 1..=*degree {
-                                    for j in (r..=*degree).rev() {
-                                        let k = span - degree + j;
-                                        let width = knots[k + degree + 1 - r] - knots[k];
-                                        let a = if width > 0.0 { (t - knots[k]) / width } else { 0.0 };
-                                        row[j] = std::array::from_fn(|c| (1.0 - a) * row[j - 1][c] + a * row[j][c]);
-                                    }
-                                }
-                                let h = row[*degree];
-                                if h[3] > 0.0 {
-                                    let point = [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+                                if let Some(point) = spline_point(*degree, control_points, weights, knots, t) {
                                     length_mm += length(sub(point, last));
                                     last = point;
                                 }
@@ -300,6 +331,20 @@ impl Sweep {
     /// Where each piece ends, for display.
     pub fn ends(&self) -> Vec<[f64; 3]> {
         self.spans().into_iter().map(|s| s.end).collect()
+    }
+
+    /// Points along the path: its start, then `per_piece` more along each piece, the last
+    /// of them at the piece's end. For display, and to find where a loft's guide meets a
+    /// profile.
+    pub fn points(&self, per_piece: usize) -> Vec<[f64; 3]> {
+        let mut points = vec![self.start];
+        let mut previous = self.start;
+        for (segment, end) in self.segments.iter().zip(self.ends()) {
+            points.extend((1..per_piece).map(|i| piece_point(segment, previous, i as f64 / per_piece as f64)));
+            points.push(end);
+            previous = end;
+        }
+        points
     }
 
     /// Where the last piece ends, for display.

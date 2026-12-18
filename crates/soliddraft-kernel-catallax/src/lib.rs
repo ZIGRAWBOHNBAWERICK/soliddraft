@@ -1356,15 +1356,17 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
         let id = &converted.steps[tag];
         let index = converted.recipe.steps.iter().position(|s| &s.id == id).expect("converted loft");
         let mut rails = Vec::new();
+        let mut guides = Vec::new();
         for (i, rail) in source["rails"].as_array().into_iter().flatten().enumerate() {
             let path: catallax_recipe::Step =
                 serde_json::from_value(sweep::stored_path(&format!("{tag}_rail{i}"), rail)?)
                     .map_err(|_| loft::refusal("loft.rail"))?;
             rails.push(path.id.clone());
+            guides.push(serde_json::from_value::<Sweep>(rail.clone()).map_err(|_| loft::refusal("loft.rail"))?);
             converted.recipe.steps.insert(index + i, path);
         }
         let at = index + rails.len();
-        converted.recipe.steps[at].op = loft::operation(&profiles, shape, &converted.recipe, rails)?;
+        converted.recipe.steps[at].op = loft::operation(&profiles, shape, &converted.recipe, rails, &guides)?;
     }
     for pattern in patterns {
         if pattern["op"] == "tolerant_cut_pattern" {
@@ -1464,15 +1466,18 @@ fn build(
         if catallax_features::general_sweep::requires_numerical(&converted.recipe) {
             sweep::build_fitted(&converted.recipe, &mut decider).map(|(outcome, fitted)| (outcome, Some(fitted)))
         } else {
-            // A wrap onto a cylinder has no exact build. Catallax says so, and builds it
-            // within its stated tolerance instead.
+            // A wrap onto a cylinder has no exact build, and a plain loft between profiles
+            // whose corresponding points join off any plane has no exact proof. Catallax
+            // says so, and builds each within its stated tolerance instead.
             match catallax_app::build_incremental_with_files_without_display(
                 &converted.recipe,
                 prefix,
                 files,
                 &mut decider,
             ) {
-                Err(error) if error.code() == "wrap.requires-numerical-evaluation" => {
+                Err(error)
+                    if matches!(error.code(), "wrap.requires-numerical-evaluation" | "loft.admissibility-unproven") =>
+                {
                     sweep::build_fitted(&converted.recipe, &mut decider)
                         .map(|(outcome, fitted)| (outcome, Some(fitted)))
                 }

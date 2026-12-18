@@ -11,3 +11,10 @@ owner = "core"
 crate = "soliddraft-app"
 paths = ["crates/soliddraft-app/tests/sweeps_shapes.rs"]
 module = []
+
+[[areas]]
+name = "app.agreed_cases"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/tests/agreed_cases.rs"]
+module = []

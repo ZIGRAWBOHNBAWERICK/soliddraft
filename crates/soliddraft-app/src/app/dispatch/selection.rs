@@ -280,7 +280,7 @@ impl SolidDraftApp {
                     }),
                     Some(Selection::Face(f)),
                 ) => {
-                    if let Some(reference) = self.state.doc.any_face_ref(f) {
+                    if let Some(reference) = self.state.doc.face_pieces_ref(f) {
                         if let Some(i) = faces.iter().position(|face| face == &reference) {
                             faces.remove(i);
                         } else {

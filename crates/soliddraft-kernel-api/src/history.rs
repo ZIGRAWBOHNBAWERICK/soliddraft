@@ -301,6 +301,8 @@ pub enum FaceRole {
     /// A face the operation made that fits none of the other roles, such as a patch a
     /// boolean added.
     Other,
+    /// A face a split leaves where its plane or sheet cut the body.
+    Cut,
 }
 
 /// One origin of a face: the operation that made it, by the caller's tag, and the part

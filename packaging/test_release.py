@@ -161,7 +161,7 @@ class ReleaseHistoryTests(unittest.TestCase):
 
 
 
-class DeferredWindowsTests(unittest.TestCase):
+class WindowsPackageTests(unittest.TestCase):
     NAMES = ("linux-x86_64.AppImage", "linux-x86_64.deb", "linux-x86_64.tar.gz", "macos-universal.dmg", "web.zip")
     WINDOWS = ("windows-x64.msi", "windows-x64.zip")
 
@@ -212,6 +212,25 @@ class DeferredWindowsTests(unittest.TestCase):
                 self.assertNotIn(absent, text)
                 self.assertIn("macOS Gatekeeper", text)
                 self.assertIn("[SolidDraft website](https://soliddraft.zigrawbohnbawerick.org/)", text)
+
+    def test_windows_notes_explain_the_unsigned_installer_until_it_is_signed(self):
+        steps = "Select **More info**, then **Run anyway**."
+        for windows, signed, present, absent in ((True, False, ("### Windows", "are unsigned", steps, "administrator approval",
+                                                                "`.dwprt` parts and `.dwdrw` drawings"), ()),
+                                                 (True, True, ("### Windows", "administrator approval"), ("are unsigned", steps)),
+                                                 (False, False, (), ("### Windows", steps))):
+            with self.subTest(windows=windows, signed=signed):
+                root = self.inventory(())
+                with patch.object(release, "ROOT", root), patch.object(release, "formats", return_value={}), \
+                        patch.object(release, "source_revisions", return_value=("a", "b")), \
+                        patch.object(release, "known_gap_notes", return_value=[]), \
+                        patch.object(release, "pull_request_notes", return_value=""):
+                    release.notes(root / "pulls.json", None, windows, signed)
+                text = (root / "dist/release-notes.md").read_text()
+                for words in present:
+                    self.assertIn(words, text)
+                for words in absent:
+                    self.assertNotIn(words, text)
 
     def test_pr_inventory_omits_only_macos_and_still_rejects_incomplete_packages(self):
         pr_names = tuple(name for name in self.NAMES if name != 'macos-universal.dmg')

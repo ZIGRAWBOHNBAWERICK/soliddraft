@@ -19,7 +19,7 @@ TARGETS = {
     "windows": ("x86_64-pc-windows-msvc", ["msi"]),
     "macos": ("universal-apple-darwin", ["dmg"]),
 }
-# The Windows cell runs only for a manual catch-up; see docs/ci.md.
+# Every release builds the Windows cell; other runs only for a manual catch-up. See docs/ci.md.
 DESKTOP = [
     {"platform": "linux", "os": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu", "formats": "appimage,deb"},
     {"platform": "windows", "os": "windows-2022", "target": "x86_64-pc-windows-msvc", "formats": "wix"},
@@ -233,7 +233,19 @@ def known_gap_notes():
     return lines
 
 
-def notes(pulls, previous, windows):
+def windows_notes(signed):
+    lines = ["### Windows", ""]
+    if not signed:
+        lines += ["The Windows installer (`.msi`) and the portable `.zip` are unsigned. "
+                  "When you open the installer, Windows SmartScreen says \"Windows protected your PC\" "
+                  "and names an unknown publisher. Select **More info**, then **Run anyway**.", ""]
+    lines += ["The installer installs SolidDraft for every user of the computer, so Windows asks for "
+              "administrator approval. It registers `.dwprt` parts and `.dwdrw` drawings to open in SolidDraft. "
+              "The portable zip registers no file types.", ""]
+    return lines
+
+
+def notes(pulls, previous, windows, windows_signed=False):
     current = formats("HEAD")
     old = formats(previous) if previous else {}
     revision, kernel = source_revisions()
@@ -257,6 +269,7 @@ def notes(pulls, previous, windows):
               f"Unsigned downloads trigger {'Windows SmartScreen and ' if windows else ''}macOS Gatekeeper warnings. "
               "Signing is enabled only when the release credentials are configured. "
               "Check SHA256SUMS and verify GitHub build attestations before installing.", "",
+              *(windows_notes(windows_signed) if windows else []),
               "The browser zip runs locally. GitHub Pages has no assistant relay or API keys.", "",
               pull_request_notes(pulls, previous)]
     (ROOT / "dist").mkdir(exist_ok=True)
@@ -280,6 +293,7 @@ def main():
     note.add_argument("pulls", type=Path)
     note.add_argument("--previous")
     note.add_argument("--windows", action="store_true")
+    note.add_argument("--windows-signed", action="store_true")
     args = parser.parse_args()
     if args.command == "version":
         print(version())
@@ -298,7 +312,7 @@ def main():
     elif args.command == "checksums":
         checksums(args.windows, args.macos)
     elif args.command == "notes":
-        notes(args.pulls, args.previous, args.windows)
+        notes(args.pulls, args.previous, args.windows, args.windows_signed)
 
 
 if __name__ == "__main__":

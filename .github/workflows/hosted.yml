@@ -21,7 +21,7 @@ on:
         type: boolean
         default: false
       windows_catch_up:
-        description: Also run the deferred Windows tests and packages
+        description: Also run the Windows tests and packages, which release branches always run
         type: boolean
         default: false
 
@@ -826,7 +826,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Deferred until a later catch-up: only a manual run with windows_catch_up selects this job.
+  # Paid hosted minutes: release branches and a manual run with windows_catch_up select this job.
   test-windows:
     needs: select
     if: contains(fromJSON(needs.select.outputs.selected), 'test-windows')

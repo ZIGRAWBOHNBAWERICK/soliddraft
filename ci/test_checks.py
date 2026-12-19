@@ -67,7 +67,7 @@ def everything():
 
 
 def qualified():
-    # Every unit and package that any event selects while Windows is deferred.
+    # Every unit and package a full run selects outside release branches and a Windows catch-up.
     return everything() - WINDOWS
 
 
@@ -688,7 +688,7 @@ class Cli(unittest.TestCase):
                  {}, ['lint']),
                 ('selector', {'ci/select-checks.py': (self.root / 'ci/select-checks.py').read_text() + '\n'}, {}, ['lint']),
                 ('main', ownership, {'event': 'push', 'ref': 'refs/heads/main'}, ['lint']),
-                ('release', ownership, {'event': 'push', 'ref': 'refs/heads/release/0.1.0'}, full)):
+                ('release', ownership, {'event': 'push', 'ref': 'refs/heads/release/0.1.0'}, sorted(everything()))):
             with self.subTest(name):
                 self.commit(files)
                 self.assertEqual(self.selection(self.base, **options)['selected'], expected)
@@ -741,13 +741,14 @@ class Cli(unittest.TestCase):
         self.assertEqual(set(selection['selected']), {'lint', 'kernel', 'test-linux', 'application-loop', 'web'})
         self.assertIn(f'CI consumers: {path}', selection['reasons']['web'])
 
-    def test_only_a_manual_input_selects_windows(self):
+    def test_only_release_branches_and_a_manual_input_select_windows(self):
         for name, options, expected in (
                 ('manual, on', {'event': 'workflow_dispatch', 'windows': 'true'}, everything()),
                 ('manual, off', {'event': 'workflow_dispatch', 'windows': 'false'}, qualified()),
                 ('manual, unset', {'event': 'workflow_dispatch'}, qualified()),
-                ('release cannot ask', {'event': 'push', 'ref': 'refs/heads/release/0.1.0', 'windows': 'true'},
-                 qualified()),
+                ('release, asked', {'event': 'push', 'ref': 'refs/heads/release/0.1.0', 'windows': 'true'},
+                 everything()),
+                ('release, unasked', {'event': 'push', 'ref': 'refs/heads/release/0.1.0'}, everything()),
                 ('main cannot ask', {'event': 'push', 'ref': 'refs/heads/main', 'windows': 'true'}, selector.LINUX),
                 ('pull request cannot ask', {'windows': 'true'}, {'lint'})):
             with self.subTest(name):
@@ -763,13 +764,13 @@ class Cli(unittest.TestCase):
 
     def test_push_that_creates_a_branch_selects_everything(self):
         # GitHub sends forty zeros as the previous commit of a push that creates a branch.
-        for ref in ('refs/heads/release/0.1.0', 'refs/heads/topic'):
+        for ref, expected in (('refs/heads/release/0.1.0', everything()), ('refs/heads/topic', qualified())):
             with self.subTest(ref):
-                self.assertEqual(set(self.selection('0' * 40, event='push', ref=ref)['selected']), qualified())
+                self.assertEqual(set(self.selection('0' * 40, event='push', ref=ref)['selected']), expected)
 
 
 class WindowsDeferred(unittest.TestCase):
-    """Windows is deferred until a catch-up: nothing selects it unless a manual run asks."""
+    """Windows costs paid minutes: only release branches and a manual catch-up select it."""
 
     NATIVE = APP | DESKTOP
     COMPILER = {'application-loop', 'interactive-linux', 'interactive-macos', 'kernel', 'lint', 'msrv',
@@ -814,6 +815,21 @@ class WindowsDeferred(unittest.TestCase):
                                           ('unavailable diff', None, 'pull_request', '')):
             with self.subTest(name):
                 self.assertEqual(self.select(changes, event, ref), self.FULL)
+
+    def test_release_branches_and_the_manual_input_select_windows(self):
+        for event, ref, requested, expected in (
+                ('push', 'refs/heads/release/0.11.1', False, True),
+                ('workflow_dispatch', 'refs/heads/release/0.11.1', False, True),
+                ('workflow_dispatch', 'refs/heads/fm/branch', True, True),
+                ('workflow_dispatch', 'refs/heads/fm/branch', False, False),
+                ('push', 'refs/heads/main', False, False),
+                ('push', 'refs/heads/main', True, False),
+                ('schedule', 'refs/heads/main', False, False),
+                ('pull_request', 'refs/pull/7/merge', True, False),
+                ('push', 'refs/heads/fm/release/0.1.0', False, False),
+                ('push', 'refs/tags/v0.11.1', False, False)):
+            with self.subTest(event=event, ref=ref, requested=requested):
+                self.assertEqual(selector.windows_selected(event, ref, requested), expected)
 
     def test_the_manual_input_selects_exactly_the_windows_units(self):
         self.assertEqual(self.select(None, 'workflow_dispatch', windows=True), self.FULL | WINDOWS)
@@ -996,8 +1012,9 @@ class Wiring(unittest.TestCase):
         for command in (f'python3 packaging/release.py desktop {flag}', f'note_args=({flag})',
                         f'python3 packaging/release.py checksums {flag}'):
             self.assertIn(command, packages)
-        # A tag or a release dry run passes no input, so it has no way to build Windows.
-        self.assertNotIn('with:', jobs((ROOT / '.github/workflows/release.yml').read_text())['assemble'])
+        # A tag or a release dry run always builds Windows.
+        self.assertRegex(jobs((ROOT / '.github/workflows/release.yml').read_text())['assemble'],
+                         r'\n    with:\n      windows: true\n')
 
     def test_no_silent_failure(self):
         self.assertNotIn('continue-on-error', (ROOT / '.github/workflows/hosted.yml').read_text())

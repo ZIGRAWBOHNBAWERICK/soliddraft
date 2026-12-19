@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       windows:
-        description: Build the deferred Windows packages
+        description: Build the Windows packages, as every release does
         type: boolean
         default: false
 
@@ -188,6 +188,16 @@ jobs:
           timeout 120 xvfb-run -a dist/*.AppImage --demo --no-assistant \
             --screenshot "$RUNNER_TEMP/appimage.png" --after 12
           test -s "$RUNNER_TEMP/appimage.png"
+      - name: Start the packaged Windows executable without a GPU
+        if: runner.os == 'Windows'
+        env:
+          SOLIDDRAFT_NO_KEYCHAIN: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/windows-smoke"
+          unzip -q dist/*-windows-x64.zip -d "$RUNNER_TEMP/windows-smoke"
+          timeout 120 "$RUNNER_TEMP/windows-smoke/soliddraft-app.exe" --demo --no-assistant \
+            --screenshot "$RUNNER_TEMP/windows.png" --after 12
+          test -s "$RUNNER_TEMP/windows.png"
       - uses: actions/upload-artifact@v4
         with:
           name: packages-${{ matrix.platform }}
@@ -198,6 +208,12 @@ jobs:
         with:
           name: appimage-smoke
           path: ${{ runner.temp }}/appimage.png
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: windows-smoke
+          path: ${{ runner.temp }}/windows.png
           if-no-files-found: error
 
   web:
@@ -307,6 +323,8 @@ jobs:
       - name: Generate notes from merged pull requests
         env:
           GH_TOKEN: ${{ github.token }}
+          # Only a tag with the certificate configured signs the Windows packages.
+          WINDOWS_SIGNED: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.WINDOWS_CERTIFICATE != '' }}
         run: |
           # Compare with the highest published version below this one, across release branches.
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --slurp \
@@ -318,6 +336,7 @@ jobs:
             > "$RUNNER_TEMP/pulls.json"
           note_args=(${{ inputs.windows && '--windows' || '' }})
           if [[ -n "$previous" ]]; then note_args+=(--previous "$previous"); fi
+          if [[ "$WINDOWS_SIGNED" == true ]]; then note_args+=(--windows-signed); fi
           python3 packaging/release.py notes "$RUNNER_TEMP/pulls.json" "${note_args[@]}"
       - uses: ./.github/actions/pinned-tool
         with:

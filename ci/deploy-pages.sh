@@ -32,39 +32,52 @@ app_csp=$(sed -n "/^  Content-Security-Policy: /s/script-src /script-src 'wasm-u
 [[ -n $app_csp ]]
 printf '\n/app/*\n  ! Content-Security-Policy\n%s\n' "${app_csp%;}; worker-src 'self' blob:" >> "$headers"
 # Pages caps each stored asset at 25 MiB and recompresses .wasm responses.
-# Serve oversized modules as gzip files and stream-decode them in the Trunk glue.
+# Serve oversized modules as gzip files, split into parts below the limit when the
+# compressed module is still larger, and stream-decode them in the Trunk glue.
 limit=$((25 * 1024 * 1024))
 while IFS= read -r -d '' wasm; do
-  gzip -n -c "$wasm" > "$wasm.gz"
-  if (( $(wc -c < "$wasm.gz") > limit )); then
-    printf '%s exceeds the Cloudflare Pages asset limit even after gzip\n' "${wasm#"$payload"}" >&2
-    exit 1
+  gzip -n -c "$wasm" > "$scratch/module.gz"
+  if (( $(wc -c < "$scratch/module.gz") > limit )); then
+    split -b "$((limit - 1024 * 1024))" -d -a 1 --additional-suffix=.gz "$scratch/module.gz" "$wasm."
+    rm "$scratch/module.gz"
+  else
+    mv "$scratch/module.gz" "$wasm.gz"
   fi
-  node --input-type=module - "$wasm" "$payload/app/index.html" <<'JS'
+  parts=()
+  for part in "$wasm".gz "$wasm".[0-9].gz; do
+    [[ -f $part ]] && parts+=("$part")
+  done
+  node --input-type=module - "$wasm" "$payload/app/index.html" "${parts[@]}" <<'JS'
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
-const [wasm, html] = process.argv.slice(2);
+const [wasm, html, ...parts] = process.argv.slice(2);
 const name = basename(wasm);
+const urls = parts.map((part) => `./${basename(part)}`);
 const glue = wasm.replace(/_bg\.wasm$/, ".js");
 const fetch = "module_or_path = fetch(module_or_path);";
 const source = readFileSync(glue, "utf8");
 if (source.split(fetch).length !== 2) throw new Error(`Unexpected Trunk loader: ${glue}`);
 writeFileSync(glue, source.replace(fetch, `
-        const response = await globalThis.fetch(new URL(${JSON.stringify(`./${name}.gz`)}, import.meta.url));
-        if (!response.ok) throw new Error(\`WASM download failed: HTTP \${response.status}\`);
-        module_or_path = new Response(response.body.pipeThrough(new DecompressionStream("gzip")), {
+        const responses = await Promise.all(${JSON.stringify(urls)}.map((part) => globalThis.fetch(new URL(part, import.meta.url))));
+        const failed = responses.find((response) => !response.ok);
+        if (failed) throw new Error(\`WASM download failed: HTTP \${failed.status}\`);
+        const compressed = responses.length === 1 ? responses[0].body
+            : new Blob(await Promise.all(responses.map((response) => response.blob()))).stream();
+        module_or_path = new Response(compressed.pipeThrough(new DecompressionStream("gzip")), {
             headers: {"Content-Type": "application/wasm"},
         });`));
 // Keep Trunk's preload integrity checks valid after changing the two resources.
 const index = readFileSync(html, "utf8");
-const files = new Map([[name, `${wasm}.gz`], [basename(glue), glue]]);
+const files = new Map([[name, parts[0]], [basename(glue), glue]]);
 writeFileSync(html, index.replace(/<link\b[^>]+>/g, (link) => {
     const href = link.match(/\bhref="\.\/([^"]+)"/)?.[1];
     const path = files.get(href);
     if (!path) return link;
     if (href === name) {
-        link = link.replace(`href="./${name}"`, `href="./${name}.gz"`)
+        // Chrome failed the loader's fetch of a split module's preloaded first part.
+        if (urls.length > 1) return "";
+        link = link.replace(`href="./${name}"`, `href="${urls[0]}"`)
             .replace('type="application/wasm"', 'type="application/gzip"');
     }
     return link.replace(/integrity="(sha256|sha384|sha512)-[^"]+"/, (_, algorithm) =>

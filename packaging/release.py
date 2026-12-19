@@ -269,8 +269,8 @@ def notes(pulls, previous, windows, windows_signed=False):
               f"Unsigned downloads trigger {'Windows SmartScreen and ' if windows else ''}macOS Gatekeeper warnings. "
               "Signing is enabled only when the release credentials are configured. "
               "Check SHA256SUMS and verify GitHub build attestations before installing.", "",
-              *(windows_notes(windows_signed) if windows else []),
               "The browser zip runs locally. GitHub Pages has no assistant relay or API keys.", "",
+              *(windows_notes(windows_signed) if windows else []),
               pull_request_notes(pulls, previous)]
     (ROOT / "dist").mkdir(exist_ok=True)
     (ROOT / "dist/release-notes.md").write_text("\n".join(lines) + "\n")

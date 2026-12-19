@@ -242,7 +242,17 @@ pub fn install(info: &wgpu::AdapterInfo, device: &wgpu::Device, queue: &wgpu::Qu
 pub fn install_unchecked(device: &wgpu::Device, queue: &wgpu::Queue, adapter: &str) -> Result<(), String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mesher = pollster::block_on(Mesher::new(device, queue)).inspect_err(|reason| {
+        // Direct3D 12's FXC compiler can abort on the mesher's shader. wgpu reports that as an
+        // internal error, which the mesher's validation scope misses and wgpu's default
+        // handler turns into a panic, so catch it here and keep the CPU preview instead.
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let mesher = pollster::block_on(Mesher::new(device, queue));
+        let failed = pollster::block_on(internal.pop());
+        let mesher = match (mesher, failed) {
+            (Ok(_), Some(error)) => Err(format!("preview.gpu-internal: {error}")),
+            (mesher, _) => mesher,
+        }
+        .inspect_err(|reason| {
             set_active(None);
             set_status(format!("GPU preview off, CPU preview kept ({reason}); adapter {adapter}"));
         })?;

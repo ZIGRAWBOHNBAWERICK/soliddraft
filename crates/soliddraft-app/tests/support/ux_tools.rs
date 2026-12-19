@@ -85,13 +85,14 @@ impl Case {
     /// Renders a frame and keeps it, with the viewport cropped out beside it.
     pub fn frame(&mut self, app: &mut App, name: &str) -> image::RgbaImage {
         let image = app.render().expect("the real app renders");
-        image.save(self.dir.join(format!("{name}.png"))).unwrap();
+        let stem = ribbon::file_stem(name);
+        image.save(self.dir.join(format!("{stem}.png"))).unwrap();
         let rect = viewport(app);
         let ppp = app.ctx.pixels_per_point();
         let (x, y) = ((rect.left() * ppp) as u32, (rect.top() * ppp) as u32);
         let (w, h) = ((rect.width() * ppp) as u32, (rect.height() * ppp) as u32);
         let crop = image::imageops::crop_imm(&image, x, y, w, h).to_image();
-        crop.save(self.dir.join(format!("{name}-viewport.png"))).ok();
+        crop.save(self.dir.join(format!("{stem}-viewport.png"))).ok();
         image
     }
 }

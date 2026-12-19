@@ -714,8 +714,7 @@ fn universal_joint_picked_in_the_window_drives_the_bent_shaft() {
             if name == "assembly_mate_universal_joint" {
                 break;
             }
-            let arguments =
-                serde_json::to_string(&step["arguments"]).unwrap().replace("{bundle}", dir.to_str().unwrap());
+            let arguments = serde_json::to_string(&step["arguments"]).unwrap().replace("{bundle}", &json_text(&dir));
             tool(st, name, serde_json::from_str(&arguments).unwrap());
         }
         st.push(AppAction::Assembly(AssemblyAction::Show));
@@ -766,4 +765,10 @@ fn universal_joint_picked_in_the_window_drives_the_bent_shaft() {
     snapshot(&mut h, "universal-3-driven");
     drop(h);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A path as JSON string contents, so a Windows path's backslashes stay valid JSON escapes.
+fn json_text(path: &std::path::Path) -> String {
+    let quoted = serde_json::to_string(path).unwrap();
+    quoted[1..quoted.len() - 1].to_owned()
 }

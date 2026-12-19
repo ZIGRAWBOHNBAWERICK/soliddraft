@@ -36,7 +36,7 @@ fn drag_and_hinge_limit_application_loops() {
                 state = AppState::new(soliddraft_app::startup::new_document());
             }
             let tool = step["tool"].as_str().unwrap();
-            let args = serde_json::to_string(&step["arguments"]).unwrap().replace("{bundle}", dir.to_str().unwrap());
+            let args = serde_json::to_string(&step["arguments"]).unwrap().replace("{bundle}", &json_text(&dir));
             let (error, result) = call(&mut state, tool, serde_json::from_str(&args).unwrap());
             assert_eq!(error, step.get("refused").is_some(), "{name} step {} {tool}: {result}", index + 1);
             let (error, summary) = call(&mut state, "model_summary", json!({}));
@@ -107,7 +107,7 @@ fn collision_and_dynamic_clearance_application_loops() {
         soliddraft_app::file::set_config_dir(Some(dir.join("config")));
         let mut state = AppState::new(soliddraft_app::startup::new_document());
         for step in &spec["steps"].as_array().unwrap()[..12] {
-            let args = serde_json::to_string(&step["arguments"]).unwrap().replace("{bundle}", dir.to_str().unwrap());
+            let args = serde_json::to_string(&step["arguments"]).unwrap().replace("{bundle}", &json_text(&dir));
             let (error, result) =
                 call(&mut state, step["tool"].as_str().unwrap(), serde_json::from_str(&args).unwrap());
             assert!(!error, "{result}");
@@ -157,4 +157,10 @@ fn collision_and_dynamic_clearance_application_loops() {
         assert_eq!(doc.assembly().component(soliddraft_assembly::ComponentId(4)).unwrap().placement.translation.z, z);
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// A path as JSON string contents, so a Windows path's backslashes stay valid JSON escapes.
+fn json_text(path: &std::path::Path) -> String {
+    let quoted = serde_json::to_string(path).unwrap();
+    quoted[1..quoted.len() - 1].to_owned()
 }

@@ -827,14 +827,21 @@ jobs:
           retention-days: 1
 
   # Paid hosted minutes: release branches and a manual run with windows_catch_up select this job.
+  # A single Windows job ran past GitHub's six-hour limit, so each shard builds the workspace
+  # tests and runs its nextest partition; together they run the whole workspace.
   test-windows:
     needs: select
     if: contains(fromJSON(needs.select.outputs.selected), 'test-windows')
-    name: Workspace (windows-latest)
+    name: Workspace (windows-latest, shard ${{ matrix.shard }}/4)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
       # Workspace numeric code must share the dependency optimization level.
       CARGO_PROFILE_TEST_OPT_LEVEL: 2
     runs-on: windows-latest
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/rust-toolchain
@@ -844,22 +851,22 @@ jobs:
         with:
           shared-key: native-test-opt2
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install the software Vulkan adapter for rendered workspace tests
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends mesa-vulkan-drivers
-          mkdir -p "$RUNNER_TEMP/soliddraft-runtime"
-          chmod 700 "$RUNNER_TEMP/soliddraft-runtime"
-          echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/soliddraft-runtime" >> "$GITHUB_ENV"
-          echo "WGPU_BACKEND=vulkan" >> "$GITHUB_ENV"
-          # Only Mesa's software driver, a workaround for
-          # https://github.com/KhronosGroup/Vulkan-Loader/issues/2113; see the Linux GPU
-          # jobs above. Remove it once that issue is fixed upstream.
-          echo "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
-          echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
-      - run: cargo test --workspace --all-features --locked --no-fail-fast
-
+      - name: Install pinned test tools
+        uses: ./.github/actions/pinned-tool
+        with:
+          tool: cargo-nextest
+      - name: Run this shard's partition of the workspace tests
+        run: cargo nextest run --workspace --all-features --locked --no-fail-fast --config-file ci/nextest.toml --profile ci --partition count:${{ matrix.shard }}/4
+      - name: Run workspace documentation tests
+        if: matrix.shard == 1
+        run: cargo test --workspace --all-features --locked --doc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workspace-results-windows-${{ matrix.shard }}
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: warn
+          retention-days: 1
   # Catallax is compiled into the application WebAssembly module.
   web:
     needs: select

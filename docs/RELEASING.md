@@ -80,7 +80,7 @@ With Bun 1.4.3, Node, and Wrangler authentication for the Cloudflare account:
 bash ci/deploy-pages.sh v0.9.1
 ```
 
-Set `CLOUDFLARE_ACCOUNT_ID` and use a scoped Pages token from the credential store or Wrangler OAuth. The script deploys to the existing `soliddraft` Pages project for `soliddraft.zigrawbohnbawerick.org`. It uses the published tag's browser zip and has no AI assistant. The browser decompresses WASM files that exceed Pages' 25 MiB asset limit back to the original module bytes. Custom-domain and DNS setup are separate, one-time operations. This does not deploy to GitHub Pages or the private `sd` host.
+Set `CLOUDFLARE_ACCOUNT_ID` and use a scoped Pages token from the credential store or Wrangler OAuth. The script deploys to the existing `soliddraft` Pages project for `soliddraft.zigrawbohnbawerick.org`. It uses the published tag's browser zip and has no AI assistant. The browser decompresses WASM files that exceed Pages' 25 MiB asset limit back to the original module bytes. A module still over the limit after gzip is served as 24 MiB parts, which the loader joins before decompressing. Custom-domain and DNS setup are separate, one-time operations. This does not deploy to GitHub Pages or the private `sd` host.
 
 ## Release checklist
 

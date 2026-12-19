@@ -43,6 +43,14 @@ pub struct Case {
     _gpu: MutexGuard<'static, ()>,
 }
 
+/// `name` with the characters Windows refuses in a file name replaced, so a frame named after
+/// a `Debug` value, such as a layout, saves on every platform.
+pub fn file_stem(name: &str) -> String {
+    name.chars()
+        .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { c })
+        .collect()
+}
+
 /// The caller's Cargo output directory, including external build targets.
 pub fn target_dir() -> PathBuf {
     std::env::var_os("CARGO_TARGET_DIR")
@@ -81,7 +89,7 @@ impl Case {
 
     /// Writes the current frame as `<name>.png`, and returns where.
     pub fn frame(&self, app: &mut App, name: &str) -> PathBuf {
-        let path = self.dir.join(format!("{name}.png"));
+        let path = self.dir.join(format!("{}.png", file_stem(name)));
         app.render().expect("the frame renders").save(&path).expect("the frame is written");
         path
     }

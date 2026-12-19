@@ -190,14 +190,20 @@ jobs:
           test -s "$RUNNER_TEMP/appimage.png"
       - name: Start the packaged Windows executable without a GPU
         if: runner.os == 'Windows'
+        # Git Bash on the runner has no unzip, and its timeout can resolve to the Windows command.
+        shell: pwsh
         env:
           SOLIDDRAFT_NO_KEYCHAIN: '1'
         run: |
-          mkdir -p "$RUNNER_TEMP/windows-smoke"
-          unzip -q dist/*-windows-x64.zip -d "$RUNNER_TEMP/windows-smoke"
-          timeout 120 "$RUNNER_TEMP/windows-smoke/soliddraft-app.exe" --demo --no-assistant \
-            --screenshot "$RUNNER_TEMP/windows.png" --after 12
-          test -s "$RUNNER_TEMP/windows.png"
+          $smoke = Join-Path $env:RUNNER_TEMP 'windows-smoke'
+          $shot = Join-Path $env:RUNNER_TEMP 'windows.png'
+          Expand-Archive -Path (Get-Item dist/*-windows-x64.zip).FullName -DestinationPath $smoke
+          $arguments = '--demo', '--no-assistant', '--screenshot', $shot, '--after', '12'
+          $app = Start-Process -FilePath (Join-Path $smoke 'soliddraft-app.exe') -ArgumentList $arguments -NoNewWindow -PassThru
+          $null = $app.Handle  # keeps the exit code readable after the process ends
+          if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'SolidDraft did not exit within 120 seconds' }
+          if ($app.ExitCode -ne 0) { throw "SolidDraft exited with code $($app.ExitCode)" }
+          if (-not (Test-Path $shot) -or (Get-Item $shot).Length -eq 0) { throw 'SolidDraft saved no screenshot' }
       - uses: actions/upload-artifact@v4
         with:
           name: packages-${{ matrix.platform }}

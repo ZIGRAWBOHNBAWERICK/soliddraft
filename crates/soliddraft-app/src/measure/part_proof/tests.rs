@@ -10,7 +10,12 @@ const P1: &str = include_str!("../../../../../ci/scenarios/canonical-p1.json");
 const FITTED: &str = include_str!("../../../../../ci/scenarios/ring-fillet.json");
 const TIMEOUT: Duration = Duration::from_secs(10);
 // The real P1 mass query runs under the production work cap, even in a debug build.
+#[cfg(not(windows))]
 const REPORT_TIMEOUT: Duration = Duration::from_secs(90);
+// GitHub's slower Windows runner pool (seen in westus and eastus) takes about 120 s for the
+// report, past the 90 s that westus3 and the other platforms meet. It stays a hang guard.
+#[cfg(windows)]
+const REPORT_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn replay(source: &str, last: &str) -> Document {
     let scenario: Value = serde_json::from_str(source).unwrap();

@@ -8,5 +8,13 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 platform = 'cfg(windows)'
 slow-timeout = { period = "60s", terminate-after = 30 }
 
+# The two P20 rolling-corner cases each build their bored bar twice through Catallax's
+# general Boolean (see docs/needs-catallax.md): five to six minutes of one core on the
+# slower hosted Linux runners. A four-thread runner has two cores, and sharing a core with
+# another heavy test took them past ten minutes, so each takes two test threads.
+[[profile.ci.overrides]]
+filter = 'binary_id(=soliddraft-app::p6_app_acceptance) & test(/^p20_rolling_corners_/)'
+threads-required = 2
+
 [profile.ci.junit]
 path = "junit.xml"

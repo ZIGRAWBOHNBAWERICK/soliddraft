@@ -243,14 +243,19 @@ pub fn install_unchecked(device: &wgpu::Device, queue: &wgpu::Queue, adapter: &s
     #[cfg(not(target_arch = "wasm32"))]
     {
         // Direct3D 12's FXC compiler can abort on the mesher's shader. wgpu reports that as an
-        // internal error, which the mesher's validation scope misses and wgpu's default
-        // handler turns into a panic, so catch it here and keep the CPU preview instead.
+        // internal error, which the mesher's validation scope misses, and the mesher then
+        // reads the broken pipeline's layout, a validation error outside its scope. wgpu's
+        // default handler turns either into a panic, so catch both here and keep the CPU
+        // preview instead.
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let mesher = pollster::block_on(Mesher::new(device, queue));
+        let invalid = pollster::block_on(validation.pop());
         let failed = pollster::block_on(internal.pop());
-        let mesher = match (mesher, failed) {
-            (Ok(_), Some(error)) => Err(format!("preview.gpu-internal: {error}")),
-            (mesher, _) => mesher,
+        let mesher = match (mesher, failed, invalid) {
+            (Ok(_), Some(error), _) => Err(format!("preview.gpu-internal: {error}")),
+            (Ok(_), None, Some(error)) => Err(format!("preview.gpu-validation: {error}")),
+            (mesher, _, _) => mesher,
         }
         .inspect_err(|reason| {
             set_active(None);

@@ -183,12 +183,16 @@ pub fn write_package(manifest: &Manifest, entries: &[Entry<'_>]) -> Result<Vec<u
     if let Some(e) = entries.iter().find(|e| !manifest.sections.iter().any(|s| s.holds(&e.name))) {
         return Err(EnvelopeError::Unsupported(format!("entry {} is in no section of the manifest", e.name)));
     }
+    // The zip writer marks entries as made on DOS when it runs on Windows; Unix attributes
+    // everywhere keep a package's bytes the same on every system.
     let deflated = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
-        .last_modified_time(DateTime::default());
+        .last_modified_time(DateTime::default())
+        .system(zip::System::Unix);
     let stored = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Stored)
-        .last_modified_time(DateTime::default());
+        .last_modified_time(DateTime::default())
+        .system(zip::System::Unix);
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     zip.start_file(MANIFEST, deflated)?;
     zip.write_all((serde_json::to_string_pretty(manifest)? + "\n").as_bytes())?;

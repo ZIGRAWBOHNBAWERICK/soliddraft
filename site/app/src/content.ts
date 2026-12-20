@@ -153,8 +153,12 @@ export const captions: Caption[] = [
     from: 0,
     to: 0.5,
     title: "On your desktop.",
-    line: "A feature tree, a ribbon, a GPU viewport and a command line that opens an assistant session. Alpha builds for Linux and macOS are on the releases page.",
-    items: ["Linux AppImage, .deb and portable archive", "macOS .dmg"],
+    line: "A feature tree, a ribbon, a GPU viewport and a command line that opens an assistant session. Alpha builds for Linux, macOS and Windows are on the releases page.",
+    items: [
+      "Linux AppImage, .deb and portable archive",
+      "macOS .dmg",
+      "Windows .msi and portable .zip",
+    ],
   },
   {
     chapter: "screen",
@@ -264,12 +268,12 @@ export const get: GetItem[] = [
   {
     id: "desktop",
     title: "Download for the desktop",
-    tags: ["Linux", "macOS"],
+    tags: ["Linux", "macOS", "Windows"],
     href: site.links.releases,
     poster: asset("assets/app/desktop-bracket-dark.webp"),
     alt: "The SolidDraft desktop app with a bracket open and its feature tree",
     blurb:
-      "AppImage, Debian package, portable Linux archive and macOS disk image on the GitHub releases page, unsigned for now, with checksums and build attestations. Windows downloads are deferred.",
+      "AppImage, Debian package, portable Linux archive, macOS disk image, and Windows installer and portable zip on the GitHub releases page, unsigned for now, with checksums and build attestations.",
     status: site.version,
   },
   {

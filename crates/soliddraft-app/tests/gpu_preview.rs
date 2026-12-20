@@ -4,7 +4,8 @@
 //! preview switched off, the same edits show the CPU preview as before.
 //!
 //! Any adapter runs this, a software one included: it checks the display logic and the
-//! mesher's output on this device, and is never hardware acceptance.
+//! mesher's output on this device, and is never hardware acceptance. On Direct3D 12, whose
+//! FXC compiler cannot build the mesher, it checks that the CPU preview takes over.
 
 mod gated;
 
@@ -95,13 +96,48 @@ fn depth(depth: f64) -> ExtrudeParams {
     ExtrudeParams { depth, ..Default::default() }
 }
 
+/// Installs the GPU preview. Direct3D 12's FXC compiler aborts on the mesher's shader, a
+/// known Windows limit: there the install is refused and the CPU preview must carry the
+/// display instead. Any other refusal fails the test.
+fn installed(device: &wgpu::Device, queue: &wgpu::Queue, adapter: &str) -> bool {
+    let Err(reason) = gpu_preview::install_unchecked(device, queue, adapter) else { return true };
+    assert!(
+        cfg!(windows) && adapter.contains("Dx12") && reason.contains("FXC"),
+        "the GPU preview was refused on {adapter}: {reason}"
+    );
+    assert!(gpu_preview::active().is_none(), "a refused GPU preview stays off");
+    assert!(gpu_preview::status().contains("CPU preview kept"), "{}", gpu_preview::status());
+    the_cpu_preview_carries_the_display();
+    false
+}
+
+/// With the GPU preview refused, a new part and its edit show from the CPU preview and
+/// both land.
+fn the_cpu_preview_carries_the_display() {
+    let kernel = Arc::new(Gated::default());
+    let mut doc = Document::new("CPU preview kept", kernel.clone());
+    let id = doc.apply(Command::AddExtrude { params: depth(25.0), via_assistant: false }).unwrap().unwrap();
+    frames(&mut doc, |doc| !doc.proof_pending() && doc.provisional_mesh().is_none(), "the new part never landed");
+    let (_, first) = shown(&doc);
+    assert!(first.gpu.is_none() && !first.positions.is_empty(), "the CPU preview shows the new part");
+    doc.apply_interactive(Command::EditExtrude { id, params: depth(30.0) }).unwrap();
+    frames(&mut doc, |doc| !doc.proof_pending() && doc.provisional_mesh().is_none(), "the CPU edit never landed");
+    let (_, edited) = shown(&doc);
+    assert!(edited.gpu.is_none() && !edited.positions.is_empty(), "the CPU preview shows the edit");
+    assert!(top(&edited) > top(&first) + 1.0, "the edit was kept, not rolled back");
+    assert!(kernel.rules.lock().unwrap().cpu_previews > 0, "the CPU preview is the display");
+    assert_eq!(doc.display_failure(), None);
+}
+
 #[test]
 fn the_gpu_preview_shows_first_and_a_late_checked_result_never_replaces_a_newer_preview() {
     let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some((device, queue, adapter)) = device() else { return };
     let started = Instant::now();
     let phase = |what: &str| eprintln!("{:>7.2} s  {what}", started.elapsed().as_secs_f64());
-    gpu_preview::install_unchecked(&device, &queue, &adapter).unwrap();
+    if !installed(&device, &queue, &adapter) {
+        return;
+    }
     let kernel = Arc::new(Gated::default());
     kernel.rules.lock().unwrap().hold_checked = true;
     let mut doc = Document::new("GPU preview", kernel.clone());
@@ -174,7 +210,9 @@ fn the_gpu_preview_shows_first_and_a_late_checked_result_never_replaces_a_newer_
 fn a_refused_checked_mesh_leaves_the_preview_on_screen() {
     let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some((device, queue, adapter)) = device() else { return };
-    gpu_preview::install_unchecked(&device, &queue, &adapter).unwrap();
+    if !installed(&device, &queue, &adapter) {
+        return;
+    }
     let kernel = Arc::new(Gated::default());
     kernel.rules.lock().unwrap().refuse_checked = true;
     let mut doc = Document::new("Refused checked mesh", kernel.clone());

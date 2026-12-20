@@ -11,6 +11,11 @@
         "target": "universal-apple-darwin",
         "sha256": "6c23b7fb4ca82c571fc8dfedbab45bfa773d45918f933170c85d21cd7f4b852b",
         "url": "https://api.github.com/repos/nextest-rs/nextest/releases/assets/620608067"
+      },
+      "Windows": {
+        "target": "x86_64-pc-windows-msvc",
+        "sha256": "bef17504bed9d4994cf860c122e84a90d613b92e6d89584fa9e28bd53ad42e15",
+        "url": "https://api.github.com/repos/nextest-rs/nextest/releases/assets/620604883"
       }
     }
   },

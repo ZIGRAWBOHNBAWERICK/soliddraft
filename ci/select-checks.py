@@ -17,7 +17,8 @@ LINUX = {'lint', 'kernel', 'step-opencascade', 'test-linux', 'web', 'msrv', 'int
 PLATFORM = {'test-macos', 'test-windows', 'interactive-macos'}
 PACKAGES = {'package-linux', 'package-windows', 'package-macos', 'package-web'}
 UNITS = LINUX | PLATFORM
-# Deferred until a later catch-up. Every rule below still names these; select() drops them.
+# Paid hosted minutes: only release branches and a manual catch-up run these. Every rule below
+# still names them; select() drops them unless windows_selected() allows them.
 WINDOWS = {'test-windows', 'package-windows'}
 CATALLAX_GIT = 'https://github.com/BohnBawerick/catallax'
 CATALLAX_SOURCE = re.compile(r'git\+https://github\.com/BohnBawerick/catallax\?rev=([0-9a-f]{40})#\1')
@@ -431,8 +432,14 @@ def ci_only_selection(changes, event, ref, read_sources):
     return reasons
 
 
+def windows_selected(event, ref, requested):
+    """Release branches always build and test Windows; elsewhere only a manual catch-up asks for it."""
+    return ref.startswith('refs/heads/release/') or (requested and event == 'workflow_dispatch')
+
+
 def select(changes, event, ref, packages, read_sources, windows=False):
-    # The accepted selector runs through this too, with no windows argument, so the deferral covers both policies.
+    # The accepted selector runs through this too, with no windows argument, so it never removes Windows;
+    # the union with the candidate keeps what windows_selected() allowed.
     reasons = ci_only_selection(changes, event, ref, read_sources)
     if reasons is None:
         reasons = route(changes, event, ref, packages, read_sources)
@@ -712,7 +719,7 @@ def main():
     parser.add_argument('--event', required=True)
     parser.add_argument('--ref', default='')
     parser.add_argument('--windows', choices=('true', 'false', ''), default='',
-                        help="the windows_catch_up input; only a manual run may select the deferred Windows jobs")
+                        help="the windows_catch_up input; a manual run may ask for the Windows jobs, which release branches always run")
     parser.add_argument('--output', type=pathlib.Path, required=True)
     args = parser.parse_args()
     # The running checkout supplies the candidate fragments; --head names the tree they judge.
@@ -731,7 +738,7 @@ def main():
         check_inventory(args.root, args.head, parse_consumers(policy))
         changes = changes_between(args.root, args.base, args.head)
         packages = graph(args.root, args.base if changes is not None else None)
-        windows = args.windows == 'true' and args.event == 'workflow_dispatch'
+        windows = windows_selected(args.event, args.ref, args.windows == 'true')
         result = select(changes, args.event, args.ref, packages, sources, windows)
         result = with_base_rules(result, base_script, changes, args.event, args.ref, packages, sources)
     except (PolicyError, RegistryError) as error:

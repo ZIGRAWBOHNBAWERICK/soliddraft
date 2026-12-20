@@ -203,7 +203,7 @@ fn replay_sketch_volume_scenario(source: &str) {
         json!({"protocolVersion":"2025-06-18","capabilities":{},
         "clientInfo":{"name":"sketch-volume-test","version":"1"}}),
     );
-    let source = source.replace("{bundle}", c.config.to_str().unwrap());
+    let source = source.replace("{bundle}", &json_text(&c.config));
     let scenario: Value = serde_json::from_str(&source).unwrap();
     for step in scenario["steps"].as_array().unwrap() {
         let name = step["tool"].as_str().unwrap();
@@ -358,7 +358,7 @@ fn mcp_bundle_measures_canonical_p1_with_the_desktop_mass_allowance() {
 fn loft_scenario_builds_edits_refuses_and_reopens_over_stdio() {
     let bundle = std::env::temp_dir().join(format!("loft-scenario-{}", soliddraft_document::DocumentId::new()));
     std::fs::create_dir_all(&bundle).unwrap();
-    let source = include_str!("../../../ci/scenarios/loft.json").replace("{bundle}", bundle.to_str().unwrap());
+    let source = include_str!("../../../ci/scenarios/loft.json").replace("{bundle}", &json_text(&bundle));
     let scenario: Value = serde_json::from_str(&source).unwrap();
     let start = || {
         let evidence = bundle.join(format!("commands-{}", soliddraft_document::DocumentId::new()));
@@ -395,4 +395,10 @@ fn loft_scenario_builds_edits_refuses_and_reopens_over_stdio() {
     }
     drop(client);
     std::fs::remove_dir_all(bundle).unwrap();
+}
+
+/// A path as JSON string contents, so a Windows path's backslashes stay valid JSON escapes.
+fn json_text(path: &std::path::Path) -> String {
+    let quoted = serde_json::to_string(path).unwrap();
+    quoted[1..quoted.len() - 1].to_owned()
 }

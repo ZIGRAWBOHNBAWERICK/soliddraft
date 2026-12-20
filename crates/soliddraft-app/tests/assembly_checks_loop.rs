@@ -55,7 +55,7 @@ fn interference_clearance_and_hole_alignment_application_loops() {
                 state = AppState::new(soliddraft_app::startup::new_document());
             }
             let tool = step["tool"].as_str().unwrap();
-            let args = serde_json::to_string(&step["arguments"]).unwrap().replace("{bundle}", dir.to_str().unwrap());
+            let args = serde_json::to_string(&step["arguments"]).unwrap().replace("{bundle}", &json_text(&dir));
             let (error, result) = call(&mut state, tool, serde_json::from_str(&args).unwrap());
             assert_eq!(error, step.get("refused").is_some(), "{name} step {} {tool}: {result}", index + 1);
             let (error, summary) = call(&mut state, "model_summary", json!({}));
@@ -191,4 +191,10 @@ fn p3_copies_report_proved_overlap_and_unresolved_tangency() {
     assert_eq!(pair["outcome"], "touching_or_undecided", "{pair}");
     assert!(pair["exact_refused"].as_array().unwrap().iter().any(|r| r["query"] == "Overlap volume"), "{pair}");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A path as JSON string contents, so a Windows path's backslashes stay valid JSON escapes.
+fn json_text(path: &std::path::Path) -> String {
+    let quoted = serde_json::to_string(path).unwrap();
+    quoted[1..quoted.len() - 1].to_owned()
 }

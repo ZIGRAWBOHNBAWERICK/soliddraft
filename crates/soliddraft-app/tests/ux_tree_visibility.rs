@@ -1307,7 +1307,7 @@ fn view_choices_survive_undo_and_native_reopen() {
         click_at(app, bounds(app, "Undo").center());
         until(app, "the undo", |app| app.state().state.doc.features.is_empty());
         settle(app);
-        assert!(app.state().state.doc.model().body().is_none(), "no solid after the undo");
+        until(app, "no solid after the undo", |app| app.state().state.doc.model().body().is_none());
         assert!(app.query_by_label(&solid_name).is_none(), "the extrusion left the tree");
         assert_eq!(app.state().state.doc.redo_depth(), before.redo + 1, "one redo entry");
         assert_eq!((choices(app).1, choices(app).2, choices(app).3), (chosen.1, chosen.2, chosen.3));

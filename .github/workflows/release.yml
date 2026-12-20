@@ -48,6 +48,8 @@ jobs:
     needs: plan
     uses: ./.github/workflows/packages.yml
     secrets: inherit
+    with:
+      windows: true
 
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')

@@ -240,8 +240,9 @@ def windows_notes(signed):
                   "When you open the installer, Windows SmartScreen says \"Windows protected your PC\" "
                   "and names an unknown publisher. Select **More info**, then **Run anyway**.", ""]
     lines += ["The installer installs SolidDraft for every user of the computer, so Windows asks for "
-              "administrator approval. It registers `.dwprt` parts and `.dwdrw` drawings to open in SolidDraft. "
-              "The portable zip registers no file types.", ""]
+              "administrator approval. It does not register `.dwprt` parts or `.dwdrw` drawings with Windows yet, "
+              "so double-clicking those files does not open SolidDraft. Open them with **File > Open**, or drag them "
+              "onto the SolidDraft window. The portable zip registers no file types either.", ""]
     lines += ["When SolidDraft draws through Direct3D 12, the GPU preview of a rebuilt part is off, "
               "because Direct3D 12's shader compiler cannot build it. The part shows through the CPU preview "
               "instead, which can take longer on large parts. Drawing through Vulkan keeps the GPU preview.", ""]

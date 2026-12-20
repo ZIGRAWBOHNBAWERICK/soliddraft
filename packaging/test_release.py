@@ -217,7 +217,7 @@ class WindowsPackageTests(unittest.TestCase):
         steps = "Select **More info**, then **Run anyway**."
         gpu = "Drawing through Vulkan keeps the GPU preview."
         for windows, signed, present, absent in ((True, False, ("### Windows", "are unsigned", steps, "administrator approval",
-                                                                "`.dwprt` parts and `.dwdrw` drawings", gpu), ()),
+                                                                "does not register `.dwprt` parts or `.dwdrw` drawings", gpu), ()),
                                                  (True, True, ("### Windows", "administrator approval", gpu),
                                                   ("are unsigned", steps)),
                                                  (False, False, (), ("### Windows", steps, gpu))):

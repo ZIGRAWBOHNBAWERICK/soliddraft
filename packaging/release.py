@@ -242,6 +242,9 @@ def windows_notes(signed):
     lines += ["The installer installs SolidDraft for every user of the computer, so Windows asks for "
               "administrator approval. It registers `.dwprt` parts and `.dwdrw` drawings to open in SolidDraft. "
               "The portable zip registers no file types.", ""]
+    lines += ["When SolidDraft draws through Direct3D 12, the GPU preview of a rebuilt part is off, "
+              "because Direct3D 12's shader compiler cannot build it. The part shows through the CPU preview "
+              "instead, which can take longer on large parts. Drawing through Vulkan keeps the GPU preview.", ""]
     return lines
 
 

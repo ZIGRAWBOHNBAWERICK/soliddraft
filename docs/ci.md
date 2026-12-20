@@ -182,7 +182,7 @@ The routing rules name Windows, and the frozen routing fixtures pin them. `selec
 
 To test Windows outside a release branch, dispatch Hosted CI manually with `windows_catch_up` on. The selector ignores that input on every other event. The run is a full qualification plus both Windows units.
 
-`test-windows` runs as four shards. Each shard builds the workspace tests and runs its nextest partition, and the first shard also runs the documentation tests. A single `cargo test --workspace` job ran past GitHub's six-hour job limit at 0.11.1, so the work is split. Each shard builds for itself rather than sharing a test archive as Linux and macOS do, because the archive scripts have not run on Windows.
+`test-windows` runs as four shards. Each shard builds the workspace tests and runs its nextest partition, and the first shard also runs the documentation tests. A single `cargo test --workspace` job ran past GitHub's six-hour job limit at 0.11.1, so the work is split. Each shard builds for itself rather than sharing a test archive as Linux and macOS do, because the archive scripts have not run on Windows. Windows renders on Direct3D 12's software adapter, which takes some rendered app tests past ten minutes, so its per-test hang guard is 30 minutes; Linux and macOS keep ten.
 
 ## CI file consumers
 

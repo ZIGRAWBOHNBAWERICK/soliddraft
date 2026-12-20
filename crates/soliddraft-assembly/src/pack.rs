@@ -243,14 +243,15 @@ impl Pack {
     }
 
     /// The pack as one zip: every file at its place in the pack, stored as it is (the
-    /// documents are compressed already), with a fixed date, so a pack gives the same
-    /// bytes each time.
+    /// documents are compressed already), with a fixed date and Unix attributes, so a pack
+    /// gives the same bytes each time and on every system.
     pub fn zip(&self) -> Result<Vec<u8>, PackError> {
         use std::io::Write as _;
         let io = |e: &dyn std::fmt::Display| PackError::Io(format!("cannot make the zip: {e}"));
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored)
-            .last_modified_time(zip::DateTime::default());
+            .last_modified_time(zip::DateTime::default())
+            .system(zip::System::Unix);
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (f, bytes) in &self.files {
             check_output_path(&f.to)?;
@@ -351,7 +352,12 @@ pub fn pack_zip(request: &PackRequest, drawings: Option<Repoint>) -> Result<Pack
     let pack = gather(&PackRequest { root, ..request.clone() }, &Folders { search: &request.search }, drawings)?;
     let bytes = pack.zip()?;
     soliddraft_document::save_new(&request.into, &bytes).map_err(|e| io(&request.into, &e))?;
-    Ok(pack.report(Path::new("")))
+    // Places in a zip are its entry names, with forward slashes on every system.
+    let report = pack.report(Path::new(""));
+    Ok(PackReport {
+        root: PathBuf::from(entry_name(&report.root)),
+        files: report.files.into_iter().map(|f| PackedFile { to: PathBuf::from(entry_name(&f.to)), ..f }).collect(),
+    })
 }
 
 /// Gathers `request.root` and every document it reaches through `source`, and lays

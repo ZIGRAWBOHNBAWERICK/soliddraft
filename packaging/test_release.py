@@ -215,10 +215,12 @@ class WindowsPackageTests(unittest.TestCase):
 
     def test_windows_notes_explain_the_unsigned_installer_until_it_is_signed(self):
         steps = "Select **More info**, then **Run anyway**."
+        gpu = "Drawing through Vulkan keeps the GPU preview."
         for windows, signed, present, absent in ((True, False, ("### Windows", "are unsigned", steps, "administrator approval",
-                                                                "`.dwprt` parts and `.dwdrw` drawings"), ()),
-                                                 (True, True, ("### Windows", "administrator approval"), ("are unsigned", steps)),
-                                                 (False, False, (), ("### Windows", steps))):
+                                                                "`.dwprt` parts and `.dwdrw` drawings", gpu), ()),
+                                                 (True, True, ("### Windows", "administrator approval", gpu),
+                                                  ("are unsigned", steps)),
+                                                 (False, False, (), ("### Windows", steps, gpu))):
             with self.subTest(windows=windows, signed=signed):
                 root = self.inventory(())
                 with patch.object(release, "ROOT", root), patch.object(release, "formats", return_value={}), \

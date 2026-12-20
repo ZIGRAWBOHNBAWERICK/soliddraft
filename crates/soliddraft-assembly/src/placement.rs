@@ -292,7 +292,10 @@ mod tests {
     /// quaternion, which reads back bit for bit; any other turn is kept as it is.
     #[test]
     fn quarter_turns_are_stored_exactly() {
-        let q90 = DQuat::from_rotation_z(std::f64::consts::FRAC_PI_2);
+        // A quarter turn about z whose sine and cosine round one step apart, as glibc's
+        // and macOS's from_rotation_z(FRAC_PI_2) give it; Windows rounds both the same way.
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let q90 = DQuat::from_xyzw(0.0, 0.0, f64::from_bits(half.to_bits() - 1), half);
         assert_ne!(q90.z, q90.w, "the sine and cosine round apart");
         let stored = Placement::new(q90, DVec3::ZERO).rotation;
         assert_eq!(stored.z, stored.w);

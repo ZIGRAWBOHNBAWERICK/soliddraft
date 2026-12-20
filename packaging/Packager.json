@@ -31,5 +31,6 @@
     ]
   },
   "macos": {"minimumSystemVersion": "11.0"},
-  "windows": {"allowDowngrades": false}
+  "windows": {"allowDowngrades": false},
+  "wix": {"template": "windows/main.wxs"}
 }

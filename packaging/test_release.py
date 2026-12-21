@@ -217,7 +217,7 @@ class WindowsPackageTests(unittest.TestCase):
         steps = "Select **More info**, then **Run anyway**."
         gpu = "Drawing through Vulkan keeps the GPU preview."
         for windows, signed, present, absent in ((True, False, ("### Windows", "are unsigned", steps, "administrator approval",
-                                                                "does not register `.dwprt` parts or `.dwdrw` drawings", gpu), ()),
+                                                                "`.dwprt` parts and `.dwdrw` drawings", gpu), ()),
                                                  (True, True, ("### Windows", "administrator approval", gpu),
                                                   ("are unsigned", steps)),
                                                  (False, False, (), ("### Windows", steps, gpu))):
@@ -233,6 +233,20 @@ class WindowsPackageTests(unittest.TestCase):
                     self.assertIn(words, text)
                 for words in absent:
                     self.assertNotIn(words, text)
+
+    def test_0_11_2_notes_say_the_installer_now_registers_parts_and_drawings(self):
+        fixed = "The Windows installer now registers"
+        for version, windows, present in (("0.11.2", True, True), ("0.11.2", False, False), ("0.11.3", True, False)):
+            with self.subTest(version=version, windows=windows):
+                root = self.inventory(())
+                with patch.object(release, "ROOT", root), patch.object(release, "formats", return_value={}), \
+                        patch.object(release, "version", return_value=version), \
+                        patch.object(release, "source_revisions", return_value=("a", "b")), \
+                        patch.object(release, "known_gap_notes", return_value=[]), \
+                        patch.object(release, "pull_request_notes", return_value=""):
+                    release.notes(root / "pulls.json", None, windows)
+                text = (root / "dist/release-notes.md").read_text()
+                self.assertEqual(fixed in text, present)
 
     def test_pr_inventory_omits_only_macos_and_still_rejects_incomplete_packages(self):
         pr_names = tuple(name for name in self.NAMES if name != 'macos-universal.dmg')

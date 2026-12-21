@@ -845,8 +845,10 @@ fn rolling_corner_takes_a_later_bore(left: f64, case: &str) {
     part.rounded(case, round(corner, 2.0, G2_CORNER), false, 1);
     let volume = part.volume();
     let labels = part.labels();
-    // A circle sketched on the bar's top and cut through all, as a user draws it. Catallax
-    // bores a body with a fitted corner by a construction of its own.
+    // A circle sketched on the bar's top and cut through all, as a user draws it. The cut
+    // starts on the top face, so Catallax drills it by its general Boolean, not its
+    // fitted-corner bore (see docs/needs-catallax.md). The bar builds that Boolean twice,
+    // here and on reopening, so ci/nextest.toml gives each of these cases a whole core.
     part.bore([20.0, 8.0], 4.0, 10.0);
     // A fitted body's volume is estimated on its display, so the bore is checked by
     // its wall: a cylinder of radius 2 through the bar's 10 mm.

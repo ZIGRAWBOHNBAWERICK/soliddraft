@@ -204,6 +204,12 @@ jobs:
           if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'SolidDraft did not exit within 120 seconds' }
           if ($app.ExitCode -ne 0) { throw "SolidDraft exited with code $($app.ExitCode)" }
           if (-not (Test-Path $shot) -or (Get-Item $shot).Length -eq 0) { throw 'SolidDraft saved no screenshot' }
+      - name: Install the MSI and check its part and drawing associations
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $msi = (Get-Item dist/*-windows-x64.msi).FullName
+          ./packaging/smoke-windows-associations.ps1 -Msi $msi -Log (Join-Path $env:RUNNER_TEMP 'msi-install.log')
       - uses: actions/upload-artifact@v4
         with:
           name: packages-${{ matrix.platform }}

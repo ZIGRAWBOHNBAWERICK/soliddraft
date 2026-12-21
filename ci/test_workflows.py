@@ -350,6 +350,20 @@ class ReleaseBranchQualification(unittest.TestCase):
                 self.assertEqual({'test-windows', 'package-windows'} <= set(selection['selected']), windows)
 
 
+class WindowsInstallerAssociations(unittest.TestCase):
+    def test_the_windows_package_job_installs_the_msi_and_checks_both_associations(self):
+        root = WORKFLOWS[0].parent.parent.parent
+        packages = (root / ".github" / "workflows" / "packages.yml").read_text()
+        step = re.search(r"      - name: Install the MSI[^\n]*\n((?:        .*\n)+)", packages)
+        self.assertTrue(step, "the Windows package job does not install the MSI")
+        self.assertIn("if: runner.os == 'Windows'", step.group(1))
+        self.assertIn("./packaging/smoke-windows-associations.ps1", step.group(1))
+        self.assertLess(packages.index("cargo packager --config"), step.start())
+        script = (root / "packaging" / "smoke-windows-associations.ps1").read_text()
+        self.assertIn("$extensions = 'dwprt', 'dwdrw'", script)
+        self.assertIn("'/x'", script)
+
+
 class BoatRunners(unittest.TestCase):
     def test_outside_runs_cannot_override_runner_selection(self):
         text = next(p for p in WORKFLOWS if p.name == 'hosted.yml').read_text()

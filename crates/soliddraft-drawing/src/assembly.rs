@@ -14,10 +14,10 @@
 //! Each curve's source names its occurrence: its feature is the part's own tag behind the
 //! occurrence path, such as `4/f2` ([`component_of`]). A balloon attaches to it.
 //!
-//! The BOM lists parts only: one row per part document, in the order the tree first
-//! places it, with how many times it is placed. Hidden parts count; suppressed parts do
-//! not. A balloon carries its row's item number, and points at a visible edge of one
-//! occurrence of that part.
+//! The BOM's rows are the caller's: `soliddraft_assembly::bom` makes them, parts only,
+//! top level or all levels. A balloon carries its row's item number, and points at a
+//! visible edge of one occurrence counted in that row. A sub-assembly's row has a balloon
+//! only where its parts have no rows of their own.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -37,10 +37,16 @@ use crate::view::{FoldDirection, Orientation, View, ViewDisplay, ViewGeometry, V
 use crate::{ContentHash, DocRef, Drawing, DrawingError, DrawingMeta};
 
 /// One row of a bill of materials.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BomRow {
-    /// The item number, from 1.
+    /// What tells the row from the others, and the item number when `number` is empty.
     pub item: u32,
+    /// The item number as shown, such as `2.1`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub number: String,
+    /// The part number.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub part_number: String,
     /// The part's name.
     pub name: String,
     /// The part's filename in the shared bill of materials.
@@ -48,6 +54,13 @@ pub struct BomRow {
     pub file: String,
     /// How many times the assembly places it.
     pub quantity: u32,
+}
+
+impl BomRow {
+    /// The item number the table and the row's balloons show.
+    pub fn shown_number(&self) -> String {
+        if self.number.is_empty() { self.item.to_string() } else { self.number.clone() }
+    }
 }
 
 pub(crate) fn bom_filename(path: &str) -> &str {
@@ -82,6 +95,8 @@ pub struct AssemblyModel<'k> {
     pub exploded: Vec<Rigid>,
     /// The bill of materials.
     pub bom: Vec<BomRow>,
+    /// Which list the rows are, as the drawing records it (empty for parts only).
+    pub bom_view: String,
 }
 
 /// What to put on a new drawing of an assembly.
@@ -102,7 +117,17 @@ pub struct NewAssemblyDrawing {
 }
 
 /// The bill of materials' columns: heading and width in millimetres.
-pub const BOM_COLUMNS: [(&str, f64); 4] = [("ITEM", 14.0), ("PART", 56.0), ("FILE", 56.0), ("QTY", 12.0)];
+pub const BOM_COLUMNS: [(&str, f64); 5] =
+    [("ITEM", 14.0), ("PART NUMBER", 38.0), ("PART", 50.0), ("FILE", 50.0), ("QTY", 12.0)];
+/// The columns of a BOM drawn before part numbers, whose rows carry none. Such a table
+/// keeps them until it is updated, so it opens as it was saved.
+const UNNUMBERED_BOM_COLUMNS: [(&str, f64); 4] = [("ITEM", 14.0), ("PART", 56.0), ("FILE", 56.0), ("QTY", 12.0)];
+
+/// The columns of a BOM listing `rows`.
+pub(crate) fn bom_columns(rows: &[BomRow]) -> &'static [(&'static str, f64)] {
+    if rows.iter().all(|r| r.part_number.is_empty()) { &UNNUMBERED_BOM_COLUMNS } else { &BOM_COLUMNS }
+}
+
 /// Height of a BOM row, in millimetres.
 const ROW: f64 = 7.0;
 /// Room kept around views and tables.
@@ -112,9 +137,9 @@ pub const BALLOON_RADIUS: f64 = 4.5;
 /// How far outside a view's box balloons start, in sheet millimetres.
 const BALLOON_OFFSET: f64 = 12.0;
 
-/// Width and height of a BOM with `rows` rows: a title row, a heading row and the rows.
-pub fn bom_table_size(rows: usize) -> (f64, f64) {
-    (BOM_COLUMNS.iter().map(|(_, w)| w).sum(), ROW * (rows as f64 + 2.0))
+/// Width and height of a BOM listing `rows`: a title row, a heading row and the rows.
+pub fn bom_table_size(rows: &[BomRow]) -> (f64, f64) {
+    (bom_columns(rows).iter().map(|(_, w)| w).sum(), ROW * (rows.len() as f64 + 2.0))
 }
 
 /// A template's drawing frame, inside its margins and zone band: `[x0, y0, x1, y1]`.
@@ -128,15 +153,18 @@ fn drawing_frame(t: &Template) -> [f64; 4] {
     ]
 }
 
-/// Refuses a BOM of `rows` rows hanging from `position`, its top-left corner, that would
+/// Refuses a BOM listing `rows` hanging from `position`, its top-left corner, that would
 /// leave the drawing frame of template `t`.
-fn bom_fits(t: &Template, position: Point2, rows: usize) -> Result<(), DrawingError> {
+fn bom_fits(t: &Template, position: Point2, rows: &[BomRow]) -> Result<(), DrawingError> {
     let [x0, y0, x1, y1] = drawing_frame(t);
     let (w, h) = bom_table_size(rows);
     let e = 1e-9;
-    if position.u < x0 - e || position.u + w > x1 + e || position.v > y1 + e || position.v - h < y0 - e {
+    let too_wide = position.u < x0 - e || position.u + w > x1 + e;
+    if too_wide || position.v > y1 + e || position.v - h < y0 - e {
+        let size = if too_wide { format!("{w:.0} mm wide") } else { format!("{h:.0} mm tall") };
         return Err(DrawingError::BadRequest(format!(
-            "a BOM of {rows} rows is {h:.0} mm tall and does not fit on the {} sheet; use a larger sheet",
+            "a BOM of {} rows is {size} and does not fit on the {} sheet; use a larger sheet",
+            rows.len(),
             t.size.name
         )));
     }
@@ -315,14 +343,15 @@ pub fn make_assembly_drawing(model: &AssemblyModel<'_>, new: &NewAssemblyDrawing
     drawing.meta = new.meta.clone();
     let t = &new.template;
     let [x0, y0, x1, y1] = drawing_frame(t);
-    let (bom_w, bom_h) = bom_table_size(model.bom.len());
-    bom_fits(t, Point2::new(x1 - bom_w, y1), model.bom.len())?;
+    let (bom_w, bom_h) = bom_table_size(&model.bom);
+    bom_fits(t, Point2::new(x1 - bom_w, y1), &model.bom)?;
     // The BOM in the top-right corner; the views left of it, above the title block.
     drawing.sheets[0].tables.push(Table {
         kind: TableKind::Bom,
         position: Point2::new(x1 - bom_w, y1),
         revisions: Vec::new(),
         bom: drawing_bom(&model.bom),
+        bom_view: model.bom_view.clone(),
         hole_view: None,
         holes: Vec::new(),
     });
@@ -471,7 +500,7 @@ fn add_balloons(drawing: &mut Drawing, model: &AssemblyModel<'_>, view: ViewId) 
         drawing.sheets[sheet].annotations.push(Annotation {
             id,
             view,
-            body: AnnotationKind::Balloon { item: row.item, occurrence: path },
+            body: AnnotationKind::Balloon { item: row.item, number: row.number.clone(), occurrence: path },
             anchors: vec![Anchor { entity, attach: Attach::Point { at }, cached }],
             placement: p,
             style: StyleOverrides::default(),
@@ -525,14 +554,20 @@ pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> 
     for si in 0..out.sheets.len() {
         let template = crate::library::template(out.sheets[si].template.as_str()).template();
         for t in out.sheets[si].tables.iter_mut().filter(|t| t.kind == TableKind::Bom) {
-            bom_fits(&template, t.position, model.bom.len())?;
+            // A table that changes width keeps its right edge, without crossing the
+            // frame's left side.
+            let wider = bom_table_size(&bom).0 - bom_table_size(&t.bom).0;
+            let left = drawing_frame(&template)[0].min(t.position.u);
+            t.position.u = (t.position.u - wider).max(left);
+            bom_fits(&template, t.position, &bom)?;
             t.bom.clone_from(&bom);
+            t.bom_view.clone_from(&model.bom_view);
         }
         let views: Vec<ViewId> = out.sheets[si].views.iter().map(|v| v.id).collect();
         for id in views.into_iter().filter(|id| included.contains(id)) {
             let Some(ctx) = contexts.get(&id) else { continue };
             for a in out.sheets[si].annotations.iter_mut().filter(|a| a.view == id) {
-                let AnnotationKind::Balloon { item, occurrence } = &mut a.body else { continue };
+                let AnnotationKind::Balloon { item, number, occurrence } = &mut a.body else { continue };
                 ballooned.get_or_insert(id);
                 let Some(now) = item_of.get(occurrence.as_str()) else {
                     a.state = AnnotationState::Dangling {
@@ -542,6 +577,9 @@ pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> 
                     continue;
                 };
                 *item = *now;
+                if let Some(row) = model.bom.iter().find(|r| r.item == *now) {
+                    number.clone_from(&row.number);
+                }
                 match attach_point(model, ctx, *now, Some(occurrence)) {
                     Some((_, at, cached)) => {
                         if let Some(anchor) = a.anchors.first_mut() {
@@ -574,13 +612,14 @@ pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> 
     {
         let t = crate::library::template(sheet.template.as_str()).template();
         let [_, _, x1, y1] = drawing_frame(&t);
-        let (w, _) = bom_table_size(model.bom.len());
-        bom_fits(&t, Point2::new(x1 - w, y1), model.bom.len())?;
+        let (w, _) = bom_table_size(&bom);
+        bom_fits(&t, Point2::new(x1 - w, y1), &bom)?;
         sheet.tables.push(Table {
             kind: TableKind::Bom,
             position: Point2::new(x1 - w, y1),
             revisions: Vec::new(),
             bom,
+            bom_view: model.bom_view.clone(),
             hole_view: None,
             holes: Vec::new(),
         });

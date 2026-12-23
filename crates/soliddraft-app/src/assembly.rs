@@ -84,6 +84,10 @@ pub enum AssemblyAction {
     Configure(crate::configurations::ConfigureAction),
     /// Pack and Go and the exports.
     Files(crate::assembly_files::FilesAction),
+    /// The mass properties and the bill of materials.
+    Report(crate::assembly_report::ReportAction),
+    /// Deletes the given component, or the chosen or selected ones.
+    Delete(Option<OccurrencePath>),
 }
 
 /// The workspaces of an assembly document in Edit Suite.
@@ -126,6 +130,8 @@ pub struct AssemblyState {
     pub interference: crate::interference::Draft,
     /// The Configurations panel's fields.
     pub configure: crate::configurations::Draft,
+    /// The mass properties and bill of materials panel.
+    pub report: crate::assembly_report::Draft,
     pub collision_drag: bool,
     pub dynamic_clearance: bool,
     pub clearance_mm: f64,
@@ -179,6 +185,15 @@ pub struct AssemblySession {
     fit_pending: bool,
     /// A Mate Controller animation under way.
     pub animation: Option<ControllerAnimation>,
+}
+
+impl AssemblySession {
+    /// Selects `path`, or nothing. It is then the one chosen occurrence, so an action on
+    /// the chosen ones and one on the selection act on the same component.
+    pub(crate) fn select(&mut self, path: Option<OccurrencePath>) {
+        self.chosen = path.iter().cloned().collect();
+        self.selected = path;
+    }
 }
 
 /// A Mate Controller animation holds each driver's start and end values.
@@ -593,7 +608,8 @@ fn from_part(state: &mut AppState) -> Result<(), String> {
         Placing::File(state.doc.path.clone().ok_or(SAVE_FIRST)?)
     };
     let mut session = new_session(state, format!("{} assembly", state.doc.name));
-    session.selected = Some(place(&mut session, &*state.revisions, &part, None)?);
+    let placed = place(&mut session, &*state.revisions, &part, None)?;
+    session.select(Some(placed));
     session.doc.finish_loading();
     install(state, session);
     refresh(state);
@@ -943,6 +959,19 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
         }
         AssemblyAction::Interference(action) => crate::interference::apply(state, action),
         AssemblyAction::Configure(action) => crate::configurations::apply(state, action),
+        AssemblyAction::Report(action) => crate::assembly_report::apply(state, action),
+        AssemblyAction::Delete(path) => {
+            let paths = match (path, state.assembly.session.as_ref()) {
+                (Some(path), _) => vec![path],
+                (None, Some(s)) if !s.chosen.is_empty() => s.chosen.clone(),
+                (None, Some(s)) => s.selected.iter().cloned().collect(),
+                (None, None) => Vec::new(),
+            };
+            match delete_components(state, &paths) {
+                Ok(()) => state.note("Deleted", NoteKind::Ok),
+                Err(e) => state.note(e, NoteKind::Error),
+            }
+        }
         AssemblyAction::Files(action) => {
             let drawing = action == crate::assembly_files::FilesAction::MakeDrawing;
             crate::assembly_files::apply(state, action);
@@ -979,19 +1008,22 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
         }
         AssemblyAction::Select(path) => {
             if let Some(s) = state.assembly.session.as_mut() {
-                s.chosen = path.iter().cloned().collect();
-                s.selected = path;
+                s.select(path);
             }
         }
         AssemblyAction::Choose(path) => {
             if let Some(s) = state.assembly.session.as_mut() {
                 match s.chosen.iter().position(|p| *p == path) {
+                    // A row taken away is not left selected.
                     Some(i) => {
                         s.chosen.remove(i);
+                        s.selected = s.chosen.last().cloned();
                     }
-                    None => s.chosen.push(path.clone()),
+                    None => {
+                        s.chosen.push(path.clone());
+                        s.selected = Some(path);
+                    }
                 }
-                s.selected = Some(path);
             }
         }
         AssemblyAction::Place(path, placement) => {
@@ -1077,7 +1109,7 @@ fn insert(state: &mut AppState, files: Vec<Placing>) {
         }
     }
     if let Some(last) = placed.last() {
-        s.selected = Some(last.clone());
+        s.select(Some(last.clone()));
         s.fit_pending = true;
     }
     match (placed.len(), problems.first()) {
@@ -1541,6 +1573,12 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                     component_appearance(ui, s, r, &path, &mut actions);
                     menu::line(ui);
                     crate::subassembly::panel::context_menu(ui, s, &path, &mut actions);
+                    if path.steps().len() == 1 && path.steps()[0].member.is_none() {
+                        menu::line(ui);
+                        if Row::new(Icon::Close, "Delete component").danger(true).show(ui) {
+                            actions.push(AppAction::Assembly(AssemblyAction::Delete(Some(path.clone()))));
+                        }
+                    }
                     if let Some((config, display)) = facts {
                         menu::line(ui);
                         menu::fact(ui, "Configuration", config);
@@ -1705,25 +1743,48 @@ fn assembly_appearances(ui: &mut egui::Ui, session: &AssemblySession, actions: &
     });
 }
 
+/// Deletes the assembly's own components at `paths` as one undo step.
+pub(crate) fn delete_components(state: &mut AppState, paths: &[OccurrencePath]) -> Result<(), String> {
+    let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
+    let ids = paths
+        .iter()
+        .map(|p| match p.steps() {
+            [step] if step.member.is_none() => Ok(step.component),
+            _ => Err(format!(
+                "{p} is inside a sub-assembly or a pattern; only the assembly's own components can be deleted"
+            )),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if ids.is_empty() {
+        return Err("select a component to delete".into());
+    }
+    s.doc.delete(&ids).map_err(|e| e.to_string())?;
+    s.select(None);
+    Ok(())
+}
+
 /// The property panel: the Mate panel while it is open, otherwise the selected component's
 /// placement, typed; or the assembly's summary.
 pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
     let forming = state.assembly.form.open;
     let checking = state.assembly.interference.open;
     let configuring = state.assembly.configure.open;
+    let reporting = state.assembly.report.open.is_some();
     let collision_drag = &mut state.assembly.collision_drag;
     let dynamic_clearance = &mut state.assembly.dynamic_clearance;
     let clearance_mm = &mut state.assembly.clearance_mm;
     let physical_dynamics = &mut state.assembly.physical_dynamics;
     let Some(s) = state.assembly.session.as_mut() else { return };
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
-    let title = match s.selected_row() {
+    // A report is of the whole assembly, whatever is selected.
+    let selected = s.selected_row().filter(|_| !reporting);
+    let title = match selected {
         Some(r) => s.doc.label(r),
         None => s.doc.assembly().name.clone(),
     };
     icons::paint(
         ui.painter(),
-        if s.selected_row().is_some() { Icon::Extrude } else { Icon::Tree },
+        if selected.is_some() { Icon::Extrude } else { Icon::Tree },
         Rect::from_center_size(pos2(head.left() + 20.0, head.center().y), vec2(16.0, 16.0)),
         theme::ink(),
     );
@@ -1756,6 +1817,14 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
             egui::Frame::new()
                 .inner_margin(egui::Margin::symmetric(12, 0))
                 .show(ui, |ui| crate::configurations::show(ui, state));
+        });
+        return;
+    }
+    if reporting {
+        egui::ScrollArea::vertical().id_salt("assembly_report").auto_shrink([false, true]).show(ui, |ui| {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(12, 0))
+                .show(ui, |ui| crate::assembly_report::panel::show(ui, state));
         });
         return;
     }

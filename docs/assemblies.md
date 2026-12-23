@@ -319,6 +319,10 @@ Lock, by enough face mates or by a rigid sub-assembly. Every part occurrence tha
 suppressed is in a link. `base_link` sits at the assembly's origin; the parts held to it
 hang from it, as does each group no mate holds.
 
+**Names.** A link takes its first part's name and a joint its child link's. Both are made
+safe and unique in one way for all four formats, and `world`, `joints`, `base_link` and
+`Looks` are kept for the files themselves. The report lists every name that changed.
+
 **Joints** are what the mates between two links leave free, read from the solver's own
 constraint rows at the saved pose (`AssemblyDocument::kinematics`), so any combination of
 mates gives the joint it amounts to:
@@ -328,37 +332,47 @@ mates gives the joint it amounts to:
 | none | fixed | welded body | fixed | fixed |
 | one turn | revolute, or continuous without stops | hinge | revolute or continuous | revolute |
 | one slide | prismatic | slide | prismatic | prismatic |
-| turn and slide on one line | continuous, slide left out | slide and hinge | continuous, slide left out | generic joint |
-| screw | continuous, advance left out | hinge and coupled slide | screw | revolute, advance left out |
+| turn and slide on one line | revolute or continuous, slide left out | slide and hinge | revolute or continuous, slide left out | generic joint |
+| screw | revolute or continuous, advance left out | hinge and coupled slide | screw | revolute, advance left out |
 | two slides and a turn | planar | two slides and a hinge | held fixed | generic joint |
 | two turns | held fixed | two hinges | universal | generic joint |
 | three turns about a point | held fixed | ball | ball | spherical |
 | anything else | held fixed | held fixed | held fixed | held fixed |
 
-Hinge stops, Limit Angle and Limit Distance become limits, measured from the saved pose. A
-Gear between two turning joints, and a Linear Coupler between two slides, make the second
-joint follow the first (URDF and SDF `mimic`, an MJCF equality, `newton:mimicJoint` in
-OpenUSD). Other mechanisms are named as left out. Joint effort, velocity and drive force
+A Screw mate on a Concentric joint makes its turn and slide one screw joint. Hinge stops,
+Limit Angle and Limit Distance become limits, measured from the saved pose; a stop on a
+screw's advance limits its turn. A stop that no joint can carry, such as a Width with
+play, a tilted face's Limit Angle or a limit between parts that share no joint, is named in
+a check, as is a stop a format cannot write. A Gear between two joints that turn, and a
+Linear Coupler between slides, make one joint follow another (URDF and SDF `mimic`, an
+MJCF equality, `newton:mimicJoint` in OpenUSD). Couplings that share a joint all follow one
+leader. A Linear Coupler may measure from a part further up the slides, as on a telescoping
+stage. OpenUSD cannot couple the turn alone of a joint that also slides and says so. Other
+mechanisms are named as left out. Joint effort, velocity and drive force
 are placeholders (100 N or N·m, 1 m/s or rad/s) and the report says so; an assembly does
 not store them yet.
 
-**Closed loops.** The joints form a tree from `base_link`; the tree takes slides first, so
-a loop is cut at a turn. The joint left over is a joint in SDF, two `connect` constraints
-in MJCF, and a joint outside the articulation in OpenUSD. URDF is a tree: it leaves the
-joint out and names it.
+**Closed loops.** The joints form a tree from `base_link`; the tree takes slides first and
+turns after them, so a loop is cut at a turn. Planar motion and motion no joint names come
+last, so a redundant mate does not take the place of a joint. The joint left over is a
+joint in SDF, two `connect` constraints in MJCF, and a joint outside the articulation in
+OpenUSD. URDF is a tree: it leaves the joint out and names it. A format that cannot close
+a loop with that motion leaves it out and names it too.
 
 **Mass.** Each link's mass, centre of mass and inertia come from the assembly's mass
 report ([Mass properties](#mass-properties)), moved into the link's frame. A link with a
-part of unknown mass has none in the file.
+part of unknown mass or inertia has none in the file, and a check names the part.
 
 **Collision shapes** are separate from the meshes shown. Each part gets a box, cylinder or
 sphere where it fills one, else one convex shape where that is close, else a convex set.
 The window, `asm collision` and `assembly_set_collision` choose another shape, or none; the
 choice is saved in the assembly (which is then written as `soliddraft-assembly/6`), and a
-sub-assembly's own choices come with it.
+sub-assembly's own choices come with it. Deleting a component drops its choices, a
+sub-assembly takes none of its own, and Form Subassembly refuses a part that has one. The
+report states the largest distance a part reaches outside its collision shapes.
 
 **Checks** run before anything is written and are listed with the result: parts of
-different links that overlap at the start, mass or inertia that no body can have, sizes and
+different links that overlap at the start, or whose overlap cannot be decided, mass or inertia that no body can have, sizes and
 densities that look like a unit slip, collision shapes of unjointed links that start inside
 each other, a part with no material, and mates that no joint can carry.
 

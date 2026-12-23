@@ -292,7 +292,7 @@ fn hulls(mesh: &ExportMesh) -> Vec<ExportMesh> {
 }
 
 /// The reach, millimetres, under which a part counts as inside its collision shapes.
-const INSIDE: f64 = 1e-3;
+const INSIDE: f64 = 0.01;
 
 /// Points on the mesh's surface: its corners, and with `fill` points across its
 /// triangles too, which matter where one shape does not hold a whole triangle.

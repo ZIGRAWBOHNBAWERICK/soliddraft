@@ -185,8 +185,8 @@ fn replace_keeps_the_mates_that_find_their_face_and_lists_the_rest() {
         "flush",
         &face(a, GeneratorChoice::Side, Some([1.0, 0.0, 0.0])),
         &face(b, GeneratorChoice::Side, Some([1.0, 0.0, 0.0])),
-        Alignment::Aligned,
         "5 mm",
+        Alignment::Aligned,
         false,
     )
     .unwrap();

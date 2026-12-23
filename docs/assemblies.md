@@ -297,8 +297,8 @@ curve keeps the occurrence it belongs to. A view can show the exploded view. PDF
 DXF exports work as for a part drawing.
 
 From the window, Make drawing and Rebuild rebuild the parts and work the views out off the
-interface thread, with a Cancel button; in the browser the window waits. The command line and the MCP tools
-wait for the same views.
+interface thread, with a Cancel button; in the browser the window waits. The command line
+and the MCP tools wait for the same views.
 
 Projected, section and detail views come off an assembly drawing's views as off a part
 drawing's (`drawing_projected`, `drawing_section` and `drawing_detail` over MCP). A section

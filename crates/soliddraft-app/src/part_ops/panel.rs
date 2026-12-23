@@ -469,8 +469,8 @@ fn choice_row(
         ui.indent("choice", |ui| {
             ui.strong(&name);
             ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut choice.opposite, false, format!("Same part: {name}"));
-                ui.selectable_value(&mut choice.opposite, true, format!("Opposite hand: {name}"));
+                ui.selectable_value(&mut choice.opposite, false, "Same part");
+                ui.selectable_value(&mut choice.opposite, true, "Opposite hand");
             });
             if !choice.opposite {
                 let words = |flip: Option<MirrorAxis>| match flip {

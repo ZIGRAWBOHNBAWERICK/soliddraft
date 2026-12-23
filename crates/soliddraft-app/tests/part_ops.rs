@@ -137,6 +137,7 @@ fn replace_mirror_and_pattern_from_the_ribbon_and_the_right_click_menu() {
         .with_size(vec2(1600.0, 1000.0))
         .with_pixels_per_point(1.0)
         .with_step_dt(1.0 / 60.0)
+        .with_render_every_step(true)
         .wgpu()
         .build_eframe(|cc| SolidDraftApp::new(cc, soliddraft_app::startup::new_document(), Automation::default()));
     h.run_steps(3);

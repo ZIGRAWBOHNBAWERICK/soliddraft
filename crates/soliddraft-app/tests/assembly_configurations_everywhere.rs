@@ -21,7 +21,6 @@ use soliddraft_app::state::AppState;
 use soliddraft_assistant::Caller;
 use soliddraft_assistant::tools::call_checked;
 use soliddraft_materials::Material;
-use soliddraft_model::FeatureKind;
 use soliddraft_model::configs::Edit;
 
 struct Session {
@@ -90,11 +89,10 @@ impl Session {
         self.call("cut", json!({ "sketch": "Sketch2", "through_all": false, "depth": 2, "flip": false }));
         self.property("Default", "BLK-10");
         self.call("add_configuration", json!({ "name": "Tall" }));
-        let features = &self.state.doc.features;
-        let depth = self.state.doc.values_table().groups.iter().flat_map(|g| &g.rows).map(|r| r.name.clone());
+        let model = self.state.doc.model();
+        let depth = model.values_table().groups.iter().flat_map(|g| &g.rows).map(|r| r.name.clone());
         let depth = depth.into_iter().find(|n| n.starts_with("Boss") && n.ends_with(".Depth")).unwrap();
-        let cut = features.iter().find(|f| matches!(f.kind, FeatureKind::Extrude(_)) && f.name.starts_with("Cut"));
-        let cut = cut.unwrap().id;
+        let cut = model.features.iter().find(|f| f.name.starts_with("Cut")).unwrap().id;
         self.call("set_configuration_value", json!({ "configuration": "Tall", "name": depth, "expression": "30 mm" }));
         self.edit(Edit::Suppress { configuration: "Tall".into(), feature: cut, suppressed: Some(true) });
         self.property("Tall", "BLK-30");

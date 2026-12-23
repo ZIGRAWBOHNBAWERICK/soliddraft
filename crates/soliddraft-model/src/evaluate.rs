@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use soliddraft_kernel_api::{
     Aabb, BodyId, BooleanOp, Draft, EdgeId, Extrude, ExtrudeLimit, FaceEdit, FaceId, FacePoint, FaceRole, FaceSupport,
-    Gyroid, HistoryRecord, Hole, HoleDepth, HoleHead, HolePlacement, HoleTip, ImportOptions, ImportStepRequest,
-    ImportStepResult, KernelError, KernelResult, Lattice, Mirror, OpResult, OpTag, Origin, PatternLayout, Plane,
-    Point2, Profile, ShapeEdit, Vec3, drawing::Curve3,
+    Gyroid, HistoryRecord, Hole, HoleDepth, HoleHead, HolePlacement, HoleTip, ImportFormat, ImportOptions,
+    ImportStepRequest, ImportStepResult, KernelError, KernelResult, Lattice, Mirror, OpResult, OpTag, Origin,
+    PatternLayout, Plane, Point2, Profile, ShapeEdit, Vec3, drawing::Curve3,
 };
 
 use crate::feature::{
@@ -349,6 +349,15 @@ impl Document {
         let key = cache.key(f, current, std::mem::take(&mut reads.versions));
         if let Some(built) = cache.get(&key) {
             return built;
+        }
+        // Read an imported STEP file before the feature's allowance starts, as the import
+        // dialog does, so an approximate part that opened once opens again.
+        if let FeatureKind::ImportStep(import) = &f.kind
+            && import.format == ImportFormat::Step
+            && import.record.as_ref().is_none_or(|record| record.tolerant.is_some())
+        {
+            // A file that cannot be read says so when the feature builds.
+            let _ = self.kernel.source_solids(import.format, &import.source);
         }
         let mut result = None;
         let mut evaluate = || {

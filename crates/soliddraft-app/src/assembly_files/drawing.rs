@@ -309,7 +309,7 @@ pub(crate) fn start_drawing(state: &mut AppState, request: &AssemblyDrawingReque
     #[cfg(target_arch = "wasm32")]
     {
         let said = make_drawing(state, request)?;
-        state.note(said, NoteKind::Ok);
+        state.note(said, crate::state::NoteKind::Ok);
         Ok(())
     }
     #[cfg(not(target_arch = "wasm32"))]

@@ -5,7 +5,7 @@ use crate::state::AppState;
 use serde_json::{Value, json};
 use soliddraft_assembly::{
     Alignment, ComponentId, EndpointSelector, Entity, FaceEndpoint, FaceSelector, GeneratorChoice, Mate, MateEdit,
-    MateRefusal, PathOptions, SlotConstraint, SlotInput, WidthConstraint, WidthInput,
+    MateRefusal, OccurrencePath, PathOptions, SlotConstraint, SlotInput, WidthConstraint, WidthInput,
 };
 
 /// A refusal as a tool's error: typed JSON, with what it involved.
@@ -13,9 +13,18 @@ pub(crate) fn refused(r: MateRefusal) -> String {
     serde_json::to_string(&r).unwrap_or_else(|_| r.to_string())
 }
 
+/// A part as a tool names it: a root component's id, or the path of an occurrence, such as
+/// "4", or "5/3" for a part inside a subassembly.
+fn occurrence(v: &Value) -> Option<OccurrencePath> {
+    match v {
+        Value::String(text) => text.parse().ok().filter(|p: &OccurrencePath| !p.is_root()),
+        _ => v.as_u64().and_then(|c| u32::try_from(c).ok()).map(|c| ComponentId(c).into()),
+    }
+}
+
 fn selector(v: &Value) -> Result<EndpointSelector, String> {
-    let component = v["component"].as_u64().and_then(|c| u32::try_from(c).ok()).map(ComponentId);
-    let component = component.ok_or("a face names its component by id")?;
+    let path =
+        occurrence(&v["component"]).ok_or("a face names its component by id, or by path inside a subassembly")?;
     let labels = |key: &str| -> Option<Vec<String>> {
         v.get(key)
             .filter(|l| !l.is_null())
@@ -56,7 +65,7 @@ fn selector(v: &Value) -> Result<EndpointSelector, String> {
             );
         }
     };
-    Ok(EndpointSelector { component, face })
+    Ok(EndpointSelector { path, face })
 }
 
 fn alignment(v: &Value) -> Result<Alignment, String> {
@@ -368,7 +377,11 @@ fn call(state: &mut AppState, name: &str, input: &Value) -> Result<Value, String
                 .map(|id| json!({ "mate": id }))
         }
         "assembly_mate_lock" => {
-            let (a, b) = (component(&input["a"], "a")?, component(&input["b"], "b")?);
+            let part = |key: &str| {
+                occurrence(&input[key])
+                    .ok_or_else(|| format!("{key} is a component id, or a path inside a subassembly"))
+            };
+            let (a, b) = (part("a")?, part("b")?);
             doc.mate_lock(text(input, "name")?, a, b, strict).map(|id| json!({ "mate": id }))
         }
         "assembly_mate_concentric" => {

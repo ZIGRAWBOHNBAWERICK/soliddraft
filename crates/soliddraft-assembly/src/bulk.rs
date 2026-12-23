@@ -41,7 +41,7 @@ const SUPPRESSED: u32 = 2;
 
 /// True when `c` is written to `placements.bin` in an assembly of `total` components.
 pub fn goes_to_bulk(c: &Component, total: usize) -> bool {
-    total > BULK_THRESHOLD && c.name.is_none()
+    total > BULK_THRESHOLD && c.name.is_none() && !c.flexible
 }
 
 /// The entry's bytes for `components`, in the order given. With `geometry` the hidden
@@ -113,6 +113,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Component>, BinaryError> {
             placement: Placement { rotation, translation: DVec3::from_array(t) },
             hidden: flags & HIDDEN != 0,
             suppressed: flags & SUPPRESSED != 0,
+            flexible: false,
         });
     }
     Ok(out)

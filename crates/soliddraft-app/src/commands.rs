@@ -566,7 +566,7 @@ impl CommandSpec {
         self
     }
 
-    fn label_now(mut self, label: fn(&AppState) -> Option<String>) -> Self {
+    pub(crate) fn label_now(mut self, label: fn(&AppState) -> Option<String>) -> Self {
         self.label_now = label;
         self
     }

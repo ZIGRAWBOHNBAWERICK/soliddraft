@@ -105,6 +105,13 @@ impl FromStr for Step {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct OccurrencePath(pub Vec<Step>);
 
+impl From<ComponentId> for OccurrencePath {
+    /// The path of one of the root's own components.
+    fn from(component: ComponentId) -> OccurrencePath {
+        OccurrencePath(vec![Step::component(component)])
+    }
+}
+
 impl OccurrencePath {
     /// The root.
     pub fn root() -> OccurrencePath {

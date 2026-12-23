@@ -79,14 +79,14 @@ fn reference(from: &Path, to: &Path) -> DocRef {
 
 fn generator(component: ComponentId, generator: GeneratorChoice) -> EndpointSelector {
     EndpointSelector {
-        component,
+        path: component.into(),
         face: FaceSelector::Generator { feature: "Boss-Extrude1".into(), generator, normal: None },
     }
 }
 
 fn corner(component: ComponentId) -> EndpointSelector {
     EndpointSelector {
-        component,
+        path: component.into(),
         face: FaceSelector::Vertex(vec![
             "Boss-Extrude1 · Start cap".into(),
             "Boss-Extrude1 · Side of line 2".into(),

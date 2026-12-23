@@ -1,10 +1,10 @@
 //! The Form subassembly panel: the parts chosen in the tree, in the order they were chosen,
 //! the new file's name, and Apply. Apply runs the same command as the MCP tool.
 
-use crate::assembly::AssemblyAction;
+use crate::assembly::{AssemblyAction, AssemblySession};
 use crate::state::{AppAction, AppState, NoteKind};
 use crate::theme;
-use soliddraft_assembly::{FormRequest, OccurrencePath};
+use soliddraft_assembly::{Flags, FormRequest, OccurrencePath};
 use soliddraft_document::DocumentId;
 use std::path::PathBuf;
 
@@ -32,13 +32,35 @@ pub enum FormAction {
     Cancel,
 }
 
-/// The tree's context menu entry for the parts chosen in it.
 /// Why Form subassembly is off in the browser: it writes a new file beside the assembly's,
 /// and a page has no folder to write in.
 pub(crate) const BROWSER: &str =
     "Form subassembly writes a new assembly file beside this one, which works in the desktop app";
 
-pub fn context_menu(ui: &mut egui::Ui, actions: &mut Vec<AppAction>) {
+/// Whether the occurrence at `path` is a subassembly that can be made flexible or rigid. A
+/// pattern's copies are always rigid.
+pub(crate) fn switchable(s: &AssemblySession, path: &OccurrencePath) -> bool {
+    let table = s.doc.table();
+    table.find(path).is_some_and(|r| table.flags(r).has(Flags::ASSEMBLY))
+        && !path.is_root()
+        && path.steps().iter().all(|step| step.member.is_none())
+}
+
+/// What the switch does to a subassembly that is `flexible` now.
+pub(crate) fn switch_label(flexible: bool) -> &'static str {
+    if flexible { "Make rigid" } else { "Make flexible" }
+}
+
+/// The tree's context menu entries: the mode of the subassembly at `path`, and forming one
+/// from the parts chosen in the tree.
+pub fn context_menu(ui: &mut egui::Ui, s: &AssemblySession, path: &OccurrencePath, actions: &mut Vec<AppAction>) {
+    if switchable(s, path) {
+        let flexible = s.doc.is_flexible(path);
+        if ui.button(switch_label(flexible)).clicked() {
+            actions.push(AppAction::Assembly(AssemblyAction::SetFlexible(path.clone(), !flexible)));
+            ui.close();
+        }
+    }
     if ui.button("Form subassembly…").clicked() {
         actions.push(AppAction::Assembly(AssemblyAction::Form(FormAction::Open)));
         ui.close();

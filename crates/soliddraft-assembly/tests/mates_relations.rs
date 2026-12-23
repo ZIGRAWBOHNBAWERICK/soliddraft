@@ -203,15 +203,15 @@ impl Rig {
     }
 
     fn face(&self, i: usize, n: [f64; 3]) -> EndpointSelector {
-        EndpointSelector { component: self.ids[i], face: FaceSelector::Picked(self.parts[i].plane(n)) }
+        EndpointSelector { path: self.ids[i].into(), face: FaceSelector::Picked(self.parts[i].plane(n)) }
     }
 
     fn curved(&self, i: usize, kind: SurfaceKind, k: usize) -> EndpointSelector {
-        EndpointSelector { component: self.ids[i], face: FaceSelector::Picked(self.parts[i].faces(kind)[k].clone()) }
+        EndpointSelector { path: self.ids[i].into(), face: FaceSelector::Picked(self.parts[i].faces(kind)[k].clone()) }
     }
 
     fn datum(&self, i: usize, name: &str) -> EndpointSelector {
-        EndpointSelector { component: self.ids[i], face: FaceSelector::Plane(name.into()) }
+        EndpointSelector { path: self.ids[i].into(), face: FaceSelector::Plane(name.into()) }
     }
 
     fn dof(&mut self) -> usize {
@@ -530,7 +530,7 @@ fn a_pin_in_a_slot_takes_each_position_mode() {
             .filter(|f| f.normal == Some(Vec3::new(0.0, -1.0, 0.0)) && f.centroid.y.abs() < 5.0)
             .collect();
         EndpointSelector {
-            component: w.ids[0],
+            path: w.ids[0].into(),
             face: FaceSelector::Picked(w.parts[0].doc.face_ref(walls[0].id).unwrap()),
         }
     };

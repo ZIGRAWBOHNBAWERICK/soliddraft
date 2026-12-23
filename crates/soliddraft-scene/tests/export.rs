@@ -74,7 +74,7 @@ fn reference(from: &Path, to: &Path) -> DocRef {
 
 fn cylinder(component: ComponentId) -> EndpointSelector {
     EndpointSelector {
-        component,
+        path: component.into(),
         face: FaceSelector::Generator {
             feature: "Boss-Extrude1".into(),
             generator: GeneratorChoice::Side,
@@ -84,7 +84,7 @@ fn cylinder(component: ComponentId) -> EndpointSelector {
 }
 
 fn datum(component: ComponentId, plane: &str) -> EndpointSelector {
-    EndpointSelector { component, face: FaceSelector::Plane(plane.into()) }
+    EndpointSelector { path: component.into(), face: FaceSelector::Plane(plane.into()) }
 }
 
 fn options() -> OpenOptions {
@@ -317,9 +317,15 @@ fn export_keeps_mates_in_each_subassembly_occurrence() {
     let mut doc = AssemblyDocument::new_with("Parent", options());
     doc.save(Some(&file)).unwrap();
     let child = reference(&file, &dir.join("rig.dwasm"));
-    doc.insert(child.clone(), Placement::IDENTITY).unwrap();
-    doc.insert(child, Placement::new(DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2), DVec3::X * 100.0)).unwrap();
+    let turned = Placement::new(DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2), DVec3::X * 100.0);
+    let placed = [doc.insert(child.clone(), Placement::IDENTITY).unwrap(), doc.insert(child, turned).unwrap()];
     doc.finish_loading();
+    // Rigid, each rig is one body: only fixed joints hold its parts.
+    let rigid = export::articulate(&mut doc).unwrap();
+    assert!(rigid.joints.iter().all(|j| j.kind == JointKind::Fixed), "{:?}", rigid.joints);
+    for id in placed {
+        doc.set_flexible(&component(id), true).unwrap();
+    }
     doc.save(None).unwrap();
     let mut doc = AssemblyDocument::open(&file, options()).unwrap();
     let a = export::articulate(&mut doc).unwrap();

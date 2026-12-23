@@ -40,9 +40,10 @@ axes, which is the same as a Concentric between them, an axis and a point, and t
 Parallel and Perpendicular also take two axes.
 
 A mate's planes are faces or reference planes. A reference plane is one of the part's Top,
-Front and Right planes, or a plane feature built on one of them. Commands name the root's
-own part components. Files can also name part occurrences inside sub-assemblies by path.
-Configurations other than the default remain unsupported.
+Front and Right planes, or a plane feature built on one of them. Commands name a root part by
+its component id, or a part inside a sub-assembly by its path, such as `"5/3"`. A sub-assembly
+is rigid unless it is made flexible; [Rigid and flexible sub-assemblies](#rigid-and-flexible-sub-assemblies)
+says what each moves. Configurations other than the default remain unsupported.
 
 Axis-aligned groups keep the original exact solver, rational measurements, placements and
 serialized bytes. The exact path retains its exact-or-refused rule. It never retries a
@@ -105,10 +106,11 @@ Percent for nonparallel selections are follow-up work. Parallel Width keeps Free
 Dimension and Percent unchanged for its existing rational local supports. Width selected
 from enclosed native supports currently accepts Centered only, including parallel pairs.
 
-The numerical solve uses a fixed iteration order, pure-Rust `libm` trigonometry, at most 120
-damped iterations, and the existing 128-body cap. A certified authored pose stays byte for
-byte unchanged. Failure to find or enclose a solution returns `uncertified`, naming the
-mates. It does not claim the system is over-constrained. A Jacobian whose ranks at 1e-6 and
+The numerical solve uses a fixed iteration order, pure-Rust `libm` trigonometry and at most
+120 damped iterations. There is no cap on the number of bodies. A certified authored pose
+stays byte for byte unchanged. Failure to find or enclose a solution returns `uncertified`.
+It names a smallest set of mates that has no pose near the parts' own, and says by how much
+the nearest pose misses. It does not claim the system is over-constrained everywhere. A Jacobian whose ranks at 1e-6 and
 1e-9 disagree returns `uncertain_rank`. Every refusal leaves truth, placements and undo/redo
 history unchanged.
 
@@ -224,6 +226,9 @@ then `phase: "commit"` on release or `phase: "cancel"` to restore the accepted p
 Updates change the displayed occurrence table. They leave saved truth and undo/redo history
 unchanged. A refused update retains the previous preview. Saving during a preview saves the
 accepted assembly. An ordinary assembly edit cancels the preview before reading placements or capturing history.
+
+A part inside a rigid sub-assembly takes the sub-assembly along. A part of a flexible one moves
+within it while its mates let it, and takes the sub-assembly along only when nothing in it gives.
 
 Drag targets are wishes. Mates correct constrained motions, while free translations and
 turns follow the target. Limit Distance, Limit Angle, free Width and straight Slot bounds
@@ -596,17 +601,66 @@ An unconstrained coordinate keeps its authored value. A group with no Origin mat
 first component where it is, because something has to stay put, and it still reports its
 freedoms. Nothing is ever a hidden fixed flag.
 
-The root solves its own mates and those of every sub-assembly in it, each with the
-sub-assembly's path in front, over part occurrences at any depth. A sub-assembly's frame
-stays where it is authored; a part inside it that a solve moves is kept as an override in
-the root, never written to the sub-assembly's file.
+### Rigid and flexible sub-assemblies
+
+A solve moves *movers* (`crates/soliddraft-assembly/src/mates/bodies.rs`):
+
+- a part placed in the root or in a flexible sub-assembly;
+- a rigid sub-assembly, whole. It has six freedoms however many parts it holds. Its own mates
+  are not read, because nothing in it moves;
+- the frame of a flexible sub-assembly, when one of its mates reads it. The sub-assembly's own
+  mates join the solve, each with the sub-assembly's path in front.
+
+A mate on a part inside a rigid sub-assembly is a mate on the sub-assembly. Where the part
+sits in it at a quarter turn, the plane, axis or point the mate reads is carried into the
+sub-assembly's frame in rationals, so the exact tier stays exact. Otherwise the bounded tier
+keeps the part's own geometry and moves the part with its mover, and the certificate is taken
+at the part's final pose. A mate between two parts of one rigid sub-assembly is refused when
+it is made.
+
+An Origin mate inside a flexible sub-assembly ties a part to the sub-assembly's frame, not to
+a place in the root. So the root can move the sub-assembly by its mates in both modes. A
+coupler or a rack measured from that assembly's origin follows the frame too. A turn or slide
+of a frame that no mate sees moves no part, so it is not counted as a freedom.
+
+What a solve moves inside a flexible sub-assembly is kept as an override in the root, never
+written to the sub-assembly's file. Each instance has its own overrides and so its own pose.
+
+### Large assemblies
+
+A body its Origin mate holds whole separates what hangs on it: each side is solved apart, so
+a machine on a fixed bed is many small problems. Inside one problem each mate reads two or
+three movers, so the Jacobian is kept as sparse rows. Bodies with the fewest neighbours are
+eliminated first, both to count freedoms and to take a numerical step. Up to 16 movers a step
+uses plain elimination.
+
+### Closed loops
+
+A four-bar or a slider-crank holds in more than one arrangement: with the crank where it is,
+the other links can sit on either side. A solve from far away may land in either, and
+certifying the residuals cannot tell them apart. So a closed loop is driven
+(`crates/soliddraft-assembly/src/mates/motion/track.rs`) rather than solved at its end:
+
+1. An edited angle, distance or position in a loop, a Mate Controller position and a drag all
+   run from the old value to the new one in steps of at most 5 degrees, or an eighth of a
+   length. An angle goes the short way round.
+2. Each step starts from where the last two steps point. This carries the loop through a dead
+   centre, where a parallelogram lies flat and could cross over.
+3. A step counts only when the answer is near that start and no body turned more than 20
+   degrees. Otherwise it is halved and tried again.
+
+An edit that cannot finish is refused, saying how far it got and naming the loop's mates. A
+drag stops at the last pose reached. A drag that starts exactly at a dead centre has no
+earlier step to go by, and may take either way out.
+Loops with nothing turning in them stay in the exact tier.
 
 A bound fixes no motion: a Limit Distance, a free Width or a free Slot counts the slide it
 bounds as free.
 
 Freedoms come from the rank of the rigid-body constraint Jacobian at the solved pose, so a
-shared rotation about an anchored origin counts. Every part occurrence that moves on its own
-has six, wherever it is in the tree; a pattern member follows its seed. A partial mate is valid: mates go on one at
+shared rotation about an anchored origin counts. Every mover has six, wherever it is in the
+tree; a pattern member follows its seed. The assembly's property panel and the Mate panel show
+how many are left. A partial mate is valid: mates go on one at
 a time. `require_fully_constrained` refuses a result with any freedom left.
 
 ## Commands
@@ -621,7 +675,8 @@ a time. `require_fully_constrained` refuses a result with any freedom left.
 | `assembly_mate_parallel` | Keeps two planar faces parallel, `aligned` or `opposed` |
 | `assembly_mate_perpendicular` | Keeps two planar faces at right angles |
 | `assembly_mate_width` | Holds a tab's two faces between a groove's, `centered`, by `dimension` or by `percent` |
-| `assembly_mate_lock` | Locks a component where it is relative to another |
+| `assembly_mate_lock` | Locks a part where it is relative to another |
+| `assembly_set_flexible` | Makes the sub-assembly at `path` flexible, or rigid with `flexible: false` |
 | `assembly_mate_concentric` | Puts two axes on one line, a point on an axis or two points on one; `alignment` between axes, optional `lock_rotation` |
 | `assembly_mate_tangent` | Plane-curved or curved-curved contact, `aligned` or `opposed` |
 | `assembly_mate_angle` | Sets signed `degrees` about an explicit `reference` direction |
@@ -678,7 +733,7 @@ the redo stack. Refusals are JSON: `refused` holds the code, with `message`, `ma
 | `driven_input` | A literal edit of a driven distance |
 | `already_driven` | A second driver, without `replace` |
 | `unit_mismatch`, `value_cycle`, `invalid_value` | The expression cannot be used, a percentage is outside 0 to 100, a coupler's ratio is not positive, or a limit's least distance passes its greatest |
-| `too_large` | More than 128 mated components, or turns that take too long to decide |
+| `too_large` | Turns that take too long to decide |
 | `invalid` | A request that names nothing usable, such as a distance edit of a mate without one, or Lock rotation on a polygon's Profile Center |
 
 ## The Mate panel
@@ -741,8 +796,8 @@ simulation.
 Nonparallel Width Free, angular Dimension and Percent; Distance limits across two points or
 two axes; the misaligned Concentric option; Parallel or Perpendicular between a plane and an
 axis; a slot in a slot; profiles or slots whose local topology cannot yet be
-proved; rounded or chamfered profiles; panel picking of edges and vertices; new mates picked
-inside sub-assemblies; pattern members; configurations; torus and spline supports; and
+proved; rounded or chamfered profiles; panel picking of edges and vertices; coupler and rack
+reference parts inside sub-assemblies; pattern members; configurations; torus and spline supports; and
 vertices defined only as intersections remain follow-up work.
 
 B5 scenarios cover signed Angle, Limit Angle, curved Tangent, Euclidean distances,
@@ -767,7 +822,7 @@ Only axes exactly parallel to a world axis are supported. Nonparallel pairs and 
 the maximum are counted separately. Coaxial faces of one part share a single axis entry.
 External cylinders are excluded. An unsupported cylinder, configuration or unavailable pin
 marks its part unchecked and the report incomplete. Suppressed parts are excluded; hidden
-parts are optional. One check takes at most 128 parts and 512 distinct bore axes.
+parts are optional. One check takes at most 4,096 distinct bore axes.
 
 This compares infinite bore axes, so separated holes on one line are aligned regardless of
 their depth. It does not certify hole fit, diameter, fastener passage, angular deviation or
@@ -780,7 +835,8 @@ In the desktop Placement panel, enable **Collision detection** to stop
 before penetration, or **Dynamic clearance** to keep a minimum distance
 in millimetres. Both use B7's certified meshes at pinned revisions. They include hidden
 parts and parts moved indirectly by mates. Suppressed parts do not participate. The check
-omits stationary pairs and pairs that share one translation without rotating. It reports
+omits stationary pairs, pairs that share one translation without rotating, and pairs inside one
+rigid sub-assembly. It reports
 the minimum across the remaining pairs. Unknown or unsupported geometry refuses the
 update and leaves the previous preview in place.
 

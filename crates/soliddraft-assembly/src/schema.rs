@@ -180,12 +180,16 @@ pub struct Component {
     /// Left out: not drawn, not loaded, not counted.
     #[serde(default, skip_serializing_if = "is_false")]
     pub suppressed: bool,
+    /// A sub-assembly whose own mates take part in this assembly's solve, so its parts
+    /// move. Without it the sub-assembly is rigid: one body, in the pose its file has.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flexible: bool,
 }
 
 impl Component {
     /// A visible, unsuppressed, unnamed component.
     pub fn new(id: ComponentId, source: SourceId, placement: Placement) -> Component {
-        Component { id, name: None, source, placement, hidden: false, suppressed: false }
+        Component { id, name: None, source, placement, hidden: false, suppressed: false, flexible: false }
     }
 }
 
@@ -336,6 +340,9 @@ pub struct Override {
     /// Place it here instead, relative to the assembly that contains it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<Placement>,
+    /// Make a sub-assembly inside another one flexible or rigid here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flexible: Option<bool>,
     /// Accepted winding of mechanical mates owned by this sub-assembly occurrence.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mechanical_angles: BTreeMap<crate::mates::MateId, [f64; 2]>,
@@ -344,7 +351,14 @@ pub struct Override {
 impl Override {
     /// An override that changes nothing yet.
     pub fn at(path: OccurrencePath) -> Override {
-        Override { path, hidden: None, suppressed: None, placement: None, mechanical_angles: BTreeMap::new() }
+        Override {
+            path,
+            hidden: None,
+            suppressed: None,
+            placement: None,
+            flexible: None,
+            mechanical_angles: BTreeMap::new(),
+        }
     }
 
     /// True when it changes nothing.
@@ -352,6 +366,7 @@ impl Override {
         self.hidden.is_none()
             && self.suppressed.is_none()
             && self.placement.is_none()
+            && self.flexible.is_none()
             && self.mechanical_angles.is_empty()
     }
 }
@@ -636,6 +651,9 @@ impl Assembly {
             if self.source(c.source).is_none() {
                 return bad(format!("component {} places source {}, which does not exist", c.id, c.source));
             }
+            if c.flexible && self.source(c.source).is_some_and(|s| s.document.kind != DocKind::Assembly) {
+                return bad(format!("component {} is flexible, but it is not a sub-assembly", c.id));
+            }
         }
         let mut seeded: HashMap<PatternId, &Pattern> = HashMap::new();
         for p in &self.patterns {
@@ -689,6 +707,7 @@ impl Assembly {
                     if o.hidden.is_none()
                         && o.suppressed.is_none()
                         && o.placement.is_none()
+                        && o.flexible.is_none()
                         && self.source(component.source).is_some_and(|s| s.document.kind == DocKind::Assembly)
                         && !o.mechanical_angles.is_empty()
                     {

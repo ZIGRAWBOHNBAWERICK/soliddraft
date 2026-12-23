@@ -6,4 +6,5 @@ pub(crate) mod panel;
 pub(crate) mod registry;
 pub(crate) mod tools;
 
+pub(crate) use panel::report;
 pub use panel::{Draft, Family, MateAction, PickedFace, apply};

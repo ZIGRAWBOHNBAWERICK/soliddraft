@@ -359,6 +359,19 @@ pub fn articulate(doc: &mut AssemblyDocument) -> Result<Articulation, String> {
         }
         edges.insert((*a, *b), edge);
     }
+    // The parts of a rigid sub-assembly are one body: each is fixed to the first of them.
+    let mut rigid: BTreeMap<OccurrencePath, usize> = BTreeMap::new();
+    for (path, &body) in bodies.iter().collect::<BTreeMap<_, _>>() {
+        let mover = doc.mover(path);
+        if mover == *path {
+            continue;
+        }
+        let first = *rigid.entry(mover).or_insert(body);
+        if first != body {
+            let fixed = Edge { kind: JointKind::Fixed, axis: None, pivot: None, limits: None, mates: Vec::new() };
+            edges.insert((first.min(body), first.max(body)), fixed);
+        }
+    }
 
     // Keep a spanning tree for each connected group, preferring an Origin mate as its root.
     let mut adjacency = vec![Vec::new(); worlds.len()];

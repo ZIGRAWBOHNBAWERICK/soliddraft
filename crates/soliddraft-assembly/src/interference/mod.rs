@@ -36,9 +36,6 @@ pub const DEFAULT_CHORD_MM: f64 = 0.01;
 /// The finest and coarsest chord bounds a request may ask for, in millimetres.
 pub const CHORD_RANGE_MM: (f64, f64) = (0.001, 1.0);
 
-/// The most part occurrences one check takes.
-pub const MAX_PARTS: usize = 128;
-
 /// Face pairs a result names.
 const FACE_PAIRS: usize = 8;
 
@@ -78,7 +75,7 @@ pub enum CheckCode {
     Invalid,
     /// Fewer than two parts to compare.
     TooFewParts,
-    /// More than [`MAX_PARTS`] parts.
+    /// More bore axes than one check takes.
     TooLarge,
     /// The pinned revision's bytes, a kernel or a body are not available.
     ProofUnavailable,
@@ -401,12 +398,6 @@ impl AssemblyDocument {
                 message += &format!("; {}: {}", branch.label, branch.message);
             }
             return Err(CheckRefusal::new(CheckCode::TooFewParts, message));
-        }
-        if entries.len() > MAX_PARTS {
-            return Err(CheckRefusal::new(
-                CheckCode::TooLarge,
-                format!("{} parts are in scope; one check takes at most {MAX_PARTS}", entries.len()),
-            ));
         }
         let mut parts = Vec::new();
         // A sub-assembly whose structure could not be read hides parts nobody knows of, so

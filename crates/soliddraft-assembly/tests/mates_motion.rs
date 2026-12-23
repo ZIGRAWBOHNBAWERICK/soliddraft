@@ -80,11 +80,11 @@ fn part(path: &Path, profile: Profile) {
     doc.save(path).unwrap();
 }
 fn datum(component: ComponentId, plane: &str) -> EndpointSelector {
-    EndpointSelector { component, face: FaceSelector::Plane(plane.into()) }
+    EndpointSelector { path: component.into(), face: FaceSelector::Plane(plane.into()) }
 }
 fn cylinder(component: ComponentId) -> EndpointSelector {
     EndpointSelector {
-        component,
+        path: component.into(),
         face: FaceSelector::Generator {
             feature: "Boss-Extrude1".into(),
             generator: GeneratorChoice::Side,
@@ -150,7 +150,7 @@ fn angle_with_rotation_locked_slot_replays_the_application_request() {
     doc.mate_angle("A", &datum(a, "Right plane"), &datum(b, "Right plane"), &datum(a, "Top plane"), 30.0, false)
         .unwrap();
     let slot = EndpointSelector {
-        component: a,
+        path: a.into(),
         face: FaceSelector::Generator {
             feature: "Cut-Extrude1".into(),
             generator: GeneratorChoice::Side,
@@ -233,8 +233,8 @@ fn a_rotated_distance_has_a_bounded_measurement() {
 fn nonparallel_width_centres_real_sloping_faces_and_names_the_other_modes() {
     use soliddraft_assembly::WidthInput;
     let mut r = rig("nonparallel", Profile::Trapezoid);
-    let side = |component, line| EndpointSelector {
-        component,
+    let side = |component: ComponentId, line| EndpointSelector {
+        path: component.into(),
         face: FaceSelector::Label(format!("Boss-Extrude1 · Side of line {line}")),
     };
     let (g0, g1, t0, t1) = (side(r.a, 2), side(r.a, 4), side(r.b, 2), side(r.b, 4));
@@ -255,8 +255,8 @@ fn nonparallel_width_centres_real_sloping_faces_and_names_the_other_modes() {
 #[test]
 fn point_point_distance_uses_persistent_vertices() {
     let mut r = rig("point-distance", Profile::Block);
-    let vertex = |component| EndpointSelector {
-        component,
+    let vertex = |component: ComponentId| EndpointSelector {
+        path: component.into(),
         face: FaceSelector::Vertex(vec![
             "Boss-Extrude1 · End cap".into(),
             "Boss-Extrude1 · Side of line 2".into(),
@@ -274,8 +274,8 @@ fn zero_point_distance_accepts_a_strict_fully_constrained_assembly() {
     for plane in ["Right plane", "Top plane"] {
         r.doc.mate_parallel(plane, &datum(r.a, plane), &datum(r.b, plane), Alignment::Aligned, false).unwrap();
     }
-    let vertex = |component| EndpointSelector {
-        component,
+    let vertex = |component: ComponentId| EndpointSelector {
+        path: component.into(),
         face: FaceSelector::Vertex(vec![
             "Boss-Extrude1 · End cap".into(),
             "Boss-Extrude1 · Side of line 2".into(),
@@ -948,6 +948,9 @@ fn nested_screw_winding_belongs_to_the_parent_occurrence() {
     let other = parent.insert(reference, Placement::new(DQuat::IDENTITY, DVec3::X * 100.0)).unwrap();
     parent.finish_loading();
     let path = occurrence(child).child(soliddraft_assembly::Step::component(r.b));
+    for sub in [child, other] {
+        parent.set_flexible(&occurrence(sub), true).unwrap();
+    }
     let depth = parent.undo_depth();
     parent.begin_drag(path.clone()).unwrap();
     for quarter in 1..=10 {
@@ -999,6 +1002,8 @@ fn nested_screw_winding_belongs_to_the_parent_occurrence() {
     let nested = occurrence(parent_id)
         .child(soliddraft_assembly::Step::component(child))
         .child(soliddraft_assembly::Step::component(r.b));
+    // Its own flexible sub-assembly comes along once the parent is flexible here.
+    grandparent.set_flexible(&occurrence(parent_id), true).unwrap();
     let before = grandparent.table().local(grandparent.table().find(&nested).unwrap());
     grandparent.begin_drag(nested.clone()).unwrap();
     grandparent

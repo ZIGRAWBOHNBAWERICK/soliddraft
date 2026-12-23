@@ -83,6 +83,7 @@ pub enum Icon {
     ChevronRight,
     ChevronDown,
     ChevronLeft,
+    ChevronUp,
     Warning,
     Mass,
     Home,
@@ -126,6 +127,13 @@ pub enum Icon {
     Plus,
     /// Funnel for the bottom bar selection filter.
     Filter,
+    /// Edit, delete, hide and duplicate, in the right-click menus.
+    Pencil,
+    Trash,
+    EyeOff,
+    Copy,
+    /// A plane and its parallel copy.
+    OffsetPlane,
     /// A CAD drawing of the catalogue, by its key, in its own colours.
     Cad(&'static str),
     /// A line glyph of the catalogue, by its key, in the colour it is painted with.
@@ -538,10 +546,32 @@ fn paint_drawn(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             g.line(p, &[(6.0, 13.5), (13.5, 6.0)]);
             g.line(p, &[(9.5, 13.5), (13.5, 9.5)]);
         }
-        Icon::Eye => {
+        Icon::Eye | Icon::EyeOff => {
             g.arc(p, 8.0, 12.5, 8.0, 215.0, 325.0);
             g.arc(p, 8.0, 3.5, 8.0, 35.0, 145.0);
             g.circle(p, 8.0, 8.0, 2.2);
+            if icon == Icon::EyeOff {
+                g.line(p, &[(3.0, 13.0), (13.0, 3.0)]);
+            }
+        }
+        Icon::Pencil => {
+            g.closed(p, &[(3.0, 13.0), (3.6, 10.0), (10.6, 3.0), (13.0, 5.4), (6.0, 12.4)]);
+            g.line(p, &[(8.9, 4.7), (11.3, 7.1)]);
+        }
+        Icon::Trash => {
+            g.line(p, &[(3.0, 4.5), (13.0, 4.5)]);
+            g.line(p, &[(6.0, 4.5), (6.0, 2.6), (10.0, 2.6), (10.0, 4.5)]);
+            g.line(p, &[(4.2, 4.5), (4.9, 13.4), (11.1, 13.4), (11.8, 4.5)]);
+            g.line(p, &[(6.8, 7.2), (6.8, 10.8)]);
+            g.line(p, &[(9.2, 7.2), (9.2, 10.8)]);
+        }
+        Icon::OffsetPlane => {
+            g.closed(p, &[(1.5, 13.5), (4.5, 9.0), (14.5, 9.0), (11.5, 13.5)]);
+            g.line(p, &[(1.5, 7.0), (4.5, 2.5), (14.5, 2.5), (11.5, 7.0), (1.5, 7.0)]);
+        }
+        Icon::Copy => {
+            g.rect(p, 5.5, 5.5, 13.5, 13.5);
+            g.line(p, &[(10.5, 5.5), (10.5, 2.5), (2.5, 2.5), (2.5, 10.5), (5.5, 10.5)]);
         }
         Icon::Measure => {
             g.closed(p, &[(2.0, 11.0), (11.0, 2.0), (14.0, 5.0), (5.0, 14.0)]);
@@ -561,6 +591,7 @@ fn paint_drawn(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
         Icon::ChevronRight => g.line(p, &[(6.0, 3.5), (10.5, 8.0), (6.0, 12.5)]),
         Icon::ChevronDown => g.line(p, &[(3.5, 6.0), (8.0, 10.5), (12.5, 6.0)]),
         Icon::ChevronLeft => g.line(p, &[(10.0, 3.5), (5.5, 8.0), (10.0, 12.5)]),
+        Icon::ChevronUp => g.line(p, &[(3.5, 10.5), (8.0, 6.0), (12.5, 10.5)]),
         Icon::Undo => {
             g.arc(p, 8.5, 8.5, 5.0, -150.0, 60.0);
             g.arrow_head(p, (3.8, 6.3), vec2(-0.6, 1.0), 2.4);

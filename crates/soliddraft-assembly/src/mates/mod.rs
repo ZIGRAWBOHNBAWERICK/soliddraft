@@ -30,6 +30,7 @@ pub use mechanical::Mechanism;
 mod motion;
 mod reference;
 pub(crate) mod solver;
+mod sparse;
 
 use std::fmt;
 

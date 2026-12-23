@@ -30,7 +30,7 @@ use soliddraft_model::{
 
 use crate::document::AssemblyDocument;
 use crate::mates::{Entity, MateRefusal, PartPlane, RefusalCode, StoredSupport, datum_normal};
-use crate::path::ComponentId;
+use crate::path::{ComponentId, OccurrencePath};
 use crate::schema::Assembly;
 
 /// How many rebuilt parts a document keeps for proofs.
@@ -86,11 +86,11 @@ pub enum FaceSelector {
     Vertex(Vec<String>),
 }
 
-/// A face of one of the root's components.
+/// A face of a part, placed in the root or inside a sub-assembly.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EndpointSelector {
-    /// The component.
-    pub component: ComponentId,
+    /// The part's occurrence.
+    pub path: OccurrencePath,
     /// The face.
     pub face: FaceSelector,
 }
@@ -677,7 +677,7 @@ impl AssemblyDocument {
             .ok_or_else(|| MateRefusal::invalid(format!("component {component} has no source")))?;
         if source.document.kind != DocKind::Part {
             return Err(MateRefusal::invalid(format!(
-                "component {component} is a sub-assembly; mates reach the parts placed directly for now"
+                "component {component} is a subassembly; name one of the parts inside it by its path"
             )));
         }
         Ok(source.document.clone())

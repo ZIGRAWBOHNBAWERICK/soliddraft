@@ -280,7 +280,7 @@ fn right_click_on_a_glyph_lists_the_constraints_on_its_geometry() {
         right_click(app, glyph(app, picks.meet));
         let menu = session(app).relations_menu.clone().expect("the right-click opened the relations menu");
         assert_eq!(menu.glyph, picks.meet);
-        assert!(app.query_by_label("Smart dim").is_none(), "the command ring stays closed");
+        assert!(app.query_by_label("Right-click menu").is_none(), "the command menu stays closed");
         case.frame(app, "01-menu");
         // Every constraint on the two lines of the corner, in sketch order, each with Delete.
         let ([c1, c2], [p1, p2]) = (picks.corner, picks.pair);

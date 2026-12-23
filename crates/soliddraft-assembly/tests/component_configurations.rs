@@ -88,7 +88,10 @@ fn reference(from: &Path, to: &Path) -> DocRef {
 }
 
 fn face(component: ComponentId, generator: GeneratorChoice, normal: Option<[f64; 3]>) -> EndpointSelector {
-    EndpointSelector { component, face: FaceSelector::Generator { feature: "Boss-Extrude1".into(), generator, normal } }
+    EndpointSelector {
+        path: component.into(),
+        face: FaceSelector::Generator { feature: "Boss-Extrude1".into(), generator, normal },
+    }
 }
 
 fn z_of(doc: &AssemblyDocument, c: ComponentId) -> f64 {

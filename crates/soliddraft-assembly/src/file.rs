@@ -45,9 +45,10 @@ use crate::binary::BinaryError;
 use crate::bulk::{self, PLACEMENTS};
 use crate::mates::MateEntry;
 use crate::mesh::{DISPLAY_MESH, DisplayMesh};
+use crate::path::ComponentId;
 use crate::schema::{
-    Assembly, AssemblyDisplay, Component, ITEM_NUMBERS_FORMAT, Invalid, OccurrenceAppearance, Override, Pattern,
-    Source, Units,
+    Assembly, AssemblyDisplay, Component, ITEM_NUMBERS_FORMAT, Invalid, MODES_FORMAT, OccurrenceAppearance, Override,
+    Pattern, Source, Units,
 };
 
 /// The truth entry.
@@ -328,35 +329,72 @@ impl Assembly {
     pub fn from_truth(json: &[u8], bulk: Option<&[u8]>) -> Result<Assembly, FileError> {
         // One pass in the common case; a file that does not parse is probed for its format
         // tag, so a newer file says so instead of naming a field this version lacks.
+        let mut early = None;
         let mut a: Assembly = match serde_json::from_slice(json) {
             Ok(a) => a,
-            Err(e) => {
-                #[derive(serde::Deserialize)]
-                struct Probe {
-                    #[serde(default)]
-                    format: String,
+            Err(e) => match early_modes(json) {
+                Some((truth, flexible)) => {
+                    early = Some(flexible);
+                    serde_json::from_value(truth)?
                 }
-                // Text that is not JSON at all is damage, not another version.
-                let Ok(Probe { format: found }) = serde_json::from_slice::<Probe>(json) else {
+                None => {
+                    #[derive(serde::Deserialize)]
+                    struct Probe {
+                        #[serde(default)]
+                        format: String,
+                    }
+                    // Text that is not JSON at all is damage, not another version.
+                    let Ok(Probe { format: found }) = serde_json::from_slice::<Probe>(json) else {
+                        return Err(e.into());
+                    };
+                    if !matches!(format_major(&found, "soliddraft-assembly"), Some(1..=crate::schema::NEWEST_FORMAT)) {
+                        return Err(FileError::Format { found });
+                    }
                     return Err(e.into());
-                };
-                if !matches!(format_major(&found, "soliddraft-assembly"), Some(1..=crate::schema::NEWEST_FORMAT)) {
-                    return Err(FileError::Format { found });
                 }
-                return Err(e.into());
-            }
+            },
         };
         if !matches!(format_major(&a.format, "soliddraft-assembly"), Some(1..=crate::schema::NEWEST_FORMAT)) {
             return Err(FileError::Format { found: a.format });
         }
-        a.format = a.written_format().into();
+        if early.is_none() && !says_rigid(&a.format) && a.overrides.iter().any(|o| o.flexible.is_some()) {
+            early = Some(Vec::new());
+        }
         if let Some(b) = bulk {
             a.components.extend(bulk::decode(b)?);
             a.components.sort_by_key(|c| c.id);
         }
+        if let Some(flexible) = early {
+            let rigid: Vec<bool> =
+                a.components.iter().map(|c| a.places_assembly(c.source) && !flexible.contains(&c.id)).collect();
+            a.components.iter_mut().zip(rigid).for_each(|(c, rigid)| c.rigid = rigid);
+        }
+        a.format = a.written_format().into();
         a.validate()?;
         Ok(a)
     }
+}
+
+/// Whether a file of this format says which of its sub-assemblies are rigid.
+fn says_rigid(format: &str) -> bool {
+    format_major(format, "soliddraft-assembly") >= format_major(MODES_FORMAT, "soliddraft-assembly")
+}
+
+/// The truth of a file the first build with modes wrote, without the `flexible` it marked
+/// components with, and the components that had it: its other sub-assemblies are rigid.
+/// `None` for any other file.
+fn early_modes(json: &[u8]) -> Option<(Value, Vec<ComponentId>)> {
+    let mut truth: Value = serde_json::from_slice(json).ok()?;
+    if says_rigid(truth.get("format")?.as_str()?) {
+        return None;
+    }
+    let mut flexible = Vec::new();
+    for c in truth.get_mut("components")?.as_array_mut()?.iter_mut().filter_map(Value::as_object_mut) {
+        if c.remove("flexible") == Some(Value::Bool(true)) {
+            flexible.push(ComponentId(u32::try_from(c.get("id")?.as_u64()?).ok()?));
+        }
+    }
+    (!flexible.is_empty()).then_some((truth, flexible))
 }
 
 /// [`Assembly`] as written, borrowing, with only the components `assembly.json` keeps.
@@ -574,7 +612,7 @@ impl CopyReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::path::{ComponentId, SourceId};
+    use crate::path::{OccurrencePath, SourceId};
     use crate::placement::Placement;
     use crate::schema::FORMAT;
     use crate::schema::PatternRule;
@@ -645,6 +683,39 @@ mod tests {
         let tag = format!("draftwell-assembly/{}", crate::schema::NEWEST_FORMAT + 1);
         let newer = truth.to_string().replace(FORMAT, &tag);
         assert!(matches!(Assembly::from_truth(newer.as_bytes(), None), Err(FileError::Format { .. })));
+    }
+
+    /// Only a rigid sub-assembly is marked, and the format says marks are kept. A file with no
+    /// mark, older than they are, has none rigid and keeps its bytes. The first files with modes
+    /// marked the flexible ones instead: there every other sub-assembly is rigid.
+    #[test]
+    fn sub_assembly_modes_read_from_files_of_every_age() {
+        let mut a = Assembly::new("Rack");
+        let sub = DocRef::new(DocumentId::new(), DocKind::Assembly, "sub.dwasm", ContentHash::of_bytes(b"rev"));
+        let source = a.add_source(sub);
+        let [one, two] = [0.0, 5.0].map(|x| a.add_component(source, Placement::translation(DVec3::X * x)));
+        let modes = |a: &Assembly| a.components.iter().map(|c| c.rigid).collect::<Vec<_>>();
+        let read = |v: &Value| Assembly::from_truth(v.to_string().as_bytes(), None).unwrap();
+        let written: Value = serde_json::from_slice(&a.truth_entries().json).unwrap();
+        assert_eq!((written["format"].as_str(), modes(&read(&written))), (Some(MODES_FORMAT), vec![true, true]));
+
+        let mut old = written.clone();
+        old["format"] = FORMAT.into();
+        for c in old["components"].as_array_mut().unwrap() {
+            c.as_object_mut().unwrap().remove("rigid");
+        }
+        let opened = read(&old);
+        assert_eq!(modes(&opened), [false, false]);
+        assert_eq!(serde_json::from_slice::<Value>(&opened.truth_entries().json).unwrap(), old);
+
+        let mut early = old.clone();
+        early["components"][1]["flexible"] = true.into();
+        assert_eq!(modes(&read(&early)), [true, false]);
+        let mut nested = old;
+        let inner = OccurrencePath::from(two).child(crate::path::Step::component(ComponentId(7)));
+        nested["overrides"] = serde_json::json!([{ "path": inner, "flexible": false }]);
+        assert_eq!(modes(&read(&nested)), [true, true]);
+        assert!(a.component(one).is_some_and(|c| c.rigid));
     }
 
     #[test]

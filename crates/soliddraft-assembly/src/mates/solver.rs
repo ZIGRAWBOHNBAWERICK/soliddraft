@@ -39,7 +39,8 @@ use num_traits::{Signed, ToPrimitive, Zero};
 use serde::Serialize;
 use soliddraft_kernel_api::ExactRational;
 
-use crate::mates::{MateRefusal, RefusalCode};
+use crate::mates::bodies::Ties;
+use crate::mates::{MateRefusal, RefusalCode, sparse};
 use crate::path::{ComponentId, OccurrencePath};
 use crate::placement::{Placement, canonical};
 
@@ -49,12 +50,10 @@ const CONFLICT_MM: f64 = 1e-9;
 const AXIS_TOLERANCE: f64 = 1e-12;
 /// A pivot smaller than this, in a row scaled to one, is zero.
 const RANK_TOLERANCE: f64 = 1e-9;
-/// The most mated components one assembly may hold.
-pub(crate) const MAX_BODIES: usize = 128;
 
 type Normal = [i8; 3];
-/// A body is a part occurrence, named by its path from the root. A nested one moves inside
-/// its sub-assembly's frame, which stays where it is authored.
+/// A body is an occurrence that moves on its own, named by its path from the root: a part,
+/// a rigid sub-assembly whole, or a flexible sub-assembly's frame.
 pub(crate) type Body = OccurrencePath;
 
 /// A plane in its part's frame.
@@ -257,6 +256,165 @@ impl Constraint {
             Constraint::Motion { relation, .. } => relation.bodies(),
             Constraint::Origin { .. } => Vec::new(),
         }
+    }
+
+    /// The same relation between the movers of the parts it reads, its geometry carried into
+    /// their frames exactly. `None` when a part sits in its rigid sub-assembly at a turn that
+    /// takes what the mate reads off the axes.
+    pub(super) fn carried(&self, ties: &Ties) -> Option<Constraint> {
+        if !self.tied().iter().any(|b| ties.0.contains_key(*b)) {
+            return Some(self.clone());
+        }
+        let mover = |b: &Body| ties.mover(b).clone();
+        let at = |b: &Body| ties.0.get(b).map_or(Placement::IDENTITY, |(_, p)| *p);
+        let direction = |b: &Body, n: Normal| turned(at(b).rotation, n);
+        let shift = |b: &Body| -> Option<LocalPoint> {
+            let [x, y, z] = at(b).translation.to_array().map(exact);
+            Some([x?, y?, z?])
+        };
+        let along = |b: &Body, n: Normal| -> Option<BigRational> {
+            Some(shift(b)?.iter().zip(n).map(|(t, k)| t * int(i64::from(k))).sum())
+        };
+        let plane = |b: &Body, p: &LocalPlane| -> Option<LocalPlane> {
+            let normal = direction(b, p.normal)?;
+            Some(LocalPlane { normal, offset: &p.offset + along(b, normal)? })
+        };
+        let point = |b: &Body, p: &LocalPoint| -> Option<LocalPoint> {
+            let (turned, by) = (placed(at(b).rotation, p, "").ok()?, shift(b)?);
+            Some(std::array::from_fn(|k| &turned[k] + &by[k]))
+        };
+        let axis = |b: &Body, x: &LocalAxis| -> Option<LocalAxis> {
+            Some(LocalAxis { direction: direction(b, x.direction)?, through: point(b, &x.through)? })
+        };
+        // How `b` sits in `a`, from how one part of each sits in the other.
+        let between = |a: &Body, b: &Body, r: &Placement| at(a).compose(r).compose(&at(b).inverse());
+        Some(match self {
+            Constraint::Motion { .. } => return None,
+            Constraint::Origin { .. } => self.clone(),
+            Constraint::Parallel { mate, a, b, plane_a, plane_b, sign, along } => Constraint::Parallel {
+                mate: mate.clone(),
+                a: mover(a),
+                b: mover(b),
+                plane_a: plane(a, plane_a)?,
+                plane_b: plane(b, plane_b)?,
+                sign: *sign,
+                along: match along {
+                    Some(Along::Width { groove, tab, mode }) => {
+                        Some(Along::Width { groove: plane(a, groove)?, tab: plane(b, tab)?, mode: mode.clone() })
+                    }
+                    other => other.clone(),
+                },
+            },
+            Constraint::Perpendicular { mate, a, b, plane_a, plane_b } => Constraint::Perpendicular {
+                mate: mate.clone(),
+                a: mover(a),
+                b: mover(b),
+                plane_a: plane(a, plane_a)?,
+                plane_b: plane(b, plane_b)?,
+            },
+            Constraint::Lock { mate, a, b, relative } => {
+                Constraint::Lock { mate: mate.clone(), a: mover(a), b: mover(b), relative: between(a, b, relative) }
+            }
+            Constraint::Axes { mate, a, b, axis_a, axis_b, sign, coaxial } => Constraint::Axes {
+                mate: mate.clone(),
+                a: mover(a),
+                b: mover(b),
+                axis_a: axis(a, axis_a)?,
+                axis_b: axis(b, axis_b)?,
+                sign: *sign,
+                coaxial: *coaxial,
+            },
+            Constraint::OnAxis { mate, a, axis: line, b, point: p } => Constraint::OnAxis {
+                mate: mate.clone(),
+                a: mover(a),
+                axis: axis(a, line)?,
+                b: mover(b),
+                point: point(b, p)?,
+            },
+            Constraint::Points { mate, a, point_a, b, point_b } => Constraint::Points {
+                mate: mate.clone(),
+                a: mover(a),
+                point_a: point(a, point_a)?,
+                b: mover(b),
+                point_b: point(b, point_b)?,
+            },
+            Constraint::FromPlane { mate, a, plane: from, b, point: p, direction: d, gap, upto, says } => {
+                Constraint::FromPlane {
+                    mate: mate.clone(),
+                    a: mover(a),
+                    plane: plane(a, from)?,
+                    b: mover(b),
+                    point: point(b, p)?,
+                    direction: match d {
+                        Some(d) => Some(direction(b, *d)?),
+                        None => None,
+                    },
+                    gap: gap.clone(),
+                    upto: upto.clone(),
+                    says: says.clone(),
+                }
+            }
+            Constraint::Turn { mate, a, b, relative } => Constraint::Turn {
+                mate: mate.clone(),
+                a: mover(a),
+                b: mover(b),
+                relative: between(a, b, &Placement { rotation: *relative, translation: DVec3::ZERO }).rotation,
+            },
+            Constraint::Symmetric { mate, a, b, s, plane: m, ends, sign } => Constraint::Symmetric {
+                mate: mate.clone(),
+                a: mover(a),
+                b: mover(b),
+                s: mover(s),
+                plane: plane(s, m)?,
+                ends: match ends {
+                    Mirrored::Planes(p, q) => Mirrored::Planes(plane(a, p)?, plane(b, q)?),
+                    Mirrored::Axes(p, q) => Mirrored::Axes(axis(a, p)?, axis(b, q)?),
+                    Mirrored::Points(p, q) => Mirrored::Points(point(a, p)?, point(b, q)?),
+                },
+                sign: *sign,
+            },
+            Constraint::Coupler { mate, a, b, ratio, reverse, offset } => {
+                let slide = |s: &Slide| -> Option<Slide> {
+                    // A reference part's own origin turns with its mover; only a mover's stays put in it.
+                    if s.from.as_ref().is_some_and(|f| ties.0.contains_key(f)) {
+                        return None;
+                    }
+                    let n = direction(&s.body, s.direction)?;
+                    let offset = &s.offset + along(&s.body, n)?;
+                    Some(Slide { body: mover(&s.body), direction: n, offset, ..s.clone() })
+                };
+                Constraint::Coupler {
+                    mate: mate.clone(),
+                    a: slide(a)?,
+                    b: slide(b)?,
+                    ratio: ratio.clone(),
+                    reverse: *reverse,
+                    offset: offset.clone(),
+                }
+            }
+            Constraint::Slot { mate, a, slot, b, axis: line, sign, mode } => Constraint::Slot {
+                mate: mate.clone(),
+                a: mover(a),
+                slot: LocalSlot {
+                    depth: direction(a, slot.depth)?,
+                    ends: [point(a, &slot.ends[0])?, point(a, &slot.ends[1])?],
+                },
+                b: mover(b),
+                axis: axis(b, line)?,
+                sign: *sign,
+                mode: mode.clone(),
+            },
+            Constraint::Spin { mate, a, b, normal, edges } => {
+                let turn = |x: &Body, e: &[DVec3]| e.iter().map(|v| at(x).rotation * *v).collect();
+                Constraint::Spin {
+                    mate: mate.clone(),
+                    a: mover(a),
+                    b: mover(b),
+                    normal: direction(a, *normal)?,
+                    edges: edges.as_ref().map(|(ea, eb)| (turn(a, ea), turn(b, eb))),
+                }
+            }
+        })
     }
 
     /// The bodies whose axes or points it places: those take quarter turns only, so the
@@ -1111,13 +1269,17 @@ impl<'a> Search<'a> {
         let mut names: Vec<&str> = self.constraints.iter().map(Constraint::mate).collect();
         names.sort();
         names.dedup();
+        let constraints = self.constraints;
         let mut keep = all;
-        for name in names {
-            let trial: Vec<bool> = keep.iter().zip(self.constraints).map(|(k, c)| *k && c.mate() != name).collect();
-            if self.run(&trial, placing)?.is_none() {
+        drop_spare(&names, |dropped| {
+            let trial: Vec<bool> =
+                keep.iter().zip(constraints).map(|(k, c)| *k && !dropped.contains(&c.mate())).collect();
+            let fails = self.run(&trial, placing)?.is_none();
+            if fails {
                 keep = trial;
             }
-        }
+            Ok(fails)
+        })?;
         let mut named: Vec<String> =
             self.constraints.iter().zip(&keep).filter(|(_, k)| **k).map(|(c, _)| c.mate().to_owned()).collect();
         named.sort();
@@ -1148,13 +1310,42 @@ impl<'a> Search<'a> {
     }
 }
 
-/// Each body's turn, chosen so that every mate holds, the translations included.
+/// Drops from a set that cannot hold every name in `names` it cannot hold without, in
+/// order: `fails(names)` says whether the set still cannot hold once those go too, and
+/// drops them if so. What fails with some names gone fails with fewer gone, so runs of
+/// names are dropped together, and a small conflict among many mates takes few tries. The
+/// names left are those dropping one at a time leaves.
+pub(super) fn drop_spare<'n>(
+    names: &[&'n str],
+    mut fails: impl FnMut(&[&'n str]) -> Result<bool, MateRefusal>,
+) -> Result<(), MateRefusal> {
+    let mut at = 0;
+    let mut run = 1;
+    while at < names.len() {
+        let upto = (at + run).min(names.len());
+        if fails(&names[at..upto])? {
+            at = upto;
+            run *= 2;
+        } else if upto - at == 1 {
+            at = upto;
+        } else {
+            run = (upto - at) / 2;
+        }
+    }
+    Ok(())
+}
+
+/// Each body's turn, chosen so that every mate holds, the translations included. With
+/// `explain` a refusal names a smallest set of mates that cannot hold.
 fn rotations(
     bodies: &BTreeMap<Body, Placement>,
     constraints: &[Constraint],
+    explain: bool,
 ) -> Result<BTreeMap<Body, DQuat>, MateRefusal> {
     let mut search = Search::new(bodies, constraints)?;
-    let Some(turns) = search.run(&vec![true; constraints.len()], true)? else { return Err(search.refusal()?) };
+    let Some(turns) = search.run(&vec![true; constraints.len()], true)? else {
+        return Err(if explain { search.refusal()? } else { conflict(Vec::new(), "the mates cannot all hold".into()) });
+    };
     let known: BTreeMap<Body, DQuat> = search
         .member
         .iter()
@@ -2015,8 +2206,9 @@ fn place<'a>(
 pub(super) fn solve_exact(
     bodies: &BTreeMap<Body, Placement>,
     constraints: &[Constraint],
+    explain: bool,
 ) -> Result<BTreeMap<Body, Placement>, MateRefusal> {
-    let turned = rotations(bodies, constraints)?;
+    let turned = rotations(bodies, constraints, explain)?;
     let coordinates = place(bodies, &asks(constraints, &|b: &Body| turned[b])?, Scaled::Refuse)?;
     Ok(bodies
         .iter()
@@ -2033,24 +2225,14 @@ pub(super) fn solve_exact(
         .collect())
 }
 
-pub(crate) fn solve(
-    bodies: &BTreeMap<Body, Placement>,
-    constraints: &[Constraint],
-) -> Result<BTreeMap<Body, Placement>, MateRefusal> {
-    super::motion::solve(bodies, constraints)
-}
-
 /// One row of the constraint Jacobian over six motions per body, translation first.
-fn row(size: usize, entries: &[(usize, f64)]) -> Vec<f64> {
-    let mut r = vec![0.0; size];
+fn row(entries: &[(usize, f64)]) -> sparse::Row {
+    let mut r: BTreeMap<usize, f64> = BTreeMap::new();
     for (i, v) in entries {
-        r[*i] += v;
+        *r.entry(*i).or_insert(0.0) += v;
     }
-    let scale = r.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-    if scale > 0.0 {
-        r.iter_mut().for_each(|v| *v /= scale);
-    }
-    r
+    let scale = r.values().fold(0.0_f64, |m, v| m.max(v.abs()));
+    r.into_iter().filter(|(_, v)| *v != 0.0).map(|(i, v)| (i, v / scale)).collect()
 }
 
 /// The Jacobian of the constraints at `bodies`. Each body moves by a translation and a
@@ -2060,8 +2242,7 @@ fn jacobian(
     index: &BTreeMap<Body, usize>,
     bodies: &BTreeMap<Body, Placement>,
     constraints: &[Constraint],
-) -> Result<Vec<Vec<f64>>, MateRefusal> {
-    let size = index.len() * 6;
+) -> Result<Vec<sparse::Row>, MateRefusal> {
     let mut rows = Vec::new();
     for c in constraints {
         match c {
@@ -2069,9 +2250,9 @@ fn jacobian(
             Constraint::Origin { body, axes, .. } => {
                 let at = index[body] * 6;
                 for k in 0..3 {
-                    rows.push(row(size, &[(at + k, 1.0)]));
+                    rows.push(row(&[(at + k, 1.0)]));
                     if *axes {
-                        rows.push(row(size, &[(at + 3 + k, 1.0)]));
+                        rows.push(row(&[(at + 3 + k, 1.0)]));
                     }
                 }
             }
@@ -2080,7 +2261,7 @@ fn jacobian(
                 let n = world(pa.rotation, plane_a.normal, mate)?;
                 let (at_a, at_b) = (index[a] * 6, index[b] * 6);
                 for e in (0..3).filter(|k| n[*k] == 0) {
-                    rows.push(row(size, &[(at_b + 3 + e, 1.0), (at_a + 3 + e, -1.0)]));
+                    rows.push(row(&[(at_b + 3 + e, 1.0), (at_a + 3 + e, -1.0)]));
                 }
                 // A range or a free width bounds the translation and fixes none of it.
                 if matches!(along, None | Some(Along::Range(..) | Along::Width { mode: WidthMode::Free, .. })) {
@@ -2095,7 +2276,7 @@ fn jacobian(
                     entries.push((at_a + k, -normal[k]));
                     entries.push((at_a + 3 + k, lever[k]));
                 }
-                rows.push(row(size, &entries));
+                rows.push(row(&entries));
             }
             Constraint::Perpendicular { mate, a, b, plane_a, plane_b } => {
                 // d/dt of n_a · n_b, each turning with its body: (w_a - w_b) · (n_a x n_b).
@@ -2104,12 +2285,12 @@ fn jacobian(
                 let c = na.cross(nb);
                 let (at_a, at_b) = (index[a] * 6, index[b] * 6);
                 let entries: Vec<_> = (0..3).flat_map(|k| [(at_a + 3 + k, c[k]), (at_b + 3 + k, -c[k])]).collect();
-                rows.push(row(size, &entries));
+                rows.push(row(&entries));
             }
             Constraint::Turn { a, b, .. } => {
                 let (at_a, at_b) = (index[a] * 6, index[b] * 6);
                 for k in 0..3 {
-                    rows.push(row(size, &[(at_b + 3 + k, 1.0), (at_a + 3 + k, -1.0)]));
+                    rows.push(row(&[(at_b + 3 + k, 1.0), (at_a + 3 + k, -1.0)]));
                 }
             }
             Constraint::Axes { mate, a, b, axis_a, axis_b, sign, coaxial } => {
@@ -2119,27 +2300,27 @@ fn jacobian(
                 if *sign == 0 {
                     let c = vector(da).cross(vector(world(pb.rotation, axis_b.direction, mate)?));
                     let entries: Vec<_> = (0..3).flat_map(|k| [(at_a + 3 + k, c[k]), (at_b + 3 + k, -c[k])]).collect();
-                    rows.push(row(size, &entries));
+                    rows.push(row(&entries));
                 } else {
                     for e in (0..3).filter(|k| da[*k] == 0) {
-                        rows.push(row(size, &[(at_b + 3 + e, 1.0), (at_a + 3 + e, -1.0)]));
+                        rows.push(row(&[(at_b + 3 + e, 1.0), (at_a + 3 + e, -1.0)]));
                     }
                 }
                 if *coaxial {
                     let x = point(pb, &axis_b.through);
-                    rows.extend(meet(size, (at_a, pa), (at_b, pb), x, (0..3).filter(|k| da[*k] == 0)));
+                    rows.extend(meet((at_a, pa), (at_b, pb), x, (0..3).filter(|k| da[*k] == 0)));
                 }
             }
             Constraint::OnAxis { mate, a, axis: line, b, point: p } => {
                 let (pa, pb) = (&bodies[a], &bodies[b]);
                 let da = world(pa.rotation, line.direction, mate)?;
                 let x = point(pb, p);
-                rows.extend(meet(size, (index[a] * 6, pa), (index[b] * 6, pb), x, (0..3).filter(|k| da[*k] == 0)));
+                rows.extend(meet((index[a] * 6, pa), (index[b] * 6, pb), x, (0..3).filter(|k| da[*k] == 0)));
             }
             Constraint::Points { a, b, point_b, .. } => {
                 let (pa, pb) = (&bodies[a], &bodies[b]);
                 let x = point(pb, point_b);
-                rows.extend(meet(size, (index[a] * 6, pa), (index[b] * 6, pb), x, 0..3));
+                rows.extend(meet((index[a] * 6, pa), (index[b] * 6, pb), x, 0..3));
             }
             Constraint::FromPlane { mate, a, plane, b, point: p, direction, upto, .. } => {
                 // d/dt of n · (x - t_a), with n turning with a and x moving with b. A range
@@ -2157,12 +2338,12 @@ fn jacobian(
                         entries.push((at_a + 3 + k, lever_a[k]));
                         entries.push((at_b + 3 + k, lever_b[k]));
                     }
-                    rows.push(row(size, &entries));
+                    rows.push(row(&entries));
                 }
                 if let Some(d) = direction {
                     let c = n.cross(vector(world(pb.rotation, *d, mate)?));
                     let entries: Vec<_> = (0..3).flat_map(|k| [(at_a + 3 + k, c[k]), (at_b + 3 + k, -c[k])]).collect();
-                    rows.push(row(size, &entries));
+                    rows.push(row(&entries));
                 }
             }
             Constraint::Lock { a, b, .. } => {
@@ -2170,16 +2351,16 @@ fn jacobian(
                 let r = bodies[b].translation - bodies[a].translation;
                 let (at_a, at_b) = (index[a] * 6, index[b] * 6);
                 for k in 0..3 {
-                    rows.push(row(size, &[(at_b + 3 + k, 1.0), (at_a + 3 + k, -1.0)]));
+                    rows.push(row(&[(at_b + 3 + k, 1.0), (at_a + 3 + k, -1.0)]));
                     let mut entries = vec![(at_b + k, 1.0), (at_a + k, -1.0)];
                     for (i, e) in [DVec3::X, DVec3::Y, DVec3::Z].into_iter().enumerate() {
                         entries.push((at_a + 3 + i, -e.cross(r)[k]));
                     }
-                    rows.push(row(size, &entries));
+                    rows.push(row(&entries));
                 }
             }
             Constraint::Symmetric { mate, a, b, s, plane, ends, sign } => {
-                rows.extend(mirrored(size, index, bodies, (mate, a, b, s), plane, ends, f64::from(*sign))?);
+                rows.extend(mirrored(index, bodies, (mate, a, b, s), plane, ends, f64::from(*sign))?);
             }
             Constraint::Coupler { mate, a, b, ratio, reverse, .. } => {
                 // The rate of c n · (x - t_from) for each side, with n and x on its body: v
@@ -2203,14 +2384,14 @@ fn jacobian(
                         entries.extend((0..3).map(|k| (f + k, -c * n[k])));
                     }
                 }
-                rows.push(row(size, &entries));
+                rows.push(row(&entries));
             }
             Constraint::Slot { mate, a, slot, b, axis: line, mode, .. } => {
                 let (pa, pb) = (&bodies[a], &bodies[b]);
                 let d = world(pa.rotation, slot.depth, mate)?;
                 let (at_a, at_b) = (index[a] * 6, index[b] * 6);
                 for e in (0..3).filter(|k| d[*k] == 0) {
-                    rows.push(row(size, &[(at_b + 3 + e, 1.0), (at_a + 3 + e, -1.0)]));
+                    rows.push(row(&[(at_b + 3 + e, 1.0), (at_a + 3 + e, -1.0)]));
                 }
                 // Across the slot the pin is held; along it only a position mode holds it.
                 let (first, second) = (point(pa, &slot.ends[0]), point(pa, &slot.ends[1]));
@@ -2220,14 +2401,14 @@ fn jacobian(
                     .max_by(|j, k| (first[**j] - second[**j]).abs().total_cmp(&(first[**k] - second[**k]).abs()))
                     .expect("two axes across a signed axis");
                 let held = across.into_iter().filter(|k| *k != along || *mode != SlotMode::Free);
-                rows.extend(meet(size, (at_a, pa), (at_b, pb), point(pb, &line.through), held));
+                rows.extend(meet((at_a, pa), (at_b, pb), point(pb, &line.through), held));
             }
             Constraint::Spin { mate, a, b, normal, .. } => {
                 // The turn about the shared normal: (w_b - w_a) · n.
                 let n = vector(world(bodies[a].rotation, *normal, mate)?);
                 let (at_a, at_b) = (index[a] * 6, index[b] * 6);
                 let entries: Vec<_> = (0..3).flat_map(|k| [(at_b + 3 + k, n[k]), (at_a + 3 + k, -n[k])]).collect();
-                rows.push(row(size, &entries));
+                rows.push(row(&entries));
             }
         }
     }
@@ -2256,14 +2437,13 @@ fn turning(entries: &mut Vec<(usize, f64)>, n: DVec3, y: DVec3, at: usize) {
 /// `s`'s plane normal `m`, `M n_a` with `M = I - 2 m mᵀ`, and `b`'s plane, line or point is
 /// `a`'s mirrored.
 fn mirrored(
-    size: usize,
     index: &BTreeMap<Body, usize>,
     bodies: &BTreeMap<Body, Placement>,
     (mate, a, b, s): (&str, &Body, &Body, &Body),
     plane: &LocalPlane,
     ends: &Mirrored,
     sign: f64,
-) -> Result<Vec<Vec<f64>>, MateRefusal> {
+) -> Result<Vec<sparse::Row>, MateRefusal> {
     let (pa, pb, ps) = (&bodies[a], &bodies[b], &bodies[s]);
     let (at_a, at_b, at_s) = (index[a] * 6, index[b] * 6, index[s] * 6);
     let m = vector(world(ps.rotation, plane.normal, mate)?);
@@ -2285,7 +2465,7 @@ fn mirrored(
             let cs = 2.0 * sign * (m.dot(na) * m.cross(e) + m[k] * m.cross(na));
             let entries: Vec<_> =
                 (0..3).flat_map(|i| [(at_b + 3 + i, cb[i]), (at_a + 3 + i, ca[i]), (at_s + 3 + i, cs[i])]).collect();
-            rows.push(row(size, &entries));
+            rows.push(row(&entries));
         }
         normals = Some((na, nb));
     }
@@ -2308,28 +2488,23 @@ fn mirrored(
                 carried(&mut entries, -1.0, na, xa, at_a, pa);
                 turning(&mut entries, na, xb - xa, at_a);
             }
-            rows.push(row(size, &entries));
+            rows.push(row(&entries));
         }
-        Mirrored::Points(x, y) => rows.extend(reflected(
-            size,
-            (at_a, pa, point(pa, x)),
-            (at_b, pb, point(pb, y)),
-            (at_s, ps, on_mirror),
-            m,
-            0..3,
-        )),
+        Mirrored::Points(x, y) => {
+            rows.extend(reflected((at_a, pa, point(pa, x)), (at_b, pb, point(pb, y)), (at_s, ps, on_mirror), m, 0..3))
+        }
         Mirrored::Axes(x, y) => {
             let (na, nb) = normals.expect("lines have directions");
             let (xa, mut xb) = (point(pa, &x.through), point(pb, &y.through));
             let across = (0..3).filter(move |k| nb[*k].abs() < 0.5);
             if na.dot(m).abs() > 0.5 {
                 // A line along the mirror's normal is its own image.
-                rows.extend(meet(size, (at_a, pa), (at_b, pb), xb, across));
+                rows.extend(meet((at_a, pa), (at_b, pb), xb, across));
             } else {
                 // The point of b's line nearest a's mirrored point, so nothing is left along it.
                 let image = xa - 2.0 * m.dot(xa - on_mirror) * m;
                 xb += nb * nb.dot(image - xb);
-                rows.extend(reflected(size, (at_a, pa, xa), (at_b, pb, xb), (at_s, ps, on_mirror), m, across));
+                rows.extend(reflected((at_a, pa, xa), (at_b, pb, xb), (at_s, ps, on_mirror), m, across));
             }
         }
     }
@@ -2339,13 +2514,12 @@ fn mirrored(
 /// The rows keeping `x_b` on `x_a` mirrored across the plane through `x_s` with normal `m`,
 /// along each world axis in `along`: the rate of x_a - 2 (m · (x_a - x_s)) m - x_b.
 fn reflected(
-    size: usize,
     (at_a, pa, xa): (usize, &Placement, DVec3),
     (at_b, pb, xb): (usize, &Placement, DVec3),
     (at_s, ps, xs): (usize, &Placement, DVec3),
     m: DVec3,
     along: impl Iterator<Item = usize>,
-) -> Vec<Vec<f64>> {
+) -> Vec<sparse::Row> {
     let h = m.dot(xa - xs);
     let unit = [DVec3::X, DVec3::Y, DVec3::Z];
     along
@@ -2355,7 +2529,7 @@ fn reflected(
             carried(&mut entries, -1.0, unit[k], xb, at_b, pb);
             carried(&mut entries, 2.0 * m[k], m, xs, at_s, ps);
             turning(&mut entries, m, -2.0 * m[k] * (xa - xs) - 2.0 * h * unit[k], at_s);
-            row(size, &entries)
+            row(&entries)
         })
         .collect()
 }
@@ -2368,12 +2542,11 @@ fn point(at: &Placement, p: &LocalPoint) -> DVec3 {
 /// The rows that keep a point `x` of `b` on the matching point of `a` along each world
 /// axis in `along`: d/dt of x_b - x_a is v_b + w_b x (x - t_b) - v_a - w_a x (x - t_a).
 fn meet(
-    size: usize,
     (at_a, pa): (usize, &Placement),
     (at_b, pb): (usize, &Placement),
     x: DVec3,
     along: impl Iterator<Item = usize>,
-) -> Vec<Vec<f64>> {
+) -> Vec<sparse::Row> {
     let (ra, rb) = (x - pa.translation, x - pb.translation);
     along
         .map(|k| {
@@ -2382,68 +2555,85 @@ fn meet(
                 entries.push((at_b + 3 + m, e.cross(rb)[k]));
                 entries.push((at_a + 3 + m, -e.cross(ra)[k]));
             }
-            row(size, &entries)
+            row(&entries)
         })
         .collect()
-}
-
-fn rank(mut rows: Vec<Vec<f64>>) -> usize {
-    let columns = rows.first().map_or(0, Vec::len);
-    let mut rank = 0;
-    for column in 0..columns {
-        let Some(pivot) = (rank..rows.len()).max_by(|a, b| rows[*a][column].abs().total_cmp(&rows[*b][column].abs()))
-        else {
-            break;
-        };
-        if rows[pivot][column].abs() <= RANK_TOLERANCE {
-            continue;
-        }
-        rows.swap(rank, pivot);
-        let top = rows[rank].clone();
-        for r in rows.iter_mut().skip(rank + 1) {
-            let factor = r[column] / top[column];
-            if factor != 0.0 {
-                r.iter_mut().zip(&top).for_each(|(v, t)| *v -= factor * t);
-            }
-        }
-        rank += 1;
-    }
-    rank
 }
 
 const MOTIONS: [&str; 6] = ["translate_x", "translate_y", "translate_z", "spin_x", "spin_y", "spin_z"];
 
 /// How many motions remain of the mated `bodies` at their placements, and those one
-/// body can make alone.
+/// body can make alone. A motion of one of `frames` that no mate sees moves no part, so it
+/// is no freedom.
 pub(super) fn freedoms_exact(
     bodies: &BTreeMap<Body, Placement>,
     constraints: &[Constraint],
+    frames: &BTreeSet<Body>,
 ) -> Result<(usize, Vec<FreeMotion>), MateRefusal> {
-    if bodies.len() > MAX_BODIES {
-        return Err(MateRefusal::new(
-            RefusalCode::TooLarge,
-            format!("{} mated components; this version solves at most {MAX_BODIES}", bodies.len()),
-        ));
-    }
     let index: BTreeMap<Body, usize> = bodies.keys().cloned().zip(0..).collect();
     let rows = jacobian(&index, bodies, constraints)?;
+    let moving: BTreeSet<usize> = rows.iter().flatten().map(|(c, _)| *c).collect();
+    let free = free_motions(bodies, frames, |column| !moving.contains(&column));
+    Ok((
+        index.len() * 6
+            - sparse::rank(&rows, index.len(), RANK_TOLERANCE)
+            - unseen(&rows, bodies, frames, RANK_TOLERANCE),
+        free,
+    ))
+}
+
+/// The motions of each body that no mate sees, frames left out.
+pub(super) fn free_motions(
+    bodies: &BTreeMap<Body, Placement>,
+    frames: &BTreeSet<Body>,
+    still: impl Fn(usize) -> bool,
+) -> Vec<FreeMotion> {
     let mut free = Vec::new();
-    for (body, at) in &index {
+    for (at, body) in bodies.keys().enumerate().filter(|(_, b)| !frames.contains(*b)) {
         for (k, motion) in MOTIONS.iter().enumerate() {
-            let column = at * 6 + k;
-            if rows.iter().all(|r| r[column] == 0.0) {
+            if still(at * 6 + k) {
                 free.push(FreeMotion::of(body, motion));
             }
         }
     }
-    Ok((index.len() * 6 - rank(rows), free))
+    free
 }
 
+/// How many motions of the frames among `bodies` leave every row still.
+pub(super) fn unseen(
+    rows: &[sparse::Row],
+    bodies: &BTreeMap<Body, Placement>,
+    frames: &BTreeSet<Body>,
+    threshold: f64,
+) -> usize {
+    let own = |at: usize| -> Vec<sparse::Row> {
+        rows.iter()
+            .map(|r| r.iter().filter(|(c, _)| c / 6 == at).map(|(c, v)| (c % 6, *v)).collect::<sparse::Row>())
+            .filter(|r| !r.is_empty())
+            .collect()
+    };
+    bodies
+        .keys()
+        .enumerate()
+        .filter(|(_, b)| frames.contains(*b))
+        .map(|(at, _)| 6 - sparse::rank(&own(at), 1, threshold))
+        .sum()
+}
+
+#[cfg(test)]
+pub(crate) fn solve(
+    bodies: &BTreeMap<Body, Placement>,
+    constraints: &[Constraint],
+) -> Result<BTreeMap<Body, Placement>, MateRefusal> {
+    super::motion::solve(bodies, &super::motion::Mated::free(constraints))
+}
+
+#[cfg(test)]
 pub(crate) fn freedoms(
     bodies: &BTreeMap<Body, Placement>,
     constraints: &[Constraint],
 ) -> Result<(usize, Vec<FreeMotion>), MateRefusal> {
-    super::motion::freedoms(bodies, constraints)
+    super::motion::freedoms(bodies, &super::motion::Mated::free(constraints))
 }
 
 /// Names a motion for people.
@@ -2463,7 +2653,14 @@ pub(crate) fn describe(m: &FreeMotion) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::{freedoms_exact as freedoms, solve_exact as solve};
+
+    fn solve(at: &BTreeMap<Body, Placement>, cs: &[Constraint]) -> Result<BTreeMap<Body, Placement>, MateRefusal> {
+        solve_exact(at, cs, true)
+    }
+
+    fn freedoms(at: &BTreeMap<Body, Placement>, cs: &[Constraint]) -> Result<(usize, Vec<FreeMotion>), MateRefusal> {
+        freedoms_exact(at, cs, &BTreeSet::new())
+    }
 
     fn body(id: u32) -> Body {
         OccurrencePath::root().child(crate::path::Step::component(ComponentId(id)))

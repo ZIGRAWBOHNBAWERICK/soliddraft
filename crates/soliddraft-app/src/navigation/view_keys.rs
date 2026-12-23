@@ -13,7 +13,6 @@ use super::{
     Supports, WheelPolicy, modifiers_match, presets, validate,
 };
 use crate::commands::{self, Scope};
-use crate::document::Selection;
 use crate::state::{AppAction, AppState, NoteKind};
 use crate::viewport::camera::StandardView;
 use egui::Key;
@@ -395,8 +394,7 @@ pub fn validate_all() -> Result<(), Vec<super::SchemaError>> {
 fn selected_normal(state: &AppState) -> Option<Vec3> {
     let n = match (&state.sketch, state.doc.selection) {
         (Some(s), _) => s.plane.normal,
-        (None, Some(Selection::Face(f))) => state.doc.face_plane(f)?.normal,
-        _ => return None,
+        (None, selection) => state.doc.selection_plane(selection?)?.normal,
     };
     Some(Vec3::new(n.x as f32, n.y as f32, n.z as f32))
 }

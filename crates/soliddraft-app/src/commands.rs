@@ -566,7 +566,7 @@ impl CommandSpec {
         self
     }
 
-    fn label_now(mut self, label: fn(&AppState) -> Option<String>) -> Self {
+    pub(crate) fn label_now(mut self, label: fn(&AppState) -> Option<String>) -> Self {
         self.label_now = label;
         self
     }
@@ -2439,7 +2439,7 @@ fn registry() -> Vec<CommandSpec> {
             .key(Scope::Model, none, Key::R)
             .run(|_| AppAction::SetView(StandardView::Right))
             .app_only(CAMERA),
-        cmd("normal_to", "Normal to", Icon::Cad("normal_to"), "Look straight at the sketch plane or the selected face")
+        cmd("normal_to", "Normal to", Icon::Cad("normal_to"), "Look straight at the sketch plane or the selected face or plane")
             .on(Sketch, "View", Large)
             .on(View, "Orientation", Small)
             .key(Scope::Part, none, Key::N)
@@ -2706,7 +2706,19 @@ fn registry() -> Vec<CommandSpec> {
         cmd("hide_body", "Hide body", Icon::Eye, "Show or hide the solid body")
             .run(|s| AppAction::SetBodyVisible(!crate::tree_visibility::active_body_shown(&s.doc)))
             .when(|s| s.doc.display_body().is_some())
-            .label_now(|s| Some(if crate::tree_visibility::body_shown(&s.doc) { "Hide body" } else { "Show body" }.into()))
+            .label_now(|s| Some(if crate::tree_visibility::active_body_shown(&s.doc) { "Hide body" } else { "Show body" }.into()))
+            .outside_sketch().app_only(LOOK),
+        cmd("show_or_hide", "Show or hide", Icon::Eye, "Show or hide the selected plane or sketch")
+            .run(|s| {
+                let item = crate::tree_visibility::selected_item(s).expect("enabled with a plane or a sketch");
+                AppAction::SetShown(item, crate::tree_visibility::stays_shown(s) == Some(false))
+            })
+            .when(|s| crate::tree_visibility::selected_item(s).is_some())
+            .label_now(|s| {
+                let what = if s.doc.plane_item(s.doc.selection?).is_some() { "plane" } else { "sketch" };
+                Some(format!("{} {what}", if crate::tree_visibility::stays_shown(s)? { "Hide" } else { "Show" }))
+            })
+            .hint(|s| crate::tree_visibility::selected_item(s).is_none().then(|| "Select a plane or a sketch first".into()))
             .outside_sketch().app_only(LOOK),
         cmd("rename_body", "Rename body", Icon::Text, "Set the selected body's name in the tree")
             .run(|_| AppAction::Body(crate::app::BodyAction::RenameBody))

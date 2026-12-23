@@ -10,7 +10,7 @@ use soliddraft_document::{ContentHash, DocKind, DocRef, DocumentId};
 use crate::document::AssemblyDocument;
 use crate::file::AssemblyPackage;
 use crate::load::LoadError;
-use crate::mates::bodies::Scope;
+use crate::mates::bodies::{Scope, locals};
 use crate::mates::{Mate, MateEntry};
 use crate::occurrence::FlattenError;
 use crate::path::{ComponentId, OccurrencePath, SourceId, Step};
@@ -254,7 +254,8 @@ impl AssemblyDocument {
         let mut child_ref = DocRef::new(child_id, DocKind::Assembly, "", child_revision.clone());
         child_ref.set_path(&root_path, &destination);
         root.sources.push(crate::schema::Source { id: source, document: child_ref });
-        root.components.push(crate::schema::Component::new(component, source, frame));
+        root.components
+            .push(crate::schema::Component { rigid: true, ..crate::schema::Component::new(component, source, frame) });
         root.mates = kept_mates;
         crate::mates::controller::prune(&mut root);
         root.normalize();
@@ -278,8 +279,9 @@ impl AssemblyDocument {
                 .gather(&Scope::new(candidate.assembly(), candidate.table(), candidate.store()))
                 .map_err(|r| unsupported(r.to_string()))?;
             let solved = self.solve_problem(problem).map_err(|r| unsupported(r.to_string()))?;
-            if let Some(body) = solved.placements.keys().next() {
-                return Err(unsupported(format!("the root's mates would move {body} once formed")));
+            let scope = Scope::new(candidate.assembly(), candidate.table(), candidate.store());
+            if let Some(k) = locals(&scope, &solved.placements).first() {
+                return Err(unsupported(format!("the root's mates would move {} once formed", k.path)));
             }
             solved.status
         };
@@ -288,8 +290,8 @@ impl AssemblyDocument {
             let solved = alone.solve_truth(&child);
             std::mem::swap(&mut alone.proofs, &mut self.proofs);
             let solved = solved.map_err(|r| unsupported(r.to_string()))?;
-            if let Some(body) = solved.placements.keys().next() {
-                return Err(unsupported(format!("the new file's mates would move {body}")));
+            if let Some(k) = locals(&Scope::new(&child, alone.table(), alone.store()), &solved.placements).first() {
+                return Err(unsupported(format!("the new file's mates would move {}", k.path)));
             }
             solved.status
         };

@@ -71,7 +71,8 @@ click.
 Use the same bar and sheet pattern for Mate, drawing sheet properties, Repair and
 plane picking. Start sketch with a flat face, an origin plane or a plane feature
 selected opens the sketch on it at once. With nothing usable selected, it offers the
-three origin planes in the viewport and on the bar, and accepts a flat face. Choosing
+three origin planes in the viewport and on the bar, and accepts a flat face. It is also
+the first row of the right-click menu on a plane or a flat face. Choosing
 a sketch tool outside a sketch first asks for its plane and then arms that tool.
 
 The tree and Values share one side area between the palette and viewport, with no
@@ -109,8 +110,9 @@ scenes are a separate choice; a dark frame does not imply a dark modelling space
 | Hovered amber action | `PRIMARY_HOVER` | `#ffbc4d` |
 | Fields and raised chips | `PALETTE.field_bg`, `PALETTE.chip` | `#3a3d43` |
 | Chip and popup borders | `CHIP_LINE` | `#4a4e55` |
-| Menus and dialogs | `POPUP` | `#35383e` |
-| Hover wash | `POPUP_HOVER` | White at 10% |
+| Menus, popups and sketch strips | `theme::popup()`, `popup_line()`, `popup_shadow()` | The active theme's panel, line and popup shadow |
+| Hovered menu row | `theme::hover()` | The active theme's hover |
+| First menu row, at rest and hovered | `theme::accent_soft()`, `theme::accent()` | The active theme's accent |
 | Viewport toolbar | `PALETTE.hud_bg` | `#2a2c30` at 95% |
 | Successful state | `PALETTE.ok` | `#63d68f` |
 | Destructive action and Close sketch | `DANGER`, `ON_DANGER` | `#e03a2e`, white |
@@ -154,7 +156,7 @@ Below the thumbnails, Show grid hides the modelling grid and the screen grid of 
 grid and Blueprint. Show floor hides the shadow the part casts on the ground. Both
 are the same choices as in Preferences, Grid and planes, and they persist.
 There is no second backdrop grid in the palette or swatch row on the options bar.
-The empty-space context menu and command line also offer scenes.
+The empty-space right-click menu, under Scene, and the command line also offer scenes.
 
 The scenes are Plain white, Studio fade, 3 point faded, Soft spotlight, Graphite,
 Night grid, 3 point beige, Blueprint and Lightbox studio. Their backgrounds live in
@@ -222,11 +224,44 @@ model and persistent-reference rules.
 
 ## Right-click and history
 
-Right-click opens the full grouped list at the cursor. Shift and a right-click open
-the ring of eight commands around the cursor instead, a marking menu for those who
-know it. A face offers Face, Feature and Body columns; an edge offers Edge, Feature and Body.
-The menu follows the picked context and stays inside the window near an edge.
-It uses the same charcoal, amber, text and popup tokens as the rest of the frame.
+Every right-click menu in the app is the one component in `menu.rs`: the part's menus,
+the part header, the assembly and drawing trees, the configuration and sheet tabs and
+the command bar's chips. It is a single narrow list on the active theme's popup ground,
+light or dark, with these parts from top to bottom:
+
+- the name of the thing clicked, in small quiet text;
+- the most likely action on a taller row tinted with the accent, solid when hovered;
+- the other actions in groups of a few rows, split by thin lines;
+- an action that deletes, last and in the error colour.
+
+Icons, names and shortcuts each keep their own column. Longer lists, such as View,
+Scene and More body actions, open beside their row. A switch that is on carries a check.
+A command that means nothing for the thing clicked is left out; one that cannot run just
+now is greyed and says why. Up and down arrows go round the rows, right or Enter goes
+into a list beside a row and left comes back. Sizes are the `MENU_` constants in
+`theme::edit_suite`. Do not add a menu with its own colours, a header bar or columns of
+commands.
+
+| Right-click on | First row |
+|---|---|
+| Origin plane, plane feature or flat face | Start sketch, which opens the sketch there at once |
+| Edge | Fillet |
+| Feature | Edit feature, or Repair references when one is missing |
+| Empty space | Start sketch, which asks for its plane |
+| Sketch geometry | Smart Dimension |
+| Empty space in a sketch | Close sketch |
+| Assembly component | Open part |
+
+A plane has the same menu in the viewport and in the tree: Start sketch, Normal to,
+Offset plane and Show or Hide, and for a plane feature also its edit, rename, suppress,
+roll back and delete. A suppressed or rolled-back plane keeps only the second list. In the
+viewport the model under the pointer comes first. An origin plane takes the click anywhere
+on it, and a plane feature on its outline, or anywhere on it once selected. An outline
+wins over the selected plane under it.
+
+Shift and a right-click open the ring of up to eight commands around the cursor instead,
+a marking menu for those who know it, on the same ground and colours. The menu and the
+ring stay inside the window near an edge.
 
 The feature tree is history. Clicking a row selects; double-clicking shows the
 feature's own dimensions on the part, as a double-click on one of its faces does, or

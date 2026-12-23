@@ -846,6 +846,9 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let module = s.path("module.dwasm");
     let formed = s.call("assembly_form_subassembly", json!({ "paths": [at], "path": module, "origin": at }));
     assert_eq!(formed["formed"]["migration"]["occurrences"][0]["from"], json!(at));
+    let placed = formed["formed"]["migration"]["component"].to_string();
+    let flexible = s.call("assembly_set_flexible", json!({ "path": placed, "flexible": true }));
+    assert_eq!(flexible["assembly"]["occurrences"][&placed]["flexible"], true);
 
     // A scene file opens as a new assembly of mesh bodies in place of this one.
     let stl = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/fixtures/scene-import/sand3d-bracket/bracket.stl");

@@ -13,6 +13,7 @@ pub(crate) mod tools;
 use crate::app::Tab;
 use crate::command_line::{Status, StatusNote};
 use crate::icons::{self, Icon};
+use crate::menu::{self, Row};
 use crate::state::{AppAction, AppState, NoteKind};
 use crate::theme;
 use crate::tree::{RowSpec, row};
@@ -23,7 +24,7 @@ use egui_dock::DockState;
 use glam::{DMat4, DQuat, DVec3, EulerRot};
 use soliddraft_assembly::{
     AssemblyDocument, DefinitionIndex, Flags, Freshness, KernelSource, LoadState, MateId, MeshBounds, OccurrenceIndex,
-    OccurrencePath, OpenOptions, Opening, Placement, RebuildReport, Scene, SharedMesh,
+    OccurrencePath, OpenOptions, Opening, Placement, RebuildReport, Scene, SharedMesh, SolverState,
 };
 use soliddraft_document::kind::ASSEMBLY_EXTENSION;
 use soliddraft_document::{DocKind, DocRef};
@@ -76,6 +77,8 @@ pub enum AssemblyAction {
     SetHidden(OccurrencePath, bool),
     Mate(crate::mates::MateAction),
     Form(crate::subassembly::FormAction),
+    /// Makes a subassembly flexible, or rigid.
+    SetFlexible(OccurrencePath, bool),
     Interference(crate::interference::InterferenceAction),
     /// Configurations and the exploded view.
     Configure(crate::configurations::ConfigureAction),
@@ -773,8 +776,8 @@ pub fn shown(state: &AppState) -> serde_json::Value {
         "note": state.note.as_ref().map(|n| serde_json::json!({ "text": n.text, "kind": format!("{:?}", n.kind) })),
         "mate_panel": {
             "open": state.assembly.mate.open,
-            "a": state.assembly.mate.a.as_ref().map(|p| serde_json::json!({ "component": p.component.0, "face": p.face.label })),
-            "b": state.assembly.mate.b.as_ref().map(|p| serde_json::json!({ "component": p.component.0, "face": p.face.label })),
+            "a": state.assembly.mate.a.as_ref().map(picked_face),
+            "b": state.assembly.mate.b.as_ref().map(picked_face),
             "error": state.assembly.mate.error,
         },
         "held": held,
@@ -947,6 +950,13 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
         },
         AssemblyAction::Mate(action) => crate::mates::apply(state, action),
         AssemblyAction::Form(action) => crate::subassembly::apply(state, action),
+        AssemblyAction::SetFlexible(path, flexible) => {
+            let Some(s) = state.assembly.session.as_mut() else { return };
+            let done = s.doc.set_flexible(&path, flexible);
+            // A refusal that names mates also fills the Mate panel's Conflicts list.
+            let said = if flexible { "Subassembly is flexible" } else { "Subassembly is rigid" };
+            crate::mates::report(state, done, said);
+        }
         AssemblyAction::Interference(action) => crate::interference::apply(state, action),
         AssemblyAction::Configure(action) => crate::configurations::apply(state, action),
         AssemblyAction::Report(action) => crate::assembly_report::apply(state, action),
@@ -1332,6 +1342,21 @@ fn apply_save_as(state: &mut AppState) {
     state.push(AppAction::Assembly(AssemblyAction::SaveAs));
 }
 
+/// A face picked for a mate, as the view's state reports it: its part by component id, or by
+/// path inside a subassembly.
+fn picked_face(p: &crate::mates::PickedFace) -> serde_json::Value {
+    let part = match p.path.steps() {
+        [step] if step.member.is_none() => serde_json::json!(step.component),
+        _ => serde_json::json!(p.path),
+    };
+    serde_json::json!({ "component": part, "face": p.face.label })
+}
+
+/// How many ways the parts can still move.
+fn freedoms(n: usize) -> String {
+    format!("{n} degree{} of freedom left", plural(n))
+}
+
 fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
@@ -1475,7 +1500,12 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                     _ => None,
                 };
                 let warn = warning(def);
-                let sub_text = if flags.has(Flags::HIDDEN_SELF) { "hidden" } else { "" };
+                let sub_text = match (flags.has(Flags::HIDDEN_SELF), sub && s.doc.is_flexible(&path)) {
+                    (true, true) => "hidden, flexible",
+                    (true, false) => "hidden",
+                    (false, true) => "flexible",
+                    (false, false) => "",
+                };
                 let chosen = s.chosen.contains(&path);
                 let resp = row(
                     ui,
@@ -1516,7 +1546,8 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                         actions.push(AppAction::Assembly(AssemblyAction::Select(Some(path.clone()))));
                     }
                 }
-                resp.context_menu(|ui| {
+                menu::context(&resp, &name, |ui| {
+                    let mut facts = None;
                     if !sub {
                         let config = def.key.configuration.as_ref().map_or("Default", |id| id.0.as_str());
                         let display = s
@@ -1524,34 +1555,35 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                             .reference(table.definition(r))
                             .and_then(|reference| reference.display_state.as_ref())
                             .map_or("Default", |id| id.0.as_str());
-                        ui.label(format!("Configuration: {config}"));
-                        ui.label(format!("Display state: {display}"));
-                        ui.separator();
-                        if ui.button("Open part").clicked() {
+                        if Row::new(Icon::Open, "Open part").lead().show(ui) {
                             actions.push(AppAction::OpenComponentPart(path.clone()));
-                            ui.close();
                         }
-                        if ui.button("Edit part in context").clicked() {
+                        menu::line(ui);
+                        if Row::new(Icon::Pencil, "Edit part in context").show(ui) {
                             actions.push(AppAction::Assembly(AssemblyAction::EditPartInContext(Some(path.clone()))));
-                            ui.close();
                         }
-                        ui.separator();
+                        facts = Some((config, display));
+                    }
+                    let hidden = flags.has(Flags::HIDDEN_SELF);
+                    let (icon, words) =
+                        if hidden { (Icon::Eye, "Show component") } else { (Icon::EyeOff, "Hide component") };
+                    if Row::new(icon, words).show(ui) {
+                        actions.push(AppAction::Assembly(AssemblyAction::SetHidden(path.clone(), !hidden)));
                     }
                     component_appearance(ui, s, r, &path, &mut actions);
-                    let hidden = flags.has(Flags::HIDDEN_SELF);
-                    if ui.button(if hidden { "Show component" } else { "Hide component" }).clicked() {
-                        actions.push(AppAction::Assembly(AssemblyAction::SetHidden(path.clone(), !hidden)));
-                        ui.close();
+                    menu::line(ui);
+                    crate::subassembly::panel::context_menu(ui, s, &path, &mut actions);
+                    if path.steps().len() == 1 && path.steps()[0].member.is_none() {
+                        menu::line(ui);
+                        if Row::new(Icon::Close, "Delete component").danger(true).show(ui) {
+                            actions.push(AppAction::Assembly(AssemblyAction::Delete(Some(path.clone()))));
+                        }
                     }
-                    if path.steps().len() == 1
-                        && path.steps()[0].member.is_none()
-                        && ui.button("Delete component").clicked()
-                    {
-                        actions.push(AppAction::Assembly(AssemblyAction::Delete(Some(path.clone()))));
-                        ui.close();
+                    if let Some((config, display)) = facts {
+                        menu::line(ui);
+                        menu::fact(ui, "Configuration", config);
+                        menu::fact(ui, "Display state", display);
                     }
-                    ui.separator();
-                    crate::subassembly::panel::context_menu(ui, &mut actions);
                 });
                 if open {
                     let children: Vec<OccurrenceIndex> =
@@ -1645,7 +1677,7 @@ fn component_appearance(
     actions: &mut Vec<AppAction>,
 ) {
     use soliddraft_materials::{Appearance, Srgb};
-    ui.menu_button("Component appearance", |ui| {
+    Row::new(Icon::Display, "Component appearance").panel(ui, |ui| {
         let assembly = session.doc.assembly();
         let existing = if let Some(display) = assembly.viewport_state() {
             display.view.appearances.iter().any(|(p, _)| p == path)
@@ -1656,18 +1688,22 @@ fn component_appearance(
         let id = ui.id().with(path);
         let c = shown.base_color;
         let mut rgb = ui.data_mut(|d| d.get_temp::<[u8; 3]>(id).unwrap_or([c.r, c.g, c.b]));
-        egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
+        // The picker itself: a button that opens it would close the menu it stands in.
+        let mut ink = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        ui.spacing_mut().slider_width = 200.0;
+        if egui::color_picker::color_picker_color32(ui, &mut ink, egui::color_picker::Alpha::Opaque) {
+            rgb = [ink.r(), ink.g(), ink.b()];
+        }
         ui.data_mut(|d| d.insert_temp(id, rgb));
+        menu::line(ui);
         let colour = Srgb::new(rgb[0], rgb[1], rgb[2]);
-        if ui.button("Apply colour").clicked() {
+        if Row::new(Icon::Check, "Apply colour").show(ui) {
             let appearance = crate::properties::painted(&shown, colour, 1.0);
             actions.push(AppAction::Assembly(AssemblyAction::SetColour(path.clone(), Some(appearance))));
-            ui.close();
         }
-        if existing && ui.button("Remove colour").clicked() {
+        if existing && Row::new(Icon::Close, "Remove colour").show(ui) {
             ui.data_mut(|d| d.remove::<[u8; 3]>(id));
             actions.push(AppAction::Assembly(AssemblyAction::SetColour(path.clone(), None)));
-            ui.close();
         }
     });
 }
@@ -1803,6 +1839,14 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
                 Some(p) => format!("Saved as {}", p.display()),
                 None => "Not saved yet".to_owned(),
             });
+            if !s.doc.is_loading() && !s.doc.assembly().mates.is_empty() {
+                let solver = s.doc.solver();
+                match solver.state {
+                    SolverState::Solved => ui.label("Fully constrained"),
+                    SolverState::Underconstrained => ui.label(freedoms(solver.remaining_dof)),
+                    SolverState::Error => ui.colored_label(theme::error(), "The mates cannot be solved"),
+                };
+            }
             ui.add_space(6.0);
             ui.label(egui::RichText::new("Select a component to place it.").color(theme::muted()));
             return;
@@ -1918,14 +1962,17 @@ pub fn status(state: &AppState) -> Option<Status> {
     };
     let counts = s.doc.table().counts();
     let n = s.components().len();
-    Some(Status {
-        headline,
-        note: state.note.as_ref().map(StatusNote::of),
-        details: vec![
-            "Editing assembly".to_owned(),
-            format!("{n} component{}", plural(n)),
-            format!("{} part{} placed", counts.parts, plural(counts.parts)),
-        ],
-        position: "mm".to_owned(),
-    })
+    let mut details = vec![
+        "Editing assembly".to_owned(),
+        format!("{n} component{}", plural(n)),
+        format!("{} part{} placed", counts.parts, plural(counts.parts)),
+    ];
+    if let Some(solver) = s.doc.known_solver().filter(|_| !s.doc.assembly().mates.is_empty()) {
+        details.push(match solver.state {
+            SolverState::Solved => "Fully constrained".to_owned(),
+            SolverState::Underconstrained => freedoms(solver.remaining_dof),
+            SolverState::Error => "The mates cannot be solved".to_owned(),
+        });
+    }
+    Some(Status { headline, note: state.note.as_ref().map(StatusNote::of), details, position: "mm".to_owned() })
 }

@@ -272,6 +272,11 @@ The `assembly` acceptance scenario checks separate part and assembly undo, a flo
 component at the origin, in-session freshness, transactional Update, failure retention
 and reopen from accepted display copies through MCP at the current Catallax pin.
 
+The `assembly-200` scenario builds the 201-part test assembly and works it in both subassembly
+modes. `ci/assembly-200.py` writes it, with every expected pose from the closed form of the
+mechanism; change the script, not the JSON, and run it again. `ci/test_scenarios.py` fails when
+the two differ.
+
 The `subassembly-form` scenario runs the V6 batch 1 design's manifest: a base and three
 placements of one pin, mated and driven, formed into `modules/pack.dwasm` with every pose,
 reference, mate id and freedom checked against hand-derived values, then saved and both

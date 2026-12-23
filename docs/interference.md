@@ -18,8 +18,8 @@ apart. Exact queries refine the remaining pairs and undecided clearances.
 
 The scope is the whole assembly or the parts at or under named occurrences: parts,
 sub-assemblies and pattern members. Suppressed parts never take part; hidden parts take part
-only when asked. Parts must be in the default configuration. At most 128 parts take part in
-one check.
+only when asked. Parts must be in the default configuration. There is no limit on how many
+take part.
 
 ## How a pair is proven
 
@@ -104,7 +104,6 @@ A whole check is refused, and nothing compared, for:
 |---|---|
 | `invalid` | A negative clearance, a chord bound out of range, or an occurrence the assembly does not have |
 | `too_few_parts` | Fewer than two parts in scope |
-| `too_large` | More than 128 parts in scope |
 
 A part that cannot be proven is left out by name in `skipped`, the rest are compared, and
 `complete` is false:

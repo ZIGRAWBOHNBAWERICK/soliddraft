@@ -11,6 +11,7 @@ use crate::document::{
     ViewItem,
 };
 use crate::icons::{self, Icon};
+use crate::menu::{self, Row};
 use crate::state::{AppAction, AppState, EditorParams, NoteKind, Rename};
 use crate::theme;
 use crate::tree_visibility;
@@ -75,14 +76,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
 
 /// The part header's menu: the whole part's appearance and material.
 pub fn part_menu(response: &egui::Response, state: &mut AppState) {
-    response.context_menu(|ui| {
-        if ui.button("Part appearance").clicked() {
+    let name = state.doc.name.clone();
+    menu::context(response, &name, |ui| {
+        if Row::new(Icon::Display, "Part appearance").show(ui) {
             state.push(AppAction::ShowPartAppearance);
-            ui.close();
         }
-        if ui.button("Part material").clicked() {
+        if Row::new(Icon::Material, "Part material").show(ui) {
             state.push(AppAction::ShowMaterialLibrary);
-            ui.close();
         }
     });
 }
@@ -142,6 +142,9 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
                 } else {
                     "Double-click to sketch on this plane"
                 });
+                if !state.in_sketch() {
+                    crate::context_menu::show(state, &r, crate::context_menu::Target::Plane, Some(reference));
+                }
                 if r.double_clicked() && !state.in_sketch() {
                     actions.push(AppAction::StartSketchOn(SketchPlane::Reference { plane, offset: 0.0 }));
                 } else if r.clicked() {
@@ -507,12 +510,9 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
             let id = item.id;
 
             if !state.in_sketch() {
-                crate::context_menu::show(
-                    state,
-                    &resp,
-                    crate::context_menu::Target::Feature,
-                    Some(Selection::Feature(id)),
-                );
+                let selection = Some(Selection::Feature(id));
+                let target = crate::context_menu::Target::of(&state.doc, selection);
+                crate::context_menu::show(state, &resp, target, selection);
             }
         }
         if !bar_drawn && !items.is_empty() {

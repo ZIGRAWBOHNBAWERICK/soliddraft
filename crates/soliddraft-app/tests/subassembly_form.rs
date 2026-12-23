@@ -142,7 +142,7 @@ fn form_publishes_one_new_file_and_changes_the_root_in_memory() {
     }
     assert!(assembly["occurrences"].get("4").is_none());
     assert_eq!(assembly["values"], t0["values"]);
-    assert_eq!(assembly["solver"]["remaining_dof"], 6);
+    assert_eq!(assembly["solver"]["remaining_dof"], 0, "the new sub-assembly is rigid");
     assert_eq!(formed["formed"]["status"]["child"]["remaining_dof"], 12);
     let pack_bytes = sha(&pack);
 
@@ -225,7 +225,7 @@ fn a_part_edit_reaches_the_root_through_its_sub_assembly() {
     assert_eq!(at(assembly, "16/4"), json!([10.0, 10.0, 22.0]));
     assert_eq!(at(assembly, "16/5"), json!([10.0, 10.0, 33.0]));
     assert_eq!(at(assembly, "16/6"), json!([60.0, -20.0, 7.0]));
-    assert_eq!(assembly["solver"]["remaining_dof"], 6);
+    assert_eq!(assembly["solver"]["remaining_dof"], 0);
     assert_eq!((sha(&root), sha(&pack)), (t1.clone(), s1.clone()), "Update writes no file");
     r.ok("assembly_save", json!({ "path": root }));
     assert_ne!(sha(&root), t1);

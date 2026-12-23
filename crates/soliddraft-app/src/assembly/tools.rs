@@ -121,10 +121,13 @@ fn occurrences(s: &mut AssemblySession) -> Value {
         } else {
             "part"
         };
-        // A part no mate reads keeps all six; a pattern member follows its seed.
+        let flexible = flags.has(Flags::ASSEMBLY) && s.doc.is_flexible(&path);
+        // What no mate reads keeps all six: a part, or a rigid subassembly as one body, but
+        // not the parts in it. A pattern member follows its seed.
         let alone = mates.is_empty()
-            && !flags.has(Flags::ASSEMBLY)
+            && !flexible
             && !flags.has(Flags::SUPPRESSED)
+            && s.doc.mover(&path) == path
             && path.steps().iter().all(|s| s.member.is_none());
         let motions: Vec<&str> = if alone {
             MOTIONS.to_vec()
@@ -145,6 +148,7 @@ fn occurrences(s: &mut AssemblySession) -> Value {
             "world": { "translation": world.translation.to_array(), "rotation": world.rotation.to_array() },
             "bounds": if bounds.is_empty() { Value::Null } else { json!({ "min": bounds.min.to_array(), "max": bounds.max.to_array() }) },
             "mates": mates, "free": motions,
+            "flexible": flags.has(Flags::ASSEMBLY).then_some(flexible),
         }));
     }
     Value::Object(out)

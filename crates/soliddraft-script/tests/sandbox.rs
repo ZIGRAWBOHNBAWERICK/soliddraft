@@ -57,8 +57,7 @@ fn failures_say_why_and_where() {
     assert_eq!((message.as_str(), line), ("There is no part.subtract function.", Some(2)));
     let (message, line) = refusal("const a = 1;\nthrow new Error('The wall is too thin.');");
     assert_eq!((message.as_str(), line), ("The wall is too thin.", Some(2)));
-    let (_, line) =
-        refusal("const pair = { a: 1 };\n\npart.add({\n  ...pair,\n  c: part.add({ a: 1, b: 2 }).sum,\n});");
+    let (_, line) = refusal("const pair = { a: 1 };\n\npart.add({\n  ...pair,\n  c: Math.max(\n    1,\n  ),\n});");
     assert_eq!(line, Some(3));
     let caught = try_run("try { part.add({}); } catch (e) { print((e as Error).message); }").0.unwrap();
     assert_eq!(caught.printed, ["add needs two numbers"]);
@@ -67,9 +66,9 @@ fn failures_say_why_and_where() {
 #[test]
 fn an_endless_loop_stops() {
     let started = Instant::now();
-    let (message, line) = refusal("let n = 0;\nwhile (true) {\n  n += 1;\n}\n");
+    let (message, line) = refusal("// Counts.\nlet n = 0;\nwhile (true) {\n  n += 1;\n}\n");
     assert!(message.contains("ran for more than 2 seconds"), "{message}");
-    assert!(line.is_some_and(|l| (2..=3).contains(&l)), "{line:?}");
+    assert!(line.is_some_and(|l| l == 3), "{line:?}");
     // Catching does not keep it going.
     let (message, _) = refusal("for (;;) { try { for (;;) {} } catch {} }");
     assert!(message.contains("ran for more than 2 seconds"), "{message}");

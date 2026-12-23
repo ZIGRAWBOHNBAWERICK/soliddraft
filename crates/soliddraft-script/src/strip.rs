@@ -39,7 +39,8 @@ pub struct Stripped {
 impl Stripped {
     /// The line as written of a place in `code`, all from 1.
     pub fn written_line(&self, line: u32, column: u32) -> Option<u32> {
-        let pieces = self.lines.get(line.checked_sub(1)? as usize)?;
+        // A line with nothing on it, such as a comment, stands for the next one.
+        let pieces = self.lines.get(line.checked_sub(1)? as usize..)?.iter().find(|pieces| !pieces.is_empty())?;
         let column = column.saturating_sub(1);
         let piece = pieces.iter().rev().find(|(start, _)| *start <= column).or_else(|| pieces.first())?;
         Some(piece.1 + 1)

@@ -278,6 +278,20 @@ fn form_pick_and_move_the_floating_child_in_the_window() {
     let pin_id = soliddraft_document::identify_file(&pin).unwrap().id;
     let root_id = session(&h).doc.id();
 
+    // A went in first, so it is fixed: the tree says so, its menu floats it and the panel
+    // fixes it again.
+    let fixed = |h: &App<'_>| session(h).doc.is_fixed(&path("2"));
+    let said = |h: &App<'_>| tree_row(h, "base<2>").accesskit_node().state_description().map(str::to_owned);
+    assert_eq!((fixed(&h), said(&h).as_deref()), (true, Some("Fixed")));
+    tree_row(&h, "base<2>").click_secondary();
+    h.run_steps(4);
+    button(&mut h, "Float");
+    assert_eq!((fixed(&h), said(&h)), (false, None));
+    tree_row(&h, "base<2>").click();
+    h.run_steps(4);
+    button(&mut h, "Fix");
+    assert!(fixed(&h), "the panel fixes it");
+
     // Choose B, C and F in the tree, in that order, and form them from the context menu.
     tree_row(&h, "pin<4>").click();
     h.run_steps(4);

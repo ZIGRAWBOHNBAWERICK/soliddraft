@@ -808,6 +808,14 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     s.call("assembly_bom", json!({ "view": "all" }));
     // Replace, mirror and pattern a new pin, then take each back.
     let pin = s.call("insert_component", json!({ "paths": [s.path("pin.dwprt")] }))["inserted"].clone();
+    // It floats; the MCP command and the assistant's tool fix and float it.
+    let held = |answer: serde_json::Value| answer["assembly"]["occurrences"][pin.as_str().unwrap()]["fixed"].clone();
+    assert_eq!(held(s.call("assembly_set_fixed", json!({ "paths": [pin], "fixed": true }))), true);
+    assert_eq!(held(s.call("assembly_parts", json!({ "action": "float", "paths": [pin] }))), false);
+    assert_eq!(held(s.call("assembly_parts", json!({ "action": "fix", "paths": [pin] }))), true);
+    for _ in 0..3 {
+        s.call("undo", json!({}));
+    }
     let with = json!({ "path": pin, "with": s.path("pin.dwprt") });
     assert_eq!(s.call("assembly_replace", with)["unresolved_mates"], json!([]));
     let mirrored = s.call("assembly_mirror", json!({ "paths": [pin], "plane": "right" }));

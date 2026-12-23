@@ -13,8 +13,15 @@ use crate::{Document, FeatureStatus, plane_on_face};
 pub enum Move {
     /// Along this vector.
     Shift(Vec3),
-    /// About the axis through `origin` along `axis`, right-handed.
-    Turn { origin: Vec3, axis: Vec3, degrees: f64 },
+    /// About an axis, right-handed.
+    Turn {
+        /// A point on the axis.
+        origin: Vec3,
+        /// Its direction.
+        axis: Vec3,
+        /// How far round.
+        degrees: f64,
+    },
 }
 
 /// One feature's places.

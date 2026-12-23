@@ -79,13 +79,11 @@ impl AssemblyDocument {
         let states = truth.configurations.iter_mut().filter_map(|c| c.state.as_mut());
         for state in states {
             for component in state.components.iter_mut().filter(|c| targets.contains(&c.id)) {
-                let Some(shows) = &mut component.shows else { continue };
-                match &shows.configuration {
-                    Some(was) => match kept_names.get(was) {
-                        Some(now) => shows.configuration = Some(now.clone()),
-                        None => component.shows = None,
-                    },
-                    None => {}
+                let was = component.shows.as_ref().and_then(|s| s.configuration.clone());
+                let Some(was) = was else { continue };
+                match (kept_names.get(&was), &mut component.shows) {
+                    (Some(now), Some(shows)) => shows.configuration = Some(now.clone()),
+                    _ => component.shows = None,
                 }
             }
         }

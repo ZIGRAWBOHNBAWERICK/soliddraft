@@ -185,7 +185,7 @@ fn a_script_can_catch_a_failed_command_but_not_leave_a_feature_broken() {
 fn sizes_make_named_values_within_their_limits() {
     let mut state = state();
     let report = ran(&mut state, FLANGE);
-    let bolts = json!({ "name": "bolts", "value": 6.0, "min": 3.0, "max": 12.0, "label": "Bolt holes", "line": 2 });
+    let bolts = json!({ "name": "bolts", "value": 6, "min": 3, "max": 12, "label": "Bolt holes", "line": 2 });
     assert_eq!(report["sizes"], json!([bolts]), "{report}");
     let values = tool(&mut state, "model_summary", json!({}))["values"].clone();
     assert!(values.as_array().unwrap().iter().any(|v| v["name"] == "bolts"), "{values}");

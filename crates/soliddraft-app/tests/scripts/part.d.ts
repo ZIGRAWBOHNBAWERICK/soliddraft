@@ -1,0 +1,2511 @@
+/**
+ * What a SolidDraft script can use. Written by `soliddraft script types` from the command list; do
+ * not edit it.
+ *
+ * A script is one TypeScript program. It runs on a copy of the part, and the part changes, as one
+ * undo step, only when the script ends without an error. Lengths are millimetres, angles are
+ * degrees and Z is up. A command returns the names of what it made; pass those names to later
+ * commands, and find faces and edges with part.face, part.faces, part.edge and part.edges.
+ */
+
+/**
+ * The version of these declarations a script is written for. It goes on the script's first line,
+ * by itself: version(1). A script without it runs as version 1.
+ */
+declare function version(number: 1): void;
+
+/**
+ * Declares a size of the part and returns its number: const width = size("width", 40, { min: 10,
+ * max: 100, label: "Width" }). It makes a named value in the part. A number outside the limits is
+ * refused. Declare sizes at the top of the script, each once, with the name and the number written
+ * in the call, so the app can change the number.
+ */
+declare function size(
+  name: string,
+  value: number,
+  limits?: {
+    /** The least it can be */
+    min?: number;
+    /** The most it can be */
+    max?: number;
+    /** What to call it in messages, such as Width */
+    label?: string;
+  },
+): number;
+
+/** The part, and every command that builds or edits it. */
+declare const part: Part;
+
+/** Adds a line to what the run reports. `console.log` does the same. */
+declare function print(...values: unknown[]): void;
+
+/** The same as `print`. */
+declare const console: { log(...values: unknown[]): void };
+
+interface Part {
+  /**
+   * Removes every feature, so the script builds the part from nothing. Put it before the first
+   * command of a script that describes the whole part. It takes the part's material away too.
+   */
+  start_over(): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * The one face that matches, such as the top of a feature: part.face({ feature: "Base", side:
+   * "top" }). It is an error when none or several match. The same question finds the same ones
+   * after an earlier size changes.
+   */
+  face(input?: {
+    /** Only what this feature made, by its name in the tree */
+    feature?: string;
+    /** Only flat faces that face this way, and of those the outermost */
+    side?: "top" | "bottom" | "front" | "back" | "left" | "right";
+    /** Only faces of this type */
+    surface?: "plane" | "cylinder" | "cone" | "sphere" | "torus" | "spline";
+  }): string;
+
+  /** Every face that matches. The same question finds the same ones after an earlier size changes. */
+  faces(input?: {
+    /** Only what this feature made, by its name in the tree */
+    feature?: string;
+    /** Only flat faces that face this way, and of those the outermost */
+    side?: "top" | "bottom" | "front" | "back" | "left" | "right";
+    /** Only faces of this type */
+    surface?: "plane" | "cylinder" | "cone" | "sphere" | "torus" | "spline";
+  }): string[];
+
+  /**
+   * The one edge that matches. It is an error when none or several match. The same question finds
+   * the same ones after an earlier size changes.
+   */
+  edge(input?: {
+    /** Only straight edges along this axis */
+    along?: "x" | "y" | "z";
+    /** Only edges of this type */
+    curve?: "line" | "circle" | "ellipse" | "spline";
+    /** Only edges around this face, by its name */
+    face?: string;
+    /** Only what this feature made, by its name in the tree */
+    feature?: string;
+    /** Only edges that lie flat on the outermost level this way */
+    side?: "top" | "bottom" | "front" | "back" | "left" | "right";
+  }): string;
+
+  /**
+   * Every edge that matches, such as every edge of a hole: part.edges({ feature: "Bore" }). The
+   * same question finds the same ones after an earlier size changes.
+   */
+  edges(input?: {
+    /** Only straight edges along this axis */
+    along?: "x" | "y" | "z";
+    /** Only edges of this type */
+    curve?: "line" | "circle" | "ellipse" | "spline";
+    /** Only edges around this face, by its name */
+    face?: string;
+    /** Only what this feature made, by its name in the tree */
+    feature?: string;
+    /** Only edges that lie flat on the outermost level this way */
+    side?: "top" | "bottom" | "front" | "back" | "left" | "right";
+  }): string[];
+
+  /**
+   * The part's volume, its mass and any bodies that share space, as the part is now. A run reports
+   * the same at its end.
+   */
+  measure_part(): {
+    /** Each separate body */
+    bodies: Array<{
+      /** Its mass */
+      mass_g: number | null;
+      /** Its material */
+      material: string | null;
+      /** The body's name */
+      name: string;
+      /** Its volume */
+      volume_mm3: number | null;
+    }>;
+    /** Bodies that share space */
+    clashes: Array<{
+      /** The two bodies */
+      bodies: string[];
+      /** How much space they share */
+      volume_mm3: number;
+    }>;
+    /** The mass of every body together; null until each has a material with a density */
+    mass_g: number | null;
+    /** Pairs whose shared space can't be worked out */
+    not_compared: string[][];
+    /** The volume of every body together; null when one can't be measured */
+    volume_mm3: number | null;
+  };
+
+  /**
+   * Sketch on a plane or a planar face. The sketch holds closed shapes (rectangles, circles,
+   * straight slots). Shapes may not overlap. Every shape becomes one profile for a later extrude
+   * or cut.
+   */
+  sketch(input: {
+    /** Signed distance along the plane or face normal, mm; default 0 */
+    offset?: number;
+    /**
+     * `top` (XY, u=X, v=Y), `front` (XZ, normal -Y, u=X, v=Z), `right` (YZ, u=Y, v=Z), or a planar
+     * face's name, such as Boss-Extrude1 · End cap (its u and v are listed by `feature`)
+     */
+    plane: string;
+    /** The closed shapes */
+    shapes: Array<{
+      /** Centre: [x, y, z] in world coordinates, mm, on the sketch plane */
+      center: number[];
+      /** Size along the plane's v direction, mm, greater than 0 */
+      height: number;
+      shape: "rectangle";
+      /** Size along the plane's u direction, mm, greater than 0 */
+      width: number;
+    } | {
+      /** Centre: [x, y, z] in world coordinates, mm, on the sketch plane */
+      center: number[];
+      /** Diameter, mm, greater than 0 */
+      diameter: number;
+      shape: "circle";
+    } | {
+      /** Second arc centre: [x, y, z] in world coordinates, mm, on the sketch plane */
+      end: number[];
+      shape: "slot";
+      /** First arc centre: [x, y, z] in world coordinates, mm, on the sketch plane */
+      start: number[];
+      /** Width across the slot, mm; the slot's overall length is the centre distance plus the width */
+      width: number;
+    }>;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Create a sketch using analytic entities and editing tools. Build a sketch from analytic
+   * entities and polygon, trim, extend, offset, mirror or pattern operations. Coordinates are u/v
+   * on the sketch plane. Entity ids start at 1 in insertion order. Construction entities do not
+   * enter profiles. Copies are independent and instance counts include the seed. Extrude the
+   * resulting closed profiles with extrude.
+   */
+  sketch_geometry(input: {
+    /** Signed distance along the plane or face normal, mm; default 0 */
+    offset?: number;
+    /**
+     * Sketch tools in order, using u/v plane coordinates in mm. Entity ids start at 1; operations
+     * return independent copies. Offset chains use selection walking order. Trim/extend discard
+     * target relations.
+     */
+    operations: Array<{
+      a: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      b: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      c: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      /** Exclude from profiles, default false */
+      construction?: boolean;
+      tool: "perimeter_circle";
+    } | {
+      center: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      /** Clockwise sweep, default counterclockwise */
+      clockwise?: boolean;
+      /** Exclude from profiles, default false */
+      construction?: boolean;
+      end: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      start: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      tool: "centrepoint_arc";
+    } | {
+      /** Exclude from profiles, default false */
+      construction?: boolean;
+      end: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      start: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      through: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      tool: "three_point_arc";
+    } | {
+      /** Exclude from profiles, default false */
+      construction?: boolean;
+      end: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      from: {
+        /** An existing entity id, greater than 0 */
+        entity: number;
+        /** Point index within its entity, starting at 0 */
+        index: number;
+      };
+      tool: "tangent_arc";
+    } | {
+      relation: {
+        /** An existing entity id, greater than 0 */
+        a: number;
+        /** An existing entity id, greater than 0 */
+        b: number;
+        type: "collinear";
+      } | {
+        /** An existing entity id, greater than 0 */
+        a: number;
+        /** An existing entity id, greater than 0 */
+        b: number;
+        type: "coradial";
+      } | {
+        /** An existing entity id, greater than 0 */
+        a: number;
+        /** An existing entity id, greater than 0 */
+        b: number;
+        point: {
+          /** An existing entity id, greater than 0 */
+          entity: number;
+          /** Point index within its entity, starting at 0 */
+          index: number;
+        };
+        type: "intersection";
+      } | {
+        a: {
+          /** An existing entity id, greater than 0 */
+          entity: number;
+          /** Point index within its entity, starting at 0 */
+          index: number;
+        };
+        /** An existing entity id, greater than 0 */
+        axis: number;
+        b: {
+          /** An existing entity id, greater than 0 */
+          entity: number;
+          /** Point index within its entity, starting at 0 */
+          index: number;
+        };
+        type: "symmetric_points";
+      } | {
+        /** An existing entity id, greater than 0 */
+        a: number;
+        /** An existing entity id, greater than 0 */
+        axis: number;
+        /** An existing entity id, greater than 0 */
+        b: number;
+        type: "symmetric_entities";
+      } | {
+        /** An existing entity id, greater than 0 */
+        entity: number;
+        type: "fix_entity";
+      };
+      tool: "relate";
+    } | {
+      /** An existing entity id, greater than 0 */
+      a: number;
+      /** An existing entity id, greater than 0 */
+      b: number;
+      keep_a: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      keep_b: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      /** Positive radius, mm */
+      radius: number;
+      tool: "fillet";
+    } | {
+      /** An existing entity id, greater than 0 */
+      a: number;
+      /** An existing entity id, greater than 0 */
+      b: number;
+      keep_a: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      keep_b: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      size: {
+        /** First positive setback, mm */
+        first: number;
+        mode: "distances";
+        /** Second positive setback, mm */
+        second: number;
+      } | {
+        /** Acute angle to the first line, degrees */
+        angle_degrees: number;
+        /** First positive setback, mm */
+        distance: number;
+        mode: "distance_angle";
+      };
+      tool: "chamfer";
+    } | {
+      at: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      /** An existing entity id, greater than 0 */
+      entity: number;
+      second?: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      tool: "split";
+    } | {
+      /** Exclude from profiles */
+      construction: boolean;
+      kind: {
+        text: {
+          /** Baseline angle in radians, default 0 */
+          angle?: number;
+          /** Single line, 1 to 256 characters supported by the bundled font */
+          content: string;
+          /** Bundled Inter font, SIL OFL 1.1 */
+          font: "inter_regular" | "inter_medium";
+          /** Capital height, 0.01 to 10000 mm */
+          height: number;
+          position: {
+            /** Plane u, mm */
+            u: number;
+            /** Plane v, mm */
+            v: number;
+          };
+          /** Reflect across the baseline, default false */
+          reflected?: boolean;
+        };
+        type: "text";
+      } | {
+        /** Fit through points or use their control polygon */
+        mode: "fit" | "control";
+        /** At least two fit or control points in traversal order */
+        points: Array<{
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        }>;
+        type: "spline";
+      } | {
+        p: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        type: "point";
+      } | {
+        a: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        b: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        type: "line";
+      } | {
+        center: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        end: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        start: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        type: "arc";
+      } | {
+        center: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        major: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        minor: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        type: "ellipse";
+      } | {
+        center: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        end: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        major: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        minor: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        start: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        type: "elliptic_arc";
+      } | {
+        center: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        /** Positive radius, mm */
+        radius: number;
+        type: "circle";
+      };
+      tool: "add";
+    } | {
+      /** Exclude from profiles */
+      construction?: boolean;
+      end: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      /** Snap class for the second placement */
+      end_filter?: "all" | "point" | "midpoint" | "intersection" | "on" | "axes" | "parallel" | "perpendicular" | "tangent" | "none";
+      /** Positive snap reach in mm */
+      reach: number;
+      start: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      /** Snap class for the first placement */
+      start_filter?: "all" | "point" | "midpoint" | "intersection" | "on" | "axes" | "parallel" | "perpendicular" | "tangent" | "none";
+      tool: "snapped_line";
+    } | {
+      center: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      /** Sides from 3 to 1000 */
+      sides: number;
+      tool: "polygon";
+      vertex: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+    } | {
+      center: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      /** Construction circle relationship; defaults to inscribed */
+      mode?: "inscribed" | "circumscribed";
+      point: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      /** Sides from 3 to 1000 */
+      sides: number;
+      tool: "regular_polygon";
+    } | {
+      /** An existing entity id, greater than 0 */
+      circle: number;
+      /** Construction circle relationship */
+      mode: "inscribed" | "circumscribed";
+      /** Positive construction-circle radius, mm */
+      radius: number;
+      /** Sides from 3 to 1000 */
+      sides: number;
+      tool: "edit_polygon";
+    } | {
+      at: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      /** An existing entity id, greater than 0 */
+      entity: number;
+      options?: {
+        /** Protect construction targets but retain them as boundaries, default false */
+        ignore_construction?: boolean;
+        /** Keep removed pieces as guides, default false */
+        keep_as_construction?: boolean;
+      };
+      tool: "trim";
+    } | {
+      /** An existing entity id, greater than 0 */
+      a: number;
+      /** An existing entity id, greater than 0 */
+      b: number;
+      keep_a: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      keep_b: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      options?: {
+        /** Protect construction targets but retain them as boundaries, default false */
+        ignore_construction?: boolean;
+        /** Keep removed pieces as guides, default false */
+        keep_as_construction?: boolean;
+      };
+      tool: "trim_corner";
+    } | {
+      /** An existing entity id, greater than 0 */
+      a: number;
+      /** An existing entity id, greater than 0 */
+      b: number;
+      /** An existing entity id, greater than 0 */
+      entity: number;
+      options?: {
+        /** Protect construction targets but retain them as boundaries, default false */
+        ignore_construction?: boolean;
+        /** Keep removed pieces as guides, default false */
+        keep_as_construction?: boolean;
+      };
+      /** Remove outside portions when true, otherwise remove the inside interval */
+      outside: boolean;
+      tool: "trim_bounded";
+    } | {
+      /** An existing entity id, greater than 0 */
+      boundary: number;
+      /** Endpoint to extend */
+      end: "start" | "end";
+      /** An existing entity id, greater than 0 */
+      entity: number;
+      tool: "extend";
+    } | {
+      /** Signed distance to the left of the chain, mm */
+      distance: number;
+      /** Distinct entity ids, in selection order */
+      entities: number[];
+      options?: {
+        /** Offset both sides, default false */
+        both_sides?: boolean;
+        /** End caps on open chains, default none */
+        cap?: "none" | "lines" | "round";
+        /** Follow the connected chain from the first seed, default false */
+        chain?: boolean;
+        /** Keep the originals as guides, default false */
+        make_base_construction?: boolean;
+      };
+      tool: "offset";
+    } | {
+      /** New signed offset distance, mm */
+      distance: number;
+      /** An existing offset group constraint id */
+      group: number;
+      tool: "edit_offset";
+    } | {
+      /** Points in the order the spline passes them, or lines, arcs and splines along one chain */
+      entities: number[];
+      /** Largest distance from the points or curves, mm; 0.001 when left out */
+      tolerance?: number;
+      tool: "fit_spline";
+    } | {
+      axis: {
+        /** Existing axis line id */
+        entity: number;
+        type: "entity";
+      } | {
+        end: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        start: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        type: "points";
+      };
+      /** Distinct entity ids, in selection order */
+      entities: number[];
+      tool: "mirror_linked";
+    } | {
+      axis_end: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      axis_start: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      /** Distinct entity ids, in selection order */
+      entities: number[];
+      tool: "mirror";
+    } | {
+      /** Distinct entity ids, in selection order */
+      entities: number[];
+      /**
+       * Distinct positions to skip; [0, 0] is the source and cannot be skipped; empty keeps all
+       * positions
+       */
+      skipped?: number[][];
+      spec: {
+        /** Positions in the first direction, including the source */
+        count: number;
+        second?: {
+          /** Positions in the second direction */
+          count: number;
+          step: {
+            /** Plane u, mm */
+            u: number;
+            /** Plane v, mm */
+            v: number;
+          };
+        };
+        step: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        type: "linear";
+      } | {
+        /** Angle per step or total span, degrees */
+        angle_degrees: number;
+        center: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        /** Instances including the seed, from 2 to 1000 */
+        count: number;
+        /** Distribute across the entire span; a full turn has no repeated endpoint */
+        total_angle?: boolean;
+        type: "circular";
+      };
+      tool: "pattern";
+    } | {
+      /** Retained sketch pattern id */
+      group: number;
+      /**
+       * Distinct positions to skip; [0, 0] is the source and cannot be skipped; empty keeps all
+       * positions
+       */
+      skipped?: number[][];
+      spec: {
+        /** Positions in the first direction, including the source */
+        count: number;
+        second?: {
+          /** Positions in the second direction */
+          count: number;
+          step: {
+            /** Plane u, mm */
+            u: number;
+            /** Plane v, mm */
+            v: number;
+          };
+        };
+        step: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        type: "linear";
+      } | {
+        /** Angle per step or total span, degrees */
+        angle_degrees: number;
+        center: {
+          /** Plane u, mm */
+          u: number;
+          /** Plane v, mm */
+          v: number;
+        };
+        /** Instances including the seed, from 2 to 1000 */
+        count: number;
+        /** Distribute across the entire span; a full turn has no repeated endpoint */
+        total_angle?: boolean;
+        type: "circular";
+      };
+      tool: "edit_pattern";
+    } | {
+      /** Instances including the seed, from 2 to 1000 */
+      count: number;
+      /** Distinct entity ids, in selection order */
+      entities: number[];
+      step: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      tool: "linear_pattern";
+    } | {
+      /** Signed angle per instance, degrees */
+      angle_degrees: number;
+      center: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      /** Instances including the seed, from 2 to 1000 */
+      count: number;
+      /** Distinct entity ids, in selection order */
+      entities: number[];
+      tool: "circular_pattern";
+    } | {
+      displacement: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      /** Distinct entity ids, in selection order */
+      entities: number[];
+      tool: "move";
+    } | {
+      base: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      displacement: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      /** Distinct entity ids, in selection order */
+      entities: number[];
+      tool: "copy";
+    } | {
+      /** Signed rotation, degrees */
+      angle_degrees: number;
+      center: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      /** Add independent copies, default false */
+      copy?: boolean;
+      /** Distinct entity ids, in selection order */
+      entities: number[];
+      tool: "rotate";
+    } | {
+      base: {
+        /** Plane u, mm */
+        u: number;
+        /** Plane v, mm */
+        v: number;
+      };
+      /** Distinct entity ids, in selection order */
+      entities: number[];
+      /** Positive uniform scale factor, other than one */
+      factor: number;
+      tool: "scale";
+    }>;
+    /** top, front, right, or a planar face name */
+    plane: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Add material: extrude a sketch and join it to the part. Every profile of the sketch extrudes
+   * along its normal.
+   */
+  extrude(input: {
+    /** Depth, mm, greater than 0 */
+    depth: number;
+    /** true extrudes against the sketch normal */
+    flip: boolean;
+    /** false keeps the result as a separate body; default true joins the part */
+    merge?: boolean;
+    /**
+     * The sketch's tree name, or `previous` for the sketch the nearest earlier command of this
+     * script made
+     */
+    sketch: string;
+    /**
+     * Signed sharp taper in degrees for a blind depth or through all. Positive narrows the
+     * material.
+     */
+    taper?: number;
+    /** Stops at the first hit on this face, by name */
+    up_to_face?: string;
+    /** true stops at the first place the sweep crosses the part's boundary */
+    up_to_next?: boolean;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Add material: revolve a sketch about an axis. Revolve a closed meridian sketch about a
+   * model-space axis.
+   */
+  revolve(input: {
+    /** Angle in degrees, greater than 0 and at most 360 */
+    angle_deg: number;
+    /** Nonzero model-space axis direction [x, y, z] */
+    axis_direction: number[];
+    /** Point on the axis [x, y, z] in model millimetres */
+    axis_origin: number[];
+    /**
+     * The sketch's tree name, or `previous` for the sketch the nearest earlier command of this
+     * script made
+     */
+    sketch: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change a revolution angle. Preserves the sketch and axis. */
+  edit_revolve(input: {
+    /** Angle in degrees, greater than 0 and at most 360 */
+    angle_deg: number;
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Sweep a closed profile along lines, arcs, a spline or a helix. Sweep a closed sketch along
+   * lines and arcs, a fixed spline or a helix. Use one helix segment for a screw sweep. A guide or
+   * a twist turns the profile along one line, arc or spline. The profile keeps its placement.
+   * `end` is shorthand for one line.
+   */
+  sweep(input: {
+    /** End of a one-line path [x, y, z], mm */
+    end?: number[];
+    /**
+     * A guide path the profile keeps facing: one line, arc or spline that starts beside the
+     * profile. Needs a path of one line, arc or spline.
+     */
+    guide?: {
+      /** End of a straight path */
+      end?: number[];
+      /** Lines, arcs or a spline */
+      segments?: Array<{
+        /** Normal of the arc's plane */
+        axis?: number[];
+        /** Point [x, y, z], mm */
+        centre?: number[];
+        /** Spline control points including both ends */
+        control_points?: number[][];
+        /** Spline degree */
+        degree?: number;
+        /** Saved segment identity */
+        id?: string;
+        /** Line to a point, circular turn or spline */
+        kind: "line" | "arc" | "spline";
+        /** Clamped knot vector */
+        knots?: number[];
+        /** Point [x, y, z], mm */
+        to?: number[];
+        /** Arc turn */
+        turn?: "quarter" | "half" | "three_quarter";
+        /** One weight per control point */
+        weights?: number[];
+      }>;
+      /** Guide start [x, y, z] */
+      start: number[];
+    };
+    offset?: {
+      /** Normal of the plane the offset is measured in; each point keeps its height along it */
+      direction: number[];
+      /**
+       * Signed distance, mm, more than 0.001 either way; positive moves the path to its right seen
+       * from the tip of direction
+       */
+      distance: number;
+    };
+    /** Keep direction, turn with the path, or rotate about a helix axis */
+    orientation?: "fixed" | "follow_path" | "screw";
+    /** Lines and arcs, one fixed spline or one helix, instead of `end` */
+    segments?: Array<{
+      /** Turn axis where this piece doubles back along the last one */
+      corner_axis?: number[];
+      /** Saved identity: lowercase letters, digits, `_` and `-` */
+      id?: string;
+      kind: "line";
+      /** End [x, y, z], mm */
+      to: number[];
+    } | {
+      /** Total signed rotation in degrees */
+      angle: number;
+      /** Axis direction */
+      axis: number[];
+      /** Axis point [x, y, z] in the start plane */
+      centre: number[];
+      /** Saved identity: lowercase letters, digits, `_` and `-` */
+      id?: string;
+      kind: "helix";
+      /** Total rise in mm */
+      rise: number;
+    } | {
+      /** Control points, including path start and end */
+      control_points: number[][];
+      /** Polynomial degree, greater than zero */
+      degree: number;
+      /** Saved identity: lowercase letters, digits, `_` and `-` */
+      id?: string;
+      kind: "spline";
+      /** Nondecreasing clamped knot vector */
+      knots: number[];
+      /** One weight per control point */
+      weights: number[];
+    } | {
+      /** Normal of the arc's plane; the arc turns counterclockwise about it */
+      axis: number[];
+      /** Centre [x, y, z], mm */
+      centre: number[];
+      /** Turn axis where this piece doubles back along the last one */
+      corner_axis?: number[];
+      /** Saved identity: lowercase letters, digits, `_` and `-` */
+      id?: string;
+      kind: "arc";
+      /** How far the arc turns */
+      turn: "quarter" | "half" | "three_quarter";
+    }>;
+    /**
+     * The sketch's tree name, or `previous` for the sketch the nearest earlier command of this
+     * script made
+     */
+    sketch: string;
+    /** Path start [x, y, z], mm */
+    start: number[];
+    /**
+     * Signed rotation about the path in degrees, spread evenly along it. Needs a path of one line,
+     * arc or spline.
+     */
+    twist_deg?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Change a sweep path. Preserves the profile. Segments without an `id` keep the saved identity
+   * at their position.
+   */
+  edit_sweep(input: {
+    /** Remove the saved guide */
+    clear_guide?: boolean;
+    /** End of a one-line path [x, y, z], mm */
+    end?: number[];
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    /**
+     * A guide path the profile keeps facing: one line, arc or spline that starts beside the
+     * profile. Needs a path of one line, arc or spline.
+     */
+    guide?: {
+      /** End of a straight path */
+      end?: number[];
+      /** Lines, arcs or a spline */
+      segments?: Array<{
+        /** Normal of the arc's plane */
+        axis?: number[];
+        /** Point [x, y, z], mm */
+        centre?: number[];
+        /** Spline control points including both ends */
+        control_points?: number[][];
+        /** Spline degree */
+        degree?: number;
+        /** Saved segment identity */
+        id?: string;
+        /** Line to a point, circular turn or spline */
+        kind: "line" | "arc" | "spline";
+        /** Clamped knot vector */
+        knots?: number[];
+        /** Point [x, y, z], mm */
+        to?: number[];
+        /** Arc turn */
+        turn?: "quarter" | "half" | "three_quarter";
+        /** One weight per control point */
+        weights?: number[];
+      }>;
+      /** Guide start [x, y, z] */
+      start: number[];
+    };
+    offset?: {
+      /** Normal of the plane the offset is measured in; each point keeps its height along it */
+      direction: number[];
+      /**
+       * Signed distance, mm, more than 0.001 either way; positive moves the path to its right seen
+       * from the tip of direction
+       */
+      distance: number;
+    };
+    /** Keep direction, turn with the path, or rotate about a helix axis */
+    orientation?: "fixed" | "follow_path" | "screw";
+    /** Lines and arcs, one fixed spline or one helix, instead of `end` */
+    segments?: Array<{
+      /** Turn axis where this piece doubles back along the last one */
+      corner_axis?: number[];
+      /** Saved identity: lowercase letters, digits, `_` and `-` */
+      id?: string;
+      kind: "line";
+      /** End [x, y, z], mm */
+      to: number[];
+    } | {
+      /** Total signed rotation in degrees */
+      angle: number;
+      /** Axis direction */
+      axis: number[];
+      /** Axis point [x, y, z] in the start plane */
+      centre: number[];
+      /** Saved identity: lowercase letters, digits, `_` and `-` */
+      id?: string;
+      kind: "helix";
+      /** Total rise in mm */
+      rise: number;
+    } | {
+      /** Control points, including path start and end */
+      control_points: number[][];
+      /** Polynomial degree, greater than zero */
+      degree: number;
+      /** Saved identity: lowercase letters, digits, `_` and `-` */
+      id?: string;
+      kind: "spline";
+      /** Nondecreasing clamped knot vector */
+      knots: number[];
+      /** One weight per control point */
+      weights: number[];
+    } | {
+      /** Normal of the arc's plane; the arc turns counterclockwise about it */
+      axis: number[];
+      /** Centre [x, y, z], mm */
+      centre: number[];
+      /** Turn axis where this piece doubles back along the last one */
+      corner_axis?: number[];
+      /** Saved identity: lowercase letters, digits, `_` and `-` */
+      id?: string;
+      kind: "arc";
+      /** How far the arc turns */
+      turn: "quarter" | "half" | "three_quarter";
+    }>;
+    /** Path start [x, y, z], mm */
+    start: number[];
+    /**
+     * Signed rotation about the path in degrees, spread evenly along it. Needs a path of one line,
+     * arc or spline.
+     */
+    twist_deg?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Add material: loft through ordered sketch or face profiles. Loft through ordered closed
+   * sketches or planar faces. Optionally guide the sides with rails.
+   */
+  loft(input: {
+    /** Two or more profiles in order */
+    profiles: string[];
+    /** Guides in profile order, each meeting every profile. An empty list clears the guides. */
+    rails?: Array<{
+      /** End of a straight path */
+      end?: number[];
+      /** Lines, arcs or a spline */
+      segments?: Array<{
+        /** Normal of the arc's plane */
+        axis?: number[];
+        /** Point [x, y, z], mm */
+        centre?: number[];
+        /** Spline control points including both ends */
+        control_points?: number[][];
+        /** Spline degree */
+        degree?: number;
+        /** Saved segment identity */
+        id?: string;
+        /** Line to a point, circular turn or spline */
+        kind: "line" | "arc" | "spline";
+        /** Clamped knot vector */
+        knots?: number[];
+        /** Point [x, y, z], mm */
+        to?: number[];
+        /** Arc turn */
+        turn?: "quarter" | "half" | "three_quarter";
+        /** One weight per control point */
+        weights?: number[];
+      }>;
+      /** Guide start [x, y, z] */
+      start: number[];
+    }>;
+    /** How the sides pass between profiles; defaults to ruled */
+    shape?: "ruled" | "smooth";
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Change loft profiles or side shape. Change the ordered profiles and side shape of an existing
+   * loft.
+   */
+  edit_loft(input: {
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    /** Two or more profiles in order */
+    profiles: string[];
+    /** Guides in profile order, each meeting every profile. An empty list clears the guides. */
+    rails?: Array<{
+      /** End of a straight path */
+      end?: number[];
+      /** Lines, arcs or a spline */
+      segments?: Array<{
+        /** Normal of the arc's plane */
+        axis?: number[];
+        /** Point [x, y, z], mm */
+        centre?: number[];
+        /** Spline control points including both ends */
+        control_points?: number[][];
+        /** Spline degree */
+        degree?: number;
+        /** Saved segment identity */
+        id?: string;
+        /** Line to a point, circular turn or spline */
+        kind: "line" | "arc" | "spline";
+        /** Clamped knot vector */
+        knots?: number[];
+        /** Point [x, y, z], mm */
+        to?: number[];
+        /** Arc turn */
+        turn?: "quarter" | "half" | "three_quarter";
+        /** One weight per control point */
+        weights?: number[];
+      }>;
+      /** Guide start [x, y, z] */
+      start: number[];
+    }>;
+    /** How the sides pass between profiles */
+    shape: "ruled" | "smooth";
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Remove material: cut a sketch into the part. Every profile cuts against the sketch normal
+   * (into the face it sits on) unless flipped. Several circles in one sketch cut several holes at
+   * once.
+   */
+  cut(input: {
+    /** Depth, mm, greater than 0 */
+    depth: number;
+    /** true cuts along the sketch normal instead of into the face */
+    flip: boolean;
+    /**
+     * The sketch's tree name, or `previous` for the sketch the nearest earlier command of this
+     * script made
+     */
+    sketch: string;
+    /**
+     * Signed sharp taper in degrees for a blind depth or through all. Positive narrows the
+     * material.
+     */
+    taper?: number;
+    /** true cuts through the whole part; depth is then ignored */
+    through_all: boolean;
+    /** Stops at the first hit on this face, by name */
+    up_to_face?: string;
+    /** true stops at the first place the sweep crosses the part's boundary */
+    up_to_next?: boolean;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Drill holes into a planar face, with a counterbore or countersink. Each point is a hole centre
+   * on the face. Holes drill against the face's outward normal. Standard angles: 118 for drill
+   * tips; 82, 90 and 100 for countersinks.
+   */
+  hole(input: {
+    counterbore?: {
+      /** Depth, mm */
+      depth: number;
+      /** Diameter, mm */
+      diameter: number;
+    };
+    countersink?: {
+      /** Full angle, degrees: 82, 90 or 100 */
+      angle: number;
+      /** Diameter at the face, mm */
+      diameter: number;
+    };
+    /** Depth, mm; leave out to drill through */
+    depth?: number;
+    /** Diameter, mm, greater than 0; leave out with a thread to drill its tap drill */
+    diameter?: number;
+    /** The planar face the holes start on, such as Boss-Extrude1 · End cap */
+    face: string;
+    /** Hole centres on the face */
+    points: number[][];
+    thread?: {
+      /** Tolerance class; leave out for 6H */
+      class?: string;
+      /** Thread depth from the face, mm; leave out to thread the whole wall */
+      length?: number;
+      /** Pitch, mm; leave out for the coarse pitch, such as 1 for M8x1 fine */
+      pitch?: number;
+      /** ISO metric nominal diameter, mm: 6 for M6, from M1.6 to M64 */
+      size: number;
+    };
+    /** Drill-point angle of a blind hole, degrees, such as 118; leave out for flat */
+    tip_angle?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Cut a slot, a recess or a channel along a straight run. Start and end are the centres of the
+   * run's ends on the plane. A mounting slot has round ends; recesses and channels have square
+   * ends, and a shaped floor needs square ends and a depth.
+   */
+  slot(input: {
+    /** Depth from the plane, mm; omit to cut through a mounting slot or recess */
+    depth?: number;
+    /** The run's end centre [x, y] in the plane's sketch frame, mm */
+    end: number[];
+    /** true cuts along the plane's normal instead of against it */
+    flip?: boolean;
+    /**
+     * mounting_slot (round ends, flat floor; the default), recess (square ends, flat floor),
+     * rounded_u or half_round (square ends, shaped floor)
+     */
+    kind?: string;
+    /** `top`, `front`, `right`, a reusable plane name, or a planar face's name */
+    plane: string;
+    /** The floor rounds' radius of a rounded_u slot, mm */
+    radius?: number;
+    /** The run's start centre [x, y] in the plane's sketch frame, mm */
+    start: number[];
+    /** Width across the run, mm, greater than 0 */
+    width: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Round edges with a circular fillet of one radius. */
+  fillet(input: {
+    /** The edges */
+    edges: string[];
+    /** Radius, mm, greater than 0 */
+    radius: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Bevel edges with a flat chamfer of one distance. */
+  chamfer(input: {
+    /** Distance, mm, greater than 0 */
+    distance: number;
+    /** The edges */
+    edges: string[];
+    /** Second distance in mm; omit for equal distances */
+    other_distance?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Make a terminal lattice. Density is the constant beam radius. */
+  lattice(input: {
+    /** Export accuracy in millimetres */
+    accuracy: number;
+    cell: "cubic" | "body_centred" | "face_centred" | "octet";
+    /** Cell size in millimetres */
+    cell_size: number;
+    /** Minimum preserved detail in millimetres */
+    min_detail: number;
+    /** Density as beam radius in millimetres */
+    radius: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change lattice cell, density and output settings. Only supplied settings change. */
+  edit_lattice(input: {
+    /** Export accuracy in millimetres */
+    accuracy?: number;
+    cell?: "cubic" | "body_centred" | "face_centred" | "octet";
+    /** Cell size in millimetres */
+    cell_size?: number;
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    /** Minimum preserved detail in millimetres */
+    min_detail?: number;
+    /** Density as beam radius in millimetres */
+    radius?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Make a terminal network gyroid. The level is dimensionless, not a thickness, and may be zero
+   * or negative.
+   */
+  gyroid(input: {
+    /** Export accuracy in millimetres */
+    accuracy: number;
+    kind: "network";
+    /** Constant dimensionless level of the gyroid function, which may be zero or negative */
+    level: number;
+    /** Minimum preserved detail in millimetres */
+    min_detail: number;
+    /** Length of one period in millimetres */
+    period: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change gyroid period, level and output settings. Only supplied settings change. */
+  edit_gyroid(input: {
+    /** Export accuracy in millimetres */
+    accuracy?: number;
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    /** Constant dimensionless level of the gyroid function, which may be zero or negative */
+    level?: number;
+    /** Minimum preserved detail in millimetres */
+    min_detail?: number;
+    /** Length of one period in millimetres */
+    period?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Offset a solid or spline sheet by a signed distance. Positive grows a solid; negative shrinks
+   * it. A sheet moves along its surface normals.
+   */
+  offset(input: {
+    /** Signed offset in mm, nonzero; positive grows, negative shrinks */
+    distance: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Create a solid from selected faces. Choose faces, thickness and front or back side. */
+  thicken(input: {
+    /** Select at least one face */
+    faces: string[];
+    /** front or back */
+    side: string;
+    thickness: number | {
+      linear: {
+        /** Part axis */
+        axis: "x" | "y" | "z";
+        /** Positive thickness at the end in mm */
+        end: number;
+        /** Start coordinate in mm */
+        from: number;
+        /** Positive thickness at the start in mm */
+        start: number;
+        /** End coordinate in mm */
+        to: number;
+      };
+    };
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change an offset distance. Everything after it rebuilds. */
+  edit_offset(input: {
+    /** Signed offset in mm, nonzero; positive grows, negative shrinks */
+    distance: number;
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change thickness and side. Selected faces stay the same; everything after it rebuilds. */
+  edit_thicken(input: {
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    /** front or back */
+    side: string;
+    thickness: number | {
+      linear: {
+        /** Part axis */
+        axis: "x" | "y" | "z";
+        /** Positive thickness at the end in mm */
+        end: number;
+        /** Start coordinate in mm */
+        from: number;
+        /** Positive thickness at the start in mm */
+        start: number;
+        /** End coordinate in mm */
+        to: number;
+      };
+    };
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Hollow the part, leaving walls of one thickness. Selected faces are left open. An empty list
+   * makes a closed shell.
+   */
+  shell(input: {
+    /** true opens every face, which leaves nothing; open_faces must then be empty */
+    all_faces?: boolean;
+    /** Faces left open; empty for a closed shell */
+    open_faces: string[];
+    thickness: number | {
+      linear: {
+        /** Part axis */
+        axis: "x" | "y" | "z";
+        /** Positive thickness at the end in mm */
+        end: number;
+        /** Start coordinate in mm */
+        from: number;
+        /** Positive thickness at the start in mm */
+        start: number;
+        /** End coordinate in mm */
+        to: number;
+      };
+    };
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Taper faces by an angle about a neutral plane. The pull direction is the neutral plane's
+   * normal unless `pull` names an axis, edge or planar face; `reverse` flips it.
+   */
+  draft(input: {
+    /** Draft angle, degrees, between -90 and 90 */
+    angle: number;
+    /** The faces to tilt */
+    faces: string[];
+    /** The neutral plane: `top`, `front`, `right`, a reusable plane name, or a planar face's name */
+    neutral: string;
+    /**
+     * The pull direction: `x`, `y` or `z` for an origin axis, a straight or circular edge's name,
+     * or a planar face's name for its normal; leave out to pull along the neutral plane's normal
+     */
+    pull?: string;
+    /** true pulls against the pull direction */
+    reverse: boolean;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Split the body at a plane, or at the sheet a path sweeps, and keep one side. Keep one side of
+   * a plane, or of the sheet a path sweeps along a direction. Supply a feature name to edit the
+   * split.
+   */
+  split(input: {
+    /** The direction the path sweeps along, both ways */
+    direction?: number[];
+    /** Name of the feature to edit. Omit to add a new feature. */
+    feature?: string;
+    /**
+     * Keep the side the normal points to; for a path, its direction crossed with the sweep
+     * direction
+     */
+    keep_above: boolean;
+    /** Plane normal */
+    normal?: number[];
+    /** The path, or its offset, whose sheet cuts the body */
+    path?: {
+      /** End of a straight path */
+      end?: number[];
+      offset?: {
+        /** Normal of the plane the offset is measured in; each point keeps its height along it */
+        direction: number[];
+        /**
+         * Signed distance, mm, more than 0.001 either way; positive moves the path to its right
+         * seen from the tip of direction
+         */
+        distance: number;
+      };
+      /** Lines, arcs or a spline */
+      segments?: Array<{
+        /** Normal of the arc's plane */
+        axis?: number[];
+        /** Point [x, y, z], mm */
+        centre?: number[];
+        /** Spline control points including both ends */
+        control_points?: number[][];
+        /** Spline degree */
+        degree?: number;
+        /** Saved segment identity */
+        id?: string;
+        /** Line to a point, circular turn or spline */
+        kind: "line" | "arc" | "spline";
+        /** Clamped knot vector */
+        knots?: number[];
+        /** Point [x, y, z], mm */
+        to?: number[];
+        /** Arc turn */
+        turn?: "quarter" | "half" | "three_quarter";
+        /** One weight per control point */
+        weights?: number[];
+      }>;
+      /** Path start [x, y, z] */
+      start: number[];
+    };
+    /** Point on the plane in mm; give it with normal, or give path and direction */
+    point?: number[];
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Divide faces where another body or a path meets them. Imprint the active body with a second
+   * body, or with a path that lies on its faces or is projected along a direction. Both bodies
+   * remain available.
+   */
+  imprint(input?: {
+    /** Project the path along this direction, both ways */
+    direction?: number[];
+    /**
+     * Faces the projection divides; every face it meets when empty. An edit that leaves them out
+     * keeps its faces
+     */
+    faces?: string[];
+    /** Name of the feature to edit. Omit to add a new feature. */
+    feature?: string;
+    /** Curves lying on the body's faces, or projected along direction; or their offset */
+    path?: {
+      /** End of a straight path */
+      end?: number[];
+      offset?: {
+        /** Normal of the plane the offset is measured in; each point keeps its height along it */
+        direction: number[];
+        /**
+         * Signed distance, mm, more than 0.001 either way; positive moves the path to its right
+         * seen from the tip of direction
+         */
+        distance: number;
+      };
+      /** Lines, arcs or a spline */
+      segments?: Array<{
+        /** Normal of the arc's plane */
+        axis?: number[];
+        /** Point [x, y, z], mm */
+        centre?: number[];
+        /** Spline control points including both ends */
+        control_points?: number[][];
+        /** Spline degree */
+        degree?: number;
+        /** Saved segment identity */
+        id?: string;
+        /** Line to a point, circular turn or spline */
+        kind: "line" | "arc" | "spline";
+        /** Clamped knot vector */
+        knots?: number[];
+        /** Point [x, y, z], mm */
+        to?: number[];
+        /** Arc turn */
+        turn?: "quarter" | "half" | "three_quarter";
+        /** One weight per control point */
+        weights?: number[];
+      }>;
+      /** Path start [x, y, z] */
+      start: number[];
+    };
+    /** Stable body key of the imprint tool; or give a path */
+    tool_body?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Extend a spline sheet beyond a boundary. Extend a spline sheet to a new U or V parameter
+   * outside the current range.
+   */
+  extend_surface(input: {
+    /** Extend V instead of U */
+    along_v: boolean;
+    /** Name of the feature to edit. Omit to add a new feature. */
+    feature?: string;
+    /** Boundary parameter outside the current range */
+    target: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Lay a sketch onto a face: raised off it, sunk into it or drawn on it. Lay a sketch's closed
+   * region onto a face of the active body by arc length: a flat face, or a whole round face, with
+   * the sketch on a plane parallel to its axis. Emboss raises it, deboss sinks it, by height;
+   * scribe draws it on the face. Supply a feature name to edit the wrap.
+   */
+  wrap(input: {
+    /**
+     * Full face label of a flat face, or of a whole round face, of the active body; an edit that
+     * leaves it out keeps the face it has
+     */
+    face?: string;
+    /** Name of the feature to edit. Omit to add a new feature. */
+    feature?: string;
+    /** How far an emboss rises or a deboss sinks, in mm; a scribe has none */
+    height?: number;
+    /** Raise it, sink it or draw it on the face; emboss by default */
+    mode?: "emboss" | "deboss" | "scribe";
+    /**
+     * The sketch's tree name, or `previous` for the sketch the nearest earlier command of this
+     * script made
+     */
+    sketch: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Fill a closed path with a sheet, or fill a face of the body again. Fill a closed path of three
+   * or more lines and quarter-turn arcs with a sheet, a body of its own, or leave out one face of
+   * the active body, bounded by four lines and arcs, and fill it again. Supply a feature name to
+   * edit the fill; it keeps its kind.
+   */
+  fill(input?: {
+    /** Full face label of the active body's face to fill again; or give a path */
+    face?: string;
+    /** Name of the feature to edit. Omit to add a new feature. */
+    feature?: string;
+    /**
+     * Three or more lines and quarter-turn arcs that end at the start; the fill is a body of its
+     * own
+     */
+    path?: {
+      /** End of a straight path */
+      end?: number[];
+      /** Lines, arcs or a spline */
+      segments?: Array<{
+        /** Normal of the arc's plane */
+        axis?: number[];
+        /** Point [x, y, z], mm */
+        centre?: number[];
+        /** Spline control points including both ends */
+        control_points?: number[][];
+        /** Spline degree */
+        degree?: number;
+        /** Saved segment identity */
+        id?: string;
+        /** Line to a point, circular turn or spline */
+        kind: "line" | "arc" | "spline";
+        /** Clamped knot vector */
+        knots?: number[];
+        /** Point [x, y, z], mm */
+        to?: number[];
+        /** Arc turn */
+        turn?: "quarter" | "half" | "three_quarter";
+        /** One weight per control point */
+        weights?: number[];
+      }>;
+      /** Path start [x, y, z] */
+      start: number[];
+    };
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Bend the body around an axis. Bend about the given axis, toward the neutral plane at the
+   * specified radius.
+   */
+  bend(input: {
+    /** Axis direction */
+    axis: number[];
+    /** Name of the feature to edit. Omit to add a new feature. */
+    feature?: string;
+    /** Axis point in mm */
+    point: number[];
+    /** Neutral radius in mm */
+    radius: number;
+    /** Direction perpendicular to the axis */
+    toward: number[];
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Twist the body along an axis. Twist around the axis by a signed angle over a reference length. */
+  twist(input: {
+    /** Signed angle in degrees */
+    angle: number;
+    /** Axis direction */
+    axis: number[];
+    /** Name of the feature to edit. Omit to add a new feature. */
+    feature?: string;
+    /** Reference length in mm */
+    length: number;
+    /** Axis point in mm */
+    point: number[];
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Repeat a feature or body along a direction. Repeat the named source feature, or omit source to
+   * copy the body.
+   */
+  linear_pattern(input: {
+    /** Copies including the original, at least 2 */
+    count: number;
+    /** Direction [x, y, z] */
+    direction: number[];
+    /** Rows including the original's, at least 1 */
+    second_count?: number;
+    /** A grid's second direction [x, y, z] */
+    second_direction?: number[];
+    /** Distance between a grid's rows, mm, greater than 0 */
+    second_spacing?: number;
+    /** Copies to leave out; the original [0, 0] stays */
+    skip?: number[][];
+    /** Feature name to repeat; omit or use body to copy the whole body */
+    source?: string;
+    /** Distance between copies, mm, greater than 0 */
+    spacing: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Repeat a feature or body around an axis. Repeat the named source feature, or omit source to
+   * copy the body.
+   */
+  circular_pattern(input: {
+    /** Angle between copies, degrees */
+    angle: number;
+    /** Axis direction [x, y, z] */
+    axis_direction: number[];
+    /** A point on the axis: [x, y, z] in world coordinates, mm, on the sketch plane */
+    axis_origin: number[];
+    /** Copies including the original, at least 2 */
+    count: number;
+    /** Feature name to repeat; omit or use body to copy the whole body */
+    source?: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Mirror the part's body in a plane. */
+  mirror(input: {
+    /** true unites the reflection with the original */
+    keep_original: boolean;
+    /** `top`, `front`, `right`, a reusable plane name, or a planar face's name */
+    plane: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Add a reference plane. Create a reusable plane offset from a reference plane or planar face. */
+  reference_plane(input: {
+    /** Signed distance along the source normal, in millimetres */
+    offset: number;
+    /** Origin plane, reusable plane name, or planar face name */
+    plane: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change a reference plane's source and offset. */
+  edit_reference_plane(input: {
+    /** Reference plane feature name */
+    feature: string;
+    /** Signed distance along the source normal, in millimetres */
+    offset: number;
+    /** Origin plane, reusable plane name, or planar face name */
+    plane: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Create or change a named value. Values drive bound dimensions; cycles and incompatible units
+   * are refused.
+   */
+  set_value(input: {
+    /** Expression in document units */
+    expression: string;
+    /** Value identifier */
+    name: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Drive a dimension or extrusion depth with an expression. Choose a sketch dimension or an
+   * extrusion depth.
+   */
+  drive(input: {
+    /** Dimension number from 1 */
+    dimension?: number;
+    /** Driver expression */
+    expression: string;
+    /** Extrude name */
+    feature?: string;
+    /** depth */
+    parameter?: string;
+    /** Sketch name */
+    sketch?: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Rename a value and its references. Expressions keep their references when a value is renamed. */
+  rename_value(input: {
+    /** Existing value name */
+    name: string;
+    /** New identifier */
+    to: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Suppress a feature, so the part rebuilds without it, or restore it. */
+  suppress(input: {
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    /** true suppresses, false restores */
+    suppressed: boolean;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Remove a feature from the tree, with the sketch it consumes. */
+  delete_feature(input: {
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change an extrude's depth or direction. Everything after it rebuilds. */
+  edit_extrude(input: {
+    /** Depth, mm, greater than 0 */
+    depth: number;
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    /** true extrudes against the sketch normal */
+    flip: boolean;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change a cut's end condition. Everything after it rebuilds. */
+  edit_cut(input: {
+    /** Depth, mm, greater than 0 */
+    depth: number;
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    /** true cuts along the sketch normal */
+    flip: boolean;
+    /** true cuts through the whole part */
+    through_all: boolean;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change a fillet's radius. */
+  edit_fillet(input: {
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    /** Radius, mm, greater than 0 */
+    radius: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change a chamfer's distance. */
+  edit_chamfer(input: {
+    /** Distance, mm, greater than 0 */
+    distance: number;
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    /** Second distance in mm; omit for equal distances */
+    other_distance?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change a hole's diameter, depth and countersink. Everything after it rebuilds. */
+  edit_hole(input: {
+    countersink?: {
+      /** Full angle, degrees: 82, 90 or 100 */
+      angle: number;
+      /** Diameter at the face, mm */
+      diameter: number;
+    };
+    /** Depth, mm; leave out to drill through */
+    depth?: number;
+    /** Diameter, mm, greater than 0; leave out to keep it or drill a new thread's tap drill */
+    diameter?: number;
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    /** true takes the thread out */
+    plain?: boolean;
+    thread?: {
+      /** Tolerance class; leave out for 6H */
+      class?: string;
+      /** Thread depth from the face, mm; leave out to thread the whole wall */
+      length?: number;
+      /** Pitch, mm; leave out for the coarse pitch, such as 1 for M8x1 fine */
+      pitch?: number;
+      /** ISO metric nominal diameter, mm: 6 for M6, from M1.6 to M64 */
+      size: number;
+    };
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change a pattern's copies and spacing or angle. Everything after it rebuilds. */
+  edit_pattern(input: {
+    /** Copies including the original, at least 2 */
+    count: number;
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    /** Rows including the original's, at least 1 */
+    second_count?: number;
+    /** A grid's second direction [x, y, z] */
+    second_direction?: number[];
+    /** Distance between a grid's rows, mm, greater than 0 */
+    second_spacing?: number;
+    /** Copies to leave out; the original [0, 0] stays */
+    skip?: number[][];
+    /** Feature name to repeat; body copies the whole body; omit to retain */
+    source?: string;
+    /** Spacing in mm for a linear pattern, angle in degrees for a circular one */
+    step: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change whether a mirror keeps the original. */
+  edit_mirror(input: {
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    /** true unites the reflection with the original */
+    keep_original: boolean;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change a shell's wall thickness. The openings are retained; everything after it rebuilds. */
+  edit_shell(input: {
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    thickness: number | {
+      linear: {
+        /** Part axis */
+        axis: "x" | "y" | "z";
+        /** Positive thickness at the end in mm */
+        end: number;
+        /** Start coordinate in mm */
+        from: number;
+        /** Positive thickness at the start in mm */
+        start: number;
+        /** End coordinate in mm */
+        to: number;
+      };
+    };
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change a draft's angle or pull direction. Everything after it rebuilds. */
+  edit_draft(input: {
+    /** Draft angle, degrees */
+    angle: number;
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    /**
+     * New pull direction as `draft` takes it, or `neutral` for the neutral plane's normal; leave
+     * out to keep it
+     */
+    pull?: string;
+    /** true pulls against the pull direction; leave out to keep it */
+    reverse?: boolean;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Add an inactive configuration row. Adds a row with no overrides and keeps the selected row. */
+  add_configuration(input: {
+    /** Configuration name */
+    name: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Set one named-value override. Checks the row's units and cycles before applying the override. */
+  set_configuration_value(input: {
+    /** Non-default configuration name */
+    configuration: string;
+    /** Value expression */
+    expression: string;
+    /** Existing named value */
+    name: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Select and rebuild a configuration. */
+  activate_configuration(input: {
+    /** Configuration name */
+    name: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Give the part or one body a material. The material comes from the material library and gives
+   * the mass its density.
+   */
+  set_material(input: {
+    /** A body's name; without it the material is the whole part's */
+    body?: string;
+    /** Density in kg/m³, for a material the library does not have; without it the library's */
+    density_kg_m3?: number;
+    /** A material library's name or id, such as steel-aisi-4140, or any name with density_kg_m3 */
+    material: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Rename the selected feature. References to the feature's faces keep working. */
+  rename(input: {
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    /** The new tree name, not empty and not used by another feature */
+    name: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change a dimension of a sketch. The sketch solves again and everything after it rebuilds. */
+  edit_dimension(input: {
+    /** The dimension's number, from 1, as `feature` lists the sketch's dimensions */
+    dimension: number;
+    /** The sketch's tree name */
+    sketch: string;
+    /** The new value: mm for lengths, a diameter or radius as the dimension is, degrees for angles */
+    value: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Remove a feature from the tree, with the sketch it consumes. */
+  delete_feature(input: {
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Suppress a feature, so the part rebuilds without it, or restore it. */
+  suppress(input: {
+    /** The feature's tree name, such as Fillet1 */
+    feature: string;
+    /** true suppresses, false restores */
+    suppressed: boolean;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Grade a lattice's density or a gyroid's level along a part axis. A lattice's beam radius in
+   * millimetres, which controls density, or a gyroid's dimensionless network level, not a
+   * thickness, is start at part coordinate from on the axis and end at to, linear between and held
+   * beyond them. The anchors stay put when the part's size changes. edit_lattice radius or
+   * edit_gyroid level makes it one value again.
+   */
+  grade_field(input: {
+    /** The part axis it changes along */
+    axis: "x" | "y" | "z";
+    /** The value at to and beyond it: beam radius in millimetres, or the dimensionless level */
+    end: number;
+    /** The lattice or gyroid's tree name, such as Lattice1 */
+    feature: string;
+    /** Part coordinate on the axis where the value is start, in millimetres */
+    from: number;
+    /** The value at from and before it: beam radius in millimetres, or the dimensionless level */
+    start: number;
+    /** Part coordinate on the axis where the value is end, in millimetres; not from */
+    to: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** The part as it is now. */
+  model_summary(): {
+    /** Every feature in tree order */
+    features: Array<{
+      /** Its name in the tree */
+      name: string;
+      /** ok, or what stops it */
+      status: string;
+      /** What it is, such as extrude */
+      type?: string;
+      [more: string]: any;
+    }>;
+    /** The part's name */
+    part: string;
+    [more: string]: any;
+  };
+
+  /**
+   * One feature in detail. Its parameters, the faces it made (surface type, area, centroid, and
+   * for planar faces the outward normal and the sketch frame) and the edges it made (length,
+   * midpoint, the two faces it joins, and whether it is a convex outside edge or a concave inside
+   * corner). Entities are named as the interface names them: a feature by its tree name
+   * (Boss-Extrude1), a face or edge as `<feature> · <label>` (Boss-Extrude1 · End cap,
+   * Boss-Extrude1 · Edge 3), a vertex as `<feature> · Vertex <n>`.
+   */
+  feature(input: {
+    /** The feature's tree name, such as Boss-Extrude1 */
+    name: string;
+  }): {
+    /** The edges it made */
+    edges: Array<{
+      /** The two faces it joins */
+      faces: string[];
+      /** Its length */
+      length_mm: number;
+      /** Its middle [x, y, z] */
+      midpoint: number[];
+      /** Its name, for a command that takes an edge */
+      name: string;
+      [more: string]: any;
+    }>;
+    /** The faces it made */
+    faces: Array<{
+      /** Its area */
+      area_mm2: number;
+      /** Its centre [x, y, z] */
+      centroid: number[];
+      /** Its name, for a command that takes a face */
+      name: string;
+      /** Its type, such as Plane or Cylinder */
+      surface: string;
+      [more: string]: any;
+    }>;
+    /** Its name in the tree */
+    name: string;
+    /** ok, or what stops it */
+    status: string;
+    /** What it is, such as extrude */
+    type?: string;
+    [more: string]: any;
+  };
+
+  /**
+   * Measure one edge length, face area or straight-edge midpoint. Returns exact or bounded
+   * evidence on the current geometry without changing the part. quantity midpoint gives a straight
+   * edge's midpoint, one enclosure per coordinate.
+   */
+  measure_entity(input: {
+    /** An edge or face interface name */
+    entity: string;
+    /** midpoint: the midpoint coordinates of a straight edge */
+    quantity?: "midpoint";
+  }): Record<string, any>;
+
+  /**
+   * Measure a distance or angle between two edges or faces. minimum_distance (the default) is the
+   * finite minimum between two straight edges or two parallel planar faces; point_distance joins
+   * two straight edges' midpoints (a_point and b_point: midpoint); direction_angle is 0 or 90
+   * degrees between parallel or perpendicular straight edges. Other pairs are refused by name,
+   * never estimated. distance_mm repeats a minimum distance and gap_mm a face gap. Entities are
+   * named as the interface names them: a feature by its tree name (Boss-Extrude1), a face or edge
+   * as `<feature> · <label>` (Boss-Extrude1 · End cap, Boss-Extrude1 · Edge 3), a vertex as
+   * `<feature> · Vertex <n>`.
+   */
+  measure(input: {
+    /** First edge or face interface name */
+    a: string;
+    /** The midpoint of edge a; point_distance needs both */
+    a_point?: "midpoint";
+    /** Second edge or face interface name */
+    b: string;
+    /** The midpoint of edge b; point_distance needs both */
+    b_point?: "midpoint";
+    /** The scalar; minimum_distance by default */
+    quantity?: "minimum_distance" | "point_distance" | "direction_angle";
+  }): Record<string, any>;
+}

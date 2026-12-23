@@ -138,7 +138,7 @@ impl PartHost {
             _ => {}
         }
         let size = json!({
-            "name": name, "value": value, "min": input["min"], "max": input["max"], "label": input["label"], "line": line,
+            "name": name, "value": input["value"], "min": input["min"], "max": input["max"], "label": input["label"], "line": line,
         });
         self.command("set_value", json!({ "name": name, "expression": value.to_string() }), line)?;
         self.sizes.push(size);

@@ -138,7 +138,7 @@ impl CatallaxKernel {
         let (opened, complete) = if cfg!(target_arch = "wasm32") || crate::request::active() {
             crate::RequestPolicy::Open.run(read).0?
         } else {
-            let (first, work) = crate::RequestPolicy::Limited(READ_PROOF_WORK).run(read);
+            let (first, work) = crate::RequestPolicy::Limited(READ_PROOF_WORK).run(&read);
             if work.request.exhausted && !Interrupt::current().is_some_and(|interrupt| interrupt.stopped()) {
                 // The read first tries to prove each body exact, which can take tens of
                 // billions of units on a plain block. With no allowance Catallax stops

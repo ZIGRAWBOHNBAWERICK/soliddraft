@@ -529,7 +529,7 @@ fn a_coupler_measured_from_the_ground_keeps_its_ratio() {
 #[test]
 fn two_choices_for_one_part_give_their_meshes_names_of_their_own() {
     let mut b = bench("hull-names");
-    part(&b.path("plate"), 0.0, 6.0, Profile::Rectangle([0.0, 0.0], [60.0, 30.0]), &[0.0], true);
+    part(&b.path("plate"), 0.0, 6.0, Profile::Rectangle([0.0, 0.0], [60.0, 30.0]), &[-15.0, 15.0], true);
     b.insert("plate", "first", [0.0, 0.0]);
     let second = b.insert("plate", "second", [100.0, 0.0]);
     b.doc.set_collision_shape(&occurrence(second), export::collision::choice("hulls").unwrap()).unwrap();

@@ -141,3 +141,29 @@ fn cancel_stops_a_long_build_part_way_and_the_next_edit_does_not_wait_for_it() {
     assert_ne!(doc.model().geometry_hash(), accepted, "the 20 mm edit changed nothing");
     assert_eq!(doc.undo_depth(), undo_depth + 1);
 }
+
+/// An edit built where it can be cancelled has no work limit, so the part saved after it
+/// can hold a feature an ordinary rebuild runs out of work on. Opening that file finishes
+/// the feature in the background, and the part is as it was saved.
+#[test]
+fn a_part_with_a_feature_too_long_to_open_at_once_finishes_in_the_background() {
+    let _case = ribbon::case("edit-cancel-long-open");
+    let (kernel, _, app) = extrusion("Long to open");
+    let saved = app.state().state.doc.model().to_bytes().unwrap();
+    let accepted = app.state().state.doc.model().geometry_hash();
+
+    let fresh = Arc::new(gated::Gated::default());
+    fresh.rules.lock().unwrap().long = Some(25.0);
+    let mut doc = soliddraft_app::file::open_bytes("long.dwprt", &saved, fresh, None).unwrap();
+    assert!(doc.proof_pending(), "the feature was left failed");
+    let asked = Instant::now();
+    while doc.poll_proof() {
+        assert!(asked.elapsed() < Duration::from_secs(120), "the part never finished opening");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(doc.features.iter().all(|feature| feature.status == FeatureStatus::Ok));
+    assert_eq!(doc.model().geometry_hash(), accepted);
+    let volume = |doc: &Document| doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    assert_eq!(volume(&doc), volume(&app.state().state.doc));
+    drop(kernel);
+}

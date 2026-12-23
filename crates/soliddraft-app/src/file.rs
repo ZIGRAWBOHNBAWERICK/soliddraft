@@ -77,16 +77,26 @@ pub fn open(
     kernel: Arc<dyn Kernel>,
     source: Option<&soliddraft_model::Document>,
 ) -> Result<Document, String> {
-    let model = std::fs::read(path)
+    let mut model = std::fs::read(path)
         .map_err(soliddraft_model::FileError::from)
         .and_then(|bytes| soliddraft_model::Document::from_bytes_with_input(&bytes, kernel, source, |_| {}))
         .map_err(|e| format!("{}: {e}", path.display()))?;
+    finish_in_background(&mut model);
     let mut doc = Document::from_model(model);
     doc.name = part_name(path);
     doc.path = Some(path.to_path_buf());
     doc.dirty = false;
     remember(path);
     Ok(doc)
+}
+
+/// Leaves a feature too long to build while the window waits to the background build, where
+/// it has no limit and the window stays usable. The browser's worker has the same limit as
+/// its page, so there the feature stays failed.
+fn finish_in_background(model: &mut soliddraft_model::Document) {
+    if cfg!(not(target_arch = "wasm32")) {
+        model.defer_unfinished();
+    }
 }
 
 /// Opens a part from the bytes of a file called `name`, such as one uploaded to the
@@ -97,8 +107,9 @@ pub fn open_bytes(
     kernel: Arc<dyn Kernel>,
     source: Option<&soliddraft_model::Document>,
 ) -> Result<Document, String> {
-    let model = soliddraft_model::Document::from_bytes_with_input(bytes, kernel, source, |_| {})
+    let mut model = soliddraft_model::Document::from_bytes_with_input(bytes, kernel, source, |_| {})
         .map_err(|e| format!("{name}: {e}"))?;
+    finish_in_background(&mut model);
     let mut doc = Document::from_model(model);
     doc.name = part_name(Path::new(name));
     doc.dirty = false;

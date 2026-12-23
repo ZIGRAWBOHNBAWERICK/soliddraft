@@ -94,6 +94,9 @@ pub(crate) struct Built {
     pub version: u64,
     /// Work used for the retained build, also retained across cache reuse.
     pub work_used: Option<u64>,
+    /// The build ran out of the work it was given, so the same feature may still build
+    /// where a longer build is allowed.
+    pub unfinished: bool,
     pub import_record: Option<soliddraft_kernel_api::RepairRecord>,
 }
 
@@ -119,6 +122,7 @@ impl Built {
             plane: None,
             version: 0,
             work_used: None,
+            unfinished: false,
             import_record: None,
         }
     }
@@ -315,6 +319,16 @@ impl Document {
         self.stale_tracked("the part is still building");
     }
 
+    /// Marks the first feature whose build ran out of work, and all below it, as still to
+    /// build, for a caller that can build them where the user can stop it. An edit made
+    /// there has no work limit, so a part saved after one can hold a feature that a plain
+    /// rebuild cannot finish. True when there was one.
+    pub fn defer_unfinished(&mut self) -> bool {
+        let Some(index) = self.built.iter().position(|built| built.unfinished) else { return false };
+        self.touch(index);
+        true
+    }
+
     /// Refreshes name-dependent checks without retrying refused geometry or dirtying proof.
     pub(crate) fn refresh_names(&mut self) {
         let mut cache = std::mem::take(&mut self.cache);
@@ -500,9 +514,13 @@ impl Document {
                 if let Some(body) = built.owned {
                     let _ = self.kernel.release(body);
                 }
-                built = Built::failed(current, feature_error(error));
+                built = Built { unfinished: true, ..Built::failed(current, feature_error(error)) };
             }
-            Err(_) => {}
+            Err(_) => built.unfinished = true,
+        }
+        if built.unfinished {
+            // Not kept, or a build with more work to spend would be answered with this one.
+            return built;
         }
         cache.insert(key, built.in_body(f), &self.kernel)
     }
@@ -654,6 +672,7 @@ impl Document {
             plane: None,
             version: 0,
             work_used: None,
+            unfinished: false,
             import_record: None,
         }
     }
@@ -752,6 +771,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                unfinished: false,
                 import_record: None,
             },
             Err(error) => {
@@ -1275,6 +1295,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                unfinished: false,
                 import_record: None,
             },
             Err(err) => {
@@ -1363,6 +1384,7 @@ impl Document {
             plane: None,
             version: 0,
             work_used: None,
+            unfinished: false,
             import_record: None,
         }
     }
@@ -1646,6 +1668,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                unfinished: false,
                 import_record: None,
             },
             Err(err) => Built::failed(current, feature_error(err)),
@@ -2130,6 +2153,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                unfinished: false,
                 import_record: None,
             },
             Err(err) => Built::failed(current, feature_error(err)),
@@ -2243,6 +2267,7 @@ impl Document {
                     plane: None,
                     version: 0,
                     work_used: None,
+                    unfinished: false,
                     import_record: None,
                 }
             }
@@ -2395,6 +2420,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                unfinished: false,
                 import_record: None,
             },
             Err(err) => {
@@ -2455,6 +2481,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                unfinished: false,
                 import_record: None,
             },
             Err(err) => {
@@ -2608,6 +2635,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                unfinished: false,
                 import_record: None,
             },
             Err(err) => {
@@ -3054,6 +3082,7 @@ impl Document {
                     plane: None,
                     version: 0,
                     work_used: None,
+                    unfinished: false,
                     import_record: Some(r.record),
                 }
             }

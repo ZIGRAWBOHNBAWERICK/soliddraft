@@ -26,6 +26,10 @@ pub struct Rules {
     pub spin: Option<f64>,
     /// How each spinning extrusion ended: true when its interrupt stopped it.
     pub spun: Vec<bool>,
+    /// Extrusions this deep run out of work unless they build where they can be stopped.
+    pub long: Option<f64>,
+    /// The build under way ran out of work.
+    pub ran_out: bool,
     /// Fillets with these radii fail.
     pub refuse_fillet_radii: Vec<f64>,
     /// No body can be meshed for display.
@@ -102,6 +106,10 @@ impl Gated {
             self.spin(distance)?;
         }
         let mut rules = self.rules.lock().unwrap();
+        if rules.long == Some(distance) && Interrupt::current().is_none() {
+            rules.ran_out = true;
+            return Err(KernelError::Unavailable("the scenario gives this extrusion too little work".into()));
+        }
         if rules.hold_next {
             rules.hold_next = false;
             rules.hold = Some(distance);
@@ -138,6 +146,13 @@ impl Gated {
     }
 }
 impl Kernel for Gated {
+    fn measure_work(&self, run: &mut dyn FnMut()) -> KernelResult<Option<u64>> {
+        run();
+        match std::mem::take(&mut self.rules.lock().unwrap().ran_out) {
+            true => Err(KernelError::Unavailable("the scenario gives this extrusion too little work".into())),
+            false => Ok(None),
+        }
+    }
     fn field_grade(&self, field: GradedField, kind: GradeKind) -> KernelResult<()> {
         self.inner.field_grade(field, kind)
     }

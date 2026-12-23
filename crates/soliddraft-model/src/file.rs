@@ -144,6 +144,9 @@ pub enum FileError {
     /// The recipe parses but is inconsistent.
     #[error("the part's recipe is inconsistent: {0}")]
     Invalid(String),
+    /// The part was not written, because the file would not open as the part is now.
+    #[error("{0}")]
+    WouldNotOpen(String),
 }
 
 impl From<EnvelopeError> for FileError {
@@ -366,7 +369,30 @@ impl Document {
         if let Some(png) = extras.thumbnail {
             entries.push(Entry::stored(manifest::THUMBNAIL, png));
         }
-        Ok(manifest::write_package(&m, &entries)?)
+        let bytes = manifest::write_package(&m, &entries)?;
+        self.check_opens(&bytes)?;
+        Ok(bytes)
+    }
+
+    /// Refuses a file that would not open as the part is now: one the reader turns away,
+    /// and one whose finished body has no faces to show. A part with edits still to build
+    /// is only read back.
+    fn check_opens(&self, bytes: &[u8]) -> Result<(), FileError> {
+        Self::from_bytes_unbuilt(bytes, self.kernel.clone())
+            .map_err(|e| FileError::WouldNotOpen(format!("the file would not open again: {e}")))?;
+        if self.is_dirty() {
+            return Ok(());
+        }
+        for (_, body) in self.live_bodies() {
+            if self.kernel.topology(body).is_err() {
+                let last = self.features.iter().rev().find(|f| self.body_after(f.id) == Some(body));
+                return Err(FileError::WouldNotOpen(format!(
+                    "the body {} makes cannot be shown, so the part would open without it. Change or suppress that feature, then save",
+                    last.map_or("the last feature", |f| f.name.as_str())
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Writes the part file atomically: a failed save never leaves a half-written part.

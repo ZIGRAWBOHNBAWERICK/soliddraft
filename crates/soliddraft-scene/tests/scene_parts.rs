@@ -198,6 +198,7 @@ fn usd_follows_references_and_payloads_inside_the_folder() {
         (0..scene.nodes.len()).filter(|i| scene.nodes[*i].body.is_some()).map(|i| scene.path(i)).collect();
     assert!(paths.contains(&"A/Referenced".to_owned()) && paths.contains(&"B/Loaded".to_owned()), "{paths:?}");
     assert!(!paths.iter().any(|p| p.contains("Outside")), "{paths:?}");
+    eprintln!("{:#?}", scene.notes);
     assert!(noted(&scene, "gone.usda") && noted(&scene, "cannot be found"), "{:?}", scene.notes);
     assert!(noted(&scene, "loop"), "{:?}", scene.notes);
     assert!(noted(&scene, "../outside.usda, which /World/Out loads as a reference is outside"), "{:?}", scene.notes);

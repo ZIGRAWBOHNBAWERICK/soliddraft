@@ -263,7 +263,7 @@ pub(crate) fn draco_values(
     if usize::from(attribute.num_components()) != width(accessor.dimensions()) {
         return Err(bad("a Draco attribute is not the width its accessor says"));
     }
-    let bytes = attribute.read_packed_bytes(mesh.num_points()).map_err(|e| bad(e))?;
+    let bytes = attribute.read_packed_bytes(mesh.num_points()).map_err(bad)?;
     Ok(bytes.chunks_exact(byte_size(kind)).map(|c| scalar(c, kind, accessor.normalized())).collect())
 }
 

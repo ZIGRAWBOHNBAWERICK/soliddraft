@@ -23,11 +23,11 @@ fn mean(data: &[u8]) -> Option<Mean> {
     let table: [f64; 256] = std::array::from_fn(|i| linear(i as f64 / 255.0));
     let (mut sum_linear, mut sum_raw) = ([0.0; 3], [0.0; 4]);
     for pixel in image.pixels() {
-        for k in 0..4 {
-            sum_raw[k] += f64::from(pixel.0[k]) / 255.0;
+        for (sum, v) in sum_raw.iter_mut().zip(pixel.0) {
+            *sum += f64::from(v) / 255.0;
         }
-        for k in 0..3 {
-            sum_linear[k] += table[usize::from(pixel.0[k])];
+        for (sum, v) in sum_linear.iter_mut().zip(pixel.0) {
+            *sum += table[usize::from(v)];
         }
     }
     let count = f64::from(image.width()) * f64::from(image.height());

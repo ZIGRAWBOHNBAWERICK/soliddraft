@@ -451,6 +451,9 @@ pub fn display_mesh(mesh: &crate::Mesh, baked: &DMat4) -> Result<DisplayMesh, St
     cut_mesh(mesh, baked, &vec![None; mesh.triangles.len()], false).map(|cut| cut.mesh)
 }
 
+/// A vertex's position, normal and texture coordinate, as bits.
+type Corner = ([u32; 3], [u32; 3], [u32; 2]);
+
 /// A display mesh cut by material: a face per material.
 struct Cut {
     mesh: DisplayMesh,
@@ -469,7 +472,7 @@ fn cut_mesh(mesh: &crate::Mesh, baked: &DMat4, materials: &[Option<usize>], text
     let normal_matrix = linear.inverse().transpose();
     let points: Vec<DVec3> = mesh.positions.iter().map(|p| baked.transform_point3(*p)).collect();
     let mut out = DisplayMesh::default();
-    let mut corners: HashMap<([u32; 3], [u32; 3], [u32; 2]), u32> = HashMap::new();
+    let mut corners: HashMap<Corner, u32> = HashMap::new();
     let mut kept = 0u32;
     let coordinates = mesh.corner_uvs.as_ref().filter(|_| textured);
     let mut uvs = Vec::new();

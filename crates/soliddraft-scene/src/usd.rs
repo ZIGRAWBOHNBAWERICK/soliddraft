@@ -350,12 +350,7 @@ impl Reader<'_> {
     }
 
     /// The faces of each material subset of a mesh, with the subset's material.
-    fn subsets(
-        &mut self,
-        scene: &mut Scene,
-        prim: &Prim,
-        body: Option<usize>,
-    ) -> Result<Vec<(Vec<usize>, Option<usize>)>, ImportError> {
+    fn subsets(&mut self, scene: &mut Scene, prim: &Prim, body: Option<usize>) -> Result<Vec<Subset>, ImportError> {
         let mut out = Vec::new();
         for child in prim.children().unwrap_or_default() {
             let is_subset = child.type_name().ok().flatten().is_some_and(|t| t.as_str() == "GeomSubset");
@@ -540,6 +535,9 @@ fn turn_to_axis(mesh: &mut Mesh, axis: Option<&str>) {
     }
 }
 
+/// The faces of a material subset, and its material.
+type Subset = (Vec<usize>, Option<usize>);
+
 /// A mesh and, for each triangle, the face of the file it was cut from.
 struct Read {
     mesh: Mesh,
@@ -547,7 +545,7 @@ struct Read {
 }
 
 /// The mesh with the material of each triangle, when its subsets give it more than one.
-fn faces(read: Read, body: Option<usize>, subsets: &[(Vec<usize>, Option<usize>)]) -> Mesh {
+fn faces(read: Read, body: Option<usize>, subsets: &[Subset]) -> Mesh {
     let mut mesh = read.mesh;
     if subsets.is_empty() {
         return mesh;

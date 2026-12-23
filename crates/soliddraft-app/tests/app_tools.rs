@@ -156,7 +156,7 @@ fn assembly_drawing_uses_accepted_placements_while_exploded() {
     s.call("assembly_explode", json!({ "exploded": true }));
 
     let doc = &mut s.state.assembly.session.as_mut().unwrap().doc;
-    let exact = soliddraft_app::assembly_files::drawing::exact_parts(doc).unwrap();
+    let exact = soliddraft_app::assembly_files::drawing::exact_parts(doc, Default::default()).unwrap();
     assert!(doc.is_exploded());
     let model = exact.model();
     assert_eq!(model.parts.len(), 1);
@@ -166,7 +166,7 @@ fn assembly_drawing_uses_accepted_placements_while_exploded() {
     doc.begin_drag(mover.parse().unwrap()).unwrap();
     let preview = soliddraft_assembly::Placement::translation(glam::DVec3::X * 40.0);
     doc.preview_drag(preview).unwrap();
-    let exact = soliddraft_app::assembly_files::drawing::exact_parts(doc).unwrap();
+    let exact = soliddraft_app::assembly_files::drawing::exact_parts(doc, Default::default()).unwrap();
     assert!(doc.dragging());
     assert_eq!(exact.model().parts[0].placement.translation.x, 0.0);
     assert_eq!(exact.model().exploded[0].translation.x, 75.0);
@@ -811,6 +811,12 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     s.call("assembly_delete_explode_step", json!({ "step": step }));
     s.call("assembly_auto_explode", json!({ "distance": 20 }));
     s.call("undo", json!({}));
+    // The reports read the assembly, and a component goes again as one step.
+    s.call("assembly_mass_properties", json!({}));
+    s.call("assembly_bom", json!({ "view": "all" }));
+    s.call("assembly_export_bom", json!({ "path": s.path("bom.csv") }));
+    let extra = s.call("insert_component", json!({ "paths": [s.path("pin.dwprt")] }));
+    s.call("assembly_delete_component", json!({ "paths": [extra["inserted"]] }));
     s.call("assembly_save", json!({ "path": assembly_file }));
     // The files it writes: robots, a drawing with its BOM, and a packed copy.
     let urdf = s.call("assembly_export_urdf", json!({ "path": s.path("robot/rig.urdf") }));

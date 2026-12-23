@@ -265,7 +265,7 @@ fn read_csv(bytes: &[u8]) -> Result<Vec<Vec<String>>, String> {
     Ok(records.into_iter().map(|(_, r)| r).collect())
 }
 
-fn write_csv(table: &[Vec<String>]) -> Vec<u8> {
+pub(crate) fn write_csv(table: &[Vec<String>]) -> Vec<u8> {
     let field = |text: &String| {
         let quote = text.contains([',', '"', '\r', '\n']) || text.trim() != text;
         if quote { format!("\"{}\"", text.replace('"', "\"\"")) } else { text.clone() }

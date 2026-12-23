@@ -4771,6 +4771,8 @@ impl ToolHost for CommandTools<'_> {
             "model_summary" => Ok(self.summary()),
             "feature" => self.feature(input["name"].as_str().unwrap_or_default()),
             "mass_properties" => self.mass_properties(input["name"].as_str().unwrap_or_default()),
+            // The app answers these from its open assembly; a part's tools have none.
+            "assembly_mass_properties" | "assembly_bom" => Err("no assembly is open".into()),
             "field_mass" => self
                 .doc
                 .model()

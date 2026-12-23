@@ -242,9 +242,10 @@ fn grid<const N: usize>(
 /// A bill of materials: a title row, a heading row, then one row per part, item numbers
 /// as the balloons carry them.
 fn bom_items(table: &Table, owner: Owner, ctx: &Context<'_>, items: &mut Vec<Item>) {
-    use crate::assembly::{BOM_COLUMNS, bom_table_size};
+    use crate::assembly::{bom_columns, bom_table_size};
     let lines = &ctx.format.lines;
-    let (w, h) = bom_table_size(table.bom.len());
+    let columns = bom_columns(&table.bom);
+    let (w, h) = bom_table_size(&table.bom);
     let (x0, top) = (table.position.u, table.position.v);
     let mut path = |p: kurbo::BezPath, width: f64, role: Role| {
         items.push(Item::Path(PathItem { path: p, width, dash: None, role, owner, fill: false, accuracy: None }));
@@ -255,7 +256,7 @@ fn bom_items(table: &Table, owner: Owner, ctx: &Context<'_>, items: &mut Vec<Ite
         path(line(Point2::new(x0, y), Point2::new(x0 + w, y)), lines.thin, Role::Thin);
     }
     let mut x = x0;
-    for (i, (_, cw)) in BOM_COLUMNS.iter().enumerate() {
+    for (i, (_, cw)) in columns.iter().enumerate() {
         if i > 0 {
             path(line(Point2::new(x, top - ROW), Point2::new(x, top - h)), lines.thin, Role::Thin);
         }
@@ -283,10 +284,10 @@ fn bom_items(table: &Table, owner: Owner, ctx: &Context<'_>, items: &mut Vec<Ite
         Role::Text,
     );
     let mut x = x0;
-    for (heading, cw) in BOM_COLUMNS {
+    for (heading, cw) in columns {
         text(
             Point2::new(x + cw / 2.0, top - 1.5 * ROW),
-            heading.into(),
+            (*heading).into(),
             1.8,
             Align::Centre,
             Weight::Regular,
@@ -297,10 +298,15 @@ fn bom_items(table: &Table, owner: Owner, ctx: &Context<'_>, items: &mut Vec<Ite
     for (r, row) in table.bom.iter().enumerate() {
         let y = top - ROW * (r as f64 + 2.5);
         let file = bom_filename(&row.file).to_owned();
-        let cells = [row.item.to_string(), row.name.clone(), file, row.quantity.to_string()];
+        let mut cells =
+            vec![row.shown_number(), row.part_number.clone(), row.name.clone(), file, row.quantity.to_string()];
+        if columns.len() < cells.len() {
+            cells.remove(1);
+        }
         let mut x = x0;
-        for (i, (cell, (_, cw))) in cells.into_iter().zip(BOM_COLUMNS).enumerate() {
-            let (pos, align) = if i == 1 || i == 2 {
+        for (i, (cell, (_, cw))) in cells.into_iter().zip(columns).enumerate() {
+            // Text reads from the left; the item and the quantity are centred.
+            let (pos, align) = if i > 0 && i + 1 < columns.len() {
                 (Point2::new(x + 1.5, y), Align::Left)
             } else {
                 (Point2::new(x + cw / 2.0, y), Align::Centre)

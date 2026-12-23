@@ -322,9 +322,10 @@ fn kernel_body_and_placed_bodies_adapters_match_on_catallax_view_section_and_reb
         items: vec![1, 2],
         exploded: Vec::new(),
         bom: vec![
-            BomRow { item: 1, name: "Base".into(), file: "base.dwprt".into(), quantity: 1 },
-            BomRow { item: 2, name: "Post".into(), file: "post.dwprt".into(), quantity: 1 },
+            BomRow { item: 1, name: "Base".into(), file: "base.dwprt".into(), quantity: 1, ..Default::default() },
+            BomRow { item: 2, name: "Post".into(), file: "post.dwprt".into(), quantity: 1, ..Default::default() },
         ],
+        bom_view: String::new(),
     };
     let asm_v1 = make_model(b"v1", &base_v1, 0.0);
     let bodies = asm_v1.bodies(false).unwrap();

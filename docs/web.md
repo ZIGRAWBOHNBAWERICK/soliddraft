@@ -46,7 +46,7 @@ Anyone who can reach the server can use the assistant and spend the configured k
 
 ## Building and running locally
 
-You need Rust 1.95 or later, trunk and the Rust WebAssembly target. No Emscripten or C++ compiler is needed for the kernel.
+You need Rust 1.98 or later, trunk, the Rust WebAssembly target, and clang with llvm-ar. The kernel is Rust; clang compiles the script engine, which is C, to WebAssembly. No Emscripten and no WebAssembly SDK is needed.
 
 ```sh
 rustup target add wasm32-unknown-unknown

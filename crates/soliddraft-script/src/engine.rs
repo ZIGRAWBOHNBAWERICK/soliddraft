@@ -110,9 +110,9 @@ struct Calls<H> {
 /// Failed promises nobody handled: the reason's text and where it was thrown.
 type Rejected = Rc<RefCell<Vec<(String, Option<u32>)>>>;
 
-/// Makes `part` and `print`, and keeps the functions they use, so a program that changes
+/// Makes `part`, `size`, `version` and `print`, and keeps the functions they use, so a program that changes
 /// `JSON` or `Error` does not change them.
-const PRELUDE: &str = r#"((call, show, names) => {
+const PRELUDE: &str = r#"((call, show, names, stated) => {
   const { parse, stringify } = JSON;
   const Fail = Error;
   const define = Object.defineProperty;
@@ -127,6 +127,8 @@ const PRELUDE: &str = r#"((call, show, names) => {
       throw error;
     };
   }
+  const size = functions.size;
+  delete functions.size;
   Object.freeze(functions);
   const part = new Proxy(functions, {
     get(target, name) {
@@ -140,10 +142,21 @@ const PRELUDE: &str = r#"((call, show, names) => {
   };
   const print = (...values) => show(values.map(text).join(" "));
   const fixed = (name, value) => define(globalThis, name, { value, enumerable: true });
+  let versions = stated < 0 ? 0 : 1;
+  const version = (number) => {
+    if (versions-- > 0 && number === stated) return;
+    throw new Fail("Put version(1) on the script's first line, by itself.");
+  };
+  if (size) fixed("size", (name, value, limits) => size({ ...limits, name, value }));
+  fixed("version", version);
   fixed("part", part);
   fixed("print", print);
   fixed("console", Object.freeze({ log: print }));
 })"#;
+
+/// Why a size whose name or number is worked out is refused.
+const PLAIN_SIZE: &str =
+    "Write a size's name and number in the call itself, such as size(\"width\", 40), so the app can change the number.";
 
 /// The written line of the innermost frame of the program in a stack trace.
 fn line_in(stack: &str, program: &Stripped) -> Option<u32> {
@@ -327,6 +340,9 @@ fn prepare<'js, H: Host + 'static>(
             if clock.stopped.get().is_some() {
                 return json!(["The script was stopped."]).to_string();
             }
+            if name == "size" && line.is_some_and(|line| !program.is_rewritable(&name, line)) {
+                return json!([PLAIN_SIZE, line]).to_string();
+            }
             let began = Instant::now();
             let answer = serde_json::from_str(&input)
                 .map_err(|error| format!("The input can't be read: {error}."))
@@ -357,7 +373,8 @@ fn prepare<'js, H: Host + 'static>(
     options.filename = Some("soliddraft".into());
     let prelude: Function<'js> = ctx.eval_with_options(PRELUDE, options)?;
     let names = json!(functions).to_string();
-    prelude.call((Function::new(ctx.clone(), call)?, Function::new(ctx.clone(), show)?, names))
+    let version = program.version.map_or(-1.0, |version| version as f64);
+    prelude.call((Function::new(ctx.clone(), call)?, Function::new(ctx.clone(), show)?, names, version))
 }
 
 /// The browser build's clock for the engine: microseconds since 1970.

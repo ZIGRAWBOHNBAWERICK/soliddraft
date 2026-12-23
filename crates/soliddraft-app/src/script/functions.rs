@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 use serde_json::{Value, json};
 use soliddraft_assistant::tools::schema::{array, number, object, one_of, optional, string};
 use soliddraft_script::Function;
+use soliddraft_script::declarations::GLOBALS;
 
 use crate::commands::{self, CommandSpec};
 
@@ -37,6 +38,9 @@ pub struct PartFunction {
 
 /// The commands that are no verbs but change the part as one does.
 const COMMANDS: [&str; 5] = ["rename", "edit_dimension", "delete_feature", "suppress", "grade_field"];
+
+/// The function behind `size`, which a script calls without `part`.
+pub(super) const SIZE: &str = "size";
 
 const SIDES: [&str; 6] = ["top", "bottom", "front", "back", "left", "right"];
 
@@ -106,22 +110,28 @@ fn of_command(command: &CommandSpec, kind: Kind, result: Value) -> PartFunction 
 pub fn declarations() -> String {
     soliddraft_script::declarations(
         "What a SolidDraft script can use. Written by `soliddraft script types` from the command list; do not edit it.\n\nA script is one TypeScript program. It runs on a copy of the part, and the part changes, as one undo step, only when the script ends without an error. Lengths are millimetres, angles are degrees and Z is up. A command returns the names of what it made; pass those names to later commands, and find faces and edges with part.face, part.faces, part.edge and part.edges.",
-        &all().iter().map(declared).collect::<Vec<_>>(),
+        &all().iter().filter(|f| f.name != SIZE).map(declared).collect::<Vec<_>>(),
     )
 }
 
 /// The declarations of the functions named, or every function's name with its first
 /// sentence when none are.
 pub fn describe(names: &[&str]) -> Result<String, String> {
+    let functions = || all().iter().filter(|f| f.name != SIZE);
     if names.is_empty() {
         let first = |doc: &str| doc.split_once(". ").map_or(doc, |(first, _)| first).trim_end_matches('.').to_owned();
-        return Ok(all().iter().map(|f| format!("part.{}: {}\n", f.name, first(&f.doc))).collect());
+        let globals = GLOBALS.iter().filter(|(name, ..)| *name != "part" && *name != "console");
+        let globals = globals.map(|(name, doc, _)| format!("{name}: {}\n", first(doc)));
+        return Ok(globals.chain(functions().map(|f| format!("part.{}: {}\n", f.name, first(&f.doc)))).collect());
     }
     names
         .iter()
         .map(|name| {
             let name = name.trim().trim_start_matches("part.");
-            let function = all().iter().find(|f| f.name == name).ok_or_else(|| format!("there is no part.{name}"))?;
+            if let Some((_, doc, declaration)) = GLOBALS.iter().find(|(global, ..)| *global == name) {
+                return Ok(format!("// {doc}\n{declaration}\n"));
+            }
+            let function = functions().find(|f| f.name == name).ok_or_else(|| format!("there is no part.{name}"))?;
             Ok(soliddraft_script::declarations::declaration(&declared(function)))
         })
         .collect()
@@ -259,11 +269,23 @@ fn script_functions() -> Vec<PartFunction> {
             kind: Kind::Command,
             ..script(
                 "start_over",
-                "Removes every feature, so the script builds the part from nothing. Put it first in a script that describes the whole part.",
+                "Removes every feature, so the script builds the part from nothing. Put it before the first command of a script that describes the whole part. It takes the part's material away too.",
                 &[],
                 made(),
             )
         },
+        script(
+            SIZE,
+            "",
+            &[
+                ("name", string("")),
+                ("value", number("")),
+                ("min", optional(number(""))),
+                ("max", optional(number(""))),
+                ("label", optional(string(""))),
+            ],
+            number(""),
+        ),
         script(
             "face",
             &format!(
@@ -328,6 +350,8 @@ mod tests {
         }
         assert!(describe(&["part.hole", "edges"]).unwrap().contains("hole(input: {"));
         assert!(describe(&["weld"]).is_err());
-        assert_eq!(describe(&[]).unwrap().lines().count(), all().len());
+        assert!(describe(&["size"]).unwrap().contains("declare function size("));
+        // Every function, with version and print; `size` is one of both.
+        assert_eq!(describe(&[]).unwrap().lines().count(), all().len() + 2);
     }
 }

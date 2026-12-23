@@ -21,9 +21,13 @@ pub struct Function {
 pub fn declarations(heading: &str, functions: &[Function]) -> String {
     let mut out = String::new();
     comment(&mut out, heading, "");
-    out.push_str("\ndeclare const part: Part;\n\n");
-    comment(&mut out, "Adds a line to what the run reports. `console.log` does the same.", "");
-    out.push_str("declare function print(...values: unknown[]): void;\n\ndeclare const console: { log(...values: unknown[]): void };\n\ninterface Part {\n");
+    for (_, doc, declaration) in GLOBALS {
+        out.push('\n');
+        comment(&mut out, doc, "");
+        out.push_str(declaration);
+        out.push('\n');
+    }
+    out.push_str("\ninterface Part {\n");
     for (i, function) in functions.iter().enumerate() {
         if i > 0 {
             out.push('\n');
@@ -33,6 +37,28 @@ pub fn declarations(heading: &str, functions: &[Function]) -> String {
     out.push_str("}\n");
     out
 }
+
+/// What a program reaches besides the functions of `part`: each name, what it is, and its
+/// declaration.
+pub const GLOBALS: [(&str, &str, &str); 5] = [
+    (
+        "version",
+        "The version of these declarations a script is written for. It goes on the script's first line, by itself: version(1). A script without it runs as version 1.",
+        "declare function version(number: 1): void;",
+    ),
+    (
+        "size",
+        "Declares a size of the part and returns its number: const width = size(\"width\", 40, { min: 10, max: 100, label: \"Width\" }). It makes a named value in the part. A number outside the limits is refused. Declare sizes at the top of the script, each once, with the name and the number written in the call, so the app can change the number.",
+        "declare function size(\n  name: string,\n  value: number,\n  limits?: {\n    /** The least it can be */\n    min?: number;\n    /** The most it can be */\n    max?: number;\n    /** What to call it in messages, such as Width */\n    label?: string;\n  },\n): number;",
+    ),
+    ("part", "The part, and every command that builds or edits it.", "declare const part: Part;"),
+    (
+        "print",
+        "Adds a line to what the run reports. `console.log` does the same.",
+        "declare function print(...values: unknown[]): void;",
+    ),
+    ("console", "The same as `print`.", "declare const console: { log(...values: unknown[]): void };"),
+];
 
 /// One function's lines inside `interface Part`.
 pub fn declaration(function: &Function) -> String {
@@ -163,6 +189,8 @@ mod tests {
         for expected in [
             "/** Heading */",
             "  /** Chamfer edges. */\n  chamfer(input: {",
+            "declare function version(number: 1): void;",
+            "declare function size(\n  name: string,",
             "    /** The edges */\n    edges: string[];",
             "    end?: null | \"a\" | \"b\";",
             "    feature: string | null;\n  };",

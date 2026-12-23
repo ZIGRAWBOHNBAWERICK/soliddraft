@@ -28,6 +28,15 @@ pub(super) struct PartHost {
     /// Features that did not build before the run began. The script is not to blame.
     before: Vec<FeatureId>,
     faults: BTreeMap<FeatureId, Fault>,
+    /// The sizes the script declared, for the report.
+    sizes: Vec<Value>,
+}
+
+/// What a script left: the part, the commands that got it there, and its sizes.
+pub(super) struct Left {
+    pub doc: Document,
+    pub lines: Vec<Line>,
+    pub sizes: Vec<Value>,
 }
 
 /// A refusal in words for people: no internal code in front, and plain geometry words.
@@ -51,17 +60,16 @@ impl PartHost {
         let mut doc = doc.scratch();
         doc.set_assistant_mark(assistant);
         let before = doc.features.iter().filter(|f| broken(f)).map(|f| f.id).collect();
-        Self { doc, run: Run::default(), lines: Vec::new(), before, faults: BTreeMap::new() }
+        Self { doc, run: Run::default(), lines: Vec::new(), before, faults: BTreeMap::new(), sizes: Vec::new() }
     }
 
-    /// The part as the script left it and the commands that got it there, or the first
-    /// feature it left broken.
-    pub(super) fn finish(mut self) -> Result<(Document, Vec<Line>), Failure> {
+    /// What the script left, or the first feature it left broken.
+    pub(super) fn finish(mut self) -> Result<Left, Failure> {
         self.doc.set_assistant_mark(false);
         let left = self.doc.features.iter().filter(|f| broken(f)).find_map(|f| self.faults.remove(&f.id));
         match left {
             Some(fault) => Err(Failure { message: fault.message, line: fault.line }),
-            None => Ok((self.doc, self.lines)),
+            None => Ok(Left { doc: self.doc, lines: self.lines, sizes: self.sizes }),
         }
     }
 
@@ -105,6 +113,36 @@ impl PartHost {
         let name = |id: FeatureId| self.doc.feature(id).map(|f| f.name.clone());
         let made: Vec<String> = self.run.made[saved.made.len()..].iter().filter_map(|id| name(*id)).collect();
         Ok(json!({ "feature": made.last().cloned().or_else(|| edited.and_then(name)), "made": made }))
+    }
+
+    /// Declares a size: a named value of the part, within its limits.
+    fn size(&mut self, input: Value, line: Option<u32>) -> Result<Value, String> {
+        let name = input["name"].as_str().unwrap_or_default().trim().to_owned();
+        if !self.lines.iter().all(|line| matches!(line, Line::SetValue { .. } | Line::StartOver)) {
+            return Err(format!("Declare the size {name} at the top of the script, before the first command."));
+        }
+        if self.sizes.iter().any(|size| size["name"] == name) {
+            return Err(format!("The size {name} is declared twice."));
+        }
+        let value = input["value"].as_f64().ok_or("A size needs a number.")?;
+        let label = input["label"].as_str().map(str::trim).filter(|label| !label.is_empty()).unwrap_or(&name);
+        match (input["min"].as_f64(), input["max"].as_f64()) {
+            (Some(min), Some(max)) if min > max => {
+                return Err(format!("The limits of {label} are the wrong way round: {min} is more than {max}."));
+            }
+            (Some(min), Some(max)) if value < min || value > max => {
+                return Err(format!("{label} must be between {min} and {max}, not {value}."));
+            }
+            (Some(min), None) if value < min => return Err(format!("{label} must be at least {min}, not {value}.")),
+            (None, Some(max)) if value > max => return Err(format!("{label} must be at most {max}, not {value}.")),
+            _ => {}
+        }
+        let size = json!({
+            "name": name, "value": value, "min": input["min"], "max": input["max"], "label": input["label"], "line": line,
+        });
+        self.command("set_value", json!({ "name": name, "expression": value.to_string() }), line)?;
+        self.sizes.push(size);
+        Ok(json!(value))
     }
 
     fn faces(&self, query: &Value) -> Result<Vec<String>, String> {
@@ -195,6 +233,7 @@ impl Host for PartHost {
                 serde_json::from_str(&answer.content).map_err(|e| e.to_string())
             }
             Kind::Script => match name {
+                functions::SIZE => self.size(input, line),
                 "faces" => self.faces(&input).map(|names| json!(names)),
                 "edges" => self.edges(&input).map(|names| json!(names)),
                 "face" => only("face", self.faces(&input)?),

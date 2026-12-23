@@ -47,7 +47,7 @@ fn c1_a_bolted_flange_builds_from_a_loop_as_one_undo_step() {
     assert!(snapshot.unwrap().starts_with(b"\x89PNG"));
     assert_eq!((state.doc.undo_depth(), state.doc.undo_label()), (1, Some("Run c1-flange.ts")));
 
-    let eight = ran(&mut state, &FLANGE.replace("bolts: number = 6", "bolts: number = 8"));
+    let eight = ran(&mut state, &FLANGE.replace("\"bolts\", 6", "\"bolts\", 8"));
     assert_eq!(eight["volume_mm3"], json!(73_060.88), "{eight}");
     assert_eq!(state.doc.undo_depth(), 2);
     let holes = tool(&mut state, "model_summary", json!({}))["features"].as_array().unwrap().last().unwrap().clone();
@@ -114,7 +114,7 @@ fn c2_the_bore_keeps_its_chamfers_when_the_block_grows() {
     );
     assert_eq!(found["printed"], json!(["2 5"]), "{found}");
 
-    let taller = ran(&mut state, &BLOCK.replace("height: number = 40", "height: number = 50"));
+    let taller = ran(&mut state, &BLOCK.replace("\"height\", 40", "\"height\", 50"));
     assert_eq!(taller["volume_mm3"], json!(263_015.61), "{taller}");
     assert_eq!(taller["printed"], json!(["2 bore edges"]));
 }
@@ -182,6 +182,51 @@ fn a_script_can_catch_a_failed_command_but_not_leave_a_feature_broken() {
 }
 
 #[test]
+fn sizes_make_named_values_within_their_limits() {
+    let mut state = state();
+    let report = ran(&mut state, FLANGE);
+    let bolts = json!({ "name": "bolts", "value": 6.0, "min": 3.0, "max": 12.0, "label": "Bolt holes", "line": 2 });
+    assert_eq!(report["sizes"], json!([bolts]), "{report}");
+    let values = tool(&mut state, "model_summary", json!({}))["values"].clone();
+    assert!(values.as_array().unwrap().iter().any(|v| v["name"] == "bolts"), "{values}");
+
+    let before = (state.doc.undo_depth(), state.doc.features.len());
+    for (source, line, says) in [
+        (FLANGE.replace("\"bolts\", 6", "\"bolts\", 20"), 2, "Bolt holes must be between 3 and 12, not 20."),
+        ("\nsize('wall', 1, { min: 2 });".into(), 2, "wall must be at least 2, not 1."),
+        ("size('wall', 1, { max: 0.5 });".into(), 1, "wall must be at most 0.5, not 1."),
+        ("size('wall', 1, { min: 3, max: 2 });".into(), 1, "wrong way round"),
+        ("size('wall', 1);\nsize('wall', 2);".into(), 2, "declared twice"),
+        ("size('wall', 1 + 1);".into(), 1, "Write a size's name and number in the call itself"),
+        (
+            "part.start_over();\npart.set_material({ material: 'Steel', density_kg_m3: 7850 });\nsize('wall', 1);"
+                .into(),
+            3,
+            "at the top of the script",
+        ),
+        ("version(2);\nsize('wall', 1);".into(), 1, "Update SolidDraft to run it."),
+        ("size('wall', 1);\nversion(1);".into(), 2, "Put version(1) on the script's first line"),
+    ] {
+        let failure = script::run(&mut state.doc, &source, "").expect_err(&source);
+        assert!(failure.message.contains(says), "{source}: {failure}");
+        assert_eq!(failure.line, Some(line), "{source}: {failure}");
+        assert_eq!((state.doc.undo_depth(), state.doc.features.len()), before);
+    }
+    assert_eq!(ran(&mut state, "version(1);\nprint(size('wall', -2.5));")["printed"], json!(["-2.5"]));
+}
+
+#[test]
+fn starting_over_leaves_nothing_of_the_part_before() {
+    let mut state = state();
+    ran(&mut state, FLANGE);
+    let plate = ran(&mut state, include_str!("scripts/c4-plate.ts"));
+    assert_eq!((&plate["volume_mm3"], &plate["mass_g"]), (&json!(80_360.28), &Value::Null), "{plate}");
+    assert!(state.doc.features.iter().all(|f| !f.via_assistant));
+    state.doc.undo().unwrap();
+    assert_eq!(measured(&mut state).0, json!(74_587.69));
+}
+
+#[test]
 fn the_assistant_gets_a_card_and_an_mcp_client_a_picture() {
     let mut state = state();
     let caller = Caller::Mcp { client: "test".into() };
@@ -211,14 +256,14 @@ fn the_assistant_gets_a_card_and_an_mcp_client_a_picture() {
 
 /// Compares the committed declarations with the command list. Off until the assembly
 /// branches that are open now have merged, since each adds commands: then remove
-/// `#[ignore]`. `soliddraft script types docs/part-script.d.ts` writes the file.
+/// `#[ignore]`. `soliddraft script types crates/soliddraft-app/tests/scripts/part.d.ts` writes the file.
 #[test]
 #[ignore = "switched on once the open assembly branches have merged"]
 fn the_declarations_match_the_command_list() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/part-script.d.ts");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/scripts/part.d.ts");
     let committed = std::fs::read_to_string(path).unwrap();
     assert!(
         committed == script::functions::declarations(),
-        "docs/part-script.d.ts is out of date: run `soliddraft script types docs/part-script.d.ts`"
+        "part.d.ts is out of date: run `soliddraft script types crates/soliddraft-app/tests/scripts/part.d.ts`"
     );
 }

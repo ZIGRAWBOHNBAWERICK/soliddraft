@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
-use oxc_ast::ast::Expression;
+use oxc_ast::ast::{Argument, Expression};
 use oxc_ast_visit::Visit;
 use oxc_codegen::{Codegen, CodegenOptions};
 use oxc_diagnostics::OxcDiagnostic;
@@ -23,17 +23,41 @@ pub const MAX_BYTES: usize = 512 * 1024;
 
 const NO_LOADING: &str = "A script can't load other files or packages. Everything it can use is on `part`.";
 
+/// The script format this build runs.
+pub const VERSION: u64 = 1;
+
+/// The version a program states with `version(1);` on its first line. One that states none
+/// is version 1.
+pub fn version(source: &str) -> Option<u64> {
+    let first = source.lines().next()?.trim_start_matches('\u{feff}').trim();
+    let (number, rest) = first.strip_prefix("version(")?.split_once(')')?;
+    let rest = rest.trim_start().trim_start_matches(';').trim_start();
+    (rest.is_empty() || rest.starts_with("//")).then(|| number.trim().parse().ok())?
+}
+
+/// One call in the program as written.
+#[derive(Clone, Debug)]
+struct Call {
+    name: String,
+    first: u32,
+    last: u32,
+    /// Its first two arguments are a plain text and a plain number.
+    plain: bool,
+}
+
 /// A program without its types.
 #[derive(Clone, Debug)]
 pub struct Stripped {
     /// The JavaScript.
     pub code: String,
+    /// The version it states, if it states one.
+    pub version: Option<u64>,
     /// For each line of `code`, the written line of each piece on it, by column.
     lines: Vec<Vec<(u32, u32)>>,
     /// The first and last written line of each loop, in reading order.
     loops: Vec<(u32, u32)>,
-    /// The function, first and last written line of each `part` call, in reading order.
-    calls: Vec<(String, u32, u32)>,
+    /// Each call by name, in reading order.
+    calls: Vec<Call>,
 }
 
 impl Stripped {
@@ -46,10 +70,19 @@ impl Stripped {
         Some(piece.1 + 1)
     }
 
-    /// The line a call of `part.<name>` begins on, from a line inside it.
+    fn call(&self, name: &str, inside: u32) -> Option<&Call> {
+        self.calls.iter().rev().find(|call| call.name == name && (call.first..=call.last).contains(&inside))
+    }
+
+    /// The line a call of `name` begins on, from a line inside it.
     pub fn call_line(&self, name: &str, inside: u32) -> u32 {
-        let around = |(called, first, last): &&(String, u32, u32)| called == name && (*first..=*last).contains(&inside);
-        self.calls.iter().rev().find(around).map_or(inside, |(_, first, _)| *first)
+        self.call(name, inside).map_or(inside, |call| call.first)
+    }
+
+    /// Whether a call of `name` gives a plain text and a plain number first, so the app can
+    /// find and rewrite the number.
+    pub fn is_rewritable(&self, name: &str, inside: u32) -> bool {
+        self.call(name, inside).is_none_or(|call| call.plain)
     }
 
     /// The line a stopped program was on. The engine only knows the last call it made in
@@ -72,7 +105,7 @@ struct Places<'s> {
     source: &'s str,
     loads: Option<u32>,
     loops: Vec<(u32, u32)>,
-    calls: Vec<(String, u32, u32)>,
+    calls: Vec<Call>,
 }
 
 impl<'a> Visit<'a> for Places<'_> {
@@ -82,12 +115,26 @@ impl<'a> Visit<'a> for Places<'_> {
                 self.loads.get_or_insert(import.span.start);
             }
             AstKind::CallExpression(call) => {
-                if let Expression::StaticMemberExpression(member) = &call.callee {
-                    // The function's own line: a chained call begins above it.
-                    let first = line_at(self.source, member.property.span.start);
-                    let last = line_at(self.source, call.span.end);
-                    self.calls.push((member.property.name.to_string(), first, last));
-                }
+                // The function's own line: a chained call begins above it.
+                let (name, start) = match &call.callee {
+                    Expression::StaticMemberExpression(member) => {
+                        (member.property.name.as_str(), member.property.span.start)
+                    }
+                    Expression::Identifier(name) => (name.name.as_str(), name.span.start),
+                    _ => return,
+                };
+                let number = |argument: &Argument<'_>| match argument {
+                    Argument::NumericLiteral(_) => true,
+                    Argument::UnaryExpression(sign) => matches!(sign.argument, Expression::NumericLiteral(_)),
+                    _ => false,
+                };
+                self.calls.push(Call {
+                    name: name.to_owned(),
+                    first: line_at(self.source, start),
+                    last: line_at(self.source, call.span.end),
+                    plain: matches!(call.arguments.first(), Some(Argument::StringLiteral(_)))
+                        && call.arguments.get(1).is_some_and(number),
+                });
             }
             AstKind::WhileStatement(_)
             | AstKind::DoWhileStatement(_)
@@ -107,6 +154,14 @@ impl<'a> Visit<'a> for Places<'_> {
 pub fn strip(source: &str) -> Result<Stripped, Failure> {
     if source.len() > MAX_BYTES {
         return Err(Failure::new(format!("The script is longer than {} KB.", MAX_BYTES / 1024), None));
+    }
+    if let Some(version) = version(source).filter(|version| *version != VERSION) {
+        return Err(Failure::new(
+            format!(
+                "This script is version {version}, and this SolidDraft runs version {VERSION}. Update SolidDraft to run it."
+            ),
+            Some(1),
+        ));
     }
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::ts()).parse();
@@ -144,7 +199,7 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
             line.push((token.get_dst_col(), token.get_src_line()));
         }
     }
-    Ok(Stripped { code: printed.code, lines, loops, calls })
+    Ok(Stripped { code: printed.code, version: version(source), lines, loops, calls })
 }
 
 #[cfg(test)]

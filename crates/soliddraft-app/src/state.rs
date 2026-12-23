@@ -1330,6 +1330,8 @@ pub struct Note {
     pub at: Instant,
     /// The status bar's details link to the import report.
     pub report: bool,
+    /// Shown as it is, for text that never came from the geometry code.
+    pub plain: bool,
 }
 
 /// Inline rename of a tree row.
@@ -2025,13 +2027,13 @@ impl AppState {
                 serde_json::json!({"type": "diagnostic", "code": "app-warning", "level": "warning"}),
             );
         }
-        self.note = Some(Note { text: text.into(), kind, at: Instant::now(), report: false });
+        self.note = Some(Note { text: text.into(), kind, at: Instant::now(), report: false, plain: false });
     }
 
     /// A note about an import that did not open as an exact solid, with a link from the
     /// status bar's details to the import report.
     pub fn note_import(&mut self, text: impl Into<String>, kind: NoteKind) {
-        self.note = Some(Note { text: text.into(), kind, at: Instant::now(), report: true });
+        self.note = Some(Note { text: text.into(), kind, at: Instant::now(), report: true, plain: false });
     }
 
     /// Ghost geometry the viewport shows this frame: added or removed material.

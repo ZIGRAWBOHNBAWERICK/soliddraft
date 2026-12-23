@@ -84,7 +84,7 @@ async function main() {
   const six = await run(v, 'c1-flange.ts');
   same([six.volume_mm3, Math.round(six.mass_g * 10) / 10], [74587.69, 585.5], 'C1 with six holes');
   await v.shot('c1-six');
-  const eight = await run(v, 'c1-flange.ts', ['bolts: number = 6', 'bolts: number = 8']);
+  const eight = await run(v, 'c1-flange.ts', ['"bolts", 6', '"bolts", 8']);
   same([eight.volume_mm3, eight.printed], [73060.88, ['8 bolt holes']], 'C1 with eight holes');
   await v.settle(1500);
   await v.shot('c1-eight');
@@ -93,7 +93,7 @@ async function main() {
   same((await run(v, 'measure.ts')).volume_mm3, 74587.69, 'C1 after one undo');
 
   same((await run(v, 'c2-block.ts')).volume_mm3, 210393.22, 'C2 40 high');
-  const tall = await run(v, 'c2-block.ts', ['height: number = 40', 'height: number = 50']);
+  const tall = await run(v, 'c2-block.ts', ['"height", 40', '"height", 50']);
   same([tall.volume_mm3, tall.printed], [263015.61, ['2 bore edges']], 'C2 50 high');
   await v.shot('c2-50');
   await run(v, 'c2-block.ts');

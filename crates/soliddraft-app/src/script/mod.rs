@@ -21,7 +21,7 @@ use soliddraft_document::DocumentId;
 
 use crate::command_tools::{Line, Run};
 use crate::document::{Document, FeatureId};
-use crate::state::{AppState, NoteKind};
+use crate::state::{AppState, Note, NoteKind};
 pub use soliddraft_script::Failure;
 
 /// The file extensions a script can have.
@@ -55,8 +55,9 @@ pub(crate) fn attempt(doc: &Document, source: &str, assistant: bool) -> Result<T
     let host = host::PartHost::new(doc, assistant);
     let (result, host) = soliddraft_script::run(source, &names, host, soliddraft_script::Limits::default());
     let finished = result?;
-    let (mut scratch, lines) = host.finish()?;
-    let report = report::report(doc, &scratch, &finished.printed);
+    let host::Left { doc: mut scratch, lines, sizes } = host.finish()?;
+    let mut report = report::report(doc, &scratch, &finished.printed);
+    report["sizes"] = sizes.into();
     let snapshot = picture::snapshot(&mut scratch);
     Ok(Tried { lines, report, snapshot, scratch })
 }
@@ -126,5 +127,6 @@ pub(crate) fn run_file(state: &mut AppState, name: &str, bytes: &[u8]) {
     #[cfg(target_arch = "wasm32")]
     crate::web::show_script(&last);
     state.script.last = Some(last);
-    state.note(text, kind);
+    // These words are plain already, and a script's own message is shown as it wrote it.
+    state.note = Some(Note { text, kind, at: web_time::Instant::now(), report: false, plain: true });
 }

@@ -1,5 +1,5 @@
-// C1: a bolted flange. The bolt holes come from a loop.
-const bolts: number = 6;
+version(1); // C1: a bolted flange. The bolt holes come from a loop.
+const bolts = size("bolts", 6, { min: 3, max: 12, label: "Bolt holes" });
 const circle = 75;
 const thickness = 12;
 

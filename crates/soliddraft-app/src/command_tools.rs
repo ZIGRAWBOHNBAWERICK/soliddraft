@@ -2424,7 +2424,7 @@ impl Line {
                     merge: merge.unwrap_or(true),
                     ..Default::default()
                 };
-                run.apply(doc, Command::AddExtrude { params, via_assistant: true })?;
+                run.apply(doc, Command::AddExtrude { params, via_assistant: false })?;
             }
             Line::Loft { profiles, shape, rails } | Line::EditLoft { profiles, shape, rails, .. } => {
                 if profiles.len() < 2 {
@@ -3082,6 +3082,9 @@ impl Line {
             Line::StartOver => {
                 while let Some(id) = doc.features.last().map(|f| f.id) {
                     run.apply(doc, Command::DeleteFeature(id))?;
+                }
+                if doc.material_assignment().is_some() {
+                    doc.set_material_for(None, None, None)?;
                 }
                 doc.target_selection(None);
                 run.last_sketch = None;

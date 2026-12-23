@@ -1,5 +1,5 @@
-// C2: a bearing block. The chamfer goes on every edge of the bore.
-const height: number = 40;
+version(1); // C2: a bearing block. The chamfer goes on every edge of the bore.
+const height = size("height", 40, { min: 20, max: 80, label: "Height" });
 
 part.start_over();
 part.sketch({ plane: "top", shapes: [{ shape: "rectangle", center: [0, 0, 0], width: 100, height: 60 }] });

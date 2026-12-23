@@ -7,10 +7,11 @@ ARG RUST_VERSION=1.99.0
 FROM rust:${RUST_VERSION}-bookworm AS build
 
 # trunk builds the web app. It downloads the matching wasm-bindgen and wasm-opt itself.
+# clang and llvm compile the script engine, which is C, to WebAssembly.
 ARG TRUNK_VERSION=0.21.14
 ARG TRUNK_SHA256=a67f4054b249fe9acc5fabc25de1aebf19783aca3ad6ff64bf34d7da44d0ea20
 RUN apt-get update \
- && apt-get install -y --no-install-recommends brotli \
+ && apt-get install -y --no-install-recommends brotli clang llvm \
  && rm -rf /var/lib/apt/lists/* \
  && rustup target add wasm32-unknown-unknown \
  && curl -sSfL -o /tmp/trunk.tgz \

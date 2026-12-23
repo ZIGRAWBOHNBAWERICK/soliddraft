@@ -136,6 +136,7 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
         // The frame shows the numbers and, on an approximate part, their label.
         let measured = Selection::Feature(app.state().state.doc.features[0].id);
         app.state_mut().state.doc.selection = Some(measured);
+        app.state_mut().state.options_details = true;
         app.run_steps(3);
         app.render().unwrap().save(root.join(format!("{name}.png"))).unwrap();
         let part = root.join(format!("{name}.dwprt"));

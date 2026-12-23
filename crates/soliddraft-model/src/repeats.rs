@@ -24,6 +24,9 @@ pub enum Move {
     },
 }
 
+/// Each place, as [`Repeats::places`] holds them, and the normal they are read by.
+type Places = (Vec<(Move, Vec3)>, Option<Vec3>);
+
 /// One feature's places.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Repeats {
@@ -62,7 +65,7 @@ impl Document {
     }
 
     /// The places of feature `id`, when it has any.
-    fn places(&self, id: FeatureId) -> Option<(Vec<(Move, Vec3)>, Option<Vec3>)> {
+    fn places(&self, id: FeatureId) -> Option<Places> {
         let feature = self.feature(id)?;
         match &feature.kind {
             FeatureKind::Hole(h) => {

@@ -91,7 +91,7 @@ impl Document {
         doc.next_id = doc.next_id.max(MIRROR_IDS + bodies.iter().max().map_or(0, |b| b + 1));
         // Manufacturing information names the faces as they were before the mirror.
         doc.pmi = Default::default();
-        doc.id = id.unwrap_or_else(DocumentId::new);
+        doc.id = id.unwrap_or_default();
         doc.undo.clear();
         doc.redo.clear();
         doc.dirty = 0;

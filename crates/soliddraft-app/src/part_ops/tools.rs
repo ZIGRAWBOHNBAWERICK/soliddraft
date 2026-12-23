@@ -81,7 +81,7 @@ pub(crate) fn pattern_params() -> Vec<(&'static str, Value)> {
 /// The one tool the assistant has for all four, which keeps it within the number of tools a
 /// request may carry.
 pub(crate) fn parts_params() -> Vec<(&'static str, Value)> {
-    let actions = ["replace", "mirror", "pattern", "delete_pattern"];
+    let actions = ["replace", "mirror", "pattern", "delete_pattern", "fix", "float"];
     let mut params = vec![
         ("action", one_of(&actions, "What to do. Give only that action's fields")),
         ("paths", optional(array(string("A component's path, such as \"4\""), "The components; one for replace"))),
@@ -105,8 +105,8 @@ fn unfolded(name: &str, input: &Value) -> Result<(String, Value), String> {
     let fields = input.as_object_mut().ok_or("bad input: not an object")?;
     let action = fields.remove("action");
     let action = action.as_ref().and_then(Value::as_str).unwrap_or_default();
-    if !["replace", "mirror", "pattern", "delete_pattern"].contains(&action) {
-        return Err("action is replace, mirror, pattern or delete_pattern".into());
+    if !["replace", "mirror", "pattern", "delete_pattern", "fix", "float"].contains(&action) {
+        return Err("action is replace, mirror, pattern, delete_pattern, fix or float".into());
     }
     if action == "replace" {
         let paths = fields.remove("paths").unwrap_or_default();
@@ -360,6 +360,11 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
     let (name, input) = unfolded(name, input)?;
     let input = &input;
     let mut answer = match name.as_str() {
+        "assembly_fix" | "assembly_float" => {
+            let fixed = name == "assembly_fix";
+            crate::assembly::set_fixed(state, &fixed_paths(input)?, fixed)?;
+            json!({ "fixed": fixed })
+        }
         "assembly_delete_pattern" => {
             let id = input["pattern_id"].as_u64().and_then(|n| u32::try_from(n).ok());
             let id = id.ok_or("pattern_id names the pattern")?;
@@ -390,6 +395,18 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
     NAMES.contains(&name).then(|| execute(state, name, input))
 }
 
+/// The components a fix or float names.
+fn fixed_paths(input: &Value) -> Result<Vec<OccurrencePath>, String> {
+    let paths = input["paths"].as_array().filter(|paths| !paths.is_empty());
+    let paths = paths.ok_or("fix and float take the components in paths")?;
+    paths.iter().map(|p| path(p.as_str().unwrap_or_default())).collect()
+}
+
+fn label_of(state: &AppState, path: &OccurrencePath) -> String {
+    let s = state.assembly.session.as_ref();
+    s.and_then(|s| s.doc.table().find(path).map(|row| s.doc.label(row))).unwrap_or_else(|| path.to_string())
+}
+
 /// What the card says an assistant's call will do, after checking that it can.
 fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<(String, String)>), String> {
     if state.assembly.session.is_none() {
@@ -404,6 +421,11 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
     let (name, input) = unfolded(name, input)?;
     let input = &input;
     match name.as_str() {
+        "assembly_fix" | "assembly_float" => {
+            let ids = fixed_paths(input)?.iter().map(|p| label_of(state, p)).collect::<Vec<_>>().join(", ");
+            let verb = if name == "assembly_fix" { "Fix" } else { "Float" };
+            Ok((format!("{verb} {ids}"), Vec::new()))
+        }
         "assembly_delete_pattern" => Ok((format!("Delete pattern {}", input["pattern_id"]), Vec::new())),
         "assembly_replace" => {
             let input: ReplaceInput = read(input)?;

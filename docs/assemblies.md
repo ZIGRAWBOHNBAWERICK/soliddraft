@@ -126,7 +126,37 @@ level of detail.
   that holds them is written as `soliddraft-assembly/4`, which SolidDraft 0.11.x does not
   open. A file with left-out or followed pattern members, unresolved mates or an opposite
   hand is written as `soliddraft-assembly/5`, which earlier versions do not open.
+- **Fixed components** carry `"fixed": true` ([Fix and float](#fix-and-float)). A file with
+  one is written as `soliddraft-assembly/7`, which earlier versions do not open.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
+
+## Fix and float
+
+A fixed component stays where it is: a drag, `move` and the typed placement refuse it, and
+mates and the solver treat it as held, moving the other parts. The tree writes `(f)` before
+its name. Fix and Float are on the component's right-click menu, in the Placement panel,
+in the command list, as `soliddraft asm fix|float`, and as the `fix` and `float` actions of
+the assistant's `assembly_parts` tool (`assembly_set_fixed` over MCP). Neither moves
+anything.
+
+- The first component inserted into an assembly starts fixed; later ones float. Every
+  component of an opened STEP assembly starts fixed. A file written before this says
+  nothing, so it opens with every component floating, as before.
+- A mate between two fixed parts that cannot hold is refused, naming the mate and the
+  parts, and neither moves. After an Update moves a face, such a mate is reported the same
+  way.
+- A fixed sub-assembly holds its frame. Rigid, its parts stay with it. Flexible, its parts
+  still move by its mates and by drag, except those fixed in its own file. A part fixed in
+  a floating flexible sub-assembly is held in that sub-assembly's frame, which moves as a
+  whole when a mate needs it to. Fix and Float change only the open assembly's own
+  components; open a sub-assembly to change one inside it.
+- A pattern's copies are as their seed. A mirrored copy takes the seed's state. A replaced
+  component keeps its state. Form subassembly fixes the new sub-assembly when any part that
+  went into it was fixed.
+- In [robotics export](#robotics-export) every fixed part hangs from `base_link` by a fixed
+  joint.
+- The state is not part of a configuration: it holds in all of them, while each still keeps
+  its own placements.
 
 ## Configurations
 
@@ -321,8 +351,8 @@ geometry. A link shows the materials its mesh reference keeps, textures included
 has been given another colour since the import. OpenUSD carries colours and materials as
 UsdPreviewSurface materials, with the images in a `<name>_textures` folder. URDF carries
 them as `<material>` colours, or writes a mesh with textures or several materials as an OBJ
-with its MTL file and images. URDF has no ambient occlusion maps, and its MTL files cannot mirror a texture past its edge, so a mirrored wrap repeats; the report says both. The part with an Origin mate, else the first component, hangs from `base_link`
-at the assembly's origin. Mates become joints:
+with its MTL file and images. URDF has no ambient occlusion maps, and its MTL files cannot mirror a texture past its edge, so a mirrored wrap repeats; the report says both. Every fixed part hangs from `base_link` at the assembly's origin; with none fixed, the part
+with an Origin mate, else the first component, does. Mates become joints:
 
 | Mates between two parts | Joint |
 |---|---|
@@ -606,6 +636,7 @@ one. Moving a part of a rigid sub-assembly moves the sub-assembly.
 | replace a component's file | `replace(component, doc_ref, every_copy)` |
 | mirror components | `mirror(&plane, &items, &inner, &mut files)` |
 | rename a component | `rename(id, name)` |
+| fix or float components | `set_fixed(&ids, bool)` |
 | delete components | `delete(&ids)` |
 | make a sub-assembly flexible or rigid | `set_flexible(&path, bool)` |
 | form parts into a sub-assembly file | `form_subassembly(&request)`, see [subassemblies.md](subassemblies.md) |
@@ -878,7 +909,7 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
 
 - **File > New assembly** starts an empty assembly. **File > Make assembly from part**
   saves the open part if it has unsaved changes, then starts an assembly that places it
-  at the origin. The component is floating. The `make_assembly` MCP tool requires a
+  at the origin. The component is fixed. The `make_assembly` MCP tool requires a
   saved part without unsaved changes.
 - **Insert component** (Ctrl+I) asks for part or assembly files; dropping files on the
   window while the assembly is active does the same. The first component goes at the

@@ -75,6 +75,8 @@ pub enum AssemblyAction {
     SetColour(OccurrencePath, Option<soliddraft_materials::Appearance>),
     /// Hides or shows a component.
     SetHidden(OccurrencePath, bool),
+    /// Fixes or floats a component, or the chosen ones when none is named.
+    SetFixed(Option<OccurrencePath>, bool),
     Mate(crate::mates::MateAction),
     Form(crate::subassembly::FormAction),
     /// Makes a subassembly flexible, or rigid.
@@ -1003,6 +1005,13 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
         AssemblyAction::Configure(action) => crate::configurations::apply(state, action),
         AssemblyAction::Report(action) => crate::assembly_report::apply(state, action),
         AssemblyAction::PartOps(action) => crate::part_ops::apply(state, action),
+        AssemblyAction::SetFixed(path, fixed) => {
+            let paths = path.map_or_else(|| picked(state), |path| vec![path]);
+            match set_fixed(state, &paths, fixed) {
+                Ok(()) => state.note(if fixed { "Fixed" } else { "Floating" }, NoteKind::Ok),
+                Err(e) => state.note(e, NoteKind::Error),
+            }
+        }
         AssemblyAction::Delete(path) => {
             let paths = match (path, state.assembly.session.as_ref()) {
                 (Some(path), _) => vec![path],
@@ -1575,6 +1584,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                     ui,
                     RowSpec {
                         indent,
+                        fixed: s.doc.is_fixed(&path),
                         chevron: sub.then_some(open),
                         icon: if sub { Icon::Tree } else { Icon::Extrude },
                         name: &name,
@@ -1635,6 +1645,12 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                         actions.push(AppAction::Assembly(AssemblyAction::SetHidden(path.clone(), !hidden)));
                     }
                     component_appearance(ui, s, r, &path, &mut actions);
+                    if fixable(&path) {
+                        let fixed = s.doc.is_fixed(&path);
+                        if Row::new(Icon::Origin, fix_label(fixed)).show(ui) {
+                            actions.push(AppAction::Assembly(AssemblyAction::SetFixed(Some(path.clone()), !fixed)));
+                        }
+                    }
                     menu::line(ui);
                     part_operations(ui, s, &path, &mut actions);
                     crate::subassembly::panel::context_menu(ui, s, &path, &mut actions);
@@ -1869,6 +1885,48 @@ fn assembly_appearances(ui: &mut egui::Ui, session: &AssemblySession, actions: &
 }
 
 /// Deletes the assembly's own components at `paths` as one undo step.
+/// The components chosen in the tree, or the one selected.
+pub(crate) fn picked(state: &AppState) -> Vec<OccurrencePath> {
+    let Some(s) = state.assembly.session.as_ref() else { return Vec::new() };
+    if s.chosen.is_empty() { s.selected.iter().cloned().collect() } else { s.chosen.clone() }
+}
+
+/// Whether Fix and Float apply to the occurrence at `path`: the assembly's own components.
+/// A pattern's copies are as their original, and a part inside a subassembly is as the
+/// subassembly's own file has it.
+pub(crate) fn fixable(path: &OccurrencePath) -> bool {
+    matches!(path.steps(), [step] if step.member.is_none())
+}
+
+/// What the switch does to a component that is `fixed` now.
+pub(crate) fn fix_label(fixed: bool) -> &'static str {
+    if fixed { "Float" } else { "Fix" }
+}
+
+/// Fixes or floats the components at `paths`, for the window and the tools alike.
+pub(crate) fn set_fixed(state: &mut AppState, paths: &[OccurrencePath], fixed: bool) -> Result<(), String> {
+    let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
+    let ids = paths
+        .iter()
+        .map(|path| match path.steps() {
+            [step] if step.member.is_none() => Ok(step.component),
+            _ if path.steps().iter().any(|step| step.member.is_some()) => {
+                Err("A pattern's copies are as their original. Fix or float the original.".to_owned())
+            }
+            _ => Err("Fix and Float are for this assembly's own components. Open the subassembly to change \
+                      a part inside it."
+                .to_owned()),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if ids.is_empty() {
+        return Err("select a component".into());
+    }
+    s.doc.set_fixed(&ids, fixed).map_err(|e| e.to_string())?;
+    // The placement fields fill again, open or closed to typing.
+    s.draft = None;
+    Ok(())
+}
+
 pub(crate) fn delete_components(state: &mut AppState, paths: &[OccurrencePath]) -> Result<(), String> {
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     let ids = paths
@@ -2013,6 +2071,13 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.label(format!("{}: {}", face.path, face.face));
             }
         }
+        let fixed = s.doc.is_fixed(&draft.path);
+        ui.horizontal(|ui| {
+            ui.label(if fixed { "Fixed" } else { "Floating" });
+            if fixable(&draft.path) && ui.button(fix_label(fixed)).clicked() {
+                actions.push(AppAction::Assembly(AssemblyAction::SetFixed(Some(draft.path.clone()), !fixed)));
+            }
+        });
         theme::section_label(ui, "Placement");
         ui.label(
             egui::RichText::new("Relative to the assembly that holds it. Each change is one undo step.")
@@ -2025,23 +2090,29 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
         let mut changed = false;
         let mut started = false;
         let mut released = false;
-        egui::Grid::new("assembly_placement").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-            let rows = ["X", "Y", "Z"].into_iter().zip(draft.translation.iter_mut()).map(|(a, v)| (a, v, "mm"));
-            let turns = ["Rotate X", "Rotate Y", "Rotate Z"].into_iter().zip(draft.rotation.iter_mut());
-            for (label, value, unit) in rows.chain(turns.map(|(a, v)| (a, v, "°"))) {
-                ui.label(label);
-                let resp = ui.add(egui::DragValue::new(value).speed(1.0).max_decimals(4).suffix(format!(" {unit}")));
-                resp.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, format!("Placement {label}"))
-                });
-                #[cfg(target_arch = "wasm32")]
-                crate::web::show_control(format!("Placement {label}"), resp.rect);
-                busy |= resp.dragged() || resp.has_focus();
-                changed |= resp.changed();
-                started |= resp.drag_started();
-                released |= resp.drag_stopped();
-                ui.end_row();
-            }
+        let grid = egui::Grid::new("assembly_placement").num_columns(2).spacing([10.0, 6.0]);
+        // A part fixed inside a subassembly is open to a drag, which takes the subassembly.
+        let held = s.doc.is_fixed(&s.doc.mover(&draft.path));
+        ui.add_enabled_ui(!held, |ui| {
+            grid.show(ui, |ui| {
+                let rows = ["X", "Y", "Z"].into_iter().zip(draft.translation.iter_mut()).map(|(a, v)| (a, v, "mm"));
+                let turns = ["Rotate X", "Rotate Y", "Rotate Z"].into_iter().zip(draft.rotation.iter_mut());
+                for (label, value, unit) in rows.chain(turns.map(|(a, v)| (a, v, "°"))) {
+                    ui.label(label);
+                    let field = egui::DragValue::new(value).speed(1.0).max_decimals(4).suffix(format!(" {unit}"));
+                    let resp = ui.add(field);
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::DragValue, !held, format!("Placement {label}"))
+                    });
+                    #[cfg(target_arch = "wasm32")]
+                    crate::web::show_control(format!("Placement {label}"), resp.rect);
+                    busy |= resp.dragged() || resp.has_focus();
+                    changed |= resp.changed();
+                    started |= resp.drag_started();
+                    released |= resp.drag_stopped();
+                    ui.end_row();
+                }
+            });
         });
         let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
         if cancel && s.doc.dragging() {

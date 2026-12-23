@@ -359,14 +359,14 @@ impl Assembly {
                     let Ok(Probe { format: found }) = serde_json::from_slice::<Probe>(json) else {
                         return Err(e.into());
                     };
-                    if !matches!(format_major(&found, "soliddraft-assembly"), Some(1..=crate::schema::NEWEST_FORMAT)) {
+                    if !readable(&found) {
                         return Err(FileError::Format { found });
                     }
                     return Err(e.into());
                 }
             },
         };
-        if !matches!(format_major(&a.format, "soliddraft-assembly"), Some(1..=crate::schema::NEWEST_FORMAT)) {
+        if !readable(&a.format) {
             return Err(FileError::Format { found: a.format });
         }
         if early.is_none() && !says_rigid(&a.format) && a.overrides.iter().any(|o| o.flexible.is_some()) {
@@ -385,6 +385,12 @@ impl Assembly {
         a.validate()?;
         Ok(a)
     }
+}
+
+/// Whether this version reads assembly truth with this format tag.
+fn readable(format: &str) -> bool {
+    let major = format_major(format, "soliddraft-assembly");
+    major.is_some_and(|m| (1..=crate::schema::NEWEST_FORMAT).contains(&m) && m != crate::schema::RESERVED_FORMAT)
 }
 
 /// Whether a file of this format says which of its sub-assemblies are rigid.

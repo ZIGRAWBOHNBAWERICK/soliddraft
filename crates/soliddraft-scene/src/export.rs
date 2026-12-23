@@ -1,9 +1,10 @@
 //! Assemblies written for robotics and simulation: URDF and OpenUSD with joints.
 //!
 //! Every shown or hidden part occurrence of the assembly becomes a link, with its display
-//! mesh as the link's visual and collision geometry. The link nearest the ground (the part
-//! with an Origin mate, else the first component) hangs from `base_link`, which sits at the
-//! assembly's origin. Mates become joints:
+//! mesh as the link's visual and collision geometry. Every fixed part hangs from
+//! `base_link`, which sits at the assembly's origin, by a fixed joint; with none fixed, the
+//! link nearest the ground does (the part with an Origin mate, else the first component).
+//! Mates become joints:
 //!
 //! | Mates between two parts | Joint |
 //! |---|---|
@@ -308,6 +309,11 @@ pub fn articulate(doc: &mut AssemblyDocument) -> Result<Articulation, String> {
     let mut pairs: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut origins = Vec::new();
     let mut grounded = vec![false; worlds.len()];
+    // A fixed part belongs to the base link, whatever its mates say.
+    let mut welded: Vec<usize> =
+        bodies.iter().filter(|(path, _)| doc.is_grounded(path)).map(|(_, &body)| body).collect();
+    welded.sort_unstable();
+    welded.iter().for_each(|&body| grounded[body] = true);
     for &(prefix, mate) in &scoped_mates {
         if let Mate::Origin { component, .. } = mate {
             let p = prefix.child(Step::component(*component));
@@ -436,7 +442,8 @@ pub fn articulate(doc: &mut AssemblyDocument) -> Result<Articulation, String> {
         edges.insert((first.min(part), first.max(part)), fixed);
     }
 
-    // Keep a spanning tree for each connected group, preferring an Origin mate as its root.
+    // Keep a spanning tree for each connected group, preferring what is fixed, then an
+    // Origin mate, as its root.
     let mut adjacency = vec![Vec::new(); worlds.len()];
     for (&(a, b), edge) in &edges {
         adjacency[a].push((b, edge));
@@ -448,28 +455,34 @@ pub fn articulate(doc: &mut AssemblyDocument) -> Result<Articulation, String> {
     let mut reached = vec![false; worlds.len()];
     let mut link_world = vec![DMat4::IDENTITY; links.len()];
     let mut used = HashSet::new();
-    for base in origins.into_iter().chain(0..worlds.len()) {
-        if reached[base] {
-            continue;
+    // Every fixed part hangs from the base link itself, so they are rooted together.
+    let roots = std::iter::once(welded.clone()).chain(origins.into_iter().chain(0..worlds.len()).map(|b| vec![b]));
+    for group in roots {
+        let mut queue = VecDeque::new();
+        for base in group {
+            if reached[base] {
+                continue;
+            }
+            reached[base] = true;
+            let child = link_of(base);
+            link_world[child] = mat(&worlds[base]);
+            if !joints.is_empty() && !grounded[base] {
+                notes
+                    .push(format!("{} is held by no mate to the rest and is fixed where it stands", links[child].name));
+            }
+            joints.push(ExportJoint {
+                name: format!("{}_fixed", links[child].name),
+                kind: JointKind::Fixed,
+                parent: 0,
+                child,
+                frame: link_world[child],
+                axis: [1.0, 0.0, 0.0],
+                limits: None,
+                mates: Vec::new(),
+                mimic: None,
+            });
+            queue.push_back(base);
         }
-        reached[base] = true;
-        let child = link_of(base);
-        link_world[child] = mat(&worlds[base]);
-        if !joints.is_empty() && !grounded[base] {
-            notes.push(format!("{} is held by no mate to the rest and is fixed where it stands", links[child].name));
-        }
-        joints.push(ExportJoint {
-            name: format!("{}_fixed", links[child].name),
-            kind: JointKind::Fixed,
-            parent: 0,
-            child,
-            frame: link_world[child],
-            axis: [1.0, 0.0, 0.0],
-            limits: None,
-            mates: Vec::new(),
-            mimic: None,
-        });
-        let mut queue = VecDeque::from([base]);
         while let Some(at) = queue.pop_front() {
             for &(next, edge) in &adjacency[at] {
                 let pair = (at.min(next), at.max(next));
@@ -477,7 +490,10 @@ pub fn articulate(doc: &mut AssemblyDocument) -> Result<Articulation, String> {
                     continue;
                 }
                 if reached[next] {
-                    notes.push(format!("{} would close a loop and is left out", edge.mates.join(", ")));
+                    // Between two fixed parts the base link already holds what a mate would.
+                    if welded.binary_search(&at).is_err() || welded.binary_search(&next).is_err() {
+                        notes.push(format!("{} would close a loop and is left out", edge.mates.join(", ")));
+                    }
                     continue;
                 }
                 reached[next] = true;

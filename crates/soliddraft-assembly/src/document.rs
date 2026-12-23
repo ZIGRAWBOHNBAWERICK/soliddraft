@@ -672,24 +672,7 @@ impl AssemblyDocument {
     /// The label the tree shows for an occurrence: the component's name, or its
     /// source's file name with its id ("bolt<12>"); a pattern member adds its index.
     pub fn label(&self, i: OccurrenceIndex) -> String {
-        if i == OccurrenceIndex::ROOT {
-            return self.assembly.name.clone();
-        }
-        let step = self.table.step(i);
-        let def = self.store.get(self.table.definition(i));
-        let named = if self.table.parent(i) == Some(OccurrenceIndex::ROOT) {
-            self.assembly.component(step.component).and_then(|c| c.name.clone())
-        } else {
-            let parent = self.table.parent(i).map(|p| self.table.definition(p));
-            parent
-                .and_then(|p| self.store.get(p).assembly.clone())
-                .and_then(|a| a.component(step.component).and_then(|c| c.name.clone()))
-        };
-        let base = named.unwrap_or_else(|| format!("{}<{}>", def.label, step.component));
-        match step.member {
-            None => base,
-            Some((_, index)) => format!("{base} #{index}"),
-        }
+        Scope::new(&self.assembly, &self.table, &self.store).label(i)
     }
 
     /// What a pick names, as a selection that outlives this session: the occurrence's
@@ -889,6 +872,7 @@ impl AssemblyDocument {
         self.cancel_drag();
         for (path, _) in moves {
             self.row(path)?;
+            self.check_free(path)?;
         }
         let moves = {
             let scope = Scope::new(&self.assembly, &self.table, &self.store);
@@ -1295,6 +1279,41 @@ impl AssemblyDocument {
         Ok(notes)
     }
 
+    /// Fixes or floats components of the root. Nothing moves. One undo step.
+    pub fn set_fixed(&mut self, components: &[ComponentId], fixed: bool) -> Result<(), EditError> {
+        self.cancel_drag();
+        if let Some(c) = components.iter().find(|c| self.assembly.component(**c).is_none()) {
+            return Err(EditError::NoComponent(*c));
+        }
+        let changing: Vec<ComponentId> = (components.iter().copied())
+            .filter(|c| self.assembly.component(*c).is_some_and(|c| c.fixed != fixed))
+            .collect();
+        if changing.is_empty() {
+            return Ok(());
+        }
+        let before = self.image(&changing, &[]);
+        for c in &changing {
+            self.assembly.component_mut(*c).expect("checked").fixed = fixed;
+        }
+        self.solver_status = None;
+        self.record(if fixed { "Fix" } else { "Float" }, before, Vec::new());
+        Ok(())
+    }
+
+    /// Whether the occurrence at `path` is fixed in the assembly that holds it. A pattern's
+    /// copy is as its seed.
+    pub fn is_fixed(&self, path: &OccurrencePath) -> bool {
+        Scope::new(&self.assembly, &self.table, &self.store).fixed(path)
+    }
+
+    /// Whether the occurrence at `path` is held to the assembly's origin: what it moves
+    /// with is fixed, and so is every flexible sub-assembly around that.
+    pub fn is_grounded(&self, path: &OccurrencePath) -> bool {
+        let scope = Scope::new(&self.assembly, &self.table, &self.store);
+        let mover = scope.mover(path);
+        (1..=mover.steps().len()).all(|k| scope.fixed(&OccurrencePath(mover.steps()[..k].to_vec())))
+    }
+
     /// Renames one of the root's components; `None` goes back to the source's name.
     pub fn rename(&mut self, component: ComponentId, name: Option<String>) -> Result<(), EditError> {
         self.cancel_drag();
@@ -1327,7 +1346,10 @@ impl AssemblyDocument {
         // A part placed again shares its source, which undo must leave as it was.
         let shared = (self.assembly.sources.len() == known).then(|| self.assembly.source(source).cloned()).flatten();
         before.sources.push((source, shared));
+        // The first part of an assembly is what the others are placed against.
+        let first = self.assembly.components.is_empty();
         let id = self.assembly.add_component(source, placement);
+        self.assembly.component_mut(id).expect("just added").fixed = first;
         before.components.push((id, None));
         let mut lookup = Lookup::with_packages(self.packages.clone(), self.path.as_deref(), &self.options);
         if let Err(e) = self.restructure(&mut lookup) {

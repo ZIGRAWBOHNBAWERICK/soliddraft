@@ -152,6 +152,8 @@ struct ProvenProblem {
     ties: Ties,
     frames: BTreeSet<Body>,
     movers: usize,
+    /// The names of those `constraints` that hold a fixed part, which are not mates.
+    holds: BTreeSet<String>,
 }
 
 impl ProvenProblem {
@@ -162,7 +164,7 @@ impl ProvenProblem {
         let constraints: Vec<Constraint> = constraints.into_iter().map(|c| c.carried(&ties).unwrap_or(c)).collect();
         let read: BTreeSet<Body> = constraints.iter().flat_map(|c| c.tied().into_iter().cloned()).collect();
         ties.0.retain(|part, _| read.contains(part));
-        ProvenProblem { bodies, constraints, ties, frames, movers }
+        ProvenProblem { bodies, constraints, ties, frames, movers, holds: BTreeSet::new() }
     }
 
     fn mated(&self, explain: bool) -> Mated<'_> {
@@ -396,7 +398,14 @@ impl ProvenProblem {
         let mated = self.bodies.keys().filter(|b| !self.frames.contains(*b)).count();
         let mut status = status_of(dof + 6 * self.movers.saturating_sub(mated), free);
         status.bounded = motion::certificates(placed, &self.mated(true))?;
+        status.bounded.retain(|proof| !self.holds.contains(&proof.mate));
         Ok(status)
+    }
+
+    /// `refusal` listing only mates: its message also says which fixed part it met.
+    fn unheld(&self, mut refusal: MateRefusal) -> MateRefusal {
+        refusal.mates.retain(|name| !self.holds.contains(name));
+        refusal
     }
 }
 
@@ -708,7 +717,7 @@ impl AssemblyDocument {
             .iter()
             .filter(|c| {
                 let old = self.assembly.component(c.id);
-                old.is_none_or(|old| old.placement != c.placement || old.rigid != c.rigid)
+                old.is_none_or(|old| old.placement != c.placement || old.rigid != c.rigid || old.fixed != c.fixed)
             })
             .collect();
         let ids: Vec<ComponentId> = changed.iter().map(|c| c.id).collect();
@@ -737,6 +746,7 @@ impl AssemblyDocument {
             if let Some(c) = self.assembly.component_mut(new.id) {
                 c.placement = new.placement;
                 c.rigid = new.rigid;
+                c.fixed = new.fixed;
             }
         }
         for p in &overrides {
@@ -813,7 +823,8 @@ impl AssemblyDocument {
             Moved { bodies: problem.bodies, ties: problem.ties, frames: problem.frames, movers: problem.movers };
         let mut constraints = Vec::new();
         let mut dangling: Vec<(String, String)> = Vec::new();
-        for mate in problem.mates {
+        let holds = (problem.holds.iter()).map(|hold| hold.name().to_owned()).collect();
+        for mate in problem.mates.into_iter().chain(problem.holds) {
             match mate {
                 Gathered::Origin { mate, body, axes, at, frame } => {
                     constraints.push(origin(mate, body, axes, at, frame))
@@ -851,12 +862,12 @@ impl AssemblyDocument {
             let message = format!("{}; mates {}", list.join("; "), mates.join(", "));
             return Err(MateRefusal { mates, ..MateRefusal::new(RefusalCode::DanglingReference, message) });
         }
-        Ok(ProvenProblem::new(moved, constraints))
+        Ok(ProvenProblem { holds, ..ProvenProblem::new(moved, constraints) })
     }
 
     pub(crate) fn verify_problem(&mut self, problem: Problem) -> Result<SolverStatus, MateRefusal> {
         let p = self.prove_problem(problem)?;
-        p.status(&p.bodies)
+        p.status(&p.bodies).map_err(|r| p.unheld(r))
     }
 
     /// Solves `after`, which differs from the accepted `before` in its mates' values: a closed
@@ -882,8 +893,8 @@ impl AssemblyDocument {
                 None => motion::solve(&p.bodies, &mated),
             }
         };
-        let placements = p.settled(&p.bodies, None, solve, |_| true)?;
-        let status = p.status(&placements)?;
+        let placements = p.settled(&p.bodies, None, solve, |_| true).map_err(|r| p.unheld(r))?;
+        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
         Ok(Solved { placements, status })
     }
 
@@ -893,8 +904,8 @@ impl AssemblyDocument {
             let (constraints, explain) = p.beside(hold);
             motion::solve(&p.bodies, &p.holding(&constraints, explain))
         };
-        let placements = p.settled(&p.bodies, None, solve, |_| true)?;
-        let status = p.status(&placements)?;
+        let placements = p.settled(&p.bodies, None, solve, |_| true).map_err(|r| p.unheld(r))?;
+        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
         Ok(Solved { placements, status })
     }
 
@@ -926,10 +937,10 @@ impl AssemblyDocument {
         let within = if whole.holds.is_empty() { None } else { solve(&whole.constraints()).ok().filter(gives) };
         let placements = match within.or_else(|| p.along(&held, path).filter(gives)) {
             Some(placements) => placements,
-            None => p.settled(&held, Some(path), solve, gives)?,
+            None => p.settled(&held, Some(path), solve, gives).map_err(|r| p.unheld(r))?,
         };
-        let placements = motion::solve(&placements, &p.mated(true))?;
-        let status = p.status(&placements)?;
+        let placements = motion::solve(&placements, &p.mated(true)).map_err(|r| p.unheld(r))?;
+        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
         Ok(Solved { placements, status })
     }
 

@@ -308,6 +308,8 @@ impl StepImport {
                         let id = assembly.add_component(source, placement);
                         let placed = assembly.component_mut(id).expect("just added");
                         placed.name = Some(component.name.clone()).filter(|n| !n.is_empty());
+                        // The file says where each one is, and nothing says it moves.
+                        placed.fixed = true;
                         occurrences += child.occurrences;
                         for copy in &child.copies {
                             if !copies.iter().any(|c| c.document == copy.document && c.revision == copy.revision) {

@@ -1104,3 +1104,109 @@ fn a_coincident_keeps_a_free_eighth_turn() {
     let mut reopened = AssemblyDocument::open(&r.root, options()).unwrap();
     check(&mut reopened);
 }
+
+#[test]
+fn a_fixed_part_is_held_against_drags_moves_and_mates() {
+    let mut r = rig("fixed", 8.0);
+    let (a, b) = (r.a, r.b);
+    let fixed = |r: &Rig, c| r.doc.assembly().component(c).unwrap().fixed;
+    assert!(fixed(&r, a) && !fixed(&r, b), "only the first part inserted starts fixed");
+    assert_eq!(r.doc.assembly().format, "soliddraft-assembly/7");
+
+    let said = r.doc.begin_drag(a.into()).unwrap_err().to_string();
+    assert_eq!(said, "a<2> is fixed. Float it to move it.");
+    r.doc.move_by(&[a.into()], &Placement::translation(DVec3::X)).unwrap_err();
+
+    // The later part is held instead, so the mate moves the earlier one.
+    r.doc.set_fixed(&[a], false).unwrap();
+    r.doc.set_fixed(&[b], true).unwrap();
+    let held = r.placement(b);
+    r.cz(Alignment::Opposed, false).unwrap();
+    assert_eq!(r.placement(b), held);
+    close(r.placement(a).translation, [0.0, 0.0, 22.0]);
+
+    // Both fixed, a mate that cannot hold is named, and nothing moves.
+    r.doc.set_fixed(&[a], true).unwrap();
+    let before = r.state();
+    let refused = r.doc.mate_distance("Gap", &top(a), &bottom(b), "5 mm", Alignment::Opposed, false).unwrap_err();
+    assert!(refused.mates.contains(&"Gap".to_owned()), "{refused:?}");
+    assert!(refused.mates.iter().all(|name| !name.starts_with("Fixed")), "only mates are listed: {refused:?}");
+    assert!(refused.message.contains("Fixed "), "{refused}");
+    assert_eq!(r.state(), before);
+
+    // A floating part mated to a fixed one is dragged within what the mate leaves.
+    r.doc.set_fixed(&[b], false).unwrap();
+    let held = r.placement(a);
+    r.doc.begin_drag(b.into()).unwrap();
+    r.doc.preview_drag(Placement::translation(DVec3::new(30.0, 4.0, 90.0))).unwrap();
+    r.doc.commit_drag().unwrap();
+    assert_eq!(r.placement(a), held);
+    close(r.placement(b).translation, [30.0, 4.0, 30.0]);
+
+    // A part turned off the quarter turns, as an imported one is, is held exactly too.
+    r.doc.delete_mate("Cz").unwrap();
+    r.doc.set_fixed(&[a], false).unwrap();
+    let turned = Placement::new(DQuat::from_rotation_z(0.5), DVec3::new(1.0, 2.0, 3.0));
+    r.doc.move_to(&[(a.into(), turned)]).unwrap();
+    r.doc.set_fixed(&[a], true).unwrap();
+    r.cz(Alignment::Opposed, false).unwrap();
+    assert_eq!(r.placement(a), turned);
+    assert!((r.placement(b).translation.z - 11.0).abs() <= 1e-9, "{:?}", r.placement(b));
+
+    r.doc.save(None).unwrap();
+    let again = AssemblyDocument::open(&r.root, options()).unwrap();
+    assert!(again.assembly().component(a).unwrap().fixed);
+    assert!(r.doc.undo() && r.doc.undo());
+    assert!(!fixed(&r, a), "undo takes the mate back, then the fix");
+}
+
+#[test]
+fn a_fixed_subassembly_holds_its_frame_and_its_parts_follow_its_mode() {
+    let dir = folder("fixed-sub");
+    let (block, sub, root) = (dir.join("a.dwprt"), dir.join("sub.dwasm"), dir.join("root.dwasm"));
+    new_block(&block, 20.0, 10.0, 6.0);
+    let mut inner = AssemblyDocument::new_with("Sub", options());
+    inner.save(Some(&sub)).unwrap();
+    let held = inner.insert(reference(&sub, &block), Placement::IDENTITY).unwrap();
+    let loose = inner.insert(reference(&sub, &block), Placement::translation(DVec3::X * 50.0)).unwrap();
+    inner.save(None).unwrap();
+
+    let mut doc = AssemblyDocument::new_with("Root", options());
+    doc.save(Some(&root)).unwrap();
+    let ground = doc.insert(reference(&root, &block), Placement::IDENTITY).unwrap();
+    let module = doc.insert(reference(&root, &sub), Placement::translation(DVec3::new(0.0, 40.0, 20.0))).unwrap();
+    doc.finish_loading();
+    let path = |c: ComponentId| OccurrencePath::root().child(Step::component(module)).child(Step::component(c));
+    let at = |doc: &AssemblyDocument| doc.assembly().component(module).unwrap().placement;
+    doc.set_flexible(&module.into(), true).unwrap();
+
+    // A part fixed in the floating subassembly's own file is held in its frame, which moves.
+    let under = EndpointSelector { path: path(held), ..bottom(held) };
+    doc.mate_coincident("On", &top(ground), &under, Alignment::Opposed, false).unwrap();
+    close(at(&doc).translation, [0.0, 40.0, 6.0]);
+    assert!(doc.assembly().overrides.iter().all(|o| o.placement.is_none()), "{:?}", doc.assembly().overrides);
+
+    // Fixed, the frame stays, and a mate that would move it is refused.
+    doc.set_fixed(&[module], true).unwrap();
+    let before = at(&doc);
+    let refused = doc.mate_distance("Gap", &top(ground), &under, "5 mm", Alignment::Opposed, false).unwrap_err();
+    assert!(refused.mates.contains(&"Gap".to_owned()), "{refused:?}");
+    assert_eq!(at(&doc), before);
+    doc.begin_drag(module.into()).unwrap_err();
+    doc.begin_drag(path(held)).unwrap_err();
+    doc.begin_drag(path(loose)).unwrap();
+    doc.cancel_drag();
+
+    // Rigid, its parts move only with it, and it is fixed.
+    doc.delete_mate("On").unwrap();
+    doc.set_flexible(&module.into(), false).unwrap();
+    doc.begin_drag(path(loose)).unwrap_err();
+
+    // A pattern's copies are as their seed.
+    let rule =
+        soliddraft_assembly::PatternRule::Linear { direction: [0.0, 1.0, 0.0], spacing: 30.0, count: 2, second: None };
+    let pattern = doc.add_pattern(vec![ground], rule).unwrap();
+    let copy = OccurrencePath::root().child(Step::member(ground, pattern, 1));
+    doc.begin_drag(copy).unwrap_err();
+    std::fs::remove_dir_all(dir).unwrap();
+}

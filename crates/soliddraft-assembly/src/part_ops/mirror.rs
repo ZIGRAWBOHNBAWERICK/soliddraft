@@ -457,6 +457,9 @@ impl AssemblyDocument {
             let new = truth.component_mut(id).expect("just added");
             new.hidden = was.hidden;
             new.suppressed = was.suppressed;
+            // A copy is placed by the plane from where the original is, so it stays there
+            // as the original does.
+            new.fixed = was.fixed;
             // A new opposite-hand sub-assembly has no mates to move by.
             new.rigid = was.rigid || (opposite && new.rigid);
             if opposite {

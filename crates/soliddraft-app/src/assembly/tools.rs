@@ -32,7 +32,8 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
             "document": def.key.document,
             "shown": def.key.revision,
             "pinned": reference.map(|r| &r.pinned),
-            "now": now, "status": status, "warning": warning(def), "floating": true,
+            "now": now, "status": status, "warning": warning(def),
+            "fixed": s.doc.is_fixed(&table.path(row)), "floating": !s.doc.is_fixed(&table.path(row)),
             "translation": placement.translation.to_array(), "rotation": placement.rotation.to_array(),
             "bounds": if bounds.is_empty() { Value::Null } else { json!({ "min": bounds.min.to_array(), "max": bounds.max.to_array() }) },
             "display": def.state.as_str(),
@@ -156,6 +157,7 @@ fn occurrences(s: &mut AssemblySession) -> Value {
             "bounds": if bounds.is_empty() { Value::Null } else { json!({ "min": bounds.min.to_array(), "max": bounds.max.to_array() }) },
             "mates": mates, "free": motions,
             "flexible": flags.has(Flags::ASSEMBLY).then_some(flexible),
+            "fixed": s.doc.is_fixed(&path),
         }));
     }
     Value::Object(out)
@@ -233,6 +235,22 @@ pub(crate) fn step(state: &mut AppState, undo: bool) -> Result<Value, String> {
     Ok(json!({ "done": label, "document": "assembly", "assembly": summary(state) }))
 }
 
+/// The occurrences a tool's `paths` lists.
+fn listed(input: &Value) -> Result<Vec<soliddraft_assembly::OccurrencePath>, String> {
+    let paths = input["paths"].as_array().into_iter().flatten();
+    paths
+        .map(|p| {
+            let text = p.as_str().unwrap_or_default();
+            text.parse().map_err(|e| format!("{text}: {e}"))
+        })
+        .collect()
+}
+
+pub(crate) fn set_fixed_tool(state: &mut AppState, input: &Value) -> Result<(), String> {
+    let fixed = input["fixed"].as_bool().ok_or("fixed is true or false")?;
+    set_fixed(state, &listed(input)?, fixed)
+}
+
 pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Result<Value, String>> {
     Some(match name {
         "make_assembly" => from_part(state).map(|()| json!({ "assembly": summary(state) })),
@@ -250,17 +268,10 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
             Ok(json!({ "active": "part" }))
         }
         "insert_component" => insert_one(state, input),
-        "assembly_delete_component" => input["paths"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|p| {
-                let text = p.as_str().unwrap_or_default();
-                text.parse::<soliddraft_assembly::OccurrencePath>().map_err(|e| format!("{text}: {e}"))
-            })
-            .collect::<Result<Vec<_>, _>>()
+        "assembly_delete_component" => listed(input)
             .and_then(|paths| delete_components(state, &paths))
             .map(|()| json!({ "assembly": summary(state) })),
+        "assembly_set_fixed" => set_fixed_tool(state, input).map(|()| json!({ "assembly": summary(state) })),
         "assembly_update" => update(state)
             .map(|report| {
                 let nested = state.assembly.session.as_ref().map(nested_newer).unwrap_or_default();

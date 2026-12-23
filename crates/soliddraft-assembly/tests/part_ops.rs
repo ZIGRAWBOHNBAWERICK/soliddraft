@@ -254,7 +254,7 @@ fn mirror_places_the_same_part_or_makes_an_opposite_hand_that_follows() {
     let made = doc.mirror(&right, &[(a, MirrorChoice::Opposite { file: None })], &none, &mut DiskFiles).unwrap();
     let o = made.components[0].to_string();
     let opposite = dir.join("ell (mirrored).dwprt");
-    assert_eq!(made.files, [opposite.clone()]);
+    assert_eq!(made.files, std::slice::from_ref(&opposite));
     assert_eq!(boxes(&mut doc)[&o], [[-80.0, 0.0, 0.0], [-50.0, 20.0, 5.0]]);
     assert_eq!(tall_leg(&mut doc, &o, 11.0), (-60.0, -50.0), "a true mirror image");
     assert_eq!(bill(&mut doc), [("ell".into(), 1), ("ell (mirrored)".into(), 1)]);

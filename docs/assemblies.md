@@ -273,7 +273,9 @@ each other by the same rules a part hides itself, and each part's own view is wo
 once however often it is placed (`crates/soliddraft-drawing/src/placed.rs`). Hidden lines
 are dashed or left out by the view's setting. A line that could not be decided is drawn
 and labelled approximate. A part whose lines could not all be worked out is named in the
-status line, and `asm drawing` prints it (`incomplete` with `--json`).
+status line, and `asm drawing` prints it (`incomplete` with `--json`). Each placed part is
+allowed the work its own part view gets; a part the view still runs short for is drawn by
+its own view, not with see-through lines, and named the same way.
 
 A body built within a tolerance has no exact solid: it is drawn by its own view, and
 where it hides or is hidden by another part that is measured on meshes; the view then
@@ -283,8 +285,8 @@ a part drawing, and so does a part with no body to draw, such as a mesh referenc
 curve keeps the occurrence it belongs to. A view can show the exploded view. PDF, SVG and
 DXF exports work as for a part drawing.
 
-From the window, Make drawing and Rebuild work the views out off the interface thread,
-with a Cancel button; in the browser the window waits. The command line and the MCP tools
+From the window, Make drawing and Rebuild rebuild the parts and work the views out off the
+interface thread, with a Cancel button; in the browser the window waits. The command line and the MCP tools
 wait for the same views.
 
 Projected, section and detail views come off an assembly drawing's views as off a part
@@ -308,7 +310,9 @@ work at its scale, the BOM's rows, each balloon moved onto its occurrence and re
 from its row, a balloon for every new row, and the new pin. A balloon whose occurrence is
 gone, or shows no edge in the view, is marked as needing attention and shows `?`: its old
 number may be another row's now, so it numbers no row, and a row it numbered gets a new
-balloon. Rebuild recomputes the projected, section and detail views too, and moves each
+balloon. A balloon stays on its point while that is still on a visible edge at least half
+as long as the longest of its occurrence, and otherwise moves to the middle of the
+longest. Rebuild recomputes the projected, section and detail views too, and moves each
 cutting line and detail circle with the model point it went through. A view excluded from
 updates keeps its line work and its balloons.
 

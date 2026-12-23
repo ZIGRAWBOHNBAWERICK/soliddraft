@@ -11,10 +11,10 @@ pub mod app_tools;
 pub mod assembly;
 pub mod assembly_files;
 pub mod assembly_report;
-pub mod part_ops;
 pub mod bottom_popovers;
 pub mod chat;
 pub mod command_line;
+pub mod part_ops;
 #[macro_use]
 pub mod command_tools;
 pub mod commands;

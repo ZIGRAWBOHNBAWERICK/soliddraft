@@ -266,7 +266,7 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
                 let nested = state.assembly.session.as_ref().map(nested_newer).unwrap_or_default();
                 json!({
                     "updated": report.updated(), "unchanged": report.sources.len() - report.updated(),
-                    "nested_newer": nested,
+                    "nested_newer": nested, "notes": report.notes,
                     "assembly": summary(state),
                 })
             })

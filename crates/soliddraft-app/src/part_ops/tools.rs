@@ -10,7 +10,9 @@ use soliddraft_assembly::{
     ComponentId, Direction, FaceSelector, MirrorAxis, MirrorChoice, MirrorPlane, OccurrencePath, PatternId, PatternRule,
 };
 use soliddraft_assistant::Caller;
-use soliddraft_assistant::tools::schema::{array, boolean, integer, non_empty_array, number, object, one_of, optional, string};
+use soliddraft_assistant::tools::schema::{
+    array, boolean, integer, non_empty_array, number, object, one_of, optional, string,
+};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -250,7 +252,10 @@ fn pattern_request(
                 }
                 _ => (None, None, None, None),
             };
-            let second = input.second.map(|s| Direction { direction: s.direction, spacing: s.spacing, count: s.count }).or(second);
+            let second = input
+                .second
+                .map(|s| Direction { direction: s.direction, spacing: s.spacing, count: s.count })
+                .or(second);
             PatternRule::Linear {
                 direction: input.direction.or(direction).ok_or("a linear pattern needs a direction")?,
                 spacing: input.spacing.or(spacing).ok_or("a linear pattern needs a spacing")?,
@@ -344,9 +349,8 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
         let s = state.assembly.session.as_ref();
         s.and_then(|s| s.doc.table().find(&c.into()).map(|row| s.doc.label(row))).unwrap_or_else(|| c.to_string())
     };
-    let labels = |state: &AppState, cs: &[ComponentId]| {
-        cs.iter().map(|c| label(state, *c)).collect::<Vec<_>>().join(", ")
-    };
+    let labels =
+        |state: &AppState, cs: &[ComponentId]| cs.iter().map(|c| label(state, *c)).collect::<Vec<_>>().join(", ");
     match name {
         "assembly_replace" => {
             let input: ReplaceInput = read(input)?;
@@ -396,7 +400,12 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
 
 /// The assistant's way in: a card the user applies, or the change itself with auto-apply
 /// on. `None` for another tool, or a caller that runs at once.
-pub(crate) fn propose(state: &mut AppState, name: &str, input: &Value, caller: &Caller) -> Option<Result<Value, String>> {
+pub(crate) fn propose(
+    state: &mut AppState,
+    name: &str,
+    input: &Value,
+    caller: &Caller,
+) -> Option<Result<Value, String>> {
     if !NAMES.contains(&name) || !matches!(caller, Caller::Assistant { .. }) || state.chat.book.auto_apply {
         return None;
     }

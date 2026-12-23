@@ -237,9 +237,7 @@ pub(super) fn mirror(state: &mut AppState) {
         return state.note("Click a flat face to mirror across", NoteKind::Info);
     };
     let Some(session) = state.assembly.session.as_ref() else { return };
-    let result = draft
-        .mirror_request(session)
-        .and_then(|(items, inner)| super::mirror(state, &plane, &items, &inner));
+    let result = draft.mirror_request(session).and_then(|(items, inner)| super::mirror(state, &plane, &items, &inner));
     match result {
         Ok(done) => {
             super::close(state);

@@ -944,7 +944,13 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
             }
         }
         AssemblyAction::Update => match update(state) {
-            Ok(report) => state.note(format!("Updated {} sources", report.updated()), NoteKind::Ok),
+            Ok(report) => {
+                let mut said = format!("Updated {} sources", report.updated());
+                for note in &report.notes {
+                    said = format!("{said}. {note}");
+                }
+                state.note(said, NoteKind::Ok)
+            }
             Err(report) => {
                 if let Some(r) = report.mate_refusal.clone().filter(|r| !r.mates.is_empty() || !r.free.is_empty()) {
                     state.assembly.mate.conflict = Some(r);
@@ -1635,7 +1641,8 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                 for pattern in &assembly.patterns {
                     let name = pattern.name.clone().unwrap_or_else(|| format!("Pattern {}", pattern.id.0));
                     let resp = ui.selectable_label(false, &name);
-                    let edit = crate::part_ops::PartOpsAction::Open(crate::part_ops::Operation::EditPattern(pattern.id));
+                    let edit =
+                        crate::part_ops::PartOpsAction::Open(crate::part_ops::Operation::EditPattern(pattern.id));
                     if resp.clicked() {
                         actions.push(AppAction::Assembly(AssemblyAction::PartOps(edit.clone())));
                     }
@@ -1717,12 +1724,7 @@ pub(crate) fn component_part(state: &AppState, path: &OccurrencePath) -> Result<
 
 /// Replace, mirror and pattern on a component's right-click menu; a pattern's copy also
 /// offers its pattern.
-fn part_operations(
-    ui: &mut egui::Ui,
-    session: &AssemblySession,
-    path: &OccurrencePath,
-    actions: &mut Vec<AppAction>,
-) {
+fn part_operations(ui: &mut egui::Ui, session: &AssemblySession, path: &OccurrencePath, actions: &mut Vec<AppAction>) {
     use crate::part_ops::{Operation, PartOpsAction};
     let [step] = path.steps() else { return };
     let mut ask = |action| actions.push(AppAction::Assembly(AssemblyAction::PartOps(action)));

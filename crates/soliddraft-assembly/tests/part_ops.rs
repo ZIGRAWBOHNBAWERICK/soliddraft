@@ -274,10 +274,7 @@ fn mirror_places_the_same_part_or_makes_an_opposite_hand_that_follows() {
     assert_eq!(made.files, [dir.join("pair (mirrored).dwasm")], "the L's opposite hand is there already");
     let now = boxes(&mut doc);
     let inner: Vec<_> = now.iter().filter(|(k, _)| k.starts_with(&format!("{m}/"))).map(|(_, b)| *b).collect();
-    assert_eq!(inner, [
-        [[-80.0, 100.0, 0.0], [-50.0, 120.0, 5.0]],
-        [[-80.0, 130.0, 0.0], [-50.0, 150.0, 5.0]],
-    ]);
+    assert_eq!(inner, [[[-80.0, 100.0, 0.0], [-50.0, 120.0, 5.0]], [[-80.0, 130.0, 0.0], [-50.0, 150.0, 5.0]],]);
     assert_eq!(bill(&mut doc), [("ell".into(), 3), ("ell (mirrored)".into(), 3)]);
     doc.save(None).unwrap();
 
@@ -398,12 +395,8 @@ fn patterns_repeat_along_a_line_round_an_axis_and_after_a_parts_holes() {
 
     // A pattern of the part's own holes is followed the same way.
     let mut part = Document::open(&plate, kernel()).unwrap();
-    let layout = PatternSpec::Linear {
-        direction: soliddraft_kernel_api::Vec3::Y,
-        spacing: 8.0,
-        count: 2,
-        second: None,
-    };
+    let layout =
+        PatternSpec::Linear { direction: soliddraft_kernel_api::Vec3::Y, spacing: 8.0, count: 2, second: None };
     add(&mut part, FeatureKind::Pattern(PatternFeature { layout, source: Some(holes), skipped: Vec::new() }));
     let names: Vec<_> = part.repeats().into_iter().map(|r| (r.name, r.places.len())).collect();
     assert_eq!(names, [("Hole1".to_owned(), 4), ("LPattern1".to_owned(), 2)]);

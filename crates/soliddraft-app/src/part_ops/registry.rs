@@ -46,19 +46,24 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                 super::tools::mirror_params,
             )
             .undo(Undo::Step),
-        row("assembly_pattern", "Pattern parts", Icon::Cad("linear"), "Repeat components in a line, round an axis or after a part's holes")
-            .on(Tab::Assembly, "Component", Size::Small)
-            .run(|_| action(PartOpsAction::Open(Operation::Pattern)))
-            .when(chosen)
-            .lit(|s| lit(s, Operation::Pattern))
-            .agents(
-                Agents::Tool,
-                "Makes a component pattern, or changes pattern `pattern` keeping what is left out. Linear, circular, \
+        row(
+            "assembly_pattern",
+            "Pattern parts",
+            Icon::Cad("linear"),
+            "Repeat components in a line, round an axis or after a part's holes",
+        )
+        .on(Tab::Assembly, "Component", Size::Small)
+        .run(|_| action(PartOpsAction::Open(Operation::Pattern)))
+        .when(chosen)
+        .lit(|s| lit(s, Operation::Pattern))
+        .agents(
+            Agents::Tool,
+            "Makes a component pattern, or changes pattern `pattern` keeping what is left out. Linear, circular, \
                  or following the holes, pattern or sketch points of another component's part, with members left out. \
                  model_summary lists the assembly's patterns. One undo step.",
-                super::tools::pattern_params,
-            )
-            .undo(Undo::Step),
+            super::tools::pattern_params,
+        )
+        .undo(Undo::Step),
         row("assembly_delete_pattern", "Delete pattern", Icon::Close, "Delete a component pattern and its copies")
             .agents(
                 Agents::Tool,

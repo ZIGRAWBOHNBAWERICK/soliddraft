@@ -148,11 +148,8 @@ pub(crate) fn components_of(paths: &[OccurrencePath]) -> Result<Vec<ComponentId>
 
 /// The components chosen in the tree or the view.
 pub(crate) fn chosen_components(session: &AssemblySession) -> Result<Vec<ComponentId>, String> {
-    let chosen: Vec<OccurrencePath> = if session.chosen.is_empty() {
-        session.selected.iter().cloned().collect()
-    } else {
-        session.chosen.clone()
-    };
+    let chosen: Vec<OccurrencePath> =
+        if session.chosen.is_empty() { session.selected.iter().cloned().collect() } else { session.chosen.clone() };
     components_of(&chosen)
 }
 
@@ -244,7 +241,11 @@ pub(crate) fn mirror(
 }
 
 /// The face a viewport pick or a tool names, as the mirror plane.
-pub(crate) fn face_plane(state: &mut AppState, path: OccurrencePath, face: FaceSelector) -> Result<MirrorPlane, String> {
+pub(crate) fn face_plane(
+    state: &mut AppState,
+    path: OccurrencePath,
+    face: FaceSelector,
+) -> Result<MirrorPlane, String> {
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     s.doc.face_mirror_plane(&EndpointSelector { path, face }).map_err(refusal_words)
 }

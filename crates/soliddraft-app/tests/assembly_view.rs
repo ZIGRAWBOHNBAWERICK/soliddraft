@@ -95,7 +95,8 @@ impl View {
     fn lines(&mut self, scene: &Arc<Mutex<Scene>>, doc: &AssemblyDocument, display: DisplayMode) -> Vec<[u32; 2]> {
         let mut picture = |display| {
             self.display = display;
-            self.frame(scene, doc, std::mem::take(&mut self.standard_wanted));
+            let send = std::mem::take(&mut self.standard_wanted);
+            self.frame(scene, doc, send);
             painted(&mut self.renderer, &self.device, &self.queue)
         };
         let (shaded, drawn) = (picture(DisplayMode::Shaded), picture(display));

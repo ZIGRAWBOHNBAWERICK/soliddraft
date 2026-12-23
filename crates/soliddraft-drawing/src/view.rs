@@ -1,5 +1,7 @@
 //! Views: projections of the model placed on a sheet.
 
+use std::collections::BTreeMap;
+
 use kurbo::BezPath;
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::drawing::{StandardView, ViewSpec};
@@ -7,6 +9,7 @@ use soliddraft_kernel_api::{Point2, Vec3};
 
 use crate::entity::EntityRef;
 use crate::ids::ViewId;
+use crate::placed::Rigid;
 
 /// One view on a sheet.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,6 +53,11 @@ pub struct View {
     /// A half section: one side of a symmetry line cut open to the plane through it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub half: Option<HalfSection>,
+    /// For a view of an assembly: where it shows each part, by occurrence path, so that a
+    /// Rebuild carries what was put on a part along with it. A drawing made before views
+    /// said so has none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub placed: BTreeMap<String, Rigid>,
 }
 
 impl View {

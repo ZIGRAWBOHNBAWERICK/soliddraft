@@ -77,6 +77,7 @@ pub fn bracket_a3() -> Drawing {
             exploded: false,
             breaks: Vec::new(),
             half: None,
+            placed: Default::default(),
         },
         View {
             id: TOP,
@@ -93,6 +94,7 @@ pub fn bracket_a3() -> Drawing {
             exploded: false,
             breaks: Vec::new(),
             half: None,
+            placed: Default::default(),
         },
         View {
             id: LEFT,
@@ -109,6 +111,7 @@ pub fn bracket_a3() -> Drawing {
             exploded: false,
             breaks: Vec::new(),
             half: None,
+            placed: Default::default(),
         },
         View {
             id: ISO,
@@ -125,6 +128,7 @@ pub fn bracket_a3() -> Drawing {
             exploded: false,
             breaks: Vec::new(),
             half: None,
+            placed: Default::default(),
         },
     ];
 

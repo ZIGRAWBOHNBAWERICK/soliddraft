@@ -415,7 +415,7 @@ fn show_update(state: &mut AppState, made: Made) -> Result<String, String> {
     d.doc.apply(Command::UpdateFromAssembly { drawing: Box::new(next) }, None)?;
     d.doc.seen_digest = d.doc.drawing.model.pinned.clone();
     Ok(format!(
-        "Updated from the assembly · {rows} BOM rows · {dangling} balloon{} to check{}",
+        "Updated from the assembly · {rows} BOM rows · {dangling} annotation{} to check{}",
         if dangling == 1 { "" } else { "s" },
         incomplete_note(&incomplete)
     ))

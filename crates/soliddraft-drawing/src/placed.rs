@@ -23,6 +23,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::drawing::mesh_hlr::MeshOccluder;
 use soliddraft_kernel_api::drawing::{
     Curve3, CurveSource, CutRegion, SectionSpec, SectionView, ViewCurve, ViewCurves, ViewFrame, ViewSpec, sheet_bounds,
@@ -43,7 +44,7 @@ const REFINE_STEPS: u32 = 16;
 
 /// A rigid placement: a unit rotation quaternion and a translation, applied in that
 /// order. A point of the part at `p` is at `rotation * p + translation` in the assembly.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rigid {
     /// The rotation as a unit quaternion `[x, y, z, w]`.
     pub rotation: [f64; 4],

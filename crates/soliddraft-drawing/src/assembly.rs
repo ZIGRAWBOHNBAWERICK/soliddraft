@@ -28,7 +28,8 @@ use soliddraft_kernel_api::{Point2, Vec3};
 use crate::annotation::{Anchor, Annotation, AnnotationKind, AnnotationState, Attach, StyleOverrides};
 use crate::entity::{EntityKind, EntityRef};
 use crate::ids::{AnnotationId, ViewId};
-use crate::part::{Part, PartIndex, PartSource, Requirements, round};
+use crate::library::Symbols;
+use crate::part::{Part, PartIndex, PartSource, Requirements, Resolution, round};
 use crate::placed::{PlacedBodies, PlacedPart, Rigid, ViewCache, component_of};
 use crate::project::{self, Contexts, ViewContext, ViewTransform};
 use crate::sheet::{Scale, Table, TableKind};
@@ -196,6 +197,14 @@ impl<'k> AssemblyModel<'k> {
         self.reference.as_ref().map(|r| r.pinned.clone()).unwrap_or_else(|| ContentHash::of_bytes(b""))
     }
 
+    /// Where a view shows each part, by occurrence path: its exploded place with
+    /// `exploded`.
+    fn places(&self, exploded: bool) -> BTreeMap<String, Rigid> {
+        let exploded = exploded && self.exploded.len() == self.parts.len();
+        let parts = self.parts.iter().enumerate();
+        parts.map(|(i, p)| (p.component.clone(), if exploded { self.exploded[i] } else { p.placement })).collect()
+    }
+
     /// The occurrence paths of the parts counted under `item`.
     fn paths_of(&self, item: u32) -> impl Iterator<Item = &str> {
         self.parts.iter().zip(&self.items).filter(move |(_, i)| **i == item).map(|(p, _)| p.component.as_str())
@@ -280,6 +289,7 @@ pub fn new_assembly_projected(
         crate::derived::new_projected(drawing, part, index, sheet, parent, direction)
     })?;
     view.exploded = exploded;
+    view.placed = model.places(exploded);
     Ok(view)
 }
 
@@ -305,6 +315,7 @@ pub fn new_assembly_section(
         return Err(DrawingError::BadRequest("the cutting line crosses no part of the assembly".into()));
     }
     view.exploded = exploded;
+    view.placed = model.places(exploded);
     Ok(view)
 }
 
@@ -327,6 +338,7 @@ pub fn new_assembly_detail(
         crate::derived::new_detail(drawing, part, index, sheet, parent, at, radius, Vec::new(), factor, None)
     })?;
     view.exploded = exploded;
+    view.placed = model.places(exploded);
     Ok(view)
 }
 
@@ -412,6 +424,7 @@ pub fn make_assembly_drawing(model: &AssemblyModel<'_>, new: &NewAssemblyDrawing
             exploded: new.exploded && !model.exploded.is_empty(),
             breaks: Vec::new(),
             half: None,
+            placed: model.places(new.exploded && !model.exploded.is_empty()),
         });
     }
     if new.balloons {
@@ -529,11 +542,80 @@ fn add_balloons(drawing: &mut Drawing, model: &AssemblyModel<'_>, view: ViewId) 
     Ok(())
 }
 
+/// How near an edge or face must be to where a note left it to be the same one, when
+/// nothing says where its part stood, in millimetres.
+const UNMOVED: f64 = 1e-3;
+
+/// Carries a dimension, or another note on edges and faces, along with its parts and reads
+/// it again. `was` is where the view had each part and `now` where it has them. A note
+/// whose edge or face cannot be found is marked and kept.
+#[allow(clippy::too_many_arguments, reason = "each is what reading a note takes")]
+fn follow(
+    a: &mut Annotation,
+    was: &BTreeMap<String, Rigid>,
+    now: &BTreeMap<String, Rigid>,
+    model: &AssemblyModel<'_>,
+    part: &Part<'_>,
+    index: &PartIndex<'_>,
+    ctx: &ViewContext,
+    symbols: &Symbols,
+) {
+    // A marked note has not been read since: only what is still just where it left it.
+    let marked = matches!(a.state, AnnotationState::Dangling { .. });
+    let (mut lost, mut causes) = (Vec::new(), Vec::new());
+    for (i, anchor) in a.anchors.iter_mut().enumerate() {
+        let component = component_of(&anchor.entity.feature).unwrap_or_default().to_owned();
+        let at = now.get(&component);
+        let what = match anchor.entity.kind {
+            EntityKind::Face => "face",
+            _ => "edge",
+        };
+        if at.is_none() && !component.is_empty() {
+            lost.push(i);
+            causes.push(format!("{component} is no longer in the assembly"));
+            continue;
+        }
+        let moved = at.zip(was.get(&component));
+        if let Some((to, from)) = moved {
+            let carry = |p| to.apply(from.unapply(p));
+            anchor.entity.fingerprint.point = carry(anchor.entity.fingerprint.point);
+            if let Attach::Point { at } = &mut anchor.attach {
+                *at = carry(*at);
+            }
+        }
+        let named = model.parts.iter().find(|p| p.component == component);
+        let name = named.map_or(component.as_str(), |p| p.label.as_str());
+        match project::resolve_in_view(index, ctx, &anchor.entity) {
+            Resolution::Lost(_) => {
+                lost.push(i);
+                causes.push(format!("{name} no longer has the {what} this was on"));
+            }
+            Resolution::Found(found) => {
+                let still = index
+                    .entity_ref(found)
+                    .is_some_and(|e| e.fingerprint.point.distance(anchor.entity.fingerprint.point) <= UNMOVED);
+                if (marked || moved.is_none()) && !still {
+                    lost.push(i);
+                    causes.push(format!("{name} has moved or changed since this was placed; reattach it"));
+                }
+            }
+        }
+    }
+    if lost.is_empty() {
+        crate::update::re_resolve(a, index, ctx, symbols, part);
+    } else {
+        causes.dedup();
+        a.state = AnnotationState::Dangling { lost, cause: causes.join("; ") };
+    }
+}
+
 /// The drawing brought to `model`: every view's line work, whatever its kind, the BOM
 /// rows, each balloon moved onto its occurrence (dangling when the occurrence is gone or
 /// shows no edge in the view, its number from the BOM row its occurrence is now counted
 /// under), and a balloon on the first ballooned view for every new row. Pins the new
-/// revision. A view excluded from update keeps its line work and its balloons.
+/// revision. A dimension, and any other note on edges or faces, moves with its parts and
+/// is read again; one whose edge or face is gone is kept and marked. A view excluded from
+/// update keeps its line work, its balloons and its notes.
 pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> Result<Drawing, DrawingError> {
     let mut out = drawing.clone();
     if let Some(r) = &model.reference {
@@ -560,8 +642,20 @@ pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> 
         }
         with_part(model, exploded, |part, index| {
             let mut memo = Contexts::new();
-            for id in ids {
+            for &id in &ids {
                 project::compute_in(drawing, part, index, id, &mut memo)?;
+            }
+            let now = model.places(exploded);
+            for sheet in &mut out.sheets {
+                let symbols = &crate::library::template(sheet.template.as_str()).style_file().symbols;
+                for a in sheet.annotations.iter_mut().filter(|a| ids.contains(&a.view)) {
+                    if matches!(a.body, AnnotationKind::Balloon { .. }) || a.anchors.is_empty() {
+                        continue;
+                    }
+                    if let Some((view, ctx)) = drawing.view(a.view).zip(memo.get(&a.view)) {
+                        follow(a, &view.placed, &now, model, part, index, ctx, symbols);
+                    }
+                }
             }
             contexts.extend(memo);
             Ok(())
@@ -622,6 +716,7 @@ pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> 
             let parent = out.view(id).and_then(|v| v.geometry_parent()).and_then(|p| contexts.get(&p));
             if let Some(view) = out.view_mut(id) {
                 view.geometry = ctx.projected.geometry.clone();
+                view.placed = model.places(view.exploded);
                 if let Some(parent) = parent {
                     project::reproject_parent_marks(&mut view.kind, parent);
                 }

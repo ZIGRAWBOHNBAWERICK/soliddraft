@@ -146,11 +146,12 @@ fn run_one(state: &mut AppState, tool: &str, input: &Value) -> Result<Value, Str
         "assembly_component_configuration" => {
             let id = id_in(input, "component", "component is the component's id")?;
             let component = soliddraft_assembly::ComponentId(id);
-            edit(doc.set_configuration(component, input["configuration"].as_str()))?;
+            let notes = doc.set_configuration(component, input["configuration"].as_str()).map_err(|e| e.to_string())?;
             doc.finish_loading();
             let choices = doc.configurations_for(component).map_err(|e| e.to_string())?;
             let shown = doc.configuration_of(component).map_err(|e| e.to_string())?;
-            extra = json!({ "component": { "id": id, "configuration": shown, "configurations": choices } });
+            extra =
+                json!({ "component": { "id": id, "configuration": shown, "configurations": choices }, "notes": notes });
         }
         _ => unreachable!("listed in run"),
     }

@@ -329,9 +329,7 @@ fn every_assembly_tool_uses_the_selected_configurations() {
     for number in ["BLK-10", "BLK-30", "PIN", "PLT"] {
         assert!(text.contains(&format!("PRODUCT('{number}'")), "STEP has no product {number}");
     }
-    let uses: Vec<&str> = text.lines().filter(|l| l.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE(")).collect();
-    eprintln!("{uses:#?}");
-    assert_eq!(uses.len(), 4, "the suppressed pin is left out");
+    assert_eq!(text.matches("NEXT_ASSEMBLY_USAGE_OCCURRENCE(").count(), 4, "the suppressed pin is left out");
     s.call("assembly_export_urdf", json!({ "path": s.path("robot/rig.urdf") }));
     assert_eq!(urdf_heights(&s.dir.join("robot")), [2.0, 5.0, 10.0, 30.0]);
 

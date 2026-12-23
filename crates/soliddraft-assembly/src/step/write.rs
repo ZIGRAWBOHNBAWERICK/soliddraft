@@ -154,7 +154,8 @@ struct Reader {
 /// The occurrences directly under `row` that the assembly shows.
 fn placed(doc: &AssemblyDocument, row: OccurrenceIndex) -> Vec<OccurrenceIndex> {
     let table = doc.table();
-    table.children(row).filter(|&c| !table.flags(c).has(Flags::REMOVED | Flags::SUPPRESSED)).collect()
+    let left_out = |f: Flags| f.has(Flags::REMOVED) || f.has(Flags::SUPPRESSED);
+    table.children(row).filter(|&c| !left_out(table.flags(c))).collect()
 }
 
 fn key(doc: &AssemblyDocument, def: DefinitionIndex) -> PartKey {

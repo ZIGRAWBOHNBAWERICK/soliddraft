@@ -7,16 +7,19 @@ use std::sync::Arc;
 
 use glam::{DQuat, DVec3};
 use soliddraft_assembly::{
-    Alignment, AssemblyDocument, BomView, ComponentId, DiskFiles, EndpointSelector, FaceSelector, GeneratorChoice,
-    KernelSource, MirrorChoice, MirrorPlane, OccurrenceIndex, OccurrencePath, OpenOptions, PatternRule, Placement,
+    Alignment, AssemblyDocument, BomView, ComponentId, Direction, DiskFiles, EndpointSelector, FaceSelector,
+    GeneratorChoice, KernelSource, MirrorChoice, MirrorPlane, OccurrenceIndex, OccurrencePath, OpenOptions,
+    PatternRule, Placement, Publish,
 };
-use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
+use soliddraft_document::resolve::OpenDocument;
+use soliddraft_document::{CacheOnlyStore, DocRef, RevisionStore, identify_file};
 use soliddraft_kernel_api::{HoleDepth, HoleTip, Kernel};
 use soliddraft_kernel_catallax::CatallaxKernel;
+use soliddraft_materials::Appearance;
 use soliddraft_model::sketch::{EntityKind, P2, Sketch, solve::solve};
 use soliddraft_model::{
-    Command, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureKind, HoleFeature, PatternFeature,
-    PatternSpec, ProfileSource, SketchFeature, SketchPlane,
+    Command, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureId, FeatureKind, HoleFeature,
+    PatternFeature, PatternSpec, ProfileSource, SketchFeature, SketchPlane,
 };
 
 fn kernel() -> Arc<dyn Kernel> {
@@ -394,6 +397,505 @@ fn pins(doc: &mut AssemblyDocument, pin: ComponentId) -> Vec<(f64, f64)> {
         .collect();
     out.sort_by(|a, b| a.partial_cmp(b).unwrap());
     out
+}
+
+/// A 60 x 50 x 5 plate, corner at the origin, with 4 mm through holes at `at`. The hole
+/// feature's id.
+fn plate_with_holes(path: &Path, at: &[(f64, f64)]) -> FeatureId {
+    let mut sketch = Sketch::new();
+    sketch.rectangle(P2::new(30.0, 25.0), 60.0, 50.0).unwrap();
+    extruded(path, sketch, 5.0);
+    let mut part = Document::open(path, kernel()).unwrap();
+    let id = drill(&mut part, at);
+    part.save(path).unwrap();
+    id
+}
+
+fn drill(part: &mut Document, at: &[(f64, f64)]) -> FeatureId {
+    let topology = part.kernel().topology(part.body().unwrap()).unwrap();
+    let top = topology.faces.iter().find(|f| f.normal.is_some_and(|n| n.z > 0.9)).unwrap().id;
+    let hole = HoleFeature {
+        face: part.face_ref(top).unwrap(),
+        points: at.iter().map(|(x, y)| P2::new(*x, *y)).collect(),
+        diameter: 4.0,
+        depth: HoleDepth::Through,
+        tip: HoleTip::Flat,
+        head: None,
+        thread: None,
+        sketch: None,
+        wizard: None,
+        stages: Vec::new(),
+    };
+    add(part, FeatureKind::Hole(hole))
+}
+
+/// Puts the holes of `feature` of the part at `path` at `at`.
+fn move_holes(path: &Path, feature: FeatureId, at: &[(f64, f64)]) {
+    let mut part = Document::open(path, kernel()).unwrap();
+    let FeatureKind::Hole(mut hole) = part.feature(feature).unwrap().kind.clone() else { panic!() };
+    hole.points = at.iter().map(|(x, y)| P2::new(*x, *y)).collect();
+    part.execute(Command::EditFeature { id: feature, kind: FeatureKind::Hole(hole) }).unwrap();
+    part.save(path).unwrap();
+}
+
+/// Makes the extrusion of the part at `path` `h` high.
+fn grow(path: &Path, h: f64) {
+    let mut part = Document::open(path, kernel()).unwrap();
+    let extrude = part.features()[1].id;
+    let FeatureKind::Extrude(mut kind) = part.feature(extrude).unwrap().kind.clone() else { panic!() };
+    kind.end = EndCondition::Blind { depth: h };
+    part.execute(Command::EditFeature { id: extrude, kind: FeatureKind::Extrude(kind) }).unwrap();
+    part.save(path).unwrap();
+}
+
+/// The corners of the part at `path`, in the world and in order.
+fn corners(doc: &mut AssemblyDocument, path: &str) -> Vec<[i64; 3]> {
+    doc.finish_loading();
+    let row = doc.table().find(&path.parse().unwrap()).unwrap();
+    let world = doc.table().world(row);
+    let mesh = doc.store().get(doc.table().definition(row)).mesh.clone().unwrap();
+    let at = mesh.positions.iter().map(|p| world.apply(glam::Vec3::from_array(*p).as_dvec3()));
+    let mut out: Vec<_> = at.map(|p| p.to_array().map(|v| (v * 100.0).round() as i64)).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn painted(name: &str, rgb: &str) -> Option<Appearance> {
+    Some(Appearance::new(name, name, rgb.parse().unwrap()))
+}
+
+/// The colour the assembly gives the occurrence at `path`, as it shows.
+fn shown_colour(doc: &AssemblyDocument, path: &str) -> Option<String> {
+    let row = doc.table().find(&path.parse().unwrap()).unwrap();
+    doc.table().colour(row).map(|a| a.name.clone())
+}
+
+fn mirror_across(
+    doc: &mut AssemblyDocument,
+    plane: &str,
+    component: ComponentId,
+    choice: MirrorChoice,
+) -> soliddraft_assembly::Mirrored {
+    let plane = MirrorPlane::datum(plane).unwrap();
+    doc.mirror(&plane, &[(component, choice)], &BTreeMap::new(), &mut DiskFiles).unwrap()
+}
+
+const OPPOSITE: MirrorChoice = MirrorChoice::Opposite { file: None };
+
+/// Review 1 and 8: a peg stands on a base, held by its foot and its axis, with a copy
+/// beside it. A square block has no axis, so that mate is listed and stops nothing, and
+/// the copy goes up with the seed when the base gets thicker.
+#[test]
+fn a_mate_that_lost_its_axis_blocks_nothing_and_copies_follow_a_solve() {
+    let dir = folder("lost-axis");
+    let (base, peg, tile) = (dir.join("base.dwprt"), dir.join("peg.dwprt"), dir.join("tile.dwprt"));
+    cylinder(&base, 40.0, 10.0);
+    cylinder(&peg, 8.0, 12.0);
+    block(&tile, 8.0, 8.0, 12.0);
+    let root = dir.join("rig.dwasm");
+    let mut doc = assembly(&root);
+    let b = doc.insert(reference(&root, &base), Placement::IDENTITY).unwrap();
+    let p = doc.insert(reference(&root, &peg), at(3.0, 4.0, 30.0)).unwrap();
+    doc.finish_loading();
+    doc.mate_origin("ground", b, true, false).unwrap();
+    let side = |c| face(c, GeneratorChoice::Side, None);
+    let (top, foot) = (face(b, GeneratorChoice::EndCap, None), face(p, GeneratorChoice::StartCap, None));
+    doc.mate_coincident("seat", &top, &foot, Alignment::Opposed, false).unwrap();
+    doc.mate_concentric("axis", &side(b), &side(p), Alignment::Aligned, false, false).unwrap();
+    let line = |count| PatternRule::Linear { direction: [1.0, 0.0, 0.0], spacing: 15.0, count, second: None };
+    let id = doc.put_pattern(None, vec![p], line(2), Vec::new()).unwrap();
+    let copy = format!("{p}:{id}.1");
+    assert_eq!(boxes(&mut doc)[&copy], [[11.0, -4.0, 10.0], [19.0, 4.0, 22.0]]);
+
+    grow(&base, 20.0);
+    assert_eq!(doc.rebuild().refusal, None);
+    let now = boxes(&mut doc);
+    assert_eq!(now[&p.to_string()], [[-4.0, -4.0, 20.0], [4.0, 4.0, 32.0]]);
+    assert_eq!(now[&copy], [[11.0, -4.0, 20.0], [19.0, 4.0, 32.0]], "the copy follows the solved seed");
+
+    let done = doc.replace(p, reference(&root, &tile), false).unwrap();
+    assert_eq!(done.unresolved, ["axis"]);
+    doc.put_pattern(Some(id), vec![p], line(3), Vec::new()).unwrap();
+    grow(&base, 25.0);
+    assert_eq!(doc.rebuild().refusal, None, "an unresolved mate does not stop Update");
+    assert_eq!(boxes(&mut doc)[&format!("{p}:{id}.2")], [[26.0, -4.0, 25.0], [34.0, 4.0, 37.0]]);
+    assert_eq!(doc.assembly().unresolved_mates.len(), 1, "and stays listed");
+}
+
+/// Review 2: the holes at (10, 10), (40, 10) and (10, 30) followed by a pin in the last and
+/// one in the second. A place is known by where it is, not by its place in the list.
+#[test]
+fn a_followed_member_is_its_place_not_its_index() {
+    let dir = folder("places");
+    let (plate, pin) = (dir.join("plate.dwprt"), dir.join("pin.dwprt"));
+    cylinder(&pin, 4.0, 12.0);
+    let holes = plate_with_holes(&plate, &[(10.0, 10.0), (40.0, 10.0), (10.0, 30.0)]);
+    let root = dir.join("rig.dwasm");
+    let mut doc = assembly(&root);
+    let p = doc.insert(reference(&root, &plate), Placement::IDENTITY).unwrap();
+    let last = doc.insert(reference(&root, &pin), at(10.0, 30.0, 0.0)).unwrap();
+    let second = doc.insert(reference(&root, &pin), at(40.0, 10.0, 0.0)).unwrap();
+    let mut follow = |seed, skipped| {
+        let rule = doc.follow_rule(p, "Hole1", &[seed], None).unwrap();
+        doc.put_pattern(None, vec![seed], rule, skipped).unwrap()
+    };
+    let (a, _) = (follow(last, Vec::new()), follow(second, vec![2]));
+    // The copy in the hole at (40, 10) is red, and stays so.
+    doc.set_colour(&[format!("{last}:{a}.2").parse().unwrap()], painted("red", "#ff0000")).unwrap();
+    assert_eq!(pins(&mut doc, last), [(10.0, 10.0), (10.0, 30.0), (40.0, 10.0)]);
+    assert_eq!(pins(&mut doc, second), [(10.0, 10.0), (40.0, 10.0)], "without the one at (10, 30)");
+
+    move_holes(&plate, holes, &[(40.0, 10.0), (10.0, 30.0)]);
+    let report = doc.rebuild();
+    assert_eq!((report.refusal, report.notes), (None, Vec::<String>::new()));
+    assert_eq!(pins(&mut doc, last), [(10.0, 30.0), (40.0, 10.0)]);
+    assert_eq!(shown_colour(&doc, &format!("{last}:{a}.2")).as_deref(), Some("red"));
+    assert_eq!(pins(&mut doc, second), [(40.0, 10.0)], "the place left out stays left out");
+
+    // The first pin's own hole goes: its copy stays, and Update says so.
+    move_holes(&plate, holes, &[(40.0, 10.0)]);
+    let report = doc.rebuild();
+    assert_eq!(report.refusal, None);
+    assert!(report.notes.iter().any(|n| n.contains("the original of pattern")), "{:?}", report.notes);
+    assert!(report.notes.iter().any(|n| n.contains("left out")), "{:?}", report.notes);
+    assert_eq!(pins(&mut doc, last), [(10.0, 30.0), (40.0, 10.0)]);
+}
+
+/// Review 9: a 3 x 2 grid at 20 mm without its member at (20, 20), given a fourth column;
+/// and a part's own pattern that skips an instance the assembly's pattern follows.
+#[test]
+fn members_left_out_keep_their_places_when_the_count_changes() {
+    let dir = folder("left-out");
+    let (plate, pin) = (dir.join("plate.dwprt"), dir.join("pin.dwprt"));
+    cylinder(&pin, 4.0, 12.0);
+    let holes = plate_with_holes(&plate, &[(10.0, 10.0)]);
+    let mut part = Document::open(&plate, kernel()).unwrap();
+    let layout =
+        PatternSpec::Linear { direction: soliddraft_kernel_api::Vec3::X, spacing: 10.0, count: 4, second: None };
+    let row = add(&mut part, FeatureKind::Pattern(PatternFeature { layout, source: Some(holes), skipped: Vec::new() }));
+    part.save(&plate).unwrap();
+    let root = dir.join("rig.dwasm");
+    let mut doc = assembly(&root);
+    let s = doc.insert(reference(&root, &pin), Placement::IDENTITY).unwrap();
+    let grid = |count| PatternRule::Linear {
+        direction: [1.0, 0.0, 0.0],
+        spacing: 20.0,
+        count,
+        second: Some(Direction { direction: [0.0, 1.0, 0.0], spacing: 20.0, count: 2 }),
+    };
+    let id = doc.put_pattern(None, vec![s], grid(3), vec![4]).unwrap();
+    doc.set_colour(&[format!("{s}:{id}.3").parse().unwrap()], painted("red", "#ff0000")).unwrap();
+    let left_out = doc.assembly().pattern(id).unwrap().left_out_under(&grid(4));
+    doc.put_pattern(Some(id), vec![s], grid(4), left_out).unwrap();
+    let mut wanted: Vec<_> = (0..4).flat_map(|x| [0.0, 20.0].map(|y| (20.0 * f64::from(x), y))).collect();
+    wanted.retain(|at| *at != (20.0, 20.0));
+    assert_eq!(pins(&mut doc, s), wanted);
+    // The red one was at (0, 20), which is number 4 of a grid four wide.
+    assert_eq!(shown_colour(&doc, &format!("{s}:{id}.4")).as_deref(), Some("red"));
+    doc.delete_pattern(id).unwrap();
+
+    let p = doc.insert(reference(&root, &plate), at(-10.0, -10.0, 0.0)).unwrap();
+    let rule = doc.follow_rule(p, "LPattern1", &[s], None).unwrap();
+    doc.put_pattern(None, vec![s], rule, vec![3]).unwrap();
+    assert_eq!(pins(&mut doc, s), [(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)]);
+    let mut part = Document::open(&plate, kernel()).unwrap();
+    let kind = FeatureKind::Pattern(PatternFeature { layout, source: Some(holes), skipped: vec![[1, 0]] });
+    part.execute(Command::EditFeature { id: row, kind }).unwrap();
+    part.save(&plate).unwrap();
+    assert_eq!(doc.rebuild().refusal, None);
+    assert_eq!(pins(&mut doc, s), [(0.0, 0.0), (20.0, 0.0)], "the fourth stays left out");
+}
+
+/// Review 12 and 17: a followed plate shown in a configuration without its holes, then
+/// replaced by one whose feature of the same number is another, and by one with no holes.
+#[test]
+fn a_followed_part_is_read_again_when_its_configuration_or_file_changes() {
+    let dir = folder("followed-part");
+    let (plate, other, pin) = (dir.join("plate.dwprt"), dir.join("other.dwprt"), dir.join("pin.dwprt"));
+    let bare = dir.join("bare.dwprt");
+    cylinder(&pin, 4.0, 12.0);
+    block(&bare, 60.0, 50.0, 5.0);
+    let holes = plate_with_holes(&plate, &[(10.0, 10.0), (40.0, 10.0)]);
+    // The plate's holes repeat 20 mm along Y in Default and 30 mm in Wide.
+    let mut part = Document::open(&plate, kernel()).unwrap();
+    let layout =
+        PatternSpec::Linear { direction: soliddraft_kernel_api::Vec3::Y, spacing: 20.0, count: 2, second: None };
+    add(&mut part, FeatureKind::Pattern(PatternFeature { layout, source: Some(holes), skipped: Vec::new() }));
+    let table = part.values_table();
+    let names: Vec<String> = table.groups.iter().flat_map(|g| &g.rows).map(|r| r.name.clone()).collect();
+    let spacing = names.iter().find(|n| n.contains("LPattern1") && n.to_lowercase().contains("spacing"));
+    let spacing = spacing.unwrap_or_else(|| panic!("no spacing in {names:?}")).clone();
+    part.execute(Command::AddConfiguration { name: "Wide".into() }).unwrap();
+    let wide = Command::SetValueCell { configuration: "Wide".into(), name: spacing, expression: Some("30".into()) };
+    part.execute(wide).unwrap();
+    part.save(&plate).unwrap();
+    // In the other plate the first hole feature, with the same number, is a drain.
+    let first = plate_with_holes(&other, &[(5.0, 45.0), (55.0, 45.0)]);
+    assert_eq!(first, holes);
+    let mut part = Document::open(&other, kernel()).unwrap();
+    part.execute(Command::RenameFeature { id: first, name: "Drain".into() }).unwrap();
+    let second = drill(&mut part, &[(10.0, 10.0), (50.0, 10.0)]);
+    part.execute(Command::RenameFeature { id: second, name: "Hole1".into() }).unwrap();
+    part.save(&other).unwrap();
+
+    let root = dir.join("rig.dwasm");
+    let mut doc = assembly(&root);
+    let p = doc.insert(reference(&root, &plate), Placement::IDENTITY).unwrap();
+    let s = doc.insert(reference(&root, &pin), at(10.0, 10.0, 0.0)).unwrap();
+    let rule = doc.follow_rule(p, "LPattern1", &[s], None).unwrap();
+    let up = doc.put_pattern(None, vec![s], rule, Vec::new()).unwrap();
+    assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (10.0, 30.0)]);
+    assert_eq!(doc.set_configuration(p, Some("Wide")).unwrap(), Vec::<String>::new());
+    assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (10.0, 40.0)]);
+    assert!(doc.undo(), "one step");
+    assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (10.0, 30.0)]);
+    doc.delete_pattern(up).unwrap();
+
+    let rule = doc.follow_rule(p, "Hole1", &[s], None).unwrap();
+    doc.put_pattern(None, vec![s], rule, Vec::new()).unwrap();
+    assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (40.0, 10.0)]);
+    let done = doc.replace(p, reference(&root, &other), false).unwrap();
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
+    assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (50.0, 10.0)], "Hole1, not the drain");
+    let done = doc.replace(p, reference(&root, &bare), false).unwrap();
+    assert!(done.notes[0].contains("no longer finds Hole1"), "{:?}", done.notes);
+    assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (50.0, 10.0)], "the copies stay");
+}
+
+/// Review 10: Undo of deleting a followed plate brings its exploded step back too.
+#[test]
+fn undo_of_deleting_a_followed_part_restores_everything() {
+    let dir = folder("undo-delete");
+    let (plate, pin) = (dir.join("plate.dwprt"), dir.join("pin.dwprt"));
+    cylinder(&pin, 4.0, 12.0);
+    plate_with_holes(&plate, &[(10.0, 10.0), (40.0, 10.0)]);
+    let root = dir.join("rig.dwasm");
+    let mut doc = assembly(&root);
+    let p = doc.insert(reference(&root, &plate), Placement::IDENTITY).unwrap();
+    let s = doc.insert(reference(&root, &pin), at(10.0, 10.0, 0.0)).unwrap();
+    let rule = doc.follow_rule(p, "Hole1", &[s], None).unwrap();
+    doc.put_pattern(None, vec![s], rule, Vec::new()).unwrap();
+    doc.add_configuration("Open").unwrap();
+    doc.add_explode_step(vec![path(p)], DVec3::Z, 50.0).unwrap();
+    let before = doc.assembly().clone();
+    doc.delete(&[p]).unwrap();
+    assert!(doc.assembly().explode.is_empty() && doc.assembly().patterns.is_empty());
+    assert!(doc.undo());
+    assert_eq!(*doc.assembly(), before);
+    assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (40.0, 10.0)]);
+}
+
+/// Two 10 mm cubes 20 apart as a sub-assembly file; the cubes' components.
+fn pair_of_cubes(dir: &Path) -> (PathBuf, ComponentId, ComponentId) {
+    let (cube, file) = (dir.join("cube.dwprt"), dir.join("pair.dwasm"));
+    block(&cube, 10.0, 10.0, 10.0);
+    let mut pair = assembly(&file);
+    let first = pair.insert(reference(&file, &cube), Placement::IDENTITY).unwrap();
+    let second = pair.insert(reference(&file, &cube), at(20.0, 0.0, 0.0)).unwrap();
+    pair.finish_loading();
+    pair.save(None).unwrap();
+    (file, first, second)
+}
+
+/// Review 5 and 6: two flexible instances with the second cube raised by 5 and by 12 get an
+/// opposite hand each, and each keeps its pose when the source file changes.
+#[test]
+fn each_pose_has_its_own_opposite_hand_and_keeps_it_on_update() {
+    let dir = folder("poses");
+    let (pair, first, second) = pair_of_cubes(&dir);
+    let root = dir.join("rig.dwasm");
+    let mut doc = assembly(&root);
+    let mut raised = |y, z| {
+        let s = doc.insert(reference(&root, &pair), at(100.0, y, 0.0)).unwrap();
+        doc.finish_loading();
+        doc.set_flexible(&path(s), true).unwrap();
+        doc.move_to(&[(format!("{s}/{second}").parse().unwrap(), at(20.0, 0.0, z))]).unwrap();
+        s
+    };
+    let (low, high) = (raised(0.0, 5.0), raised(100.0, 12.0));
+    let right = MirrorPlane::datum("right").unwrap();
+    let none = BTreeMap::new();
+    let both = [(low, OPPOSITE), (high, OPPOSITE)];
+    let planned = doc.mirror_plan(&right, &both, &none).unwrap();
+    assert_ne!(planned[0].choice, planned[1].choice, "two files");
+    let made = doc.mirror(&right, &both, &none, &mut DiskFiles).unwrap();
+    let cubes: Vec<PathBuf> = ["cube (mirrored).dwprt", "pair (mirrored).dwasm", "pair (mirrored 2).dwasm"]
+        .into_iter()
+        .map(|name| dir.join(name))
+        .collect();
+    assert_eq!(made.files, cubes, "the cube's opposite hand serves both");
+    let z = |doc: &mut AssemblyDocument, c: ComponentId| {
+        let b = boxes(doc)[&format!("{c}/{second}")];
+        (b[0][2], b[1][2])
+    };
+    let (a, b) = (made.components[0], made.components[1]);
+    assert_eq!((z(&mut doc, a), z(&mut doc, b)), ((5.0, 15.0), (12.0, 22.0)));
+    // Mirrored later on its own, the second finds its own file.
+    let again = mirror_across(&mut doc, "front", high, OPPOSITE);
+    assert!(again.files.is_empty());
+    assert_eq!(z(&mut doc, again.components[0]), (12.0, 22.0));
+
+    // The first cube moves 1 mm in the source file: the opposite hands take that and keep
+    // their pose, as the instances they were made from do.
+    doc.save(None).unwrap();
+    let mut source = AssemblyDocument::open(&pair, options()).unwrap();
+    source.move_to(&[(path(first), at(0.0, 1.0, 0.0))]).unwrap();
+    source.save(None).unwrap();
+    let report = doc.rebuild();
+    assert_eq!((report.refusal, report.notes), (None, Vec::<String>::new()));
+    assert_eq!((z(&mut doc, a), z(&mut doc, b)), ((5.0, 15.0), (12.0, 22.0)));
+    assert_eq!(z(&mut doc, high), (12.0, 22.0));
+    assert_eq!(boxes(&mut doc)[&format!("{a}/{first}")][0][1], -4.0);
+}
+
+/// Review 6: two copies of one L, a quarter turn apart and both kept as the same part. An
+/// edit to the second alone leaves the first as it was mirrored.
+#[test]
+fn a_same_part_choice_belongs_to_its_copy() {
+    let dir = folder("choices");
+    let (part, sub) = (dir.join("ell.dwprt"), dir.join("pair.dwasm"));
+    ell(&part, 5.0);
+    let mut pair = assembly(&sub);
+    let turned = |x| Placement::new(DQuat::from_rotation_z(std::f64::consts::FRAC_PI_2), DVec3::new(x, 0.0, 0.0));
+    let first = pair.insert(reference(&sub, &part), Placement::IDENTITY).unwrap();
+    let second = pair.insert(reference(&sub, &part), turned(80.0)).unwrap();
+    pair.finish_loading();
+    pair.save(None).unwrap();
+    let root = dir.join("rig.dwasm");
+    let mut doc = assembly(&root);
+    let s = doc.insert(reference(&root, &sub), at(50.0, 0.0, 0.0)).unwrap();
+    doc.finish_loading();
+    let same = |c| (format!("{s}/{c}").parse().unwrap(), MirrorChoice::Same { flip: None });
+    let inner = BTreeMap::from([same(first), same(second)]);
+    let right = MirrorPlane::datum("right").unwrap();
+    let made = doc.mirror(&right, &[(s, OPPOSITE)], &inner, &mut DiskFiles).unwrap();
+    let m = made.components[0];
+    let before = [first, second].map(|c| corners(&mut doc, &format!("{m}/{c}")));
+    pair.move_to(&[(path(second), turned(90.0))]).unwrap();
+    pair.save(None).unwrap();
+    let report = doc.rebuild();
+    assert_eq!((report.refusal, report.notes), (None, Vec::<String>::new()));
+    assert_eq!(corners(&mut doc, &format!("{m}/{first}")), before[0]);
+    let moved: Vec<_> = before[1].iter().map(|[x, y, z]| [x - 1000, *y, *z]).collect();
+    assert_eq!(corners(&mut doc, &format!("{m}/{second}")), moved);
+}
+
+/// Review 7 and 13: the source renamed is still followed, one that is gone is named, and an
+/// opposite hand the user has edited is not used for another mirror.
+#[test]
+fn an_opposite_hand_finds_a_renamed_source_and_an_edited_one_is_left_alone() {
+    let dir = folder("renamed");
+    let (part, renamed) = (dir.join("ell.dwprt"), dir.join("bracket.dwprt"));
+    ell(&part, 5.0);
+    let root = dir.join("rig.dwasm");
+    let mut doc = assembly(&root);
+    let a = doc.insert(reference(&root, &part), at(50.0, 0.0, 0.0)).unwrap();
+    let o = mirror_across(&mut doc, "right", a, OPPOSITE).components[0].to_string();
+    std::fs::rename(&part, &renamed).unwrap();
+    grow(&renamed, 8.0);
+    let report = doc.rebuild();
+    assert_eq!((report.refusal, report.notes), (None, Vec::<String>::new()));
+    assert_eq!(boxes(&mut doc)[&o], [[-80.0, 0.0, 0.0], [-50.0, 20.0, 8.0]]);
+
+    grow(&dir.join("ell (mirrored).dwprt"), 25.0);
+    let again = mirror_across(&mut doc, "front", a, OPPOSITE);
+    // The source is "bracket" now, so its new opposite hand takes that name.
+    assert_eq!(again.files, [dir.join("bracket (mirrored).dwprt")]);
+    grow(&dir.join("bracket (mirrored).dwprt"), 25.0);
+    let again = mirror_across(&mut doc, "front", a, OPPOSITE);
+    assert_eq!(again.files, [dir.join("bracket (mirrored 2).dwprt")]);
+    assert_eq!(again.notes, ["bracket (mirrored) has edits of its own, so a new opposite hand is made beside it"]);
+    assert_eq!(boxes(&mut doc)[&again.components[0].to_string()], [[50.0, -20.0, 0.0], [80.0, 0.0, 8.0]]);
+
+    doc.delete(&[a]).unwrap();
+    std::fs::remove_file(&renamed).unwrap();
+    let report = doc.rebuild();
+    assert_eq!(report.refusal, None);
+    assert!(report.notes.iter().any(|n| n.contains("bracket.dwprt cannot be found")), "{:?}", report.notes);
+}
+
+/// Review 15: an opposite hand keeps the colour the assembly gives the component, those it
+/// gives parts inside, and those the sub-assembly gives its own.
+#[test]
+fn an_opposite_hand_keeps_the_colours() {
+    let dir = folder("colours");
+    let (pair, first, second) = pair_of_cubes(&dir);
+    let mut source = AssemblyDocument::open(&pair, options()).unwrap();
+    source.set_colour(&[path(first)], painted("red", "#ff0000")).unwrap();
+    source.save(None).unwrap();
+    let root = dir.join("rig.dwasm");
+    let mut doc = assembly(&root);
+    let s = doc.insert(reference(&root, &pair), at(100.0, 0.0, 0.0)).unwrap();
+    let c = doc.insert(reference(&root, &dir.join("cube.dwprt")), at(50.0, 0.0, 0.0)).unwrap();
+    doc.finish_loading();
+    doc.set_colour(&[format!("{s}/{second}").parse().unwrap()], painted("blue", "#0000ff")).unwrap();
+    doc.set_colour(&[path(c)], painted("green", "#00ff00")).unwrap();
+    let m = mirror_across(&mut doc, "right", s, OPPOSITE).components[0];
+    let n = mirror_across(&mut doc, "right", c, OPPOSITE).components[0];
+    doc.finish_loading();
+    assert_eq!(shown_colour(&doc, &format!("{m}/{first}")).as_deref(), Some("red"));
+    assert_eq!(shown_colour(&doc, &format!("{m}/{second}")).as_deref(), Some("blue"));
+    assert_eq!(shown_colour(&doc, &n.to_string()).as_deref(), Some("green"));
+}
+
+/// A page's files: named, with their bytes in the session's store and nothing on a disk.
+#[derive(Default)]
+struct Page(Vec<(PathBuf, Vec<u8>)>);
+
+impl Publish for Page {
+    fn publish(&mut self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        self.0.push((path.to_path_buf(), bytes.to_vec()));
+        Ok(())
+    }
+
+    fn withdraw(&mut self, path: &Path, _bytes: &[u8]) {
+        self.0.retain(|(p, _)| p != path);
+    }
+}
+
+/// Review 11: with no folder, as in the browser, a second mirror finds the opposite hand
+/// the page holds, and Update makes it again and hands the new file back.
+#[test]
+fn opposite_hands_follow_among_files_held_for_the_session() {
+    let dir = folder("held");
+    let part = dir.join("held-ell.dwprt");
+    ell(&part, 5.0);
+    let store = Arc::new(CacheOnlyStore::new());
+    let mut held: Vec<OpenDocument> = Vec::new();
+    let hold = |held: &mut Vec<OpenDocument>, name: &Path, bytes: &[u8]| {
+        let i = soliddraft_document::identify(std::io::Cursor::new(bytes)).unwrap();
+        store.record(i.id, &i.revision, bytes);
+        held.retain(|d| d.id != i.id);
+        held.push(OpenDocument { id: i.id, kind: i.kind, path: Some(name.to_path_buf()), revision: i.revision });
+    };
+    let name = Path::new("held-ell.dwprt");
+    let bytes = std::fs::read(&part).unwrap();
+    hold(&mut held, name, &bytes);
+    let mut doc = AssemblyDocument::new_with("Rig", OpenOptions { revisions: Some(store.clone()), ..options() });
+    doc.refresh_references(held.clone());
+    let from = doc.reference_to(name, &bytes).unwrap();
+    let a = doc.insert(from, at(50.0, 0.0, 0.0)).unwrap();
+    doc.finish_loading();
+    let mut page = Page::default();
+    let plane = MirrorPlane::datum("right").unwrap();
+    let o = doc.mirror(&plane, &[(a, OPPOSITE)], &BTreeMap::new(), &mut page).unwrap().components[0];
+    let [(file, made)] = &page.0[..] else { panic!("one new file") };
+    assert_eq!(file.file_name().unwrap(), "held-ell (mirrored).dwprt");
+    hold(&mut held, Path::new("held-ell (mirrored).dwprt"), made);
+    doc.refresh_references(held.clone());
+    let plane = MirrorPlane::datum("front").unwrap();
+    let again = doc.mirror(&plane, &[(a, OPPOSITE)], &BTreeMap::new(), &mut Page::default()).unwrap();
+    assert!(again.files.is_empty(), "{:?}", again.files);
+    assert_eq!(bill(&mut doc), [("held-ell".into(), 1), ("held-ell (mirrored)".into(), 2)]);
+
+    grow(&part, 8.0);
+    hold(&mut held, name, &std::fs::read(&part).unwrap());
+    doc.refresh_references(held.clone());
+    let report = doc.rebuild();
+    assert_eq!((report.refusal, report.notes), (None, Vec::<String>::new()));
+    assert_eq!(report.files.len(), 1, "the page keeps the file made again");
+    assert_eq!(boxes(&mut doc)[&o.to_string()], [[-80.0, 0.0, 0.0], [-50.0, 20.0, 8.0]]);
 }
 
 /// A plate with three holes at (10, 10), (40, 10) and (10, 30), and a linear pattern of

@@ -1327,7 +1327,7 @@ fn rebuild_assembly(state: &mut AppState) {
         }
         return;
     }
-    let said = crate::assembly_files::drawing::update(state).unwrap_or_else(|e| e);
+    let said = crate::assembly_files::drawing::start_update(state).unwrap_or_else(|e| e);
     if let Some(s) = state.drawing.session.as_mut() {
         s.say(said);
     }

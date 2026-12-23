@@ -178,14 +178,21 @@ pub(crate) fn drawing(
         .flat_map(|s| &s.annotations)
         .filter(|x| matches!(x.body, soliddraft_drawing::AnnotationKind::Balloon { .. }))
         .count();
+    let incomplete = model.views.incomplete();
     if a.json {
         let bom: Vec<_> = drawing.sheets.iter().flat_map(|s| &s.tables).flat_map(|t| t.bom.clone()).collect();
+        let views = drawing.sheets[0].views.len();
         println!(
             "{}",
-            json!({ "drawing": out, "bom": bom, "balloons": balloons, "views": drawing.sheets[0].views.len() })
+            json!({ "drawing": out, "bom": bom, "balloons": balloons, "views": views, "incomplete": incomplete })
         );
     } else {
-        println!("{verb} {} · {} BOM rows · {balloons} balloons", out.display(), model.bom.len());
+        println!(
+            "{verb} {} · {} BOM rows · {balloons} balloons{}",
+            out.display(),
+            model.bom.len(),
+            soliddraft_app::assembly_files::drawing::incomplete_note(&incomplete)
+        );
     }
     Ok(false)
 }

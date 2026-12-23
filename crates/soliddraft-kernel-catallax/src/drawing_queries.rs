@@ -657,7 +657,7 @@ fn catallax<T>(query: &str, run: impl FnOnce(&mut Decider) -> Result<Answer<T>, 
 
 /// The marks that make a whole answer approximate. A fitted curve's own marks are
 /// shown on that curve instead.
-fn view_marks(marks: &MarkLog) -> Vec<String> {
+pub(super) fn view_marks(marks: &MarkLog) -> Vec<String> {
     let codes: BTreeSet<&str> = marks
         .iter()
         .map(|mark| mark.code)
@@ -666,7 +666,7 @@ fn view_marks(marks: &MarkLog) -> Vec<String> {
     codes.into_iter().map(str::to_owned).collect()
 }
 
-fn curve3(curve: &DrawingCurve) -> Curve3 {
+pub(super) fn curve3(curve: &DrawingCurve) -> Curve3 {
     let v = |p: &[f64; 3]| Vec3::new(p[0], p[1], p[2]);
     match curve {
         DrawingCurve::Line { a, b } => Curve3::Line { a: v(a), b: v(b) },
@@ -705,23 +705,23 @@ fn vector(v: Vec3, what: &str) -> KernelResult<RVector3> {
 
 /// A view direction as an exact vector, scaled so its largest component is one: the
 /// isometric view's direction is then exactly (1, -1, 1).
-fn direction(v: Vec3) -> KernelResult<RVector3> {
+pub(super) fn direction(v: Vec3) -> KernelResult<RVector3> {
     let v = vector(v, "view direction")?;
     let largest = [&v.x, &v.y, &v.z].into_iter().map(Rational::abs).max().expect("three components");
     let unit = |c: &Rational| c.checked_div(&largest).expect("the largest component is not zero");
     Ok(RVector3::new(unit(&v.x), unit(&v.y), unit(&v.z)))
 }
 
-fn edge_id(solid: &Solid, edge: catallax_topology::EdgeId) -> KernelResult<EdgeId> {
+pub(super) fn edge_id(solid: &Solid, edge: catallax_topology::EdgeId) -> KernelResult<EdgeId> {
     solid.ids.edges.get(&edge).copied().ok_or_else(|| missing("edge"))
 }
 
-fn face_id(solid: &Solid, face: catallax_topology::FaceId) -> KernelResult<FaceId> {
+pub(super) fn face_id(solid: &Solid, face: catallax_topology::FaceId) -> KernelResult<FaceId> {
     solid.ids.faces.get(&face).copied().ok_or_else(|| missing("face"))
 }
 
 /// The face on both sides of a seam.
-fn seam_face(model: &Model, edge: catallax_topology::EdgeId) -> KernelResult<catallax_topology::FaceId> {
+pub(super) fn seam_face(model: &Model, edge: catallax_topology::EdgeId) -> KernelResult<catallax_topology::FaceId> {
     model.coedges_of_edge(edge).into_iter().find_map(|c| model.owner_of_coedge(c)).map(|(_, f)| f).ok_or_else(|| {
         KernelError::QueryFailed {
             query: "view_curves".into(),

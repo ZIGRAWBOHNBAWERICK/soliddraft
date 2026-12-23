@@ -8,7 +8,6 @@ struct Globals {
     view_proj: mat4x4<f32>,
     // The eye relative to the scene origin.
     eye: vec4<f32>,
-    edge_color: vec4<f32>,
     selection_color: vec4<f32>,
 };
 
@@ -162,33 +161,6 @@ fn fs_main(in: Out) -> @location(0) vec4<f32> {
     }
     let shade = 0.36 + diffuse * (1.0 - 0.5 * metallic);
     return vec4<f32>(base * shade + vec3<f32>(spec) + vec3<f32>(fresnel), 1.0);
-}
-
-struct EdgeOut {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) @interpolate(flat) flags: u32,
-};
-
-@vertex
-fn vs_edge(@location(0) p: vec3<f32>, i: InstanceIn) -> EdgeOut {
-    var out: EdgeOut;
-    out.flags = i.info.y;
-    if ((out.flags & HIDDEN) != 0u) {
-        out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-    } else {
-        out.clip = globals.view_proj * vec4<f32>(place(vec4<f32>(p, 1.0), i), 1.0);
-        // Lift the line just above its face in the reversed depth buffer.
-        out.clip.z = min(out.clip.w, out.clip.z + out.clip.w * 0.00001);
-    }
-    return out;
-}
-
-@fragment
-fn fs_edge(in: EdgeOut) -> @location(0) vec4<f32> {
-    let edge = mix(vec3<f32>(0.06), globals.edge_color.rgb, globals.edge_color.a);
-    let selected = mix(vec3<f32>(0.04, 0.21, 0.60), globals.selection_color.rgb, globals.selection_color.a);
-    let base = select(edge, selected, (in.flags & (SELECTED | HOVERED)) != 0u);
-    return vec4<f32>(base, 1.0);
 }
 
 // Id buffer: the occurrence's row plus one, and the face code (kind 1, face plus one).

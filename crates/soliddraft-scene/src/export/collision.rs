@@ -344,71 +344,60 @@ fn surface(mesh: &ExportMesh) -> Vec<DVec3> {
     points
 }
 
-/// The point nearest `p` on the simplex `corners`, and the corners of the face it is on.
-fn on_simplex(p: DVec3, corners: &[DVec3]) -> (DVec3, Vec<DVec3>) {
-    let mut best = (corners[0], vec![corners[0]]);
-    for set in 1..1u32 << corners.len() {
-        let face: Vec<DVec3> = (0..corners.len()).filter(|i| set >> i & 1 == 1).map(|i| corners[i]).collect();
-        // The foot of `p` on the face's plane or line, as weights of its edges.
-        let edge = |i: usize| face.get(i + 1).map_or(DVec3::ZERO, |q| *q - face[0]);
-        let edges = [edge(0), edge(1), edge(2)];
-        let used = face.len() - 1;
-        let gram =
-            DMat3::from_cols_array_2d(&std::array::from_fn(|i| {
-                std::array::from_fn(|j| {
-                    if i < used && j < used { edges[i].dot(edges[j]) } else { f64::from(u8::from(i == j)) }
-                })
-            }));
-        let size: f64 = edges[..used].iter().map(|e| e.length_squared()).product();
-        if gram.determinant() <= 1e-12 * size {
-            continue;
-        }
-        let weights = gram.inverse() * DVec3::from_array(edges.map(|e| e.dot(p - face[0])));
-        let w = weights.to_array();
-        if w[..used].iter().any(|&w| w < 0.0) || w[..used].iter().sum::<f64>() > 1.0 {
-            continue;
-        }
-        let foot = face[0] + DMat3::from_cols(edges[0], edges[1], edges[2]) * weights;
-        if foot.distance_squared(p) < best.0.distance_squared(p) {
-            best = (foot, face);
-        }
+/// The distance from `p` to the triangle `t` with the unit normal `normal`.
+fn to_triangle(p: DVec3, t: &[DVec3; 3], normal: DVec3) -> f64 {
+    if (0..3).all(|i| (t[(i + 1) % 3] - t[i]).cross(p - t[i]).dot(normal) >= 0.0) {
+        return (p - t[0]).dot(normal).abs();
     }
-    best
+    (0..3)
+        .map(|i| {
+            let (a, along) = (t[i], t[(i + 1) % 3] - t[i]);
+            let s = ((p - a).dot(along) / along.length_squared()).clamp(0.0, 1.0);
+            p.distance(a + along * s)
+        })
+        .fold(f64::MAX, f64::min)
 }
 
-/// The distance from `p` to the convex hull of `corners`, which is what a simulator makes of
-/// a convex mesh, by the GJK method; it stops as soon as it is within `enough`.
-fn to_hull(p: DVec3, corners: &[DVec3], enough: f64) -> f64 {
-    let mut simplex = vec![corners[0]];
-    let mut x = corners[0];
-    // Each step brings the simplex strictly nearer, so a few reach the nearest face.
-    for _ in 0..64 {
-        let g = x - p;
-        let towards =
-            corners.iter().copied().min_by(|a, b| g.dot(*a).total_cmp(&g.dot(*b))).expect("a hull has corners");
-        // Near enough, or no corner lies further towards the point.
-        if g.length() <= enough || g.dot(x - towards) <= 1e-9 * g.length() {
-            break;
-        }
-        simplex.push(towards);
-        let (nearer, face) = on_simplex(p, &simplex);
-        if nearer.distance_squared(p) >= g.length_squared() {
-            break;
-        }
-        (x, simplex) = (nearer, face);
+/// One convex piece, as a point's distance to it is taken.
+struct Piece {
+    /// The box round it.
+    around: (DVec3, DVec3),
+    /// Its faces, each with its unit normal outward.
+    faces: Vec<([DVec3; 3], DVec3)>,
+}
+
+impl Piece {
+    fn new(mesh: &ExportMesh) -> Piece {
+        let faces = mesh.triangles.iter().filter_map(|t| {
+            let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+            Some(([a, b, c], (b - a).cross(c - a).try_normalize()?))
+        });
+        Piece { around: bounds(&mesh.positions, DMat3::IDENTITY), faces: faces.collect() }
     }
-    x.distance(p)
+
+    /// The distance from `p`, zero inside. Any value from `beyond` up says only that it is
+    /// at least that.
+    fn distance(&self, p: DVec3, beyond: f64) -> f64 {
+        let over = |(t, normal): &([DVec3; 3], DVec3)| (p - t[0]).dot(*normal);
+        // No nearer than the farthest a face has it outside.
+        let least = self.faces.iter().map(over).fold(0.0, f64::max);
+        if least <= 0.0 || least >= beyond {
+            return least;
+        }
+        // Nearest to a convex mesh is on a face the point is outside of.
+        let near = self.faces.iter().filter(|f| over(f) > 0.0).map(|(t, normal)| to_triangle(p, t, *normal));
+        near.fold(f64::MAX, f64::min)
+    }
 }
 
 /// How far the mesh reaches outside every one of the convex pieces in `shapes`.
 fn reach(mesh: &ExportMesh, shapes: &[Shape], meshes: &[ExportMesh]) -> f64 {
-    let pieces: Vec<(&[DVec3], (DVec3, DVec3))> = shapes
+    let pieces: Vec<Piece> = shapes
         .iter()
         .filter_map(|s| match s {
-            Shape::Convex { mesh } => Some(meshes[*mesh].positions.as_slice()),
+            Shape::Convex { mesh } => Some(Piece::new(&meshes[*mesh])),
             _ => None,
         })
-        .map(|corners| (corners, bounds(corners, DMat3::IDENTITY)))
         .collect();
     if pieces.is_empty() {
         return 0.0;
@@ -419,11 +408,11 @@ fn reach(mesh: &ExportMesh, shapes: &[Shape], meshes: &[ExportMesh]) -> f64 {
         let mut nearest = f64::MAX;
         // The piece that held the last point likely holds this one.
         for k in std::iter::once(last).chain(0..pieces.len()) {
-            let (corners, (lo, hi)) = pieces[k];
+            let (lo, hi) = pieces[k].around;
             if p.distance(p.clamp(lo, hi)) >= nearest {
                 continue;
             }
-            let distance = to_hull(p, corners, most);
+            let distance = pieces[k].distance(p, nearest);
             if distance < nearest {
                 (nearest, last) = (distance, k);
                 // This point cannot raise the most any more.

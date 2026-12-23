@@ -6026,6 +6026,7 @@ dependencies = [
  "soliddraft-model",
  "soliddraft-recipe",
  "soliddraft-scene",
+ "soliddraft-script",
  "soliddraft-sketch",
  "soliddraft-tessellation",
  "toml",

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use soliddraft_kernel_api::drawing::{SectionSpec, SectionView, ViewCurve, ViewCurves, ViewSpec, mesh_hlr};
 use soliddraft_kernel_api::{
     BodyId, EdgeId, EdgePolyline, FaceCarrier, HistoryRecord, Kernel, KernelError, KernelResult, Mesh,
-    TessellationParams, Topology,
+    TessellationParams, Topology, ViewSolid,
 };
 
 /// Read-only geometry queries bound to the body or placed assembly a drawing shows.
@@ -45,6 +45,12 @@ pub trait DrawingGeometry: Send + Sync {
     /// unsupported view must return `Err(KernelError::Unsupported(_))` and never promote
     /// an unproved preview.
     fn view_curves(&self, spec: &ViewSpec) -> KernelResult<ViewCurves>;
+
+    /// This geometry's exact solid and a kernel that can view it with other parts, or
+    /// `None` when it has no exact solid.
+    fn view_solid(&self) -> KernelResult<Option<(&dyn Kernel, ViewSolid)>> {
+        Ok(None)
+    }
 
     /// Cut line work and hatch regions for a section view.
     fn section_view(&self, spec: &SectionSpec) -> KernelResult<SectionView>;
@@ -78,6 +84,10 @@ impl<T: DrawingGeometry + ?Sized> DrawingGeometry for &T {
 
     fn view_curves(&self, spec: &ViewSpec) -> KernelResult<ViewCurves> {
         (**self).view_curves(spec)
+    }
+
+    fn view_solid(&self) -> KernelResult<Option<(&dyn Kernel, ViewSolid)>> {
+        (**self).view_solid()
     }
 
     fn section_view(&self, spec: &SectionSpec) -> KernelResult<SectionView> {
@@ -114,6 +124,10 @@ impl<T: DrawingGeometry + ?Sized> DrawingGeometry for Arc<T> {
         (**self).view_curves(spec)
     }
 
+    fn view_solid(&self) -> KernelResult<Option<(&dyn Kernel, ViewSolid)>> {
+        (**self).view_solid()
+    }
+
     fn section_view(&self, spec: &SectionSpec) -> KernelResult<SectionView> {
         (**self).section_view(spec)
     }
@@ -146,6 +160,10 @@ impl<T: DrawingGeometry + ?Sized> DrawingGeometry for Box<T> {
 
     fn view_curves(&self, spec: &ViewSpec) -> KernelResult<ViewCurves> {
         (**self).view_curves(spec)
+    }
+
+    fn view_solid(&self) -> KernelResult<Option<(&dyn Kernel, ViewSolid)>> {
+        (**self).view_solid()
     }
 
     fn section_view(&self, spec: &SectionSpec) -> KernelResult<SectionView> {
@@ -203,6 +221,10 @@ impl DrawingGeometry for KernelBody<'_> {
             }
             other => other,
         }
+    }
+
+    fn view_solid(&self) -> KernelResult<Option<(&dyn Kernel, ViewSolid)>> {
+        Ok(self.kernel.view_solid(self.body)?.map(|solid| (self.kernel, solid)))
     }
 
     fn section_view(&self, spec: &SectionSpec) -> KernelResult<SectionView> {

@@ -15,7 +15,7 @@ use crate::view::{
     AlignAxis, Alignment, Boundary, Break, BrokenOut, FoldDirection, HalfSection, View, ViewDisplay, ViewKind,
     ViewScale,
 };
-use crate::{ContentHash, DocRef, Drawing, DrawingError, DrawingMeta, library, measure, project};
+use crate::{ContentHash, DocKind, DocRef, Drawing, DrawingError, DrawingMeta, library, measure, project};
 
 /// One undoable change to a drawing.
 // Placing a view carries the whole view; commands are run one at a time, so the size of
@@ -909,9 +909,20 @@ impl Command {
                 | Self::SetViewBreaks { .. }
                 | Self::SetHalfSection { .. }
                 | Self::ReattachView { .. }
-                | Self::SetViewDisplay { .. }
-        ) || self.adds_hole_callout()
+        ) || self.redisplays_from_model(drawing)
+            || self.adds_hole_callout()
             || self.dimension_needs_model(drawing)
+    }
+
+    /// Whether a change of display style reads the model. On an assembly drawing only one
+    /// that redraws the view does: its hidden lines are saved with the view, so showing or
+    /// removing them needs no part, and no part can be open for an assembly drawing.
+    fn redisplays_from_model(&self, drawing: &Drawing) -> bool {
+        let Self::SetViewDisplay { view, display } = self else { return false };
+        drawing.model.kind != DocKind::Assembly
+            || drawing
+                .view(*view)
+                .is_some_and(|v| v.display.tangent != display.tangent || v.display.seams != display.seams)
     }
 
     fn adds_hole_callout(&self) -> bool {

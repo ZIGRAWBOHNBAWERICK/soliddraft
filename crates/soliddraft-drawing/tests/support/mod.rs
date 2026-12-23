@@ -33,6 +33,8 @@ pub struct BoxKernel {
     bodies: Mutex<HashMap<u64, BoxBody>>,
     next: Mutex<u64>,
     pub detail_strokes: bool,
+    /// Leaves every line of a view undecided, as a view does whose work ran out.
+    pub undecided: bool,
     pub unsupported_view: bool,
     pub refuse_direction: Option<Vec3>,
     /// Cuts sections square to an axis itself; without it sections are unsupported.
@@ -251,6 +253,9 @@ impl BoxKernel {
         }
         if self.detail_strokes && spec.seams {
             curves.push(ViewCurve::new(Curve3::Line { a: near, b: near + Vec3::Z }, CurveSource::Seam(face), true));
+        }
+        for curve in curves.iter_mut().filter(|_| self.undecided) {
+            (curve.visible, curve.uncertain) = (true, true);
         }
         Ok(ViewCurves {
             catallax: !spec.preview,

@@ -275,7 +275,7 @@ are dashed or left out by the view's setting. A line that could not be decided i
 and labelled approximate. A part whose lines could not all be worked out is named in the
 status line, and `asm drawing` prints it (`incomplete` with `--json`). Each placed part is
 allowed the work its own part view gets; a part the view still runs short for is drawn by
-its own view, not with see-through lines, and named the same way.
+its own view and named the same way, as is any part whose own view left lines undecided.
 
 A body built within a tolerance has no exact solid: it is drawn by its own view, and
 where it hides or is hidden by another part that is measured on meshes; the view then

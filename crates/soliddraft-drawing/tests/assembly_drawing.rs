@@ -451,6 +451,16 @@ fn a_balloon_leader_lands_on_a_visible_stretch_of_its_edge() {
     assert!(on_visible < 1e-6, "the leader lands {on_visible} mm from the base's visible line work, at {at:?}");
 }
 
+/// A part drawn by its own view, as every box here is, is named when that view left lines
+/// undecided: they are drawn as visible, so the part shows see-through.
+#[test]
+fn a_part_whose_own_view_left_lines_undecided_is_named() {
+    let k = BoxKernel { undecided: true, ..BoxKernel::new() };
+    let first = model(b"r1", vec![base(&k)]);
+    drawing_of(&first, "iso-a3", vec![StandardView::Isometric], None);
+    assert_eq!(first.views.incomplete(), ["Part<2>"]);
+}
+
 /// A box's edges along one axis are as long as each other. A balloon stays on whichever of
 /// them it is on, so a rebuild with no change to the model moves no balloon.
 #[test]

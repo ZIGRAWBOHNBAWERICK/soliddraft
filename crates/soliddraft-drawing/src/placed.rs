@@ -548,7 +548,7 @@ impl<'k> PlacedBodies<'k> {
         }
         let n = self.parts.len();
         let together = if spec.preview { None } else { self.together(spec)? };
-        let (member, mut exact, mut codes, incomplete) = match together {
+        let (member, mut exact, mut codes, mut incomplete) = match together {
             Some(t) => (t.member, t.curves, t.approximate, t.incomplete),
             None => (vec![false; n], vec![None; n], Vec::new(), Vec::new()),
         };
@@ -565,8 +565,12 @@ impl<'k> PlacedBodies<'k> {
             unproved |= view.unproved;
             catallax &= view.catallax;
             merge_codes(&mut codes, view.approximate);
-            // A part the kernel's view could not finish is marked so, as the note about it
-            // says.
+            // A view of its own that left lines undecided shows the part see-through, so
+            // the part is named as well. A named part is marked approximate, as the note
+            // about it says.
+            if view.curves.iter().any(|c| c.uncertain) {
+                incomplete.push(i);
+            }
             let short = incomplete.contains(&i);
             let placed = view.curves.into_iter().map(|c| self.place(i, c));
             curves.push(placed.map(|c| ViewCurve { approximate: c.approximate || short, ..c }).collect());

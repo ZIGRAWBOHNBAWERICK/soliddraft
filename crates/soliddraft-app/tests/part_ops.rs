@@ -249,7 +249,7 @@ fn the_assistants_change_waits_on_a_card_and_is_one_step() {
     let id = tool(&mut state, "model_summary", json!({}))["assembly"]["patterns"][0]["id"].clone();
     ask(&mut state, &provider, "assembly_pattern", json!({ "pattern_id": id, "count": 6 }));
     assert_eq!(parts(&mut state), 6);
-    ask(&mut state, &provider, "assembly_delete_pattern", json!({ "pattern_id": id }));
+    ask(&mut state, &provider, "assembly_pattern", json!({ "pattern_id": id, "delete": true }));
     assert_eq!(parts(&mut state), 1);
     tool(&mut state, "undo", json!({}));
     assert_eq!(parts(&mut state), 6);

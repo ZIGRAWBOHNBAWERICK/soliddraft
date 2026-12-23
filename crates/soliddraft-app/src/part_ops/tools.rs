@@ -74,6 +74,7 @@ pub(crate) fn pattern_params() -> Vec<(&'static str, Value)> {
         ("angle", optional(number("Circular: degrees between members; spread over 360 when left out"))),
         ("follow", optional(follow)),
         ("skip", optional(array(integer("A member number from 1"), "Members to leave out; [] leaves none"))),
+        ("delete", optional(boolean("Delete pattern_id and its copies; give nothing else"))),
     ]
 }
 
@@ -175,6 +176,14 @@ struct PatternInput {
     follow: Option<FollowInput>,
     #[serde(default)]
     skip: Option<Vec<u32>>,
+    /// Read before the rest: see `deletes`.
+    #[serde(default, rename = "delete")]
+    _delete: Option<bool>,
+}
+
+/// Whether a call deletes its pattern.
+fn deletes(name: &str, input: &Value) -> bool {
+    name == "assembly_delete_pattern" || input["delete"] == true
 }
 
 fn read<T: serde::de::DeserializeOwned>(input: &Value) -> Result<T, String> {
@@ -317,6 +326,12 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
         return Err("no assembly is open".into());
     }
     let mut answer = match name {
+        _ if deletes(name, input) => {
+            let id = input["pattern_id"].as_u64().and_then(|n| u32::try_from(n).ok());
+            let id = id.ok_or("pattern_id names the pattern")?;
+            super::delete_pattern(state, PatternId(id))?;
+            json!({ "deleted": id })
+        }
         "assembly_replace" => {
             let input: ReplaceInput = read(input)?;
             let [component] = components(&[input.path])?[..] else { return Err("replace one component".into()) };
@@ -328,17 +343,9 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
             let done = super::mirror(state, &plane, &items, &inner)?;
             json!({ "added": done.components, "files": done.files })
         }
-        "assembly_pattern" => {
+        _ => {
             let Asked { id, seeds, rule, skipped } = pattern_request(state, input)?;
             json!({ "pattern": super::put_pattern(state, id, seeds, rule, skipped)? })
-        }
-        _ => {
-            let id = input["pattern_id"]
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .ok_or("pattern_id names the pattern")?;
-            super::delete_pattern(state, PatternId(id))?;
-            json!({ "deleted": id })
         }
     };
     answer["assembly"] = crate::assembly::tools::summary(state).unwrap_or_default();
@@ -361,6 +368,7 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
     let labels =
         |state: &AppState, cs: &[ComponentId]| cs.iter().map(|c| label(state, *c)).collect::<Vec<_>>().join(", ");
     match name {
+        _ if deletes(name, input) => Ok((format!("Delete pattern {}", input["pattern_id"]), Vec::new())),
         "assembly_replace" => {
             let input: ReplaceInput = read(input)?;
             let cs = components(&[input.path])?;
@@ -386,7 +394,7 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
                 .collect();
             Ok((format!("Mirror {} component(s)", planned.len()), rows))
         }
-        "assembly_pattern" => {
+        _ => {
             let Asked { id, seeds, rule, skipped } = pattern_request(state, input)?;
             let what = match &rule {
                 PatternRule::Linear { spacing, count, .. } => format!("{count} in a line, {spacing} mm apart"),
@@ -403,7 +411,6 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
             }
             Ok((summary, rows))
         }
-        _ => Ok((format!("Delete pattern {}", input["pattern_id"]), Vec::new())),
     }
 }
 

@@ -611,8 +611,9 @@ The code is `crates/soliddraft-assembly/src/part_ops/`. Each operation is one un
 and acts on the assembly's own components; a pattern's copy stands for its seed. In the
 app they are on the Assembly ribbon, a component's right-click menu in the tree and the
 command line, and `soliddraft asm` has them too. The assistant and MCP clients use
-`assembly_replace`, `assembly_mirror`, `assembly_pattern` and `assembly_delete_pattern`;
-an assistant's change waits on a card until the user applies it, unless auto-apply is on.
+`assembly_replace`, `assembly_mirror` and `assembly_pattern`, which also deletes a
+pattern; MCP clients have `assembly_delete_pattern` too. An assistant's change waits on a
+card until the user applies it, unless auto-apply is on.
 
 ### Replace
 

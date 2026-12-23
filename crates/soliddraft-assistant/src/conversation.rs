@@ -350,7 +350,7 @@ impl Conversation {
             } else {
                 call_checked(host, &name, input.clone(), &caller)
             };
-            results.push(tool_result_block(&id, &output.content, output.is_error));
+            results.push(tool_result_block(&id, &output.content, output.is_error, output.image.as_deref()));
             out.push(ChatEvent::ToolDone { id, name, input, output });
         }
         self.push_user(results);

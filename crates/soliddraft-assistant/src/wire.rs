@@ -41,8 +41,12 @@ pub fn text_block(text: &str) -> Value {
 }
 
 /// A `tool_result` block.
-pub fn tool_result_block(tool_use_id: &str, content: &str, is_error: bool) -> Value {
+pub fn tool_result_block(tool_use_id: &str, content: &str, is_error: bool, png: Option<&str>) -> Value {
     let mut b = json!({ "type": "tool_result", "tool_use_id": tool_use_id, "content": content });
+    if let Some(png) = png {
+        let source = json!({ "type": "base64", "media_type": "image/png", "data": png });
+        b["content"] = json!([text_block(content), { "type": "image", "source": source }]);
+    }
     if is_error {
         b["is_error"] = Value::Bool(true);
     }

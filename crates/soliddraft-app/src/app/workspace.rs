@@ -1065,6 +1065,11 @@ impl eframe::App for SolidDraftApp {
                 crate::platform::Purpose::Parameters => {
                     crate::values_tab::apply_upload(&mut self.state, uploaded.files)
                 }
+                crate::platform::Purpose::Script => {
+                    for (name, bytes) in &uploaded.files {
+                        crate::script::run_file(&mut self.state, name, bytes);
+                    }
+                }
                 crate::platform::Purpose::Theme(_) | crate::platform::Purpose::ViewportPicture(_) => {
                     if let Some(preferences) = &mut self.preferences {
                         preferences.appearance_upload(uploaded);

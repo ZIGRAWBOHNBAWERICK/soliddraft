@@ -43,6 +43,7 @@ pub mod interview;
 pub mod materials;
 pub mod params;
 pub mod pmi;
+pub mod query;
 pub mod rebuild;
 pub mod reference;
 mod sketch_links;

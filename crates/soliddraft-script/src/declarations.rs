@@ -125,7 +125,7 @@ fn type_of(schema: &Value, depth: usize) -> String {
 
 fn object(schema: &Value, depth: usize) -> String {
     let Some(properties) = schema["properties"].as_object().filter(|p| !p.is_empty()) else {
-        return "Record<string, unknown>".into();
+        return "Record<string, any>".into();
     };
     let required: Vec<&str> = schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let indent = "  ".repeat(depth + 1);
@@ -134,6 +134,9 @@ fn object(schema: &Value, depth: usize) -> String {
         comment(&mut out, property["description"].as_str().unwrap_or_default(), &indent);
         let optional = if required.contains(&name.as_str()) { "" } else { "?" };
         let _ = writeln!(out, "{indent}{name}{optional}: {};", type_of(property, depth + 1));
+    }
+    if schema["additionalProperties"] == Value::Bool(true) {
+        let _ = writeln!(out, "{indent}[more: string]: any;");
     }
     out.push_str(&"  ".repeat(depth));
     out.push('}');

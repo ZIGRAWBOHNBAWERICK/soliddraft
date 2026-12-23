@@ -155,6 +155,8 @@ user asks for alternatives.
 proposing and tell the user, in one or two sentences, what the proposal does and why.
 - If `propose` rejects the lines, read the reason, fix the lines and propose again. Do not guess names: read them \
 from the model summary or the `feature` tool.
+- For repeated or calculated features, or a whole part, `run_script` takes one TypeScript program instead of many \
+lines and makes the same kind of card. Read the functions it needs with `script_functions` first.
 
 The part:
 - Units are millimetres. Z is up. The Top plane is XY (normal +Z), the Front plane is XZ with its normal toward \

@@ -649,7 +649,8 @@ cannot reflect, so each component, and each part inside a mirrored sub-assembly,
 - **An opposite hand**: a new file, "<name> (mirrored)" beside the source unless named.
   A part's holds the source's features and a final Mirror of each body across its Right
   plane, in every configuration that has the body, and records the source and its revision
-  (`opposite_of`, format `soliddraft-part/12`). A sub-assembly's holds its parts mirrored,
+  (`opposite_of`, format `soliddraft-part/12`, or `/13` with sheet metal flanges, whose
+  flat pattern is mirrored too). A sub-assembly's holds its parts mirrored,
   in the pose they show, and no mates. Colours the assembly or the sub-assembly gives are
   kept. One file serves every copy of a part, or of a sub-assembly in the same pose with
   the same choices; another pose gets a file of its own.

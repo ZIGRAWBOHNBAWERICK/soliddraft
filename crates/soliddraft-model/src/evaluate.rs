@@ -94,6 +94,8 @@ pub(crate) struct Built {
     pub version: u64,
     /// Work used for the retained build, also retained across cache reuse.
     pub work_used: Option<u64>,
+    /// The formed sheet as a base or edge flange leaves it.
+    pub sheet: Option<Arc<crate::sheet_metal::Sheet>>,
     pub import_record: Option<soliddraft_kernel_api::RepairRecord>,
 }
 
@@ -119,6 +121,7 @@ impl Built {
             plane: None,
             version: 0,
             work_used: None,
+            sheet: None,
             import_record: None,
         }
     }
@@ -143,7 +146,7 @@ fn along_face(error: KernelError, reach: &Extent, curved_start: bool) -> KernelE
     }
 }
 
-fn feature_error(error: KernelError) -> String {
+pub(crate) fn feature_error(error: KernelError) -> String {
     match error {
         KernelError::InvalidInput(message) => message,
         KernelError::Unsupported(message) if message == "Coming soon" || message.ends_with(" is coming soon.") => {
@@ -439,6 +442,8 @@ impl Document {
                 FeatureKind::Chamfer(b) => self.build_blend(f, b, true, current),
                 FeatureKind::Hole(h) => self.build_hole(f, h, current),
                 FeatureKind::Slot(s) => self.build_slot(f, s, current),
+                FeatureKind::BaseFlange(b) => self.build_base_flange(f, b, current),
+                FeatureKind::EdgeFlange(e) => self.build_edge_flange(f, e, current),
                 FeatureKind::Pattern(p) => self.build_pattern(f, p, current),
                 FeatureKind::Mirror(m) => self.build_mirror(f, m, current),
                 FeatureKind::Draft(d) => self.build_draft(f, d, current),
@@ -504,6 +509,12 @@ impl Document {
                 built = Built::failed(current, feature_error(error));
             }
             Err(_) => {}
+        }
+        if let Some(refusal) = self.crossed_bend(f, &built) {
+            if let Some(body) = built.owned {
+                let _ = self.kernel.release(body);
+            }
+            built = Built::failed(current, refusal);
         }
         cache.insert(key, built.in_body(f), &self.kernel)
     }
@@ -655,6 +666,7 @@ impl Document {
             plane: None,
             version: 0,
             work_used: None,
+            sheet: None,
             import_record: None,
         }
     }
@@ -753,6 +765,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                sheet: None,
                 import_record: None,
             },
             Err(error) => {
@@ -1276,6 +1289,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                sheet: None,
                 import_record: None,
             },
             Err(err) => {
@@ -1364,6 +1378,7 @@ impl Document {
             plane: None,
             version: 0,
             work_used: None,
+            sheet: None,
             import_record: None,
         }
     }
@@ -1629,7 +1644,7 @@ impl Document {
 
     /// The result of an operation that makes a new body from the part's body, with
     /// the faces it made named.
-    fn finish(
+    pub(crate) fn finish(
         &self,
         result: KernelResult<OpResult>,
         current: Option<BodyId>,
@@ -1647,6 +1662,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                sheet: None,
                 import_record: None,
             },
             Err(err) => Built::failed(current, feature_error(err)),
@@ -2139,6 +2155,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                sheet: None,
                 import_record: None,
             },
             Err(err) => Built::failed(current, feature_error(err)),
@@ -2252,6 +2269,7 @@ impl Document {
                     plane: None,
                     version: 0,
                     work_used: None,
+                    sheet: None,
                     import_record: None,
                 }
             }
@@ -2404,6 +2422,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                sheet: None,
                 import_record: None,
             },
             Err(err) => {
@@ -2464,6 +2483,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                sheet: None,
                 import_record: None,
             },
             Err(err) => {
@@ -2617,6 +2637,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                sheet: None,
                 import_record: None,
             },
             Err(err) => {
@@ -2691,7 +2712,33 @@ impl Document {
         };
         let params = Mirror { plane_origin: plane.origin, plane_normal: plane.normal, keep_original: m.keep_original };
         let result = self.kernel.mirror(&OpTag::new(format!("{}.mirror", f.id)), body, &params);
-        self.finish(result, current, |r| self.copies(r, body))
+        // A sheet metal part mirrored whole is a sheet still, with its flanges mirrored.
+        let sheet = match &result {
+            Ok(made) if !m.keep_original => self.mirrored_sheet(f, body, &plane, &made.record),
+            _ => None,
+        };
+        let mut built = self.finish(result, current, |r| self.copies(r, body));
+        built.sheet = sheet.filter(|_| built.status.is_ok()).map(Arc::new);
+        built
+    }
+
+    /// The sheet `f` works on as its mirror across `plane` leaves it.
+    fn mirrored_sheet(
+        &self,
+        f: &Feature,
+        body: BodyId,
+        plane: &soliddraft_kernel_api::Plane,
+        record: &soliddraft_kernel_api::HistoryRecord,
+    ) -> Option<crate::sheet_metal::Sheet> {
+        let sheet = self.sheet_before(f)?;
+        let carriers = self.kernel.face_carriers(body).ok()?;
+        let copied = |skin: &Origin| {
+            let source = carriers.iter().filter(|c| c.origins.contains(skin)).map(|c| c.id).min()?;
+            let copy = |role: &FaceRole| matches!(role, FaceRole::Copy { face, .. } if *face == source);
+            let role = record.face_roles.iter().map(|o| &o.role).find(|role| copy(role))?;
+            Some(Origin { tag: record.tag.clone(), role: role.clone() })
+        };
+        sheet.mirrored(plane.origin, plane.normal, &copied)
     }
 
     /// Names a pattern's or mirror's copies: each copy's faces are ranked by the names of
@@ -3063,6 +3110,7 @@ impl Document {
                     plane: None,
                     version: 0,
                     work_used: None,
+                    sheet: None,
                     import_record: Some(r.record),
                 }
             }
@@ -3257,7 +3305,7 @@ fn hole_faces(
         .collect()
 }
 
-fn number(mut faces: Vec<(Origin, Generator, usize)>) -> Vec<NamedFace> {
+pub(crate) fn number(mut faces: Vec<(Origin, Generator, usize)>) -> Vec<NamedFace> {
     faces.sort_by_key(|f| (f.1.clone(), f.2));
     let mut counts: HashMap<Generator, u32> = HashMap::new();
     faces

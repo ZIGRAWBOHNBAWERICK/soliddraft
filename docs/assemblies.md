@@ -767,7 +767,8 @@ soliddraft asm delete <file.dwasm> <component>...
 soliddraft asm config <file.dwasm> (list [--json] | add <name> | activate <name> | rename <name> <new> | delete <name>)
 soliddraft asm explode <file.dwasm> (list [--json] | add <path>... --direction x,y,z --distance <mm> | edit <step> ... | delete <step> | auto [--distance <mm>])
 soliddraft asm drawing <file.dwasm> <out.dwdrw> [--template <id>] [--exploded] [--json]
-soliddraft asm export <file.dwasm> <out.urdf | out.usda> [--json]
+soliddraft asm import <file.dwasm> <file.step> [--replace] [--json]
+soliddraft asm export <file.dwasm> <out.step | out.urdf | out.usda> [--json]
 soliddraft asm pack <file.dwasm> <folder | out.zip> [--prefix <text>] [--suffix <text>] [--flatten] [--drawings] [--json]
 soliddraft asm rebuild <file.dwasm> [--search <folder>]... [--json]
 soliddraft asm generate <folder> [--unique <n>] [--placements <n>] [--modules <n>] [--no-part-files] [--seed <n>]
@@ -821,6 +822,8 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
 - **Pack and Go** asks for an empty folder and packs the saved assembly, its parts and the
   drawings beside it there; **Pack and Go to zip** (File menu) asks for a zip file
   instead. **Export URDF** and **Export USD** ask where to write.
+- **Open** or **Import STEP** on a STEP file that holds an assembly makes one, and
+  **Export STEP** writes it back; see [exchange.md](exchange.md#step-assemblies).
 - **Save assembly** (Ctrl+S) and **Save assembly as** (Ctrl+Shift+S) write the `.dwasm`
   with its display copies; **File > Open** and Open recent open one with
   `open_in_background`. Undo and redo follow the active tab.

@@ -30,6 +30,7 @@ pub mod drawing;
 pub mod measure;
 pub mod pmi;
 pub mod recognition;
+mod step_structure;
 pub use assembly_measure::{
     Axis, EnclosedSupport, ExactAxis, ExactAxisPlane, ExactPoint, ExactRadius, ExactRational, ExactSupport,
     SupportBounds, SupportEntity, SupportSource,
@@ -73,6 +74,7 @@ pub use import::{
 };
 pub use interrupt::{Interrupt, Registration, Stopper};
 pub use profile::{BezierControls, Loop, PROFILE_JOIN_TOLERANCE, Profile, ProfileError, Segment};
+pub use step_structure::{StepComponent, StepContent, StepDefinition, StepProblem, StepStructure};
 pub use sweep::{ArcTurn, PathOffset, PathSegment, Sweep, SweepOrientation};
 
 /// Body edits use stable tool keys and face references in a document and resolved
@@ -2224,6 +2226,12 @@ pub trait Kernel: Send + Sync {
         Err(KernelError::Unsupported("source solid selection".into()))
     }
 
+    /// `source_solids` for a caller that goes on to import each one: the same keys, without
+    /// reading the geometry first.
+    fn source_solid_names(&self, format: ImportFormat, source: &[u8]) -> KernelResult<Vec<String>> {
+        self.source_solids(format, source)
+    }
+
     /// Matches every import of one STEP file to a replacement file by complete face
     /// definitions, so a changed file whose entity numbers alone moved keeps its solids and
     /// faces. It builds nothing into the part.
@@ -2335,6 +2343,20 @@ pub trait Kernel: Send + Sync {
     ) -> KernelResult<StepExport> {
         let _ = (body, options, pmi);
         Err(KernelError::Unsupported("export_step_with_pmi".into()))
+    }
+
+    /// The parts and assemblies of a STEP file and where each is placed, without reading
+    /// any geometry. A file of one part has that part as its root.
+    fn read_step_structure(&self, source: &[u8]) -> KernelResult<StepStructure> {
+        let _ = source;
+        Err(KernelError::Unsupported("read_step_structure".into()))
+    }
+
+    /// Writes a structure as one AP242 file with one copy of each part. Every part
+    /// supplies a STEP file of its own.
+    fn write_step_structure(&self, structure: &StepStructure) -> KernelResult<Vec<u8>> {
+        let _ = structure;
+        Err(KernelError::Unsupported("write_step_structure".into()))
     }
 
     /// Reads the manufacturing information of a STEP file. Faces are named by the keys

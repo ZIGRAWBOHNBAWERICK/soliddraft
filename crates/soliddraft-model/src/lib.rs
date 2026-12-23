@@ -70,7 +70,7 @@ pub use feature::{
     RevolveFeature, ScanFeature, ShapeEdit, ShellFeature, ShellOpenings, SketchFeature, SketchPlane, SweepFeature,
     ThickenFeature, ThinFeature, ThinSide, WrapFeature, sha256_hex,
 };
-pub use file::FileError;
+pub use file::{FileError, StepHead};
 pub use materials::{
     AppearanceAssignment, AppearanceTable, AppearanceTarget, LostAppearance, MassError, MaterialAssignment,
     PartDisplay, PartMaterials,

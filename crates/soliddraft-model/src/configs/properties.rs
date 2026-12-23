@@ -2,6 +2,7 @@
 
 use super::Configurations;
 use crate::Document;
+use soliddraft_document::ConfigurationId;
 use std::collections::BTreeMap;
 
 /// Text properties by name.
@@ -41,10 +42,10 @@ pub(crate) fn check(properties: &Properties) -> Result<(), String> {
 }
 
 impl Configurations {
-    /// The selected row's overrides over the file's defaults.
-    fn resolved_properties(&self, defaults: &Properties) -> Properties {
+    /// A row's overrides over the file's defaults; the default row has none.
+    fn resolved_properties(&self, defaults: &Properties, row: Option<&ConfigurationId>) -> Properties {
         let mut out = defaults.clone();
-        if let Some(row) = self.rows.iter().find(|r| Some(&r.id) == self.active.as_ref()) {
+        if let Some(row) = self.rows.iter().find(|r| Some(&r.id) == row) {
             out.extend(row.properties.iter().map(|(name, text)| (name.clone(), text.clone())));
         }
         out
@@ -59,6 +60,11 @@ impl Document {
 
     /// The text properties of the selected configuration, overrides over file defaults.
     pub fn resolved_properties(&self) -> Properties {
-        self.configurations.resolved_properties(&self.properties)
+        self.properties_in(self.configurations.active.as_ref())
+    }
+
+    /// The text properties of one configuration, whichever is selected.
+    pub(crate) fn properties_in(&self, row: Option<&ConfigurationId>) -> Properties {
+        self.configurations.resolved_properties(&self.properties, row)
     }
 }

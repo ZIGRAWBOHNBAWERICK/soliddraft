@@ -40,7 +40,8 @@ usage: soliddraft asm new <file.dwasm> [--name <name>]
        soliddraft asm explode <file.dwasm> (list [--json] | add <path>... --direction x,y,z --distance <mm>
                  | edit <step> [--direction x,y,z] [--distance <mm>] | delete <step> | auto [--distance <mm>])
        soliddraft asm drawing <file.dwasm> <out.dwdrw> [--template <id>] [--exploded] [--json]
-       soliddraft asm export <file.dwasm> <out.urdf | out.usda> [--json]
+       soliddraft asm import <file.dwasm> <file.step> [--replace] [--json]
+       soliddraft asm export <file.dwasm> <out.step | out.urdf | out.usda> [--json]
        soliddraft asm pack <file.dwasm> <folder | out.zip> [--prefix <text>] [--suffix <text>] [--flatten] [--drawings] [--json]
        soliddraft asm rebuild <file.dwasm> [--search <folder>]... [--json]
        soliddraft asm generate <folder> [--unique <n>] [--placements <n>] [--modules <n>] [--no-part-files] [--seed <n>]
@@ -111,7 +112,18 @@ drawing     Writes a drawing of the assembly: an isometric and a front view (or,
             hiding is measured on the parts' meshes and the view says so.
             Exports of the drawing work as for a part drawing.
 
-export      Writes the assembly for robotics and simulation tools: URDF (with
+import      Writes the assembly a STEP file holds as <file.dwasm>, with one part file
+            for each distinct part and the sub-assemblies in a folder beside it
+            named after it with .parts. Names, part numbers, colours and
+            placements come from the file, and components have no mates. It names
+            any part that could not be read and any mirrored copy. An existing
+            <file.dwasm> is replaced only with --replace, and no other file is.
+            A file of one part is refused.
+
+export      Writes the assembly as STEP AP242 (.step, .stp): each distinct part
+            once, each occurrence placed, sub-assemblies kept, with names, part
+            numbers and colours. It names anything it could not write.
+            Or writes it for robotics and simulation tools: URDF (with
             its meshes as STL in a folder beside it) or OpenUSD text (.usda)
             with UsdPhysics joints. Every part is a link; a Hinge becomes a
             revolute joint (continuous without limits), a Concentric between
@@ -173,7 +185,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         match arg.as_str() {
             "--json" => a.json = true,
             "--search" => a.search.push(PathBuf::from(it.next().ok_or("--search needs a folder")?)),
-            f @ ("--none" | "--no-part-files" | "--flatten" | "--drawings" | "--exploded") => {
+            f @ ("--none" | "--no-part-files" | "--flatten" | "--drawings" | "--exploded" | "--replace") => {
                 a.values.push((f.to_owned(), String::new()))
             }
             f @ ("--name" | "--depth" | "--at" | "--rotate" | "--linear" | "--spacing" | "--count" | "--second"
@@ -245,6 +257,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     let rest = &a.files[1..];
     let result = match command.as_str() {
         "new" => new(&file, &a),
+        "import" => crate::asm_files::import(&file, rest, &a),
         "info" => info(&file, &a),
         "tree" => tree(&file, &a),
         "insert" => edit(&file, &a, |doc| insert(doc, rest, &a)),

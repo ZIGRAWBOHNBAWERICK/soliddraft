@@ -35,6 +35,7 @@ mod scan;
 mod shape;
 mod shell;
 mod step;
+mod step_assembly;
 mod sweep;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -57,7 +58,7 @@ use request::RequestPolicy;
 pub use request::{APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, RequestWork, with_request_allowance};
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "77b931569084b535990b74ab2c0d94b095a375a4";
+pub const CATALLAX_REVISION: &str = "9ff0df269d3b6c688812884f011e41517a416460";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -2051,6 +2052,10 @@ impl Kernel for CatallaxKernel {
         self.observe("source_solids", || import::source_solids(self, format, source))
     }
 
+    fn source_solid_names(&self, format: ImportFormat, source: &[u8]) -> KernelResult<Vec<String>> {
+        self.observe("source_solid_names", || import::source_solid_names(self, format, source))
+    }
+
     fn import_source(
         &self,
         format: ImportFormat,
@@ -3502,6 +3507,14 @@ impl Kernel for CatallaxKernel {
             let write = || step::export(&solid.app, options, Some(&on_model));
             lattice::export_allowance("export_step", write).map(|(export, _)| StepExport { views, ..export })
         })
+    }
+
+    fn read_step_structure(&self, source: &[u8]) -> KernelResult<soliddraft_kernel_api::StepStructure> {
+        step_assembly::read(source)
+    }
+
+    fn write_step_structure(&self, structure: &soliddraft_kernel_api::StepStructure) -> KernelResult<Vec<u8>> {
+        step_assembly::write(structure)
     }
 
     fn read_step_pmi(&self, source: &[u8]) -> KernelResult<soliddraft_kernel_api::pmi::StepPmi> {

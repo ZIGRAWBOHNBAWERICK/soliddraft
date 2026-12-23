@@ -13,13 +13,15 @@ use soliddraft_document::DocKind;
 pub use soliddraft_model::file::{EXTENSION, Extras, FORMAT, LEGACY_EXTENSION};
 
 /// The extensions the Open dialog offers: parts, assemblies and drawings, current and old
-/// names.
-pub const OPEN_EXTENSIONS: [&str; 5] = [
+/// names, and STEP files.
+pub const OPEN_EXTENSIONS: [&str; 7] = [
     EXTENSION,
     soliddraft_document::kind::ASSEMBLY_EXTENSION,
     soliddraft_document::DRAWING_EXTENSION,
     LEGACY_EXTENSION,
     soliddraft_document::LEGACY_DRAWING_EXTENSION,
+    "step",
+    "stp",
 ];
 const RECENT_LIMIT: usize = 8;
 
@@ -183,7 +185,8 @@ pub fn remember(path: &Path) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(text) = serde_json::to_string_pretty(&list) {
-        let _ = std::fs::write(file, text);
+        // Whole or not at all: a reader never finds a half-written list and drops it.
+        let _ = soliddraft_document::save_atomic(&file, text.as_bytes());
     }
 }
 

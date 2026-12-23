@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{ImportExpression, Statement};
-use oxc_ast_visit::{Visit, walk};
+use oxc_ast::AstKind;
+use oxc_ast_visit::Visit;
 use oxc_codegen::{Codegen, CodegenOptions};
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_parser::Parser;
@@ -29,6 +29,8 @@ pub struct Stripped {
     pub code: String,
     /// For each line of `code`, the written line of each piece on it, by column.
     lines: Vec<Vec<(u32, u32)>>,
+    /// The first and last written line of each loop, in reading order.
+    loops: Vec<(u32, u32)>,
 }
 
 impl Stripped {
@@ -39,20 +41,45 @@ impl Stripped {
         let piece = pieces.iter().rev().find(|(start, _)| *start <= column).or_else(|| pieces.first())?;
         Some(piece.1 + 1)
     }
+
+    /// The line a stopped program was on. The engine only knows the last call it made in
+    /// the function that was running, so a loop without calls is the next one after it.
+    pub fn running_line(&self, called: u32) -> u32 {
+        if self.loops.iter().any(|(first, last)| (*first..=*last).contains(&called)) {
+            return called;
+        }
+        self.loops.iter().map(|(first, _)| *first).find(|first| *first >= called).unwrap_or(called)
+    }
 }
 
-fn line_at(source: &str, offset: usize) -> u32 {
-    let end = offset.min(source.len());
+fn line_at(source: &str, offset: u32) -> u32 {
+    let end = (offset as usize).min(source.len());
     1 + source.as_bytes()[..end].iter().filter(|b| **b == b'\n').count() as u32
 }
 
-#[derive(Default)]
-struct Loads(Option<u32>);
+/// What the program loads and where it repeats.
+struct Places<'s> {
+    source: &'s str,
+    loads: Option<u32>,
+    loops: Vec<(u32, u32)>,
+}
 
-impl<'a> Visit<'a> for Loads {
-    fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
-        self.0.get_or_insert(it.span.start);
-        walk::walk_import_expression(self, it);
+impl<'a> Visit<'a> for Places<'_> {
+    fn enter_node(&mut self, kind: AstKind<'a>) {
+        match kind {
+            AstKind::ImportExpression(import) => {
+                self.loads.get_or_insert(import.span.start);
+            }
+            AstKind::WhileStatement(_)
+            | AstKind::DoWhileStatement(_)
+            | AstKind::ForStatement(_)
+            | AstKind::ForInStatement(_)
+            | AstKind::ForOfStatement(_) => {
+                let span = kind.span();
+                self.loops.push((line_at(self.source, span.start), line_at(self.source, span.end)));
+            }
+            _ => {}
+        }
     }
 }
 
@@ -72,21 +99,13 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
         return Err(refuse(first));
     }
     let mut program = parsed.program;
-    let loading = program.body.iter().find(|s| {
-        matches!(
-            s,
-            Statement::ImportDeclaration(_)
-                | Statement::ExportAllDeclaration(_)
-                | Statement::ExportNamedDeclaration(_)
-                | Statement::ExportDefaultDeclaration(_)
-                | Statement::TSImportEqualsDeclaration(_)
-                | Statement::TSExportAssignment(_)
-        )
-    });
-    let mut loads = Loads(loading.map(|s| s.span().start));
-    loads.visit_program(&program);
-    if let Some(start) = loads.0 {
-        return Err(Failure::new(NO_LOADING, Some(line_at(source, start as usize))));
+    // An import comes first, so its line is the one to name.
+    let loads = program.body.iter().find(|s| s.is_module_declaration()).map(|s| s.span().start);
+    let mut places = Places { source, loads, loops: Vec::new() };
+    places.visit_program(&program);
+    let Places { loads, loops, .. } = places;
+    if let Some(start) = loads {
+        return Err(Failure::new(NO_LOADING, Some(line_at(source, start))));
     }
     let semantic = SemanticBuilder::new().with_check_syntax_error(true).with_enum_eval(true).build(&program);
     if let Some(first) = semantic.diagnostics.errors().next() {
@@ -106,7 +125,7 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
             line.push((token.get_dst_col(), token.get_src_line()));
         }
     }
-    Ok(Stripped { code: printed.code, lines })
+    Ok(Stripped { code: printed.code, lines, loops })
 }
 
 #[cfg(test)]

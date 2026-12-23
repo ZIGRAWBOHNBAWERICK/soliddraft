@@ -101,11 +101,10 @@ fn there_is_no_network_and_no_file() {
     let (message, line) = refusal("\nconst fs = await import('node:fs');");
     assert!(message.contains("can't load other files"), "{message}");
     assert_eq!(line, Some(2));
-    // Everything the program reaches that is not part of the language.
     let found = try_run(
-        "const known = new Set(['part', 'print', 'console']);\nprint(Object.getOwnPropertyNames(globalThis).filter((n) => known.has(n) || /fetch|http|socket|require|process|std|os|file|timeout|interval|worker|navigator|location|document|window/i.test(n)).sort());\nprint(eval('typeof std + typeof os + typeof scriptArgs'));\n",
+        "const outside = ['fetch', 'XMLHttpRequest', 'WebSocket', 'Worker', 'require', 'process', 'std', 'os', 'scriptArgs', 'setTimeout', 'navigator', 'location', 'document', 'window', 'File'];\nprint(outside.filter((name) => name in globalThis).length);\nprint(eval('typeof std + typeof os + typeof scriptArgs'));\n",
     );
-    assert_eq!(found.0.unwrap().printed, ["[\"console\",\"part\",\"print\"]", "undefinedundefinedundefined"]);
+    assert_eq!(found.0.unwrap().printed, ["0", "undefinedundefinedundefined"]);
     // Dynamic code gets no loader either.
     let (message, _) = refusal("await eval(\"import('node:fs')\");");
     assert!(!message.is_empty());

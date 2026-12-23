@@ -258,8 +258,9 @@ fn execute<H: Host + 'static>(
     }
     let outcome = context.with(|ctx| {
         prepare(&ctx, functions, program, calls, &clock).map_err(broken)?;
-        let options =
-            EvalOptions { strict: true, promise: true, filename: Some(FILE.into()), ..EvalOptions::default() };
+        let mut options = EvalOptions::default();
+        options.promise = true;
+        options.filename = Some(FILE.into());
         let ran = ctx
             .eval_with_options::<Promise<'_>, _>(program.code.as_str(), options)
             .and_then(|main| {
@@ -282,7 +283,7 @@ fn execute<H: Host + 'static>(
             }
         }
         let line = failed.as_ref().and_then(|(_, line)| *line).or(last);
-        if let Some(stopped) = clock.failure(line) {
+        if let Some(stopped) = clock.failure(line.map(|line| program.running_line(line))) {
             return Err(stopped);
         }
         match failed.or_else(|| rejected.borrow_mut().drain(..).next()) {
@@ -344,7 +345,8 @@ fn prepare<'js, H: Host + 'static>(
             }
         }
     };
-    let options = EvalOptions { filename: Some("soliddraft".into()), ..EvalOptions::default() };
+    let mut options = EvalOptions::default();
+    options.filename = Some("soliddraft".into());
     let prelude: Function<'js> = ctx.eval_with_options(PRELUDE, options)?;
     let names = json!(functions).to_string();
     prelude.call((Function::new(ctx.clone(), call)?, Function::new(ctx.clone(), show)?, names))

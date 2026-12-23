@@ -25,6 +25,8 @@ pub enum FilesAction {
     RobotExport,
     /// Asks for a file and writes the robot there.
     Export(soliddraft_scene::export::Format),
+    /// Asks for a file and writes the assembly there as STEP.
+    ExportStep,
     /// Makes a drawing of the assembly with a BOM and balloons.
     MakeDrawing,
 }
@@ -138,5 +140,11 @@ pub fn apply(state: &mut AppState, action: FilesAction) {
         }
         FilesAction::RobotExport => state.robot_export = Some(robot::Dialog::default()),
         FilesAction::Export(format) => robot::export_to_file(state, format),
+        // The desktop's dispatch writes on a thread of its own instead.
+        FilesAction::ExportStep => {
+            let Some(path) = crate::step_assembly::export_path(state) else { return };
+            let result = crate::step_assembly::export(state, &path);
+            crate::step_assembly::export_note(state, result);
+        }
     }
 }

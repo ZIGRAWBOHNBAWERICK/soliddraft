@@ -35,6 +35,10 @@ fn drawing_params() -> Vec<(&'static str, Value)> {
     ]
 }
 
+fn step_params() -> Vec<(&'static str, Value)> {
+    vec![("path", string("The file to write, ending in .step or .stp"))]
+}
+
 /// Asks where to write and exports there, without the window.
 fn direct(format: Format) -> AppAction {
     AppAction::Assembly(AssemblyAction::Files(FilesAction::Export(format)))
@@ -106,6 +110,21 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         )
         .run(|_| AppAction::Assembly(AssemblyAction::Files(FilesAction::PackAndGoZip)))
         .app_only("It asks where to save the zip; assembly_pack_and_go with zip does the same for agents"),
+        row(
+            "assembly_export_step",
+            "Export STEP",
+            Icon::Import,
+            "Write the assembly as STEP AP242, each part once and each occurrence placed",
+        )
+        .on(Tab::Assembly, "File", Size::Small)
+        .run(|_| AppAction::Assembly(AssemblyAction::Files(FilesAction::ExportStep)))
+        .when(|s| s.assembly.is_active())
+        .agents(
+            Agents::Mcp,
+            "Keeps names, part numbers, colours, placements and subassemblies. Suppressed occurrences are left \
+             out; the reply names anything that could not be written. The assembly does not change.",
+            step_params,
+        ),
         export("assembly_robot_export", "Robot export", "Check the assembly as a robot and export it")
             .on(Tab::Assembly, "File", Size::Small)
             .run(|_| AppAction::Assembly(AssemblyAction::Files(FilesAction::RobotExport)))

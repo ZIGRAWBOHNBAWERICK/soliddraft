@@ -117,7 +117,9 @@ pub(crate) fn toggle(ctx: &egui::Context, state: &mut AppState) {
 /// first opens the menu (see [`toggle`]), so a new install stores no settings until the
 /// visitor changes something.
 pub(crate) fn teach(state: &mut AppState) {
-    if state.start.is_none() && !state.shortcut_menu.hint_seen {
+    // The hint waits for a note about an import, which says what was left out.
+    let reporting = state.note.as_ref().is_some_and(|note| note.report);
+    if state.start.is_none() && !state.shortcut_menu.hint_seen && !reporting {
         state.shortcut_menu.hint_seen = true;
         state.note("Press S to open your shortcut menu.", NoteKind::Info);
     }

@@ -352,6 +352,10 @@ impl SolidDraftApp {
                     self.state.assembly.entering = Some(path);
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            AppAction::Assembly(crate::assembly::AssemblyAction::Files(
+                crate::assembly_files::FilesAction::ExportStep,
+            )) => crate::step_assembly::export_in_window(ctx, &mut self.state),
             AppAction::Assembly(a) => crate::assembly::apply(&mut self.state, &mut self.dock, a),
             AppAction::OpenComponentPart(path) => {
                 use crate::assembly::{AssemblyAction, ComponentPart};
@@ -1142,6 +1146,15 @@ impl SolidDraftApp {
                     Some(soliddraft_document::DocKind::Assembly) => {
                         self.state.open_in_new_tab = false;
                         self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::Open(path)));
+                    }
+                    // A STEP file of one part is reviewed for import; an assembly opens
+                    // as one.
+                    None if crate::step_assembly::is_step(&path) => {
+                        self.state.open_in_new_tab = false;
+                        crate::drawing::show_part_tab(&mut self.dock);
+                        self.state.drawing.active = false;
+                        self.state.assembly.active = false;
+                        self.apply(ctx, AppAction::ImportStep(Some(path)));
                     }
                     _ => {
                         let opened = file::open(&path, self.state.doc.kernel().clone(), Some(self.state.doc.model()));

@@ -60,6 +60,7 @@ pub mod reference_mesh;
 pub mod scene;
 pub mod schema;
 pub mod source;
+pub mod step;
 pub mod store;
 pub mod subassembly;
 pub mod surface;
@@ -99,6 +100,7 @@ pub use schema::{
 };
 pub use schema::{CollisionChoice, CollisionShape};
 pub use source::{DisplaySource, FileSource, KernelSource};
+pub use step::{BuiltPart, StepDocuments, StepImport, StepPlan, StepWritten, build_part, write_step};
 pub use store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, Freshness, LoadState};
 pub use subassembly::{FormCode, FormPlan, FormRefusal, FormRequest, FormStatus, Formed, Migration};
 

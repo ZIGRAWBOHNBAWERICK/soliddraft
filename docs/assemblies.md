@@ -811,7 +811,8 @@ soliddraft asm delete <file.dwasm> <component>...
 soliddraft asm config <file.dwasm> (list [--json] | add <name> | activate <name> | rename <name> <new> | delete <name>)
 soliddraft asm explode <file.dwasm> (list [--json] | add <path>... --direction x,y,z --distance <mm> | edit <step> ... | delete <step> | auto [--distance <mm>])
 soliddraft asm drawing <file.dwasm> <out.dwdrw> [--template <id>] [--exploded] [--json]
-soliddraft asm export <file.dwasm> <out.urdf | out.xml | out.sdf | out.usda> [--json]
+soliddraft asm import <file.dwasm> <file.step> [--replace] [--json]
+soliddraft asm export <file.dwasm> <out.step | out.urdf | out.xml | out.sdf | out.usda> [--json]
 soliddraft asm robot <file.dwasm> [--json]
 soliddraft asm collision <file.dwasm> <path>... (auto | box | cylinder | sphere | hull | hulls | none)
 soliddraft asm pack <file.dwasm> <folder | out.zip> [--prefix <text>] [--suffix <text>] [--flatten] [--drawings] [--json]
@@ -870,6 +871,8 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
 - **Robot export** opens a window with the [checks](#robotics-export), each part's collision
   shape to choose, the joints and the format. **Export URDF**, **Export MJCF**, **Export
   SDF** and **Export USD** in the command search ask where to write without the window.
+- **Open** or **Import STEP** on a STEP file that holds an assembly makes one, and
+  **Export STEP** writes it back; see [exchange.md](exchange.md#step-assemblies).
 - **Save assembly** (Ctrl+S) and **Save assembly as** (Ctrl+Shift+S) write the `.dwasm`
   with its display copies; **File > Open** and Open recent open one with
   `open_in_background`. Undo and redo follow the active tab.

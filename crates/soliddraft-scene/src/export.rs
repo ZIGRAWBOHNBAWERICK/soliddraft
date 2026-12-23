@@ -769,7 +769,7 @@ fn couple(
     let placements: HashMap<OccurrencePath, Placement> =
         doc.placed_occurrences().into_iter().map(|o| (o.path, o.placement)).collect();
     for (prefix, holder) in doc.mate_holders() {
-        for mate in holder.known_mates() {
+        for mate in holder.known_mates().filter(|m| !holder.unresolved_mates.contains(&m.id())) {
             let Mate::Mechanical { name, mechanism, joints, factor, reverse, .. } = mate else { continue };
             // A joint's turn and its sense against the mate's own axis.
             let driven = |id| {
@@ -851,6 +851,14 @@ pub fn articulate(doc: &mut AssemblyDocument, weigh: &Weigh) -> Result<Articulat
             i.centre_mm = inverse.transform_point3(DVec3::from_array(i.centre_mm)).to_array();
             let tensor = DMat3::from_cols_array_2d(&i.inertia_kg_mm2);
             i.inertia_kg_mm2 = (turn * tensor * turn.transpose()).to_cols_array_2d();
+        }
+    }
+    for (_, holder) in doc.mate_holders() {
+        for mate in holder.known_mates().filter(|m| holder.unresolved_mates.contains(&m.id())) {
+            checks.push(Finding::warning(format!(
+                "{} names a face its part no longer has, so no joint carries it",
+                mate.name()
+            )));
         }
     }
     for mate in &kinematics.unmatched {

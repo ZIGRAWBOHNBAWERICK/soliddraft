@@ -169,6 +169,8 @@ pub(crate) fn reads(kind: &FeatureKind) -> Vec<Read> {
         FeatureKind::Gyroid(g) => out.extend(g.level.picked_faces().iter().map(|f| Read::Name(f.feature))),
         FeatureKind::Mirror(MirrorFeature { plane, .. }) => out.extend(plane_read(plane)),
         FeatureKind::Slot(slot) => out.extend(plane_read(&slot.plane)),
+        FeatureKind::BaseFlange(b) => out.push(Read::Profile { sketch: b.sketch, open: true }),
+        FeatureKind::EdgeFlange(e) => out.extend(e.edge.faces.iter().map(|f| Read::Name(f.feature))),
         FeatureKind::Shell(s) => out.extend(s.open_faces.picked().iter().map(|f| Read::Name(f.feature))),
         FeatureKind::DirectFace(params) => {
             out.extend(params.face.iter().map(|f| Read::Name(f.feature)));

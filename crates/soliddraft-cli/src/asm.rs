@@ -3,6 +3,7 @@
 //! Every command that changes an assembly opens it, makes the change through the same
 //! [`AssemblyDocument`] calls the interface uses, and saves it atomically.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -11,8 +12,9 @@ use std::time::Instant;
 use glam::{DQuat, DVec3};
 use serde_json::{Value, json};
 use soliddraft_assembly::{
-    AssemblyDocument, ComponentId, Direction, Flags, Freshness, KernelSource, LoadState, OccurrenceIndex,
-    OccurrencePath, OpenOptions, PatternRule, Placement, RefChange,
+    AssemblyDocument, ComponentId, Direction, DiskFiles, EndpointSelector, FaceSelector, Flags, Freshness,
+    KernelSource, LoadState, MirrorAxis, MirrorChoice, MirrorPlane, OccurrenceIndex, OccurrencePath, OpenOptions,
+    PatternId, PatternRule, Placement, RefChange,
 };
 use soliddraft_document::{DocKind, DocRef, identify_file};
 use soliddraft_kernel_api::Kernel;
@@ -30,6 +32,12 @@ usage: soliddraft asm new <file.dwasm> [--name <name>]
        soliddraft asm pattern <file.dwasm> <component>... --linear dx,dy,dz --spacing <mm> --count <n>
                  [--second dx,dy,dz --spacing2 <mm> --count2 <n>]
        soliddraft asm pattern <file.dwasm> <component>... --circular ox,oy,oz,ax,ay,az --angle <deg> --count <n>
+       soliddraft asm pattern <file.dwasm> <component>... --follow <component> --feature <name>
+                 (each form also takes --skip <n,n,...>)
+       soliddraft asm pattern <file.dwasm> --edit <pattern> [--count <n>] [--spacing <mm>] [--angle <deg>] [--skip <n,n,...>]
+       soliddraft asm delete-pattern <file.dwasm> <pattern>
+       soliddraft asm replace <file.dwasm> <component> <part.dwprt | sub.dwasm> [--every-copy]
+       soliddraft asm mirror <file.dwasm> <component>... (--plane right|front|top | --face <path>=<face>) [--opposite] [--part <path>=opposite|same[:x|y|z]]...
        soliddraft asm move <file.dwasm> <path>... (--to x,y,z | --by x,y,z) [--rotate ax,ay,az,deg]
        soliddraft asm hide|show|suppress|unsuppress <file.dwasm> <path>...
        soliddraft asm colour <file.dwasm> <path>... (--rgb '#rrggbb' [--metallic <0-1>] [--roughness <0-1>] | --none)
@@ -63,8 +71,22 @@ insert      Places a part or an assembly, pinned at its current revision. --at i
             the position in millimetres, --rotate an axis and an angle in degrees.
 
 pattern     Repeats components of the assembly: a linear pattern in one or two
-            directions, or a circular one about an axis through a point. Counts
-            include the seed.
+            directions, a circular one about an axis through a point, or one that
+            follows the holes, pattern or sketch points of another component's
+            part. Counts include the seed; --skip leaves members out by number,
+            the seed being 0. --edit changes a pattern; delete-pattern removes
+            one and its copies.
+
+replace     Puts another file in a component's place, or in that of every
+            component placing the same file. Mates that no longer find their face
+            or edge are kept, listed and left out of the solve.
+
+mirror      Copies components as their mirror image across an assembly plane, or
+            the flat face --face names, such as '4=Boss-Extrude1 · End cap': the
+            same files turned (exact when a part is symmetric), or with
+            --opposite new opposite-hand files beside the sources, which follow
+            them on rebuild. --part chooses for one component, or one part inside
+            an opposite-hand sub-assembly, by its path; same:x flips its X axis.
 
 move        Places occurrences: --to sets the position relative to the assembly
             that holds each (with --rotate, the rotation too); --by moves them in
@@ -197,13 +219,13 @@ fn parse(args: &[String]) -> Result<Args, String> {
         match arg.as_str() {
             "--json" => a.json = true,
             "--search" => a.search.push(PathBuf::from(it.next().ok_or("--search needs a folder")?)),
-            f @ ("--none" | "--no-part-files" | "--flatten" | "--drawings" | "--exploded" | "--replace") => {
-                a.values.push((f.to_owned(), String::new()))
-            }
+            f @ ("--none" | "--no-part-files" | "--flatten" | "--drawings" | "--exploded" | "--every-copy"
+            | "--opposite" | "--replace") => a.values.push((f.to_owned(), String::new())),
             f @ ("--name" | "--depth" | "--at" | "--rotate" | "--linear" | "--spacing" | "--count" | "--second"
             | "--spacing2" | "--count2" | "--circular" | "--angle" | "--to" | "--by" | "--rgb" | "--metallic"
             | "--roughness" | "--unique" | "--placements" | "--modules" | "--seed" | "--size" | "--frames"
-            | "--set" | "--every" | "--direction" | "--distance" | "--prefix" | "--suffix" | "--template") => {
+            | "--set" | "--every" | "--direction" | "--distance" | "--prefix" | "--suffix" | "--template"
+            | "--skip" | "--edit" | "--follow" | "--feature" | "--plane" | "--face" | "--part") => {
                 let v = it.next().ok_or(format!("{f} needs a value"))?;
                 a.values.push((f.to_owned(), v.clone()));
             }
@@ -274,6 +296,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         "tree" => tree(&file, &a),
         "insert" => edit(&file, &a, |doc| insert(doc, rest, &a)),
         "pattern" => edit(&file, &a, |doc| pattern(doc, rest, &a)),
+        "delete-pattern" => edit(&file, &a, |doc| {
+            let [id] = rest else { return Err("delete-pattern takes a pattern id".into()) };
+            doc.delete_pattern(pattern_id(id)?).map_err(|e| e.to_string())
+        }),
+        "replace" => edit(&file, &a, |doc| replace(doc, rest, &a)),
+        "mirror" => edit(&file, &a, |doc| mirror(doc, rest, &a)),
         "move" => edit(&file, &a, |doc| move_to(doc, rest, &a)),
         "hide" | "show" => {
             edit(&file, &a, |doc| doc.set_hidden(&paths(rest)?, command == "hide").map_err(|e| e.to_string()))
@@ -397,7 +425,41 @@ fn pattern(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), 
     let number = |flag: &str| -> Result<f64, String> {
         a.value(flag).ok_or(format!("the pattern needs {flag}"))?.parse().map_err(|_| format!("{flag} takes a number"))
     };
-    let rule = if let Some(d) = a.value("--linear") {
+    let skip = a
+        .value("--skip")
+        .map(|t| {
+            t.split(',')
+                .filter(|n| !n.trim().is_empty())
+                .map(|n| n.trim().parse().map_err(|_| "--skip takes member numbers separated by commas".to_owned()))
+                .collect::<Result<Vec<u32>, _>>()
+        })
+        .transpose()?;
+    if let Some(id) = a.value("--edit") {
+        let id = pattern_id(id)?;
+        let old = doc.assembly().pattern(id).cloned().ok_or(format!("the assembly has no pattern {id}"))?;
+        let mut rule = old.rule.clone();
+        if a.value("--count").is_some() {
+            match &mut rule {
+                PatternRule::Linear { count: n, .. } | PatternRule::Circular { count: n, .. } => *n = count("--count")?,
+                PatternRule::Driven { .. } => return Err("a followed pattern has the count its part has".into()),
+            }
+        }
+        if let (Some(_), PatternRule::Linear { spacing, .. }) = (a.value("--spacing"), &mut rule) {
+            *spacing = number("--spacing")?;
+        }
+        if let (Some(_), PatternRule::Circular { angle, .. }) = (a.value("--angle"), &mut rule) {
+            *angle = number("--angle")?;
+        }
+        let skipped = skip.unwrap_or_else(|| old.left_out_under(&rule));
+        let seeds = if seeds.is_empty() { old.seeds } else { seeds };
+        doc.put_pattern(Some(id), seeds, rule, skipped).map_err(|e| e.to_string())?;
+        println!("changed pattern {id}");
+        return Ok(());
+    }
+    let rule = if let Some(followed) = a.value("--follow") {
+        let feature = a.value("--feature").ok_or("the pattern needs --feature")?;
+        doc.follow_rule(component(followed)?, feature, &seeds, None).map_err(|e| e.to_string())?
+    } else if let Some(d) = a.value("--linear") {
         let second = match a.value("--second") {
             Some(s) => Some(Direction {
                 direction: numbers::<3>("--second", s)?,
@@ -421,10 +483,78 @@ fn pattern(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), 
             count: count("--count")?,
         }
     } else {
-        return Err("the pattern needs --linear or --circular".into());
+        return Err("the pattern needs --linear, --circular or --follow".into());
     };
-    let id = doc.add_pattern(seeds, rule).map_err(|e| e.to_string())?;
+    let id = doc.put_pattern(None, seeds, rule, skip.unwrap_or_default()).map_err(|e| e.to_string())?;
     println!("added pattern {id}");
+    Ok(())
+}
+
+fn pattern_id(text: &str) -> Result<PatternId, String> {
+    text.parse::<u32>().map(PatternId).map_err(|_| format!("{text} is not a pattern id"))
+}
+
+fn replace(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), String> {
+    let [id, file] = rest else { return Err("replace takes a component id and a file".into()) };
+    let file = PathBuf::from(file);
+    let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let with = doc.reference_to(&file, &bytes).map_err(|e| e.to_string())?;
+    let done = doc.replace(component(id)?, with, a.value("--every-copy").is_some()).map_err(|e| e.to_string())?;
+    println!("replaced {} component(s)", done.components.len());
+    for mate in &done.unresolved {
+        println!("mate {mate} needs fixing: its face or edge is not there");
+    }
+    for note in &done.notes {
+        println!("{note}");
+    }
+    Ok(())
+}
+
+/// What `--part` picks: `opposite`, or `same` with the axis it flips.
+fn mirror_choice(text: &str) -> Result<MirrorChoice, String> {
+    Ok(match text {
+        "opposite" => MirrorChoice::Opposite { file: None },
+        "same" => MirrorChoice::Same { flip: None },
+        "same:x" => MirrorChoice::Same { flip: Some(MirrorAxis::X) },
+        "same:y" => MirrorChoice::Same { flip: Some(MirrorAxis::Y) },
+        "same:z" => MirrorChoice::Same { flip: Some(MirrorAxis::Z) },
+        _ => return Err(format!("{text} is not opposite, same, same:x, same:y or same:z")),
+    })
+}
+
+fn mirror(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), String> {
+    let plane = match (a.value("--plane"), a.value("--face")) {
+        (Some(name), None) => MirrorPlane::datum(name).ok_or(format!("{name} is not right, front or top"))?,
+        (None, Some(face)) => {
+            let (path, name) = face.split_once('=').ok_or("--face takes <path>=<face name>")?;
+            let path = path.parse().map_err(|e| format!("{path}: {e}"))?;
+            let face = EndpointSelector { path, face: FaceSelector::Label(name.to_owned()) };
+            doc.face_mirror_plane(&face).map_err(|e| e.to_string())?
+        }
+        _ => return Err("mirror needs --plane right, front or top, or --face <path>=<face name>".into()),
+    };
+    let all = match a.value("--opposite") {
+        Some(_) => MirrorChoice::Opposite { file: None },
+        None => MirrorChoice::Same { flip: None },
+    };
+    let mut inner = BTreeMap::new();
+    for (_, part) in a.values.iter().filter(|(flag, _)| flag == "--part") {
+        let (path, choice) = part.split_once('=').ok_or("--part takes <path>=same or <path>=opposite")?;
+        let path: OccurrencePath = path.parse().map_err(|e| format!("{path}: {e}"))?;
+        inner.insert(path, mirror_choice(choice)?);
+    }
+    let items = rest
+        .iter()
+        .map(|c| component(c).map(|c| (c, inner.remove(&c.into()).unwrap_or_else(|| all.clone()))))
+        .collect::<Result<Vec<_>, String>>()?;
+    let done = doc.mirror(&plane, &items, &inner, &mut DiskFiles).map_err(|e| e.to_string())?;
+    for note in &done.notes {
+        println!("{note}");
+    }
+    for file in &done.files {
+        println!("wrote {}", file.display());
+    }
+    println!("added component(s) {}", done.components.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "));
     Ok(())
 }
 
@@ -755,6 +885,7 @@ fn rebuild(file: &Path, a: &Args) -> Result<bool, String> {
                     "status": match s.status { RefChange::Unchanged => "unchanged", RefChange::Updated => "updated", RefChange::Missing => "missing" },
                     "before": s.before, "after": s.after, "moved_to": s.moved,
                 })).collect::<Vec<_>>(),
+                "notes": report.notes,
             })
         );
     } else {
@@ -767,6 +898,9 @@ fn rebuild(file: &Path, a: &Args) -> Result<bool, String> {
             if let Some(p) = &s.moved {
                 println!("  {}: found at {p}", s.label);
             }
+        }
+        for note in &report.notes {
+            println!("  {note}");
         }
         println!(
             "rebuilt {}: {} updated, {} unchanged, {} missing; saved {}",

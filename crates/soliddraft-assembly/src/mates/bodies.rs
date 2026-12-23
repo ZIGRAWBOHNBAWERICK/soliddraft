@@ -278,7 +278,7 @@ impl<'a> Scope<'a> {
 
     /// The truth of the assembly the first `depth` steps of `path` lead to: the root's for
     /// none, otherwise the sub-assembly's own.
-    fn assembly_at(&self, path: &OccurrencePath, depth: usize) -> Option<&'a Assembly> {
+    pub(crate) fn assembly_at(&self, path: &OccurrencePath, depth: usize) -> Option<&'a Assembly> {
         if depth == 0 {
             return Some(self.truth);
         }
@@ -302,7 +302,7 @@ impl<'a> Scope<'a> {
         let seed = holder.component(last.component)?.placement;
         match last.member {
             None => Some(seed),
-            Some((pattern, index)) => Some(holder.pattern(pattern)?.rule.member(index).compose(&seed)),
+            Some((pattern, index)) => Some(holder.member_placement(holder.pattern(pattern)?, index).compose(&seed)),
         }
     }
 
@@ -577,7 +577,9 @@ impl AssemblyDocument {
                     format!("this version cannot solve the mate {}", serde_json::to_string(future).unwrap_or_default()),
                 ));
             }
-            for mate in holder.mates.iter().filter_map(MateEntry::known) {
+            // A mate that lost its face to a replaced part holds nothing until it is fixed.
+            let found = |m: &&Mate| !holder.unresolved_mates.contains(&m.id());
+            for mate in holder.mates.iter().filter_map(MateEntry::known).filter(found) {
                 let name = label(&prefix, mate.name());
                 let mut place = |body: &Body| {
                     let missing = || invalid(format!("{name}: no occurrence at {body}"));

@@ -38,16 +38,18 @@ use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use soliddraft_document::{
-    ConfigScope, ConfigurationId, DocKind, DocRef,
+    ConfigScope, ConfigurationId, ContentHash, DocKind, DocRef, DocumentId,
     display_state::{DisplayState, DisplayStates},
 };
 use soliddraft_materials::{Appearance, AppearanceId, Snapshots, scope};
+use soliddraft_model::repeats::PlaceKey;
 use soliddraft_model::{Expression, ValueTable};
 use soliddraft_tessellation::Settings;
 
 use crate::bom::ItemNumber;
 use crate::configuration::{Configurations, ExplodeStep};
-use crate::mates::{Mate, MateEntry};
+use crate::mates::{Mate, MateEntry, MateId};
+use crate::part_ops::MirrorAxis;
 use crate::path::{ComponentId, OccurrencePath, PatternId, SourceId, Step};
 use crate::placement::Placement;
 
@@ -59,13 +61,14 @@ pub const DISPLAY_FORMAT: &str = "soliddraft-assembly/2";
 pub const MODES_FORMAT: &str = "soliddraft-assembly/3";
 /// Assembly truth with recorded item numbers, which earlier versions do not know.
 pub const ITEM_NUMBERS_FORMAT: &str = "soliddraft-assembly/4";
+/// Assembly truth with what part operations record, which earlier versions do not know:
+/// left-out or followed pattern places, mates whose face a replaced part no longer has,
+/// and an opposite-hand sub-assembly's source.
+pub const PART_OPS_FORMAT: &str = "soliddraft-assembly/5";
 /// Assembly truth with chosen collision shapes, which earlier versions do not know.
 pub const COLLISION_FORMAT: &str = "soliddraft-assembly/6";
 /// The newest assembly major version this reader accepts.
 pub const NEWEST_FORMAT: u32 = 6;
-/// A major version kept for another kind of truth that this reader does not know yet: it is
-/// never written, and a file that has it is refused as a newer one is.
-pub const RESERVED_FORMAT: u32 = 5;
 
 /// The collision shape robot export gives a part, in place of the one it picks itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -150,6 +153,13 @@ pub struct Assembly {
     /// renumbered a row ([`crate::bom`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub item_numbers: Vec<ItemNumber>,
+    /// Mates that name a face or edge a replaced part does not have. They are kept and
+    /// listed, and left out of every solve until the user fixes or deletes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_mates: Vec<MateId>,
+    /// The sub-assembly this one is the opposite hand of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opposite_of: Option<OppositeAssembly>,
     /// Collision shapes chosen for robot export, by path order. A part with none gets the
     /// one that fits it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -175,6 +185,60 @@ pub struct Assembly {
     /// the truth or its hashes; kept as read and written back on save.
     #[serde(skip)]
     pub import: Option<String>,
+}
+
+/// The sub-assembly an opposite-hand one was made from. It is made again when that one
+/// changes, unless it has edits of its own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OppositeAssembly {
+    /// The source sub-assembly.
+    pub document: DocumentId,
+    /// Where it was, relative to this file's folder.
+    pub path: String,
+    /// The source's revision this one was made from.
+    pub revision: ContentHash,
+    /// This one's own revision as it was made, without this record.
+    pub generated: ContentHash,
+    /// The configuration of the source it mirrors, when the source was placed in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<ConfigurationId>,
+    /// What it keeps for each occurrence inside the source: the pose of the instance that
+    /// was mirrored where it is not the source file's own, and which parts are the same
+    /// file turned. One record per path, in path order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<OppositePart>,
+}
+
+/// What an opposite-hand sub-assembly keeps for one occurrence inside its source. Unset
+/// fields are as the source has them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OppositePart {
+    /// The occurrence, from the source sub-assembly.
+    pub path: OccurrencePath,
+    /// Where the mirrored instance had it, in the assembly that contains it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<Placement>,
+    /// Whether the instance hid it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    /// Whether the instance suppressed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suppressed: Option<bool>,
+    /// Whether the instance had it flexible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flexible: Option<bool>,
+    /// The axis it flips, when it is the same file turned and not an opposite hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same: Option<MirrorAxis>,
+}
+
+impl OppositePart {
+    /// A record that keeps nothing yet.
+    pub(crate) fn at(path: OccurrencePath) -> OppositePart {
+        OppositePart { path, placement: None, hidden: None, suppressed: None, flexible: None, same: None }
+    }
 }
 
 fn first_id() -> u32 {
@@ -258,6 +322,40 @@ pub struct Pattern {
     pub seeds: Vec<ComponentId>,
     /// The rule.
     pub rule: PatternRule,
+    /// Members left out, by number, in order. They keep their places: an edit that numbers
+    /// the members afresh renumbers these too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<u32>,
+}
+
+impl Pattern {
+    /// Whether member `index` is left out.
+    pub fn skips(&self, index: u32) -> bool {
+        self.skipped.binary_search(&index).is_ok()
+    }
+
+    /// Whether the pattern places a member `index` beside the seed.
+    pub fn places(&self, index: u32) -> bool {
+        index != 0 && self.rule.has(index) && !self.skips(index)
+    }
+
+    /// The numbers of the members the pattern places beside the seed.
+    pub fn members(&self) -> impl Iterator<Item = u32> + '_ {
+        let (counted, followed) = match &self.rule {
+            PatternRule::Driven { places, .. } => (0, places.as_slice()),
+            rule => (rule.len(), &[][..]),
+        };
+        (1..counted).chain(followed.iter().map(|p| p.number).filter(|i| *i != 0)).filter(|i| !self.skips(*i))
+    }
+
+    /// The members left out, by the numbers their places have under `rule`. One whose
+    /// place `rule` does not have is not among them.
+    pub fn left_out_under(&self, rule: &PatternRule) -> Vec<u32> {
+        let number = self.rule.renumbering(rule);
+        let mut out: Vec<u32> = self.skipped.iter().filter_map(|i| number(*i)).collect();
+        out.sort();
+        out
+    }
 }
 
 /// How a pattern places its members. Member 0 is the seed itself; the rule generates
@@ -288,6 +386,36 @@ pub enum PatternRule {
         /// How many, the seed included.
         count: u32,
     },
+    /// Copies following a part's holes, pattern or sketch points.
+    Driven {
+        /// The component whose part is followed.
+        component: ComponentId,
+        /// The part that component placed when the places were last read.
+        document: DocumentId,
+        /// The feature of that part whose places are followed.
+        feature: u32,
+        /// The feature's name, which finds it in another part put in that one's place.
+        name: String,
+        /// The places, the seed's (number 0) included, by number. Read from the part when
+        /// the pattern is made, and again whenever that part changes.
+        places: Vec<DrivenPlace>,
+    },
+}
+
+/// One place of a pattern that follows a part. A place keeps its number for as long as
+/// the part has it, so what the assembly says about a member stays with that member.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrivenPlace {
+    /// The member's number; the seed's is 0.
+    pub number: u32,
+    /// How it lies from the seed's place, in the followed part's frame.
+    pub by: Placement,
+    /// Where it is in the followed part's frame.
+    pub at: [f64; 3],
+    /// Which of the feature's places it is, when the feature tells them apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<PlaceKey>,
 }
 
 /// The second direction of a linear pattern.
@@ -310,6 +438,45 @@ impl PatternRule {
                 count.saturating_mul(second.as_ref().map(|s| s.count).unwrap_or(1))
             }
             PatternRule::Circular { count, .. } => *count,
+            PatternRule::Driven { places, .. } => u32::try_from(places.len()).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// Whether the rule has a member numbered `index`. The numbers of a rule that follows a
+    /// part may have gaps, where a place is gone.
+    pub fn has(&self, index: u32) -> bool {
+        match self {
+            PatternRule::Driven { places, .. } => places.binary_search_by_key(&index, |p| p.number).is_ok(),
+            _ => index < self.len(),
+        }
+    }
+
+    /// The number each member of this rule has under `to`, by its place: the row and
+    /// column in a linear pattern, the place itself in one that follows a part. `None` for
+    /// a member `to` has no place for.
+    pub fn renumbering<'a>(&'a self, to: &'a PatternRule) -> Box<dyn Fn(u32) -> Option<u32> + 'a> {
+        match (self, to) {
+            (PatternRule::Linear { count: was, .. }, PatternRule::Linear { count, second, .. }) => {
+                let rows = second.as_ref().map_or(1, |s| s.count);
+                Box::new(move |index| {
+                    let (column, row) = (index % was.max(&1), index / was.max(&1));
+                    (column < *count && row < rows).then(|| row * count + column)
+                })
+            }
+            (PatternRule::Driven { .. }, PatternRule::Driven { .. }) => {
+                let numbers = crate::part_ops::same_places(self, to);
+                Box::new(move |index| numbers.get(&index).copied())
+            }
+            (PatternRule::Driven { .. }, _) | (_, PatternRule::Driven { .. }) => Box::new(|_| None),
+            _ => Box::new(move |index| to.has(index).then_some(index)),
+        }
+    }
+
+    /// The component whose part the rule follows.
+    pub fn follows(&self) -> Option<ComponentId> {
+        match self {
+            PatternRule::Driven { component, .. } => Some(*component),
+            _ => None,
         }
     }
 
@@ -318,8 +485,9 @@ impl PatternRule {
         self.len() == 0
     }
 
-    /// The placement that takes the seed to member `index`, in the assembly's frame.
-    pub fn member(&self, index: u32) -> Placement {
+    /// The placement that takes the seed to member `index`, in the assembly's frame,
+    /// with `frame` where the followed component sits, for a rule that follows one.
+    pub fn member(&self, index: u32, frame: &Placement) -> Placement {
         match self {
             PatternRule::Linear { direction, spacing, count, second } => {
                 let (i, j) = (index % count.max(&1), index / count.max(&1));
@@ -335,6 +503,10 @@ impl PatternRule {
                 // About the axis through `origin`: move it to the origin, turn, move back.
                 Placement::new(r, o - r * o)
             }
+            PatternRule::Driven { places, .. } => match places.binary_search_by_key(&index, |p| p.number) {
+                Ok(i) if index != 0 => frame.compose(&places[i].by).compose(&frame.inverse()),
+                _ => Placement::IDENTITY,
+            },
         }
     }
 
@@ -354,6 +526,11 @@ impl PatternRule {
             PatternRule::Circular { origin, axis, angle, count } => {
                 if !dir_ok(axis) || !origin.iter().all(|v| v.is_finite()) || !angle.is_finite() || *count == 0 {
                     return Err("a circular pattern needs an axis, a finite angle and a count".into());
+                }
+            }
+            PatternRule::Driven { places, .. } => {
+                if places.first().is_none_or(|p| p.number != 0) || !places.is_sorted_by(|a, b| a.number < b.number) {
+                    return Err("a pattern that follows a part needs its places in order, the original's first".into());
                 }
             }
         }
@@ -488,6 +665,8 @@ impl Assembly {
             explode: Vec::new(),
             display_states: Vec::new(),
             item_numbers: Vec::new(),
+            unresolved_mates: Vec::new(),
+            opposite_of: None,
             collision: Vec::new(),
             viewport_states: DisplayStates::default(),
             mates: Vec::new(),
@@ -508,6 +687,11 @@ impl Assembly {
     pub(crate) fn written_format(&self) -> &'static str {
         if !self.collision.is_empty() {
             COLLISION_FORMAT
+        } else if !self.unresolved_mates.is_empty()
+            || self.opposite_of.is_some()
+            || self.patterns.iter().any(|p| !p.skipped.is_empty() || p.rule.follows().is_some())
+        {
+            PART_OPS_FORMAT
         } else if !self.item_numbers.is_empty() {
             ITEM_NUMBERS_FORMAT
         } else if self.components.iter().any(|c| c.rigid) || self.overrides.iter().any(|o| o.flexible.is_some()) {
@@ -564,8 +748,15 @@ impl Assembly {
     /// Adds a pattern and returns its id.
     pub fn add_pattern(&mut self, seeds: Vec<ComponentId>, rule: PatternRule) -> PatternId {
         let id = PatternId(self.take_id());
-        self.patterns.push(Pattern { id, name: None, seeds, rule });
+        self.patterns.push(Pattern { id, name: None, seeds, rule, skipped: Vec::new() });
         id
+    }
+
+    /// The placement that takes a seed of `pattern` to its member `index`, in the
+    /// assembly's frame.
+    pub fn member_placement(&self, pattern: &Pattern, index: u32) -> Placement {
+        let frame = pattern.rule.follows().and_then(|c| self.component(c)).map(|c| c.placement).unwrap_or_default();
+        pattern.rule.member(index, &frame)
     }
 
     /// The source with id `id`.
@@ -731,7 +922,18 @@ impl Assembly {
             if let Some(s) = p.seeds.iter().find(|s| self.component(**s).is_none()) {
                 return bad(format!("pattern {} repeats component {s}, which does not exist", p.id));
             }
+            if let Some(followed) = p.rule.follows()
+                && (self.component(followed).is_none() || p.seeds.contains(&followed))
+            {
+                return bad(format!("pattern {} follows component {followed}, which is missing or repeated", p.id));
+            }
+            if !p.skipped.is_sorted_by(|a, b| a < b) || p.skipped.iter().any(|i| *i == 0 || !p.rule.has(*i)) {
+                return bad(format!("pattern {} leaves out members it does not have", p.id));
+            }
             seeded.insert(p.id, p);
+        }
+        if let Some(id) = self.unresolved_mates.iter().find(|id| self.known_mates().all(|m| m.id() != **id)) {
+            return bad(format!("mate {id} is marked as missing a face but does not exist"));
         }
         if !self.appearances.is_sorted_by(|a, b| a.path <= b.path)
             || !self.snapshots.appearances.is_sorted_by(|a, b| a.id < b.id)
@@ -787,8 +989,7 @@ impl Assembly {
                 }
                 None => {}
                 Some((pid, index)) => {
-                    let ok =
-                        seeded.get(&pid).is_some_and(|p| p.seeds.contains(&first.component) && index < p.rule.len());
+                    let ok = seeded.get(&pid).is_some_and(|p| p.seeds.contains(&first.component) && p.places(index));
                     if !ok {
                         return bad(format!("override {} names a pattern member that does not exist", o.path));
                     }
@@ -815,7 +1016,9 @@ impl Assembly {
                     return bad(format!("mate {} ties component {c}, which does not exist", mate.name()));
                 }
             }
-            for end in mate.ends() {
+            // A mate waiting for the user to fix it still names the part it lost.
+            let ends = if self.unresolved_mates.contains(&mate.id()) { Vec::new() } else { mate.ends() };
+            for end in ends {
                 let placed =
                     crate::mates::holder(end.path).and_then(|c| self.component(c)).and_then(|c| self.source(c.source));
                 // A part inside a sub-assembly is checked against the sub-assembly when it is
@@ -842,7 +1045,7 @@ impl Assembly {
     /// members its patterns generate, suppressed ones included.
     pub fn direct_occurrences(&self) -> u64 {
         self.components.len() as u64
-            + self.patterns.iter().map(|p| p.seeds.len() as u64 * (p.rule.len() as u64).saturating_sub(1)).sum::<u64>()
+            + self.patterns.iter().map(|p| p.seeds.len() as u64 * p.members().count() as u64).sum::<u64>()
     }
 
     /// Every step one level down: each component, then each generated pattern member,
@@ -852,9 +1055,9 @@ impl Assembly {
         let components = self.components.iter().map(|c| (Step::component(c.id), c.placement, c.source));
         let members = self.patterns.iter().flat_map(move |p| {
             p.seeds.iter().filter_map(move |s| self.component(*s)).flat_map(move |seed| {
-                (1..p.rule.len()).map(move |i| {
+                p.members().map(move |i| {
                     let step = Step::member(seed.id, p.id, i);
-                    (step, p.rule.member(i).compose(&seed.placement), seed.source)
+                    (step, self.member_placement(p, i).compose(&seed.placement), seed.source)
                 })
             })
         });
@@ -866,7 +1069,6 @@ impl Assembly {
 mod tests {
     use super::*;
     use serde_json::json;
-    use soliddraft_document::{ContentHash, DocumentId};
 
     fn part() -> DocRef {
         DocRef::new(DocumentId::new(), DocKind::Part, "bolt.dwprt", ContentHash::of_bytes(b"bolt"))
@@ -936,9 +1138,9 @@ mod tests {
             second: Some(Direction { direction: [0.0, 1.0, 0.0], spacing: 7.0, count: 2 }),
         };
         assert_eq!(lin.len(), 6);
-        assert_eq!(lin.member(4).translation, DVec3::new(5.0, 7.0, 0.0));
+        assert_eq!(lin.member(4, &Placement::IDENTITY).translation, DVec3::new(5.0, 7.0, 0.0));
         let circ = PatternRule::Circular { origin: [10.0, 0.0, 0.0], axis: [0.0, 0.0, 1.0], angle: 90.0, count: 4 };
-        let p = circ.member(1).apply(DVec3::new(20.0, 0.0, 0.0));
+        let p = circ.member(1, &Placement::IDENTITY).apply(DVec3::new(20.0, 0.0, 0.0));
         assert!((p - DVec3::new(10.0, 10.0, 0.0)).length() < 1e-9, "{p}");
         let a = sample();
         assert_eq!(a.direct_occurrences(), 4);

@@ -27,7 +27,7 @@ use serde_json::Value;
 use soliddraft_document::ConfigurationId;
 use soliddraft_model::ValueTable;
 
-use crate::path::{ComponentId, OccurrencePath};
+use crate::path::{ComponentId, OccurrencePath, PatternId};
 use crate::placement::Placement;
 use crate::schema::{Assembly, Invalid, Override};
 
@@ -226,7 +226,7 @@ pub(crate) fn names_occurrence(assembly: &Assembly, path: &OccurrencePath) -> bo
     match first.member {
         None => true,
         Some((pid, index)) => {
-            assembly.pattern(pid).is_some_and(|p| p.seeds.contains(&first.component) && index < p.rule.len())
+            assembly.pattern(pid).is_some_and(|p| p.seeds.contains(&first.component) && p.places(index))
         }
     }
 }
@@ -299,11 +299,15 @@ impl ConfigState {
 
     /// Forgets the components in `gone`, and the overrides and explode steps under them.
     pub(crate) fn forget(&mut self, gone: &HashSet<ComponentId>) {
-        let under = |p: &OccurrencePath| p.steps().first().is_some_and(|s| gone.contains(&s.component));
         self.components.retain(|c| !gone.contains(&c.id));
-        self.overrides.retain(|o| !under(&o.path));
+        self.forget_occurrences(&|p| p.steps().first().is_some_and(|s| gone.contains(&s.component)));
+    }
+
+    /// Forgets the overrides and explode steps of every occurrence `gone` names.
+    pub(crate) fn forget_occurrences(&mut self, gone: &dyn Fn(&OccurrencePath) -> bool) {
+        self.overrides.retain(|o| !gone(&o.path));
         for s in &mut self.explode {
-            s.occurrences.retain(|p| !under(p));
+            s.occurrences.retain(|p| !gone(p));
         }
         self.explode.retain(|s| !s.occurrences.is_empty());
     }
@@ -415,6 +419,60 @@ impl Assembly {
         let mut now = ConfigState { explode: std::mem::take(&mut self.explode), ..Default::default() };
         now.forget(gone);
         self.explode = now.explode;
+    }
+
+    /// Gives the members of pattern `id` the numbers `number` says, in everything the
+    /// assembly says about them, and forgets what it says about those `number` has none for.
+    pub(crate) fn renumber_members(&mut self, id: PatternId, number: &dyn Fn(u32) -> Option<u32>) {
+        let member = |p: &OccurrencePath| {
+            let (of, index) = p.steps().first()?.member?;
+            (of == id).then_some(index)
+        };
+        self.forget_occurrences(&|p| member(p).is_some_and(|i| number(i).is_none()));
+        let renumber = |p: &mut OccurrencePath| {
+            if let Some(new) = member(p).and_then(number)
+                && let Some(first) = p.0.first_mut()
+            {
+                first.member = Some((id, new));
+            }
+        };
+        for state in self.configurations.iter_mut().filter_map(|c| c.state.as_mut()) {
+            state.overrides.iter_mut().for_each(|o| renumber(&mut o.path));
+            state.explode.iter_mut().flat_map(|s| &mut s.occurrences).for_each(renumber);
+        }
+        self.overrides.iter_mut().for_each(|o| renumber(&mut o.path));
+        self.explode.iter_mut().flat_map(|s| &mut s.occurrences).for_each(renumber);
+        self.appearances.iter_mut().for_each(|c| renumber(&mut c.path));
+        self.collision.iter_mut().for_each(|c| renumber(&mut c.path));
+        for view in self.viewport_states.views_mut() {
+            view.hidden.retain(|(p, _)| member(p).is_none_or(|i| number(i).is_some()));
+            view.appearances.retain(|(p, _)| member(p).is_none_or(|i| number(i).is_some()));
+            view.hidden.iter_mut().for_each(|(p, _)| renumber(p));
+            view.appearances.iter_mut().for_each(|(p, _)| renumber(p));
+        }
+        self.normalize();
+    }
+
+    /// Forgets everything the assembly says about the occurrences `gone` names: overrides,
+    /// colours, collision shapes, display states, exploded steps and what other
+    /// configurations hold.
+    pub(crate) fn forget_occurrences(&mut self, gone: &dyn Fn(&OccurrencePath) -> bool) {
+        for c in &mut self.configurations {
+            if let Some(s) = &mut c.state {
+                s.forget_occurrences(gone);
+            }
+        }
+        let mut now = ConfigState {
+            overrides: std::mem::take(&mut self.overrides),
+            explode: std::mem::take(&mut self.explode),
+            ..Default::default()
+        };
+        now.forget_occurrences(gone);
+        (self.overrides, self.explode) = (now.overrides, now.explode);
+        self.collision.retain(|c| !gone(&c.path));
+        self.appearances.retain(|c| !gone(&c.path));
+        let used: Vec<_> = self.appearances.iter().map(|c| c.appearance.clone()).collect();
+        self.snapshots.retain_used(std::iter::empty(), used.iter());
     }
 
     /// Checks the configurations and the exploded view.

@@ -195,6 +195,8 @@ impl Assembly {
             values: &self.values,
             mate_controller: self.mate_controller.as_ref(),
             item_numbers: &self.item_numbers,
+            unresolved_mates: &self.unresolved_mates,
+            opposite_of: self.opposite_of.as_ref(),
             collision: &self.collision,
             next_id: self.next_id,
             next_configured_id: self.next_configured_id,
@@ -210,6 +212,14 @@ impl Assembly {
     pub fn semantic_hash(&self) -> ContentHash {
         let (json, bulk) = self.split_truth(false);
         hash_truth(without_format(&json), bulk.as_deref())
+    }
+
+    /// The revision without the opposite-hand record: what tells a sub-assembly made as
+    /// one from the same one edited since.
+    pub(crate) fn without_opposite_hash(&self) -> ContentHash {
+        let mut plain = self.clone();
+        plain.opposite_of = None;
+        plain.semantic_hash()
     }
 
     /// The hash of what decides the assembly's shape: the truth without names, hidden
@@ -235,6 +245,8 @@ impl Assembly {
             // nothing. The revision keeps it.
             map.remove("next_configured_id");
             map.remove("mate_controller");
+            map.remove("unresolved_mates");
+            map.remove("opposite_of");
             map.remove("item_numbers");
             map.remove("collision");
             for list in ["components", "patterns"] {
@@ -380,7 +392,7 @@ impl Assembly {
 /// Whether this version reads a file of this format.
 fn readable(format: &str) -> bool {
     let major = format_major(format, "soliddraft-assembly");
-    major.is_some_and(|m| (1..=crate::schema::NEWEST_FORMAT).contains(&m) && m != crate::schema::RESERVED_FORMAT)
+    major.is_some_and(|m| (1..=crate::schema::NEWEST_FORMAT).contains(&m))
 }
 
 /// Whether a file of this format says which of its sub-assemblies are rigid.
@@ -441,6 +453,9 @@ struct TruthOut<'a> {
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     item_numbers: &'a [crate::bom::ItemNumber],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    unresolved_mates: &'a [crate::mates::MateId],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opposite_of: Option<&'a crate::schema::OppositeAssembly>,
     collision: &'a [crate::schema::CollisionChoice],
     next_id: u32,
     #[serde(skip_serializing_if = "is_first_id")]
@@ -840,13 +855,11 @@ mod tests {
         v["format"] = "soliddraft-assembly/1.1".into();
         let b = Assembly::from_truth(serde_json::to_string(&v).unwrap().as_bytes(), None).unwrap();
         assert_eq!(b.semantic_hash(), a.semantic_hash());
-        for unread in [crate::schema::RESERVED_FORMAT, crate::schema::NEWEST_FORMAT + 1] {
-            v["format"] = format!("soliddraft-assembly/{unread}").into();
-            assert!(matches!(
-                Assembly::from_truth(serde_json::to_string(&v).unwrap().as_bytes(), None),
-                Err(FileError::Format { .. })
-            ));
-        }
+        v["format"] = format!("soliddraft-assembly/{}", crate::schema::NEWEST_FORMAT + 1).into();
+        assert!(matches!(
+            Assembly::from_truth(serde_json::to_string(&v).unwrap().as_bytes(), None),
+            Err(FileError::Format { .. })
+        ));
     }
 
     #[test]

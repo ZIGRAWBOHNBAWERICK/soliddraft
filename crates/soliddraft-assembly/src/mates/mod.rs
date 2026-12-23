@@ -999,6 +999,17 @@ impl Mate {
         }
     }
 
+    /// The ends that name a whole part, to change them: a Lock's two and what a coupler or
+    /// a mechanism measures from.
+    pub(crate) fn part_ends_mut(&mut self) -> Vec<&mut PartEndpoint> {
+        match self {
+            Mate::Lock { a, b, .. } => vec![a, b],
+            Mate::Mechanical { reference, .. } => reference.iter_mut().collect(),
+            Mate::LinearCoupler { reference_a, reference_b, .. } => reference_a.iter_mut().chain(reference_b).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The parts a Linear Coupler measures from, as it names them.
     pub fn references(&self) -> Vec<&PartEndpoint> {
         match self {

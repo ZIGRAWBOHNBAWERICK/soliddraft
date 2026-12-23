@@ -38,7 +38,7 @@ fn feature_icon(kind: &FeatureKind) -> Icon {
         FeatureKind::ReferencePlane(_) => Icon::Plane,
         FeatureKind::Draft(_) => Icon::Draft,
         FeatureKind::DirectFace(_) => Icon::Plane,
-        FeatureKind::Shell(_) => Icon::Shell,
+        FeatureKind::Shell(_) | FeatureKind::BaseFlange(_) | FeatureKind::EdgeFlange(_) => Icon::Shell,
         FeatureKind::Shape(edit) => crate::feature_forms::shape_icon(edit),
         FeatureKind::Offset(_) | FeatureKind::Thicken(_) => Icon::Offset,
         FeatureKind::Wrap(_) => Icon::Wrap,

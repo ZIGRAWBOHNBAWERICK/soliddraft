@@ -818,15 +818,16 @@ impl SolidDraftApp {
                 let normal = match (&self.state.sketch, self.state.doc.selection) {
                     (Some(s), _) => Some(s.plane.normal),
                     (None, Some(Selection::Face(f))) => self.state.doc.face_plane(f).map(|p| p.normal),
-                    (None, _) => {
-                        self.state.selected_sketch().and_then(|id| self.state.doc.feature(id)?.plane).map(|p| p.normal)
-                    }
+                    (None, selection) => selection
+                        .and_then(|selection| self.state.doc.selection_plane(selection))
+                        .or_else(|| self.state.doc.feature(self.state.selected_sketch()?)?.plane)
+                        .map(|p| p.normal),
                 };
                 match normal {
                     Some(n) => {
                         self.state.viewport.camera.look_along(glam::Vec3::new(n.x as f32, n.y as f32, n.z as f32))
                     }
-                    None => self.state.note("Select a planar face or a sketch first", NoteKind::Info),
+                    None => self.state.note("Select a flat face, a plane or a sketch first", NoteKind::Info),
                 }
             }
             AppAction::ZoomFit => {
@@ -873,6 +874,7 @@ impl SolidDraftApp {
                     }
                 }
             }
+            AppAction::SetShown(item, show) => self.state.doc.set_view_choice(item, Some(show)),
             AppAction::ShowAllBodies => {
                 // The active display state's hidden bodies show again too.
                 if let Some(mut display) = self.state.doc.display_state().cloned()

@@ -5994,6 +5994,28 @@ impl Document {
         self.model.face_pieces_ref(face).ok()
     }
 
+    /// The item the eye of an origin plane or a plane feature shows and hides, when
+    /// `selection` is one.
+    pub fn plane_item(&self, selection: Selection) -> Option<ViewItem> {
+        match selection {
+            Selection::Reference(Reference::Plane(plane)) => Some(ViewItem::Plane(plane)),
+            Selection::Feature(id) if matches!(self.feature(id)?.kind, FeatureKind::ReferencePlane(_)) => {
+                Some(ViewItem::Feature(id))
+            }
+            _ => None,
+        }
+    }
+
+    /// The plane of a selected flat face, origin plane or plane feature.
+    pub fn selection_plane(&self, selection: Selection) -> Option<Plane> {
+        match selection {
+            Selection::Face(face) => self.face_plane(face),
+            Selection::Reference(Reference::Plane(plane)) => Some(plane.to_kernel()),
+            Selection::Feature(id) => self.plane_item(selection).and_then(|_| self.feature(id)?.plane),
+            _ => None,
+        }
+    }
+
     /// The sketch plane on a planar face of the displayed part.
     pub fn face_plane(&self, face: FaceId) -> Option<Plane> {
         if !self.current_exact_display() {

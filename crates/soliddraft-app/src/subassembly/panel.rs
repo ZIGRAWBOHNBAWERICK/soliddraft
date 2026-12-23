@@ -2,6 +2,8 @@
 //! the new file's name, and Apply. Apply runs the same command as the MCP tool.
 
 use crate::assembly::AssemblyAction;
+use crate::icons::Icon;
+use crate::menu::Row;
 use crate::state::{AppAction, AppState, NoteKind};
 use crate::theme;
 use soliddraft_assembly::{FormRequest, OccurrencePath};
@@ -39,9 +41,8 @@ pub(crate) const BROWSER: &str =
     "Form subassembly writes a new assembly file beside this one, which works in the desktop app";
 
 pub fn context_menu(ui: &mut egui::Ui, actions: &mut Vec<AppAction>) {
-    if ui.button("Form subassembly…").clicked() {
+    if Row::new(Icon::Assembly, "Form subassembly…").show(ui) {
         actions.push(AppAction::Assembly(AssemblyAction::Form(FormAction::Open)));
-        ui.close();
     }
 }
 

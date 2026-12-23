@@ -80,6 +80,8 @@ pub struct ViewportEvents {
     pub context_response: Option<egui::Response>,
     /// The model under a secondary click, independent of primary-click gestures.
     pub secondary_clicked: Option<Option<Picked>>,
+    /// With a secondary click on no model: the origin plane or plane feature under it.
+    pub secondary_plane: Option<Selection>,
     /// Where a secondary click resolved, including one that waited for a readback.
     pub context_position: Option<Pos2>,
     /// Whether Shift was held at that secondary click, which asks for the ring.
@@ -100,6 +102,24 @@ pub struct ViewportEvents {
     pub hover_texel: Option<[u32; 2]>,
     /// For an assembly: a primary click happened, with the texel under the cursor.
     pub clicked_texel: Option<Option<[u32; 2]>>,
+}
+
+/// The sides of a plane's outline in the view.
+fn sides(corners: &[Pos2; 4]) -> impl Iterator<Item = (Pos2, Pos2)> + '_ {
+    (0..4).map(|i| (corners[i], corners[(i + 1) % 4]))
+}
+
+fn on_outline(corners: &[Pos2; 4], at: Pos2) -> bool {
+    sides(corners).any(|(a, b)| {
+        let d = b - a;
+        let t = ((at - a).dot(d) / d.length_sq().max(1e-6)).clamp(0.0, 1.0);
+        at.distance(a + d * t) < 6.0
+    })
+}
+
+fn inside_outline(corners: &[Pos2; 4], at: Pos2) -> bool {
+    let turns = || sides(corners).map(|(a, b)| (b - a).rot90().dot(at - a));
+    turns().all(|turn| turn > 0.0) || turns().all(|turn| turn < 0.0)
 }
 
 /// The part meshes version an assembly frame hands the renderer: none, so the part's
@@ -522,6 +542,9 @@ impl ViewportState {
             let px = pixel(pick.at);
             if planes::sample_is_current(&sample, pick.revision, pick.view, px) {
                 events.secondary_clicked = Some(decode_pick(&sample, px[0], px[1], pick_filter));
+                if sample.at(px[0], px[1]).and_then(Picked::decode).is_none() {
+                    events.secondary_plane = self.plane_at(doc, &scene, rect, pick.at);
+                }
                 events.context_position = Some(pick.at);
                 events.context_ring = pick.ring;
                 self.context_pick = None;
@@ -1312,6 +1335,49 @@ impl ViewportState {
         }
     }
 
+    /// Where a shown plane feature's outline has its corners in the view.
+    fn plane_corners(&self, doc: &Document, feature: &crate::document::Feature, rect: Rect) -> Option<[Pos2; 4]> {
+        let item = doc.plane_item(Selection::Feature(feature.id))?;
+        if doc.view_choice(item) == Some(false) {
+            return None;
+        }
+        let plane = feature.plane?;
+        let v = |p: soliddraft_kernel_api::Vec3| Vec3::new(p.x as f32, p.y as f32, p.z as f32);
+        let origin = v(plane.origin);
+        let x = v(plane.x_dir);
+        let y = v(plane.normal).cross(x);
+        // Center the guide over the part without moving the plane's sketch origin.
+        let (center, half) = doc.bounds().map_or((origin, 50.0), |(lo, hi)| {
+            let relative = (lo + hi) * 0.5 - origin;
+            (origin + x * relative.dot(x) + y * relative.dot(y), (hi - lo).length() * 0.625)
+        });
+        let (u, w) = (x * half, y * half);
+        let mut corners = [Pos2::ZERO; 4];
+        for (corner, world) in corners.iter_mut().zip([center - u - w, center + u - w, center + u + w, center - u + w])
+        {
+            *corner = self.camera.project(world, rect)?;
+        }
+        Some(corners)
+    }
+
+    /// The plane a right-click at `at` is for: a plane feature by its outline, or anywhere
+    /// on it while it is selected, then an origin plane.
+    fn plane_at(&self, doc: &Document, scene: &ReferenceScene, rect: Rect, at: Pos2) -> Option<Selection> {
+        let feature = doc.features.iter().find(|f| {
+            self.plane_corners(doc, f, rect).is_some_and(|corners| {
+                on_outline(&corners, at)
+                    || doc.selection == Some(Selection::Feature(f.id)) && inside_outline(&corners, at)
+            })
+        });
+        let chosen = match doc.selection {
+            Some(Selection::Reference(Reference::Plane(plane))) => Some(plane),
+            _ => None,
+        };
+        feature.map(|f| Selection::Feature(f.id)).or_else(|| {
+            scene.plane_at(&self.camera, rect, at, chosen).map(|plane| Selection::Reference(Reference::Plane(plane)))
+        })
+    }
+
     fn paint_reference_planes(
         &self,
         ui: &mut egui::Ui,
@@ -1321,37 +1387,15 @@ impl ViewportState {
         response: &egui::Response,
         events: &mut ViewportEvents,
     ) {
-        let bounds = doc.bounds();
         for f in &doc.features {
-            if !matches!(f.kind, crate::document::FeatureKind::ReferencePlane(_))
-                || doc.view_choice(crate::document::ViewItem::Feature(f.id)) == Some(false)
-            {
-                continue;
-            }
-            let Some(plane) = f.plane else { continue };
-            let v = |p: soliddraft_kernel_api::Vec3| Vec3::new(p.x as f32, p.y as f32, p.z as f32);
-            let origin = v(plane.origin);
-            let x = v(plane.x_dir);
-            let y = v(plane.normal).cross(x);
-            // Center the guide over the part without moving the plane's sketch origin.
-            let (center, half) = bounds.map_or((origin, 50.0), |(lo, hi)| {
-                let relative = (lo + hi) * 0.5 - origin;
-                (origin + x * relative.dot(x) + y * relative.dot(y), (hi - lo).length() * 0.625)
-            });
-            let u = x * half;
-            let w = y * half;
-            let corners: Option<Vec<_>> = [center - u - w, center + u - w, center + u + w, center - u + w]
-                .into_iter()
-                .map(|p| self.camera.project(p, rect))
-                .collect();
-            let Some(corners) = corners else { continue };
+            let Some(corners) = self.plane_corners(doc, f, rect) else { continue };
             let ink = theme::highlight().gamma_multiply(if doc.selection == Some(Selection::Feature(f.id)) {
                 1.0
             } else {
                 0.6
             });
             let painter = ui.painter().with_clip_rect(rect);
-            painter.add(egui::Shape::closed_line(corners.clone(), egui::Stroke::new(1.25, ink)));
+            painter.add(egui::Shape::closed_line(corners.to_vec(), egui::Stroke::new(1.25, ink)));
             let label =
                 painter.text(corners[2], egui::Align2::LEFT_BOTTOM, &f.name, egui::FontId::proportional(11.0), ink);
             let response_label = ui.interact(label, ui.id().with(("reference plane label", f.id)), Sense::hover());
@@ -1362,11 +1406,7 @@ impl ViewportState {
                 && self.hover.is_none()
                 && response.clicked_by(egui::PointerButton::Primary)
                 && let Some(pos) = response.interact_pointer_pos()
-                && corners.iter().zip(corners.iter().cycle().skip(1)).any(|(a, b)| {
-                    let d = *b - *a;
-                    let t = ((pos - *a).dot(d) / d.length_sq().max(1e-6)).clamp(0.0, 1.0);
-                    pos.distance(*a + d * t) < 6.0
-                })
+                && on_outline(&corners, pos)
             {
                 events.clicked = None;
                 events.clicked_reference = None;

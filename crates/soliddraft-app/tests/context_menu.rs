@@ -4,14 +4,14 @@
 mod ribbon;
 
 use egui::{Key, Modifiers, PointerButton, Pos2};
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::{By, NodeT, Queryable};
 use glam::Vec3;
 use ribbon::{App, render_steps};
 use soliddraft_app::{
-    document::{Command, PlaneKind, Selection, SketchPlane},
+    document::{Command, FeatureKind, PlaneKind, Reference, Selection, SketchPlane, ViewItem},
     sketch::P2,
     sketcher::Frame,
-    state::{AppAction, Tool},
+    state::{AppAction, EditorParams, Tool},
     viewport::scenes::Scene,
 };
 
@@ -52,34 +52,47 @@ fn menu_command(app: &mut App, id: &str) {
     let command = soliddraft_app::commands::get(id).unwrap();
     let state = &app.state().state;
     let label = command.label_in(state);
+    choose(app, &label);
+}
+
+/// Clicks a row of the open menu, or of the submenu beside it.
+fn choose(app: &mut App, label: &str) {
     // The popup follows same-named property buttons in the accessibility tree.
     let point =
-        app.query_all_by_label(&label).last().unwrap_or_else(|| panic!("missing menu command {label}")).rect().center();
+        app.query_all_by_label(label).last().unwrap_or_else(|| panic!("missing menu command {label}")).rect().center();
     ribbon::click_at(app, point);
+    app.run_steps(6);
 }
 
-fn groups(app: &App, expected: &[&str]) {
-    let painted = ribbon::painted(app);
-    for label in expected {
-        assert!(painted.iter().any(|text| text.text == label.to_uppercase()), "missing group {label}");
-    }
+/// Rests the pointer on a row until the menu beside it is open.
+fn open_beside(app: &mut App, label: &str) {
+    let point = app.get_by_label(MENU).get_by_label(label).rect().center();
+    app.hover_at(point);
+    app.run_steps(8);
 }
 
-/// A right-click opens one menu, the columns, and leaves out commands that do not work yet.
+const MENU: &str = "Right-click menu";
+
+/// The open menu's rows, top to bottom.
+fn rows(app: &App) -> Vec<String> {
+    let rows = app.get_by_label(MENU).query_all(By::new().role(egui::accesskit::Role::Button));
+    rows.filter_map(|node| node.accesskit_node().label()).collect()
+}
+
+/// A right-click opens one menu and leaves out commands that do not work yet.
 fn one_menu(app: &App) {
-    assert!(app.query_all_by_label("Quick commands").next().is_none(), "no ring beside the columns");
+    assert!(app.query_all_by_label("Quick commands").next().is_none(), "no ring beside the menu");
     let painted = ribbon::painted(app);
     assert!(!painted.iter().any(|text| text.text == "Coming soon"), "no Coming soon entries");
     for soon in ["Isolate", "Select loop"] {
         assert!(app.query_all_by_label(soon).next().is_none(), "{soon} is hidden until it works");
     }
-    assert!(app.query_all_by_label("STEP").next().is_none(), "the export says what it does");
 }
 
 fn dismiss(app: &mut App) {
     app.key_press(Key::Escape);
     app.run_steps(4);
-    assert!(app.query_all_by_label("Plain white").next().is_none());
+    assert!(app.query_all_by_label(MENU).next().is_none());
 }
 
 fn world(app: &App, point: Vec3) -> Pos2 {
@@ -99,10 +112,27 @@ fn secondary_pick_targets_the_face_edge_feature_body_and_empty_space() {
         let face = world(app, Vec3::new(0.0, 0.0, 20.0));
         right_click(app, face, true);
         assert!(matches!(app.state().state.doc.selection, Some(Selection::Face(_))));
-        groups(app, &["Face", "Feature", "Body"]);
         one_menu(app);
-        assert!(app.query_all_by_label("Export STEP...").next().is_some(), "the body column names the export");
+        assert_eq!(
+            rows(app),
+            [
+                "Start sketch",
+                "Use in a sketch",
+                "Normal to",
+                "Offset plane…",
+                "Measure",
+                "Appearance",
+                "Edit feature",
+                "Suppress",
+                "More feature actions",
+                "Hide body",
+                "More body actions",
+            ]
+        );
         case.frame(app, "face");
+        open_beside(app, "More body actions");
+        app.get_by_label("Export STEP…");
+        case.frame(app, "face-body");
         menu_command(app, "suppress");
         app.run_steps(6);
         assert!(app.state().state.doc.feature(feature).unwrap().suppressed);
@@ -110,8 +140,9 @@ fn secondary_pick_targets_the_face_edge_feature_body_and_empty_space() {
         let row = tree_row(app, &name);
         right_click(app, row, false);
         assert_eq!(app.state().state.doc.selection, Some(Selection::Feature(feature)));
-        groups(app, &["Feature", "Body"]);
         one_menu(app);
+        assert_eq!(rows(app)[0], "Edit feature");
+        assert_eq!(rows(app).last().unwrap(), "Delete feature");
         case.frame(app, "row");
         menu_command(app, "suppress");
         app.run_steps(6);
@@ -120,32 +151,128 @@ fn secondary_pick_targets_the_face_edge_feature_body_and_empty_space() {
         let edge = world(app, Vec3::new(30.0, 0.0, 20.0));
         right_click(app, edge, true);
         assert!(matches!(app.state().state.doc.selection, Some(Selection::Edge(_))));
-        groups(app, &["Edge", "Feature", "Body"]);
+        assert_eq!(rows(app)[..2], ["Fillet", "Chamfer"]);
         case.frame(app, "edge");
         dismiss(app);
 
         let row = tree_row(app, "Solid body");
         right_click(app, row, false);
         assert_eq!(app.state().state.doc.selection, Some(Selection::Body));
-        groups(app, &["Body"]);
-        menu_command(app, "material");
+        assert_eq!(rows(app)[0], "Hide body");
+        choose(app, "Body material");
         app.run_steps(6);
-        app.get_by_label("Part material");
         assert_eq!(app.state().state.doc.selection, Some(Selection::Body));
-        let close = app.get_by_label("Close options").rect().center();
-        ribbon::click_at(app, close);
+        app.key_press(Key::Escape);
+        app.run_steps(6);
 
         let empty = app.state().state.viewport.rect.left_bottom() + egui::vec2(45.0, -50.0);
         right_click(app, empty, true);
         assert_eq!(app.state().state.doc.selection, None, "empty space clears the old target");
-        groups(app, &["View", "Scene", "Display", "Show"]);
+        assert_eq!(
+            rows(app),
+            [
+                "Start sketch",
+                "Zoom to fit",
+                "View",
+                "Display style",
+                "Scene",
+                "Origin planes",
+                "Origin axes",
+                "Show all dimensions",
+            ]
+        );
         case.frame(app, "empty");
+        open_beside(app, "Scene");
+        case.frame(app, "empty-scene");
         menu_command(app, "scene_graphite");
         app.run_steps(5);
         assert_eq!(app.state().state.viewport.scene, Some(Scene::Graphite));
-        assert!(app.query_all_by_label("Plain white").next().is_none(), "a command closes the menu");
+        assert!(app.query_all_by_label(MENU).next().is_none(), "a command closes the menu");
         right_click(app, empty, true);
         dismiss(app);
+    });
+}
+
+/// A plane's menu is the same wherever it is right-clicked, and its first row opens a sketch
+/// on that plane at once.
+#[test]
+fn a_plane_offers_a_sketch_first_in_the_viewport_and_the_tree() {
+    let case = ribbon::case("context-plane");
+    let mut doc = ribbon::plate();
+    doc.apply(Command::AddFeature(FeatureKind::ReferencePlane(soliddraft_model::SketchPlane::Datum {
+        datum: soliddraft_model::DatumPlane::Front,
+        offset: 45.0,
+    })))
+    .unwrap();
+    let id = doc.features.last().unwrap().id;
+    doc.selection = None;
+    let mut app = ribbon::app(doc);
+    case.run(&mut app, |app| {
+        let origin = ["Start sketch", "Normal to", "Offset plane…", "Hide plane"];
+        let right = Selection::Reference(Reference::Plane(PlaneKind::Right));
+        let at = world(app, Vec3::new(0.0, -44.0, 40.0));
+        right_click(app, at, true);
+        assert_eq!(app.state().state.doc.selection, Some(right));
+        assert_eq!(rows(app), origin);
+        case.frame(app, "viewport");
+        choose(app, "Normal to");
+        let heading = app.state().state.viewport.camera.heading();
+        assert!(heading.dot(Vec3::X).abs() > 0.99, "the view faces the Right plane: {heading}");
+        ribbon::run_command(app, "view_isometric");
+        app.run_steps(30);
+
+        let origin_group = tree_row(app, "Origin, planes and axes");
+        ribbon::click_at(app, origin_group);
+        app.run_steps(4);
+        let row = tree_row(app, "Right plane");
+        right_click(app, row, false);
+        assert_eq!(rows(app), origin, "the tree offers the same menu");
+        case.frame(app, "tree");
+        choose(app, "Hide plane");
+        let shown =
+            |app: &App| soliddraft_app::tree_visibility::shown(&app.state().state, ViewItem::Plane(PlaneKind::Right));
+        assert!(!shown(app));
+        right_click(app, row, false);
+        choose(app, "Show plane");
+        assert!(shown(app));
+
+        right_click(app, row, false);
+        choose(app, "Offset plane…");
+        let editor = app.state().state.editor.as_ref().expect("the plane form opens");
+        assert!(matches!(
+            editor.params,
+            EditorParams::ReferencePlane(soliddraft_model::SketchPlane::Datum {
+                datum: soliddraft_model::DatumPlane::Right,
+                ..
+            })
+        ));
+        app.key_press(Key::Escape);
+        app.run_steps(6);
+
+        let name = app.state().state.doc.feature(id).unwrap().name.clone();
+        let row = tree_row(app, &name);
+        right_click(app, row, false);
+        assert_eq!(
+            rows(app),
+            [
+                "Start sketch",
+                "Normal to",
+                "Offset plane…",
+                "Hide plane",
+                "Edit plane",
+                "Rename",
+                "Suppress",
+                "Roll back to here",
+                "Delete plane",
+            ]
+        );
+        case.frame(app, "feature");
+        // The keyboard starts on the first row.
+        app.key_press(Key::Enter);
+        app.run_steps(20);
+        let sketch = app.state().state.sketch.as_ref().expect("the sketch opens at once").feature;
+        let FeatureKind::Sketch(sketch) = &app.state().state.doc.feature(sketch).unwrap().kind else { panic!() };
+        assert_eq!(sketch.plane, SketchPlane::Feature { feature: id, offset: 0.0 });
     });
 }
 
@@ -181,14 +308,27 @@ fn sketch_right_click_ends_the_chain_before_offering_entity_or_empty_menus() {
         assert!(s.pending.is_empty() && s.chain_from.is_none());
         assert_eq!(s.sketch.drawn().count(), 1);
         assert_eq!(app.state().state.doc.revision(), revision);
-        assert!(app.query_all_by_label("Sketch tools").next().is_none());
+        assert!(app.query_all_by_label(MENU).next().is_none());
         right_click(app, empty, false);
         assert_eq!(app.state().state.sketch.as_ref().unwrap().tool, Tool::Select);
-        assert!(app.query_all_by_label("Sketch tools").next().is_none());
+        assert!(app.query_all_by_label(MENU).next().is_none());
 
         let line = sketch_point(app, P2::new(0.0, -10.0));
         right_click(app, line, false);
-        groups(app, &["Line", "Sketch"]);
+        assert_eq!(
+            rows(app),
+            [
+                "Smart Dimension",
+                "Make horizontal",
+                "Make vertical",
+                "Fix",
+                "Construction",
+                "Normal to",
+                "Zoom to fit",
+                "Close sketch",
+                "Delete",
+            ]
+        );
         assert_eq!(app.state().state.sketch.as_ref().unwrap().selection.len(), 1);
         case.frame(app, "line");
         menu_command(app, "delete");
@@ -196,7 +336,7 @@ fn sketch_right_click_ends_the_chain_before_offering_entity_or_empty_menus() {
         assert_eq!(app.state().state.sketch.as_ref().unwrap().sketch.drawn().count(), 0);
 
         right_click(app, empty, false);
-        groups(app, &["Sketch tools", "Sketch", "Scene"]);
+        assert_eq!(rows(app)[..2], ["Close sketch", "Line"]);
         case.frame(app, "empty-sketch");
         dismiss(app);
         assert!(app.state().state.sketch.is_some(), "Escape closes the menu without closing the sketch");

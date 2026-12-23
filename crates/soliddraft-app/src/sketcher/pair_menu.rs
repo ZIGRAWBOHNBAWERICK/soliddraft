@@ -4,12 +4,13 @@
 //! when the two picks make a dimension. Each button's tooltip names it. Esc, a click
 //! elsewhere or a button closes the strip; a relation is added as one undo step.
 
-use super::{GlyphLook, applicable_relation_sets, dimension_pair, dimension_word, paint_glyph};
-use crate::icons;
-use crate::ring_menu::{AMBER, AMBER_INK, GROUND, INK, LINE};
+use super::{applicable_relation_sets, dimension_pair, dimension_word};
+use crate::icons::Icon;
+use crate::menu::{self, Mark};
 use crate::sketch::{ConstraintKind, Sketch};
 use crate::state::{AppAction, SketchSel, SketchSession, Tool};
-use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, pos2, vec2};
+use crate::theme;
+use egui::{CornerRadius, Pos2, Rect, Sense, Stroke, vec2};
 
 /// A button's side.
 const BUTTON: f32 = 28.0;
@@ -106,17 +107,11 @@ pub fn show(ui: &egui::Ui, s: &mut SketchSession, layer: egui::LayerId) -> Optio
         close(&ctx, s);
         return None;
     }
-    let frame = egui::Frame::new()
-        .fill(GROUND)
-        .stroke(Stroke::new(1.0, LINE))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(4)
-        .shadow(egui::Shadow { offset: [0, 12], blur: 32, spread: 0, color: Color32::from_black_alpha(102) });
     let chosen =
         egui::Popup::new(menu.popup, ctx.clone(), Rect::from_min_size(menu.at + OFFSET, egui::Vec2::ZERO), layer)
             .kind(egui::PopupKind::Menu)
             .open_memory(None)
-            .frame(frame)
+            .frame(menu::frame())
             .gap(0.0)
             .align(egui::RectAlign::TOP_START)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -136,7 +131,7 @@ fn strip(ui: &mut egui::Ui, offers: &[Offer]) -> Option<Offer> {
         for (index, offer) in offers.iter().enumerate() {
             if index > 0 && matches!(offer, Offer::Dimension { .. }) {
                 let (rect, _) = ui.allocate_exact_size(vec2(7.0, BUTTON), Sense::hover());
-                ui.painter().vline(rect.center().x, rect.y_range().shrink(4.0), Stroke::new(1.0, LINE));
+                ui.painter().vline(rect.center().x, rect.y_range().shrink(4.0), Stroke::new(1.0, theme::popup_line()));
             }
             if button(ui, offer) {
                 chosen = Some(offer.clone());
@@ -156,21 +151,13 @@ fn button(ui: &mut egui::Ui, offer: &Offer) -> bool {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, offer.name()));
     let hot = enabled && (response.hovered() || response.has_focus());
     let painter = ui.painter();
-    if hot {
-        painter.rect_filled(rect, CornerRadius::same(4), AMBER);
-    }
-    let glyph = Rect::from_center_size(pos2(rect.center().x, rect.center().y), vec2(15.0, 15.0));
-    match offer {
-        Offer::Relation { kinds, .. } => {
-            paint_glyph(painter, &kinds[0], glyph, if hot { GlyphLook::Selected } else { GlyphLook::Plain });
-            if !enabled {
-                painter.rect_filled(glyph.expand(1.0), CornerRadius::same(3), GROUND.gamma_multiply(0.6));
-            }
-        }
-        Offer::Dimension { .. } => {
-            icons::paint(painter, icons::Icon::SmartDim, glyph, if hot { AMBER_INK } else { INK })
-        }
-    }
+    let look = menu::look(false, false, enabled, hot);
+    painter.rect_filled(rect, CornerRadius::same(theme::edit_suite::MENU_ROW_RADIUS), look.fill);
+    let mark = match offer {
+        Offer::Relation { kinds, .. } => Mark::Relation(kinds[0].clone()),
+        Offer::Dimension { .. } => Mark::Icon(Icon::SmartDim),
+    };
+    mark.paint(painter, rect.center(), look.mark, enabled, hot);
     let clicked = response.clicked();
     response.on_hover_text(offer.tip());
     enabled && clicked

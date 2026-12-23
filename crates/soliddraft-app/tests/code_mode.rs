@@ -342,12 +342,12 @@ print(around.map((edges) => edges.length).join(), new Set(around.flat()).size);
         &mut state,
         "const second = part.faces({ feature: 'Plate', side: 'top' })[1];
 const { centroid } = part.feature({ name: 'Plate' }).faces.find((face) => face.name === second)!;
-part.chamfer({ edges: part.edges({ face: second, along: 'y' }), distance: 1 });
+part.fillet({ edges: part.edges({ face: second, along: 'y' }), radius: 1 });
 part.hole({ face: second, points: [[centroid![0], 0, 10]], diameter: 6 });
 print(centroid![0] === part.feature({ name: 'Plate' }).faces.find((face) => face.name === second)!.centroid![0]);",
     );
-    // Two edges 40 mm long lose half a square millimetre, and the hole goes through 10 mm.
-    let taken = 40.0 + std::f64::consts::PI * 9.0 * 10.0;
+    // Two edges 40 mm long lose a corner of radius 1, and the hole goes through 10 mm.
+    let taken = 80.0 * (1.0 - std::f64::consts::FRAC_PI_4) + std::f64::consts::PI * 9.0 * 10.0;
     assert!((volume - second["volume_mm3"].as_f64().unwrap() - taken).abs() < 0.02, "{second}");
 }
 

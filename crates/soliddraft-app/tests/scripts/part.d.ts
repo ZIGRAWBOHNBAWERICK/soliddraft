@@ -2361,30 +2361,6 @@ interface Part {
     made: string[];
   };
 
-  /** Remove a feature from the tree, with the sketch it consumes. */
-  delete_feature(input: {
-    /** The feature's tree name, such as Fillet1 */
-    feature: string;
-  }): {
-    /** The feature it made or changed; null when it was neither */
-    feature: string | null;
-    /** Every feature it made */
-    made: string[];
-  };
-
-  /** Suppress a feature, so the part rebuilds without it, or restore it. */
-  suppress(input: {
-    /** The feature's tree name, such as Fillet1 */
-    feature: string;
-    /** true suppresses, false restores */
-    suppressed: boolean;
-  }): {
-    /** The feature it made or changed; null when it was neither */
-    feature: string | null;
-    /** Every feature it made */
-    made: string[];
-  };
-
   /**
    * Grade a lattice's density or a gyroid's level along a part axis. A lattice's beam radius in
    * millimetres, which controls density, or a gyroid's dimensionless network level, not a
@@ -2443,7 +2419,7 @@ interface Part {
   }): {
     /** The edges it made */
     edges: Array<{
-      /** The two faces it joins */
+      /** The faces it joins */
       faces: string[];
       /** Its length */
       length_mm: number;
@@ -2455,14 +2431,14 @@ interface Part {
     }>;
     /** The faces it made */
     faces: Array<{
-      /** Its area */
-      area_mm2: number;
-      /** Its centre [x, y, z] */
-      centroid: number[];
+      /** Its area; null for a lattice or gyroid */
+      area_mm2: number | null;
+      /** Its centre [x, y, z]; null for a lattice or gyroid */
+      centroid: number[] | null;
       /** Its name, for a command that takes a face */
       name: string;
-      /** Its type, such as Plane or Cylinder */
-      surface: string;
+      /** Its type */
+      surface: "plane" | "cylinder" | "cone" | "sphere" | "torus" | "spline" | "other" | "field display region";
       [more: string]: any;
     }>;
     /** Its name in the tree */

@@ -6,7 +6,8 @@
 // and 50 high, and the pin that clashes with it; and C5, five bad scripts on the C4 plate.
 // The volumes and masses are the desktop's (crates/soliddraft-app/tests/code_mode.rs, which
 // runs the same files). Each bad script must say why, name its line, and leave the plate
-// and its saved file as they were.
+// and its saved file as they were. Then come programs that would hold or break the page: the
+// kernel worker runs them, so the page draws on, stops them at their time, and Cancel works.
 //
 // The report of the last run comes from the read-only `shown_script` export.
 
@@ -42,19 +43,24 @@ let runs = 0;
 
 // Runs a script file, changed first when `change` is given, and answers its report.
 async function run(v, name, change) {
-  let file = path.join(SCRIPTS, name);
-  let source = fs.readFileSync(file, 'utf8');
+  let source = fs.readFileSync(path.join(SCRIPTS, name), 'utf8');
   if (change) {
     check(source.includes(change[0]), `${name} has no ${change[0]}`);
     source = source.replace(...change);
   }
+  return runText(v, name, source);
+}
+
+// Runs a program and answers its report. `meanwhile` acts once it has been chosen.
+async function runText(v, name, source, meanwhile = async () => {}) {
   // Each run prints its own number, so its report is not taken for the one before it.
   const mark = `run ${++runs}`;
-  file = path.join(out, name);
-  fs.writeFileSync(file, `${source}print("${mark}");\n`);
+  const file = path.join(out, name);
+  fs.writeFileSync(file, `${source}\nprint("${mark}");\n`);
   const before = await v.eval('window.wasmBindings.shown_script()');
   const began = Date.now();
   await v.choose(file, () => v.command('Run script'));
+  await meanwhile();
   for (let t = 0; t < 1200; t++) {
     await v.stopped(name);
     const text = await v.eval('window.wasmBindings.shown_script()');
@@ -117,8 +123,48 @@ async function main() {
     if (name === 'c5-fillet.ts') await v.shot('c5-fillet');
   }
   same((await run(v, 'measure.ts')).volume_mm3, 80360.28, 'the plate after five bad scripts');
+
+  const failed = async (name, source, says, meanwhile) => {
+    // A failure is told apart from the one before it by its text, so clear that first.
+    await run(v, 'measure.ts');
+    const began = Date.now();
+    const report = await runText(v, name, source, meanwhile);
+    check(report.failed?.includes(says), `${name}: ${JSON.stringify(report)}`);
+    return Date.now() - began;
+  };
+  const deep = (open, close, levels) => `const a = ${open.repeat(levels)}1${close.repeat(levels)};`;
+  await failed('deep.ts', deep('(', ')', 2000), 'nested too deeply');
+  // The deepest programs that are read do not break the worker either.
+  for (const [open, close, levels] of [
+    ['(', ')', 250], ['[', ']', 250], ['{ a: ', ' }', 120], ['() => (', ')', 120], ['- ', '', 250], ['1 + ', '', 1000],
+    ['0 ? 0 : ', '', 120], ['typeof ', '', 250], ['`${', '}`', 250], ['(() => { return ', '; })()', 60],
+  ]) {
+    await run(v, 'measure.ts');
+    const report = await runText(v, 'near.ts', deep(open, close, levels));
+    check(!/The script was stopped because it asked/.test(report.failed ?? ''), `${open}: ${JSON.stringify(report)}`);
+  }
+  await failed('rejected.ts', 'for (;;) Promise.reject(1);', '64 MB of memory');
+  for (const source of [
+    'for (;;) { new Promise(() => { for (;;) {} }); }',
+    'new Array(4294967295).sort();',
+    "let n = 0;\nfor (let i = 0; i < 2000; i++) { n += 'a'.repeat(20000000).indexOf('b'); }",
+  ]) {
+    let frames = 0;
+    const took = await failed('endless.ts', source, 'ran for more than 5 seconds', async () => {
+      const from = Date.now();
+      while (Date.now() - from < 2000) { await v.frames(3); frames += 3; }
+    });
+    check(took < 20000, `${source}: stopped after ${took} ms`);
+    check(frames > 20, `${source}: the page drew ${frames} frames in 2 s`);
+  }
+  const took = await failed('cancelled.ts', 'new Array(4294967295).sort();', 'was cancelled', async () => {
+    await v.click(await v.control('Cancel script'));
+  });
+  check(took < 5000, `cancelled after ${took} ms`);
+  await v.shot('after-cancel');
+  same((await run(v, 'measure.ts')).volume_mm3, 80360.28, 'the plate after the endless scripts');
   check(fs.readFileSync(await save('the plate again')).equals(saved), 'the saved plate changed');
-  console.log(`Code mode in the browser: C1, C2 and C5 pass in ${runs} script runs with the desktop's volumes and mass.`);
+  console.log(`Code mode in the browser: C1, C2, C5 and the endless scripts pass in ${runs} script runs with the desktop's volumes and mass.`);
 }
 
 try {

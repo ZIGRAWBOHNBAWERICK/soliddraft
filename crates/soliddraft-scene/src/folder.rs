@@ -1,7 +1,10 @@
-//! The files a scene file may name: those in its own folder and below. A scene never
-//! reads anything else, so opening one cannot pull in files its user did not choose.
+//! The files a scene file may name: those in its own folder and below, and in the few
+//! folders its format adds, such as a URDF's ROS package. A scene never reads anything
+//! else, so opening one cannot pull in files its user did not choose.
 
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use crate::{ImportError, Scene};
 
@@ -12,6 +15,8 @@ pub(crate) enum Refused {
     Missing,
     /// It is outside the folder of the opened file.
     Outside,
+    /// A texture that is damaged, or not an image of a type this import keeps.
+    Unreadable,
 }
 
 impl Refused {
@@ -20,16 +25,20 @@ impl Refused {
         match self {
             Refused::Missing => format!("{what} cannot be found; it is left out"),
             Refused::Outside => format!("{what} is outside the folder of the opened file; it is not read"),
+            Refused::Unreadable => {
+                format!("{what} is damaged or not an image of a type this import keeps; it is left out")
+            }
         }
     }
 }
 
 /// Notes the files of one kind, such as "textures", that were not read: one note for
-/// those missing and one for those outside the folder, each naming its files.
+/// each reason it was not read, naming its files.
 pub(crate) fn note_unread(scene: &mut Scene, what: &str, files: &[(Refused, String)]) {
     for (why, words) in [
         (Refused::Missing, "that cannot be found are left out"),
         (Refused::Outside, "outside the folder of the opened file are not read"),
+        (Refused::Unreadable, "that are damaged or not images of a type this import keeps are left out"),
     ] {
         let mut names: Vec<String> = Vec::new();
         for (_, name) in files.iter().filter(|f| f.0 == why) {
@@ -45,6 +54,10 @@ pub(crate) fn note_unread(scene: &mut Scene, what: &str, files: &[(Refused, Stri
 #[derive(Clone, Debug)]
 pub(crate) struct Folder {
     root: PathBuf,
+    /// Folders outside `root` that are read too.
+    also: Vec<PathBuf>,
+    /// The files allowed from those, each after its folder; clones share the list.
+    outside: Arc<Mutex<BTreeSet<(PathBuf, PathBuf)>>>,
 }
 
 impl Folder {
@@ -52,7 +65,29 @@ impl Folder {
     pub(crate) fn of(file: &Path) -> Result<Folder, ImportError> {
         let dir = file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let root = dir.canonicalize().map_err(|e| ImportError(format!("{}: {e}", dir.display())))?;
-        Ok(Folder { root })
+        Ok(Folder { root, also: Vec::new(), outside: Arc::default() })
+    }
+
+    /// The folder itself.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Reads `dir` and below too; `dir` is canonical.
+    pub(crate) fn also(&mut self, dir: PathBuf) {
+        if !self.holds(&dir) {
+            self.also.push(dir);
+        }
+    }
+
+    /// The files allowed from outside the folder itself, each after the folder that
+    /// let it in.
+    pub(crate) fn read_outside(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.outside.lock().map(|o| o.iter().cloned().collect()).unwrap_or_default()
+    }
+
+    fn holds(&self, path: &Path) -> bool {
+        path.starts_with(&self.root) || self.also.iter().any(|d| path.starts_with(d))
     }
 
     /// Where `path` really is, when it is a file in the folder. Symbolic links are
@@ -61,7 +96,13 @@ impl Folder {
         match path.canonicalize() {
             Ok(real) if !real.is_file() => Err(Refused::Missing),
             Ok(real) if real.starts_with(&self.root) => Ok(real),
-            Ok(_) => Err(Refused::Outside),
+            Ok(real) => {
+                let dir = self.also.iter().find(|d| real.starts_with(d)).ok_or(Refused::Outside)?;
+                if let Ok(mut outside) = self.outside.lock() {
+                    outside.insert((dir.clone(), real.clone()));
+                }
+                Ok(real)
+            }
             Err(_) if self.leaves(path) => Err(Refused::Outside),
             Err(_) => Err(Refused::Missing),
         }
@@ -69,17 +110,23 @@ impl Folder {
 
     /// Whether a path that names no file points out of the folder all the same.
     fn leaves(&self, path: &Path) -> bool {
+        let Ok(path) = std::path::absolute(path) else { return false };
         let mut at = PathBuf::new();
         for part in path.components() {
             match part {
-                std::path::Component::ParentDir => {
+                Component::ParentDir => {
                     at.pop();
                 }
-                std::path::Component::CurDir => {}
+                Component::CurDir => {}
                 other => at.push(other),
             }
+            // Links are followed as they are met, as the folder's own path was, so a
+            // missing file reached through a linked folder is still in that folder.
+            if let Ok(real) = at.canonicalize() {
+                at = real;
+            }
         }
-        at.is_absolute() && !at.starts_with(&self.root)
+        !self.holds(&at)
     }
 
     /// `path` as a note names it: from the folder for a file in it, else whole.

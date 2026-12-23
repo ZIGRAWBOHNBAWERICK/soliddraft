@@ -10,7 +10,7 @@
 //! sand3d writes each joint in the extras of a node that holds what the joint moves
 //! (`s3d_joint`): that node's frame is the joint's.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use glam::{DMat4, DVec3};
@@ -70,6 +70,7 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
             unknown.join(", ")
         )));
     }
+    let draco_required = names(&json["extensionsRequired"]).iter().any(|e| e == DRACO);
     if let Some(o) = json.as_object_mut() {
         o.remove("extensionsRequired");
     }
@@ -86,7 +87,7 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
             }
         }
     }
-    place_draco_accessors(&mut json);
+    let draco = Draco { required: draco_required, only: place_draco_accessors(&mut json) };
     let root: gltf::json::Root = serde_json::from_value(json).map_err(|e| invalid(&e))?;
     let document = gltf::Document::from_json(root).map_err(|e| invalid(&e))?;
     let folder = Folder::of(path)?;
@@ -126,7 +127,7 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
             let bodies = match meshes.get(&key) {
                 Some(b) => b.clone(),
                 None => {
-                    let b = read_mesh(&mut scene, &document, &mut data, &mesh, &weights, &looks, &mut left)?;
+                    let b = read_mesh(&mut scene, &document, &mut data, &mesh, &weights, &looks, &draco, &mut left)?;
                     meshes.insert(key, b.clone());
                     b
                 }
@@ -166,6 +167,7 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
     scene.note_each("vertex colours are not imported", &left.colours);
     scene.note_each("points and lines are not imported", &left.lines);
     scene.note_each("primitives with no positions are not imported", &left.empty);
+    scene.note_each("Draco data that does not decode is left out; these are read from their plain data", &left.plain);
     scene
         .note_each("alphaMode MASK is not applied; these meshes are shown opaque, whatever their cutoff", &left.masked);
     scene
@@ -178,10 +180,18 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
     Ok(scene)
 }
 
+/// What says whether a primitive's Draco data may be passed over.
+struct Draco {
+    /// The file requires the extension.
+    required: bool,
+    /// The accessors with no data but the Draco stream.
+    only: HashSet<usize>,
+}
+
 /// An accessor a Draco primitive fills has no buffer view, which the `gltf` crate's
 /// validation refuses. It is pointed at the compressed data, which is never read through
-/// it: its values come out of the Draco mesh.
-fn place_draco_accessors(json: &mut Value) {
+/// it: its values come out of the Draco mesh. Returns the accessors so pointed.
+fn place_draco_accessors(json: &mut Value) -> HashSet<usize> {
     let mut filled = Vec::new();
     for mesh in json["meshes"].as_array().into_iter().flatten() {
         for primitive in mesh["primitives"].as_array().into_iter().flatten() {
@@ -192,13 +202,18 @@ fn place_draco_accessors(json: &mut Value) {
             filled.extend(accessors.filter_map(Value::as_u64).map(|a| (a, view)));
         }
     }
-    let Some(accessors) = json.get_mut("accessors").and_then(Value::as_array_mut) else { return };
+    let mut placed = HashSet::new();
+    let Some(accessors) = json.get_mut("accessors").and_then(Value::as_array_mut) else { return placed };
     for (accessor, view) in filled {
-        let accessor = usize::try_from(accessor).ok().and_then(|i| accessors.get_mut(i));
-        if let Some(accessor) = accessor.and_then(Value::as_object_mut) {
-            accessor.entry("bufferView").or_insert(view.into());
+        let Ok(i) = usize::try_from(accessor) else { continue };
+        if let Some(accessor) = accessors.get_mut(i).and_then(Value::as_object_mut)
+            && !accessor.contains_key("bufferView")
+        {
+            accessor.insert("bufferView".into(), view.into());
+            placed.insert(i);
         }
     }
+    placed
 }
 
 /// What the walk leaves out, by name.
@@ -211,6 +226,7 @@ struct LeftOut {
     empty: Vec<String>,
     masked: Vec<String>,
     blended: Vec<String>,
+    plain: Vec<String>,
 }
 
 fn once(list: &mut Vec<String>, name: &str) {
@@ -236,7 +252,9 @@ impl Placement {
     fn place(&self, u: f64, v: f64) -> [f64; 2] {
         let (u, v) = (u * f64::from(self.scale[0]), v * f64::from(self.scale[1]));
         let (sin, cos) = f64::from(self.rotation).sin_cos();
-        let (u, v) = (cos * u - sin * v, sin * u + cos * v);
+        // KHR_texture_transform's rotation matrix: the image turns counter-clockwise, v
+        // running down it.
+        let (u, v) = (cos * u + sin * v, cos * v - sin * u);
         [u + f64::from(self.offset[0]), 1.0 - (v + f64::from(self.offset[1]))]
     }
 }
@@ -344,7 +362,7 @@ fn materials(
             let image = match images.get(&index) {
                 Some(i) => *i,
                 None => {
-                    let i = image(scene, data, &map.texture.source(), &mut unread)?;
+                    let i = image(scene, data, &map.texture.source(), &mut unread);
                     images.insert(index, i);
                     i
                 }
@@ -376,7 +394,7 @@ fn image(
     data: &mut Data<'_>,
     image: &gltf::Image<'_>,
     unread: &mut Vec<(Refused, String)>,
-) -> Result<Option<u32>, ImportError> {
+) -> Option<u32> {
     let label = image.name().map(str::to_owned);
     let (name, bytes) = match image.source() {
         gltf::image::Source::Uri { uri, .. } => {
@@ -386,19 +404,30 @@ fn image(
                 Ok(bytes) => (file.unwrap_or(name), bytes),
                 Err(refused) => {
                     unread.push(refused);
-                    return Ok(None);
+                    return None;
                 }
             }
         }
         gltf::image::Source::View { view, .. } => {
-            (label.unwrap_or_else(|| format!("texture {}", image.index())), data.view(&view)?.to_vec())
+            let name = label.unwrap_or_else(|| format!("texture {}", image.index()));
+            // A texture is only the look: one that cannot be read does not refuse the file.
+            let Ok(bytes) = data.view(&view) else {
+                unread.push((Refused::Unreadable, name));
+                return None;
+            };
+            (name, bytes.to_vec())
         }
     };
-    Ok(Some(scene.add_image(&name, bytes)))
+    let added = scene.add_image(&name, bytes);
+    if added.is_none() {
+        unread.push((Refused::Unreadable, name));
+    }
+    added
 }
 
 /// The meshes of each triangle primitive of `mesh` with its morph targets applied at
 /// `weights`, with their materials.
+#[allow(clippy::too_many_arguments)]
 fn read_mesh(
     scene: &mut Scene,
     document: &gltf::Document,
@@ -406,6 +435,7 @@ fn read_mesh(
     mesh: &gltf::Mesh<'_>,
     weights: &[f32],
     looks: &[Option<Placement>],
+    optional: &Draco,
     left: &mut LeftOut,
 ) -> Result<Vec<Primitive>, ImportError> {
     let name = mesh.name().map(str::to_owned).unwrap_or_else(|| format!("mesh {}", mesh.index()));
@@ -418,7 +448,18 @@ fn read_mesh(
             continue;
         };
         let draco = match primitive.extension_value(DRACO) {
-            Some(ext) => Some((ext, data.draco(document, ext)?)),
+            Some(ext) => match data.draco(document, ext) {
+                Ok(mesh) => Some((ext, mesh)),
+                // A file that only uses Draco keeps the same data plain beside it.
+                Err(e) => {
+                    let mut accessors = primitive.attributes().map(|(_, a)| a).chain(primitive.indices());
+                    if optional.required || accessors.any(|a| optional.only.contains(&a.index())) {
+                        return Err(e);
+                    }
+                    once(&mut left.plain, &part);
+                    None
+                }
+            },
             None => None,
         };
         // An attribute's values: from the Draco mesh when it holds them.

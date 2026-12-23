@@ -47,7 +47,7 @@ use soliddraft_document::DocKind;
 use soliddraft_kernel_api::{EnclosedSupport, ExactRational, SupportBounds};
 
 use crate::export_looks::{Looks, mesh_surface};
-use crate::{Image, JointKind, Material, Slot};
+use crate::{Image, JointKind, Material, Slot, Wrap};
 
 /// An assembly as links and joints, ready to write.
 #[derive(Clone, Debug, Serialize)]
@@ -947,6 +947,19 @@ fn urdf_notes(a: &mut Articulation) {
         a.materials.iter().filter(|m| m.texture(Slot::Occlusion).is_some()).map(|m| m.name.as_str()).collect();
     if !dropped.is_empty() {
         let note = format!("URDF has no ambient occlusion maps; they are left out for: {}", dropped.join(", "));
+        a.notes.push(note);
+    }
+    let mirrored: Vec<&str> = a
+        .materials
+        .iter()
+        .filter(|m| m.textures.iter().any(|t| t.slot != Slot::Occlusion && t.wrap.contains(&Wrap::Mirror)))
+        .map(|m| m.name.as_str())
+        .collect();
+    if !mirrored.is_empty() {
+        let note = format!(
+            "URDF's mesh files cannot mirror a texture past its edge; it repeats instead, for: {}",
+            mirrored.join(", ")
+        );
         a.notes.push(note);
     }
 }

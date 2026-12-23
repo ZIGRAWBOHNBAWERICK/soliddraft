@@ -69,6 +69,7 @@ pub(crate) fn objects(scene: &mut Scene, folder: &Folder, path: &Path) -> Result
     let mut skipped = BTreeSet::new();
     let mut moved = Vec::new();
     let mut unreadable = Vec::new();
+    let mut bumps = Vec::new();
     let mut out = Vec::new();
     let mut crossed = 0;
     let mut coloured = Vec::new();
@@ -116,7 +117,13 @@ pub(crate) fn objects(scene: &mut Scene, folder: &Folder, path: &Path) -> Result
             read.entry(i)
                 .or_insert_with(|| {
                     let found = libraries.iter().rev().find_map(|l| Some((l, l.extras.get(&mtl.name)?)));
-                    material(scene, folder, mtl, found, &mut skipped, &mut moved, &mut unreadable)
+                    let mut left = LeftOut {
+                        skipped: &mut skipped,
+                        moved: &mut moved,
+                        unreadable: &mut unreadable,
+                        bumps: &mut bumps,
+                    };
+                    material(scene, folder, mtl, found, &mut left)
                 })
                 .clone()
         });
@@ -147,6 +154,7 @@ pub(crate) fn objects(scene: &mut Scene, folder: &Folder, path: &Path) -> Result
     scene.note_each("MTL settings that are not imported", &skipped.into_iter().collect::<Vec<_>>());
     scene.note_each("texture maps with their own offset or scale are not imported, in these materials", &moved);
     note_unread(scene, "textures", &unreadable);
+    scene.note_each("map_Bump and bump maps are read as normal maps, not as height maps, in these materials", &bumps);
     Ok(out)
 }
 
@@ -239,6 +247,18 @@ fn map(rest: &str) -> Map {
     Map { file: words.get(i..).unwrap_or_default().join(" "), at, wrap, channel }
 }
 
+/// What reading the materials notes.
+struct LeftOut<'a> {
+    /// Settings not imported.
+    skipped: &'a mut BTreeSet<String>,
+    /// Materials with maps placed apart from the rest.
+    moved: &'a mut Vec<String>,
+    /// Maps not read.
+    unreadable: &'a mut Vec<(Refused, String)>,
+    /// Materials with a bump map, read as a normal map.
+    bumps: &'a mut Vec<String>,
+}
+
 /// An MTL material, with the maps and factors its statements name, and where its maps
 /// sit when it has any.
 fn material(
@@ -246,9 +266,7 @@ fn material(
     folder: &Folder,
     mtl: &tobj::Material,
     found: Option<(&Library, &Vec<(String, String)>)>,
-    skipped: &mut BTreeSet<String>,
-    moved: &mut Vec<String>,
-    unreadable: &mut Vec<(Refused, String)>,
+    left: &mut LeftOut<'_>,
 ) -> (Material, Option<Placement>) {
     let d = mtl.diffuse.unwrap_or([0.8, 0.8, 0.8]);
     let mut material = Material::plain(
@@ -263,7 +281,9 @@ fn material(
     for (key, rest) in statements {
         let numbers: Vec<f64> = rest.split_whitespace().filter_map(|w| w.parse().ok()).collect();
         let slot = match key.as_str() {
-            "Kd" | "d" | "Tr" => continue,
+            "Kd" | "d" => continue,
+            // The loader reads `d`, the same value the other way round, but not `Tr`.
+            "Tr" if statements.iter().any(|(k, _)| k == "d") => continue,
             "Ke" => {
                 if let [r, g, b] = numbers[..] {
                     material.emissive = [r, g, b].map(|c| c.clamp(0.0, 1.0));
@@ -285,26 +305,31 @@ fn material(
             "map_Ke" => Slot::Emissive,
             "norm" | "map_Bump" | "map_bump" | "bump" => Slot::Normal,
             other => {
-                skipped.insert(other.to_owned());
+                left.skipped.insert(other.to_owned());
                 continue;
             }
         };
         let map = map(rest);
         if first.is_some_and(|at| at != map.at) {
-            if !moved.contains(&mtl.name) {
-                moved.push(mtl.name.clone());
+            if !left.moved.contains(&mtl.name) {
+                left.moved.push(mtl.name.clone());
             }
             continue;
         }
-        match folder.read(&library.dir, &map.file) {
-            Ok(bytes) => {
+        let image = folder
+            .read(&library.dir, &map.file)
+            .and_then(|bytes| scene.add_image(&map.file, bytes).ok_or(Refused::Unreadable));
+        match image {
+            Ok(image) => {
                 first = Some(map.at);
-                let image = scene.add_image(&map.file, bytes);
+                if matches!(key.as_str(), "map_Bump" | "map_bump" | "bump") && !left.bumps.contains(&mtl.name) {
+                    left.bumps.push(mtl.name.clone());
+                }
                 let one_value = matches!(slot, Slot::Opacity | Slot::Roughness | Slot::Metallic);
                 let channel = map.channel.or(one_value.then_some(Channel::R)).filter(|_| one_value);
                 material.textures.push(Texture { slot, image, channel, wrap: [map.wrap; 2] });
             }
-            Err(refused) => unreadable.push((refused, map.file)),
+            Err(refused) => left.unreadable.push((refused, map.file)),
         }
     }
     (material, first)

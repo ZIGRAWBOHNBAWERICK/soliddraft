@@ -258,7 +258,7 @@ geometry. A link shows the materials its mesh reference keeps, textures included
 has been given another colour since the import. OpenUSD carries colours and materials as
 UsdPreviewSurface materials, with the images in a `<name>_textures` folder. URDF carries
 them as `<material>` colours, or writes a mesh with textures or several materials as an OBJ
-with its MTL file and images. URDF has no ambient occlusion maps, which the report says. The part with an Origin mate, else the first component, hangs from `base_link`
+with its MTL file and images. URDF has no ambient occlusion maps, and its MTL files cannot mirror a texture past its edge, so a mirrored wrap repeats; the report says both. The part with an Origin mate, else the first component, hangs from `base_link`
 at the assembly's origin. Mates become joints:
 
 | Mates between two parts | Joint |

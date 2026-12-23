@@ -68,7 +68,8 @@ fn fold(m: &mut Material, t: &Texture, mean: &Mean) {
         Slot::Emissive => (0..3).for_each(|k| colour(&mut m.emissive[k], k)),
         Slot::Metallic => m.metallic *= one,
         Slot::Roughness => m.roughness *= one,
-        Slot::Opacity => m.base_color[3] *= one,
-        Slot::Normal | Slot::Occlusion => {}
+        // Opacity is the constant factor: a map's average is not how a cut-out or a
+        // decal looks.
+        Slot::Opacity | Slot::Normal | Slot::Occlusion => {}
     }
 }

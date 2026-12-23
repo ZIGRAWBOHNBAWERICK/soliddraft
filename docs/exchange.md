@@ -239,13 +239,17 @@ A group becomes a sub-assembly named after it, and a body a component named afte
 
 ### Materials and textures
 
-A material becomes the assembly's colour on the component (see [assemblies.md](assemblies.md#colours)). A mesh with a texture, or with several materials, also keeps them in its mesh reference: the materials, a texture coordinate per vertex and the image files as they were (see [assemblies.md](assemblies.md#mesh-references)). The viewer draws no texture maps. It shows a PNG or JPEG texture by its average colour, metallic or roughness, and colours a mesh of several materials a face group at a time. A WebP or KTX2 image is kept and its material shown by its constant factors, which the record says. Exporting the assembly writes them again ([assemblies.md](assemblies.md#robotics-export)).
+A material becomes the assembly's colour on the component (see [assemblies.md](assemblies.md#colours)). A mesh with a texture, or with several materials, also keeps them in its mesh reference: the materials, a texture coordinate per vertex and the image files as they were (see [assemblies.md](assemblies.md#mesh-references)). The viewer draws no texture maps. It shows a PNG or JPEG texture by its average colour, metallic or roughness, and opacity by the material's constant value alone, which the record says for an opacity map. It colours a mesh of several materials a face group at a time. A WebP or KTX2 image is kept and its material shown by its constant factors, which the record says. Exporting the assembly writes them again ([assemblies.md](assemblies.md#robotics-export)).
 
-A material's textures share one set of texture coordinates and one transform. A texture placed differently is left out, and the record names its material.
+A material's textures share one set of texture coordinates and one transform. A texture placed differently is left out, and the record names its material. A texture is kept only when its bytes are an image (PNG, JPEG, WebP, KTX2, EXR, BMP, TIFF or TGA). Look data that cannot be read (a damaged embedded image, texture coordinates that are not numbers) is left out and named, and the file still opens.
+
+An OmniPBR material's roughness and metallic maps count by their influence, as in NVIDIA's OmniPBR.mdl: 0, the default, leaves the constant and the record names the map. The influence becomes the map's factor, and a constant that a partly weighted map would mix with is named as not imported. An MTL `map_Bump` or `bump` map is read as a normal map, which is how Blender writes one, and the record names the materials.
 
 ### Files in the folder
 
-A scene file reads only files in its own folder and the folders below it, symbolic links followed. A glTF buffer outside it refuses the import. Any other file outside it (a texture, a material library, a mesh, a USD reference, payload or sublayer) is left out and named in the record. A URDF may also read from the ROS package it is in, or the package a `package://` name points to, and the record names those files.
+A scene file reads only files in its own folder and the folders below it, symbolic links followed. A glTF buffer outside it refuses the import. Any other file outside it (a texture, a material library, a mesh, a USD reference, payload or sublayer) is left out and named in the record. A USD file opened through a symbolic link is read where the link leads; the files it names are still held to the link's folder.
+
+A URDF may also read from the ROS package it is in (the nearest folder above it with a `package.xml`), from a package a `package://` name points to (a folder with a `package.xml`, where the folder or the package is of that name), and, when the URDF is in a folder named `urdf`, from the `meshes` and `materials` folders beside it. Meshes, their MTL files and textures follow the same rule, and the record names the files read from outside the URDF's folder.
 
 A missing file is named with the prim that asked for it. USD references or sublayers that form a loop are followed once, and the record says where the loop is.
 
@@ -266,7 +270,8 @@ USD is read at the stage's start time code, which is the default value wherever 
 | `primvars:st` and `UsdPrimvarReader`, `UsdTransform2d` | texture coordinates, baked with the transform |
 | `BrepArray`, `PrelimBrep`, `UsdSolidBrepArray` | the arrays are read, and the prims are named as skipped (coming soon) |
 | `primvars:displayColor`, `displayOpacity` | a constant colour is the body's colour when no material it can read is bound; other interpolations give a note |
-| materials | UsdPreviewSurface and OmniPBR with their textures; any other surface gives a note |
+| materials | UsdPreviewSurface and OmniPBR with their textures; any other surface gives a note, as do an input fed by another shader and the inputs not read (`opacityThreshold`, `clearcoat`, `specularColor`, `ior`, `displacement`, OmniPBR opacity and emission) |
+| root prims beside the default prim | left out, named, except a material library |
 | `visibility` | `invisible` hides the component and everything below it, the default prim's included |
 | `purpose` | `default` and `render` come in; `guide` is left out, `proxy` too with a note |
 | `xformOpOrder` and its ops, `!resetXformStack!` | composed by the `openusd` crate |
@@ -283,8 +288,8 @@ The other readers follow the same rule.
 
 | Format | Read | Left out, with a note | Refused |
 |---|---|---|---|
-| glTF | the default scene's nodes and their transforms; triangles, strips and fans; normals and texture coordinates; morph targets at the node's weights, else the mesh's; metallic-roughness materials and their textures, with alpha only for `BLEND` materials; sparse accessors; quantised attributes (`KHR_mesh_quantization`); Draco (`KHR_draco_mesh_compression`) and meshopt (`EXT_` and `KHR_meshopt_compression`); `KHR_texture_transform`; sand3d's `s3d_joint` extras | `MASK` cut-outs (shown opaque) and `BLEND` texture alpha in the viewer, naming each mesh; other scenes, cameras, lights, points and lines, primitives with no positions, vertex colours, skins (shown at rest), animations, `EXT_mesh_gpu_instancing` instances, other extensions | a file that requires an extension the reader does not know |
-| OBJ | objects and groups, polygons by ear clipping, normals, texture coordinates, the MTL materials and maps | lines and points, free-form curves and surfaces, vertex colours, a missing or broken MTL file, other MTL settings (`Ka`, `Ks`, `Ns`, `Ni`, `illum` and the like) | - |
+| glTF | the default scene's nodes and their transforms; triangles, strips and fans; normals and texture coordinates; morph targets at the node's weights, else the mesh's; metallic-roughness materials and their textures, with alpha only for `BLEND` materials; sparse accessors; quantised attributes (`KHR_mesh_quantization`); Draco (`KHR_draco_mesh_compression`) and meshopt (`EXT_` and `KHR_meshopt_compression`); `KHR_texture_transform`; sand3d's `s3d_joint` extras | Draco data that a file only uses and that does not decode (the plain data beside it is read), `MASK` cut-outs (shown opaque) and `BLEND` texture alpha in the viewer, naming each mesh; other scenes, cameras, lights, points and lines, primitives with no positions, vertex colours, skins (shown at rest), animations, `EXT_mesh_gpu_instancing` instances, other extensions | a file that requires an extension the reader does not know |
+| OBJ | objects and groups, polygons by ear clipping, normals, texture coordinates, the MTL materials and maps | lines and points, free-form curves and surfaces, vertex colours, a missing or broken MTL file, other MTL settings (`Ka`, `Ks`, `Ns`, `Ni`, `illum`, `Tr` without `d` and the like) | - |
 | STL | binary and ASCII, every solid of an ASCII file as its own body, a header's units and up axis | colours in a binary file's attribute bytes or a `COLOR=` header, facet normals that disagree with the winding (the winding is kept) | - |
 | URDF | links nested by their joints, visual origins and scales, OBJ and STL meshes, box, cylinder and sphere, materials, their colours and textures, joints with limits and mimics | collision geometry, inertia, transmissions and simulator tags, capsules (shown as cylinders), a visual whose mesh is missing or in another format such as COLLADA | a xacro file, which must be expanded first |
 

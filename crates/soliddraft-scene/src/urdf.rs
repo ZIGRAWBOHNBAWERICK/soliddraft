@@ -5,9 +5,11 @@
 //! at its own origin in its link. Meshes are OBJ or STL files beside the URDF, in metres
 //! like the URDF, scaled by the visual's `scale`; a visual whose mesh is missing or in
 //! another format is left out with a note. A file is read from the URDF's folder and
-//! below, or from the ROS package the URDF is in, which the record then says. Collision
-//! geometry, inertia, transmissions and simulator tags are not geometry: they are left
-//! out, and the record names them.
+//! below. Outside it, one is read only from the ROS package the URDF is in, from a
+//! package a `package://` name points to (a folder with a `package.xml` of that name),
+//! and, for a URDF in a folder named `urdf`, from the `meshes` and `materials` folders
+//! beside it; the record names those files. Collision geometry, inertia, transmissions and
+//! simulator tags are not geometry: they are left out, and the record names them.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,11 +22,13 @@ use crate::{
 };
 
 /// Where the files a URDF names are.
-struct Files<'a> {
-    base: &'a Path,
+struct Files {
+    /// The URDF's folder, canonical.
+    base: PathBuf,
+    /// What any name may read: the URDF's folder, its package and the folders beside it.
     folder: Folder,
-    /// Names read from the ROS package, outside the URDF's folder.
-    from_package: Vec<String>,
+    /// The `meshes` and `materials` folders beside a URDF in a folder named `urdf`.
+    beside: Vec<PathBuf>,
     /// Textures that were not read.
     textures: Vec<(Refused, String)>,
 }
@@ -45,8 +49,7 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
         .map_err(|e| ImportError(format!("{} is not a valid URDF file: {e}", path.display())))?;
     let name = if robot.name.is_empty() { crate::stem(path) } else { robot.name.clone() };
     let mut scene = Scene::new(name, Format::Urdf, 1.0, UpAxis::Z);
-    let base = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut files = Files { base, folder: Folder::of(path)?, from_package: Vec::new(), textures: Vec::new() };
+    let mut files = Files::of(path)?;
     let left: Vec<String> =
         ["inertial", "transmission", "gazebo", "sensor", "safety_controller", "calibration", "dynamics"]
             .iter()
@@ -94,8 +97,8 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
                 scene.add(node, label.clone(), format!("link {} visual {}", link.name, i + 1), pose(&visual.origin));
             match &visual.geometry {
                 urdf_rs::Geometry::Mesh { filename, scale } => {
-                    let file = match resolve(&mut files, filename) {
-                        Ok(file) => file,
+                    let (file, folder) = match resolve(&files, filename) {
+                        Ok(found) => found,
                         Err(refused) => {
                             scene.note(refused.words(&format!("the mesh {filename} of link {}", link.name)));
                             continue;
@@ -104,7 +107,7 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
                     let loaded = match cache.get(&file) {
                         Some(l) => l.clone(),
                         None => {
-                            let l = load(&mut scene, &files.folder, &file)?;
+                            let l = load(&mut scene, &folder, &file)?;
                             cache.insert(file.clone(), l.clone());
                             l
                         }
@@ -217,7 +220,14 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
         });
     }
     note_unread(&mut scene, "textures", &files.textures);
-    scene.note_each("files read from the robot's ROS package, outside the URDF's folder", &files.from_package);
+    // Each file read from outside the URDF's folder, named from the folder that let it in.
+    let (mut beside, mut package) = (Vec::new(), Vec::new());
+    for (dir, file) in files.folder.read_outside() {
+        let name = file.strip_prefix(dir.parent().unwrap_or(&dir)).unwrap_or(&file).display().to_string();
+        if files.beside.contains(&dir) { &mut beside } else { &mut package }.push(name);
+    }
+    scene.note_each("files read from a ROS package, outside the URDF's folder", &package);
+    scene.note_each("files read from the meshes and materials folders beside the URDF's folder", &beside);
     Ok(scene)
 }
 
@@ -225,7 +235,7 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
 /// that name.
 fn material(
     scene: &mut Scene,
-    files: &mut Files<'_>,
+    files: &mut Files,
     m: &urdf_rs::Material,
     named: &HashMap<&str, &urdf_rs::Material>,
 ) -> Option<usize> {
@@ -239,9 +249,11 @@ fn material(
     let mut material = Material::plain(m.name.clone(), color, 0.0, 0.5);
     material.textured = texture.is_some();
     if let Some(t) = texture {
-        match resolve(files, &t.filename).and_then(|file| std::fs::read(file).map_err(|_| Refused::Missing)) {
-            Ok(bytes) => {
-                let image = scene.add_image(&t.filename, bytes);
+        let image = resolve(files, &t.filename)
+            .and_then(|(file, _)| std::fs::read(file).map_err(|_| Refused::Missing))
+            .and_then(|bytes| scene.add_image(&t.filename, bytes).ok_or(Refused::Unreadable));
+        match image {
+            Ok(image) => {
                 let slot = Slot::BaseColor;
                 material.textures.push(Texture { slot, image, channel: None, wrap: [Wrap::Repeat; 2] });
             }
@@ -260,23 +272,19 @@ type Loaded = (usize, Option<usize>);
 /// `None` for a format this import does not read.
 fn load(scene: &mut Scene, folder: &Folder, file: &Path) -> Result<Option<Vec<Loaded>>, ImportError> {
     match crate::Format::of_path(file) {
-        Some(Format::Obj) => {
-            // A mesh from the ROS package reads its own materials beside itself.
-            let folder = if folder.allow(file).is_ok() { folder.clone() } else { Folder::of(file)? };
-            Ok(Some(
-                obj::objects(scene, &folder, file)?
-                    .into_iter()
-                    .filter(|(m, _)| !m.triangles.is_empty())
-                    .map(|(mesh, material)| {
-                        let material = material.map(|m| {
-                            scene.materials.push(m);
-                            scene.materials.len() - 1
-                        });
-                        (scene.add_mesh(mesh), material)
-                    })
-                    .collect(),
-            ))
-        }
+        Some(Format::Obj) => Ok(Some(
+            obj::objects(scene, folder, file)?
+                .into_iter()
+                .filter(|(m, _)| !m.triangles.is_empty())
+                .map(|(mesh, material)| {
+                    let material = material.map(|m| {
+                        scene.materials.push(m);
+                        scene.materials.len() - 1
+                    });
+                    (scene.add_mesh(mesh), material)
+                })
+                .collect(),
+        )),
         Some(Format::Stl) => {
             let (meshes, _, notes) = stl::solids(file)?;
             for n in notes {
@@ -290,49 +298,75 @@ fn load(scene: &mut Scene, folder: &Folder, file: &Path) -> Result<Option<Vec<Lo
     }
 }
 
-/// Where a URDF file name points: relative to the URDF, a `file://` path, or a
-/// `package://` path found in a folder of that package's name above the URDF. Outside the
-/// URDF's folder, only a file of a ROS package is read: the package named, or the one
-/// the URDF is in.
-fn resolve(files: &mut Files<'_>, filename: &str) -> Result<PathBuf, Refused> {
-    let base = files.base.canonicalize().map_err(|_| Refused::Missing)?;
-    // Each file the name could mean, with the package folder that holds it.
+impl Files {
+    fn of(path: &Path) -> Result<Files, ImportError> {
+        let mut folder = Folder::of(path)?;
+        let base = folder.root().to_path_buf();
+        // The package the URDF is in, meshes and MTL files and all.
+        if let Some(package) = base.ancestors().find(|d| d.join("package.xml").is_file()) {
+            folder.also(package.to_path_buf());
+        }
+        // A robot's folder split into urdf, meshes and materials, with no package.xml.
+        let mut beside = Vec::new();
+        if base.file_name().is_some_and(|n| n == "urdf")
+            && let Some(robot) = base.parent()
+        {
+            for name in ["meshes", "materials"] {
+                // A link that leads out of the robot's folder is not one of its folders.
+                if let Ok(dir) = robot.join(name).canonicalize()
+                    && dir != robot
+                    && dir.starts_with(robot)
+                {
+                    folder.also(dir.clone());
+                    beside.push(dir);
+                }
+            }
+        }
+        Ok(Files { base, folder, beside, textures: Vec::new() })
+    }
+}
+
+/// Whether `dir` is the ROS package `name`: it has a `package.xml`, and the folder or the
+/// package the file describes is called that.
+fn is_package(dir: &Path, name: &str) -> bool {
+    let Ok(xml) = std::fs::read_to_string(dir.join("package.xml")) else { return false };
+    dir.file_name().is_some_and(|n| n == name)
+        || xml
+            .split_once("<name>")
+            .and_then(|(_, rest)| rest.split_once("</name>"))
+            .is_some_and(|(found, _)| found.trim() == name)
+}
+
+/// Where a URDF file name points, and what may be read from there: relative to the URDF,
+/// a `file://` path, or a `package://` path found in a folder above the URDF. Outside the
+/// URDF's folder a file is read only as [`Files::of`] allows, or from the package the
+/// `package://` path names.
+fn resolve(files: &Files, filename: &str) -> Result<(PathBuf, Folder), Refused> {
+    // Each file the name could mean, with the named package that holds it.
     let mut candidates: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-    let own = base.ancestors().find(|d| d.join("package.xml").is_file()).map(Path::to_path_buf);
     if let Some(rest) = filename.strip_prefix("file://") {
-        candidates.push((PathBuf::from(rest), own));
+        candidates.push((PathBuf::from(rest), None));
     } else if let Some(rest) = filename.strip_prefix("package://") {
         let (package, inner) = rest.split_once('/').ok_or(Refused::Missing)?;
-        for d in base.ancestors() {
-            let named = |dir: &Path| {
-                (dir.join("package.xml").is_file() || dir.file_name().and_then(|n| n.to_str()) == Some(package))
-                    .then(|| dir.to_path_buf())
-            };
-            candidates.push((d.join(package).join(inner), named(&d.join(package))));
-            candidates.push((d.join(inner), named(d)));
+        for d in files.base.ancestors() {
+            for dir in [d.join(package), d.to_path_buf()] {
+                let named = dir.canonicalize().ok().filter(|dir| is_package(dir, package));
+                candidates.push((dir.join(inner), named));
+            }
         }
     } else {
-        candidates.push((base.join(filename), own));
+        candidates.push((files.base.join(filename), None));
     }
     let mut refused = Refused::Missing;
     for (candidate, package) in candidates {
-        match files.folder.allow(&candidate) {
-            Ok(real) => return Ok(real),
+        let mut folder = files.folder.clone();
+        if let Some(package) = package {
+            folder.also(package);
+        }
+        match folder.allow(&candidate) {
+            Ok(real) => return Ok((real, folder)),
             Err(Refused::Missing) => {}
-            Err(Refused::Outside) => {
-                let real = candidate.canonicalize().ok().filter(|r| r.is_file());
-                let within =
-                    |p: &PathBuf| p.canonicalize().is_ok_and(|p| real.as_ref().is_some_and(|r| r.starts_with(p)));
-                if package.as_ref().is_some_and(within)
-                    && let Some(real) = real
-                {
-                    if !files.from_package.iter().any(|f| f == filename) {
-                        files.from_package.push(filename.to_owned());
-                    }
-                    return Ok(real);
-                }
-                refused = Refused::Outside;
-            }
+            Err(other) => refused = other,
         }
     }
     Err(refused)

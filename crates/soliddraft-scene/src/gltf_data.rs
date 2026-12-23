@@ -18,6 +18,10 @@ const MESHOPT: [&str; 2] = ["EXT_meshopt_compression", "KHR_meshopt_compression"
 /// The most bytes one buffer view or accessor may ask for.
 const LARGEST: usize = 1 << 30;
 
+/// The most one file may make of its data, all told: what meshopt and Draco decompress,
+/// and the zeros of accessors with no view. A few bytes can ask for any of them.
+const DECODED: usize = LARGEST;
+
 fn bad(what: impl std::fmt::Display) -> ImportError {
     ImportError(format!("the glTF file is damaged: {what}"))
 }
@@ -27,6 +31,8 @@ pub(crate) struct Data<'a> {
     buffers: Vec<Vec<u8>>,
     /// Decompressed meshopt views, by view index.
     decoded: HashMap<usize, Vec<u8>>,
+    /// What is left of [`DECODED`].
+    left: usize,
     base: &'a Path,
     folder: &'a Folder,
 }
@@ -95,7 +101,7 @@ impl<'a> Data<'a> {
             }
             buffers.push(data);
         }
-        Ok(Data { buffers, decoded: HashMap::new(), base, folder })
+        Ok(Data { buffers, decoded: HashMap::new(), left: DECODED, base, folder })
     }
 
     /// A buffer view's bytes, decompressed when meshopt compressed it.
@@ -110,12 +116,23 @@ impl<'a> Data<'a> {
         self.range(view.buffer().index(), view.offset(), view.length())
     }
 
+    /// Takes `bytes` of decoded data from the file's limit.
+    fn take(&mut self, bytes: usize) -> Result<(), ImportError> {
+        self.left = self.left.checked_sub(bytes).ok_or_else(|| {
+            ImportError(format!(
+                "the glTF file unpacks to more than {} MiB, which this import does not read",
+                DECODED >> 20
+            ))
+        })?;
+        Ok(())
+    }
+
     fn range(&self, buffer: usize, offset: usize, length: usize) -> Result<&[u8], ImportError> {
         let end = offset.checked_add(length).ok_or_else(|| bad("a view is out of range"))?;
         self.buffers.get(buffer).and_then(|b| b.get(offset..end)).ok_or_else(|| bad("a view is past its buffer"))
     }
 
-    fn meshopt(&self, ext: &Value) -> Result<Vec<u8>, ImportError> {
+    fn meshopt(&mut self, ext: &Value) -> Result<Vec<u8>, ImportError> {
         let number = |key: &str| ext[key].as_u64().and_then(|v| usize::try_from(v).ok());
         let (Some(buffer), Some(length), Some(stride), Some(count)) =
             (number("buffer"), number("byteLength"), number("byteStride"), number("count"))
@@ -124,6 +141,7 @@ impl<'a> Data<'a> {
         };
         let size = count.checked_mul(stride).filter(|n| *n <= LARGEST && stride > 0 && stride <= 256);
         let size = size.ok_or_else(|| bad("a compressed view asks for too much"))?;
+        self.take(size)?;
         let source = self.range(buffer, number("byteOffset").unwrap_or(0), length)?;
         let mut out = vec![0u8; size];
         let failed = |e: meshoptimizer::Error| bad(format!("a meshopt view does not decode: {e}"));
@@ -175,7 +193,10 @@ impl<'a> Data<'a> {
         let size = byte_size(kind);
         let element = width * size;
         let mut out = match accessor.view() {
-            None => vec![0.0; total],
+            None => {
+                self.take(total * size_of::<f64>())?;
+                vec![0.0; total]
+            }
             Some(view) => {
                 let stride = view.stride().unwrap_or(element);
                 let offset = accessor.offset();
@@ -227,21 +248,38 @@ impl<'a> Data<'a> {
     pub(crate) fn draco(&mut self, document: &gltf::Document, ext: &Value) -> Result<draco_core::Mesh, ImportError> {
         let view = ext["bufferView"].as_u64().and_then(|i| document.views().nth(usize::try_from(i).ok()?));
         let view = view.ok_or_else(|| bad("a Draco primitive names no buffer view"))?;
+        let left = self.left as u64;
+        let limits = draco_core::DecodeLimits::default()
+            .with_max_decoded_bytes(left)
+            .with_max_points(left)
+            .with_max_faces(left / FACE_BYTES as u64);
         let bytes: Cow<'_, [u8]> = Cow::Borrowed(self.view(&view)?);
-        draco_core::MeshDecoder::new()
-            .decode_bytes(&bytes, draco_core::DecodeLimits::default())
-            .map_err(|e| bad(format!("a Draco primitive does not decode: {e}")))
+        let mesh = draco_core::MeshDecoder::new()
+            .decode_bytes(&bytes, limits)
+            .map_err(|e| bad(format!("a Draco primitive does not decode: {e}")))?;
+        let values: usize = (0..mesh.num_attributes())
+            .map(|i| {
+                let a = mesh.attribute(i);
+                mesh.num_points() * usize::from(a.num_components()) * a.data_type().byte_length()
+            })
+            .sum();
+        self.take(values.saturating_add(mesh.num_faces() * FACE_BYTES))?;
+        Ok(mesh)
     }
 
     /// A texture's bytes, from its image's URI; else why not, and its name.
     pub(crate) fn texture(&self, uri: &str) -> Result<Vec<u8>, (Refused, String)> {
         if uri.starts_with("data:") {
-            return uri_bytes(self.folder, self.base, uri, "the texture").map_err(|e| (Refused::Missing, e.0));
+            return uri_bytes(self.folder, self.base, uri, "the texture")
+                .map_err(|_| (Refused::Unreadable, "a texture in a data URI".to_owned()));
         }
         let name = percent_decode(uri);
         self.folder.read(self.base, &name).map_err(|refused| (refused, name))
     }
 }
+
+/// The bytes of one decoded triangle.
+const FACE_BYTES: usize = 12;
 
 /// The values of the Draco attribute with `id`, in point order, read as `accessor` says
 /// its integers are normalised.
@@ -306,6 +344,37 @@ fn scalar(c: &[u8], kind: DataType, normalized: bool) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoded_data_has_one_limit_a_file() {
+        // Two meshopt views of 96 bytes each: either fits in 150, both do not.
+        let vertices = [0u8; 96];
+        let mut packed = vec![0u8; meshoptimizer::encode_vertex_buffer_bound(8, 12).unwrap()];
+        let size = packed.len();
+        let used = meshoptimizer::encode_vertex_buffer(&mut packed, size, &vertices, 8, 12).unwrap();
+        let view = serde_json::json!({
+            "buffer": 0, "byteLength": 96,
+            "extensions": { "EXT_meshopt_compression": {
+                "buffer": 0, "byteLength": used, "byteStride": 12, "count": 8, "mode": "ATTRIBUTES"
+            } }
+        });
+        let json = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "extensionsUsed": ["EXT_meshopt_compression"],
+            "buffers": [{ "byteLength": used.max(96) }],
+            "bufferViews": [view.clone(), view],
+        });
+        let document = gltf::Document::from_json(serde_json::from_value(json).unwrap()).unwrap();
+        packed.resize(used.max(96), 0);
+        let folder = Folder::of(&std::env::temp_dir().join("x.glb")).unwrap();
+        let mut data = Data::load(&document, Some(packed), Path::new("."), &folder).unwrap();
+        data.left = 150;
+        let views: Vec<_> = document.views().collect();
+        assert_eq!(data.view(&views[0]).unwrap().len(), 96);
+        assert_eq!(data.view(&views[0]).unwrap().len(), 96, "a view decoded once is counted once");
+        let refused = data.view(&views[1]).unwrap_err().to_string();
+        assert!(refused.contains("unpacks to more than"), "{refused}");
+    }
 
     #[test]
     fn percent_escapes_decode() {

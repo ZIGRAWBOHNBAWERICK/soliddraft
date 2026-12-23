@@ -50,6 +50,17 @@ pub(crate) struct Textures<'a> {
     pub unread: &'a mut Vec<(Refused, String)>,
     /// Materials with textures placed differently from the rest, or otherwise adjusted.
     pub adjusted: &'a mut Vec<String>,
+    /// Material inputs the import does not read, as "material: input".
+    pub ignored: &'a mut Vec<String>,
+}
+
+impl Textures<'_> {
+    fn ignore(&mut self, material: &str, input: &str) {
+        let entry = format!("{material}: {input}");
+        if !self.ignored.contains(&entry) {
+            self.ignored.push(entry);
+        }
+    }
 }
 
 /// The shader or interface attribute a connected attribute reads.
@@ -75,14 +86,28 @@ fn follow(mut at: (Prim, String)) -> (Prim, String) {
 }
 
 /// A shader input's value, from the material's interface when it is connected there.
+/// When no value comes through the connection, as from a texture that cannot be read, it
+/// is the one the input authors itself, else the texture's `inputs:fallback`.
 fn input(shader: &Prim, name: &str) -> Option<Value> {
-    match source(shader, name) {
-        Some(at) => {
-            let (prim, property) = follow(at);
-            attr_value(&prim, &property)
-        }
-        None => attr_value(shader, name),
+    let Some(at) = source(shader, name) else { return attr_value(shader, name) };
+    let (prim, property) = follow(at);
+    attr_value(&prim, &property).or_else(|| attr_value(shader, name)).or_else(|| fallback(&prim, &property))
+}
+
+/// A texture node's `inputs:fallback`, as its `output` carries it.
+fn fallback(node: &Prim, output: &str) -> Option<Value> {
+    if attr_token(node, "info:id")? != "UsdUVTexture" {
+        return None;
     }
+    let [r, g, b, a] = quad(attr_value(node, "inputs:fallback"))?;
+    Some(match output {
+        "outputs:rgb" => Value::Vec3d(openusd::gf::Vec3d::from([r, g, b])),
+        "outputs:r" => Value::Double(r),
+        "outputs:g" => Value::Double(g),
+        "outputs:b" => Value::Double(b),
+        "outputs:a" => Value::Double(a),
+        _ => return None,
+    })
 }
 
 /// The shader feeding a connected input, when it is a shader.
@@ -115,15 +140,17 @@ fn asset(v: Option<Value>) -> Option<sdf::AssetPath> {
     }
 }
 
-/// Adds the image an asset names; `None`, with why, when it cannot be read.
+/// Adds the image an asset names; `None`, with why, when it cannot be read or is not an
+/// image.
 fn image(scene: &mut Scene, textures: &mut Textures<'_>, asset: &sdf::AssetPath) -> Option<u32> {
     let name = asset.asset_path();
     let found = asset.resolved_path().filter(|p| !p.is_empty()).and_then(|p| textures.files.bytes(p));
-    if let Some(bytes) = found {
-        return Some(scene.add_image(name, bytes));
-    }
-    let outside = textures.files.refused().iter().any(|p| short(p) == short(name));
-    let why = if outside { Refused::Outside } else { Refused::Missing };
+    let why = match found.map(|bytes| scene.add_image(name, bytes)) {
+        Some(Some(image)) => return Some(image),
+        Some(None) => Refused::Unreadable,
+        None if textures.files.refused().iter().any(|p| short(p) == short(name)) => Refused::Outside,
+        None => Refused::Missing,
+    };
     textures.unread.push((why, name.to_owned()));
     None
 }
@@ -198,6 +225,14 @@ fn of_channel(scale: [f64; 4], channel: Option<Channel>) -> f64 {
     }
 }
 
+/// Names an input fed by a shader that is not a texture, such as a primvar reader.
+fn unread_feed(textures: &mut Textures<'_>, material: &str, surface: &Prim, name: &str) {
+    if shader(surface, name).is_some_and(|(_, _, id)| id != "UsdUVTexture") {
+        let short = name.trim_start_matches("inputs:");
+        textures.ignore(material, &format!("{short} (fed by a shader this import does not read)"));
+    }
+}
+
 fn preview(scene: &mut Scene, textures: &mut Textures<'_>, name: String, surface: &Prim) -> Look {
     let colour = |n: &str| input(surface, n).as_ref().and_then(vec3);
     let value = |n: &str| input(surface, n).as_ref().and_then(float);
@@ -211,6 +246,24 @@ fn preview(scene: &mut Scene, textures: &mut Textures<'_>, name: String, surface
     );
     material.emissive = [e.x, e.y, e.z].map(srgb);
     material.textured = surface.attribute("inputs:diffuseColor").connections().is_ok_and(|c| !c.is_empty());
+    // The inputs this import does not read, named when they would change the look: set to
+    // something other than the schema's fallback, or connected.
+    for (n, unset) in [
+        ("opacityThreshold", 0.0),
+        ("clearcoat", 0.0),
+        ("specularColor", 0.0),
+        ("useSpecularWorkflow", 0.0),
+        ("ior", 1.5),
+        ("displacement", 0.0),
+    ] {
+        let at = format!("inputs:{n}");
+        let value = input(surface, &at);
+        let set = value.as_ref().and_then(float).is_some_and(|v| (v - unset).abs() > 1e-6)
+            || value.as_ref().and_then(vec3).is_some_and(|v| v != DVec3::splat(unset));
+        if set || source(surface, &at).is_some() {
+            textures.ignore(&name, n);
+        }
+    }
     let mut coordinates: Option<Coordinates> = None;
     for (n, slot) in [
         ("inputs:diffuseColor", Slot::BaseColor),
@@ -221,6 +274,7 @@ fn preview(scene: &mut Scene, textures: &mut Textures<'_>, name: String, surface
         ("inputs:occlusion", Slot::Occlusion),
         ("inputs:emissiveColor", Slot::Emissive),
     ] {
+        unread_feed(textures, &name, surface, n);
         let Some(found) = connected(scene, textures, surface, n, slot) else { continue };
         if found.biased || coordinates.as_ref().is_some_and(|c| *c != found.coordinates) {
             if !textures.adjusted.contains(&name) {
@@ -247,14 +301,37 @@ fn preview(scene: &mut Scene, textures: &mut Textures<'_>, name: String, surface
     Look { material, coordinates }
 }
 
+/// OmniPBR, as NVIDIA's OmniPBR.mdl defines it: roughness and metallic mix their
+/// constant with their map (or the ORM map's channel) by the map's influence, which is 0
+/// unless the file says otherwise.
 fn omni(scene: &mut Scene, textures: &mut Textures<'_>, name: String, shader: &Prim) -> Look {
+    for n in ["inputs:diffuse_color_constant", "inputs:diffuse_tint"] {
+        unread_feed(textures, &name, shader, n);
+    }
+    for (enable, what) in [("inputs:enable_opacity", "opacity"), ("inputs:enable_emission", "emission")] {
+        if matches!(input(shader, enable), Some(Value::Bool(true))) {
+            textures.ignore(&name, what);
+        }
+    }
+    // The maps that count, each with its influence.
+    let orm = matches!(input(shader, "inputs:enable_ORM_texture"), Some(Value::Bool(true)))
+        && asset(input(shader, "inputs:ORM_texture")).is_some();
+    let [roughness_weight, metallic_weight] = [
+        ("inputs:reflectionroughness_texture", "inputs:reflection_roughness_texture_influence"),
+        ("inputs:metallic_texture", "inputs:metallic_texture_influence"),
+    ]
+    .map(|(map, influence)| {
+        let weight = input(shader, influence).as_ref().and_then(float).unwrap_or(0.0).clamp(0.0, 1.0);
+        if weight == 0.0 && !orm && asset(input(shader, map)).is_some() {
+            let map = map.trim_start_matches("inputs:");
+            textures.ignore(&name, &format!("{map} (its influence is 0)"));
+        }
+        weight
+    });
     let c = input(shader, "inputs:diffuse_color_constant").as_ref().and_then(vec3).unwrap_or(DVec3::splat(0.2));
-    let mut material = Material::plain(
-        name,
-        [srgb(c.x), srgb(c.y), srgb(c.z), 1.0],
-        attr_float(shader, "inputs:metallic_constant").unwrap_or(0.0),
-        attr_float(shader, "inputs:reflection_roughness_constant").unwrap_or(0.5),
-    );
+    let metallic = attr_float(shader, "inputs:metallic_constant").unwrap_or(0.0);
+    let roughness = attr_float(shader, "inputs:reflection_roughness_constant").unwrap_or(0.5);
+    let mut material = Material::plain(name.clone(), [srgb(c.x), srgb(c.y), srgb(c.z), 1.0], metallic, roughness);
     material.textured = attr_value(shader, "inputs:diffuse_texture").is_some()
         || shader.attribute("inputs:diffuse_color_constant").connections().is_ok_and(|c| !c.is_empty());
     let mut add = |material: &mut Material, scene: &mut Scene, input_name: &str, slots: &[(Slot, Option<Channel>)]| {
@@ -270,19 +347,40 @@ fn omni(scene: &mut Scene, textures: &mut Textures<'_>, name: String, shader: &P
         material.base_color[..3].copy_from_slice(&[srgb(tint.x), srgb(tint.y), srgb(tint.z)]);
     }
     add(&mut material, scene, "inputs:normalmap_texture", &[(Slot::Normal, None)]);
-    let packed =
-        [(Slot::Occlusion, Some(Channel::R)), (Slot::Roughness, Some(Channel::G)), (Slot::Metallic, Some(Channel::B))];
-    let orm = matches!(input(shader, "inputs:enable_ORM_texture"), Some(Value::Bool(true)))
-        && add(&mut material, scene, "inputs:ORM_texture", &packed);
-    if orm {
-        (material.roughness, material.metallic) = (1.0, 1.0);
+    let mut packed = vec![(Slot::Occlusion, Some(Channel::R))];
+    if roughness_weight > 0.0 {
+        packed.push((Slot::Roughness, Some(Channel::G)));
+    }
+    if metallic_weight > 0.0 {
+        packed.push((Slot::Metallic, Some(Channel::B)));
+    }
+    let (rough, metal) = if orm {
+        let read = add(&mut material, scene, "inputs:ORM_texture", &packed);
+        (read, read)
     } else {
-        if add(&mut material, scene, "inputs:reflectionroughness_texture", &[(Slot::Roughness, Some(Channel::R))]) {
-            material.roughness = 1.0;
+        let one = |slot| [(slot, Some(Channel::R))];
+        (
+            roughness_weight > 0.0
+                && add(&mut material, scene, "inputs:reflectionroughness_texture", &one(Slot::Roughness)),
+            metallic_weight > 0.0 && add(&mut material, scene, "inputs:metallic_texture", &one(Slot::Metallic)),
+        )
+    };
+    // A material's factor multiplies its map, so the influence is that factor. The part
+    // of the constant mixed under a map has nowhere to go.
+    let mut mixed = Vec::new();
+    for (read, weight, constant, factor, name) in [
+        (rough, roughness_weight, roughness, &mut material.roughness, "reflection_roughness_constant"),
+        (metal, metallic_weight, metallic, &mut material.metallic, "metallic_constant"),
+    ] {
+        if read && weight > 0.0 {
+            *factor = weight;
+            if weight < 1.0 && constant != 0.0 {
+                mixed.push(name);
+            }
         }
-        if add(&mut material, scene, "inputs:metallic_texture", &[(Slot::Metallic, Some(Channel::R))]) {
-            material.metallic = 1.0;
-        }
+    }
+    for constant in mixed {
+        textures.ignore(&name, &format!("{constant} (mixed under its map)"));
     }
     let coordinates = (!material.textures.is_empty()).then(|| {
         let mut c = Coordinates::named("st");

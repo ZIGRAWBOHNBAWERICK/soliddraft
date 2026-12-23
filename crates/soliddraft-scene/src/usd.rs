@@ -46,7 +46,7 @@ fn err(path: &Path, e: impl std::fmt::Display) -> ImportError {
 
 pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
     let file = path.to_str().ok_or_else(|| ImportError(format!("{} is not a UTF-8 path", path.display())))?;
-    let files = Confined::new(Folder::of(path)?);
+    let files = Confined::new(Folder::of(path)?, path);
     let stage = Stage::builder()
         .schema_registry(openusd_schemas::schema_registry())
         .resolver(files.clone())
@@ -63,8 +63,19 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
             _ => None,
         });
     let pseudo = stage.prim(root_path).map_err(|e| err(path, e))?;
+    let mut beside = Vec::new();
     let top: Vec<Prim> = match stage.default_prim() {
-        Some(name) => vec![stage.prim(format!("/{}", name.as_str())).map_err(|e| err(path, e))?],
+        Some(name) => {
+            let default = stage.prim(format!("/{}", name.as_str())).map_err(|e| err(path, e))?;
+            let others = pseudo.children().map_err(|e| err(path, e))?;
+            beside.extend(
+                others
+                    .iter()
+                    .filter(|p| p.path() != default.path() && more_than_materials(p))
+                    .map(|p| p.path().to_string()),
+            );
+            vec![default]
+        }
         None => pseudo.children().map_err(|e| err(path, e))?,
     };
     let name = match top.as_slice() {
@@ -87,6 +98,7 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
         skipped: BTreeMap::new(),
         unread: Vec::new(),
         adjusted: Vec::new(),
+        ignored: Vec::new(),
         files: &files,
         file: path,
     };
@@ -115,6 +127,9 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
         }
     }
     reader.joints(&mut scene, &stage)?;
+    for at in beside {
+        reader.skip("root prims beside the default prim are not imported", &at);
+    }
     let (mut said, mut named) = files.composition(&stage.composition_errors());
     let textures = reader.unread.iter().filter(|(why, _)| *why == Refused::Outside);
     named.extend(textures.map(|(_, name)| crate::usd_files::short(name)));
@@ -135,6 +150,7 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
         "textures with their own coordinates, or a bias, are not imported as the file has them, in these materials",
         &reader.adjusted,
     );
+    scene.note_each("material inputs that are not imported", &reader.ignored);
     if !scene.breps.is_empty() {
         let paths: Vec<String> = scene.breps.iter().map(|b| b.source.clone()).collect();
         scene.note(format!("BrepArray solids are skipped: {}. Coming soon", paths.join(", ")));
@@ -160,12 +176,30 @@ struct Reader<'a> {
     unread: Vec<(Refused, String)>,
     /// Materials whose textures are not imported as the file places them.
     adjusted: Vec<String>,
+    /// Material inputs the import does not read.
+    ignored: Vec<String>,
     files: &'a Confined,
     file: &'a Path,
 }
 
 /// Prim types that are part of a material or a mesh, not of the tree.
 const PARTS: &[&str] = &["Material", "Shader", "NodeGraph", "GeomSubset"];
+
+/// Whether a prim or one below it is on the stage and is something other than a
+/// material library.
+fn more_than_materials(prim: &Prim) -> bool {
+    if !prim.is_active().unwrap_or(true) || prim.is_abstract().unwrap_or(false) || !prim.is_defined().unwrap_or(true) {
+        return false;
+    }
+    let kind = prim.type_name().ok().flatten().map(|t| t.as_str().to_owned()).unwrap_or_default();
+    match kind.as_str() {
+        k if PARTS.contains(&k) => false,
+        "" | "Scope" | "Xform" => {
+            prim.is_instance().unwrap_or(false) || prim.children().is_ok_and(|c| c.iter().any(more_than_materials))
+        }
+        _ => true,
+    }
+}
 
 /// The B-rep prim types: omniSolid's, and the AOUSD proposal's.
 const BREPS: &[&str] = &["BrepArray", "PrelimBrep", "UsdSolidBrepArray", "PrelimUsdSolidBrepArray"];
@@ -318,7 +352,10 @@ impl Reader<'_> {
             .chain(subsets.iter().filter_map(|(_, m)| *m))
             .find_map(|m| self.coordinates.get(&m))
             .cloned();
-        let key = format!("{} {coordinates:?} {subsets:?}", prim.path());
+        // The faces no subset covers take the body's material, which instances of one
+        // prim may bind differently.
+        let rest = (!subsets.is_empty()).then_some(material);
+        let key = format!("{} {coordinates:?} {subsets:?} {rest:?}", prim.path());
         if let Some(mesh) = self.meshes.get(&key) {
             return Ok(mesh.map(|mesh| Body { mesh, material }));
         }
@@ -401,7 +438,12 @@ impl Reader<'_> {
         if let Some(m) = self.materials.get(path) {
             return Ok(*m);
         }
-        let mut textures = Textures { files: self.files, unread: &mut self.unread, adjusted: &mut self.adjusted };
+        let mut textures = Textures {
+            files: self.files,
+            unread: &mut self.unread,
+            adjusted: &mut self.adjusted,
+            ignored: &mut self.ignored,
+        };
         let look = prim.stage().prim(path).ok().and_then(|m| usd_look::read(scene, &mut textures, &m));
         if look.is_none() {
             self.skip(

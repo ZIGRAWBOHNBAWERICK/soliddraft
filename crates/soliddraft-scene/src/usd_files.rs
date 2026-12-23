@@ -17,6 +17,8 @@ use crate::folder::{Folder, Refused};
 pub(crate) struct Confined {
     inner: Arc<DefaultResolver>,
     folder: Folder,
+    /// The opened file, which is read wherever a link to it leads.
+    opened: Option<PathBuf>,
     /// The paths refused for being outside the folder.
     refused: Arc<Mutex<BTreeSet<String>>>,
 }
@@ -27,13 +29,19 @@ fn file_of(path: &str) -> String {
 }
 
 impl Confined {
-    pub(crate) fn new(folder: Folder) -> Confined {
-        Confined { inner: Arc::new(DefaultResolver::new()), folder, refused: Arc::default() }
+    pub(crate) fn new(folder: Folder, opened: &Path) -> Confined {
+        let opened = opened.canonicalize().ok();
+        Confined { inner: Arc::new(DefaultResolver::new()), folder, opened, refused: Arc::default() }
     }
 
     /// Whether the file of `path` is in the folder; one outside it is remembered.
     fn allowed(&self, path: &str) -> bool {
-        match self.folder.allow(Path::new(&file_of(path))) {
+        let file = file_of(path);
+        // The user chose this file, so a link to it from the folder is enough.
+        if self.opened.is_some() && Path::new(&file).canonicalize().ok() == self.opened {
+            return true;
+        }
+        match self.folder.allow(Path::new(&file)) {
             Ok(_) => true,
             Err(Refused::Outside) => {
                 if let Ok(mut refused) = self.refused.lock() {
@@ -176,7 +184,7 @@ impl Resolver for Confined {
     }
 
     fn identity(&self) -> String {
-        format!("{} {:?}", self.inner.identity(), self.folder)
+        format!("{} {:?} {:?}", self.inner.identity(), self.folder.root(), self.opened)
     }
 
     fn cache_id(&self) -> Option<u64> {

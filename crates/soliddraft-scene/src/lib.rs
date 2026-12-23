@@ -17,8 +17,8 @@
 //! | OBJ | one node per object | header comment or millimetres, Y up | MTL colours and maps | none |
 //! | STL | one node | header comment or millimetres, Z up | none | none |
 //!
-//! A scene file reads only files in its own folder and below ([`folder`]). Whatever an
-//! import leaves out, a note names.
+//! A scene file reads only files in its own folder and below ([`folder`]); a URDF may
+//! also read from its ROS package. Whatever an import leaves out, a note names.
 
 pub mod assemble;
 pub mod export;
@@ -343,6 +343,14 @@ pub fn read(path: &Path, options: &Options) -> Result<Scene, ImportError> {
         .map(|i| format!("{}.{}", i.name, i.extension()))
         .collect();
     scene.note_each("textures that are kept but shown by their material's constant colour", &unshown);
+    // glTF names the meshes that blend instead: its opacity map is the base colour's alpha.
+    if format != Format::Gltf {
+        let opacity: Vec<String> =
+            scene.materials.iter().filter(|m| m.texture(Slot::Opacity).is_some()).map(|m| m.name.clone()).collect();
+        scene.note_each("opacity maps are kept but not shown; these materials show their constant opacity", &opacity);
+    }
+    scene.drop_bad_coordinates();
+    scene.share_face_material();
     scene.normalise();
     scene.check()?;
     Ok(scene)
@@ -400,17 +408,56 @@ impl Scene {
         self.meshes.len() - 1
     }
 
-    /// Adds an image, once per contents, and returns its index.
-    fn add_image(&mut self, name: &str, data: Vec<u8>) -> u32 {
+    /// Adds an image, once per contents, and returns its index. `None` for bytes that
+    /// are not an image: a scene may name any file as a texture, and only an image is
+    /// copied into the assembly.
+    fn add_image(&mut self, name: &str, data: Vec<u8>) -> Option<u32> {
         if let Some(i) = self.images.iter().position(|i| *i.data == *data) {
-            return i as u32;
+            return Some(i as u32);
         }
-        let mime = Image::mime_of(&data, name).to_owned();
+        let mime = Image::mime_of(&data, name);
+        if !really_image(mime, &data) {
+            return None;
+        }
+        let mime = mime.to_owned();
         let file = name.rsplit(['/', '\\', '[']).next().unwrap_or(name).trim_end_matches(']');
         let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
         let stem = if stem.is_empty() { "texture" } else { stem };
         self.images.push(Image { name: stem.to_owned(), mime, data: data.into() });
-        self.images.len() as u32 - 1
+        Some(self.images.len() as u32 - 1)
+    }
+
+    /// Texture coordinates are only for the look: a mesh with some that are not numbers
+    /// comes in without them.
+    fn drop_bad_coordinates(&mut self) {
+        let mut bad = Vec::new();
+        for m in &mut self.meshes {
+            if m.corner_uvs.as_ref().is_some_and(|uv| !uv.iter().flatten().all(|v| (*v as f32).is_finite())) {
+                m.corner_uvs = None;
+                bad.push(m.name.clone());
+            }
+        }
+        self.note_each("texture coordinates that are not numbers are left out, on these meshes", &bad);
+    }
+
+    /// A mesh whose faces all take one material is that material's, like any other body,
+    /// so it is shown with all of it, opacity included.
+    fn share_face_material(&mut self) {
+        let one = |m: &Mesh| {
+            let faces = m.face_materials.as_deref()?;
+            let first = *faces.first()?;
+            faces.iter().all(|f| *f == first).then_some(first)
+        };
+        for body in self.nodes.iter_mut().filter_map(|n| n.body.as_mut()) {
+            if let Some(material) = one(&self.meshes[body.mesh]) {
+                body.material = material;
+            }
+        }
+        for m in &mut self.meshes {
+            if one(m).is_some() {
+                m.face_materials = None;
+            }
+        }
     }
 
     /// Adds a material, once, and returns its index.
@@ -615,6 +662,23 @@ impl Scene {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether bytes of type `mime` ([`Image::mime_of`]) are an image of it.
+fn really_image(mime: &str, data: &[u8]) -> bool {
+    match mime {
+        "application/octet-stream" => false,
+        // "BM" alone could begin any text; the reserved words after the size are zero.
+        "image/bmp" => data.get(6..10) == Some(&[0; 4]),
+        // TGA has no magic number and is typed by its name: check its header.
+        "image/x-tga" => {
+            data.len() >= 18
+                && data[1] <= 1
+                && matches!(data[2], 1..=3 | 9..=11)
+                && matches!(data[16], 8 | 15 | 16 | 24 | 32)
+        }
+        _ => true,
     }
 }
 

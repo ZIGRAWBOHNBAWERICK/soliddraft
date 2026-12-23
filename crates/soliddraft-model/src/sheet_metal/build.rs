@@ -45,6 +45,9 @@ const PROBE: f64 = 0.01;
 /// The least volume that counts as sheet, or as a gap in it, mm³.
 const SPECK: f64 = 1e-4;
 
+/// A flange joined to the sheet, with its bend's and its flat piece's faces.
+type Joined = (OpResult, [Origin; 2], [Origin; 2]);
+
 /// A kernel's refusal of a flange, for people.
 fn plain(error: KernelError) -> String {
     match error {
@@ -789,7 +792,7 @@ impl Document {
 
         let mut names = Vec::new();
         let mut made: Vec<BodyId> = Vec::new();
-        let run = (|| -> KernelResult<Result<(OpResult, [Origin; 2], [Origin; 2]), &'static str>> {
+        let run = (|| -> KernelResult<Result<Joined, &'static str>> {
             let k = &self.kernel;
             let mut target = body;
             for (i, outline) in notches(from, to, setback, left_notch, right_notch).into_iter().enumerate() {

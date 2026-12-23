@@ -57,6 +57,9 @@ fn failures_say_why_and_where() {
     assert_eq!((message.as_str(), line), ("There is no part.subtract function.", Some(2)));
     let (message, line) = refusal("const a = 1;\nthrow new Error('The wall is too thin.');");
     assert_eq!((message.as_str(), line), ("The wall is too thin.", Some(2)));
+    let (_, line) =
+        refusal("const pair = { a: 1 };\n\npart.add({\n  ...pair,\n  c: part.add({ a: 1, b: 2 }).sum,\n});");
+    assert_eq!(line, Some(3));
     let caught = try_run("try { part.add({}); } catch (e) { print((e as Error).message); }").0.unwrap();
     assert_eq!(caught.printed, ["add needs two numbers"]);
 }

@@ -114,13 +114,16 @@ type Rejected = Rc<RefCell<Vec<(String, Option<u32>)>>>;
 const PRELUDE: &str = r#"((call, show, names) => {
   const { parse, stringify } = JSON;
   const Fail = Error;
+  const define = Object.defineProperty;
   const functions = Object.create(null);
   for (const name of parse(names)) {
     functions[name] = (input) => {
       const at = new Fail().stack;
       const answer = parse(call(name, stringify(input === undefined ? {} : input) ?? "null", at));
       if (answer[0] === null) return answer[1];
-      throw new Fail(answer[0]);
+      const error = new Fail(answer[0]);
+      define(error, "scriptLine", { value: answer[1] });
+      throw error;
     };
   }
   Object.freeze(functions);
@@ -135,7 +138,7 @@ const PRELUDE: &str = r#"((call, show, names) => {
     try { return stringify(value) ?? String(value); } catch { return String(value); }
   };
   const print = (...values) => show(values.map(text).join(" "));
-  const fixed = (name, value) => Object.defineProperty(globalThis, name, { value, enumerable: true });
+  const fixed = (name, value) => define(globalThis, name, { value, enumerable: true });
   fixed("part", part);
   fixed("print", print);
   fixed("console", Object.freeze({ log: print }));
@@ -193,7 +196,9 @@ fn thrown(value: &Value<'_>, program: &Stripped, limits: &Limits) -> (String, Op
         return (format!("The script threw {text}."), None);
     };
     let field = |name: &str| error.get::<_, Option<Coerced<String>>>(name).ok().flatten().map(|text| text.0);
-    let line = field("stack").and_then(|stack| line_in(&stack, program));
+    // A failed command knows the line its call begins on.
+    let called = error.get::<_, Option<u32>>("scriptLine").ok().flatten();
+    let line = called.or_else(|| field("stack").and_then(|stack| line_in(&stack, program)));
     (plainly(&field("name").unwrap_or_default(), &field("message").unwrap_or_default(), limits), line)
 }
 
@@ -307,7 +312,7 @@ fn prepare<'js, H: Host + 'static>(
     let call = {
         let (program, calls, clock) = (program.clone(), calls.clone(), clock.clone());
         move |name: String, input: String, stack: String| -> String {
-            let line = line_in(&stack, &program);
+            let line = line_in(&stack, &program).map(|line| program.call_line(&name, line));
             let mut calls = calls.borrow_mut();
             calls.last = line.or(calls.last);
             calls.commands += 1;
@@ -326,7 +331,7 @@ fn prepare<'js, H: Host + 'static>(
             clock.hosted.set(clock.hosted.get() + began.elapsed());
             match answer {
                 Ok(value) => json!([null, value]).to_string(),
-                Err(why) => json!([why]).to_string(),
+                Err(why) => json!([why, line]).to_string(),
             }
         }
     };

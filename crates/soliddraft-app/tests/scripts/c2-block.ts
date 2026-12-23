@@ -9,5 +9,5 @@ const bore = part.hole({ face: part.face({ feature: "Block", side: "top" }), poi
 part.rename({ feature: bore.feature!, name: "Bore" });
 
 const rims = part.edges({ feature: "Bore" });
-part.chamfer({ edges: rims, distance: 1, other_distance: null });
+part.chamfer({ edges: rims, distance: 1 });
 print(`${rims.length} bore edges`);

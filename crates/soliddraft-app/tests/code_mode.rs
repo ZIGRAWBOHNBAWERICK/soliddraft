@@ -90,7 +90,7 @@ fn c1_and_c2_match_the_same_parts_built_by_commands() {
     tool(&mut block, "fillet", json!({ "edges": upright, "radius": 6 }));
     let hole = tool(&mut block, "hole", json!({ "face": top, "points": [[0, 0, 40]], "diameter": 30 }));
     let rims = edges(&mut block, hole["made"][0].as_str().unwrap(), &|e| e["midpoint"][2] != json!(20.0));
-    tool(&mut block, "chamfer", json!({ "edges": rims, "distance": 1, "other_distance": null }));
+    tool(&mut block, "chamfer", json!({ "edges": rims, "distance": 1 }));
     let mut scripted = state();
     ran(&mut scripted, BLOCK);
     assert_eq!(measured(&mut block).0, measured(&mut scripted).0);

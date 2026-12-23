@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
+use oxc_ast::ast::Expression;
 use oxc_ast_visit::Visit;
 use oxc_codegen::{Codegen, CodegenOptions};
 use oxc_diagnostics::OxcDiagnostic;
@@ -31,6 +32,8 @@ pub struct Stripped {
     lines: Vec<Vec<(u32, u32)>>,
     /// The first and last written line of each loop, in reading order.
     loops: Vec<(u32, u32)>,
+    /// The function, first and last written line of each `part` call, in reading order.
+    calls: Vec<(String, u32, u32)>,
 }
 
 impl Stripped {
@@ -40,6 +43,12 @@ impl Stripped {
         let column = column.saturating_sub(1);
         let piece = pieces.iter().rev().find(|(start, _)| *start <= column).or_else(|| pieces.first())?;
         Some(piece.1 + 1)
+    }
+
+    /// The line a call of `part.<name>` begins on, from a line inside it.
+    pub fn call_line(&self, name: &str, inside: u32) -> u32 {
+        let around = |(called, first, last): &&(String, u32, u32)| called == name && (*first..=*last).contains(&inside);
+        self.calls.iter().rev().find(around).map_or(inside, |(_, first, _)| *first)
     }
 
     /// The line a stopped program was on. The engine only knows the last call it made in
@@ -62,6 +71,7 @@ struct Places<'s> {
     source: &'s str,
     loads: Option<u32>,
     loops: Vec<(u32, u32)>,
+    calls: Vec<(String, u32, u32)>,
 }
 
 impl<'a> Visit<'a> for Places<'_> {
@@ -69,6 +79,14 @@ impl<'a> Visit<'a> for Places<'_> {
         match kind {
             AstKind::ImportExpression(import) => {
                 self.loads.get_or_insert(import.span.start);
+            }
+            AstKind::CallExpression(call) => {
+                if let Expression::StaticMemberExpression(member) = &call.callee {
+                    // The function's own line: a chained call begins above it.
+                    let first = line_at(self.source, member.property.span.start);
+                    let last = line_at(self.source, call.span.end);
+                    self.calls.push((member.property.name.to_string(), first, last));
+                }
             }
             AstKind::WhileStatement(_)
             | AstKind::DoWhileStatement(_)
@@ -101,9 +119,9 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
     let mut program = parsed.program;
     // An import comes first, so its line is the one to name.
     let loads = program.body.iter().find(|s| s.is_module_declaration()).map(|s| s.span().start);
-    let mut places = Places { source, loads, loops: Vec::new() };
+    let mut places = Places { source, loads, loops: Vec::new(), calls: Vec::new() };
     places.visit_program(&program);
-    let Places { loads, loops, .. } = places;
+    let Places { loads, loops, calls, .. } = places;
     if let Some(start) = loads {
         return Err(Failure::new(NO_LOADING, Some(line_at(source, start))));
     }
@@ -125,7 +143,7 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
             line.push((token.get_dst_col(), token.get_src_line()));
         }
     }
-    Ok(Stripped { code: printed.code, lines, loops })
+    Ok(Stripped { code: printed.code, lines, loops, calls })
 }
 
 #[cfg(test)]

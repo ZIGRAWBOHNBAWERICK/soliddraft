@@ -283,9 +283,11 @@ impl AssemblyDocument {
         self.cancel_drag();
         self.finish_loading();
         let mut frames = Vec::with_capacity(steps + 1);
+        // Each frame starts from the one before, so a closed loop moves on from there.
+        let mut candidate = self.assembly().clone();
         for k in 0..=steps {
             let values = self.controller_values_between(from, to, k as f64 / steps as f64)?;
-            let candidate = self.controller_candidate(&values)?;
+            candidate = self.controller_candidate_from(candidate, &values)?;
             frames.push(candidate.components.iter().map(|c| (c.id, c.placement)).collect());
         }
         Ok(frames)
@@ -300,22 +302,18 @@ impl AssemblyDocument {
             self.begin_drag(OccurrencePath::root().child(Step::component(first)))
                 .map_err(|e| MateRefusal::invalid(e.to_string()))?;
         }
-        let base = self.drag.as_ref().expect("a preview").base.clone();
+        let base = self.drag.as_ref().expect("a preview").candidate.clone();
         let candidate = self.controller_candidate_from(base, values)?;
         self.show_drag_candidate(candidate);
         Ok(())
     }
 
-    fn controller_candidate(&mut self, values: &[f64]) -> Result<Assembly, MateRefusal> {
-        let base = self.assembly().clone();
-        self.controller_candidate_from(base, values)
-    }
-
-    /// `base` with the driven mates at `values`, solved and proved.
-    fn controller_candidate_from(&mut self, mut candidate: Assembly, values: &[f64]) -> Result<Assembly, MateRefusal> {
-        let edits = edits(&candidate, values)?;
+    /// `base` with the driven mates at `values`, solved from where it is and proved.
+    fn controller_candidate_from(&mut self, base: Assembly, values: &[f64]) -> Result<Assembly, MateRefusal> {
+        let edits = edits(&base, values)?;
+        let mut candidate = base.clone();
         self.edit_in(&mut candidate, &edits)?;
-        let solved = self.solve_truth(&candidate)?;
+        let solved = self.solve_change(&base, &candidate)?;
         let kept = bodies::locals(&Scope::new(&candidate, &self.table, &self.store), &solved.placements);
         bodies::keep(&mut candidate, kept);
         self.refresh_mechanical(&mut candidate, None)?;

@@ -1,0 +1,23 @@
+{
+  "id": "assembly-200",
+  "file": "ci/scenarios/assembly-200.json",
+  "acceptance": true,
+  "owners": [
+    "soliddraft-app",
+    "soliddraft-assembly",
+    "soliddraft-model",
+    "soliddraft-kernel-api",
+    "soliddraft-kernel-catallax"
+  ],
+  "kernel_parts": [
+    "assembly",
+    "boolean",
+    "extrude",
+    "measure",
+    "mesh"
+  ],
+  "catallax_revision": "77b931569084b535990b74ab2c0d94b095a375a4",
+  "route": "MCP assembly, mate, assembly_set_flexible and drag commands -> mate gathering over rigid and flexible movers -> exact and bounded solves -> assembly transaction -> save and reopen -> certified interference check -> Catallax adapter -> pinned kernel",
+  "supported_limits": "Phase 7.3: 201 parts in ten placed copies of one 20-part station made by ci/assembly-200.py; rigid and flexible per instance, root mates on nested parts, conflicts that name their mates, closed four-bar and slider-crank loops driven and dragged without changing side, and one interference check over every pair; default configuration.",
+  "evidence": "result.json, protocol.json, commands/NNNN/{command.json,kernel.json,inspect-*.stdout}; work/parts/*.dwprt, work/station.dwasm and work/root.dwasm"
+}

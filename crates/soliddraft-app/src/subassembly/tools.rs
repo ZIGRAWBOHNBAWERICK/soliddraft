@@ -89,7 +89,21 @@ fn form_tool(state: &mut AppState, input: &Value) -> Result<Value, String> {
     }))
 }
 
+fn flexible_tool(state: &mut AppState, input: &Value) -> Result<Value, String> {
+    let path = occurrence(&input["path"])?;
+    let flexible = input["flexible"].as_bool().ok_or("flexible is true or false")?;
+    let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
+    s.doc.finish_loading();
+    let refused = |r: soliddraft_assembly::MateRefusal| serde_json::to_string(&r).unwrap_or_else(|_| r.to_string());
+    s.doc.set_flexible(&path, flexible).map_err(refused)?;
+    Ok(json!({ "path": path, "flexible": flexible, "assembly": summary(state) }))
+}
+
 /// Runs the subassembly tools. `None` hands the call on.
 pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Result<Value, String>> {
-    (name == "assembly_form_subassembly").then(|| form_tool(state, input))
+    match name {
+        "assembly_form_subassembly" => Some(form_tool(state, input)),
+        "assembly_set_flexible" => Some(flexible_tool(state, input)),
+        _ => None,
+    }
 }

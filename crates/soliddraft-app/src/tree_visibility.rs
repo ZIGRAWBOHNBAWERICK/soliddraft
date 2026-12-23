@@ -125,6 +125,33 @@ pub fn visible(state: &AppState) -> Visible {
     }
 }
 
+/// Whether some body of the part is hidden.
+pub(crate) fn any_body_hidden(doc: &Document) -> bool {
+    let state = doc.display_state();
+    doc.display_bodies()
+        .into_iter()
+        .any(|(key, _)| !body_shown_at(doc, key) || state.is_some_and(|state| state.view.hidden.contains(&key)))
+}
+
+/// The selected plane or sketch, which its right-click menu shows and hides.
+pub(crate) fn selected_item(state: &AppState) -> Option<ViewItem> {
+    let selection = state.doc.selection?;
+    state.doc.plane_item(selection).or(match selection {
+        Selection::Feature(id) if state.doc.feature(id)?.is_sketch() => Some(ViewItem::Feature(id)),
+        _ => None,
+    })
+}
+
+/// Whether the selected plane or sketch stays in view once it is no longer selected. A
+/// hidden one shows while it is selected, so [`shown`] cannot say which to offer.
+pub(crate) fn stays_shown(state: &AppState) -> Option<bool> {
+    let item = selected_item(state)?;
+    Some(state.doc.view_choice(item).unwrap_or(match item {
+        ViewItem::Plane(_) => state.viewport.references.show_origin_planes,
+        _ => state.doc.plane_item(state.doc.selection?).is_some(),
+    }))
+}
+
 /// Shows `item` when hidden and hides it when shown.
 pub fn toggle(state: &mut AppState, item: ViewItem) {
     let show = !shown(state, item);

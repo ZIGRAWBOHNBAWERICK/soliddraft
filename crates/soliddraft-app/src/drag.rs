@@ -577,7 +577,9 @@ fn prepare(queued: Queued) -> Result<(ProofTask, Option<ConstructionTask>), Answ
     let mut model = Arc::try_unwrap(source).unwrap_or_else(|source| source.fork());
     if let Some(edit) = edit {
         crate::document::scalar_draft_command(&model, edit)
-            .and_then(|command| model.execute_deferred(command).map(|_| ()).map_err(|error| error.to_string()))
+            .and_then(|command| {
+                model.execute_deferred(command).map(|_| ()).map_err(|e| crate::document::refused(&model, e))
+            })
             .map_err(refused)?;
     }
     // No operation budget is active on the worker, so this is the same per-build
@@ -1070,8 +1072,9 @@ impl Worker {
         let job = &queued.job;
         let mut model = job.source.fork();
         if let Some(edit) = job.edit {
-            let edited = crate::document::scalar_draft_command(&model, edit)
-                .and_then(|command| model.execute_deferred(command).map(|_| ()).map_err(|error| error.to_string()));
+            let edited = crate::document::scalar_draft_command(&model, edit).and_then(|command| {
+                model.execute_deferred(command).map(|_| ()).map_err(|e| crate::document::refused(&model, e))
+            });
             if let Err(error) = edited {
                 log::warn!("no GPU preview of request {request}: {error}");
                 return;

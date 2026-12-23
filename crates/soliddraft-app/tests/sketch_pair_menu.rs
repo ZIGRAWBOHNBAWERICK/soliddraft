@@ -125,22 +125,12 @@ fn click_in_strip(app: &mut App, name: &str) {
     click(app, at);
 }
 
-/// How many labels read `label`. A column heading adds one; "Relations" is also a
-/// palette group, so a heading is told by the count going up.
-fn labels(app: &App, label: &str) -> usize {
-    app.query_all(By::new().role(egui::accesskit::Role::Label).label(label)).count()
-}
+const MENU: &str = "Right-click menu";
 
-/// The menu row `label` in the columns that opened at `at`: the one nearest the pointer,
-/// as the columns open beside it and flip at the viewport's edges.
-fn menu_row(app: &App, label: &str, at: Pos2) -> Pos2 {
-    let rect = app
-        .query_all(By::new().role(egui::accesskit::Role::Button).label(label))
-        .map(|node| node.rect())
-        .min_by(|a, b| a.distance_to_pos(at).total_cmp(&b.distance_to_pos(at)))
-        .unwrap_or_else(|| panic!("no menu row {label}"));
-    assert!(rect.distance_to_pos(at) < 400.0, "{label} at {rect:?} is not in the menu at {at:?}");
-    rect.center()
+/// The rows of the open right-click menu, top to bottom.
+fn menu_rows(app: &App) -> Vec<String> {
+    let rows = app.get_by_label(MENU).query_all(By::new().role(egui::accesskit::Role::Button));
+    rows.filter_map(|node| node.accesskit_node().label()).collect()
 }
 
 fn has(app: &App, wanted: impl Fn(&ConstraintKind) -> bool) -> bool {
@@ -256,35 +246,35 @@ fn right_click_on_two_selected_entities_lists_relations_for_the_whole_selection(
         ctrl_click(app, at_b);
         release_ctrl(app);
         assert!(strip(app).is_some());
-        let before: Vec<usize> = ["Relations", "Selection", "Sketch", "Line"].map(|l| labels(app, l)).into();
         right_click(app, at_b);
         assert_eq!(strip(app), None, "the right-click closes the strip");
         assert_eq!(session(app).selection, [SketchSel::Entity(g.a), SketchSel::Entity(g.b)]);
-        for (index, heading) in ["Relations", "Selection", "Sketch"].into_iter().enumerate() {
-            assert_eq!(labels(app, heading), before[index] + 1, "the {heading} column is there");
-        }
-        assert_eq!(labels(app, "Line"), before[3], "the one-line column gives way to the selection's");
-        for relation in ["Parallel", "Perpendicular", "Equal", "Collinear"] {
-            menu_row(app, relation, at_b);
-        }
-        for single in ["Make vertical", "Make horizontal", "Fix"] {
-            assert!(
-                app.query_all(By::new().role(egui::accesskit::Role::Button).label(single)).all(|node| !(node
-                    .rect()
-                    .left()
-                    >= at_b.x - 1.0
-                    && node.rect().top() >= at_b.y - 1.0)),
-                "{single} applies to one entity and stays out"
-            );
-        }
+        app.get_by_label(MENU).get_by_label("2 lines");
+        assert_eq!(
+            menu_rows(app),
+            [
+                "Smart Dimension",
+                "Parallel",
+                "Perpendicular",
+                "Equal",
+                "Collinear",
+                "Construction",
+                "Normal to",
+                "Zoom to fit",
+                "Sketch dimensions",
+                "Close sketch",
+                "Delete",
+            ],
+            "the whole selection's relations, and none for one entity"
+        );
         case.frame(app, "two-lines-right-click");
 
         let revision = app.state().state.doc.revision();
-        let row = menu_row(app, "Parallel", at_b);
+        let row = app.get_by_label(MENU).get_by_label("Parallel").rect().center();
         click(app, row);
         assert!(has(app, |k| matches!(k, ConstraintKind::Parallel { a, b } if (*a, *b) == (g.a, g.b))));
         assert_eq!(app.state().state.doc.revision(), revision + 1, "one undo step");
-        assert_eq!(labels(app, "Relations"), before[0], "choosing a relation closes the menu");
+        assert!(app.query_by_label(MENU).is_none(), "choosing a relation closes the menu");
 
         // A line and an arc: Tangent. Parallel moved the lines, so find them again.
         let at_a = on(app, g.a);
@@ -293,8 +283,7 @@ fn right_click_on_two_selected_entities_lists_relations_for_the_whole_selection(
         ctrl_click(app, at_arc);
         release_ctrl(app);
         right_click(app, at_arc);
-        assert_eq!(labels(app, "Relations"), before[0] + 1);
-        menu_row(app, "Tangent", at_arc);
+        assert_eq!(menu_rows(app)[1], "Tangent");
         case.frame(app, "line-and-arc-right-click");
     });
 }
@@ -306,13 +295,10 @@ fn right_click_on_one_line_keeps_the_line_menu() {
     case.run(&mut app, |app| {
         let at_a = on(app, g.a);
         click(app, at_a);
-        let before: Vec<usize> = ["Line", "Sketch", "Relations", "Selection"].map(|l| labels(app, l)).into();
         right_click(app, at_a);
         assert_eq!(session(app).selection, [SketchSel::Entity(g.a)]);
-        assert_eq!(labels(app, "Line"), before[0] + 1);
-        assert_eq!(labels(app, "Sketch"), before[1] + 1);
-        assert_eq!(labels(app, "Relations"), before[2], "no Relations column for one line");
-        assert_eq!(labels(app, "Selection"), before[3]);
-        menu_row(app, "Make vertical", at_a);
+        let rows = menu_rows(app);
+        assert!(rows.iter().any(|row| row == "Make vertical"));
+        assert!(!rows.iter().any(|row| row == "Parallel"), "no relations between entities for one line");
     });
 }

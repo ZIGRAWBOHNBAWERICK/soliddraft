@@ -308,10 +308,34 @@ fn form_pick_and_move_the_floating_child_in_the_window() {
     close(drawn(&h, "16/6"), [60.0, -20.0, 7.0]);
     snapshot(&mut h, "1-formed");
 
+    // The new sub-assembly is rigid; its row's menu makes it flexible, and back again.
+    for flexible in [true, false, true] {
+        assert_eq!(session(&h).doc.is_flexible(&path("16")), !flexible);
+        tree_row(&h, "pack<16>").click_secondary();
+        h.run_steps(4);
+        button(&mut h, if flexible { "Make flexible" } else { "Make rigid" });
+        settle(&mut h);
+        assert_eq!(session(&h).doc.is_flexible(&path("16")), flexible);
+        let label = if flexible { "Make subassembly flexible" } else { "Make subassembly rigid" };
+        assert_eq!(session(&h).doc.undo_label(), Some(label));
+        let freedoms = h.state_mut().state.assembly.session.as_mut().unwrap().doc.solver().remaining_dof;
+        assert_eq!(freedoms, if flexible { 6 } else { 0 }, "F is free only in a flexible one");
+    }
+    snapshot(&mut h, "1-flexible");
+
     // A nested face is picked by its own path and the part's persistent name.
     let picked = pick_nested_bottom(&mut h);
     check_pick(&h, &picked, pin_id);
     assert_eq!(session(&h).doc.id(), root_id);
+    {
+        // The Mate panel takes it like any other face.
+        use soliddraft_app::mates::{MateAction, apply};
+        let st = &mut h.state_mut().state;
+        apply(st, MateAction::Pick(picked.path.clone(), picked.face.clone().unwrap()));
+        assert_eq!(st.assembly.mate.a.as_ref().map(|p| p.path.clone()), Some(picked.path.clone()));
+        assert!(st.assembly.mate.error.is_none(), "{:?}", st.assembly.mate.error);
+        apply(st, MateAction::Clear);
+    }
     {
         let st = &mut h.state_mut().state;
         tool(st, "assembly_save", json!({ "path": root }));

@@ -289,8 +289,6 @@ pub mod edit_suite {
 
     pub const BAR: Color32 = clear_bench::PALETTE.panel_header;
     pub const CHIP_LINE: Color32 = clear_bench::PALETTE.line_strong;
-    pub const POPUP: Color32 = clear_bench::PALETTE.panel;
-    pub const POPUP_HOVER: Color32 = clear_bench::PALETTE.hover;
     pub const PRIMARY_HOVER: Color32 = clear_bench::PALETTE.accent_hover;
     pub const DANGER: Color32 = clear_bench::PALETTE.danger;
     pub const ON_DANGER: Color32 = clear_bench::PALETTE.on_danger;
@@ -318,6 +316,15 @@ pub mod edit_suite {
     pub const ROW_HEIGHT: f32 = clear_bench::SPACING.row_height;
     pub const CONTROL_HEIGHT: f32 = clear_bench::SPACING.control_height;
     pub const ICON_SIZE: f32 = clear_bench::SPACING.icon_size;
+    /// The right-click menu: its name, its tinted first row, its other rows and the thin
+    /// line between two groups.
+    pub const MENU_TITLE_HEIGHT: f32 = 24.0;
+    pub const MENU_LEAD_HEIGHT: f32 = 30.0;
+    pub const MENU_ROW_HEIGHT: f32 = 26.0;
+    pub const MENU_LINE_HEIGHT: f32 = 9.0;
+    pub const MENU_MIN_WIDTH: f32 = 216.0;
+    pub const MENU_PADDING: i8 = 5;
+    pub const MENU_ROW_RADIUS: u8 = 5;
     pub const COLUMN_GAP: f32 = 4.0;
     pub const TOOL_PADDING: f32 = clear_bench::SPACING.tool_padding;
     pub const GROUP_GAP: f32 = clear_bench::SPACING.group_gap;
@@ -492,6 +499,17 @@ pub fn chip() -> Color32 {
 }
 pub fn on_accent() -> Color32 {
     palette().on_accent
+}
+/// The ground of every menu, popup list and floating strip.
+pub fn popup() -> Color32 {
+    palette().panel
+}
+/// The border of a popup, and the thin lines between its groups.
+pub fn popup_line() -> Color32 {
+    palette().line
+}
+pub fn popup_shadow() -> egui::Shadow {
+    tokens().popup_shadow
 }
 pub fn hud_bg() -> Color32 {
     palette().hud_bg

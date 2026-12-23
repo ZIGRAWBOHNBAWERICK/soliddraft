@@ -11,7 +11,7 @@ use soliddraft_document::{ContentHash, DocKind, DocRef};
 use soliddraft_kernel_api::{ExactAxis, ExactSupport, SupportEntity, SurfaceKind};
 
 /// Maximum distinct bore axes in one check, bounding the pairwise exact comparisons.
-pub const MAX_HOLE_AXES: usize = 512;
+pub const MAX_HOLE_AXES: usize = 4096;
 
 /// Which parts to inspect and how far apart parallel hole axes may be to be listed.
 #[derive(Clone, Debug, PartialEq)]
@@ -161,9 +161,6 @@ impl AssemblyDocument {
         let (entries, mut skipped) = self.scope_parts(&scope)?;
         if entries.len() < 2 {
             return Err(CheckRefusal::new(CheckCode::TooFewParts, "Hole Alignment compares two parts or more"));
-        }
-        if entries.len() > super::MAX_PARTS {
-            return Err(CheckRefusal::new(CheckCode::TooLarge, "Hole Alignment takes at most 128 parts"));
         }
         let mut axes = Vec::new();
         let mut parts = 0;

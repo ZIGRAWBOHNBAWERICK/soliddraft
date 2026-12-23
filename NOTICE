@@ -11,6 +11,11 @@ Sketch text also bundles unmodified Inter Regular and Medium from the existing
 application fonts, under SIL Open Font License 1.1. Copies and the full licence
 are in crates/soliddraft-sketch/fonts/. No font download is performed.
 
+Scene import reads compressed glTF with meshopt-pure 1.3.0 (MIT), a Rust port of
+meshoptimizer, Copyright (c) 2016-2026 Arseny Kapoulkine and Copyright (c) 2026
+meshopt-pure contributors, and with draco-core 2.7.0 (Apache License 2.0), from
+https://github.com/Filyus/draco-rust. Their licence texts are in THIRD-PARTY.md.
+
 The Phase 6 IGES tests use unmodified exchange inputs from SolidCraft's import
 kernel cases at fa961941203541412a870b17e5c72b2e594794ad, via Catallax.
 Copyright (c) 2026 SolidCraft contributors. MIT; see

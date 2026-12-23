@@ -18,6 +18,11 @@
 //! The prismatic, planar and spherical mappings apply to a pair held by that single
 //! mate. Other constraints between the same bodies can remove more freedoms.
 //!
+//! Materials go with the links. A link shows the materials and texture maps its mesh
+//! reference keeps, unless it has been given another colour since the import. OpenUSD
+//! carries them as UsdPreviewSurface materials; URDF as colours, or as OBJ meshes with
+//! MTL files where there are textures or several materials ([`looks`](crate::export_looks)).
+//!
 //! A Gear mate between two of those joints makes the second follow the first (URDF
 //! `mimic`). A disconnected group starts with a fixed joint to `base_link` and keeps its
 //! internal joints, including mates authored in sub-assemblies. A mate that would close
@@ -38,9 +43,11 @@ use soliddraft_assembly::mates::{Mechanism, hinge_angle_at};
 use soliddraft_assembly::{
     AssemblyDocument, DisplayMesh, Entity, FaceEndpoint, Mate, OccurrencePath, Placement, Step, StoredSupport,
 };
+use soliddraft_document::DocKind;
 use soliddraft_kernel_api::{EnclosedSupport, ExactRational, SupportBounds};
 
-use crate::JointKind;
+use crate::export_looks::{Looks, mesh_surface};
+use crate::{Image, JointKind, Material, Slot, Wrap};
 
 /// An assembly as links and joints, ready to write.
 #[derive(Clone, Debug, Serialize)]
@@ -54,6 +61,12 @@ pub struct Articulation {
     /// The meshes the links show, one per part revision.
     #[serde(skip)]
     pub meshes: Vec<ExportMesh>,
+    /// The materials links and mesh faces take.
+    #[serde(skip)]
+    pub materials: Vec<Material>,
+    /// The images the materials' textures show.
+    #[serde(skip)]
+    pub images: Vec<Image>,
     /// What was carried as something less than the assembly says, in words.
     pub notes: Vec<String>,
 }
@@ -72,6 +85,9 @@ pub struct Link {
     pub visual: DMat4,
     /// Its colour, sRGB 0 to 1, when the assembly gives it one.
     pub colour: Option<[f64; 3]>,
+    /// The material that replaces whatever its mesh's faces take.
+    #[serde(skip)]
+    pub material: Option<usize>,
 }
 
 /// One joint.
@@ -107,13 +123,19 @@ pub struct ExportMesh {
     pub positions: Vec<DVec3>,
     /// Triangles.
     pub triangles: Vec<[u32; 3]>,
+    /// A texture coordinate per vertex, origin at the bottom left; empty without
+    /// textures.
+    pub uvs: Vec<[f32; 2]>,
+    /// The mesh's faces by material, as first triangle, count and material; empty for a
+    /// mesh that keeps no surface.
+    pub faces: Vec<(u32, u32, Option<usize>)>,
 }
 
 fn mat(p: &Placement) -> DMat4 {
     DMat4::from_rotation_translation(p.rotation, p.translation)
 }
 
-fn safe(name: &str) -> String {
+pub(crate) fn safe(name: &str) -> String {
     let s: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     let s = s.trim_matches('_').to_owned();
     match s.chars().next() {
@@ -193,10 +215,18 @@ pub fn articulate(doc: &mut AssemblyDocument) -> Result<Articulation, String> {
     // Links: every part or mesh occurrence that is not suppressed.
     let mut worlds = Vec::new();
     let mut bodies: HashMap<OccurrencePath, usize> = HashMap::new();
-    let mut links =
-        vec![Link { name: "base_link".into(), path: None, mesh: None, visual: DMat4::IDENTITY, colour: None }];
+    let mut links = vec![Link {
+        name: "base_link".into(),
+        path: None,
+        mesh: None,
+        visual: DMat4::IDENTITY,
+        colour: None,
+        material: None,
+    }];
     let mut meshes: Vec<ExportMesh> = Vec::new();
-    let mut mesh_of: HashMap<usize, usize> = HashMap::new();
+    let mut looks = Looks::default();
+    // Each definition's mesh, and the appearance id its surface stands for.
+    let mut mesh_of: HashMap<usize, (usize, Option<String>)> = HashMap::new();
     let mut names: HashSet<String> = HashSet::from(["base_link".to_owned()]);
     for occ in doc.placed_occurrences() {
         if !occ.is_active_leaf() {
@@ -207,10 +237,26 @@ pub fn articulate(doc: &mut AssemblyDocument) -> Result<Articulation, String> {
             continue;
         };
         let d = occ.definition.0 as usize;
-        let m = *mesh_of.entry(d).or_insert_with(|| {
-            meshes.push(export_mesh(&format!("{}_{}", safe(&occ.definition_label), meshes.len()), mesh));
-            meshes.len() - 1
-        });
+        let (m, stands_for) = match mesh_of.get(&d) {
+            Some(made) => made.clone(),
+            None => {
+                let name = format!("{}_{}", safe(&occ.definition_label), meshes.len());
+                let mut made = export_mesh(&name, mesh);
+                let mut stands_for = None;
+                if occ.kind == DocKind::Mesh {
+                    match mesh_surface(doc, occ.definition, &mut made, &mut looks) {
+                        Ok(colour) => stands_for = colour,
+                        Err(e) => notes.push(format!(
+                            "the materials of {} cannot be read from its file; it is exported with its colour: {e}",
+                            occ.definition_label
+                        )),
+                    }
+                }
+                meshes.push(made);
+                mesh_of.insert(d, (meshes.len() - 1, stands_for.clone()));
+                (meshes.len() - 1, stands_for)
+            }
+        };
         let mut name = safe(&occ.label);
         while !names.insert(name.clone()) {
             name = format!("{name}_{}", occ.path.to_string().replace(['/', ':', '.'], "_"));
@@ -219,9 +265,22 @@ pub fn articulate(doc: &mut AssemblyDocument) -> Result<Articulation, String> {
             let c = a.base_color;
             [c.r as f64 / 255.0, c.g as f64 / 255.0, c.b as f64 / 255.0]
         });
+        // The mesh's own materials stand until the component is given another colour.
+        let material = occ
+            .colour
+            .as_ref()
+            .filter(|a| meshes[m].faces.is_empty() || stands_for.as_deref() != Some(a.id.0.as_str()))
+            .map(|a| looks.appearance(a));
         bodies.insert(occ.path.clone(), worlds.len());
         worlds.push(occ.placement);
-        links.push(Link { name, path: Some(occ.path.to_string()), mesh: Some(m), visual: DMat4::IDENTITY, colour });
+        links.push(Link {
+            name,
+            path: Some(occ.path.to_string()),
+            mesh: Some(m),
+            visual: DMat4::IDENTITY,
+            colour,
+            material,
+        });
     }
     if worlds.is_empty() {
         return Err("the assembly has no parts to export".into());
@@ -481,7 +540,15 @@ pub fn articulate(doc: &mut AssemblyDocument) -> Result<Articulation, String> {
             _ => notes.push(format!("{name} has no URDF joint coupling and is left out")),
         }
     }
-    Ok(Articulation { name: doc.assembly().name.clone(), links, joints, meshes, notes })
+    Ok(Articulation {
+        name: doc.assembly().name.clone(),
+        links,
+        joints,
+        meshes,
+        materials: looks.materials,
+        images: looks.images,
+        notes,
+    })
 }
 
 fn joint_word(kind: JointKind) -> &'static str {
@@ -496,6 +563,8 @@ fn export_mesh(name: &str, m: &DisplayMesh) -> ExportMesh {
         name: safe(name),
         positions: m.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect(),
         triangles: m.indices.as_chunks::<3>().0.to_vec(),
+        uvs: Vec::new(),
+        faces: Vec::new(),
     }
 }
 
@@ -520,7 +589,7 @@ fn origin(m: &DMat4, scale: f64) -> String {
     )
 }
 
-fn num(v: f64) -> String {
+pub(crate) fn num(v: f64) -> String {
     let v = if v.abs() < 1e-15 { 0.0 } else { v };
     format!("{v}")
 }
@@ -562,9 +631,20 @@ pub fn urdf_files(a: &Articulation, path: &Path) -> Files {
     let mesh_dir_name = format!("{}_meshes", stem.chars().map(xml_char).collect::<String>());
     let mesh_dir = dir.join(&mesh_dir_name);
     let mut files = Vec::new();
-    for m in &a.meshes {
-        files.push((mesh_dir.join(format!("{}.stl", m.name)), stl(m)));
+    // A link that shows its mesh's own materials, where they need more than a colour,
+    // takes an OBJ; every other takes the STL.
+    let textured = |l: &Link, m: usize| l.material.is_none() && crate::export_looks::needs_obj(a, &a.meshes[m]);
+    for (i, m) in a.meshes.iter().enumerate() {
+        let uses: Vec<bool> = a.links.iter().filter(|l| l.mesh == Some(i)).map(|l| textured(l, i)).collect();
+        if uses.contains(&false) {
+            files.push((mesh_dir.join(format!("{}.stl", m.name)), stl(m)));
+        }
+        if uses.contains(&true) {
+            files.extend(crate::export_looks::obj_files(a, m, &mesh_dir));
+        }
     }
+    let mut written = HashSet::new();
+    files.retain(|(p, _)| written.insert(p.clone()));
     let mut x = String::new();
     let _ = writeln!(x, "<?xml version=\"1.0\"?>");
     let _ =
@@ -573,7 +653,8 @@ pub fn urdf_files(a: &Articulation, path: &Path) -> Files {
     for l in &a.links {
         let _ = writeln!(x, "  <link name=\"{}\">", escape(&l.name));
         if let Some(m) = l.mesh {
-            let file = format!("{mesh_dir_name}/{}.stl", a.meshes[m].name);
+            let extension = if textured(l, m) { "obj" } else { "stl" };
+            let file = format!("{mesh_dir_name}/{}.{extension}", a.meshes[m].name);
             for tag in ["visual", "collision"] {
                 let _ = writeln!(x, "    <{tag}>");
                 let _ = writeln!(x, "      {}", origin(&l.visual, 0.001));
@@ -582,16 +663,31 @@ pub fn urdf_files(a: &Articulation, path: &Path) -> Files {
                     "      <geometry><mesh filename=\"{}\" scale=\"0.001 0.001 0.001\"/></geometry>",
                     escape(&file)
                 );
+                // An OBJ carries its own materials; one material without textures is
+                // the link's colour.
+                let single = l.material.or_else(|| {
+                    let faces = &a.meshes[m].faces;
+                    faces.first().and_then(|f| f.2).filter(|_| faces.len() == 1)
+                });
+                let opacity = single.map_or(1.0, |i| a.materials[i].base_color[3]);
+                let shade = l.colour.or_else(|| {
+                    single.map(|i| {
+                        let [r, g, b, _] = a.materials[i].base_color;
+                        [r, g, b]
+                    })
+                });
                 if tag == "visual"
-                    && let Some(c) = l.colour
+                    && !textured(l, m)
+                    && let Some(c) = shade
                 {
                     let _ = writeln!(
                         x,
-                        "      <material name=\"{}_colour\"><color rgba=\"{} {} {} 1\"/></material>",
+                        "      <material name=\"{}_colour\"><color rgba=\"{} {} {} {}\"/></material>",
                         escape(&l.name),
                         num(c[0]),
                         num(c[1]),
-                        num(c[2])
+                        num(c[2]),
+                        num(opacity)
                     );
                 }
                 let _ = writeln!(x, "    </{tag}>");
@@ -663,8 +759,14 @@ fn usd_matrix(m: &DMat4) -> String {
 }
 
 /// The articulation as an OpenUSD text layer: one Xform per link, each with its mesh,
-/// nested as the joints nest them, and a UsdPhysics joint per joint.
+/// nested as the joints nest them, its materials, and a UsdPhysics joint per joint.
+/// Texture files are named in a `textures` folder beside the layer.
 pub fn usda_text(a: &Articulation) -> String {
+    usda_layer(a, "textures")
+}
+
+/// [`usda_text`] with the texture files in `textures`.
+fn usda_layer(a: &Articulation, textures: &str) -> String {
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); a.links.len()];
     let mut parent_joint: Vec<Option<usize>> = vec![None; a.links.len()];
     for (i, j) in a.joints.iter().enumerate() {
@@ -681,6 +783,11 @@ pub fn usda_text(a: &Articulation) -> String {
     );
     let mut prim_path: Vec<String> = vec![String::new(); a.links.len()];
     let _ = writeln!(x, "def Xform \"{root}\" (\n    prepend apiSchemas = [\"PhysicsArticulationRootAPI\"]\n)\n{{");
+    let mut scope = String::from("Looks");
+    while a.links.iter().any(|l| l.name == scope) {
+        scope.push('_');
+    }
+    let looks = format!("/{root}/{scope}");
     #[allow(clippy::too_many_arguments, reason = "the recursion carries the layer, the tree and the paths it names")]
     fn link(
         x: &mut String,
@@ -691,6 +798,7 @@ pub fn usda_text(a: &Articulation) -> String {
         children: &[Vec<usize>],
         parent_joint: &[Option<usize>],
         prim_path: &mut [String],
+        looks: &str,
     ) {
         let pad = "    ".repeat(depth);
         let l = &a.links[i];
@@ -706,10 +814,21 @@ pub fn usda_text(a: &Articulation) -> String {
         let _ = writeln!(x, "{pad}    uniform token[] xformOpOrder = [\"xformOp:transform\"]");
         if let Some(m) = l.mesh {
             let mesh = &a.meshes[m];
+            // One material binds to the mesh; several to a subset of faces each.
+            let single = l.material.or_else(|| mesh.faces.first().and_then(|f| f.2).filter(|_| mesh.faces.len() == 1));
+            let subsets = l.material.is_none() && mesh.faces.len() > 1;
+            let bound = if single.is_some() || subsets { ", \"MaterialBindingAPI\"" } else { "" };
             let _ = writeln!(
                 x,
-                "{pad}    def Mesh \"visual\" (\n{pad}        prepend apiSchemas = [\"PhysicsCollisionAPI\"]\n{pad}    )\n{pad}    {{"
+                "{pad}    def Mesh \"visual\" (\n{pad}        prepend apiSchemas = [\"PhysicsCollisionAPI\"{bound}]\n{pad}    )\n{pad}    {{"
             );
+            if let Some(m) = single {
+                let _ = writeln!(
+                    x,
+                    "{pad}        rel material:binding = <{}>",
+                    crate::export_looks::material_path(a, looks, m)
+                );
+            }
             let _ = writeln!(x, "{pad}        matrix4d xformOp:transform = {}", usd_matrix(&l.visual));
             let _ = writeln!(x, "{pad}        uniform token[] xformOpOrder = [\"xformOp:transform\"]");
             let counts = vec!["3"; mesh.triangles.len()].join(", ");
@@ -720,6 +839,30 @@ pub fn usda_text(a: &Articulation) -> String {
             let _ = writeln!(x, "{pad}        int[] faceVertexIndices = [{}]", idx.join(", "));
             let _ = writeln!(x, "{pad}        point3f[] points = [{}]", pts.join(", "));
             let _ = writeln!(x, "{pad}        uniform token subdivisionScheme = \"none\"");
+            if l.material.is_none() && !mesh.uvs.is_empty() {
+                let uvs: Vec<String> =
+                    mesh.uvs.iter().map(|[u, v]| format!("({}, {})", num(f64::from(*u)), num(f64::from(*v)))).collect();
+                let _ = writeln!(x, "{pad}        texCoord2f[] primvars:st = [{}] (", uvs.join(", "));
+                let _ = writeln!(x, "{pad}            interpolation = \"vertex\"\n{pad}        )");
+            }
+            if subsets {
+                let _ =
+                    writeln!(x, "{pad}        uniform token subsetFamily:materialBind:familyType = \"nonOverlapping\"");
+                for (k, &(first, count, material)) in mesh.faces.iter().enumerate() {
+                    let Some(material) = material else { continue };
+                    let faces: Vec<String> = (first..first + count).map(|f| f.to_string()).collect();
+                    let _ = writeln!(
+                        x,
+                        "{pad}        def GeomSubset \"faces_{k}\" (\n{pad}            prepend apiSchemas = \
+                         [\"MaterialBindingAPI\"]\n{pad}        )\n{pad}        {{\n{pad}            uniform token \
+                         elementType = \"face\"\n{pad}            uniform token familyName = \"materialBind\"\n\
+                         {pad}            int[] indices = [{}]\n{pad}            rel material:binding = <{}>\n\
+                         {pad}        }}",
+                        faces.join(", "),
+                        crate::export_looks::material_path(a, looks, material)
+                    );
+                }
+            }
             if let Some(c) = l.colour {
                 let _ = writeln!(
                     x,
@@ -732,11 +875,12 @@ pub fn usda_text(a: &Articulation) -> String {
             let _ = writeln!(x, "{pad}    }}");
         }
         for &c in &children[i] {
-            link(x, a, c, &here, depth + 1, children, parent_joint, prim_path);
+            link(x, a, c, &here, depth + 1, children, parent_joint, prim_path, looks);
         }
         let _ = writeln!(x, "{pad}}}");
     }
-    link(&mut x, a, 0, &format!("/{root}"), 1, &children, &parent_joint, &mut prim_path);
+    link(&mut x, a, 0, &format!("/{root}"), 1, &children, &parent_joint, &mut prim_path, &looks);
+    x.push_str(&crate::export_looks::usd_looks(a, &scope, &looks, textures));
     let _ = writeln!(x, "    def Scope \"joints\"\n    {{");
     for j in &a.joints {
         let kind = match j.kind {
@@ -797,6 +941,29 @@ pub fn usda_text(a: &Articulation) -> String {
 /// Files to write: each path with its bytes.
 pub type Files = Vec<(PathBuf, Vec<u8>)>;
 
+/// The notes a URDF export adds: what its mesh files cannot carry.
+fn urdf_notes(a: &mut Articulation) {
+    let dropped: Vec<&str> =
+        a.materials.iter().filter(|m| m.texture(Slot::Occlusion).is_some()).map(|m| m.name.as_str()).collect();
+    if !dropped.is_empty() {
+        let note = format!("URDF has no ambient occlusion maps; they are left out for: {}", dropped.join(", "));
+        a.notes.push(note);
+    }
+    let mirrored: Vec<&str> = a
+        .materials
+        .iter()
+        .filter(|m| m.textures.iter().any(|t| t.slot != Slot::Occlusion && t.wrap.contains(&Wrap::Mirror)))
+        .map(|m| m.name.as_str())
+        .collect();
+    if !mirrored.is_empty() {
+        let note = format!(
+            "URDF's mesh files cannot mirror a texture past its edge; it repeats instead, for: {}",
+            mirrored.join(", ")
+        );
+        a.notes.push(note);
+    }
+}
+
 /// The open assembly's export to `path`, `.urdf` or `.usda` for OpenUSD, without writing
 /// anything: the articulation and every file's path and bytes, the named file last.
 pub fn export_files(doc: &mut AssemblyDocument, path: &Path) -> Result<(Articulation, Files), String> {
@@ -804,10 +971,13 @@ pub fn export_files(doc: &mut AssemblyDocument, path: &Path) -> Result<(Articula
     if !matches!(ext.as_str(), "urdf" | "usda") {
         return Err("export an assembly to a .urdf or a .usda file".into());
     }
-    let a = articulate(doc)?;
+    let mut a = articulate(doc)?;
+    if ext == "urdf" {
+        urdf_notes(&mut a);
+    }
     let files = match ext.as_str() {
         "urdf" => urdf_files(&a, path),
-        _ => vec![(path.to_path_buf(), usda_text(&a).into_bytes())],
+        _ => crate::export_looks::usda_files(&a, path, |textures| usda_layer(&a, textures)),
     };
     Ok((a, files))
 }

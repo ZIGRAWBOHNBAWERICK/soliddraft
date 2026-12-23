@@ -33,6 +33,7 @@
 //!   camera's view.
 //! - **Sub-assemblies** ([`subassembly`]): forming chosen parts into a new assembly file
 //!   that keeps their references, mates and freedoms.
+//! - **Surfaces** ([`surface`]): the materials and textures of an imported mesh.
 //! - **Mesh reference bodies** ([`reference_mesh`]): imported meshes an assembly places
 //!   and shows, with no exact solid (`.dwmsh`).
 //!
@@ -61,6 +62,7 @@ pub mod schema;
 pub mod source;
 pub mod store;
 pub mod subassembly;
+pub mod surface;
 
 pub use binary::BinaryError;
 pub use bom::{Bom, BomLine, BomView};

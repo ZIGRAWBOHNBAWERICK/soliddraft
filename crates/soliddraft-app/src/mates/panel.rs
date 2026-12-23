@@ -18,7 +18,8 @@ use std::collections::BTreeMap;
 /// A picked face.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PickedFace {
-    pub component: ComponentId,
+    /// The part's occurrence, placed in the root or inside a subassembly.
+    pub path: OccurrencePath,
     pub face: FaceRef,
 }
 
@@ -330,15 +331,11 @@ pub(crate) fn report(state: &mut AppState, done: Result<(), MateRefusal>, said: 
 }
 
 fn pick(state: &mut AppState, path: &OccurrencePath, name: &str) {
-    let [step] = path.steps() else {
-        state.assembly.mate.error = Some("mates reach the parts placed directly for now".into());
-        return;
-    };
     let Ok(face) = serde_json::from_str::<FaceRef>(name) else {
         state.assembly.mate.error = Some("this face has no persistent name to mate".into());
         return;
     };
-    let picked = PickedFace { component: step.component, face };
+    let picked = PickedFace { path: path.clone(), face };
     let d = &mut state.assembly.mate;
     d.error = None;
     let wanted = d.family.picks();
@@ -422,7 +419,7 @@ fn add(state: &mut AppState) {
             return;
         }
     };
-    let end = |p: &PickedFace| EndpointSelector { component: p.component, face: FaceSelector::Picked(p.face.clone()) };
+    let end = |p: &PickedFace| EndpointSelector { path: p.path.clone(), face: FaceSelector::Picked(p.face.clone()) };
     let ends: Vec<EndpointSelector> = picked.iter().map(end).collect();
     let Some(s) = state.assembly.session.as_mut() else { return };
     let (a, b) = (&ends[0], &ends[1]);
@@ -449,7 +446,7 @@ fn add(state: &mut AppState) {
             let width = width.expect("made above");
             s.doc.mate_width(&name, [a, b], [&ends[2], &ends[3]], alignment, &width, false)
         }
-        Family::Lock => s.doc.mate_lock(&name, picked[0].component, picked[1].component, false),
+        Family::Lock => s.doc.mate_lock(&name, picked[0].path.clone(), picked[1].path.clone(), false),
         Family::UniversalJoint => s.doc.mate_universal_joint(&name, a, b, false),
         Family::Path => {
             let steer = |p: &Option<PickedFace>| p.as_ref().map(|p| (end(p), Alignment::Aligned));
@@ -787,7 +784,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
     ui.add_space(8.0);
 
     let face = |p: &Option<PickedFace>| {
-        p.as_ref().map_or("Pick a face".to_owned(), |p| format!("{}: {}", p.component, p.face.label))
+        p.as_ref().map_or("Pick a face".to_owned(), |p| format!("{}: {}", p.path, p.face.label))
     };
     let slots: &[&str] = match d.family {
         Family::Gear | Family::Screw => &[],
@@ -1159,7 +1156,7 @@ fn add_mechanical(state: &mut AppState) {
     let ratio = ratio(d);
     let travel = d.travel.trim().parse::<f64>();
     let rack =
-        d.a.as_ref().map(|p| EndpointSelector { component: p.component, face: FaceSelector::Picked(p.face.clone()) });
+        d.a.as_ref().map(|p| EndpointSelector { path: p.path.clone(), face: FaceSelector::Picked(p.face.clone()) });
     let Some(session) = state.assembly.session.as_mut() else { return };
     let invalid = |message| MateRefusal::new(soliddraft_assembly::RefusalCode::InvalidValue, message);
     let result = match family {

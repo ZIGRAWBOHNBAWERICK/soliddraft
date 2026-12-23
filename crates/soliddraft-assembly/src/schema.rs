@@ -54,8 +54,10 @@ use crate::placement::Placement;
 pub const FORMAT: &str = "soliddraft-assembly/1";
 /// Assembly truth with authored display states.
 pub const DISPLAY_FORMAT: &str = "soliddraft-assembly/2";
+/// Assembly truth that says which sub-assemblies are rigid. In an older file none is.
+pub const MODES_FORMAT: &str = "soliddraft-assembly/3";
 /// The newest assembly major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = 2;
+pub const NEWEST_FORMAT: u32 = 3;
 
 /// An assembly's truth.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -180,12 +182,18 @@ pub struct Component {
     /// Left out: not drawn, not loaded, not counted.
     #[serde(default, skip_serializing_if = "is_false")]
     pub suppressed: bool,
+    /// A sub-assembly that moves as one body, in the pose its file has: what a newly placed
+    /// one is. Without it the sub-assembly is flexible, as every one was before files said
+    /// so: its own mates take part in this assembly's solve, and its parts move.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rigid: bool,
 }
 
 impl Component {
-    /// A visible, unsuppressed, unnamed component.
+    /// A visible, unsuppressed, unnamed component of a part. A sub-assembly's is made
+    /// `rigid` too ([`Assembly::add_component`] sees to it).
     pub fn new(id: ComponentId, source: SourceId, placement: Placement) -> Component {
-        Component { id, name: None, source, placement, hidden: false, suppressed: false }
+        Component { id, name: None, source, placement, hidden: false, suppressed: false, rigid: false }
     }
 }
 
@@ -336,6 +344,9 @@ pub struct Override {
     /// Place it here instead, relative to the assembly that contains it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<Placement>,
+    /// Make a sub-assembly inside another one flexible or rigid here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flexible: Option<bool>,
     /// Accepted winding of mechanical mates owned by this sub-assembly occurrence.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mechanical_angles: BTreeMap<crate::mates::MateId, [f64; 2]>,
@@ -344,7 +355,14 @@ pub struct Override {
 impl Override {
     /// An override that changes nothing yet.
     pub fn at(path: OccurrencePath) -> Override {
-        Override { path, hidden: None, suppressed: None, placement: None, mechanical_angles: BTreeMap::new() }
+        Override {
+            path,
+            hidden: None,
+            suppressed: None,
+            placement: None,
+            flexible: None,
+            mechanical_angles: BTreeMap::new(),
+        }
     }
 
     /// True when it changes nothing.
@@ -352,6 +370,7 @@ impl Override {
         self.hidden.is_none()
             && self.suppressed.is_none()
             && self.placement.is_none()
+            && self.flexible.is_none()
             && self.mechanical_angles.is_empty()
     }
 }
@@ -441,7 +460,13 @@ impl Assembly {
     }
 
     pub(crate) fn written_format(&self) -> &'static str {
-        if self.viewport_states.is_empty() { FORMAT } else { DISPLAY_FORMAT }
+        if self.components.iter().any(|c| c.rigid) || self.overrides.iter().any(|o| o.flexible.is_some()) {
+            MODES_FORMAT
+        } else if self.viewport_states.is_empty() {
+            FORMAT
+        } else {
+            DISPLAY_FORMAT
+        }
     }
 
     /// Takes the next free id.
@@ -473,11 +498,17 @@ impl Assembly {
         id
     }
 
-    /// Adds a component and returns its id.
+    /// Adds a component and returns its id. A sub-assembly starts rigid.
     pub fn add_component(&mut self, source: SourceId, placement: Placement) -> ComponentId {
         let id = ComponentId(self.take_id());
-        self.components.push(Component::new(id, source, placement));
+        let rigid = self.places_assembly(source);
+        self.components.push(Component { rigid, ..Component::new(id, source, placement) });
         id
+    }
+
+    /// Whether `source` is a sub-assembly.
+    pub(crate) fn places_assembly(&self, source: SourceId) -> bool {
+        self.source(source).is_some_and(|s| s.document.kind == DocKind::Assembly)
     }
 
     /// Adds a pattern and returns its id.
@@ -636,6 +667,9 @@ impl Assembly {
             if self.source(c.source).is_none() {
                 return bad(format!("component {} places source {}, which does not exist", c.id, c.source));
             }
+            if c.rigid && !self.places_assembly(c.source) {
+                return bad(format!("component {} is a rigid sub-assembly, but it places no assembly", c.id));
+            }
         }
         let mut seeded: HashMap<PatternId, &Pattern> = HashMap::new();
         for p in &self.patterns {
@@ -689,6 +723,7 @@ impl Assembly {
                     if o.hidden.is_none()
                         && o.suppressed.is_none()
                         && o.placement.is_none()
+                        && o.flexible.is_none()
                         && self.source(component.source).is_some_and(|s| s.document.kind == DocKind::Assembly)
                         && !o.mechanical_angles.is_empty()
                     {

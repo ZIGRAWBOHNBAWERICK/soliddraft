@@ -103,7 +103,7 @@ fn reference(from: &Path, to: &Path) -> DocRef {
 
 fn face(component: ComponentId, generator: GeneratorChoice, normal: Option<[f64; 3]>) -> EndpointSelector {
     let feature = "Boss-Extrude1".into();
-    EndpointSelector { component, face: FaceSelector::Generator { feature, generator, normal } }
+    EndpointSelector { path: component.into(), face: FaceSelector::Generator { feature, generator, normal } }
 }
 
 fn side(component: ComponentId, n: [f64; 3]) -> EndpointSelector {
@@ -773,7 +773,7 @@ fn add_plane(path: &Path, datum: DatumPlane, offset: f64) -> String {
 }
 
 fn plane(component: ComponentId, name: &str) -> EndpointSelector {
-    EndpointSelector { component, face: FaceSelector::Plane(name.into()) }
+    EndpointSelector { path: component.into(), face: FaceSelector::Plane(name.into()) }
 }
 
 fn quarter_z() -> DQuat {

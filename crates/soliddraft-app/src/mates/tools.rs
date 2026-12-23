@@ -5,7 +5,7 @@ use crate::state::AppState;
 use serde_json::{Value, json};
 use soliddraft_assembly::{
     Alignment, ComponentId, EndpointSelector, Entity, FaceEndpoint, FaceSelector, GeneratorChoice, Mate, MateEdit,
-    MateRefusal, PathOptions, SlotConstraint, SlotInput, WidthConstraint, WidthInput,
+    MateRefusal, OccurrencePath, PathOptions, SlotConstraint, SlotInput, WidthConstraint, WidthInput,
 };
 
 /// A refusal as a tool's error: typed JSON, with what it involved.
@@ -13,9 +13,18 @@ pub(crate) fn refused(r: MateRefusal) -> String {
     serde_json::to_string(&r).unwrap_or_else(|_| r.to_string())
 }
 
+/// A part as a tool names it: a root component's id, or the path of an occurrence, such as
+/// "4", or "5/3" for a part inside a subassembly.
+fn occurrence(v: &Value) -> Option<OccurrencePath> {
+    match v {
+        Value::String(text) => text.parse().ok().filter(|p: &OccurrencePath| !p.is_root()),
+        _ => v.as_u64().and_then(|c| u32::try_from(c).ok()).map(|c| ComponentId(c).into()),
+    }
+}
+
 fn selector(v: &Value) -> Result<EndpointSelector, String> {
-    let component = v["component"].as_u64().and_then(|c| u32::try_from(c).ok()).map(ComponentId);
-    let component = component.ok_or("a face names its component by id")?;
+    let path =
+        occurrence(&v["component"]).ok_or("a face names its component by id, or by path inside a subassembly")?;
     let labels = |key: &str| -> Option<Vec<String>> {
         v.get(key)
             .filter(|l| !l.is_null())
@@ -56,7 +65,7 @@ fn selector(v: &Value) -> Result<EndpointSelector, String> {
             );
         }
     };
-    Ok(EndpointSelector { component, face })
+    Ok(EndpointSelector { path, face })
 }
 
 fn alignment(v: &Value) -> Result<Alignment, String> {
@@ -70,10 +79,6 @@ fn alignment(v: &Value) -> Result<Alignment, String> {
 /// An alignment that defaults to aligned.
 fn optional_alignment(v: &Value) -> Result<Alignment, String> {
     if v.is_null() { Ok(Alignment::Aligned) } else { alignment(v) }
-}
-
-fn component(v: &Value, what: &str) -> Result<ComponentId, String> {
-    v.as_u64().and_then(|c| u32::try_from(c).ok()).map(ComponentId).ok_or_else(|| format!("{what} is a component id"))
 }
 
 fn pair(v: &Value, what: &str) -> Result<[EndpointSelector; 2], String> {
@@ -179,8 +184,10 @@ fn ratio(v: &Value) -> Result<[f64; 2], String> {
     }
 }
 
-fn optional_component(v: &Value, what: &str) -> Result<Option<ComponentId>, String> {
-    if v.is_null() { Ok(None) } else { component(v, what).map(Some) }
+/// The part a slide is measured from, when one is named.
+fn optional_part(v: &Value, what: &str) -> Result<Option<OccurrencePath>, String> {
+    let named = || format!("{what} is a component id, or a path inside a subassembly");
+    if v.is_null() { Ok(None) } else { occurrence(v).ok_or_else(named).map(Some) }
 }
 
 fn text<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -262,7 +269,7 @@ fn call(state: &mut AppState, name: &str, input: &Value) -> Result<Value, String
         }
         "assembly_mate_rack_and_pinion" => {
             let rack = selector(&input["rack"])?;
-            let reference = optional_component(&input["reference"], "reference")?;
+            let reference = optional_part(&input["reference"], "reference")?;
             let travel =
                 input["travel_per_turn"].as_f64().ok_or("travel_per_turn is a positive number in millimetres")?;
             doc.mate_rack_and_pinion(
@@ -368,7 +375,11 @@ fn call(state: &mut AppState, name: &str, input: &Value) -> Result<Value, String
                 .map(|id| json!({ "mate": id }))
         }
         "assembly_mate_lock" => {
-            let (a, b) = (component(&input["a"], "a")?, component(&input["b"], "b")?);
+            let part = |key: &str| {
+                occurrence(&input[key])
+                    .ok_or_else(|| format!("{key} is a component id, or a path inside a subassembly"))
+            };
+            let (a, b) = (part("a")?, part("b")?);
             doc.mate_lock(text(input, "name")?, a, b, strict).map(|id| json!({ "mate": id }))
         }
         "assembly_mate_concentric" => {
@@ -405,8 +416,8 @@ fn call(state: &mut AppState, name: &str, input: &Value) -> Result<Value, String
         "assembly_mate_linear_coupler" => {
             let (a, b) = (selector(&input["a"])?, selector(&input["b"])?);
             let references = [
-                optional_component(&input["reference_a"], "reference_a")?,
-                optional_component(&input["reference_b"], "reference_b")?,
+                optional_part(&input["reference_a"], "reference_a")?,
+                optional_part(&input["reference_b"], "reference_b")?,
             ];
             let ratio = if input["ratio"].is_null() { [1.0, 1.0] } else { ratio(&input["ratio"])? };
             let reverse = input["reverse"].as_bool().unwrap_or(false);

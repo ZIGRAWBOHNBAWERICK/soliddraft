@@ -239,6 +239,12 @@ fn the_assistant_gets_a_card_and_an_mcp_client_a_picture() {
     let out = call_checked(&mut AppTools { state: &mut state }, "run_script", input, &caller);
     assert!(!out.is_error && out.image.is_some_and(|png| png.starts_with("iVBORw0KGgo")), "{}", out.content);
     assert_eq!(state.doc.undo_label(), Some("Run script: Flange"));
+    // The same tool declares functions, and refuses to do both or neither.
+    let declared = tool(&mut state, "run_script", json!({ "functions": ["hole"] }));
+    assert!(declared["functions"].as_str().unwrap().contains("hole(input: {"), "{declared}");
+    for input in [json!({}), json!({ "script": "print(1);", "functions": [] })] {
+        assert!(call_checked(&mut AppTools { state: &mut state }, "run_script", input, &caller).is_error);
+    }
     let refused =
         call_checked(&mut AppTools { state: &mut state }, "run_script", json!({ "script": "\nfetch('x')" }), &caller);
     assert!(

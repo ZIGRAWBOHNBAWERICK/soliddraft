@@ -300,8 +300,6 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     s.call("delete_feature", json!({ "feature": "Boss-Extrude4" }));
     s.call("set_material", json!({ "material": "steel-generic" }));
     s.call("undo", json!({}));
-    let functions = s.call("run_script", json!({ "functions": ["hole"] }));
-    assert!(functions["functions"].as_str().unwrap().contains("hole(input: {"), "{functions}");
     soliddraft_app::script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
     let script = "part.set_material({ material: 'steel-generic' }); print(part.edges({ side: 'top' }).length > 0);";
     let report = s.call("run_script", json!({ "script": script }));

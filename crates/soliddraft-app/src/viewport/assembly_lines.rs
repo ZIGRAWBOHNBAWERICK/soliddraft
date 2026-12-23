@@ -181,10 +181,22 @@ impl Lines {
             let mesh = meshes[i].as_ref().expect("the loaded standard mesh");
             let part = &mut parts[i];
             if part.edges.is_none() {
-                part.edges = Some(upload(device, "assembly definition edges", &segments(mesh), &mut uploaded));
+                part.edges = Some(upload(
+                    device,
+                    "assembly definition edges",
+                    wgpu::BufferUsages::VERTEX,
+                    &segments(mesh),
+                    &mut uploaded,
+                ));
             }
             if contours && part.curved.is_none() {
-                part.curved = Some(upload(device, "assembly definition contours", &curved(mesh), &mut uploaded));
+                part.curved = Some(upload(
+                    device,
+                    "assembly definition contours",
+                    wgpu::BufferUsages::VERTEX,
+                    &curved(mesh),
+                    &mut uploaded,
+                ));
             }
             for (_, count) in [&part.edges, &part.curved].into_iter().flatten().flatten() {
                 quads = quads.max(*count);
@@ -193,7 +205,8 @@ impl Lines {
         if self.quads.as_ref().is_none_or(|(_, held)| *held < quads) && quads > 0 {
             let held = quads.next_power_of_two();
             let indices: Vec<u32> = (0..held).flat_map(|q| [0, 1, 2, 0, 2, 3].map(|k| 4 * q + k)).collect();
-            self.quads = upload(device, "assembly line quads", &indices, &mut uploaded).map(|(b, _)| (b, held));
+            self.quads = upload(device, "assembly line quads", wgpu::BufferUsages::INDEX, &indices, &mut uploaded)
+                .map(|(b, _)| (b, held));
         }
         self.draws = draws;
         self.contours = contours;
@@ -237,9 +250,11 @@ impl Lines {
 }
 
 /// A buffer of `items`, four vertices to a quad or six indices, and how many quads.
+/// Give it one usage: WebGL cannot bind an index buffer as vertex data.
 fn upload<T: bytemuck::Pod>(
     device: &wgpu::Device,
     label: &str,
+    usage: wgpu::BufferUsages,
     items: &[T],
     uploaded: &mut u64,
 ) -> Option<(wgpu::Buffer, u32)> {
@@ -248,7 +263,6 @@ fn upload<T: bytemuck::Pod>(
     if data.is_empty() || data.len() as u64 > device.limits().max_buffer_size {
         return None;
     }
-    let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX;
     *uploaded += data.len() as u64;
     let buffer =
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: data, usage });

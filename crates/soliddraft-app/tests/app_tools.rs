@@ -806,6 +806,18 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     // The reports read the assembly, and a component goes again as one step.
     s.call("assembly_mass_properties", json!({}));
     s.call("assembly_bom", json!({ "view": "all" }));
+    // Replace, mirror and pattern a new pin, then take each back.
+    let pin = s.call("insert_component", json!({ "paths": [s.path("pin.dwprt")] }))["inserted"].clone();
+    let with = json!({ "path": pin, "with": s.path("pin.dwprt") });
+    assert_eq!(s.call("assembly_replace", with)["unresolved_mates"], json!([]));
+    let mirrored = s.call("assembly_mirror", json!({ "paths": [pin], "plane": "right" }));
+    assert_eq!(mirrored["added"].as_array().unwrap().len(), 1);
+    let line = json!({ "paths": [pin], "kind": "linear", "direction": [0, 1, 0], "spacing": 40, "count": 3 });
+    let pattern = s.call("assembly_pattern", line)["pattern"].clone();
+    s.call("assembly_delete_pattern", json!({ "pattern": pattern }));
+    for _ in 0..5 {
+        s.call("undo", json!({}));
+    }
     s.call("assembly_export_bom", json!({ "path": s.path("bom.csv") }));
     let extra = s.call("insert_component", json!({ "paths": [s.path("pin.dwprt")] }));
     s.call("assembly_delete_component", json!({ "paths": [extra["inserted"]] }));

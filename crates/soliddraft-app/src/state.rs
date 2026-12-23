@@ -1490,6 +1490,8 @@ pub struct AppState {
     pub grid: crate::grid::preview::GridState,
     /// The Values pane's drafts and refusals.
     pub values: crate::values_tab::ValuesTab,
+    /// The part number being typed.
+    pub part_number: Option<crate::properties::PartNumberDraft>,
     /// Whether the side area is shown and how wide it is.
     pub layout: crate::panels::Layout,
     /// The command line along the bottom and the assistant session above it.
@@ -1726,6 +1728,7 @@ impl AppState {
             drawing: Default::default(),
             grid: Default::default(),
             values: Default::default(),
+            part_number: None,
             assembly: Default::default(),
             tool_document: None,
             layout: crate::panels::Layout::load(),

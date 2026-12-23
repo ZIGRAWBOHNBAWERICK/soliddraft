@@ -297,10 +297,10 @@ fn bom_items(table: &Table, owner: Owner, ctx: &Context<'_>, items: &mut Vec<Ite
     for (r, row) in table.bom.iter().enumerate() {
         let y = top - ROW * (r as f64 + 2.5);
         let file = bom_filename(&row.file).to_owned();
-        let cells = [row.item.to_string(), row.name.clone(), file, row.quantity.to_string()];
+        let cells = [row.shown_number(), row.part_number.clone(), row.name.clone(), file, row.quantity.to_string()];
         let mut x = x0;
         for (i, (cell, (_, cw))) in cells.into_iter().zip(BOM_COLUMNS).enumerate() {
-            let (pos, align) = if i == 1 || i == 2 {
+            let (pos, align) = if (1..=3).contains(&i) {
                 (Point2::new(x + 1.5, y), Align::Left)
             } else {
                 (Point2::new(x + cw / 2.0, y), Align::Centre)

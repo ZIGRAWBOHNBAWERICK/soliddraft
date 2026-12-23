@@ -14,10 +14,10 @@
 //! Each curve's source names its occurrence: its feature is the part's own tag behind the
 //! occurrence path, such as `4/f2` ([`component_of`]). A balloon attaches to it.
 //!
-//! The BOM lists parts only: one row per part document, in the order the tree first
-//! places it, with how many times it is placed. Hidden parts count; suppressed parts do
-//! not. A balloon carries its row's item number, and points at a visible edge of one
-//! occurrence of that part.
+//! The BOM's rows are the caller's: `soliddraft_assembly::bom` makes them, parts only,
+//! top level or all levels. A balloon carries its row's item number, and points at a
+//! visible edge of one occurrence counted in that row. A sub-assembly's row has a balloon
+//! only where its parts have no rows of their own.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -37,10 +37,16 @@ use crate::view::{FoldDirection, Orientation, View, ViewDisplay, ViewGeometry, V
 use crate::{ContentHash, DocRef, Drawing, DrawingError, DrawingMeta};
 
 /// One row of a bill of materials.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BomRow {
-    /// The item number, from 1.
+    /// What tells the row from the others, and the item number when `number` is empty.
     pub item: u32,
+    /// The item number as shown, such as `2.1`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub number: String,
+    /// The part number.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub part_number: String,
     /// The part's name.
     pub name: String,
     /// The part's filename in the shared bill of materials.
@@ -48,6 +54,13 @@ pub struct BomRow {
     pub file: String,
     /// How many times the assembly places it.
     pub quantity: u32,
+}
+
+impl BomRow {
+    /// The item number the table and the row's balloons show.
+    pub fn shown_number(&self) -> String {
+        if self.number.is_empty() { self.item.to_string() } else { self.number.clone() }
+    }
 }
 
 pub(crate) fn bom_filename(path: &str) -> &str {
@@ -82,6 +95,8 @@ pub struct AssemblyModel<'k> {
     pub exploded: Vec<Rigid>,
     /// The bill of materials.
     pub bom: Vec<BomRow>,
+    /// Which list the rows are, as the drawing records it (empty for parts only).
+    pub bom_view: String,
 }
 
 /// What to put on a new drawing of an assembly.
@@ -102,7 +117,8 @@ pub struct NewAssemblyDrawing {
 }
 
 /// The bill of materials' columns: heading and width in millimetres.
-pub const BOM_COLUMNS: [(&str, f64); 4] = [("ITEM", 14.0), ("PART", 56.0), ("FILE", 56.0), ("QTY", 12.0)];
+pub const BOM_COLUMNS: [(&str, f64); 5] =
+    [("ITEM", 14.0), ("PART NUMBER", 38.0), ("PART", 50.0), ("FILE", 50.0), ("QTY", 12.0)];
 /// Height of a BOM row, in millimetres.
 const ROW: f64 = 7.0;
 /// Room kept around views and tables.
@@ -323,6 +339,7 @@ pub fn make_assembly_drawing(model: &AssemblyModel<'_>, new: &NewAssemblyDrawing
         position: Point2::new(x1 - bom_w, y1),
         revisions: Vec::new(),
         bom: drawing_bom(&model.bom),
+        bom_view: model.bom_view.clone(),
         hole_view: None,
         holes: Vec::new(),
     });
@@ -471,7 +488,7 @@ fn add_balloons(drawing: &mut Drawing, model: &AssemblyModel<'_>, view: ViewId) 
         drawing.sheets[sheet].annotations.push(Annotation {
             id,
             view,
-            body: AnnotationKind::Balloon { item: row.item, occurrence: path },
+            body: AnnotationKind::Balloon { item: row.item, number: row.number.clone(), occurrence: path },
             anchors: vec![Anchor { entity, attach: Attach::Point { at }, cached }],
             placement: p,
             style: StyleOverrides::default(),
@@ -527,12 +544,13 @@ pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> 
         for t in out.sheets[si].tables.iter_mut().filter(|t| t.kind == TableKind::Bom) {
             bom_fits(&template, t.position, model.bom.len())?;
             t.bom.clone_from(&bom);
+            t.bom_view.clone_from(&model.bom_view);
         }
         let views: Vec<ViewId> = out.sheets[si].views.iter().map(|v| v.id).collect();
         for id in views.into_iter().filter(|id| included.contains(id)) {
             let Some(ctx) = contexts.get(&id) else { continue };
             for a in out.sheets[si].annotations.iter_mut().filter(|a| a.view == id) {
-                let AnnotationKind::Balloon { item, occurrence } = &mut a.body else { continue };
+                let AnnotationKind::Balloon { item, number, occurrence } = &mut a.body else { continue };
                 ballooned.get_or_insert(id);
                 let Some(now) = item_of.get(occurrence.as_str()) else {
                     a.state = AnnotationState::Dangling {
@@ -542,6 +560,9 @@ pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> 
                     continue;
                 };
                 *item = *now;
+                if let Some(row) = model.bom.iter().find(|r| r.item == *now) {
+                    number.clone_from(&row.number);
+                }
                 match attach_point(model, ctx, *now, Some(occurrence)) {
                     Some((_, at, cached)) => {
                         if let Some(anchor) = a.anchors.first_mut() {
@@ -581,6 +602,7 @@ pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> 
             position: Point2::new(x1 - w, y1),
             revisions: Vec::new(),
             bom,
+            bom_view: model.bom_view.clone(),
             hole_view: None,
             holes: Vec::new(),
         });

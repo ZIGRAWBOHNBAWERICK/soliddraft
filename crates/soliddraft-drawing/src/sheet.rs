@@ -199,6 +199,10 @@ pub struct Table {
     /// The rows of a bill of materials, as the assembly had them at the last update.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bom: Vec<crate::assembly::BomRow>,
+    /// Which list the rows of a bill of materials are: empty for parts only, else `top`
+    /// or `all`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bom_view: String,
     /// The view a hole table lists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hole_view: Option<ViewId>,
@@ -215,6 +219,7 @@ impl Table {
             position,
             revisions: Vec::new(),
             bom: Vec::new(),
+            bom_view: String::new(),
             hole_view: None,
             holes: Vec::new(),
         }
@@ -231,7 +236,15 @@ impl Table {
 
     /// A hole table at a sheet position, linked to the view that supplied its rows.
     pub fn hole(position: Point2, view: ViewId, holes: Vec<HoleRow>) -> Table {
-        Table { kind: TableKind::Hole, position, revisions: Vec::new(), bom: Vec::new(), hole_view: Some(view), holes }
+        Table {
+            kind: TableKind::Hole,
+            position,
+            revisions: Vec::new(),
+            bom: Vec::new(),
+            bom_view: String::new(),
+            hole_view: Some(view),
+            holes,
+        }
     }
 }
 

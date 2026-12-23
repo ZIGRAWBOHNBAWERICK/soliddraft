@@ -24,6 +24,7 @@ use soliddraft_materials::{Appearance, Snapshots};
 use soliddraft_model::{Document as PartDocument, ValueTable};
 use soliddraft_tessellation::{Level, Quality, Settings};
 
+use crate::bom::ItemNumber;
 use crate::file::{AssemblyPackage, FileError, RefCopy, display_entry, level_entry};
 use crate::load::{self, LevelJob, LevelWorker, LoadError, LoadEvent, LoadHandle, Lookup, OpenOptions, Structure};
 use crate::mates::bodies::{self, Scope};
@@ -179,6 +180,8 @@ pub(crate) struct TruthImage {
     pub(crate) design: Option<Design>,
     /// The configurations and what they hold, when the edit changed them.
     pub(crate) configured: Option<Configured>,
+    /// The bill's recorded item numbers, when the edit recorded more.
+    item_numbers: Option<Vec<ItemNumber>>,
     pub(crate) next_id: u32,
 }
 
@@ -793,6 +796,7 @@ impl AssemblyDocument {
             settings: None,
             design: None,
             configured: None,
+            item_numbers: None,
             next_id: self.assembly.next_id,
         }
     }
@@ -803,6 +807,14 @@ impl AssemblyDocument {
         match path.steps() {
             [s] if s.member.is_none() => Ok(s.component),
             _ => Err(path.clone()),
+        }
+    }
+
+    /// Records the bill's item numbers from before an edit, when the edit changed them,
+    /// as part of its undo step.
+    fn keep_item_numbers(&mut self, was: &[ItemNumber], before: &mut TruthImage) {
+        if let Some(kept) = self.item_numbers_to_keep(was) {
+            before.item_numbers = Some(std::mem::replace(&mut self.assembly.item_numbers, kept));
         }
     }
 
@@ -851,6 +863,7 @@ impl AssemblyDocument {
             settings: like.settings.as_ref().map(|_| self.assembly.settings.clone()),
             design: like.design.as_ref().map(|_| Design::of(&self.assembly)),
             configured: like.configured.as_ref().map(|_| Configured::of(&self.assembly)),
+            item_numbers: like.item_numbers.as_ref().map(|_| self.assembly.item_numbers.clone()),
             next_id: self.assembly.next_id,
         }
     }
@@ -992,7 +1005,10 @@ impl AssemblyDocument {
         self.cancel_drag();
         let rows: Vec<OccurrenceIndex> = paths.iter().map(|p| self.row(p)).collect::<Result<_, _>>()?;
         let (comps, ovs) = split_owners(paths.iter());
-        let before = self.image(&comps, &ovs);
+        // Suppressing a part keeps its row; a sub-assembly takes its parts' rows with it.
+        let hides_rows = suppressed && rows.iter().any(|r| self.table.flags(*r).has(Flags::ASSEMBLY));
+        let numbered = if hides_rows { self.item_numbering() } else { Vec::new() };
+        let mut before = self.image(&comps, &ovs);
         let rows_before = rows.iter().map(|r| self.row_state(*r)).collect();
         for (path, row) in paths.iter().zip(&rows) {
             match Self::owner(path) {
@@ -1001,6 +1017,9 @@ impl AssemblyDocument {
             }
             let changed = self.table.set_suppressed(*row, suppressed);
             self.changes.flags.extend(changed);
+        }
+        if hides_rows {
+            self.keep_item_numbers(&numbered, &mut before);
         }
         self.record(if suppressed { "Suppress" } else { "Unsuppress" }, before, rows_before);
         if !suppressed {
@@ -1345,6 +1364,7 @@ impl AssemblyDocument {
         if !held.is_empty() {
             return Err(EditError::Invalid(format!("delete its mates first: {}", held.join(", "))));
         }
+        let numbered = self.item_numbering();
         let mut before = self.image(components, &[]);
         if !self.assembly.configurations.is_empty() || !self.assembly.explode.is_empty() {
             before.configured = Some(Configured::of(&self.assembly));
@@ -1396,6 +1416,7 @@ impl AssemblyDocument {
         let removed = self.table.remove_all(&rows);
         self.changes.flags.extend(removed.iter().copied());
         self.solver_status = None;
+        self.keep_item_numbers(&numbered, &mut before);
         let after = self.reimage(&before);
         self.undo.push(Record {
             label: "Delete".into(),
@@ -1517,6 +1538,9 @@ impl AssemblyDocument {
         }
         if let Some(design) = &image.design {
             design.restore(&mut self.assembly);
+        }
+        if let Some(item_numbers) = &image.item_numbers {
+            self.assembly.item_numbers = item_numbers.clone();
         }
         self.assembly.normalize();
         self.solver_status = None;

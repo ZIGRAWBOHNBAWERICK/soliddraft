@@ -107,6 +107,8 @@ level of detail.
   [interference.md](interference.md).
 - **Configurations and the exploded view**: see [Configurations](#configurations) and
   [Exploded views](#exploded-views).
+- **Item numbers** the [bill of materials](#bill-of-materials) keeps, in `item_numbers`,
+  only after an edit that would have renumbered a row. Outside the geometry hash.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Configurations
@@ -207,6 +209,51 @@ first (`gather`), then write it.
   with it, each reference found by its target's id. The pack downloads as one zip with
   every file at its top. The page does not hold drawings, so none come along.
 
+## Bill of materials
+
+The window's panel, the drawing's table and the CSV export list the same rows
+(`crates/soliddraft-assembly/src/bom.rs`): item, part number, name, file and quantity.
+
+| View | Rows |
+|---|---|
+| Parts only | every part at any depth, once, with how many there are |
+| Top level | what the assembly places itself: parts and sub-assemblies |
+| All levels | the top level, each sub-assembly followed by its contents, numbered `2.1`, `2.2` |
+
+- In All levels a quantity counts what one of the row above holds: a bracket that holds two
+  screws, placed three times, is 3 with 2 under it. Parts only counts the 6.
+- Hidden parts count; suppressed ones do not.
+- A part placed in another of its configurations has a row of its own, named for that
+  configuration; a placement that names the configuration its file was saved in shares the
+  row of one that names none. A sub-assembly occurrence whose contents differ from another's
+  (one screw suppressed in it, say) has a row of its own.
+- The part number is the part's text property `Part number`, typed in the part's property
+  panel or in Parameters, and so it can differ between configurations. A part without one,
+  a sub-assembly and a mesh reference show their file name. It is read from the revision
+  the assembly pins: Update brings in a number saved since.
+- Item numbers follow the tree, from 1. Deleting a component, or suppressing a
+  sub-assembly, first records the numbers in `assembly.json` as `item_numbers` when rows
+  would otherwise renumber. The others keep theirs, the gap stays, and the same part placed
+  again takes its old number. Undo takes the record back with the edit. A sub-assembly's
+  contents are numbered as its own file numbers them.
+
+## Mass properties
+
+Mass props on the assembly's Inspect tab (`crates/soliddraft-assembly/src/mass.rs`)
+measures each part once on its exact body, weighs each solid body at its material's
+density, and moves the result to every place the assembly puts the part, through
+sub-assemblies and patterns. It reports mass, volume, centre of mass and inertia.
+
+- The frame is the open assembly's: its origin and axes. Inertia is about the centre of
+  mass.
+- Hidden parts count; suppressed parts do not.
+- Overlapping parts are counted as they are, and the report says so.
+- A part that cannot be measured (a mesh reference, a part with no solid body or with
+  features that did not build, a missing revision) is left out of every number and named.
+- A part with no material, or a material with no density, has an unknown mass. The
+  assembly's mass, centre of mass and inertia are then unknown, and the volume still
+  counts.
+
 ## Drawings of assemblies
 
 A drawing's model can be an assembly (`crates/soliddraft-drawing/src/assembly.rs`). Each
@@ -225,13 +272,10 @@ drawing's (`drawing_projected`, `drawing_section` and `drawing_detail` over MCP)
 cuts every part with its own kernel, so its hatch regions are the kernel's, and a cutting
 line that meets no part is refused.
 
-The bill of materials lists parts only: one row per part document, in the order the tree
-first places it, with its name, its file and how many times it is placed. A part placed in
-another of its configurations has a row of its own, named for that configuration; a
-placement that names the configuration its file was saved in shares the row of one that
-names none. Hidden parts
-count; suppressed parts do not. A balloon carries its row's item number and a leader to a
-visible edge of one occurrence of that part, and sits outside the view clear of the others.
+The drawing's table lists the [bill of materials](#bill-of-materials) in the view the
+drawing was made with (parts only unless another was chosen), and Rebuild keeps that view.
+A balloon carries its row's item number and a leader to a visible edge of one occurrence
+counted in that row, and sits outside the view clear of the others.
 The BOM sits in the sheet's top-right corner and the views beside it at the largest of the
 template's scales that fits. A BOM taller than the sheet, or views that fit at none of its
 scales, refuse the drawing; Rebuild refuses a BOM that would grow off the sheet.
@@ -747,8 +791,12 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   exploded view's steps with their distances, Explode or Collapse, Auto explode, and the
   six directions to move the chosen components along. **Explode** on the ribbon shows the
   exploded view or the assembled positions.
-- **Make drawing** makes a drawing of the saved assembly with a BOM and balloons and opens
-  it; Rebuild in the drawing, and its BOM and Balloon tiles, bring it to the assembly.
+- **Mass props** (Inspect tab) and **Bill of materials** open their
+  [reports](#mass-properties) in the property area; the bill has **Export CSV**.
+- **Delete component** on a component's menu in the tree, or the Delete key, removes the
+  assembly's own components as one undo step.
+- **Make drawing** makes a drawing of the saved assembly with the chosen
+  [bill of materials](#bill-of-materials) and balloons and opens it; Rebuild in the drawing, and its BOM and Balloon tiles, bring it to the assembly.
 - **Pack and Go** asks for an empty folder and packs the saved assembly, its parts and the
   drawings beside it there; **Pack and Go to zip** (File menu) asks for a zip file
   instead. **Export URDF** and **Export USD** ask where to write.

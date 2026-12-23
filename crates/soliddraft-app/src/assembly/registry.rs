@@ -21,6 +21,10 @@ fn insert_params() -> Vec<(&'static str, Value)> {
     ]
 }
 
+fn delete_params() -> Vec<(&'static str, Value)> {
+    vec![("paths", non_empty_array(string("A component's path, such as \"4\""), "The components to delete"))]
+}
+
 fn path_params() -> Vec<(&'static str, Value)> {
     vec![("path", string("An assembly file path ending in .dwasm"))]
 }
@@ -90,6 +94,14 @@ pub(super) fn registry() -> Vec<CommandSpec> {
         .run(|_| AppAction::Assembly(AssemblyAction::EditPartInContext(None)))
         .when(|s| s.assembly.session.as_ref().is_some_and(|s| s.selected.is_some()))
         .app_only("It opens the part for editing inside the assembly's window; agents edit the part file itself"),
+        cmd("assembly_delete_component", "Delete component", Icon::Close, "Delete the selected components")
+            .assembly()
+            .key(Scope::Assembly, Modifiers::NONE, Key::Delete)
+            .key(Scope::Assembly, Modifiers::NONE, Key::Backspace)
+            .run(|_| AppAction::Assembly(AssemblyAction::Delete(None)))
+            .when(|s| s.assembly.session.as_ref().is_some_and(|s| s.selected.is_some()))
+            .agents(Agents::Mcp, "Only the assembly's own components; delete their mates first.", delete_params)
+            .undo(Undo::Step),
         cmd("assembly_update", "Update", Icon::Tree, "Accept the current revisions of every source together and solve the mates on them")
             .assembly()
             .on(Tab::Assembly, "Component", Large)

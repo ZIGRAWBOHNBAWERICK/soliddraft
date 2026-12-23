@@ -974,7 +974,7 @@ mod tests {
         // 1. Assembly drawing reader: hidden block counts in BOM (Default qty = 3, Wide qty = 2,
         //    plate qty = 1), is excluded from drawn parts (5 drawn), accepted placement stays at
         //    z = 0 while exploded placement is at z = 50.
-        let exact = crate::assembly_files::drawing::exact_parts(&mut doc).unwrap();
+        let exact = crate::assembly_files::drawing::exact_parts(&mut doc, Default::default()).unwrap();
         let model = exact.model();
         let mut bom: Vec<(String, u32)> = model.bom.iter().map(|r| (r.name.clone(), r.quantity)).collect();
         bom.sort();

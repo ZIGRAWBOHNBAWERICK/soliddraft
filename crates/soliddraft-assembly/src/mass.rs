@@ -1,0 +1,162 @@
+//! Mass properties of the whole assembly: each part's exact volume, centre of mass and
+//! inertia, weighed at its material's density and moved to where the assembly places it,
+//! through every level of sub-assembly and pattern.
+//!
+//! - Hidden parts count; suppressed parts do not.
+//! - The frame is the open assembly's. Inertia is about the centre of mass, along the
+//!   assembly's axes.
+//! - Parts that overlap are counted as they are: the shared volume counts once for each.
+//! - A part that cannot be measured, such as a mesh reference, is left out and named.
+//! - A part with no density has an unknown mass, so the assembly's mass, centre of mass
+//!   and inertia are unknown too; its volume still counts.
+
+use std::collections::HashMap;
+
+use serde::Serialize;
+use soliddraft_document::DocKind;
+use soliddraft_kernel_api::{BodyAccuracy, BodyId, Kernel, MassProperties};
+use soliddraft_materials::mass::{self, Mass, Placed, Unknown};
+use soliddraft_model::{Document as PartDocument, FeatureStatus};
+
+use crate::configure::PlacedOccurrence;
+use crate::document::AssemblyDocument;
+use crate::path::OccurrencePath;
+use crate::placement::Placement;
+use crate::source::KernelSource;
+use crate::store::DefinitionIndex;
+
+/// How one body is measured: the kernel's mass properties under the caller's work limit.
+pub type Measure<'a> = dyn Fn(&dyn Kernel, BodyId) -> Result<MassProperties, String> + 'a;
+
+/// A part occurrence the report says something about.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct NamedPart {
+    /// Which occurrence.
+    pub path: OccurrencePath,
+    /// Its name in the tree.
+    pub name: String,
+    /// What the report says of it.
+    pub why: String,
+}
+
+/// The mass properties of an assembly.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct MassReport {
+    /// The volume of the parts counted, mm³.
+    pub volume_mm3: f64,
+    /// Mass, centre of mass and inertia in the assembly's frame; unset while a part's
+    /// mass is unknown or nothing was measured.
+    pub mass: Option<Mass>,
+    /// How many part occurrences were counted.
+    pub parts: usize,
+    /// The occurrences left out of every number, and why.
+    pub left_out: Vec<NamedPart>,
+    /// The occurrences whose mass is unknown, and why.
+    pub unknown_mass: Vec<NamedPart>,
+    /// The occurrences whose inertia is unavailable, which leaves the assembly's unset.
+    pub no_inertia: Vec<NamedPart>,
+    /// The occurrences whose numbers are estimates.
+    pub approximate: Vec<NamedPart>,
+}
+
+/// One part's numbers in its own frame.
+struct Measured {
+    volume: f64,
+    mass: Result<Mass, Unknown>,
+    approximate: bool,
+}
+
+impl AssemblyDocument {
+    /// The assembly's mass properties, each part rebuilt on `source`'s kernel at the
+    /// revision the assembly pins and measured by `measure`.
+    pub fn mass_report(&mut self, source: &KernelSource, measure: &Measure<'_>) -> MassReport {
+        self.finish_loading();
+        let mut report = MassReport::default();
+        let mut measured: HashMap<DefinitionIndex, Result<Measured, String>> = HashMap::new();
+        let mut placed = Vec::new();
+        let leaves: Vec<PlacedOccurrence> =
+            self.placed_occurrences().into_iter().filter(PlacedOccurrence::is_active_leaf).collect();
+        for occurrence in leaves {
+            let named = |why: String| NamedPart { path: occurrence.path.clone(), name: occurrence.label.clone(), why };
+            if occurrence.kind != DocKind::Part {
+                report.left_out.push(named("a mesh reference with no exact solid".into()));
+                continue;
+            }
+            let part = measured.entry(occurrence.definition).or_insert_with(|| {
+                let part = self.exact(occurrence.definition, source)?;
+                let part = part.lock().map_err(|_| "the part is unavailable".to_owned())?;
+                measure_part(&part, measure)
+            });
+            let part = match part {
+                Ok(part) => part,
+                Err(why) => {
+                    report.left_out.push(named(why.clone()));
+                    continue;
+                }
+            };
+            report.parts += 1;
+            report.volume_mm3 += part.volume;
+            if part.approximate {
+                report.approximate.push(named("built within a tolerance, so its numbers are estimates".into()));
+            }
+            match &part.mass {
+                Ok(mass) => {
+                    if mass.inertia_kg_mm2.is_none() {
+                        report.no_inertia.push(named("its inertia is unavailable".into()));
+                    }
+                    placed.push(place(*mass, occurrence.placement));
+                }
+                Err(why) => report.unknown_mass.push(named(why.to_string())),
+            }
+        }
+        if report.unknown_mass.is_empty() && !placed.is_empty() {
+            report.mass = mass::combine(placed.into_iter().map(Ok)).ok();
+        }
+        report
+    }
+}
+
+fn place(mass: Mass, at: Placement) -> Placed {
+    let m = at.matrix();
+    Placed {
+        mass,
+        rotation: [m.row(0).to_array(), m.row(1).to_array(), m.row(2).to_array()],
+        translation_mm: at.translation.to_array(),
+    }
+}
+
+/// A part's volume and mass in its own frame, every solid body at its own material.
+fn measure_part(part: &PartDocument, measure: &Measure<'_>) -> Result<Measured, String> {
+    let broken = |s: &FeatureStatus| {
+        matches!(s, FeatureStatus::Failed(_) | FeatureStatus::RepairNeeded(_) | FeatureStatus::Blocked(_))
+    };
+    if part.statuses().iter().any(|(_, status)| broken(status)) {
+        return Err("some of its features did not build".into());
+    }
+    let bodies = part.live_bodies();
+    if bodies.is_empty() {
+        return Err("it has no solid body".into());
+    }
+    let kernel = part.kernel();
+    let mut volume = 0.0;
+    let mut masses = Vec::new();
+    let mut unknown = None;
+    let mut approximate = false;
+    for (key, body) in bodies {
+        let properties = measure(kernel.as_ref(), body)?;
+        if properties.volume <= 0.0 {
+            return Err("its body encloses no volume".into());
+        }
+        volume += properties.volume;
+        approximate |= kernel.body_accuracy(body).is_ok_and(|a| a != BodyAccuracy::Exact);
+        match mass::of_body(&properties, part.body_material(key, part.active_configuration())) {
+            Ok(mass) => masses.push(mass),
+            Err(why) => unknown = Some(why),
+        }
+    }
+    let mass = match unknown {
+        Some(why) => Err(why),
+        None => Ok(mass::combine_in_place(masses)),
+    };
+    Ok(Measured { volume, mass, approximate })
+}

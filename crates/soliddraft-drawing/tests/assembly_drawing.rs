@@ -36,8 +36,8 @@ fn cuboid<'k>(k: &'k BoxKernel, path: &str, at: Vec3, size: Vec3) -> PlacedPart<
 fn model<'k>(revision: &[u8], parts: Vec<(PlacedPart<'k>, u32)>) -> AssemblyModel<'k> {
     let reference = DocRef::new(DocumentId::new(), DocKind::Assembly, "rig.dwasm", ContentHash::of_bytes(revision));
     let mut bom = vec![
-        BomRow { item: 1, name: "Base".into(), file: "parts/base.dwprt".into(), quantity: 1 },
-        BomRow { item: 2, name: "Post".into(), file: "parts/post.dwprt".into(), quantity: 0 },
+        BomRow { item: 1, name: "Base".into(), file: "parts/base.dwprt".into(), quantity: 1, ..Default::default() },
+        BomRow { item: 2, name: "Post".into(), file: "parts/post.dwprt".into(), quantity: 0, ..Default::default() },
     ];
     bom[1].quantity = parts.iter().filter(|(_, i)| *i == 2).count() as u32;
     let items = parts.iter().map(|(_, i)| *i).collect();
@@ -47,6 +47,7 @@ fn model<'k>(revision: &[u8], parts: Vec<(PlacedPart<'k>, u32)>) -> AssemblyMode
         items,
         exploded: Vec::new(),
         bom,
+        bom_view: String::new(),
     }
 }
 
@@ -111,7 +112,7 @@ fn an_assembly_drawing_has_views_a_bom_and_balloons_that_follow_the_assembly() {
         .annotations
         .iter()
         .filter_map(|a| match &a.body {
-            AnnotationKind::Balloon { item, occurrence } => Some((*item, occurrence.clone())),
+            AnnotationKind::Balloon { item, occurrence, .. } => Some((*item, occurrence.clone())),
             _ => None,
         })
         .collect();
@@ -149,7 +150,13 @@ fn an_assembly_drawing_has_views_a_bom_and_balloons_that_follow_the_assembly() {
     parts.push((cuboid(&k, "5", Vec3::new(0.0, 0.0, 70.0), Vec3::new(100.0, 60.0, 5.0)), 3));
     let mut second = model(b"r2", parts);
     second.reference.as_mut().unwrap().id = first.reference.as_ref().unwrap().id;
-    second.bom.push(BomRow { item: 3, name: "Lid".into(), file: "parts/lid.dwprt".into(), quantity: 1 });
+    second.bom.push(BomRow {
+        item: 3,
+        name: "Lid".into(),
+        file: "parts/lid.dwprt".into(),
+        quantity: 1,
+        ..Default::default()
+    });
     let updated = update_assembly_drawing(&drawing, &second).unwrap();
     apply(&mut drawing, &Command::UpdateFromAssembly { drawing: Box::new(updated) }).unwrap();
     assert!(drawing.views_match_pin());
@@ -380,7 +387,8 @@ fn a_balloon_whose_part_went_claims_no_item_and_the_new_row_gets_its_own() {
     // The base goes and a lid takes its place as item 1; the post stays item 2.
     let lid = (cuboid(&k, "5", Vec3::new(0.0, 0.0, 70.0), Vec3::new(100.0, 60.0, 5.0)), 1);
     let mut second = later(&first, b"r2", vec![lid, post(&k, "3", 10.0)]);
-    second.bom[0] = BomRow { item: 1, name: "Lid".into(), file: "parts/lid.dwprt".into(), quantity: 1 };
+    second.bom[0] =
+        BomRow { item: 1, name: "Lid".into(), file: "parts/lid.dwprt".into(), quantity: 1, ..Default::default() };
     let updated = update_assembly_drawing(&drawing, &second).unwrap();
     apply(&mut drawing, &Command::UpdateFromAssembly { drawing: Box::new(updated) }).unwrap();
     let sheet = &drawing.sheets[0];
@@ -446,7 +454,13 @@ fn a_balloon_leader_lands_on_a_visible_stretch_of_its_edge() {
 fn with_rows<'k>(k: &'k BoxKernel, revision: &[u8], extra: u32) -> AssemblyModel<'k> {
     let mut m = model(revision, vec![base(k), post(k, "3", 10.0)]);
     for item in 3..3 + extra {
-        m.bom.push(BomRow { item, name: format!("Spare {item}"), file: format!("parts/s{item}.dwprt"), quantity: 1 });
+        m.bom.push(BomRow {
+            item,
+            name: format!("Spare {item}"),
+            file: format!("parts/s{item}.dwprt"),
+            quantity: 1,
+            ..Default::default()
+        });
     }
     m
 }

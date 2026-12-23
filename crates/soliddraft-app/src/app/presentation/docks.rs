@@ -380,6 +380,7 @@ fn props_pane(ui: &mut egui::Ui, state: &mut AppState) {
                         .color(theme::muted()),
                 );
                 ui.add_space(10.0);
+                crate::properties::part_panel(ui, state);
                 theme::section_label(ui, "PART APPEARANCE & MATERIAL");
                 ui.add_space(4.0);
                 let mat = state.doc.material().map_or("Unassigned", |m| m.name.as_str());

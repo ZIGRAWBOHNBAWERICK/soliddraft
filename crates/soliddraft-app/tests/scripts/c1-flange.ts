@@ -16,5 +16,5 @@ for (let i = 0; i < bolts; i++) {
   points.push([(circle / 2) * Math.cos(angle), (circle / 2) * Math.sin(angle), thickness]);
 }
 part.hole({ face: part.face({ feature: "Disc", side: "top" }), points, diameter: 9 });
-part.set_material({ material: "steel-1020" });
+part.set_material({ material: "Steel", density_kg_m3: 7850 });
 print(`${bolts} bolt holes`);

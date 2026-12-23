@@ -920,6 +920,9 @@ pub enum Line {
     SetMaterial {
         /// The material's name or id.
         material: String,
+        /// A density of its own, for a material the library does not have.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density_kg_m3: Option<f64>,
         /// The body's name; none is the whole part.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         body: Option<String>,
@@ -1093,7 +1096,14 @@ pub fn extrude_params() -> Vec<(&'static str, Value)> {
 /// The `set_material` verb's parameters.
 pub fn set_material_params() -> Vec<(&'static str, Value)> {
     vec![
-        ("material", string("The material's name or id in the material library, such as Mild steel")),
+        (
+            "material",
+            string("A material library's name or id, such as steel-aisi-4140, or any name with density_kg_m3"),
+        ),
+        (
+            "density_kg_m3",
+            optional(number("Density in kg/m³, for a material the library does not have; without it the library's")),
+        ),
         ("body", optional(string("A body's name; without it the material is the whole part's"))),
     ]
 }
@@ -2287,6 +2297,29 @@ fn dimension_command(doc: &Document, name: &str, number: usize, value: f64) -> R
     Ok(Command::EditSketch { id, sketch })
 }
 
+/// A material from the library, or one of the caller's own with a name and a density.
+fn material_for(
+    name: &str,
+    density: Option<f64>,
+) -> Result<(soliddraft_materials::Material, Option<soliddraft_materials::Appearance>), String> {
+    if let Some(density) = density {
+        if name.is_empty() || !(density.is_finite() && density > 0.0) {
+            return Err("a material of your own needs a name and a density above 0".into());
+        }
+        let id: String = name.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+        let mut material = soliddraft_materials::Material::new(format!("user-{id}-{density}"), name);
+        material.category = "Custom".into();
+        material.density_kg_m3 = Some(density);
+        return Ok((material, None));
+    }
+    let catalog = crate::settings::material_catalog();
+    let (_, found) = catalog
+        .materials()
+        .find(|(_, m)| m.id.0 == name || m.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| format!("the material library has no `{name}`; give density_kg_m3 to use your own"))?;
+    Ok((found.clone(), catalog.default_appearance_of(found).cloned()))
+}
+
 fn body_by_name(doc: &Document, name: &str) -> Result<u32, String> {
     let bodies: Vec<(u32, String)> =
         doc.model().live_bodies().iter().map(|(key, _)| (*key, doc.body_name(*key))).collect();
@@ -3040,20 +3073,10 @@ impl Line {
             Line::EditDimension { sketch, dimension, value } => {
                 run.apply(doc, dimension_command(doc, sketch, *dimension, *value)?)?;
             }
-            Line::SetMaterial { material, body } => {
-                let catalog = crate::settings::material_catalog();
-                let wanted = material.trim();
-                let (_, found) = catalog
-                    .materials()
-                    .find(|(_, m)| m.id.0 == wanted || m.name.eq_ignore_ascii_case(wanted))
-                    .ok_or_else(|| format!("the material library has no material called `{wanted}`"))?;
-                let Some(soliddraft_model::Command::SetMaterial { material, default_appearance, .. }) =
-                    soliddraft_model::Command::set_material_from(&catalog, &found.id)
-                else {
-                    return Err(format!("`{wanted}` can't be used"));
-                };
+            Line::SetMaterial { material, density_kg_m3, body } => {
+                let (material, default_appearance) = material_for(material.trim(), *density_kg_m3)?;
                 let body = body.as_ref().map(|name| body_by_name(doc, name)).transpose()?;
-                doc.set_material_for(body, material, default_appearance)?;
+                doc.set_material_for(body, Some(material), default_appearance)?;
             }
             // Last first, so nothing is left without what it is built on.
             Line::StartOver => {
@@ -3449,7 +3472,7 @@ impl Line {
             Line::EditDimension { sketch, dimension, value } => {
                 (format!("{sketch}, dimension {dimension}"), fmt_mm(*value))
             }
-            Line::SetMaterial { material, body } => (body.clone().unwrap_or("Material".into()), material.clone()),
+            Line::SetMaterial { material, body, .. } => (body.clone().unwrap_or("Material".into()), material.clone()),
             Line::StartOver => ("Start over".into(), "remove every feature".into()),
         }
     }
@@ -4909,7 +4932,6 @@ pub fn board_bracket() -> Document {
                 up_to_next: false,
                 up_to_face: None,
                 taper: None,
-                merge: None,
             },
         ],
     ];

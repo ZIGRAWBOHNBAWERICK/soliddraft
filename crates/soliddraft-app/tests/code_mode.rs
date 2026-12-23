@@ -72,7 +72,7 @@ fn c1_and_c2_match_the_same_parts_built_by_commands() {
         .map(|a| json!([37.5 * a.cos(), 37.5 * a.sin(), 12]))
         .collect();
     tool(&mut flange, "hole", json!({ "face": top, "points": points, "diameter": 9 }));
-    tool(&mut flange, "set_material", json!({ "material": "steel-1020" }));
+    tool(&mut flange, "set_material", json!({ "material": "Steel", "density_kg_m3": 7850 }));
     let mut scripted = state();
     ran(&mut scripted, FLANGE);
     assert_eq!(measured(&mut flange), measured(&mut scripted));

@@ -4,7 +4,6 @@
 
 use glam::{DMat3, DMat4, DQuat, DVec2, DVec3};
 use parry3d::math::Vector;
-use parry3d::query::PointQuery;
 use parry3d::transformation::try_convex_hull;
 use parry3d::transformation::vhacd::{VHACD, VHACDParameters};
 use serde::Serialize;
@@ -292,7 +291,7 @@ fn hulls(mesh: &ExportMesh) -> Vec<ExportMesh> {
 }
 
 /// The reach, millimetres, under which a part counts as inside its collision shapes.
-const INSIDE: f64 = 0.01;
+const INSIDE: f64 = 1e-2;
 
 /// Points on the mesh's surface: its corners, and with `fill` points across its
 /// triangles too, which matter where one shape does not hold a whole triangle.
@@ -328,25 +327,94 @@ fn surface(mesh: &ExportMesh, fill: bool) -> Vec<DVec3> {
     points
 }
 
+/// The distance from `p` to the triangle `t`.
+fn to_triangle(p: DVec3, t: [DVec3; 3]) -> f64 {
+    let normal = (t[1] - t[0]).cross(t[2] - t[0]);
+    let over = |i: usize| (t[(i + 1) % 3] - t[i]).cross(p - t[i]).dot(normal) >= 0.0;
+    if let Some(normal) = normal.try_normalize()
+        && (0..3).all(over)
+    {
+        return (p - t[0]).dot(normal).abs();
+    }
+    (0..3)
+        .map(|i| {
+            let (a, along) = (t[i], t[(i + 1) % 3] - t[i]);
+            let s = ((p - a).dot(along) / along.length_squared().max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+            p.distance(a + along * s)
+        })
+        .fold(f64::MAX, f64::min)
+}
+
+/// A shape as a point's distance to it is taken.
+struct Solid<'a> {
+    shape: &'a Shape,
+    /// The box round it, in the part's frame.
+    around: (DVec3, DVec3),
+    /// Takes a point of the part into the shape's frame.
+    into: DMat4,
+    /// A convex mesh's triangles, wound outward.
+    faces: Vec<[DVec3; 3]>,
+}
+
+impl<'a> Solid<'a> {
+    fn new(shape: &'a Shape, meshes: &[ExportMesh]) -> Solid<'a> {
+        // Round a primitive of half sizes `h` posed by `at`.
+        let posed = |at: &Frame, h: DVec3| {
+            let m = at.matrix();
+            let reach = DMat3::from_mat4(m);
+            let h = reach.x_axis.abs() * h.x + reach.y_axis.abs() * h.y + reach.z_axis.abs() * h.z;
+            let centre = m.w_axis.truncate();
+            ((centre - h, centre + h), m.inverse(), Vec::new())
+        };
+        let (around, into, faces) = match shape {
+            Shape::Box { pose, size } => posed(pose, DVec3::from_array(*size) * 0.5),
+            Shape::Cylinder { pose, radius, length } => posed(pose, DVec3::new(*radius, *radius, length * 0.5)),
+            Shape::Sphere { pose, radius } => posed(pose, DVec3::splat(*radius)),
+            Shape::Convex { mesh } => {
+                let mesh = &meshes[*mesh];
+                let faces = mesh.triangles.iter().map(|t| t.map(|i| mesh.positions[i as usize])).collect();
+                (bounds(&mesh.positions, DMat3::IDENTITY), DMat4::IDENTITY, faces)
+            }
+        };
+        Solid { shape, around, into, faces }
+    }
+
+    /// The distance from `p`, a point of the part, to the shape; zero inside it.
+    fn distance(&self, p: DVec3) -> f64 {
+        let q = self.into.transform_point3(p);
+        match self.shape {
+            Shape::Box { size, .. } => (q.abs() - DVec3::from_array(*size) * 0.5).max(DVec3::ZERO).length(),
+            Shape::Cylinder { radius, length, .. } => {
+                (q.truncate().length() - radius).max(0.0).hypot((q.z.abs() - length * 0.5).max(0.0))
+            }
+            Shape::Sphere { radius, .. } => (q.length() - radius).max(0.0),
+            Shape::Convex { .. } => {
+                let outside = |[a, b, c]: &[DVec3; 3]| (b - a).cross(c - a).dot(q - *a) > 0.0;
+                // Nearest to a convex mesh is on a face the point is outside of.
+                let near = self.faces.iter().filter(|f| outside(f)).map(|f| to_triangle(q, *f)).reduce(f64::min);
+                near.unwrap_or(0.0)
+            }
+        }
+    }
+}
+
 /// How far the mesh reaches outside every one of `shapes`.
 fn reach(mesh: &ExportMesh, shapes: &[Shape], meshes: &[ExportMesh]) -> f64 {
-    let placed: Vec<_> = shapes.iter().filter_map(|s| super::check::placed(s, DMat4::IDENTITY, meshes)).collect();
-    if placed.is_empty() {
+    if shapes.is_empty() {
         return 0.0;
     }
-    let boxed: Vec<_> = placed.iter().map(|(at, shape)| (shape.compute_aabb(at), at, shape)).collect();
+    let solids: Vec<Solid> = shapes.iter().map(|s| Solid::new(s, meshes)).collect();
     let mut most = INSIDE;
     let mut last = 0;
-    for point in surface(mesh, boxed.len() > 1) {
-        let p = Vector::from_array(point.as_vec3().to_array());
+    for p in surface(mesh, solids.len() > 1) {
         let mut nearest = f64::MAX;
         // The shape that held the last point likely holds this one.
-        for k in std::iter::once(last).chain(0..boxed.len()) {
-            let (around, at, shape) = &boxed[k];
-            if f64::from(around.distance_to_local_point(p, true)) >= nearest {
+        for k in std::iter::once(last).chain(0..solids.len()) {
+            let (lo, hi) = solids[k].around;
+            if p.distance(p.clamp(lo, hi)) >= nearest {
                 continue;
             }
-            let distance = f64::from(shape.distance_to_point(at, p, true));
+            let distance = solids[k].distance(p);
             if distance < nearest {
                 (nearest, last) = (distance, k);
                 // This point cannot raise the most any more.

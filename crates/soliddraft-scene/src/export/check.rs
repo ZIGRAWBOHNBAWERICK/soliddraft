@@ -234,7 +234,7 @@ fn overlaps(doc: &mut AssemblyDocument, a: &Articulation, out: &mut Vec<Finding>
 }
 
 /// Where a shape sits in its link, as the overlap test takes it, and the shape.
-pub(super) fn placed(shape: &Shape, part: DMat4, hulls: &[ExportMesh]) -> Option<(Pose, SharedShape)> {
+fn placed(shape: &Shape, part: DMat4, hulls: &[ExportMesh]) -> Option<(Pose, SharedShape)> {
     let pose = |m: DMat4| {
         let (_, q, t) = m.to_scale_rotation_translation();
         let q = q.as_quat();

@@ -743,5 +743,9 @@ fn the_report_says_how_far_a_part_reaches_outside_its_shapes() {
     b.block("block", 40.0, &[]);
     let a = b.articulate();
     let reach: Vec<&String> = a.notes.iter().filter(|n| n.contains("outside")).collect();
-    assert!(reach.len() == 1 && reach[0].contains("frame") && reach[0].contains(" mm"), "{}", said(&a));
+    assert!(reach.len() == 1 && reach[0].contains("frame"), "{}", said(&a));
+    // A brute search over the frame's faces finds 0.37 mm.
+    let thin = &a.links[1].parts[0];
+    assert!((0.3..0.45).contains(&thin.collision.outside_mm), "{}", said(&a));
+    assert_eq!(a.links[2].parts[0].collision.outside_mm, 0.0, "{}", said(&a));
 }

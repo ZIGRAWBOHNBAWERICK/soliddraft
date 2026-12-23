@@ -76,12 +76,15 @@ pub fn apply(state: &mut AppState, action: ConfigureAction) {
         (true, Some(p)) => vec![p.clone()],
         (true, None) => Vec::new(),
     };
+    let mut told = false;
     let result: Result<String, String> = match action {
         ConfigureAction::Toggle => unreachable!("handled above"),
         ConfigureAction::Add => s.doc.add_configuration(&name).map(|_| format!("Added configuration {name}")),
-        ConfigureAction::Activate(id) => s.doc.activate_configuration(id).map(|()| {
+        ConfigureAction::Activate(id) => s.doc.activate_configuration(id).map(|done| {
             let now = s.doc.assembly().active_configuration().map(|c| c.name.clone()).unwrap_or_default();
-            format!("Activated {now}")
+            let messages = done.messages();
+            told = !messages.is_empty();
+            [format!("Activated {now}")].into_iter().chain(messages).collect::<Vec<_>>().join("; ")
         }),
         ConfigureAction::Delete(id) => s.doc.delete_configuration(id).map(|()| "Deleted the configuration".into()),
         ConfigureAction::Explode(on) => {
@@ -112,7 +115,7 @@ pub fn apply(state: &mut AppState, action: ConfigureAction) {
                 state.assembly.configure.name.clear();
             }
             if !said.is_empty() {
-                state.note(said, NoteKind::Ok);
+                state.note(said, if told { NoteKind::Info } else { NoteKind::Ok });
             }
         }
         Err(e) => {
@@ -176,7 +179,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     });
     ui.label(
         egui::RichText::new(
-            "Each keeps its own suppression, placements, values and exploded view. Edits change the active one.",
+            "Each keeps its own suppression, part configurations, placements, mate values, values and exploded \
+             view. Edits change the active one.",
         )
         .size(11.0)
         .color(theme::muted()),

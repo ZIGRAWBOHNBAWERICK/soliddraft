@@ -375,6 +375,58 @@ pub struct PartEndpoint {
     pub configuration: Option<ConfigurationId>,
 }
 
+/// What a configuration keeps of a mate's dimensions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MateValue {
+    /// A Distance, Profile Center, Width, Slot or Path mate's distance.
+    Distance {
+        /// The distance.
+        distance: Expression,
+    },
+    /// A Limit Distance mate's ends.
+    LimitDistance {
+        /// The least distance.
+        min: Expression,
+        /// The greatest distance.
+        max: Expression,
+    },
+    /// An Angle mate's angle.
+    Angle {
+        /// Signed degrees.
+        degrees: f64,
+    },
+    /// A Limit angle mate's ends.
+    LimitAngle {
+        /// The least angle in degrees.
+        min_degrees: f64,
+        /// The greatest angle in degrees.
+        max_degrees: f64,
+    },
+    /// A Hinge's stops.
+    Hinge {
+        /// The stops, when it has any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_limits: Option<[f64; 2]>,
+    },
+    /// A Width, Slot or Path mate set as a percentage of its run.
+    Percent {
+        /// The percentage.
+        percent: f64,
+    },
+}
+
+impl MateValue {
+    /// The expressions it holds, which read values by name.
+    pub(crate) fn expressions_mut(&mut self) -> Vec<&mut Expression> {
+        match self {
+            MateValue::Distance { distance } => vec![distance],
+            MateValue::LimitDistance { min, max } => vec![min, max],
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// Where a Width mate puts the tab between the groove's faces.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
@@ -918,6 +970,53 @@ impl Mate {
         match self {
             Mate::Origin { component, .. } => vec![*component],
             _ => self.ends().iter().filter_map(|e| holder(e.path)).collect(),
+        }
+    }
+
+    /// The distances, limits, angles and percentages a configuration keeps of the mate.
+    pub(crate) fn value(&self) -> Option<MateValue> {
+        match self {
+            Mate::Angle { degrees, .. } => Some(MateValue::Angle { degrees: *degrees }),
+            Mate::LimitAngle { min_degrees, max_degrees, .. } => {
+                Some(MateValue::LimitAngle { min_degrees: *min_degrees, max_degrees: *max_degrees })
+            }
+            Mate::Hinge { angle_limits, .. } => Some(MateValue::Hinge { angle_limits: *angle_limits }),
+            Mate::LimitDistance { min, max, .. } => {
+                Some(MateValue::LimitDistance { min: min.clone(), max: max.clone() })
+            }
+            Mate::Width { constraint: WidthConstraint::Percent { percent, .. }, .. }
+            | Mate::Slot { constraint: SlotConstraint::Percent { percent, .. }, .. }
+            | Mate::Path { constraint: SlotConstraint::Percent { percent, .. }, .. } => {
+                Some(MateValue::Percent { percent: *percent })
+            }
+            _ => self.expression().map(|distance| MateValue::Distance { distance: distance.clone() }),
+        }
+    }
+
+    /// Sets what [`Mate::value`] read. A value of another kind of mate changes nothing.
+    pub(crate) fn set_value(&mut self, value: &MateValue) {
+        match (self, value) {
+            (Mate::Angle { degrees, .. }, MateValue::Angle { degrees: to }) => *degrees = *to,
+            (
+                Mate::LimitAngle { min_degrees, max_degrees, .. },
+                MateValue::LimitAngle { min_degrees: low, max_degrees: high },
+            ) => (*min_degrees, *max_degrees) = (*low, *high),
+            (Mate::Hinge { angle_limits, .. }, MateValue::Hinge { angle_limits: to }) => *angle_limits = *to,
+            (Mate::LimitDistance { min, max, .. }, MateValue::LimitDistance { min: low, max: high }) => {
+                (*min, *max) = (low.clone(), high.clone())
+            }
+            (
+                Mate::Width { constraint: WidthConstraint::Percent { percent, .. }, .. }
+                | Mate::Slot { constraint: SlotConstraint::Percent { percent, .. }, .. }
+                | Mate::Path { constraint: SlotConstraint::Percent { percent, .. }, .. },
+                MateValue::Percent { percent: to },
+            ) => *percent = *to,
+            (mate, MateValue::Distance { distance: to }) => {
+                if let Some(distance) = mate.expression_mut() {
+                    *distance = to.clone();
+                }
+            }
+            _ => {}
         }
     }
 

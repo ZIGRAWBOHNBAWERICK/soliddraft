@@ -44,7 +44,8 @@ usage: soliddraft asm new <file.dwasm> [--name <name>]
        soliddraft asm quality <file.dwasm> [<path>... (--set <quality> | --none)] [--every <quality>] [--json]
        soliddraft asm rename <file.dwasm> <component> <name>
        soliddraft asm delete <file.dwasm> <component>...
-       soliddraft asm config <file.dwasm> (list [--json] | add <name> | activate <name> | rename <name> <new> | delete <name>)
+       soliddraft asm config <file.dwasm> (list [--json] | add <name> | activate <name> | rename <name> <new> | delete <name>
+                 | component <id> [<name> | --saved] [--json])
        soliddraft asm explode <file.dwasm> (list [--json] | add <path>... --direction x,y,z --distance <mm>
                  | edit <step> [--direction x,y,z] [--distance <mm>] | delete <step> | auto [--distance <mm>])
        soliddraft asm drawing <file.dwasm> <out.dwdrw> [--template <id>] [--exploded] [--json]
@@ -112,9 +113,13 @@ delete      Deletes components of the root, with patterns that only repeat them.
 
 config      Lists, adds, activates, renames or deletes configurations. Each
             configuration keeps its own suppression, hidden flags, placements,
-            overrides, values and exploded view; the first one added also adds
-            Default, the state the assembly had. Adding keeps the active one.
-            Other commands change the active configuration.
+            part configurations, overrides, mate values, values and exploded
+            view; the first one added also adds Default, the state the assembly
+            had. Adding keeps the active one. Other commands change the active
+            configuration. component shows which configuration of its file a
+            component is placed in, or with a name places it in that one
+            (--saved: the one the file was saved in). Mates that lose their face
+            are named.
 
 explode     Lists, adds, changes or deletes the steps of the active
             configuration's exploded view. Each step moves occurrences along a
@@ -190,6 +195,7 @@ pattern 9 of component 12); `asm tree` prints them.
 pub(crate) struct Args {
     files: Vec<String>,
     pub(crate) json: bool,
+    pub(crate) saved: bool,
     search: Vec<PathBuf>,
     values: Vec<(String, String)>,
 }
@@ -201,11 +207,12 @@ impl Args {
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
-    let mut a = Args { files: Vec::new(), json: false, search: Vec::new(), values: Vec::new() };
+    let mut a = Args { files: Vec::new(), json: false, saved: false, search: Vec::new(), values: Vec::new() };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--json" => a.json = true,
+            "--saved" => a.saved = true,
             "--search" => a.search.push(PathBuf::from(it.next().ok_or("--search needs a folder")?)),
             f @ ("--none" | "--no-part-files" | "--flatten" | "--drawings" | "--exploded" | "--every-copy"
             | "--opposite" | "--replace") => a.values.push((f.to_owned(), String::new())),
@@ -799,7 +806,7 @@ fn info(file: &Path, a: &Args) -> Result<bool, String> {
 }
 
 fn tree(file: &Path, a: &Args) -> Result<bool, String> {
-    let doc = AssemblyDocument::open(file, OpenOptions { search: search_folders(&a.search), ..OpenOptions::default() })
+    let mut doc = AssemblyDocument::open(file, OpenOptions { search: search_folders(&a.search), ..OpenOptions::default() })
         .map_err(|e| format!("{}: {e}", file.display()))?;
     let depth: usize =
         a.value("--depth").map(|d| d.parse().map_err(|_| "--depth takes a number")).transpose()?.unwrap_or(usize::MAX);
@@ -813,14 +820,20 @@ fn tree(file: &Path, a: &Args) -> Result<bool, String> {
             stack.extend(t.children(r).collect::<Vec<_>>().into_iter().rev().map(|c| (c, d + 1)));
         }
     }
+    let definitions: Vec<_> = rows.iter().map(|(r, _)| t.definition(*r)).collect();
+    let shown: Vec<Option<String>> =
+        definitions.into_iter().map(|d| doc.shown_configuration(d).map(|s| s.name.clone())).collect();
+    let t = doc.table();
     if a.json {
         let list: Vec<Value> = rows
             .iter()
-            .map(|(r, d)| {
+            .zip(&shown)
+            .map(|((r, d), configuration)| {
                 let f = t.flags(*r);
                 let p = t.world(*r);
                 json!({
                     "path": t.path(*r).to_string(), "depth": d, "label": doc.label(*r),
+                    "configuration": configuration,
                     "kind": if f.has(Flags::ASSEMBLY) { "assembly" } else { "part" },
                     "hidden": f.has(Flags::HIDDEN), "suppressed": f.has(Flags::SUPPRESSED),
                     "colour": t.colour(*r).map(|a| a.base_color.to_string()),
@@ -832,9 +845,9 @@ fn tree(file: &Path, a: &Args) -> Result<bool, String> {
         println!("{}", json!(list));
     } else {
         println!("{}", doc.assembly().name);
-        for (r, d) in rows {
+        for ((r, d), configuration) in rows.into_iter().zip(shown) {
             let f = t.flags(r);
-            let mut marks = String::new();
+            let mut marks = configuration.map(|name| format!(" <{name}>")).unwrap_or_default();
             if f.has(Flags::HIDDEN_SELF) {
                 marks.push_str(" (hidden)");
             }

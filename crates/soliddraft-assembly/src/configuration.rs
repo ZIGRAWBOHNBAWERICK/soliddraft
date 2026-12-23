@@ -1,7 +1,8 @@
 //! Configurations and exploded views of an assembly.
 //!
 //! A **configuration** is a named state of the assembly: which components are hidden or
-//! suppressed, where each sits, the overrides below them, the values that drive its mates
+//! suppressed, where each sits, which configuration of its part or sub-assembly each shows,
+//! the overrides below them, its mates' distances and angles, the values that drive them
 //! and its exploded view. The truth always holds the active configuration's state, so
 //! everything that reads the truth (loading, mates, interference, saving) sees the active
 //! one and needs to know nothing else. Every other configuration keeps its own state in
@@ -27,9 +28,10 @@ use serde_json::Value;
 use soliddraft_document::ConfigurationId;
 use soliddraft_model::ValueTable;
 
+use crate::mates::{Mate, MateEntry, MateId, MateValue};
 use crate::path::{ComponentId, OccurrencePath, PatternId};
 use crate::placement::Placement;
-use crate::schema::{Assembly, Invalid, Override};
+use crate::schema::{Assembly, Invalid, Override, Source, SourceId};
 
 /// The most root components an assembly with configurations may have: each configuration
 /// keeps every component's state.
@@ -151,6 +153,31 @@ pub struct ConfigState {
     /// The exploded view's steps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub explode: Vec<ExplodeStep>,
+    /// The distances and angles of the root's mates, by mate id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mates: Vec<MateState>,
+}
+
+/// A mate's distance, limits or angle in a configuration.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MateState {
+    /// The mate.
+    pub id: MateId,
+    /// What it is set to.
+    pub value: MateValue,
+}
+
+/// The configuration of its part or sub-assembly a component shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shows {
+    /// The source that placed it so, taken again so that switching back gives the same
+    /// assembly.
+    pub source: SourceId,
+    /// The configuration; absent for the one the file was saved in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<ConfigurationId>,
 }
 
 /// A root component's state in a configuration.
@@ -168,6 +195,10 @@ pub struct ComponentState {
     /// Suppressed in this configuration.
     #[serde(default, skip_serializing_if = "is_false")]
     pub suppressed: bool,
+    /// What it shows; absent in a file of a version that did not keep it, which leaves
+    /// what the component shows as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shows: Option<Shows>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -260,30 +291,54 @@ impl ConfigState {
                     placement: c.placement,
                     hidden: c.hidden,
                     suppressed: c.suppressed,
+                    shows: assembly
+                        .source(c.source)
+                        .map(|s| Shows { source: s.id, configuration: s.document.configuration.clone() }),
                 })
                 .collect(),
             overrides: assembly.overrides.clone(),
             values: assembly.values.clone(),
             explode: assembly.explode.clone(),
+            mates: assembly
+                .known_mates()
+                .filter_map(|m| Some(MateState { id: m.id(), value: m.value()? }))
+                .collect(),
         }
     }
 
-    /// Puts this state into the truth. Components it does not know keep theirs; values are
-    /// matched by id, keep reading the ids they read when saved, and are checked together;
-    /// others keep theirs; overrides and explode steps that name an occurrence the assembly
-    /// no longer has are dropped.
+    /// Puts this state into the truth. Components and mates it does not know keep theirs;
+    /// values are matched by id, keep reading the ids they read when saved, and are checked
+    /// together; others keep theirs; overrides and explode steps that name an occurrence
+    /// the assembly no longer has are dropped.
     fn apply(&self, assembly: &mut Assembly) -> Result<(), Invalid> {
         for s in &self.components {
-            if let Some(c) = assembly.component_mut(s.id) {
-                c.placement = s.placement;
-                c.hidden = s.hidden;
-                c.suppressed = s.suppressed;
+            let Some(c) = assembly.component_mut(s.id) else { continue };
+            c.placement = s.placement;
+            c.hidden = s.hidden;
+            c.suppressed = s.suppressed;
+            if let Some(shows) = &s.shows {
+                assembly.show(s.id, shows);
             }
         }
+        assembly.prune_sources();
         let overrides: Vec<Override> =
             self.overrides.iter().filter(|o| names_occurrence(assembly, &o.path)).cloned().collect();
         assembly.overrides = overrides;
         assembly.values = assembly.values.restored(&self.values).map_err(|e| Invalid(format!("values: {e}")))?;
+        for s in &self.mates {
+            let found = assembly.mates.iter_mut().find_map(|m| match m {
+                MateEntry::Known(m) if m.id() == s.id => Some(m),
+                _ => None,
+            });
+            if let Some(mate) = found {
+                let mut value = s.value.clone();
+                for expression in value.expressions_mut() {
+                    *expression =
+                        assembly.values.reworded(&self.values, expression).map_err(|e| Invalid(format!("mates: {e}")))?;
+                }
+                mate.set_value(&value);
+            }
+        }
         let explode: Vec<ExplodeStep> = self
             .explode
             .iter()
@@ -314,6 +369,38 @@ impl ConfigState {
 }
 
 impl Assembly {
+    /// Places component `id`'s file in the configuration `shows` names.
+    fn show(&mut self, id: ComponentId, shows: &Shows) {
+        let Some(mut document) = self.component(id).and_then(|c| self.source(c.source)).map(|s| s.document.clone())
+        else {
+            return;
+        };
+        if document.configuration == shows.configuration {
+            return;
+        }
+        document.configuration = shows.configuration.clone();
+        let same = |s: &&Source| s.document.id == document.id && s.document.configuration == document.configuration;
+        let source = match self.sources.iter().find(same) {
+            Some(s) => s.id,
+            None => {
+                let free = shows.source.0 < self.next_id && self.source(shows.source).is_none();
+                let source = if free { shows.source } else { SourceId(self.take_id()) };
+                self.sources.push(Source { id: source, document });
+                self.sources.sort_by_key(|s| s.id);
+                source
+            }
+        };
+        if let Some(c) = self.component_mut(id) {
+            c.source = source;
+        }
+    }
+
+    /// Drops the sources no component places.
+    fn prune_sources(&mut self) {
+        let placed: HashSet<SourceId> = self.components.iter().map(|c| c.source).collect();
+        self.sources.retain(|s| placed.contains(&s.id));
+    }
+
     /// The active configuration, when the assembly has configurations.
     pub fn active_configuration(&self) -> Option<&Configuration> {
         self.configurations.iter().find(|c| c.is_active())

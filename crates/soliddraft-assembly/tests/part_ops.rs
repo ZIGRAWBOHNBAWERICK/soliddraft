@@ -646,7 +646,7 @@ fn a_followed_part_is_read_again_when_its_configuration_or_file_changes() {
     let rule = doc.follow_rule(p, "LPattern1", &[s], None).unwrap();
     let up = doc.put_pattern(None, vec![s], rule, Vec::new()).unwrap();
     assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (10.0, 30.0)]);
-    assert_eq!(doc.set_configuration(p, Some("Wide")).unwrap(), Vec::<String>::new());
+    assert_eq!(doc.set_configuration(p, Some("Wide")).unwrap(), Default::default());
     assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (10.0, 40.0)]);
     assert!(doc.undo(), "one step");
     assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (10.0, 30.0)]);

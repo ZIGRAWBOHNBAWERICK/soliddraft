@@ -146,14 +146,14 @@ impl AssemblyDocument {
         Ok(())
     }
 
-    fn read_candidate(&self, truth: Assembly) -> Result<AssemblyDocument, EditError> {
+    pub(crate) fn read_candidate(&self, truth: Assembly) -> Result<AssemblyDocument, EditError> {
         self.candidate(self.path().map(Path::to_path_buf), self.id(), truth, Vec::new()).map_err(|e| match e {
             crate::load::LoadError::Flatten(crate::occurrence::FlattenError::Cycle(at)) => EditError::Cycle(at),
             e => invalid(e.to_string()),
         })
     }
 
-    fn solve_into(&mut self, candidate: &mut AssemblyDocument) -> Result<(), EditError> {
+    pub(crate) fn solve_into(&mut self, candidate: &mut AssemblyDocument) -> Result<(), EditError> {
         if candidate.assembly.known_mates().any(|m| !candidate.assembly.unresolved_mates.contains(&m.id())) {
             self.solve_candidate(candidate).map_err(|refusal| invalid(refusal.to_string()))?;
         }
@@ -161,7 +161,7 @@ impl AssemblyDocument {
     }
 
     /// Makes a read and solved candidate the document, as one undo step.
-    fn commit(&mut self, label: &str, mut candidate: AssemblyDocument) {
+    pub(crate) fn commit(&mut self, label: &str, mut candidate: AssemblyDocument) {
         self.cancel_drag();
         // Rows that stay keep their item numbers.
         let numbered = self.item_numbering();

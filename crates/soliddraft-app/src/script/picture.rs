@@ -133,7 +133,7 @@ fn draw(meshes: &[&DisplayMesh]) -> Option<Vec<u8>> {
         Canvas { width, height, colour: vec![PAPER; width * height], depth: vec![f32::NEG_INFINITY; width * height] };
     let light = (view.toward + view.up * 0.6 - view.right * 0.35).normalize();
     for (i, mesh) in meshes.iter().enumerate() {
-        for corner in mesh.indices.chunks_exact(3) {
+        for corner in mesh.indices.as_chunks::<3>().0 {
             let at = |k: usize| mesh.positions.get(corner[k] as usize).copied();
             let (Some(a), Some(b), Some(c)) = (at(0), at(1), at(2)) else { continue };
             let normal = mesh.normals.get(corner[0] as usize).copied().unwrap_or(Vec3::Z);
@@ -143,8 +143,8 @@ fn draw(meshes: &[&DisplayMesh]) -> Option<Vec<u8>> {
     }
     let lift = 1.5 / view.scale;
     for edge in meshes.iter().flat_map(|m| &m.edges) {
-        for ends in edge.segments.chunks_exact(2) {
-            canvas.line(view.place(ends[0], &canvas), view.place(ends[1], &canvas), lift);
+        for [start, end] in edge.segments.as_chunks::<2>().0 {
+            canvas.line(view.place(*start, &canvas), view.place(*end, &canvas), lift);
         }
     }
     canvas.png()

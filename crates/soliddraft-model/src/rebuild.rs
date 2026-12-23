@@ -23,15 +23,18 @@ use std::sync::Arc;
 use soliddraft_kernel_api::{BodyId, Kernel};
 
 use crate::evaluate::Built;
-use crate::feature::{Feature, FeatureId, FeatureKind};
+use crate::feature::{Feature, FeatureId, FeatureKind, ImportStepFeature};
 
-/// A saved import's evidence runs to megabytes and is the same for every body of its
-/// file, so a key holds its digest. `None` for a feature without any.
-fn digest_evidence(kind: &FeatureKind) -> Option<FeatureKind> {
+/// An import as a key holds it. Its file and a saved import's evidence run to megabytes
+/// and are the same for every body of the file, so the file's sha256 stands for it, and a
+/// digest for the evidence. `None` for any other feature.
+fn short_import(kind: &FeatureKind) -> Option<FeatureKind> {
     let FeatureKind::ImportStep(import) = kind else { return None };
-    let evidence = serde_json::to_vec(import.record.as_ref()?.tolerant.as_ref()?).expect("JSON serialises");
-    let mut import = import.clone();
-    import.record.as_mut()?.tolerant = Some(serde_json::Value::from(crate::sha256_hex(&evidence)).into());
+    let mut import = ImportStepFeature { source: Vec::new(), ..import.clone() };
+    if let Some(evidence) = import.record.as_mut().and_then(|record| record.tolerant.as_mut()) {
+        let text = serde_json::to_vec(evidence).expect("JSON serialises");
+        *evidence = serde_json::Value::from(crate::sha256_hex(&text)).into();
+    }
     Some(FeatureKind::ImportStep(import))
 }
 
@@ -102,8 +105,8 @@ impl BuildCache {
     /// The key of `feature` built on `input` with the versions of the other builds it
     /// reads. These inputs can change without changing the part body.
     pub(crate) fn key(&mut self, feature: &Feature, input: Option<BodyId>, profiles: Vec<u64>) -> StepKey {
-        let digested = digest_evidence(&feature.kind);
-        let definition = match crate::exact::bytes(&(feature.body, digested.as_ref().unwrap_or(&feature.kind))) {
+        let short = short_import(&feature.kind);
+        let definition = match crate::exact::bytes(&(feature.body, short.as_ref().unwrap_or(&feature.kind))) {
             Some(bytes) => Definition::Exact(bytes),
             None => {
                 self.next_version += 1;

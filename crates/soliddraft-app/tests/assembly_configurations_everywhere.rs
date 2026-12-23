@@ -86,7 +86,7 @@ impl Session {
         self.block([20.0, 20.0, 10.0], 2500.0);
         let pocket = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 4, "height": 4 });
         self.call("sketch", json!({ "plane": "top", "shapes": [pocket] }));
-        self.call("cut", json!({ "sketch": "Sketch2", "through_all": false, "depth": 2, "flip": false }));
+        self.call("cut", json!({ "sketch": "Sketch2", "through_all": false, "depth": 2, "flip": true }));
         self.property("Default", "BLK-10");
         self.call("add_configuration", json!({ "name": "Tall" }));
         let model = self.state.doc.model();

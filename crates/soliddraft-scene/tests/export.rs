@@ -351,6 +351,53 @@ fn export_keeps_mates_in_each_subassembly_occurrence() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A rigid sub-assembly held by mates on two of its parts is one body in the file: one joint
+/// from the base carries all three mates, and the two parts are fixed to each other.
+#[test]
+fn export_joins_a_rigid_sub_assembly_to_the_rest_by_one_joint() {
+    let dir = folder("rigid-body");
+    let block = dir.join("block.dwprt");
+    part(&block, false);
+    let pack = dir.join("pack.dwasm");
+    let mut child = AssemblyDocument::new_with("Pack", options());
+    child.save(Some(&pack)).unwrap();
+    let base = child.insert(reference(&pack, &block), Placement::IDENTITY).unwrap();
+    let pin = child.insert(reference(&pack, &block), Placement::translation(DVec3::new(30.0, 0.0, 0.0))).unwrap();
+    child.finish_loading();
+    child.mate_origin("O", base, true, false).unwrap();
+    child.mate_lock("L", base, pin, false).unwrap();
+    child.save(None).unwrap();
+    let file = dir.join("root.dwasm");
+    let mut doc = AssemblyDocument::new_with("Root", options());
+    doc.save(Some(&file)).unwrap();
+    let bed = doc.insert(reference(&file, &block), Placement::IDENTITY).unwrap();
+    let sub = doc.insert(reference(&file, &pack), Placement::translation(DVec3::new(100.0, 40.0, 20.0))).unwrap();
+    doc.finish_loading();
+    doc.mate_origin("Bed", bed, true, false).unwrap();
+    let inside = |c: ComponentId, plane: &str| EndpointSelector {
+        path: component(sub).child(Step::component(c)),
+        face: FaceSelector::Plane(plane.into()),
+    };
+    for (name, plane, to, distance) in [
+        ("Height", "Top plane", base, "20 mm"),
+        ("Across", "Right plane", pin, "130 mm"),
+        ("Along", "Front plane", pin, "-40 mm"),
+    ] {
+        doc.mate_distance(name, &datum(bed, plane), &inside(to, plane), distance, Alignment::Aligned, false).unwrap();
+    }
+    let a = export::articulate(&mut doc).unwrap();
+    let link = |path: String| a.links.iter().position(|l| l.path.as_deref() == Some(&path)).unwrap();
+    let [bed, base, pin] = [format!("{bed}"), format!("{sub}/{base}"), format!("{sub}/{pin}")].map(link);
+    let between = |x: usize, y: usize| {
+        a.joints.iter().find(|j| [(x, y), (y, x)].contains(&(j.parent, j.child))).map(|j| (j.kind, j.mates.clone()))
+    };
+    assert_eq!(between(base, pin), Some((JointKind::Fixed, Vec::new())), "{:?}", a.joints);
+    let held = [between(bed, base), between(bed, pin)];
+    let mates = ["Height", "Across", "Along"].map(String::from).to_vec();
+    assert_eq!(held.iter().flatten().collect::<Vec<_>>(), [&(JointKind::Fixed, mates)], "{:?}", a.joints);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn exported_hinge_stops_start_at_the_accepted_turn_in_either_order() {
     check_hinge_stops(false);

@@ -14,8 +14,8 @@ use glam::{DQuat, DVec3};
 use soliddraft_assembly::subassembly::{FAULT_EXIT, Fault};
 use soliddraft_assembly::{
     Alignment, AssemblyDocument, AssemblyPackage, ComponentId, EndpointSelector, FaceSelector, FormCode, FormRequest,
-    GeneratorChoice, KernelSource, Mate, MateEdit, OccurrencePath, OpenOptions, Placement, RefusalCode, SolverState,
-    Step,
+    GeneratorChoice, KernelSource, Mate, MateEdit, OccurrencePath, OpenOptions, PatternId, PatternRule, Placement,
+    RefusalCode, SolverState, Step,
 };
 use soliddraft_document::{CacheOnlyStore, DocKind, DocRef, identify_file};
 use soliddraft_kernel_api::Kernel;
@@ -1020,4 +1020,165 @@ fn a_mate_on_a_leaning_part_moves_a_rigid_sub_assembly_whole_and_a_flexible_one_
     let home = world(&back, &pin_one);
     assert!(home.translation.distance(DVec3::new(50.0, 0.0, 40.0)) < 1e-9 && back.assembly().overrides.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pack of two pins, `foot` on the pack's origin and `arm` 40 mm above it, placed once in a
+/// root that holds a `ground` pin on its origin.
+struct Packed {
+    dir: PathBuf,
+    root: PathBuf,
+    doc: AssemblyDocument,
+    sub: ComponentId,
+    foot: ComponentId,
+    arm: ComponentId,
+    /// The pattern of two arms 30 mm apart, when the pack has one.
+    arms: Option<PatternId>,
+}
+
+impl Drop for Packed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn row_of(count: u32, spacing: f64) -> PatternRule {
+    PatternRule::Linear { direction: X, spacing, count, second: None }
+}
+
+fn packed(name: &str, at: Placement, patterned: bool) -> Packed {
+    let dir = std::env::temp_dir().join(format!("soliddraft-subassembly-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (pin, root, pack) = (dir.join("pin.dwprt"), dir.join("root.dwasm"), dir.join("pack.dwasm"));
+    new_block(&pin, 20.0, 10.0, 6.0);
+    let mut child = AssemblyDocument::new_with("Pack", options());
+    child.save(Some(&pack)).unwrap();
+    let foot = child.insert(reference(&pack, &pin), Placement::IDENTITY).unwrap();
+    let arm = child.insert(reference(&pack, &pin), Placement::translation(DVec3::Z * 40.0)).unwrap();
+    child.finish_loading();
+    child.mate_origin("Foot", foot, true, false).unwrap();
+    let arms = patterned.then(|| child.add_pattern(vec![arm], row_of(2, 30.0)).unwrap());
+    child.save(None).unwrap();
+
+    let mut doc = AssemblyDocument::new_with("Root", options());
+    doc.save(Some(&root)).unwrap();
+    let ground = doc.insert(reference(&root, &pin), Placement::IDENTITY).unwrap();
+    let sub = doc.insert(reference(&root, &pack), at).unwrap();
+    doc.finish_loading();
+    doc.mate_origin("Ground", ground, true, false).unwrap();
+    Packed { dir, root, doc, sub, foot, arm, arms }
+}
+
+fn world(doc: &AssemblyDocument, p: &OccurrencePath) -> Placement {
+    doc.table().world(doc.table().find(p).unwrap_or_else(|| panic!("no occurrence at {p}")))
+}
+
+/// Drag targets are in the frame the part's parent had when the drag began, however far the
+/// drag has moved that frame since: a part on its flexible sub-assembly's origin lands on
+/// every target in turn, with the sub-assembly's quarter turn. A guarded drag that has to
+/// split its path gets to its target too.
+#[test]
+fn dragging_a_held_part_of_a_flexible_sub_assembly_lands_on_every_target() {
+    let at = Placement::new(DQuat::from_rotation_z(std::f64::consts::FRAC_PI_2), DVec3::new(50.0, 0.0, 0.0));
+    let mut fx = packed("drag-frame", at, false);
+    fx.doc.set_flexible(&path(&[fx.sub.0]), true).unwrap();
+    let (foot, arm) = (path(&[fx.sub.0, fx.foot.0]), path(&[fx.sub.0, fx.arm.0]));
+    let depth = fx.doc.undo_depth();
+    fx.doc.begin_drag(foot.clone()).unwrap();
+    for x in [10.0, 20.0, 30.0, 40.0] {
+        fx.doc.preview_drag(Placement::translation(DVec3::X * x)).unwrap();
+        close(world(&fx.doc, &foot).translation, [50.0, x, 0.0]);
+    }
+    fx.doc.commit_drag().unwrap();
+    close(world(&fx.doc, &foot).translation, [50.0, 40.0, 0.0]);
+    assert_eq!(fx.doc.undo_depth(), depth + 1);
+    assert!(fx.doc.assembly().override_at(&foot).is_none(), "the sub-assembly moved, not the part in it");
+
+    fx.doc.begin_guarded_drag(foot.clone(), None).unwrap();
+    for x in [-30.0, -80.0] {
+        fx.doc.preview_drag(Placement::translation(DVec3::X * x)).unwrap();
+        while fx.doc.drag_pending() {
+            fx.doc.poll_drag();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let report = fx.doc.drag_report().unwrap();
+        assert!(!report.stopped && report.error.is_none(), "{report:?}");
+        close(world(&fx.doc, &foot).translation, [50.0, 40.0 + x, 0.0]);
+    }
+    fx.doc.cancel_drag();
+    assert!(world(&fx.doc, &arm).translation.is_finite());
+}
+
+/// A copy a pattern makes of a rigid sub-assembly moves whole, from where the pattern puts it,
+/// by Move and by drag. A copy inside a flexible sub-assembly goes back to its pattern's place
+/// when the sub-assembly is made rigid.
+#[test]
+fn a_pattern_copy_moves_from_where_its_pattern_puts_it() {
+    let mut fx = packed("pattern-copy", Placement::translation(DVec3::X * 50.0), true);
+    let copies = fx.doc.add_pattern(vec![fx.sub], row_of(2, 100.0)).unwrap();
+    let copy = OccurrencePath::root().child(Step::member(fx.sub, copies, 1));
+    let (foot, arm) = (copy.child(Step::component(fx.foot)), copy.child(Step::component(fx.arm)));
+    close(world(&fx.doc, &arm).translation, [150.0, 0.0, 40.0]);
+    fx.doc.move_to(&[(arm.clone(), Placement::translation(DVec3::Z * 90.0))]).unwrap();
+    close(world(&fx.doc, &arm).translation, [150.0, 0.0, 90.0]);
+    close(world(&fx.doc, &foot).translation, [150.0, 0.0, 50.0]);
+    assert!(fx.doc.undo());
+    close(world(&fx.doc, &foot).translation, [150.0, 0.0, 0.0]);
+
+    fx.doc.begin_drag(arm.clone()).unwrap();
+    for z in [60.0, 70.0] {
+        fx.doc.preview_drag(Placement::translation(DVec3::Z * z)).unwrap();
+        close(world(&fx.doc, &arm).translation, [150.0, 0.0, z]);
+        close(world(&fx.doc, &foot).translation, [150.0, 0.0, z - 40.0]);
+    }
+    fx.doc.commit_drag().unwrap();
+    close(world(&fx.doc, &foot).translation, [150.0, 0.0, 30.0]);
+    close(world(&fx.doc, &path(&[fx.sub.0, fx.foot.0])).translation, [50.0, 0.0, 0.0]);
+
+    let sub = path(&[fx.sub.0]);
+    let second = sub.child(Step::member(fx.arm, fx.arms.unwrap(), 1));
+    fx.doc.set_flexible(&sub, true).unwrap();
+    fx.doc.move_to(&[(second.clone(), Placement::translation(DVec3::new(5.0, 5.0, 90.0)))]).unwrap();
+    close(world(&fx.doc, &second).translation, [55.0, 5.0, 90.0]);
+    fx.doc.set_flexible(&sub, false).unwrap();
+    close(world(&fx.doc, &second).translation, [80.0, 0.0, 40.0]);
+}
+
+/// The file at `from` as a build without rigid sub-assemblies wrote it: no mode anywhere.
+fn without_modes(from: &Path) {
+    let package = AssemblyPackage::open(from).unwrap();
+    let mut truth = serde_json::to_value(&**package.assembly()).unwrap();
+    truth["format"] = "soliddraft-assembly/1".into();
+    for c in truth["components"].as_array_mut().unwrap() {
+        for key in ["rigid", "flexible"] {
+            c.as_object_mut().unwrap().remove(key);
+        }
+    }
+    let truth: soliddraft_assembly::Assembly = serde_json::from_value(truth).unwrap();
+    truth.save(from, package.id(), None, &[]).unwrap();
+}
+
+/// A file saved before sub-assemblies had modes opens as it was: F, which no mate holds, has
+/// its 6 freedoms and stays when the root's `gap` lifts B and C by the formed file's own
+/// mates. A sub-assembly placed in it afterwards is rigid, and both come back.
+#[test]
+fn a_file_saved_before_modes_keeps_its_sub_assemblies_flexible() {
+    let mut fx = flat("before-modes");
+    let s = fx.doc.form_subassembly(&fx.request()).unwrap().migration.component;
+    assert!(!fx.doc.is_flexible(&path(&[s.0])), "a new sub-assembly is rigid");
+    fx.doc.save(None).unwrap();
+    without_modes(&fx.root);
+
+    let mut doc = AssemblyDocument::open(&fx.root, options()).unwrap();
+    doc.finish_loading();
+    assert_eq!(doc.solver().remaining_dof, 6);
+    assert!(!doc.is_dirty());
+    doc.set_value("gap", "20 mm").unwrap();
+    let nested = |c: ComponentId| path(&[s.0, c.0]);
+    for (c, z) in [(fx.b, 30.0), (fx.c, 39.0), (fx.f, 7.0)] {
+        assert!((world(&doc, &nested(c)).translation.z - z).abs() < 1e-9, "{c}: {:?}", world(&doc, &nested(c)));
+    }
+    let second = doc.insert(reference(&fx.root, &fx.pack), Placement::translation(DVec3::X * 300.0)).unwrap();
+    doc.save(None).unwrap();
+    let back = AssemblyDocument::open(&fx.root, options()).unwrap();
+    assert_eq!([s, second].map(|c| back.is_flexible(&path(&[c.0]))), [true, false]);
 }

@@ -1246,3 +1246,118 @@ fn universal_joint_refuses_a_drag_that_squares_the_shafts() {
     bounded(&mut r.doc, "U");
     std::fs::remove_dir_all(r.dir).unwrap();
 }
+
+fn datum_at(path: &soliddraft_assembly::OccurrencePath, plane: &str) -> EndpointSelector {
+    EndpointSelector { path: path.clone(), face: FaceSelector::Plane(plane.into()) }
+}
+fn world(doc: &AssemblyDocument, path: &soliddraft_assembly::OccurrencePath) -> Placement {
+    doc.table().world(doc.table().find(path).unwrap())
+}
+
+/// Forming a sub-assembly around one end of a joint that couples two parts leaves the joint
+/// working: the formed sub-assembly is rigid and turns as the part in it did, by the closed
+/// form of the Universal Joint and by the ratio of a Gear.
+#[test]
+fn a_mechanical_mate_reads_a_part_inside_a_rigid_sub_assembly() {
+    let mut r = rig("mechanical-inside", Profile::Circle);
+    let reference = r.doc.assembly().sources[0].document.clone();
+    let bend = 40f64.to_radians();
+    let tilt = DQuat::from_rotation_x(bend);
+    let bearing = r.doc.insert(reference.clone(), Placement::new(tilt, DVec3::ZERO)).unwrap();
+    let output = r.doc.insert(reference, Placement::new(tilt, DVec3::ZERO)).unwrap();
+    r.doc.finish_loading();
+    r.doc.mate_lock("L", r.a, bearing, false).unwrap();
+    hinge(&mut r.doc, "H1", r.a, r.b);
+    hinge(&mut r.doc, "H2", bearing, output);
+    move_under_mates(&mut r.doc, r.b, Placement::IDENTITY);
+    r.doc.mate_universal_joint("U", &cylinder(r.b), &cylinder(output), false).unwrap();
+    r.doc.save(None).unwrap();
+    let request = soliddraft_assembly::FormRequest {
+        paths: vec![occurrence(output)],
+        path: r.dir.join("output.dwasm"),
+        origin: occurrence(output),
+    };
+    let formed = r.doc.form_subassembly(&request).unwrap().migration.component;
+    let inside = occurrence(formed).child(soliddraft_assembly::Step::component(output));
+    let axis = tilt * DVec3::Z;
+    let start = world(&r.doc, &inside).rotation;
+    for degrees in [30.0f64, 70.0] {
+        let input = degrees.to_radians();
+        move_under_mates(&mut r.doc, r.b, Placement::new(DQuat::from_rotation_z(input), DVec3::ZERO));
+        let turned = DQuat::from_axis_angle(axis, input.sin().atan2(input.cos() * bend.cos())) * start;
+        let found = world(&r.doc, &inside).rotation;
+        assert!(found.angle_between(turned) < 1e-7, "{degrees}: {found:?} against {turned:?}");
+    }
+    r.doc.delete_mate("U").unwrap();
+    let start = world(&r.doc, &inside).rotation;
+    r.doc.mate_gear("G", ["H1", "H2"], [2.0, 1.0], false, false).unwrap();
+    let from = 70f64.to_radians();
+    move_under_mates(&mut r.doc, r.b, Placement::new(DQuat::from_rotation_z(from + 0.6), DVec3::ZERO));
+    let turned = DQuat::from_axis_angle(axis, -0.3) * start;
+    let found = world(&r.doc, &inside).rotation;
+    assert!(found.angle_between(turned) < 1e-7, "{found:?} against {turned:?}");
+    std::fs::remove_dir_all(&r.dir).unwrap();
+}
+
+/// Nothing in the root holds a flexible sub-assembly, whose own Origin mate holds `a`. What the
+/// root drives in it turns `b` on `a`, and the sub-assembly stays where it is, bit for bit, by a
+/// value and by a drag. A mate that needs it elsewhere moves it that far and no further.
+#[test]
+fn a_flexible_sub_assembly_stays_put_while_a_part_in_it_can_move() {
+    let mut r = rig("frame-stays", Profile::Circle);
+    hinge(&mut r.doc, "H", r.a, r.b);
+    r.doc.save(None).unwrap();
+    let file = r.dir.join("parent.dwasm");
+    let mut doc = AssemblyDocument::new_with("Parent", options());
+    doc.save(Some(&file)).unwrap();
+    let reference = |to: &Path| {
+        let identity = identify_file(to).unwrap();
+        let mut reference = DocRef::new(identity.id, identity.kind, "", identity.revision);
+        reference.set_path(&file, to);
+        reference
+    };
+    let ground = doc.insert(reference(&r.dir.join("part.dwprt")), Placement::IDENTITY).unwrap();
+    let home = Placement::translation(DVec3::new(100.0, 50.0, 21.0));
+    let sub = doc.insert(reference(&r.file), home).unwrap();
+    doc.finish_loading();
+    doc.mate_origin("Ground", ground, true, false).unwrap();
+    doc.set_flexible(&occurrence(sub), true).unwrap();
+    let [a, b] = [r.a, r.b].map(|c| occurrence(sub).child(soliddraft_assembly::Step::component(c)));
+    let right = datum(ground, "Right plane");
+    let top = datum(ground, "Top plane");
+    let turned = |doc: &AssemblyDocument, at: DVec3, degrees: f64| {
+        let (a, b) = (world(doc, &a), world(doc, &b));
+        assert_eq!(a, Placement::translation(at), "{degrees}: the sub-assembly's frame moved");
+        assert!((b.rotation * DVec3::X).distance(DQuat::from_rotation_z(degrees.to_radians()) * DVec3::X) < 1e-8);
+        assert!(b.translation.distance(at) < 1e-8, "{degrees}: {b:?}");
+    };
+    doc.mate_angle("Drive", &right, &datum_at(&b, "Right plane"), &top, 60.0, false).unwrap();
+    turned(&doc, home.translation, 60.0);
+    for degrees in [90.0, 100.0, 150.0, -120.0] {
+        doc.edit_mates(&[("Drive".into(), MateEdit::Degrees(degrees))]).unwrap();
+        turned(&doc, home.translation, degrees);
+    }
+    doc.mate_distance("Height", &top, &datum_at(&a, "Top plane"), "21 mm", Alignment::Aligned, false).unwrap();
+    doc.edit_mates(&[
+        ("Height".into(), MateEdit::Distance("28 mm".into())),
+        ("Drive".into(), MateEdit::Degrees(-30.0)),
+    ])
+    .unwrap();
+    let raised = world(&doc, &a);
+    assert!(raised.translation.distance(DVec3::new(100.0, 50.0, 28.0)) < 1e-8, "{raised:?}");
+    assert!(raised.rotation.angle_between(DQuat::IDENTITY) < 1e-8, "{raised:?}");
+    doc.delete_mate("Drive").unwrap();
+    doc.delete_mate("Height").unwrap();
+
+    // A root part locked to `b` carries it round; the frame stays again.
+    let link = doc.insert(reference(&r.dir.join("part.dwprt")), Placement::translation(raised.translation)).unwrap();
+    doc.finish_loading();
+    doc.mate_lock("Link", link, b.clone(), false).unwrap();
+    let held = world(&doc, &a);
+    let from = doc.assembly().component(link).unwrap().placement;
+    move_under_mates(&mut doc, link, Placement::new(DQuat::from_rotation_z(0.8) * from.rotation, from.translation));
+    assert_eq!(world(&doc, &a), held);
+    let link = doc.assembly().component(link).unwrap().placement;
+    assert!(link.rotation.angle_between(DQuat::from_rotation_z(0.8) * from.rotation) < 1e-7, "{link:?}");
+    std::fs::remove_dir_all(&r.dir).unwrap();
+}

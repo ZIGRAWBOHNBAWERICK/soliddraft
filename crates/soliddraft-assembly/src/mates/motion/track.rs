@@ -485,6 +485,46 @@ mod tests {
         );
     }
 
+    /// A slider pulled 8 mm along its rail and 3 mm off it goes the 8 mm: the rail takes the rest,
+    /// and a pull straight off the rail moves nothing.
+    #[test]
+    fn a_slider_pulled_off_its_rail_still_slides() {
+        let (crank, rod) = (30.0_f64, 80.0_f64);
+        let posed = |x: f64| {
+            // The crank's side of the line stays: its pin is above the rail.
+            let c = (x * x + crank * crank - rod * rod) / (2.0 * x * crank);
+            let t = c.acos();
+            let p = DVec3::new(crank * t.cos(), crank * t.sin(), 0.0);
+            BTreeMap::from([
+                (body(1), Placement::IDENTITY),
+                (body(2), turned(0.0, 0.0, t)),
+                (body(3), turned(p.x, p.y, (-p.y).atan2(x - p.x))),
+                (body(4), turned(x, 0.0, 0.0)),
+            ])
+        };
+        let mut links =
+            vec![Constraint::Origin { mate: "O".into(), body: body(1), axes: true, at: Placement::IDENTITY }];
+        links.extend(pin("A", 1, 0, 2, 0));
+        links.extend(pin("B", 2, 30, 3, 0));
+        links.extend(pin("E", 3, 80, 4, 0));
+        let front = || LocalPlane { normal: [0, 1, 0], offset: q(0) };
+        links.push(Constraint::Parallel {
+            mate: "Rail".into(),
+            a: body(1),
+            b: body(4),
+            plane_a: front(),
+            plane_b: front(),
+            sign: 1,
+            along: Some(Along::Distance(0.0)),
+        });
+        let start = posed(-60.0);
+        for (dx, dy, tolerance) in [(-8.0, 0.0, 1e-6), (-8.0, 3.0, 1e-3), (5.0, -2.0, 1e-3), (0.0, 3.0, 1e-3)] {
+            let out = dragged(&start, &Mated::free(&links), &body(4), turned(-60.0 + dx, dy, 0.0)).unwrap();
+            let (turn, shift) = apart(&out, &posed(-60.0 + dx));
+            assert!(turn < tolerance && shift < tolerance, "({dx}, {dy}): {turn} {shift}\n{out:?}");
+        }
+    }
+
     /// A loop whose crank cannot go round stops, names its mates and moves nothing; a drag
     /// past the same place stops there.
     #[test]

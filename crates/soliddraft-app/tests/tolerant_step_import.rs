@@ -1,12 +1,20 @@
 //! Default STEP admission keeps sampled imports distinct from certified solids.
 
+use std::sync::Arc;
+
 use egui_kittest::{Harness, kittest::Queryable};
+use serde_json::{Value, json};
 use soliddraft_app::{
     app::{Automation, SolidDraftApp},
+    command_tools::{CommandTools, ProposalBook, Surface},
     document::{Command, Document, ExtrudeParams, ProfileKind, Selection},
-    import::report::{self, Tier},
+    import::{
+        Preview, Review, commit,
+        report::{self, Tier},
+    },
     state::AppAction,
 };
+use soliddraft_assistant::{Caller, ToolHost};
 use soliddraft_kernel_api::{BodyAccuracy, StepOptions};
 
 #[path = "support/import_open.rs"]
@@ -26,6 +34,75 @@ fn box_step() -> String {
     })
     .unwrap();
     doc.kernel().export_step(doc.display_body().unwrap(), &StepOptions::default()).unwrap().text
+}
+
+/// Two bodies of one file share one copy of its evidence, in memory and in the part. A
+/// part saved with a copy in each record still opens, and a reply leaves the evidence out
+/// unless asked.
+fn holds_the_evidence_once(doc: &Document) {
+    let recorded: Vec<_> = doc
+        .features
+        .iter()
+        .map(|f| doc.model().import_record(soliddraft_model::FeatureId(f.id as u32)).unwrap().tolerant.clone().unwrap())
+        .collect();
+    assert!(Arc::ptr_eq(&recorded[0].0, &recorded[1].0));
+    let saved = doc.model().part_json();
+    assert_eq!(saved.matches("\"native\"").count(), 1);
+    assert!(saved.contains("soliddraft-part/12"));
+
+    let mut inline: Value = serde_json::from_str(&saved).unwrap();
+    let table = inline.as_object_mut().unwrap().remove("import_evidence").unwrap();
+    inline["format"] = "soliddraft-part/3".into();
+    for feature in inline["features"].as_array_mut().unwrap() {
+        let record = &mut feature["kind"]["ImportStep"]["record"];
+        let sha256 = record["source"]["sha256"].as_str().unwrap().to_owned();
+        record["tolerant"] = table[&sha256].clone();
+    }
+    let kernel = soliddraft_app::startup::kernel();
+    let before = soliddraft_model::Document::from_part_json(&inline.to_string(), kernel.clone()).unwrap();
+    assert_eq!(before.part_json(), saved);
+
+    let mut doc = Document::new("Replies", kernel);
+    let path = std::env::temp_dir().join(format!("soliddraft-evidence-{}.step", std::process::id()));
+    std::fs::write(&path, include_str!("../../../ci/fixtures/import/healed-and-tolerant.step")).unwrap();
+    let mut book = ProposalBook::default();
+    let mut call = |name: &str, input: Value| {
+        let mut tools = CommandTools { doc: &mut doc, book: &mut book, surface: Surface::Mcp, drawing: None };
+        let output = tools.call(name, input, &Caller::Mcp { client: "evidence".into() });
+        assert!(!output.is_error, "{name}: {}", output.content);
+        serde_json::from_str::<Value>(&output.content).unwrap()
+    };
+    let token = call("preview_import", json!({ "path": path }))["token"].clone();
+    let summary = call("import_step", json!({ "path": path, "preview_token": token }));
+    let record = &summary["features"][0]["record"];
+    assert!(record["tolerant"]["controls"].is_object() && record["tolerant"].get("native").is_none());
+    let name = summary["features"][0]["name"].clone();
+    let asked = call("feature", json!({ "name": name, "import_evidence": true }));
+    assert!(asked["record"]["tolerant"].get("native").is_some());
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A plate whose rounded corners meet its sides only to rounding. Proving exactly that it
+/// does not cross itself takes far more than an edit may spend, so it opens approximate,
+/// draws, and opens again from its saved part.
+#[test]
+fn a_part_whose_exact_proof_runs_long_still_opens_draws_and_reopens() {
+    let plate = include_bytes!("data/rounded-plate.step");
+    let mut doc = Document::new("Plate", soliddraft_app::startup::kernel());
+    let preview = Preview::from_bytes(&doc, "rounded-plate.step", plate.to_vec()).unwrap();
+    commit(&mut doc, &preview, &Review::default()).unwrap();
+    let drawn = |doc: &Document| {
+        let body = doc.display_body().expect("the plate has a body");
+        assert_ne!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Exact);
+        assert_eq!(doc.kernel().topology(body).unwrap().faces.len(), 10);
+        assert!(doc.meshes.values().all(|mesh| mesh.triangle_count() > 0) && !doc.meshes.is_empty());
+    };
+    drawn(&doc);
+    let part = doc.model().to_bytes().unwrap();
+    let path = std::env::temp_dir().join(format!("soliddraft-rounded-plate-{}.dwprt", std::process::id()));
+    std::fs::write(&path, part).unwrap();
+    drawn(&soliddraft_app::file::open(&path, soliddraft_app::startup::kernel(), None).unwrap());
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -138,6 +215,9 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
         };
         assert_eq!(import.source, source.as_bytes());
         assert_eq!(std::fs::read(&path).unwrap(), source.as_bytes());
+        if body_count > 1 {
+            holds_the_evidence_once(&reopened);
+        }
         let bodies = reopened.model().live_bodies();
         assert_eq!(bodies.len(), body_count);
         for (key, body) in bodies {

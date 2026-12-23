@@ -435,7 +435,7 @@ fn a_drawing_made_from_the_window_can_be_cancelled() {
     s.block("block.dwprt", 40.0);
     s.call("make_assembly", json!({}));
     s.call("assembly_save", json!({ "path": s.path("cancel.dwasm") }));
-    let mut harness = Harness::new_state(|ctx, state: &mut AppState| drawing::job::window(ctx, state), s.state);
+    let mut harness = Harness::new_ui_state(|ui, state: &mut AppState| drawing::job::window(ui.ctx(), state), s.state);
     let start = |harness: &mut Harness<'_, AppState>| {
         let mut dock = DockState::new(vec![Tab::Assembly]);
         let make = AssemblyAction::Files(FilesAction::MakeDrawing);

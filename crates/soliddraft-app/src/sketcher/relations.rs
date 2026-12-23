@@ -5,18 +5,17 @@
 
 use super::{GlyphLook, paint_glyph};
 use crate::document::Command;
-use crate::ring_menu::{AMBER, DANGER, DANGER_INK, GROUND, INK, LINE, MUTED};
+use crate::menu;
 use crate::sketch::{
     Align, Constraint, ConstraintId, ConstraintKind, DistanceKind, EntityId, EntityKind, ORIGIN, PointRef, Sketch,
     SolveStatus, fmt_value, solve,
 };
 use crate::state::{AppAction, SketchSel, SketchSession};
 use crate::theme;
-use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, pos2, vec2};
 
 const WIDTH: f32 = 340.0;
 const ROW: f32 = 28.0;
-const HEADER: f32 = 26.0;
 const DELETE_WIDTH: f32 = 56.0;
 /// The list scrolls past this height.
 const MAX_LIST: f32 = 360.0;
@@ -191,17 +190,11 @@ pub fn show(ui: &egui::Ui, s: &mut SketchSession, layer: egui::LayerId) -> Optio
         close(&ctx, s);
         return None;
     }
-    let frame = egui::Frame::new()
-        .fill(GROUND)
-        .stroke(Stroke::new(1.0, LINE))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(4)
-        .shadow(egui::Shadow { offset: [0, 12], blur: 32, spread: 0, color: Color32::from_black_alpha(102) });
     let session: &SketchSession = s;
     let outcome = egui::Popup::new(menu.popup, ctx.clone(), Rect::from_min_size(menu.at, egui::Vec2::ZERO), layer)
         .kind(egui::PopupKind::Menu)
         .open_memory(None)
-        .frame(frame)
+        .frame(menu::frame())
         .gap(4.0)
         .width(WIDTH)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -232,21 +225,8 @@ pub fn show(ui: &egui::Ui, s: &mut SketchSession, layer: egui::LayerId) -> Optio
 fn body(ui: &mut egui::Ui, s: &SketchSession, menu: &RelationsMenu, rows: &[Constraint]) -> Outcome {
     let mut outcome = Outcome::default();
     let width = ui.available_width();
-    let (head, heading) = ui.allocate_exact_size(vec2(width, HEADER), Sense::hover());
-    let subtitle = menu.entities.iter().map(|id| entity_name(&s.sketch, *id)).collect::<Vec<_>>().join(", ");
-    heading
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Relations on {subtitle}")));
-    let painter = ui.painter();
-    let name = painter.layout_no_wrap("RELATIONS".into(), theme::font_semibold(10.5), MUTED);
-    let subtitle_x = head.left() + 8.0 + name.size().x + 6.0;
-    painter.galley(pos2(head.left() + 8.0, head.top() + 6.0), name, MUTED);
-    painter.with_clip_rect(Rect::from_min_max(pos2(subtitle_x, head.top()), head.right_bottom())).text(
-        pos2(subtitle_x, head.top() + 11.5),
-        Align2::LEFT_CENTER,
-        &subtitle,
-        theme::font(10.5),
-        MUTED,
-    );
+    let geometry = menu.entities.iter().map(|id| entity_name(&s.sketch, *id)).collect::<Vec<_>>().join(", ");
+    menu::title(ui, &format!("Relations on {geometry}"));
     let conflicting = match &s.sketch.status {
         SolveStatus::OverDefined { conflicting } => conflicting.clone(),
         _ => Vec::new(),
@@ -275,14 +255,14 @@ fn body(ui: &mut egui::Ui, s: &SketchSession, menu: &RelationsMenu, rows: &[Cons
             let broken = conflicting.contains(&c.id) || c.is_dangling(&s.sketch);
             let painter = ui.painter();
             if over {
-                painter.rect_filled(rect, CornerRadius::same(3), Color32::from_white_alpha(14));
+                painter.rect_filled(rect, CornerRadius::same(theme::edit_suite::MENU_ROW_RADIUS), theme::hover());
             }
             if c.id == menu.glyph {
                 // The relation whose glyph was clicked.
                 painter.rect_filled(
                     Rect::from_min_size(rect.left_top() + vec2(0.0, 5.0), vec2(2.0, ROW - 10.0)),
                     CornerRadius::same(1),
-                    AMBER,
+                    theme::accent(),
                 );
             }
             let look = if selected {
@@ -300,8 +280,8 @@ fn body(ui: &mut egui::Ui, s: &SketchSession, menu: &RelationsMenu, rows: &[Cons
                 Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(15.0, 15.0)),
                 look,
             );
-            let ink = if broken { DANGER_INK } else { INK };
-            let name = painter.layout_no_wrap(title(&s.sketch, c), theme::font(12.0), ink);
+            let ink = if broken { theme::error() } else { theme::ink() };
+            let name = painter.layout_no_wrap(title(&s.sketch, c), theme::font(theme::edit_suite::BODY_SIZE), ink);
             let text_left = rect.left() + 32.0;
             let text_right = delete_rect.left() - 6.0;
             let name_width = name.size().x;
@@ -317,12 +297,15 @@ fn body(ui: &mut egui::Ui, s: &SketchSession, menu: &RelationsMenu, rows: &[Cons
                         Align2::LEFT_CENTER,
                         owners(&s.sketch, c),
                         theme::font(10.5),
-                        MUTED,
+                        theme::muted(),
                     );
             }
-            let (fill, text) =
-                if delete.hovered() { (DANGER, Color32::WHITE) } else { (Color32::TRANSPARENT, DANGER_INK) };
-            painter.rect_filled(delete_rect, CornerRadius::same(3), fill);
+            let (fill, text) = if delete.hovered() {
+                (theme::danger(), theme::on_danger())
+            } else {
+                (Color32::TRANSPARENT, theme::error())
+            };
+            painter.rect_filled(delete_rect, CornerRadius::same(4), fill);
             painter.text(delete_rect.center(), Align2::CENTER_CENTER, "Delete", theme::font(11.5), text);
             if delete.clicked() {
                 outcome.delete = Some(c.id);

@@ -487,7 +487,8 @@ pub fn apply(drawing: &mut Drawing, command: &Command) -> Result<(), DrawingErro
                 | AnnotationKind::SurfaceFinish { text, .. } => text.clone(),
                 AnnotationKind::Datum { letter } => letter.clone(),
                 AnnotationKind::RevisionSymbol { revision } => revision.clone(),
-                AnnotationKind::Balloon { item, .. } => item.to_string(),
+                AnnotationKind::Balloon { item, number, .. } if number.is_empty() => item.to_string(),
+                AnnotationKind::Balloon { number, .. } => number.clone(),
                 AnnotationKind::Gdt { .. }
                 | AnnotationKind::PositionFrame { .. }
                 | AnnotationKind::DatumTarget { .. } => crate::display::annotation_name(a, style),

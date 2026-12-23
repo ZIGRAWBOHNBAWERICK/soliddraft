@@ -3692,7 +3692,7 @@ impl Document {
             // one then leaves the part and its history as they were, redo included.
             let staged = if !deferred && (rounding || form.is_some()) {
                 let mut fork = self.model.fork();
-                let done = fork.execute(batch.clone()).map_err(|error| error.to_string())?;
+                let done = fork.execute(batch.clone()).map_err(|e| refused(&fork, e))?;
                 let made = done.created.into_iter().chain(edited.map(model_id));
                 if let Some(why) = form_features(&fork, made).into_iter().find_map(|id| refusal(&fork, id)) {
                     return Err(why);
@@ -3701,7 +3701,7 @@ impl Document {
             } else {
                 None
             };
-            let done = self.model.execute_deferred(batch).map_err(|error| error.to_string())?;
+            let done = self.model.execute_deferred(batch).map_err(|e| refused(&self.model, e))?;
             if !deferred && self.model.geometry_hash() != self.geometry {
                 // The fork built exactly these definitions; anything else builds again.
                 if staged.is_none_or(|fork| self.model.rebuild_reusing(&fork).is_err()) {
@@ -4488,14 +4488,14 @@ impl Document {
             return Ok(existing.map(|id| model::Command::DeleteFeature { id: model_id(id) }).into_iter().collect());
         };
         let mut fork = self.model.fork();
-        fork.execute_deferred(model::Command::RollTo { before: None }).map_err(|e| e.to_string())?;
+        fork.execute_deferred(model::Command::RollTo { before: None }).map_err(|e| refused(&fork, e))?;
         if let Some(id) = existing {
             // The old draft goes first, so the sides are named as the extrusion makes them.
-            fork.execute(model::Command::DeleteFeature { id: model_id(id) }).map_err(|e| e.to_string())?;
+            fork.execute(model::Command::DeleteFeature { id: model_id(id) }).map_err(|e| refused(&fork, e))?;
         }
         let executed = fork
             .execute(model::Command::Batch { label: "draft option".into(), commands: base.to_vec() })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| refused(&fork, e))?;
         let owner = target.map(model_id).or(executed.created).ok_or("The extrusion could not be drafted")?;
         match fork.status(owner) {
             Some(model::FeatureStatus::Ok) => {}
@@ -4962,7 +4962,7 @@ impl Document {
             Some(body) => model::Command::SetBodyMaterial { body, material, default_appearance, scope },
             None => model::Command::SetMaterial { material, default_appearance, scope },
         };
-        self.model.execute(command).map_err(|e| e.to_string())?;
+        self.model.execute(command).map_err(|e| refused(&self.model, e))?;
         self.touch();
         self.apply_appearances();
         self.mesh_version += 1;
@@ -4985,7 +4985,9 @@ impl Document {
         states: soliddraft_document::display_state::DisplayStates<model::PartDisplay>,
     ) -> Result<(), String> {
         self.void_appearance_gesture();
-        self.model.execute(model::Command::SetDisplayStates { states: Box::new(states) }).map_err(|e| e.to_string())?;
+        self.model
+            .execute(model::Command::SetDisplayStates { states: Box::new(states) })
+            .map_err(|e| refused(&self.model, e))?;
         self.touch();
         self.apply_appearances();
         self.mesh_version += 1;
@@ -5025,8 +5027,10 @@ impl Document {
         scope: soliddraft_document::ConfigScope,
     ) -> Result<(), String> {
         self.appearance_preview = None;
-        let result =
-            self.model.execute(model::Command::SetAppearance { target, appearance, scope }).map_err(|e| e.to_string());
+        let result = self
+            .model
+            .execute(model::Command::SetAppearance { target, appearance, scope })
+            .map_err(|e| refused(&self.model, e));
         if result.is_ok() {
             self.touch();
         }
@@ -5364,7 +5368,7 @@ impl Document {
     pub fn move_annotation(&mut self, key: model::view::AnnotationKey, position: Vec3) -> Result<(), String> {
         self.model
             .execute_deferred(model::Command::SetAnnotationPlacement { key, position: Some(position.to_array()) })
-            .map_err(|error| error.to_string())?;
+            .map_err(|e| refused(&self.model, e))?;
         Ok(())
     }
 
@@ -5543,7 +5547,7 @@ impl Document {
                 let index = fork.index_of(model_id(id)).ok_or("Select an existing loft to edit")?;
                 let after = fork.features().get(index + 1).map(|feature| feature.id);
                 // The editor rolls the real document back before this feature.
-                fork.execute_deferred(model::Command::RollTo { before: after }).map_err(|e| e.to_string())?;
+                fork.execute_deferred(model::Command::RollTo { before: after }).map_err(|e| refused(&fork, e))?;
                 model::Command::EditFeature { id: model_id(id), kind: model::FeatureKind::Loft(params.clone()) }
             }
             None => model::Command::AddFeature {
@@ -5553,7 +5557,7 @@ impl Document {
                 via_assistant: false,
             },
         };
-        let executed = fork.execute(command).map_err(|e| e.to_string())?;
+        let executed = fork.execute(command).map_err(|e| refused(&fork, e))?;
         let id = target.map(model_id).or(executed.created).ok_or("Loft could not be previewed")?;
         match fork.status(id) {
             Some(model::FeatureStatus::Ok) => {}
@@ -5589,10 +5593,10 @@ impl Document {
             let last = self.linked_draft(id).unwrap_or(id);
             let index = fork.index_of(model_id(last)).ok_or("Select an existing feature to edit")?;
             let after = fork.features().get(index + 1).map(|feature| feature.id);
-            fork.execute_deferred(model::Command::RollTo { before: after }).map_err(|e| e.to_string())?;
+            fork.execute_deferred(model::Command::RollTo { before: after }).map_err(|e| refused(&fork, e))?;
         }
         let before: std::collections::HashSet<model::FeatureId> = fork.features().iter().map(|f| f.id).collect();
-        fork.execute(model::Command::Batch { label: "preview".into(), commands }).map_err(|e| e.to_string())?;
+        fork.execute(model::Command::Batch { label: "preview".into(), commands }).map_err(|e| refused(&fork, e))?;
         let mut built: Vec<model::FeatureId> =
             fork.features().iter().map(|f| f.id).filter(|id| !before.contains(id)).collect();
         if let Some(id) = target {
@@ -5992,6 +5996,28 @@ impl Document {
             return None;
         }
         self.model.face_pieces_ref(face).ok()
+    }
+
+    /// The item the eye of an origin plane or a plane feature shows and hides, when
+    /// `selection` is one.
+    pub fn plane_item(&self, selection: Selection) -> Option<ViewItem> {
+        match selection {
+            Selection::Reference(Reference::Plane(plane)) => Some(ViewItem::Plane(plane)),
+            Selection::Feature(id) if matches!(self.feature(id)?.kind, FeatureKind::ReferencePlane(_)) => {
+                Some(ViewItem::Feature(id))
+            }
+            _ => None,
+        }
+    }
+
+    /// The plane of a selected flat face, origin plane or plane feature.
+    pub fn selection_plane(&self, selection: Selection) -> Option<Plane> {
+        match selection {
+            Selection::Face(face) => self.face_plane(face),
+            Selection::Reference(Reference::Plane(plane)) => Some(plane.to_kernel()),
+            Selection::Feature(id) => self.plane_item(selection).and_then(|_| self.feature(id)?.plane),
+            _ => None,
+        }
     }
 
     /// The sketch plane on a planar face of the displayed part.
@@ -6598,6 +6624,26 @@ fn form_features(model: &model::Document, ids: impl Iterator<Item = model::Featu
     found
 }
 
+/// Why `model` refused a command, naming features as the tree does, never by their ids. The
+/// one feature it does not know is the one the command was about to add.
+pub(crate) fn refused(model: &model::Document, error: model::CommandError) -> String {
+    use model::CommandError as Refusal;
+    let name = |id| model.feature(id).map_or_else(|| "The new feature".to_owned(), |f| f.name.clone());
+    match error {
+        Refusal::Order(feature, read) => format!("{} must come after {}, which it reads", name(feature), name(read)),
+        Refusal::UnknownFeature(_) => "That feature is no longer in the part".into(),
+        Refusal::WrongKind(id, kind) => format!("{} is not a {kind}", name(id)),
+        Refusal::AfterLattice(id) => format!(
+            "{} is the lattice stage and must stay last; return before the lattice to change the part",
+            name(id)
+        ),
+        Refusal::AfterGyroid(id) => {
+            format!("{} is the gyroid stage and must stay last; return before the gyroid to change the part", name(id))
+        }
+        other => other.to_string(),
+    }
+}
+
 /// Why feature `id` did not build in `model`: it failed, a reference of it needs repair,
 /// or an input of it does.
 fn refusal(model: &model::Document, id: model::FeatureId) -> Option<String> {
@@ -7120,7 +7166,7 @@ impl Document {
             1 => commands.remove(0),
             _ => model::Command::Batch { label: label.to_owned(), commands },
         };
-        self.model.execute(command).map_err(|error| error.to_string())?;
+        self.model.execute(command).map_err(|e| refused(&self.model, e))?;
         self.touch();
         Ok(())
     }

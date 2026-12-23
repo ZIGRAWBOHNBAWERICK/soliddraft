@@ -2389,7 +2389,7 @@
         },
         {
           "pointer": "/result/formed/status/root/remaining_dof",
-          "equals": 6
+          "equals": 0
         },
         {
           "pointer": "/result/formed/status/child/remaining_dof",
@@ -2741,7 +2741,8 @@
                   10,
                   22
                 ]
-              }
+              },
+              "rigid": true
             }
           ]
         },
@@ -2832,17 +2833,14 @@
         },
         {
           "pointer": "/summary/assembly/occurrences/16~16/free",
-          "length": 6
+          "length": 0
         },
         {
           "pointer": "/summary/assembly/occurrences/16~14/mates",
           "equals": [
             "Xab",
             "Yab",
-            "Zab",
-            "Xbc (16)",
-            "Ybc (16)",
-            "Zbc (16)"
+            "Zab"
           ]
         },
         {
@@ -3232,11 +3230,11 @@
         },
         {
           "pointer": "/summary/assembly/solver/remaining_dof",
-          "equals": 6
+          "equals": 0
         },
         {
           "pointer": "/summary/assembly/solver/state",
-          "equals": "underconstrained"
+          "equals": "solved"
         }
       ]
     },
@@ -4060,11 +4058,29 @@
         },
         {
           "pointer": "/summary/assembly/solver/remaining_dof",
-          "equals": 6
+          "equals": 0
         },
         {
           "pointer": "/summary/assembly/solver/state",
-          "equals": "underconstrained"
+          "equals": "solved"
+        }
+      ]
+    },
+    {
+      "tool": "assembly_set_flexible",
+      "arguments": {
+        "path": "16",
+        "flexible": true
+      },
+      "label": "S26a S flexible: the free part is free again",
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 6
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/16/flexible",
+          "equals": true
         }
       ]
     },
@@ -4228,7 +4244,7 @@
           "pointer": "/inspect/info/mates",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state/truth/mates",
-            "step": 24
+            "step": 27
           }
         },
         {
@@ -4558,14 +4574,14 @@
           "pointer": "/summary/assembly/revision",
           "same_as": {
             "pointer": "/summary/assembly/revision",
-            "step": 27
+            "step": 28
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state/truth",
-            "step": 27
+            "step": 28
           }
         },
         {
@@ -5303,14 +5319,14 @@
           "pointer": "/summary/assembly/accepted_state",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state",
-            "step": 29
+            "step": 30
           }
         },
         {
           "pointer": "/summary/assembly/revision",
           "same_as": {
             "pointer": "/summary/assembly/revision",
-            "step": 29
+            "step": 30
           }
         },
         {
@@ -5321,7 +5337,7 @@
           "pointer": "/inspect/root/revision",
           "same_as": {
             "pointer": "/inspect/root/revision",
-            "step": 27
+            "step": 28
           }
         },
         {
@@ -5433,7 +5449,7 @@
           "pointer": "/summary/assembly/accepted_state",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state",
-            "step": 30
+            "step": 31
           }
         },
         {
@@ -5496,7 +5512,7 @@
           "pointer": "/inspect/root/revision",
           "same_as": {
             "pointer": "/inspect/root/revision",
-            "step": 27
+            "step": 28
           }
         },
         {
@@ -5524,7 +5540,7 @@
           "pointer": "/summary/assembly/accepted_state",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state",
-            "step": 30
+            "step": 31
           }
         }
       ]
@@ -5540,14 +5556,14 @@
           "pointer": "/summary/assembly/revision",
           "same_as": {
             "pointer": "/summary/assembly/revision",
-            "step": 27
+            "step": 28
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state/truth",
-            "step": 27
+            "step": 28
           }
         },
         {
@@ -5952,7 +5968,7 @@
           "pointer": "/result/nested_newer/0/now",
           "same_as": {
             "pointer": "/inspect/pin/revision",
-            "step": 33
+            "step": 34
           }
         },
         {
@@ -5966,14 +5982,14 @@
           "pointer": "/summary/assembly/accepted_state",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state",
-            "step": 34
+            "step": 35
           }
         },
         {
           "pointer": "/summary/assembly/revision",
           "same_as": {
             "pointer": "/summary/assembly/revision",
-            "step": 34
+            "step": 35
           }
         },
         {
@@ -5987,7 +6003,7 @@
           "pointer": "/inspect/root/revision",
           "same_as": {
             "pointer": "/inspect/root/revision",
-            "step": 27
+            "step": 28
           }
         },
         {
@@ -6651,7 +6667,7 @@
           "pointer": "/summary/assembly/occurrences/4/pinned",
           "same_as": {
             "pointer": "/inspect/pin/revision",
-            "step": 33
+            "step": 34
           }
         },
         {
@@ -6662,7 +6678,7 @@
           "pointer": "/summary/assembly/accepted_state/truth/mates",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state/truth/mates",
-            "step": 36
+            "step": 37
           }
         },
         {
@@ -6673,7 +6689,7 @@
           "pointer": "/inspect/root/revision",
           "same_as": {
             "pointer": "/inspect/root/revision",
-            "step": 27
+            "step": 28
           }
         },
         {
@@ -6966,14 +6982,14 @@
           "pointer": "/summary/assembly/revision",
           "same_as": {
             "pointer": "/summary/assembly/revision",
-            "step": 36
+            "step": 37
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state/truth",
-            "step": 36
+            "step": 37
           }
         },
         {
@@ -6991,14 +7007,14 @@
           "pointer": "/inspect/pin/revision",
           "same_as": {
             "pointer": "/inspect/pin/revision",
-            "step": 33
+            "step": 34
           }
         },
         {
           "pointer": "/inspect/root/revision",
           "same_as": {
             "pointer": "/inspect/root/revision",
-            "step": 27
+            "step": 28
           }
         },
         {
@@ -7254,14 +7270,14 @@
           "pointer": "/summary/assembly/revision",
           "same_as": {
             "pointer": "/summary/assembly/revision",
-            "step": 37
+            "step": 38
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state/truth",
-            "step": 37
+            "step": 38
           }
         },
         {
@@ -7571,7 +7587,7 @@
           "pointer": "/inspect/pack/references/0/pinned",
           "same_as": {
             "pointer": "/inspect/pin/revision",
-            "step": 33
+            "step": 34
           }
         },
         {
@@ -7586,7 +7602,7 @@
           "pointer": "/inspect/root/revision",
           "same_as": {
             "pointer": "/inspect/root/revision",
-            "step": 27
+            "step": 28
           }
         }
       ]
@@ -7602,14 +7618,14 @@
           "pointer": "/summary/assembly/revision",
           "same_as": {
             "pointer": "/summary/assembly/revision",
-            "step": 27
+            "step": 28
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state/truth",
-            "step": 27
+            "step": 28
           }
         },
         {
@@ -7976,14 +7992,14 @@
           "pointer": "/summary/assembly/accepted_state/truth/sources/1/document/pinned",
           "same_as": {
             "pointer": "/inspect/pack/revision",
-            "step": 40
+            "step": 41
           }
         },
         {
           "pointer": "/summary/assembly/occurrences/16~14/pinned",
           "same_as": {
             "pointer": "/inspect/pin/revision",
-            "step": 33
+            "step": 34
           }
         },
         {
@@ -8002,7 +8018,7 @@
           "pointer": "/summary/assembly/mates/3/measurement/b/revision",
           "same_as": {
             "pointer": "/inspect/pin/revision",
-            "step": 33
+            "step": 34
           }
         },
         {
@@ -8020,7 +8036,7 @@
           "pointer": "/inspect/root/revision",
           "same_as": {
             "pointer": "/inspect/root/revision",
-            "step": 27
+            "step": 28
           }
         },
         {
@@ -8372,14 +8388,14 @@
           "pointer": "/summary/assembly/revision",
           "same_as": {
             "pointer": "/summary/assembly/revision",
-            "step": 41
+            "step": 42
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state/truth",
-            "step": 41
+            "step": 42
           }
         },
         {
@@ -8394,14 +8410,14 @@
           "pointer": "/inspect/pack/revision",
           "same_as": {
             "pointer": "/inspect/pack/revision",
-            "step": 40
+            "step": 41
           }
         },
         {
           "pointer": "/inspect/pin/revision",
           "same_as": {
             "pointer": "/inspect/pin/revision",
-            "step": 33
+            "step": 34
           }
         },
         {
@@ -8711,14 +8727,14 @@
           "pointer": "/summary/assembly/revision",
           "same_as": {
             "pointer": "/summary/assembly/revision",
-            "step": 42
+            "step": 43
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state/truth",
-            "step": 42
+            "step": 43
           }
         },
         {
@@ -9072,7 +9088,7 @@
           "pointer": "/inspect/root/references/1/pinned",
           "same_as": {
             "pointer": "/inspect/pack/revision",
-            "step": 40
+            "step": 41
           }
         },
         {
@@ -9098,14 +9114,14 @@
           "pointer": "/inspect/pack/revision",
           "same_as": {
             "pointer": "/inspect/pack/revision",
-            "step": 40
+            "step": 41
           }
         },
         {
           "pointer": "/inspect/pin/revision",
           "same_as": {
             "pointer": "/inspect/pin/revision",
-            "step": 33
+            "step": 34
           }
         },
         {
@@ -9409,14 +9425,14 @@
           "pointer": "/summary/assembly/revision",
           "same_as": {
             "pointer": "/summary/assembly/revision",
-            "step": 45
+            "step": 46
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state/truth",
-            "step": 45
+            "step": 46
           }
         },
         {
@@ -9894,7 +9910,7 @@
           "pointer": "/summary/assembly/mates/3/distance/reads",
           "same_as": {
             "pointer": "/summary/assembly/mates/3/distance/reads",
-            "step": 46
+            "step": 47
           }
         },
         {
@@ -9905,7 +9921,7 @@
           "pointer": "/summary/assembly/accepted_state/next_id",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state/next_id",
-            "step": 46
+            "step": 47
           }
         },
         {
@@ -9924,14 +9940,14 @@
           "pointer": "/inspect/pack/revision",
           "same_as": {
             "pointer": "/inspect/pack/revision",
-            "step": 40
+            "step": 41
           }
         },
         {
           "pointer": "/inspect/pin/revision",
           "same_as": {
             "pointer": "/inspect/pin/revision",
-            "step": 33
+            "step": 34
           }
         },
         {
@@ -10360,7 +10376,7 @@
           "pointer": "/inspect/pack/revision",
           "same_as": {
             "pointer": "/inspect/pack/revision",
-            "step": 40
+            "step": 41
           }
         }
       ]
@@ -10376,14 +10392,14 @@
           "pointer": "/summary/assembly/revision",
           "same_as": {
             "pointer": "/summary/assembly/revision",
-            "step": 48
+            "step": 49
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state/truth",
-            "step": 48
+            "step": 49
           }
         },
         {
@@ -10433,7 +10449,7 @@
           "pointer": "/summary/assembly/mates/3/distance",
           "same_as": {
             "pointer": "/summary/assembly/mates/3/distance",
-            "step": 47
+            "step": 48
           }
         },
         {
@@ -10778,35 +10794,35 @@
           "pointer": "/summary/assembly/revision",
           "differs_from": {
             "pointer": "/summary/assembly/revision",
-            "step": 49
+            "step": 50
           }
         },
         {
           "pointer": "/summary/assembly/mates/1/b",
           "same_as": {
             "pointer": "/summary/assembly/mates/1/b",
-            "step": 46
+            "step": 47
           }
         },
         {
           "pointer": "/summary/assembly/mates/3/b",
           "same_as": {
             "pointer": "/summary/assembly/mates/3/b",
-            "step": 46
+            "step": 47
           }
         },
         {
           "pointer": "/summary/assembly/mates/3/a",
           "same_as": {
             "pointer": "/summary/assembly/mates/3/a",
-            "step": 46
+            "step": 47
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/truth/mates",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state/truth/mates",
-            "step": 46
+            "step": 47
           }
         },
         {
@@ -11160,14 +11176,14 @@
           "pointer": "/summary/assembly/revision",
           "same_as": {
             "pointer": "/summary/assembly/revision",
-            "step": 49
+            "step": 50
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state/truth",
-            "step": 49
+            "step": 50
           }
         },
         {
@@ -11178,7 +11194,7 @@
           "pointer": "/inspect/pack/revision",
           "same_as": {
             "pointer": "/inspect/pack/revision",
-            "step": 40
+            "step": 41
           }
         },
         {
@@ -11488,14 +11504,14 @@
           "pointer": "/summary/assembly/revision",
           "same_as": {
             "pointer": "/summary/assembly/revision",
-            "step": 50
+            "step": 51
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state/truth",
-            "step": 50
+            "step": 51
           }
         },
         {
@@ -11863,21 +11879,21 @@
           "pointer": "/inspect/root/references/1/pinned",
           "same_as": {
             "pointer": "/inspect/pack/revision",
-            "step": 40
+            "step": 41
           }
         },
         {
           "pointer": "/inspect/pack/revision",
           "same_as": {
             "pointer": "/inspect/pack/revision",
-            "step": 40
+            "step": 41
           }
         },
         {
           "pointer": "/inspect/pin/revision",
           "same_as": {
             "pointer": "/inspect/pin/revision",
-            "step": 33
+            "step": 34
           }
         },
         {
@@ -11891,7 +11907,7 @@
           "pointer": "/inspect/pack/references",
           "same_as": {
             "pointer": "/inspect/pack/references",
-            "step": 40
+            "step": 41
           }
         },
         {
@@ -11902,7 +11918,7 @@
           "pointer": "/summary/assembly/accepted_state/next_id",
           "same_as": {
             "pointer": "/summary/assembly/accepted_state/next_id",
-            "step": 46
+            "step": 47
           }
         },
         {

@@ -86,7 +86,9 @@ level of detail.
   There is no scale and no mirror: scale would change dimensions and mass, and a mirrored
   part is an opposite-hand part of its own. `hidden` components are not drawn but still
   count for mass and bills of materials. `suppressed` components are left out entirely.
-  Components are kept in id order, which is the tree's order.
+  A sub-assembly's component is `rigid` when it is placed; without it the sub-assembly is
+  flexible ([subassemblies.md](subassemblies.md#rigid-or-flexible)). Components are kept in id order,
+  which is the tree's order.
 - **Patterns** store the rule, never the copies. A linear pattern has a `direction`,
   `spacing` and `count`, and optionally a `second` direction with its own; a circular
   pattern has an axis `origin` and `axis`, an `angle` between neighbours in degrees and a
@@ -94,7 +96,8 @@ level of detail.
   members 1 and up, numbered row by row for two directions. Each member repeats every
   seed, sub-assemblies included.
 - **Overrides** change one occurrence below the assembly's own components: hide a part
-  inside a sub-assembly, suppress one bolt of a pattern, move one member. Unset fields
+  inside a sub-assembly, suppress one bolt of a pattern, move one member, make a sub-assembly
+  inside another `flexible` or not. Unset fields
   leave the occurrence as its own assembly has it. A placement override is relative to
   the assembly that contains the occurrence. The assembly's own components are changed
   on the component, never by an override.
@@ -107,6 +110,10 @@ level of detail.
   [interference.md](interference.md).
 - **Configurations and the exploded view**: see [Configurations](#configurations) and
   [Exploded views](#exploded-views).
+- **Item numbers** the [bill of materials](#bill-of-materials) keeps, in `item_numbers`,
+  only after an edit that would have renumbered a row. Outside the geometry hash. A file
+  that holds them is written as `soliddraft-assembly/4`, which SolidDraft 0.11.x does not
+  open.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Configurations
@@ -207,6 +214,55 @@ first (`gather`), then write it.
   with it, each reference found by its target's id. The pack downloads as one zip with
   every file at its top. The page does not hold drawings, so none come along.
 
+## Bill of materials
+
+The window's panel, the drawing's table and the CSV export list the same rows
+(`crates/soliddraft-assembly/src/bom.rs`): item, part number, name, file and quantity.
+
+| View | Rows |
+|---|---|
+| Parts only | every part at any depth, once, with how many there are |
+| Top level | what the assembly places itself: parts and sub-assemblies |
+| All levels | the top level, each sub-assembly followed by its contents, numbered `2.1`, `2.2` |
+
+- In All levels a quantity counts what one of the row above holds: a bracket that holds two
+  screws, placed three times, is 3 with 2 under it. Parts only counts the 6.
+- Hidden parts count; suppressed ones do not.
+- A part placed in another of its configurations has a row of its own, named for that
+  configuration; a placement that names the configuration its file was saved in shares the
+  row of one that names none. A sub-assembly occurrence whose contents differ from another's
+  (one screw suppressed in it, say) has a row of its own.
+- The part number is the part's text property `Part number`, typed in the part's property
+  panel or in Parameters, and so it can differ between configurations. A part without one,
+  a sub-assembly and a mesh reference show their file name. It is read from the revision
+  the assembly pins: Update brings in a number saved since.
+- Item numbers follow the tree, from 1. Deleting a component, or suppressing anything,
+  first records the numbers in `assembly.json` as `item_numbers` when rows would otherwise
+  renumber. The others keep theirs, the gap stays, and the same part placed again takes its
+  old number. A new row, such as a sub-assembly copy with a part newly suppressed in it,
+  takes the next number. Undo takes the record back with the edit. A sub-assembly's
+  contents are numbered as its own file numbers them.
+- A sub-assembly that cannot be read is named under the rows: its parts are in none.
+
+## Mass properties
+
+Mass props on the assembly's Inspect tab (`crates/soliddraft-assembly/src/mass.rs`)
+measures each part once on its exact body, weighs each solid body at its material's
+density, and moves the result to every place the assembly puts the part, through
+sub-assemblies and patterns. It reports mass, volume, centre of mass and inertia. Surface
+bodies enclose no volume and add nothing.
+
+- The frame is the open assembly's: its origin and axes. Inertia is about the centre of
+  mass.
+- Hidden parts count; suppressed parts do not.
+- Overlapping parts are counted as they are, and the report says so.
+- A part that cannot be measured (a mesh reference, a part with no solid body or with
+  features that did not build, a missing revision) is left out of every number and named,
+  and so is a sub-assembly that cannot be read.
+- A part with no material, or a material with no density, has an unknown mass. The
+  assembly's mass, centre of mass and inertia are then unknown, and the volume still
+  counts.
+
 ## Drawings of assemblies
 
 A drawing's model can be an assembly (`crates/soliddraft-drawing/src/assembly.rs`). Each
@@ -225,16 +281,15 @@ drawing's (`drawing_projected`, `drawing_section` and `drawing_detail` over MCP)
 cuts every part with its own kernel, so its hatch regions are the kernel's, and a cutting
 line that meets no part is refused.
 
-The bill of materials lists parts only: one row per part document, in the order the tree
-first places it, with its name, its file and how many times it is placed. A part placed in
-another of its configurations has a row of its own, named for that configuration; a
-placement that names the configuration its file was saved in shares the row of one that
-names none. Hidden parts
-count; suppressed parts do not. A balloon carries its row's item number and a leader to a
-visible edge of one occurrence of that part, and sits outside the view clear of the others.
+The drawing's table lists the [bill of materials](#bill-of-materials) in the view the
+drawing was made with (parts only unless another was chosen), and Rebuild keeps that view.
+A balloon carries its row's item number and a leader to a visible edge of one occurrence
+counted in that row, and sits outside the view clear of the others.
 The BOM sits in the sheet's top-right corner and the views beside it at the largest of the
 template's scales that fits. A BOM taller than the sheet, or views that fit at none of its
-scales, refuse the drawing; Rebuild refuses a BOM that would grow off the sheet.
+scales, refuse the drawing; Rebuild refuses a BOM that would grow off the sheet. A drawing
+saved before the PART NUMBER column shows its table as saved; Rebuild adds the column and
+widens the table to the left, so its right edge stays.
 
 Rebuild brings the drawing to the saved assembly as one undo step: every base view's line
 work at its scale, the BOM's rows, each balloon moved onto its occurrence and renumbered
@@ -272,7 +327,8 @@ excludes `spherical`.
 
 A Gear between two of those joints makes the second follow the first (URDF `mimic`,
 `newton:mimicJoint` in OpenUSD). Each connected group of parts attaches to `base_link` by
-a fixed joint. It keeps its internal joints, including mates authored in sub-assemblies.
+a fixed joint. It keeps its internal joints, including the mates of flexible sub-assemblies.
+The parts of a rigid sub-assembly are one body, each fixed to the first of them.
 An Origin mate picks the attachment part when the group has one. A mate that would close
 a loop is left out and named in the export report. Each joint frame
 puts the joint's axis along its X. URDF lengths are metres; the OpenUSD layer is in
@@ -301,7 +357,7 @@ list in id order. Little-endian:
 | 4 | version, `u32` 1 |
 | 4 | record count, `u32` |
 | 4 | record size, `u32` 72 |
-| 72 each | component id `u32`, source id `u32`, flags `u32` (bit 0 hidden, bit 1 suppressed), zero `u32`, translation `3 x f64`, rotation `4 x f64` |
+| 72 each | component id `u32`, source id `u32`, flags `u32` (bit 0 hidden, bit 1 suppressed, bit 2 a rigid sub-assembly), zero `u32`, translation `3 x f64`, rotation `4 x f64` |
 
 ## Hashes
 
@@ -518,7 +574,8 @@ current version" rather than measuring the wrong revision.
 Every edit is one undo step. An occurrence that is one of the root's own components is
 changed on the component. Anything deeper, or a pattern member, is changed by an
 override in the root; the sub-assembly's own file is not touched. This is how a
-SolidWorks top-level assembly hides or moves a part of a sub-assembly.
+SolidWorks top-level assembly hides a part of a sub-assembly, or moves a part of a flexible
+one. Moving a part of a rigid sub-assembly moves the sub-assembly.
 
 | Edit | Call |
 |---|---|
@@ -531,6 +588,7 @@ SolidWorks top-level assembly hides or moves a part of a sub-assembly.
 | pattern components | `add_pattern(seeds, rule)` |
 | rename a component | `rename(id, name)` |
 | delete components | `delete(&ids)` |
+| make a sub-assembly flexible or rigid | `set_flexible(&path, bool)` |
 | form parts into a sub-assembly file | `form_subassembly(&request)`, see [subassemblies.md](subassemblies.md) |
 | undo, redo | `undo()`, `redo()`, `undo_label()`, `redo_label()` |
 
@@ -748,8 +806,12 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   exploded view's steps with their distances, Explode or Collapse, Auto explode, and the
   six directions to move the chosen components along. **Explode** on the ribbon shows the
   exploded view or the assembled positions.
-- **Make drawing** makes a drawing of the saved assembly with a BOM and balloons and opens
-  it; Rebuild in the drawing, and its BOM and Balloon tiles, bring it to the assembly.
+- **Mass props** (Inspect tab) and **Bill of materials** open their
+  [reports](#mass-properties) in the property area; the bill has **Export CSV**.
+- **Delete component** on a component's menu in the tree, or the Delete key, removes the
+  assembly's own components as one undo step.
+- **Make drawing** makes a drawing of the saved assembly with the chosen
+  [bill of materials](#bill-of-materials) and balloons and opens it; Rebuild in the drawing, and its BOM and Balloon tiles, bring it to the assembly.
 - **Pack and Go** asks for an empty folder and packs the saved assembly, its parts and the
   drawings beside it there; **Pack and Go to zip** (File menu) asks for a zip file
   instead. **Export URDF** and **Export USD** ask where to write.

@@ -179,7 +179,7 @@ impl Part {
 }
 
 fn picked(component: ComponentId, face: FaceRef) -> EndpointSelector {
-    EndpointSelector { component, face: FaceSelector::Picked(face) }
+    EndpointSelector { path: component.into(), face: FaceSelector::Picked(face) }
 }
 
 struct Rig {
@@ -419,7 +419,7 @@ fn vertices_and_edges_mate_exactly() {
     assert_eq!(a.support, Some(StoredSupport::Point { at: [20.0, 15.0, 10.0], radius: None, outward: None }));
 
     // B's bottom edge along X, at y = -5, in A's front face plane y = -15.
-    let edge = EndpointSelector { component: r.b, face: FaceSelector::PickedEdge(r.pb.line([0.0, -5.0, 0.0])) };
+    let edge = EndpointSelector { path: r.b.into(), face: FaceSelector::PickedEdge(r.pb.line([0.0, -5.0, 0.0])) };
     let front = picked(r.a, r.pa.plane([0.0, -1.0, 0.0]));
     r.doc.delete_mate("P").unwrap();
     r.doc.mate_coincident("E", &front, &edge, Alignment::Aligned, false).unwrap();
@@ -431,11 +431,9 @@ fn vertices_and_edges_mate_exactly() {
 
     let refused = r.doc.mate_distance("Bad", &corner_a, &corner_b, "5 mm", Alignment::Aligned, false).unwrap_err();
     assert_eq!(refused.code, RefusalCode::Uncertified);
-    assert!(
-        refused.mates.contains(&"Bad".into())
-            && refused.mates.contains(&"D".into())
-            && refused.mates.contains(&"E".into())
-    );
+    // E alone keeps the corners 30 mm apart: D has no part in it, so it is not named.
+    assert_eq!(refused.mates, ["Bad", "E"], "{refused}");
+    assert!(refused.message.contains("misses by"), "{refused}");
 
     r.doc.save(None).unwrap();
     let reopened = r.reopened();
@@ -443,7 +441,7 @@ fn vertices_and_edges_mate_exactly() {
 }
 
 fn picked_vertex(component: ComponentId, v: VertexRef) -> EndpointSelector {
-    EndpointSelector { component, face: FaceSelector::PickedVertex(v) }
+    EndpointSelector { path: component.into(), face: FaceSelector::PickedVertex(v) }
 }
 
 /// Two axes held parallel or square fix turns only; the shaft keeps its place.

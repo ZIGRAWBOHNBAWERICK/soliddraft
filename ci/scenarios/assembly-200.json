@@ -1,0 +1,3585 @@
+{
+  "format": "soliddraft-scenario/1",
+  "name": "assembly-200",
+  "folders": [
+    "work/parts"
+  ],
+  "max_work": 20000000,
+  "steps": [
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "rectangle",
+            "center": [
+              15.0,
+              0,
+              0
+            ],
+            "width": 42.0,
+            "height": 12
+          }
+        ]
+      },
+      "checks": [],
+      "label": "crank"
+    },
+    {
+      "tool": "extrude",
+      "arguments": {
+        "sketch": "Sketch1",
+        "depth": 6,
+        "flip": false
+      },
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "circle",
+            "center": [
+              0,
+              0,
+              0
+            ],
+            "diameter": 7
+          }
+        ]
+      },
+      "checks": []
+    },
+    {
+      "tool": "cut",
+      "arguments": {
+        "sketch": "Sketch2",
+        "through_all": true,
+        "depth": 6,
+        "flip": true
+      },
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "circle",
+            "center": [
+              30.0,
+              0,
+              0
+            ],
+            "diameter": 7
+          }
+        ]
+      },
+      "checks": []
+    },
+    {
+      "tool": "cut",
+      "arguments": {
+        "sketch": "Sketch3",
+        "through_all": true,
+        "depth": 6,
+        "flip": true
+      },
+      "checks": []
+    },
+    {
+      "tool": "save",
+      "arguments": {
+        "path": "{bundle}/work/parts/crank.dwprt"
+      },
+      "checks": [],
+      "files": [
+        "{bundle}/work/parts/crank.dwprt"
+      ]
+    },
+    {
+      "tool": "new_part",
+      "arguments": {},
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "rectangle",
+            "center": [
+              45.0,
+              0,
+              0
+            ],
+            "width": 102.0,
+            "height": 12
+          }
+        ]
+      },
+      "checks": [],
+      "label": "coupler"
+    },
+    {
+      "tool": "extrude",
+      "arguments": {
+        "sketch": "Sketch1",
+        "depth": 6,
+        "flip": false
+      },
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "circle",
+            "center": [
+              0,
+              0,
+              0
+            ],
+            "diameter": 7
+          }
+        ]
+      },
+      "checks": []
+    },
+    {
+      "tool": "cut",
+      "arguments": {
+        "sketch": "Sketch2",
+        "through_all": true,
+        "depth": 6,
+        "flip": true
+      },
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "circle",
+            "center": [
+              90.0,
+              0,
+              0
+            ],
+            "diameter": 7
+          }
+        ]
+      },
+      "checks": []
+    },
+    {
+      "tool": "cut",
+      "arguments": {
+        "sketch": "Sketch3",
+        "through_all": true,
+        "depth": 6,
+        "flip": true
+      },
+      "checks": []
+    },
+    {
+      "tool": "save",
+      "arguments": {
+        "path": "{bundle}/work/parts/coupler.dwprt"
+      },
+      "checks": [],
+      "files": [
+        "{bundle}/work/parts/coupler.dwprt"
+      ]
+    },
+    {
+      "tool": "new_part",
+      "arguments": {},
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "rectangle",
+            "center": [
+              35.0,
+              0,
+              0
+            ],
+            "width": 82.0,
+            "height": 12
+          }
+        ]
+      },
+      "checks": [],
+      "label": "rocker"
+    },
+    {
+      "tool": "extrude",
+      "arguments": {
+        "sketch": "Sketch1",
+        "depth": 6,
+        "flip": false
+      },
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "circle",
+            "center": [
+              0,
+              0,
+              0
+            ],
+            "diameter": 7
+          }
+        ]
+      },
+      "checks": []
+    },
+    {
+      "tool": "cut",
+      "arguments": {
+        "sketch": "Sketch2",
+        "through_all": true,
+        "depth": 6,
+        "flip": true
+      },
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "circle",
+            "center": [
+              70.0,
+              0,
+              0
+            ],
+            "diameter": 7
+          }
+        ]
+      },
+      "checks": []
+    },
+    {
+      "tool": "cut",
+      "arguments": {
+        "sketch": "Sketch3",
+        "through_all": true,
+        "depth": 6,
+        "flip": true
+      },
+      "checks": []
+    },
+    {
+      "tool": "save",
+      "arguments": {
+        "path": "{bundle}/work/parts/rocker.dwprt"
+      },
+      "checks": [],
+      "files": [
+        "{bundle}/work/parts/rocker.dwprt"
+      ]
+    },
+    {
+      "tool": "new_part",
+      "arguments": {},
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "rectangle",
+            "center": [
+              40.0,
+              0,
+              0
+            ],
+            "width": 92.0,
+            "height": 12
+          }
+        ]
+      },
+      "checks": [],
+      "label": "rod"
+    },
+    {
+      "tool": "extrude",
+      "arguments": {
+        "sketch": "Sketch1",
+        "depth": 6,
+        "flip": false
+      },
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "circle",
+            "center": [
+              0,
+              0,
+              0
+            ],
+            "diameter": 7
+          }
+        ]
+      },
+      "checks": []
+    },
+    {
+      "tool": "cut",
+      "arguments": {
+        "sketch": "Sketch2",
+        "through_all": true,
+        "depth": 6,
+        "flip": true
+      },
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "circle",
+            "center": [
+              80.0,
+              0,
+              0
+            ],
+            "diameter": 7
+          }
+        ]
+      },
+      "checks": []
+    },
+    {
+      "tool": "cut",
+      "arguments": {
+        "sketch": "Sketch3",
+        "through_all": true,
+        "depth": 6,
+        "flip": true
+      },
+      "checks": []
+    },
+    {
+      "tool": "save",
+      "arguments": {
+        "path": "{bundle}/work/parts/rod.dwprt"
+      },
+      "checks": [],
+      "files": [
+        "{bundle}/work/parts/rod.dwprt"
+      ]
+    },
+    {
+      "tool": "new_part",
+      "arguments": {},
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "rectangle",
+            "center": [
+              0,
+              0,
+              0
+            ],
+            "width": 20,
+            "height": 20
+          }
+        ]
+      },
+      "checks": [],
+      "label": "slider"
+    },
+    {
+      "tool": "extrude",
+      "arguments": {
+        "sketch": "Sketch1",
+        "depth": 16,
+        "flip": false
+      },
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "circle",
+            "center": [
+              0,
+              0,
+              0
+            ],
+            "diameter": 7
+          }
+        ]
+      },
+      "checks": []
+    },
+    {
+      "tool": "cut",
+      "arguments": {
+        "sketch": "Sketch2",
+        "through_all": true,
+        "depth": 16,
+        "flip": true
+      },
+      "checks": []
+    },
+    {
+      "tool": "save",
+      "arguments": {
+        "path": "{bundle}/work/parts/slider.dwprt"
+      },
+      "checks": [],
+      "files": [
+        "{bundle}/work/parts/slider.dwprt"
+      ]
+    },
+    {
+      "tool": "new_part",
+      "arguments": {},
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "rectangle",
+            "center": [
+              0,
+              0,
+              0
+            ],
+            "width": 80,
+            "height": 8
+          }
+        ]
+      },
+      "checks": [],
+      "label": "rail"
+    },
+    {
+      "tool": "extrude",
+      "arguments": {
+        "sketch": "Sketch1",
+        "depth": 8,
+        "flip": false
+      },
+      "checks": []
+    },
+    {
+      "tool": "save",
+      "arguments": {
+        "path": "{bundle}/work/parts/rail.dwprt"
+      },
+      "checks": [],
+      "files": [
+        "{bundle}/work/parts/rail.dwprt"
+      ]
+    },
+    {
+      "tool": "new_part",
+      "arguments": {},
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "circle",
+            "center": [
+              0,
+              0,
+              0
+            ],
+            "diameter": 6
+          }
+        ]
+      },
+      "checks": [],
+      "label": "short-pin"
+    },
+    {
+      "tool": "extrude",
+      "arguments": {
+        "sketch": "Sketch1",
+        "depth": 16,
+        "flip": false
+      },
+      "checks": []
+    },
+    {
+      "tool": "save",
+      "arguments": {
+        "path": "{bundle}/work/parts/short-pin.dwprt"
+      },
+      "checks": [],
+      "files": [
+        "{bundle}/work/parts/short-pin.dwprt"
+      ]
+    },
+    {
+      "tool": "new_part",
+      "arguments": {},
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "circle",
+            "center": [
+              0,
+              0,
+              0
+            ],
+            "diameter": 6
+          }
+        ]
+      },
+      "checks": [],
+      "label": "long-pin"
+    },
+    {
+      "tool": "extrude",
+      "arguments": {
+        "sketch": "Sketch1",
+        "depth": 30,
+        "flip": false
+      },
+      "checks": []
+    },
+    {
+      "tool": "save",
+      "arguments": {
+        "path": "{bundle}/work/parts/long-pin.dwprt"
+      },
+      "checks": [],
+      "files": [
+        "{bundle}/work/parts/long-pin.dwprt"
+      ]
+    },
+    {
+      "tool": "new_part",
+      "arguments": {},
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "circle",
+            "center": [
+              0,
+              0,
+              0
+            ],
+            "diameter": 12
+          }
+        ]
+      },
+      "checks": [],
+      "label": "washer"
+    },
+    {
+      "tool": "extrude",
+      "arguments": {
+        "sketch": "Sketch1",
+        "depth": 2,
+        "flip": false
+      },
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "circle",
+            "center": [
+              0,
+              0,
+              0
+            ],
+            "diameter": 7
+          }
+        ]
+      },
+      "checks": []
+    },
+    {
+      "tool": "cut",
+      "arguments": {
+        "sketch": "Sketch2",
+        "through_all": true,
+        "depth": 2,
+        "flip": true
+      },
+      "checks": []
+    },
+    {
+      "tool": "save",
+      "arguments": {
+        "path": "{bundle}/work/parts/washer.dwprt"
+      },
+      "checks": [],
+      "files": [
+        "{bundle}/work/parts/washer.dwprt"
+      ]
+    },
+    {
+      "tool": "new_part",
+      "arguments": {},
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "rectangle",
+            "center": [
+              0,
+              0,
+              0
+            ],
+            "width": 800,
+            "height": 800
+          }
+        ]
+      },
+      "checks": [],
+      "label": "bed"
+    },
+    {
+      "tool": "extrude",
+      "arguments": {
+        "sketch": "Sketch1",
+        "depth": 20,
+        "flip": false
+      },
+      "checks": []
+    },
+    {
+      "tool": "save",
+      "arguments": {
+        "path": "{bundle}/work/parts/bed.dwprt"
+      },
+      "checks": [],
+      "files": [
+        "{bundle}/work/parts/bed.dwprt"
+      ]
+    },
+    {
+      "tool": "new_part",
+      "arguments": {},
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "rectangle",
+            "center": [
+              30,
+              0,
+              0
+            ],
+            "width": 300,
+            "height": 120
+          }
+        ]
+      },
+      "checks": [],
+      "label": "base"
+    },
+    {
+      "tool": "extrude",
+      "arguments": {
+        "sketch": "Sketch1",
+        "depth": 10,
+        "flip": false
+      },
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "circle",
+            "center": [
+              0,
+              0,
+              0
+            ],
+            "diameter": 7
+          }
+        ]
+      },
+      "checks": []
+    },
+    {
+      "tool": "cut",
+      "arguments": {
+        "sketch": "Sketch2",
+        "through_all": true,
+        "depth": 10,
+        "flip": true
+      },
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "circle",
+            "center": [
+              100.0,
+              0,
+              0
+            ],
+            "diameter": 7
+          }
+        ]
+      },
+      "checks": []
+    },
+    {
+      "tool": "cut",
+      "arguments": {
+        "sketch": "Sketch3",
+        "through_all": true,
+        "depth": 10,
+        "flip": true
+      },
+      "checks": []
+    },
+    {
+      "tool": "sketch",
+      "arguments": {
+        "plane": "top",
+        "shapes": [
+          {
+            "shape": "circle",
+            "center": [
+              -110,
+              -50,
+              0
+            ],
+            "diameter": 7
+          },
+          {
+            "shape": "circle",
+            "center": [
+              -110,
+              50,
+              0
+            ],
+            "diameter": 7
+          },
+          {
+            "shape": "circle",
+            "center": [
+              170,
+              -50,
+              0
+            ],
+            "diameter": 7
+          },
+          {
+            "shape": "circle",
+            "center": [
+              170,
+              50,
+              0
+            ],
+            "diameter": 7
+          }
+        ]
+      },
+      "checks": []
+    },
+    {
+      "tool": "cut",
+      "arguments": {
+        "sketch": "Sketch4",
+        "through_all": true,
+        "depth": 10,
+        "flip": true
+      },
+      "checks": []
+    },
+    {
+      "tool": "save",
+      "arguments": {
+        "path": "{bundle}/work/parts/base.dwprt"
+      },
+      "checks": [],
+      "files": [
+        "{bundle}/work/parts/base.dwprt"
+      ]
+    },
+    {
+      "tool": "make_assembly",
+      "arguments": {},
+      "checks": [
+        {
+          "pointer": "/summary/assembly/components/0/path",
+          "equals": "2"
+        }
+      ],
+      "label": "station"
+    },
+    {
+      "tool": "assembly_save",
+      "arguments": {
+        "path": "{bundle}/work/station.dwasm"
+      },
+      "checks": [],
+      "files": [
+        "{bundle}/work/station.dwasm"
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/crank.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            0,
+            0,
+            11
+          ],
+          "rotation": [
+            0,
+            0,
+            0.49999999999999994,
+            0.8660254037844387
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "4"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/coupler.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            15.000000000000004,
+            25.980762113533157,
+            18
+          ],
+          "rotation": [
+            0,
+            0,
+            0.2509874796888768,
+            0.9679903331332528
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "6"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/rocker.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            100.0,
+            0.0,
+            25
+          ],
+          "rotation": [
+            0,
+            0,
+            0.7384300367909097,
+            0.6743300977748033
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "8"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/rod.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            15.000000000000004,
+            25.980762113533157,
+            32
+          ],
+          "rotation": [
+            0,
+            0,
+            -0.9863560771601063,
+            0.16462590637359104
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "10"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/slider.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            -60.663729752107784,
+            0.0,
+            14
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "12"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/rail.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            -80,
+            16,
+            11
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "14"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/short-pin.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            0,
+            0,
+            1.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "16"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/short-pin.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            93.66095130709662,
+            69.71238384726921,
+            17.2
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "17"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/short-pin.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            -110,
+            -50,
+            1.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "18"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/short-pin.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            -110,
+            50,
+            1.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "19"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/short-pin.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            170,
+            -50,
+            1.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "20"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/short-pin.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            170,
+            50,
+            1.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "21"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/long-pin.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            15.000000000000004,
+            25.980762113533157,
+            10.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "23"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/long-pin.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            100.0,
+            0.0,
+            1.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "24"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/long-pin.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            -60.663729752107784,
+            0.0,
+            12
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "25"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/washer.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            -110,
+            -50,
+            10.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "27"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/washer.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            -110,
+            50,
+            10.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "28"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/washer.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            170,
+            -50,
+            10.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "29"
+        }
+      ]
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/parts/washer.dwprt"
+        ],
+        "placement": {
+          "translation": [
+            170,
+            50,
+            10.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "30"
+        }
+      ]
+    },
+    {
+      "tool": "assembly_mate_origin",
+      "arguments": {
+        "name": "Ground",
+        "component": 2,
+        "align_axes": true
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_concentric",
+      "arguments": {
+        "name": "A",
+        "a": {
+          "component": 2,
+          "feature": "Cut-Extrude1",
+          "generator": "side"
+        },
+        "b": {
+          "component": 4,
+          "feature": "Cut-Extrude1",
+          "generator": "side"
+        },
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Crank height",
+        "a": {
+          "component": 2,
+          "feature": "Boss-Extrude1",
+          "generator": "end_cap"
+        },
+        "b": {
+          "component": 4,
+          "feature": "Boss-Extrude1",
+          "generator": "start_cap"
+        },
+        "distance": "1 mm",
+        "alignment": "opposed"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_concentric",
+      "arguments": {
+        "name": "B",
+        "a": {
+          "component": 4,
+          "feature": "Cut-Extrude2",
+          "generator": "side"
+        },
+        "b": {
+          "component": 6,
+          "feature": "Cut-Extrude1",
+          "generator": "side"
+        },
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Coupler height",
+        "a": {
+          "component": 4,
+          "feature": "Boss-Extrude1",
+          "generator": "end_cap"
+        },
+        "b": {
+          "component": 6,
+          "feature": "Boss-Extrude1",
+          "generator": "start_cap"
+        },
+        "distance": "1 mm",
+        "alignment": "opposed"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_concentric",
+      "arguments": {
+        "name": "C",
+        "a": {
+          "component": 6,
+          "feature": "Cut-Extrude2",
+          "generator": "side"
+        },
+        "b": {
+          "component": 8,
+          "feature": "Cut-Extrude2",
+          "generator": "side"
+        },
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Rocker height",
+        "a": {
+          "component": 6,
+          "feature": "Boss-Extrude1",
+          "generator": "end_cap"
+        },
+        "b": {
+          "component": 8,
+          "feature": "Boss-Extrude1",
+          "generator": "start_cap"
+        },
+        "distance": "1 mm",
+        "alignment": "opposed"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_concentric",
+      "arguments": {
+        "name": "D",
+        "a": {
+          "component": 2,
+          "feature": "Cut-Extrude2",
+          "generator": "side"
+        },
+        "b": {
+          "component": 8,
+          "feature": "Cut-Extrude1",
+          "generator": "side"
+        },
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_concentric",
+      "arguments": {
+        "name": "Rod",
+        "a": {
+          "component": 4,
+          "feature": "Cut-Extrude2",
+          "generator": "side"
+        },
+        "b": {
+          "component": 10,
+          "feature": "Cut-Extrude1",
+          "generator": "side"
+        },
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Rod height",
+        "a": {
+          "component": 4,
+          "feature": "Boss-Extrude1",
+          "generator": "end_cap"
+        },
+        "b": {
+          "component": 10,
+          "feature": "Boss-Extrude1",
+          "generator": "start_cap"
+        },
+        "distance": "15 mm",
+        "alignment": "opposed"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_concentric",
+      "arguments": {
+        "name": "E",
+        "a": {
+          "component": 10,
+          "feature": "Cut-Extrude2",
+          "generator": "side"
+        },
+        "b": {
+          "component": 12,
+          "feature": "Cut-Extrude1",
+          "generator": "side"
+        },
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Slider height",
+        "a": {
+          "component": 2,
+          "feature": "Boss-Extrude1",
+          "generator": "end_cap"
+        },
+        "b": {
+          "component": 12,
+          "feature": "Boss-Extrude1",
+          "generator": "start_cap"
+        },
+        "distance": "4 mm",
+        "alignment": "opposed"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Slide",
+        "a": {
+          "component": 2,
+          "plane": "Front plane"
+        },
+        "b": {
+          "component": 12,
+          "plane": "Front plane"
+        },
+        "distance": "0 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_lock",
+      "arguments": {
+        "name": "Lock 1",
+        "a": 2,
+        "b": 14
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_lock",
+      "arguments": {
+        "name": "Lock 2",
+        "a": 2,
+        "b": 16
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_lock",
+      "arguments": {
+        "name": "Lock 3",
+        "a": 4,
+        "b": 23
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_lock",
+      "arguments": {
+        "name": "Lock 4",
+        "a": 8,
+        "b": 17
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_lock",
+      "arguments": {
+        "name": "Lock 5",
+        "a": 2,
+        "b": 24
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_lock",
+      "arguments": {
+        "name": "Lock 6",
+        "a": 12,
+        "b": 25
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_lock",
+      "arguments": {
+        "name": "Lock 7",
+        "a": 2,
+        "b": 18
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_lock",
+      "arguments": {
+        "name": "Lock 8",
+        "a": 2,
+        "b": 19
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_lock",
+      "arguments": {
+        "name": "Lock 9",
+        "a": 2,
+        "b": 20
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_lock",
+      "arguments": {
+        "name": "Lock 10",
+        "a": 2,
+        "b": 21
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_lock",
+      "arguments": {
+        "name": "Lock 11",
+        "a": 2,
+        "b": 27
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_lock",
+      "arguments": {
+        "name": "Lock 12",
+        "a": 2,
+        "b": 28
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_lock",
+      "arguments": {
+        "name": "Lock 13",
+        "a": 2,
+        "b": 29
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_lock",
+      "arguments": {
+        "name": "Lock 14",
+        "a": 2,
+        "b": 30
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 1
+        }
+      ],
+      "label": "the crank's turn is the station's one freedom"
+    },
+    {
+      "tool": "assembly_save",
+      "arguments": {
+        "path": "{bundle}/work/station.dwasm"
+      },
+      "checks": [],
+      "files": [
+        "{bundle}/work/station.dwasm"
+      ],
+      "inspect": {
+        "station": [
+          "doc",
+          "info",
+          "{bundle}/work/station.dwasm",
+          "--json"
+        ]
+      },
+      "label": "20 parts"
+    },
+    {
+      "tool": "open",
+      "arguments": {
+        "path": "{bundle}/work/parts/bed.dwprt"
+      },
+      "checks": []
+    },
+    {
+      "tool": "make_assembly",
+      "arguments": {},
+      "checks": [
+        {
+          "pointer": "/summary/assembly/components/0/path",
+          "equals": "2"
+        }
+      ],
+      "label": "root"
+    },
+    {
+      "tool": "assembly_save",
+      "arguments": {
+        "path": "{bundle}/work/root.dwasm"
+      },
+      "checks": [],
+      "files": [
+        "{bundle}/work/root.dwasm"
+      ]
+    },
+    {
+      "tool": "assembly_mate_origin",
+      "arguments": {
+        "name": "Bed",
+        "component": 2,
+        "align_axes": true
+      },
+      "checks": []
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/station.dwasm"
+        ],
+        "placement": {
+          "translation": [
+            -200,
+            -300,
+            21
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "5"
+        }
+      ]
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Height 1",
+        "a": {
+          "component": 2,
+          "feature": "Boss-Extrude1",
+          "generator": "end_cap"
+        },
+        "b": {
+          "component": "5/2",
+          "feature": "Boss-Extrude1",
+          "generator": "start_cap"
+        },
+        "distance": "1 mm",
+        "alignment": "opposed"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Across 1",
+        "a": {
+          "component": 2,
+          "plane": "Right plane"
+        },
+        "b": {
+          "component": "5/2",
+          "plane": "Right plane"
+        },
+        "distance": "-200 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Along 1",
+        "a": {
+          "component": 2,
+          "plane": "Front plane"
+        },
+        "b": {
+          "component": "5/2",
+          "plane": "Front plane"
+        },
+        "distance": "300 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/station.dwasm"
+        ],
+        "placement": {
+          "translation": [
+            -200,
+            -150,
+            21
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "9"
+        }
+      ]
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Height 2",
+        "a": {
+          "component": 2,
+          "feature": "Boss-Extrude1",
+          "generator": "end_cap"
+        },
+        "b": {
+          "component": "9/2",
+          "feature": "Boss-Extrude1",
+          "generator": "start_cap"
+        },
+        "distance": "1 mm",
+        "alignment": "opposed"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Across 2",
+        "a": {
+          "component": 2,
+          "plane": "Right plane"
+        },
+        "b": {
+          "component": "9/2",
+          "plane": "Right plane"
+        },
+        "distance": "-200 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Along 2",
+        "a": {
+          "component": 2,
+          "plane": "Front plane"
+        },
+        "b": {
+          "component": "9/2",
+          "plane": "Front plane"
+        },
+        "distance": "150 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/station.dwasm"
+        ],
+        "placement": {
+          "translation": [
+            -200,
+            0,
+            21
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "13"
+        }
+      ]
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Height 3",
+        "a": {
+          "component": 2,
+          "feature": "Boss-Extrude1",
+          "generator": "end_cap"
+        },
+        "b": {
+          "component": "13/2",
+          "feature": "Boss-Extrude1",
+          "generator": "start_cap"
+        },
+        "distance": "1 mm",
+        "alignment": "opposed"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Across 3",
+        "a": {
+          "component": 2,
+          "plane": "Right plane"
+        },
+        "b": {
+          "component": "13/2",
+          "plane": "Right plane"
+        },
+        "distance": "-200 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Along 3",
+        "a": {
+          "component": 2,
+          "plane": "Front plane"
+        },
+        "b": {
+          "component": "13/2",
+          "plane": "Front plane"
+        },
+        "distance": "0 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/station.dwasm"
+        ],
+        "placement": {
+          "translation": [
+            -200,
+            150,
+            21
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "17"
+        }
+      ]
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Height 4",
+        "a": {
+          "component": 2,
+          "feature": "Boss-Extrude1",
+          "generator": "end_cap"
+        },
+        "b": {
+          "component": "17/2",
+          "feature": "Boss-Extrude1",
+          "generator": "start_cap"
+        },
+        "distance": "1 mm",
+        "alignment": "opposed"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Across 4",
+        "a": {
+          "component": 2,
+          "plane": "Right plane"
+        },
+        "b": {
+          "component": "17/2",
+          "plane": "Right plane"
+        },
+        "distance": "-200 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Along 4",
+        "a": {
+          "component": 2,
+          "plane": "Front plane"
+        },
+        "b": {
+          "component": "17/2",
+          "plane": "Front plane"
+        },
+        "distance": "-150 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/station.dwasm"
+        ],
+        "placement": {
+          "translation": [
+            -200,
+            300,
+            21
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "21"
+        }
+      ]
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Height 5",
+        "a": {
+          "component": 2,
+          "feature": "Boss-Extrude1",
+          "generator": "end_cap"
+        },
+        "b": {
+          "component": "21/2",
+          "feature": "Boss-Extrude1",
+          "generator": "start_cap"
+        },
+        "distance": "1 mm",
+        "alignment": "opposed"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Across 5",
+        "a": {
+          "component": 2,
+          "plane": "Right plane"
+        },
+        "b": {
+          "component": "21/2",
+          "plane": "Right plane"
+        },
+        "distance": "-200 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Along 5",
+        "a": {
+          "component": 2,
+          "plane": "Front plane"
+        },
+        "b": {
+          "component": "21/2",
+          "plane": "Front plane"
+        },
+        "distance": "-300 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/station.dwasm"
+        ],
+        "placement": {
+          "translation": [
+            130,
+            -300,
+            21
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "25"
+        }
+      ]
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Height 6",
+        "a": {
+          "component": 2,
+          "feature": "Boss-Extrude1",
+          "generator": "end_cap"
+        },
+        "b": {
+          "component": "25/2",
+          "feature": "Boss-Extrude1",
+          "generator": "start_cap"
+        },
+        "distance": "1 mm",
+        "alignment": "opposed"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Across 6",
+        "a": {
+          "component": 2,
+          "plane": "Right plane"
+        },
+        "b": {
+          "component": "25/2",
+          "plane": "Right plane"
+        },
+        "distance": "130 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Along 6",
+        "a": {
+          "component": 2,
+          "plane": "Front plane"
+        },
+        "b": {
+          "component": "25/2",
+          "plane": "Front plane"
+        },
+        "distance": "300 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/station.dwasm"
+        ],
+        "placement": {
+          "translation": [
+            130,
+            -150,
+            21
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "29"
+        }
+      ]
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Height 7",
+        "a": {
+          "component": 2,
+          "feature": "Boss-Extrude1",
+          "generator": "end_cap"
+        },
+        "b": {
+          "component": "29/2",
+          "feature": "Boss-Extrude1",
+          "generator": "start_cap"
+        },
+        "distance": "1 mm",
+        "alignment": "opposed"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Across 7",
+        "a": {
+          "component": 2,
+          "plane": "Right plane"
+        },
+        "b": {
+          "component": "29/2",
+          "plane": "Right plane"
+        },
+        "distance": "130 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Along 7",
+        "a": {
+          "component": 2,
+          "plane": "Front plane"
+        },
+        "b": {
+          "component": "29/2",
+          "plane": "Front plane"
+        },
+        "distance": "150 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/station.dwasm"
+        ],
+        "placement": {
+          "translation": [
+            130,
+            0,
+            21
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "33"
+        }
+      ]
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Height 8",
+        "a": {
+          "component": 2,
+          "feature": "Boss-Extrude1",
+          "generator": "end_cap"
+        },
+        "b": {
+          "component": "33/2",
+          "feature": "Boss-Extrude1",
+          "generator": "start_cap"
+        },
+        "distance": "1 mm",
+        "alignment": "opposed"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Across 8",
+        "a": {
+          "component": 2,
+          "plane": "Right plane"
+        },
+        "b": {
+          "component": "33/2",
+          "plane": "Right plane"
+        },
+        "distance": "130 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Along 8",
+        "a": {
+          "component": 2,
+          "plane": "Front plane"
+        },
+        "b": {
+          "component": "33/2",
+          "plane": "Front plane"
+        },
+        "distance": "0 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/station.dwasm"
+        ],
+        "placement": {
+          "translation": [
+            130,
+            150,
+            21
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "37"
+        }
+      ]
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Height 9",
+        "a": {
+          "component": 2,
+          "feature": "Boss-Extrude1",
+          "generator": "end_cap"
+        },
+        "b": {
+          "component": "37/2",
+          "feature": "Boss-Extrude1",
+          "generator": "start_cap"
+        },
+        "distance": "1 mm",
+        "alignment": "opposed"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Across 9",
+        "a": {
+          "component": 2,
+          "plane": "Right plane"
+        },
+        "b": {
+          "component": "37/2",
+          "plane": "Right plane"
+        },
+        "distance": "130 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Along 9",
+        "a": {
+          "component": 2,
+          "plane": "Front plane"
+        },
+        "b": {
+          "component": "37/2",
+          "plane": "Front plane"
+        },
+        "distance": "-150 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "insert_component",
+      "arguments": {
+        "paths": [
+          "{bundle}/work/station.dwasm"
+        ],
+        "placement": {
+          "translation": [
+            130,
+            300,
+            21
+          ],
+          "rotation": [
+            0,
+            0,
+            0.0,
+            1.0
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/result/inserted",
+          "equals": "41"
+        }
+      ]
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Height 10",
+        "a": {
+          "component": 2,
+          "feature": "Boss-Extrude1",
+          "generator": "end_cap"
+        },
+        "b": {
+          "component": "41/2",
+          "feature": "Boss-Extrude1",
+          "generator": "start_cap"
+        },
+        "distance": "1 mm",
+        "alignment": "opposed"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Across 10",
+        "a": {
+          "component": 2,
+          "plane": "Right plane"
+        },
+        "b": {
+          "component": "41/2",
+          "plane": "Right plane"
+        },
+        "distance": "130 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Along 10",
+        "a": {
+          "component": 2,
+          "plane": "Front plane"
+        },
+        "b": {
+          "component": "41/2",
+          "plane": "Front plane"
+        },
+        "distance": "-300 mm",
+        "alignment": "aligned"
+      },
+      "checks": []
+    },
+    {
+      "tool": "assembly_save",
+      "arguments": {
+        "path": "{bundle}/work/root.dwasm"
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 0
+        },
+        {
+          "pointer": "/summary/assembly/solver/state",
+          "equals": "solved"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5/flexible",
+          "equals": false
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~117/world/translation/0",
+          "approx": -106.33904869290338,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~117/world/translation/1",
+          "approx": -230.28761615273078,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~125/world/translation/0",
+          "approx": -260.66372975210777,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~125/world/translation/1",
+          "approx": -300.0,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/41~117/world/translation/0",
+          "approx": 223.66095130709664,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/41~117/world/translation/1",
+          "approx": 369.7123838472692,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/41~125/world/translation/0",
+          "approx": 69.33627024789222,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/41~125/world/translation/1",
+          "approx": 300.0,
+          "tolerance": 1e-06
+        }
+      ],
+      "files": [
+        "{bundle}/work/root.dwasm"
+      ],
+      "label": "ten rigid stations, each one body"
+    },
+    {
+      "tool": "assembly_mate_angle",
+      "arguments": {
+        "name": "Drive",
+        "a": {
+          "component": 2,
+          "plane": "Right plane"
+        },
+        "b": {
+          "component": "5/4",
+          "plane": "Right plane"
+        },
+        "reference": {
+          "component": 2,
+          "plane": "Top plane"
+        },
+        "degrees": 90
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/accepted_state/truth",
+          "same_as": {
+            "step": 163,
+            "pointer": "/summary/assembly/accepted_state/truth"
+          }
+        }
+      ],
+      "refused": "Drive",
+      "label": "a rigid station's crank cannot turn"
+    },
+    {
+      "tool": "assembly_mate_distance",
+      "arguments": {
+        "name": "Clash",
+        "a": {
+          "component": 2,
+          "feature": "Boss-Extrude1",
+          "generator": "end_cap"
+        },
+        "b": {
+          "component": "13/2",
+          "feature": "Boss-Extrude1",
+          "generator": "start_cap"
+        },
+        "distance": "5 mm",
+        "alignment": "opposed"
+      },
+      "checks": [
+        {
+          "pointer": "/result/refused",
+          "equals": "over_constrained"
+        },
+        {
+          "pointer": "/result/mates",
+          "equals": [
+            "Clash",
+            "Height 3"
+          ]
+        },
+        {
+          "pointer": "/summary/assembly/accepted_state/truth",
+          "same_as": {
+            "step": 163,
+            "pointer": "/summary/assembly/accepted_state/truth"
+          }
+        }
+      ],
+      "refused": "over_constrained",
+      "label": "a conflict names its mates"
+    },
+    {
+      "tool": "assembly_set_flexible",
+      "arguments": {
+        "path": "5",
+        "flexible": true
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 1
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5/flexible",
+          "equals": true
+        }
+      ],
+      "label": "station 1 flexible: its crank turns"
+    },
+    {
+      "tool": "assembly_set_flexible",
+      "arguments": {
+        "path": "9",
+        "flexible": true
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 2
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9/flexible",
+          "equals": true
+        }
+      ],
+      "label": "station 2 flexible: its crank turns"
+    },
+    {
+      "tool": "assembly_set_flexible",
+      "arguments": {
+        "path": "13",
+        "flexible": true
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 3
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/13/flexible",
+          "equals": true
+        }
+      ],
+      "label": "station 3 flexible: its crank turns"
+    },
+    {
+      "tool": "assembly_set_flexible",
+      "arguments": {
+        "path": "17",
+        "flexible": true
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 4
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/17/flexible",
+          "equals": true
+        }
+      ],
+      "label": "station 4 flexible: its crank turns"
+    },
+    {
+      "tool": "assembly_set_flexible",
+      "arguments": {
+        "path": "21",
+        "flexible": true
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 5
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/21/flexible",
+          "equals": true
+        }
+      ],
+      "label": "station 5 flexible: its crank turns"
+    },
+    {
+      "tool": "assembly_set_flexible",
+      "arguments": {
+        "path": "25",
+        "flexible": true
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 6
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/25/flexible",
+          "equals": true
+        }
+      ],
+      "label": "station 6 flexible: its crank turns"
+    },
+    {
+      "tool": "assembly_set_flexible",
+      "arguments": {
+        "path": "29",
+        "flexible": true
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 7
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/29/flexible",
+          "equals": true
+        }
+      ],
+      "label": "station 7 flexible: its crank turns"
+    },
+    {
+      "tool": "assembly_set_flexible",
+      "arguments": {
+        "path": "33",
+        "flexible": true
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 8
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/33/flexible",
+          "equals": true
+        }
+      ],
+      "label": "station 8 flexible: its crank turns"
+    },
+    {
+      "tool": "assembly_set_flexible",
+      "arguments": {
+        "path": "37",
+        "flexible": true
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 9
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/37/flexible",
+          "equals": true
+        }
+      ],
+      "label": "station 9 flexible: its crank turns"
+    },
+    {
+      "tool": "assembly_set_flexible",
+      "arguments": {
+        "path": "41",
+        "flexible": true
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 10
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/41/flexible",
+          "equals": true
+        }
+      ],
+      "label": "station 10 flexible: its crank turns"
+    },
+    {
+      "tool": "assembly_mate_angle",
+      "arguments": {
+        "name": "Drive",
+        "a": {
+          "component": 2,
+          "plane": "Right plane"
+        },
+        "b": {
+          "component": "5/4",
+          "plane": "Right plane"
+        },
+        "reference": {
+          "component": 2,
+          "plane": "Top plane"
+        },
+        "degrees": 60.0
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 9
+        }
+      ],
+      "label": "a root mate on a part inside a station"
+    },
+    {
+      "tool": "assembly_edit_mate",
+      "arguments": {
+        "mate": "Drive",
+        "degrees": 150
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 9
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~117/world/translation/0",
+          "approx": -144.77660120335037,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~117/world/translation/1",
+          "approx": -246.1942755399008,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~125/world/translation/0",
+          "approx": -304.5619303410417,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~125/world/translation/1",
+          "approx": -300.0,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/0",
+          "approx": -106.33904869290338,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/1",
+          "approx": -80.28761615273079,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/0",
+          "approx": -260.66372975210777,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/1",
+          "approx": -150.0,
+          "tolerance": 1e-06
+        }
+      ],
+      "label": "crank 1 to 150 degrees"
+    },
+    {
+      "tool": "assembly_edit_mate",
+      "arguments": {
+        "mate": "Drive",
+        "degrees": -120
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 9
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~117/world/translation/0",
+          "approx": -156.00796542467953,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~117/world/translation/1",
+          "approx": -258.01062266491795,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~125/world/translation/0",
+          "approx": -290.66372975210777,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~125/world/translation/1",
+          "approx": -300.0,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/0",
+          "approx": -106.33904869290338,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/1",
+          "approx": -80.28761615273079,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/0",
+          "approx": -260.66372975210777,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/1",
+          "approx": -150.0,
+          "tolerance": 1e-06
+        }
+      ],
+      "label": "crank 1 to -120 degrees"
+    },
+    {
+      "tool": "assembly_edit_mate",
+      "arguments": {
+        "mate": "Drive",
+        "degrees": -30
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 9
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~117/world/translation/0",
+          "approx": -129.75375609691662,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~117/world/translation/1",
+          "approx": -236.6382292062067,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~125/world/translation/0",
+          "approx": -252.6004061139754,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~125/world/translation/1",
+          "approx": -300.0,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/0",
+          "approx": -106.33904869290338,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/1",
+          "approx": -80.28761615273079,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/0",
+          "approx": -260.66372975210777,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/1",
+          "approx": -150.0,
+          "tolerance": 1e-06
+        }
+      ],
+      "label": "crank 1 to -30 degrees"
+    },
+    {
+      "tool": "assembly_edit_mate",
+      "arguments": {
+        "mate": "Drive",
+        "degrees": 100
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 9
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~117/world/translation/0",
+          "approx": -122.97739055559626,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~117/world/translation/1",
+          "approx": -233.87860011119247,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~125/world/translation/0",
+          "approx": -279.5541715763688,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~125/world/translation/1",
+          "approx": -300.0,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/0",
+          "approx": -106.33904869290338,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/1",
+          "approx": -80.28761615273079,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/0",
+          "approx": -260.66372975210777,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/1",
+          "approx": -150.0,
+          "tolerance": 1e-06
+        }
+      ],
+      "label": "crank 1 to 100 degrees"
+    },
+    {
+      "tool": "assembly_edit_mate",
+      "arguments": {
+        "mate": "Drive",
+        "degrees": 150
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 9
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~117/world/translation/0",
+          "approx": -144.77660120335037,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~117/world/translation/1",
+          "approx": -246.1942755399008,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~125/world/translation/0",
+          "approx": -304.5619303410417,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~125/world/translation/1",
+          "approx": -300.0,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/0",
+          "approx": -106.33904869290338,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/1",
+          "approx": -80.28761615273079,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/0",
+          "approx": -260.66372975210777,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/1",
+          "approx": -150.0,
+          "tolerance": 1e-06
+        }
+      ],
+      "label": "crank 1 to 150 degrees"
+    },
+    {
+      "tool": "assembly_set_flexible",
+      "arguments": {
+        "path": "5",
+        "flexible": false
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/accepted_state/truth",
+          "same_as": {
+            "step": 181,
+            "pointer": "/summary/assembly/accepted_state/truth"
+          }
+        }
+      ],
+      "refused": "Drive",
+      "label": "rigid, the crank is back at 60 degrees, which the drive forbids"
+    },
+    {
+      "tool": "assembly_drag",
+      "arguments": {
+        "path": "9/4",
+        "placement": {
+          "translation": [
+            0,
+            0,
+            11
+          ],
+          "rotation": [
+            0,
+            0,
+            -0.6427876096865393,
+            0.766044443118978
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 9
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~117/world/translation/0",
+          "approx": -144.77660120335037,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~117/world/translation/1",
+          "approx": -246.1942755399008,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~125/world/translation/0",
+          "approx": -304.5619303410417,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~125/world/translation/1",
+          "approx": -300.0,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/0",
+          "approx": -150.29485026244154,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/1",
+          "approx": -101.31295822214514,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/0",
+          "approx": -269.135280916353,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/1",
+          "approx": -150.0,
+          "tolerance": 1e-06
+        }
+      ],
+      "label": "dragging the crank of station 2 turns its two loops only"
+    },
+    {
+      "tool": "undo",
+      "arguments": {},
+      "checks": [
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/0",
+          "approx": -106.33904869290338,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/1",
+          "approx": -80.28761615273079,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/0",
+          "approx": -260.66372975210777,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/1",
+          "approx": -150.0,
+          "tolerance": 1e-06
+        }
+      ]
+    },
+    {
+      "tool": "redo",
+      "arguments": {},
+      "checks": [
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/0",
+          "approx": -150.29485026244154,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/1",
+          "approx": -101.31295822214514,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/0",
+          "approx": -269.135280916353,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/1",
+          "approx": -150.0,
+          "tolerance": 1e-06
+        }
+      ]
+    },
+    {
+      "tool": "assembly_set_flexible",
+      "arguments": {
+        "path": "13",
+        "flexible": false
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 8
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/13~117/world/translation/0",
+          "approx": -106.33904869290338,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/13~117/world/translation/1",
+          "approx": 69.71238384726921,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/13~125/world/translation/0",
+          "approx": -260.66372975210777,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/13~125/world/translation/1",
+          "approx": 0.0,
+          "tolerance": 1e-06
+        }
+      ],
+      "label": "station 3 rigid again"
+    },
+    {
+      "tool": "assembly_delete_mate",
+      "arguments": {
+        "mate": "Across 3"
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 9
+        }
+      ]
+    },
+    {
+      "tool": "assembly_drag",
+      "arguments": {
+        "path": "13/4",
+        "placement": {
+          "translation": [
+            -7,
+            0,
+            11
+          ],
+          "rotation": [
+            0,
+            0,
+            0.49999999999999994,
+            0.8660254037844387
+          ]
+        }
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/occurrences/13~12/world/translation/0",
+          "approx": -207,
+          "tolerance": 1e-09
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/13~14/world/translation/0",
+          "approx": -207,
+          "tolerance": 1e-09
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/13~117/world/translation/0",
+          "approx": -113.33904869290338,
+          "tolerance": 1e-09
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/13~130/world/translation/0",
+          "approx": -37,
+          "tolerance": 1e-09
+        }
+      ],
+      "label": "dragging a part of a rigid station moves the station"
+    },
+    {
+      "tool": "assembly_save",
+      "arguments": {
+        "path": "{bundle}/work/root.dwasm"
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 9
+        },
+        {
+          "pointer": "/inspect/station/revision",
+          "same_as": {
+            "step": 118,
+            "pointer": "/inspect/station/revision"
+          }
+        }
+      ],
+      "files": [
+        "{bundle}/work/root.dwasm"
+      ],
+      "inspect": {
+        "station": [
+          "doc",
+          "info",
+          "{bundle}/work/station.dwasm",
+          "--json"
+        ]
+      }
+    },
+    {
+      "tool": "open",
+      "arguments": {
+        "path": "{bundle}/work/root.dwasm"
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/accepted_state/truth",
+          "same_as": {
+            "step": 189,
+            "pointer": "/summary/assembly/accepted_state/truth"
+          }
+        },
+        {
+          "pointer": "/summary/assembly/solver/remaining_dof",
+          "equals": 9
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5/flexible",
+          "equals": true
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/13/flexible",
+          "equals": false
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~117/world/translation/0",
+          "approx": -144.77660120335037,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~117/world/translation/1",
+          "approx": -246.1942755399008,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~125/world/translation/0",
+          "approx": -304.5619303410417,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/5~125/world/translation/1",
+          "approx": -300.0,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/0",
+          "approx": -150.29485026244154,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~117/world/translation/1",
+          "approx": -101.31295822214514,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/0",
+          "approx": -269.135280916353,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/9~125/world/translation/1",
+          "approx": -150.0,
+          "tolerance": 1e-06
+        }
+      ],
+      "label": "both modes and every pose come back"
+    },
+    {
+      "tool": "assembly_check_interference",
+      "arguments": {
+        "chord_mm": 0.1
+      },
+      "checks": [
+        {
+          "pointer": "/result/report/complete",
+          "equals": true
+        },
+        {
+          "pointer": "/result/report/parts",
+          "length": 201
+        },
+        {
+          "pointer": "/result/report/pairs",
+          "equals": 20100
+        },
+        {
+          "pointer": "/result/report/clear",
+          "equals": 20100
+        }
+      ],
+      "label": "all 201 parts"
+    }
+  ]
+}

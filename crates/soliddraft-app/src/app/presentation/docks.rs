@@ -380,6 +380,7 @@ fn props_pane(ui: &mut egui::Ui, state: &mut AppState) {
                         .color(theme::muted()),
                 );
                 ui.add_space(10.0);
+                crate::properties::part_panel(ui, state);
                 theme::section_label(ui, "PART APPEARANCE & MATERIAL");
                 ui.add_space(4.0);
                 let mat = state.doc.material().map_or("Unassigned", |m| m.name.as_str());
@@ -521,12 +522,15 @@ impl TabViewer for Panels<'_> {
                 st.after_viewport(ui, &events);
                 crate::in_context::after_viewport(ui, st, &events);
                 if let Some(response) = &events.context_response {
-                    let picked =
-                        events.secondary_clicked.flatten().and_then(|p| crate::viewport::pick::selection(&st.doc, p));
+                    let picked = events
+                        .secondary_clicked
+                        .flatten()
+                        .and_then(|p| crate::viewport::pick::selection(&st.doc, p))
+                        .or(events.secondary_plane);
                     st.doc.target_selection(picked);
                     let selection = pick_filter.selection(picked);
                     // A right-click on a relation glyph lists the relations on its geometry
-                    // in place of the command ring.
+                    // in place of the command menu.
                     let mut relations = false;
                     let target = if let Some(session) = st.sketch.as_mut() {
                         if let Some(pos) = events.context_position {
@@ -565,7 +569,7 @@ impl TabViewer for Panels<'_> {
                             crate::context_menu::Target::SketchLine
                         }
                     } else {
-                        crate::context_menu::Target::of(selection)
+                        crate::context_menu::Target::of(&st.doc, selection)
                     };
                     if relations {
                         crate::context_menu::close(response);

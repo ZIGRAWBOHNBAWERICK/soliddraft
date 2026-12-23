@@ -460,7 +460,7 @@ fn a_display_state_saves_occurrence_colours_and_visibility_without_changing_geom
 
     let bytes = doc.assembly().to_bytes(doc.id(), None, &doc.copies()).unwrap();
     let package = AssemblyPackage::from_bytes(bytes).unwrap();
-    assert_eq!(package.manifest().format, "soliddraft-assembly/2");
+    assert_eq!(package.manifest().format, "soliddraft-assembly/3", "it places a rigid sub-assembly too");
     let mut back = AssemblyDocument::open_package(package, None, OpenOptions::default()).unwrap();
     back.finish_loading();
     assert_eq!(back.assembly().viewport_state().unwrap().id, id);

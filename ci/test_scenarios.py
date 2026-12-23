@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1464,6 +1465,14 @@ class ExportAttemptEvidence(unittest.TestCase):
             self.assertEqual((directory / "export-stl-budget.stdout").read_text(), "refusal stdout")
             self.assertEqual((directory / "export-stl-accepted.stderr").read_text(), "")
             self.assertEqual(json.loads((directory / "export-stl-accepted.stdout").read_text())["report"]["kind"], "mesh")
+
+
+class GeneratedAssembly(unittest.TestCase):
+    def test_the_200_part_scenario_is_what_its_script_writes(self):
+        script = pathlib.Path(__file__).with_name("assembly-200.py")
+        run = subprocess.run([sys.executable, str(script), "--check"], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

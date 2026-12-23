@@ -98,6 +98,16 @@ pub enum Edit {
 pub const PART_NUMBER: &str = "Part number";
 
 impl Configurations {
+    /// The selected row's id; None denotes Default.
+    pub(crate) fn active(&self) -> Option<&ConfigurationId> {
+        self.active.as_ref()
+    }
+
+    /// A named row's name and authored text properties.
+    pub(crate) fn row_properties(&self, id: &ConfigurationId) -> Option<(&str, &Properties)> {
+        self.rows.iter().find(|r| r.id == *id).map(|r| (r.name.as_str(), &r.properties))
+    }
+
     /// Whether the document has only its implicit Default row.
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()

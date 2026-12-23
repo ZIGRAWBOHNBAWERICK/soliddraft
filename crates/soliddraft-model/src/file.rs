@@ -61,7 +61,7 @@ use soliddraft_kernel_api::{BackendInfo, ImportFormat, Kernel};
 use soliddraft_materials::Snapshots;
 use soliddraft_tessellation::{Settings, settings};
 
-use crate::configs::PART_NUMBER;
+use crate::configs::{DEFAULT_ROW, PART_NUMBER};
 use crate::display;
 use crate::document::{Document, PartView};
 use crate::feature::{DatumPlane, Feature, FeatureId};
@@ -625,6 +625,44 @@ pub struct StepHead {
     pub step_file: Option<Vec<u8>>,
     /// Whether the part holds manufacturing information.
     pub has_pmi: bool,
+}
+
+/// What a bill of materials reads from a part without rebuilding it: its text properties
+/// and which configurations it has.
+#[derive(Debug, Default)]
+pub struct PartIdentity {
+    properties: crate::configs::Properties,
+    configurations: crate::configs::Configurations,
+}
+
+impl PartIdentity {
+    /// Reads a part file's text properties and configurations. No kernel is needed.
+    pub fn read(bytes: &[u8]) -> Result<PartIdentity, FileError> {
+        let mut package = Package::from_bytes(bytes)?;
+        // A file from before the envelope has neither.
+        if package.manifest().is_none() {
+            return Ok(PartIdentity::default());
+        }
+        let text = package.read_text(PART)?.ok_or_else(|| FileError::Archive("no part.json".into()))?;
+        let recipe: Recipe = serde_json::from_str(&text)?;
+        Ok(PartIdentity { properties: recipe.properties, configurations: recipe.configurations })
+    }
+
+    /// The configuration the file was saved in; `Default` for its Default.
+    pub fn saved_configuration(&self) -> ConfigurationId {
+        self.configurations.active().cloned().unwrap_or_else(|| ConfigurationId(DEFAULT_ROW.into()))
+    }
+
+    /// The name of configuration `id`.
+    pub fn configuration_name<'a>(&'a self, id: &'a ConfigurationId) -> &'a str {
+        self.configurations.row_properties(id).map_or(&id.0, |(name, _)| name)
+    }
+
+    /// The text property `name` as configuration `id` resolves it.
+    pub fn property(&self, id: &ConfigurationId, name: &str) -> Option<&str> {
+        let own = self.configurations.row_properties(id).and_then(|(_, p)| p.get(name));
+        own.or_else(|| self.properties.get(name)).map(String::as_str)
+    }
 }
 
 /// Whether any saved path is offset.

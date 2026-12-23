@@ -112,7 +112,7 @@ fn reference(from: &Path, to: &Path) -> DocRef {
 
 fn face(component: ComponentId, generator: GeneratorChoice) -> EndpointSelector {
     EndpointSelector {
-        component,
+        path: component.into(),
         face: FaceSelector::Generator { feature: "Boss-Extrude1".into(), generator, normal: None },
     }
 }

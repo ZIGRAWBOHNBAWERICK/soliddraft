@@ -1,5 +1,5 @@
 //! The approved ring through the real Edit Suite frame and renderer. The ring opens
-//! when Shift is held at the right-click; a plain right-click opens the columns alone.
+//! when Shift is held at the right-click; a plain right-click opens the menu alone.
 
 #[path = "support/ui.rs"]
 mod ribbon;
@@ -41,9 +41,10 @@ fn secondary(app: &mut App, at: Pos2, model: bool) {
     right_click(app, at, model, false);
 }
 
-/// Whether a column heading such as "Face" is painted.
-fn column(app: &App, label: &str) -> bool {
-    app.query_all(By::new().role(egui::accesskit::Role::Label).label(label)).next().is_some()
+const MENU: &str = "Right-click menu";
+
+fn menu_open(app: &App) -> bool {
+    app.query_all_by_label(MENU).next().is_some()
 }
 
 fn quick_rect(app: &App) -> Rect {
@@ -80,23 +81,21 @@ fn face_ring_opens_alone_with_working_commands_and_body_visibility_uses_the_exis
         let at = world(app, Vec3::new(0.0, 0.0, 20.0));
         right_click(app, at, true, true);
         assert!(app.query_all_by_label("Quick commands").next().is_none(), "a plain right-click has no ring");
-        assert!(column(app, "Face"), "a plain right-click opens the columns");
+        assert!(menu_open(app), "a plain right-click opens the menu");
         case.frame(app, "plain");
         app.key_press(Key::Escape);
         app.run_steps(4);
         secondary(app, at, true);
-        // Isolate and Select other are not built yet, so six of the eight slots hold a
-        // command.
-        assert_eq!(quick_count(app), 6);
+        // Isolate and Select other are not built yet and the plate has no sketch to edit, so
+        // five of the eight slots hold a command.
+        assert_eq!(quick_count(app), 5);
         for soon in ["Isolate", "Select other"] {
             assert!(app.query_all_by_label(soon).next().is_none(), "{soon} is hidden until it works");
         }
         assert!(quick_rect(app).center().distance(at) <= ribbon::TOLERANCE);
-        for group in ["Face", "Feature", "Body"] {
-            assert!(!column(app, group), "the ring opens without the {group} column");
-        }
+        assert!(!menu_open(app), "the ring opens without the menu");
         case.frame(app, "open");
-        click_quick(app, "Hide");
+        click_quick(app, "Hide body");
         assert!(!soliddraft_app::tree_visibility::visible(&app.state().state).body);
         assert_eq!(app.state().state.doc.revision(), revision, "hiding does not change geometry");
         assert!(!egui::Popup::is_any_open(&app.ctx));
@@ -115,7 +114,7 @@ fn face_ring_opens_alone_with_working_commands_and_body_visibility_uses_the_exis
             .center();
         secondary(app, at, false);
         assert_eq!(quick_count(app), 7);
-        click_quick(app, "Show");
+        click_quick(app, "Show body");
         assert!(soliddraft_app::tree_visibility::visible(&app.state().state).body);
         assert_eq!(app.state().state.doc.revision(), revision);
     });
@@ -147,7 +146,7 @@ fn shift_at_the_click_opens_the_ring_after_the_pick_is_read_back() {
         app.event(egui::Event::ModifiersChanged(Modifiers::NONE));
         render_steps::rendered(app, |app| app.run_steps(4));
         assert!(app.query_all_by_label("Quick commands").next().is_some(), "Shift at the click opens the ring");
-        assert!(!column(app, "Face"), "the ring opens without the columns");
+        assert!(!menu_open(app), "the ring opens without the menu");
         case.frame(app, "open");
     });
 }
@@ -182,13 +181,11 @@ fn empty_ring_and_columns_clamp_at_viewport_corners_in_regular_and_compact_windo
                 app.run_steps(4);
                 right_click(app, at, true, true);
                 assert!(app.query_all_by_label("Quick commands").next().is_none());
-                for group in ["View", "Scene", "Display", "Show"] {
-                    let headings: Vec<_> =
-                        app.query_all(By::new().role(egui::accesskit::Role::Label).label(group)).collect();
-                    assert!(!headings.is_empty(), "{group} is visible");
-                    for heading in headings {
-                        assert!(window.contains_rect(heading.rect()), "{name}: {group} stays inside");
-                    }
+                let rows: Vec<_> =
+                    app.get_by_label(MENU).query_all(By::new().role(egui::accesskit::Role::Button)).collect();
+                assert_eq!(rows.len(), 8);
+                for row in rows {
+                    assert!(window.contains_rect(row.rect()), "{name}: the menu stays inside");
                 }
                 case.frame(app, &format!("{}-{name}", size.x));
                 app.key_press(Key::Escape);

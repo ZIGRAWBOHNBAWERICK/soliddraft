@@ -3,6 +3,8 @@
 //! move a sheet left or right or delete it.
 
 use super::{DrawingAction, DrawingSession};
+use crate::icons::Icon;
+use crate::menu::{self, Row};
 use crate::theme;
 use egui::{Align2, CornerRadius, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use soliddraft_drawing::{Command, Drawing};
@@ -105,27 +107,20 @@ pub(super) fn strip(ui: &mut egui::Ui, s: &mut DrawingSession, rect: Rect, push:
             push(DrawingAction::SetSheet(i));
         }
         let blocker = delete_blocker(&s.doc.drawing, i);
-        resp.context_menu(|ui| {
-            if ui.button("Rename…").clicked() {
+        menu::context(&resp, name, |ui| {
+            if Row::new(Icon::Text, "Rename…").show(ui) {
                 s.sheet_rename = Some((i, name.clone()));
-                ui.close();
             }
-            if i > 0 && ui.button("Move left").clicked() {
+            if i > 0 && Row::new(Icon::ChevronLeft, "Move left").show(ui) {
                 push(DrawingAction::MoveSheet { sheet: i, to: i - 1 });
-                ui.close();
             }
-            if i + 1 < count && ui.button("Move right").clicked() {
+            if i + 1 < count && Row::new(Icon::ChevronRight, "Move right").show(ui) {
                 push(DrawingAction::MoveSheet { sheet: i, to: i + 1 });
-                ui.close();
             }
-            let delete = ui.add_enabled(blocker.is_none(), egui::Button::new("Delete sheet"));
-            let delete = match &blocker {
-                Some(why) => delete.on_disabled_hover_text(why.clone()),
-                None => delete,
-            };
-            if delete.clicked() {
+            menu::line(ui);
+            let delete = Row::new(Icon::Trash, "Delete sheet").danger(true);
+            if delete.enabled(blocker.is_none(), blocker.clone().unwrap_or_default()).show(ui) {
                 push(DrawingAction::DeleteSheet(i));
-                ui.close();
             }
         });
     }

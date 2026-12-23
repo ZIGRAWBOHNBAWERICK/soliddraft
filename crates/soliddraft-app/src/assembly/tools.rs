@@ -121,10 +121,13 @@ fn occurrences(s: &mut AssemblySession) -> Value {
         } else {
             "part"
         };
-        // A part no mate reads keeps all six; a pattern member follows its seed.
+        let flexible = flags.has(Flags::ASSEMBLY) && s.doc.is_flexible(&path);
+        // What no mate reads keeps all six: a part, or a rigid subassembly as one body, but
+        // not the parts in it. A pattern member follows its seed.
         let alone = mates.is_empty()
-            && !flags.has(Flags::ASSEMBLY)
+            && !flexible
             && !flags.has(Flags::SUPPRESSED)
+            && s.doc.mover(&path) == path
             && path.steps().iter().all(|s| s.member.is_none());
         let motions: Vec<&str> = if alone {
             MOTIONS.to_vec()
@@ -145,6 +148,7 @@ fn occurrences(s: &mut AssemblySession) -> Value {
             "world": { "translation": world.translation.to_array(), "rotation": world.rotation.to_array() },
             "bounds": if bounds.is_empty() { Value::Null } else { json!({ "min": bounds.min.to_array(), "max": bounds.max.to_array() }) },
             "mates": mates, "free": motions,
+            "flexible": flags.has(Flags::ASSEMBLY).then_some(flexible),
         }));
     }
     Value::Object(out)
@@ -196,7 +200,7 @@ fn insert_one(state: &mut AppState, input: &Value) -> Result<Value, String> {
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     let path = place(s, &*revisions, &Placing::File(PathBuf::from(file)), placement)?;
     s.doc.finish_loading();
-    s.selected = Some(path.clone());
+    s.select(Some(path.clone()));
     Ok(json!({ "inserted": path, "assembly": summary(state) }))
 }
 
@@ -239,6 +243,17 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
             Ok(json!({ "active": "part" }))
         }
         "insert_component" => insert_one(state, input),
+        "assembly_delete_component" => input["paths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| {
+                let text = p.as_str().unwrap_or_default();
+                text.parse::<soliddraft_assembly::OccurrencePath>().map_err(|e| format!("{text}: {e}"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(|paths| delete_components(state, &paths))
+            .map(|()| json!({ "assembly": summary(state) })),
         "assembly_update" => update(state)
             .map(|report| {
                 let nested = state.assembly.session.as_ref().map(nested_newer).unwrap_or_default();

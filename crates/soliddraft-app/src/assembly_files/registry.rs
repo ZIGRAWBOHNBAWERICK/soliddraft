@@ -30,6 +30,7 @@ fn drawing_params() -> Vec<(&'static str, Value)> {
             )),
         ),
         ("exploded", optional(boolean("Show the exploded view; whenever the assembly has one when left out"))),
+        ("bom", optional(string("The bill of materials: parts (when left out), top or all"))),
     ]
 }
 
@@ -63,7 +64,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         .agents(
             Agents::Mcp,
             "The assembly must be saved. Each part's line work is Catallax's view of that part, placed; hiding \
-             between parts is measured on their meshes and labelled approximate; the BOM lists parts with quantities; each row gets a balloon on the first view. The drawing \
+             between parts is measured on their meshes and labelled approximate; the BOM lists what assembly_bom does, with quantities; each row with a part gets a balloon on the first view. The drawing \
              opens; Rebuild brings it to the assembly later.",
             drawing_params,
         )

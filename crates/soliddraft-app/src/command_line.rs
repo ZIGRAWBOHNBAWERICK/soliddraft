@@ -23,6 +23,7 @@ use crate::chat::{ChatMessage, Role, ToolActivity, ToolState};
 use crate::command_tools::{Proposal, ProposalStatus};
 use crate::commands::{self, CommandSpec, Context, History};
 use crate::icons::{self, Icon};
+use crate::menu::{self, Row};
 use crate::state::{AppAction, AppState, Note, NoteKind};
 use crate::theme;
 use egui::text::{LayoutJob, TextWrapping};
@@ -833,11 +834,11 @@ fn chips(ui: &mut egui::Ui, state: &mut AppState) {
         if resp.clicked() {
             run = Some(command);
         }
-        resp.context_menu(|ui| {
-            if ui.button(format!("Remove {} from the bar", command.label)).clicked() {
+        menu::context(&resp, command.label, |ui| {
+            if Row::new(Icon::Close, format!("Remove {} from the bar", command.label)).show(ui) {
                 remove = Some(command.id);
             }
-            if ui.button("Reset the bar").clicked() {
+            if Row::new(Icon::Undo, "Reset the bar").show(ui) {
                 reset = true;
             }
         });

@@ -5,6 +5,7 @@
 
 use super::{DrawingAction, DrawingSel, DrawingTool, LinkState, PlaceKind, SHEET};
 use crate::icons::{self, Icon};
+use crate::menu::{self, Row};
 use crate::state::{AppAction, AppState};
 use crate::theme;
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, pos2, vec2};
@@ -220,20 +221,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             if r.clicked() {
                 actions.push(DrawingAction::Select(Some(DrawingSel::Model)));
             }
-            r.context_menu(|ui| {
-                if let Some(guidance) = s.doc.rebuild_guidance() {
-                    ui.label(guidance);
-                } else if ui.button("Rebuild").clicked() {
+            menu::context(&r, &file, |ui| {
+                let guidance = s.doc.rebuild_guidance();
+                let rebuild = Row::new(Icon::Redo, "Rebuild");
+                if rebuild.enabled(guidance.is_none(), guidance.unwrap_or_default()).show(ui) {
                     actions.push(DrawingAction::Rebuild);
-                    ui.close();
                 }
-                if state == LinkState::Missing && ui.button("Repair reference…").clicked() {
+                if state == LinkState::Missing && Row::new(Icon::Repair, "Repair reference…").show(ui) {
                     actions.push(DrawingAction::ShowRepair { replace: false });
-                    ui.close();
                 }
-                if ui.button("Replace model…").clicked() {
+                if Row::new(Icon::Import, "Replace model…").show(ui) {
                     actions.push(DrawingAction::ShowRepair { replace: true });
-                    ui.close();
                 }
             });
         }
@@ -264,33 +262,25 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             }
             let sheet_count = s.doc.drawing.sheets.len();
             let blocker = super::sheets::delete_blocker(&s.doc.drawing, si);
-            r.context_menu(|ui| {
-                if ui.button("Rename…").clicked() {
+            menu::context(&r, &sheet_name, |ui| {
+                if Row::new(Icon::Text, "Rename…").show(ui) {
                     actions.push(DrawingAction::SetSheet(si));
                     actions.push(DrawingAction::Select(None));
                     s.sheet_rename = Some((si, sheet.name.clone()));
-                    ui.close();
                 }
-                if ui.button("Add sheet").clicked() {
+                if Row::new(Icon::Plus, "Add sheet").show(ui) {
                     actions.push(DrawingAction::AddSheet);
-                    ui.close();
                 }
-                if si > 0 && ui.button("Move up").clicked() {
+                if si > 0 && Row::new(Icon::ChevronUp, "Move up").show(ui) {
                     actions.push(DrawingAction::MoveSheet { sheet: si, to: si - 1 });
-                    ui.close();
                 }
-                if si + 1 < sheet_count && ui.button("Move down").clicked() {
+                if si + 1 < sheet_count && Row::new(Icon::ChevronDown, "Move down").show(ui) {
                     actions.push(DrawingAction::MoveSheet { sheet: si, to: si + 1 });
-                    ui.close();
                 }
-                let delete = ui.add_enabled(blocker.is_none(), egui::Button::new("Delete sheet"));
-                let delete = match &blocker {
-                    Some(why) => delete.on_disabled_hover_text(why.clone()),
-                    None => delete,
-                };
-                if delete.clicked() {
+                menu::line(ui);
+                let delete = Row::new(Icon::Trash, "Delete sheet").danger(true);
+                if delete.enabled(blocker.is_none(), blocker.clone().unwrap_or_default()).show(ui) {
                     actions.push(DrawingAction::DeleteSheet(si));
-                    ui.close();
                 }
             });
             let format = soliddraft_drawing::library::template(s.doc.drawing.sheets[si].template.as_str());
@@ -385,33 +375,27 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 let id_copy = id;
                 let excluded = v.excluded_from_update;
                 let aligned = v.alignment.is_some();
-                r.context_menu(|ui| {
-                    if ui.button("Projected view from here").clicked() {
+                menu::context(&r, &name, |ui| {
+                    if Row::new(Icon::Views, "Projected view from here").show(ui) {
                         actions.push(DrawingAction::SetTool(DrawingTool::PlaceView(PlaceKind::Projected {
                             parent: id_copy,
                         })));
-                        ui.close();
                     }
-                    if aligned && ui.button("Break alignment").clicked() {
+                    if aligned && Row::new(Icon::Construction, "Break alignment").show(ui) {
                         actions.push(DrawingAction::Command(soliddraft_drawing::Command::BreakAlignment {
                             view: id_copy,
                         }));
-                        ui.close();
                     }
-                    if ui
-                        .button(if excluded { "Include in automatic update" } else { "Exclude from automatic update" })
-                        .clicked()
-                    {
+                    if Row::new(Icon::Redo, "Update automatically").selected(!excluded).show(ui) {
                         actions.push(DrawingAction::Command(Command::SetViewExcluded {
                             view: id_copy,
                             excluded: !excluded,
                         }));
-                        ui.close();
                     }
-                    if ui.button("Delete view").clicked() {
+                    menu::line(ui);
+                    if Row::new(Icon::Trash, "Delete view").danger(true).show(ui) {
                         actions.push(DrawingAction::Select(Some(DrawingSel::View(id_copy))));
                         actions.push(DrawingAction::DeleteSelection);
-                        ui.close();
                     }
                 });
                 if open && depth == 2 {
@@ -504,11 +488,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         actions.push(DrawingAction::Select(Some(DrawingSel::Annotation(a.id))));
                     }
                     let id = a.id;
-                    r.context_menu(|ui| {
-                        if ui.button("Delete").clicked() {
+                    menu::context(&r, &name, |ui| {
+                        if Row::new(Icon::Trash, "Delete").danger(true).show(ui) {
                             actions.push(DrawingAction::Select(Some(DrawingSel::Annotation(id))));
                             actions.push(DrawingAction::DeleteSelection);
-                            ui.close();
                         }
                     });
                 }

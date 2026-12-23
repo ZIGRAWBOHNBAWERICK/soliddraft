@@ -219,23 +219,43 @@ frames. This coverage does not promise all IGES surface and transform types.
 
 ## Scene import
 
-File > Import scene opens an OpenUSD file from NVIDIA Omniverse or elsewhere (`.usd`, `.usda`, `.usdc`, `.usdz`), a glTF file (`.glb`, `.gltf`), a URDF robot, an OBJ file or an STL file as an assembly. This covers what [sand3d](https://github.com/Sandflow-ai/sand3d) exports. The import reads the file's tree, names, units, up axis, transforms, materials and joints where the format carries them. Every mesh arrives as a mesh reference body, never as an editable solid. Measure, mass properties, mates and drawing projection refuse a mesh reference body, because it has no exact solid. Turning a mesh into a solid, and USD NURBS or other exact geometry, wait for Catallax. The code is the `soliddraft-scene` crate; the app module is `crates/soliddraft-app/src/scene_import.rs`.
+File > Import scene opens an OpenUSD file from NVIDIA Omniverse or elsewhere (`.usd`, `.usda`, `.usdc`, `.usdz`), a glTF file (`.glb`, `.gltf`), a URDF robot, an OBJ file or an STL file as an assembly. This covers what [sand3d](https://github.com/Sandflow-ai/sand3d) exports. The import reads the file's tree, names, units, up axis, transforms, materials, textures and joints where the format carries them. Every mesh arrives as a mesh reference body, never as an editable solid. Measure, mass properties, mates and drawing projection refuse a mesh reference body, because it has no exact solid. Turning a mesh into a solid, and USD NURBS or other exact geometry, wait for Catallax. The code is the `soliddraft-scene` crate; the app module is `crates/soliddraft-app/src/scene_import.rs`.
 
 The import asks for the source file, then for the assembly to write. Beside that assembly it makes a folder of the same name ending in `.parts`, holding one `.dwmsh` mesh reference per distinct mesh and one sub-assembly per group in the file. Files of the same names are replaced. The app then opens the assembly, and the status bar says how many bodies and joints came in and in what units.
 
-| Format | Tree | Units and up axis | Materials | Joints |
+| Format | Tree | Units and up axis | Materials and textures | Joints |
 |---|---|---|---|---|
-| OpenUSD | the composed stage under the default prim, with references, payloads, variants and instances resolved | the root layer's `metersPerUnit` and `upAxis`, or USD's fallbacks of centimetres and Y up | UsdPreviewSurface and OmniPBR constants | UsdPhysics revolute, prismatic, fixed, spherical and planar D6 joints |
-| glTF | the default scene's nodes; a mesh of several primitives gives a child per primitive | metres, Y up | metallic-roughness factors | sand3d's `s3d_joint` node extras |
-| URDF | the links nested by their joints, the root link merged into the robot, each visual a child of its link | metres, Z up | `<material>` colours, the robot's named ones included | every joint, with limits and mimics |
-| OBJ | one child per object | a header comment such as sand3d's "metres, Y up" or SolidDraft's "millimetres", else millimetres and Y up | MTL diffuse colours | none |
+| OpenUSD | the composed stage under the default prim, with references, payloads, variants and instances resolved | the root layer's `metersPerUnit` and `upAxis`, or USD's fallbacks of centimetres and Y up | UsdPreviewSurface with UsdUVTexture, and OmniPBR; face subsets | UsdPhysics revolute, prismatic, fixed, spherical and planar D6 joints |
+| glTF | the default scene's nodes; a mesh of several primitives gives a child per primitive | metres, Y up | metallic-roughness factors, emissive, and the base colour, metallic-roughness, normal, occlusion and emissive textures | sand3d's `s3d_joint` node extras |
+| URDF | the links nested by their joints, the root link merged into the robot, each visual a child of its link | metres, Z up | `<material>` colours and textures, the robot's named ones included, else the mesh's MTL | every joint, with limits and mimics |
+| OBJ | one child per object | a header comment such as sand3d's "metres, Y up" or SolidDraft's "millimetres", else millimetres and Y up | MTL `Kd`, `d`, `Ke`, `Pr`, `Pm` and the `map_Kd`, `map_d`, `map_Pr`, `map_Pm`, `map_Ke` and normal maps | none |
 | STL | one body | a header such as sand3d's "metres, Z up", else millimetres and Z up | none | none |
 
 The import converts every frame, point, normal and joint to millimetres with Z up once, as it reads the file. Y up becomes Z up by turning +Y onto +Z and +Z onto -Y. When a file names no units or names them wrongly, `units` (m, cm, mm or in) and `up` (y or z) override what the file says; the import record then says the choice came from the caller.
 
 Assembly placements are rigid. The import splits each node's frame in the root's into its rigid part, by polar decomposition, and the rest. The rigid part places the component. The rest, a scale, shear or mirror, is baked into the mesh, and a mirrored mesh keeps its outward winding. A tree of rigid frames keeps every frame exactly as the file has it. glTF files that scale metres down to millimetres at the root, as sand3d's do, arrive at true size. One mesh placed several times with the same baked residual is one mesh reference. OpenUSD and OBJ polygons are cut into triangles by ear clipping in each polygon's own plane, so a concave face keeps its notch and every triangle keeps the face's winding. A polygon that crosses itself or has no area has no right cut: it is fanned from its first corner, and the record's notes say so.
 
-A group becomes a sub-assembly named after it, and a body a component named after its node. A node with both a mesh and children, such as a glTF node or URDF link, holds its own mesh as a component of the same name inside its sub-assembly. Scopes and transforms with no mesh beneath them, such as USD's `Looks` and `Joints`, are left out. A USD prim marked invisible arrives as a hidden component, which hides everything below it; an invisible default prim hides every component of the assembly, and USD guide geometry is left out. A material becomes the assembly's colour on the component (see [assemblies.md](assemblies.md#colours)). Texture maps are not read: a textured material keeps its constant factors, and the record marks it as textured.
+A group becomes a sub-assembly named after it, and a body a component named after its node. A node with both a mesh and children, such as a glTF node or URDF link, holds its own mesh as a component of the same name inside its sub-assembly. Scopes and transforms with no mesh beneath them, such as USD's `Looks` and `Joints`, are left out. A USD prim marked invisible arrives as a hidden component, which hides everything below it; an invisible default prim hides every component of the assembly, and USD guide geometry is left out.
+
+### Materials and textures
+
+A material becomes the assembly's colour on the component (see [assemblies.md](assemblies.md#colours)). A mesh with a texture, or with several materials, also keeps them in its mesh reference: the materials, a texture coordinate per vertex and the image files as they were (see [assemblies.md](assemblies.md#mesh-references)). The viewer draws no texture maps. It shows a PNG or JPEG texture by its average colour, metallic or roughness, and opacity by the material's constant value alone, which the record says for an opacity map. It colours a mesh of several materials a face group at a time. A WebP or KTX2 image is kept and its material shown by its constant factors, which the record says. Exporting the assembly writes them again ([assemblies.md](assemblies.md#robotics-export)).
+
+A material's textures share one set of texture coordinates and one transform. A texture placed differently is left out, and the record names its material. A texture is kept only when its bytes are an image (PNG, JPEG, WebP, KTX2, EXR, BMP, TIFF or TGA). Look data that cannot be read (a damaged embedded image, texture coordinates that are not numbers) is left out and named, and the file still opens.
+
+An OmniPBR material's roughness and metallic maps count by their influence, as in NVIDIA's OmniPBR.mdl: 0, the default, leaves the constant and the record names the map. The influence becomes the map's factor, and a constant that a partly weighted map would mix with is named as not imported. An MTL `map_Bump` or `bump` map is read as a normal map, which is how Blender writes one, and the record names the materials.
+
+### Files in the folder
+
+A scene file reads only files in its own folder and the folders below it, symbolic links followed. A glTF buffer outside it refuses the import. Any other file outside it (a texture, a material library, a mesh, a USD reference, payload or sublayer) is left out and named in the record. A USD file opened through a symbolic link is read where the link leads; the files it names are still held to the link's folder.
+
+A URDF may also read from the ROS package it is in (the nearest folder above it with a `package.xml`), from a package a `package://` name points to (a folder with a `package.xml`, where the folder or the package is of that name), and, when the URDF is in a folder named `urdf`, from the `meshes` and `materials` folders beside it. Meshes, their MTL files and textures follow the same rule, and the record names the files read from outside the URDF's folder.
+
+A missing file is named with the prim that asked for it. USD references or sublayers that form a loop are followed once, and the record says where the loop is.
+
+### What is left out
+
+The record's notes name what the import leaves out, and File > Import report lists them while the imported assembly is open.
 
 USD is read at the stage's start time code, which is the default value wherever an attribute has no time samples; an animated stage says so in the record. The table says what the reader does with each UsdGeom attribute it meets. Whatever it cannot bring in faithfully, it leaves out or shows plainly, and says so in the record's notes.
 
@@ -245,10 +265,13 @@ USD is read at the stage's start time code, which is the default value wherever 
 | `orientation` | `leftHanded` turns the winding; authored normals keep their direction |
 | `normals`, `primvars:normals` | read, indexed or not, per vertex, face, corner or constant |
 | `holeIndices` | hole faces are not drawn; a mesh that is all holes is left out |
-| `subdivisionScheme` | `none` and `bilinear` are the polygons; `catmullClark` (USD's fallback) and `loop` show the control polygons, with a note |
-| `GeomSubset` materials | not read, with a note; the mesh takes its own material |
+| `subdivisionScheme` | `none` and `bilinear` are the polygons; `catmullClark` (USD's default when a mesh names none) and `loop` are read as flat facets, their control polygons, and the record names the meshes |
+| `GeomSubset` materials | each face takes its subset's material |
+| `primvars:st` and `UsdPrimvarReader`, `UsdTransform2d` | texture coordinates, baked with the transform |
+| `BrepArray`, `PrelimBrep`, `UsdSolidBrepArray` | the arrays are read, and the prims are named as skipped (coming soon) |
 | `primvars:displayColor`, `displayOpacity` | a constant colour is the body's colour when no material it can read is bound; other interpolations give a note |
-| materials | UsdPreviewSurface and OmniPBR constants; any other surface gives a note |
+| materials | UsdPreviewSurface and OmniPBR with their textures; any other surface gives a note, as do an input fed by another shader and the inputs not read (`opacityThreshold`, `clearcoat`, `specularColor`, `ior`, `displacement`, OmniPBR opacity and emission) |
+| root prims beside the default prim | left out, named, except a material library |
 | `visibility` | `invisible` hides the component and everything below it, the default prim's included |
 | `purpose` | `default` and `render` come in; `guide` is left out, `proxy` too with a note |
 | `xformOpOrder` and its ops, `!resetXformStack!` | composed by the `openusd` crate |
@@ -256,21 +279,19 @@ USD is read at the stage's start time code, which is the default value wherever 
 | `instanceable` | read through the prototype; instances share one mesh reference |
 | `PointInstancer` | left out with its prototypes, with a note |
 | `Cube`, `Sphere`, `Cylinder` | meshed from their size, radius, height and axis |
-| `Cone`, `Capsule`, `Plane`, curves, points, NURBS, `TetMesh` | left out, with a note |
+| `Cone`, `Capsule`, `Plane`, curves, points, NURBS, `TetMesh` and any other prim type | left out, named |
 | `SkelRoot` | its meshes come in at their rest pose, with a note |
-| cameras, lights, `PhysicsScene` | left out |
+| cameras, lights, `PhysicsScene` | left out, named |
 | `metersPerUnit`, `upAxis` | read from the root layer, else USD's fallbacks of centimetres and Y up |
 
 The other readers follow the same rule.
 
 | Format | Read | Left out, with a note | Refused |
 |---|---|---|---|
-| glTF | the default scene's nodes and their transforms; triangles, strips and fans; normals; morph targets at the node's weights, else the mesh's; metallic-roughness factors, with alpha only for `BLEND` materials (the constant opacity, not texture alpha); sparse accessors; sand3d's `s3d_joint` extras | `MASK` cut-outs (shown opaque) and `BLEND` texture alpha, naming each mesh; other scenes, points and lines, primitives with no positions, vertex colours, skins (shown at rest), animations, `EXT_mesh_gpu_instancing` instances | a file that requires an extension the reader does not know, such as Draco, meshopt or quantised geometry |
-| OBJ | objects and groups, polygons by ear clipping, normals, the MTL file's `Kd`, `d` and diffuse texture flag | lines and points, free-form curves and surfaces, vertex colours, a missing or broken MTL file | - |
+| glTF | the default scene's nodes and their transforms; triangles, strips and fans; normals and texture coordinates; morph targets at the node's weights, else the mesh's; metallic-roughness materials and their textures, with alpha only for `BLEND` materials; sparse accessors; quantised attributes (`KHR_mesh_quantization`); Draco (`KHR_draco_mesh_compression`) and meshopt (`EXT_` and `KHR_meshopt_compression`); `KHR_texture_transform`; sand3d's `s3d_joint` extras | Draco data that a file only uses and that does not decode (the plain data beside it is read), `MASK` cut-outs (shown opaque) and `BLEND` texture alpha in the viewer, naming each mesh; other scenes, cameras, lights, points and lines, primitives with no positions, vertex colours, skins (shown at rest), animations, `EXT_mesh_gpu_instancing` instances, other extensions | a file that requires an extension the reader does not know |
+| OBJ | objects and groups, polygons by ear clipping, normals, texture coordinates, the MTL materials and maps | lines and points, free-form curves and surfaces, vertex colours, a missing or broken MTL file, other MTL settings (`Ka`, `Ks`, `Ns`, `Ni`, `illum`, `Tr` without `d` and the like) | - |
 | STL | binary and ASCII, every solid of an ASCII file as its own body, a header's units and up axis | colours in a binary file's attribute bytes or a `COLOR=` header, facet normals that disagree with the winding (the winding is kept) | - |
-| URDF | links nested by their joints, visual origins and scales, OBJ and STL meshes, box, cylinder and sphere, materials and their colours, joints with limits and mimics | collision geometry, capsules (shown as cylinders), a visual whose mesh is missing or in another format such as COLLADA | a xacro file, which must be expanded first |
-
-Cameras, lights, textures beyond the flag, emissive and occlusion factors, URDF inertia, transmissions and simulator tags are not geometry and are not read.
+| URDF | links nested by their joints, visual origins and scales, OBJ and STL meshes, box, cylinder and sphere, materials, their colours and textures, joints with limits and mimics | collision geometry, inertia, transmissions and simulator tags, capsules (shown as cylinders), a visual whose mesh is missing or in another format such as COLLADA | a xacro file, which must be expanded first |
 
 The root assembly keeps the import record in `import.json`, outside both hashes. It holds the source file's name, format, size and SHA-256, the units and up axis and where each came from (the file, the format's rules, a header comment, a default, a fallback or the caller), the box around every body, and every node's name, path in the file and occurrence path. It also holds the materials, the meshes written and the notes on what was left out. Each joint is recorded in assembly terms: its kind, the occurrence paths of the parent and the child, its origin and rotation in the parent's assembly frame, its axis, and its limits in millimetres or degrees. A USD joint that names no `physics:body0` is anchored to the stage's world frame: its parent is the root, but the root's own placement does not move it. Joints are recorded, not mated: assembly mates need exact faces.
 

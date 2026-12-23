@@ -325,13 +325,15 @@ fn kernel_body_and_placed_bodies_adapters_match_on_catallax_view_section_and_reb
             BomRow { item: 1, name: "Base".into(), file: "base.dwprt".into(), quantity: 1 },
             BomRow { item: 2, name: "Post".into(), file: "post.dwprt".into(), quantity: 1 },
         ],
+        views: Default::default(),
     };
     let asm_v1 = make_model(b"v1", &base_v1, 0.0);
     let bodies = asm_v1.bodies(false).unwrap();
     let front_curves =
         soliddraft_drawing::DrawingGeometry::view_curves(&bodies, &ViewSpec::standard(StandardView::Front)).unwrap();
     assert!(!front_curves.unproved && front_curves.catallax);
-    assert!(front_curves.approximate.contains(&PART_VISIBILITY.to_owned()), "{:?}", front_curves.approximate);
+    // The kernel views both parts together, so no mesh decides what hides what.
+    assert!(!front_curves.approximate.contains(&PART_VISIBILITY.to_owned()), "{:?}", front_curves.approximate);
 
     let mut asm_drawing = make_assembly_drawing(
         &asm_v1,

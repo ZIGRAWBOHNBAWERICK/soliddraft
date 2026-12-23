@@ -62,12 +62,17 @@ fn measurement(e: &Enclosure, marked: bool) -> Measurement {
 }
 
 fn motion(body: PlacedBody) -> KernelResult<Isometry> {
+    isometry(body.rotation, body.translation)
+}
+
+/// The exact motion of a placement: rotation quaternion [x, y, z, w], then translation.
+pub(super) fn isometry(rotation: [f64; 4], translation: [f64; 3]) -> KernelResult<Isometry> {
     let exact =
         |n| Rational::from_f64_exact(n).ok_or_else(|| KernelError::InvalidInput("A placement must be finite".into()));
-    let [x, y, z, w] = body.rotation;
+    let [x, y, z, w] = rotation;
     let rotation = Rotation::from_quaternion(exact(w)?, exact(x)?, exact(y)?, exact(z)?)
         .map_err(|_| KernelError::InvalidInput("A placement needs a nonzero rotation".into()))?;
-    let [x, y, z] = body.translation;
+    let [x, y, z] = translation;
     Ok(Isometry::from(&Pose::from_rational(rotation, RVector3::new(exact(x)?, exact(y)?, exact(z)?))))
 }
 

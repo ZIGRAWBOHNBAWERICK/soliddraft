@@ -14,9 +14,11 @@
 //! The section is optional: a reader that does not want display data drops it, and
 //! deleting it never changes the part.
 
+use std::collections::HashSet;
+
 use soliddraft_document::hash::canonical_json;
 use soliddraft_document::manifest::Package;
-use soliddraft_kernel_api::{FaceId, KernelResult};
+use soliddraft_kernel_api::{EdgeId, FaceId, KernelResult};
 use soliddraft_tessellation::mesh::display_mesh;
 use soliddraft_tessellation::{DisplayMesh, Level, Levels, Quality};
 
@@ -90,11 +92,21 @@ impl Document {
                 })
                 .collect();
             for (_, body) in bodies {
+                // A seam, where a closed face meets itself, is not an edge anyone draws.
+                let seams: HashSet<EdgeId> = self
+                    .kernel
+                    .topology(body)?
+                    .edges
+                    .iter()
+                    .filter(|e| e.faces.len() == 2 && e.faces[0] == e.faces[1])
+                    .map(|e| e.id)
+                    .collect();
                 let meshes = self.kernel.preview_levels(body, &params)?;
                 for ((data, mesh), p) in out.iter_mut().zip(meshes).zip(&params) {
                     let edges = self.kernel.preview_edges(body, p).unwrap_or_default();
                     let polylines = edges
                         .iter()
+                        .filter(|e| !seams.contains(&e.edge))
                         .map(|e| e.points.iter().map(|q| [q.x as f32, q.y as f32, q.z as f32]).collect())
                         .collect();
                     let mut faces = Vec::new();

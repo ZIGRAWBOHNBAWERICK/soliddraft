@@ -8,8 +8,8 @@
 //! [`PlacedBodies`]: each part's line work is its kernel's own drawing query in the part's
 //! frame, and a part the kernel refuses refuses the view by name. Base, projected,
 //! section and detail views all work; a section cuts each part through its kernel, so its
-//! hatch regions are the kernel's. Where one part hides another, the visibility is
-//! measured against the parts' meshes and the view says so (see [`crate::placed`]).
+//! hatch regions are the kernel's. The kernel views the parts together, so they hide each
+//! other (see [`crate::placed`]).
 //!
 //! Each curve's source names its occurrence: its feature is the part's own tag behind the
 //! occurrence path, such as `4/f2` ([`component_of`]). A balloon attaches to it.
@@ -29,7 +29,7 @@ use crate::annotation::{Anchor, Annotation, AnnotationKind, AnnotationState, Att
 use crate::entity::{EntityKind, EntityRef};
 use crate::ids::{AnnotationId, ViewId};
 use crate::part::{Part, PartIndex, PartSource, Requirements, round};
-use crate::placed::{PlacedBodies, PlacedPart, Rigid, component_of};
+use crate::placed::{PlacedBodies, PlacedPart, Rigid, ViewCache, component_of};
 use crate::project::{self, Contexts, ViewContext, ViewTransform};
 use crate::sheet::{Scale, Table, TableKind};
 use crate::template::Template;
@@ -82,6 +82,8 @@ pub struct AssemblyModel<'k> {
     pub exploded: Vec<Rigid>,
     /// The bill of materials.
     pub bom: Vec<BomRow>,
+    /// The views of these parts worked out so far, and the parts they could not finish.
+    pub views: ViewCache,
 }
 
 /// What to put on a new drawing of an assembly.
@@ -153,7 +155,7 @@ impl<'k> AssemblyModel<'k> {
                 p.placement = *at;
             }
         }
-        Ok(PlacedBodies::new(parts)?)
+        Ok(PlacedBodies::new(parts)?.cached_in(self.views.clone()))
     }
 
     /// The revision the views are drawn from.

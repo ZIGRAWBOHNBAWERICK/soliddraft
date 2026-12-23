@@ -105,6 +105,9 @@ pub struct AssemblyState {
     pub session: Option<AssemblySession>,
     /// An assembly file whose structure is being read on another thread.
     pub opening: Option<(PathBuf, Opening)>,
+    /// A drawing of the assembly being worked out on another thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub drawing_job: Option<crate::assembly_files::drawing::job::DrawingJob>,
     pub active: bool,
     last_part: Option<soliddraft_document::OpenDocument>,
     /// The part and assembly files handed to the page this session, as the browser hands
@@ -147,6 +150,9 @@ impl AssemblyState {
         self.active && self.session.is_some()
     }
 }
+
+/// The most instances an assembly has and still opens drawn with edges, as a part does.
+const EDGES_UP_TO: usize = 10_000;
 
 /// An open assembly as the window shows it.
 pub struct AssemblySession {
@@ -248,7 +254,10 @@ impl AssemblySession {
     fn new(mut doc: AssemblyDocument, scene: Scene) -> AssemblySession {
         let fit_pending = true;
         let mut viewport = ViewportState::default();
-        viewport.display = crate::viewport::render::DisplayMode::Shaded;
+        // Lines are drawn for every instance, so a very large assembly opens without them.
+        if scene.instances().len() > EDGES_UP_TO {
+            viewport.display = crate::viewport::render::DisplayMode::Shaded;
+        }
         viewport.camera.fit_framed(None);
         let scene = Arc::new(Mutex::new(scene));
         doc.poll(POLL_BUDGET);

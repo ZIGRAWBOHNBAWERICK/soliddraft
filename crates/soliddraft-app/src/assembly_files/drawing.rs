@@ -1,5 +1,6 @@
 //! Drawings of the open assembly: the assembly as `soliddraft-drawing` reads it, making a
-//! drawing of it with a BOM and balloons, and bringing one up to date.
+//! drawing of it with a BOM and balloons, and bringing one up to date. From the window,
+//! the views are worked out off the interface thread and can be cancelled.
 
 use crate::drawing::{DrawingDoc, DrawingSession};
 use crate::state::AppState;
@@ -52,6 +53,7 @@ impl ExactParts {
             items: self.parts.iter().map(|p| p.item).collect(),
             exploded: if self.exploded { self.parts.iter().map(|p| p.exploded).collect() } else { Vec::new() },
             bom: self.bom.clone(),
+            views: Default::default(),
         }
     }
 }
@@ -198,9 +200,17 @@ impl Default for AssemblyDrawingRequest {
     }
 }
 
-/// Makes a drawing of the open assembly, its first view ballooned, and makes it the open
-/// drawing. The assembly must be saved: the drawing refers to its file.
-pub fn make_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> Result<String, String> {
+#[cfg(not(target_arch = "wasm32"))]
+pub mod job;
+
+/// A new drawing's parts and properties, gathered on the interface thread.
+struct Making {
+    exact: ExactParts,
+    new: NewAssemblyDrawing,
+    name: String,
+}
+
+fn prepare_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> Result<Making, String> {
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     if s.doc.is_dirty() || s.doc.path().is_none() {
         return Err("save the assembly first: its drawing refers to the saved file".into());
@@ -218,8 +228,7 @@ pub fn make_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> R
         if exploded { vec![StandardView::Isometric] } else { vec![StandardView::Isometric, StandardView::Front] }
     });
     let exact = exact_parts(&mut s.doc)?;
-    let model = exact.model();
-    if model.parts.is_empty() {
+    if exact.parts.is_empty() {
         return Err("the assembly shows no parts to draw".into());
     }
     let name = s.doc.assembly().name.clone();
@@ -238,8 +247,36 @@ pub fn make_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> R
         balloons: true,
         exploded,
     };
-    let drawing = soliddraft_drawing::assembly::make_assembly_drawing(&model, &new).map_err(|e| e.to_string())?;
-    let rows = model.bom.len();
+    Ok(Making { exact, new, name })
+}
+
+/// A drawing worked out from the assembly, and the parts whose lines it could not all.
+struct Made {
+    drawing: Drawing,
+    incomplete: Vec<String>,
+    rows: usize,
+}
+
+fn draw(making: &Making) -> Result<Made, String> {
+    let model = making.exact.model();
+    let drawing = assembly::make_assembly_drawing(&model, &making.new).map_err(|e| e.to_string())?;
+    Ok(Made { drawing, incomplete: model.views.incomplete(), rows: model.bom.len() })
+}
+
+/// What to add to a status line about parts whose lines could not all be worked out.
+pub fn incomplete_note(parts: &[String]) -> String {
+    let named = match parts {
+        [] => return String::new(),
+        [a] => a.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, rest @ ..] => format!("{a}, {b} and {} more", rest.len()),
+    };
+    format!(" · Some lines of {named} could not be worked out; what is drawn of them is marked approximate")
+}
+
+/// Makes the worked-out drawing the open drawing.
+fn show_made(state: &mut AppState, making: &Making, made: Made) -> String {
+    let Made { drawing, incomplete, rows } = made;
     let mut doc = DrawingDoc::new(drawing);
     doc.touch();
     let session = DrawingSession::new(doc);
@@ -249,11 +286,40 @@ pub fn make_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> R
     state.drawing.new = None;
     state.drawing.active = true;
     state.tool_document = Some(crate::app::Tab::Drawing);
-    Ok(format!(
-        "Drawing of {name} · {} · {rows} BOM row{}",
-        if exploded { "exploded" } else { "assembled" },
-        if rows == 1 { "" } else { "s" }
-    ))
+    format!(
+        "Drawing of {} · {} · {rows} BOM row{}{}",
+        making.name,
+        if making.new.exploded { "exploded" } else { "assembled" },
+        if rows == 1 { "" } else { "s" },
+        incomplete_note(&incomplete)
+    )
+}
+
+/// Makes a drawing of the open assembly, its first view ballooned, and makes it the open
+/// drawing, waiting for it. The assembly must be saved: the drawing refers to its file.
+pub fn make_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> Result<String, String> {
+    let making = prepare_drawing(state, request)?;
+    let made = draw(&making)?;
+    Ok(show_made(state, &making, made))
+}
+
+/// [`make_drawing`] for the window: the views are worked out off the interface thread. The
+/// browser has one thread and waits.
+pub(crate) fn start_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> Result<(), String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let said = make_drawing(state, request)?;
+        state.note(said, NoteKind::Ok);
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let making = prepare_drawing(state, request)?;
+        job::start(state, move || {
+            let made = draw(&making);
+            Box::new(move |state: &mut AppState| made.map(|made| show_made(state, &making, made)))
+        })
+    }
 }
 
 /// True when the open drawing shows an assembly.
@@ -261,11 +327,16 @@ pub fn drawing_is_of_assembly(state: &AppState) -> bool {
     state.drawing.session.as_ref().is_some_and(|s| s.doc.drawing.model.kind == DocKind::Assembly)
 }
 
-/// Brings the open drawing of an assembly to the open assembly: views, BOM, balloons and
-/// pin as one undo step. The drawing's assembly must be the open one.
-pub fn update(state: &mut AppState) -> Result<String, String> {
+/// The open drawing and the parts of its assembly, gathered to bring it up to date.
+struct Updating {
+    exact: ExactParts,
+    drawing: Drawing,
+}
+
+fn prepare_update(state: &mut AppState) -> Result<Updating, String> {
     let d = state.drawing.session.as_ref().ok_or("no drawing is open")?;
     let wanted = d.doc.drawing.model.id;
+    let drawing = d.doc.drawing.clone();
     let a = state.assembly.session.as_mut().ok_or("open the drawing's assembly first")?;
     if Some(a.doc.id()) != wanted {
         return Err("the open assembly is not the one this drawing shows; open it first".into());
@@ -273,19 +344,62 @@ pub fn update(state: &mut AppState) -> Result<String, String> {
     if a.doc.is_dirty() {
         return Err("save the assembly first: the drawing pins its saved revision".into());
     }
-    let exact = exact_parts(&mut a.doc)?;
-    let model = exact.model();
-    let d = state.drawing.session.as_mut().expect("checked above");
-    let next =
-        soliddraft_drawing::assembly::update_assembly_drawing(&d.doc.drawing, &model).map_err(|e| e.to_string())?;
+    Ok(Updating { exact: exact_parts(&mut a.doc)?, drawing })
+}
+
+fn redraw(updating: &Updating) -> Result<Made, String> {
+    let model = updating.exact.model();
+    let drawing = assembly::update_assembly_drawing(&updating.drawing, &model).map_err(|e| e.to_string())?;
+    Ok(Made { drawing, incomplete: model.views.incomplete(), rows: model.bom.len() })
+}
+
+/// Puts the redrawn drawing into the open one, as one undo step. A drawing edited since it
+/// was read is left alone.
+fn show_update(state: &mut AppState, updating: &Updating, made: Made) -> Result<String, String> {
+    let Made { drawing: next, incomplete, rows } = made;
+    let d = state.drawing.session.as_mut().ok_or("no drawing is open")?;
+    if d.doc.drawing != updating.drawing {
+        return Err("the drawing changed while it was being rebuilt; Rebuild again".into());
+    }
     let dangling = next.annotations_needing_attention().count();
     d.doc.apply(Command::UpdateFromAssembly { drawing: Box::new(next) }, None)?;
     d.doc.seen_digest = d.doc.drawing.model.pinned.clone();
     Ok(format!(
-        "Updated from the assembly · {} BOM rows · {dangling} balloon{} to check",
-        model.bom.len(),
-        if dangling == 1 { "" } else { "s" }
+        "Updated from the assembly · {rows} BOM rows · {dangling} balloon{} to check{}",
+        if dangling == 1 { "" } else { "s" },
+        incomplete_note(&incomplete)
     ))
+}
+
+/// Brings the open drawing of an assembly to the open assembly, waiting for it: views,
+/// BOM, balloons and pin as one undo step. The drawing's assembly must be the open one.
+pub fn update(state: &mut AppState) -> Result<String, String> {
+    let updating = prepare_update(state)?;
+    let made = redraw(&updating)?;
+    show_update(state, &updating, made)
+}
+
+/// [`update`] for the window, off the interface thread outside the browser.
+pub(crate) fn start_update(state: &mut AppState) -> Result<String, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        update(state)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let updating = prepare_update(state)?;
+        job::start(state, move || {
+            let made = redraw(&updating);
+            Box::new(move |state: &mut AppState| {
+                let said = made.and_then(|made| show_update(state, &updating, made));
+                if let (Ok(said), Some(session)) = (&said, state.drawing.session.as_mut()) {
+                    session.say(said.clone());
+                }
+                said
+            })
+        })?;
+        Ok("Rebuilding the assembly drawing…".into())
+    }
 }
 
 /// Places a view `make` derives from the assembly drawing's view `parent`, every part

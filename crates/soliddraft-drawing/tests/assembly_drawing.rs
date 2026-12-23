@@ -47,6 +47,7 @@ fn model<'k>(revision: &[u8], parts: Vec<(PlacedPart<'k>, u32)>) -> AssemblyMode
         items,
         exploded: Vec::new(),
         bom,
+        views: Default::default(),
     }
 }
 

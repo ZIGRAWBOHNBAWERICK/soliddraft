@@ -576,8 +576,13 @@ fn pulled_view(v: vec3<f32>, scale: f32) -> vec3<f32> {
 }
 
 fn line_vertex(in: LineIn, width_px: f32) -> vec4<f32> {
-    var ca = pulled_clip(in.a, 1.0);
-    var cb = pulled_clip(in.b, 1.0);
+    return line_quad(pulled_clip(in.a, 1.0), pulled_clip(in.b, 1.0), in.corner, width_px);
+}
+
+// One corner of the quad that draws a segment from clip position `a` to `b`.
+fn line_quad(a: vec4<f32>, b: vec4<f32>, corner: u32, width_px: f32) -> vec4<f32> {
+    var ca = a;
+    var cb = b;
     // Clip the segment to the space in front of the eye.
     let eps = 1e-5;
     if (ca.w < eps && cb.w < eps) {
@@ -600,7 +605,7 @@ fn line_vertex(in: LineIn, width_px: f32) -> vec4<f32> {
     let side = vec2<f32>(-dir.y, dir.x);
     var ends = array<f32, 6>(0.0, 0.0, 1.0, 0.0, 1.0, 1.0);
     var sides = array<f32, 6>(-1.0, 1.0, 1.0, -1.0, 1.0, -1.0);
-    let at_b = ends[in.corner] > 0.5;
+    let at_b = ends[corner] > 0.5;
     var c = ca;
     var along = -1.0;
     if (at_b) {
@@ -608,7 +613,7 @@ fn line_vertex(in: LineIn, width_px: f32) -> vec4<f32> {
         along = 1.0;
     }
     let h = width_px * 0.5;
-    let offset = (side * sides[in.corner] + dir * along) * h;
+    let offset = (side * sides[corner] + dir * along) * h;
     return vec4<f32>(c.xy + offset / half_size * c.w, c.z, c.w);
 }
 

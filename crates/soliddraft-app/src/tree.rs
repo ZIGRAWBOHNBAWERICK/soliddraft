@@ -447,6 +447,7 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
                         via_assistant: item.via_assistant,
                         suppressed: item.suppressed,
                         under_defined: item.under_defined,
+                        fixed: false,
                         badge: true,
                         drop_above: dragging.is_some_and(|d| d != item.id)
                             && pointer_pos.is_some_and(|p| {

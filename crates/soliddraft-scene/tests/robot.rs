@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use glam::{DQuat, DVec3};
 use soliddraft_assembly::{
-    Alignment, AssemblyDocument, ComponentId, EndpointSelector, FaceSelector, GeneratorChoice, KernelSource,
-    OccurrencePath, OpenOptions, Placement, Step,
+    Alignment, AssemblyDocument, ComponentId, EndpointSelector, FaceSelector, FormRequest, GeneratorChoice,
+    KernelSource, MateEdit, OccurrencePath, OpenOptions, Placement, Step,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
 use soliddraft_kernel_api::Kernel;
@@ -48,6 +48,12 @@ enum Profile {
 
 /// A part from `z` up by `height`: its outline, then holes 8 mm across at `holes`.
 fn part(path: &Path, z: f64, height: f64, outline: Profile, holes: &[f64], material: bool) {
+    let cuts = holes.iter().map(|&x| Profile::Circle([x, 0.0], 8.0)).collect();
+    part_cut(path, z, height, outline, cuts, material);
+}
+
+/// A part from `z` up by `height`: its outline, then `cuts` through it.
+fn part_cut(path: &Path, z: f64, height: f64, outline: Profile, cuts: Vec<Profile>, material: bool) {
     let mut doc = Document::new("Part", kernel());
     let add = |doc: &mut Document, kind| {
         doc.execute(Command::AddFeature { kind, name: None, position: None, via_assistant: false })
@@ -76,8 +82,8 @@ fn part(path: &Path, z: f64, height: f64, outline: Profile, holes: &[f64], mater
         );
     };
     extrude(&mut doc, outline, ExtrudeOp::Boss);
-    for &x in holes {
-        extrude(&mut doc, Profile::Circle([x, 0.0], 8.0), ExtrudeOp::Cut);
+    for cut in cuts {
+        extrude(&mut doc, cut, ExtrudeOp::Cut);
     }
     if material {
         let catalog = Catalog::built_in();
@@ -125,7 +131,7 @@ struct Rig {
     file: PathBuf,
 }
 
-fn rig(dir: PathBuf) -> Rig {
+fn rig(dir: PathBuf, head_stops: Option<[f64; 2]>) -> Rig {
     let file = dir.join("arm.dwasm");
     let options = OpenOptions {
         display: Some(Arc::new(KernelSource::new(kernel()))),
@@ -174,7 +180,7 @@ fn rig(dir: PathBuf) -> Rig {
         ("Shoulder", (base, 1), (upper, 1), None),
         ("Elbow", (upper, 2), (forearm, 1), None),
         ("Rod foot", (base, 2), (rod, 1), None),
-        ("Rod head", (forearm, 2), (rod, 2), None),
+        ("Rod head", (forearm, 2), (rod, 2), head_stops),
         ("Wrist", (forearm, 3), (palm, 1), Some([-90.0, 90.0])),
     ] {
         let tops = [plane(a, "Top plane"), plane(b, "Top plane")];
@@ -236,7 +242,7 @@ fn an_arm_and_gripper_export_with_their_joints_masses_and_collision_shapes() {
     let dir = std::env::temp_dir().join(format!("soliddraft-robot-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let Rig { mut doc, dir, file } = rig(dir);
+    let Rig { mut doc, dir, file } = rig(dir, None);
 
     let a = weigh(|w| export::articulate(&mut doc, w)).unwrap();
     let report = a.report().join("\n");
@@ -359,4 +365,383 @@ fn an_arm_and_gripper_export_with_their_joints_masses_and_collision_shapes() {
     assert!(errors.iter().any(|e| e.contains("overlap at the start")), "{:?}", broken.checks);
     assert!(broken.checks.iter().any(|c| c.text.contains("has no mass")), "{:?}", broken.checks);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An empty assembly in a folder of its own, with what puts parts and mates in it.
+struct Bench {
+    doc: AssemblyDocument,
+    dir: PathBuf,
+    file: PathBuf,
+}
+
+fn options() -> OpenOptions {
+    OpenOptions {
+        display: Some(Arc::new(KernelSource::new(kernel()))),
+        revisions: Some(Arc::new(CacheOnlyStore::new())),
+        ..OpenOptions::default()
+    }
+}
+
+fn bench(name: &str) -> Bench {
+    let dir = std::env::temp_dir().join(format!("soliddraft-robot-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("bench.dwasm");
+    let mut doc = AssemblyDocument::new_with("Bench", options());
+    doc.save(Some(&file)).unwrap();
+    Bench { doc, dir, file }
+}
+
+impl Bench {
+    /// A block 20 by 10 mm from `z` to `z + 10`, with holes at `holes`.
+    fn block(&mut self, name: &str, z: f64, holes: &[f64]) -> ComponentId {
+        part(&self.path(name), z, 10.0, Profile::Rectangle([0.0, 0.0], [20.0, 10.0]), holes, true);
+        self.insert(name, name, [0.0, 0.0])
+    }
+
+    /// A bar 100 by 20 mm from the origin's side, with a bore at each of `bores`.
+    fn bar(&mut self, name: &str, z: f64, bores: &[f64]) -> ComponentId {
+        part(&self.path(name), z, 10.0, Profile::Rectangle([40.0, 0.0], [100.0, 20.0]), bores, true);
+        self.insert(name, name, [0.0, 0.0])
+    }
+
+    fn path(&self, part: &str) -> PathBuf {
+        self.dir.join(format!("{part}.dwprt"))
+    }
+
+    fn insert(&mut self, part: &str, name: &str, at: [f64; 2]) -> ComponentId {
+        let placement = Placement::translation(DVec3::new(at[0], at[1], 0.0));
+        let id = self.doc.insert(reference(&self.file, &self.path(part)), placement).unwrap();
+        self.doc.rename(id, Some(name.into())).unwrap();
+        self.doc.finish_loading();
+        id
+    }
+
+    fn ground(&mut self, id: ComponentId) {
+        self.doc.mate_origin("Ground", id, true, false).unwrap();
+    }
+
+    /// Lets `moved` slide along Y on `on`.
+    fn slide(&mut self, name: &str, on: ComponentId, moved: ComponentId) {
+        for datum in ["Top plane", "Right plane"] {
+            let name = format!("{name} {datum}");
+            self.doc
+                .mate_coincident(&name, &plane(on, datum), &plane(moved, datum), Alignment::Aligned, false)
+                .unwrap();
+        }
+    }
+
+    /// Hinges bore `i` of `a` to bore `j` of `b`.
+    fn hinge(&mut self, name: &str, (a, i): (ComponentId, usize), (b, j): (ComponentId, usize)) {
+        let tops = [plane(a, "Top plane"), plane(b, "Top plane")];
+        self.doc
+            .mate_hinge(
+                name,
+                [&bore(a, i), &bore(b, j)],
+                [&tops[0], &tops[1]],
+                Alignment::Aligned,
+                Alignment::Aligned,
+                false,
+            )
+            .unwrap();
+    }
+
+    fn concentric(&mut self, name: &str, (a, i): (ComponentId, usize), (b, j): (ComponentId, usize)) {
+        self.doc.mate_concentric(name, &bore(a, i), &bore(b, j), Alignment::Aligned, false, false).unwrap();
+    }
+
+    fn articulate(&mut self) -> Articulation {
+        self.doc.finish_loading();
+        weigh(|w| export::articulate(&mut self.doc, w)).unwrap()
+    }
+
+    /// Writes `format` and returns its text and the notes. With `SD_ROBOT_PROOF` set the
+    /// files are kept there, under `case`, for each format's own checker.
+    fn write(&mut self, case: &str, format: Format) -> (String, Vec<String>) {
+        let out = std::env::var_os("SD_ROBOT_PROOF").map_or_else(|| self.dir.join("out"), PathBuf::from).join(case);
+        let path = out.join(format!("{case}.{}", format.extension()));
+        let (a, _) = weigh(|w| export::export(&mut self.doc, &path, w)).unwrap();
+        (std::fs::read_to_string(path).unwrap(), a.notes)
+    }
+}
+
+/// Everything the export says, checks and notes.
+fn said(a: &Articulation) -> String {
+    a.report().join("\n")
+}
+
+fn moving<'a>(a: &'a Articulation, child: &str) -> &'a export::ExportJoint {
+    joint(a, child).0
+}
+
+/// Two stages that slide, one on the other, on a base.
+fn telescope(name: &str) -> (Bench, [ComponentId; 3]) {
+    let mut b = bench(name);
+    let base = b.block("base", 0.0, &[]);
+    let one = b.block("stage1", 20.0, &[0.0]);
+    let two = b.block("stage2", 40.0, &[]);
+    b.ground(base);
+    b.slide("A", base, one);
+    b.slide("B", one, two);
+    b.doc.finish_loading();
+    (b, [base, one, two])
+}
+
+#[test]
+fn a_far_limit_mate_leaves_the_slides_as_the_joints() {
+    let (mut b, [base, _, two]) = telescope("far-limit");
+    let front = |id| plane(id, "Front plane");
+    b.doc
+        .mate_limit_distance("Reach", &front(base), &front(two), ["-50 mm", "50 mm"], Alignment::Aligned, false)
+        .unwrap();
+    let a = b.articulate();
+    for stage in ["stage1", "stage2"] {
+        assert_eq!(moving(&a, stage).motion, JointMotion::Prismatic, "{}", said(&a));
+    }
+    assert!(a.checks.iter().any(|c| c.text.contains("Reach") && c.text.contains("limit")), "{}", said(&a));
+    // No format writes the redundant mate as a joint that holds the stage.
+    for format in [Format::Sdf, Format::Usd] {
+        let (text, notes) = b.write("far_limit", format);
+        assert!(!text.contains("_loop"), "{text}");
+        assert!(notes.iter().any(|n| n.contains("Reach")), "{notes:?}");
+    }
+}
+
+#[test]
+fn a_coupler_measured_from_the_ground_keeps_its_ratio() {
+    let (mut b, [base, one, two]) = telescope("coupler");
+    let front = |id| plane(id, "Front plane");
+    let from = Some(occurrence(base));
+    b.doc
+        .mate_linear_coupler("Sync", &front(one), &front(two), [from.clone(), from.clone()], [1.0, 2.0], false, false)
+        .unwrap();
+    let a = b.articulate();
+    // The second stage goes twice as far from the ground: as far again on the first.
+    let lead = moving(&a, "stage1").name.clone();
+    assert_eq!(moving(&a, "stage2").mimic, Some((lead, 1.0)), "{}", said(&a));
+    // One to one holds the second stage still on the first, which no coupling says.
+    b.doc.edit_mates(&[("Sync".into(), MateEdit::Ratio([1.0, 1.0]))]).unwrap();
+    let a = b.articulate();
+    assert_eq!(moving(&a, "stage2").mimic, None, "{}", said(&a));
+    assert!(a.checks.iter().any(|c| c.text.contains("Sync")), "{}", said(&a));
+}
+
+#[test]
+fn two_choices_for_one_part_give_their_meshes_names_of_their_own() {
+    let mut b = bench("hull-names");
+    part(&b.path("plate"), 0.0, 6.0, Profile::Rectangle([0.0, 0.0], [60.0, 30.0]), &[0.0], true);
+    b.insert("plate", "first", [0.0, 0.0]);
+    let second = b.insert("plate", "second", [100.0, 0.0]);
+    b.doc.set_collision_shape(&occurrence(second), export::collision::choice("hulls").unwrap()).unwrap();
+    let (mjcf, _) = b.write("hull_names", Format::Mjcf);
+    let names: Vec<&str> = mjcf.split("<mesh name=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+    let unique: std::collections::BTreeSet<&str> = names.iter().copied().collect();
+    assert_eq!(names.len(), unique.len(), "{names:?}");
+}
+
+#[test]
+fn part_names_a_file_cannot_hold_are_changed_and_reported() {
+    let mut b = bench("names");
+    let world = b.bar("world", 0.0, &[0.0]);
+    let wrist = b.bar("wrist", 10.0, &[0.0]);
+    b.ground(world);
+    b.hinge("Turn", (world, 1), (wrist, 1));
+    for (i, name) in ["wrist joint", "joints", "base_link", "Looks"].into_iter().enumerate() {
+        part(&b.path(name), 0.0, 10.0, Profile::Rectangle([0.0, 0.0], [10.0, 10.0]), &[], true);
+        b.insert(name, name, [0.0, 40.0 * (i + 1) as f64]);
+    }
+    let a = b.articulate();
+    let links: Vec<&str> = a.links.iter().map(|l| l.name.as_str()).collect();
+    let all: Vec<&str> = links.iter().copied().chain(a.joints.iter().map(|j| j.name.as_str())).collect();
+    let unique: std::collections::BTreeSet<&str> = all.iter().copied().collect();
+    assert_eq!(all.len(), unique.len(), "{all:?}");
+    assert!(["world", "joints", "Looks"].iter().all(|reserved| !all.contains(reserved)), "{all:?}");
+    let report = said(&a);
+    for part in ["world", "wrist joint", "joints", "base_link", "Looks"] {
+        assert!(a.notes.iter().any(|n| n.contains(&format!("part {part} "))), "{part}: {report}");
+    }
+    assert!(a.notes.iter().any(|n| n.contains("joint of wrist")), "{report}");
+    for format in Format::ALL {
+        b.write("names", format);
+    }
+}
+
+#[test]
+fn a_limit_a_format_or_joint_cannot_hold_is_named() {
+    // Stops on the hinge that closes the parallelogram.
+    let dir = bench("loop-limit").dir;
+    let Rig { mut doc, .. } = rig(dir.clone(), Some([-135.0, 135.0]));
+    let (a, files) = weigh(|w| export::export_files(&mut doc, &dir.join("loop.xml"), w)).unwrap();
+    assert!(a.notes.iter().any(|n| n.contains("Rod head") && n.contains("limit")), "{:?}", a.notes);
+    assert!(!files.is_empty());
+
+    // A turn and a slide with a stop on the turn, and a distance from a plane to a bore.
+    let mut b = bench("turn-limit");
+    let base = b.bar("base", 0.0, &[0.0, 60.0]);
+    let sleeve = b.bar("sleeve", 10.0, &[0.0]);
+    b.ground(base);
+    b.concentric("Spin", (base, 1), (sleeve, 1));
+    let front = |id| plane(id, "Front plane");
+    b.doc
+        .mate_limit_angle("Sweep", &front(base), &front(sleeve), &plane(base, "Top plane"), [-30.0, 45.0], false)
+        .unwrap();
+    let a = b.articulate();
+    let j = moving(&a, "sleeve");
+    assert_eq!((j.motion, j.limits.is_some()), (JointMotion::Cylindrical, true), "{}", said(&a));
+    let (urdf, _) = b.write("turn_limit", Format::Urdf);
+    assert!(urdf.contains("type=\"revolute\"") && urdf.contains("<limit lower="), "{urdf}");
+    let (sdf, _) = b.write("turn_limit", Format::Sdf);
+    assert!(sdf.contains("type=\"revolute\""), "{sdf}");
+
+    let (mut b, [base, one, _]) = telescope("bore-limit");
+    b.doc
+        .mate_limit_distance(
+            "Bore",
+            &plane(base, "Front plane"),
+            &bore(one, 1),
+            ["0 mm", "30 mm"],
+            Alignment::Aligned,
+            false,
+        )
+        .unwrap();
+    let a = b.articulate();
+    let named = a.checks.iter().any(|c| c.text.contains("Bore"));
+    assert!(moving(&a, "stage1").limits.is_some() || named, "{}", said(&a));
+}
+
+/// Three levers hinged on a base: `left`, `motor` and `right`.
+fn levers(name: &str) -> (Bench, [ComponentId; 4]) {
+    let mut b = bench(name);
+    let base = b.bar("base", 0.0, &[0.0, 30.0, 60.0]);
+    b.ground(base);
+    let mut lever = |part: &str, z: f64, at: f64| {
+        part_cut(
+            &b.path(part),
+            z,
+            5.0,
+            Profile::Rectangle([0.0, 10.0], [10.0, 30.0]),
+            vec![Profile::Circle([0.0, 0.0], 8.0)],
+            true,
+        );
+        b.insert(part, part, [at, 0.0])
+    };
+    let ids = [lever("left", 20.0, 0.0), lever("motor", 30.0, 30.0), lever("right", 40.0, 60.0)];
+    (b, [base, ids[0], ids[1], ids[2]])
+}
+
+#[test]
+fn two_gears_on_one_joint_both_hold() {
+    let (mut b, [base, left, motor, right]) = levers("gears");
+    b.hinge("L", (base, 1), (left, 1));
+    b.hinge("M", (base, 2), (motor, 1));
+    b.hinge("R", (base, 3), (right, 1));
+    b.doc.mate_gear("GL", ["L", "M"], [1.0, 1.0], false, false).unwrap();
+    b.doc.mate_gear("GR", ["R", "M"], [1.0, 2.0], false, false).unwrap();
+    let a = b.articulate();
+    assert_eq!(a.checks, [], "{}", said(&a));
+    // motor = -left and motor = -2 right, so right = left / 2.
+    let lead = moving(&a, "left").name.clone();
+    assert_eq!(moving(&a, "motor").mimic, Some((lead.clone(), -1.0)), "{}", said(&a));
+    assert_eq!(moving(&a, "right").mimic, Some((lead, 0.5)), "{}", said(&a));
+}
+
+#[test]
+fn a_gear_between_concentric_mates_still_couples_their_turns() {
+    let (mut b, [base, left, motor, _]) = levers("concentric-gear");
+    b.concentric("a", (base, 1), (left, 1));
+    b.concentric("b", (base, 2), (motor, 1));
+    b.doc.mate_gear("G", ["a", "b"], [1.0, 1.0], false, false).unwrap();
+    let (urdf, _) = b.write("concentric_gear", Format::Urdf);
+    assert!(urdf.contains("<mimic joint=\"left_joint\" multiplier=\"-1\""), "{urdf}");
+    let (usd, notes) = b.write("concentric_gear", Format::Usd);
+    assert!(!usd.contains("newton:mimicJoint") && notes.iter().any(|n| n.contains("G")), "{notes:?}");
+    b.write("concentric_gear", Format::Mjcf);
+    b.write("concentric_gear", Format::Sdf);
+}
+
+#[test]
+fn a_screw_mate_is_a_screw_joint() {
+    let mut b = bench("screw");
+    let base = b.bar("base", 0.0, &[0.0]);
+    let nut = b.bar("nut", 10.0, &[0.0]);
+    b.ground(base);
+    b.concentric("Axis", (base, 1), (nut, 1));
+    b.doc.mate_screw("Thread", "Axis", 8.0, false, false).unwrap();
+    let a = b.articulate();
+    let j = moving(&a, "nut");
+    let JointMotion::Screw { pitch } = j.motion else { panic!("{}", said(&a)) };
+    assert_eq!(a.checks, [], "{}", said(&a));
+    assert!((pitch - 8.0 / std::f64::consts::TAU).abs() < 1e-9, "{pitch}");
+    // The solver agrees: a quarter turn about +Z takes the nut a quarter of the pitch up +Z.
+    let about = DVec3::from_array(j.axis).z;
+    assert!((about.abs() - 1.0).abs() < 1e-9, "{:?}", j.axis);
+    let path = occurrence(nut);
+    let at = b.doc.assembly().component(nut).unwrap().placement;
+    b.doc.begin_drag(path).unwrap();
+    b.doc.preview_drag(Placement::new(DQuat::from_rotation_z(FRAC_PI_2) * at.rotation, at.translation)).unwrap();
+    b.doc.commit_drag().unwrap();
+    let after = b.doc.assembly().component(nut).unwrap().placement;
+    assert!((after.translation.z - at.translation.z - pitch * FRAC_PI_2).abs() < 1e-6, "{after:?}");
+    let (sdf, _) = b.write("screw", Format::Sdf);
+    assert!(sdf.contains("type=\"screw\"") && sdf.contains("<screw_thread_pitch>0.008"), "{sdf}");
+    let (mjcf, _) = b.write("screw", Format::Mjcf);
+    assert!(mjcf.contains("joint1=\"nut_joint_advance\" joint2=\"nut_joint\""), "{mjcf}");
+    b.write("screw", Format::Urdf);
+    b.write("screw", Format::Usd);
+}
+
+#[test]
+fn a_part_without_inertia_is_named_not_dropped_silently() {
+    let mut b = bench("no-inertia");
+    b.block("odd", 0.0, &[]);
+    let source = KernelSource::new(kernel());
+    let measure = |k: &dyn Kernel, body| {
+        let mut p = k.mass_properties(body).map_err(|e| e.to_string())?;
+        p.inertia = None;
+        p.inertia_enclosure = None;
+        Ok(p)
+    };
+    let a = export::articulate(&mut b.doc, &Weigh { source: &source, measure: &measure }).unwrap();
+    assert!(link(&a, "odd").1.inertial.is_none());
+    assert!(a.checks.iter().any(|c| c.text.contains("has no mass")), "{}", said(&a));
+}
+
+#[test]
+fn collision_choices_follow_the_tree() {
+    let mut b = bench("choices");
+    let keep = b.block("keep", 0.0, &[]);
+    let gone = b.block("gone", 20.0, &[]);
+    let sphere = export::collision::choice("sphere").unwrap();
+    b.doc.set_collision_shape(&occurrence(gone), sphere).unwrap();
+    b.doc.delete(&[gone]).unwrap();
+    assert_eq!(b.doc.collision_shape(&occurrence(gone)), None);
+    b.doc.save(None).unwrap();
+    let text = serde_json::to_string(b.doc.assembly()).unwrap();
+    assert!(!text.contains("sphere"), "{text}");
+    assert!(b.doc.undo());
+    assert_eq!(b.doc.collision_shape(&occurrence(gone)), sphere);
+    b.doc.delete(&[gone]).unwrap();
+
+    // Forming a sub-assembly would lose a choice, so it is refused while there is one.
+    b.doc.set_collision_shape(&occurrence(keep), sphere).unwrap();
+    let request =
+        FormRequest { paths: vec![occurrence(keep)], path: b.dir.join("sub.dwasm"), origin: occurrence(keep) };
+    let refused = b.doc.form_subassembly(&request).unwrap_err().to_string();
+    assert!(refused.contains("collision shape"), "{refused}");
+    b.doc.set_collision_shape(&occurrence(keep), None).unwrap();
+    let formed = b.doc.form_subassembly(&request).unwrap().migration.component;
+    b.doc.finish_loading();
+    assert!(b.doc.set_collision_shape(&occurrence(formed), sphere).is_err());
+}
+
+#[test]
+fn the_report_says_how_far_a_part_reaches_outside_its_shapes() {
+    let mut b = bench("outside");
+    let frame = Profile::Rectangle([0.0, 0.0], [196.0, 96.0]);
+    part_cut(&b.path("frame"), 0.0, 3.0, Profile::Rectangle([0.0, 0.0], [200.0, 100.0]), vec![frame], true);
+    b.insert("frame", "frame", [0.0, 0.0]);
+    b.block("block", 40.0, &[]);
+    let a = b.articulate();
+    let reach: Vec<&String> = a.notes.iter().filter(|n| n.contains("outside")).collect();
+    assert!(reach.len() == 1 && reach[0].contains("frame") && reach[0].contains(" mm"), "{}", said(&a));
 }

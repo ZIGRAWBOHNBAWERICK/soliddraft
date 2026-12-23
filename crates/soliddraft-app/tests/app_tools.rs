@@ -140,6 +140,29 @@ fn assembly_drawing_bom_shares_only_the_part_filename() {
 }
 
 #[test]
+fn a_robot_finding_keeps_the_part_name_it_is_about() {
+    let dir = std::env::temp_dir().join(format!("soliddraft-robot-words-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session { state: AppState::new(board_bracket()), ran: BTreeSet::new(), dir: dir.clone() };
+    // A name that holds a word the app keeps from the user in messages of its own.
+    let part = dir.join("waterproof cover.dwprt");
+    s.call("save", json!({ "path": part }));
+    let id = soliddraft_document::identify_file(&part).unwrap();
+    let root = dir.join("rig.dwasm");
+    soliddraft_assembly::AssemblyDocument::new("Rig").save(Some(&root)).unwrap();
+    let mut rig = soliddraft_assembly::AssemblyDocument::open(&root, Default::default()).unwrap();
+    let reference = soliddraft_document::DocRef::new(id.id, id.kind, part.to_str().unwrap(), id.revision);
+    rig.insert(reference, soliddraft_assembly::Placement::IDENTITY).unwrap();
+    rig.save(None).unwrap();
+    s.call("open", json!({ "path": root }));
+
+    let robot = s.call("assembly_robot", json!({}));
+    let checks = robot["robot"]["checks"].to_string();
+    assert!(checks.contains("waterproof"), "{checks}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn assembly_drawing_uses_accepted_placements_while_exploded() {
     let dir = std::env::temp_dir().join(format!("soliddraft-drawing-accepted-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

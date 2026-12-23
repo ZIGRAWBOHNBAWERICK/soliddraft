@@ -242,6 +242,15 @@ fn invalid(message: String) -> MateRefusal {
     MateRefusal::invalid(message)
 }
 
+/// The origin of the assembly that holds `mate`, as the solver reads it.
+fn origin_of(mate: &str, frame: Option<Placement>) -> Result<[BigRational; 3], MateRefusal> {
+    let origin = frame.and_then(|f| {
+        let [x, y, z] = f.translation.to_array().map(solver::exact);
+        Some([x?, y?, z?])
+    });
+    origin.ok_or_else(|| invalid(format!("{mate}: the assembly that holds it has no place here")))
+}
+
 /// Where a Slot puts its pin, or a Path its point, as the solver reads it.
 fn slot_mode(
     constraint: &SlotConstraint,
@@ -290,9 +299,10 @@ impl<'a> Scope<'a> {
             }
         }
         let holder = self.assembly_at(path, depth)?;
+        let seed = holder.component(last.component)?.placement;
         match last.member {
-            None => holder.component(last.component).map(|c| c.placement),
-            Some(_) => None,
+            None => Some(seed),
+            Some((pattern, index)) => Some(holder.pattern(pattern)?.rule.member(index).compose(&seed)),
         }
     }
 
@@ -324,7 +334,7 @@ impl<'a> Scope<'a> {
                 return on;
             }
         }
-        self.assembly_at(path, steps.len() - 1).and_then(|a| a.component(last.component)).is_some_and(|c| c.flexible)
+        self.assembly_at(path, steps.len() - 1).and_then(|a| a.component(last.component)).is_some_and(|c| !c.rigid)
     }
 
     /// The occurrence that moves when the one at `path` does: the outermost rigid
@@ -455,7 +465,7 @@ pub(crate) struct Kept {
 /// and in a unit quaternion's parts.
 const SAME: f64 = 1e-12;
 
-fn same(a: &Placement, b: &Placement) -> bool {
+pub(crate) fn same(a: &Placement, b: &Placement) -> bool {
     a == b
         || (a.translation.distance(b.translation) <= SAME * (1.0 + a.translation.length())
             && (a.rotation.dot(b.rotation).abs() - 1.0).abs() <= SAME
@@ -664,12 +674,7 @@ impl AssemblyDocument {
                                         frames.insert(body.clone());
                                     }
                                 }
-                                let frame = scope
-                                    .world(&prefix)
-                                    .unwrap_or_default()
-                                    .translation
-                                    .to_array()
-                                    .map(|v| solver::exact(v).expect("finite frame"));
+                                let frame = origin_of(&name, scope.world(&prefix))?;
                                 Rule::Mechanical {
                                     id: *id,
                                     scope: prefix.clone(),
@@ -755,9 +760,7 @@ impl AssemblyDocument {
                                     }
                                 }
                                 let at = under(&prefix, &a.path);
-                                let frame =
-                                    scope.frame(&at).ok_or_else(|| invalid(format!("{name}: no frame for {at}")))?;
-                                let frame = frame.translation.to_array().map(|v| solver::exact(v).unwrap_or_default());
+                                let frame = origin_of(&name, scope.frame(&at))?;
                                 Rule::Coupler {
                                     ratio: [exact(ratio[0])?, exact(ratio[1])?],
                                     reverse: *reverse,

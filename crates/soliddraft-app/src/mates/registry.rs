@@ -263,8 +263,8 @@ fn linear_coupler_params() -> Vec<(&'static str, Value)> {
         ("name", string("A name for the mate")),
         ("a", face("The first part's planar face or axis: its normal or direction is the way it slides")),
         ("b", face("The second part's, on another component")),
-        ("reference_a", optional(integer("The component a slides relative to; the assembly by default"))),
-        ("reference_b", optional(integer("The component b slides relative to; the assembly by default"))),
+        ("reference_a", optional(part("The part a slides relative to, by its path; the assembly by default"))),
+        ("reference_b", optional(part("The part b slides relative to, by its path; the assembly by default"))),
         (
             "ratio",
             optional(array(
@@ -603,7 +603,7 @@ fn rack_params() -> Vec<(&'static str, Value)> {
         ("name", string("Mate name")),
         ("joint", string("Pinion Hinge or unlocked Concentric mate name")),
         ("rack", face("Rack plane normal or axis giving its translation direction")),
-        ("reference", optional(integer("Reference component id; otherwise the assembly origin"))),
+        ("reference", optional(part("The part the rack slides relative to, by its path; the assembly by default"))),
         ("travel_per_turn", number("Positive rack travel in millimetres per revolution")),
         ("reverse", optional(boolean("Reverse travel direction"))),
         ("require_fully_constrained", optional(boolean("Refuse remaining freedom"))),

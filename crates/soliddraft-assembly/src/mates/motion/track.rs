@@ -18,6 +18,8 @@ const STEP_DEGREES: f64 = 5.0;
 const STEPS: usize = 8;
 /// How often a step may be halved.
 const HALVINGS: i32 = 12;
+/// How often a drag that cannot meet its wish is pulled on towards it.
+const PULLS: usize = 40;
 
 type Poses = BTreeMap<Body, Placement>;
 
@@ -331,9 +333,16 @@ pub(in crate::mates) fn dragged(bodies: &Poses, mated: &Mated, body: &Body, targ
         });
         out
     };
-    let order = if turn > 1e-12 { [0, 1, 2] } else { [0, 2, 1] };
+    // Half a wish the start already meets would be met by going nowhere.
+    let slide = start.translation.distance(target.translation);
+    let order: &[usize] = match (turn > 1e-12, slide > 1e-12) {
+        (true, true) => &[0, 1, 2],
+        (true, false) => &[0, 1],
+        (false, true) => &[0, 2],
+        (false, false) => &[0],
+    };
     let mut best = None;
-    for which in order {
+    for &which in order {
         let (pose, reached) = walk(&b, &own, steps, 3, |t, _| wish(t, which));
         if reached > 0.0 {
             best = Some(pose);
@@ -343,15 +352,59 @@ pub(in crate::mates) fn dragged(bodies: &Poses, mated: &Mated, body: &Body, targ
     // Nothing the loop allows meets the wish: carry the body along and let the mates
     // correct everything together.
     let pose = best.unwrap_or_else(|| {
-        walk(&b, &own, steps, 3, |t, guess| {
+        let carried = walk(&b, &own, steps, 3, |t, guess| {
             guess.insert(body.clone(), toward(t));
             cs.clone()
-        })
-        .0
+        });
+        let target = Placement::new(to, target.translation);
+        pulled(carried.0, &own, body, start.translation, target, slide / steps as f64)
     });
     let mut out = bodies.clone();
     out.extend(pose);
     Some(out)
+}
+
+/// `pose`, reached from `start`, with `body` brought on towards `target` while the mates let it come
+/// nearer. A body on a straight rail goes to the point of it nearest the wish. Any other is
+/// pulled, at most `reach` millimetres at a time: the mates share out every pull, so one does
+/// not take it all the way.
+fn pulled(mut pose: Poses, mated: &Mated, body: &Body, start: DVec3, target: Placement, reach: f64) -> Poses {
+    let away = |p: &Placement| {
+        let turn = (p.rotation - target.rotation).length().min((p.rotation + target.rotation).length());
+        p.translation.distance(target.translation) + turn
+    };
+    let nearer =
+        |pose: &Poses, next: &Poses| away(&next[body]) < away(&pose[body]) - 1e-9 && apart(pose, next).0 <= TURN;
+    let straight = |pose: &Poses| {
+        let way = (pose[body].translation - start).try_normalize()?;
+        let translation = start + way * (target.translation - start).dot(way);
+        let at = Placement { translation, ..pose[body] };
+        let mut cs = mated.constraints.to_vec();
+        cs.push(Constraint::Origin { mate: "drag".into(), body: body.clone(), axes: false, at });
+        let mut spread = pose.clone();
+        spread.insert(body.clone(), at);
+        mated.ties.spread(&mut spread);
+        relax(pose, spread, &mated.with(&cs)).ok().filter(|next| nearer(pose, next))
+    };
+    if let Some(next) = straight(&pose) {
+        return next;
+    }
+    for _ in 0..PULLS {
+        let at = pose[body];
+        let far = at.translation.distance(target.translation);
+        let part = if far > reach { reach / far } else { 1.0 };
+        let mut spread = pose.clone();
+        spread.insert(
+            body.clone(),
+            Placement::new(at.rotation.slerp(target.rotation, part), at.translation.lerp(target.translation, part)),
+        );
+        mated.ties.spread(&mut spread);
+        match relax(&pose, spread, mated) {
+            Ok(next) if nearer(&pose, &next) => pose = next,
+            _ => break,
+        }
+    }
+    straight(&pose).unwrap_or(pose)
 }
 
 #[cfg(test)]
@@ -518,7 +571,7 @@ mod tests {
             along: Some(Along::Distance(0.0)),
         });
         let start = posed(-60.0);
-        for (dx, dy, tolerance) in [(-8.0, 0.0, 1e-6), (-8.0, 3.0, 1e-3), (5.0, -2.0, 1e-3), (0.0, 3.0, 1e-3)] {
+        for (dx, dy, tolerance) in [(-8.0, 0.0, 1e-6), (-8.0, 3.0, 1e-6), (5.0, -2.0, 1e-6), (0.0, 3.0, 1e-5)] {
             let out = dragged(&start, &Mated::free(&links), &body(4), turned(-60.0 + dx, dy, 0.0)).unwrap();
             let (turn, shift) = apart(&out, &posed(-60.0 + dx));
             assert!(turn < tolerance && shift < tolerance, "({dx}, {dy}): {turn} {shift}\n{out:?}");

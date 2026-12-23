@@ -331,7 +331,9 @@ fn a_linear_coupler_moves_one_part_by_a_ratio_of_another() {
         &[(&block(40.0, 30.0, 10.0), Placement::IDENTITY), (&small, at(3.0, 7.0, 30.0)), (&small, at(50.0, -5.0, 2.0))],
     );
     let (b, c) = (s.face(1, X), s.face(2, X));
-    s.doc.mate_linear_coupler("K", &b, &c, [Some(s.ids[0]), Some(s.ids[1])], [1.0, 1.0], false, false).unwrap();
+    s.doc
+        .mate_linear_coupler("K", &b, &c, [Some(s.ids[0].into()), Some(s.ids[1].into())], [1.0, 1.0], false, false)
+        .unwrap();
     s.doc.move_to(&[(s.path(1), at(13.0, 7.0, 30.0))]).unwrap();
     // C rides along with B (10) and slides on by as much again (10).
     assert_eq!(s.placement(2), at(70.0, -5.0, 2.0));

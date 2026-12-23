@@ -229,6 +229,8 @@ accepted assembly. An ordinary assembly edit cancels the preview before reading 
 
 A part inside a rigid sub-assembly takes the sub-assembly along. A part of a flexible one moves
 within it while its mates let it, and takes the sub-assembly along only when nothing in it gives.
+Every target of one drag is in the frame the part's parent had when the drag began, even after
+the drag has moved that parent.
 
 Drag targets are wishes. Mates correct constrained motions, while free translations and
 turns follow the target. Limit Distance, Limit Angle, free Width and straight Slot bounds
@@ -251,8 +253,9 @@ rotations have the same sign. The joints must represent different pairs of compo
 
 `assembly_mate_rack_and_pinion` takes a pinion `joint`, a `rack` endpoint and positive
 `travel_per_turn` in millimetres. The rack endpoint is a plane or an axis whose local normal
-or direction defines positive travel. `reference` optionally names the component whose origin
-is the rack's reference; otherwise the holding assembly's origin is used. Positive travel
+or direction defines positive travel. `reference` optionally names the part whose origin
+is the rack's reference, by its component id or its path inside a sub-assembly; otherwise the
+holding assembly's origin is used. Positive travel
 goes with positive pinion rotation, and `reverse` changes its sign. Use ordinary mates to
 hold the rack's orientation and other translations.
 
@@ -619,7 +622,11 @@ at the part's final pose. A mate between two parts of one rigid sub-assembly is 
 it is made.
 
 An Origin mate inside a flexible sub-assembly ties a part to the sub-assembly's frame, not to
-a place in the root. So the root can move the sub-assembly by its mates in both modes. A
+a place in the root. So the root can move the sub-assembly by its mates in both modes. It does
+so only when it has to: every solve first holds each such frame where it is, and only when the
+mates cannot hold that way does it let a frame slide without turning, then move freely, one
+frame at a time. A mate that drives a part inside a sub-assembly nothing else holds therefore
+moves the part and leaves the sub-assembly. A
 coupler or a rack measured from that assembly's origin follows the frame too. A turn or slide
 of a frame that no mate sees moves no part, so it is not counted as a freedom.
 
@@ -688,7 +695,7 @@ a time. `require_fully_constrained` refuses a result with any freedom left.
 | `assembly_mate_universal_joint` | Couples two shafts' turns through a Hooke's joint, by their axes |
 | `assembly_mate_screw` | Couples a Concentric joint's rotation and axial travel by pitch |
 | `assembly_drag` | Begins, updates, commits or cancels a placement preview, or performs one complete move |
-| `assembly_mate_linear_coupler` | Couples `b`'s slide to `a`'s by `ratio`, with `reverse` and optional `reference_a` and `reference_b` components |
+| `assembly_mate_linear_coupler` | Couples `b`'s slide to `a`'s by `ratio`, with `reverse` and optional `reference_a` and `reference_b` parts, by component id or by path inside a sub-assembly |
 | `assembly_mate_limit_distance` | Holds a distance between `min` and `max`, `aligned` or `opposed` |
 | `assembly_mate_profile_center` | Centres two profiles `distance` apart; `lock_rotation` for circles |
 | `assembly_mate_slot` | Puts `pin` in `slot`: `free`, `center`, `distance` or `percent`, with `flipped` and `lock_rotation` |

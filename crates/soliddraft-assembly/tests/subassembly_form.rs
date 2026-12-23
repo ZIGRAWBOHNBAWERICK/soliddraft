@@ -1178,7 +1178,48 @@ fn a_file_saved_before_modes_keeps_its_sub_assemblies_flexible() {
         assert!((world(&doc, &nested(c)).translation.z - z).abs() < 1e-9, "{c}: {:?}", world(&doc, &nested(c)));
     }
     let second = doc.insert(reference(&fx.root, &fx.pack), Placement::translation(DVec3::X * 300.0)).unwrap();
-    doc.save(None).unwrap();
-    let back = AssemblyDocument::open(&fx.root, options()).unwrap();
-    assert_eq!([s, second].map(|c| back.is_flexible(&path(&[c.0]))), [true, false]);
+    for flexible in [false, true] {
+        doc.set_flexible(&path(&[second.0]), flexible).unwrap();
+        doc.save(None).unwrap();
+        let back = AssemblyDocument::open(&fx.root, options()).unwrap();
+        assert_eq!([s, second].map(|c| back.is_flexible(&path(&[c.0]))), [true, flexible]);
+        assert_eq!(back.assembly(), doc.assembly());
+    }
+}
+
+/// A coupler's reference may be a part inside a rigid sub-assembly: the slide is measured from
+/// that part's own origin, 50 mm along x, and C goes as far as B does from it.
+#[test]
+fn a_coupler_measures_from_a_part_inside_a_sub_assembly() {
+    let mut fx = packed("coupler-reference", Placement::translation(DVec3::X * 50.0), false);
+    let pin = reference(&fx.root, &fx.dir.join("pin.dwprt"));
+    let at = |x: f64| Placement::translation(DVec3::new(x, 60.0, 0.0));
+    let [b, c] = [10.0, 100.0].map(|x| fx.doc.insert(pin.clone(), at(x)).unwrap());
+    fx.doc.finish_loading();
+    let arm = path(&[fx.sub.0, fx.arm.0]);
+    let ground = fx.doc.assembly().components[0].id;
+    fx.doc.mate_lock("Hold", ground, arm.clone(), false).unwrap();
+    let datum =
+        |c: ComponentId, plane: &str| EndpointSelector { path: c.into(), face: FaceSelector::Plane(plane.into()) };
+    for (c, plane) in [(b, "Right plane"), (b, "Top plane"), (c, "Right plane"), (c, "Top plane")] {
+        let (name, held) = (format!("{c} {plane}"), datum(ground, plane));
+        fx.doc.mate_parallel(&name, &held, &datum(c, plane), Alignment::Aligned, false).unwrap();
+    }
+    fx.doc.mate_linear_coupler("K", &side(b, X), &side(c, X), [Some(arm), None], [1.0, 1.0], false, false).unwrap();
+    let offset = fx.doc.assembly().known_mates().find_map(|m| match m {
+        Mate::LinearCoupler { offset, .. } => Some(offset.clone()),
+        _ => None,
+    });
+    assert_eq!(offset.as_deref(), Some("140"), "110 for C from the origin, -30 for B from the arm");
+    fx.doc.begin_drag(path(&[b.0])).unwrap();
+    fx.doc.preview_drag(at(17.0)).unwrap();
+    fx.doc.commit_drag().unwrap();
+    let near = |doc: &AssemblyDocument, c: ComponentId, x: f64| {
+        let at = world(doc, &path(&[c.0])).translation;
+        assert!(at.distance(DVec3::new(x, 60.0, 0.0)) < 1e-5, "{c}: {at}");
+    };
+    near(&fx.doc, b, 17.0);
+    near(&fx.doc, c, 107.0);
+    fx.doc.edit_mates(&[("K".into(), MateEdit::Reverse(true))]).unwrap();
+    near(&fx.doc, c, 107.0);
 }

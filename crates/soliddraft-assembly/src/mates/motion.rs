@@ -639,7 +639,11 @@ fn jacobian(
         let mut own: Vec<sparse::Row> = vec![Vec::new(); values(&near).len()];
         for body in moves {
             for k in 0..6 {
-                let h = if k < 3 { 1e-4 } else { 1e-5 };
+                let h = match rank {
+                    true => 1e-3,
+                    false if k < 3 => 1e-4,
+                    false => 1e-5,
+                };
                 let side = |h: f64| {
                     let mut at = near.clone();
                     let moved = perturbed(&poses[body], k, h);
@@ -652,9 +656,16 @@ fn jacobian(
                     }
                     values(&at)
                 };
-                let (plus, minus) = (side(h), side(-h));
-                for (r, (p, m)) in own.iter_mut().zip(plus.into_iter().zip(minus)) {
-                    let rate = (p - m) / (2.0 * h);
+                let slope = |h: f64| -> Vec<f64> {
+                    side(h).into_iter().zip(side(-h)).map(|(p, m)| (p - m) / (2.0 * h)).collect()
+                };
+                let mut rates = slope(h);
+                if rank {
+                    // Counting freedoms tells a rate from rounding, which short steps enlarge
+                    // hundreds of millimetres from the origin. Longer ones need the next order.
+                    rates.iter_mut().zip(slope(2.0 * h)).for_each(|(near, far)| *near = (4.0 * *near - far) / 3.0);
+                }
+                for (r, rate) in own.iter_mut().zip(rates) {
                     if rate != 0.0 {
                         r.push((movers[body] * 6 + k, rate));
                     }
@@ -1084,6 +1095,10 @@ fn certify(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> Result<Vec<Boun
     let mut poses = bodies.clone();
     mated.ties.spread(&mut poses);
     certify_spread(&poses, mated.constraints)
+}
+/// Whether every constraint holds at `bodies` as it is.
+pub(super) fn holds(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> bool {
+    certify(bodies, mated).is_ok()
 }
 /// `poses` holds the tied parts too.
 fn certify_spread(poses: &BTreeMap<Body, Placement>, cs: &[Constraint]) -> Result<Vec<BoundedProof>, MateRefusal> {

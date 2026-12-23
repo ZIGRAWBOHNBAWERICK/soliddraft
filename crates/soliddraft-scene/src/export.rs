@@ -231,10 +231,21 @@ pub fn articulate(doc: &mut AssemblyDocument) -> Result<Articulation, String> {
     let holders = doc.mate_holders();
     let scoped_mates: Vec<_> =
         holders.iter().flat_map(|(path, assembly)| assembly.known_mates().map(move |mate| (path, mate))).collect();
-    let body_of = |prefix: &OccurrencePath, path: &OccurrencePath| {
+    // The parts of a rigid sub-assembly are one body, and the first of them stands for it: a
+    // mate on any of them is a mate on that one, and the others are fixed to it.
+    let mut first: BTreeMap<OccurrencePath, usize> = BTreeMap::new();
+    let mut stands: Vec<usize> = (0..worlds.len()).collect();
+    for (path, &body) in bodies.iter().collect::<BTreeMap<_, _>>() {
+        let mover = doc.mover(path);
+        if mover != *path {
+            stands[body] = *first.entry(mover).or_insert(body);
+        }
+    }
+    let part_of = |prefix: &OccurrencePath, path: &OccurrencePath| {
         bodies.get(&OccurrencePath([prefix.steps(), path.steps()].concat())).copied()
     };
-    let placement = |prefix: &OccurrencePath, end: &FaceEndpoint| worlds[body_of(prefix, &end.path).unwrap()];
+    let body_of = |prefix: &OccurrencePath, path: &OccurrencePath| part_of(prefix, path).map(|part| stands[part]);
+    let placement = |prefix: &OccurrencePath, end: &FaceEndpoint| worlds[part_of(prefix, &end.path).unwrap()];
     let mut pairs: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut origins = Vec::new();
     let mut grounded = vec![false; worlds.len()];
@@ -255,7 +266,9 @@ pub fn articulate(doc: &mut AssemblyDocument) -> Result<Articulation, String> {
         ends.dedup();
         match ends[..] {
             [a, b] => {
-                if let (Some(a), Some(b)) = (body_of(prefix, a), body_of(prefix, b)) {
+                if let (Some(a), Some(b)) = (body_of(prefix, a), body_of(prefix, b))
+                    && a != b
+                {
                     pairs.entry((a.min(b), a.max(b))).or_default().push((prefix, mate));
                 }
             }
@@ -359,18 +372,9 @@ pub fn articulate(doc: &mut AssemblyDocument) -> Result<Articulation, String> {
         }
         edges.insert((*a, *b), edge);
     }
-    // The parts of a rigid sub-assembly are one body: each is fixed to the first of them.
-    let mut rigid: BTreeMap<OccurrencePath, usize> = BTreeMap::new();
-    for (path, &body) in bodies.iter().collect::<BTreeMap<_, _>>() {
-        let mover = doc.mover(path);
-        if mover == *path {
-            continue;
-        }
-        let first = *rigid.entry(mover).or_insert(body);
-        if first != body {
-            let fixed = Edge { kind: JointKind::Fixed, axis: None, pivot: None, limits: None, mates: Vec::new() };
-            edges.insert((first.min(body), first.max(body)), fixed);
-        }
+    for (part, &first) in stands.iter().enumerate().filter(|(part, first)| part != *first) {
+        let fixed = Edge { kind: JointKind::Fixed, axis: None, pivot: None, limits: None, mates: Vec::new() };
+        edges.insert((first.min(part), first.max(part)), fixed);
     }
 
     // Keep a spanning tree for each connected group, preferring an Origin mate as its root.

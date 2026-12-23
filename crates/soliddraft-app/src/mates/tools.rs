@@ -81,10 +81,6 @@ fn optional_alignment(v: &Value) -> Result<Alignment, String> {
     if v.is_null() { Ok(Alignment::Aligned) } else { alignment(v) }
 }
 
-fn component(v: &Value, what: &str) -> Result<ComponentId, String> {
-    v.as_u64().and_then(|c| u32::try_from(c).ok()).map(ComponentId).ok_or_else(|| format!("{what} is a component id"))
-}
-
 fn pair(v: &Value, what: &str) -> Result<[EndpointSelector; 2], String> {
     match v.as_array().map(Vec::as_slice) {
         Some([a, b]) => Ok([selector(a)?, selector(b)?]),
@@ -188,8 +184,10 @@ fn ratio(v: &Value) -> Result<[f64; 2], String> {
     }
 }
 
-fn optional_component(v: &Value, what: &str) -> Result<Option<ComponentId>, String> {
-    if v.is_null() { Ok(None) } else { component(v, what).map(Some) }
+/// The part a slide is measured from, when one is named.
+fn optional_part(v: &Value, what: &str) -> Result<Option<OccurrencePath>, String> {
+    let named = || format!("{what} is a component id, or a path inside a subassembly");
+    if v.is_null() { Ok(None) } else { occurrence(v).ok_or_else(named).map(Some) }
 }
 
 fn text<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -271,7 +269,7 @@ fn call(state: &mut AppState, name: &str, input: &Value) -> Result<Value, String
         }
         "assembly_mate_rack_and_pinion" => {
             let rack = selector(&input["rack"])?;
-            let reference = optional_component(&input["reference"], "reference")?;
+            let reference = optional_part(&input["reference"], "reference")?;
             let travel =
                 input["travel_per_turn"].as_f64().ok_or("travel_per_turn is a positive number in millimetres")?;
             doc.mate_rack_and_pinion(
@@ -418,8 +416,8 @@ fn call(state: &mut AppState, name: &str, input: &Value) -> Result<Value, String
         "assembly_mate_linear_coupler" => {
             let (a, b) = (selector(&input["a"])?, selector(&input["b"])?);
             let references = [
-                optional_component(&input["reference_a"], "reference_a")?,
-                optional_component(&input["reference_b"], "reference_b")?,
+                optional_part(&input["reference_a"], "reference_a")?,
+                optional_part(&input["reference_b"], "reference_b")?,
             ];
             let ratio = if input["ratio"].is_null() { [1.0, 1.0] } else { ratio(&input["ratio"])? };
             let reverse = input["reverse"].as_bool().unwrap_or(false);

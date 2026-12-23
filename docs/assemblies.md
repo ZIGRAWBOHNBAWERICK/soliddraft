@@ -86,8 +86,8 @@ level of detail.
   There is no scale and no mirror: scale would change dimensions and mass, and a mirrored
   part is an opposite-hand part of its own. `hidden` components are not drawn but still
   count for mass and bills of materials. `suppressed` components are left out entirely.
-  A sub-assembly's component may be `flexible`; without it the sub-assembly is rigid
-  ([subassemblies.md](subassemblies.md#rigid-or-flexible)). Components are kept in id order,
+  A sub-assembly's component is `rigid` when it is placed; without it the sub-assembly is
+  flexible ([subassemblies.md](subassemblies.md#rigid-or-flexible)). Components are kept in id order,
   which is the tree's order.
 - **Patterns** store the rule, never the copies. A linear pattern has a `direction`,
   `spacing` and `count`, and optionally a `second` direction with its own; a circular
@@ -305,7 +305,7 @@ list in id order. Little-endian:
 | 4 | version, `u32` 1 |
 | 4 | record count, `u32` |
 | 4 | record size, `u32` 72 |
-| 72 each | component id `u32`, source id `u32`, flags `u32` (bit 0 hidden, bit 1 suppressed), zero `u32`, translation `3 x f64`, rotation `4 x f64` |
+| 72 each | component id `u32`, source id `u32`, flags `u32` (bit 0 hidden, bit 1 suppressed, bit 2 a rigid sub-assembly), zero `u32`, translation `3 x f64`, rotation `4 x f64` |
 
 ## Hashes
 

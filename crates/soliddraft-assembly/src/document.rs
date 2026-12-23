@@ -838,7 +838,10 @@ impl AssemblyDocument {
         self.redo.clear();
     }
 
-    fn reimage(&self, like: &TruthImage) -> TruthImage {
+    /// The records `like` holds, as an edit leaves them. The format says what the truth uses
+    /// from then on.
+    fn reimage(&mut self, like: &TruthImage) -> TruthImage {
+        self.assembly.format = self.assembly.written_format().into();
         TruthImage {
             components: like.components.iter().map(|(c, _)| (*c, self.assembly.component(*c).cloned())).collect(),
             overrides: like.overrides.iter().map(|(p, _)| (p.clone(), self.assembly.override_at(p).cloned())).collect(),
@@ -867,11 +870,12 @@ impl AssemblyDocument {
             let mut out: Vec<(OccurrencePath, Placement)> = Vec::with_capacity(moves.len());
             for (path, to) in moves {
                 let mover = scope.mover(path);
-                let to = if mover == *path { Some(*to) } else { scope.carrying(path, &mover, to) };
                 // Parts of one rigid sub-assembly move together, by the first of them.
-                if !out.iter().any(|(p, _)| *p == mover) {
-                    out.push((mover, to.unwrap_or_default()));
+                if out.iter().any(|(p, _)| *p == mover) {
+                    continue;
                 }
+                let to = if mover == *path { Some(*to) } else { scope.carrying(path, &mover, to) };
+                out.push((mover, to.ok_or_else(|| EditError::NoOccurrence(path.clone()))?));
             }
             out
         };
@@ -970,7 +974,6 @@ impl AssemblyDocument {
         self.cancel_drag();
         let mut before = self.image(&[], &[]);
         before.viewport_states = Some(std::mem::replace(&mut self.assembly.viewport_states, states));
-        self.assembly.format = self.assembly.written_format().into();
         self.reflatten();
         self.record("Change display state", before, Vec::new());
         Ok(())
@@ -1527,7 +1530,6 @@ impl AssemblyDocument {
         }
         if let Some(states) = &image.viewport_states {
             self.assembly.viewport_states = states.clone();
-            self.assembly.format = self.assembly.written_format().into();
         }
         if let Some(settings) = &image.settings {
             self.assembly.settings = settings.clone();
@@ -1535,6 +1537,7 @@ impl AssemblyDocument {
         if let Some(design) = &image.design {
             design.restore(&mut self.assembly);
         }
+        self.assembly.format = self.assembly.written_format().into();
         self.assembly.normalize();
         self.solver_status = None;
         let seed_moved = image.design.is_some()

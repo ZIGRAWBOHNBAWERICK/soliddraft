@@ -13,7 +13,7 @@ use soliddraft_kernel_api::{Certainty, EnclosedSupport, ExactRadius, ExactRation
 use soliddraft_model::ValueTable;
 
 use crate::document::{AssemblyDocument, EditError, key_of};
-use crate::mates::bodies::{End, Gathered, Problem, Rule, Scope, Ties};
+use crate::mates::bodies::{End, Gathered, Problem, Rule, Scope, Ties, same};
 use crate::mates::motion::{self, DistanceEntity, Mated, Relation};
 use crate::mates::reference::{Shape, ShapeKind};
 use crate::mates::solver::{
@@ -173,6 +173,144 @@ impl ProvenProblem {
         Mated { constraints, ties: &self.ties, frames: &self.frames, explain }
     }
 
+    /// What `solve` finds with the frames of flexible sub-assemblies held where `at` has them,
+    /// as far as the mates allow: each stays whole, else keeps its turn, else moves. `solve`
+    /// takes what holds them; `enough` says whether an answer will do while frames are held;
+    /// `moving` is a frame that is being moved.
+    fn settled(
+        &self,
+        at: &BTreeMap<Body, Placement>,
+        moving: Option<&Body>,
+        solve: impl Fn(&[Constraint]) -> Result<BTreeMap<Body, Placement>, MateRefusal>,
+        enough: impl Fn(&BTreeMap<Body, Placement>) -> bool,
+    ) -> Result<BTreeMap<Body, Placement>, MateRefusal> {
+        let given = |f: &Body| if Some(f) == moving { Hold::Free } else { Hold::Whole };
+        let mut frames = Frames { at, holds: self.frames.iter().map(|f| (f, given(f))).collect() };
+        let hold = frames.constraints();
+        if hold.is_empty() {
+            return solve(&[]);
+        }
+        let held = solve(&hold).ok();
+        if let Some(placed) = held.as_ref().filter(|p| enough(p)) {
+            return Ok(placed.clone());
+        }
+        let mut best = solve(&[])?;
+        if !enough(&best) {
+            return Ok(held.unwrap_or(best));
+        }
+        // Those the mates leave alone anyway stay held while the others are tried in turn, a
+        // frame before the frames inside it.
+        let alone: Vec<bool> = (self.frames.iter())
+            .map(|f| Some(f) != moving && same(&frames.local(f, &best), &frames.local(f, at)))
+            .collect();
+        for (f, alone) in self.frames.iter().zip(&alone) {
+            frames.holds.insert(f, if *alone { Hold::Whole } else { Hold::Free });
+        }
+        let turns = motion::needs_motion(&self.bodies, &self.mated(false));
+        for (f, alone) in self.frames.iter().zip(alone) {
+            if alone || Some(f) == moving {
+                continue;
+            }
+            // With no other frame loose, holding this one whole is what was tried first.
+            let last = frames.holds.iter().all(|(o, hold)| *o == f || Some(*o) == moving || *hold == Hold::Whole);
+            for hold in [Hold::Whole, Hold::Turn] {
+                let tried = if hold == Hold::Whole { last } else { !turns };
+                if tried {
+                    continue;
+                }
+                frames.holds.insert(f, hold);
+                if let Ok(placed) = solve(&frames.constraints())
+                    && enough(&placed)
+                {
+                    best = placed;
+                    break;
+                }
+                frames.holds.insert(f, Hold::Free);
+            }
+        }
+        // A drag's wish is not among the mates, and going back would lose it.
+        Ok(if moving.is_none() { self.drawn_back(at, best, &frames.constraints()) } else { best })
+    }
+
+    /// `placed` with the frames that had to move no further from where `at` has them than the
+    /// mates ask. A solve shares a change out between all it can move, so a frame that has to
+    /// rise also slides a little for a crank that turns; solved again from its old place, with
+    /// everything in it settled, it only rises. What is left of the slide then, less than
+    /// [`STRAY`], is taken back the same way.
+    fn drawn_back(
+        &self,
+        at: &BTreeMap<Body, Placement>,
+        placed: BTreeMap<Body, Placement>,
+        hold: &[Constraint],
+    ) -> BTreeMap<Body, Placement> {
+        let moved: Vec<&Body> = self.frames.iter().filter(|f| !same(&placed[*f], &at[*f])).collect();
+        if moved.is_empty() || !motion::needs_motion(&placed, &self.mated(false)) {
+            return placed;
+        }
+        let far = |poses: &BTreeMap<Body, Placement>| -> f64 {
+            moved.iter().map(|f| poses[*f].translation.distance(at[*f].translation)).sum()
+        };
+        let mut best = placed;
+        for whole in [true, false] {
+            let back = |f: &Body| {
+                let (old, mut p) = (at[f], best[f]);
+                if whole {
+                    return old;
+                }
+                for k in 0..3 {
+                    if (p.translation[k] - old.translation[k]).abs() < STRAY {
+                        p.translation[k] = old.translation[k];
+                    }
+                }
+                p
+            };
+            // What is in a frame goes back with it.
+            let from = best.iter().map(|(b, p)| match moved.iter().rev().find(|f| b.starts_with(f)) {
+                Some(f) => (b.clone(), back(f).compose(&best[*f].inverse().compose(p))),
+                None => (b.clone(), *p),
+            });
+            let from: BTreeMap<Body, Placement> = from.collect();
+            let Ok(next) = motion::solve(&from, &self.holding(&self.beside(hold).0, false)) else { continue };
+            // Nothing may turn far on the way back: a closed loop could come out the other way
+            // round.
+            let near = best.iter().all(|(b, p)| p.rotation.dot(next[b].rotation).abs() > 0.99);
+            if near && far(&next) <= far(&best) + STRAY {
+                best = next;
+            }
+        }
+        best
+    }
+
+    /// `held` with a flexible sub-assembly around `path` moved as one, everything in it where it
+    /// was, so that `path` is where `self.bodies` wishes it: the smallest such sub-assembly the
+    /// mates let go there.
+    fn along(&self, held: &BTreeMap<Body, Placement>, path: &Body) -> Option<BTreeMap<Body, Placement>> {
+        let by = self.bodies.get(path)?.compose(&held.get(path)?.inverse());
+        let around = self.frames.iter().rev().filter(|f| *f != path && path.starts_with(f));
+        around
+            .map(|frame| {
+                let carried = |(b, p): (&Body, &Placement)| {
+                    (
+                        b.clone(),
+                        if b == path {
+                            self.bodies[b]
+                        } else if b.starts_with(frame) {
+                            by.compose(p)
+                        } else {
+                            *p
+                        },
+                    )
+                };
+                held.iter().map(carried).collect::<BTreeMap<_, _>>()
+            })
+            .find(|placed| motion::holds(placed, &self.mated(false)))
+    }
+
+    /// The mates with `hold` beside them. Only a refusal of the mates alone names them.
+    fn beside(&self, hold: &[Constraint]) -> (Vec<Constraint>, bool) {
+        (self.constraints.iter().chain(hold).cloned().collect(), hold.is_empty())
+    }
+
     /// The movers under `constraints` with `path` as near its pose in `self.bodies`, a wish,
     /// as they let it come. `held` is where everything was and `previous` where `path` was.
     fn dragged(
@@ -259,6 +397,74 @@ impl ProvenProblem {
         let mut status = status_of(dof + 6 * self.movers.saturating_sub(mated), free);
         status.bounded = motion::certificates(placed, &self.mated(true))?;
         Ok(status)
+    }
+}
+
+/// How little a coordinate of a sub-assembly's frame moves, in millimetres, for the move to be
+/// a solve's rounding and not something a mate asked for.
+const STRAY: f64 = 1e-3;
+
+/// How firmly a solve holds the frame of a flexible sub-assembly.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    /// Where it is.
+    Whole,
+    /// At its turn.
+    Turn,
+    /// Not at all.
+    Free,
+}
+
+/// Where each frame of a problem is held, and how firmly. No mate in the root need hold a
+/// flexible sub-assembly, and a solve that only asks for the smallest change would spread it
+/// over the sub-assembly's frame too. So every solve holds the frames, and lets one go only
+/// when the mates cannot hold otherwise.
+struct Frames<'a> {
+    at: &'a BTreeMap<Body, Placement>,
+    holds: BTreeMap<&'a Body, Hold>,
+}
+
+impl Frames<'_> {
+    /// The nearest frame around `frame` that may move too. It carries `frame` along.
+    fn around(&self, frame: &Body) -> Option<&Body> {
+        self.holds.keys().rev().copied().find(|f| *f != frame && frame.starts_with(f))
+    }
+
+    /// Whether `frame` and all around it are held whole.
+    fn still(&self, frame: &Body) -> bool {
+        self.holds.iter().all(|(f, hold)| !frame.starts_with(f) || *hold == Hold::Whole)
+    }
+
+    /// Where `frame` sits, by `poses`, in the one around it.
+    fn local(&self, frame: &Body, poses: &BTreeMap<Body, Placement>) -> Placement {
+        match self.around(frame) {
+            Some(a) => poses[a].inverse().compose(&poses[frame]),
+            None => poses[frame],
+        }
+    }
+
+    /// What holds them, for a solve to keep beside the mates.
+    fn constraints(&self) -> Vec<Constraint> {
+        let held = self.holds.iter().filter(|(_, hold)| **hold != Hold::Free);
+        held.map(|(&frame, hold)| {
+            let (mate, body, whole) = (String::from("sub-assembly frame"), frame.clone(), *hold == Hold::Whole);
+            match self.around(frame).filter(|a| !self.still(a)) {
+                None if whole => Constraint::Origin { mate, body, axes: true, at: self.at[frame] },
+                None => {
+                    let rotation = self.at[frame].rotation;
+                    Constraint::Motion { mate, relation: Box::new(Relation::Rotation { body, rotation }) }
+                }
+                Some(a) => {
+                    let (a, relative) = (a.clone(), self.local(frame, self.at));
+                    if whole {
+                        Constraint::Lock { mate, a, b: body, relative }
+                    } else {
+                        Constraint::Turn { mate, a, b: body, relative: relative.rotation }
+                    }
+                }
+            }
+        })
+        .collect()
     }
 }
 
@@ -470,7 +676,7 @@ impl AssemblyDocument {
             match Self::owner(path) {
                 Ok(id) => {
                     let missing = || MateRefusal::invalid(format!("the assembly has no component {id}"));
-                    truth.component_mut(id).ok_or_else(missing)?.flexible = flexible;
+                    truth.component_mut(id).ok_or_else(missing)?.rigid = !flexible;
                 }
                 Err(p) => {
                     truth.override_mut(&p).flexible = None;
@@ -502,7 +708,7 @@ impl AssemblyDocument {
             .iter()
             .filter(|c| {
                 let old = self.assembly.component(c.id);
-                old.is_none_or(|old| old.placement != c.placement || old.flexible != c.flexible)
+                old.is_none_or(|old| old.placement != c.placement || old.rigid != c.rigid)
             })
             .collect();
         let ids: Vec<ComponentId> = changed.iter().map(|c| c.id).collect();
@@ -530,7 +736,7 @@ impl AssemblyDocument {
         for new in &changed {
             if let Some(c) = self.assembly.component_mut(new.id) {
                 c.placement = new.placement;
-                c.flexible = new.flexible;
+                c.rigid = new.rigid;
             }
         }
         for p in &overrides {
@@ -657,17 +863,26 @@ impl AssemblyDocument {
         } else {
             None
         };
-        let placements = match &from {
-            Some(from) => motion::followed(&p.bodies, &from.constraints, &p.mated(true)),
-            None => motion::solve(&p.bodies, &p.mated(true)),
-        }?;
+        let solve = |hold: &[Constraint]| {
+            let (constraints, explain) = p.beside(hold);
+            let mated = p.holding(&constraints, explain);
+            match &from {
+                Some(from) => motion::followed(&p.bodies, &from.beside(hold).0, &mated),
+                None => motion::solve(&p.bodies, &mated),
+            }
+        };
+        let placements = p.settled(&p.bodies, None, solve, |_| true)?;
         let status = p.status(&placements)?;
         Ok(Solved { placements, status })
     }
 
     pub(crate) fn solve_problem(&mut self, problem: Problem) -> Result<Solved, MateRefusal> {
         let p = self.prove_problem(problem)?;
-        let placements = motion::solve(&p.bodies, &p.mated(true))?;
+        let solve = |hold: &[Constraint]| {
+            let (constraints, explain) = p.beside(hold);
+            motion::solve(&p.bodies, &p.holding(&constraints, explain))
+        };
+        let placements = p.settled(&p.bodies, None, solve, |_| true)?;
         let status = p.status(&placements)?;
         Ok(Solved { placements, status })
     }
@@ -688,25 +903,19 @@ impl AssemblyDocument {
         let held = held.unwrap_or_else(|| p.bodies.clone());
         // A part of a flexible sub-assembly moves in it while it can; only when nothing there
         // gives does the sub-assembly come along.
-        let mut anchored = p.constraints.clone();
-        anchored.extend(p.frames.iter().filter(|f| *f != path && path.starts_with(f)).map(|f| Constraint::Origin {
-            mate: "drag frame".into(),
-            body: f.clone(),
-            axes: true,
-            at: held[f],
-        }));
         let gives = |placed: &BTreeMap<Body, Placement>| {
             let still = |a: &Placement, b: &Placement| {
                 a.translation.distance(b.translation) <= 1e-9 && 1.0 - a.rotation.dot(b.rotation).abs() <= 1e-15
             };
-            p.bodies.get(path).is_some_and(|at| still(&held[path], at) || !still(&held[path], &placed[path]))
+            p.bodies.get(path).is_none_or(|at| still(&held[path], at) || !still(&held[path], &placed[path]))
         };
-        let within = (anchored.len() > p.constraints.len())
-            .then(|| p.dragged(&anchored, &held, path, previous).ok().filter(gives))
-            .flatten();
-        let placements = match within {
+        let solve = |hold: &[Constraint]| p.dragged(&p.beside(hold).0, &held, path, previous);
+        let whole =
+            Frames { at: &held, holds: p.frames.iter().filter(|f| *f != path).map(|f| (f, Hold::Whole)).collect() };
+        let within = if whole.holds.is_empty() { None } else { solve(&whole.constraints()).ok().filter(gives) };
+        let placements = match within.or_else(|| p.along(&held, path).filter(gives)) {
             Some(placements) => placements,
-            None => p.dragged(&p.constraints, &held, path, previous)?,
+            None => p.settled(&held, Some(path), solve, gives)?,
         };
         let placements = motion::solve(&placements, &p.mated(true))?;
         let status = p.status(&placements)?;
@@ -1302,7 +1511,7 @@ impl AssemblyDocument {
         name: &str,
         a: &EndpointSelector,
         b: &EndpointSelector,
-        references: [Option<ComponentId>; 2],
+        references: [Option<OccurrencePath>; 2],
         ratio: [f64; 2],
         reverse: bool,
         strict: bool,
@@ -1312,21 +1521,16 @@ impl AssemblyDocument {
             if a.path == b.path {
                 return Err(MateRefusal::invalid("a mate ties two different components"));
             }
-            for (side, reference) in [a, b].into_iter().zip(references) {
-                if reference.is_some_and(|r| side.path == r.into()) {
+            for (side, reference) in [a, b].into_iter().zip(&references) {
+                if reference.as_ref() == Some(&side.path) {
                     return Err(MateRefusal::invalid("a part slides relative to another part, not to itself"));
                 }
             }
             let ratio = check_ratio(ratio)?;
             let (ea, eb) = (doc.endpoint(truth, a)?, doc.endpoint(truth, b)?);
-            let part = |c: ComponentId| -> Result<PartEndpoint, MateRefusal> {
-                let source = Self::part_source(truth, c)?;
-                let document = source.id.ok_or_else(|| MateRefusal::invalid("the source has no document id"))?;
-                Ok(PartEndpoint { path: component_path(c), document, configuration: source.configuration })
-            };
-            let reference_a = references[0].map(part).transpose()?;
-            let reference_b = references[1].map(part).transpose()?;
-            let offset = doc.coupler_offset(truth, name, [&ea, &eb], references, ratio, reverse)?;
+            let part = |r: &Option<OccurrencePath>| r.as_ref().map(|r| doc.part_endpoint(truth, r)).transpose();
+            let (reference_a, reference_b) = (part(&references[0])?, part(&references[1])?);
+            let offset = doc.coupler_offset(truth, name, [&ea, &eb], [&reference_a, &reference_b], ratio, reverse)?;
             let id = MateId(truth.take_id());
             truth.mates.push(MateEntry::Known(Mate::LinearCoupler {
                 id,
@@ -1362,7 +1566,7 @@ impl AssemblyDocument {
         name: &str,
         joint: &str,
         rack: &EndpointSelector,
-        reference: Option<ComponentId>,
+        reference: Option<OccurrencePath>,
         travel_per_turn: f64,
         reverse: bool,
         strict: bool,
@@ -1429,7 +1633,7 @@ impl AssemblyDocument {
         &mut self,
         name: &str,
         sources: &[&str],
-        rack: Option<(&EndpointSelector, Option<ComponentId>)>,
+        rack: Option<(&EndpointSelector, Option<OccurrencePath>)>,
         mechanism: super::Mechanism,
         factor: [f64; 2],
         reverse: bool,
@@ -1462,20 +1666,11 @@ impl AssemblyDocument {
                 ends.extend(axes);
             }
             let reference = if let Some((rack, reference)) = rack {
-                if reference.is_some_and(|r| rack.path == r.into()) {
+                if reference.as_ref() == Some(&rack.path) {
                     return Err(MateRefusal::invalid("a rack slides relative to another part"));
                 }
                 ends.push(doc.endpoint(truth, rack)?);
-                reference
-                    .map(|id| {
-                        let source = Self::part_source(truth, id)?;
-                        Ok(PartEndpoint {
-                            path: component_path(id),
-                            document: source.id.ok_or_else(|| MateRefusal::invalid("source has no document id"))?,
-                            configuration: source.configuration,
-                        })
-                    })
-                    .transpose()?
+                reference.map(|r| doc.part_endpoint(truth, &r)).transpose()?
             } else {
                 None
             };
@@ -1508,18 +1703,21 @@ impl AssemblyDocument {
             return Ok(());
         }
         let p = self.prove_problem(problem)?;
+        // The joints read parts, those inside rigid sub-assemblies too.
+        let mut placed = p.bodies.clone();
+        p.ties.spread(&mut placed);
         for c in &p.constraints {
             if let Constraint::Motion { mate, relation } = c
                 && let Relation::Native { reads, rule } = relation.as_ref()
                 && let Rule::Mechanical { id, scope, angles: previous, .. } = rule.as_ref()
             {
-                if let Some(why) = motion::square_shafts(reads, rule, &p.bodies) {
+                if let Some(why) = motion::square_shafts(reads, rule, &placed) {
                     return Err(MateRefusal {
                         mates: vec![mate.clone()],
                         ..MateRefusal::new(RefusalCode::Invalid, why)
                     });
                 }
-                let (value, measured) = motion::mechanical_value(reads, rule, &p.bodies);
+                let (value, measured) = motion::mechanical_value(reads, rule, &placed);
                 if !value.is_finite() || !measured.iter().all(|v| v.is_finite()) {
                     return Err(MateRefusal::new(RefusalCode::Uncertified, "the joint angle cannot be measured"));
                 }
@@ -1763,8 +1961,10 @@ impl AssemblyDocument {
                 return Err(MateRefusal::invalid("a mate ties two different components"));
             }
             let scope = Scope::new(truth, &doc.table, &doc.store);
-            let at = |p: &OccurrencePath| scope.world(p).unwrap_or_default();
-            let (cam_at, follower_at) = (at(&cam.path), at(&follower.path));
+            let at = |p: &OccurrencePath| {
+                scope.world(p).ok_or_else(|| MateRefusal::invalid(format!("no occurrence at {p}")))
+            };
+            let (cam_at, follower_at) = (at(&cam.path)?, at(&follower.path)?);
             let cam = doc.endpoint_as(truth, cam, Some(ShapeKind::Outline), name)?;
             let follower = doc.endpoint(truth, follower)?;
             let round = matches!(
@@ -1798,7 +1998,7 @@ impl AssemblyDocument {
         truth: &Assembly,
         mate: &str,
         [a, b]: [&FaceEndpoint; 2],
-        references: [Option<ComponentId>; 2],
+        references: [&Option<PartEndpoint>; 2],
         ratio: [f64; 2],
         reverse: bool,
     ) -> Result<String, MateRefusal> {
@@ -1810,11 +2010,17 @@ impl AssemblyDocument {
             let (_, source) = self.part_at(truth, &end.path)?;
             let read =
                 read_of(mate, end.path.clone(), &self.prove_support(&source, &end.entity, end.support.as_ref())?)?;
-            let at = Scope::new(truth, &self.table, &self.store).world(&end.path).unwrap_or_default();
+            let scope = Scope::new(truth, &self.table, &self.store);
+            let world = |p: &OccurrencePath| {
+                scope.world(p).ok_or_else(|| named(MateRefusal::invalid(format!("{mate}: no occurrence at {p}")), mate))
+            };
+            let at = world(&end.path)?;
+            let origin = match reference {
+                Some(r) => world(&r.path)?.translation,
+                None => glam::DVec3::ZERO,
+            };
             if matches!(read.local, Local::Native(_)) {
-                let from =
-                    reference.and_then(|r| truth.component(r)).map_or(glam::DVec3::ZERO, |c| c.placement.translation);
-                let projected = motion::projection(&read, at, from).ok_or_else(|| {
+                let projected = motion::projection(&read, at, origin).ok_or_else(|| {
                     named(
                         MateRefusal::new(
                             RefusalCode::UnsupportedReference,
@@ -1829,14 +2035,11 @@ impl AssemblyDocument {
             let (direction, along) = slide_of(mate, read.local)?;
             if let Some(n) = solver::turned(at.rotation, direction) {
                 let k = n.iter().position(|x| *x != 0).expect("signed axis");
-                let origin = reference.and_then(|r| truth.component(r)).map_or(0.0, |c| c.placement.translation[k]);
                 value += c
-                    * (BigRational::from_integer(BigInt::from(n[k])) * (exact(at.translation[k])? - exact(origin)?)
+                    * (BigRational::from_integer(BigInt::from(n[k])) * (exact(at.translation[k])? - exact(origin[k])?)
                         + along);
             } else {
                 let n = motion::rational_direction(at.rotation, direction);
-                let origin =
-                    reference.and_then(|r| truth.component(r)).map_or(glam::DVec3::ZERO, |c| c.placement.translation);
                 let dot = (0..3)
                     .map(|k| Ok(n[k].clone() * (exact(at.translation[k])? - exact(origin[k])?)))
                     .collect::<Result<Vec<BigRational>, MateRefusal>>()?
@@ -2073,8 +2276,7 @@ impl AssemblyDocument {
                 else {
                     continue;
                 };
-                let component = |r: &Option<PartEndpoint>| r.as_ref().and_then(|r| crate::mates::holder(&r.path));
-                let references = [component(&reference_a), component(&reference_b)];
+                let references = [&reference_a, &reference_b];
                 let snapshot = truth.clone();
                 let value = doc.coupler_offset(&snapshot, name, [&a, &b], references, ratio, reverse)?;
                 if let Mate::LinearCoupler { offset, .. } = mate_named(truth, name)? {

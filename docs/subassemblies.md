@@ -31,9 +31,12 @@ mode. A sub-assembly inside a flexible one keeps the mode its own file gives it,
 assembly sets another. Everything inside a rigid one moves with it, whatever its mode. A
 pattern's copies are rigid.
 
-The mode is saved as `"flexible": true` on the component, or on the override of a sub-assembly
-deeper down. A file without it is rigid. A file saved before modes existed keeps every part
-where it was: placement overrides inside a rigid sub-assembly still place its parts.
+The mode is saved as `"rigid": true` on the component, or as `flexible` on the override of a
+sub-assembly deeper down. A file that uses either has the format `soliddraft-assembly/3`. A
+file saved before modes existed has neither, and its sub-assemblies open flexible, which is
+how they always behaved: their mates still hold here and their free parts stay free. One
+placed in such a file afterwards is rigid like any new one. The first files with modes marked
+the flexible components instead; they still open, with their other sub-assemblies rigid.
 
 `ci/scenarios/assembly-200.json` proves both modes on 201 parts. `ci/assembly-200.py` writes it:
 ten copies of a 20-part station, each with a four-bar and a slider-crank on one crank, on one

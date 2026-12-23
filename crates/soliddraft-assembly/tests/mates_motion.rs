@@ -816,7 +816,7 @@ fn rack_and_pinion_moves_in_both_directions_and_reverse_changes_sign() {
         .unwrap();
     r.doc.mate_parallel("P", &datum(r.a, "Top plane"), &datum(rack, "Top plane"), Alignment::Aligned, false).unwrap();
     let initial = r.doc.assembly().component(r.b).unwrap().placement.rotation.to_euler(glam::EulerRot::XYZ).2;
-    r.doc.mate_rack_and_pinion("R", "H", &datum(rack, "Right plane"), Some(r.a), 40.0, true, false).unwrap();
+    r.doc.mate_rack_and_pinion("R", "H", &datum(rack, "Right plane"), Some(r.a.into()), 40.0, true, false).unwrap();
     move_under_mates(
         &mut r.doc,
         r.b,
@@ -850,7 +850,7 @@ fn linear_coupler_can_be_dragged_from_either_end_and_stops_at_a_limit() {
             "L",
             &datum(r.b, "Right plane"),
             &datum(c, "Right plane"),
-            [Some(r.a), Some(r.a)],
+            [Some(r.a.into()), Some(r.a.into())],
             [1.0, 2.0],
             false,
             false,
@@ -1296,6 +1296,20 @@ fn a_mechanical_mate_reads_a_part_inside_a_rigid_sub_assembly() {
     let turned = DQuat::from_axis_angle(axis, -0.3) * start;
     let found = world(&r.doc, &inside).rotation;
     assert!(found.angle_between(turned) < 1e-7, "{found:?} against {turned:?}");
+
+    // A rack measured from the part inside it: 40 mm a turn.
+    r.doc.delete_mate("G").unwrap();
+    let reference = r.doc.assembly().sources[0].document.clone();
+    let rack = r.doc.insert(reference, Placement::IDENTITY).unwrap();
+    r.doc.finish_loading();
+    for plane in ["Right plane", "Top plane"] {
+        r.doc.mate_parallel(plane, &datum(r.a, plane), &datum(rack, plane), Alignment::Aligned, false).unwrap();
+    }
+    let slides = datum(rack, "Right plane");
+    r.doc.mate_rack_and_pinion("R", "H1", &slides, Some(inside), 40.0, true, false).unwrap();
+    let quarter = DQuat::from_rotation_z(from + 0.6 + std::f64::consts::FRAC_PI_2);
+    move_under_mates(&mut r.doc, r.b, Placement::new(quarter, DVec3::ZERO));
+    assert!((r.doc.assembly().component(rack).unwrap().placement.translation.x + 10.0).abs() < 1e-8);
     std::fs::remove_dir_all(&r.dir).unwrap();
 }
 

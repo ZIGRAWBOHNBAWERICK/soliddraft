@@ -394,7 +394,8 @@ fn advance(
         let phases = joint_phases(doc)?;
         let old_table = doc.table.clone();
         let old_drag = doc.drag.clone();
-        let start = doc.table.local(doc.table.find(&path).ok_or("the dragged occurrence disappeared")?);
+        // Where it is now, in the frame the wishes are in: the drag may have moved its parent's.
+        let start = doc.drag_position().map_err(|e| e.to_string())?;
         if let Err(e) = doc.preview_carrying(wish, &carried) {
             doc.table = old_table;
             doc.drag = old_drag;

@@ -60,12 +60,11 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             )
             .undo(Undo::Step),
         row("assembly_delete_pattern", "Delete pattern", Icon::Close, "Delete a component pattern and its copies")
-            .run(|s| match s.assembly.part_ops.open {
-                Some(Operation::EditPattern(id)) => action(PartOpsAction::DeletePattern(id)),
-                _ => action(PartOpsAction::Close),
-            })
-            .when(|s| matches!(s.assembly.part_ops.open, Some(Operation::EditPattern(_))))
-            .agents(Agents::Tool, "The seeds stay. One undo step.", super::tools::delete_pattern_params)
+            .agents(
+                Agents::Tool,
+                "The seeds stay. One undo step. In the window it is on the pattern's right-click menu.",
+                super::tools::delete_pattern_params,
+            )
             .undo(Undo::Step),
     ]
 }

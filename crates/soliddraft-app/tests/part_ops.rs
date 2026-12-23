@@ -155,9 +155,11 @@ fn replace_mirror_and_pattern_from_the_ribbon_and_the_right_click_menu() {
     h.state_mut().state.push(AppAction::Assembly(AssemblyAction::ZoomFit));
     h.run_steps(60);
     let peg_path = boxes(&h)[1].0.clone();
+    let row = session(&h).doc.table().find(&peg_path.parse().unwrap()).unwrap();
+    let peg_row = session(&h).doc.label(row);
 
-    // Pattern from the ribbon: three pegs 15 apart along X, without the second.
-    h.get_all_by_role_and_label(egui::accesskit::Role::Button, "peg<3>").next().expect("the peg's row").click();
+    // Pattern from the ribbon: three pegs 50 apart along X.
+    h.get_all_by_role_and_label(egui::accesskit::Role::Button, &peg_row).next().expect("the peg's row").click();
     h.run_steps(8);
     button(&mut h, "Pattern parts");
     {
@@ -177,7 +179,7 @@ fn replace_mirror_and_pattern_from_the_ribbon_and_the_right_click_menu() {
 
     // Mirror from the right-click menu, across the Right plane: the peg at x 15..25 goes
     // to -25..-15, and the preview shows it before it is made.
-    row_menu(&mut h, "peg<3>", "Mirror…");
+    row_menu(&mut h, &peg_row, "Mirror…");
     h.run_steps(8);
     snapshot(&mut h, "3-mirror-preview");
     button(&mut h, "Create mirror");
@@ -189,7 +191,7 @@ fn replace_mirror_and_pattern_from_the_ribbon_and_the_right_click_menu() {
     assert_eq!(boxes(&h).len(), 2);
 
     // Replace from the right-click menu; the file is chosen as the dialog would.
-    row_menu(&mut h, "peg<3>", "Replace part…");
+    row_menu(&mut h, &peg_row, "Replace part…");
     snapshot(&mut h, "5-replace-panel");
     h.state_mut().state.push(AppAction::Assembly(AssemblyAction::PartOps(
         soliddraft_app::part_ops::PartOpsAction::Replace(Some(cap.clone())),
@@ -224,7 +226,7 @@ fn the_assistants_change_waits_on_a_card_and_is_one_step() {
     let peg = dir.join("peg.dwprt");
     block(&mut state, &peg, [10.0, 10.0, 20.0]);
     tool(&mut state, "make_assembly", json!({}));
-    let parts = |state: &mut AppState| tool(state, "assembly_bom", json!({}))["bom"]["lines"][0]["quantity"].clone();
+    let parts = |state: &mut AppState| tool(state, "assembly_bom", json!({}))["lines"][0]["quantity"].clone();
 
     let four = json!({ "paths": ["2"], "kind": "circular", "origin": [40, 0, 0], "axis": [0, 0, 1], "count": 4 });
     ask(&mut state, &provider, "assembly_pattern", four);

@@ -473,7 +473,7 @@ impl AssemblyDocument {
                     .constraints
                     .iter()
                     .filter(|c| c.mate() == name)
-                    .flat_map(&touches)
+                    .flat_map(touches)
                     .map(|n| joined.find(n))
                     .collect();
                 if !stops_short || ties.len() < 2 {
@@ -537,7 +537,7 @@ impl AssemblyDocument {
                     let factor = super::solver::nearest(&(&ratio[1] / &ratio[0])) * if *reverse { -1.0 } else { 1.0 };
                     let direction = |s: &super::solver::Slide| rotate(&poses[&s.body], s.direction);
                     // With no reference part a slide is measured from the assembly's frame.
-                    let from = [a, b].map(|s| s.from.as_ref().and_then(&node).unwrap_or(0));
+                    let from = [a, b].map(|s| s.from.as_ref().and_then(node).unwrap_or(0));
                     slides.push((mate.clone(), (na, direction(a)), (nb, direction(b)), from, factor));
                 }
                 _ => {}

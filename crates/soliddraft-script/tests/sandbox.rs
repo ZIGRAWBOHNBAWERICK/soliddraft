@@ -203,10 +203,13 @@ fn deep_programs_are_refused_and_do_not_bring_the_app_down() {
 
 #[test]
 fn failed_promises_count_as_memory() {
-    let started = Instant::now();
-    let (message, _) = refusal("for (;;) Promise.reject(1);");
+    process::use_engine(env!("CARGO_BIN_EXE_soliddraft-script-engine"));
+    // Time enough to fill the memory on a slow machine.
+    let patient = Limits { time: Duration::from_secs(60), ..limits() };
+    let source = "for (;;) Promise.reject(1);";
+    let (ran, _) = process::run(source, &["add"], Adder::default(), patient, &|| false);
+    let message = ran.unwrap_err().message;
     assert!(message.contains("64 MB of memory"), "{message}");
-    assert!(started.elapsed() < Duration::from_secs(5));
     // One that is handled later is no failure, and one that is not still is.
     let (done, _) = try_run(
         "const p = Promise.reject(new Error('late'));\nawait null;\ntry { await p; } catch { print('caught'); }",

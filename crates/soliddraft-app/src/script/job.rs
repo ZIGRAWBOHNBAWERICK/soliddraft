@@ -240,7 +240,9 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
         Whose::Assistant { .. } => "The assistant's script",
     };
     let mut open = true;
-    egui::Window::new("Running script").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
+    let window = egui::Window::new("Running script").collapsible(false).resizable(false).open(&mut open);
+    // Below the ribbon, clear of the tree and the window's own bar.
+    window.anchor(egui::Align2::CENTER_TOP, [0.0, 140.0]).show(ctx, |ui| {
         ui.label(what);
         ui.label("The part changes only when the script ends without an error.");
         let cancel = ui.button("Cancel");

@@ -221,6 +221,12 @@ fn plainly(name: &str, message: &str, limits: &Limits) -> String {
 
 /// What a thrown value says and where it was thrown.
 fn thrown(value: &Value<'_>, program: &Stripped, limits: &Limits) -> (String, Option<u32>) {
+    // With no memory left even for an error, the engine throws null.
+    if value.is_null() {
+        let memory = limits.memory / (1024 * 1024);
+        let why = format!("The script was stopped because it used more than {memory} MB of memory, or it threw null.");
+        return (why, None);
+    }
     let Some(error) = value.as_object().filter(|object| object.is_error()) else {
         let text = value.get::<Coerced<String>>().map_or_else(|_| "an unreadable value".into(), |text| text.0);
         return (format!("The script threw {text}."), None);
@@ -303,7 +309,9 @@ fn execute<H: Host + 'static>(
         runtime.set_interrupt_handler(Some(Box::new(move || clock.over())));
     }
     let outcome = context.with(|ctx| {
-        prepare(&ctx, functions, program, calls, &clock).map_err(broken)?;
+        // Reading a long program can use up its time before it starts.
+        prepare(&ctx, functions, program, calls, &clock)
+            .map_err(|error| clock.failure(None).unwrap_or_else(|| broken(error)))?;
         let mut options = EvalOptions::default();
         options.promise = true;
         options.filename = Some(FILE.into());

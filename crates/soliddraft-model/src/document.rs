@@ -679,11 +679,10 @@ impl Document {
     /// a feature back brings its body's identity with it.
     pub fn restart_bodies(&mut self) {
         let journal = self.journal_command(|| serde_json::json!({"op":"restart_bodies"}));
-        let _ = journal.finish(Ok::<_, String>({
-            if self.features.is_empty() {
-                self.next_body = 1;
-            }
-        }));
+        if self.features.is_empty() {
+            self.next_body = 1;
+        }
+        let _ = journal.finish(Ok::<_, String>(()));
     }
 
     /// The next unused feature identity.

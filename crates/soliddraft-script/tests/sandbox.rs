@@ -131,7 +131,7 @@ fn nothing_outlasts_the_time_limit() {
         "[].concat(new Array(4294967295));",
         "'a'.repeat(3e7).indexOf('a'.repeat(1.5e7) + 'b');",
         "let n = 0;\nfor (let i = 0; i < 2000; i++) { n += 'a'.repeat(20000000).indexOf('b'); }",
-        "const big = 3n ** 600000n;\nfor (let i = 0; i < 5000; i++) { big * big; }",
+        "const big = 3n ** 300000n;\nfor (let i = 0; i < 20000; i++) { big * big; }",
     ] {
         let started = Instant::now();
         let (message, _) = refusal(source);

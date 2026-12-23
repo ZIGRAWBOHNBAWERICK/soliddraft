@@ -200,6 +200,9 @@ fn sizes_make_named_values_within_their_limits() {
         ("size('wall', 1, { min: 3, max: 2 });".into(), 1, "wrong way round"),
         ("size('wall', 1);\nsize('wall', 2);".into(), 2, "declared twice"),
         ("size('wall', 1 + 1);".into(), 1, "Write a size's name and number in the call itself"),
+        ("globalThis['size']('wall', 1);".into(), 1, "Write a size's name and number in the call itself"),
+        ("size('wall', 40, { min: NaN, max: 50 });".into(), 1, "The min of a size must be a number"),
+        ("size('wall', 40, { max: Infinity });".into(), 1, "The max of a size must be a number"),
         (
             "part.start_over();\npart.set_material({ material: 'Steel', density_kg_m3: 7850 });\nsize('wall', 1);"
                 .into(),
@@ -254,6 +257,249 @@ fn the_assistant_gets_a_card_and_an_mcp_client_a_picture() {
     assert!(doc.features.is_empty());
     book.apply(&mut doc, card["proposal_id"].as_str().unwrap()).unwrap();
     assert_eq!((doc.features.len(), doc.undo_depth()), (4, 1));
+}
+
+/// A plate 60 by 40 by 10 called Plate, from nothing.
+const PLATE: &str = "part.start_over();
+part.sketch({ plane: 'top', shapes: [{ shape: 'rectangle', center: [0, 0, 0], width: 60, height: 40 }] });
+part.rename({ feature: part.extrude({ sketch: 'previous', depth: 10, flip: false }).feature!, name: 'Plate' });
+";
+
+/// Runs a script beside the window, as Run script does, and waits for what it came to.
+fn beside(state: &mut AppState, source: &str) -> Value {
+    script::start(state, "test.ts", source);
+    finish(state)
+}
+
+fn finish(state: &mut AppState) -> Value {
+    while script::poll(state) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    state.script.last.take().expect("the script came to something")
+}
+
+fn assistant(script: &str, summary: &str) -> (Caller, Value) {
+    (
+        Caller::Assistant { prompt: "do it".into(), model: "test".into() },
+        json!({ "script": script, "summary": summary }),
+    )
+}
+
+#[test]
+fn a_script_card_is_refused_once_the_part_has_changed() {
+    use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
+    let changes: [(&str, &str); 3] = [
+        (
+            "part.start_over();",
+            "part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [0, 0, 0], diameter: 5 }] });",
+        ),
+        (
+            "part.fillet({ edges: part.edges({ feature: 'Plate', along: 'z' }), radius: 3 });",
+            "part.sketch({ plane: 'top', shapes: [{ shape: 'rectangle', center: [0, 0, 0], width: 80, height: 8 }] });
+             part.cut({ sketch: 'previous', through_all: true, depth: 1, flip: true });",
+        ),
+        // One that rebuilds nothing.
+        (
+            "part.set_material({ material: 'A', density_kg_m3: 7850 });",
+            "part.set_material({ material: 'B', density_kg_m3: 2700 });",
+        ),
+    ];
+    for (proposed, change) in changes {
+        let mut state = state();
+        ran(&mut state, PLATE);
+        let mut book = ProposalBook::default();
+        let (caller, input) = assistant(proposed, "");
+        let mut tools =
+            CommandTools { doc: &mut state.doc, book: &mut book, surface: Surface::Assistant, drawing: None };
+        let card = call_checked(&mut tools, "run_script", input, &caller);
+        assert!(!card.is_error, "{}", card.content);
+        ran(&mut state, change);
+        let before = (tool(&mut state, "model_summary", json!({})), state.doc.undo_depth());
+        let refused = book.apply(&mut state.doc, "P1").unwrap_err();
+        assert!(refused.contains("P1 is out of date"), "{refused}");
+        assert_eq!((tool(&mut state, "model_summary", json!({})), state.doc.undo_depth()), before);
+        assert!(book.get("P1").unwrap().pending());
+    }
+}
+
+#[test]
+fn each_piece_of_a_split_face_has_its_own_name() {
+    let mut state = state();
+    let slot = "part.sketch({ plane: part.face({ feature: 'Plate', side: 'top' }), shapes: [{ shape: 'rectangle', center: [0, 0, 10], width: 10, height: 60 }] });
+part.cut({ sketch: 'previous', through_all: false, depth: 4, flip: false });
+const pieces = part.faces({ feature: 'Plate', side: 'top' });
+print(pieces.join('|'));
+const around = pieces.map((face) => part.edges({ face }));
+print(around.map((edges) => edges.length).join(), new Set(around.flat()).size);
+";
+    let split = ran(&mut state, &format!("{PLATE}{slot}"));
+    assert_eq!(split["printed"], json!(["Plate · End cap|Plate · End cap (2)", "4,4 8"]), "{split}");
+    let why = script::run(&mut state.doc, "part.face({ feature: 'Plate', side: 'top' });", "").unwrap_err();
+    assert!(why.message.ends_with("Plate · End cap, Plate · End cap (2)."), "{why}");
+    // Both pieces take a chamfer of 1 mm around them, and a hole on the second is in the second.
+    let volume = split["volume_mm3"].as_f64().unwrap();
+    let both = ran(
+        &mut state,
+        "part.chamfer({ edges: part.faces({ feature: 'Plate', side: 'top' }).flatMap((face) => part.edges({ face })), distance: 1 });",
+    );
+    // Each is 25 by 40: half a square millimetre along 130 mm, less a third at each corner.
+    let taken = 2.0 * (0.5 * 130.0 - 4.0 / 3.0 * 0.5);
+    assert!((volume - both["volume_mm3"].as_f64().unwrap() - taken).abs() < 0.5, "{both}");
+}
+
+#[test]
+fn a_line_across_a_flat_face_is_one_of_its_edges() {
+    let mut state = state();
+    let source = format!(
+        "{PLATE}part.imprint({{ path: {{ start: [0, -30, 10], segments: [{{ type: 'line', to: [0, 30, 10] }}] }}, direction: [0, 0, -1], faces: ['Plate · End cap'] }});
+print(part.edges({{ side: 'top' }}).length, part.faces({{ side: 'top' }}).map((face) => part.edges({{ face }}).length).join());
+print(part.edges({{ side: 'top', along: 'y' }}).length);"
+    );
+    let report = ran(&mut state, &source);
+    assert_eq!(report["printed"], json!(["7 4,4", "3"]), "{report}");
+}
+
+#[test]
+fn starting_over_takes_every_material_and_every_body_with_it() {
+    let mut state = state();
+    let cube = "part.start_over();
+part.sketch({ plane: 'top', shapes: [{ shape: 'rectangle', center: [0, 0, 0], width: 10, height: 10 }] });
+part.extrude({ sketch: 'previous', depth: 10, flip: false });
+";
+    ran(&mut state, &format!("{cube}part.set_material({{ material: 'A', density_kg_m3: 7850, body: 'Solid body' }});"));
+    let second = ran(&mut state, &format!("{cube}part.set_material({{ material: 'B', density_kg_m3: 2700 }});"));
+    assert_eq!((&second["mass_g"], &second["bodies"][0]["material"]), (&json!(2.7), &json!("B")), "{second}");
+
+    // The same script names its bodies the same way each time.
+    let two = format!(
+        "{cube}part.sketch({{ plane: 'top', shapes: [{{ shape: 'circle', center: [40, 0, 0], diameter: 10 }}] }});
+part.extrude({{ sketch: 'previous', depth: 5, flip: false, merge: false }});
+part.set_material({{ material: 'C', density_kg_m3: 1000, body: 'Body 2' }});"
+    );
+    for _ in 0..3 {
+        let report = ran(&mut state, &two);
+        let names: Vec<&str> = report["bodies"].as_array().unwrap().iter().filter_map(|b| b["name"].as_str()).collect();
+        assert_eq!(names, ["Body 1", "Body 2"], "{report}");
+    }
+    // Undo brings the bodies back, and a name the user gave one stays with it.
+    state.doc.undo().unwrap();
+    assert_eq!(state.doc.model().live_bodies().len(), 2);
+    state.doc.set_body_name(1, "Pin");
+    assert_eq!(ran(&mut state, &two)["bodies"][1]["name"], json!("Pin"));
+}
+
+#[test]
+fn a_command_that_failed_leaves_no_gap_in_the_body_names() {
+    let mut state = state();
+    let source = format!(
+        "{PLATE}part.sketch({{ plane: 'top', shapes: [{{ shape: 'circle', center: [100, 0, 0], diameter: 10 }}] }});
+let failed = false;
+try {{ part.extrude({{ sketch: 'previous', depth: 5, flip: false, merge: false, up_to_next: true }}); }} catch {{ failed = true; }}
+part.extrude({{ sketch: 'previous', depth: 5, flip: false, merge: false }});
+part.set_material({{ material: 'C', density_kg_m3: 1000, body: part.measure_part().bodies.at(-1)!.name }});
+print(failed);"
+    );
+    let report = ran(&mut state, &source);
+    assert_eq!(report["printed"], json!(["true"]), "{report}");
+    assert_eq!(report["bodies"][1]["name"], json!("Body 2"), "{report}");
+    assert_eq!(measured(&mut state).0, report["volume_mm3"]);
+}
+
+#[test]
+fn a_script_reads_the_part_an_edit_is_still_building() {
+    use soliddraft_app::document::{Command, FeatureKind};
+    let mut state = state();
+    ran(&mut state, PLATE);
+    let plate = state.doc.features.iter().find(|f| f.name == "Plate").unwrap();
+    let FeatureKind::Extrude(mut params) = plate.kind.clone() else { panic!("the plate is an extrude") };
+    params.depth = 50.0;
+    state.doc.apply_interactive(Command::EditExtrude { id: plate.id, params }).unwrap();
+    assert!(state.doc.model().is_dirty(), "the edit is still building");
+    let report = ran(&mut state, "print(part.measure_part().volume_mm3);");
+    assert_eq!((&report["printed"], &report["volume_mm3"]), (&json!(["120000"]), &json!(120_000.0)), "{report}");
+}
+
+#[test]
+fn an_edge_of_any_body_names_its_faces() {
+    let mut state = state();
+    ran(&mut state, BLOCK);
+    ran(&mut state, include_str!("scripts/c2-pin.ts"));
+    let source = "for (const name of ['Block', part.model_summary().features.at(-1)!.name]) {
+  const { faces, edges } = part.feature({ name });
+  print(edges.length > 0 && edges.every((edge) => edge.faces.length > 0), faces.some((face) => face.surface === 'cylinder'));
+}";
+    let report = ran(&mut state, source);
+    assert_eq!(report["printed"][1], json!("true true"), "{report}");
+    assert!(report["printed"][0].as_str().unwrap().starts_with("true"), "{report}");
+}
+
+#[test]
+fn a_script_beside_the_window_applies_is_cancelled_or_finds_the_part_changed() {
+    let mut state = state();
+    let report = beside(&mut state, FLANGE);
+    assert_eq!(report["volume_mm3"], json!(74_587.69), "{report}");
+    assert_eq!((state.doc.undo_depth(), state.doc.undo_label()), (1, Some("Run test.ts")));
+
+    // Built-in functions that never end are stopped like any loop.
+    let endless = "part.measure_part();\nnew Array(4294967295).sort();";
+    let began = std::time::Instant::now();
+    let report = beside(&mut state, endless);
+    assert!(report["failed"].as_str().unwrap().contains("ran for more than 5 seconds"), "{report}");
+    assert!(began.elapsed() < std::time::Duration::from_secs(12), "{:?}", began.elapsed());
+
+    script::start(&mut state, "test.ts", endless);
+    assert!(script::poll(&mut state));
+    script::start(&mut state, "second.ts", FLANGE);
+    let report = state.script.last.take().unwrap();
+    assert!(report["failed"].as_str().unwrap().contains("still running"), "{report}");
+    ran(&mut state, "part.rename({ feature: part.model_summary().features[1].name, name: 'Disc 2' });");
+    let report = finish(&mut state);
+    assert!(report["failed"].as_str().unwrap().contains("The part changed"), "{report}");
+    assert_eq!(state.doc.undo_depth(), 2);
+}
+
+#[test]
+fn the_assistants_script_runs_beside_the_window_and_stops_with_its_answer() {
+    use soliddraft_app::chat::ChatState;
+    use soliddraft_assistant::{MockProvider, MockTurn};
+    let mut state = state();
+    let turns = |script: &str| {
+        let provider = MockProvider::new(vec![
+            MockTurn::tools(
+                "",
+                vec![("run_script", json!({ "functions": ["hole"] })), ("run_script", json!({ "script": script }))],
+            ),
+            MockTurn::text("Done."),
+        ]);
+        ChatState::connected(std::sync::Arc::new(provider), "mock provider")
+    };
+    state.chat = turns(FLANGE);
+    state.chat.draft = "a flange".into();
+    state.send_chat();
+    state.wait_assistant();
+    assert!(state.doc.features.is_empty());
+    state.apply_proposal("P1");
+    assert_eq!((measured(&mut state).0, state.doc.undo_depth()), (json!(74_587.69), 1));
+
+    state.chat = turns("new Array(4294967295).sort();");
+    state.chat.draft = "never".into();
+    state.send_chat();
+    while !script::poll(&mut state) {
+        state.poll_assistant();
+    }
+    state.stop_chat();
+    assert!(!state.chat.busy() && !script::poll(&mut state));
+}
+
+#[test]
+fn a_deep_script_is_refused_and_the_app_goes_on() {
+    let mut state = state();
+    ran(&mut state, PLATE);
+    let deep = format!("const a = {}1{};", "(".repeat(2000), ")".repeat(2000));
+    let caller = Caller::Mcp { client: "test".into() };
+    let out = call_checked(&mut AppTools { state: &mut state }, "run_script", json!({ "script": deep }), &caller);
+    assert!(out.is_error && out.content.starts_with("Line 1: This is nested too deeply"), "{}", out.content);
+    assert_eq!(measured(&mut state).0, json!(24_000.0));
 }
 
 /// Compares the committed declarations with the command list. Off until the assembly

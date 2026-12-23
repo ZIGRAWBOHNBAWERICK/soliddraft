@@ -12,7 +12,7 @@
   "category": "GraphicsAndDesign",
   "binaries": [{"path": "soliddraft-app", "main": true}],
   "icons": ["icon.png"],
-  "resources": ["../LICENSE", "../NOTICE"],
+  "resources": ["../LICENSE", "../NOTICE", "../THIRD-PARTY.md"],
   "fileAssociations": [
     {"extensions": ["dwprt"], "name": "SolidDraft part", "role": "editor", "mimeType": "application/vnd.soliddraft.part"},
     {"extensions": ["dwdrw"], "name": "SolidDraft drawing", "role": "editor", "mimeType": "application/vnd.soliddraft.drawing"}

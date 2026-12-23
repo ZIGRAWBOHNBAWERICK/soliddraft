@@ -1,7 +1,7 @@
 //! Default imports and replay of saved certified repairs on the real adapter.
 
 use soliddraft_kernel_api::{
-    Approval, Decision, Disposition, ImportOptions, ImportStepRequest, Kernel, OpTag, RepairRecord,
+    Approval, Decision, Disposition, ImportFormat, ImportOptions, ImportStepRequest, Kernel, OpTag, RepairRecord,
 };
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::ImportStepFeature;
@@ -304,4 +304,15 @@ fn a_certified_spline_patch_imports_as_a_solid_and_replays() {
     let spline = text.replace(line, &format!("{surface_id}=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#900001,#900002),(#900003,#900004)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);"))
         .replace("DATA;", &format!("DATA;\n{points}"));
     round_trip_source("spline.step", spline.as_bytes(), 24.0, None);
+}
+
+#[test]
+fn bodies_are_listed_without_reading_them_under_the_same_keys() {
+    let kernel = CatallaxKernel::new();
+    let mixed: &[u8] = include_bytes!("../../../ci/fixtures/import/healed-and-tolerant.step");
+    for source in [TWO, BLOCK, mixed] {
+        let listed = kernel.source_solid_names(ImportFormat::Step, source).unwrap();
+        assert_eq!(listed, kernel.source_solids(ImportFormat::Step, source).unwrap());
+        assert!(!listed.is_empty());
+    }
 }

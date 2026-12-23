@@ -86,6 +86,7 @@ pub mod sketcher;
 pub mod start_page;
 pub mod startup;
 pub mod state;
+mod step_assembly;
 pub mod subassembly;
 pub mod sweep_panel;
 pub mod theme;

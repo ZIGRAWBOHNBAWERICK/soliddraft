@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 bytemuck.workspace = true
 soliddraft-document.workspace = true
+soliddraft-exchange.workspace = true
 soliddraft-kernel-api.workspace = true
 soliddraft-materials.workspace = true
 soliddraft-model.workspace = true

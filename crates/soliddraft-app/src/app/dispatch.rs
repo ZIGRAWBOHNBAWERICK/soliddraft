@@ -827,7 +827,7 @@ impl SolidDraftApp {
                     Some(n) => {
                         self.state.viewport.camera.look_along(glam::Vec3::new(n.x as f32, n.y as f32, n.z as f32))
                     }
-                    None => self.state.note("Select a flat face, a plane or a sketch first", NoteKind::Info),
+                    None => self.state.note("Select a planar face, a plane or a sketch first", NoteKind::Info),
                 }
             }
             AppAction::ZoomFit => {

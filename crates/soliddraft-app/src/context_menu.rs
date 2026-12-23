@@ -656,10 +656,9 @@ fn snapshot(state: &mut AppState, target: Target, clicked: Option<Selection>) ->
     Menu { title, lead, groups }
 }
 
-fn show_menu(ui: &mut egui::Ui, model: &Menu, opening: bool) -> Option<Choice> {
+fn show_menu(ui: &mut egui::Ui, model: &Menu, mut focus: bool) -> Option<Choice> {
     menu::list(ui, &model.title, |ui| {
         let mut choice = None;
-        let mut focus = opening;
         let mut show = |ui: &mut egui::Ui, item: &Item, row: Row| {
             if focus && item.enabled {
                 menu::take_keyboard(ui.ctx(), ui.next_auto_id());
@@ -707,6 +706,9 @@ struct OpenMenu {
     sketch: Option<crate::document::FeatureId>,
     /// Shift was held: the ring of quick commands rather than the menu.
     ring: bool,
+    /// It has not taken the keyboard yet. Its first frame only measures it, and would lose
+    /// the focus again.
+    fresh: bool,
 }
 
 pub fn show(state: &mut AppState, response: &egui::Response, target: Target, selection: Option<Selection>) {
@@ -737,7 +739,7 @@ pub fn show_at(
     let document = state.doc.model().id();
     let sketch = state.sketch.as_ref().map(|s| s.feature);
     let menu = at
-        .map(|at| OpenMenu { target, selection, at, document, sketch, ring })
+        .map(|at| OpenMenu { target, selection, at, document, sketch, ring, fresh: true })
         .or_else(|| response.ctx.data(|data| data.get_temp::<OpenMenu>(key)));
     let Some(open) = menu else { return };
     if open.document != document || open.sketch != sketch {
@@ -754,6 +756,10 @@ pub fn show_at(
     if !egui::Popup::is_id_open(&response.ctx, popup_id) {
         return;
     }
+    let focus = open.fresh && !opening;
+    if focus {
+        response.ctx.data_mut(|data| data.insert_temp(key, OpenMenu { fresh: false, ..open }));
+    }
     let popup = |at: egui::Pos2| {
         egui::Popup::new(popup_id, response.ctx.clone(), at, response.layer_id)
             .kind(egui::PopupKind::Menu)
@@ -769,14 +775,14 @@ pub fn show_at(
             .frame(egui::Frame::NONE)
             .width(layout.bounds.width())
             .align_alternatives(&[])
-            .show(|ui| ring_menu::show(ui, &model, &layout, opening))
+            .show(|ui| ring_menu::show(ui, &model, &layout, focus))
     } else {
         let model = snapshot(state, open.target, open.selection);
         popup(open.at)
             .layout(egui::Layout::top_down_justified(egui::Align::Min))
             .style(menu::style)
             .frame(menu::frame())
-            .show(|ui| show_menu(ui, &model, opening))
+            .show(|ui| show_menu(ui, &model, focus))
     }
     .and_then(|shown| shown.inner);
     state.doc.selection = original;

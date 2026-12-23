@@ -96,7 +96,7 @@ fn pill(ui: &mut egui::Ui, item: &Item, rect: Rect, id: Id, lead: bool) -> bool 
     clicked
 }
 
-pub(crate) fn show(ui: &mut egui::Ui, ring: &Ring, layout: &Layout, opening: bool) -> Option<Choice> {
+pub(crate) fn show(ui: &mut egui::Ui, ring: &Ring, layout: &Layout, mut focus: bool) -> Option<Choice> {
     let offset = ui.min_rect().min - layout.bounds.min;
     ui.set_min_size(layout.bounds.size());
     let bounds = layout.bounds.translate(offset);
@@ -115,7 +115,6 @@ pub(crate) fn show(ui: &mut egui::Ui, ring: &Ring, layout: &Layout, opening: boo
         theme::muted(),
     );
     let mut choice = None;
-    let mut focus = opening;
     let group = ui.scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui: &mut egui::Ui| {
         ui.set_min_size(bounds.size());
         for (slot, item) in &ring.quick {

@@ -289,8 +289,6 @@ pub mod edit_suite {
 
     pub const BAR: Color32 = clear_bench::PALETTE.panel_header;
     pub const CHIP_LINE: Color32 = clear_bench::PALETTE.line_strong;
-    pub const POPUP: Color32 = clear_bench::PALETTE.panel;
-    pub const POPUP_HOVER: Color32 = clear_bench::PALETTE.hover;
     pub const PRIMARY_HOVER: Color32 = clear_bench::PALETTE.accent_hover;
     pub const DANGER: Color32 = clear_bench::PALETTE.danger;
     pub const ON_DANGER: Color32 = clear_bench::PALETTE.on_danger;

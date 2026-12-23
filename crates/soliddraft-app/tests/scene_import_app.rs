@@ -138,5 +138,15 @@ fn imported_scenes_open_named_and_upright_in_the_window() {
     assert!(has_row(&h, "cubebox_a02_inst"), "the tree shows the default prim's child");
     assert_eq!(label(&h, "2/6/2"), "M_CubeBox_A01_Body");
     snapshot(&mut h, "2-cubebox-usd");
+
+    // The box comes without its textures, and the import report names them.
+    h.state_mut().state.push(AppAction::ShowImportReport);
+    h.run_steps(12);
+    snapshot(&mut h, "3-cubebox-report");
+    assert!(h.query_all_by_label_contains("cubebox_a02.usd was imported as a scene").next().is_some());
+    assert!(
+        h.query_all_by_label_contains("textures that cannot be found are left out: ./textures/").next().is_some(),
+        "{out}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

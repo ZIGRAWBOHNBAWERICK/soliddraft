@@ -2631,6 +2631,23 @@ fn registry() -> Vec<CommandSpec> {
             .agents(Agents::Mcp, "Review with preview_import and feature first. Keeps the feature identity; changed source references require repair. Undo restores the old source and references.", crate::import::params)
             .undo(Undo::Step),
         cmd(
+            "import_step_assembly",
+            "Import STEP assembly",
+            Icon::Import,
+            "Open a STEP file that holds an assembly, with a part file for each distinct part",
+        )
+        .run(|_| AppAction::ImportStep(None))
+        .when(|_| !cfg!(target_arch = "wasm32"))
+        .agents(
+            Agents::Mcp,
+            "Writes the assembly, its sub-assemblies and one part file for each distinct part, then opens the \
+             assembly. Names, part numbers, colours and placements come from the file; the reply names any part \
+             that could not be read and any mirrored copy. Components have no mates. A file of one part is \
+             refused: use preview_import and import_step.",
+            crate::step_assembly::params,
+        )
+        .undo(Undo::Replaces),
+        cmd(
             "import_scene",
             "Import scene",
             Icon::Import,

@@ -114,6 +114,9 @@ pub struct AssemblyState {
     pub session: Option<AssemblySession>,
     /// An assembly file whose structure is being read on another thread.
     pub opening: Option<(PathBuf, Opening)>,
+    /// Said once the assembly being opened is shown, in place of its component count:
+    /// what a STEP file brought in and left out.
+    pub(crate) opened_note: Option<(String, NoteKind)>,
     pub active: bool,
     last_part: Option<soliddraft_document::OpenDocument>,
     /// The part and assembly files handed to the page this session, as the browser hands
@@ -691,9 +694,15 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             show(state, dock, AssemblySession::new(doc, scene));
             crate::file::remember(&path);
             state.recent = crate::file::recent();
-            state.note(format!("Opened {} · {n} component{}", path.display(), plural(n)), NoteKind::Ok);
+            match state.assembly.opened_note.take() {
+                // Something left out: the note links to the Import report.
+                Some((note, NoteKind::Info)) => state.note_import(note, NoteKind::Info),
+                Some((note, kind)) => state.note(note, kind),
+                None => state.note(format!("Opened {} · {n} component{}", path.display(), plural(n)), NoteKind::Ok),
+            }
         }
         Some((path, Some(Err(e)))) => {
+            state.assembly.opened_note = None;
             state.assembly.opening = None;
             state.note(format!("{}: {e}", path.display()), NoteKind::Error);
         }
@@ -819,7 +828,10 @@ pub fn shown(state: &AppState) -> serde_json::Value {
 /// that opens is opened.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub fn dropped(state: &mut AppState, files: Vec<PathBuf>) {
-    if state.assembly.is_active() {
+    // A STEP file opens as File > Open opens it, whichever document is active.
+    if let Some(step) = files.iter().find(|p| crate::step_assembly::is_step(p)) {
+        state.push(AppAction::Open(Some(step.clone())));
+    } else if state.assembly.is_active() {
         let placeable: Vec<PathBuf> = files
             .into_iter()
             .filter(|p| matches!(DocKind::of_path(p), Some(DocKind::Part | DocKind::Assembly)))

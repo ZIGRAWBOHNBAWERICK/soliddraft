@@ -7166,6 +7166,16 @@ impl Document {
 
     /// Runs commands that change only the manufacturing information: one alone as it
     /// is, several as one undo entry called `label`. The body is not rebuilt.
+    /// The manufacturing information of the STEP file `added` was imported from, on its
+    /// faces; what was and was not read stays for the panel and the tools.
+    pub(crate) fn adopt_step_pmi(&mut self, added: &[FeatureId]) {
+        let added: Vec<_> = added.iter().map(|id| model_id(*id)).collect();
+        if let Some(report) = self.model.adopt_step_pmi(&added) {
+            self.touch();
+            self.pmi_import = Some(report);
+        }
+    }
+
     pub(crate) fn run_pmi(&mut self, label: &str, mut commands: Vec<model::Command>) -> Result<(), String> {
         let command = match commands.len() {
             0 => return Ok(()),

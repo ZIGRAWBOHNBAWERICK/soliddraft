@@ -12,76 +12,15 @@ pub(crate) mod tools;
 pub mod views;
 
 use soliddraft_kernel_api::ImportFormat;
+use soliddraft_model::FeatureKind;
 use soliddraft_model::pmi::PmiImport;
-use soliddraft_model::{Command, FeatureKind};
 
-use crate::document::{Document, FeatureId, model_id};
+use crate::document::{Document, FeatureId};
 
-/// Reads the manufacturing information of the STEP file the features `added` were just
-/// imported from and puts it on their faces, as one undo entry. A file without any
-/// leaves the part as it is. What could not be placed is kept for the panel and the
-/// tools to show, by name.
+/// Puts the manufacturing information of the STEP file the features `added` were just
+/// imported from on their faces, as [`soliddraft_model::Document::adopt_step_pmi`] does.
 pub(crate) fn after_import(doc: &mut Document, added: &[FeatureId]) {
-    let source = added.iter().find_map(|id| match &doc.model().feature(model_id(*id))?.kind {
-        FeatureKind::ImportStep(import) if import.format == ImportFormat::Step => Some(import.source.clone()),
-        _ => None,
-    });
-    let Some(source) = source else { return };
-    // A kernel that reads none, or a file it cannot parse here, has already imported
-    // the body: the information is reported as not read, never guessed.
-    let read = match doc.kernel().read_step_pmi(&source) {
-        Ok(read) => read,
-        Err(_) => return,
-    };
-    if read.pmi.is_empty() && read.skipped.is_empty() && read.views.is_empty() && read.graphics.is_empty() {
-        return;
-    }
-    let features: Vec<_> = added.iter().map(|id| model_id(*id)).collect();
-    let (items, mut report) = doc.model().pmi_from_step(&features, &read);
-    let mut commands: Vec<Command> =
-        items.into_iter().map(|item| Command::PutPmiItem { item: Box::new(item), replaces: None }).collect();
-    // The file's notes fill only what the part does not say itself.
-    let mut notes = doc.model().pmi().part.clone();
-    let before = notes.clone();
-    if notes.standard.is_none() {
-        notes.standard = read.pmi.part.standard;
-    }
-    if notes.general_tolerance.is_none() {
-        notes.general_tolerance.clone_from(&read.pmi.part.general_tolerance);
-    }
-    if notes.material.is_none() {
-        notes.material.clone_from(&read.pmi.part.material);
-    }
-    for note in &read.pmi.part.notes {
-        if !notes.notes.contains(note) {
-            notes.notes.push(note.clone());
-        }
-    }
-    if notes != before {
-        commands.push(Command::SetPartNotes { notes });
-    }
-    if !commands.is_empty()
-        && let Err(error) = doc.run_pmi("manufacturing information from the file", commands)
-    {
-        report.left_out.extend(report.added.drain(..).map(|name| (name, error.clone())));
-        report.views.clear();
-    }
-    // The file's views come with its items, beside the part's own. Like any saved view
-    // they are no undo step; a view whose name the part already has takes a number.
-    if !report.views.is_empty() {
-        let mut views = doc.saved_views().to_vec();
-        for view in &mut report.views {
-            let base = view.name.clone();
-            let mut number = 2;
-            while views.iter().any(|old| old.name == view.name) {
-                view.name = format!("{base} ({number})");
-                number += 1;
-            }
-            views.push(view.clone());
-        }
-        doc.set_saved_views(views);
-    }
-    doc.pmi_import = Some(report);
+    doc.adopt_step_pmi(added);
 }
 
 /// The name of the STEP file the part was imported from, when it has one.

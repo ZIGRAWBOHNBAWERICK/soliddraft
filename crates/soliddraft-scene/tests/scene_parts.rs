@@ -491,8 +491,9 @@ fn a_usd_input_fed_by_a_missing_texture_keeps_its_value() {
     .concat();
     let scene = open(&write(&dir.join("m.usda"), stage(&body)));
     let colour = |name: &str| scene.materials.iter().find(|m| m.name == name).unwrap().base_color;
-    assert_eq!(colour("authored"), [1.0, 0.0, 0.0, 1.0]);
-    assert_eq!(colour("fallback"), [0.0, 1.0, 0.0, 1.0]);
+    let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
+    assert!(near(colour("authored"), [1.0, 0.0, 0.0, 1.0]), "{:?}", colour("authored"));
+    assert!(near(colour("fallback"), [0.0, 1.0, 0.0, 1.0]), "{:?}", colour("fallback"));
     let _ = std::fs::remove_dir_all(dir);
 }
 

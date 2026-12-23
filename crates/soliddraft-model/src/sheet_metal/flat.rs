@@ -272,6 +272,99 @@ impl Ring {
     }
 }
 
+/// One panel or bend laid flat: its edges as short straight runs, and their box.
+struct Area {
+    sides: Vec<(P2, P2)>,
+    low: P2,
+    high: P2,
+}
+
+/// How far inside its own edge a piece is sampled to see whether another lies there, mm.
+const INSIDE: f64 = 1e-3;
+
+/// Whether the boxes round `a0`..`a1` and `b0`..`b1` reach each other.
+fn near(a0: P2, a1: P2, b0: P2, b1: P2) -> bool {
+    a0.u.min(a1.u) <= b0.u.max(b1.u) + JOIN
+        && b0.u.min(b1.u) <= a0.u.max(a1.u) + JOIN
+        && a0.v.min(a1.v) <= b0.v.max(b1.v) + JOIN
+        && b0.v.min(b1.v) <= a0.v.max(a1.v) + JOIN
+}
+
+/// Whether `p` lies within closed chains, counting a hole's inside as outside.
+fn within(sides: impl Iterator<Item = (P2, P2)>, p: P2) -> bool {
+    sides.filter(|(a, b)| (a.v > p.v) != (b.v > p.v) && p.u < a.u + (p.v - a.v) / (b.v - a.v) * (b.u - a.u)).count() % 2
+        == 1
+}
+
+impl Area {
+    fn new(curves: &[FlatCurve]) -> Self {
+        let sides: Vec<(P2, P2)> = curves
+            .iter()
+            .flat_map(|curve| curve.points().windows(2).map(|w| (w[0], w[1])).collect::<Vec<_>>())
+            .collect();
+        let (low, high) =
+            sides.iter().fold((P2::new(f64::MAX, f64::MAX), P2::new(f64::MIN, f64::MIN)), |(lo, hi), (a, _)| {
+                (P2::new(lo.u.min(a.u), lo.v.min(a.v)), P2::new(hi.u.max(a.u), hi.v.max(a.v)))
+            });
+        Area { sides, low, high }
+    }
+
+    /// Whether any of `other` lies on any of this piece. Pieces that only touch do not.
+    /// Each edge is cut where the other's edges cross or end on it, and each part is
+    /// sampled just inside this piece.
+    fn covered_by(&self, other: &Area) -> bool {
+        self.sides.iter().filter(|(a, b)| near(*a, *b, other.low, other.high)).any(|&(a, b)| {
+            let along = b - a;
+            let length = a.dist(b);
+            if length <= JOIN {
+                return false;
+            }
+            let unit = along.scale(1.0 / length);
+            let mut cuts = vec![0.0, length];
+            for &(c, d) in other.sides.iter().filter(|(c, d)| near(a, b, *c, *d)) {
+                if unit.cross(c - a).abs() <= JOIN {
+                    cuts.push(unit.dot(c - a));
+                }
+                let across = unit.cross(d - c);
+                if across.abs() > 1e-12 {
+                    cuts.push((c - a).cross(d - c) / across);
+                }
+            }
+            cuts.retain(|at| (0.0..=length).contains(at));
+            cuts.sort_by(f64::total_cmp);
+            cuts.windows(2).filter(|w| w[1] - w[0] > 10.0 * JOIN).any(|w| {
+                let middle = a + unit.scale((w[0] + w[1]) / 2.0);
+                // The other piece first: it is most often the small one.
+                [INSIDE, -INSIDE]
+                    .into_iter()
+                    .map(|by| middle + unit.perp().scale(by))
+                    .any(|p| within(other.sides.iter().copied(), p) && within(self.sides.iter().copied(), p))
+            })
+        })
+    }
+}
+
+/// Two pieces that claim the same sheet, by index.
+fn overlapping(pieces: &[Vec<FlatCurve>]) -> Option<(usize, usize)> {
+    let areas: Vec<Area> = pieces.iter().map(|curves| Area::new(curves)).collect();
+    (0..areas.len()).flat_map(|i| (i + 1..areas.len()).map(move |j| (i, j))).find(|&(i, j)| {
+        let (a, b) = (&areas[i], &areas[j]);
+        near(a.low, a.high, b.low, b.high) && (a.covered_by(b) || b.covered_by(a))
+    })
+}
+
+/// Why the pattern cannot be cut: the flange of one of two overlapping pieces, and what
+/// it lies on.
+fn overlap_refusal(document: &Document, a: FeatureId, b: FeatureId) -> String {
+    let (first, then) = if document.index_of(a) <= document.index_of(b) { (a, b) } else { (b, a) };
+    let name = |id: FeatureId| document.feature(id).map_or_else(|| id.to_string(), |f| f.name.clone());
+    format!(
+        "{} overlaps {} in the flat pattern, so the blank cannot be cut. Make the flange shorter or narrower.",
+        name(then),
+        name(first)
+    )
+}
+
 /// Joins curves end to end into closed chains.
 fn rings(mut loose: Vec<FlatCurve>) -> Result<Vec<Ring>, String> {
     let mut out = Vec::new();
@@ -337,6 +430,7 @@ fn simplified(chain: Vec<FlatCurve>) -> Vec<FlatCurve> {
 fn unrolled(
     document: &Document,
     body: BodyId,
+    base: FeatureId,
     sheet: &Sheet,
     laid: &[Laid],
     allowances: &[f64],
@@ -394,6 +488,12 @@ fn unrolled(
         let edges = edges(&bend.skins[side])?;
         pieces.push(edges.iter().map(|e| FlatCurve::Line { from: place(e.start()), to: place(e.end()) }).collect());
     }
+    // Panels come first, the base's and then one for each bend, and the bends after them.
+    let flanges: Vec<FeatureId> = sheet.bends.iter().map(|bend| bend.feature).collect();
+    let owners = [vec![base], flanges.clone(), flanges].concat();
+    if let Some((a, b)) = overlapping(&pieces) {
+        return Err(overlap_refusal(document, owners[a], owners[b]));
+    }
     let mut rings = rings(outside_edges(pieces))?;
     rings.sort_by(|a, b| b.area.total_cmp(&a.area));
     if rings.iter().skip(1).any(|hole| !rings[0].holds(hole.middle)) {
@@ -423,7 +523,13 @@ fn outside_edges(pieces: Vec<Vec<FlatCurve>>) -> Vec<FlatCurve> {
     out.into_iter().map(|(_, curve)| curve).collect()
 }
 
-fn unfold(document: &Document, body: BodyId, sheet: &Sheet, settings: &SheetSettings) -> Result<FlatPattern, String> {
+fn unfold(
+    document: &Document,
+    body: BodyId,
+    base: FeatureId,
+    sheet: &Sheet,
+    settings: &SheetSettings,
+) -> Result<FlatPattern, String> {
     let mut laid = vec![Laid { origin: P2::ZERO, x: P2::new(1.0, 0.0), y: P2::new(0.0, 1.0) }];
     let mut allowances = Vec::new();
     let mut bends = Vec::new();
@@ -445,8 +551,8 @@ fn unfold(document: &Document, body: BodyId, sheet: &Sheet, settings: &SheetSett
             allowance,
         });
     }
-    let mut upper = unrolled(document, body, sheet, &laid, &allowances, 0)?.into_iter();
-    let mut lower = unrolled(document, body, sheet, &laid, &allowances, 1)?.into_iter();
+    let mut upper = unrolled(document, body, base, sheet, &laid, &allowances, 0)?.into_iter();
+    let mut lower = unrolled(document, body, base, sheet, &laid, &allowances, 1)?.into_iter();
     let (Some(a), Some(b)) = (upper.next(), lower.next()) else { return Err(NOT_ONE_SHEET.into()) };
     let outer = if a.area >= b.area { a } else { b };
     let mut area = outer.area;
@@ -511,6 +617,6 @@ impl Document {
         let (Some(sheet), Some(body)) = (self.sheet_in(base.body, end), self.body_at(base.body, end)) else {
             return Some(Err("The base flange has not been built, so there is nothing to unfold.".into()));
         };
-        Some(unfold(self, body, &sheet, settings))
+        Some(unfold(self, body, base.id, &sheet, settings))
     }
 }

@@ -12,7 +12,7 @@
 //!   appearance data, `/6` for extrusion options, `/7` for Hole Wizard features,
 //!   `/8` for graded wall thickness, `/9` for slots, stepped holes, grid patterns,
 //!   fillet setback fits and faces replaced onto a plane, `/10` for wraps and fills,
-//!   `/11` for offset paths, or `/12` for sheet metal), the part's name and
+//!   `/11` for offset paths, or `/13` for sheet metal), the part's name and
 //!   units, every feature in tree order with its parameters, sketch and persistent
 //!   references, the rollback bar and the next free feature id, and when it has them
 //!   the part's text properties and its material and appearance assignments with copies
@@ -104,8 +104,11 @@ pub const OFFSET_PATHS_FORMAT: &str = "soliddraft-part/11";
 const OFFSET_PATHS_VERSION: u32 = 11;
 /// Parts with a base flange or edge flanges require this version. An older reader does
 /// not know either.
-pub const SHEET_METAL_FORMAT: &str = "soliddraft-part/12";
-const SHEET_METAL_VERSION: u32 = 12;
+pub const SHEET_METAL_FORMAT: &str = "soliddraft-part/13";
+const SHEET_METAL_VERSION: u32 = 13;
+/// Taken by opposite-hand parts, which this version does not know. It is never written,
+/// and a file that carries it is refused like any newer one.
+const RESERVED_VERSION: u32 = 12;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
@@ -456,7 +459,8 @@ impl Document {
     ) -> Result<Document, FileError> {
         let probe: Value = serde_json::from_str(text)?;
         let found = probe.get("format").and_then(|f| f.as_str()).unwrap_or_default().to_string();
-        let Some(version) = format_major(&found, "soliddraft-part").filter(|m| (1..=newest).contains(m)) else {
+        let known = |m: &u32| (1..=newest).contains(m) && *m != RESERVED_VERSION;
+        let Some(version) = format_major(&found, "soliddraft-part").filter(known) else {
             return Err(FileError::Format { found });
         };
         if let Some(tag) = manifest_format

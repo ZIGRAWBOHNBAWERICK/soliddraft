@@ -245,12 +245,18 @@ fn s5_channel_from_a_bend_table() {
 
     // An older version cannot read the flanges, so an older tag is refused.
     let saved = doc.model().part_json();
-    assert!(saved.contains("soliddraft-part/12"));
-    let older = saved.replace("soliddraft-part/12", "soliddraft-part/11");
+    assert!(saved.contains("soliddraft-part/13"));
+    // Format 12 belongs to another kind of part data, so it is refused as a newer file is.
+    let reserved = saved.replace("soliddraft-part/13", "soliddraft-part/12");
+    let Err(error) = soliddraft_model::Document::from_part_json(&reserved, doc.kernel().clone()) else {
+        panic!("format 12 opened")
+    };
+    assert!(error.to_string().starts_with("the file is soliddraft-part/12, this version reads"), "{error}");
+    let older = saved.replace("soliddraft-part/13", "soliddraft-part/11");
     let Err(error) = soliddraft_model::Document::from_part_json(&older, doc.kernel().clone()) else {
         panic!("format 11 carried a base flange")
     };
-    assert!(error.to_string().contains("sheet metal flanges require soliddraft-part/12"), "{error}");
+    assert!(error.to_string().contains("sheet metal flanges require soliddraft-part/13"), "{error}");
 }
 
 /// Beyond the five parts: what a flange works out for itself, and the shapes that would
@@ -295,4 +301,111 @@ fn flanges_the_pattern_can_and_cannot_unfold() {
     let tilted = tilted.max_by(|a, b| a.midpoint.z.total_cmp(&b.midpoint.z)).unwrap().midpoint;
     let tilted = edge(&doc, tilted.to_array());
     refused(&mut doc, "edge_flange", json!({"edge":tilted,"length":25}), "Coming soon");
+}
+
+/// A plate 2 thick from straight lines on the Top plane, with its bends at radius 2.
+fn corners(points: &[[f64; 2]]) -> Document {
+    let mut doc = blank();
+    let at = |p: [f64; 2]| json!({"u":p[0],"v":p[1]});
+    let lines: Vec<Value> = (0..points.len())
+        .map(|i| {
+            let (a, b) = (at(points[i]), at(points[(i + 1) % points.len()]));
+            json!({"tool":"add","kind":{"type":"line","a":a,"b":b},"construction":false})
+        })
+        .collect();
+    call(&mut doc, "sketch_geometry", json!({"plane":"top","operations":lines}));
+    call(&mut doc, "base_flange", json!({"sketch":"Sketch1","thickness":2,"radius":2}));
+    doc
+}
+
+/// An L-shaped plate, with inner edges at x = 30 and y = 30.
+fn ell() -> Document {
+    corners(&[[0.0, 0.0], [60.0, 0.0], [60.0, 30.0], [30.0, 30.0], [30.0, 60.0], [0.0, 60.0]])
+}
+
+#[track_caller]
+fn has_corner(pattern: &Value, at: [f64; 2]) {
+    let found = pattern["outline"].as_array().unwrap().iter().any(|c| c["from"] == json!(at) || c["to"] == json!(at));
+    assert!(found, "no corner at {at:?}: {pattern:#}");
+}
+
+#[test]
+fn a_bend_is_not_cut_from_sheet_that_has_a_gap() {
+    const HOLE: &str = "This hole crosses a bend. Keep holes on the flat parts of the sheet.";
+    let holed = |x: f64, diameter: f64| {
+        let mut doc = plate(50.0, 40.0, json!({"thickness":2,"radius":2}));
+        let top = face(&doc, [0.0, 0.0, 1.0], [25.0, 20.0, 2.0]);
+        call(&mut doc, "hole", json!({"face":top,"points":[[x, 20.0, 2.0]],"diameter":diameter}));
+        let end = edge(&doc, [50.0, 20.0, 2.0]);
+        (doc, json!({"edge":end,"length":30}))
+    };
+    // Partly under the bend, and wholly under it.
+    for (x, diameter) in [(45.0, 6.6), (48.0, 2.0)] {
+        let (mut doc, flange) = holed(x, diameter);
+        refused(&mut doc, "edge_flange", flange, HOLE);
+    }
+    // Clear of the bend until an edit makes the bend longer.
+    let (mut doc, flange) = holed(43.0, 4.0);
+    call(&mut doc, "edge_flange", flange);
+    refused(&mut doc, "edit_base_flange", json!({"feature":"Base-Flange1","radius":6}), HOLE);
+
+    // An edge longer than the sheet behind it would have the bend add the difference.
+    let mut doc = corners(&[[10.0, 0.0], [70.0, 0.0], [80.0, 60.0], [0.0, 60.0]]);
+    let front = edge(&doc, [40.0, 60.0, 2.0]);
+    refused(&mut doc, "edge_flange", json!({"edge":front,"length":20}), "The sheet behind this edge does not fill");
+}
+
+#[test]
+fn flanges_that_unfold_onto_each_other_are_named() {
+    let mut doc = ell();
+    let inner = edge(&doc, [30.0, 45.0, 2.0]);
+    call(&mut doc, "edge_flange", json!({"edge":inner,"length":30,"width":25}));
+    let other = edge(&doc, [45.0, 30.0, 2.0]);
+    call(&mut doc, "edge_flange", json!({"edge":other,"length":30,"offset":5}));
+    let message = "Edge-Flange2 overlaps Edge-Flange1 in the flat pattern, so the blank cannot be cut.";
+    refused(&mut doc, "flat_pattern", json!({}), message);
+}
+
+#[test]
+fn a_flange_gets_a_relief_where_the_sheet_carries_on_past_its_edge() {
+    // Rounded front corners: a relief at each end, outside the straight edge.
+    let rounded = || {
+        let mut doc = plate(80.0, 60.0, json!({"thickness":2,"radius":2}));
+        let at = [edge(&doc, [0.0, 60.0, 1.0]), edge(&doc, [80.0, 60.0, 1.0])];
+        call(&mut doc, "fillet", json!({"edges":at,"radius":5}));
+        doc
+    };
+    let mut doc = rounded();
+    let front = edge(&doc, [40.0, 60.0, 2.0]);
+    call(&mut doc, "edge_flange", json!({"edge":front,"length":20}));
+    let pattern = call(&mut doc, "flat_pattern", json!({}));
+    assert_eq!(pattern["size"], json!([80.0, 76.523893]));
+    for corner in [[3.0, 54.0], [5.0, 54.0], [75.0, 54.0], [77.0, 54.0]] {
+        has_corner(&pattern, corner);
+    }
+
+    // An inner corner, where a shallow flange reaches past the edge and so does its relief.
+    for (angle, out) in [(90.0, 30.0), (30.0, 33.6)] {
+        let mut doc = ell();
+        let inner = edge(&doc, [45.0, 30.0, 2.0]);
+        call(&mut doc, "edge_flange", json!({"edge":inner,"length":20,"angle":angle}));
+        let pattern = call(&mut doc, "flat_pattern", json!({}));
+        has_corner(&pattern, [28.0, out]);
+    }
+
+    // A block standing across the flange's end is above any relief, so none can free it.
+    let mut doc = rounded();
+    let block = json!({"shape":"rectangle","center":[4.0, 55.0, 2.0],"width":6,"height":6});
+    call(&mut doc, "sketch", json!({"plane":"top","offset":2,"shapes":[block]}));
+    call(&mut doc, "extrude", json!({"sketch":"Sketch2","depth":20,"flip":false}));
+    let front = edge(&doc, [40.0, 60.0, 2.0]);
+    refused(&mut doc, "edge_flange", json!({"edge":front,"length":20}), "A relief cannot separate this flange");
+}
+
+#[test]
+fn a_relief_that_cuts_the_part_apart_is_refused() {
+    let mut doc = plate(80.0, 40.0, json!({"thickness":2,"radius":2}));
+    let front = edge(&doc, [40.0, 40.0, 2.0]);
+    let flange = json!({"edge":front,"length":20,"offset":20,"width":40,"relief":{"width":2,"depth":45}});
+    refused(&mut doc, "edge_flange", flange, "cuts the part into pieces");
 }

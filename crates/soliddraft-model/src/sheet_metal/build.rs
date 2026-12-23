@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use soliddraft_kernel_api::{
     BodyId, BooleanOp, Extrude, FaceRole, KernelError, KernelResult, Loop, OpResult, OpTag, Origin, Plane, Point2,
-    Profile, Segment, Vec3, drawing::Curve3,
+    Profile, Segment, Topology, Vec3, drawing::Curve3,
 };
 use soliddraft_sketch::{EntityId, EntityKind, P2, Sketch};
 
@@ -23,6 +23,27 @@ const PICK_AN_EDGE: &str = "Pick a straight outside edge of the sheet to fold th
 /// Why a flange cannot start where another bend ends.
 const BESIDE_A_BEND: &str = "This edge ends at another bend. Leave room for a relief between them: give the flange \
                              an offset, or a smaller width.";
+
+const HOLE_CROSSES: &str = "This hole crosses a bend. Keep holes on the flat parts of the sheet.";
+const CUT_CROSSES: &str = "This cut crosses a bend. Keep cuts on the flat parts of the sheet.";
+const SLOT_CROSSES: &str = "This slot crosses a bend. Keep slots on the flat parts of the sheet.";
+const COPY_CROSSES: &str = "One of the copies crosses a bend. Keep the copies on the flat parts of the sheet.";
+const CHANGES_BEND: &str = "This feature changes a bend. Keep it on the flat parts of the sheet.";
+const IN_A_RELIEF: &str = "This flange runs into another flange's relief. Make it narrower, or start it further \
+                           along its edge.";
+const INTO_A_BEND: &str = "This flange runs into another bend. Make it narrower, or start it further along its edge.";
+const TOO_LITTLE_SHEET: &str = "The sheet behind this edge does not fill all the width and depth the bend takes. Give \
+                                the flange an offset, a smaller width or a smaller radius.";
+const STAYS_WELDED: &str = "A relief cannot separate this flange from the sheet beside it. Give the flange an \
+                            offset, or a smaller width.";
+const CUTS_APART: &str = "The relief at the end of this flange cuts the part into pieces. Make the relief less deep \
+                          or narrower, or move the flange.";
+
+/// How far past a flange's end to look for sheet it would be welded to, mm.
+const PROBE: f64 = 0.01;
+
+/// The least volume that counts as sheet, or as a gap in it, mm³.
+const SPECK: f64 = 1e-4;
 
 /// A kernel's refusal of a flange, for people.
 fn plain(error: KernelError) -> String {
@@ -63,6 +84,17 @@ fn side(tag: &OpTag, segment: usize) -> Origin {
 
 fn cap(tag: &OpTag, role: FaceRole) -> Origin {
     Origin { tag: tag.clone(), role }
+}
+
+/// Why a feature of this kind may not reach into a bend.
+fn crossing(kind: &FeatureKind) -> &'static str {
+    match kind {
+        FeatureKind::Hole(_) => HOLE_CROSSES,
+        FeatureKind::Extrude(e) if e.operation == crate::ExtrudeOp::Cut => CUT_CROSSES,
+        FeatureKind::Slot(_) => SLOT_CROSSES,
+        FeatureKind::Pattern(_) => COPY_CROSSES,
+        _ => CHANGES_BEND,
+    }
 }
 
 /// The section of a bent strip, drawn in its sketch, and how it is put together.
@@ -237,38 +269,91 @@ fn flange_section(
     if up { pieces } else { walked_back(pieces) }
 }
 
-/// The outlines to take off the sheet for a flange from `from` to `to` along an edge of
-/// length `edge`: the strip its bend replaces and the relief notches. Coordinates run
-/// along the edge and away from the sheet, with the edge at zero.
-fn notches(from: f64, to: f64, edge: f64, setback: f64, relief: Option<Relief>) -> Vec<Vec<P2>> {
-    let left = relief.filter(|_| from > SAME).map(|r| (tidy((from - r.width).max(0.0)), r.depth));
-    let right = relief.filter(|_| edge - to > SAME).map(|r| (tidy((to + r.width).min(edge)), r.depth));
+/// One relief notch: where it stops along the edge, how far it reaches in from the edge
+/// and how far out past it.
+#[derive(Clone, Copy)]
+struct Notch {
+    end: f64,
+    depth: f64,
+    out: f64,
+}
+
+/// The outlines to take off the sheet for a flange from `from` to `to` along an edge: the
+/// strip its bend replaces and the relief notches. Coordinates run along the edge and
+/// away from the sheet, with the edge at zero.
+fn notches(from: f64, to: f64, setback: f64, left: Option<Notch>, right: Option<Notch>) -> Vec<Vec<P2>> {
     let at = P2::new;
     let mut outline = Vec::new();
-    if let Some((start, depth)) = left {
-        outline.extend([at(start, 0.0), at(start, -depth), at(from, -depth)]);
+    if let Some(n) = left {
+        outline.extend([at(n.end, n.out), at(n.end, -n.depth), at(from, -n.depth)]);
     } else {
         outline.push(at(from, 0.0));
     }
     if setback <= SAME {
         // The bend starts on the edge, so each notch stands alone.
         let mut all = Vec::new();
-        if left.is_some() {
-            outline.push(at(from, 0.0));
+        if let Some(n) = left {
+            outline.push(at(from, n.out));
             all.push(outline);
         }
-        if let Some((end, depth)) = right {
-            all.push(vec![at(to, 0.0), at(to, -depth), at(end, -depth), at(end, 0.0)]);
+        if let Some(n) = right {
+            all.push(vec![at(to, n.out), at(to, -n.depth), at(n.end, -n.depth), at(n.end, n.out)]);
         }
         return all;
     }
     outline.extend([at(from, -setback), at(to, -setback)]);
-    if let Some((end, depth)) = right {
-        outline.extend([at(to, -depth), at(end, -depth), at(end, 0.0)]);
+    if let Some(n) = right {
+        outline.extend([at(to, -n.depth), at(n.end, -n.depth), at(n.end, n.out)]);
+        if n.out > SAME {
+            outline.extend([at(to, n.out), at(to, 0.0)]);
+        }
     } else {
         outline.push(at(to, 0.0));
     }
+    if left.is_some_and(|n| n.out > SAME) {
+        outline.extend([at(from, 0.0), at(from, left.map_or(0.0, |n| n.out))]);
+    }
     vec![outline]
+}
+
+/// How far past the edge it starts from a flange lies within the sheet's own thickness,
+/// where it can touch sheet beyond its ends. A relief reaching out there goes a little
+/// further, to the next tenth of a millimetre but one, so the two never just touch.
+fn reach(angle_deg: f64, radius: f64, thickness: f64, flat: f64, setback: f64) -> f64 {
+    let outer = radius + thickness;
+    // Where the outside of the bend leaves the thickness of the sheet it started on.
+    let leaves = (radius / outer).acos();
+    let angle = angle_deg.to_radians();
+    let along = if angle >= leaves {
+        outer * leaves.sin()
+    } else {
+        let (sin, cos) = angle.sin_cos();
+        outer * sin + ((outer * cos - radius) / sin).min(flat) * cos
+    };
+    let past = along - setback;
+    if past <= SAME { 0.0 } else { tidy(((past * 10.0).ceil() + 1.0) / 10.0) }
+}
+
+/// How many separate solids a body's faces make.
+fn pieces(topology: &Topology) -> usize {
+    let mut joined: Vec<usize> = (0..topology.faces.len()).collect();
+    fn root(joined: &mut [usize], mut i: usize) -> usize {
+        while joined[i] != i {
+            joined[i] = joined[joined[i]];
+            i = joined[i];
+        }
+        i
+    }
+    let index: std::collections::HashMap<_, _> = topology.faces.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
+    for edge in &topology.edges {
+        let mut faces = edge.faces.iter().filter_map(|id| index.get(id).copied());
+        let Some(first) = faces.next() else { continue };
+        for other in faces {
+            let (a, b) = (root(&mut joined, first), root(&mut joined, other));
+            joined[a] = b;
+        }
+    }
+    (0..joined.len()).filter(|i| root(&mut joined, *i) == *i).count()
 }
 
 impl Document {
@@ -297,6 +382,66 @@ impl Document {
         let swept = self.kernel.extrude(&tag("sweep"), sheet.body, &Extrude { distance, direction: Some(direction) });
         let _ = self.kernel.release(sheet.body);
         swept
+    }
+
+    /// The volume two bodies share.
+    fn shared(&self, tag: &OpTag, target: BodyId, tool: BodyId) -> KernelResult<f64> {
+        let both = match self.kernel.boolean(tag, BooleanOp::Intersect, target, tool) {
+            // The kernel's way of saying they share nothing.
+            Err(KernelError::Unsupported(message)) if message == "this would leave nothing of the part" => {
+                return Ok(0.0);
+            }
+            both => both?,
+        };
+        let volume = self.kernel.mass_properties(both.body).map(|m| m.volume);
+        let _ = self.kernel.release(both.body);
+        volume
+    }
+
+    /// Why the strip `tool` marks out, `volume` when all of it is sheet, may not be cut
+    /// for a bend: something is already missing from it.
+    fn strip_gap(
+        &self,
+        f: &Feature,
+        body: BodyId,
+        tool: BodyId,
+        volume: f64,
+        sheet: &Sheet,
+    ) -> KernelResult<Option<&'static str>> {
+        if volume - self.shared(&OpTag::new(format!("{}.strip.shared", f.id)), body, tool)? <= SPECK {
+            return Ok(None);
+        }
+        // What is missing is bounded by the faces that whatever took it left behind.
+        let gap =
+            self.kernel.boolean(&OpTag::new(format!("{}.strip.gap", f.id)), BooleanOp::Subtract, tool, body)?.body;
+        let topology = self.kernel.topology(gap);
+        let _ = self.kernel.release(gap);
+        let topology = topology?;
+        let origins = || topology.faces.iter().flat_map(|face| &face.origins);
+        let made_by = |g: &Feature| {
+            let prefix = format!("{}.", g.id);
+            origins().filter(move |origin| origin.tag.0.starts_with(&prefix))
+        };
+        // The strip reaches past its panel into a bend.
+        if origins().any(|origin| sheet.bends.iter().any(|bend| bend.skins.contains(origin))) {
+            return Ok(Some(INTO_A_BEND));
+        }
+        let end = self.index_of(f.id).unwrap_or(self.features.len());
+        for g in self.features[..end].iter().rev().filter(|g| g.body == f.body) {
+            if made_by(g).next().is_none() {
+                continue;
+            }
+            return Ok(Some(match &g.kind {
+                FeatureKind::BaseFlange(_) => {
+                    // An outline drawn inside the base flange's outline is a hole in it.
+                    let inner = |o: &Origin| matches!(o.role, FaceRole::Side { loop_index, .. } if loop_index > 0);
+                    if made_by(g).any(inner) { HOLE_CROSSES } else { continue }
+                }
+                FeatureKind::EdgeFlange(_) => IN_A_RELIEF,
+                kind => crossing(kind),
+            }));
+        }
+        Ok(Some(TOO_LITTLE_SHEET))
     }
 
     pub(crate) fn build_base_flange(&self, f: &Feature, b: &BaseFlangeFeature, current: Option<BodyId>) -> Built {
@@ -587,13 +732,67 @@ impl Document {
         }
 
         let up = (side_of == 0) != e.flip;
+        let rim_plane = Plane { origin: panel.point(left), normal: panel.normal, x_dir: panel.along(along) };
+        let (sides, parts): (Vec<_>, Vec<_>) = flange_section(e.angle_deg, radius, t, flat, up).into_iter().unzip();
+        // The flange's section swept `width` along the edge, starting `x` along it.
+        let section = |step: &str, x: f64, width: f64| {
+            let start = left + along.scale(x) - out.scale(setback);
+            let plane = Plane {
+                origin: panel.point(P2::new(tidy(start.u), tidy(start.v))),
+                normal: panel.along(along),
+                x_dir: panel.along(out),
+            };
+            let profile = Profile { plane, outer: Loop(sides.clone()), holes: Vec::new() };
+            self.swept(f.id, step, &profile, tidy(width), plane.normal)
+        };
+        // Whether `target` has sheet right beside the flange's end at `x`.
+        let beside_sheet = |target: BodyId, step: &str, x: f64| -> KernelResult<bool> {
+            let probe = section(step, x, PROBE)?.body;
+            let shared = self.shared(&OpTag::new(format!("{}.{step}.shared", f.id)), target, probe);
+            let _ = self.kernel.release(probe);
+            Ok(shared? > SPECK * PROBE)
+        };
+
+        if setback > SAME {
+            let corners = [P2::new(from, 0.0), P2::new(from, -setback), P2::new(to, -setback), P2::new(to, 0.0)];
+            let sides = (0..4).map(|j| line(corners[j], corners[(j + 1) % 4])).collect();
+            let profile = Profile { plane: rim_plane, outer: Loop(sides), holes: Vec::new() };
+            let strip = self.swept(f.id, "strip", &profile, t, -panel.normal).map_err(plain)?.body;
+            let gap = self.strip_gap(f, body, strip, (to - from) * setback * t, sheet);
+            let _ = self.kernel.release(strip);
+            if let Some(refusal) = gap.map_err(plain)? {
+                return Err(refusal.into());
+            }
+        }
+
+        // Sheet that carries on past an end of the edge would be welded to the flange, so
+        // that end needs a relief too.
+        let probes = [(from <= SAME, from - PROBE, "left"), (edge_length - to <= SAME, to, "right")];
+        let mut welded = [false; 2];
+        for (welded, (at_end, x, step)) in welded.iter_mut().zip(probes) {
+            *welded = at_end && beside_sheet(body, step, x).map_err(plain)?;
+        }
+        let past = reach(e.angle_deg, radius, t, flat, setback);
+        let spare = relief.unwrap_or(Relief { width: t, depth: tidy(setback + t) });
+        let left_notch = if welded[0] {
+            Some(Notch { end: tidy(from - spare.width), depth: spare.depth, out: past })
+        } else {
+            let end = |r: Relief| tidy((from - r.width).max(0.0));
+            relief.filter(|_| from > SAME).map(|r| Notch { end: end(r), depth: r.depth, out: 0.0 })
+        };
+        let right_notch = if welded[1] {
+            Some(Notch { end: tidy(to + spare.width), depth: spare.depth, out: past })
+        } else {
+            let end = |r: Relief| tidy((to + r.width).min(edge_length));
+            relief.filter(|_| edge_length - to > SAME).map(|r| Notch { end: end(r), depth: r.depth, out: 0.0 })
+        };
+
         let mut names = Vec::new();
         let mut made: Vec<BodyId> = Vec::new();
-        let run = (|| -> KernelResult<(OpResult, [Origin; 2], [Origin; 2])> {
+        let run = (|| -> KernelResult<Result<(OpResult, [Origin; 2], [Origin; 2]), &'static str>> {
             let k = &self.kernel;
             let mut target = body;
-            let rim_plane = Plane { origin: panel.point(left), normal: panel.normal, x_dir: panel.along(along) };
-            for (i, outline) in notches(from, to, edge_length, setback, relief).into_iter().enumerate() {
+            for (i, outline) in notches(from, to, setback, left_notch, right_notch).into_iter().enumerate() {
                 let sides = (0..outline.len()).map(|j| line(outline[j], outline[(j + 1) % outline.len()])).collect();
                 let profile = Profile { plane: rim_plane, outer: Loop(sides), holes: Vec::new() };
                 let tool = self.swept(f.id, &format!("notch{i}"), &profile, t, -panel.normal)?;
@@ -607,15 +806,12 @@ impl Document {
                 made.push(cut.body);
                 target = cut.body;
             }
-            let start = left + along.scale(from) - out.scale(setback);
-            let section = Plane {
-                origin: panel.point(P2::new(tidy(start.u), tidy(start.v))),
-                normal: panel.along(along),
-                x_dir: panel.along(out),
-            };
-            let (sides, parts): (Vec<_>, Vec<_>) = flange_section(e.angle_deg, radius, t, flat, up).into_iter().unzip();
-            let profile = Profile { plane: section, outer: Loop(sides), holes: Vec::new() };
-            let tool = self.swept(f.id, "flange", &profile, tidy(to - from), section.normal)?;
+            for (welded, (_, x, step)) in welded.into_iter().zip(probes) {
+                if welded && beside_sheet(target, &format!("{step}.relieved"), x)? {
+                    return Ok(Err(STAYS_WELDED));
+                }
+            }
+            let tool = section("flange", from, to - from)?;
             made.push(tool.body);
             let tag = &tool.record.tag;
             let named = |part| Generator::Sheet { part, index: 0 };
@@ -632,12 +828,17 @@ impl Document {
             let bend = pair(SheetPart::BendInside, SheetPart::BendOutside);
             let flat = pair(SheetPart::InsideFace, SheetPart::OutsideFace);
             let joined = k.boolean(&OpTag::new(format!("{}.join", f.id)), BooleanOp::Union, target, tool.body)?;
-            Ok((joined, bend, flat))
+            made.push(joined.body);
+            if pieces(&self.view_of(joined.body)?) > pieces(&topology) {
+                return Ok(Err(CUTS_APART));
+            }
+            made.pop();
+            Ok(Ok((joined, bend, flat)))
         })();
         for body in made {
             let _ = self.kernel.release(body);
         }
-        let (result, bend_skins, flat_skins) = run.map_err(plain)?;
+        let (result, bend_skins, flat_skins) = run.map_err(plain)??;
         let start = left + along.scale(from) - out.scale(setback);
         let bend = Bend {
             panels: [parent, sheet.panels.len()],
@@ -666,18 +867,8 @@ impl Document {
             return None;
         }
         Some(match &f.kind {
-            FeatureKind::Hole(_) => "This hole crosses a bend. Keep holes on the flat parts of the sheet.",
-            FeatureKind::Extrude(e) if e.operation == crate::ExtrudeOp::Cut => {
-                "This cut crosses a bend. Keep cuts on the flat parts of the sheet."
-            }
-            FeatureKind::Slot(_) => "This slot crosses a bend. Keep slots on the flat parts of the sheet.",
-            FeatureKind::Pattern(_) => {
-                "One of the copies crosses a bend. Keep the copies on the flat parts of the sheet."
-            }
-            FeatureKind::EdgeFlange(_) => {
-                "This flange runs into another bend. Make it narrower, or start it further along its edge."
-            }
-            _ => "This feature changes a bend. Keep it on the flat parts of the sheet.",
+            FeatureKind::EdgeFlange(_) => INTO_A_BEND,
+            kind => crossing(kind),
         })
     }
 

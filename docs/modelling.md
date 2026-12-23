@@ -375,7 +375,10 @@ part stays where the edge was. For a bend past 90° that is the outermost point 
 bend. `setback` sets where the bend starts instead. `offset` and `width` make a flange
 narrower than its edge. Each end with sheet beside it then gets a square relief notch,
 one thickness wide and one thickness past the start of the bend unless `relief` gives its
-size.
+size. That includes an end where the sheet carries on past the end of the edge: round a
+rounded or chamfered corner, at an inside corner or round a window. A shallow flange can
+lie past its edge there, and the notch then reaches out as far. Where the sheet carries on,
+the unfolded flange can lie against it with no gap, so the two share one cut line.
 
 The solid is made of flat pieces and round bend pieces, so holes, cuts and fillets work on
 it as on any other solid.
@@ -392,14 +395,19 @@ follows every edit. It holds the size, the outline, the holes, and each bend lin
 direction, angle and radius. It is seen from the base flange's upper side, the side its
 sketch's normal points to. For an open chain that is the side of the drawn lines. Only
 cuts through the sheet are in it, and a countersink counts at its smaller size. A pocket,
-a boss or a mirrored flange has no place in it, and the pattern is refused.
+a boss or a mirrored flange has no place in it, and the pattern is refused. It is also
+refused when two parts of the sheet would unfold onto each other, and the message names
+the flanges.
 
-A hole or cut that crosses a bend is refused. So is a flange that starts right where
-another bend ends, since the two need a relief between them. "Coming soon" shows for a
+A hole or cut that crosses a bend is refused, also when the flange or an edit puts the
+bend over it. So is a flange whose bend would take more than the sheet behind its edge, a
+flange that no relief can free from what stands beside it, and a relief that cuts the part
+into pieces. So is a flange that starts right where another bend ends, since the two need a
+relief between them. "Coming soon" shows for a
 flange from an edge that runs at an angle to the model's axes, or from a tilted piece of
 the sheet. An open chain can still have bends at any angle.
 
-Parts with flanges save as `soliddraft-part/12`.
+Parts with flanges save as `soliddraft-part/13`.
 
 ### Threaded holes
 
@@ -710,7 +718,8 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/9` | Slots, stepped holes, linear patterns with a second direction or left-out copies, fillet setback fits and faces replaced onto a plane. |
 | `soliddraft-part/10` | Wraps, fills and references to the faces a split leaves. |
 | `soliddraft-part/11` | Sweep, Split and Imprint paths with an offset. |
-| `soliddraft-part/12` | Sheet metal base and edge flanges. |
+| `soliddraft-part/12` | Not used. A file that carries it is refused. |
+| `soliddraft-part/13` | Sheet metal base and edge flanges. |
 
 From format 5 onward, a file whose payload requires a newer version is refused.
 Graded walls in files tagged /1 through /4 still open and resave as format 8, including

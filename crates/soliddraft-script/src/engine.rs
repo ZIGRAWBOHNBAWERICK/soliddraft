@@ -7,19 +7,22 @@ use std::time::Duration;
 use rquickjs::allocator::RustAllocator;
 use rquickjs::context::EvalOptions;
 use rquickjs::promise::PromiseState;
-use rquickjs::{CatchResultExt, CaughtError, Coerced, Context, Ctx, Error, Function, Promise, Runtime, Value};
-use serde_json::{Value as Json, json};
+use rquickjs::{
+    CatchResultExt, CaughtError, Coerced, Context, Ctx, Error, Function, Persistent, Promise, Runtime, Value,
+};
+use serde_json::json;
 use web_time::Instant;
 
 use crate::Failure;
-use crate::strip::{FILE, Stripped, strip};
+use crate::strip::{FILE, PLAIN_SIZE, Stripped, strip};
 
 /// What answers the program's calls. A run owns its host, so the host works on a copy
 /// of whatever it changes and the caller decides what to keep.
 pub trait Host {
-    /// Runs `part.<name>(input)`, called on `line` of the program. An error is thrown at
+    /// Runs `part.<name>(input)`, called on `line` of the program. The input and the answer
+    /// are JSON text, so a number passes through as it was written. An error is thrown at
     /// that call, where the program may catch it.
-    fn call(&mut self, name: &str, input: Json, line: Option<u32>) -> Result<Json, String>;
+    fn call(&mut self, name: &str, input: &str, line: Option<u32>) -> Result<String, String>;
 }
 
 /// What stops a program that does too much.
@@ -68,6 +71,14 @@ struct Clock {
     stopped: Cell<Option<&'static str>>,
 }
 
+/// What a program that ran past its own time is told.
+pub(crate) fn overtime(limits: &Limits) -> String {
+    format!(
+        "The script was stopped because it ran for more than {} seconds. Check for a loop that never ends.",
+        limits.time.as_secs()
+    )
+}
+
 const TIME: &str = "time";
 const WHOLE: &str = "whole";
 const COMMANDS: &str = "commands";
@@ -83,10 +94,7 @@ impl Clock {
     fn failure(&self, line: Option<u32>) -> Option<Failure> {
         let limits = &self.limits;
         let message = match self.stopped.get()? {
-            TIME => format!(
-                "The script was stopped because it ran for more than {} seconds. Check for a loop that never ends.",
-                limits.time.as_secs()
-            ),
+            TIME => overtime(limits),
             WHOLE => format!(
                 "The script was stopped because its commands took more than {} seconds in all.",
                 limits.whole.as_secs()
@@ -107,8 +115,10 @@ struct Calls<H> {
     last: Option<u32>,
 }
 
-/// Failed promises nobody handled: the reason's text and where it was thrown.
-type Rejected = Rc<RefCell<Vec<(String, Option<u32>)>>>;
+/// Failed promises nobody handled, each with its reason. They stay in the engine's memory,
+/// which the memory limit counts, and so does this list's share: a promise is larger than
+/// its row here.
+type Rejected = Rc<RefCell<Vec<(Persistent<Value<'static>>, Persistent<Value<'static>>)>>>;
 
 /// Makes `part`, `size`, `version` and `print`, and keeps the functions they use, so a program that changes
 /// `JSON` or `Error` does not change them.
@@ -116,6 +126,7 @@ const PRELUDE: &str = r#"((call, show, names, stated) => {
   const { parse, stringify } = JSON;
   const Fail = Error;
   const define = Object.defineProperty;
+  const finite = Number.isFinite;
   const functions = Object.create(null);
   for (const name of parse(names)) {
     functions[name] = (input) => {
@@ -147,16 +158,21 @@ const PRELUDE: &str = r#"((call, show, names, stated) => {
     if (versions-- > 0 && number === stated) return;
     throw new Fail("Put version(1) on the script's first line, by itself.");
   };
-  if (size) fixed("size", (name, value, limits) => size({ ...limits, name, value }));
+  const bounded = (name, value, limits) => {
+    for (const end of ["min", "max"]) {
+      // Written out as JSON, these would be no limit at all.
+      if (typeof limits?.[end] === "number" && !finite(limits[end])) {
+        throw new Fail("The " + end + " of a size must be a number. Leave it out for no limit.");
+      }
+    }
+    return size({ ...limits, name, value });
+  };
+  if (size) fixed("size", bounded);
   fixed("version", version);
   fixed("part", part);
   fixed("print", print);
   fixed("console", Object.freeze({ log: print }));
 })"#;
-
-/// Why a size whose name or number is worked out is refused.
-const PLAIN_SIZE: &str =
-    "Write a size's name and number in the call itself, such as size(\"width\", 40), so the app can change the number.";
 
 /// The written line of the innermost frame of the program in a stack trace.
 fn line_in(stack: &str, program: &Stripped) -> Option<u32> {
@@ -228,18 +244,24 @@ fn caught(error: CaughtError<'_>, program: &Stripped, limits: &Limits) -> (Strin
 
 /// Runs `source`, a TypeScript program, with `functions` on `part`. The host comes back
 /// whichever way the run ended.
+///
+/// The engine looks at the clock between the program's own steps, not inside a built-in
+/// function, so a program can hold this thread for good. A caller that must go on runs it
+/// where it can be stopped from outside: [`crate::process`] on the desktop, a worker in the
+/// browser.
 pub fn run<H: Host + 'static>(
     source: &str,
     functions: &[&str],
     host: H,
     limits: Limits,
 ) -> (Result<Finished, Failure>, H) {
+    let started = Instant::now();
     let program = match strip(source) {
         Ok(program) => Rc::new(program),
         Err(refused) => return (Err(refused), host),
     };
     let calls = Rc::new(RefCell::new(Calls { host, commands: 0, printed: Vec::new(), kept: 0, last: None }));
-    let result = execute(&program, functions, &calls, limits);
+    let result = execute(&program, functions, &calls, limits, started);
     // The engine and its closures are gone, so this is the last handle.
     let calls = Rc::try_unwrap(calls).unwrap_or_else(|_| unreachable!("the engine is dropped")).into_inner();
     (result.map(|()| Finished { printed: calls.printed }), calls.host)
@@ -250,6 +272,7 @@ fn execute<H: Host + 'static>(
     functions: &[&str],
     calls: &Rc<RefCell<Calls<H>>>,
     limits: Limits,
+    started: Instant,
 ) -> Result<(), Failure> {
     let broken = |error: Error| Failure::new(format!("The script could not start: {error}."), None);
     // The browser build's C library does not know the size of a block, so with it the memory
@@ -260,19 +283,21 @@ fn execute<H: Host + 'static>(
     let context = Context::full(&runtime).map_err(broken)?;
     let rejected = Rejected::default();
     {
-        let (rejected, program) = (rejected.clone(), program.clone());
-        runtime.set_host_promise_rejection_tracker(Some(Box::new(move |_, _, reason, handled| {
-            let reason = thrown(&reason, &program, &limits);
+        let rejected = rejected.clone();
+        runtime.set_host_promise_rejection_tracker(Some(Box::new(move |ctx, promise, reason, handled| {
             let mut open = rejected.borrow_mut();
             if !handled {
-                open.push(reason);
-            } else if let Some(i) = open.iter().position(|r| *r == reason) {
+                open.push((Persistent::save(&ctx, promise), Persistent::save(&ctx, reason)));
+                return;
+            }
+            // Most are handled soon after they fail.
+            let is_it = |saved: &Persistent<Value<'static>>| saved.clone().restore(&ctx).is_ok_and(|p| p == promise);
+            if let Some(i) = open.iter().rposition(|(saved, _)| is_it(saved)) {
                 open.remove(i);
             }
         })));
     }
-    let clock =
-        Rc::new(Clock { limits, started: Instant::now(), hosted: Cell::new(Duration::ZERO), stopped: Cell::new(None) });
+    let clock = Rc::new(Clock { limits, started, hosted: Cell::new(Duration::ZERO), stopped: Cell::new(None) });
     {
         let clock = clock.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || clock.over())));
@@ -291,7 +316,7 @@ fn execute<H: Host + 'static>(
             })
             .catch(&ctx);
         let last = calls.borrow().last;
-        let failed = match ran {
+        let mut failed = match ran {
             Ok(()) => None,
             Err(error) => Some(caught(error, program, &limits)),
         };
@@ -303,11 +328,21 @@ fn execute<H: Host + 'static>(
                 Err(_) => {}
             }
         }
+        // Nothing of the program is left to run, and its values must go before the engine does.
+        let mut unhandled = std::mem::take(&mut *rejected.borrow_mut()).into_iter();
+        if let Some(reason) = unhandled.next().filter(|_| failed.is_none()).and_then(|(_, r)| r.restore(&ctx).ok()) {
+            failed = Some(thrown(&reason, program, &limits));
+        }
+        drop(unhandled);
+        rejected.borrow_mut().clear();
+        // The engine asks for the time only now and then, so a short program of slow steps
+        // can end past its time without having been stopped.
+        clock.over();
         let line = failed.as_ref().and_then(|(_, line)| *line).or(last);
         if let Some(stopped) = clock.failure(line.map(|line| program.running_line(line))) {
             return Err(stopped);
         }
-        match failed.or_else(|| rejected.borrow_mut().drain(..).next()) {
+        match failed {
             Some((message, line)) => Err(Failure::new(message, line)),
             None => Ok(()),
         }
@@ -340,16 +375,14 @@ fn prepare<'js, H: Host + 'static>(
             if clock.stopped.get().is_some() {
                 return json!(["The script was stopped."]).to_string();
             }
-            if name == "size" && line.is_some_and(|line| !program.is_rewritable(&name, line)) {
+            if name == "size" && line.is_none_or(|line| !program.is_rewritable(&name, line)) {
                 return json!([PLAIN_SIZE, line]).to_string();
             }
             let began = Instant::now();
-            let answer = serde_json::from_str(&input)
-                .map_err(|error| format!("The input can't be read: {error}."))
-                .and_then(|input| calls.host.call(&name, input, line));
+            let answer = calls.host.call(&name, &input, line);
             clock.hosted.set(clock.hosted.get() + began.elapsed());
             match answer {
-                Ok(value) => json!([null, value]).to_string(),
+                Ok(answer) => format!("[null,{answer}]"),
                 Err(why) => json!([why, line]).to_string(),
             }
         }

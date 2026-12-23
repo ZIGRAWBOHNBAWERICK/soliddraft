@@ -26,13 +26,19 @@ const NO_LOADING: &str = "A script can't load other files or packages. Everythin
 /// The script format this build runs.
 pub const VERSION: u64 = 1;
 
-/// The version a program states with `version(1);` on its first line. One that states none
-/// is version 1.
+const NESTED: &str = "This is nested too deeply to read. Split it into smaller steps.";
+
+/// Why a size whose name or number is worked out is refused.
+pub(crate) const PLAIN_SIZE: &str =
+    "Write a size's name and number in the call itself, such as size(\"width\", 40), so the app can change the number.";
+
+/// The version a program states with `version(1);` at the start of its first line. One that
+/// states none is version 1. A later version may read differently after that call, so
+/// nothing after it is looked at.
 pub fn version(source: &str) -> Option<u64> {
-    let first = source.lines().next()?.trim_start_matches('\u{feff}').trim();
-    let (number, rest) = first.strip_prefix("version(")?.split_once(')')?;
-    let rest = rest.trim_start().trim_start_matches(';').trim_start();
-    (rest.is_empty() || rest.starts_with("//")).then(|| number.trim().parse().ok())?
+    let first = source.lines().next()?.trim_start_matches('\u{feff}').trim_start();
+    let call = first.strip_prefix("version")?.trim_start().strip_prefix('(')?;
+    call.split_once(')')?.0.trim().parse().ok()
 }
 
 /// One call in the program as written.
@@ -41,6 +47,8 @@ struct Call {
     name: String,
     first: u32,
     last: u32,
+    /// Where its function's name starts, in bytes.
+    start: u32,
     /// Its first two arguments are a plain text and a plain number.
     plain: bool,
 }
@@ -79,10 +87,10 @@ impl Stripped {
         self.call(name, inside).map_or(inside, |call| call.first)
     }
 
-    /// Whether a call of `name` gives a plain text and a plain number first, so the app can
-    /// find and rewrite the number.
+    /// Whether a call of `name` around that line gives a plain text and a plain number first,
+    /// so the app can find and rewrite the number. A call by another name is not one.
     pub fn is_rewritable(&self, name: &str, inside: u32) -> bool {
-        self.call(name, inside).is_none_or(|call| call.plain)
+        self.calls.iter().any(|call| call.plain && call.name == name && (call.first..=call.last).contains(&inside))
     }
 
     /// The line a stopped program was on. The engine only knows the last call it made in
@@ -130,6 +138,7 @@ impl<'a> Visit<'a> for Places<'_> {
                 };
                 self.calls.push(Call {
                     name: name.to_owned(),
+                    start,
                     first: line_at(self.source, start),
                     last: line_at(self.source, call.span.end),
                     plain: matches!(call.arguments.first(), Some(Argument::StringLiteral(_)))
@@ -163,6 +172,9 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
             Some(1),
         ));
     }
+    if let Some(place) = crate::depth::too_deep(source) {
+        return Err(Failure::new(NESTED, Some(line_at(source, place as u32))));
+    }
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::ts()).parse();
     let refuse = |diagnostic: &OxcDiagnostic| {
@@ -184,6 +196,15 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
     let semantic = SemanticBuilder::new().with_check_syntax_error(true).with_enum_eval(true).build(&program);
     if let Some(first) = semantic.diagnostics.errors().next() {
         return Err(refuse(first));
+    }
+    // The program's own `size` is its own; the app's may only be called, with plain arguments.
+    let sizes = semantic.semantic.scoping().root_unresolved_references().get("size");
+    for reference in sizes.into_iter().flatten() {
+        let node = semantic.semantic.scoping().get_reference(*reference).node_id();
+        let start = semantic.semantic.nodes().kind(node).span().start;
+        if !calls.iter().any(|call| call.start == start && call.plain) {
+            return Err(Failure::new(PLAIN_SIZE, Some(line_at(source, start))));
+        }
     }
     let scoping = semantic.semantic.into_scoping();
     let transformed = Transformer::new(&allocator, Path::new(FILE), &TransformOptions::default())
@@ -217,6 +238,38 @@ mod tests {
         };
         assert_eq!(at("const a"), Some(4));
         assert_eq!(at("const b"), Some(8));
+    }
+
+    #[test]
+    fn a_program_nested_too_deeply_is_refused_before_it_is_read() {
+        let source = format!("const b = 1;\nconst a = {}1{};", "(".repeat(2000), ")".repeat(2000));
+        let refused = strip(&source).unwrap_err();
+        assert_eq!((refused.message.as_str(), refused.line), (NESTED, Some(2)));
+    }
+
+    #[test]
+    fn a_size_is_called_by_its_name_with_a_plain_number() {
+        for source in [
+            "\nconst a = size('a', 2 * 3), b = size('b', 3);",
+            "\nsize('h', size('w', 40) / 2);",
+            "\nconst s = size; s('w', 40);",
+            "\n[size][0]('w', 40);",
+        ] {
+            let refused = strip(source).unwrap_err();
+            assert_eq!((refused.message.as_str(), refused.line), (PLAIN_SIZE, Some(2)), "{source}");
+        }
+        for source in ["size('w', -4, { min: -5 });", "const size = 3; const b = size + 1;", "f({ size: 3 }).size;"] {
+            strip(source).expect(source);
+        }
+    }
+
+    #[test]
+    fn the_version_is_read_whatever_follows_it() {
+        for source in ["version(2);", "version (2);", "  version( 2 ) ; // two", "version(2); const a = 1;"] {
+            assert!(strip(source).unwrap_err().message.contains("Update SolidDraft"), "{source}");
+        }
+        assert_eq!(strip("version (1); const a = 1;").unwrap().version, Some(1));
+        assert_eq!(strip("versions(2);").unwrap().version, None);
     }
 
     #[test]

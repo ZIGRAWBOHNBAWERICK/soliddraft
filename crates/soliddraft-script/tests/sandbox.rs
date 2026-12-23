@@ -3,24 +3,31 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use soliddraft_script::{Failure, Finished, Host, Limits, run};
+use soliddraft_script::{CANCELLED, Failure, Finished, Host, Limits, engine, process};
 
 /// Adds numbers, and keeps the calls it got with their lines.
 #[derive(Default)]
 struct Adder(Vec<(Value, Option<u32>)>);
 
 impl Host for Adder {
-    fn call(&mut self, name: &str, input: Value, line: Option<u32>) -> Result<Value, String> {
+    fn call(&mut self, name: &str, input: &str, line: Option<u32>) -> Result<String, String> {
+        let input: Value = serde_json::from_str(input).unwrap();
         self.0.push((input.clone(), line));
         match (name, input["a"].as_f64(), input["b"].as_f64()) {
-            ("add", Some(a), Some(b)) => Ok(json!({ "sum": a + b })),
+            ("add", Some(a), Some(b)) => Ok(json!({ "sum": a + b }).to_string()),
             _ => Err("add needs two numbers".into()),
         }
     }
 }
 
+fn limits() -> Limits {
+    Limits { time: Duration::from_secs(2), ..Limits::default() }
+}
+
+/// Runs it in a process of its own, as the app does.
 fn try_run(source: &str) -> (Result<Finished, Failure>, Adder) {
-    run(source, &["add"], Adder::default(), Limits { time: Duration::from_secs(2), ..Limits::default() })
+    process::use_engine(env!("CARGO_BIN_EXE_soliddraft-script-engine"));
+    process::run(source, &["add"], Adder::default(), limits(), &|| false)
 }
 
 fn refusal(source: &str) -> (String, Option<u32>) {
@@ -110,4 +117,100 @@ fn there_is_no_network_and_no_file() {
     // Dynamic code gets no loader either.
     let (message, _) = refusal("await eval(\"import('node:fs')\");");
     assert!(!message.is_empty());
+}
+
+#[test]
+fn nothing_outlasts_the_time_limit() {
+    for source in [
+        "for (;;) { new Promise(() => { for (;;) {} }); }",
+        "async function a() { for (;;) {} }\nfor (;;) a();",
+        "Array.prototype.sort.call({ length: 2 ** 53 - 1 });",
+        "new Array(4294967295).sort();",
+        "new Array(4294967295).join('');",
+        "new Array(4294967295).flat();",
+        "[].concat(new Array(4294967295));",
+        "'a'.repeat(3e7).indexOf('a'.repeat(1.5e7) + 'b');",
+        "let n = 0;\nfor (let i = 0; i < 2000; i++) { n += 'a'.repeat(20000000).indexOf('b'); }",
+        "const big = 3n ** 600000n;\nfor (let i = 0; i < 5000; i++) { big * big; }",
+    ] {
+        let started = Instant::now();
+        let (message, _) = refusal(source);
+        assert!(message.contains("ran for more than 2 seconds"), "{source}: {message}");
+        assert!(started.elapsed() < Duration::from_secs(6), "{source}: {:?}", started.elapsed());
+    }
+    // It names the last command it got to.
+    let (_, line) = refusal("\npart.add({ a: 1, b: 1 });\nnew Array(4294967295).sort();");
+    assert_eq!(line, Some(2));
+}
+
+#[test]
+fn a_run_that_ends_past_its_time_did_not_end_cleanly() {
+    // One slow step, which the engine's own clock never looks into.
+    let source = "'a'.repeat(3e7).lastIndexOf('b' + 'a'.repeat(300));";
+    let tight = Limits { time: Duration::from_millis(1), ..limits() };
+    let (ran, _) = engine::run(source, &["add"], Adder::default(), tight);
+    assert!(ran.unwrap_err().message.contains("ran for more than"));
+}
+
+#[test]
+fn a_run_is_cancelled_wherever_it_is() {
+    process::use_engine(env!("CARGO_BIN_EXE_soliddraft-script-engine"));
+    let started = Instant::now();
+    let source = "part.add({ a: 1, b: 1 });\nnew Array(4294967295).sort();";
+    let (ran, host) = process::run(source, &["add"], Adder::default(), Limits::default(), &|| {
+        started.elapsed() > Duration::from_millis(700)
+    });
+    assert_eq!(ran.unwrap_err().message, CANCELLED);
+    assert_eq!(host.0.len(), 1);
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+}
+
+#[test]
+fn the_commands_own_time_does_not_count() {
+    struct Slow;
+    impl Host for Slow {
+        fn call(&mut self, _: &str, _: &str, _: Option<u32>) -> Result<String, String> {
+            std::thread::sleep(Duration::from_millis(900));
+            Ok("null".into())
+        }
+    }
+    process::use_engine(env!("CARGO_BIN_EXE_soliddraft-script-engine"));
+    let source = "for (let i = 0; i < 4; i++) part.add({});\nprint('done');";
+    assert_eq!(process::run(source, &["add"], Slow, limits(), &|| false).0.unwrap().printed, ["done"]);
+}
+
+#[test]
+fn deep_programs_are_refused_and_do_not_bring_the_app_down() {
+    for source in [
+        format!("const a = {}1{};", "(".repeat(2000), ")".repeat(2000)),
+        format!("const x = 0;\n{};", "if (x) {} else ".repeat(2000)),
+        format!("const a = {}1;", "1+".repeat(8000)),
+        format!("const a = {}1{};", "(".repeat(100_000), ")".repeat(100_000)),
+    ] {
+        assert!(refusal(&source).0.contains("nested too deeply"), "{}", &source[..40]);
+    }
+    // Up to the limit it runs, or the engine says why not.
+    for (open, close) in [("[", "]"), ("(", ")"), ("() => (", ")"), ("- ", ""), ("1 + ", "")] {
+        for levels in [40, 200] {
+            let source = format!("const a = {}1{};\nprint('ok');", open.repeat(levels), close.repeat(levels));
+            match try_run(&source).0 {
+                Ok(done) => assert_eq!(done.printed, ["ok"]),
+                Err(failure) => assert!(levels > 40, "{open}: {failure}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn failed_promises_count_as_memory() {
+    let started = Instant::now();
+    let (message, _) = refusal("for (;;) Promise.reject(1);");
+    assert!(message.contains("64 MB of memory"), "{message}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // One that is handled later is no failure, and one that is not still is.
+    let (done, _) = try_run(
+        "const p = Promise.reject(new Error('late'));\nawait null;\ntry { await p; } catch { print('caught'); }",
+    );
+    assert_eq!(done.unwrap().printed, ["caught"]);
+    assert_eq!(refusal("\nPromise.reject(new Error('Too thin.'));"), ("Too thin.".into(), Some(2)));
 }

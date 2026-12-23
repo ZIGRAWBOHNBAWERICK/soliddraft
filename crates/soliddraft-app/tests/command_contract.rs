@@ -763,7 +763,17 @@ fn before_shape_options(id: &str, current: &mut Value) {
                 let rails = properties.remove("rails").expect("guide paths");
                 assert_eq!(rails["items"]["required"], json!(["start"]));
             }
-            "extrude" | "cut" => assert_eq!(properties.remove("taper"), Some(json!({"type":"number"}))),
+            "extrude" | "cut" => {
+                assert_eq!(properties.remove("taper"), Some(json!({"type":"number"})));
+                if verb == "extrude" {
+                    assert_eq!(
+                        properties.remove("merge"),
+                        Some(json!({"type":"boolean"})),
+                        "merge is one optional flag"
+                    );
+                    assert!(!schema["required"].as_array().unwrap().contains(&json!("merge")), "merge stays optional");
+                }
+            }
             _ => {}
         }
     };

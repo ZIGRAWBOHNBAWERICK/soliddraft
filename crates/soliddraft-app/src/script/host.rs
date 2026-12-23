@@ -82,7 +82,7 @@ impl PartHost {
     /// breaks another feature stands for now: a later command may repair it.
     fn command(&mut self, name: &str, mut input: Value, line: Option<u32>) -> Result<Value, String> {
         input["op"] = json!(name);
-        let edited = input["feature"].as_str().map(str::to_owned);
+        let edited = input["feature"].as_str().or(input["sketch"].as_str()).map(str::to_owned);
         let command: Line = serde_json::from_value(input).map_err(|e| plainly(&e.to_string()))?;
         let depth = self.doc.undo_depth();
         let saved = self.run.clone();

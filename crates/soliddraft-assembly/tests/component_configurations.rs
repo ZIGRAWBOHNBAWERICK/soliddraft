@@ -190,6 +190,7 @@ fn a_sub_assembly_is_placed_in_the_configuration_the_assembly_above_names() {
     let mut sub = AssemblyDocument::new_with("Sub", options());
     sub.save(Some(&sub_file)).unwrap();
     let inner = sub.insert(reference(&sub_file, &b_file), Placement::IDENTITY).unwrap();
+    sub.set_fixed(&[inner], false).unwrap();
     sub.finish_loading();
     let raised = sub.add_configuration("Raised").unwrap();
     sub.activate_configuration(raised).unwrap();

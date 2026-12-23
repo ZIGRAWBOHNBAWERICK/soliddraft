@@ -140,6 +140,7 @@ fn rig(name: &str, depth: f64) -> Rig {
     let mut doc = AssemblyDocument::new_with("Rig", options());
     doc.save(Some(&root)).unwrap();
     let a = doc.insert(reference(&root, &a_file), Placement::IDENTITY).unwrap();
+    doc.set_fixed(&[a], false).unwrap();
     let b = doc.insert(reference(&root, &b_file), Placement::translation(DVec3::new(10.0, 10.0, 30.0))).unwrap();
     doc.finish_loading();
     doc.save(None).unwrap();

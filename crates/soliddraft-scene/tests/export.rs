@@ -303,7 +303,8 @@ fn export_keeps_disconnected_hinges() {
     for extension in ["urdf", "usda"] {
         let scene = exported_scene(&mut doc, &dir.join(format!("rig.{extension}")));
         let kinds: Vec<_> = scene.joints.iter().map(|j| j.kind).collect();
-        assert_eq!(kinds, [JointKind::Fixed, JointKind::Fixed, JointKind::Continuous], "{extension}");
+        // The hinge's first shaft went in first, so it is fixed and hangs from the base first.
+        assert_eq!(kinds, [JointKind::Fixed, JointKind::Continuous, JointKind::Fixed], "{extension}");
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

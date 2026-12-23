@@ -87,6 +87,8 @@ fn assemblies_are_built_edited_and_rebuilt_from_the_command_line() {
     let tree = d.json(&["asm", "tree", "rig.dwasm", "--json"]);
     let paths: Vec<&str> = tree.as_array().unwrap().iter().map(|r| r["path"].as_str().unwrap()).collect();
     assert_eq!(paths.len(), 2);
+    assert_eq!((&tree[0]["fixed"], &tree[1]["fixed"]), (&Value::from(true), &Value::from(false)));
+    d.ok(&["asm", "float", "rig.dwasm", paths[0]]);
     let second = paths[1].to_owned();
     d.ok(&["asm", "pattern", "rig.dwasm", &second, "--linear", "0,1,0", "--spacing", "50", "--count", "4"]);
     let tree = d.json(&["asm", "tree", "rig.dwasm", "--json"]);

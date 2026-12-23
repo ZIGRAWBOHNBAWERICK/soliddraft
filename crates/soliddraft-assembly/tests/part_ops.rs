@@ -173,6 +173,7 @@ fn replace_keeps_the_mates_that_find_their_face_and_lists_the_rest() {
     let root = dir.join("rig.dwasm");
     let mut doc = assembly(&root);
     let a = doc.insert(reference(&root, &base), Placement::IDENTITY).unwrap();
+    doc.set_fixed(&[a], false).unwrap();
     let b = doc.insert(reference(&root, &tile), at(10.0, 10.0, 30.0)).unwrap();
     let c = doc.insert(reference(&root, &tile), at(-20.0, 0.0, 30.0)).unwrap();
     doc.mate_coincident(
@@ -708,6 +709,7 @@ fn each_pose_has_its_own_opposite_hand_and_keeps_it_on_update() {
     let mut doc = assembly(&root);
     let mut raised = |y, z| {
         let s = doc.insert(reference(&root, &pair), at(100.0, y, 0.0)).unwrap();
+        doc.set_fixed(&[s], false).unwrap();
         doc.finish_loading();
         doc.set_flexible(&path(s), true).unwrap();
         doc.move_to(&[(format!("{s}/{second}").parse().unwrap(), at(20.0, 0.0, z))]).unwrap();
@@ -932,6 +934,7 @@ fn patterns_repeat_along_a_line_round_an_axis_and_after_a_parts_holes() {
     let root = dir.join("rig.dwasm");
     let mut doc = assembly(&root);
     let p = doc.insert(reference(&root, &plate), at(100.0, 0.0, 0.0)).unwrap();
+    doc.set_fixed(&[p], false).unwrap();
     // The seed stands in the hole at (110, 30).
     let s = doc.insert(reference(&root, &pin), at(110.0, 30.0, 0.0)).unwrap();
     let found = doc.follow_sources(p).unwrap();

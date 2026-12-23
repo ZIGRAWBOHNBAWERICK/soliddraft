@@ -51,6 +51,12 @@ impl AssemblyDocument {
         let same_document = with.id == old.id;
         let mut done = Replaced { components: targets.clone(), ..Default::default() };
         let kept_names = self.match_configurations(&truth, &targets, &with, &mut done.notes)?;
+        let shown = |c: &ComponentId| {
+            let placed = truth.component(*c).and_then(|c| truth.source(c.source));
+            placed.and_then(|s| s.document.configuration.clone())
+        };
+        let now: HashMap<ComponentId, ConfigurationId> =
+            targets.iter().filter_map(|c| Some((*c, shown(c)?))).collect();
         // A source of the same file at another revision takes the new one when nothing
         // else places it.
         let sharing = truth.components.iter().filter(|c| !targets.contains(&c.id));
@@ -61,10 +67,9 @@ impl AssemblyDocument {
         }
         let assembly = with.kind == DocKind::Assembly;
         for id in &targets {
-            let c = truth.component(*id).ok_or(EditError::NoComponent(*id))?;
-            let shown = truth.source(c.source).and_then(|s| s.document.configuration.clone());
             let mut document = with.clone();
-            document.configuration = shown.and_then(|was| kept_names.get(&was).cloned()).or(with.configuration.clone());
+            let matched = now.get(id).and_then(|was| kept_names.get(was).cloned());
+            document.configuration = matched.or(with.configuration.clone());
             let source = truth.add_source(document);
             let c = truth.component_mut(*id).expect("found above");
             let was_rigid = c.rigid;

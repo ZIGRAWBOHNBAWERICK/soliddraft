@@ -7,6 +7,7 @@
 //! - The motion between two links is what the rows of the mates between them leave free.
 //!   A stop (hinge stops, a Limit Angle, a Limit Distance, a Width that leaves play) is not
 //!   a row: it is reported as a limit on that motion.
+//! - A Screw makes the turn and slide its concentric joint leaves one screw motion.
 //! - Gears, couplers and the other mechanisms couple two motions and are not joints.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +19,7 @@ use super::bodies::{Gathered, Rule, Scope};
 use super::command::hinge_angle_at;
 use super::motion::{Mated, Relation};
 use super::solver::{Body, Constraint};
-use super::{FaceEndpoint, Mate, MateEntry, MateId, StoredSupport};
+use super::{FaceEndpoint, Mate, MateEntry, MateId, Mechanism, SlotConstraint, StoredSupport, WidthConstraint};
 use crate::document::AssemblyDocument;
 use crate::path::OccurrencePath;
 use crate::placement::Placement;
@@ -50,6 +51,8 @@ pub enum Motion {
 /// from where it is, turning about or sliding along `direction`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stop {
+    /// The mate that sets it, in [`Kinematics::limits`].
+    pub limit: usize,
     /// Degrees about `direction`, else millimetres along it.
     pub turn: bool,
     /// Unit direction in the assembly's frame.
@@ -83,6 +86,8 @@ pub struct SlideCoupling {
     pub lead: (usize, DVec3),
     /// Link and direction of the following slide.
     pub follow: (usize, DVec3),
+    /// The link each slide is measured from, the leading one's first.
+    pub from: [usize; 2],
     /// Millimetres of the follower per millimetre of the leader.
     pub factor: f64,
 }
@@ -97,6 +102,9 @@ pub struct Kinematics {
     pub motions: Vec<Relative>,
     /// Linear Couplers.
     pub slides: Vec<SlideCoupling>,
+    /// The mates that stop a motion short between two links, by the name a report gives
+    /// them, whether or not a motion here carries the stop.
+    pub limits: Vec<String>,
     /// Mates that tie three links or more, which no joint can carry.
     pub unmatched: Vec<String>,
 }
@@ -435,32 +443,65 @@ impl AssemblyDocument {
         // The mates by the name the solver gives them.
         let mut ids: BTreeMap<String, (OccurrencePath, MateId)> = BTreeMap::new();
         let mut stops: Vec<([usize; 2], Stop)> = Vec::new();
+        let mut limits: Vec<String> = Vec::new();
         let mut hinges = Vec::new();
+        // Each Screw's concentric joint: the mate's name and id, and its pitch in
+        // millimetres per radian.
+        let mut screws: BTreeMap<(OccurrencePath, MateId), (String, MateId, f64)> = BTreeMap::new();
         for (prefix, holder) in self.mate_holders() {
             for mate in holder.mates.iter().filter_map(MateEntry::known) {
                 let name =
                     if prefix.is_root() { mate.name().to_owned() } else { format!("{} ({prefix})", mate.name()) };
-                ids.insert(name, (prefix.clone(), mate.id()));
-                if let Mate::Hinge { axes, angle_limits: Some(limits), .. } = mate {
-                    let ends = axes.each_ref().map(|a| OccurrencePath([prefix.steps(), a.path.steps()].concat()));
-                    hinges.push((ends, axes.clone(), *limits));
+                ids.insert(name.clone(), (prefix.clone(), mate.id()));
+                if let Mate::Mechanical { mechanism: Mechanism::Screw, joints, factor, reverse, .. } = mate {
+                    let pitch = factor[0] / std::f64::consts::TAU * if *reverse { -1.0 } else { 1.0 };
+                    for &joint in joints {
+                        screws.entry((prefix.clone(), joint)).or_insert((name.clone(), mate.id(), pitch));
+                    }
                 }
+                let stops_short = matches!(
+                    mate,
+                    Mate::Hinge { angle_limits: Some(_), .. }
+                        | Mate::LimitAngle { .. }
+                        | Mate::LimitDistance { .. }
+                        | Mate::Width { constraint: WidthConstraint::Free, .. }
+                        | Mate::Slot { constraint: SlotConstraint::Free, .. }
+                        | Mate::Path { constraint: SlotConstraint::Free, .. }
+                );
+                // A stop between parts of one link limits nothing.
+                let ties: BTreeSet<usize> = whole
+                    .constraints
+                    .iter()
+                    .filter(|c| c.mate() == name)
+                    .flat_map(&touches)
+                    .map(|n| joined.find(n))
+                    .collect();
+                if !stops_short || ties.len() < 2 {
+                    continue;
+                }
+                if let Mate::Hinge { axes, angle_limits: Some(range), .. } = mate {
+                    let ends = axes.each_ref().map(|a| OccurrencePath([prefix.steps(), a.path.steps()].concat()));
+                    hinges.push((limits.len(), ends, axes.clone(), *range));
+                }
+                limits.push(name);
             }
         }
+        let limit_of = |mate: &str| limits.iter().position(|l| l == mate);
         let scope = Scope::new(self.assembly(), self.table(), self.store());
-        for (ends, axes, limits) in hinges {
+        for (limit, ends, axes, range) in hinges {
             let (Some(a), Some(b)) = (node(&ends[0]), node(&ends[1])) else { continue };
             let world = |p: &Body| scope.world(p);
             let (Some(pa), Some(pb)) = (world(&ends[0]), world(&ends[1])) else { continue };
-            let Some(angle) = hinge_angle_at(&axes, [pa, pb], limits) else { continue };
+            let Some(angle) = hinge_angle_at(&axes, [pa, pb], range) else { continue };
             let Some((_, direction)) = mate_axis(&axes[0], pa) else { continue };
-            stops.push(([a, b], Stop { turn: true, direction, range: limits.map(|stop| stop - angle) }));
+            stops.push(([a, b], Stop { limit, turn: true, direction, range: range.map(|stop| stop - angle) }));
         }
         let mut slides = Vec::new();
         let rotate = |p: &Placement, n: [i8; 3]| p.rotation * DVec3::from_array(n.map(f64::from));
         for c in &whole.constraints {
             match c {
                 Constraint::Parallel {
+                    mate,
                     a,
                     b,
                     plane_a,
@@ -476,23 +517,28 @@ impl AssemblyDocument {
                         super::solver::nearest(&p.offset) + n.dot(at.translation)
                     };
                     let gap = offset(plane_b, db, pb) * f64::from(*sign) - offset(plane_a, da, pa);
-                    stops.push(([na, nb], Stop { turn: false, direction: da, range: [lo - gap, hi - gap] }));
+                    let Some(limit) = limit_of(mate) else { continue };
+                    stops.push(([na, nb], Stop { limit, turn: false, direction: da, range: [lo - gap, hi - gap] }));
                 }
-                Constraint::Motion { relation, .. } => {
+                Constraint::Motion { mate, relation } => {
                     if let Relation::Angle { a, b, reference, directions, min, max, limit: true } = relation.as_ref() {
                         let (Some(na), Some(nb)) = (node(a), node(b)) else { continue };
                         let n = rotate(&poses[reference], directions[2]);
                         let flat = |v: DVec3| (v - n * v.dot(n)).normalize_or_zero();
                         let (u, v) = (flat(rotate(&poses[a], directions[0])), flat(rotate(&poses[b], directions[1])));
                         let angle = n.dot(u.cross(v)).atan2(u.dot(v)).to_degrees();
-                        stops.push(([na, nb], Stop { turn: true, direction: n, range: [min - angle, max - angle] }));
+                        let Some(limit) = limit_of(mate) else { continue };
+                        let range = [min - angle, max - angle];
+                        stops.push(([na, nb], Stop { limit, turn: true, direction: n, range }));
                     }
                 }
                 Constraint::Coupler { mate, a, b, ratio, reverse, .. } => {
                     let (Some(na), Some(nb)) = (node(&a.body), node(&b.body)) else { continue };
                     let factor = super::solver::nearest(&(&ratio[1] / &ratio[0])) * if *reverse { -1.0 } else { 1.0 };
                     let direction = |s: &super::solver::Slide| rotate(&poses[&s.body], s.direction);
-                    slides.push((mate.clone(), (na, direction(a)), (nb, direction(b)), factor));
+                    // With no reference part a slide is measured from the assembly's frame.
+                    let from = [a, b].map(|s| s.from.as_ref().and_then(&node).unwrap_or(0));
+                    slides.push((mate.clone(), (na, direction(a)), (nb, direction(b)), from, factor));
                 }
                 _ => {}
             }
@@ -515,6 +561,24 @@ impl AssemblyDocument {
                     Some((through, direction)) => along_mate(motion, through, direction),
                     None => motion,
                 };
+                let mut held: BTreeSet<String> = mates.iter().map(|&m| m.to_owned()).collect();
+                let mut holding: Vec<(OccurrencePath, MateId)> =
+                    mates.iter().filter_map(|m| ids.get(*m).cloned()).collect();
+                // A Screw ties the turn and the slide its concentric joint leaves.
+                let motion = match motion {
+                    Motion::Cylindrical { point, axis } => {
+                        match holding.iter().find_map(|id| screws.get(id).map(|s| (id.0.clone(), s))) {
+                            Some((holder, (name, id, pitch))) => {
+                                held.insert(name.clone());
+                                holding.push((holder, *id));
+                                Motion::Screw { point, axis, pitch: *pitch }
+                            }
+                            None => motion,
+                        }
+                    }
+                    other => other,
+                };
+
                 let mut own = Vec::new();
                 for ([a, b], stop) in &stops {
                     let found = [joined.find(*a), joined.find(*b)];
@@ -524,24 +588,19 @@ impl AssemblyDocument {
                         own.push(Stop { direction: -stop.direction, ..*stop });
                     }
                 }
-                Some(Relative {
-                    links: ends,
-                    motion,
-                    ids: mates.iter().filter_map(|m| ids.get(*m).cloned()).collect(),
-                    mates: mates.into_iter().map(str::to_owned).collect(),
-                    stops: own,
-                })
+                Some(Relative { links: ends, motion, ids: holding, mates: held.into_iter().collect(), stops: own })
             })
             .collect();
         let slides = slides
             .into_iter()
-            .filter_map(|(mate, (a, da), (b, db), factor)| {
+            .filter_map(|(mate, (a, da), (b, db), from, factor)| {
                 let lead = (link(&mut joined, a)?, da);
                 let follow = (link(&mut joined, b)?, db);
-                Some(SlideCoupling { mate, lead, follow, factor })
+                let from = [link(&mut joined, from[0])?, link(&mut joined, from[1])?];
+                Some(SlideCoupling { mate, lead, follow, from, factor })
             })
             .collect();
-        Ok(Kinematics { links, motions, slides, unmatched: unmatched.into_iter().collect() })
+        Ok(Kinematics { links, motions, slides, limits, unmatched: unmatched.into_iter().collect() })
     }
 }
 

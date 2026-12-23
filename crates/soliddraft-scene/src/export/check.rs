@@ -10,7 +10,7 @@ use parry3d::query::contact;
 use parry3d::shape::{Ball, ConvexPolyhedron, Cuboid, Cylinder, SharedShape};
 use serde::Serialize;
 use soliddraft_assembly::AssemblyDocument;
-use soliddraft_assembly::interference::{CheckRequest, CheckScope, Outcome};
+use soliddraft_assembly::interference::{CheckRequest, CheckScope, Outcome, PairResult};
 
 use super::{Articulation, ExportMesh, LinkPart, Shape};
 
@@ -42,15 +42,23 @@ pub struct Finding {
     pub level: Level,
     /// What, in words.
     pub text: String,
+    /// Why, in the words of whatever refused, when something did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 impl Finding {
     pub(crate) fn error(text: String) -> Finding {
-        Finding { level: Level::Error, text }
+        Finding { level: Level::Error, text, why: None }
     }
 
     pub(crate) fn warning(text: String) -> Finding {
-        Finding { level: Level::Warning, text }
+        Finding { level: Level::Warning, text, why: None }
+    }
+
+    /// The finding with the reason it was given.
+    pub(crate) fn because(self, why: String) -> Finding {
+        Finding { why: Some(why), ..self }
     }
 
     /// As a report line.
@@ -59,7 +67,10 @@ impl Finding {
             Level::Error => "Error",
             Level::Warning => "Warning",
         };
-        format!("{level}: {}", self.text)
+        match &self.why {
+            Some(why) => format!("{level}: {}: {why}", self.text),
+            None => format!("{level}: {}", self.text),
+        }
     }
 }
 
@@ -175,6 +186,23 @@ fn near(a: &Articulation) -> Vec<[(usize, &LinkPart); 2]> {
     out
 }
 
+/// What a checked pair of parts in different links says: that they overlap, or that
+/// whether they do could not be decided.
+fn overlap(pair: &PairResult, [one, other]: [&str; 2], [i, j]: [&str; 2]) -> Option<Finding> {
+    let undecided = pair.outcome == Outcome::TouchingOrUndecided
+        && (pair.overlap_mm3.is_none()
+            || pair.exact_refused.iter().any(|r| r.code == "body-relation.overlap-undecided"));
+    if pair.outcome == Outcome::Interferes {
+        Some(Finding::error(format!("{one} and {other} overlap at the start, in the links {i} and {j}")))
+    } else {
+        undecided.then(|| {
+            Finding::warning(format!(
+                "whether {one} and {other} overlap at the start is undecided, in the links {i} and {j}"
+            ))
+        })
+    }
+}
+
 /// Parts of different links that share volume where they start, by the exact check.
 fn overlaps(doc: &mut AssemblyDocument, a: &Articulation, out: &mut Vec<Finding>) {
     // The check reads the assembled positions and leaves the view assembled.
@@ -188,12 +216,9 @@ fn overlaps(doc: &mut AssemblyDocument, a: &Articulation, out: &mut Vec<Finding>
         };
         match doc.check_interference(&request) {
             Ok(report) => {
-                if report.results.iter().any(|pair| pair.outcome == Outcome::Interferes) {
-                    out.push(Finding::error(format!(
-                        "{} and {} overlap at the start, in the links {} and {}",
-                        one.name, other.name, a.links[i].name, a.links[j].name
-                    )));
-                }
+                let parts = [one.name.as_str(), other.name.as_str()];
+                let links = [a.links[i].name.as_str(), a.links[j].name.as_str()];
+                out.extend(report.results.iter().find_map(|pair| overlap(pair, parts, links)));
                 unchecked.extend(report.skipped.into_iter().map(|s| s.label));
             }
             Err(_) => unchecked.extend([one.name.clone(), other.name.clone()]),
@@ -209,7 +234,7 @@ fn overlaps(doc: &mut AssemblyDocument, a: &Articulation, out: &mut Vec<Finding>
 }
 
 /// Where a shape sits in its link, as the overlap test takes it, and the shape.
-fn placed(shape: &Shape, part: DMat4, hulls: &[ExportMesh]) -> Option<(Pose, SharedShape)> {
+pub(super) fn placed(shape: &Shape, part: DMat4, hulls: &[ExportMesh]) -> Option<(Pose, SharedShape)> {
     let pose = |m: DMat4| {
         let (_, q, t) = m.to_scale_rotation_translation();
         let q = q.as_quat();
@@ -276,14 +301,59 @@ pub(crate) fn run(doc: &mut AssemblyDocument, a: &mut Articulation) {
     links(a, &mut found);
     overlaps(doc, a, &mut found);
     collisions(a, &mut found);
-    for joint in a.joints.iter().chain(&a.loops) {
+    for (joint, closes) in a.joints.iter().map(|j| (j, false)).chain(a.loops.iter().map(|j| (j, true))) {
         if let super::JointMotion::Unnamed { freedoms } = joint.motion {
-            found.push(Finding::warning(format!(
-                "{} leave {freedoms} freedoms that no joint names, so {} is held fixed",
-                joint.mates.join(", "),
-                a.links[joint.child].name
-            )));
+            let (mates, child) = (joint.mates.join(", "), &a.links[joint.child].name);
+            let then = if closes {
+                format!("the joint between {} and {child} is left out", a.links[joint.parent].name)
+            } else {
+                format!("{child} is held fixed")
+            };
+            found.push(Finding::warning(format!("{mates} leave {freedoms} freedoms that no joint names, so {then}")));
         }
     }
     a.checks.extend(found);
+}
+
+#[cfg(test)]
+mod tests {
+    use soliddraft_assembly::OccurrencePath;
+    use soliddraft_assembly::interference::{DistanceBounds, Outcome, PairResult};
+    use soliddraft_kernel_api::{BodyQueryRefusal, Certainty, Measurement};
+
+    use super::overlap;
+
+    #[test]
+    fn an_overlap_that_cannot_be_decided_is_said() {
+        let mut pair = PairResult {
+            a: OccurrencePath::root(),
+            b: OccurrencePath::root(),
+            a_label: String::new(),
+            b_label: String::new(),
+            outcome: Outcome::TouchingOrUndecided,
+            clearance: None,
+            distance: DistanceBounds { lo: 0.0, hi: None },
+            witness: None,
+            faces: Vec::new(),
+            contact: Vec::new(),
+            overlap_mm3: None,
+            contact_faces: None,
+            exact_refused: Vec::new(),
+            why: String::new(),
+        };
+        let said = |pair: &PairResult| overlap(pair, ["pin", "bush"], ["arm", "base"]).map(|f| f.text);
+        // The exact comparison was not made at all.
+        assert!(said(&pair).is_some_and(|t| t.contains("undecided")));
+        // It was made, and its volume takes in both nothing and something.
+        pair.overlap_mm3 = Some(Measurement { value: 0.0, lo: 0.0, hi: 1.0, certainty: Certainty::Bounded });
+        pair.exact_refused = vec![BodyQueryRefusal {
+            query: "Overlap volume".into(),
+            code: "body-relation.overlap-undecided".into(),
+            message: String::new(),
+        }];
+        assert!(said(&pair).is_some_and(|t| t.contains("undecided")));
+        // No overlap is proven, though the meshes come close: nothing to say.
+        pair.exact_refused.clear();
+        assert_eq!(said(&pair), None);
+    }
 }

@@ -11,6 +11,13 @@ use glam::{DMat3, DMat4, DQuat, DVec3};
 
 use super::{Articulation, EFFORT, ExportJoint, Files, JointMotion, Link, LinkPart, Shape, check, escape, num, safe};
 
+/// Whether `j` and the joint it follows both have one freedom: newton's mimic ties every
+/// freedom of one joint to the other's.
+fn mimics(a: &Articulation, j: &ExportJoint) -> bool {
+    let one = |j: &ExportJoint| j.motion != JointMotion::Cylindrical;
+    j.mimic.as_ref().is_some_and(|(leader, _)| one(j) && a.joints.iter().any(|l| l.name == *leader && one(l)))
+}
+
 /// What OpenUSD cannot carry of `a`, and what it fills in.
 pub(super) fn notes(a: &Articulation) -> Vec<String> {
     let mut notes: Vec<String> = a
@@ -25,6 +32,21 @@ pub(super) fn notes(a: &Articulation) -> Vec<String> {
             )
         })
         .collect();
+    for j in a.joints.iter().filter(|j| j.mimic.is_some() && !mimics(a, j)) {
+        notes.push(format!(
+            "UsdPhysics cannot couple the turn alone of a joint that also slides: the coupling {} of {} is left out",
+            j.mates.join(", "),
+            a.links[j.child].name
+        ));
+    }
+    for j in a.loops.iter().filter(|j| matches!(j.motion, JointMotion::Unnamed { .. })) {
+        notes.push(format!(
+            "no joint names what {} leaves free between {} and {}: the loop it closes is left open",
+            j.mates.join(", "),
+            a.links[j.parent].name,
+            a.links[j.child].name
+        ));
+    }
     if a.joints.iter().any(|j| !drives(j.motion).is_empty()) {
         notes.push(format!("joint drive forces are placeholders: {EFFORT} N or N·m"));
     }
@@ -302,7 +324,7 @@ fn joint(x: &mut String, a: &Articulation, root: &str, j: &ExportJoint, closes: 
         let _ = writeln!(x, "{pad}float state:{d}:physics:position = 0");
         let _ = writeln!(x, "{pad}float state:{d}:physics:velocity = 0");
     }
-    if let Some((leader, k)) = &j.mimic {
+    if let Some((leader, k)) = j.mimic.as_ref().filter(|_| mimics(a, j)) {
         let _ = writeln!(x, "{pad}rel newton:mimicJoint = </{root}/joints/{leader}>");
         let _ = writeln!(x, "{pad}float newton:mimicCoef0 = 0");
         let _ = writeln!(x, "{pad}float newton:mimicCoef1 = {}", num(*k));
@@ -327,20 +349,17 @@ fn layer(a: &Articulation, textures: &str) -> String {
     let _ = writeln!(x, "    doc = \"Written by SolidDraft from the assembly {}\"", escape(&a.name));
     let _ = writeln!(x, "    kilogramsPerUnit = 1\n    metersPerUnit = 1\n    upAxis = \"Z\"\n)\n");
     let _ = writeln!(x, "def Xform \"{root}\" (\n    prepend apiSchemas = [\"PhysicsArticulationRootAPI\"]\n)\n{{");
-    let mut scope = String::from("Looks");
-    while a.links.iter().any(|l| l.name == scope) {
-        scope.push('_');
-    }
+    let scope = "Looks";
     let looks = format!("/{root}/{scope}");
     for l in a.links.iter().skip(1) {
         rigid_body(&mut x, a, &looks, l);
     }
-    x.push_str(&crate::export_looks::usd_looks(a, &scope, &looks, textures));
+    x.push_str(&crate::export_looks::usd_looks(a, scope, &looks, textures));
     let _ = writeln!(x, "    def Scope \"joints\"\n    {{");
     for j in &a.joints {
         joint(&mut x, a, &root, j, false);
     }
-    for j in &a.loops {
+    for j in a.loops.iter().filter(|j| !matches!(j.motion, JointMotion::Unnamed { .. })) {
         joint(&mut x, a, &root, j, true);
     }
     let _ = writeln!(x, "    }}");

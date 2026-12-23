@@ -24,7 +24,8 @@ impl Default for Dialog {
     }
 }
 
-/// A finding or an error as the user reads it.
+/// A refusal's words as the user reads them. The names of parts, links and mates stay as
+/// they are.
 fn words(text: &str) -> String {
     crate::geometry_message::for_user(text)
 }
@@ -35,8 +36,8 @@ fn weigh<R>(f: impl FnOnce(&Weigh) -> R) -> R {
 }
 
 fn readable(mut a: Articulation) -> Articulation {
-    for finding in &mut a.checks {
-        finding.text = words(&finding.text);
+    for why in a.checks.iter_mut().filter_map(|f| f.why.as_mut()) {
+        *why = words(why);
     }
     a
 }

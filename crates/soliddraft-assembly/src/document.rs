@@ -1389,9 +1389,13 @@ impl AssemblyDocument {
         }
         let numbered = self.item_numbering();
         let mut before = self.image(components, &[]);
-        if !self.assembly.configurations.is_empty() || !self.assembly.explode.is_empty() {
+        if !self.assembly.configurations.is_empty()
+            || !self.assembly.explode.is_empty()
+            || !self.assembly.collision.is_empty()
+        {
             before.configured = Some(Configured::of(&self.assembly));
             self.assembly.forget_configured(&gone);
+            self.assembly.collision.retain(|c| !c.path.steps().first().is_some_and(|s| gone.contains(&s.component)));
         }
         let overrides: Vec<OccurrencePath> = self
             .assembly

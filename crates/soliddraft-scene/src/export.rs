@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use glam::{DMat3, DMat4, DQuat, DVec3};
 use serde::Serialize;
 use soliddraft_assembly::mass::Measure;
-use soliddraft_assembly::mates::Mechanism;
+use soliddraft_assembly::mates::{Mechanism, SlideCoupling};
 use soliddraft_assembly::{
     AssemblyDocument, DisplayMesh, KernelSource, Kinematics, Mate, Motion, OccurrencePath, Placement, Relative, Stop,
     mate_axis,
@@ -292,13 +292,21 @@ fn about(stop: &Stop, axis: DVec3, child_is_second: bool) -> Option<[f64; 2]> {
     Some(if (along > 0.0) == child_is_second { [lo, hi] } else { [-hi, -lo] })
 }
 
-/// The tightest of the stops of one kind.
-fn limits(stops: &[Stop], turn: bool, axis: DVec3, child_is_second: bool) -> Option<[f64; 2]> {
+/// The tightest of the stops of one kind, each one marked in `held`.
+fn limits(stops: &[Stop], turn: bool, axis: DVec3, child_is_second: bool, held: &mut [bool]) -> Option<[f64; 2]> {
     stops
         .iter()
         .filter(|s| s.turn == turn)
-        .filter_map(|s| about(s, axis, child_is_second))
-        .reduce(|[a, b], [c, d]| [a.max(c), b.min(d)])
+        .filter_map(|s| {
+            let range = about(s, axis, child_is_second)?;
+            held[s.limit] = true;
+            Some(range)
+        })
+        .reduce(tightest)
+}
+
+fn tightest([a, b]: [f64; 2], [c, d]: [f64; 2]) -> [f64; 2] {
+    [a.max(c), b.min(d)]
 }
 
 /// The links, before they are joined into a tree.
@@ -309,7 +317,13 @@ struct Bodies {
     meshes: Vec<ExportMesh>,
     hulls: Vec<ExportMesh>,
     looks: Looks,
+    /// The link and joint names used so far.
+    taken: HashSet<String>,
 }
+
+/// The names no link or joint may take: MuJoCo's world body, and the root link and the
+/// scopes the files make themselves.
+const RESERVED: [&str; 4] = ["base_link", "world", "joints", "Looks"];
 
 /// Builds each link's parts, their meshes, collision shapes and mass.
 fn bodies(
@@ -329,7 +343,9 @@ fn bodies(
     // Each definition's mesh and the appearance id its surface stands for, and its shapes.
     let mut mesh_of: HashMap<usize, (usize, Option<String>)> = HashMap::new();
     let mut shapes_of: HashMap<(usize, Option<soliddraft_assembly::CollisionShape>), Collision> = HashMap::new();
-    let mut taken = HashSet::from(["base_link".to_owned()]);
+    let mut taken: HashSet<String> = RESERVED.map(str::to_owned).into();
+    // Convex meshes are files and MJCF assets, apart from the link and joint names.
+    let mut hull_names = HashSet::new();
     let mut links = vec![Link { name: "base_link".into(), parts: Vec::new(), inertial: None, frame: DMat4::IDENTITY }];
     let mut of = Vec::new();
     for group in &kinematics.links {
@@ -365,8 +381,18 @@ fn bodies(
                 }
             };
             let chosen = doc.collision_shape(path);
-            let collision =
-                shapes_of.entry((d, chosen)).or_insert_with(|| collision::fit(&meshes[m], chosen, &mut hulls)).clone();
+            let collision = shapes_of
+                .entry((d, chosen))
+                .or_insert_with(|| {
+                    let made = hulls.len();
+                    let collision = collision::fit(&meshes[m], chosen, &mut hulls);
+                    // Two choices for one part make meshes from one name.
+                    for hull in &mut hulls[made..] {
+                        hull.name = unique(&mut hull_names, std::mem::take(&mut hull.name));
+                    }
+                    collision
+                })
+                .clone();
             let colour = occ.colour.as_ref().map(|a| {
                 let c = a.base_color;
                 [c.r as f64 / 255.0, c.g as f64 / 255.0, c.b as f64 / 255.0]
@@ -380,9 +406,10 @@ fn bodies(
             let world = mat(&occ.placement);
             frame.get_or_insert(world);
             match weighed.get(path).map(|w| &w.mass) {
-                Some(Ok(mass)) => masses.push(*mass),
-                Some(Err(why)) => unknown.push(format!("{}: {why}", occ.label)),
-                None => unknown.push(format!("{}: it was not measured", occ.label)),
+                Some(Ok(mass)) if mass.inertia_kg_mm2.is_some() => masses.push(*mass),
+                Some(Ok(_)) => unknown.push((occ.label.clone(), "its inertia is unavailable".to_owned())),
+                Some(Err(why)) => unknown.push((occ.label.clone(), why.clone())),
+                None => unknown.push((occ.label.clone(), "it was not measured".to_owned())),
             }
             parts.push(LinkPart {
                 path: path.clone(),
@@ -399,8 +426,11 @@ fn bodies(
             continue;
         };
         let name = unique(&mut taken, safe(&parts[0].name));
-        if !unknown.is_empty() {
-            checks.push(Finding::warning(format!("{name} has no mass in the file. {}", unknown.join("; "))));
+        if name != parts[0].name {
+            notes.push(format!("the link of part {} is named {name} in the files", parts[0].name));
+        }
+        for (part, why) in &unknown {
+            checks.push(Finding::warning(format!("{name} has no mass in the file. {part}")).because(why.clone()));
         }
         let inertial = (unknown.is_empty() && !masses.is_empty())
             .then(|| soliddraft_materials::mass::combine_in_place(masses))
@@ -418,7 +448,7 @@ fn bodies(
     if links.len() == 1 {
         return Err("the assembly has no parts to export".into());
     }
-    Ok(Bodies { links, of, meshes, hulls, looks })
+    Ok(Bodies { links, of, meshes, hulls, looks, taken })
 }
 
 /// The joint a motion makes between `parent` and `child`, with its frame in the
@@ -429,6 +459,7 @@ fn joint(
     child_frame: DMat4,
     parent: usize,
     child: usize,
+    held: &mut [bool],
 ) -> (ExportJoint, DMat4) {
     let (_, like, at) = child_frame.to_scale_rotation_translation();
     let stops = &relative.stops;
@@ -436,21 +467,26 @@ fn joint(
     let mut turn_limits = None;
     let (kind, motion, axis, frame) = match relative.motion {
         Motion::Revolute { point, axis } => {
-            turn_limits = limits(stops, true, axis, child_is_second);
+            turn_limits = limits(stops, true, axis, child_is_second, held);
             let kind = if turn_limits.is_some() { JointKind::Revolute } else { JointKind::Continuous };
             (kind, JointMotion::Revolute, axis, axis_frame(point, axis, like))
         }
         Motion::Prismatic { axis } => {
-            turn_limits = limits(stops, false, axis, child_is_second);
+            turn_limits = limits(stops, false, axis, child_is_second, held);
             (JointKind::Prismatic, JointMotion::Prismatic, axis, axis_frame(at, axis, like))
         }
         Motion::Cylindrical { point, axis } => {
-            turn_limits = limits(stops, true, axis, child_is_second);
-            slide_limits = limits(stops, false, axis, child_is_second);
+            turn_limits = limits(stops, true, axis, child_is_second, held);
+            slide_limits = limits(stops, false, axis, child_is_second, held);
             (JointKind::Other, JointMotion::Cylindrical, axis, axis_frame(point, axis, like))
         }
         Motion::Screw { point, axis, pitch } => {
-            turn_limits = limits(stops, true, axis, child_is_second);
+            // A stop on the advance is a stop on the turn that makes it.
+            let advance = limits(stops, false, axis, child_is_second, held).map(|mm| {
+                let [a, b] = mm.map(|mm| (mm / pitch).to_degrees());
+                [a.min(b), a.max(b)]
+            });
+            turn_limits = limits(stops, true, axis, child_is_second, held).into_iter().chain(advance).reduce(tightest);
             (JointKind::Other, JointMotion::Screw { pitch }, axis, axis_frame(point, axis, like))
         }
         Motion::Planar { point, normal } => {
@@ -492,12 +528,27 @@ struct Tree {
     of_motion: Vec<Option<(bool, usize)>>,
 }
 
-fn tree(kinematics: &Kinematics, links: &mut [Link], of: &[usize], notes: &mut Vec<String>) -> Tree {
+fn tree(
+    kinematics: &Kinematics,
+    links: &mut [Link],
+    of: &[usize],
+    taken: &mut HashSet<String>,
+    held: &mut [bool],
+    notes: &mut Vec<String>,
+) -> Tree {
     let n = links.len();
     let ends: Vec<[usize; 2]> = kinematics.motions.iter().map(|m| m.links.map(|k| of[k])).collect();
     // The parts the mates hold to the assembly's origin hang from base_link.
     let ground = of.first().copied().filter(|&l| l != 0);
-    // Turning joints join last, so a loop is cut at a turn: every format can close that.
+    // Joints a format names join first. Turning joints join after them, so a loop is cut at
+    // a turn, which every format can close. What no joint names, or only some formats do,
+    // joins last: a redundant mate must not take the place of the joint it repeats.
+    let rank = |i: usize| match kinematics.motions[i].motion {
+        Motion::Revolute { .. } => 1,
+        Motion::Planar { .. } => 2,
+        Motion::Other { .. } => 3,
+        _ => 0,
+    };
     let mut root: Vec<usize> = (0..n).collect();
     fn find(root: &mut [usize], mut i: usize) -> usize {
         while root[i] != i {
@@ -510,7 +561,7 @@ fn tree(kinematics: &Kinematics, links: &mut [Link], of: &[usize], notes: &mut V
         root[g] = 0;
     }
     let mut order: Vec<usize> = (0..ends.len()).filter(|&i| ends[i][0] != ends[i][1]).collect();
-    order.sort_by_key(|&i| (matches!(kinematics.motions[i].motion, Motion::Revolute { .. }), ends[i]));
+    order.sort_by_key(|&i| (rank(i), ends[i]));
     let mut in_tree = vec![false; ends.len()];
     for &i in &order {
         let [a, b] = ends[i].map(|l| find(&mut root, l));
@@ -529,7 +580,15 @@ fn tree(kinematics: &Kinematics, links: &mut [Link], of: &[usize], notes: &mut V
     let mut of_motion = vec![None; ends.len()];
     let mut reached = vec![false; n];
     reached[0] = true;
-    let mut taken = HashSet::new();
+    // A joint takes its link's name; a number is added where another name has it.
+    let mut name = |link: &str, word: &str, notes: &mut Vec<String>| {
+        let wanted = format!("{link}_{word}");
+        let name = unique(taken, wanted.clone());
+        if name != wanted {
+            notes.push(format!("the joint of {link} is named {name} in the files, as {wanted} is taken"));
+        }
+        name
+    };
     let fixed = |child: usize| ExportJoint {
         name: String::new(),
         kind: JointKind::Fixed,
@@ -554,7 +613,7 @@ fn tree(kinematics: &Kinematics, links: &mut [Link], of: &[usize], notes: &mut V
                     .push(format!("{} is held by no mate to the rest and is fixed where it stands", links[start].name));
             }
             let mut j = fixed(start);
-            j.name = unique(&mut taken, format!("{}_fixed", links[start].name));
+            j.name = name(&links[start].name, "fixed", notes);
             j.frame = links[start].frame;
             joints.push(j);
             queue.push_back(start);
@@ -565,11 +624,12 @@ fn tree(kinematics: &Kinematics, links: &mut [Link], of: &[usize], notes: &mut V
                     continue;
                 }
                 reached[next] = true;
-                let (mut j, world) = joint(&kinematics.motions[i], ends[i][1] == next, links[next].frame, at, next);
+                let second = ends[i][1] == next;
+                let (mut j, world) = joint(&kinematics.motions[i], second, links[next].frame, at, next, held);
                 links[next].frame = world;
                 j.frame = links[at].frame.inverse() * world;
                 let word = if j.motion == JointMotion::Fixed { "fixed" } else { "joint" };
-                j.name = unique(&mut taken, format!("{}_{word}", links[next].name));
+                j.name = name(&links[next].name, word, notes);
                 of_motion[i] = Some((true, joints.len()));
                 joints.push(j);
                 queue.push_back(next);
@@ -579,13 +639,84 @@ fn tree(kinematics: &Kinematics, links: &mut [Link], of: &[usize], notes: &mut V
     let mut loops = Vec::new();
     for &i in order.iter().filter(|&&i| !in_tree[i]) {
         let [a, b] = ends[i];
-        let (mut j, world) = joint(&kinematics.motions[i], true, links[b].frame, a, b);
+        let (mut j, world) = joint(&kinematics.motions[i], true, links[b].frame, a, b, held);
         j.frame = links[a].frame.inverse() * world;
-        j.name = unique(&mut taken, format!("{}_loop", links[b].name));
+        j.name = name(&links[b].name, "loop", notes);
         of_motion[i] = Some((false, loops.len()));
         loops.push(j);
     }
     Tree { joints, loops, of_motion }
+}
+
+/// How joints follow one another: each follower's leader and the multiplier of the
+/// leader's value. A leader follows no other, so no file holds a chain or two leaders.
+struct Coupled(Vec<(usize, f64)>);
+
+impl Coupled {
+    fn new(joints: usize) -> Coupled {
+        Coupled((0..joints).map(|j| (j, 1.0)).collect())
+    }
+
+    /// Adds `follow = k * lead`; false when what already holds says otherwise.
+    fn add(&mut self, follow: usize, lead: usize, k: f64) -> bool {
+        let ((f, a), (l, b)) = (self.0[follow], self.0[lead]);
+        if f == l {
+            return (a - k * b).abs() <= 1e-9 * a.abs().max(1.0);
+        }
+        // `follow` is `a` of `f` and `lead` is `b` of `l`, so `f` is `k * b / a` of `l`.
+        let by = k * b / a;
+        for joint in &mut self.0 {
+            if joint.0 == f {
+                *joint = (l, joint.1 * by);
+            }
+        }
+        true
+    }
+}
+
+/// The one joint that follows another when a Linear Coupler holds `slide`, as
+/// (follower, leader, multiplier). Each side of the coupler is the travel of a link from
+/// the link it is measured from: the sum of the slides between them.
+fn coupled_slides(tree: &Tree, of: &[usize], slide: &SlideCoupling) -> Option<(usize, usize, f64)> {
+    let travel = |to: usize, from: usize, direction: DVec3| {
+        // The joints from a link down to base_link.
+        let down = |mut link: usize| {
+            let mut joints = Vec::new();
+            while let Some(j) = tree.joints.iter().position(|j| j.child == link) {
+                joints.push(j);
+                link = tree.joints[j].parent;
+            }
+            joints
+        };
+        let (here, there) = (down(to), down(from));
+        let only = |a: &[usize], b: &[usize]| a.iter().copied().filter(|j| !b.contains(j)).collect::<Vec<_>>();
+        let mut terms = BTreeMap::new();
+        for (joints, sense) in [(only(&here, &there), 1.0), (only(&there, &here), -1.0)] {
+            for j in joints {
+                let along = DVec3::from_array(tree.joints[j].axis).dot(direction);
+                match tree.joints[j].motion {
+                    JointMotion::Fixed => {}
+                    JointMotion::Prismatic => {
+                        terms.insert(j, sense * along);
+                    }
+                    // A turn between them makes the travel no multiple of a joint.
+                    _ => return None,
+                }
+            }
+        }
+        Some(terms)
+    };
+    let lead = travel(of[slide.lead.0], of[slide.from[0]], slide.lead.1)?;
+    let follow = travel(of[slide.follow.0], of[slide.from[1]], slide.follow.1)?;
+    // follow - factor * lead = 0, over the joints.
+    let mut terms = follow.clone();
+    for (&j, &c) in &lead {
+        *terms.entry(j).or_insert(0.0) -= slide.factor * c;
+    }
+    terms.retain(|_, c| c.abs() > 1e-9);
+    let [(&a, &p), (&b, &q)] = terms.iter().collect::<Vec<_>>()[..] else { return None };
+    let of_follower = |j: usize| follow.contains_key(&j) && !lead.contains_key(&j);
+    Some(if of_follower(b) && !of_follower(a) { (b, a, -p / q) } else { (a, b, -q / p) })
 }
 
 /// Makes joints follow one another as the Gears and Linear Couplers say.
@@ -602,20 +733,42 @@ fn couple(
     let part_link = |prefix: &OccurrencePath, path: &OccurrencePath| {
         link_of.get(&OccurrencePath([prefix.steps(), path.steps()].concat())).copied()
     };
+    // The joints with one turn a Gear can take, by the mates that make them.
     let turning: BTreeMap<(&OccurrencePath, _), usize> = kinematics
         .motions
         .iter()
         .zip(&tree.of_motion)
         .filter_map(|(m, made)| made.filter(|(in_tree, _)| *in_tree).map(|(_, j)| (m, j)))
-        .filter(|(_, j)| matches!(tree.joints[*j].motion, JointMotion::Revolute))
+        .filter(|(_, j)| {
+            use JointMotion::{Cylindrical, Revolute, Screw};
+            matches!(tree.joints[*j].motion, Revolute | Cylindrical | Screw { .. })
+        })
         .flat_map(|(m, j)| m.ids.iter().map(move |(prefix, id)| ((prefix, *id), j)))
         .collect();
-    let mut mimics: Vec<(usize, usize, f64, String)> = Vec::new();
+    // The Screws a screw joint carries.
+    let screws: HashSet<(&OccurrencePath, _)> = kinematics
+        .motions
+        .iter()
+        .filter(|m| matches!(m.motion, Motion::Screw { .. }))
+        .flat_map(|m| m.ids.iter().map(|(prefix, id)| (prefix, *id)))
+        .collect();
+    let mut coupled = Coupled::new(tree.joints.len());
+    // The joints each carried mate ties, the follower first.
+    let mut carried: Vec<(usize, usize, String)> = Vec::new();
+    let mut add = |found: Option<(usize, usize, f64)>, mate: &str, checks: &mut Vec<Finding>| match found {
+        Some((follow, lead, k)) if follow != lead && coupled.add(follow, lead, k) => {
+            carried.push((follow, lead, mate.to_owned()));
+        }
+        Some((follow, lead, _)) if follow != lead => {
+            checks.push(Finding::warning(format!("{mate} gives joints a ratio other mates deny, so it is left out")))
+        }
+        _ => checks.push(Finding::warning(format!("no joint carries the coupling of {mate}, so it is left out"))),
+    };
     let placements: HashMap<OccurrencePath, Placement> =
         doc.placed_occurrences().into_iter().map(|o| (o.path, o.placement)).collect();
     for (prefix, holder) in doc.mate_holders() {
         for mate in holder.known_mates() {
-            let Mate::Mechanical { name, mechanism, joints: coupled, factor, reverse, .. } = mate else { continue };
+            let Mate::Mechanical { name, mechanism, joints, factor, reverse, .. } = mate else { continue };
             // A joint's turn and its sense against the mate's own axis.
             let driven = |id| {
                 let j = *turning.get(&(&prefix, id))?;
@@ -632,45 +785,31 @@ fn couple(
                 let axis = DVec3::from_array(tree.joints[j].axis);
                 Some((j, if parent == (axis.dot(direction) > 0.0) { 1.0 } else { -1.0 }))
             };
-            let found: Vec<(usize, f64)> = coupled.iter().filter_map(|&id| driven(id)).collect();
-            match (mechanism, &found[..]) {
-                (Mechanism::Gear, &[(lead, lead_sign), (follow, follow_sign)])
-                    if lead != follow && factor[0] != 0.0 =>
-                {
-                    let sign = if *reverse { -1.0 } else { 1.0 };
-                    let k = -sign * factor[1] / factor[0] * lead_sign * follow_sign;
-                    mimics.push((follow, lead, k, name.clone()));
-                }
-                _ => {
-                    checks.push(Finding::warning(format!("no joint carries the coupling of {name}, so it is left out")))
-                }
+            if *mechanism == Mechanism::Screw && screws.contains(&(&prefix, mate.id())) {
+                continue;
             }
+            let found: Vec<(usize, f64)> = joints.iter().filter_map(|&id| driven(id)).collect();
+            let found = match (mechanism, &found[..]) {
+                (Mechanism::Gear, &[(lead, lead_sign), (follow, follow_sign)]) if factor[0] != 0.0 => {
+                    let sign = if *reverse { -1.0 } else { 1.0 };
+                    Some((follow, lead, -sign * factor[1] / factor[0] * lead_sign * follow_sign))
+                }
+                _ => None,
+            };
+            add(found, name, checks);
         }
     }
     for slide in &kinematics.slides {
-        // The slide joint that moves a link along the coupled direction, and its sense.
-        let driven = |link: usize, direction: DVec3| {
-            tree.joints.iter().enumerate().find_map(|(j, joint)| {
-                let along = DVec3::from_array(joint.axis).dot(direction);
-                let child = joint.child == link;
-                (joint.motion == JointMotion::Prismatic && (child || joint.parent == link) && along.abs() > 1.0 - 1e-6)
-                    .then(|| (j, if child == (along > 0.0) { 1.0 } else { -1.0 }))
-            })
-        };
-        let lead = driven(of[slide.lead.0], slide.lead.1);
-        let follow = driven(of[slide.follow.0], slide.follow.1);
-        match (lead, follow) {
-            (Some((lead, s)), Some((follow, t))) if lead != follow => {
-                mimics.push((follow, lead, slide.factor * s * t, slide.mate.clone()));
-            }
-            _ => checks
-                .push(Finding::warning(format!("no joint carries the coupling of {}, so it is left out", slide.mate))),
+        add(coupled_slides(tree, of, slide), &slide.mate, checks);
+    }
+    for (j, &(leader, k)) in coupled.0.iter().enumerate() {
+        if leader != j {
+            tree.joints[j].mimic = Some((tree.joints[leader].name.clone(), k));
         }
     }
-    for (follow, lead, k, mate) in mimics {
-        let leader = tree.joints[lead].name.clone();
-        tree.joints[follow].mimic = Some((leader, k));
-        tree.joints[follow].mates.push(mate);
+    for (follow, lead, mate) in carried {
+        let j = if tree.joints[follow].mimic.is_some() { follow } else { lead };
+        tree.joints[j].mates.push(mate);
     }
 }
 
@@ -684,15 +823,21 @@ pub fn articulate(doc: &mut AssemblyDocument, weigh: &Weigh) -> Result<Articulat
         Ok(k) => k,
         Err(why) => {
             // With mates that cannot be read, every part is its own link, held where it is.
-            checks.push(Finding::error(format!("the mates cannot be read, so no joint can be made: {why}")));
+            checks.push(Finding::error("the mates cannot be read, so no joint can be made".to_owned()).because(why));
             let leaves = doc.placed_occurrences().into_iter().filter(|o| o.is_active_leaf());
             let links = std::iter::once(Vec::new()).chain(leaves.map(|o| vec![o.path])).collect();
             Kinematics { links, ..Kinematics::default() }
         }
     };
-    let Bodies { mut links, of, meshes, hulls, looks } = bodies(doc, &kinematics, weigh, &mut notes, &mut checks)?;
-    let mut made = tree(&kinematics, &mut links, &of, &mut notes);
+    let Bodies { mut links, of, meshes, hulls, looks, mut taken } =
+        bodies(doc, &kinematics, weigh, &mut notes, &mut checks)?;
+    let mut held = vec![false; kinematics.limits.len()];
+    let mut made = tree(&kinematics, &mut links, &of, &mut taken, &mut held, &mut notes);
     couple(doc, &kinematics, &links, &of, &mut made, &mut checks);
+    for (mate, _) in kinematics.limits.iter().zip(&held).filter(|(_, held)| !**held) {
+        checks.push(Finding::warning(format!("no joint carries the limit of {mate}, so it is left out")));
+    }
+    collision::note_reach(&links, &mut notes);
 
     // Parts and mass move from the assembly's frame into their link's.
     for link in &mut links {

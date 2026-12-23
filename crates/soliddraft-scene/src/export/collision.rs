@@ -4,6 +4,7 @@
 
 use glam::{DMat3, DMat4, DQuat, DVec2, DVec3};
 use parry3d::math::Vector;
+use parry3d::query::PointQuery;
 use parry3d::transformation::try_convex_hull;
 use parry3d::transformation::vhacd::{VHACD, VHACDParameters};
 use serde::Serialize;
@@ -61,6 +62,8 @@ pub struct Collision {
     pub used: CollisionShape,
     /// The shapes, in the part's frame.
     pub shapes: Vec<Shape>,
+    /// How far, millimetres, the part reaches outside all of them at most.
+    pub outside_mm: f64,
 }
 
 /// What a choice is called.
@@ -288,10 +291,96 @@ fn hulls(mesh: &ExportMesh) -> Vec<ExportMesh> {
         .collect()
 }
 
+/// The reach, millimetres, under which a part counts as inside its collision shapes.
+const INSIDE: f64 = 1e-3;
+
+/// Points on the mesh's surface: its corners, and with `fill` points across its
+/// triangles too, which matter where one shape does not hold a whole triangle.
+fn surface(mesh: &ExportMesh, fill: bool) -> Vec<DVec3> {
+    let mut points = mesh.positions.clone();
+    if !fill {
+        return points;
+    }
+    let corners = |t: &[u32; 3]| t.map(|i| mesh.positions[i as usize]);
+    let area: f64 = mesh
+        .triangles
+        .iter()
+        .map(|t| {
+            let [a, b, c] = corners(t);
+            (b - a).cross(c - a).length() * 0.5
+        })
+        .sum();
+    // About this many points across the part, no closer than half a millimetre.
+    let step = (area / 20_000.0).sqrt().max(0.5);
+    let mut left: Vec<[DVec3; 3]> = mesh.triangles.iter().map(corners).collect();
+    while let Some(t) = left.pop() {
+        let (long, k) =
+            (0..3).map(|k| (t[k].distance(t[(k + 1) % 3]), k)).max_by(|a, b| a.0.total_cmp(&b.0)).expect("three edges");
+        if long <= step {
+            points.push((t[0] + t[1] + t[2]) / 3.0);
+            continue;
+        }
+        let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+        let middle = (a + b) * 0.5;
+        points.push(middle);
+        left.extend([[a, middle, c], [middle, b, c]]);
+    }
+    points
+}
+
+/// How far the mesh reaches outside every one of `shapes`.
+fn reach(mesh: &ExportMesh, shapes: &[Shape], meshes: &[ExportMesh]) -> f64 {
+    let placed: Vec<_> = shapes.iter().filter_map(|s| super::check::placed(s, DMat4::IDENTITY, meshes)).collect();
+    if placed.is_empty() {
+        return 0.0;
+    }
+    let boxed: Vec<_> = placed.iter().map(|(at, shape)| (shape.compute_aabb(at), at, shape)).collect();
+    let mut most = INSIDE;
+    let mut last = 0;
+    for point in surface(mesh, boxed.len() > 1) {
+        let p = Vector::from_array(point.as_vec3().to_array());
+        let mut nearest = f64::MAX;
+        // The shape that held the last point likely holds this one.
+        for k in std::iter::once(last).chain(0..boxed.len()) {
+            let (around, at, shape) = &boxed[k];
+            if f64::from(around.distance_to_local_point(p, true)) >= nearest {
+                continue;
+            }
+            let distance = f64::from(shape.distance_to_point(at, p, true));
+            if distance < nearest {
+                (nearest, last) = (distance, k);
+                // This point cannot raise the most any more.
+                if nearest <= most {
+                    break;
+                }
+            }
+        }
+        most = most.max(nearest);
+    }
+    if most > INSIDE { most } else { 0.0 }
+}
+
+/// Says the largest distance a part of `links` reaches outside its collision shapes.
+pub(super) fn note_reach(links: &[super::Link], notes: &mut Vec<String>) {
+    let parts = links.iter().flat_map(|l| &l.parts).filter(|p| p.collision.outside_mm > 0.0);
+    if let Some(p) = parts.max_by(|a, b| a.collision.outside_mm.total_cmp(&b.collision.outside_mm)) {
+        notes.push(format!(
+            "{} reaches up to {:.3} mm outside its collision shapes, the most of any part",
+            p.name, p.collision.outside_mm
+        ));
+    }
+}
+
 /// The collision shapes of a part with the display mesh `mesh`, `chosen` or else the
 /// best fit. Convex meshes are added to `meshes`.
 pub fn fit(mesh: &ExportMesh, chosen: Option<CollisionShape>, meshes: &mut Vec<ExportMesh>) -> Collision {
-    let made = |used, shapes| Collision { chosen, used, shapes };
+    let mut collision = pick(mesh, chosen, meshes);
+    collision.outside_mm = reach(mesh, &collision.shapes, meshes);
+    collision
+}
+
+fn pick(mesh: &ExportMesh, chosen: Option<CollisionShape>, meshes: &mut Vec<ExportMesh>) -> Collision {
+    let made = |used, shapes| Collision { chosen, used, shapes, outside_mm: 0.0 };
     if chosen == Some(CollisionShape::None) || mesh.triangles.is_empty() {
         return made(CollisionShape::None, Vec::new());
     }

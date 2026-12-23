@@ -144,8 +144,19 @@ impl AssemblyDocument {
         path: &OccurrencePath,
         shape: Option<crate::schema::CollisionShape>,
     ) -> Result<(), EditError> {
-        self.table.find(path).filter(|_| !path.is_root()).ok_or_else(|| EditError::NoOccurrence(path.clone()))?;
-        if self.collision_shape(path) == shape {
+        self.finish_loading();
+        let row = self.table.find(path).filter(|_| !path.is_root());
+        // A choice can be taken back after its part is gone, as when its file lost it.
+        let held = shape.is_none() && self.assembly.collision.iter().any(|c| c.path == *path);
+        if !held {
+            let row = row.ok_or_else(|| EditError::NoOccurrence(path.clone()))?;
+            if shape.is_some() && self.table.flags(row).has(Flags::ASSEMBLY) {
+                return Err(EditError::Invalid(format!(
+                    "{path} is a sub-assembly: choose a collision shape for each of its parts"
+                )));
+            }
+        }
+        if !held && self.collision_shape(path) == shape {
             return Ok(());
         }
         let path = path.clone();

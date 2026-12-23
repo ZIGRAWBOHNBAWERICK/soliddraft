@@ -18,6 +18,11 @@ fn pose(m: &DMat4) -> String {
     format!("{} {}", list(&t), list(&rpy(m)))
 }
 
+/// A joint that closes a loop and that SDFormat can only write as holding it: left out.
+fn open(j: &ExportJoint) -> bool {
+    matches!(j.motion, JointMotion::Planar | JointMotion::Unnamed { .. })
+}
+
 /// What SDFormat cannot say of a joint.
 fn joint_note(a: &Articulation, j: &ExportJoint) -> Option<String> {
     let child = &a.links[j.child].name;
@@ -27,7 +32,8 @@ fn joint_note(a: &Articulation, j: &ExportJoint) -> Option<String> {
             Some(format!("SDF has no planar joint: {child} is held fixed to {}, from {mates}", a.links[j.parent].name))
         }
         JointMotion::Cylindrical => Some(format!(
-            "SDF has no joint that turns and slides: {child} only turns, and the slide {mates} allows is left out"
+            "SDF has no joint that turns and slides: {child} only turns, and the slide {mates} allows is left out{}",
+            j.slide_limits.map_or_else(String::new, |[lo, hi]| format!(" with its limits {lo:.3} to {hi:.3} mm"))
         )),
         _ => None,
     }
@@ -35,7 +41,17 @@ fn joint_note(a: &Articulation, j: &ExportJoint) -> Option<String> {
 
 /// What SDFormat cannot carry of `a`.
 pub(super) fn notes(a: &Articulation) -> Vec<String> {
-    let mut notes: Vec<String> = a.joints.iter().chain(&a.loops).filter_map(|j| joint_note(a, j)).collect();
+    let closing = a.loops.iter().filter(|j| !open(j));
+    let mut notes: Vec<String> = a.joints.iter().chain(closing).filter_map(|j| joint_note(a, j)).collect();
+    for j in a.loops.iter().filter(|j| open(j)) {
+        notes.push(format!(
+            "SDF cannot close a loop with a {} joint: the one between {} and {} is left out, from {}",
+            j.motion.words(),
+            a.links[j.parent].name,
+            a.links[j.child].name,
+            j.mates.join(", ")
+        ));
+    }
     let massless: Vec<&str> =
         a.links.iter().skip(1).filter(|l| l.inertial.is_none()).map(|l| l.name.as_str()).collect();
     if !massless.is_empty() {
@@ -130,7 +146,7 @@ pub fn sdf_files(a: &Articulation, path: &Path) -> Files {
         }
         let _ = writeln!(x, "    </link>");
     }
-    for j in a.joints.iter().chain(&a.loops) {
+    for j in a.joints.iter().chain(a.loops.iter().filter(|j| !open(j))) {
         joint(&mut x, a, j);
     }
     let _ = writeln!(x, "  </model>");
@@ -141,7 +157,7 @@ pub fn sdf_files(a: &Articulation, path: &Path) -> Files {
 
 fn joint(x: &mut String, a: &Articulation, j: &ExportJoint) {
     let kind = match j.motion {
-        JointMotion::Revolute if j.limits.is_some() => "revolute",
+        JointMotion::Revolute | JointMotion::Cylindrical if j.limits.is_some() => "revolute",
         JointMotion::Revolute | JointMotion::Cylindrical => "continuous",
         JointMotion::Prismatic => "prismatic",
         JointMotion::Screw { .. } => "screw",

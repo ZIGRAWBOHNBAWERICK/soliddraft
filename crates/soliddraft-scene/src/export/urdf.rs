@@ -41,6 +41,11 @@ fn material_notes(a: &Articulation, notes: &mut Vec<String>) {
     }
 }
 
+/// The stops of a slide URDF leaves out, in words.
+fn slide_stops(j: &ExportJoint) -> String {
+    j.slide_limits.map_or_else(String::new, |[lo, hi]| format!(" with its limits {lo:.3} to {hi:.3} mm"))
+}
+
 /// What URDF cannot say of a joint.
 fn joint_note(a: &Articulation, j: &ExportJoint) -> Option<String> {
     let child = &a.links[j.child].name;
@@ -50,7 +55,9 @@ fn joint_note(a: &Articulation, j: &ExportJoint) -> Option<String> {
         JointMotion::Universal { .. } => "URDF has no universal joint",
         JointMotion::Cylindrical => {
             return Some(format!(
-                "URDF has no joint that turns and slides: {child} only turns, and the slide {mates} allows is left out"
+                "URDF has no joint that turns and slides: {child} only turns, and the slide {mates} allows is left \
+                 out{}",
+                slide_stops(j)
             ));
         }
         JointMotion::Screw { .. } => {
@@ -67,8 +74,9 @@ pub(super) fn notes(a: &Articulation) -> Vec<String> {
     material_notes(a, &mut notes);
     notes.extend(a.joints.iter().filter_map(|j| joint_note(a, j)));
     for j in &a.loops {
+        let limits = if j.limits.is_some() || j.slide_limits.is_some() { " with its limits" } else { "" };
         notes.push(format!(
-            "URDF has no closed loops: the {} joint between {} and {} is left out, from {}",
+            "URDF has no closed loops: the {} joint between {} and {} is left out{limits}, from {}",
             j.motion.words(),
             a.links[j.parent].name,
             a.links[j.child].name,
@@ -142,6 +150,7 @@ pub fn urdf_files(a: &Articulation, path: &Path) -> Files {
     for j in &a.joints {
         let kind = match (j.kind, j.motion) {
             (JointKind::Revolute, _) => "revolute",
+            (_, JointMotion::Cylindrical | JointMotion::Screw { .. }) if j.limits.is_some() => "revolute",
             (JointKind::Continuous, _) | (_, JointMotion::Cylindrical | JointMotion::Screw { .. }) => "continuous",
             (JointKind::Prismatic, _) => "prismatic",
             (JointKind::Planar, _) => "planar",

@@ -138,7 +138,20 @@ fn closing(a: &Articulation, j: &ExportJoint) -> Result<Vec<String>, String> {
 
 /// What MJCF cannot carry of `a`.
 pub(super) fn notes(a: &Articulation) -> Vec<String> {
-    a.loops.iter().filter_map(|j| closing(a, j).err()).collect()
+    let note = |j: &ExportJoint| match closing(a, j) {
+        Err(why) => Some(why),
+        // Two points hold the loop and no stop with them.
+        Ok(_) => j.limits.map(|[lo, hi]| {
+            format!(
+                "MJCF cannot limit a joint that closes a loop: the limit of {lo:.3} to {hi:.3} deg between {} and \
+                 {} is left out, from {}",
+                a.links[j.parent].name,
+                a.links[j.child].name,
+                j.mates.join(", ")
+            )
+        }),
+    };
+    a.loops.iter().filter_map(note).collect()
 }
 
 /// The articulation as MJCF at `path`, with its meshes as binary STL in millimetres in a

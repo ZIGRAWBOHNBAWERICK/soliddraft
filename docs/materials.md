@@ -61,7 +61,8 @@ a `hatch` pattern name for section views (`ANSI32` for steel, `ANSI38` for alumi
 `Appearance` is glTF's metallic-roughness model: `base_color` (sRGB, written `"#rrggbb"`),
 `metallic` and `roughness` (0 to 1), `opacity` (1 is opaque) and `emissive` (black for
 none). `Appearance::shading()` gives a shader its values in linear RGB, converted with the
-exact sRGB curve. Textures come later.
+exact sRGB curve. Parts and the material library have no textures yet; an imported mesh
+keeps its file's textures (see [exchange.md](exchange.md#materials-and-textures)).
 
 `problems()` on either type lists values out of range: a density that is not above 0,
 a Poisson's ratio outside -1 to 0.5, a factor outside 0 to 1, a value that is not a

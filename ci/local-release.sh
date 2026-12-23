@@ -39,7 +39,7 @@ if [[ ${1:-} == --worker ]]; then
   case "$platform" in
     linux)
       # The archive helper preserves source modes; offload checkouts can use 0600.
-      chmod 0644 LICENSE NOTICE
+      chmod 0644 LICENSE NOTICE THIRD-PARTY.md
       export APPIMAGE_EXTRACT_AND_RUN=1 XDG_CACHE_HOME="$tools/cache"
       helpers="$XDG_CACHE_HOME/.cargo-packager/AppImage"
       mkdir -p "$helpers"

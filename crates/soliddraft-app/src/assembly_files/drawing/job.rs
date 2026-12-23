@@ -13,9 +13,17 @@ type Finish = Box<dyn FnOnce(&mut AppState) -> Result<String, String> + Send>;
 /// A drawing being worked out off the interface thread. Dropping it cancels the work.
 pub struct DrawingJob {
     interrupt: Interrupt,
-    /// The assembly and revision the parts were read from.
-    origin: (DocumentId, ContentHash),
+    /// What the job was started from: a finished drawing goes in only if it still stands.
+    origin: Origin,
     answer: Receiver<Finish>,
+}
+
+/// The assembly and revision the parts were read from, and the drawing open beside it with
+/// its count of edits, which the job's drawing replaces or rebuilds.
+#[derive(PartialEq)]
+struct Origin {
+    assembly: (DocumentId, ContentHash),
+    drawing: Option<(DocumentId, u64)>,
 }
 
 impl Drop for DrawingJob {
@@ -24,8 +32,10 @@ impl Drop for DrawingJob {
     }
 }
 
-fn origin(state: &AppState) -> Option<(DocumentId, ContentHash)> {
-    state.assembly.session.as_ref().map(|a| (a.doc.id(), a.doc.revision()))
+fn origin(state: &AppState) -> Option<Origin> {
+    let a = state.assembly.session.as_ref()?;
+    let drawing = state.drawing.session.as_ref().map(|s| (s.doc.id, s.doc.edits));
+    Some(Origin { assembly: (a.doc.id(), a.doc.revision()), drawing })
 }
 
 /// Runs `work` on its own thread under an interrupt, replacing any job still running.
@@ -64,7 +74,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
         Err(TryRecvError::Empty) => state.assembly.drawing_job = Some(job),
         Err(TryRecvError::Disconnected) => state.note("The drawing stopped unexpectedly.", NoteKind::Error),
         Ok(_) if origin(state).as_ref() != Some(&job.origin) => {
-            state.note("The assembly changed while it was being drawn; draw it again", NoteKind::Error);
+            state.note("The assembly or the drawing changed meanwhile; try again", NoteKind::Error);
         }
         Ok(finish) => match finish(state) {
             Ok(said) => state.note(said, NoteKind::Ok),

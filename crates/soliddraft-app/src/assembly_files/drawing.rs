@@ -353,14 +353,10 @@ fn redraw(updating: &Updating) -> Result<Made, String> {
     Ok(Made { drawing, incomplete: model.views.incomplete(), rows: model.bom.len() })
 }
 
-/// Puts the redrawn drawing into the open one, as one undo step. A drawing edited since it
-/// was read is left alone.
-fn show_update(state: &mut AppState, updating: &Updating, made: Made) -> Result<String, String> {
+/// Puts the redrawn drawing into the open one, as one undo step.
+fn show_update(state: &mut AppState, made: Made) -> Result<String, String> {
     let Made { drawing: next, incomplete, rows } = made;
     let d = state.drawing.session.as_mut().ok_or("no drawing is open")?;
-    if d.doc.drawing != updating.drawing {
-        return Err("the drawing changed while it was being rebuilt; Rebuild again".into());
-    }
     let dangling = next.annotations_needing_attention().count();
     d.doc.apply(Command::UpdateFromAssembly { drawing: Box::new(next) }, None)?;
     d.doc.seen_digest = d.doc.drawing.model.pinned.clone();
@@ -376,7 +372,7 @@ fn show_update(state: &mut AppState, updating: &Updating, made: Made) -> Result<
 pub fn update(state: &mut AppState) -> Result<String, String> {
     let updating = prepare_update(state)?;
     let made = redraw(&updating)?;
-    show_update(state, &updating, made)
+    show_update(state, made)
 }
 
 /// [`update`] for the window, off the interface thread outside the browser.
@@ -391,7 +387,7 @@ pub(crate) fn start_update(state: &mut AppState) -> Result<String, String> {
         job::start(state, move || {
             let made = redraw(&updating);
             Box::new(move |state: &mut AppState| {
-                let said = made.and_then(|made| show_update(state, &updating, made));
+                let said = made.and_then(|made| show_update(state, made));
                 if let (Ok(said), Some(session)) = (&said, state.drawing.session.as_mut()) {
                     session.say(said.clone());
                 }

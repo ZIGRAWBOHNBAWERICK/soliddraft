@@ -1,10 +1,47 @@
 # Sub-assemblies
 
+A sub-assembly is placed in an assembly as a component. Each instance is rigid or flexible on
+its own, as [below](#rigid-or-flexible).
+
 Form subassembly moves chosen parts of the open assembly into a new assembly file of their
 own, and places that file in the root where the parts were. Nothing moves in the world.
 The code is `crates/soliddraft-assembly/src/subassembly/`; the command is
 `crates/soliddraft-app/src/subassembly/`. The file format is [assemblies.md](assemblies.md)'s
 and mates are [mates.md](mates.md)'s.
+
+## Rigid or flexible
+
+| | Rigid, the default | Flexible |
+|---|---|---|
+| Moves as | One body with six freedoms | Its parts, each on its own |
+| Its own mates | Not solved here; nothing inside moves | Solved together with this assembly's |
+| Its pose | The one its own file has | Its own, kept in this assembly for this instance |
+| Dragging a part of it | Moves the whole sub-assembly | Moves the part as its mates allow |
+| A mate to a part of it | Places the whole sub-assembly | Places the part |
+
+Right-click a sub-assembly in the assembly tree and choose Make flexible or Make rigid; the
+command palette has the same command for the selected one. A flexible one says so in its tree
+row. Over MCP it is `assembly_set_flexible {path, flexible}`, and `model_summary` gives each
+sub-assembly's `flexible` under `occurrences`. Switching is one undo step, and is refused,
+changing nothing, when the mates cannot hold in the new mode; the refusal names them.
+
+Making a sub-assembly rigid drops the pose it had while flexible: its parts go back where its
+own file has them, and the mates on them place it again. Its own file is never written in either
+mode. A sub-assembly inside a flexible one keeps the mode its own file gives it, unless this
+assembly sets another. Everything inside a rigid one moves with it, whatever its mode. A
+pattern's copies are rigid.
+
+The mode is saved as `"rigid": true` on the component, or as `flexible` on the override of a
+sub-assembly deeper down. A file that uses either has the format `soliddraft-assembly/3`. A
+file saved before modes existed has neither, and its sub-assemblies open flexible, which is
+how they always behaved: their mates still hold here and their free parts stay free. One
+placed in such a file afterwards is rigid like any new one. The first files with modes marked
+the flexible components instead; they still open, with their other sub-assemblies rigid.
+
+`ci/scenarios/assembly-200.json` proves both modes on 201 parts. `ci/assembly-200.py` writes it:
+ten copies of a 20-part station, each with a four-bar and a slider-crank on one crank, on one
+bed. The scenario switches modes, mates to parts inside, drives and drags cranks against the
+closed form of the loops, saves, reopens and checks interference across every pair.
 
 ## What it takes
 
@@ -43,20 +80,16 @@ The new file's `next_id` is above every id it carries. The command returns the w
 each occurrence's path before, after and in the new file, and each mate's id with its
 owner before and after (`Migration`), so whatever else names them can follow.
 
-A part no mate holds stays as free as it was: no mate, fixed flag or Origin relation is
-added, in the new file or in the root.
+No mate, fixed flag or Origin relation is added, in the new file or in the root. The new
+sub-assembly is rigid in the root, so a part no mate held now moves with the others. Make it
+flexible to have each part as free as it was.
 
 ## Solving across the boundary
 
-The root solves its own mates and every sub-assembly's, each read with the sub-assembly's
-path in front, over the part occurrences they name. A sub-assembly's frame stays where it is
-authored: it is a frame, not a body with freedoms of its own. A part inside it that a solve
-moves is kept as an override in the root (relative to the sub-assembly, as every override
-is), and the sub-assembly's own file is never written. Freedoms count the part occurrences
-that move on their own, at any depth; a pattern member follows its seed.
-
-So a root driving a part inside a sub-assembly moves that part and whatever the
-sub-assembly's own mates tie to it, and leaves the sub-assembly's free parts alone.
+[mates.md](mates.md#rigid-and-flexible-sub-assemblies) says what the root solves. A root mate
+on a part inside a rigid sub-assembly moves the whole of it. In a flexible one it moves that
+part and whatever the sub-assembly's own mates tie to it, and leaves the free parts alone. What
+moves inside is kept as an override in the root, relative to the sub-assembly.
 
 ## Updating across files
 
@@ -121,8 +154,9 @@ assembly's folder unless absolute. Apply runs the same command as the tool; a re
 in the panel. The panel belongs to the assembly it was opened on: opening or making another
 assembly in its place closes it, and Apply forms nothing in an assembly it was not opened on. The selection and the chosen parts follow into the new file, and the tree
 opens on it. A click in the viewport names the occurrence and the part's persistent face
-under it at any depth, such as `16/4` and B's underside. A part inside a sub-assembly moves
-through the placement fields like any other; the root keeps the move as an override.
+under it at any depth, such as `16/4` and B's underside. The placement fields of a part inside a
+flexible sub-assembly move the part, and the root keeps the move as an override; inside a
+rigid one they move the sub-assembly.
 
 A root whose sub-assembly file cannot be found opens from its own copies and says so; its
 Update is refused as `missing_reference`, naming the file, and changes nothing.

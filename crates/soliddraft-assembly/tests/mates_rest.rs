@@ -149,13 +149,13 @@ impl Rig {
 
     fn generator(&self, i: usize, generator: GeneratorChoice) -> EndpointSelector {
         EndpointSelector {
-            component: self.ids[i],
+            path: self.ids[i].into(),
             face: FaceSelector::Generator { feature: "Boss-Extrude1".into(), generator, normal: None },
         }
     }
 
     fn label(&self, i: usize, label: &str) -> EndpointSelector {
-        EndpointSelector { component: self.ids[i], face: FaceSelector::Label(label.into()) }
+        EndpointSelector { path: self.ids[i].into(), face: FaceSelector::Label(label.into()) }
     }
 
     /// The face of a kind on part `i` whose centroid lies nearest `near`.
@@ -173,7 +173,7 @@ impl Rig {
                 d(a).partial_cmp(&d(b)).unwrap()
             })
             .unwrap();
-        EndpointSelector { component: self.ids[i], face: FaceSelector::Picked(doc.face_ref(face.id).unwrap()) }
+        EndpointSelector { path: self.ids[i].into(), face: FaceSelector::Picked(doc.face_ref(face.id).unwrap()) }
     }
 
     fn reopen(&mut self) {
@@ -270,7 +270,7 @@ fn shaft(d: f64, h: f64) -> impl Fn(&Path) {
 /// The block's corner at (3, 3, 0) in its own frame.
 fn corner(r: &Rig, i: usize) -> EndpointSelector {
     EndpointSelector {
-        component: r.ids[i],
+        path: r.ids[i].into(),
         face: FaceSelector::Vertex(vec![
             "Boss-Extrude1 · Start cap".into(),
             "Boss-Extrude1 · Side of line 2".into(),

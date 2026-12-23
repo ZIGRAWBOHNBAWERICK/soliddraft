@@ -839,7 +839,10 @@ impl AssemblyDocument {
         self.redo.clear();
     }
 
-    fn reimage(&self, like: &TruthImage) -> TruthImage {
+    /// The records `like` holds, as an edit leaves them. The format says what the truth uses
+    /// from then on.
+    fn reimage(&mut self, like: &TruthImage) -> TruthImage {
+        self.assembly.format = self.assembly.written_format().into();
         TruthImage {
             components: like.components.iter().map(|(c, _)| (*c, self.assembly.component(*c).cloned())).collect(),
             overrides: like.overrides.iter().map(|(p, _)| (p.clone(), self.assembly.override_at(p).cloned())).collect(),
@@ -857,9 +860,27 @@ impl AssemblyDocument {
     }
 
     /// Moves occurrences to new placements relative to the assembly that contains
-    /// each. One undo step.
+    /// each. A part inside a rigid sub-assembly takes the sub-assembly along. One undo step.
     pub fn move_to(&mut self, moves: &[(OccurrencePath, Placement)]) -> Result<(), EditError> {
         self.cancel_drag();
+        for (path, _) in moves {
+            self.row(path)?;
+        }
+        let moves = {
+            let scope = Scope::new(&self.assembly, &self.table, &self.store);
+            let mut out: Vec<(OccurrencePath, Placement)> = Vec::with_capacity(moves.len());
+            for (path, to) in moves {
+                let mover = scope.mover(path);
+                // Parts of one rigid sub-assembly move together, by the first of them.
+                if out.iter().any(|(p, _)| *p == mover) {
+                    continue;
+                }
+                let to = if mover == *path { Some(*to) } else { scope.carrying(path, &mover, to) };
+                out.push((mover, to.ok_or_else(|| EditError::NoOccurrence(path.clone()))?));
+            }
+            out
+        };
+        let moves = &moves[..];
         let rows: Vec<OccurrenceIndex> = moves.iter().map(|(p, _)| self.row(p)).collect::<Result<_, _>>()?;
         if moves.iter().any(|(p, _)| self.is_mated(p)) {
             return self.move_mated(moves);
@@ -954,7 +975,6 @@ impl AssemblyDocument {
         self.cancel_drag();
         let mut before = self.image(&[], &[]);
         before.viewport_states = Some(std::mem::replace(&mut self.assembly.viewport_states, states));
-        self.assembly.format = self.assembly.written_format().into();
         self.reflatten();
         self.record("Change display state", before, Vec::new());
         Ok(())
@@ -1511,7 +1531,6 @@ impl AssemblyDocument {
         }
         if let Some(states) = &image.viewport_states {
             self.assembly.viewport_states = states.clone();
-            self.assembly.format = self.assembly.written_format().into();
         }
         if let Some(settings) = &image.settings {
             self.assembly.settings = settings.clone();
@@ -1519,6 +1538,7 @@ impl AssemblyDocument {
         if let Some(design) = &image.design {
             design.restore(&mut self.assembly);
         }
+        self.assembly.format = self.assembly.written_format().into();
         self.assembly.normalize();
         self.solver_status = None;
         let seed_moved = image.design.is_some()
@@ -1988,7 +2008,7 @@ impl AssemblyDocument {
     /// holds one.
     fn is_mated(&self, path: &OccurrencePath) -> bool {
         let scope = Scope::new(&self.assembly, &self.table, &self.store);
-        self.gather(&scope).is_ok_and(|p| p.bodies.keys().any(|b| b.steps().starts_with(path.steps())))
+        self.gather(&scope).is_ok_and(|p| p.bodies.keys().any(|b| b.starts_with(path)))
             || Self::owner(path).is_ok_and(|c| self.assembly.known_mates().any(|m| m.components().contains(&c)))
     }
 

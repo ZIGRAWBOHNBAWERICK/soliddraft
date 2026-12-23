@@ -231,6 +231,12 @@ fn file_contexts(dir: &std::path::Path, pending: &mut BTreeSet<&str>) {
     tool(&mut state, "make_assembly", json!({}));
     find_and_dispatch(&mut state, pending);
     tool(&mut state, "assembly_save", json!({"path":dir.join("rig.dwasm")}));
+    let form = json!({"paths":["2"],"path":dir.join("sub.dwasm"),"origin":"2"});
+    let formed = tool(&mut state, "assembly_form_subassembly", form);
+    let placed = formed["formed"]["migration"]["component"].to_string();
+    state.assembly.session.as_mut().unwrap().selected = Some(placed.parse().unwrap());
+    find_and_dispatch(&mut state, pending);
+    tool(&mut state, "undo", json!({}));
     tool(&mut state, "assembly_make_drawing", json!({}));
     find_and_dispatch(&mut state, pending);
 

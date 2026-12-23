@@ -290,7 +290,7 @@ fn pick_drive_update_and_refuse_in_the_window() {
     click_at(&mut h, at);
     settle(&mut h);
     let first = h.state().state.assembly.mate.a.clone().expect("the first pick names a face");
-    assert_eq!(first.component.0, 2);
+    assert_eq!(first.path.to_string(), "2");
     assert_eq!(first.face.label, "Boss-Extrude1 · End cap");
 
     view(&mut h, StandardView::Bottom);
@@ -299,7 +299,7 @@ fn pick_drive_update_and_refuse_in_the_window() {
     click_at(&mut h, at);
     settle(&mut h);
     let second = h.state().state.assembly.mate.b.clone().expect("the second pick names a face");
-    assert_eq!(second.component.0, 4);
+    assert_eq!(second.path.to_string(), "4");
     assert_eq!(second.face.label, "Boss-Extrude1 · Start cap");
 
     // The distance mate through the panel, with the supporting mates through commands.
@@ -431,7 +431,7 @@ fn pick_coincident_update_and_refuse_in_the_window() {
     click_at(&mut h, at);
     settle(&mut h);
     let first = h.state().state.assembly.mate.a.clone().expect("the first pick names a face");
-    assert_eq!((first.component.0, first.face.label.as_str()), (2, "Boss-Extrude1 · End cap"));
+    assert_eq!((first.path.to_string().as_str(), first.face.label.as_str()), ("2", "Boss-Extrude1 · End cap"));
     h.state_mut().state.assembly.session.as_mut().unwrap().viewport.camera.turn_to("Below", 0.0, -45.0);
     h.state_mut().state.push(AppAction::Assembly(AssemblyAction::ZoomFit));
     h.run_steps(60);
@@ -440,7 +440,7 @@ fn pick_coincident_update_and_refuse_in_the_window() {
     click_at(&mut h, at);
     settle(&mut h);
     let second = h.state().state.assembly.mate.b.clone().expect("the second pick names a face");
-    assert_eq!((second.component.0, second.face.label.as_str()), (4, "Boss-Extrude1 · Start cap"));
+    assert_eq!((second.path.to_string().as_str(), second.face.label.as_str()), ("4", "Boss-Extrude1 · Start cap"));
 
     // Coincident, opposed, named Cz: it has no distance to type.
     view(&mut h, StandardView::Isometric);
@@ -739,7 +739,7 @@ fn universal_joint_picked_in_the_window_drives_the_bent_shaft() {
         settle(&mut h);
         let d = &h.state().state.assembly.mate;
         let picked = [&d.a, &d.b].into_iter().flatten().last().cloned().expect("a pick names a face");
-        assert_eq!(picked.component.0, component, "{picked:?}");
+        assert_eq!(picked.path.to_string(), component.to_string(), "{picked:?}");
         assert!(picked.face.label.starts_with("Boss-Extrude1"), "{picked:?}");
     }
     snapshot(&mut h, "universal-1-picked");

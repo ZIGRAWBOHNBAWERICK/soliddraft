@@ -6,6 +6,9 @@ use crate::{AssemblyDocument, ComponentId, EditError, OccurrencePath, Placement}
 
 #[derive(Clone)]
 pub(crate) struct Drag {
+    /// What was taken hold of.
+    held: OccurrencePath,
+    /// What moves: `held`, or the rigid sub-assembly it is in.
     pub(crate) path: OccurrencePath,
     pub(crate) base: Assembly,
     pub(crate) candidate: Assembly,
@@ -17,7 +20,8 @@ impl AssemblyDocument {
         self.drag.is_some()
     }
 
-    /// Starts one component drag. Targets passed to `preview_drag` use its parent's frame.
+    /// Starts one component drag. Targets passed to `preview_drag` use its parent's frame as
+    /// it was at the start. A part inside a rigid sub-assembly takes the sub-assembly along.
     pub fn begin_drag(&mut self, path: OccurrencePath) -> Result<(), EditError> {
         self.collapse();
         self.finish_loading();
@@ -31,21 +35,59 @@ impl AssemblyDocument {
             return Err(EditError::NoOccurrence(path));
         }
         self.motion_report = None;
-        self.drag =
-            Some(Drag { path, base: self.assembly.clone(), candidate: self.assembly.clone(), shown: Vec::new() });
+        self.drag = Some(Drag {
+            path: self.mover(&path),
+            held: path,
+            base: self.assembly.clone(),
+            candidate: self.assembly.clone(),
+            shown: Vec::new(),
+        });
         Ok(())
+    }
+
+    /// Where the drag's mover goes, in its parent's frame, for `target`, a placement of the
+    /// occurrence taken hold of in its own parent's, both frames as they were at the start.
+    fn mover_target(&self, target: Placement) -> Result<Placement, MateRefusal> {
+        match &self.drag {
+            Some(d) if d.held != d.path => Scope::new(&d.base, &self.table, &self.store)
+                .carrying(&d.held, &d.path, &target)
+                .ok_or_else(|| MateRefusal::invalid(format!("no occurrence at {}", d.held))),
+            _ => Ok(target),
+        }
+    }
+
+    /// The frame drag targets are in, the mover's parent's at the start, and that parent's
+    /// frame now: the drag may have moved it.
+    fn drag_frames(&self) -> Result<[Placement; 2], MateRefusal> {
+        let d = self.drag.as_ref().ok_or_else(|| MateRefusal::invalid("no component drag is active"))?;
+        let frame = |truth: &Assembly| {
+            let at = Scope::new(truth, &self.table, &self.store).frame(&d.path);
+            at.ok_or_else(|| MateRefusal::invalid(format!("no occurrence at {}", d.path)))
+        };
+        Ok([frame(&d.base)?, frame(&d.candidate)?])
+    }
+
+    /// Where the drag's mover is now, as a drag target says it.
+    pub(crate) fn drag_position(&self) -> Result<Placement, MateRefusal> {
+        let [start, now] = self.drag_frames()?;
+        let d = self.drag.as_ref().expect("checked");
+        let local = Scope::new(&d.candidate, &self.table, &self.store).local(&d.path);
+        let local = local.ok_or_else(|| MateRefusal::invalid(format!("no occurrence at {}", d.path)))?;
+        Ok(if start == now { local } else { start.inverse().compose(&now.compose(&local)) })
     }
 
     /// Solves a placement wish under mates and shows the accepted preview without an undo step.
     /// A refused update retains the previous preview.
     pub fn preview_drag(&mut self, target: Placement) -> Result<(), MateRefusal> {
+        let target = self.mover_target(target)?;
         if self.motion.is_some() {
             return self.queue_motion(target);
         }
         self.preview_carrying(target, &[])
     }
 
-    /// A drag preview in which the root components `carried` move by the dragged root
+    /// A drag preview, for `target` in the mover's parent's frame as it was at the start, in
+    /// which the root components `carried` move by the dragged root
     /// component's translation as well, as wishes the mates still correct: what Physical
     /// Dynamics pushes.
     pub(crate) fn preview_carrying(&mut self, target: Placement, carried: &[ComponentId]) -> Result<(), MateRefusal> {
@@ -64,8 +106,13 @@ impl AssemblyDocument {
         }
         let path = drag.path.clone();
         let mut candidate = drag.candidate.clone();
-        let previous = Scope::new(&candidate, &self.table, &self.store).world(&path).unwrap_or(target);
-        let shift = target.translation - previous.translation;
+        let before = drag.candidate.clone();
+        let previous = Scope::new(&candidate, &self.table, &self.store).world(&path);
+        let previous = previous.ok_or_else(|| MateRefusal::invalid(format!("no occurrence at {path}")))?;
+        let [start, now] = self.drag_frames()?;
+        let wish = start.compose(&target);
+        let target = if start == now { target } else { now.inverse().compose(&wish) };
+        let shift = wish.translation - previous.translation;
         for id in carried {
             if let Some(c) = candidate.component_mut(*id) {
                 c.placement = Placement::new(c.placement.rotation, c.placement.translation + shift);
@@ -80,7 +127,7 @@ impl AssemblyDocument {
             }
             Err(p) => candidate.override_mut(&p).placement = Some(target),
         }
-        let solved = self.solve_drag_truth(&candidate, &path, previous)?;
+        let solved = self.solve_drag_truth(&before, &candidate, &path, previous)?;
         let kept = bodies::locals(&Scope::new(&candidate, &self.table, &self.store), &solved.placements);
         bodies::keep(&mut candidate, kept);
         self.refresh_mechanical(&mut candidate, None)?;
@@ -146,10 +193,11 @@ impl AssemblyDocument {
         if drag.base != self.assembly {
             return Err(MateRefusal::invalid("the assembly changed during the drag"));
         }
-        self.verify_problem(self.gather(&Scope::new(&drag.candidate, &self.table, &self.store))?)?;
+        let status = self.verify_problem(self.gather(&Scope::new(&drag.candidate, &self.table, &self.store))?)?;
         if drag.candidate != self.assembly {
             let report = self.motion_report.take();
             self.publish("Drag component", drag.candidate);
+            self.solver_status = Some(status);
             self.motion_report = report;
         }
         Ok(())

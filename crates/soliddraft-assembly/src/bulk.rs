@@ -18,7 +18,7 @@
 //! | 72 each | records |
 //!
 //! A record: component id `u32`, source id `u32`, flags `u32` (bit 0 hidden, bit 1
-//! suppressed), zero `u32`, translation `3 x f64` in millimetres, rotation quaternion
+//! suppressed, bit 2 a rigid sub-assembly), zero `u32`, translation `3 x f64` in millimetres, rotation quaternion
 //! `4 x f64` (x, y, z, w).
 
 use glam::{DQuat, DVec3};
@@ -38,6 +38,7 @@ const VERSION: u32 = 1;
 const RECORD: u32 = 72;
 const HIDDEN: u32 = 1;
 const SUPPRESSED: u32 = 2;
+const RIGID: u32 = 4;
 
 /// True when `c` is written to `placements.bin` in an assembly of `total` components.
 pub fn goes_to_bulk(c: &Component, total: usize) -> bool {
@@ -56,7 +57,7 @@ pub fn encode<'a>(components: impl ExactSizeIterator<Item = &'a Component>, geom
         w.u32(c.id.0);
         w.u32(c.source.0);
         let hidden = if c.hidden && !geometry { HIDDEN } else { 0 };
-        w.u32(hidden | if c.suppressed { SUPPRESSED } else { 0 });
+        w.u32(hidden | if c.suppressed { SUPPRESSED } else { 0 } | if c.rigid { RIGID } else { 0 });
         w.u32(0);
         for v in c.placement.translation.to_array() {
             w.f64(v);
@@ -113,6 +114,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Component>, BinaryError> {
             placement: Placement { rotation, translation: DVec3::from_array(t) },
             hidden: flags & HIDDEN != 0,
             suppressed: flags & SUPPRESSED != 0,
+            rigid: flags & RIGID != 0,
         });
     }
     Ok(out)
@@ -132,6 +134,7 @@ mod tests {
         a.hidden = true;
         let mut b = Component::new(ComponentId(9), SourceId(2), Placement::IDENTITY);
         b.suppressed = true;
+        b.rigid = true;
         let bytes = encode([&a, &b].into_iter(), false);
         assert_eq!(bytes.len(), 16 + 2 * 72);
         assert_eq!(decode(&bytes).unwrap(), vec![a.clone(), b.clone()]);

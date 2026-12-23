@@ -14,8 +14,8 @@ use glam::{DQuat, DVec3};
 use soliddraft_assembly::subassembly::{FAULT_EXIT, Fault};
 use soliddraft_assembly::{
     Alignment, AssemblyDocument, AssemblyPackage, ComponentId, EndpointSelector, FaceSelector, FormCode, FormRequest,
-    GeneratorChoice, KernelSource, Mate, MateEdit, OccurrencePath, OpenOptions, Placement, RefusalCode, SolverState,
-    Step,
+    GeneratorChoice, KernelSource, Mate, MateEdit, OccurrencePath, OpenOptions, PatternId, PatternRule, Placement,
+    RefusalCode, SolverState, Step,
 };
 use soliddraft_document::{CacheOnlyStore, DocKind, DocRef, identify_file};
 use soliddraft_kernel_api::Kernel;
@@ -76,7 +76,7 @@ fn reference(from: &Path, to: &Path) -> DocRef {
 
 fn face(component: ComponentId, generator: GeneratorChoice, normal: Option<[f64; 3]>) -> EndpointSelector {
     let feature = "Boss-Extrude1".into();
-    EndpointSelector { component, face: FaceSelector::Generator { feature, generator, normal } }
+    EndpointSelector { path: component.into(), face: FaceSelector::Generator { feature, generator, normal } }
 }
 
 fn side(component: ComponentId, n: [f64; 3]) -> EndpointSelector {
@@ -254,7 +254,8 @@ fn forming_keeps_references_poses_and_freedoms_with(coincident: bool) {
         let before = t0.known_mates().find(|x| x.name() == name).unwrap();
         assert_eq!((moved.id, moved.owner_before, moved.owner_after), (before.id(), root_id, owner), "{name}");
     }
-    assert_eq!(formed.status.root.remaining_dof, 6);
+    // The new sub-assembly is rigid: F is held with B.
+    assert_eq!(formed.status.root.remaining_dof, 0);
     assert_eq!(formed.status.child.remaining_dof, 12);
 
     // The open root changed in memory, in one step; nothing it reads changed on disk.
@@ -291,7 +292,7 @@ fn forming_keeps_references_poses_and_freedoms_with(coincident: bool) {
     }
     assert!(truth.known_mates().all(|x| !x.name().ends_with("bc")));
     p0(&fx.doc, &a, &nested(fx.b), &nested(fx.c), &nested(fx.f));
-    assert_eq!(fx.doc.solver().remaining_dof, 6);
+    assert_eq!(fx.doc.solver().remaining_dof, 0);
     assert!(fx.doc.mate_measurements().iter().all(|(_, r)| r.is_ok()), "{:?}", fx.doc.mate_measurements());
 
     // The new file, read with the production reader.
@@ -340,8 +341,15 @@ fn forming_keeps_references_poses_and_freedoms_with(coincident: bool) {
     assert_eq!(reopened.assembly(), fx.doc.assembly());
     assert!(!reopened.is_dirty() && reopened.undo_depth() == 0);
     p0(&reopened, &a, &nested(fx.b), &nested(fx.c), &nested(fx.f));
-    assert_eq!(reopened.solver().remaining_dof, 6);
+    assert_eq!(reopened.solver().remaining_dof, 0);
     assert!(reopened.mate_measurements().iter().all(|(_, r)| r.is_ok()));
+
+    // Rigid, the root's gap moves the whole sub-assembly, F with it, and nothing inside.
+    reopened.set_value("gap", "8 mm").unwrap();
+    leaf(&reopened, &nested(fx.b), [10.0, 10.0, 18.0], [0.0, 5.0, 18.0], [20.0, 15.0, 24.0]);
+    leaf(&reopened, &nested(fx.c), [10.0, 10.0, 27.0], [0.0, 5.0, 27.0], [20.0, 15.0, 33.0]);
+    leaf(&reopened, &nested(fx.f), [60.0, -20.0, 3.0], [50.0, -25.0, 3.0], [70.0, -15.0, 9.0]);
+    assert!(reopened.assembly().overrides.is_empty());
 
     // Step 29: the new file on its own, with B at its origin and still free.
     let mut alone = AssemblyDocument::open(&fx.pack, options()).unwrap();
@@ -356,8 +364,11 @@ fn forming_keeps_references_poses_and_freedoms_with(coincident: bool) {
     assert!(alone.mate_measurements().iter().all(|(_, r)| r.is_ok()));
     assert_eq!((sha(&fx.base), sha(&fx.pin)), (base_sha.clone(), pin_sha.clone()), "parts are never written");
 
-    // The root's gap drives B and C inside the new file, as overrides the root owns.
+    // Flexible, the parts are as free as before forming, and the root's gap drives B and C
+    // inside the new file, as overrides the root owns.
     let pack_sha = sha(&fx.pack);
+    fx.doc.set_flexible(&path(&[s.0]), true).unwrap();
+    assert_eq!(fx.doc.solver().remaining_dof, 6);
     fx.doc.set_value("gap", "8 mm").unwrap();
     leaf(&fx.doc, &nested(fx.b), [10.0, 10.0, 18.0], [0.0, 5.0, 18.0], [20.0, 15.0, 24.0]);
     leaf(&fx.doc, &nested(fx.c), [10.0, 10.0, 27.0], [0.0, 5.0, 27.0], [20.0, 15.0, 33.0]);
@@ -368,14 +379,14 @@ fn forming_keeps_references_poses_and_freedoms_with(coincident: bool) {
 
     // Undo Form leaves the new file; Redo brings back the same ids and pin, writing nothing.
     let formed_truth = fx.doc.assembly().clone();
-    assert!(fx.doc.undo() && fx.doc.undo());
+    assert!(fx.doc.undo() && fx.doc.undo() && fx.doc.undo());
     assert_eq!(fx.doc.assembly(), &t0);
     assert_eq!(sha(&fx.pack), pack_sha, "undo deletes no file");
     assert!(fx.doc.redo());
     let truth = fx.doc.assembly();
     assert_eq!(truth.component(s).map(|c| c.source), Some(m.source));
     assert_eq!(truth.source(m.source).unwrap().document.pinned, m.child_revision);
-    assert!(fx.doc.redo());
+    assert!(fx.doc.redo() && fx.doc.redo());
     assert_eq!(fx.doc.assembly(), &formed_truth);
     leaf(&fx.doc, &nested(fx.b), [10.0, 10.0, 18.0], [0.0, 5.0, 18.0], [20.0, 15.0, 24.0]);
     assert_eq!((sha(&fx.pack), sha(&fx.base), sha(&fx.pin)), (pack_sha, base_sha, pin_sha), "redo writes no file");
@@ -737,6 +748,7 @@ fn cold_missing_child_keeps_the_accepted_assembly() {
     let mut fx = flat("n1");
     let formed = fx.doc.form_subassembly(&fx.request()).unwrap();
     let s = formed.migration.component;
+    fx.doc.set_flexible(&path(&[s.0]), true).unwrap();
     fx.doc.save(None).unwrap();
     set_height(&fx.pin, 8.0);
     let mut child = AssemblyDocument::open(&fx.pack, options()).unwrap();
@@ -809,8 +821,9 @@ fn cold_missing_child_keeps_the_accepted_assembly() {
     close(doc.table().world(c).translation, [10.0, 10.0, 33.0]);
 }
 
-/// A distance from a root part to a part inside a sub-assembly, each on its own assembly's
-/// origin, the sub-assembly 10 mm along x. As authored both tops face up and both origins
+/// A distance from a root part to a part inside a flexible sub-assembly, each on its own
+/// assembly's origin, the sub-assembly's frame held 10 mm along x by a part locked to a
+/// fixed one. As authored both tops face up and both origins
 /// hold z at 0, so a 10 mm gap between the tops cannot hold; with both parts turned so
 /// their tops face world x it holds exactly. Update finds that turn, and it survives a
 /// reopen. An 11 mm gap, which no turn holds, is still refused.
@@ -824,13 +837,19 @@ fn update_turns_parts_when_only_a_turn_lets_a_cross_assembly_distance_hold() {
     let mut doc = AssemblyDocument::new_with("Root", options());
     doc.save(Some(&root)).unwrap();
     let a = doc.insert(reference(&root, &pin), Placement::IDENTITY).unwrap();
-    let b = doc.insert(reference(&root, &pin), Placement::translation(DVec3::new(10.0, 0.0, 0.0))).unwrap();
+    let at = Placement::translation(DVec3::new(10.0, 0.0, 0.0));
+    let b = doc.insert(reference(&root, &pin), at).unwrap();
+    let c = doc.insert(reference(&root, &pin), at).unwrap();
+    let g = doc.insert(reference(&root, &pin), Placement::IDENTITY).unwrap();
     doc.finish_loading();
     let top = |c| face(c, GeneratorChoice::EndCap, None);
+    doc.mate_origin("OG", g, true, false).unwrap();
+    doc.mate_lock("L", g, c, false).unwrap();
     doc.mate_origin("OA", a, false, false).unwrap();
     doc.mate_distance("D", &top(a), &top(b), "0 mm", Alignment::Aligned, false).unwrap();
-    let request = FormRequest { paths: vec![path(&[b.0])], path: pack.clone(), origin: path(&[b.0]) };
+    let request = FormRequest { paths: vec![path(&[b.0]), path(&[c.0])], path: pack.clone(), origin: path(&[b.0]) };
     let s = doc.form_subassembly(&request).unwrap().migration.component;
+    doc.set_flexible(&path(&[s.0]), true).unwrap();
     // With nothing holding B yet, the root lifts it 10 mm.
     doc.edit_mates(&[("D".into(), MateEdit::Distance("10 mm".into()))]).unwrap();
     doc.save(None).unwrap();
@@ -840,6 +859,7 @@ fn update_turns_parts_when_only_a_turn_lets_a_cross_assembly_distance_hold() {
     let mut child = AssemblyDocument::open(&pack, options()).unwrap();
     child.finish_loading();
     child.mate_origin("OB", b, false, false).unwrap();
+    child.mate_origin("OC", c, true, false).unwrap();
     child.save(None).unwrap();
 
     let pose = |doc: &AssemblyDocument, p: &OccurrencePath| {
@@ -869,13 +889,13 @@ fn update_turns_parts_when_only_a_turn_lets_a_cross_assembly_distance_hold() {
 
     let refused = reopened.edit_mates(&[("D".into(), MateEdit::Distance("11 mm".into()))]).unwrap_err();
     assert_eq!(refused.code, RefusalCode::OverConstrained, "{refused}");
-    assert_eq!(refused.mates.len(), 3, "{refused}");
-    assert!(refused.mates[..2] == ["D", "OA"] && refused.mates[2].starts_with("OB"), "{refused}");
+    let holds = [format!("OB ({s})"), format!("OC ({s})"), "OG".into()];
+    assert_eq!(refused.mates, [&["D".into(), "L".into(), "OA".into()][..], &holds].concat(), "{refused}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A lock from a root part to a part inside a sub-assembly whose frame is 10 mm along y,
-/// with each part on its own assembly's origin. The lock holds B 10 mm along A's x, so
+/// A lock from a root part to a part inside a flexible sub-assembly whose frame is held
+/// 10 mm along y, with each part on its own assembly's origin. The lock holds B 10 mm along A's x, so
 /// only a quarter turn of the pair, taking x to world y, lets all three hold; no mate
 /// relates their faces. Update finds that turn and it survives a reopen.
 #[test]
@@ -890,19 +910,24 @@ fn update_turns_a_locked_pair_when_only_a_turn_places_it() {
     let at = |x: f64, y: f64| Placement::translation(DVec3::new(x, y, 0.0));
     let a = doc.insert(reference(&root, &pin), Placement::IDENTITY).unwrap();
     let b = doc.insert(reference(&root, &pin), at(10.0, 0.0)).unwrap();
-    // C only gives the sub-assembly its frame.
+    // C gives the sub-assembly its frame, and holds it there.
     let c = doc.insert(reference(&root, &pin), at(0.0, 10.0)).unwrap();
+    let g = doc.insert(reference(&root, &pin), Placement::IDENTITY).unwrap();
     doc.finish_loading();
+    doc.mate_origin("OG", g, true, false).unwrap();
+    doc.mate_lock("LC", g, c, false).unwrap();
     doc.mate_origin("OA", a, false, false).unwrap();
     doc.mate_lock("L", a, b, false).unwrap();
     let request = FormRequest { paths: vec![path(&[b.0]), path(&[c.0])], path: pack.clone(), origin: path(&[c.0]) };
     let s = doc.form_subassembly(&request).unwrap().migration.component;
+    doc.set_flexible(&path(&[s.0]), true).unwrap();
     doc.save(None).unwrap();
     let nested = path(&[s.0, b.0]);
 
     let mut child = AssemblyDocument::open(&pack, options()).unwrap();
     child.finish_loading();
     child.mate_origin("OB", b, false, false).unwrap();
+    child.mate_origin("OC", c, true, false).unwrap();
     child.save(None).unwrap();
 
     let check = |doc: &AssemblyDocument| {
@@ -924,4 +949,277 @@ fn update_turns_a_locked_pair_when_only_a_turn_places_it() {
     assert_ne!(reopened.solver().state, SolverState::Error, "{:?}", reopened.solver());
     check(&reopened);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two instances of one sub-assembly in which a pin leans 30 degrees. A root mate on the
+/// leaning pin's top moves the whole rigid instance, tilting it, with nothing inside it
+/// moving. Flexible, the same mate turns the pin alone, in that instance only. Rigid again,
+/// the instance takes the pose its own file has, and a mate between two of its parts is
+/// refused.
+#[test]
+fn a_mate_on_a_leaning_part_moves_a_rigid_sub_assembly_whole_and_a_flexible_one_in_part() {
+    let dir = std::env::temp_dir().join(format!("soliddraft-subassembly-{}-lean", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (pin, root, pack) = (dir.join("pin.dwprt"), dir.join("root.dwasm"), dir.join("pack.dwasm"));
+    new_block(&pin, 20.0, 10.0, 6.0);
+    let mut child = AssemblyDocument::new_with("Pack", options());
+    child.save(Some(&pack)).unwrap();
+    let foot = child.insert(reference(&pack, &pin), Placement::IDENTITY).unwrap();
+    let lean = Placement::new(DQuat::from_rotation_x(30_f64.to_radians()), DVec3::new(0.0, 0.0, 40.0));
+    let leaning = child.insert(reference(&pack, &pin), lean).unwrap();
+    child.finish_loading();
+    child.mate_origin("Foot", foot, true, false).unwrap();
+    child.save(None).unwrap();
+
+    let mut doc = AssemblyDocument::new_with("Root", options());
+    doc.save(Some(&root)).unwrap();
+    let ground = doc.insert(reference(&root, &pin), Placement::IDENTITY).unwrap();
+    let at = |x: f64| Placement::translation(DVec3::new(x, 0.0, 0.0));
+    let one = doc.insert(reference(&root, &pack), at(50.0)).unwrap();
+    let two = doc.insert(reference(&root, &pack), at(100.0)).unwrap();
+    doc.finish_loading();
+    doc.mate_origin("Ground", ground, true, false).unwrap();
+    assert_eq!(doc.solver().remaining_dof, 12, "each rigid instance is one body");
+    let top = |p: OccurrencePath| EndpointSelector { path: p, ..face(ground, GeneratorChoice::EndCap, None) };
+    let world = |doc: &AssemblyDocument, p: &OccurrencePath| doc.table().world(doc.table().find(p).unwrap());
+    let (pin_one, foot_one) = (path(&[one.0, leaning.0]), path(&[one.0, foot.0]));
+    let ground_top = top(ground.into());
+    doc.mate_distance("Top", &ground_top, &top(pin_one.clone()), "50 mm", Alignment::Aligned, false).unwrap();
+    let level = |doc: &AssemblyDocument| {
+        let p = world(doc, &pin_one);
+        assert!((p.rotation * DVec3::Z).distance(DVec3::Z) < 1e-9 && (p.translation.z - 50.0).abs() < 1e-8, "{p:?}");
+    };
+    level(&doc);
+    let held = world(&doc, &foot_one).inverse().compose(&world(&doc, &pin_one));
+    assert!(held.translation.distance(lean.translation) < 1e-9 && held.rotation.dot(lean.rotation).abs() > 1.0 - 1e-12);
+    assert!(doc.assembly().overrides.is_empty(), "nothing inside moved");
+    let solver = doc.solver();
+    assert_eq!((solver.remaining_dof, solver.bounded.len()), (9, 2), "{solver:?}");
+    assert_eq!(doc.mate_participation()[&path(&[one.0])], ["Top"]);
+
+    let inside = doc.mate_lock("Inside", pin_one.clone(), foot_one.clone(), false).unwrap_err();
+    assert!(inside.message.contains("rigid") && inside.mates == ["Inside"], "{inside}");
+    doc.undo();
+
+    doc.set_flexible(&path(&[one.0]), true).unwrap();
+    assert_eq!(doc.solver().remaining_dof, 18, "a frame with its foot, two free pins, and the other instance");
+    doc.mate_distance("Top", &ground_top, &top(pin_one.clone()), "50 mm", Alignment::Aligned, false).unwrap();
+    level(&doc);
+    assert!(world(&doc, &foot_one).translation.distance(DVec3::new(50.0, 0.0, 0.0)) < 1e-9, "the foot stays");
+    let other = world(&doc, &path(&[two.0, leaning.0]));
+    assert!(other.translation.distance(DVec3::new(100.0, 0.0, 40.0)) < 1e-9, "the other instance has its own pose");
+    assert_eq!(doc.assembly().overrides.len(), 1);
+
+    doc.save(None).unwrap();
+    let mut back = AssemblyDocument::open(&root, options()).unwrap();
+    back.finish_loading();
+    assert!(back.is_flexible(&path(&[one.0])) && !back.is_flexible(&path(&[two.0])));
+    level(&back);
+    back.delete_mate("Top").unwrap();
+    back.set_flexible(&path(&[one.0]), false).unwrap();
+    let home = world(&back, &pin_one);
+    assert!(home.translation.distance(DVec3::new(50.0, 0.0, 40.0)) < 1e-9 && back.assembly().overrides.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pack of two pins, `foot` on the pack's origin and `arm` 40 mm above it, placed once in a
+/// root that holds a `ground` pin on its origin.
+struct Packed {
+    dir: PathBuf,
+    root: PathBuf,
+    doc: AssemblyDocument,
+    sub: ComponentId,
+    foot: ComponentId,
+    arm: ComponentId,
+    /// The pattern of two arms 30 mm apart, when the pack has one.
+    arms: Option<PatternId>,
+}
+
+impl Drop for Packed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn row_of(count: u32, spacing: f64) -> PatternRule {
+    PatternRule::Linear { direction: X, spacing, count, second: None }
+}
+
+fn packed(name: &str, at: Placement, patterned: bool) -> Packed {
+    let dir = std::env::temp_dir().join(format!("soliddraft-subassembly-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (pin, root, pack) = (dir.join("pin.dwprt"), dir.join("root.dwasm"), dir.join("pack.dwasm"));
+    new_block(&pin, 20.0, 10.0, 6.0);
+    let mut child = AssemblyDocument::new_with("Pack", options());
+    child.save(Some(&pack)).unwrap();
+    let foot = child.insert(reference(&pack, &pin), Placement::IDENTITY).unwrap();
+    let arm = child.insert(reference(&pack, &pin), Placement::translation(DVec3::Z * 40.0)).unwrap();
+    child.finish_loading();
+    child.mate_origin("Foot", foot, true, false).unwrap();
+    let arms = patterned.then(|| child.add_pattern(vec![arm], row_of(2, 30.0)).unwrap());
+    child.save(None).unwrap();
+
+    let mut doc = AssemblyDocument::new_with("Root", options());
+    doc.save(Some(&root)).unwrap();
+    let ground = doc.insert(reference(&root, &pin), Placement::IDENTITY).unwrap();
+    let sub = doc.insert(reference(&root, &pack), at).unwrap();
+    doc.finish_loading();
+    doc.mate_origin("Ground", ground, true, false).unwrap();
+    Packed { dir, root, doc, sub, foot, arm, arms }
+}
+
+fn world(doc: &AssemblyDocument, p: &OccurrencePath) -> Placement {
+    doc.table().world(doc.table().find(p).unwrap_or_else(|| panic!("no occurrence at {p}")))
+}
+
+/// Drag targets are in the frame the part's parent had when the drag began, however far the
+/// drag has moved that frame since: a part on its flexible sub-assembly's origin lands on
+/// every target in turn, with the sub-assembly's quarter turn. A guarded drag that has to
+/// split its path gets to its target too.
+#[test]
+fn dragging_a_held_part_of_a_flexible_sub_assembly_lands_on_every_target() {
+    let at = Placement::new(DQuat::from_rotation_z(std::f64::consts::FRAC_PI_2), DVec3::new(50.0, 0.0, 0.0));
+    let mut fx = packed("drag-frame", at, false);
+    fx.doc.set_flexible(&path(&[fx.sub.0]), true).unwrap();
+    let (foot, arm) = (path(&[fx.sub.0, fx.foot.0]), path(&[fx.sub.0, fx.arm.0]));
+    let depth = fx.doc.undo_depth();
+    fx.doc.begin_drag(foot.clone()).unwrap();
+    for x in [10.0, 20.0, 30.0, 40.0] {
+        fx.doc.preview_drag(Placement::translation(DVec3::X * x)).unwrap();
+        close(world(&fx.doc, &foot).translation, [50.0, x, 0.0]);
+    }
+    fx.doc.commit_drag().unwrap();
+    close(world(&fx.doc, &foot).translation, [50.0, 40.0, 0.0]);
+    assert_eq!(fx.doc.undo_depth(), depth + 1);
+    assert!(fx.doc.assembly().override_at(&foot).is_none(), "the sub-assembly moved, not the part in it");
+
+    fx.doc.begin_guarded_drag(foot.clone(), None).unwrap();
+    for x in [-30.0, -80.0] {
+        fx.doc.preview_drag(Placement::translation(DVec3::X * x)).unwrap();
+        while fx.doc.drag_pending() {
+            fx.doc.poll_drag();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let report = fx.doc.drag_report().unwrap();
+        assert!(!report.stopped && report.error.is_none(), "{report:?}");
+        close(world(&fx.doc, &foot).translation, [50.0, 40.0 + x, 0.0]);
+    }
+    fx.doc.cancel_drag();
+    assert!(world(&fx.doc, &arm).translation.is_finite());
+}
+
+/// A copy a pattern makes of a rigid sub-assembly moves whole, from where the pattern puts it,
+/// by Move and by drag. A copy inside a flexible sub-assembly goes back to its pattern's place
+/// when the sub-assembly is made rigid.
+#[test]
+fn a_pattern_copy_moves_from_where_its_pattern_puts_it() {
+    let mut fx = packed("pattern-copy", Placement::translation(DVec3::X * 50.0), true);
+    let copies = fx.doc.add_pattern(vec![fx.sub], row_of(2, 100.0)).unwrap();
+    let copy = OccurrencePath::root().child(Step::member(fx.sub, copies, 1));
+    let (foot, arm) = (copy.child(Step::component(fx.foot)), copy.child(Step::component(fx.arm)));
+    close(world(&fx.doc, &arm).translation, [150.0, 0.0, 40.0]);
+    fx.doc.move_to(&[(arm.clone(), Placement::translation(DVec3::Z * 90.0))]).unwrap();
+    close(world(&fx.doc, &arm).translation, [150.0, 0.0, 90.0]);
+    close(world(&fx.doc, &foot).translation, [150.0, 0.0, 50.0]);
+    assert!(fx.doc.undo());
+    close(world(&fx.doc, &foot).translation, [150.0, 0.0, 0.0]);
+
+    fx.doc.begin_drag(arm.clone()).unwrap();
+    for z in [60.0, 70.0] {
+        fx.doc.preview_drag(Placement::translation(DVec3::Z * z)).unwrap();
+        close(world(&fx.doc, &arm).translation, [150.0, 0.0, z]);
+        close(world(&fx.doc, &foot).translation, [150.0, 0.0, z - 40.0]);
+    }
+    fx.doc.commit_drag().unwrap();
+    close(world(&fx.doc, &foot).translation, [150.0, 0.0, 30.0]);
+    close(world(&fx.doc, &path(&[fx.sub.0, fx.foot.0])).translation, [50.0, 0.0, 0.0]);
+
+    let sub = path(&[fx.sub.0]);
+    let second = sub.child(Step::member(fx.arm, fx.arms.unwrap(), 1));
+    fx.doc.set_flexible(&sub, true).unwrap();
+    fx.doc.move_to(&[(second.clone(), Placement::translation(DVec3::new(5.0, 5.0, 90.0)))]).unwrap();
+    close(world(&fx.doc, &second).translation, [55.0, 5.0, 90.0]);
+    fx.doc.set_flexible(&sub, false).unwrap();
+    close(world(&fx.doc, &second).translation, [80.0, 0.0, 40.0]);
+}
+
+/// The file at `from` as a build without rigid sub-assemblies wrote it: no mode anywhere.
+fn without_modes(from: &Path) {
+    let package = AssemblyPackage::open(from).unwrap();
+    let mut truth = serde_json::to_value(&**package.assembly()).unwrap();
+    truth["format"] = "soliddraft-assembly/1".into();
+    for c in truth["components"].as_array_mut().unwrap() {
+        for key in ["rigid", "flexible"] {
+            c.as_object_mut().unwrap().remove(key);
+        }
+    }
+    let truth: soliddraft_assembly::Assembly = serde_json::from_value(truth).unwrap();
+    truth.save(from, package.id(), None, &[]).unwrap();
+}
+
+/// A file saved before sub-assemblies had modes opens as it was: F, which no mate holds, has
+/// its 6 freedoms and stays when the root's `gap` lifts B and C by the formed file's own
+/// mates. A sub-assembly placed in it afterwards is rigid, and both come back.
+#[test]
+fn a_file_saved_before_modes_keeps_its_sub_assemblies_flexible() {
+    let mut fx = flat("before-modes");
+    let s = fx.doc.form_subassembly(&fx.request()).unwrap().migration.component;
+    assert!(!fx.doc.is_flexible(&path(&[s.0])), "a new sub-assembly is rigid");
+    fx.doc.save(None).unwrap();
+    without_modes(&fx.root);
+
+    let mut doc = AssemblyDocument::open(&fx.root, options()).unwrap();
+    doc.finish_loading();
+    assert_eq!(doc.solver().remaining_dof, 6);
+    assert!(!doc.is_dirty());
+    doc.set_value("gap", "20 mm").unwrap();
+    let nested = |c: ComponentId| path(&[s.0, c.0]);
+    for (c, z) in [(fx.b, 30.0), (fx.c, 39.0), (fx.f, 7.0)] {
+        assert!((world(&doc, &nested(c)).translation.z - z).abs() < 1e-9, "{c}: {:?}", world(&doc, &nested(c)));
+    }
+    let second = doc.insert(reference(&fx.root, &fx.pack), Placement::translation(DVec3::X * 300.0)).unwrap();
+    for flexible in [false, true] {
+        doc.set_flexible(&path(&[second.0]), flexible).unwrap();
+        doc.save(None).unwrap();
+        let back = AssemblyDocument::open(&fx.root, options()).unwrap();
+        assert_eq!([s, second].map(|c| back.is_flexible(&path(&[c.0]))), [true, flexible]);
+        assert_eq!(back.assembly(), doc.assembly());
+    }
+}
+
+/// A coupler's reference may be a part inside a rigid sub-assembly: the slide is measured from
+/// that part's own origin, 50 mm along x, and C goes as far as B does from it.
+#[test]
+fn a_coupler_measures_from_a_part_inside_a_sub_assembly() {
+    let mut fx = packed("coupler-reference", Placement::translation(DVec3::X * 50.0), false);
+    let pin = reference(&fx.root, &fx.dir.join("pin.dwprt"));
+    let at = |x: f64| Placement::translation(DVec3::new(x, 60.0, 0.0));
+    let [b, c] = [10.0, 100.0].map(|x| fx.doc.insert(pin.clone(), at(x)).unwrap());
+    fx.doc.finish_loading();
+    let arm = path(&[fx.sub.0, fx.arm.0]);
+    let ground = fx.doc.assembly().components[0].id;
+    fx.doc.mate_lock("Hold", ground, arm.clone(), false).unwrap();
+    let datum =
+        |c: ComponentId, plane: &str| EndpointSelector { path: c.into(), face: FaceSelector::Plane(plane.into()) };
+    for (c, plane) in [(b, "Right plane"), (b, "Top plane"), (c, "Right plane"), (c, "Top plane")] {
+        let (name, held) = (format!("{c} {plane}"), datum(ground, plane));
+        fx.doc.mate_parallel(&name, &held, &datum(c, plane), Alignment::Aligned, false).unwrap();
+    }
+    fx.doc.mate_linear_coupler("K", &side(b, X), &side(c, X), [Some(arm), None], [1.0, 1.0], false, false).unwrap();
+    let offset = fx.doc.assembly().known_mates().find_map(|m| match m {
+        Mate::LinearCoupler { offset, .. } => Some(offset.clone()),
+        _ => None,
+    });
+    assert_eq!(offset.as_deref(), Some("140"), "110 for C from the origin, -30 for B from the arm");
+    fx.doc.begin_drag(path(&[b.0])).unwrap();
+    fx.doc.preview_drag(at(17.0)).unwrap();
+    fx.doc.commit_drag().unwrap();
+    let near = |doc: &AssemblyDocument, c: ComponentId, x: f64| {
+        let at = world(doc, &path(&[c.0])).translation;
+        assert!(at.distance(DVec3::new(x, 60.0, 0.0)) < 1e-5, "{c}: {at}");
+    };
+    near(&fx.doc, b, 17.0);
+    near(&fx.doc, c, 107.0);
+    fx.doc.edit_mates(&[("K".into(), MateEdit::Reverse(true))]).unwrap();
+    near(&fx.doc, c, 107.0);
 }

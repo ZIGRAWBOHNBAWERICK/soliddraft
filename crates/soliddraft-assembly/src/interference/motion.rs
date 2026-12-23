@@ -195,6 +195,8 @@ impl AssemblyDocument {
 struct Part {
     row: OccurrenceIndex,
     path: OccurrencePath,
+    /// The rigid sub-assembly it is in, or itself: parts with one mover never meet.
+    mover: OccurrencePath,
     mesh: Arc<LocalMesh>,
     radius: f64,
 }
@@ -212,9 +214,6 @@ fn parts(doc: &mut AssemblyDocument, cancelled: &AtomicBool) -> Result<Vec<Part>
     if !unread.is_empty() {
         return Err(unread.iter().map(|p| p.message.as_str()).collect::<Vec<_>>().join("; "));
     }
-    if entries.len() > MAX_PARTS {
-        return Err(format!("a guarded drag checks at most {MAX_PARTS} parts"));
-    }
     entries
         .into_iter()
         .map(|entry| {
@@ -226,7 +225,7 @@ fn parts(doc: &mut AssemblyDocument, cancelled: &AtomicBool) -> Result<Vec<Part>
                 placed.mesh.ok_or_else(|| format!("{} has no shape suitable for guarded drag", entry.label))?;
             let radius =
                 mesh.positions.iter().map(|p| DVec3::from_array(p.map(f64::from)).length()).fold(0.0, f64::max);
-            Ok(Part { row: entry.row, path: entry.path, mesh, radius })
+            Ok(Part { row: entry.row, mover: doc.mover(&entry.path), path: entry.path, mesh, radius })
         })
         .collect()
 }
@@ -292,7 +291,10 @@ fn measure(
     let mut faces = Vec::new();
     for i in 0..parts.len() {
         for j in i + 1..parts.len() {
-            if !changing(at, end, i, j) || (group[i] && group[j] && together(at, end, i, j)) {
+            if parts[i].mover == parts[j].mover
+                || !changing(at, end, i, j)
+                || (group[i] && group[j] && together(at, end, i, j))
+            {
                 continue;
             }
             let movement = if swept {
@@ -392,7 +394,8 @@ fn advance(
         let phases = joint_phases(doc)?;
         let old_table = doc.table.clone();
         let old_drag = doc.drag.clone();
-        let start = doc.table.local(doc.table.find(&path).ok_or("the dragged occurrence disappeared")?);
+        // Where it is now, in the frame the wishes are in: the drag may have moved its parent's.
+        let start = doc.drag_position().map_err(|e| e.to_string())?;
         if let Err(e) = doc.preview_carrying(wish, &carried) {
             doc.table = old_table;
             doc.drag = old_drag;

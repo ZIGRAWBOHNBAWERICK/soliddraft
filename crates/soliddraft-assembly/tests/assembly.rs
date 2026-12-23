@@ -735,6 +735,10 @@ fn moving_a_sub_assembly_and_its_parts_together_moves_each_once() {
                     .iter()
                     .map(|p| p.parse().unwrap())
                     .collect();
+            // Flexible, so each part can move on its own.
+            for sub in &paths[..2] {
+                doc.set_flexible(sub, true).unwrap();
+            }
             let chosen: Vec<OccurrencePath> = picked.iter().map(|i| paths[*i].clone()).collect();
             let top = chosen.iter().min_by_key(|p| p.steps().len()).unwrap().clone();
             let before = world_layout(&doc);

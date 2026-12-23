@@ -53,6 +53,7 @@ mod loft_panel;
 pub(crate) mod material_dialog;
 pub mod mates;
 pub mod measure;
+mod menu;
 mod multibody;
 pub mod navigation;
 pub mod opened_files;

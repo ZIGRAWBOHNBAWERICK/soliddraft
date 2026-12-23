@@ -6,6 +6,7 @@ use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Color32, CornerRadius, Id, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 
 use crate::icons::{self, Icon};
+use crate::menu::{self, Row};
 use crate::theme;
 
 /// The strip's height.
@@ -237,19 +238,27 @@ fn tab(
     } else if named && response.middle_clicked() {
         events.push(TabEvent::Close(i));
     }
-    response.context_menu(|ui| {
+    menu::context(&response, name, |ui| {
         let last = rects.len() - 1;
-        for (label, event, enabled) in [
-            ("Rename", TabEvent::Rename(i), named),
-            ("Duplicate", TabEvent::Duplicate(i), true),
-            ("Move left", TabEvent::Move { from: i, to: i.saturating_sub(1) }, i > 1),
-            ("Move right", TabEvent::Move { from: i, to: i + 1 }, named && i < last),
-            ("Delete", TabEvent::Close(i), named),
-        ] {
-            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                events.push(event);
-                ui.close();
-            }
+        if named && Row::new(Icon::Text, "Rename").show(ui) {
+            events.push(TabEvent::Rename(i));
+        }
+        if Row::new(Icon::Copy, "Duplicate").show(ui) {
+            events.push(TabEvent::Duplicate(i));
+        }
+        if !named {
+            return;
+        }
+        menu::line(ui);
+        if Row::new(Icon::ChevronLeft, "Move left").enabled(i > 1, "").show(ui) {
+            events.push(TabEvent::Move { from: i, to: i - 1 });
+        }
+        if Row::new(Icon::ChevronRight, "Move right").enabled(i < last, "").show(ui) {
+            events.push(TabEvent::Move { from: i, to: i + 1 });
+        }
+        menu::line(ui);
+        if Row::new(Icon::Trash, "Delete").danger(true).show(ui) {
+            events.push(TabEvent::Close(i));
         }
     });
 }

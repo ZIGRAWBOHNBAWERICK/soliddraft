@@ -4,16 +4,24 @@ use crate::assembly::AssemblyAction;
 use crate::commands::{Agents, CommandSpec, Size, Tab, Undo};
 use crate::icons::Icon;
 use crate::state::AppAction;
-use serde_json::Value;
+use serde_json::{Value, json};
 use soliddraft_assistant::tools::schema::{
     array, boolean, described, integer, number, object, one_of, optional, string,
 };
 
-/// A face, plane, edge or vertex of a root component, as a tool takes it.
+/// A part: a root component by its id, or a part inside a subassembly by its path.
+pub(crate) fn part(what: &str) -> Value {
+    json!({
+        "type": ["integer", "string"],
+        "description": format!("{what}: a component's id, or the path of a part inside a subassembly, such as 5/3"),
+    })
+}
+
+/// A face, plane, edge or vertex of a part, as a tool takes it.
 fn face(what: &str) -> Value {
     described(
         object(&[
-            ("component", integer("The component's id: the last number of its path in model_summary")),
+            ("component", part("The part it is on, by its path in model_summary")),
             ("face", optional(string("The face's label, such as Boss-Extrude1 · End cap"))),
             (
                 "plane",
@@ -255,8 +263,8 @@ fn linear_coupler_params() -> Vec<(&'static str, Value)> {
         ("name", string("A name for the mate")),
         ("a", face("The first part's planar face or axis: its normal or direction is the way it slides")),
         ("b", face("The second part's, on another component")),
-        ("reference_a", optional(integer("The component a slides relative to; the assembly by default"))),
-        ("reference_b", optional(integer("The component b slides relative to; the assembly by default"))),
+        ("reference_a", optional(part("The part a slides relative to, by its path; the assembly by default"))),
+        ("reference_b", optional(part("The part b slides relative to, by its path; the assembly by default"))),
         (
             "ratio",
             optional(array(
@@ -323,8 +331,8 @@ fn slot_params() -> Vec<(&'static str, Value)> {
 fn lock_params() -> Vec<(&'static str, Value)> {
     vec![
         ("name", string("A name for the mate")),
-        ("a", integer("The first component's id")),
-        ("b", integer("The component locked where it is relative to the first")),
+        ("a", part("The first part")),
+        ("b", part("The part locked where it is relative to the first")),
         ("require_fully_constrained", optional(boolean("true refuses a result with any freedom left"))),
     ]
 }
@@ -595,7 +603,7 @@ fn rack_params() -> Vec<(&'static str, Value)> {
         ("name", string("Mate name")),
         ("joint", string("Pinion Hinge or unlocked Concentric mate name")),
         ("rack", face("Rack plane normal or axis giving its translation direction")),
-        ("reference", optional(integer("Reference component id; otherwise the assembly origin"))),
+        ("reference", optional(part("The part the rack slides relative to, by its path; the assembly by default"))),
         ("travel_per_turn", number("Positive rack travel in millimetres per revolution")),
         ("reverse", optional(boolean("Reverse travel direction"))),
         ("require_fully_constrained", optional(boolean("Refuse remaining freedom"))),

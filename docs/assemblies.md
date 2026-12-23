@@ -87,7 +87,9 @@ level of detail.
   There is no scale and no mirror: scale would change dimensions and mass, and a mirrored
   part is an opposite-hand part of its own. `hidden` components are not drawn but still
   count for mass and bills of materials. `suppressed` components are left out entirely.
-  Components are kept in id order, which is the tree's order.
+  A sub-assembly's component is `rigid` when it is placed; without it the sub-assembly is
+  flexible ([subassemblies.md](subassemblies.md#rigid-or-flexible)). Components are kept in id order,
+  which is the tree's order.
 - **Patterns** store the rule, never the copies. A linear pattern has a `direction`,
   `spacing` and `count`, and optionally a `second` direction with its own; a circular
   pattern has an axis `origin` and `axis`, an `angle` between neighbours in degrees and a
@@ -95,7 +97,8 @@ level of detail.
   members 1 and up, numbered row by row for two directions. Each member repeats every
   seed, sub-assemblies included.
 - **Overrides** change one occurrence below the assembly's own components: hide a part
-  inside a sub-assembly, suppress one bolt of a pattern, move one member. Unset fields
+  inside a sub-assembly, suppress one bolt of a pattern, move one member, make a sub-assembly
+  inside another `flexible` or not. Unset fields
   leave the occurrence as its own assembly has it. A placement override is relative to
   the assembly that contains the occurrence. The assembly's own components are changed
   on the component, never by an override.
@@ -277,7 +280,8 @@ excludes `spherical`.
 
 A Gear between two of those joints makes the second follow the first (URDF `mimic`,
 `newton:mimicJoint` in OpenUSD). Each connected group of parts attaches to `base_link` by
-a fixed joint. It keeps its internal joints, including mates authored in sub-assemblies.
+a fixed joint. It keeps its internal joints, including the mates of flexible sub-assemblies.
+The parts of a rigid sub-assembly are one body, each fixed to the first of them.
 An Origin mate picks the attachment part when the group has one. A mate that would close
 a loop is left out and named in the export report. Each joint frame
 puts the joint's axis along its X. URDF lengths are metres; the OpenUSD layer is in
@@ -306,7 +310,7 @@ list in id order. Little-endian:
 | 4 | version, `u32` 1 |
 | 4 | record count, `u32` |
 | 4 | record size, `u32` 72 |
-| 72 each | component id `u32`, source id `u32`, flags `u32` (bit 0 hidden, bit 1 suppressed), zero `u32`, translation `3 x f64`, rotation `4 x f64` |
+| 72 each | component id `u32`, source id `u32`, flags `u32` (bit 0 hidden, bit 1 suppressed, bit 2 a rigid sub-assembly), zero `u32`, translation `3 x f64`, rotation `4 x f64` |
 
 ## Hashes
 
@@ -523,7 +527,8 @@ current version" rather than measuring the wrong revision.
 Every edit is one undo step. An occurrence that is one of the root's own components is
 changed on the component. Anything deeper, or a pattern member, is changed by an
 override in the root; the sub-assembly's own file is not touched. This is how a
-SolidWorks top-level assembly hides or moves a part of a sub-assembly.
+SolidWorks top-level assembly hides a part of a sub-assembly, or moves a part of a flexible
+one. Moving a part of a rigid sub-assembly moves the sub-assembly.
 
 | Edit | Call |
 |---|---|
@@ -536,6 +541,7 @@ SolidWorks top-level assembly hides or moves a part of a sub-assembly.
 | pattern components | `add_pattern(seeds, rule)` |
 | rename a component | `rename(id, name)` |
 | delete components | `delete(&ids)` |
+| make a sub-assembly flexible or rigid | `set_flexible(&path, bool)` |
 | form parts into a sub-assembly file | `form_subassembly(&request)`, see [subassemblies.md](subassemblies.md) |
 | undo, redo | `undo()`, `redo()`, `undo_label()`, `redo_label()` |
 

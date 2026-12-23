@@ -36,8 +36,8 @@ fn cuboid<'k>(k: &'k BoxKernel, path: &str, at: Vec3, size: Vec3) -> PlacedPart<
 fn model<'k>(revision: &[u8], parts: Vec<(PlacedPart<'k>, u32)>) -> AssemblyModel<'k> {
     let reference = DocRef::new(DocumentId::new(), DocKind::Assembly, "rig.dwasm", ContentHash::of_bytes(revision));
     let mut bom = vec![
-        BomRow { item: 1, name: "Base".into(), file: "parts/base.dwprt".into(), quantity: 1 },
-        BomRow { item: 2, name: "Post".into(), file: "parts/post.dwprt".into(), quantity: 0 },
+        BomRow { item: 1, name: "Base".into(), file: "parts/base.dwprt".into(), quantity: 1, ..Default::default() },
+        BomRow { item: 2, name: "Post".into(), file: "parts/post.dwprt".into(), quantity: 0, ..Default::default() },
     ];
     bom[1].quantity = parts.iter().filter(|(_, i)| *i == 2).count() as u32;
     let items = parts.iter().map(|(_, i)| *i).collect();
@@ -48,6 +48,7 @@ fn model<'k>(revision: &[u8], parts: Vec<(PlacedPart<'k>, u32)>) -> AssemblyMode
         exploded: Vec::new(),
         bom,
         views: Default::default(),
+        bom_view: String::new(),
     }
 }
 
@@ -112,7 +113,7 @@ fn an_assembly_drawing_has_views_a_bom_and_balloons_that_follow_the_assembly() {
         .annotations
         .iter()
         .filter_map(|a| match &a.body {
-            AnnotationKind::Balloon { item, occurrence } => Some((*item, occurrence.clone())),
+            AnnotationKind::Balloon { item, occurrence, .. } => Some((*item, occurrence.clone())),
             _ => None,
         })
         .collect();
@@ -150,7 +151,13 @@ fn an_assembly_drawing_has_views_a_bom_and_balloons_that_follow_the_assembly() {
     parts.push((cuboid(&k, "5", Vec3::new(0.0, 0.0, 70.0), Vec3::new(100.0, 60.0, 5.0)), 3));
     let mut second = model(b"r2", parts);
     second.reference.as_mut().unwrap().id = first.reference.as_ref().unwrap().id;
-    second.bom.push(BomRow { item: 3, name: "Lid".into(), file: "parts/lid.dwprt".into(), quantity: 1 });
+    second.bom.push(BomRow {
+        item: 3,
+        name: "Lid".into(),
+        file: "parts/lid.dwprt".into(),
+        quantity: 1,
+        ..Default::default()
+    });
     let updated = update_assembly_drawing(&drawing, &second).unwrap();
     apply(&mut drawing, &Command::UpdateFromAssembly { drawing: Box::new(updated) }).unwrap();
     assert!(drawing.views_match_pin());
@@ -381,7 +388,8 @@ fn a_balloon_whose_part_went_claims_no_item_and_the_new_row_gets_its_own() {
     // The base goes and a lid takes its place as item 1; the post stays item 2.
     let lid = (cuboid(&k, "5", Vec3::new(0.0, 0.0, 70.0), Vec3::new(100.0, 60.0, 5.0)), 1);
     let mut second = later(&first, b"r2", vec![lid, post(&k, "3", 10.0)]);
-    second.bom[0] = BomRow { item: 1, name: "Lid".into(), file: "parts/lid.dwprt".into(), quantity: 1 };
+    second.bom[0] =
+        BomRow { item: 1, name: "Lid".into(), file: "parts/lid.dwprt".into(), quantity: 1, ..Default::default() };
     let updated = update_assembly_drawing(&drawing, &second).unwrap();
     apply(&mut drawing, &Command::UpdateFromAssembly { drawing: Box::new(updated) }).unwrap();
     let sheet = &drawing.sheets[0];
@@ -447,9 +455,43 @@ fn a_balloon_leader_lands_on_a_visible_stretch_of_its_edge() {
 fn with_rows<'k>(k: &'k BoxKernel, revision: &[u8], extra: u32) -> AssemblyModel<'k> {
     let mut m = model(revision, vec![base(k), post(k, "3", 10.0)]);
     for item in 3..3 + extra {
-        m.bom.push(BomRow { item, name: format!("Spare {item}"), file: format!("parts/s{item}.dwprt"), quantity: 1 });
+        m.bom.push(BomRow {
+            item,
+            name: format!("Spare {item}"),
+            file: format!("parts/s{item}.dwprt"),
+            quantity: 1,
+            ..Default::default()
+        });
     }
     m
+}
+
+#[test]
+fn a_table_from_before_part_numbers_opens_as_saved_and_widens_to_the_left() {
+    let k = BoxKernel::new();
+    // Rows with no part number, as they were saved then: four columns, 138 mm.
+    let first = model(b"r1", vec![base(&k), post(&k, "3", 10.0)]);
+    let saved = drawing_of(&first, "iso-a3", vec![StandardView::Isometric], None);
+    let (mut old, _) = from_bytes(&to_bytes(&saved, &FileMeta::new("boxes", Units::Millimetre)).unwrap()).unwrap();
+    let table = old.sheets[0].tables[0].clone();
+    assert_eq!(table.size().0, 138.0);
+    assert!(!texts(&old).iter().any(|t| t == "PART NUMBER"));
+
+    let mut now = model(b"r2", vec![base(&k), post(&k, "3", 10.0)]);
+    now.reference.as_mut().unwrap().id = first.reference.as_ref().unwrap().id;
+    now.bom[0].part_number = "BA-100".into();
+    now.bom[1].part_number = "post".into();
+    let updated = update_assembly_drawing(&old, &now).unwrap();
+    let wider = &updated.sheets[0].tables[0];
+    assert_eq!(wider.size().0, 164.0);
+    assert_eq!(wider.position.u + 164.0, table.position.u + 138.0, "the right edge stays");
+    apply(&mut old, &Command::UpdateFromAssembly { drawing: Box::new(updated) }).unwrap();
+    assert!(texts(&old).iter().any(|t| t == "BA-100"));
+
+    // A table dragged past the right of the frame is refused for its width, not its height.
+    old.sheets[0].tables[0].position.u += 50.0;
+    let err = update_assembly_drawing(&old, &now).expect_err("the table leaves the frame").to_string();
+    assert!(err.contains("164 mm wide"), "{err}");
 }
 
 #[test]

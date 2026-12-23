@@ -78,10 +78,12 @@ pub(crate) fn drawing(
     use soliddraft_kernel_api::drawing::StandardView;
     let [out] = rest else { return Err("drawing takes the assembly and a .dwdrw file".into()) };
     let out = Path::new(out);
-    let exact = soliddraft_app::assembly_files::drawing::exact_parts(doc)?;
+    let old = out.exists().then(|| file::read(out).map_err(|e| e.to_string())).transpose()?;
+    // An update keeps the bill the drawing was made with.
+    let bom = old.as_ref().map(|(old, _)| soliddraft_app::assembly_files::drawing::drawn_view(old)).unwrap_or_default();
+    let exact = soliddraft_app::assembly_files::drawing::exact_parts(doc, bom)?;
     let model = exact.model();
-    let (drawing, meta, verb) = if out.exists() {
-        let (old, meta) = file::read(out).map_err(|e| e.to_string())?;
+    let (drawing, meta, verb) = if let Some((old, meta)) = old {
         if old.model.id != Some(doc.id()) {
             return Err(format!("{} is a drawing of another document", out.display()));
         }

@@ -47,7 +47,8 @@ use crate::mates::MateEntry;
 use crate::mesh::{DISPLAY_MESH, DisplayMesh};
 use crate::path::ComponentId;
 use crate::schema::{
-    Assembly, AssemblyDisplay, Component, Invalid, MODES_FORMAT, OccurrenceAppearance, Override, Pattern, Source, Units,
+    Assembly, AssemblyDisplay, Component, ITEM_NUMBERS_FORMAT, Invalid, MODES_FORMAT, OccurrenceAppearance, Override,
+    Pattern, Source, Units,
 };
 
 /// The truth entry.
@@ -78,7 +79,7 @@ pub enum FileError {
     #[error("{0}")]
     Invalid(#[from] Invalid),
     /// The format tag is not one this version reads.
-    #[error("the file {}, this version reads through {MODES_FORMAT}", found_tag(.found))]
+    #[error("the file {}, this version reads through {ITEM_NUMBERS_FORMAT}", found_tag(.found))]
     Format {
         /// The tag in the file.
         found: String,
@@ -193,6 +194,7 @@ impl Assembly {
             mates: &self.mates,
             values: &self.values,
             mate_controller: self.mate_controller.as_ref(),
+            item_numbers: &self.item_numbers,
             next_id: self.next_id,
             next_configured_id: self.next_configured_id,
         };
@@ -232,6 +234,7 @@ impl Assembly {
             // nothing. The revision keeps it.
             map.remove("next_configured_id");
             map.remove("mate_controller");
+            map.remove("item_numbers");
             for list in ["components", "patterns"] {
                 if let Some(Value::Array(items)) = map.get_mut(list) {
                     for item in items.iter_mut().filter_map(Value::as_object_mut) {
@@ -427,6 +430,8 @@ struct TruthOut<'a> {
     values: &'a ValueTable,
     #[serde(skip_serializing_if = "Option::is_none")]
     mate_controller: Option<&'a crate::mates::MateController>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    item_numbers: &'a [crate::bom::ItemNumber],
     next_id: u32,
     #[serde(skip_serializing_if = "is_first_id")]
     next_configured_id: u32,

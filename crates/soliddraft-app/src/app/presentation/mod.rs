@@ -22,8 +22,10 @@ impl SolidDraftApp {
         }
         // The open palette takes the plain keys, as a focused text field does.
         // A Parameters cell that had the keyboard keeps the Escape that ended its edit.
-        let typing =
-            ctx.egui_wants_keyboard_input() || self.state.palette.is_some() || self.state.values.has_keyboard();
+        let typing = ctx.egui_wants_keyboard_input()
+            || self.state.palette.is_some()
+            || self.state.values.has_keyboard()
+            || self.state.part_number.as_ref().is_some_and(|draft| draft.has_keyboard(ctx));
         let state = &self.state;
         let context = commands::Context::of(state);
         // The view-key profile's rows run first. A row that took over a command's key

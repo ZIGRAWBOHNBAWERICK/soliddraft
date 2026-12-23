@@ -32,7 +32,8 @@ assembly sets another. Everything inside a rigid one moves with it, whatever its
 pattern's copies are rigid.
 
 The mode is saved as `"rigid": true` on the component, or as `flexible` on the override of a
-sub-assembly deeper down. A file that uses either has the format `soliddraft-assembly/3`. A
+sub-assembly deeper down. A file that uses either has the format `soliddraft-assembly/3`, or
+`/4` once it also holds [item numbers](assemblies.md#bill-of-materials). A
 file saved before modes existed has neither, and its sub-assemblies open flexible, which is
 how they always behaved: their mates still hold here and their free parts stay free. One
 placed in such a file afterwards is rigid like any new one. The first files with modes marked

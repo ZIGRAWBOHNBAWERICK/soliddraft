@@ -4,16 +4,15 @@
 
 use crate::drawing::{DrawingDoc, DrawingSession};
 use crate::state::AppState;
-use soliddraft_assembly::{AssemblyDocument, KernelSource, OccurrencePath, PlacedOccurrence, Placement};
-use soliddraft_document::{ConfigurationId, DocKind, DocRef, DocumentId};
+use soliddraft_assembly::{AssemblyDocument, BomView, KernelSource, OccurrencePath, Placement};
+use soliddraft_document::{DocKind, DocRef};
 use soliddraft_drawing::assembly::{self, AssemblyModel, BomRow, NewAssemblyDrawing};
 use soliddraft_drawing::placed::{PlacedPart, Rigid};
 use soliddraft_drawing::{Command, Drawing, DrawingError, DrawingMeta, FoldDirection, View, ViewId, library, project};
 use soliddraft_kernel_api::drawing::StandardView;
 use soliddraft_kernel_api::{BodyId, Kernel, Vec3};
 use soliddraft_model::Document as PartDocument;
-use soliddraft_model::configs::DEFAULT_ROW;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 /// One shown part occurrence with its exact body.
@@ -34,6 +33,7 @@ pub struct ExactParts {
     parts: Vec<ExactPart>,
     exploded: bool,
     bom: Vec<BomRow>,
+    view: BomView,
     /// The part documents that own the bodies.
     _documents: Vec<Arc<Mutex<PartDocument>>>,
 }
@@ -54,17 +54,20 @@ impl ExactParts {
             exploded: if self.exploded { self.parts.iter().map(|p| p.exploded).collect() } else { Vec::new() },
             bom: self.bom.clone(),
             views: Default::default(),
+            bom_view: recorded(self.view).to_owned(),
         }
     }
 }
 
-/// The placements counted on one BOM row: a part document in the configuration it shows,
-/// `None` for the one its file was saved in when no placement of it names one.
-struct BomGroup {
-    key: (DocumentId, Option<ConfigurationId>),
-    row: BomRow,
-    /// The configuration's name, when a placement in the row names it.
-    named: Option<String>,
+/// How a drawing records its bill's view: nothing for parts only.
+fn recorded(view: BomView) -> &'static str {
+    if view == BomView::Parts { "" } else { view.name() }
+}
+
+/// The view of a drawing's bill of materials; parts only when it has none.
+pub fn drawn_view(drawing: &Drawing) -> BomView {
+    let mut tables = drawing.sheets.iter().flat_map(|s| &s.tables);
+    tables.find_map(|t| BomView::from_name(&t.bom_view)).unwrap_or_default()
 }
 
 fn rigid(p: Placement) -> Rigid {
@@ -73,9 +76,9 @@ fn rigid(p: Placement) -> Rigid {
 
 /// The open assembly's shown parts with their exact bodies, each rebuilt on the kernel at
 /// the revision the assembly pins, placed where the assembly puts it and where its
-/// exploded view does, and the parts-only bill of materials. A part with no exact body,
+/// exploded view does, and the bill of materials in `view`. A part with no exact body,
 /// such as a mesh reference, refuses the drawing by name.
-pub fn exact_parts(doc: &mut AssemblyDocument) -> Result<ExactParts, String> {
+pub fn exact_parts(doc: &mut AssemblyDocument, view: BomView) -> Result<ExactParts, String> {
     doc.finish_loading();
     let exploded: HashMap<OccurrencePath, Placement> =
         if doc.assembly().explode.is_empty() { HashMap::new() } else { doc.exploded_worlds().into_iter().collect() };
@@ -84,71 +87,37 @@ pub fn exact_parts(doc: &mut AssemblyDocument) -> Result<ExactParts, String> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let reference = DocRef::new(doc.id(), DocKind::Assembly, name, doc.revision());
     let source = KernelSource::new(crate::startup::kernel());
-    // One BOM row per part document in the configuration it shows, by the order the tree
-    // first places it. A placement that names no configuration shows the one its file was
-    // saved in, so it shares a row with a placement that names that one. The row is named
-    // for its configuration when a placement in it names one.
-    let mut items: Vec<BomGroup> = Vec::new();
+    let bill = doc.bom(view);
+    // Which row each part occurrence is counted in: its own, or its sub-assembly's.
+    let mut row_of: HashMap<OccurrencePath, u32> = HashMap::new();
+    for line in &bill.lines {
+        row_of.extend(line.occurrences.iter().map(|p| (p.clone(), line.row)));
+    }
+    let item = |path: &OccurrencePath| {
+        let steps = path.steps();
+        (1..=steps.len()).rev().find_map(|n| {
+            let mut prefix = OccurrencePath::root();
+            for step in &steps[..n] {
+                prefix = prefix.child(*step);
+            }
+            row_of.get(&prefix).copied()
+        })
+    };
     let mut parts = Vec::new();
     let mut documents = Vec::new();
-    let named_documents: HashSet<DocumentId> = occurrences
-        .iter()
-        .filter(|occ| occ.is_active_leaf() && occ.kind == DocKind::Part && occ.configuration().is_some())
-        .map(PlacedOccurrence::document)
-        .collect();
     for occ in occurrences {
-        if !occ.is_active_leaf() {
+        // Hidden parts count in the BOM; only shown ones are drawn.
+        if !occ.is_active_leaf() || occ.is_hidden() {
             continue;
         }
         if occ.kind != DocKind::Part {
             // Only a part has an exact body. A shown mesh reference refuses the drawing by
-            // name rather than leaving a hole where it stands; a hidden one is not drawn.
-            if occ.is_hidden() {
-                continue;
-            }
+            // name rather than leaving a hole where it stands.
             let what = if occ.kind == DocKind::Mesh { "a mesh reference" } else { "not a part" };
             return Err(format!(
                 "{} is {what} with no exact body to draw; hide it or take it out of the assembly to draw the rest",
                 occ.label
             ));
-        }
-        let name = occ.definition_label.trim_end_matches(".dwprt").to_owned();
-        // A placement that names a configuration, or that may share a row with one, reads
-        // its part for which configuration it shows; the others of a document share a row.
-        let (shows, named) = if occ.configuration().is_some() || named_documents.contains(&occ.document()) {
-            let part = doc.exact(occ.definition, &source).map_err(|e| format!("{name}: {e}"))?;
-            let part = part.lock().map_err(|_| format!("{name}: the part is unavailable"))?;
-            let shows = match occ.configuration() {
-                Some(c) => c.clone(),
-                None => part.active_configuration().cloned().unwrap_or_else(|| ConfigurationId(DEFAULT_ROW.into())),
-            };
-            let named = occ.configuration().map(|c| {
-                let names = part.configuration_names();
-                names.iter().find(|(id, _)| id == c).map_or_else(|| c.0.clone(), |(_, n)| n.clone())
-            });
-            (Some(shows), named)
-        } else {
-            (None, None)
-        };
-        let key = (occ.document(), shows);
-        let item = match items.iter_mut().find(|g| g.key == key) {
-            Some(g) => {
-                g.row.quantity += 1;
-                if g.named.is_none() {
-                    g.named = named;
-                }
-                g.row.item
-            }
-            None => {
-                let item = items.len() as u32 + 1;
-                let file = occ.reference.as_ref().map(|r| r.path.clone()).unwrap_or_default();
-                items.push(BomGroup { key, row: BomRow { item, name, file, quantity: 1 }, named });
-                item
-            }
-        };
-        // Hidden parts count in the BOM; only shown ones are drawn.
-        if occ.is_hidden() {
-            continue;
         }
         let exact = doc.exact(occ.definition, &source).map_err(|e| format!("{}: {e}", occ.label))?;
         let (kernel, body) = {
@@ -161,23 +130,27 @@ pub fn exact_parts(doc: &mut AssemblyDocument) -> Result<ExactParts, String> {
             body,
             placement: rigid(occ.placement),
             exploded: rigid(exploded.get(&occ.path).copied().unwrap_or(occ.placement)),
+            item: item(&occ.path).ok_or_else(|| format!("{}: the bill of materials does not list it", occ.label))?,
             path: occ.path.to_string(),
             label: occ.label,
-            item,
         });
         documents.push(exact);
     }
+    let rows = bill.lines.into_iter().map(|line| BomRow {
+        item: line.row,
+        // Parts only and top level number their rows 1, 2, 3, with gaps after a delete.
+        number: if line.item == line.row.to_string() { String::new() } else { line.item },
+        part_number: line.part_number,
+        name: line.name,
+        file: line.file,
+        quantity: line.quantity,
+    });
     Ok(ExactParts {
         reference,
         parts,
         exploded: !exploded.is_empty(),
-        bom: items
-            .into_iter()
-            .map(|g| match g.named {
-                Some(shown) => BomRow { name: format!("{} ({shown})", g.row.name), ..g.row },
-                None => g.row,
-            })
-            .collect(),
+        bom: rows.collect(),
+        view,
         _documents: documents,
     })
 }
@@ -192,11 +165,13 @@ pub struct AssemblyDrawingRequest {
     pub views: Option<Vec<StandardView>>,
     /// Show the exploded view; `None` for whenever the assembly has one.
     pub exploded: Option<bool>,
+    /// Which bill of materials it lists.
+    pub bom: BomView,
 }
 
 impl Default for AssemblyDrawingRequest {
     fn default() -> AssemblyDrawingRequest {
-        AssemblyDrawingRequest { template: "iso-a3".into(), views: None, exploded: None }
+        AssemblyDrawingRequest { template: "iso-a3".into(), views: None, exploded: None, bom: BomView::default() }
     }
 }
 
@@ -227,7 +202,7 @@ fn prepare_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> Re
     let views = request.views.clone().unwrap_or_else(|| {
         if exploded { vec![StandardView::Isometric] } else { vec![StandardView::Isometric, StandardView::Front] }
     });
-    let exact = exact_parts(&mut s.doc)?;
+    let exact = exact_parts(&mut s.doc, request.bom)?;
     if exact.parts.is_empty() {
         return Err("the assembly shows no parts to draw".into());
     }
@@ -344,7 +319,7 @@ fn prepare_update(state: &mut AppState) -> Result<Updating, String> {
     if a.doc.is_dirty() {
         return Err("save the assembly first: the drawing pins its saved revision".into());
     }
-    Ok(Updating { exact: exact_parts(&mut a.doc)?, drawing })
+    Ok(Updating { exact: exact_parts(&mut a.doc, drawn_view(&drawing))?, drawing })
 }
 
 fn redraw(updating: &Updating) -> Result<Made, String> {
@@ -421,7 +396,7 @@ fn place_derived(
             "{what}: the assembly has changed since the drawing's views were made; Rebuild the drawing first"
         ));
     }
-    let exact = exact_parts(&mut a.doc)?;
+    let exact = exact_parts(&mut a.doc, drawn_view(&d.doc.drawing))?;
     let model = exact.model();
     let d = state.drawing.session.as_mut().expect("checked above");
     let drawing = &d.doc.drawing;

@@ -122,7 +122,10 @@ pub(crate) fn export(
 pub fn apply(state: &mut AppState, action: FilesAction) {
     match action {
         FilesAction::MakeDrawing => {
-            if let Err(e) = drawing::start_drawing(state, &drawing::AssemblyDrawingRequest::default()) {
+            // The drawing lists the bill the panel is set to.
+            let bom = state.assembly.report.view;
+            let request = drawing::AssemblyDrawingRequest { bom, ..Default::default() };
+            if let Err(e) = drawing::start_drawing(state, &request) {
                 state.note(e, NoteKind::Error);
             }
         }

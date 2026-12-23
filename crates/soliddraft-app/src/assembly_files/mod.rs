@@ -121,10 +121,15 @@ pub(crate) fn export(
 
 pub fn apply(state: &mut AppState, action: FilesAction) {
     match action {
-        FilesAction::MakeDrawing => match drawing::make_drawing(state, &drawing::AssemblyDrawingRequest::default()) {
-            Ok(said) => state.note(said, NoteKind::Ok),
-            Err(e) => state.note(e, NoteKind::Error),
-        },
+        FilesAction::MakeDrawing => {
+            // The drawing lists the bill the panel is set to.
+            let bom = state.assembly.report.view;
+            let request = drawing::AssemblyDrawingRequest { bom, ..Default::default() };
+            match drawing::make_drawing(state, &request) {
+                Ok(said) => state.note(said, NoteKind::Ok),
+                Err(e) => state.note(e, NoteKind::Error),
+            }
+        }
         // The browser has no folder to pick: it downloads the zip.
         FilesAction::PackAndGo if !cfg!(target_arch = "wasm32") => {
             let Some(into) = crate::platform::pick_folder("Pack and Go into an empty folder") else { return };

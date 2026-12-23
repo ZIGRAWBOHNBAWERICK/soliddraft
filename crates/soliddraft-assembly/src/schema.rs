@@ -45,6 +45,7 @@ use soliddraft_materials::{Appearance, AppearanceId, Snapshots, scope};
 use soliddraft_model::{Expression, ValueTable};
 use soliddraft_tessellation::Settings;
 
+use crate::bom::ItemNumber;
 use crate::configuration::{Configurations, ExplodeStep};
 use crate::mates::{Mate, MateEntry};
 use crate::path::{ComponentId, OccurrencePath, PatternId, SourceId, Step};
@@ -56,8 +57,10 @@ pub const FORMAT: &str = "soliddraft-assembly/1";
 pub const DISPLAY_FORMAT: &str = "soliddraft-assembly/2";
 /// Assembly truth that says which sub-assemblies are rigid. In an older file none is.
 pub const MODES_FORMAT: &str = "soliddraft-assembly/3";
+/// Assembly truth with recorded item numbers, which earlier versions do not know.
+pub const ITEM_NUMBERS_FORMAT: &str = "soliddraft-assembly/4";
 /// The newest assembly major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = 3;
+pub const NEWEST_FORMAT: u32 = 4;
 
 /// An assembly's truth.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -110,6 +113,10 @@ pub struct Assembly {
     /// The Mate Controller: named positions of chosen mates' values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mate_controller: Option<crate::mates::MateController>,
+    /// Item numbers the bill of materials keeps, recorded when an edit would have
+    /// renumbered a row ([`crate::bom`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub item_numbers: Vec<ItemNumber>,
     /// The next free id for a component, pattern, source, mate or value. Ids are never
     /// reused.
     pub next_id: u32,
@@ -443,6 +450,7 @@ impl Assembly {
             configurations: Configurations::default(),
             explode: Vec::new(),
             display_states: Vec::new(),
+            item_numbers: Vec::new(),
             viewport_states: DisplayStates::default(),
             mates: Vec::new(),
             values: ValueTable::default(),
@@ -460,7 +468,9 @@ impl Assembly {
     }
 
     pub(crate) fn written_format(&self) -> &'static str {
-        if self.components.iter().any(|c| c.rigid) || self.overrides.iter().any(|o| o.flexible.is_some()) {
+        if !self.item_numbers.is_empty() {
+            ITEM_NUMBERS_FORMAT
+        } else if self.components.iter().any(|c| c.rigid) || self.overrides.iter().any(|o| o.flexible.is_some()) {
             MODES_FORMAT
         } else if self.viewport_states.is_empty() {
             FORMAT

@@ -1481,7 +1481,8 @@ pub fn annotation_name(a: &Annotation, style: &StyleFile) -> String {
         ),
         AnnotationKind::Datum { letter } => format!("Datum {letter}"),
         AnnotationKind::RevisionSymbol { revision } => format!("Rev {revision}"),
-        AnnotationKind::Balloon { item, .. } => format!("Balloon {item}"),
+        AnnotationKind::Balloon { item, number, .. } if number.is_empty() => format!("Balloon {item}"),
+        AnnotationKind::Balloon { number, .. } => format!("Balloon {number}"),
     }
 }
 

@@ -274,13 +274,17 @@ pub(super) fn symbol_items(
                 pen.text(Point2::new(left.u - th * 0.3, left.v), allowance, Align::Right, VAlign::Centre, 0.0);
             }
         }
-        AnnotationKind::Balloon { item, .. } => {
+        AnnotationKind::Balloon { item, number: shown, .. } => {
             let r = crate::assembly::BALLOON_RADIUS;
             pen.circle(place, r);
             // A dangling balloon's part is gone or out of sight; its old number may be
             // another row's now, so it shows none.
             let dangling = matches!(a.state, crate::annotation::AnnotationState::Dangling { .. });
-            let number = if dangling { "?".to_owned() } else { item.to_string() };
+            let number = match (dangling, shown.is_empty()) {
+                (true, _) => "?".to_owned(),
+                (false, true) => item.to_string(),
+                (false, false) => shown.clone(),
+            };
             pen.text(place, &number, Align::Centre, VAlign::Centre, 0.0);
             if let Some(to) = anchors.first() {
                 let d = sub(*to, place);

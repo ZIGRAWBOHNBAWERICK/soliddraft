@@ -259,6 +259,8 @@ arc traversed against its own direction, such as a concave bite out of an edge, 
 | Fillet, Chamfer | edges by persistent name, radius or distance |
 | Hole | a planar face by persistent name, centres in the face's sketch frame, diameter, blind depth or through, flat or drill-point tip, counterbore or countersink, stages at either end, and a cosmetic thread |
 | Slot | a reference plane or planar face, the centres of the run's two ends in its sketch frame, a width, a flat, rounded-U or half-round floor, round or square ends, and a blind depth or through |
+| Base flange | a sketch, a thickness, an inside radius, a K factor or bend table, a width for an open sketch, and a side |
+| Edge flange | an edge by persistent name, a length, an angle, an offset and width along the edge, a setback, a relief and a direction |
 | Linear and circular pattern | a direction and spacing, or an axis and angle, and the number of copies; a linear pattern can add a second direction and leave copies out; copies the body and unites the copies with it |
 | Mirror | a reference plane or a planar face, and whether the original stays |
 | Draft | faces by persistent name, a neutral plane (reference plane or planar face), an angle and the pull's sense |
@@ -346,6 +348,58 @@ a mounting slot as a slot, a flat recess in flat stock as a recess, and the othe
 channels with their section, width, depth and length. A channel's depth is measured
 from the highest point of the stock above its middle, so a recess along a round bar
 reads from the top of the bar.
+
+### Sheet metal
+
+A sheet metal part starts with one base flange, which holds the sheet settings for the
+whole part: the thickness, the inside radius, and a K factor or a bend table. Edge flanges
+fold from its edges. For now they are built with commands, by an agent or in a
+`soliddraft run` script. There are no ribbon buttons or forms yet.
+
+| Command | What it does |
+|---|---|
+| `base_flange` | Starts the part from a sketch. |
+| `edit_base_flange` | Changes the thickness, radius, K factor, bend table, width or side. |
+| `edge_flange` | Folds a flange from a straight outside edge. |
+| `edit_edge_flange` | Changes a flange's size, angle, position or relief. |
+| `flat_pattern` | Returns the unfolded part. |
+
+A closed outline makes a flat plate, thickened along the sketch's normal. An open chain of
+lines makes a strip `width` wide with a bend at each corner, and its sheet lies on the left
+of the first line drawn. `flip` puts the thickness on the other side.
+
+An edge flange folds towards the face its edge is on, or away from it with `flip`. Its
+length runs to the outside of the bend, or covers only the straight part with
+`"length_from": "flat"`. The bend normally starts far enough in that the outside of the
+part stays where the edge was. For a bend past 90° that is the outermost point of the
+bend. `setback` sets where the bend starts instead. `offset` and `width` make a flange
+narrower than its edge. Each end with sheet beside it then gets a square relief notch,
+one thickness wide and one thickness past the start of the bend unless `relief` gives its
+size.
+
+The solid is made of flat pieces and round bend pieces, so holes, cuts and fillets work on
+it as on any other solid.
+
+A new part starts with a K factor of 0.44. A bend takes up angle × (inside radius + K ×
+thickness) of flat sheet, with the angle in radians. A bend table replaces the K factor.
+Each row gives a thickness, an inside radius, an angle and a measured number: a deduction,
+which is how much shorter the flat sheet is than the two outside lengths, or an allowance,
+which is the flat length of the bend. A bend uses the row that matches it exactly. With no
+such row there is no flat pattern, and the message names the row to add.
+
+The flat pattern is worked out from the finished part each time it is asked for, so it
+follows every edit. It holds the size, the outline, the holes, and each bend line with its
+direction, angle and radius. It is seen from the base flange's upper side, the side its
+sketch's normal points to. For an open chain that is the side of the drawn lines. Only
+cuts through the sheet are in it, and a countersink counts at its smaller size. A pocket,
+a boss or a mirrored flange has no place in it, and the pattern is refused.
+
+A hole or cut that crosses a bend is refused. So is a flange that starts right where
+another bend ends, since the two need a relief between them. "Coming soon" shows for a
+flange from an edge that runs at an angle to the model's axes, or from a tilted piece of
+the sheet. An open chain can still have bends at any angle.
+
+Parts with flanges save as `soliddraft-part/12`.
 
 ### Threaded holes
 
@@ -656,6 +710,7 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/9` | Slots, stepped holes, linear patterns with a second direction or left-out copies, fillet setback fits and faces replaced onto a plane. |
 | `soliddraft-part/10` | Wraps, fills and references to the faces a split leaves. |
 | `soliddraft-part/11` | Sweep, Split and Imprint paths with an offset. |
+| `soliddraft-part/12` | Sheet metal base and edge flanges. |
 
 From format 5 onward, a file whose payload requires a newer version is refused.
 Graded walls in files tagged /1 through /4 still open and resave as format 8, including

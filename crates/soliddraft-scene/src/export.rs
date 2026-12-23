@@ -663,11 +663,13 @@ impl Coupled {
         if f == l {
             return (a - k * b).abs() <= 1e-9 * a.abs().max(1.0);
         }
-        // `follow` is `a` of `f` and `lead` is `b` of `l`, so `f` is `k * b / a` of `l`.
-        let by = k * b / a;
+        // `follow` is `a` of `f` and `lead` is `b` of `l`, so `f` is `k * b / a` of `l`. The
+        // smaller group joins the larger, so a later mate leaves the first leader leading.
+        let group = |root| self.0.iter().filter(|j| j.0 == root).count();
+        let (from, to, by) = if group(f) > group(l) { (l, f, a / (k * b)) } else { (f, l, k * b / a) };
         for joint in &mut self.0 {
-            if joint.0 == f {
-                *joint = (l, joint.1 * by);
+            if joint.0 == from {
+                *joint = (to, joint.1 * by);
             }
         }
         true

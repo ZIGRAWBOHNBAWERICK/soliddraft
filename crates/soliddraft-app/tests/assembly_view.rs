@@ -90,17 +90,21 @@ impl View {
         self.frame_from(scene, doc, new_meshes, 200.0, Detail::default())
     }
 
-    /// The pixels darker than any face or backdrop, so on a line, in a frame drawn in `display`, looking down.
+    /// The pixels a frame drawn in `display` has darker than the shaded frame of the same
+    /// scene: its lines.
     fn lines(&mut self, scene: &Arc<Mutex<Scene>>, doc: &AssemblyDocument, display: DisplayMode) -> Vec<[u32; 2]> {
-        self.display = display;
-        self.frame(scene, doc, self.standard_wanted);
-        self.standard_wanted = false;
-        let pixels = painted(&mut self.renderer, &self.device, &self.queue);
-        pixels
-            .chunks(4)
-            .enumerate()
-            .filter(|(_, p)| p[0] < 170 && p[1] < 170 && p[2] < 180)
-            .map(|(i, _)| [i as u32 % SIZE[0], i as u32 / SIZE[0]])
+        let mut picture = |display| {
+            self.display = display;
+            self.frame(scene, doc, std::mem::take(&mut self.standard_wanted));
+            painted(&mut self.renderer, &self.device, &self.queue)
+        };
+        let (shaded, drawn) = (picture(DisplayMode::Shaded), picture(display));
+        (0..SIZE[0] * SIZE[1])
+            .filter(|&i| {
+                let green = 4 * i as usize + 1;
+                i32::from(drawn[green]) < i32::from(shaded[green]) - 20
+            })
+            .map(|i| [i % SIZE[0], i / SIZE[0]])
             .collect()
     }
 

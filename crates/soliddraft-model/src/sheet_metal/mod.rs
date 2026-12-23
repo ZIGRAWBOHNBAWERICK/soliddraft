@@ -186,7 +186,7 @@ fn same_bend(a: &BendRow, b: &BendRow) -> bool {
 
 /// Whether a sheet can be bent this far.
 fn bend_angle(angle_deg: f64) -> bool {
-    angle_deg.is_finite() && angle_deg >= 0.1 && angle_deg <= 179.0
+    (0.1..=179.0).contains(&angle_deg)
 }
 
 /// Tangent of half of `angle_deg`, exactly 1 for a right angle.

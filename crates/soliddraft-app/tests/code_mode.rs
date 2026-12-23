@@ -346,14 +346,16 @@ print(around.map((edges) => edges.length).join(), new Set(around.flat()).size);
     let volume = split["volume_mm3"].as_f64().unwrap();
     let second = ran(
         &mut state,
-        "const second = part.faces({ feature: 'Plate', side: 'top' })[1];
-const { centroid } = part.feature({ name: 'Plate' }).faces.find((face) => face.name === second)!;
-part.fillet({ edges: part.edges({ face: second, along: 'y' }), radius: 1 });
-part.hole({ face: second, points: [[centroid![0], 0, 10]], diameter: 6 });
-print(centroid![0] === part.feature({ name: 'Plate' }).faces.find((face) => face.name === second)!.centroid![0]);",
+        "const second = () => part.faces({ feature: 'Plate', side: 'top' })[1];
+const x = () => part.feature({ name: 'Plate' }).faces.find((face) => face.name === second())!.centroid![0];
+part.fillet({ edges: part.edges({ face: second(), along: 'y' }), radius: 1 });
+print(x());
+part.sketch({ plane: second(), shapes: [{ shape: 'circle', center: [x(), 0, 10], diameter: 6 }] });
+part.cut({ sketch: 'previous', through_all: false, depth: 2, flip: false });",
     );
-    // Two edges 40 mm long lose a corner of radius 1, and the hole goes through 10 mm.
-    let taken = 80.0 * (1.0 - std::f64::consts::FRAC_PI_4) + std::f64::consts::PI * 9.0 * 10.0;
+    assert_eq!(second["printed"], json!(["-17.5"]), "{second}");
+    // Two edges 40 mm long lose a corner of radius 1, and the pocket is 2 mm deep.
+    let taken = 80.0 * (1.0 - std::f64::consts::FRAC_PI_4) + std::f64::consts::PI * 9.0 * 2.0;
     assert!((volume - second["volume_mm3"].as_f64().unwrap() - taken).abs() < 0.02, "{second}");
 }
 

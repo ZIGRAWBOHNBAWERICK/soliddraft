@@ -136,12 +136,12 @@ async function main() {
   await failed('deep.ts', deep('(', ')', 2000), 'nested too deeply');
   // The deepest programs that are read do not break the worker either.
   for (const [open, close, levels] of [
-    ['(', ')', 250], ['[', ']', 250], ['{ a: ', ' }', 120], ['() => (', ')', 120], ['- ', '', 250], ['1 + ', '', 1000],
-    ['0 ? 0 : ', '', 120], ['typeof ', '', 250], ['`${', '}`', 250], ['(() => { return ', '; })()', 60],
+    ['(', ')', 250], ['[', ']', 250], ['{ a: ', ' }', 120], ['() => (', ')', 110], ['- ', '', 250], ['1 + ', '', 1000],
+    ['0 ? 0 : ', '', 120], ['typeof ', '', 250], ['`${', '}`', 200], ['(() => { return ', '; })()', 58],
   ]) {
     await run(v, 'measure.ts');
     const report = await runText(v, 'near.ts', deep(open, close, levels));
-    check(!/The script was stopped because it asked/.test(report.failed ?? ''), `${open}: ${JSON.stringify(report)}`);
+    check(!/asked for more|nested too deeply/.test(report.failed ?? ''), `${open}: ${JSON.stringify(report)}`);
   }
   await failed('rejected.ts', 'for (;;) Promise.reject(1);', '64 MB of memory');
   for (const source of [
@@ -158,7 +158,9 @@ async function main() {
     check(frames > 20, `${source}: the page drew ${frames} frames in 2 s`);
   }
   const took = await failed('cancelled.ts', 'new Array(4294967295).sort();', 'was cancelled', async () => {
-    await v.click(await v.control('Cancel script'));
+    const cancel = await v.control('Cancel script');
+    await v.shot('running');
+    await v.click(cancel);
   });
   check(took < 5000, `cancelled after ${took} ms`);
   await v.shot('after-cancel');

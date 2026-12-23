@@ -5,7 +5,10 @@
 //! design's hand-derived one.
 
 use egui::{Modifiers, Pos2, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use glam::Vec3;
 use serde_json::json;
 use soliddraft_app::app::{Automation, SolidDraftApp};

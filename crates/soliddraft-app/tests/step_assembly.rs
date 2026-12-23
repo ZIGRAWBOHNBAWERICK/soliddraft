@@ -301,7 +301,7 @@ fn mirrored_patterned_and_sheet_metal_parts_come_back_from_step() {
     // The flange itself, not only the box, comes back on the mirrored side: both brackets
     // hold as much and their middles are mirror images.
     let source = KernelSource::new(kernel());
-    let mut middle = |name: &str| {
+    let middle = |name: &str| {
         let part = std::fs::read(dir.join(format!("back.parts/{name}.dwprt"))).unwrap();
         let part = PartDocument::from_bytes(&part, source.kernel().clone()).unwrap();
         let mass = part.kernel().mass_properties(part.body().unwrap()).unwrap();

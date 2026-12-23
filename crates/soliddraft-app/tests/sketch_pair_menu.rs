@@ -261,6 +261,7 @@ fn right_click_on_two_selected_entities_lists_relations_for_the_whole_selection(
                 "Construction",
                 "Normal to",
                 "Zoom to fit",
+                "Sketch dimensions",
                 "Close sketch",
                 "Delete",
             ],

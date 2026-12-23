@@ -121,11 +121,9 @@ fn gltf_features_it_cannot_read_are_refused_or_noted() {
     // The control reads with no note.
     let scene = read(&write(&dir, "plain.gltf", gltf(&[], |_| {})), &Options::default()).unwrap();
     assert!(scene.notes.is_empty(), "{:?}", scene.notes);
-    // An extension the file requires and this reader does not know, such as compressed
-    // or quantised geometry, refuses the file by name.
-    for ext in
-        ["KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_mesh_quantization", "KHR_texture_transform"]
-    {
+    // An extension the file requires and this reader does not know refuses the file by
+    // name.
+    for ext in ["KHR_gaussian_splatting", "EXT_mesh_gpu_instancing", "KHR_animation_pointer"] {
         let text = gltf(&[], |v| {
             v["extensionsUsed"] = json!([ext]);
             v["extensionsRequired"] = json!([ext]);

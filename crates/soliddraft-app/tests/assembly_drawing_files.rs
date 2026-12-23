@@ -66,6 +66,8 @@ fn drawn(s: &mut Session, name: &str) -> Value {
     s.call("make_assembly", json!({}));
     s.call("assembly_save", json!({ "path": s.path(&format!("{name}.dwasm")) }));
     let drawn = s.call("assembly_make_drawing", json!({}));
+    // Its hidden lines can be dashed or removed, with no part to open.
+    s.call("drawing_hidden_lines", json!({ "view": 2, "shown": true }));
     s.call("drawing_save", json!({ "path": s.path(&format!("{name}.dwdrw")) }));
     drawn
 }

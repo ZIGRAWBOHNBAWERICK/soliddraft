@@ -200,7 +200,7 @@ fn urdf_heights(folder: &Path) -> Vec<f64> {
         if entry.extension().is_some_and(|e| e == "stl") {
             let bytes = std::fs::read(&entry).unwrap();
             let (mut low, mut high) = (f32::MAX, f32::MIN);
-            for triangle in bytes[84..].chunks_exact(50) {
+            for triangle in bytes[84..].as_chunks::<50>().0 {
                 for v in 0..3 {
                     let z = f32::from_le_bytes(triangle[12 + v * 12 + 8..12 + v * 12 + 12].try_into().unwrap());
                     (low, high) = (low.min(z), high.max(z));

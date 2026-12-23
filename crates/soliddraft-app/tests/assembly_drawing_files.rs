@@ -431,7 +431,9 @@ fn costly_parts_keep_their_hidden_lines_in_an_assembly_view() {
     use soliddraft_drawing::placed::{PlacedBodies, PlacedPart, ViewCache};
     use soliddraft_drawing::{DrawingGeometry, Rigid};
     use soliddraft_kernel_api::drawing::{CurveSource, StandardView, ViewSpec};
-    use soliddraft_kernel_api::{BodyId, Extrude, Kernel, Loop, OpTag, Plane, Point2, Profile, Revolve, Segment, Vec3};
+    use soliddraft_kernel_api::{
+        BodyId, Extrude, Kernel, Loop, OpTag, PlacedSolid, Plane, Point2, Profile, Revolve, Segment, Vec3,
+    };
     use soliddraft_kernel_catallax::CatallaxKernel;
 
     let k = CatallaxKernel::new();

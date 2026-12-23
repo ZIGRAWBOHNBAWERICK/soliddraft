@@ -366,7 +366,7 @@ fn every_assembly_tool_uses_the_selected_configurations() {
     s.call("assembly_activate_configuration", json!({ "name": "Open" }));
     assert_eq!(s.height(b), 30.0);
     let mirrored = s.call("assembly_parts", json!({ "action": "mirror", "paths": [b.to_string()], "plane": "front" }));
-    let copy = mirrored["components"][0].as_u64().unwrap();
+    let copy = mirrored["added"][0].as_u64().unwrap();
     assert_eq!(s.height(copy), 30.0);
     let pattern = json!({ "action": "pattern", "paths": [b.to_string()], "kind": "linear",
                           "direction": [0, 0, 1], "spacing": 40, "count": 2 });

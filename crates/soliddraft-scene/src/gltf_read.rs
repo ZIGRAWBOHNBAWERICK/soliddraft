@@ -75,7 +75,8 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
     }
     // A texture may name its image only in an extension, for an image type core glTF
     // does not have.
-    for texture in json["textures"].as_array_mut().into_iter().flatten() {
+    // `get_mut`, as indexing would add a null "textures" to a file that has none.
+    for texture in json.get_mut("textures").and_then(Value::as_array_mut).into_iter().flatten() {
         if texture.get("source").is_none() {
             let source = ["EXT_texture_webp", "KHR_texture_basisu"]
                 .iter()

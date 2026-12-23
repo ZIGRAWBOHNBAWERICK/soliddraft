@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use rquickjs::allocator::RustAllocator;
 use rquickjs::context::EvalOptions;
 use rquickjs::promise::PromiseState;
 use rquickjs::{CatchResultExt, CaughtError, Coerced, Context, Ctx, Error, Function, Promise, Runtime, Value};
@@ -238,7 +239,9 @@ fn execute<H: Host + 'static>(
     limits: Limits,
 ) -> Result<(), Failure> {
     let broken = |error: Error| Failure::new(format!("The script could not start: {error}."), None);
-    let runtime = Runtime::new().map_err(broken)?;
+    // The browser build's C library does not know the size of a block, so with it the memory
+    // limit counts nothing. Rust's allocator keeps sizes everywhere.
+    let runtime = Runtime::new_with_alloc(RustAllocator).map_err(broken)?;
     runtime.set_memory_limit(limits.memory);
     runtime.set_max_stack_size(limits.stack);
     let context = Context::full(&runtime).map_err(broken)?;

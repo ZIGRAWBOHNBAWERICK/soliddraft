@@ -169,16 +169,16 @@ fn c5_bad_scripts_say_why_and_leave_the_part_and_its_file_alone() {
 fn a_script_can_catch_a_failed_command_but_not_leave_a_feature_broken() {
     let mut state = state();
     ran(&mut state, include_str!("scripts/c4-plate.ts"));
-    let retried = ran(
-        &mut state,
-        "const edges = part.edges({ feature: 'Plate', side: 'top', along: 'x' });\nfor (const radius of [90, 2]) {\n  try { part.fillet({ edges, radius }); print(radius); break; } catch { print('no'); }\n}",
-    );
+    let source = "const edges = part.edges({ feature: 'Plate', along: 'z' });
+        for (const distance of [90, 2]) {
+          try { part.chamfer({ edges, distance }); print(distance); break; } catch { print('no'); }
+        }";
+    let retried = ran(&mut state, source);
     assert_eq!(retried["printed"], json!(["no", "2"]));
-    assert_eq!(retried["added"].as_array().unwrap().len(), 1);
-    let failure = script::run(&mut state.doc, "\npart.edit_extrude({ feature: 'Plate', depth: 1, flip: false });", "")
-        .unwrap_err();
+    assert_eq!(retried["added"], json!(["Chamfer1"]));
+    let failure = script::run(&mut state.doc, "\npart.delete_feature({ feature: 'Cut-Extrude1' });", "").unwrap_err();
     assert_eq!(failure.line, Some(2), "{failure}");
-    assert!(failure.message.contains("no longer builds"), "{failure}");
+    assert!(failure.message.contains("Fillet1 no longer builds"), "{failure}");
 }
 
 #[test]

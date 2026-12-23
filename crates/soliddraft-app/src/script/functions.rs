@@ -55,11 +55,45 @@ pub fn all() -> &'static [PartFunction] {
     &ALL
 }
 
+/// A command's text for the people who write scripts: it names this script where the
+/// registry names a proposal, and leaves out what is said about how shapes are computed.
+fn for_scripts(text: &str) -> String {
+    const INSIDE: [&str; 6] = ["catallax", "kernel", "certif", "proof", "prove", "undo step"];
+    let text = text.replace("line of this proposal", "command of this script").replace("proven ", "");
+    let (mut kept, mut sentence) = (String::new(), String::new());
+    for piece in text.split_inclusive(". ") {
+        sentence.push_str(piece);
+        let lower = sentence.to_lowercase();
+        if !INSIDE.iter().any(|word| lower.contains(word)) {
+            kept.push_str(&sentence);
+        }
+        sentence.clear();
+    }
+    kept.trim_end().to_owned()
+}
+
+/// A schema with every description in script words.
+fn described(mut schema: Value) -> Value {
+    match &mut schema {
+        Value::Object(fields) => {
+            for (key, value) in fields.iter_mut() {
+                *value = match value.take() {
+                    Value::String(text) if key == "description" => Value::String(for_scripts(&text)),
+                    other => described(other),
+                };
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| *item = described(item.take())),
+        _ => {}
+    }
+    schema
+}
+
 fn of_command(command: &CommandSpec, kind: Kind, result: Value) -> PartFunction {
     PartFunction {
         name: command.id.into(),
-        doc: command.description(),
-        input: object(&(command.params)()),
+        doc: for_scripts(&command.description()),
+        input: described(object(&(command.params)())),
         result,
         kind,
     }
@@ -271,4 +305,27 @@ pub fn run_params() -> Vec<(&'static str, Value)> {
 /// The `script_functions` tool's parameters.
 pub fn describe_params() -> Vec<(&'static str, Value)> {
     vec![("names", array(string("A function's name, such as extrude"), "Which to declare; empty lists every function"))]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_verb_is_a_typed_function_in_plain_words() {
+        let text = declarations();
+        for verb in commands::verbs() {
+            assert!(text.contains(&format!("\n  {}(", verb.id)), "{} has no declaration", verb.id);
+        }
+        for id in COMMANDS.iter().chain(reads().iter().map(|(id, _)| id)) {
+            assert!(commands::get(id).is_some_and(|c| c.agents.has_tool()), "{id} is no command");
+        }
+        for word in ["catallax", "kernel", "proposal", "unproved", "certif", "proof"] {
+            let line = text.lines().find(|line| line.to_lowercase().contains(word));
+            assert_eq!(line, None, "`{word}` is in the declarations");
+        }
+        assert!(describe(&["part.hole", "edges"]).unwrap().contains("hole(input: {"));
+        assert!(describe(&["weld"]).is_err());
+        assert_eq!(describe(&[]).unwrap().lines().count(), all().len());
+    }
 }

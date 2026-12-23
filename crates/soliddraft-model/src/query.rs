@@ -128,7 +128,16 @@ impl Document {
                     let (low, high) = side.reach(&edge.bbox);
                     edge.curve == CurveKind::Line && (high - low - edge.length).abs() <= FLAT
                 };
-                let level = query.side.map(|side| side.reach(&edge.bbox));
+                // On a flat face that faces this way or the other, or level by itself.
+                let level = query.side.map(|side| {
+                    let faces = edge.faces.iter().filter_map(|face| topology.face(*face));
+                    let across = |n: Vec3| n.dot(side.direction()).abs() > 1.0 - 1e-9;
+                    faces
+                        .filter(|face| face.normal.is_some_and(across))
+                        .map(|face| face.centroid.dot(side.direction()))
+                        .next()
+                        .map_or_else(|| side.reach(&edge.bbox), |height| (height, height))
+                });
                 if !seam(&edge.faces)
                     && made.as_ref().is_none_or(|made| made.iter().any(around))
                     && query.face.as_ref().is_none_or(around)

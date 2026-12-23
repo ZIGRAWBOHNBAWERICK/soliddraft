@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 use soliddraft_document::{ConfigScope, ConfigurationId, display_state::DisplayStates};
-use soliddraft_kernel_api::FaceId;
+use soliddraft_kernel_api::{FaceId, KernelError};
 use soliddraft_materials::{Appearance, AppearanceId, Mass, Material, MaterialId, Snapshots, Unknown, scope};
 
 use crate::document::Document;
@@ -273,7 +273,7 @@ pub enum MassError {
     #[error("the part has no body")]
     NoBody,
     /// The kernel could not measure the body.
-    #[error("the kernel could not measure the body: {0}")]
+    #[error("the body could not be measured: {0}")]
     Kernel(String),
 }
 
@@ -470,7 +470,10 @@ impl Document {
         }
         let mut masses = Vec::with_capacity(bodies.len());
         for (key, body) in bodies {
-            let props = self.kernel.mass_properties(body).map_err(|e| MassError::Kernel(e.to_string()))?;
+            let props = self.kernel.mass_properties(body).map_err(|e| match e {
+                KernelError::Unsupported(why) => MassError::Kernel(why),
+                other => MassError::Kernel(other.to_string()),
+            })?;
             let mass = soliddraft_materials::mass::of_body(&props, self.body_material(key, configuration))
                 .map_err(MassError::Unknown)?;
             masses.push(mass);

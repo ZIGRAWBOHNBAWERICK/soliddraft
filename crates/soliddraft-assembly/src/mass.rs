@@ -112,10 +112,9 @@ impl AssemblyDocument {
             report.volume_mm3 += part.volume;
             volumes.push((part.volume, part.estimate));
             if let Some(estimate) = part.estimate {
-                let within = match estimate.volume_error {
-                    Some(_) => format!(": {}", estimate.words()),
-                    None => String::new(),
-                };
+                // "estimate, within about 0.2%" reads on from "estimates".
+                let words = estimate.words();
+                let within = words.trim_start_matches("estimate");
                 report
                     .approximate
                     .push(named(format!("its shape is approximate, so its numbers are estimates{within}")));

@@ -69,8 +69,8 @@ mod view;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use soliddraft_kernel_api::Kernel;
 use soliddraft_kernel_api::counting::Counting;
+use soliddraft_kernel_api::{BodyAccuracy, Kernel, KernelError};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::{Document, FeatureStatus};
 use soliddraft_recipe::{BodySummary, ReplayReport, StepOutcome};
@@ -373,10 +373,17 @@ fn part(args: &[String]) -> ExitCode {
                 (f, state, detail)
             })
             .collect();
-        if let Some(Err(e)) = &body {
-            ok = false;
-            eprintln!("{file}: {e}");
-        }
+        // An approximate part that cannot be measured closely enough is still a sound part.
+        let approximate = doc.body().is_some_and(|b| kernel.body_accuracy(b).is_ok_and(|a| a != BodyAccuracy::Exact));
+        let unmeasured = match &body {
+            Some(Err(KernelError::Unsupported(why))) if approximate => Some(why.clone()),
+            Some(Err(e)) => {
+                ok = false;
+                eprintln!("{file}: {e}");
+                None
+            }
+            _ => None,
+        };
         let body = body.and_then(Result::ok);
         if json {
             let mass = doc.mass(None).ok();
@@ -398,6 +405,9 @@ fn part(args: &[String]) -> ExitCode {
             if let Some(estimate) = mass.and_then(|m| m.estimate) {
                 report["mass_estimate"] = serde_json::json!(estimate);
             }
+            if let Some(why) = &unmeasured {
+                report["body_not_measured"] = serde_json::json!(why);
+            }
             println!("{report}");
         } else {
             let b = kernel.backend();
@@ -406,9 +416,10 @@ fn part(args: &[String]) -> ExitCode {
                 let detail = if detail.is_empty() { String::new() } else { format!(": {detail}") };
                 println!("  {:<4} {:<22} {:<12} {state}{detail}", f.id.to_string(), f.name, f.kind.base_name());
             }
-            match &body {
-                Some(b) => println!("  body: {}", line(b)),
-                None => println!("  body: none"),
+            match (&body, &unmeasured) {
+                (Some(b), _) => println!("  body: {}", line(b)),
+                (None, Some(why)) => println!("  body: not measured. {why}"),
+                (None, None) => println!("  body: none"),
             }
             match (doc.material(None), doc.mass(None)) {
                 (Some(m), Ok(mass)) => println!(

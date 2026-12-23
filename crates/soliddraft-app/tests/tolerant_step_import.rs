@@ -133,6 +133,10 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
             let expected_volume = if name == "certified" { 480.0 } else { 10004.0 };
             assert!((doc.kernel().mass_properties(body).unwrap().volume - expected_volume).abs() < 1e-6);
         }
+        // The frame shows the numbers and, on an approximate part, their label.
+        let measured = Selection::Feature(app.state().state.doc.features[0].id);
+        app.state_mut().state.doc.selection = Some(measured);
+        app.run_steps(3);
         app.render().unwrap().save(root.join(format!("{name}.png"))).unwrap();
         let part = root.join(format!("{name}.dwprt"));
         soliddraft_app::file::save(&mut app.state_mut().state.doc, &part).unwrap();

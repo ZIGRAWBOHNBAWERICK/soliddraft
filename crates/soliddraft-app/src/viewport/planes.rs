@@ -140,6 +140,23 @@ impl ReferenceScene {
             .collect()
     }
 
+    /// The plane under a point of the view: `chosen` when it is there, or the nearest.
+    pub fn plane_at(&self, camera: &Camera, rect: Rect, at: Pos2, chosen: Option<PlaneKind>) -> Option<PlaneKind> {
+        let (from, along) = camera.ray(at, rect);
+        let toward = camera.direction();
+        self.shown()
+            .filter_map(|plane| {
+                let (u, v) = directions(plane);
+                if toward.dot(u.cross(v)).abs() < EDGE_ON {
+                    return None;
+                }
+                let (hit, local) = ray_plane(from, along, Vec3::ZERO, u, v)?;
+                (local.abs().max_element() <= self.half).then_some(((hit - from).dot(along), plane))
+            })
+            .min_by(|a, b| (chosen != Some(a.1)).cmp(&(chosen != Some(b.1))).then(a.0.total_cmp(&b.0)))
+            .map(|(_, plane)| plane)
+    }
+
     /// The reference under a point of the view: the origin, then an axis, then the nearest
     /// plane. Nothing is there to find when nothing shows.
     pub fn hit(&self, camera: &Camera, rect: Rect, at: Pos2) -> Option<Reference> {
@@ -164,19 +181,7 @@ impl ReferenceScene {
         {
             return Some(Reference::Axis(*closest));
         }
-        let (from, along) = camera.ray(at, rect);
-        let toward = camera.direction();
-        self.shown()
-            .filter_map(|plane| {
-                let (u, v) = directions(plane);
-                if toward.dot(u.cross(v)).abs() < EDGE_ON {
-                    return None;
-                }
-                let (hit, local) = ray_plane(from, along, Vec3::ZERO, u, v)?;
-                (local.abs().max_element() <= self.half).then_some(((hit - from).dot(along), plane))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, plane)| Reference::Plane(plane))
+        self.plane_at(camera, rect, at, None).map(Reference::Plane)
     }
 }
 

@@ -284,7 +284,7 @@ fn form_pick_and_move_the_floating_child_in_the_window() {
     // A went in first, so it is fixed: the tree says so, its menu floats it and the panel
     // fixes it again.
     let fixed = |h: &App<'_>| session(h).doc.is_fixed(&path("2"));
-    let said = |h: &App<'_>| tree_row(h, "base<2>").accesskit_node().state_description().map(str::to_owned);
+    let said = |h: &App<'_>| tree_row(h, "base<2>").accesskit_node().data().state_description().map(str::to_owned);
     assert_eq!((fixed(&h), said(&h).as_deref()), (true, Some("Fixed")));
     tree_row(&h, "base<2>").click_secondary();
     h.run_steps(4);

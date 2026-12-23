@@ -137,6 +137,40 @@ impl AssemblyDocument {
         Ok(out)
     }
 
+    /// Chooses the collision shape robot export gives the part at `path`, or with `None`
+    /// leaves the export to pick one. One undo step.
+    pub fn set_collision_shape(
+        &mut self,
+        path: &OccurrencePath,
+        shape: Option<crate::schema::CollisionShape>,
+    ) -> Result<(), EditError> {
+        self.table.find(path).filter(|_| !path.is_root()).ok_or_else(|| EditError::NoOccurrence(path.clone()))?;
+        if self.collision_shape(path) == shape {
+            return Ok(());
+        }
+        let path = path.clone();
+        self.configure("Collision shape", false, move |a| {
+            a.collision.retain(|c| c.path != path);
+            if let Some(shape) = shape {
+                a.collision.push(crate::schema::CollisionChoice { path, shape });
+            }
+            Ok(())
+        })
+    }
+
+    /// The collision shape chosen for the part at `path`, if one was: this assembly's
+    /// choice, else that of the outermost sub-assembly holding the part that made one.
+    pub fn collision_shape(&self, path: &OccurrencePath) -> Option<crate::schema::CollisionShape> {
+        let chosen = |a: &Assembly, p: &OccurrencePath| a.collision.iter().find(|c| c.path == *p).map(|c| c.shape);
+        chosen(&self.assembly, path).or_else(|| {
+            (1..path.steps().len()).find_map(|k| {
+                let row = self.table.find(&OccurrencePath(path.steps()[..k].to_vec()))?;
+                let holder = self.store().get(self.table.definition(row)).assembly.as_deref()?;
+                chosen(holder, &OccurrencePath(path.steps()[k..].to_vec()))
+            })
+        })
+    }
+
     /// Adds an inactive configuration called `name` holding the assembly's state now, and
     /// returns its id. The first one added also adds `Default`, active. One undo step.
     pub fn add_configuration(&mut self, name: &str) -> Result<u32, EditError> {

@@ -245,6 +245,14 @@ impl ToolHost for AssistantTools<'_> {
                 Err(e) => ToolOutput::error(e),
             };
         }
+        if name == "assembly_robot"
+            && let Some(result) = crate::assembly_files::tools::run(self.state, name, &input)
+        {
+            return match result {
+                Ok(v) => ToolOutput::json(&v),
+                Err(e) => ToolOutput::error(e),
+            };
+        }
         let out = self.part().call(name, input, caller);
         if name == crate::pmi::assistant::PACKAGE && !out.is_error && assistant && self.state.chat.book.auto_apply {
             let made: Value = serde_json::from_str(&out.content).unwrap_or_default();

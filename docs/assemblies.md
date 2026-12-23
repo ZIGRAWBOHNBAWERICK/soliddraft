@@ -115,6 +115,9 @@ level of detail.
   only after an edit that would have renumbered a row. Outside the geometry hash. A file
   that holds them is written as `soliddraft-assembly/4`, which SolidDraft 0.11.x does not
   open.
+- **Collision shapes** chosen for [robot export](#robotics-export), in `collision`. Outside
+  the geometry hash. A file that holds any is written as `soliddraft-assembly/5`, which
+  earlier versions do not open.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Configurations
@@ -303,41 +306,69 @@ updates keeps its line work and its balloons.
 
 ## Robotics export
 
-`soliddraft_scene::export` writes an assembly as URDF, with its meshes as binary STL in
-millimetres in a folder beside it, or as OpenUSD text with UsdPhysics joints. Every part
-occurrence that is not suppressed is a link with its display mesh as visual and collision
-geometry. A link shows the materials its mesh reference keeps, textures included, unless it
-has been given another colour since the import. OpenUSD carries colours and materials as
+`soliddraft_scene::export` builds one description of the assembly as a robot and writes it
+as URDF, as MuJoCo's MJCF, as SDFormat 1.11, or as OpenUSD text for the SimReady
+Robot-Body-Neutral 1.1.0 profile. All four write from the same description, so they agree.
+It is reached by **Robot export** on the Assembly tab, `soliddraft asm export` and
+`soliddraft asm robot`, and the `assembly_robot`, `assembly_set_collision` and
+`assembly_export_*` tools.
+
+**Links.** Parts the mates let nothing move apart are one link, whether they are held by a
+Lock, by enough face mates or by a rigid sub-assembly. Every part occurrence that is not
+suppressed is in a link. `base_link` sits at the assembly's origin; the parts held to it
+hang from it, as does each group no mate holds.
+
+**Joints** are what the mates between two links leave free, read from the solver's own
+constraint rows at the saved pose (`AssemblyDocument::kinematics`), so any combination of
+mates gives the joint it amounts to:
+
+| Freedom left | URDF | MJCF | SDF | OpenUSD |
+|---|---|---|---|---|
+| none | fixed | welded body | fixed | fixed |
+| one turn | revolute, or continuous without stops | hinge | revolute or continuous | revolute |
+| one slide | prismatic | slide | prismatic | prismatic |
+| turn and slide on one line | continuous, slide left out | slide and hinge | continuous, slide left out | generic joint |
+| screw | continuous, advance left out | hinge and coupled slide | screw | revolute, advance left out |
+| two slides and a turn | planar | two slides and a hinge | held fixed | generic joint |
+| two turns | held fixed | two hinges | universal | generic joint |
+| three turns about a point | held fixed | ball | ball | spherical |
+| anything else | held fixed | held fixed | held fixed | held fixed |
+
+Hinge stops, Limit Angle and Limit Distance become limits, measured from the saved pose. A
+Gear between two turning joints, and a Linear Coupler between two slides, make the second
+joint follow the first (URDF and SDF `mimic`, an MJCF equality, `newton:mimicJoint` in
+OpenUSD). Other mechanisms are named as left out. Joint effort, velocity and drive force
+are placeholders (100 N or N·m, 1 m/s or rad/s) and the report says so; an assembly does
+not store them yet.
+
+**Closed loops.** The joints form a tree from `base_link`; the tree takes slides first, so
+a loop is cut at a turn. The joint left over is a joint in SDF, two `connect` constraints
+in MJCF, and a joint outside the articulation in OpenUSD. URDF is a tree: it leaves the
+joint out and names it.
+
+**Mass.** Each link's mass, centre of mass and inertia come from the assembly's mass
+report ([Mass properties](#mass-properties)), moved into the link's frame. A link with a
+part of unknown mass has none in the file.
+
+**Collision shapes** are separate from the meshes shown. Each part gets a box, cylinder or
+sphere where it fills one, else one convex shape where that is close, else a convex set.
+The window, `asm collision` and `assembly_set_collision` choose another shape, or none; the
+choice is saved in the assembly (which is then written as `soliddraft-assembly/5`), and a
+sub-assembly's own choices come with it.
+
+**Checks** run before anything is written and are listed with the result: parts of
+different links that overlap at the start, mass or inertia that no body can have, sizes and
+densities that look like a unit slip, collision shapes of unjointed links that start inside
+each other, a part with no material, and mates that no joint can carry.
+
+A link shows the materials its mesh reference keeps, textures included, unless it has been
+given another colour since the import. OpenUSD carries colours and materials as
 UsdPreviewSurface materials, with the images in a `<name>_textures` folder. URDF carries
 them as `<material>` colours, or writes a mesh with textures or several materials as an OBJ
-with its MTL file and images. URDF has no ambient occlusion maps, and its MTL files cannot mirror a texture past its edge, so a mirrored wrap repeats; the report says both. The part with an Origin mate, else the first component, hangs from `base_link`
-at the assembly's origin. Mates become joints:
-
-| Mates between two parts | Joint |
-|---|---|
-| Hinge with angle limits | revolute, with limits measured from the accepted pose |
-| Hinge without limits | continuous |
-| Concentric between axes, without Lock rotation | continuous about the axis |
-| Concentric between axes, with Lock rotation | prismatic along the axis |
-| Coincident or Distance between two planes | planar, with the plane normal as its axis |
-| Coincident or Concentric between two points | spherical, with the common point as its pivot |
-| anything else | fixed, at the pose the assembly holds |
-
-Prismatic, planar and spherical mappings require a single mate between the two
-parts. Additional mates can restrict motion further. A Lock mate keeps its pair fixed,
-including a pair with a Hinge. URDF writes
-an unlimited slide with infinite limits. It uses the `spherical` joint type read
-by SolidDraft's importer. ROS urdfdom supports its own list of joint types, which
-excludes `spherical`.
-
-A Gear between two of those joints makes the second follow the first (URDF `mimic`,
-`newton:mimicJoint` in OpenUSD). Each connected group of parts attaches to `base_link` by
-a fixed joint. It keeps its internal joints, including the mates of flexible sub-assemblies.
-The parts of a rigid sub-assembly are one body, each fixed to the first of them.
-An Origin mate picks the attachment part when the group has one. A mate that would close
-a loop is left out and named in the export report. Each joint frame
-puts the joint's axis along its X. URDF lengths are metres; the OpenUSD layer is in
-millimetres with Z up.
+with its MTL file and images; SDF and MJCF carry flat colours. URDF has no ambient
+occlusion maps, and its MTL files cannot mirror a texture past its edge, so a mirrored wrap
+repeats; the report says both. Meshes are binary STL in millimetres in a `<name>_meshes`
+folder beside the file. URDF, MJCF, SDF and OpenUSD lengths are metres, Z up.
 
 ## Occurrence paths
 
@@ -765,7 +796,9 @@ soliddraft asm delete <file.dwasm> <component>...
 soliddraft asm config <file.dwasm> (list [--json] | add <name> | activate <name> | rename <name> <new> | delete <name>)
 soliddraft asm explode <file.dwasm> (list [--json] | add <path>... --direction x,y,z --distance <mm> | edit <step> ... | delete <step> | auto [--distance <mm>])
 soliddraft asm drawing <file.dwasm> <out.dwdrw> [--template <id>] [--exploded] [--json]
-soliddraft asm export <file.dwasm> <out.urdf | out.usda> [--json]
+soliddraft asm export <file.dwasm> <out.urdf | out.xml | out.sdf | out.usda> [--json]
+soliddraft asm robot <file.dwasm> [--json]
+soliddraft asm collision <file.dwasm> <path>... (auto | box | cylinder | sphere | hull | hulls | none)
 soliddraft asm pack <file.dwasm> <folder | out.zip> [--prefix <text>] [--suffix <text>] [--flatten] [--drawings] [--json]
 soliddraft asm rebuild <file.dwasm> [--search <folder>]... [--json]
 soliddraft asm generate <folder> [--unique <n>] [--placements <n>] [--modules <n>] [--no-part-files] [--seed <n>]
@@ -818,7 +851,10 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   [bill of materials](#bill-of-materials) and balloons and opens it; Rebuild in the drawing, and its BOM and Balloon tiles, bring it to the assembly.
 - **Pack and Go** asks for an empty folder and packs the saved assembly, its parts and the
   drawings beside it there; **Pack and Go to zip** (File menu) asks for a zip file
-  instead. **Export URDF** and **Export USD** ask where to write.
+  instead.
+- **Robot export** opens a window with the [checks](#robotics-export), each part's collision
+  shape to choose, the joints and the format. **Export URDF**, **Export MJCF**, **Export
+  SDF** and **Export USD** in the command search ask where to write without the window.
 - **Save assembly** (Ctrl+S) and **Save assembly as** (Ctrl+Shift+S) write the `.dwasm`
   with its display copies; **File > Open** and Open recent open one with
   `open_in_background`. Undo and redo follow the active tab.

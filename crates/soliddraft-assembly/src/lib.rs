@@ -76,7 +76,7 @@ pub use interference::{
     PairResult, SkippedPart,
 };
 pub use load::{LoadError, LoadEvent, OpenOptions};
-pub use mass::{MassReport, NamedPart};
+pub use mass::{MassReport, NamedPart, PartMass};
 pub use mates::{
     Alignment, BoundedProof, ControllerPosition, EndView, EndpointSelector, Entity, FaceEndpoint, FaceSelector,
     FreeMotion, GeneratorChoice, Mate, MateController, MateEdit, MateEntry, MateId, MateRefusal, PartEndpoint,
@@ -84,6 +84,7 @@ pub use mates::{
     SolverState, SolverStatus, Steer, StoredPiece, StoredSpline, StoredSupport, StoredTurn, SupportProof,
     WidthConstraint, WidthInput, controller_values,
 };
+pub use mates::{Kinematics, Motion, Relative, SlideCoupling, Stop, mate_axis};
 pub use mesh::{DisplayMesh, MeshBounds, MeshFace, SharedMesh};
 pub use occurrence::{Counts, Flags, OccurrenceIndex, OccurrenceTable};
 pub use pack::{
@@ -96,6 +97,7 @@ pub use schema::{
     Assembly, AssemblyDisplay, Component, Direction, OccurrenceAppearance, Override, Pattern, PatternRule, Source,
     Units,
 };
+pub use schema::{CollisionChoice, CollisionShape};
 pub use source::{DisplaySource, FileSource, KernelSource};
 pub use store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, Freshness, LoadState};
 pub use subassembly::{FormCode, FormPlan, FormRefusal, FormRequest, FormStatus, Formed, Migration};

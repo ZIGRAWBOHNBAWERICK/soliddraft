@@ -117,7 +117,7 @@ pub fn mass_report(state: &mut AppState) -> Result<MassReport, String> {
 }
 
 /// One body's mass properties, under the allowance a part's own measurement gets.
-fn measure_body(kernel: &dyn Kernel, body: BodyId) -> Result<MassProperties, String> {
+pub(crate) fn measure_body(kernel: &dyn Kernel, body: BodyId) -> Result<MassProperties, String> {
     let (result, work) =
         soliddraft_kernel_catallax::with_request_allowance(MASS_WORK_LIMIT, || kernel.mass_properties(body));
     if work.exhausted {

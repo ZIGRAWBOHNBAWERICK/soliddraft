@@ -814,6 +814,16 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let urdf = s.call("assembly_export_urdf", json!({ "path": s.path("robot/rig.urdf") }));
     assert!(urdf["exported"]["links"].as_array().unwrap().len() >= 3);
     s.call("assembly_export_usd", json!({ "path": s.path("robot/rig.usda") }));
+    // The same model in the other two formats, and the collision shape chosen for a part.
+    let robot = s.call("assembly_robot", json!({}));
+    let part = robot["robot"]["links"][1]["parts"][0].clone();
+    assert_eq!(part["collision"]["chosen"], serde_json::Value::Null, "{part}");
+    s.call("assembly_set_collision", json!({ "part": part["path"], "shape": "sphere" }));
+    let robot = s.call("assembly_robot", json!({}));
+    assert_eq!(robot["robot"]["links"][1]["parts"][0]["collision"]["used"], "sphere");
+    s.call("undo", json!({}));
+    s.call("assembly_export_mjcf", json!({ "path": s.path("robot/rig.xml") }));
+    s.call("assembly_export_sdf", json!({ "path": s.path("robot/rig.sdf") }));
     let at = s.call("model_summary", json!({}))["assembly"]["components"][1]["translation"].clone();
     let drawn = s.call("assembly_make_drawing", json!({}));
     assert!(!drawn["drawing"]["sheets"][0]["tables"][0]["bom"].as_array().unwrap().is_empty());

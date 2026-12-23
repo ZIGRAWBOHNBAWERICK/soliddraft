@@ -139,6 +139,7 @@ pub(crate) struct Configured {
     values: ValueTable,
     configurations: crate::configuration::Configurations,
     explode: Vec<crate::configuration::ExplodeStep>,
+    collision: Vec<crate::schema::CollisionChoice>,
     next_configured_id: u32,
 }
 
@@ -150,6 +151,7 @@ impl Configured {
             values: truth.values.clone(),
             configurations: truth.configurations.clone(),
             explode: truth.explode.clone(),
+            collision: truth.collision.clone(),
             next_configured_id: truth.next_configured_id,
         }
     }
@@ -160,6 +162,7 @@ impl Configured {
         truth.values = self.values.clone();
         truth.configurations = self.configurations.clone();
         truth.explode = self.explode.clone();
+        truth.collision = self.collision.clone();
         truth.next_configured_id = self.next_configured_id;
     }
 }

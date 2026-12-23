@@ -16,6 +16,10 @@ meshoptimizer, Copyright (c) 2016-2026 Arseny Kapoulkine and Copyright (c) 2026
 meshopt-pure contributors, and with draco-core 2.7.0 (Apache License 2.0), from
 https://github.com/Filyus/draco-rust. Their licence texts are in THIRD-PARTY.md.
 
+Robot export fits its collision shapes with parry3d 0.31.1 (Apache License 2.0),
+from https://github.com/dimforge/parry, by Dimforge and the parry contributors.
+The licence text is in THIRD-PARTY.md.
+
 The Phase 6 IGES tests use unmodified exchange inputs from SolidCraft's import
 kernel cases at fa961941203541412a870b17e5c72b2e594794ad, via Catallax.
 Copyright (c) 2026 SolidCraft contributors. MIT; see

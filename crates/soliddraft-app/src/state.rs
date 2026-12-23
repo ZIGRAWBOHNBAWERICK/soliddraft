@@ -1417,6 +1417,8 @@ pub struct AppState {
     pub feature_panel: crate::feature_panel::State,
     pub options_details: bool,
     pub(crate) material_dialog: Option<crate::material_dialog::Dialog>,
+    /// The open robot export window.
+    pub robot_export: Option<crate::assembly_files::robot::Dialog>,
     pub(crate) appearance_editor: Option<(soliddraft_document::DocumentId, soliddraft_model::AppearanceTarget)>,
     /// The selection's properties are drawing inside the options sheet, whose own X
     /// closes it: their Clear selection X would be a second close button.
@@ -1686,6 +1688,7 @@ impl AppState {
             feature_panel: Default::default(),
             options_details: false,
             material_dialog: None,
+            robot_export: None,
             appearance_editor: None,
             properties_in_sheet: false,
             editor: None,

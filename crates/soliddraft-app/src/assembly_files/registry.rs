@@ -7,6 +7,7 @@ use crate::icons::Icon;
 use crate::state::AppAction;
 use serde_json::Value;
 use soliddraft_assistant::tools::schema::{boolean, optional, string};
+use soliddraft_scene::export::Format;
 
 fn pack_params() -> Vec<(&'static str, Value)> {
     vec![
@@ -34,20 +35,37 @@ fn drawing_params() -> Vec<(&'static str, Value)> {
     ]
 }
 
-fn urdf_params() -> Vec<(&'static str, Value)> {
-    vec![("path", string("The file to write, ending in .urdf; its meshes go in a folder beside it"))]
+/// Asks where to write and exports there, without the window.
+fn direct(format: Format) -> AppAction {
+    AppAction::Assembly(AssemblyAction::Files(FilesAction::Export(format)))
 }
 
-fn usd_params() -> Vec<(&'static str, Value)> {
-    vec![("path", string("The file to write, ending in .usda"))]
+fn export_params(extension: &str) -> (&'static str, Value) {
+    let about = match extension {
+        "urdf" => "The file to write, ending in .urdf; its meshes go in a folder beside it",
+        "xml" => "The file to write, ending in .xml or .mjcf; its meshes go in a folder beside it",
+        "sdf" => "The file to write, ending in .sdf; its meshes go in a folder beside it",
+        _ => "The file to write, ending in .usda",
+    };
+    ("path", string(about))
 }
 
-const JOINTS: &str = "Every part is a link. A Hinge becomes a revolute joint (continuous without limits), a \
-                      Concentric between axes a continuous one, a Gear a mimic joint, anything else a fixed joint \
-                      at the assembly's pose; notes name what was not carried. The assembly does not change.";
+fn collision_params() -> Vec<(&'static str, Value)> {
+    vec![
+        ("part", string("The part's occurrence path, as assembly_robot lists it")),
+        ("shape", string("auto, box, cylinder, sphere, hull (one convex shape), hulls (a convex set) or none")),
+    ]
+}
+
+const EXPORTS: &str = "Parts the mates hold rigid are one link. Joints are what the mates leave free, with limits \
+                       from hinge stops, Limit Angle and Limit Distance; a Gear or Linear Coupler makes one \
+                       joint follow another. Mass and inertia are the assembly's mass report, so give every part \
+                       a material. The result lists the checks and what the format could not carry. The assembly \
+                       does not change.";
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
     let row = |id, label, icon, doc| CommandSpec::new(id, label, icon, doc).assembly();
+    let export = |id, label, doc| row(id, label, Icon::Import, doc).when(|s| s.assembly.is_active());
     vec![
         row(
             "assembly_make_drawing",
@@ -88,25 +106,31 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         )
         .run(|_| AppAction::Assembly(AssemblyAction::Files(FilesAction::PackAndGoZip)))
         .app_only("It asks where to save the zip; assembly_pack_and_go with zip does the same for agents"),
-        row(
-            "assembly_export_urdf",
-            "Export URDF",
-            Icon::Import,
-            "Write the assembly as a URDF robot with joints from its mates",
-        )
-        .on(Tab::Assembly, "File", Size::Small)
-        .run(|_| AppAction::Assembly(AssemblyAction::Files(FilesAction::Export("urdf"))))
-        .when(|s| s.assembly.is_active())
-        .agents(Agents::Mcp, JOINTS, urdf_params),
-        row(
-            "assembly_export_usd",
-            "Export USD",
-            Icon::Import,
-            "Write the assembly as OpenUSD with UsdPhysics joints from its mates",
-        )
-        .on(Tab::Assembly, "File", Size::Small)
-        .run(|_| AppAction::Assembly(AssemblyAction::Files(FilesAction::Export("usda"))))
-        .when(|s| s.assembly.is_active())
-        .agents(Agents::Mcp, JOINTS, usd_params),
+        export("assembly_robot_export", "Robot export", "Check the assembly as a robot and export it")
+            .on(Tab::Assembly, "File", Size::Small)
+            .run(|_| AppAction::Assembly(AssemblyAction::Files(FilesAction::RobotExport)))
+            .app_only("It opens a window; agents use assembly_robot, assembly_set_collision and the exports"),
+        export("assembly_robot", "Robot model", "Report the assembly's links, joints, collision shapes and checks")
+            .agents(
+                Agents::Tool,
+                "For the open assembly; writes nothing. The links, joints, limits, collision shapes, mass per link \
+                 and checks that the robot exports would write.",
+                Vec::new,
+            ),
+        export("assembly_set_collision", "Collision shape", "Choose a part's collision shape for robot export")
+            .agents(Agents::Mcp, "Saved in the assembly. auto lets export pick.", collision_params)
+            .undo(Undo::Step),
+        export("assembly_export_urdf", "Export URDF", "Write the assembly as a URDF robot with joints from its mates")
+            .run(|_| direct(Format::Urdf))
+            .agents(Agents::Mcp, EXPORTS, || vec![export_params("urdf")]),
+        export("assembly_export_mjcf", "Export MJCF", "Write the assembly as a MuJoCo MJCF model")
+            .run(|_| direct(Format::Mjcf))
+            .agents(Agents::Mcp, EXPORTS, || vec![export_params("xml")]),
+        export("assembly_export_sdf", "Export SDF", "Write the assembly as an SDFormat model")
+            .run(|_| direct(Format::Sdf))
+            .agents(Agents::Mcp, EXPORTS, || vec![export_params("sdf")]),
+        export("assembly_export_usd", "Export USD", "Write the assembly as OpenUSD for the SimReady robot profile")
+            .run(|_| direct(Format::Usd))
+            .agents(Agents::Mcp, EXPORTS, || vec![export_params("usda")]),
     ]
 }

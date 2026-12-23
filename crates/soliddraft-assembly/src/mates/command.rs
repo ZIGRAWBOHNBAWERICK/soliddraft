@@ -145,9 +145,9 @@ pub(crate) struct Solved {
     pub status: SolverStatus,
 }
 
-struct ProvenProblem {
+pub(super) struct ProvenProblem {
     bodies: BTreeMap<Body, Placement>,
-    constraints: Vec<Constraint>,
+    pub(super) constraints: Vec<Constraint>,
     /// The parts `constraints` still name inside a rigid sub-assembly.
     ties: Ties,
     frames: BTreeSet<Body>,
@@ -797,7 +797,7 @@ impl AssemblyDocument {
     }
 
     /// Proves the faces `problem` reads and solves it.
-    fn prove_problem(&mut self, problem: Problem) -> Result<ProvenProblem, MateRefusal> {
+    pub(super) fn prove_problem(&mut self, problem: Problem) -> Result<ProvenProblem, MateRefusal> {
         let moved =
             Moved { bodies: problem.bodies, ties: problem.ties, frames: problem.frames, movers: problem.movers };
         let mut constraints = Vec::new();

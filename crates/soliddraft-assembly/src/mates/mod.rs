@@ -25,6 +25,8 @@ pub(crate) mod command;
 pub use command::hinge_angle_at;
 pub(crate) mod controller;
 pub(crate) mod drag;
+mod kinematics;
+pub use kinematics::{Kinematics, Motion, Relative, SlideCoupling, Stop, mate_axis};
 mod mechanical;
 pub use mechanical::Mechanism;
 mod motion;

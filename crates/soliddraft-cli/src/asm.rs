@@ -40,7 +40,9 @@ usage: soliddraft asm new <file.dwasm> [--name <name>]
        soliddraft asm explode <file.dwasm> (list [--json] | add <path>... --direction x,y,z --distance <mm>
                  | edit <step> [--direction x,y,z] [--distance <mm>] | delete <step> | auto [--distance <mm>])
        soliddraft asm drawing <file.dwasm> <out.dwdrw> [--template <id>] [--exploded] [--json]
-       soliddraft asm export <file.dwasm> <out.urdf | out.usda> [--json]
+       soliddraft asm export <file.dwasm> <out.urdf | out.xml | out.sdf | out.usda> [--json]
+       soliddraft asm robot <file.dwasm> [--json]
+       soliddraft asm collision <file.dwasm> <path>... (auto | box | cylinder | sphere | hull | hulls | none)
        soliddraft asm pack <file.dwasm> <folder | out.zip> [--prefix <text>] [--suffix <text>] [--flatten] [--drawings] [--json]
        soliddraft asm rebuild <file.dwasm> [--search <folder>]... [--json]
        soliddraft asm generate <folder> [--unique <n>] [--placements <n>] [--modules <n>] [--no-part-files] [--seed <n>]
@@ -111,13 +113,23 @@ drawing     Writes a drawing of the assembly: an isometric and a front view (or,
             hiding is measured on the parts' meshes and the view says so.
             Exports of the drawing work as for a part drawing.
 
-export      Writes the assembly for robotics and simulation tools: URDF (with
-            its meshes as STL in a folder beside it) or OpenUSD text (.usda)
-            with UsdPhysics joints. Every part is a link; a Hinge becomes a
-            revolute joint (continuous without limits), a Concentric between
-            axes a continuous one, a Gear a mimic joint, and anything else a
-            fixed joint at the assembly's pose. It prints what it could not
-            carry. The assembly is not changed.
+export      Writes the assembly for robotics and simulation: URDF, MuJoCo's MJCF
+            (.xml), SDFormat or OpenUSD text (.usda) for the SimReady
+            Robot-Body-Neutral profile, with meshes in a folder beside it. Parts the
+            mates hold rigid are one link; joints come from the mates, with their
+            limits; a joint that closes a loop is written in MJCF, SDF and OpenUSD
+            and named where URDF leaves it out. Mass and inertia are the assembly's
+            exact mass report. Each link has its own collision shapes. It prints the
+            links, joints, checks and what it could not carry. The assembly is not
+            changed.
+
+robot       Prints what export would write and what its checks find: parts that
+            overlap at the start, impossible inertia, unit slips, mates no joint
+            can carry. Writes nothing.
+
+collision   Chooses the collision shape export gives parts, saved in the assembly.
+            auto lets export pick a box, cylinder or sphere where one fits, else
+            a convex shape or a convex set.
 
 pack        Pack and Go: copies the assembly and every document it references,
             at any depth, into a new or empty folder, so it opens there on its own,
@@ -212,7 +224,7 @@ fn rotation(a: &Args) -> Result<Option<DQuat>, String> {
         .transpose()
 }
 
-fn kernel() -> Arc<dyn Kernel> {
+pub(crate) fn kernel() -> Arc<dyn Kernel> {
     Arc::new(CatallaxKernel::new())
 }
 
@@ -271,6 +283,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         "explode" => edit_if(&file, &a, |doc| crate::asm_config::explode(doc, rest, &a)),
         "drawing" => edit_if(&file, &a, |doc| crate::asm_files::drawing(doc, rest, &a)),
         "export" => edit_if(&file, &a, |doc| crate::asm_files::export(doc, rest, &a)),
+        "robot" => edit_if(&file, &a, |doc| crate::asm_files::robot(doc, rest, &a)),
+        "collision" => edit(&file, &a, |doc| crate::asm_files::collision(doc, rest)),
         "pack" => crate::asm_files::pack(&file, rest, &a, search_folders(&a.search)),
         "rebuild" => rebuild(&file, &a),
         "generate" => generate(&file, &a),

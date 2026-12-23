@@ -13,6 +13,7 @@ pub(crate) mod tools;
 use crate::app::Tab;
 use crate::command_line::{Status, StatusNote};
 use crate::icons::{self, Icon};
+use crate::menu::{self, Row};
 use crate::state::{AppAction, AppState, NoteKind};
 use crate::theme;
 use crate::tree::{RowSpec, row};
@@ -1513,7 +1514,8 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                         actions.push(AppAction::Assembly(AssemblyAction::Select(Some(path.clone()))));
                     }
                 }
-                resp.context_menu(|ui| {
+                menu::context(&resp, &name, |ui| {
+                    let mut facts = None;
                     if !sub {
                         let config = def.key.configuration.as_ref().map_or("Default", |id| id.0.as_str());
                         let display = s
@@ -1521,27 +1523,29 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                             .reference(table.definition(r))
                             .and_then(|reference| reference.display_state.as_ref())
                             .map_or("Default", |id| id.0.as_str());
-                        ui.label(format!("Configuration: {config}"));
-                        ui.label(format!("Display state: {display}"));
-                        ui.separator();
-                        if ui.button("Open part").clicked() {
+                        if Row::new(Icon::Open, "Open part").lead().show(ui) {
                             actions.push(AppAction::OpenComponentPart(path.clone()));
-                            ui.close();
                         }
-                        if ui.button("Edit part in context").clicked() {
+                        menu::line(ui);
+                        if Row::new(Icon::Pencil, "Edit part in context").show(ui) {
                             actions.push(AppAction::Assembly(AssemblyAction::EditPartInContext(Some(path.clone()))));
-                            ui.close();
                         }
-                        ui.separator();
+                        facts = Some((config, display));
+                    }
+                    let hidden = flags.has(Flags::HIDDEN_SELF);
+                    let (icon, words) =
+                        if hidden { (Icon::Eye, "Show component") } else { (Icon::EyeOff, "Hide component") };
+                    if Row::new(icon, words).show(ui) {
+                        actions.push(AppAction::Assembly(AssemblyAction::SetHidden(path.clone(), !hidden)));
                     }
                     component_appearance(ui, s, r, &path, &mut actions);
-                    let hidden = flags.has(Flags::HIDDEN_SELF);
-                    if ui.button(if hidden { "Show component" } else { "Hide component" }).clicked() {
-                        actions.push(AppAction::Assembly(AssemblyAction::SetHidden(path.clone(), !hidden)));
-                        ui.close();
-                    }
-                    ui.separator();
+                    menu::line(ui);
                     crate::subassembly::panel::context_menu(ui, s, &path, &mut actions);
+                    if let Some((config, display)) = facts {
+                        menu::line(ui);
+                        menu::fact(ui, "Configuration", config);
+                        menu::fact(ui, "Display state", display);
+                    }
                 });
                 if open {
                     let children: Vec<OccurrenceIndex> =
@@ -1635,7 +1639,7 @@ fn component_appearance(
     actions: &mut Vec<AppAction>,
 ) {
     use soliddraft_materials::{Appearance, Srgb};
-    ui.menu_button("Component appearance", |ui| {
+    Row::new(Icon::Display, "Component appearance").panel(ui, |ui| {
         let assembly = session.doc.assembly();
         let existing = if let Some(display) = assembly.viewport_state() {
             display.view.appearances.iter().any(|(p, _)| p == path)
@@ -1646,18 +1650,22 @@ fn component_appearance(
         let id = ui.id().with(path);
         let c = shown.base_color;
         let mut rgb = ui.data_mut(|d| d.get_temp::<[u8; 3]>(id).unwrap_or([c.r, c.g, c.b]));
-        egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
+        // The picker itself: a button that opens it would close the menu it stands in.
+        let mut ink = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        ui.spacing_mut().slider_width = 200.0;
+        if egui::color_picker::color_picker_color32(ui, &mut ink, egui::color_picker::Alpha::Opaque) {
+            rgb = [ink.r(), ink.g(), ink.b()];
+        }
         ui.data_mut(|d| d.insert_temp(id, rgb));
+        menu::line(ui);
         let colour = Srgb::new(rgb[0], rgb[1], rgb[2]);
-        if ui.button("Apply colour").clicked() {
+        if Row::new(Icon::Check, "Apply colour").show(ui) {
             let appearance = crate::properties::painted(&shown, colour, 1.0);
             actions.push(AppAction::Assembly(AssemblyAction::SetColour(path.clone(), Some(appearance))));
-            ui.close();
         }
-        if existing && ui.button("Remove colour").clicked() {
+        if existing && Row::new(Icon::Close, "Remove colour").show(ui) {
             ui.data_mut(|d| d.remove::<[u8; 3]>(id));
             actions.push(AppAction::Assembly(AssemblyAction::SetColour(path.clone(), None)));
-            ui.close();
         }
     });
 }

@@ -2,6 +2,8 @@
 //! the new file's name, and Apply. Apply runs the same command as the MCP tool.
 
 use crate::assembly::{AssemblyAction, AssemblySession};
+use crate::icons::Icon;
+use crate::menu::Row;
 use crate::state::{AppAction, AppState, NoteKind};
 use crate::theme;
 use soliddraft_assembly::{Flags, FormRequest, OccurrencePath};
@@ -56,14 +58,12 @@ pub(crate) fn switch_label(flexible: bool) -> &'static str {
 pub fn context_menu(ui: &mut egui::Ui, s: &AssemblySession, path: &OccurrencePath, actions: &mut Vec<AppAction>) {
     if switchable(s, path) {
         let flexible = s.doc.is_flexible(path);
-        if ui.button(switch_label(flexible)).clicked() {
+        if Row::new(Icon::Tree, switch_label(flexible)).show(ui) {
             actions.push(AppAction::Assembly(AssemblyAction::SetFlexible(path.clone(), !flexible)));
-            ui.close();
         }
     }
-    if ui.button("Form subassembly…").clicked() {
+    if Row::new(Icon::Assembly, "Form subassembly…").show(ui) {
         actions.push(AppAction::Assembly(AssemblyAction::Form(FormAction::Open)));
-        ui.close();
     }
 }
 

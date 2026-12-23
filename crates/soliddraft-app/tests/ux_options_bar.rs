@@ -49,9 +49,7 @@ fn empty_selection_has_pick_filters_and_views_with_display_on_navigation() {
         let before = ribbon::fingerprint(app);
         // The pick filters are in the bottom bar's Selection filter.
         assert_eq!(app.state().state.pick_filter, PickFilter::default());
-        let filter = app.get_by_role_and_label(egui::accesskit::Role::Button, "Selection filter").rect();
-        ribbon::click_at(app, filter.center());
-        settle(app);
+        click_filter_button(app);
         for label in ["All", "Faces", "Edges & vertices", "Bodies"] {
             assert!(app.query_all_by_label(label).next().is_some(), "the Selection filter lists {label}");
         }
@@ -102,22 +100,25 @@ fn filter_open(app: &App) -> bool {
 
 /// Turns a pick filter on or off in the bottom bar's Selection filter, and closes it again.
 fn toggle_filter(app: &mut App, label: &str) {
-    for _ in 0..2 {
-        if filter_open(app) {
-            break;
-        }
-        let filter = app.get_by_role_and_label(egui::accesskit::Role::Button, "Selection filter").rect();
-        ribbon::click_at(app, filter.center());
-        settle(app);
+    if !filter_open(app) {
+        click_filter_button(app);
     }
     let checkbox = app.get_by_label(label).rect();
     ribbon::click_at(app, checkbox.center());
     settle(app);
     if filter_open(app) {
-        let filter = app.get_by_role_and_label(egui::accesskit::Role::Button, "Selection filter").rect();
-        ribbon::click_at(app, filter.center());
-        settle(app);
+        click_filter_button(app);
     }
+}
+
+/// Clicks the Selection filter where it is with the pointer off the part: the position
+/// readout shown over the part moves the button along the bar.
+fn click_filter_button(app: &mut App) {
+    ux_tools::pointer_to_chrome(app);
+    settle(app);
+    let filter = app.get_by_role_and_label(egui::accesskit::Role::Button, "Selection filter").rect();
+    ribbon::click_at(app, filter.center());
+    settle(app);
 }
 
 #[test]

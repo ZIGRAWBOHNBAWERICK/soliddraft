@@ -351,7 +351,7 @@ print(around.map((edges) => edges.length).join(), new Set(around.flat()).size);
 fn a_line_across_a_flat_face_is_one_of_its_edges() {
     let mut state = state();
     let source = format!(
-        "{PLATE}part.imprint({{ path: {{ start: [0, -30, 10], segments: [{{ type: 'line', to: [0, 30, 10] }}] }}, direction: [0, 0, -1], faces: ['Plate · End cap'] }});
+        "{PLATE}part.imprint({{ path: {{ start: [0, -30, 10], end: [0, 30, 10] }}, direction: [0, 0, -1], faces: ['Plate · End cap'] }});
 print(part.edges({{ side: 'top' }}).length, part.faces({{ side: 'top' }}).map((face) => part.edges({{ face }}).length).join());
 print(part.edges({{ side: 'top', along: 'y' }}).length);"
     );

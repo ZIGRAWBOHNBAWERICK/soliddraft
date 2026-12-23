@@ -520,7 +520,7 @@ mod tests {
             }
             fn finished(&mut self) -> Option<ToolOutput> {
                 self.1 += 1;
-                (self.1 % 3 == 0).then(|| ToolOutput::json(&json!("waited")))
+                self.1.is_multiple_of(3).then(|| ToolOutput::json(&json!("waited")))
             }
         }
         let turns =

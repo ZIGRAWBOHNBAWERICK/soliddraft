@@ -1,12 +1,16 @@
 //! An open assembly written as one STEP file: each distinct part once, each distinct
 //! arrangement of a sub-assembly once, and a placement for every occurrence.
+//!
+//! It is written in two halves, so a window can rebuild off its own thread: [`StepPlan::read`]
+//! takes what the open document holds, and [`StepPlan::write`] needs only that.
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::Value;
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocumentId};
-use soliddraft_kernel_api::{Kernel, StepComponent, StepContent, StepDefinition, StepStructure};
+use soliddraft_kernel_api::{ImportFormat, Kernel, StepComponent, StepContent, StepDefinition, StepStructure};
 use soliddraft_model::{Document as PartDocument, StepHead};
 
 use super::{RECORD_FORMAT, file_stem, said};
@@ -37,34 +41,114 @@ type PartKey = (DocumentId, Option<ConfigurationId>, ContentHash);
 /// occurrences are left out; hidden ones are written. Parts are rebuilt on `source`'s
 /// kernel unless their own STEP file can be written as it is.
 pub fn write_step(doc: &mut AssemblyDocument, source: &KernelSource) -> Result<StepWritten, String> {
-    doc.finish_loading();
-    let mut writer = Writer {
-        source,
-        kernel: source.kernel().clone(),
-        definitions: Vec::new(),
-        parts: HashMap::new(),
-        colours: HashMap::new(),
-        notes: Vec::new(),
-        occurrences: 0,
-    };
-    writer.read_colours(doc, OccurrenceIndex::ROOT);
-    let root = writer.assembly(doc, OccurrenceIndex::ROOT)?.ok_or("The assembly has no part to write")?;
-    let parts = writer.definitions.iter().filter(|d| matches!(d.content, StepContent::Part { .. })).count();
-    let structure = StepStructure { root, definitions: writer.definitions, problems: Vec::new() };
-    let bytes = writer.kernel.write_step_structure(&structure).map_err(said)?;
-    Ok(StepWritten { bytes, parts, occurrences: writer.occurrences, notes: writer.notes })
+    StepPlan::read(doc).write(source, &|_, _, _| true)
 }
 
-struct Writer<'a> {
-    source: &'a KernelSource,
-    kernel: Arc<dyn Kernel>,
-    definitions: Vec<StepDefinition>,
-    /// Each part's definition, or `None` for one that could not be written.
-    parts: HashMap<PartKey, Option<usize>>,
-    /// The assembly colours each part's occurrences show; `None` for its own colour.
-    colours: HashMap<PartKey, BTreeSet<Option<[u8; 3]>>>,
+/// What an assembly's STEP file is written from, taken from the open document: its
+/// arrangement and each distinct part's file.
+pub struct StepPlan {
+    /// Each part and each sub-assembly occurrence, after what it places; the root last.
+    nodes: Vec<Node>,
     notes: Vec<(String, String)>,
-    occurrences: usize,
+}
+
+enum Node {
+    Part(PartJob),
+    Assembly { name: String, part_number: String, components: Vec<Placed> },
+}
+
+/// A distinct part still to be written.
+struct PartJob {
+    /// Its file name's stem.
+    stem: String,
+    /// Its file and the configuration placed.
+    file: Result<(Vec<u8>, Option<ConfigurationId>), String>,
+    /// The assembly colours its occurrences show; `None` for its own colour.
+    colours: BTreeSet<Option<[u8; 3]>>,
+}
+
+struct Placed {
+    name: String,
+    node: usize,
+    translation_mm: [f64; 3],
+    rotation: [f64; 4],
+}
+
+impl StepPlan {
+    /// Reads the open assembly. Nothing is built.
+    pub fn read(doc: &mut AssemblyDocument) -> StepPlan {
+        doc.finish_loading();
+        let mut reader = Reader {
+            plan: StepPlan { nodes: Vec::new(), notes: Vec::new() },
+            parts: HashMap::new(),
+            colours: HashMap::new(),
+        };
+        reader.read_colours(doc, OccurrenceIndex::ROOT);
+        reader.assembly(doc, OccurrenceIndex::ROOT);
+        reader.plan
+    }
+
+    /// Builds the parts on `source`'s kernel and writes the file. `go` hears the parts
+    /// done, the parts in all and the next part's name before each one, and once more
+    /// after the last; false stops the export.
+    pub fn write(self, source: &KernelSource, go: &dyn Fn(usize, usize, &str) -> bool) -> Result<StepWritten, String> {
+        const STOPPED: &str = "The export was cancelled";
+        let total = self.nodes.iter().filter(|n| matches!(n, Node::Part(_))).count();
+        let mut writer = Writer { source, kernel: source.kernel().clone(), definitions: Vec::new(), notes: self.notes };
+        // Each node's definition and the parts it places, or `None` when it wrote nothing.
+        let mut made: Vec<Option<(usize, usize)>> = Vec::with_capacity(self.nodes.len());
+        let mut done = 0;
+        for node in self.nodes {
+            made.push(match node {
+                Node::Part(job) => {
+                    if !go(done, total, &job.stem) {
+                        return Err(STOPPED.into());
+                    }
+                    done += 1;
+                    writer.part(job).map(|definition| (definition, 1))
+                }
+                Node::Assembly { name, part_number, components } => {
+                    let mut occurrences = 0;
+                    let components: Vec<StepComponent> = components
+                        .into_iter()
+                        .filter_map(|c| {
+                            let (definition, placed) = made[c.node]?;
+                            occurrences += placed;
+                            Some(StepComponent {
+                                name: c.name,
+                                definition,
+                                translation_mm: c.translation_mm,
+                                rotation: c.rotation,
+                            })
+                        })
+                        .collect();
+                    (!components.is_empty()).then(|| {
+                        let content = StepContent::Assembly(components);
+                        let definition = StepDefinition { name, part_number, content };
+                        // Two sub-assembly occurrences arranged alike are one definition; a
+                        // flexible one posed differently is its own.
+                        let found = writer.definitions.iter().position(|d| *d == definition);
+                        (found.unwrap_or_else(|| writer.add(definition)), occurrences)
+                    })
+                }
+            });
+        }
+        if !go(done, total, "") {
+            return Err(STOPPED.into());
+        }
+        let (root, occurrences) = made.last().copied().flatten().ok_or("The assembly has no part to write")?;
+        let parts = writer.definitions.iter().filter(|d| matches!(d.content, StepContent::Part { .. })).count();
+        let structure = StepStructure { root, definitions: writer.definitions, problems: Vec::new() };
+        let bytes = writer.kernel.write_step_structure(&structure).map_err(said)?;
+        Ok(StepWritten { bytes, parts, occurrences, notes: writer.notes })
+    }
+}
+
+struct Reader {
+    plan: StepPlan,
+    /// Each part's node.
+    parts: HashMap<PartKey, usize>,
+    colours: HashMap<PartKey, BTreeSet<Option<[u8; 3]>>>,
 }
 
 /// The occurrences directly under `row` that the assembly shows.
@@ -78,7 +162,7 @@ fn key(doc: &AssemblyDocument, def: DefinitionIndex) -> PartKey {
     (k.document, k.configuration.clone(), k.revision.clone())
 }
 
-impl Writer<'_> {
+impl Reader {
     fn read_colours(&mut self, doc: &AssemblyDocument, row: OccurrenceIndex) {
         for child in placed(doc, row) {
             let def = doc.table().definition(child);
@@ -91,112 +175,126 @@ impl Writer<'_> {
         }
     }
 
-    /// The definition of the assembly at `row`, or `None` when it places no part.
-    fn assembly(&mut self, doc: &mut AssemblyDocument, row: OccurrenceIndex) -> Result<Option<usize>, String> {
+    fn add(&mut self, node: Node) -> usize {
+        self.plan.nodes.push(node);
+        self.plan.nodes.len() - 1
+    }
+
+    /// The node of the assembly at `row`.
+    fn assembly(&mut self, doc: &mut AssemblyDocument, row: OccurrenceIndex) -> usize {
         let mut components = Vec::new();
         for child in placed(doc, row) {
             let def = doc.table().definition(child);
             let label = doc.label(child);
-            let definition = match doc.store().get(def).kind {
-                DocKind::Assembly => self.assembly(doc, child)?,
-                DocKind::Part => {
-                    let definition = self.part(doc, def);
-                    self.occurrences += usize::from(definition.is_some());
-                    definition
-                }
+            let node = match doc.store().get(def).kind {
+                DocKind::Assembly => self.assembly(doc, child),
+                DocKind::Part => self.part(doc, def),
                 _ => {
-                    self.notes.push((label.clone(), "a mesh body has no exact shape and was left out".into()));
-                    None
+                    self.plan.notes.push((label, "a mesh body has no exact shape and was left out".into()));
+                    continue;
                 }
             };
-            let Some(definition) = definition else { continue };
             let local = doc.table().local(child);
-            components.push(StepComponent {
+            components.push(Placed {
                 name: label,
-                definition,
+                node,
                 translation_mm: local.translation.to_array(),
                 rotation: local.rotation.to_array(),
             });
         }
-        if components.is_empty() {
-            return Ok(None);
-        }
-        let (name, part_number) = self.assembly_name(doc, row);
-        let definition = StepDefinition { name, part_number, content: StepContent::Assembly(components) };
-        // Two sub-assembly occurrences arranged alike are one definition; a flexible one
-        // posed differently is its own.
-        let found = self.definitions.iter().position(|d| *d == definition);
-        Ok(Some(found.unwrap_or_else(|| self.add(definition))))
+        let (name, part_number) = assembly_name(doc, row);
+        self.add(Node::Assembly { name, part_number, components })
     }
 
+    fn part(&mut self, doc: &mut AssemblyDocument, def: DefinitionIndex) -> usize {
+        let key = key(doc, def);
+        if let Some(&node) = self.parts.get(&key) {
+            return node;
+        }
+        let stem = doc.store().get(def).label.clone();
+        let file = doc.reference(def).cloned().ok_or_else(|| "its file is not known".to_owned()).and_then(|r| {
+            let bytes = doc.revision_bytes(&r)?;
+            Ok((bytes, r.configuration))
+        });
+        let colours = self.colours.get(&key).cloned().unwrap_or_default();
+        let node = self.add(Node::Part(PartJob { stem, file, colours }));
+        self.parts.insert(key, node);
+        node
+    }
+}
+
+/// An assembly's name and product id: what its STEP file gave it while it is the file
+/// that import wrote, and otherwise its file's name.
+fn assembly_name(doc: &AssemblyDocument, row: OccurrenceIndex) -> (String, String) {
+    let (stem, name, record) = if row == OccurrenceIndex::ROOT {
+        let stem = doc.path().and_then(Path::file_stem).map(|s| s.to_string_lossy().into_owned());
+        (stem, doc.assembly().name.clone(), doc.assembly().import.clone())
+    } else {
+        let def = doc.table().definition(row);
+        let d = doc.store().get(def);
+        let name = d.assembly.as_ref().map_or_else(|| d.label.clone(), |a| a.name.clone());
+        let record = doc
+            .reference(def)
+            .and_then(|r| doc.revision_bytes(r).ok())
+            .and_then(|bytes| AssemblyPackage::from_bytes(bytes).ok())
+            .and_then(|package| package.assembly().import.clone());
+        (Some(d.label.clone()), name, record)
+    };
+    let number = record
+        .and_then(|r| serde_json::from_str::<Value>(&r).ok())
+        .filter(|r| {
+            r["format"] == RECORD_FORMAT
+                && r["name"] == name.as_str()
+                && stem.as_deref().is_none_or(|stem| r["file"] == stem)
+        })
+        .and_then(|r| r["part_number"].as_str().map(str::to_owned));
+    match number {
+        Some(number) => (name, number),
+        None => {
+            let name = stem.unwrap_or(name);
+            (name.clone(), name)
+        }
+    }
+}
+
+struct Writer<'a> {
+    source: &'a KernelSource,
+    kernel: Arc<dyn Kernel>,
+    definitions: Vec<StepDefinition>,
+    notes: Vec<(String, String)>,
+}
+
+impl Writer<'_> {
     fn add(&mut self, definition: StepDefinition) -> usize {
         self.definitions.push(definition);
         self.definitions.len() - 1
     }
 
-    /// An assembly's name, and the product id its STEP file gave it while it keeps that
-    /// file's name.
-    fn assembly_name(&self, doc: &AssemblyDocument, row: OccurrenceIndex) -> (String, String) {
-        let (name, record) = if row == OccurrenceIndex::ROOT {
-            (doc.assembly().name.clone(), doc.assembly().import.clone())
-        } else {
-            let def = doc.table().definition(row);
-            let d = doc.store().get(def);
-            let name = d.assembly.as_ref().map_or_else(|| d.label.clone(), |a| a.name.clone());
-            let record = doc
-                .reference(def)
-                .and_then(|r| doc.revision_bytes(r).ok())
-                .and_then(|bytes| AssemblyPackage::from_bytes(bytes).ok())
-                .and_then(|package| package.assembly().import.clone());
-            (name, record)
-        };
-        let number = record
-            .and_then(|r| serde_json::from_str::<Value>(&r).ok())
-            .filter(|r| r["format"] == RECORD_FORMAT && r["name"] == name.as_str())
-            .and_then(|r| r["part_number"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| name.clone());
-        (name, number)
-    }
-
-    /// The definition of the part `def`, written once. A part that cannot be written is
-    /// named and left out.
-    fn part(&mut self, doc: &mut AssemblyDocument, def: DefinitionIndex) -> Option<usize> {
-        let key = key(doc, def);
-        if let Some(found) = self.parts.get(&key) {
-            return *found;
-        }
-        let label = doc.store().get(def).label.clone();
-        let written = match self.part_definition(doc, def, &key) {
+    /// The definition of a part. One that cannot be written is named and left out.
+    fn part(&mut self, job: PartJob) -> Option<usize> {
+        let label = job.stem.clone();
+        match self.part_definition(job) {
             Ok(definition) => Some(self.add(definition)),
             Err(e) => {
                 self.notes.push((format!("{label} (left out)"), e));
                 None
             }
-        };
-        self.parts.insert(key, written);
-        written
+        }
     }
 
-    fn part_definition(
-        &mut self,
-        doc: &mut AssemblyDocument,
-        def: DefinitionIndex,
-        key: &PartKey,
-    ) -> Result<StepDefinition, String> {
-        let stem = doc.store().get(def).label.clone();
-        let reference = doc.reference(def).ok_or("its file is not known")?.clone();
-        let bytes = doc.revision_bytes(&reference)?;
-        let configuration = reference.configuration.as_ref();
+    fn part_definition(&mut self, job: PartJob) -> Result<StepDefinition, String> {
+        let PartJob { stem, file, colours } = job;
+        let (bytes, configuration) = file?;
+        let configuration = configuration.as_ref();
         let head =
             PartDocument::read_step_head(&bytes, configuration, self.kernel.clone()).map_err(|e| e.to_string())?;
         // The product name as the file gave it, while the part's file is still named for it.
-        let kept = file_stem(&head.name);
-        let name = if stem == kept || stem.starts_with(&format!("{kept} ")) { head.name.clone() } else { stem.clone() };
+        let imported = head.import_names.contains(&format!("{}.step", head.name));
+        let name = if named_for(&stem, &head.name, imported) { head.name.clone() } else { stem };
         // One colour for every copy is the part's colour in the file; copies coloured
         // differently keep the part's own.
-        let seen = self.colours.get(key);
-        let assembly_colour = seen.filter(|s| s.len() == 1).and_then(|s| *s.first()?);
-        if seen.is_some_and(|s| s.len() > 1) {
+        let assembly_colour = colours.first().copied().flatten().filter(|_| colours.len() == 1);
+        if colours.len() > 1 {
             let kept = "copies in different colours are written in the part's own colour";
             self.notes.push((name.clone(), kept.into()));
         }
@@ -220,9 +318,18 @@ impl Writer<'_> {
     }
 
     /// The STEP file the part was imported from, when writing it keeps everything the part
-    /// holds: the part is that import and nothing more, in the file's colour.
+    /// holds: the part is that file's bodies, each once, and nothing more, in the file's
+    /// colour.
     fn own_file(&self, head: &StepHead, colour: Option<[u8; 3]>) -> Option<Vec<u8>> {
         let file = head.step_file.as_ref()?;
+        let bodies = self.kernel.source_solid_names(ImportFormat::Step, file).ok()?;
+        let all = match head.step_solids.as_slice() {
+            [None] => bodies.len() == 1,
+            held => held.len() == bodies.len() && bodies.iter().all(|b| held.iter().any(|h| h.as_ref() == Some(b))),
+        };
+        if !all {
+            return None;
+        }
         let structure = self.kernel.read_step_structure(file).ok()?;
         let StepContent::Part { colour: own, .. } = &structure.definitions.get(structure.root)?.content else {
             return None;
@@ -232,4 +339,15 @@ impl Writer<'_> {
         let added = head.has_pmi && self.kernel.read_step_pmi(file).map_or(true, |read| read.pmi.is_empty());
         (own == colour && !added).then(|| file.clone())
     }
+}
+
+/// Whether `stem` is what a STEP import calls the file of the part `name`. An imported
+/// part may also carry the number that tells two files of one name apart.
+fn named_for(stem: &str, name: &str, imported: bool) -> bool {
+    let kept = file_stem(name);
+    let numbered = || {
+        let number = stem.strip_prefix(&kept)?.strip_prefix(' ')?;
+        number.parse::<u32>().ok().filter(|&k| k >= 2 && k.to_string() == number)
+    };
+    stem == kept || (imported && numbered().is_some())
 }

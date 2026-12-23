@@ -146,19 +146,11 @@ pub fn apply(state: &mut AppState, action: FilesAction) {
             let packed = pack(state, request, true, true);
             packed_note(state, packed, &into);
         }
+        // The desktop's dispatch writes on a thread of its own instead.
         FilesAction::Export("step") => {
-            let Some(s) = state.assembly.session.as_ref() else { return };
-            let name = format!("{}.step", s.doc.assembly().name);
-            let Some(path) = crate::platform::save_path("Export STEP AP242", "STEP AP242", "step", &name) else {
-                return;
-            };
-            match crate::step_assembly::export(state, &path) {
-                Ok(written) => {
-                    let kind = if written.notes.is_empty() { NoteKind::Ok } else { NoteKind::Info };
-                    state.note(crate::step_assembly::exported(&written), kind);
-                }
-                Err(e) => state.note(format!("Export: {e}"), NoteKind::Error),
-            }
+            let Some(path) = crate::step_assembly::export_path(state) else { return };
+            let result = crate::step_assembly::export(state, &path);
+            crate::step_assembly::export_note(state, result);
         }
         FilesAction::Export(ext) => {
             let Some(s) = state.assembly.session.as_ref() else { return };

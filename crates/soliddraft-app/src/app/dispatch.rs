@@ -352,6 +352,10 @@ impl SolidDraftApp {
                     self.state.assembly.entering = Some(path);
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            AppAction::Assembly(crate::assembly::AssemblyAction::Files(
+                crate::assembly_files::FilesAction::Export("step"),
+            )) => crate::step_assembly::export_in_window(ctx, &mut self.state),
             AppAction::Assembly(a) => crate::assembly::apply(&mut self.state, &mut self.dock, a),
             AppAction::OpenComponentPart(path) => {
                 use crate::assembly::{AssemblyAction, ComponentPart};

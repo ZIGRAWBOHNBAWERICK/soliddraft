@@ -159,6 +159,10 @@ impl Kernel for Counting {
         self.inner.source_solids(format, source)
     }
 
+    fn source_solid_names(&self, format: crate::ImportFormat, source: &[u8]) -> KernelResult<Vec<String>> {
+        self.inner.source_solid_names(format, source)
+    }
+
     fn replace_import_file(&self, request: &crate::FileReplacementRequest<'_>) -> KernelResult<crate::FileReplacement> {
         self.inner.replace_import_file(request)
     }

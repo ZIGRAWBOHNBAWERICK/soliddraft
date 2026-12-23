@@ -1450,6 +1450,9 @@ pub struct AppState {
     pub import_dialog: Option<crate::import::Preview>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) step_open: Option<crate::import::Opening>,
+    /// The imported assembly or the exported STEP file being written.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) step_saving: Option<crate::step_assembly::Saving>,
     /// Import STEP asked the browser for a file: the next uploaded STEP file is reviewed
     /// for import, not opened as a document.
     pub step_upload: bool,
@@ -1713,6 +1716,8 @@ impl AppState {
             import_dialog: None,
             #[cfg(not(target_arch = "wasm32"))]
             step_open: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            step_saving: None,
             step_upload: false,
             #[cfg(target_arch = "wasm32")]
             step_building: None,

@@ -98,7 +98,7 @@ pub use schema::{
     Units,
 };
 pub use source::{DisplaySource, FileSource, KernelSource};
-pub use step::{BuiltPart, StepDocuments, StepImport, StepWritten, build_part, write_step};
+pub use step::{BuiltPart, StepDocuments, StepImport, StepPlan, StepWritten, build_part, write_step};
 pub use store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, Freshness, LoadState};
 pub use subassembly::{FormCode, FormPlan, FormRefusal, FormRequest, FormStatus, Formed, Migration};
 

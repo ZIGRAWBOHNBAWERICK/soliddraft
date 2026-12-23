@@ -8,7 +8,7 @@
 
 mod write;
 
-pub use write::{StepWritten, write_step};
+pub use write::{StepPlan, StepWritten, write_step};
 
 use soliddraft_kernel_api::KernelError;
 
@@ -21,12 +21,14 @@ fn said(error: KernelError) -> String {
 }
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use glam::{DQuat, DVec3};
 use serde_json::json;
 use soliddraft_document::{ConfigScope, DocKind, DocRef, DocumentId};
-use soliddraft_kernel_api::{ImportFormat, Kernel, StepContent, StepDefinition, StepStructure};
+use soliddraft_kernel_api::{ImportFormat, Kernel, StepComponent, StepContent, StepDefinition, StepStructure};
 use soliddraft_materials::{Appearance, Srgb};
 use soliddraft_model::configs::{self, PART_NUMBER};
 use soliddraft_model::{
@@ -61,12 +63,42 @@ struct Part {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl StepImport {
-    /// Builds what is left and writes the assembly as `out`, its parts and
-    /// sub-assemblies in a new folder beside it named for it with `.parts`. No file
-    /// but `out` is replaced. Returns the assembly's path and what came in.
-    pub fn write(self, out: &std::path::Path) -> Result<(std::path::PathBuf, StepDocuments), String> {
+    /// The file [`StepImport::write`] would write for `out`, or why it may not: it ends
+    /// in `.dwasm`, it is not the STEP file `source`, and it replaces a file only when
+    /// `replace` says so.
+    pub fn target(source: &Path, out: &Path, replace: bool) -> Result<PathBuf, String> {
+        if DocKind::of_path(out) != Some(DocKind::Assembly) {
+            return Err("the assembly to write must end in .dwasm".into());
+        }
         let out = soliddraft_document::kind::saved_path(out, DocKind::Assembly);
-        let dir = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        if matches!((source.canonicalize(), out.canonicalize()), (Ok(a), Ok(b)) if a == b) {
+            return Err("the assembly to write is the STEP file itself; give it another name".into());
+        }
+        if !replace && out.symlink_metadata().is_ok() {
+            return Err(format!("{} already exists and was left as it is", out.display()));
+        }
+        Ok(out)
+    }
+
+    /// Builds what is left and writes the assembly read from `source` as `out`, its parts
+    /// and sub-assemblies in a new folder beside it named for it with `.parts`. No file
+    /// but `out` is replaced, and a write that fails leaves nothing. Returns the
+    /// assembly's path and what came in.
+    pub fn write(self, source: &Path, out: &Path, replace: bool) -> Result<(PathBuf, StepDocuments), String> {
+        self.write_with(source, out, replace, &|_| true)
+    }
+
+    /// [`StepImport::write`], telling `go` how many files are written and how many there
+    /// are before each one, and `None` before `out` itself, the last chance to stop.
+    pub fn write_with(
+        self,
+        source: &Path,
+        out: &Path,
+        replace: bool,
+        go: &dyn Fn(Option<(usize, usize)>) -> bool,
+    ) -> Result<(PathBuf, StepDocuments), String> {
+        let out = Self::target(source, out, replace)?;
+        let dir = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let stem = out.file_stem().map_or_else(|| "Imported".into(), |s| s.to_string_lossy().into_owned());
         let mut folder = format!("{stem}.parts");
         let mut k = 1;
@@ -74,16 +106,35 @@ impl StepImport {
             k += 1;
             folder = format!("{stem}.parts {k}");
         }
-        let documents = self.finish(&folder)?;
+        let documents = self.finish(&folder, &stem)?;
         let root = documents.root_bytes().map_err(|e| e.to_string())?;
-        let wrote = |path: &std::path::Path, bytes: &[u8]| {
+        let wrote = |path: &Path, bytes: &[u8]| {
             soliddraft_document::save_atomic(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
         };
-        std::fs::create_dir_all(dir.join(&folder)).map_err(|e| format!("cannot make {folder}: {e}"))?;
-        for (name, bytes) in &documents.files {
-            wrote(&dir.join(&folder).join(name), bytes)?;
+        let parts = dir.join(&folder);
+        // Only a folder made here is ever removed.
+        std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::create_dir(&parts))
+            .map_err(|e| format!("cannot make {folder}: {e}"))?;
+        let written = (|| {
+            const STOPPED: &str = "Nothing was imported";
+            for (done, (name, bytes)) in documents.files.iter().enumerate() {
+                if !go(Some((done, documents.files.len()))) {
+                    return Err(STOPPED.to_owned());
+                }
+                wrote(&parts.join(name), bytes)?;
+            }
+            if !go(None) {
+                return Err(STOPPED.to_owned());
+            }
+            wrote(&out, &root)
+        })();
+        if let Err(error) = written {
+            return Err(match std::fs::remove_dir_all(&parts) {
+                Ok(()) => error,
+                Err(left) => format!("{error}; {} could not be removed: {left}", parts.display()),
+            });
         }
-        wrote(&out, &root)?;
         Ok((out, documents))
     }
 }
@@ -128,13 +179,23 @@ fn is_assembly(source: &[u8], structure: &StepStructure) -> bool {
     let Some(StepContent::Assembly(components)) = structure.definitions.get(structure.root).map(|d| &d.content) else {
         return false;
     };
+    // A quaternion and its negation are the same turn.
+    let moved =
+        |c: &StepComponent| c.translation_mm != [0.0; 3] || c.rotation[..3] != [0.0; 3] || c.rotation[3].abs() != 1.0;
+    let part = |i: usize| matches!(structure.definitions[i].content, StepContent::Part { .. });
+    // One part placed where its own file puts it is that part: some exporters wrap every
+    // part this way.
+    if let [only] = components.as_slice()
+        && part(only.definition)
+        && !moved(only)
+        && structure.problems.is_empty()
+    {
+        return false;
+    }
     // Mapped items place parts without a usage record.
     has_occurrences(source)
         || components.iter().enumerate().any(|(i, c)| {
-            c.translation_mm != [0.0; 3]
-                || c.rotation != [0.0, 0.0, 0.0, 1.0]
-                || !matches!(structure.definitions[c.definition].content, StepContent::Part { .. })
-                || components[..i].iter().any(|other| other.definition == c.definition)
+            moved(c) || !part(c.definition) || components[..i].iter().any(|other| other.definition == c.definition)
         })
 }
 
@@ -209,8 +270,9 @@ impl StepImport {
     }
 
     /// The documents, once every part is built. `folder` is where the root places its
-    /// files from, relative to itself: empty when they lie beside it.
-    pub fn finish(mut self, folder: &str) -> Result<StepDocuments, String> {
+    /// files from, relative to itself: empty when they lie beside it. `stem` is the name
+    /// the root's own file gets, without its extension.
+    pub fn finish(mut self, folder: &str, stem: &str) -> Result<StepDocuments, String> {
         while self.step() {}
         // The structure names a part that did not open once; the build names it again.
         let mut seen = HashSet::new();
@@ -257,9 +319,9 @@ impl StepImport {
                         continue;
                     }
                     assembly.normalize();
-                    assembly.import = Some(record(definition));
                     let id = DocumentId::new();
                     if index == root {
+                        assembly.import = Some(record(definition, stem));
                         let parts = files.iter().filter(|(n, _)| is_part(n)).count();
                         return Ok(StepDocuments {
                             name: definition.name.clone(),
@@ -271,6 +333,7 @@ impl StepImport {
                         });
                     }
                     let file = names.take(&definition.name, soliddraft_document::kind::ASSEMBLY_EXTENSION);
+                    assembly.import = Some(record(definition, file.rsplit_once('.').map_or(&file, |(stem, _)| stem)));
                     let revision = assembly.semantic_hash();
                     let bytes = assembly.to_bytes(id, None, &copies).map_err(|e| e.to_string())?;
                     copies.push(RefCopy::assembly(id, revision.clone(), &assembly.truth_entries()));
@@ -338,7 +401,7 @@ pub fn build_part(kernel: &Arc<dyn Kernel>, definition: &StepDefinition) -> Resu
     const UNREAD: &str = "the part could not be read";
     let StepContent::Part { step, colour } = &definition.content else { return Err(UNREAD.into()) };
     let file = ImportStepFeature::new(format!("{}.step", definition.name), step.clone());
-    let solids = kernel.source_solids(ImportFormat::Step, step).map_err(|e| e.to_string())?;
+    let solids = kernel.source_solid_names(ImportFormat::Step, step).map_err(|e| e.to_string())?;
     let selected: Vec<ImportStepFeature> = if solids.len() > 1 {
         solids
             .into_iter()
@@ -401,11 +464,13 @@ pub fn build_part(kernel: &Arc<dyn Kernel>, definition: &StepDefinition) -> Resu
     Ok(BuiltPart { bytes, whole })
 }
 
-fn record(definition: &StepDefinition) -> String {
+/// What the STEP file called an assembly, and the name the import gave its file.
+fn record(definition: &StepDefinition, file: &str) -> String {
     let record = json!({
         "format": RECORD_FORMAT,
         "name": definition.name,
         "part_number": definition.part_number,
+        "file": file,
     });
     format!("{record:#}\n")
 }
@@ -428,13 +493,36 @@ impl FileNames {
     }
 }
 
+/// The most bytes of a product name in a file name. File systems take 255, and the
+/// extension, a number and the temporary name while saving come on top.
+const STEM_BYTES: usize = 120;
+
 /// A product name as a file name's stem.
 pub fn file_stem(name: &str) -> String {
-    let kept: String = name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ' | '(' | ')') { c } else { '_' })
-        .take(120)
-        .collect();
+    let mut kept = String::new();
+    for c in name.chars() {
+        let c = if c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ' | '(' | ')') { c } else { '_' };
+        if kept.len() + c.len_utf8() > STEM_BYTES {
+            break;
+        }
+        kept.push(c);
+    }
     let trimmed = kept.trim_matches(|c: char| c == '.' || c.is_whitespace());
-    if trimmed.is_empty() { "Part".to_owned() } else { trimmed.to_owned() }
+    if trimmed.is_empty() {
+        "Part".to_owned()
+    } else if is_device(trimmed) {
+        format!("_{trimmed}")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Whether Windows keeps this name for a device, with or without an extension.
+fn is_device(stem: &str) -> bool {
+    let first = stem.split('.').next().unwrap_or_default().trim_end().to_uppercase();
+    let numbered = |prefix: &str| {
+        let mut rest = first.strip_prefix(prefix).unwrap_or_default().chars();
+        matches!((rest.next(), rest.next()), (Some('0'..='9' | '¹' | '²' | '³'), None))
+    };
+    matches!(first.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
 }

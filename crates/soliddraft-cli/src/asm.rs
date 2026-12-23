@@ -40,7 +40,7 @@ usage: soliddraft asm new <file.dwasm> [--name <name>]
        soliddraft asm explode <file.dwasm> (list [--json] | add <path>... --direction x,y,z --distance <mm>
                  | edit <step> [--direction x,y,z] [--distance <mm>] | delete <step> | auto [--distance <mm>])
        soliddraft asm drawing <file.dwasm> <out.dwdrw> [--template <id>] [--exploded] [--json]
-       soliddraft asm import <file.dwasm> <file.step> [--json]
+       soliddraft asm import <file.dwasm> <file.step> [--replace] [--json]
        soliddraft asm export <file.dwasm> <out.step | out.urdf | out.usda> [--json]
        soliddraft asm pack <file.dwasm> <folder | out.zip> [--prefix <text>] [--suffix <text>] [--flatten] [--drawings] [--json]
        soliddraft asm rebuild <file.dwasm> [--search <folder>]... [--json]
@@ -116,8 +116,9 @@ import      Writes the assembly a STEP file holds as <file.dwasm>, with one part
             for each distinct part and the sub-assemblies in a folder beside it
             named after it with .parts. Names, part numbers, colours and
             placements come from the file, and components have no mates. It names
-            any part that could not be read and any mirrored copy. No file but
-            <file.dwasm> is replaced. A file of one part is refused.
+            any part that could not be read and any mirrored copy. An existing
+            <file.dwasm> is replaced only with --replace, and no other file is.
+            A file of one part is refused.
 
 export      Writes the assembly as STEP AP242 (.step, .stp): each distinct part
             once, each occurrence placed, sub-assemblies kept, with names, part
@@ -184,7 +185,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         match arg.as_str() {
             "--json" => a.json = true,
             "--search" => a.search.push(PathBuf::from(it.next().ok_or("--search needs a folder")?)),
-            f @ ("--none" | "--no-part-files" | "--flatten" | "--drawings" | "--exploded") => {
+            f @ ("--none" | "--no-part-files" | "--flatten" | "--drawings" | "--exploded" | "--replace") => {
                 a.values.push((f.to_owned(), String::new()))
             }
             f @ ("--name" | "--depth" | "--at" | "--rotate" | "--linear" | "--spacing" | "--count" | "--second"

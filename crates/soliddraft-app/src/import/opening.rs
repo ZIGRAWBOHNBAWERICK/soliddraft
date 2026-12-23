@@ -166,7 +166,7 @@ pub(super) fn window(ctx: &egui::Context, state: &mut AppState) -> bool {
             Ok(preview) => state.import_dialog = Some(preview),
             Err(reason) => report::refused(state, &path, ImportFormat::Step, reason),
         },
-        Ok(Finished::Assembly { path, import }) => crate::step_assembly::save_and_open(state, *import, &path),
+        Ok(Finished::Assembly { path, import }) => crate::step_assembly::save_and_open(ctx, state, *import, &path),
         Ok(Finished::Admission { preview, prepared, decline }) => {
             if state.doc.proof_pending() {
                 return true;

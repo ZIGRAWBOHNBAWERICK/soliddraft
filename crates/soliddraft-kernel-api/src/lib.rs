@@ -2180,6 +2180,12 @@ pub trait Kernel: Send + Sync {
         Err(KernelError::Unsupported("source solid selection".into()))
     }
 
+    /// `source_solids` for a caller that goes on to import each one: the same keys, without
+    /// reading the geometry first.
+    fn source_solid_names(&self, format: ImportFormat, source: &[u8]) -> KernelResult<Vec<String>> {
+        self.source_solids(format, source)
+    }
+
     /// Matches every import of one STEP file to a replacement file by complete face
     /// definitions, so a changed file whose entity numbers alone moved keeps its solids and
     /// faces. It builds nothing into the part.

@@ -406,15 +406,28 @@ impl Document {
             }
             _ => None,
         };
+        let step_solids = imports.iter().flatten().map(|i| i.source_solid.clone()).collect();
+        let import_names = doc
+            .features
+            .iter()
+            .filter_map(|f| match &f.kind {
+                crate::FeatureKind::ImportStep(i) => Some(i.source_name.clone()),
+                _ => None,
+            })
+            .collect();
+        // Without one asked for, the part shows the row it was saved in.
+        let shown = configuration.or(doc.configurations.active.as_ref());
         let painted = doc.materials.appearances.iter().any(|a| a.target == AppearanceTarget::Part);
         Ok(StepHead {
             name: doc.name.clone(),
-            part_number: doc.resolved_properties().get(PART_NUMBER).cloned(),
+            part_number: doc.properties_in(shown).get(PART_NUMBER).cloned(),
             colour: painted.then(|| {
-                let c = doc.part_appearance(configuration).base_color;
+                let c = doc.part_appearance(shown).base_color;
                 [c.r, c.g, c.b]
             }),
             step_file,
+            step_solids,
+            import_names,
             has_pmi: !doc.pmi.items.is_empty(),
         })
     }
@@ -623,6 +636,10 @@ pub struct StepHead {
     pub colour: Option<[u8; 3]>,
     /// The STEP file the part is an unchanged import of, when its features are only that.
     pub step_file: Option<Vec<u8>>,
+    /// The body of `step_file` each feature imports: `None` for a file's only one.
+    pub step_solids: Vec<Option<String>>,
+    /// The names of the files the part's imports came from.
+    pub import_names: Vec<String>,
     /// Whether the part holds manufacturing information.
     pub has_pmi: bool,
 }

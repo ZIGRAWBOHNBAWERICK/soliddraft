@@ -765,7 +765,7 @@ soliddraft asm delete <file.dwasm> <component>...
 soliddraft asm config <file.dwasm> (list [--json] | add <name> | activate <name> | rename <name> <new> | delete <name>)
 soliddraft asm explode <file.dwasm> (list [--json] | add <path>... --direction x,y,z --distance <mm> | edit <step> ... | delete <step> | auto [--distance <mm>])
 soliddraft asm drawing <file.dwasm> <out.dwdrw> [--template <id>] [--exploded] [--json]
-soliddraft asm import <file.dwasm> <file.step> [--json]
+soliddraft asm import <file.dwasm> <file.step> [--replace] [--json]
 soliddraft asm export <file.dwasm> <out.step | out.urdf | out.usda> [--json]
 soliddraft asm pack <file.dwasm> <folder | out.zip> [--prefix <text>] [--suffix <text>] [--flatten] [--drawings] [--json]
 soliddraft asm rebuild <file.dwasm> [--search <folder>]... [--json]

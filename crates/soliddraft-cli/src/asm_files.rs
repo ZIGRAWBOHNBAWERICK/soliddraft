@@ -43,14 +43,18 @@ pub(crate) fn pack(file: &Path, rest: &[String], a: &Args, search: Vec<PathBuf>)
     Ok(true)
 }
 
-/// `asm import <file.dwasm> <file.step>`: a STEP assembly as an assembly and its parts.
+/// `asm import <file.dwasm> <file.step> [--replace]`: a STEP assembly as an assembly and its
+/// parts.
 pub(crate) fn import(file: &Path, rest: &[String], a: &Args) -> Result<bool, String> {
     let [source] = rest else { return Err("import takes the assembly to write and a STEP file".into()) };
+    let replace = a.value("--replace").is_some();
+    // Before the file is built, which takes a while.
+    StepImport::target(Path::new(source), file, replace)?;
     let bytes = std::fs::read(source).map_err(|e| format!("{source}: {e}"))?;
     let kernel = Arc::new(CatallaxKernel::new());
     let import =
         StepImport::read(kernel, &bytes)?.ok_or_else(|| format!("{source} holds one part, not an assembly"))?;
-    let (out, documents) = import.write(file)?;
+    let (out, documents) = import.write(Path::new(source), file, replace)?;
     if a.json {
         println!(
             "{}",

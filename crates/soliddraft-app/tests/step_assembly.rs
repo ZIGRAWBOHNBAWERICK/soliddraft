@@ -171,6 +171,9 @@ fn options() -> OpenOptions {
 fn exported(root: &Path) -> (StepStructure, String) {
     let mut doc = AssemblyDocument::open(root, options()).unwrap();
     doc.finish_loading();
+    // Takes up whatever was saved over a part since the assembly last was.
+    doc.rebuild();
+    doc.finish_loading();
     let written = write_step(&mut doc, &KernelSource::new(kernel())).unwrap();
     assert_eq!(written.notes, [], "nothing was left out");
     (kernel().read_step_structure(&written.bytes).unwrap(), String::from_utf8(written.bytes).unwrap())
@@ -258,10 +261,18 @@ fn an_export_names_what_is_saved_under_another_name_after_its_file() {
     ]);
     let root = import(&source, &dir.join("pair.dwasm")).unwrap();
     assert!(dir.join("pair.parts/Pin 2.dwprt").is_file());
-    let pins = [("Pin".into(), "P-1".into()), ("Pin".into(), "P-2".into())];
-    let renamed = same(&["pair"]);
-    // The root was saved under another name than the file gave it.
-    assert_eq!(identities(&exported(&root).0), [pins.to_vec(), renamed].concat());
+    let with = |root: &str, number: &str| {
+        let pins = [("Pin", "P-1"), ("Pin", "P-2")];
+        let mut all: Vec<(String, String)> =
+            pins.into_iter().chain([(root, number)]).map(|(n, p)| (n.to_owned(), p.to_owned())).collect();
+        all.sort();
+        all
+    };
+    // The root is still the file the import wrote; under another name it takes that one.
+    assert_eq!(identities(&exported(&root).0), with("Pair", "R-1"));
+    let renamed = dir.join("renamed.dwasm");
+    std::fs::rename(&root, &renamed).unwrap();
+    assert_eq!(identities(&exported(&renamed).0), with("renamed", "renamed"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

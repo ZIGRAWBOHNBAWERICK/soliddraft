@@ -202,8 +202,8 @@ fn replace_keeps_the_mates_that_find_their_face_and_lists_the_rest() {
     assert_eq!(now[&c.to_string()], [[-24.0, -4.0, 30.0], [-16.0, 4.0, 34.0]]);
     assert_eq!(bill(&mut doc), [("base".into(), 1), ("puck".into(), 2)]);
     // The mate that was kept still solves: a move off the top is taken back.
-    doc.move_to(&[(path(b), at(15.0, 10.0, 40.0))]).unwrap();
-    assert_eq!(boxes(&mut doc)[&b.to_string()][0][2], 10.0);
+    doc.move_to(&[(path(b), at(18.0, 10.0, 40.0))]).unwrap();
+    assert_eq!(boxes(&mut doc)[&b.to_string()][0], [14.0, 6.0, 10.0]);
     assert!(doc.undo());
 
     doc.save(None).unwrap();

@@ -455,7 +455,8 @@ fn a_balloon_leader_lands_on_a_visible_stretch_of_its_edge() {
 /// undecided: they are drawn as visible, so the part shows see-through.
 #[test]
 fn a_part_whose_own_view_left_lines_undecided_is_named() {
-    let k = BoxKernel { undecided: true, ..BoxKernel::new() };
+    let mut k = BoxKernel::new();
+    k.undecided = true;
     let first = model(b"r1", vec![base(&k)]);
     drawing_of(&first, "iso-a3", vec![StandardView::Isometric], None);
     assert_eq!(first.views.incomplete(), ["Part<2>"]);

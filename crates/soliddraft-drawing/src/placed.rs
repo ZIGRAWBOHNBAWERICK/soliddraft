@@ -565,7 +565,11 @@ impl<'k> PlacedBodies<'k> {
             unproved |= view.unproved;
             catallax &= view.catallax;
             merge_codes(&mut codes, view.approximate);
-            curves.push(view.curves.into_iter().map(|c| self.place(i, c)).collect());
+            // A part the kernel's view could not finish is marked so, as the note about it
+            // says.
+            let short = incomplete.contains(&i);
+            let placed = view.curves.into_iter().map(|c| self.place(i, c));
+            curves.push(placed.map(|c| ViewCurve { approximate: c.approximate || short, ..c }).collect());
         }
         let gone = vec![false; n];
         let known = |j: usize, i: usize| drawn[i] && member[j];

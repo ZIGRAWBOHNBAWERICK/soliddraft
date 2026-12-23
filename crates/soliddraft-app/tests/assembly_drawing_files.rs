@@ -423,8 +423,72 @@ fn parts_of_an_assembly_hide_each_other_exactly() {
     assert!(stop.run(|| parts().view_curves(&front)).is_err(), "a cancel ends the view");
 }
 
+/// A shaft with 40 fins and a plate with 15 x 15 holes cost about half of what a part's
+/// own drawing may spend. In an assembly, once or twice seen from two sides, each keeps
+/// its hidden lines, has no undecided line and is not named as incomplete.
+#[test]
+fn costly_parts_keep_their_hidden_lines_in_an_assembly_view() {
+    use soliddraft_drawing::placed::{PlacedBodies, PlacedPart, ViewCache};
+    use soliddraft_drawing::{DrawingGeometry, Rigid};
+    use soliddraft_kernel_api::drawing::{CurveSource, StandardView, ViewSpec};
+    use soliddraft_kernel_api::{BodyId, Extrude, Kernel, Loop, OpTag, Plane, Point2, Profile, Revolve, Segment, Vec3};
+    use soliddraft_kernel_catallax::CatallaxKernel;
+
+    let k = CatallaxKernel::new();
+    let tag = OpTag::new;
+
+    let mut outline = vec![(0.0, 0.0), (10.0, 0.0)];
+    for i in 0..40 {
+        let z = f64::from(4 * i);
+        outline.extend([(10.0, z + 1.0), (30.0, z + 1.0), (30.0, z + 3.0), (10.0, z + 3.0)]);
+    }
+    outline.extend([(10.0, 160.0), (0.0, 160.0)]);
+    // The outline is in (radius, height); the ZX plane counts height first.
+    let at = |i: usize| Point2::new(outline[i % outline.len()].1, outline[i % outline.len()].0);
+    let lines = (0..outline.len()).map(|i| Segment::Line { from: at(i), to: at(i + 1) }).collect();
+    let section = Profile { plane: Plane::ZX, outer: Loop(lines), holes: Vec::new() };
+    let section = k.create_body_from_profile(&tag("section"), &section).unwrap();
+    let turn = Revolve { axis_origin: Vec3::ZERO, axis_direction: Vec3::Z, angle_deg: 360.0 };
+    let shaft = k.revolve(&tag("shaft"), section.body, &turn).unwrap().body;
+
+    let mut face = Profile::rectangle(Plane::XY, Point2::new(0.0, 0.0), 155.0, 155.0);
+    for i in 0..225 {
+        let centre = Point2::new(f64::from(10 * (i % 15) - 70), f64::from(10 * (i / 15) - 70));
+        face.holes.push(Profile::circle(Plane::XY, centre, 2.5).outer);
+    }
+    let face = k.create_body_from_profile(&tag("face"), &face).unwrap();
+    let plate = k.extrude(&tag("plate"), face.body, &Extrude { distance: 8.0, direction: None }).unwrap().body;
+
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let check = |what: &str, body: BodyId, gap: f64| {
+        let turned = Rigid { rotation: [h, 0.0, 0.0, h], translation: Vec3::new(gap, 0.0, 0.0) };
+        for copies in 1..=2 {
+            let parts = [Rigid::IDENTITY, turned].into_iter().take(copies).enumerate();
+            let parts = parts.map(|(i, place)| {
+                PlacedPart::from_kernel(&k, body, place, format!("{}", i + 2), format!("{what}<{}>", i + 1))
+            });
+            let named = ViewCache::default();
+            let bodies = PlacedBodies::new(parts.collect()).unwrap().cached_in(named.clone());
+            let view = bodies.view_curves(&ViewSpec::standard(StandardView::Isometric)).unwrap();
+            assert_eq!(named.incomplete(), Vec::<String>::new(), "{what} x{copies}");
+            let undecided = view.curves.iter().filter(|c| c.uncertain).count();
+            assert_eq!(undecided, 0, "{what} x{copies}: undecided lines");
+            for copy in 0..copies {
+                let hidden = view.curves.iter().filter(|c| {
+                    let CurveSource::Edge(edge) = c.source else { return false };
+                    !c.visible && bodies.edge_of(edge).is_some_and(|(part, _)| part == copy)
+                });
+                assert!(hidden.count() > 100, "{what} x{copies}: copy {copy} shows see-through");
+            }
+        }
+    };
+    check("Shaft", shaft, 90.0);
+    check("Plate", plate, 190.0);
+}
+
 /// The window's Make drawing works the views out on another thread: Cancel drops it, and
-/// left alone it opens the drawing.
+/// left alone it opens the drawing. The parts are rebuilt there too, so Cancel covers
+/// that: the document holds no rebuilt part until the drawing arrives.
 #[test]
 fn a_drawing_made_from_the_window_can_be_cancelled() {
     use egui::accesskit::Role;
@@ -433,17 +497,28 @@ fn a_drawing_made_from_the_window_can_be_cancelled() {
     use soliddraft_app::app::Tab;
     use soliddraft_app::assembly::{self, AssemblyAction};
     use soliddraft_app::assembly_files::{FilesAction, drawing};
+    use soliddraft_assembly::ExactInput;
 
-    let mut s = Session::new("cancel");
-    s.block("block.dwprt", 40.0);
-    s.call("make_assembly", json!({}));
-    s.call("assembly_save", json!({ "path": s.path("cancel.dwasm") }));
+    let mut first = Session::new("cancel");
+    first.block("block.dwprt", 40.0);
+    first.call("make_assembly", json!({}));
+    first.call("assembly_save", json!({ "path": first.path("cancel.dwasm") }));
+    // Opened afresh, so that no part of it is rebuilt yet.
+    let mut s = Session::new("cancel-window");
+    s.call("open", json!({ "path": first.path("cancel.dwasm") }));
+    let rebuilt = |state: &AppState| {
+        let doc = &state.assembly.session.as_ref().expect("an assembly is open").doc;
+        let part = doc.placed_occurrences()[0].definition;
+        matches!(doc.exact_input(part), Ok(ExactInput::Built(_)))
+    };
+    assert!(!rebuilt(&s.state));
     let mut harness = Harness::new_ui_state(|ui, state: &mut AppState| drawing::job::window(ui.ctx(), state), s.state);
     let start = |harness: &mut Harness<'_, AppState>| {
         let mut dock = DockState::new(vec![Tab::Assembly]);
         let make = AssemblyAction::Files(FilesAction::MakeDrawing);
         assembly::apply(harness.state_mut(), &mut dock, make);
         assert!(harness.state().assembly.drawing_job.is_some(), "{:?}", harness.state().note.as_ref().map(|n| &n.text));
+        assert!(!rebuilt(harness.state()), "the part was rebuilt on the interface thread");
     };
     start(&mut harness);
     harness.step();
@@ -460,4 +535,5 @@ fn a_drawing_made_from_the_window_can_be_cancelled() {
     }
     let said = harness.state().note.as_ref().map(|n| n.text.clone()).unwrap_or_default();
     assert!(harness.state().drawing.session.is_some() && said.contains("1 BOM row"), "{said}");
+    assert!(rebuilt(harness.state()), "the rebuilt part was not kept");
 }

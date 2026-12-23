@@ -4,7 +4,9 @@
 
 use crate::drawing::{DrawingDoc, DrawingSession};
 use crate::state::AppState;
-use soliddraft_assembly::{AssemblyDocument, BomView, KernelSource, OccurrencePath, Placement};
+use soliddraft_assembly::{
+    AssemblyDocument, BomView, DefinitionIndex, ExactInput, KernelSource, OccurrencePath, Placement,
+};
 use soliddraft_document::{DocKind, DocRef};
 use soliddraft_drawing::assembly::{self, AssemblyModel, BomRow, NewAssemblyDrawing};
 use soliddraft_drawing::placed::{PlacedPart, Rigid};
@@ -15,15 +17,34 @@ use soliddraft_model::Document as PartDocument;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// One shown part occurrence with its exact body.
-struct ExactPart {
-    kernel: Arc<dyn Kernel>,
-    body: BodyId,
+/// One shown part occurrence.
+#[derive(Clone)]
+struct ShownPart {
+    definition: DefinitionIndex,
     placement: Rigid,
     exploded: Rigid,
     path: String,
     label: String,
     item: u32,
+}
+
+/// The open assembly's shown parts as its document has them, with what each part is
+/// rebuilt from: read where the document is, rebuilt anywhere.
+struct Gathered {
+    reference: DocRef,
+    parts: Vec<ShownPart>,
+    /// One per definition the parts show.
+    inputs: Vec<(DefinitionIndex, ExactInput)>,
+    exploded: bool,
+    bom: Vec<BomRow>,
+    view: BomView,
+}
+
+/// One shown part occurrence with its exact body.
+struct ExactPart {
+    kernel: Arc<dyn Kernel>,
+    body: BodyId,
+    shown: ShownPart,
 }
 
 /// The open assembly's shown parts rebuilt on the kernel, as a drawing reads them: kept
@@ -35,7 +56,7 @@ pub struct ExactParts {
     bom: Vec<BomRow>,
     view: BomView,
     /// The part documents that own the bodies.
-    _documents: Vec<Arc<Mutex<PartDocument>>>,
+    documents: Vec<(DefinitionIndex, Arc<Mutex<PartDocument>>)>,
 }
 
 impl ExactParts {
@@ -47,14 +68,25 @@ impl ExactParts {
                 .parts
                 .iter()
                 .map(|p| {
-                    PlacedPart::from_kernel(p.kernel.as_ref(), p.body, p.placement, p.path.clone(), p.label.clone())
+                    let s = &p.shown;
+                    let (path, label) = (s.path.clone(), s.label.clone());
+                    PlacedPart::from_kernel(p.kernel.as_ref(), p.body, s.placement, path, label)
                 })
                 .collect(),
-            items: self.parts.iter().map(|p| p.item).collect(),
-            exploded: if self.exploded { self.parts.iter().map(|p| p.exploded).collect() } else { Vec::new() },
+            items: self.parts.iter().map(|p| p.shown.item).collect(),
+            exploded: if self.exploded { self.parts.iter().map(|p| p.shown.exploded).collect() } else { Vec::new() },
             bom: self.bom.clone(),
             views: Default::default(),
             bom_view: recorded(self.view).to_owned(),
+        }
+    }
+
+    /// Gives the rebuilt parts back to the document they were read from, unchanged since,
+    /// so it does not rebuild them again.
+    fn keep(&self, doc: &mut AssemblyDocument) {
+        let source = KernelSource::new(crate::startup::kernel());
+        for (definition, part) in &self.documents {
+            doc.keep_exact(*definition, part.clone(), &source);
         }
     }
 }
@@ -79,6 +111,13 @@ fn rigid(p: Placement) -> Rigid {
 /// exploded view does, and the bill of materials in `view`. A part with no exact body,
 /// such as a mesh reference, refuses the drawing by name.
 pub fn exact_parts(doc: &mut AssemblyDocument, view: BomView) -> Result<ExactParts, String> {
+    let exact = gather(doc, view)?.build()?;
+    exact.keep(doc);
+    Ok(exact)
+}
+
+/// [`exact_parts`] up to the rebuild itself.
+fn gather(doc: &mut AssemblyDocument, view: BomView) -> Result<Gathered, String> {
     doc.finish_loading();
     let exploded: HashMap<OccurrencePath, Placement> =
         if doc.assembly().explode.is_empty() { HashMap::new() } else { doc.exploded_worlds().into_iter().collect() };
@@ -86,7 +125,6 @@ pub fn exact_parts(doc: &mut AssemblyDocument, view: BomView) -> Result<ExactPar
     let path = doc.path().ok_or("save the assembly first: its drawing refers to its file")?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let reference = DocRef::new(doc.id(), DocKind::Assembly, name, doc.revision());
-    let source = KernelSource::new(crate::startup::kernel());
     let bill = doc.bom(view);
     // Which row each part occurrence is counted in: its own, or its sub-assembly's.
     let mut row_of: HashMap<OccurrencePath, u32> = HashMap::new();
@@ -104,7 +142,7 @@ pub fn exact_parts(doc: &mut AssemblyDocument, view: BomView) -> Result<ExactPar
         })
     };
     let mut parts = Vec::new();
-    let mut documents = Vec::new();
+    let mut inputs: Vec<(DefinitionIndex, ExactInput)> = Vec::new();
     for occ in occurrences {
         // Hidden parts count in the BOM; only shown ones are drawn.
         if !occ.is_active_leaf() || occ.is_hidden() {
@@ -119,22 +157,18 @@ pub fn exact_parts(doc: &mut AssemblyDocument, view: BomView) -> Result<ExactPar
                 occ.label
             ));
         }
-        let exact = doc.exact(occ.definition, &source).map_err(|e| format!("{}: {e}", occ.label))?;
-        let (kernel, body) = {
-            let part = exact.lock().map_err(|_| format!("{}: the part is unavailable", occ.label))?;
-            let body = part.body().ok_or_else(|| format!("{}: the part has no body", occ.label))?;
-            (part.kernel().clone(), body)
-        };
-        parts.push(ExactPart {
-            kernel,
-            body,
+        if !inputs.iter().any(|(definition, _)| *definition == occ.definition) {
+            let input = doc.exact_input(occ.definition).map_err(|e| format!("{}: {e}", occ.label))?;
+            inputs.push((occ.definition, input));
+        }
+        parts.push(ShownPart {
+            definition: occ.definition,
             placement: rigid(occ.placement),
             exploded: rigid(exploded.get(&occ.path).copied().unwrap_or(occ.placement)),
             item: item(&occ.path).ok_or_else(|| format!("{}: the bill of materials does not list it", occ.label))?,
             path: occ.path.to_string(),
             label: occ.label,
         });
-        documents.push(exact);
     }
     let rows = bill.lines.into_iter().map(|line| BomRow {
         item: line.row,
@@ -145,14 +179,46 @@ pub fn exact_parts(doc: &mut AssemblyDocument, view: BomView) -> Result<ExactPar
         file: line.file,
         quantity: line.quantity,
     });
-    Ok(ExactParts {
-        reference,
-        parts,
-        exploded: !exploded.is_empty(),
-        bom: rows.collect(),
-        view,
-        _documents: documents,
-    })
+    Ok(Gathered { reference, parts, inputs, exploded: !exploded.is_empty(), bom: rows.collect(), view })
+}
+
+impl Gathered {
+    /// The parts rebuilt on the kernel: the slow step of a drawing, which the thread's
+    /// interrupt stops.
+    fn build(&self) -> Result<ExactParts, String> {
+        let source = KernelSource::new(crate::startup::kernel());
+        let mut built = HashMap::new();
+        let mut documents = Vec::new();
+        let mut parts = Vec::new();
+        for shown in &self.parts {
+            let failed = |e: &str| format!("{}: {e}", shown.label);
+            let (kernel, body) = match built.get(&shown.definition) {
+                Some(known) => Clone::clone(known),
+                None => {
+                    let input = self.inputs.iter().find(|(definition, _)| *definition == shown.definition);
+                    let (_, input) = input.ok_or_else(|| failed("the part is unavailable"))?;
+                    let exact = input.build(&source).map_err(|e| failed(&e))?;
+                    let found = {
+                        let part = exact.lock().map_err(|_| failed("the part is unavailable"))?;
+                        let body = part.body().ok_or_else(|| failed("the part has no body"))?;
+                        (part.kernel().clone(), body)
+                    };
+                    documents.push((shown.definition, exact));
+                    built.insert(shown.definition, found.clone());
+                    found
+                }
+            };
+            parts.push(ExactPart { kernel, body, shown: shown.clone() });
+        }
+        Ok(ExactParts {
+            reference: self.reference.clone(),
+            parts,
+            exploded: self.exploded,
+            bom: self.bom.clone(),
+            view: self.view,
+            documents,
+        })
+    }
 }
 
 /// What a new drawing of the assembly shows.
@@ -180,7 +246,7 @@ pub mod job;
 
 /// A new drawing's parts and properties, gathered on the interface thread.
 struct Making {
-    exact: ExactParts,
+    parts: Gathered,
     new: NewAssemblyDrawing,
     name: String,
 }
@@ -202,8 +268,8 @@ fn prepare_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> Re
     let views = request.views.clone().unwrap_or_else(|| {
         if exploded { vec![StandardView::Isometric] } else { vec![StandardView::Isometric, StandardView::Front] }
     });
-    let exact = exact_parts(&mut s.doc, request.bom)?;
-    if exact.parts.is_empty() {
+    let parts = gather(&mut s.doc, request.bom)?;
+    if parts.parts.is_empty() {
         return Err("the assembly shows no parts to draw".into());
     }
     let name = s.doc.assembly().name.clone();
@@ -222,20 +288,24 @@ fn prepare_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> Re
         balloons: true,
         exploded,
     };
-    Ok(Making { exact, new, name })
+    Ok(Making { parts, new, name })
 }
 
 /// A drawing worked out from the assembly, and the parts whose lines it could not all.
 struct Made {
+    exact: ExactParts,
     drawing: Drawing,
     incomplete: Vec<String>,
     rows: usize,
 }
 
 fn draw(making: &Making) -> Result<Made, String> {
-    let model = making.exact.model();
+    let exact = making.parts.build()?;
+    let model = exact.model();
     let drawing = assembly::make_assembly_drawing(&model, &making.new).map_err(|e| e.to_string())?;
-    Ok(Made { drawing, incomplete: model.views.incomplete(), rows: model.bom.len() })
+    let (incomplete, rows) = (model.views.incomplete(), model.bom.len());
+    drop(model);
+    Ok(Made { exact, drawing, incomplete, rows })
 }
 
 /// What to add to a status line about parts whose lines could not all be worked out.
@@ -251,7 +321,10 @@ pub fn incomplete_note(parts: &[String]) -> String {
 
 /// Makes the worked-out drawing the open drawing.
 fn show_made(state: &mut AppState, making: &Making, made: Made) -> String {
-    let Made { drawing, incomplete, rows } = made;
+    let Made { exact, drawing, incomplete, rows } = made;
+    if let Some(a) = state.assembly.session.as_mut() {
+        exact.keep(&mut a.doc);
+    }
     let mut doc = DrawingDoc::new(drawing);
     doc.touch();
     let session = DrawingSession::new(doc);
@@ -304,7 +377,7 @@ pub fn drawing_is_of_assembly(state: &AppState) -> bool {
 
 /// The open drawing and the parts of its assembly, gathered to bring it up to date.
 struct Updating {
-    exact: ExactParts,
+    parts: Gathered,
     drawing: Drawing,
 }
 
@@ -319,18 +392,24 @@ fn prepare_update(state: &mut AppState) -> Result<Updating, String> {
     if a.doc.is_dirty() {
         return Err("save the assembly first: the drawing pins its saved revision".into());
     }
-    Ok(Updating { exact: exact_parts(&mut a.doc, drawn_view(&drawing))?, drawing })
+    Ok(Updating { parts: gather(&mut a.doc, drawn_view(&drawing))?, drawing })
 }
 
 fn redraw(updating: &Updating) -> Result<Made, String> {
-    let model = updating.exact.model();
+    let exact = updating.parts.build()?;
+    let model = exact.model();
     let drawing = assembly::update_assembly_drawing(&updating.drawing, &model).map_err(|e| e.to_string())?;
-    Ok(Made { drawing, incomplete: model.views.incomplete(), rows: model.bom.len() })
+    let (incomplete, rows) = (model.views.incomplete(), model.bom.len());
+    drop(model);
+    Ok(Made { exact, drawing, incomplete, rows })
 }
 
 /// Puts the redrawn drawing into the open one, as one undo step.
 fn show_update(state: &mut AppState, made: Made) -> Result<String, String> {
-    let Made { drawing: next, incomplete, rows } = made;
+    let Made { exact, drawing: next, incomplete, rows } = made;
+    if let Some(a) = state.assembly.session.as_mut() {
+        exact.keep(&mut a.doc);
+    }
     let d = state.drawing.session.as_mut().ok_or("no drawing is open")?;
     let dangling = next.annotations_needing_attention().count();
     d.doc.apply(Command::UpdateFromAssembly { drawing: Box::new(next) }, None)?;
@@ -373,16 +452,20 @@ pub(crate) fn start_update(state: &mut AppState) -> Result<String, String> {
     }
 }
 
+/// A placed derived view: its label, its id and the parts whose lines it could not all
+/// work out.
+pub type Placed = (String, u32, Vec<String>);
+
 /// Places a view `make` derives from the assembly drawing's view `parent`, every part
 /// drawn by its kernel, as one undo step. The drawing's assembly must be the open one, at
 /// the revision the drawing shows.
-/// Returns the new view's label and id.
+/// Returns the new view's label and id, with the parts it could not finish.
 fn place_derived(
     state: &mut AppState,
     parent: ViewId,
     what: &str,
     make: impl FnOnce(&Drawing, &AssemblyModel<'_>, usize) -> Result<View, DrawingError>,
-) -> Result<(String, u32), String> {
+) -> Result<Placed, String> {
     let d = state.drawing.session.as_ref().ok_or("no drawing is open")?;
     let wanted = d.doc.drawing.model.id;
     let pinned = d.doc.drawing.model.pinned.clone();
@@ -409,7 +492,11 @@ fn place_derived(
         .sheet_of(id)
         .and_then(|s| s.view(id).map(|v| project::view_label_in(drawing, s, v)))
         .unwrap_or_default();
-    Ok((label, id.0))
+    let incomplete = model.views.incomplete();
+    if !incomplete.is_empty() {
+        d.say(format!("{what} view placed{}", incomplete_note(&incomplete)));
+    }
+    Ok((label, id.0, incomplete))
 }
 
 /// Section of an assembly drawing's view `parent` along a horizontal or vertical line
@@ -421,7 +508,7 @@ pub fn section(
     through: Vec3,
     horizontal: bool,
     flip: bool,
-) -> Result<(String, u32), String> {
+) -> Result<Placed, String> {
     place_derived(state, parent, "Section", |drawing, model, sheet| {
         assembly::new_assembly_section(drawing, model, sheet, parent, through, horizontal, flip)
     })
@@ -429,7 +516,7 @@ pub fn section(
 
 /// A view folded off an assembly drawing's view `parent` on `direction`'s side, placed
 /// as one undo step. Returns its label and id.
-pub fn projected(state: &mut AppState, parent: ViewId, direction: FoldDirection) -> Result<(String, u32), String> {
+pub fn projected(state: &mut AppState, parent: ViewId, direction: FoldDirection) -> Result<Placed, String> {
     place_derived(state, parent, "Projected", |drawing, model, sheet| {
         assembly::new_assembly_projected(drawing, model, sheet, parent, direction)
     })
@@ -438,13 +525,7 @@ pub fn projected(state: &mut AppState, parent: ViewId, direction: FoldDirection)
 /// A detail of an assembly drawing's view `parent` round the model point `center`,
 /// inside a circle of `radius` view millimetres, magnified `factor` times, placed as one
 /// undo step. Returns its label and id.
-pub fn detail(
-    state: &mut AppState,
-    parent: ViewId,
-    center: Vec3,
-    radius: f64,
-    factor: f64,
-) -> Result<(String, u32), String> {
+pub fn detail(state: &mut AppState, parent: ViewId, center: Vec3, radius: f64, factor: f64) -> Result<Placed, String> {
     place_derived(state, parent, "Detail", |drawing, model, sheet| {
         assembly::new_assembly_detail(drawing, model, sheet, parent, center, radius, factor)
     })

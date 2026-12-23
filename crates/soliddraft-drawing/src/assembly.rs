@@ -22,7 +22,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use soliddraft_kernel_api::drawing::{StandardView, ViewSpec};
+use soliddraft_kernel_api::drawing::{Curve3, StandardView, ViewSpec};
 use soliddraft_kernel_api::{Point2, Vec3};
 
 use crate::annotation::{Anchor, Annotation, AnnotationKind, AnnotationState, Attach, StyleOverrides};
@@ -35,6 +35,11 @@ use crate::sheet::{Scale, Table, TableKind};
 use crate::template::Template;
 use crate::view::{FoldDirection, Orientation, View, ViewDisplay, ViewGeometry, ViewKind, ViewScale};
 use crate::{ContentHash, DocRef, Drawing, DrawingError, DrawingMeta};
+
+/// Stretches whose lengths differ by less than this fraction are as long as each other.
+const LEVEL_LENGTHS: f64 = 1e-3;
+/// How near a balloon's point is to a stretch it is on, in millimetres.
+const ON_EDGE: f64 = 1e-3;
 
 /// One row of a bill of materials.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -415,16 +420,21 @@ pub fn make_assembly_drawing(model: &AssemblyModel<'_>, new: &NewAssemblyDrawing
     Ok(drawing)
 }
 
-/// Where a balloon for `item` attaches in a view: the middle of the longest visible
-/// stretch of an edge of the first occurrence of the item that shows one (or of
-/// `occurrence`), in model space and view millimetres, with that occurrence's path. A
-/// stretch is what is left of an edge where other parts hide the rest, so the leader
-/// lands on line work the view shows.
+/// Where a balloon for `item` attaches in a view: a point of a visible stretch of an edge
+/// of the first occurrence of the item that shows one (or of `occurrence`), in model space
+/// and view millimetres, with that occurrence's path. A stretch is what is left of an edge
+/// where other parts hide the rest, so the leader lands on line work the view shows.
+///
+/// `held` is where the balloon stands now. It stays there while that is on a stretch at
+/// least half as long as the longest, so a rebuild does not move it between edges for a
+/// rounding difference or a partly covered edge. Otherwise it goes to the middle of the
+/// longest stretch; of stretches as long as each other, the first the view draws.
 fn attach_point(
     model: &AssemblyModel<'_>,
     ctx: &ViewContext,
     item: u32,
     occurrence: Option<&str>,
+    held: Option<Vec3>,
 ) -> Option<(String, Vec3, Point2)> {
     let wanted: Vec<&str> = match occurrence {
         Some(p) => vec![p],
@@ -439,16 +449,22 @@ fn attach_point(
     }
     let drawn: Vec<_> = kept.into_iter().zip(&ctx.projected.geometry.curves).collect();
     for path in wanted {
-        let Some((best, _)) = drawn
+        let shown: Vec<_> = drawn
             .iter()
             .filter(|(_, c)| {
                 c.visible && c.source.kind == EntityKind::Edge && component_of(&c.source.feature) == Some(path)
             })
-            .max_by(|(a, _), (b, _)| a.curve.length().total_cmp(&b.curve.length()))
-        else {
+            .map(|(c, _)| (c.curve.length(), &c.curve))
+            .collect();
+        let longest = shown.iter().map(|(length, _)| *length).fold(0.0, f64::max);
+        let Some((_, first)) = shown.iter().find(|(length, _)| *length >= longest * (1.0 - LEVEL_LENGTHS)) else {
             continue;
         };
-        let at = best.curve.point_at(0.5);
+        let on = |curve: &Curve3, p: Vec3| {
+            project::parameter_near(curve, p, None).is_some_and(|t| curve.point_at(t).distance(p) <= ON_EDGE)
+        };
+        let kept = held.filter(|&p| shown.iter().any(|(length, c)| *length >= longest / 2.0 && on(c, p)));
+        let at = kept.unwrap_or_else(|| first.point_at(0.5));
         return Some((path.to_owned(), at, ctx.xf.point(at)));
     }
     None
@@ -480,7 +496,7 @@ fn add_balloons(drawing: &mut Drawing, model: &AssemblyModel<'_>, view: ViewId) 
     // View millimetres are sheet millimetres about the view's origin.
     let r = BALLOON_RADIUS;
     for row in model.bom.iter().filter(|r| !taken.contains(&r.item)) {
-        let Some((path, at, cached)) = attach_point(model, &ctx, row.item, None) else { continue };
+        let Some((path, at, cached)) = attach_point(model, &ctx, row.item, None, None) else { continue };
         // Out from the middle, past the box, then along until clear of the others.
         let d = Point2::new(cached.u, cached.v);
         let len = (d.u * d.u + d.v * d.v).sqrt().max(1e-9);
@@ -582,7 +598,11 @@ pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> 
                 if let Some(row) = model.bom.iter().find(|r| r.item == *now) {
                     number.clone_from(&row.number);
                 }
-                match attach_point(model, ctx, *now, Some(occurrence)) {
+                let held = a.anchors.first().and_then(|anchor| match anchor.attach {
+                    Attach::Point { at } => Some(at),
+                    _ => None,
+                });
+                match attach_point(model, ctx, *now, Some(occurrence), held) {
                     Some((_, at, cached)) => {
                         if let Some(anchor) = a.anchors.first_mut() {
                             anchor.attach = Attach::Point { at };

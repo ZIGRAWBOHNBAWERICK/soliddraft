@@ -33,11 +33,12 @@ pub struct PlacedSolid {
 #[derive(Clone, Debug, Default)]
 pub struct InstanceCurves {
     /// Its curves in the assembly's frame, sourced by its own edge and face ids. `None`
-    /// when a line of it has no drawing curve: draw the part from a view of its own, so
-    /// that no line is lost. It still hides the others.
+    /// when a line of it has no drawing curve or the view had no work left for it: draw
+    /// the part from a view of its own, so that no line is lost or shown see-through.
+    /// It still hides the others.
     pub curves: Option<Vec<ViewCurve>>,
-    /// The part's own lines could not all be worked out: what it has is marked uncertain,
-    /// and the user is told the part is incomplete.
+    /// The part's lines could not all be worked out: what is drawn of it is marked
+    /// approximate, and the user is told the part is incomplete.
     pub incomplete: bool,
 }
 

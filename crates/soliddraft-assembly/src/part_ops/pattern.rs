@@ -62,14 +62,17 @@ fn numbered(repeats: &Repeats, numbers: &[u32]) -> Vec<DrivenPlace> {
     out
 }
 
+/// A place as the part has it now: which one it is, and where.
+type Read = (Option<PlaceKey>, DVec3);
+
 /// Which of `old` each of `new` is, by its index in `new`. The same feature of the same
 /// part (`same`) knows its places by their keys. Otherwise a place is the one at the same
 /// position, or the same copy of a pattern; and as many holes as before, some of them
 /// elsewhere, are the same holes moved.
-fn matched(old: &[DrivenPlace], new: &[(Option<PlaceKey>, DVec3)], same: bool) -> Vec<Option<usize>> {
+fn matched(old: &[DrivenPlace], new: &[Read], same: bool) -> Vec<Option<usize>> {
     let mut found: Vec<Option<usize>> = vec![None; new.len()];
     let mut left: Vec<usize> = (0..old.len()).collect();
-    let mut pass = |is: &dyn Fn(&DrivenPlace, &(Option<PlaceKey>, DVec3)) -> bool, left: &mut Vec<usize>| {
+    let mut pass = |is: &dyn Fn(&DrivenPlace, &Read) -> bool, left: &mut Vec<usize>| {
         for (n, place) in new.iter().enumerate().filter(|(n, _)| found[*n].is_none()).collect::<Vec<_>>() {
             if let Some(i) = left.iter().position(|o| is(&old[*o], place)) {
                 found[n] = Some(left.remove(i));

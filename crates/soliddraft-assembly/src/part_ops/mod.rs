@@ -16,7 +16,7 @@ pub use mirror::{MirrorAxis, MirrorChoice, MirrorPlane, Mirrored, PlannedCopy, m
 pub use pattern::FollowSource;
 pub use replace::Replaced;
 
-use crate::document::{AssemblyDocument, EditError, TruthImage};
+use crate::document::{AssemblyDocument, EditError};
 use crate::path::{ComponentId, OccurrencePath, Step};
 use crate::schema::Assembly;
 use crate::source::KernelSource;
@@ -98,16 +98,6 @@ impl AssemblyDocument {
             r.set_path(here, &absolute);
         }
         Ok(r)
-    }
-
-    /// The image undo returns to after a part operation: the whole truth, since one
-    /// operation can touch any of it.
-    fn whole_truth(&self) -> TruthImage {
-        TruthImage {
-            whole: Some(Box::new(self.assembly.clone())),
-            next_id: self.assembly.next_id,
-            ..Default::default()
-        }
     }
 
     /// Reads `truth`'s structure and loads it, solves its mates when it has any, and makes

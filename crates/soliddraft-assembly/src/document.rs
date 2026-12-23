@@ -2016,6 +2016,16 @@ impl AssemblyDocument {
         Ok(candidate)
     }
 
+    /// The image undo returns to after a part operation: the whole truth, since one
+    /// operation can touch any of it.
+    pub(crate) fn whole_truth(&self) -> TruthImage {
+        TruthImage {
+            whole: Some(Box::new(self.assembly.clone())),
+            next_id: self.assembly.next_id,
+            ..Default::default()
+        }
+    }
+
     /// The truth an edit that restructures the tree touches: these components and
     /// sources, the mates and values whole, and the id counter.
     pub(crate) fn structural_image(&self, components: &[ComponentId], sources: &[SourceId]) -> TruthImage {

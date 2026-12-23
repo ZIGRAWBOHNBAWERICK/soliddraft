@@ -62,10 +62,16 @@ impl MirrorAxis {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MirrorChoice {
     /// The same file, turned as the mirror image with one of its own axes flipped about
-    /// its middle; the one facing the mirror plane when not named.
-    Same { flip: Option<MirrorAxis> },
-    /// A new opposite-hand file, beside the source when not named.
-    Opposite { file: Option<PathBuf> },
+    /// its middle.
+    Same {
+        /// The axis; the one facing the mirror plane when not named.
+        flip: Option<MirrorAxis>,
+    },
+    /// A new opposite-hand file.
+    Opposite {
+        /// The file; beside the source when not named.
+        file: Option<PathBuf>,
+    },
 }
 
 /// A mirror plane in the assembly's frame.

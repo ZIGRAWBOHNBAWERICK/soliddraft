@@ -1243,6 +1243,11 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
             assert_eq!((row["agents"].as_str(), current["agents"].as_str()), (Some("none"), Some("app")));
             current["agents"] = row["agents"].clone();
         }
+        // The assistant reads the selection in model_summary, and MCP clients keep the tool.
+        if id == "selection" {
+            assert_eq!((row["agents"].as_str(), current["agents"].as_str()), (Some("tool"), Some("mcp")));
+            current["agents"] = row["agents"].clone();
+        }
         // S opens the shortcut menu in every workspace: a command that had S gives it up
         // and keeps every other key.
         if let (Some(was), Some(now)) = (row["keys"].as_array(), current["keys"].as_array()) {

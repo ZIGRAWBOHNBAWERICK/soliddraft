@@ -523,8 +523,8 @@ part.sketch({ plane: 'top', shapes: [{ shape: 'rectangle', center: [0, 0, 0], wi
 const flange = part.base_flange({ sketch: 'previous', thickness: 2, radius: 2 }).feature!;
 const [top, right] = (['top', 'right'] as const).map((side) => part.face({ feature: flange, side }));
 part.edge_flange({ between: [top, right], length: 20 });
-const { bends, holes, size, thickness } = part.flat_pattern();
-print(bends.length, holes.length, bends[0].angle, thickness, size.map((s) => s.toFixed(2)).join('x'));";
+const { bends, holes, thickness, size: across } = part.flat_pattern();
+print(bends.length, holes.length, bends[0].angle, thickness, across.map((s) => s.toFixed(2)).join('x'));";
     let report = ran(&mut state, source);
     // Two outside lengths of 60 and 20, less 4 at each side of the corner, plus the bend at K 0.44.
     let flat = 60.0 + 20.0 - 8.0 + std::f64::consts::FRAC_PI_2 * (2.0 + 0.44 * 2.0);

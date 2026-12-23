@@ -36,6 +36,10 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
                 request.template = t.to_owned();
             }
             request.exploded = input["exploded"].as_bool();
+            if let Some(name) = input["bom"].as_str() {
+                request.bom = soliddraft_assembly::BomView::from_name(name)
+                    .ok_or_else(|| format!("the bill is parts, top or all, not `{name}`"))?;
+            }
             if let Some(list) = input["views"].as_array() {
                 let views = list
                     .iter()

@@ -13,6 +13,7 @@ use crate::theme;
 use egui::{Align2, CornerRadius, Rect, Sense, Stroke, pos2, vec2};
 use soliddraft_kernel_api::FaceId;
 use soliddraft_materials::{Appearance, AppearanceId, Srgb};
+use soliddraft_model::configs::{DEFAULT_ROW, Edit, PART_NUMBER};
 use soliddraft_model::{AppearanceTarget, DatumPlane, PlaneRef};
 
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
@@ -975,6 +976,8 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
             ui.label(egui::RichText::new("Nothing selected").family(theme::medium()).color(theme::muted()));
             ui.label(egui::RichText::new("Click a face, edge, vertex or a tree row.").size(11.0).color(theme::muted()));
         });
+        ui.add_space(12.0);
+        part_panel(ui, state);
         return;
     };
     let Some(info) = state.doc.describe(sel) else { return };
@@ -1061,6 +1064,7 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
         if sel == Selection::Body {
             section(ui, "Precision", |ui| state.part_proof.controls(ui, &state.doc));
             ui.add_space(8.0);
+            part_panel(ui, state);
             material_panel(ui, state);
             appearance_panel(ui, state, AppearanceTarget::Part, None);
             if ui.button("Body appearance…").clicked() {
@@ -1196,6 +1200,63 @@ fn section<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) ->
         .inner;
     ui.add_space(6.0);
     inner
+}
+
+/// The part number field while it has the keyboard. It is asked for in the pass after it
+/// was drawn, so a field that left the screen holds nothing.
+#[derive(Clone)]
+pub struct PartNumberDraft {
+    document: soliddraft_document::DocumentId,
+    pass: u64,
+    text: String,
+}
+
+impl PartNumberDraft {
+    /// egui drops the focus on Escape before the shortcuts run, so they ask this to leave
+    /// that Escape to the field.
+    pub(crate) fn has_keyboard(&self, ctx: &egui::Context) -> bool {
+        self.pass + 1 >= ctx.cumulative_pass_nr()
+    }
+}
+
+/// The part's number, which a bill of materials lists it under: a text property of the
+/// selected configuration. Left empty, the bill shows the file name.
+pub(crate) fn part_panel(ui: &mut egui::Ui, state: &mut AppState) {
+    let properties = state.doc.model().resolved_properties();
+    let current = properties.get(PART_NUMBER).cloned().unwrap_or_default();
+    let document = state.doc.instance();
+    let draft = state.part_number.take().filter(|d| d.document == document && d.has_keyboard(ui.ctx()));
+    let mut text = draft.as_ref().map_or_else(|| current.clone(), |d| d.text.clone());
+    let field = section(ui, "Part", |ui| {
+        ui.label("Part number");
+        let field = ui.add(egui::TextEdit::singleline(&mut text).hint_text("File name").desired_width(f32::INFINITY));
+        field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Part number"));
+        field
+    });
+    // Escape keeps the number as it was.
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) && (draft.is_some() || field.has_focus()) {
+        field.surrender_focus();
+        return;
+    }
+    if field.has_focus() {
+        state.part_number = Some(PartNumberDraft { document, pass: ui.ctx().cumulative_pass_nr(), text });
+        return;
+    }
+    if !field.lost_focus() || text.trim() == current {
+        return;
+    }
+    let active = state.doc.model().active_configuration().cloned();
+    let configuration = state
+        .doc
+        .model()
+        .configuration_names()
+        .into_iter()
+        .find(|(id, _)| Some(id) == active.as_ref())
+        .map_or_else(|| DEFAULT_ROW.to_owned(), |(_, name)| name);
+    let edit = Edit::Property { configuration, name: PART_NUMBER.into(), text: text.trim().to_owned() };
+    if let Err(error) = state.doc.apply(Command::EditParameters(edit)) {
+        state.note(error, crate::state::NoteKind::Error);
+    }
 }
 
 fn material_panel(ui: &mut egui::Ui, state: &mut AppState) {

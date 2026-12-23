@@ -342,6 +342,11 @@ fn references(doc: &soliddraft_model::Document) -> Value {
             FeatureKind::Hole(h) => vec![(ReferenceSlot::Plane, origin(&h.face), vec![&h.face])],
             FeatureKind::Mirror(m) => plane(&m.plane).into_iter().collect(),
             FeatureKind::Slot(s) => plane(&s.plane).into_iter().collect(),
+            FeatureKind::EdgeFlange(e) => vec![(
+                ReferenceSlot::Edge { index: 0 },
+                format!("{} | {}", origin(&e.edge.faces[0]), origin(&e.edge.faces[1])),
+                e.edge.faces.iter().collect(),
+            )],
             FeatureKind::Thicken(t) => t
                 .faces
                 .iter()
@@ -393,7 +398,8 @@ fn references(doc: &soliddraft_model::Document) -> Value {
             | FeatureKind::Scan(_)
             | FeatureKind::ImportStep(_)
             | FeatureKind::Lattice(_)
-            | FeatureKind::Gyroid(_) => Vec::new(),
+            | FeatureKind::Gyroid(_)
+            | FeatureKind::BaseFlange(_) => Vec::new(),
         };
         if refs.is_empty() {
             continue;

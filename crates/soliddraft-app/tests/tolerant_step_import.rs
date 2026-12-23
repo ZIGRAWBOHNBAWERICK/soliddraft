@@ -48,7 +48,7 @@ fn holds_the_evidence_once(doc: &Document) {
     assert!(Arc::ptr_eq(&recorded[0].0, &recorded[1].0));
     let saved = doc.model().part_json();
     assert_eq!(saved.matches("\"native\"").count(), 1);
-    assert!(saved.contains("soliddraft-part/12"));
+    assert!(saved.contains("soliddraft-part/14"));
 
     let mut inline: Value = serde_json::from_str(&saved).unwrap();
     let table = inline.as_object_mut().unwrap().remove("import_evidence").unwrap();

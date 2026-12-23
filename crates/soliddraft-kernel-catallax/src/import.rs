@@ -111,6 +111,25 @@ pub(super) fn source_solids(kernel: &CatallaxKernel, format: ImportFormat, sourc
     source_format(format).solid_entities(source).map_err(|error| refusal(format, error))
 }
 
+/// The bodies a STEP file declares, in the order and under the keys [`source_solids`] gives
+/// once it has read them all.
+pub(super) fn source_solid_names(
+    kernel: &CatallaxKernel,
+    format: ImportFormat,
+    source: &[u8],
+) -> KernelResult<Vec<String>> {
+    use catallax_import::geometry_source::{ModelDeclarationKind, ParsedStep};
+    if format != ImportFormat::Step {
+        return source_solids(kernel, format, source);
+    }
+    let mut decider = Decider::default();
+    let mut bodies = ParsedStep::read(source, &mut decider)
+        .and_then(|parsed| parsed.model_declarations(&mut decider))
+        .map_err(step_refusal)?;
+    bodies.sort_unstable_by_key(|body| (body.kind != ModelDeclarationKind::Solid, body.entity));
+    Ok(bodies.iter().map(|body| format!("#{}", body.entity)).collect())
+}
+
 fn refusal(format: ImportFormat, error: catallax_import::ImportRefusal) -> KernelError {
     if format == ImportFormat::Step {
         return step_refusal(error);

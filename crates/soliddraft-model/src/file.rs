@@ -12,7 +12,8 @@
 //!   appearance data, `/6` for extrusion options, `/7` for Hole Wizard features,
 //!   `/8` for graded wall thickness, `/9` for slots, stepped holes, grid patterns,
 //!   fillet setback fits and faces replaced onto a plane, `/10` for wraps and fills,
-//!   `/11` for offset paths, or `/12` for import evidence several bodies share), the part's name and
+//!   `/11` for offset paths, `/13` for sheet metal, or `/14` for import evidence several
+//!   bodies share), the part's name and
 //!   units, every feature in tree order with its parameters, sketch and persistent
 //!   references, the rollback bar and the next free feature id, and when it has them
 //!   the part's text properties and its material and appearance assignments with copies
@@ -57,16 +58,16 @@ use soliddraft_document::{
     ConfigurationId, ContentHash, DocKind, DocumentId, EnvelopeError,
     kind::{format_major, found_tag},
 };
-use soliddraft_kernel_api::{BackendInfo, Kernel, RepairRecord, SharedJson};
+use soliddraft_kernel_api::{BackendInfo, ImportFormat, Kernel, RepairRecord, SharedJson};
 
 use soliddraft_materials::Snapshots;
 use soliddraft_tessellation::{Settings, settings};
 
-use crate::configs::DEFAULT_ROW;
+use crate::configs::{DEFAULT_ROW, PART_NUMBER};
 use crate::display;
 use crate::document::{Document, PartView};
 use crate::feature::{DatumPlane, Feature, FeatureId};
-use crate::materials::{AppearanceAssignment, MaterialAssignment, PartMaterials};
+use crate::materials::{AppearanceAssignment, AppearanceTarget, MaterialAssignment, PartMaterials};
 use crate::view::{self, Visibility};
 
 pub mod saved_view;
@@ -102,10 +103,18 @@ const SURFACE_TOOLS_VERSION: u32 = 10;
 /// path's offset.
 pub const OFFSET_PATHS_FORMAT: &str = "soliddraft-part/11";
 const OFFSET_PATHS_VERSION: u32 = 11;
+/// Written for a part that is the opposite hand of another, which versions before it do
+/// not know. An opposite hand with flanges is written as [`SHEET_METAL_FORMAT`], which
+/// holds both.
+pub const OPPOSITE_HAND_FORMAT: &str = "soliddraft-part/12";
+/// Parts with a base flange or edge flanges require this version. An older reader does
+/// not know either.
+pub const SHEET_METAL_FORMAT: &str = "soliddraft-part/13";
+const SHEET_METAL_VERSION: u32 = 13;
 /// Parts that keep one copy of an imported file's evidence for the bodies that share it
 /// require this version.
-pub const SHARED_EVIDENCE_FORMAT: &str = "soliddraft-part/12";
-const SHARED_EVIDENCE_VERSION: u32 = 12;
+pub const SHARED_EVIDENCE_FORMAT: &str = "soliddraft-part/14";
+const SHARED_EVIDENCE_VERSION: u32 = 14;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
@@ -136,7 +145,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {SHARED_EVIDENCE_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -204,6 +213,8 @@ struct Recipe {
     pmi: crate::pmi::PartPmi,
     #[serde(default, skip_serializing_if = "soliddraft_document::display_state::DisplayStates::is_empty")]
     display_states: soliddraft_document::display_state::DisplayStates<crate::materials::PartDisplay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opposite_of: Option<crate::OppositeHand>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -267,6 +278,10 @@ impl Document {
         let import_evidence = share_evidence(&mut features);
         let format = if !import_evidence.is_empty() {
             SHARED_EVIDENCE_FORMAT
+        } else if uses_sheet_metal(&self.features) {
+            SHEET_METAL_FORMAT
+        } else if self.opposite_of.is_some() {
+            OPPOSITE_HAND_FORMAT
         } else if uses_offset_paths(&self.features) {
             OFFSET_PATHS_FORMAT
         } else if uses_surface_tools(&self.features) || cut_faces_named {
@@ -305,6 +320,7 @@ impl Document {
             snapshots: self.materials.snapshots.clone(),
             pmi: self.pmi.clone(),
             display_states: self.materials.display_states.clone(),
+            opposite_of: self.opposite_of.clone(),
         }
     }
 
@@ -394,6 +410,58 @@ impl Document {
         Self::from_bytes_with_input(bytes, kernel, None, |_| {})
     }
 
+    /// What a STEP assembly writes about a part, read without building it.
+    pub fn read_step_head(
+        bytes: &[u8],
+        configuration: Option<&ConfigurationId>,
+        kernel: Arc<dyn Kernel>,
+    ) -> Result<StepHead, FileError> {
+        let doc = Self::from_bytes_unbuilt(bytes, kernel)?;
+        let own = doc.configurations.is_empty() && doc.rollback.is_none();
+        let imports: Vec<_> = doc
+            .features
+            .iter()
+            .map(|f| match &f.kind {
+                crate::FeatureKind::ImportStep(i)
+                    if !f.suppressed && i.format == ImportFormat::Step && i.decisions.is_empty() =>
+                {
+                    Some(i)
+                }
+                _ => None,
+            })
+            .collect();
+        let step_file = match imports.first() {
+            Some(Some(first)) if own && imports.iter().all(|i| i.is_some_and(|i| i.sha256 == first.sha256)) => {
+                Some(first.source.clone())
+            }
+            _ => None,
+        };
+        let step_solids = imports.iter().flatten().map(|i| i.source_solid.clone()).collect();
+        let import_names = doc
+            .features
+            .iter()
+            .filter_map(|f| match &f.kind {
+                crate::FeatureKind::ImportStep(i) => Some(i.source_name.clone()),
+                _ => None,
+            })
+            .collect();
+        // Without one asked for, the part shows the row it was saved in.
+        let shown = configuration.or(doc.active_configuration());
+        let painted = doc.materials.appearances.iter().any(|a| a.target == AppearanceTarget::Part);
+        Ok(StepHead {
+            name: doc.name.clone(),
+            part_number: doc.properties_in(shown).get(PART_NUMBER).cloned(),
+            colour: painted.then(|| {
+                let c = doc.part_appearance(shown).base_color;
+                [c.r, c.g, c.b]
+            }),
+            step_file,
+            step_solids,
+            import_names,
+            has_pmi: !doc.pmi.items.is_empty(),
+        })
+    }
+
     /// Loads through the ordinary parser and rebuild loop, exposing authored input
     /// once before kernel work so a crash journal does not need the source file.
     /// A matching document on the same kernel may supply retained builds. Its cache
@@ -463,7 +531,8 @@ impl Document {
     ) -> Result<Document, FileError> {
         let probe: Value = serde_json::from_str(text)?;
         let found = probe.get("format").and_then(|f| f.as_str()).unwrap_or_default().to_string();
-        let Some(version) = format_major(&found, "soliddraft-part").filter(|m| (1..=newest).contains(m)) else {
+        let known = |m: &u32| (1..=newest).contains(m);
+        let Some(version) = format_major(&found, "soliddraft-part").filter(known) else {
             return Err(FileError::Format { found });
         };
         if let Some(tag) = manifest_format
@@ -542,12 +611,14 @@ impl Document {
         if version < OFFSET_PATHS_VERSION && uses_offset_paths(&recipe.features) {
             return Err(FileError::Invalid(format!("offset paths require {OFFSET_PATHS_FORMAT} or later")));
         }
+        if version < SHEET_METAL_VERSION && uses_sheet_metal(&recipe.features) {
+            return Err(FileError::Invalid(format!("sheet metal flanges require {SHEET_METAL_FORMAT} or later")));
+        }
         if version < SHARED_EVIDENCE_VERSION && !recipe.import_evidence.is_empty() {
             return Err(FileError::Invalid(format!(
                 "shared import evidence requires {SHARED_EVIDENCE_FORMAT} or later"
             )));
         }
-        unshare_evidence(&mut recipe.features, recipe.import_evidence)?;
         materials.snapshots.normalise();
         materials.check().map_err(FileError::Invalid)?;
         let mut doc = Document::new(recipe.name, kernel);
@@ -580,7 +651,10 @@ impl Document {
         doc.values = recipe.values;
         doc.configurations = recipe.configurations;
         doc.properties = recipe.properties;
+        // Last, so the checks above never copy the evidence once for each body.
+        unshare_evidence(&mut recipe.features, recipe.import_evidence)?;
         doc.features = recipe.features;
+        doc.opposite_of = recipe.opposite_of;
         doc.rollback = recipe.rollback;
         doc.next_id = recipe.next_feature;
         doc.next_body = recipe.next_body.max(doc.features.iter().map(|f| f.body.saturating_add(1)).max().unwrap_or(1));
@@ -593,12 +667,37 @@ impl Document {
     }
 }
 
+fn uses_sheet_metal(features: &[Feature]) -> bool {
+    features.iter().any(|f| matches!(f.kind, crate::FeatureKind::BaseFlange(_) | crate::FeatureKind::EdgeFlange(_)))
+}
+
+/// What a STEP assembly writes about a part ([`Document::read_step_head`]).
+#[derive(Clone, Debug)]
+pub struct StepHead {
+    /// The part's name.
+    pub name: String,
+    /// The "Part number" property, when it has one.
+    pub part_number: Option<String>,
+    /// The colour given to the whole part, when one was.
+    pub colour: Option<[u8; 3]>,
+    /// The STEP file the part is an unchanged import of, when its features are only that.
+    pub step_file: Option<Vec<u8>>,
+    /// The body of `step_file` each feature imports: `None` for a file's only one.
+    pub step_solids: Vec<Option<String>>,
+    /// The names of the files the part's imports came from.
+    pub import_names: Vec<String>,
+    /// Whether the part holds manufacturing information.
+    pub has_pmi: bool,
+}
+
 /// What a bill of materials reads from a part without rebuilding it: its text properties
 /// and which configurations it has.
 #[derive(Debug, Default)]
 pub struct PartIdentity {
     properties: crate::configs::Properties,
     configurations: crate::configs::Configurations,
+    opposite_of: Option<crate::OppositeHand>,
+    edited: bool,
 }
 
 impl PartIdentity {
@@ -611,7 +710,26 @@ impl PartIdentity {
         }
         let text = package.read_text(PART)?.ok_or_else(|| FileError::Archive("no part.json".into()))?;
         let recipe: Recipe = serde_json::from_str(&text)?;
-        Ok(PartIdentity { properties: recipe.properties, configurations: recipe.configurations })
+        let edited = match &recipe.opposite_of {
+            Some(of) => of.generated != unrecorded_hash(serde_json::from_str(&text)?),
+            None => false,
+        };
+        Ok(PartIdentity {
+            edited,
+            properties: recipe.properties,
+            configurations: recipe.configurations,
+            opposite_of: recipe.opposite_of,
+        })
+    }
+
+    /// What the part is the opposite hand of, if it is one.
+    pub fn opposite_of(&self) -> Option<&crate::OppositeHand> {
+        self.opposite_of.as_ref()
+    }
+
+    /// Whether an opposite-hand part holds anything its source did not give it.
+    pub fn edited_since_made(&self) -> bool {
+        self.edited
     }
 
     /// The configuration the file was saved in; `Default` for its Default.
@@ -629,6 +747,15 @@ impl PartIdentity {
         let own = self.configurations.row_properties(id).and_then(|(_, p)| p.get(name));
         own.or_else(|| self.properties.get(name)).map(String::as_str)
     }
+}
+
+/// The hash of a part's truth without the opposite-hand record.
+pub(crate) fn unrecorded_hash(mut truth: Value) -> ContentHash {
+    if let Some(map) = truth.as_object_mut() {
+        map.remove("opposite_of");
+        map.remove("format");
+    }
+    manifest::semantic_hash(DocKind::Part, &truth)
 }
 
 /// What a record holds in place of evidence kept in the recipe's table.
@@ -864,6 +991,7 @@ fn shape_hash(truth: &Value) -> ContentHash {
             "properties",
             "next_body",
             "display_states",
+            "opposite_of",
         ] {
             map.remove(key);
         }

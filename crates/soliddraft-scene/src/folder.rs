@@ -65,6 +65,11 @@ impl Folder {
         at.is_absolute() && !at.starts_with(&self.root)
     }
 
+    /// `path` as a note names it: from the folder for a file in it, else whole.
+    pub(crate) fn name(&self, path: &str) -> String {
+        Path::new(path).strip_prefix(&self.root).map_or_else(|_| path.to_owned(), |p| p.display().to_string())
+    }
+
     /// The bytes of the file `relative` names from `base`, a folder of the scene.
     pub(crate) fn read(&self, base: &Path, relative: &str) -> Result<Vec<u8>, Refused> {
         let real = self.allow(&base.join(relative.replace('\\', "/")))?;

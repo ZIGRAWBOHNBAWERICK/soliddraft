@@ -73,18 +73,20 @@ impl Confined {
         for error in errors {
             let words = match error {
                 CompositionDiagnostic::UnresolvedLayer { asset_path, introduced_by, site_path, arc, .. } => {
-                    let what = format!("the file {asset_path}, which {site_path} loads as a {}", arc_word(arc));
+                    let shown = self.folder.name(asset_path);
+                    let what = format!("the file {shown}, which {site_path} loads as a {}", arc_word(arc));
                     self.unread(introduced_by, asset_path, &what, &mut named)
                 }
                 CompositionDiagnostic::UnresolvedSublayer { asset_path, introduced_by } => {
-                    let what = format!("the sublayer {asset_path}");
+                    let what = format!("the sublayer {}", self.folder.name(asset_path));
                     self.unread(introduced_by, asset_path, &what, &mut named)
                 }
-                CompositionDiagnostic::MalformedLayer { asset_path, site_path, .. } => {
-                    format!("the file {asset_path}, which {site_path} loads, cannot be read; it is left out")
-                }
+                CompositionDiagnostic::MalformedLayer { asset_path, site_path, .. } => format!(
+                    "the file {}, which {site_path} loads, cannot be read; it is left out",
+                    self.folder.name(asset_path)
+                ),
                 CompositionDiagnostic::MalformedSublayer { asset_path, .. } => {
-                    format!("the sublayer {asset_path} cannot be read; it is left out")
+                    format!("the sublayer {} cannot be read; it is left out", self.folder.name(asset_path))
                 }
                 CompositionDiagnostic::ArcCycle(chain) => format!(
                     "the files reference each other in a loop at {}; the reference that closes the loop is not \

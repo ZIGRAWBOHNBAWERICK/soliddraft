@@ -182,8 +182,8 @@ pub(super) fn healed(opened: &OpenedStep, index: usize) -> bool {
     matches!(opened.body(index), Some(BodyView::Certified { .. }))
 }
 
-/// The mass of a healed body whose model Catallax can measure, within its enclosures. The
-/// model is not proof of the file's own shape, so the numbers stay an estimate.
+/// The mass of a healed body whose model Catallax can measure. The model is not proof of the
+/// file's own shape, so the numbers stay an estimate, with no error to state.
 pub(super) fn healed_mass(opened: &OpenedStep, index: usize) -> Option<MassProperties> {
     let Some(BodyView::Certified { model, body }) = opened.body(index) else { return None };
     let accuracy = catallax_measure::Accuracy::default();
@@ -198,7 +198,7 @@ pub(super) fn healed_mass(opened: &OpenedStep, index: usize) -> Option<MassPrope
         centroid: Vec3::from(measured.centroid.as_ref()?.each_ref().map(convert::midpoint)),
         inertia: measured.inertia.map(|tensor| tensor.map(|row| row.each_ref().map(convert::midpoint))),
         inertia_enclosure: None,
-        estimate: Some(MassEstimate { volume_error: Some(super::half_width(&measured.volume)) }),
+        estimate: Some(MassEstimate::default()),
     })
 }
 

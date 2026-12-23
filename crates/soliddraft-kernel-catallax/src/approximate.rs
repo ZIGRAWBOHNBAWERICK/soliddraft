@@ -673,7 +673,8 @@ impl Approximate {
             centroid: Vec3::new(x, y, z),
             inertia: self.display_mass().ok().and_then(|sampled| sampled.inertia),
             inertia_enclosure: None,
-            estimate: Some(MassEstimate { volume_error: Some(half_width(&measured.volume)) }),
+            // The enclosures bound the fit, not how far the fit is from the shape asked for.
+            estimate: Some(MassEstimate::default()),
         })
     }
 
@@ -962,12 +963,6 @@ fn step_string(value: &str) -> String {
 /// Said of an imported part whose display strays from its faces.
 const UNCOVERED: &str = "The drawing of this imported part does not follow its faces closely enough to measure it, \
                          so its volume, area and mass are not given.";
-
-/// Half the width of an enclosure as a share of its middle.
-fn half_width(enclosure: &catallax_measure::Enclosure) -> f64 {
-    let (lo, hi) = (enclosure.lo.to_f64_nearest(), enclosure.hi.to_f64_nearest());
-    ((hi - lo) / (hi + lo)).abs()
-}
 
 /// A value with no claimed bound.
 fn estimate(value: f64) -> Measurement {

@@ -1,0 +1,6 @@
+[[areas]]
+name = "model.sheet_metal"
+owner = "core"
+crate = "soliddraft-model"
+paths = ["crates/soliddraft-model/src/sheet_metal/"]
+module = ["sheet_metal"]

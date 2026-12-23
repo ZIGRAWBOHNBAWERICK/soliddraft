@@ -44,11 +44,18 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
         "active": state.assembly.active, "name": s.doc.assembly().name, "path": s.doc.path(),
         "revision": s.doc.revision(), "geometry_hash": s.doc.assembly().geometry_hash(), "dirty": s.doc.is_dirty(), "undo": s.doc.undo_label(),
         "components": components, "occurrences": occurrences, "mates": mates, "values": values, "solver": solver,
+        "patterns": s.doc.assembly().patterns, "unresolved_mates": unresolved(&s.doc),
         "proof_rebuilds": s.doc.parts_rebuilt_for_proofs(),
         "configured": crate::configurations::tools::describe(&s.doc),
         "accepted_state": accepted_state(s),
         "import": imported(s),
     }))
+}
+
+/// The names of the mates a replaced part left without their face or edge.
+fn unresolved(doc: &AssemblyDocument) -> Vec<&str> {
+    let truth = doc.assembly();
+    truth.known_mates().filter(|m| truth.unresolved_mates.contains(&m.id())).map(|m| m.name()).collect()
 }
 
 /// What the scene import that wrote the assembly recorded, in brief: the source file and
@@ -259,7 +266,7 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
                 let nested = state.assembly.session.as_ref().map(nested_newer).unwrap_or_default();
                 json!({
                     "updated": report.updated(), "unchanged": report.sources.len() - report.updated(),
-                    "nested_newer": nested,
+                    "nested_newer": nested, "notes": report.notes,
                     "assembly": summary(state),
                 })
             })

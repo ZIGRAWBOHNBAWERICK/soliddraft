@@ -131,6 +131,14 @@ pub enum Generator {
     /// A face a split leaves on its plane or sheet. Every piece of it answers to this
     /// one name.
     Cut,
+    /// A face of a sheet metal bend or edge flange.
+    Sheet {
+        /// Which face.
+        part: crate::sheet_metal::SheetPart,
+        /// Which of the feature's bends, from the start of a bent base flange.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        index: u32,
+    },
 }
 
 impl fmt::Display for Generator {
@@ -166,6 +174,8 @@ impl fmt::Display for Generator {
             Generator::ThinEnd { entity, last: false } => write!(f, "Thin end at {entity}"),
             Generator::ThinEnd { entity, last: true } => write!(f, "Thin end after {entity}"),
             Generator::Cut => f.write_str("Cut face"),
+            Generator::Sheet { part, index: 0 } => f.write_str(part.label()),
+            Generator::Sheet { part, index } => write!(f, "{} {}", part.label(), index + 1),
         }
     }
 }

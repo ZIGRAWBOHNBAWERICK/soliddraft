@@ -102,6 +102,11 @@ impl<T> DisplayStates<T> {
         &self.states
     }
 
+    /// Each named state's visibility and appearance choices, to change them.
+    pub fn views_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.states.iter_mut().map(|s| &mut s.view)
+    }
+
     /// The selected named state, or none for the inherited view.
     pub fn selected(&self, config: Option<&ConfigurationId>) -> Option<&DisplayState<T>> {
         let (_, id) = self.active.iter().find(|(saved, _)| saved.as_ref() == config)?;

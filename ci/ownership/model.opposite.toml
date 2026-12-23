@@ -1,0 +1,6 @@
+[[areas]]
+name = "model.opposite"
+owner = "core"
+crate = "soliddraft-model"
+paths = ["crates/soliddraft-model/src/opposite.rs"]
+module = ["opposite"]

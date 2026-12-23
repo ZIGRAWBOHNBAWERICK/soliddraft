@@ -90,6 +90,10 @@ pub enum FeatureKind {
     Hole(HoleFeature),
     /// Cuts a slot or a straight-section recess along a straight run.
     Slot(crate::slot::SlotFeature),
+    /// Starts a sheet metal part and holds its sheet settings.
+    BaseFlange(crate::sheet_metal::BaseFlangeFeature),
+    /// Folds a flange from a straight edge of the sheet.
+    EdgeFlange(crate::sheet_metal::EdgeFlangeFeature),
     /// Repeats a feature or copies the body along a line or around an axis.
     Pattern(PatternFeature),
     /// Reflects the part's body in a plane.
@@ -133,6 +137,8 @@ impl FeatureKind {
             FeatureKind::Chamfer(_) => "Chamfer",
             FeatureKind::Hole(_) => "Hole",
             FeatureKind::Slot(_) => "Slot",
+            FeatureKind::BaseFlange(_) => "Base-Flange",
+            FeatureKind::EdgeFlange(_) => "Edge-Flange",
             FeatureKind::Pattern(p) => match p.layout {
                 PatternSpec::Linear { .. } => "LPattern",
                 PatternSpec::Circular { .. } => "CirPattern",

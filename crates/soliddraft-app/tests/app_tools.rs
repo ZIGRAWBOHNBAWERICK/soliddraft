@@ -806,6 +806,21 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     // The reports read the assembly, and a component goes again as one step.
     s.call("assembly_mass_properties", json!({}));
     s.call("assembly_bom", json!({ "view": "all" }));
+    // Replace, mirror and pattern a new pin, then take each back.
+    let pin = s.call("insert_component", json!({ "paths": [s.path("pin.dwprt")] }))["inserted"].clone();
+    let with = json!({ "path": pin, "with": s.path("pin.dwprt") });
+    assert_eq!(s.call("assembly_replace", with)["unresolved_mates"], json!([]));
+    let mirrored = s.call("assembly_mirror", json!({ "paths": [pin], "plane": "right" }));
+    assert_eq!(mirrored["added"].as_array().unwrap().len(), 1);
+    let line = json!({ "paths": [pin], "kind": "linear", "direction": [0, 1, 0], "spacing": 40, "count": 3 });
+    let pattern = s.call("assembly_pattern", line)["pattern"].clone();
+    s.call("assembly_delete_pattern", json!({ "pattern_id": pattern }));
+    // The assistant's one tool does the same: replace takes one path.
+    let with = json!({ "action": "replace", "paths": [pin], "with": s.path("pin.dwprt") });
+    assert_eq!(s.call("assembly_parts", with)["replaced"], json!([pin.as_str().unwrap().parse::<u32>().unwrap()]));
+    for _ in 0..6 {
+        s.call("undo", json!({}));
+    }
     s.call("assembly_export_bom", json!({ "path": s.path("bom.csv") }));
     let extra = s.call("insert_component", json!({ "paths": [s.path("pin.dwprt")] }));
     s.call("assembly_delete_component", json!({ "paths": [extra["inserted"]] }));
@@ -1008,6 +1023,18 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let square = json!({"start":[0,0,0],"segments":[
         {"kind":"line","to":[10,0,0]},{"kind":"line","to":[10,10,3]},{"kind":"line","to":[0,10,0]},{"kind":"line","to":[0,0,0]}]});
     assert!(!s.call("fill", json!({"path":square})).is_null());
+
+    s.call("new_part", json!({}));
+    let plate = json!({"shape":"rectangle","center":[25,20,0],"width":50,"height":40});
+    s.call("sketch", json!({"plane":"top","shapes":[plate]}));
+    s.call("base_flange", json!({"sketch":"Sketch1","thickness":2,"radius":2}));
+    let faces = s.call("feature", json!({"name":"Base-Flange1"}))["faces"].clone();
+    let rim = faces.as_array().unwrap().iter().find(|f| f["normal"] == json!([1.0, 0.0, 0.0])).unwrap()["name"].clone();
+    s.call("edge_flange", json!({"between":["Base-Flange1 · End cap", rim],"length":30}));
+    s.call("edit_edge_flange", json!({"feature":"Edge-Flange1","length":40}));
+    s.call("edit_base_flange", json!({"feature":"Base-Flange1","k_factor":0.5}));
+    let flat = s.call("flat_pattern", json!({}));
+    assert_eq!(flat["size"], json!([86.712389, 40.0]), "{flat}");
 
     let tools: BTreeSet<String> = tool_specs(Surface::Mcp).into_iter().map(|t| t.name).collect();
     let missed: Vec<_> = tools.difference(&s.ran).collect();

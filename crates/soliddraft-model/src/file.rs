@@ -395,6 +395,23 @@ impl Document {
         Ok(())
     }
 
+    /// Whether opening this part may cost far more than building it did in this session. An
+    /// import reads its file once and keeps the result, and a build in the background has no
+    /// work limit, while an opened file pays for all of it within one.
+    pub fn may_be_slow_to_open(&self) -> bool {
+        self.features.iter().any(|f| {
+            !f.suppressed
+                && (matches!(f.kind, crate::FeatureKind::ImportStep(_))
+                    || self.feature_work(f.id).is_some_and(|work| work > SLOW_FEATURE_WORK))
+        })
+    }
+
+    /// What this part shows now, to compare with what its saved file opens as. `None`
+    /// while edits are still to build.
+    pub fn open_check(&self) -> Option<OpenCheck> {
+        (!self.is_dirty()).then(|| OpenCheck { shown: Shown::of(self) })
+    }
+
     /// Writes the part file atomically: a failed save never leaves a half-written part.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<(), FileError> {
         Ok(soliddraft_document::save_atomic(path.as_ref(), &self.to_bytes()?)?)
@@ -648,6 +665,57 @@ impl Document {
     /// Opens a part file and rebuilds it on `kernel`.
     pub fn open(path: impl AsRef<Path>, kernel: Arc<dyn Kernel>) -> Result<Document, FileError> {
         Self::from_bytes(&std::fs::read(path)?, kernel)
+    }
+}
+
+/// A feature that took this much work is worth opening the saved file for: it is half of
+/// what an opened file may spend on one feature.
+const SLOW_FEATURE_WORK: u64 = 500_000_000;
+
+/// The features that built, and each body's faces and edges.
+#[derive(PartialEq)]
+struct Shown {
+    built: Vec<FeatureId>,
+    bodies: Vec<(u32, Option<(usize, usize)>)>,
+}
+
+impl Shown {
+    fn of(doc: &Document) -> Shown {
+        let counts = |body| doc.kernel.topology(body).ok().map(|t| (t.faces.len(), t.edges.len()));
+        Shown {
+            built: doc.statuses().into_iter().filter(|(_, status)| status.is_ok()).map(|(id, _)| id).collect(),
+            bodies: doc.live_bodies().into_iter().map(|(key, body)| (key, counts(body))).collect(),
+        }
+    }
+}
+
+/// A part as it was when saved ([`Document::open_check`]).
+pub struct OpenCheck {
+    shown: Shown,
+}
+
+impl OpenCheck {
+    /// Opens the saved `bytes` on `kernel`, which must be a fresh one so that nothing this
+    /// session kept is reused, and says what the file loses. `None` when it opens with the
+    /// same features and bodies.
+    pub fn problem(&self, bytes: &[u8], kernel: Arc<dyn Kernel>) -> Option<String> {
+        let opened = match Document::from_bytes(bytes, kernel) {
+            Ok(opened) => opened,
+            Err(e) => return Some(format!("the file does not open again: {e}")),
+        };
+        let shown = Shown::of(&opened);
+        if shown == self.shown {
+            return None;
+        }
+        let lost = opened.features.iter().find(|f| self.shown.built.contains(&f.id) && !shown.built.contains(&f.id));
+        Some(match lost {
+            Some(f) if opened.is_unfinished(f.id) => format!(
+                "{} takes very long to build. The desktop app finishes it after opening the file; in the browser, an assembly or a script its body is missing",
+                f.name
+            ),
+            Some(f) => format!("the file opens without {}, which does not build again", f.name),
+            None => "the file opens with a different body".into(),
+        })
     }
 }
 

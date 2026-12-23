@@ -154,6 +154,12 @@ fn a_part_with_a_feature_too_long_to_open_at_once_finishes_in_the_background() {
 
     let fresh = Arc::new(gated::Gated::default());
     fresh.rules.lock().unwrap().long = Some(25.0);
+    // Opened anywhere but the desktop app the file loses its body, and the save says so.
+    let check = app.state().state.doc.model().open_check().unwrap();
+    let problem = check.problem(&saved, fresh.clone()).expect("the loss is noticed");
+    assert!(problem.contains("Boss-Extrude1 takes very long to build"), "{problem}");
+    assert_eq!(check.problem(&saved, Arc::new(gated::Gated::default())), None);
+
     let mut doc = soliddraft_app::file::open_bytes("long.dwprt", &saved, fresh, None).unwrap();
     assert!(doc.proof_pending(), "the feature was left failed");
     let asked = Instant::now();

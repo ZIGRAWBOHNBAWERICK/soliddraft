@@ -277,6 +277,20 @@ Every document writer, the drawing exports and the settings file go through
 and the temporary file is renamed over the target. A failed save leaves the previous file
 whole.
 
+A part file is read back before it is written. The save is refused, with the reason, when
+the reader would turn the file away or when the finished body's faces cannot be listed,
+since the part would then open with nothing on screen. A part with edits still building is
+only read back. Recovery copies skip this check, so work is kept either way.
+
+An edit or import built in the background has no work limit, because it can be cancelled,
+while opening a part builds it with the window waiting and has one. When a feature reaches
+that limit, the desktop app opens the part and finishes the feature in the background. The
+browser, the command line, the MCP tools and an assembly placing the part show that feature
+as failed. So after saving a part with an imported file, or with a feature that took over
+half of that limit, SolidDraft opens the new file on a fresh kernel and compares its
+features and bodies. The app does this in the background and says in the status bar what
+the file loses; the MCP `save` tool waits for it and returns it as `warning`.
+
 ## Backups
 
 Saving from the app keeps the previous version of the file when the new bytes differ

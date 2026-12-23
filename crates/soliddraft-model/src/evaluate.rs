@@ -329,6 +329,10 @@ impl Document {
         true
     }
 
+    pub(crate) fn is_unfinished(&self, id: crate::FeatureId) -> bool {
+        self.built_index(id).is_some_and(|i| self.built[i].unfinished)
+    }
+
     /// Refreshes name-dependent checks without retrying refused geometry or dirtying proof.
     pub(crate) fn refresh_names(&mut self) {
         let mut cache = std::mem::take(&mut self.cache);

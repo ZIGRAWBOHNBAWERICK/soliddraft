@@ -2206,6 +2206,9 @@ impl AppState {
     /// it, such as by an undo, an assistant command or a new selection, ends with nothing
     /// applied. Returns true while the drag waits for an answer.
     pub fn poll_drag(&mut self) -> bool {
+        if let Some(problem) = self.doc.saved_problem() {
+            self.note(problem, NoteKind::Error);
+        }
         let Some(d) = self.drag_preview.as_mut() else {
             return self.doc.poll_proof();
         };

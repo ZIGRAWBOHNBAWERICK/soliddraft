@@ -37,6 +37,7 @@ pub fn save_with(doc: &mut Document, path: &Path, extras: &Extras<'_>) -> Result
     let path = &with_extension(path);
     let bytes = doc.model().to_bytes_with(extras).map_err(|e| format!("cannot save the part: {e}"))?;
     let warning = write_document(path, &bytes)?;
+    doc.check_saved(path, bytes);
     doc.path = Some(path.to_path_buf());
     doc.name = part_name(path);
     doc.dirty = false;

@@ -84,7 +84,7 @@ impl Drop for Saving {
 
 #[cfg(not(target_arch = "wasm32"))]
 enum Saved {
-    Imported { source: PathBuf, result: Result<(PathBuf, StepDocuments), String> },
+    Imported { source: PathBuf, result: Result<(PathBuf, Box<StepDocuments>), String> },
     Exported(Result<StepWritten, String>),
 }
 
@@ -230,10 +230,11 @@ fn write_import(
 ) {
     let name = out.file_name().unwrap_or_default().to_string_lossy().into_owned();
     Saving::start(ctx, state, "Saving STEP", name, move |job| {
-        let result = import.write_with(&source, &out, replace, &|file| match file {
+        let written = import.write_with(&source, &out, replace, &|file| match file {
             Some((done, total)) => job.say(format!("File {} of {total}", done + 1)),
             None => job.commit(),
         });
+        let result = written.map(|(path, documents)| (path, Box::new(documents)));
         Saved::Imported { source, result }
     });
 }

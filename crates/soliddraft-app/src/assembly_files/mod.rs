@@ -20,7 +20,7 @@ pub enum FilesAction {
     PackAndGo,
     /// Asks for a zip file and packs into it; the browser downloads it.
     PackAndGoZip,
-    /// Asks for a file and exports to it: `urdf` or `usda`.
+    /// Asks for a file and exports to it: `urdf`, `usda` or `step`.
     Export(&'static str),
     /// Makes a drawing of the assembly with a BOM and balloons.
     MakeDrawing,
@@ -145,6 +145,12 @@ pub fn apply(state: &mut AppState, action: FilesAction) {
             let request = PackRequest { into: into.clone(), ..PackRequest::default() };
             let packed = pack(state, request, true, true);
             packed_note(state, packed, &into);
+        }
+        // The desktop's dispatch writes on a thread of its own instead.
+        FilesAction::Export("step") => {
+            let Some(path) = crate::step_assembly::export_path(state) else { return };
+            let result = crate::step_assembly::export(state, &path);
+            crate::step_assembly::export_note(state, result);
         }
         FilesAction::Export(ext) => {
             let Some(s) = state.assembly.session.as_ref() else { return };

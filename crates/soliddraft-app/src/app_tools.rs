@@ -328,6 +328,7 @@ impl AppTools<'_> {
             "redo" if drawing_active => self.step_drawing(false),
             "open" => self.open(input)?,
             "import_scene" => crate::scene_import::run(self.state, input),
+            "import_step_assembly" => crate::step_assembly::run(self.state, input),
             "new_part" => self.new_part(),
             "export_iges" => self.export_part(ExportFormat::Iges, input),
             "export_step" => self.export_part(ExportFormat::Step, input),
@@ -948,6 +949,7 @@ impl ToolHost for AppTools<'_> {
                     | "new_part"
                     | "open"
                     | "import_scene"
+                    | "import_step_assembly"
             )
         {
             self.state.tool_document = Some(if self.state.assembly.is_active() {

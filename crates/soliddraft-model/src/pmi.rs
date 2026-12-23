@@ -41,10 +41,11 @@ use soliddraft_kernel_api::pmi::{
     PmiKind, PositionFrame, StepPmi, TargetArea, TargetKind, Tolerance, length_text,
 };
 use soliddraft_kernel_api::{
-    BodyId, EdgeId, FaceAxis, FaceId, FaceRole, HolePart, Kernel, KernelError, SurfaceKind, Topology,
+    BodyId, EdgeId, FaceAxis, FaceId, FaceRole, HolePart, ImportFormat, Kernel, KernelError, SurfaceKind, Topology,
 };
 use soliddraft_kernel_api::{FaceCarrier, Vec3};
 
+use crate::Command;
 use crate::document::Document;
 use crate::feature::{FeatureId, FeatureKind};
 use crate::reference::{self, FaceRef, View};
@@ -1248,6 +1249,70 @@ impl Document {
         let (items, report, _) =
             self.pmi_from_step_beside(features, read, self.pmi.clone(), |name| self.pmi_view_naming(name).is_some());
         (items, report)
+    }
+
+    /// Reads the manufacturing information of the STEP file the features `added` were
+    /// just imported from and puts it on their faces, as one undo entry, with the file's
+    /// part notes and views. `None` for a file without any. What could not be placed is
+    /// named in the report.
+    pub fn adopt_step_pmi(&mut self, added: &[FeatureId]) -> Option<PmiImport> {
+        let source = added.iter().find_map(|id| match &self.feature(*id)?.kind {
+            FeatureKind::ImportStep(import) if import.format == ImportFormat::Step => Some(import.source.clone()),
+            _ => None,
+        })?;
+        // A kernel that reads none, or a file it cannot parse here, has already imported
+        // the body: the information is reported as not read, never guessed.
+        let read = self.kernel().read_step_pmi(&source).ok()?;
+        if read.pmi.is_empty() && read.skipped.is_empty() && read.views.is_empty() && read.graphics.is_empty() {
+            return None;
+        }
+        let (items, mut report) = self.pmi_from_step(added, &read);
+        let mut commands: Vec<Command> =
+            items.into_iter().map(|item| Command::PutPmiItem { item: Box::new(item), replaces: None }).collect();
+        // The file's notes fill only what the part does not say itself.
+        let mut notes = self.pmi().part.clone();
+        let before = notes.clone();
+        if notes.standard.is_none() {
+            notes.standard = read.pmi.part.standard;
+        }
+        if notes.general_tolerance.is_none() {
+            notes.general_tolerance.clone_from(&read.pmi.part.general_tolerance);
+        }
+        if notes.material.is_none() {
+            notes.material.clone_from(&read.pmi.part.material);
+        }
+        for note in &read.pmi.part.notes {
+            if !notes.notes.contains(note) {
+                notes.notes.push(note.clone());
+            }
+        }
+        if notes != before {
+            commands.push(Command::SetPartNotes { notes });
+        }
+        if !commands.is_empty() {
+            let command = if commands.len() == 1 {
+                commands.remove(0)
+            } else {
+                Command::Batch { label: "manufacturing information from the file".to_owned(), commands }
+            };
+            if let Err(error) = self.execute(command) {
+                let error = error.to_string();
+                report.left_out.extend(report.added.drain(..).map(|name| (name, error.clone())));
+                report.views.clear();
+            }
+        }
+        // The file's views come with its items, beside the part's own. Like any saved view
+        // they are no undo step; a view whose name the part already has takes a number.
+        for view in &mut report.views {
+            let base = view.name.clone();
+            let mut number = 2;
+            while self.saved_views().iter().any(|old| old.name == view.name) {
+                view.name = format!("{base} ({number})");
+                number += 1;
+            }
+            self.saved_views_mut().push(view.clone());
+        }
+        Some(report)
     }
 
     /// [`Self::pmi_from_step`] beside the items of `taken` instead of the part's own,

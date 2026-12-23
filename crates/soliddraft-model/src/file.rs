@@ -10,8 +10,9 @@
 //!   body identities, `/4` from development builds that wrote extrusion options or the
 //!   first part options or Hole Wizard features, `/5` for parameter, configuration and
 //!   appearance data, `/6` for extrusion options, `/7` for Hole Wizard features,
-//!   `/8` for graded wall thickness, or `/9` for slots, stepped holes, grid patterns,
-//!   fillet setback fits and faces replaced onto a plane), the part's name and
+//!   `/8` for graded wall thickness, `/9` for slots, stepped holes, grid patterns,
+//!   fillet setback fits and faces replaced onto a plane, `/10` for wraps and fills,
+//!   `/11` for offset paths, or `/12` for sheet metal), the part's name and
 //!   units, every feature in tree order with its parameters, sketch and persistent
 //!   references, the rollback bar and the next free feature id, and when it has them
 //!   the part's text properties and its material and appearance assignments with copies
@@ -100,12 +101,16 @@ const SURFACE_TOOLS_VERSION: u32 = 10;
 /// path's offset.
 pub const OFFSET_PATHS_FORMAT: &str = "soliddraft-part/11";
 const OFFSET_PATHS_VERSION: u32 = 11;
+/// Parts with a base flange or edge flanges require this version. An older reader does
+/// not know either.
+pub const SHEET_METAL_FORMAT: &str = "soliddraft-part/12";
+const SHEET_METAL_VERSION: u32 = 12;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
 const EARLY_OPTIONS_VERSION: u32 = 4;
 /// The newest part major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = OFFSET_PATHS_VERSION;
+pub const NEWEST_FORMAT: u32 = SHEET_METAL_VERSION;
 /// The format tag of part files from before the document envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-part/1";
 /// The file name extension parts are saved under.
@@ -130,7 +135,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {SHEET_METAL_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -241,7 +246,9 @@ impl Document {
     fn recipe(&self) -> Recipe {
         let cut_faces_named =
             self.stored_face_refs().iter().any(|(_, r)| r.generator == crate::reference::Generator::Cut);
-        let format = if uses_offset_paths(&self.features) {
+        let format = if uses_sheet_metal(&self.features) {
+            SHEET_METAL_FORMAT
+        } else if uses_offset_paths(&self.features) {
             OFFSET_PATHS_FORMAT
         } else if uses_surface_tools(&self.features) || cut_faces_named {
             SURFACE_TOOLS_FORMAT
@@ -527,6 +534,9 @@ impl Document {
         if version < OFFSET_PATHS_VERSION && uses_offset_paths(&recipe.features) {
             return Err(FileError::Invalid(format!("offset paths require {OFFSET_PATHS_FORMAT} or later")));
         }
+        if version < SHEET_METAL_VERSION && uses_sheet_metal(&recipe.features) {
+            return Err(FileError::Invalid(format!("sheet metal flanges require {SHEET_METAL_FORMAT} or later")));
+        }
         materials.snapshots.normalise();
         materials.check().map_err(FileError::Invalid)?;
         let mut doc = Document::new(recipe.name, kernel);
@@ -570,6 +580,10 @@ impl Document {
     pub fn open(path: impl AsRef<Path>, kernel: Arc<dyn Kernel>) -> Result<Document, FileError> {
         Self::from_bytes(&std::fs::read(path)?, kernel)
     }
+}
+
+fn uses_sheet_metal(features: &[Feature]) -> bool {
+    features.iter().any(|f| matches!(f.kind, crate::FeatureKind::BaseFlange(_) | crate::FeatureKind::EdgeFlange(_)))
 }
 
 /// Whether any saved path is offset.

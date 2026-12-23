@@ -45,6 +45,7 @@ pub mod params;
 pub mod pmi;
 pub mod rebuild;
 pub mod reference;
+pub mod sheet_metal;
 mod sketch_links;
 pub mod slot;
 mod thin;

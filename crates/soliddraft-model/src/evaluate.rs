@@ -94,6 +94,8 @@ pub(crate) struct Built {
     pub version: u64,
     /// Work used for the retained build, also retained across cache reuse.
     pub work_used: Option<u64>,
+    /// The formed sheet as a base or edge flange leaves it.
+    pub sheet: Option<Arc<crate::sheet_metal::Sheet>>,
     pub import_record: Option<soliddraft_kernel_api::RepairRecord>,
 }
 
@@ -119,6 +121,7 @@ impl Built {
             plane: None,
             version: 0,
             work_used: None,
+            sheet: None,
             import_record: None,
         }
     }
@@ -143,7 +146,7 @@ fn along_face(error: KernelError, reach: &Extent, curved_start: bool) -> KernelE
     }
 }
 
-fn feature_error(error: KernelError) -> String {
+pub(crate) fn feature_error(error: KernelError) -> String {
     match error {
         KernelError::InvalidInput(message) => message,
         KernelError::Unsupported(message) if message == "Coming soon" || message.ends_with(" is coming soon.") => {
@@ -438,6 +441,8 @@ impl Document {
                 FeatureKind::Chamfer(b) => self.build_blend(f, b, true, current),
                 FeatureKind::Hole(h) => self.build_hole(f, h, current),
                 FeatureKind::Slot(s) => self.build_slot(f, s, current),
+                FeatureKind::BaseFlange(b) => self.build_base_flange(f, b, current),
+                FeatureKind::EdgeFlange(e) => self.build_edge_flange(f, e, current),
                 FeatureKind::Pattern(p) => self.build_pattern(f, p, current),
                 FeatureKind::Mirror(m) => self.build_mirror(f, m, current),
                 FeatureKind::Draft(d) => self.build_draft(f, d, current),
@@ -503,6 +508,12 @@ impl Document {
                 built = Built::failed(current, feature_error(error));
             }
             Err(_) => {}
+        }
+        if let Some(refusal) = self.crossed_bend(f, &built) {
+            if let Some(body) = built.owned {
+                let _ = self.kernel.release(body);
+            }
+            built = Built::failed(current, refusal);
         }
         cache.insert(key, built.in_body(f), &self.kernel)
     }
@@ -654,6 +665,7 @@ impl Document {
             plane: None,
             version: 0,
             work_used: None,
+            sheet: None,
             import_record: None,
         }
     }
@@ -752,6 +764,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                sheet: None,
                 import_record: None,
             },
             Err(error) => {
@@ -1275,6 +1288,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                sheet: None,
                 import_record: None,
             },
             Err(err) => {
@@ -1363,6 +1377,7 @@ impl Document {
             plane: None,
             version: 0,
             work_used: None,
+            sheet: None,
             import_record: None,
         }
     }
@@ -1628,7 +1643,7 @@ impl Document {
 
     /// The result of an operation that makes a new body from the part's body, with
     /// the faces it made named.
-    fn finish(
+    pub(crate) fn finish(
         &self,
         result: KernelResult<OpResult>,
         current: Option<BodyId>,
@@ -1646,6 +1661,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                sheet: None,
                 import_record: None,
             },
             Err(err) => Built::failed(current, feature_error(err)),
@@ -2130,6 +2146,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                sheet: None,
                 import_record: None,
             },
             Err(err) => Built::failed(current, feature_error(err)),
@@ -2243,6 +2260,7 @@ impl Document {
                     plane: None,
                     version: 0,
                     work_used: None,
+                    sheet: None,
                     import_record: None,
                 }
             }
@@ -2395,6 +2413,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                sheet: None,
                 import_record: None,
             },
             Err(err) => {
@@ -2455,6 +2474,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                sheet: None,
                 import_record: None,
             },
             Err(err) => {
@@ -2608,6 +2628,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                sheet: None,
                 import_record: None,
             },
             Err(err) => {
@@ -3054,6 +3075,7 @@ impl Document {
                     plane: None,
                     version: 0,
                     work_used: None,
+                    sheet: None,
                     import_record: Some(r.record),
                 }
             }
@@ -3248,7 +3270,7 @@ fn hole_faces(
         .collect()
 }
 
-fn number(mut faces: Vec<(Origin, Generator, usize)>) -> Vec<NamedFace> {
+pub(crate) fn number(mut faces: Vec<(Origin, Generator, usize)>) -> Vec<NamedFace> {
     faces.sort_by_key(|f| (f.1.clone(), f.2));
     let mut counts: HashMap<Generator, u32> = HashMap::new();
     faces

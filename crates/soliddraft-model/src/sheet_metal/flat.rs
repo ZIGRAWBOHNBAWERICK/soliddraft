@@ -1,0 +1,469 @@
+//! The flat pattern: the finished body's sheet faces unrolled into one plane.
+//!
+//! The pattern is read off the body, not off the flanges that made it. Each panel's face
+//! is laid down where its bends put it, each bend becomes a strip of its allowance, and
+//! the edges left over join into the outline and the holes. Both faces of the sheet are
+//! unrolled. Where they differ, as at a countersink, the pattern is what is cut right
+//! through: the larger outline and the smaller hole.
+
+use serde::Serialize;
+use soliddraft_kernel_api::{BodyId, Vec3, drawing::Curve3};
+use soliddraft_sketch::P2;
+
+use super::{Sheet, SheetSettings};
+use crate::document::Document;
+use crate::evaluate::feature_error;
+use crate::feature::{FeatureId, FeatureKind};
+
+/// How far apart two ends may lie and still meet, mm.
+const JOIN: f64 = 1e-5;
+
+/// How closely curves are followed when they are measured, mm.
+const CHORD: f64 = 1e-3;
+
+const NOT_THROUGH: &str = "The flat pattern shows only cuts that go straight through the sheet. Remove pockets, bosses \
+                           and slanted holes to unfold this part.";
+const NOT_ONE_SHEET: &str = "The sheet's faces no longer join up into one piece, so it cannot be unfolded.";
+
+/// One piece of the pattern's outline or of a hole, in millimetres.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FlatCurve {
+    /// A straight line.
+    Line {
+        /// Start.
+        from: P2,
+        /// End.
+        to: P2,
+    },
+    /// Part of a circle.
+    Arc {
+        /// Centre.
+        center: P2,
+        /// Radius.
+        radius: f64,
+        /// Start.
+        from: P2,
+        /// End.
+        to: P2,
+        /// Runs clockwise from start to end.
+        clockwise: bool,
+    },
+    /// A full circle.
+    Circle {
+        /// Centre.
+        center: P2,
+        /// Radius.
+        radius: f64,
+    },
+    /// A spline, as [`Curve3::Nurbs`] states it.
+    Spline {
+        /// Polynomial degree.
+        degree: u32,
+        /// Full knot vector.
+        knots: Vec<f64>,
+        /// Control points.
+        points: Vec<P2>,
+        /// Control point weights; empty when every weight is 1.
+        weights: Vec<f64>,
+    },
+}
+
+/// A line to bend the flat sheet along.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BendLine {
+    /// The flange that made the bend.
+    pub feature: FeatureId,
+    /// Start of the line, in the middle of the bend.
+    pub from: P2,
+    /// End of the line.
+    pub to: P2,
+    /// Whether the sheet folds up, towards the viewer of the pattern, or down.
+    pub up: bool,
+    /// How far it is bent, in degrees.
+    pub angle_deg: f64,
+    /// The inside radius, mm.
+    pub radius: f64,
+    /// The length of flat sheet the bend takes up, mm.
+    pub allowance: f64,
+}
+
+/// A sheet metal part unfolded. The pattern is seen from the base flange's upper side
+/// and its lower left corner is at zero.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FlatPattern {
+    /// Sheet thickness, mm.
+    pub thickness: f64,
+    /// The pattern's size across and up, mm.
+    pub size: [f64; 2],
+    /// The outline, as one closed chain.
+    pub outline: Vec<FlatCurve>,
+    /// Every hole, each one closed chain.
+    pub holes: Vec<Vec<FlatCurve>>,
+    /// Every bend, in the order the flanges made them.
+    pub bends: Vec<BendLine>,
+}
+
+impl FlatCurve {
+    fn ends(&self) -> Option<(P2, P2)> {
+        match self {
+            FlatCurve::Line { from, to } | FlatCurve::Arc { from, to, .. } => Some((*from, *to)),
+            FlatCurve::Circle { .. } => None,
+            FlatCurve::Spline { points, .. } => Some((*points.first()?, *points.last()?)),
+        }
+    }
+
+    fn reversed(self) -> Self {
+        match self {
+            FlatCurve::Line { from, to } => FlatCurve::Line { from: to, to: from },
+            FlatCurve::Arc { center, radius, from, to, clockwise } => {
+                FlatCurve::Arc { center, radius, from: to, to: from, clockwise: !clockwise }
+            }
+            FlatCurve::Circle { .. } => self,
+            FlatCurve::Spline { degree, knots, mut points, mut weights } => {
+                let ends = knots.first().copied().unwrap_or(0.0) + knots.last().copied().unwrap_or(0.0);
+                points.reverse();
+                weights.reverse();
+                FlatCurve::Spline { degree, knots: knots.iter().rev().map(|k| ends - k).collect(), points, weights }
+            }
+        }
+    }
+
+    fn moved(&mut self, by: P2) {
+        match self {
+            FlatCurve::Line { from, to } => {
+                *from = *from + by;
+                *to = *to + by;
+            }
+            FlatCurve::Arc { center, from, to, .. } => {
+                *center = *center + by;
+                *from = *from + by;
+                *to = *to + by;
+            }
+            FlatCurve::Circle { center, .. } => *center = *center + by,
+            FlatCurve::Spline { points, .. } => points.iter_mut().for_each(|p| *p = *p + by),
+        }
+    }
+
+    /// Points along the curve, close enough to measure it by.
+    fn points(&self) -> Vec<P2> {
+        use std::f64::consts::TAU;
+        let round = |center: &P2, radius: f64, start: f64, sweep: f64| {
+            let steps = ((sweep.abs() / TAU * 256.0).ceil() as usize).max(2);
+            (0..=steps)
+                .map(|i| *center + P2::from_angle(start + sweep * i as f64 / steps as f64).scale(radius))
+                .collect::<Vec<_>>()
+        };
+        match self {
+            FlatCurve::Line { from, to } => vec![*from, *to],
+            FlatCurve::Arc { center, radius, from, to, clockwise } => {
+                let start = (*from - *center).angle();
+                let mut sweep = (*to - *center).angle() - start;
+                if *clockwise && sweep >= 0.0 {
+                    sweep -= TAU;
+                } else if !clockwise && sweep <= 0.0 {
+                    sweep += TAU;
+                }
+                round(center, *radius, start, sweep)
+            }
+            FlatCurve::Circle { center, radius } => round(center, *radius, 0.0, TAU),
+            FlatCurve::Spline { degree, knots, points, weights } => {
+                let points = points.iter().map(|p| Vec3::new(p.u, p.v, 0.0)).collect();
+                Curve3::Nurbs { degree: *degree, knots: knots.clone(), points, weights: weights.clone() }
+                    .sample(CHORD)
+                    .into_iter()
+                    .map(|p| P2::new(p.x, p.y))
+                    .collect()
+            }
+        }
+    }
+
+    /// The curve's own box, as its lowest and highest corners.
+    fn bounds(&self) -> (P2, P2) {
+        let mut points = self.points();
+        if let FlatCurve::Arc { center, radius, .. } | FlatCurve::Circle { center, radius } = self {
+            // The outermost points of the circle that lie on the arc.
+            let sampled = points.clone();
+            for d in [P2::new(1.0, 0.0), P2::new(0.0, 1.0), P2::new(-1.0, 0.0), P2::new(0.0, -1.0)] {
+                let top = *center + d.scale(*radius);
+                if sampled.windows(2).any(|w| {
+                    let (a, b) = ((w[0] - *center).cross(d), d.cross(w[1] - *center));
+                    a * b >= 0.0 && (w[0] - *center).dot(d) > 0.0
+                }) {
+                    points.push(top);
+                }
+            }
+        }
+        points.into_iter().fold((P2::new(f64::MAX, f64::MAX), P2::new(f64::MIN, f64::MIN)), |(lo, hi), p| {
+            (P2::new(lo.u.min(p.u), lo.v.min(p.v)), P2::new(hi.u.max(p.u), hi.v.max(p.v)))
+        })
+    }
+}
+
+/// Where a panel lies in the pattern: its frame's origin and axes.
+#[derive(Clone, Copy)]
+struct Laid {
+    origin: P2,
+    x: P2,
+    y: P2,
+}
+
+impl Laid {
+    fn direction(&self, d: P2) -> P2 {
+        self.x.scale(d.u) + self.y.scale(d.v)
+    }
+
+    fn point(&self, p: P2) -> P2 {
+        self.origin + self.direction(p)
+    }
+}
+
+/// A closed chain with what it is compared by.
+struct Ring {
+    curves: Vec<FlatCurve>,
+    points: Vec<P2>,
+    area: f64,
+    middle: P2,
+}
+
+impl Ring {
+    fn new(curves: Vec<FlatCurve>) -> Self {
+        let points: Vec<P2> = curves.iter().flat_map(FlatCurve::points).collect();
+        let from = points[0];
+        let (mut area, mut middle) = (0.0, P2::ZERO);
+        for i in 0..points.len() {
+            let (a, b) = (points[i] - from, points[(i + 1) % points.len()] - from);
+            let part = a.cross(b) / 2.0;
+            area += part;
+            middle = middle + (a + b).scale(part / 3.0);
+        }
+        let middle = if area.abs() > 1e-12 { from + middle.scale(1.0 / area) } else { from };
+        Ring { curves, points, area: area.abs(), middle }
+    }
+
+    fn holds(&self, p: P2) -> bool {
+        let mut inside = false;
+        for i in 0..self.points.len() {
+            let (a, b) = (self.points[i], self.points[(i + 1) % self.points.len()]);
+            if (a.v > p.v) != (b.v > p.v) && p.u < a.u + (p.v - a.v) / (b.v - a.v) * (b.u - a.u) {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+}
+
+/// Joins curves end to end into closed chains.
+fn rings(mut loose: Vec<FlatCurve>) -> Result<Vec<Ring>, String> {
+    let mut out = Vec::new();
+    while let Some(first) = loose.pop() {
+        let Some((start, mut at)) = first.ends() else {
+            out.push(Ring::new(vec![first]));
+            continue;
+        };
+        let mut chain = vec![first];
+        while at.dist(start) > JOIN {
+            let next = loose.iter().enumerate().find_map(|(i, c)| {
+                let (from, to) = c.ends()?;
+                if from.dist(at) <= JOIN { Some((i, false)) } else { (to.dist(at) <= JOIN).then_some((i, true)) }
+            });
+            let (i, reverse) = next.ok_or(NOT_ONE_SHEET)?;
+            let curve = loose.swap_remove(i);
+            let curve = if reverse { curve.reversed() } else { curve };
+            at = curve.ends().ok_or(NOT_ONE_SHEET)?.1;
+            chain.push(curve);
+        }
+        out.push(Ring::new(simplified(chain)));
+    }
+    Ok(out)
+}
+
+/// The chain with lines that run straight on joined, and arcs that make a whole circle
+/// as that circle.
+fn simplified(chain: Vec<FlatCurve>) -> Vec<FlatCurve> {
+    if let Some(FlatCurve::Arc { center, radius, .. }) = chain.first() {
+        let (c, r) = (*center, *radius);
+        let same = |curve: &FlatCurve| {
+            matches!(curve, FlatCurve::Arc { center, radius, .. }
+                if center.dist(c) <= JOIN && (radius - r).abs() <= JOIN)
+        };
+        if chain.iter().all(same) {
+            return vec![FlatCurve::Circle { center: c, radius: r }];
+        }
+    }
+    let straight_on = |a: &FlatCurve, b: &FlatCurve| match (a, b) {
+        (FlatCurve::Line { from, to }, FlatCurve::Line { from: next, to: end }) => {
+            let (d, e) = ((*to - *from).normalized(), (*end - *next).normalized());
+            (d.cross(e).abs() < 1e-7 && d.dot(e) > 0.0).then_some(FlatCurve::Line { from: *from, to: *end })
+        }
+        _ => None,
+    };
+    let mut out: Vec<FlatCurve> = Vec::new();
+    for curve in chain {
+        match out.last().and_then(|last| straight_on(last, &curve)) {
+            Some(joined) => *out.last_mut().expect("a joined line has a line before it") = joined,
+            None => out.push(curve),
+        }
+    }
+    if out.len() > 2
+        && let Some(joined) = straight_on(&out[out.len() - 1], &out[0])
+    {
+        out[0] = joined;
+        out.pop();
+    }
+    out
+}
+
+/// The pattern one face of the sheet gives: `side` 0 is the upper face, 1 the lower.
+fn unrolled(
+    document: &Document,
+    body: BodyId,
+    sheet: &Sheet,
+    laid: &[Laid],
+    allowances: &[f64],
+    side: usize,
+) -> Result<Vec<Ring>, String> {
+    let kernel = document.kernel();
+    let carriers = kernel.face_carriers(body).map_err(feature_error)?;
+    let mut loose = Vec::new();
+    for (i, (panel, laid)) in sheet.panels.iter().zip(laid).enumerate() {
+        // The lines where bends meet this panel are inside the pattern.
+        let folds: Vec<(P2, P2)> = sheet
+            .bends
+            .iter()
+            .filter_map(|bend| {
+                if bend.panels[0] == i {
+                    Some((bend.at, bend.at + bend.along.scale(bend.width)))
+                } else {
+                    (bend.panels[1] == i).then_some((P2::ZERO, P2::new(bend.width, 0.0)))
+                }
+            })
+            .collect();
+        let faces: Vec<_> = carriers.iter().filter(|face| face.origins.contains(&panel.skins[side])).collect();
+        if faces.is_empty() {
+            return Err(NOT_ONE_SHEET.into());
+        }
+        for face in faces {
+            for curve in kernel.face_loops(body, face.id).map_err(feature_error)?.into_iter().flatten() {
+                let place = |p: Vec3| laid.point(panel.local(p));
+                let clockwise = |normal: Vec3| normal.dot(panel.normal) < 0.0;
+                match curve {
+                    Curve3::Line { a, b } => {
+                        let (from, to) = (panel.local(a), panel.local(b));
+                        let fold = |(p, q): &(P2, P2)| {
+                            (from.dist(*p) <= JOIN && to.dist(*q) <= JOIN)
+                                || (from.dist(*q) <= JOIN && to.dist(*p) <= JOIN)
+                        };
+                        if !folds.iter().any(fold) {
+                            loose.push(FlatCurve::Line { from: laid.point(from), to: laid.point(to) });
+                        }
+                    }
+                    Curve3::Arc { center, normal, radius, .. } => loose.push(FlatCurve::Arc {
+                        center: place(center),
+                        radius,
+                        from: place(curve.start()),
+                        to: place(curve.end()),
+                        clockwise: clockwise(normal),
+                    }),
+                    Curve3::Circle { center, radius, .. } => {
+                        loose.push(FlatCurve::Circle { center: place(center), radius });
+                    }
+                    Curve3::Nurbs { degree, knots, points, weights } => loose.push(FlatCurve::Spline {
+                        degree,
+                        knots,
+                        points: points.into_iter().map(place).collect(),
+                        weights,
+                    }),
+                    Curve3::Polyline { points } => {
+                        loose.extend(points.windows(2).map(|w| FlatCurve::Line { from: place(w[0]), to: place(w[1]) }));
+                    }
+                }
+            }
+        }
+    }
+    for (bend, allowance) in sheet.bends.iter().zip(allowances) {
+        let from = &laid[bend.panels[0]];
+        let across = from.direction(bend.out).scale(*allowance);
+        for end in [bend.at, bend.at + bend.along.scale(bend.width)] {
+            let end = from.point(end);
+            loose.push(FlatCurve::Line { from: end, to: end + across });
+        }
+    }
+    let mut rings = rings(loose)?;
+    rings.sort_by(|a, b| b.area.total_cmp(&a.area));
+    if rings.iter().skip(1).any(|hole| !rings[0].holds(hole.middle)) {
+        return Err(NOT_ONE_SHEET.into());
+    }
+    Ok(rings)
+}
+
+fn unfold(document: &Document, body: BodyId, sheet: &Sheet, settings: &SheetSettings) -> Result<FlatPattern, String> {
+    let mut laid = vec![Laid { origin: P2::ZERO, x: P2::new(1.0, 0.0), y: P2::new(0.0, 1.0) }];
+    let mut allowances = Vec::new();
+    let mut bends = Vec::new();
+    for bend in &sheet.bends {
+        let allowance = settings.allowance(bend.angle_deg, bend.radius)?;
+        let from = laid[bend.panels[0]];
+        let (at, along, out) = (from.point(bend.at), from.direction(bend.along), from.direction(bend.out));
+        // Every bend adds the next panel.
+        laid.push(Laid { origin: at + out.scale(allowance), x: along, y: out });
+        allowances.push(allowance);
+        let middle = at + out.scale(allowance / 2.0);
+        bends.push(BendLine {
+            feature: bend.feature,
+            from: middle,
+            to: middle + along.scale(bend.width),
+            up: bend.up,
+            angle_deg: bend.angle_deg,
+            radius: bend.radius,
+            allowance,
+        });
+    }
+    let mut upper = unrolled(document, body, sheet, &laid, &allowances, 0)?.into_iter();
+    let mut lower = unrolled(document, body, sheet, &laid, &allowances, 1)?.into_iter();
+    let (Some(a), Some(b)) = (upper.next(), lower.next()) else { return Err(NOT_ONE_SHEET.into()) };
+    let mut outline = if a.area >= b.area { a.curves } else { b.curves };
+    let mut below: Vec<Ring> = lower.collect();
+    let mut holes = Vec::new();
+    for hole in upper {
+        // A straight cut has the same middle on both faces, whatever its size.
+        let other = below.iter().position(|other| other.middle.dist(hole.middle) <= 1e-3).ok_or(NOT_THROUGH)?;
+        let other = below.swap_remove(other);
+        holes.push(if hole.area <= other.area { hole.curves } else { other.curves });
+    }
+    if !below.is_empty() {
+        return Err(NOT_THROUGH.into());
+    }
+
+    let (low, high) = outline
+        .iter()
+        .map(FlatCurve::bounds)
+        .fold((P2::new(f64::MAX, f64::MAX), P2::new(f64::MIN, f64::MIN)), |(lo, hi), (a, b)| {
+            (P2::new(lo.u.min(a.u), lo.v.min(a.v)), P2::new(hi.u.max(b.u), hi.v.max(b.v)))
+        });
+    let by = low.scale(-1.0);
+    outline.iter_mut().chain(holes.iter_mut().flatten()).for_each(|curve| curve.moved(by));
+    for bend in &mut bends {
+        bend.from = bend.from + by;
+        bend.to = bend.to + by;
+    }
+    Ok(FlatPattern { thickness: sheet.thickness, size: [high.u - low.u, high.v - low.v], outline, holes, bends })
+}
+
+impl Document {
+    /// The part's flat pattern as its body is now, or why there is none, for people.
+    /// `None` for a part with no base flange.
+    pub fn flat_pattern(&self) -> Option<Result<FlatPattern, String>> {
+        let active = self.active_count();
+        let (base, settings) =
+            self.features()[..active].iter().filter(|f| !f.suppressed).find_map(|f| match &f.kind {
+                FeatureKind::BaseFlange(b) => Some((f, &b.sheet)),
+                _ => None,
+            })?;
+        let end = self.built.len();
+        let (Some(sheet), Some(body)) = (self.sheet_in(base.body, end), self.body_at(base.body, end)) else {
+            return Some(Err("The base flange has not been built, so there is nothing to unfold.".into()));
+        };
+        Some(unfold(self, body, &sheet, settings))
+    }
+}

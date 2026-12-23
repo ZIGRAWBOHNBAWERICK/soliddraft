@@ -170,12 +170,12 @@ fn a_script_can_catch_a_failed_command_but_not_leave_a_feature_broken() {
     let mut state = state();
     ran(&mut state, include_str!("scripts/c4-plate.ts"));
     let source = "const edges = part.edges({ feature: 'Plate', along: 'z' });
-        for (const distance of [90, 2]) {
-          try { part.chamfer({ edges, distance }); print(distance); break; } catch { print('no'); }
+        for (const radius of [90, 3]) {
+          try { part.fillet({ edges, radius }); print(radius); break; } catch { print('no'); }
         }";
     let retried = ran(&mut state, source);
-    assert_eq!(retried["printed"], json!(["no", "2"]));
-    assert_eq!(retried["added"], json!(["Chamfer1"]));
+    assert_eq!(retried["printed"], json!(["no", "3"]));
+    assert_eq!(retried["added"], json!(["Fillet2"]));
     let failure = script::run(&mut state.doc, "\npart.delete_feature({ feature: 'Cut-Extrude1' });", "").unwrap_err();
     assert_eq!(failure.line, Some(2), "{failure}");
     assert!(failure.message.contains("Fillet1 no longer builds"), "{failure}");

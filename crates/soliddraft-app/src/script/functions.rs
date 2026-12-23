@@ -58,7 +58,7 @@ pub fn all() -> &'static [PartFunction] {
 /// A command's text for the people who write scripts: it names this script where the
 /// registry names a proposal, and leaves out what is said about how shapes are computed.
 fn for_scripts(text: &str) -> String {
-    const INSIDE: [&str; 6] = ["catallax", "kernel", "certif", "proof", "prove", "undo step"];
+    const INSIDE: [&str; 7] = ["catallax", "kernel", "certif", "proof", "prove", "proposal", "undo step"];
     let text = text.replace("line of this proposal", "command of this script").replace("proven ", "");
     let (mut kept, mut sentence) = (String::new(), String::new());
     for piece in text.split_inclusive(". ") {

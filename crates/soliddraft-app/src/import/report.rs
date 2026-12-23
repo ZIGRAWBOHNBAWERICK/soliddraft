@@ -1,8 +1,9 @@
 //! The import report: every imported file of the part, what it opened as and why.
 //!
 //! It shows only when asked for, from File > Import report or from the status bar's note
-//! after an import that did not open as an exact solid. It never shows while the tree is
-//! browsed.
+//! after an import that did not open as an exact solid, or a scene import that left
+//! something out. It never shows while the tree is browsed. With an imported assembly
+//! open, it lists what that scene import left out.
 
 use soliddraft_kernel_api::{Approval, BodyKind, ImportFormat};
 
@@ -235,6 +236,14 @@ pub fn notice(ctx: &egui::Context, state: &AppState) {
     ctx.request_repaint_after(std::time::Duration::from_millis(250));
 }
 
+/// The file a scene import made the open assembly from, and what it left out.
+fn scene_import(state: &AppState) -> Option<(String, Vec<String>)> {
+    let session = state.assembly.session.as_ref().filter(|_| state.assembly.active)?;
+    let record: serde_json::Value = serde_json::from_str(session.doc.assembly().import.as_deref()?).ok()?;
+    let notes = record["notes"].as_array()?.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect();
+    Some((record["source"]["file"].as_str()?.to_owned(), notes))
+}
+
 /// The Import report window, while it is open.
 pub fn window(ctx: &egui::Context, state: &mut AppState) {
     if ctx.data_mut(|d| d.remove_temp::<bool>(requested_id())).unwrap_or(false) {
@@ -244,9 +253,25 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
         return;
     }
     let rows = rows(&state.doc, &state.import_refusals);
+    let scene = scene_import(state);
     let mut open = true;
     let mut action = None;
     egui::Window::new("Import report").collapsible(false).open(&mut open).show(ctx, |ui| {
+        if let Some((file, notes)) = &scene {
+            ui.set_max_width(520.0);
+            ui.strong(format!("{file} was imported as a scene."));
+            if notes.is_empty() {
+                ui.label("Nothing in the file was left out.");
+                return;
+            }
+            ui.label("Left out or changed:");
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                for note in notes {
+                    ui.add(egui::Label::new(format!("• {note}")).wrap());
+                }
+            });
+            return;
+        }
         if rows.is_empty() {
             ui.label("No file has been imported into this part.");
             return;

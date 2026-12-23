@@ -73,7 +73,7 @@ def archive(platform, source):
     output.mkdir(exist_ok=True)
     if platform == "linux":
         with tarfile.open(output / f"{prefix(platform)}.tar.gz", "w:gz") as package:
-            for path in (source / "soliddraft-app", ROOT / "LICENSE", ROOT / "NOTICE"):
+            for path in (source / "soliddraft-app", ROOT / "LICENSE", ROOT / "NOTICE", ROOT / "THIRD-PARTY.md"):
                 package.add(path, arcname=f"{prefix(platform)}/{path.name}")
     else:
         with zipfile.ZipFile(output / f"{prefix(platform)}.zip", "w", zipfile.ZIP_DEFLATED) as package:
@@ -81,7 +81,7 @@ def archive(platform, source):
             for path in files:
                 if path.is_file():
                     package.write(path, path.relative_to(source))
-            for path in (ROOT / "LICENSE", ROOT / "NOTICE"):
+            for path in (ROOT / "LICENSE", ROOT / "NOTICE", ROOT / "THIRD-PARTY.md"):
                 package.write(path, path.name)
 
 

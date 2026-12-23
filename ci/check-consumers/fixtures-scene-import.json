@@ -6,6 +6,102 @@
       "test-macos",
       "application-loop"
     ],
+    "ci/fixtures/scene-import/khronos-box-draco/Box.bin": [
+      "lint",
+      "test-linux",
+      "test-macos",
+      "application-loop"
+    ],
+    "ci/fixtures/scene-import/khronos-box-draco/Box.gltf": [
+      "lint",
+      "test-linux",
+      "test-macos",
+      "application-loop"
+    ],
+    "ci/fixtures/scene-import/khronos-box-draco/LICENSE.md": [
+      "lint",
+      "test-linux",
+      "test-macos",
+      "application-loop"
+    ],
+    "ci/fixtures/scene-import/khronos-meshopt-cube/LICENSE.md": [
+      "lint",
+      "test-linux",
+      "test-macos",
+      "application-loop"
+    ],
+    "ci/fixtures/scene-import/khronos-meshopt-cube/MeshoptCubeTest.bin": [
+      "lint",
+      "test-linux",
+      "test-macos",
+      "application-loop"
+    ],
+    "ci/fixtures/scene-import/khronos-meshopt-cube/MeshoptCubeTest.gltf": [
+      "lint",
+      "test-linux",
+      "test-macos",
+      "application-loop"
+    ],
+    "ci/fixtures/scene-import/khronos-meshopt-cube/col0.png": [
+      "lint",
+      "test-linux",
+      "test-macos",
+      "application-loop"
+    ],
+    "ci/fixtures/scene-import/khronos-meshopt-cube/col1.png": [
+      "lint",
+      "test-linux",
+      "test-macos",
+      "application-loop"
+    ],
+    "ci/fixtures/scene-import/khronos-meshopt-cube/col2.png": [
+      "lint",
+      "test-linux",
+      "test-macos",
+      "application-loop"
+    ],
+    "ci/fixtures/scene-import/khronos-meshopt-cube/col3.png": [
+      "lint",
+      "test-linux",
+      "test-macos",
+      "application-loop"
+    ],
+    "ci/fixtures/scene-import/khronos-meshopt-cube/col4.png": [
+      "lint",
+      "test-linux",
+      "test-macos",
+      "application-loop"
+    ],
+    "ci/fixtures/scene-import/khronos-meshopt-cube/row0.png": [
+      "lint",
+      "test-linux",
+      "test-macos",
+      "application-loop"
+    ],
+    "ci/fixtures/scene-import/khronos-meshopt-cube/row1.png": [
+      "lint",
+      "test-linux",
+      "test-macos",
+      "application-loop"
+    ],
+    "ci/fixtures/scene-import/khronos-meshopt-cube/row2.png": [
+      "lint",
+      "test-linux",
+      "test-macos",
+      "application-loop"
+    ],
+    "ci/fixtures/scene-import/khronos-meshopt-cube/row3.png": [
+      "lint",
+      "test-linux",
+      "test-macos",
+      "application-loop"
+    ],
+    "ci/fixtures/scene-import/khronos-meshopt-cube/row4.png": [
+      "lint",
+      "test-linux",
+      "test-macos",
+      "application-loop"
+    ],
     "ci/fixtures/scene-import/omniverse-cubebox/cubebox_a02.usd": [
       "lint",
       "test-linux",

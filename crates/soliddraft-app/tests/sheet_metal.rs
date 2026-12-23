@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
 use soliddraft_app::document::Document;
 use soliddraft_app::geometry_message::for_user;
-use soliddraft_assistant::{Caller, ToolHost, ToolOutput};
+use soliddraft_assistant::tools::call_checked;
+use soliddraft_assistant::{Caller, ToolOutput};
 use soliddraft_kernel_api::{BodyAccuracy, BodyKind};
 use std::f64::consts::PI;
 
@@ -13,12 +14,10 @@ fn blank() -> Document {
     Document::new("Sheet metal", soliddraft_app::startup::kernel())
 }
 
+/// Runs a tool as `soliddraft run` and the MCP server do, arguments checked first.
 fn invoke(doc: &mut Document, tool: &str, input: Value) -> ToolOutput {
-    CommandTools { doc, book: &mut ProposalBook::default(), surface: Surface::Mcp, drawing: None }.call(
-        tool,
-        input,
-        &Caller::Mcp { client: "sheet metal".into() },
-    )
+    let mut tools = CommandTools { doc, book: &mut ProposalBook::default(), surface: Surface::Mcp, drawing: None };
+    call_checked(&mut tools, tool, input, &Caller::Mcp { client: "sheet metal".into() })
 }
 
 fn call(doc: &mut Document, tool: &str, input: Value) -> Value {
@@ -50,8 +49,10 @@ fn plate(width: f64, height: f64, sheet: Value) -> Document {
 fn strip(points: &[[f64; 2]], sheet: Value) -> Document {
     let mut doc = blank();
     let at = |p: [f64; 2]| json!({"u":p[0],"v":p[1]});
-    let lines: Vec<Value> =
-        points.windows(2).map(|w| json!({"tool":"add","kind":{"type":"line","a":at(w[0]),"b":at(w[1])}})).collect();
+    let lines: Vec<Value> = points
+        .windows(2)
+        .map(|w| json!({"tool":"add","kind":{"type":"line","a":at(w[0]),"b":at(w[1])},"construction":false}))
+        .collect();
     call(&mut doc, "sketch_geometry", json!({"plane":"front","operations":lines}));
     let mut flange = json!({"sketch":"Sketch1"});
     flange.as_object_mut().unwrap().extend(sheet.as_object().unwrap().clone());

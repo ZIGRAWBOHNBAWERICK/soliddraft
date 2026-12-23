@@ -5,6 +5,10 @@
 //! `<name>.parts` beside it. A node's component carries its name and its file's hidden
 //! flag; its material becomes the assembly's colour on that component.
 //!
+//! A mesh with textures, or with several materials, keeps them as its mesh reference's
+//! surface ([`soliddraft_assembly::surface`]). The viewer draws a texture by its average
+//! colour, a face at a time where a mesh has several materials.
+//!
 //! Assembly placements are rigid, so a node's frame is split in two: its rigid part
 //! (rotation and translation, from the polar decomposition of its frame in the root's)
 //! places it, and what is left (scale, shear or mirror) is baked into its mesh. A tree
@@ -26,11 +30,13 @@ use soliddraft_assembly::path::{ComponentId, OccurrencePath, Step};
 use soliddraft_assembly::placement::Placement;
 use soliddraft_assembly::reference_mesh::{MeshDocument, MeshSource};
 use soliddraft_assembly::schema::Assembly;
+use soliddraft_assembly::surface::Surface;
 use soliddraft_assembly::{DisplayMesh, MeshFace};
 use soliddraft_document::{DocKind, DocRef, DocumentId};
 use soliddraft_materials::{Appearance, AppearanceId, Srgb};
 
-use crate::{ImportError, Scene};
+use crate::shown::shown;
+use crate::{ImportError, Material, Scene};
 
 /// The record's format tag.
 pub const RECORD_FORMAT: &str = "soliddraft-import/1";
@@ -82,11 +88,13 @@ pub fn write(scene: &Scene, source: &Path, out: &Path) -> Result<Written, Import
         meshes: HashMap::new(),
         mesh_order: Vec::new(),
         built: HashMap::new(),
+        looks: shown(scene).iter().enumerate().map(|(i, m)| appearance(i, m)).collect(),
+        notes: Vec::new(),
     };
     let mut component: Vec<Option<ComponentId>> = vec![None; n];
     let mut own: Vec<Option<ComponentId>> = vec![None; n];
     let mut colours: Vec<Option<String>> = vec![None; n];
-    let materials: Vec<Appearance> = scene.materials.iter().enumerate().map(|(i, m)| appearance(i, m)).collect();
+    let materials = w.looks.clone();
     // Each group's assembly, children first: node indices put parents first.
     let groups: Vec<usize> = (0..n).filter(|&i| w.is_group(i)).rev().collect();
     for g in groups {
@@ -109,7 +117,18 @@ pub fn write(scene: &Scene, source: &Path, out: &Path) -> Result<Written, Import
             }
         }
         for (i, c) in placed {
-            if let Some(m) = scene.nodes[i].body.and_then(|b| b.material) {
+            let Some(body) = scene.nodes[i].body else { continue };
+            // A mesh of several materials is coloured a face at a time, by its surface.
+            if let Some(faces) = &scene.meshes[body.mesh].face_materials {
+                let mut names: Vec<&str> = Vec::new();
+                for m in faces.iter().flatten() {
+                    let name = materials[*m].name.as_str();
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+                colours[i] = Some(names.join(", "));
+            } else if let Some(m) = body.material {
                 a.set_colour(&OccurrencePath::root().child(Step::component(c)), Some(materials[m].clone()));
                 colours[i] = Some(materials[m].name.clone());
             }
@@ -150,8 +169,11 @@ pub fn write(scene: &Scene, source: &Path, out: &Path) -> Result<Written, Import
     write_subassemblies(&root.assembly, &root.copies, &folder, &mut files)?;
     let mut documents: Vec<String> = w.meshes.values().map(|(_, f)| f.clone()).collect();
     documents.sort();
+    let mut notes = scene.notes.clone();
+    notes.append(&mut w.notes);
     let record = record(
         scene,
+        &notes,
         &file_name,
         &sha256,
         bytes.len(),
@@ -183,8 +205,9 @@ struct Built {
     copies: Vec<RefCopy>,
 }
 
-/// Mesh key: the scene mesh and the bits of its baked residual.
-type MeshKey = (usize, [u64; 16]);
+/// Mesh key: the scene mesh, the bits of its baked residual, and the material its
+/// surface takes, for a mesh reference that keeps one.
+type MeshKey = (usize, [u64; 16], Option<usize>);
 
 /// What writing keeps between nodes.
 struct Writer<'a> {
@@ -196,9 +219,19 @@ struct Writer<'a> {
     meshes: HashMap<MeshKey, (MeshDocument, String)>,
     mesh_order: Vec<MeshKey>,
     built: HashMap<usize, Built>,
+    /// What the viewer shows of each material.
+    looks: Vec<Appearance>,
+    /// What writing leaves out, for the record.
+    notes: Vec<String>,
 }
 
 impl Writer<'_> {
+    fn note(&mut self, what: String) {
+        if !self.notes.contains(&what) {
+            self.notes.push(what);
+        }
+    }
+
     fn is_group(&self, i: usize) -> bool {
         i == 0 || !self.scene.nodes[i].children.is_empty()
     }
@@ -213,12 +246,46 @@ impl Writer<'_> {
         let node = &self.scene.nodes[i];
         let body = node.body.expect("only bodies have meshes");
         let baked = self.rigid[i].inverse() * self.world[i];
-        let key = (body.mesh, baked.to_cols_array().map(|v| (v + 0.0).to_bits()));
+        let scene_mesh = &self.scene.meshes[body.mesh];
+        // A surface is kept for textures and for several materials; one plain material
+        // is the component's colour alone.
+        let textured = body.material.is_some_and(|m| !self.scene.materials[m].textures.is_empty());
+        let surfaced = textured || scene_mesh.face_materials.is_some();
+        let key = (body.mesh, baked.to_cols_array().map(|v| (v + 0.0).to_bits()), body.material.filter(|_| surfaced));
         if !self.meshes.contains_key(&key) {
-            let mesh = display_mesh(&self.scene.meshes[body.mesh], &baked)
+            let whole = vec![body.material; scene_mesh.triangles.len()];
+            let materials = scene_mesh.face_materials.as_deref().unwrap_or(&whole);
+            let cut = cut_mesh(scene_mesh, &baked, materials, surfaced)
                 .map_err(|e| ImportError(format!("the mesh of {}: {e}", node.source)))?;
             let source = MeshSource { node: node.source.clone(), ..self.source.clone() };
-            let doc = MeshDocument::new(node.name.clone(), source, mesh);
+            let mut mesh = cut.mesh;
+            let mut surface = None;
+            if surfaced {
+                for (face, material) in mesh.faces.iter_mut().zip(&cut.faces) {
+                    face.style = material.map(|m| style(&self.looks[m]));
+                }
+                let colour = scene_mesh
+                    .face_materials
+                    .is_none()
+                    .then(|| body.material.map(|m| self.looks[m].id.0.clone()))
+                    .flatten();
+                let (made, bare) = make_surface(self.scene, &cut.faces, cut.uvs, colour);
+                if !bare.is_empty() {
+                    self.note(format!(
+                        "{} has no texture coordinates; the textures of these materials are not imported: {}",
+                        node.name,
+                        bare.join(", ")
+                    ));
+                }
+                if made.faces.len() > 1 && made.materials.iter().any(|m| m.base_color[3] < 1.0) {
+                    self.note(format!("faces of {} are shown opaque: one mesh has one opacity", node.name));
+                }
+                surface = Some(made);
+            }
+            let mut doc = MeshDocument::new(node.name.clone(), source, mesh);
+            if let Some(surface) = surface {
+                doc = doc.with_surface(surface);
+            }
             let name = self.names.take(&node.name, soliddraft_document::MESH_EXTENSION);
             self.meshes.insert(key, (doc, name));
             self.mesh_order.push(key);
@@ -381,22 +448,52 @@ fn placement(m: &DMat4) -> Placement {
 /// (from the file, or each triangle's own), corners with the same position and normal
 /// shared, and edges where the surface folds or ends.
 pub fn display_mesh(mesh: &crate::Mesh, baked: &DMat4) -> Result<DisplayMesh, String> {
+    cut_mesh(mesh, baked, &vec![None; mesh.triangles.len()], false).map(|cut| cut.mesh)
+}
+
+/// A display mesh cut by material: a face per material.
+struct Cut {
+    mesh: DisplayMesh,
+    /// The material of each face.
+    faces: Vec<Option<usize>>,
+    /// The texture coordinates of each vertex, empty when the mesh has none or they are
+    /// not asked for.
+    uvs: Vec<[f32; 2]>,
+}
+
+/// [`display_mesh`] with a face for each material of `materials`, one per triangle, and
+/// with the vertices split where texture coordinates differ when `textured`.
+fn cut_mesh(mesh: &crate::Mesh, baked: &DMat4, materials: &[Option<usize>], textured: bool) -> Result<Cut, String> {
     let linear = DMat3::from_mat4(*baked);
     let flip = linear.determinant() < 0.0;
     let normal_matrix = linear.inverse().transpose();
     let points: Vec<DVec3> = mesh.positions.iter().map(|p| baked.transform_point3(*p)).collect();
     let mut out = DisplayMesh::default();
-    let mut corners: HashMap<([u32; 3], [u32; 3]), u32> = HashMap::new();
+    let mut corners: HashMap<([u32; 3], [u32; 3], [u32; 2]), u32> = HashMap::new();
     let mut kept = 0u32;
-    for (t, tri) in mesh.triangles.iter().enumerate() {
+    let coordinates = mesh.corner_uvs.as_ref().filter(|_| textured);
+    let mut uvs = Vec::new();
+    // Triangles by material, materials in the order the mesh first uses them.
+    let mut order: Vec<Option<usize>> = Vec::new();
+    for m in materials {
+        if !order.contains(m) {
+            order.push(*m);
+        }
+    }
+    let grouped = order
+        .iter()
+        .flat_map(|m| (0..mesh.triangles.len()).filter(move |&t| materials.get(t) == Some(m)).map(|t| (t, *m)));
+    let mut faces: Vec<(Option<usize>, u32)> = Vec::new();
+    for (t, material) in grouped {
+        let tri = &mesh.triangles[t];
         let [a, b, c] = tri.map(|i| points[i as usize]);
         let face = (b - a).cross(c - a);
         if face.length_squared() == 0.0 || !face.is_finite() {
             continue;
         }
         let face = face.normalize() * if flip { -1.0 } else { 1.0 };
-        let order = if flip { [0, 2, 1] } else { [0, 1, 2] };
-        for k in order {
+        let winding = if flip { [0, 2, 1] } else { [0, 1, 2] };
+        for k in winding {
             let p = points[tri[k] as usize].as_vec3().to_array();
             let n = match &mesh.corner_normals {
                 Some(ns) => {
@@ -406,23 +503,82 @@ pub fn display_mesh(mesh: &crate::Mesh, baked: &DMat4) -> Result<DisplayMesh, St
                 None => face,
             };
             let n = n.as_vec3().to_array();
-            let key = (p.map(f32::to_bits), n.map(f32::to_bits));
+            let uv = coordinates.map(|uv| uv[t * 3 + k].map(|v| v as f32));
+            let key = (p.map(f32::to_bits), n.map(f32::to_bits), uv.unwrap_or_default().map(f32::to_bits));
             let index = *corners.entry(key).or_insert_with(|| {
                 out.positions.push(p);
                 out.normals.push(n);
+                if let Some(uv) = uv {
+                    uvs.push(uv);
+                }
                 out.positions.len() as u32 - 1
             });
             out.indices.push(index);
+        }
+        match faces.last_mut() {
+            Some((m, count)) if *m == material => *count += 1,
+            _ => faces.push((material, 1)),
         }
         kept += 1;
     }
     if kept == 0 {
         return Err("it has no triangle with area".into());
     }
-    out.faces = vec![MeshFace { first: 0, count: kept, name: String::new(), style: None }];
+    let mut first = 0;
+    for &(_, count) in &faces {
+        out.faces.push(MeshFace { first, count, name: String::new(), style: None });
+        first += count;
+    }
     out.edges = feature_edges(&out);
     out.check()?;
-    Ok(out)
+    Ok(Cut { mesh: out, faces: faces.into_iter().map(|(m, _)| m).collect(), uvs })
+}
+
+/// A face's colour, metallic and roughness as the viewer packs them.
+fn style(a: &Appearance) -> [u8; 5] {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [a.base_color.r, a.base_color.g, a.base_color.b, byte(a.metallic), byte(a.roughness)]
+}
+
+/// The surface of a mesh cut into `faces`, with the materials and images they use, and
+/// the materials whose textures the mesh has no coordinates for.
+fn make_surface(
+    scene: &Scene,
+    faces: &[Option<usize>],
+    uvs: Vec<[f32; 2]>,
+    colour: Option<String>,
+) -> (Surface, Vec<String>) {
+    let mut surface = Surface { colour, ..Surface::default() };
+    let mut bare = Vec::new();
+    let mut materials: Vec<usize> = Vec::new();
+    let mut images: Vec<u32> = Vec::new();
+    for face in faces {
+        let index = face.map(|m| {
+            materials.iter().position(|x| *x == m).unwrap_or_else(|| {
+                materials.push(m);
+                let mut material: Material = scene.materials[m].clone();
+                if uvs.is_empty() && !material.textures.is_empty() {
+                    bare.push(material.name.clone());
+                    material.textures.clear();
+                }
+                for t in &mut material.textures {
+                    let at = images.iter().position(|i| *i == t.image).unwrap_or_else(|| {
+                        images.push(t.image);
+                        surface.images.push(scene.images[t.image as usize].clone());
+                        images.len() - 1
+                    });
+                    t.image = at as u32;
+                }
+                surface.materials.push(material);
+                materials.len() - 1
+            }) as u32
+        });
+        surface.faces.push(index);
+    }
+    if !surface.images.is_empty() {
+        surface.uvs = uvs;
+    }
+    (surface, bare)
 }
 
 /// Edges between triangles that fold by more than [`FEATURE_ANGLE_DEG`], and edges with
@@ -452,7 +608,7 @@ fn feature_edges(m: &DisplayMesh) -> Vec<Vec<[f32; 3]>> {
 }
 
 /// A scene material as an assembly appearance.
-fn appearance(index: usize, m: &crate::Material) -> Appearance {
+fn appearance(index: usize, m: &Material) -> Appearance {
     let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let id: String = m
         .name
@@ -471,7 +627,7 @@ fn appearance(index: usize, m: &crate::Material) -> Appearance {
         metallic: m.metallic.clamp(0.0, 1.0) as f32,
         roughness: m.roughness.clamp(0.0, 1.0) as f32,
         opacity: m.base_color[3].clamp(0.0, 1.0) as f32,
-        emissive: Srgb { r: 0, g: 0, b: 0 },
+        emissive: Srgb { r: byte(m.emissive[0]), g: byte(m.emissive[1]), b: byte(m.emissive[2]) },
     }
 }
 
@@ -488,6 +644,7 @@ fn vec(v: DVec3) -> [f64; 3] {
 #[allow(clippy::too_many_arguments)]
 fn record(
     scene: &Scene,
+    notes: &[String],
     file: &str,
     sha256: &str,
     size: usize,
@@ -557,7 +714,7 @@ fn record(
         "materials": scene.materials,
         "joints": joints,
         "meshes": documents,
-        "notes": scene.notes,
+        "notes": notes,
     })
 }
 
@@ -585,7 +742,7 @@ mod tests {
             name: "t".into(),
             positions: vec![DVec3::ZERO, DVec3::X, DVec3::Y],
             triangles: vec![[0, 1, 2]],
-            corner_normals: None,
+            ..crate::Mesh::default()
         };
         let d = display_mesh(&mesh, &DMat4::from_scale(DVec3::new(-1.0, 1.0, 1.0))).unwrap();
         let [a, b, c] = [0, 1, 2].map(|k| glam::Vec3::from_array(d.positions[d.indices[k] as usize]));

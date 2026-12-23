@@ -1,15 +1,19 @@
 //! OpenUSD (`.usd`, `.usda`, `.usdc`, `.usdz`): the composed stage under its default prim.
 //!
 //! The stage is composed by the `openusd` crate (references, payloads, variants,
-//! instancing). Every imageable prim under the default prim is a node at its local
-//! transform; meshes and the cube, sphere and cylinder shapes are bodies. Material
-//! bindings resolve to UsdPreviewSurface or OmniPBR constants. UsdPhysics joints become
-//! joints between the nodes of their two bodies; one with no body0 hangs from the root
-//! at its frame in the stage's world. Stage units and up axis come from the
-//! root layer's `metersPerUnit` and `upAxis`, or USD's fallbacks of centimetres and Y up.
+//! instancing), which reads only files in the folder of the opened one. A file it cannot
+//! find and references that loop are named in the record. Every imageable prim under the
+//! default prim is a node at its local transform; meshes and the cube, sphere and
+//! cylinder shapes are bodies. Material bindings, a mesh's and its face subsets',
+//! resolve to UsdPreviewSurface or OmniPBR materials with their textures. UsdPhysics
+//! joints become joints between the nodes of their two bodies; one with no body0 hangs
+//! from the root at its frame in the stage's world. B-rep prims are read into plain
+//! arrays ([`crate::BrepArray`]) and named as skipped. Stage units and up axis come
+//! from the root layer's `metersPerUnit` and `upAxis`, or USD's fallbacks of
+//! centimetres and Y up.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use glam::{DMat4, DQuat, DVec3};
@@ -18,9 +22,12 @@ use openusd::usd::{self, Prim, Stage};
 use openusd::vt::Value;
 use openusd_schemas::geom::XformCache;
 
+use crate::folder::{Folder, Refused};
+use crate::usd_files::Confined;
+use crate::usd_look::{self, Coordinates, Textures};
 use crate::{
-    Body, Format, ImportError, Joint, JointKind, Material, Mesh, Mimic, Origin, Scene, UpAxis, shapes, srgb,
-    triangulate,
+    Body, BrepArray, BrepValues, Format, ImportError, Joint, JointKind, Material, Mesh, Mimic, Origin, Scene, UpAxis,
+    shapes, srgb, triangulate,
 };
 
 thread_local! {
@@ -39,8 +46,10 @@ fn err(path: &Path, e: impl std::fmt::Display) -> ImportError {
 
 pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
     let file = path.to_str().ok_or_else(|| ImportError(format!("{} is not a UTF-8 path", path.display())))?;
+    let files = Confined::new(Folder::of(path)?);
     let stage = Stage::builder()
         .schema_registry(openusd_schemas::schema_registry())
+        .resolver(files.clone())
         .open(file)
         .map_err(|e| ImportError(format!("{} is not a USD file this import reads: {e}", path.display())))?;
     let root_path = sdf::Path::abs_root();
@@ -72,8 +81,13 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
     let mut reader = Reader {
         xforms: XformCache::new(time()),
         materials: HashMap::new(),
+        coordinates: HashMap::new(),
         meshes: HashMap::new(),
         nodes: HashMap::new(),
+        skipped: BTreeMap::new(),
+        unread: Vec::new(),
+        adjusted: Vec::new(),
+        files: &files,
         file: path,
     };
     match top.as_slice() {
@@ -85,9 +99,11 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
             // The default prim may be a mesh itself, or bind the material its children use.
             let kind = one.type_name().ok().flatten().map(|t| t.as_str().to_owned()).unwrap_or_default();
             let binding = bound_material(one);
-            if let Some(mesh) = reader.body(&mut scene, one, &kind)? {
-                let material = reader.body_material(&mut scene, one, &binding)?;
-                scene.nodes[0].body = Some(Body { mesh, material });
+            let at = one.path().to_string();
+            if BREPS.contains(&kind.as_str()) {
+                reader.brep(&mut scene, one, &at, 0);
+            } else {
+                scene.nodes[0].body = reader.body(&mut scene, one, &at, &kind, &binding)?;
             }
             scene.nodes[0].hidden = attr_token(one, "visibility").as_deref() == Some("invisible");
             reader.visit_children(&mut scene, one, one, 0, binding)?;
@@ -99,6 +115,28 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
         }
     }
     reader.joints(&mut scene, &stage)?;
+    let (mut said, named) = files.composition(&stage.composition_errors());
+    for outside in files.refused() {
+        if !named.contains(&crate::usd_files::short(&outside)) {
+            said.push(Refused::Outside.words(&format!("the file {outside}")));
+        }
+    }
+    // The files come first: what is missing from the stage explains the rest.
+    for note in said {
+        scene.note(note);
+    }
+    for (what, names) in std::mem::take(&mut reader.skipped) {
+        scene.note_each(&what, &names);
+    }
+    scene.note_each("textures that cannot be read are left out", &reader.unread);
+    scene.note_each(
+        "textures with their own coordinates, or a bias, are not imported as the file has them, in these materials",
+        &reader.adjusted,
+    );
+    if !scene.breps.is_empty() {
+        let paths: Vec<String> = scene.breps.iter().map(|b| b.source.clone()).collect();
+        scene.note(format!("BrepArray solids are skipped: {}. Coming soon", paths.join(", ")));
+    }
     Ok(scene)
 }
 
@@ -107,18 +145,58 @@ struct Reader<'a> {
     xforms: XformCache,
     /// Materials read, by prim path.
     materials: HashMap<String, Option<usize>>,
-    /// Meshes read, by the prim path that holds them, so instances share one.
+    /// Where each material's textures read from, by material index.
+    coordinates: HashMap<usize, Coordinates>,
+    /// Meshes read, by the prim path that holds them and what its materials make of
+    /// them, so instances share one.
     meshes: HashMap<String, Option<usize>>,
     /// The node made for each prim path.
     nodes: HashMap<String, usize>,
+    /// What the import leaves out: the prims of each kind, by path.
+    skipped: BTreeMap<String, Vec<String>>,
+    /// Why textures were left out.
+    unread: Vec<String>,
+    /// Materials whose textures are not imported as the file places them.
+    adjusted: Vec<String>,
+    files: &'a Confined,
     file: &'a Path,
 }
 
-/// Prim types that are not part of the tree.
-const SKIPPED: &[&str] =
-    &["Material", "Shader", "NodeGraph", "GeomSubset", "Camera", "PhysicsScene", "Skeleton", "SkelAnimation"];
+/// Prim types that are part of a material or a mesh, not of the tree.
+const PARTS: &[&str] = &["Material", "Shader", "NodeGraph", "GeomSubset"];
+
+/// The B-rep prim types: omniSolid's, and the AOUSD proposal's.
+const BREPS: &[&str] = &["BrepArray", "PrelimBrep", "UsdSolidBrepArray", "PrelimUsdSolidBrepArray"];
+
+/// The namespaces of a B-rep prim's arrays.
+const BREP_ARRAYS: &[&str] =
+    &["brep:", "region:", "shell:", "faceuse:", "face:", "loop:", "edgeuse:", "edge:", "wireEdge:", "vertex:"];
 
 impl Reader<'_> {
+    /// Records that the prim at `path` is left out, under `what`.
+    fn skip(&mut self, what: impl Into<String>, path: &str) {
+        let paths = self.skipped.entry(what.into()).or_default();
+        if !paths.iter().any(|p| p == path) {
+            paths.push(path.to_owned());
+        }
+    }
+
+    /// Reads a B-rep prim's arrays.
+    fn brep(&mut self, scene: &mut Scene, prim: &Prim, path: &str, node: usize) {
+        let mut arrays = BTreeMap::new();
+        for name in prim.property_names().unwrap_or_default() {
+            let name = name.as_str();
+            if BREP_ARRAYS.iter().any(|p| name.starts_with(p))
+                && let Some(values) = attr_value(prim, name).as_ref().and_then(brep_values)
+            {
+                arrays.insert(name.to_owned(), values);
+            }
+        }
+        let schemas = prim.api_schemas().unwrap_or_default().iter().map(|t| t.as_str().to_owned()).collect();
+        let name = prim.path().name().unwrap_or_default().to_owned();
+        let to_root = scene.world(node);
+        scene.breps.push(BrepArray { name, source: path.to_owned(), to_root, schemas, arrays });
+    }
     fn visit_children(
         &mut self,
         scene: &mut Scene,
@@ -160,21 +238,33 @@ impl Reader<'_> {
             return Ok(());
         }
         let kind = prim.type_name().ok().flatten().map(|t| t.as_str().to_owned()).unwrap_or_default();
-        if SKIPPED.contains(&kind.as_str()) || kind.ends_with("Light") || kind.starts_with("Physics") {
-            return Ok(());
-        }
-        if kind == "PointInstancer" {
+        let at = named.path().to_string();
+        let left = match kind.as_str() {
+            k if PARTS.contains(&k) => return Ok(()),
+            // Joints are read from the whole stage.
+            k if k.starts_with("Physics") && k.ends_with("Joint") => return Ok(()),
+            k if k.starts_with("Physics") => Some("physics settings are not imported"),
+            "Camera" => Some("cameras are not imported"),
+            k if k.ends_with("Light") || k.ends_with("LightFilter") => Some("lights are not imported"),
+            "Skeleton" | "SkelAnimation" | "BlendShape" => Some("skeletons and their animation are not imported"),
             // Its children are the prototypes it scatters, not geometry where they stand.
-            scene.note("point instancers are not imported, with their prototypes");
+            "PointInstancer" => Some("point instancers are not imported, with their prototypes"),
+            _ => None,
+        };
+        if let Some(what) = left {
+            self.skip(what, &at);
             return Ok(());
         }
         if kind == "SkelRoot" {
             scene.note("skinned meshes are shown in their rest pose; skeletons and animation are not imported");
         }
         match attr_token(prim, "purpose").as_deref() {
-            Some("guide") => return Ok(()),
+            Some("guide") => {
+                self.skip("guide geometry is not imported", &at);
+                return Ok(());
+            }
             Some("proxy") => {
-                scene.note("proxy geometry is left out; render and default geometry come in");
+                self.skip("proxy geometry is left out; render and default geometry come in", &at);
                 return Ok(());
             }
             _ => {}
@@ -190,43 +280,98 @@ impl Reader<'_> {
         self.nodes.insert(named.path().to_string(), node);
         scene.nodes[node].hidden = attr_token(prim, "visibility").as_deref() == Some("invisible");
         let binding = bound_material(prim).or(binding);
-        if let Some(mesh) = self.body(scene, prim, &kind)? {
-            let material = self.body_material(scene, prim, &binding)?;
-            scene.nodes[node].body = Some(Body { mesh, material });
+        if BREPS.contains(&kind.as_str()) {
+            self.brep(scene, prim, &at, node);
+        } else {
+            scene.nodes[node].body = self.body(scene, prim, &at, &kind, &binding)?;
         }
         self.visit_children(scene, prim, named, node, binding)
     }
 
-    /// The mesh of a gprim, read once per prim (and once per prototype prim).
-    fn body(&mut self, scene: &mut Scene, prim: &Prim, kind: &str) -> Result<Option<usize>, ImportError> {
-        let key = prim.path().to_string();
-        if let Some(m) = self.meshes.get(&key) {
-            return Ok(*m);
+    /// The body of a gprim: its mesh, read once per prim (and once per prototype prim),
+    /// and its material.
+    fn body(
+        &mut self,
+        scene: &mut Scene,
+        prim: &Prim,
+        path: &str,
+        kind: &str,
+        binding: &Option<String>,
+    ) -> Result<Option<Body>, ImportError> {
+        if matches!(kind, "" | "Xform" | "Scope" | "SkelRoot") {
+            return Ok(None);
+        }
+        if !matches!(kind, "Mesh" | "Cube" | "Sphere" | "Cylinder") {
+            self.skip(format!("{kind} prims are not imported"), path);
+            return Ok(None);
+        }
+        let material = self.body_material(scene, prim, binding)?;
+        let subsets = if kind == "Mesh" { self.subsets(scene, prim, material)? } else { Vec::new() };
+        // Textures read the coordinates the body's material names, or else a subset's.
+        let coordinates = material
+            .into_iter()
+            .chain(subsets.iter().filter_map(|(_, m)| *m))
+            .find_map(|m| self.coordinates.get(&m))
+            .cloned();
+        let key = format!("{} {coordinates:?} {subsets:?}", prim.path());
+        if let Some(mesh) = self.meshes.get(&key) {
+            return Ok(mesh.map(|mesh| Body { mesh, material }));
         }
         let name = prim.path().name().unwrap_or_default().to_owned();
         let mesh = match kind {
-            "Mesh" => mesh(scene, prim, &name)?,
+            "Mesh" => {
+                let made = mesh(scene, prim, &name, coordinates.as_ref())?;
+                if let Some((_, scheme)) = &made {
+                    let what = format!(
+                        "meshes marked for {scheme} subdivision (USD's default when none is named) are read as flat \
+                         facets, their control polygons, not subdivided"
+                    );
+                    if scheme != "none" {
+                        self.skip(what, path);
+                    }
+                }
+                made.map(|(read, _)| read).map(|read| faces(read, material, &subsets))
+            }
             "Cube" => {
                 let size = attr_float(prim, "size").unwrap_or(2.0);
                 Some(shapes::cuboid(&name, DVec3::splat(size)))
             }
             "Sphere" => Some(shapes::sphere(&name, attr_float(prim, "radius").unwrap_or(1.0))),
-            "Cylinder" => {
+            _ => {
                 let (r, h) = (attr_float(prim, "radius").unwrap_or(1.0), attr_float(prim, "height").unwrap_or(2.0));
                 let mut m = shapes::cylinder(&name, r, h);
                 turn_to_axis(&mut m, attr_token(prim, "axis").as_deref());
                 Some(m)
             }
-            "Cone" | "Capsule" | "Capsule_1" | "Cylinder_1" | "Plane" | "BasisCurves" | "HermiteCurves"
-            | "NurbsCurves" | "NurbsPatch" | "Points" | "TetMesh" => {
-                scene.note(format!("{kind} prims are not imported"));
-                None
-            }
-            _ => None,
         };
         let index = mesh.map(|m| scene.add_mesh(m));
         self.meshes.insert(key, index);
-        Ok(index)
+        Ok(index.map(|mesh| Body { mesh, material }))
+    }
+
+    /// The faces of each material subset of a mesh, with the subset's material.
+    fn subsets(
+        &mut self,
+        scene: &mut Scene,
+        prim: &Prim,
+        body: Option<usize>,
+    ) -> Result<Vec<(Vec<usize>, Option<usize>)>, ImportError> {
+        let mut out = Vec::new();
+        for child in prim.children().unwrap_or_default() {
+            let is_subset = child.type_name().ok().flatten().is_some_and(|t| t.as_str() == "GeomSubset");
+            let binding = bound_material(&child);
+            let family = attr_token(&child, "familyName");
+            if !is_subset || (family.as_deref() != Some("materialBind") && binding.is_none()) {
+                continue;
+            }
+            let indices = attr_value(&child, "indices").as_ref().and_then(ints).unwrap_or_default();
+            let material = match &binding {
+                Some(path) => self.material(scene, prim, path)?.or(body),
+                None => body,
+            };
+            out.push((indices.into_iter().filter_map(|i| usize::try_from(i).ok()).collect(), material));
+        }
+        Ok(out)
     }
 
     /// A body's material: the one bound to it when this import reads it, else its
@@ -256,16 +401,22 @@ impl Reader<'_> {
         if let Some(m) = self.materials.get(path) {
             return Ok(*m);
         }
-        let material = prim.stage().prim(path).ok().and_then(|m| read_material(&m));
-        if material.is_none() {
-            scene.note(
-                "materials whose surface is neither UsdPreviewSurface nor OmniPBR are not read; \
-                 their bodies take their display colour or the default colour",
+        let mut textures = Textures { files: self.files, unread: &mut self.unread, adjusted: &mut self.adjusted };
+        let look = prim.stage().prim(path).ok().and_then(|m| usd_look::read(scene, &mut textures, &m));
+        if look.is_none() {
+            self.skip(
+                "materials whose surface is neither UsdPreviewSurface nor OmniPBR are not read; their bodies take \
+                 their display colour or the default colour",
+                path,
             );
         }
-        let index = material.map(|m| {
-            scene.materials.push(m);
-            scene.materials.len() - 1
+        let index = look.map(|look| {
+            scene.materials.push(look.material);
+            let index = scene.materials.len() - 1;
+            if let Some(c) = look.coordinates {
+                self.coordinates.insert(index, c);
+            }
+            index
         });
         self.materials.insert(path.to_owned(), index);
         Ok(index)
@@ -389,8 +540,40 @@ fn turn_to_axis(mesh: &mut Mesh, axis: Option<&str>) {
     }
 }
 
-/// The triangles of a Mesh prim, with the normals it authors.
-fn mesh(scene: &mut Scene, prim: &Prim, name: &str) -> Result<Option<Mesh>, ImportError> {
+/// A mesh and, for each triangle, the face of the file it was cut from.
+struct Read {
+    mesh: Mesh,
+    face_of_triangle: Vec<usize>,
+}
+
+/// The mesh with the material of each triangle, when its subsets give it more than one.
+fn faces(read: Read, body: Option<usize>, subsets: &[(Vec<usize>, Option<usize>)]) -> Mesh {
+    let mut mesh = read.mesh;
+    if subsets.is_empty() {
+        return mesh;
+    }
+    let mut of_face: HashMap<usize, Option<usize>> = HashMap::new();
+    for (faces, material) in subsets {
+        for f in faces {
+            of_face.insert(*f, *material);
+        }
+    }
+    let materials: Vec<Option<usize>> =
+        read.face_of_triangle.iter().map(|f| of_face.get(f).copied().unwrap_or(body)).collect();
+    if materials.windows(2).any(|w| w[0] != w[1]) || materials.first() != Some(&body) {
+        mesh.face_materials = Some(materials);
+    }
+    mesh
+}
+
+/// The triangles of a Mesh prim, with the normals and texture coordinates it authors,
+/// and its subdivision scheme.
+fn mesh(
+    scene: &mut Scene,
+    prim: &Prim,
+    name: &str,
+    coordinates: Option<&Coordinates>,
+) -> Result<Option<(Read, String)>, ImportError> {
     let Some(points) = attr_value(prim, "points").as_ref().and_then(vec3s) else { return Ok(None) };
     let counts: Vec<usize> = attr_value(prim, "faceVertexCounts")
         .as_ref()
@@ -441,54 +624,107 @@ fn mesh(scene: &mut Scene, prim: &Prim, name: &str) -> Result<Option<Mesh>, Impo
         return Ok(None);
     }
     // Subdivision surfaces come in as their control polygons; bilinear is the polygons.
-    if let Some(scheme) = attr_token(prim, "subdivisionScheme").filter(|s| s == "catmullClark" || s == "loop") {
-        scene.note(format!(
-            "meshes marked for {scheme} subdivision (USD's fallback when none is named) are shown as their \
-             control polygons, not subdivided"
-        ));
-    }
-    let subsets = prim.children().unwrap_or_default().into_iter().any(|c| {
-        c.type_name().ok().flatten().is_some_and(|t| t.as_str() == "GeomSubset")
-            && (attr_token(&c, "familyName").as_deref() == Some("materialBind") || bound_material(&c).is_some())
+    let scheme = attr_token(prim, "subdivisionScheme")
+        .filter(|s| s == "catmullClark" || s == "loop")
+        .unwrap_or_else(|| "none".into());
+    let corner = Corners { triangles: &triangles, corners: &corners, face_of: &face_of };
+    // Normals: `primvars:normals` wins over `normals`. An authored normal is a direction
+    // in the mesh's frame: the orientation turns the winding, not the normals.
+    let corner_normals = ["primvars:normals", "normals"]
+        .into_iter()
+        .find_map(|n| primvar(prim, n, vec3s))
+        .and_then(|p| corner.spread(&p));
+    let corner_uvs = coordinates.and_then(|c| {
+        let found = primvar(prim, &format!("primvars:{}", c.primvar), vec2s)?;
+        Some(corner.spread(&found)?.into_iter().map(|uv| c.place(uv)).collect())
     });
-    if subsets {
-        scene.note("per-face materials (GeomSubset) are not imported; each mesh takes its own material");
+    if coordinates.is_some() && corner_uvs.is_none() {
+        scene.note("meshes with no texture coordinates are shown by their material's constant colour");
     }
-    // Normals: `primvars:normals` wins over `normals`; their interpolation says what they
-    // are per.
-    let normals = ["primvars:normals", "normals"].into_iter().find_map(|n| {
-        let attr = prim.attribute(n);
-        let values = attr.get_at::<Value>(time()).ok().flatten().as_ref().and_then(vec3s)?;
-        let interp = attr.metadata::<Value>("interpolation").ok().flatten().as_ref().and_then(token);
-        let idx = prim.attribute(format!("{n}:indices")).get_at::<Value>(time()).ok().flatten().as_ref().and_then(ints);
-        Some((values, interp.unwrap_or_else(|| "vertex".into()), idx))
-    });
-    let corner_normals = normals.and_then(|(values, interp, idx)| {
-        let at = |k: usize| -> Option<DVec3> {
-            let k = match &idx {
+    if prim.property_names().unwrap_or_default().iter().any(|n| n.as_str().starts_with("material:binding:collection")) {
+        scene.note("materials bound through collections are not imported");
+    }
+    let face_of_triangle = corners.iter().map(|c| face_of[c[0]]).collect();
+    let mesh =
+        Mesh { name: name.to_owned(), positions: points, triangles, corner_normals, corner_uvs, face_materials: None };
+    Ok(Some((Read { mesh, face_of_triangle }, scheme)))
+}
+
+/// A primvar: its values, what they are per, and its indices.
+struct Primvar<T> {
+    values: Vec<T>,
+    interpolation: String,
+    indices: Option<Vec<i64>>,
+}
+
+fn primvar<T>(prim: &Prim, name: &str, read: fn(&Value) -> Option<Vec<T>>) -> Option<Primvar<T>> {
+    let attr = prim.attribute(name);
+    let values = attr.get_at::<Value>(time()).ok().flatten().as_ref().and_then(read)?;
+    let interpolation = attr.metadata::<Value>("interpolation").ok().flatten().as_ref().and_then(token);
+    let indices = attr_value(prim, &format!("{name}:indices")).as_ref().and_then(ints);
+    Some(Primvar { values, interpolation: interpolation.unwrap_or_else(|| "vertex".into()), indices })
+}
+
+/// The triangles' corners, for spreading a primvar over them.
+struct Corners<'a> {
+    triangles: &'a [[u32; 3]],
+    corners: &'a [[usize; 3]],
+    face_of: &'a [usize],
+}
+
+impl Corners<'_> {
+    /// A value per triangle corner, three per triangle; `None` when the primvar does not
+    /// cover them.
+    fn spread<T: Copy>(&self, p: &Primvar<T>) -> Option<Vec<T>> {
+        let at = |k: usize| -> Option<T> {
+            let k = match &p.indices {
                 Some(i) => usize::try_from(*i.get(k)?).ok()?,
                 None => k,
             };
-            values.get(k).copied()
+            p.values.get(k).copied()
         };
-        let mut out = Vec::with_capacity(triangles.len() * 3);
-        for (t, c) in triangles.iter().zip(&corners) {
+        let mut out = Vec::with_capacity(self.triangles.len() * 3);
+        for (t, c) in self.triangles.iter().zip(self.corners) {
             for k in 0..3 {
-                let v = match interp.as_str() {
+                out.push(match p.interpolation.as_str() {
                     "faceVarying" => at(c[k]),
                     "vertex" | "varying" => at(t[k] as usize),
-                    "uniform" => at(*face_of.get(c[k])?),
+                    "uniform" => at(*self.face_of.get(c[k])?),
                     "constant" => at(0),
                     _ => None,
-                }?;
-                // An authored normal is a direction in the mesh's frame: the orientation
-                // turns the winding, not the normals.
-                out.push(v);
+                }?);
             }
         }
         Some(out)
-    });
-    Ok(Some(Mesh { name: name.to_owned(), positions: points, triangles, corner_normals }))
+    }
+}
+
+fn vec2s(v: &Value) -> Option<Vec<[f64; 2]>> {
+    match v {
+        Value::Vec2fVec(ps) => Some(ps.iter().map(|p| [f64::from(p.x), f64::from(p.y)]).collect()),
+        Value::Vec2dVec(ps) => Some(ps.iter().map(|p| [p.x, p.y]).collect()),
+        Value::Vec2hVec(ps) => Some(ps.iter().map(|p| [p.x.to_f64(), p.y.to_f64()]).collect()),
+        _ => None,
+    }
+}
+
+/// A B-rep attribute's values as plain arrays.
+fn brep_values(v: &Value) -> Option<BrepValues> {
+    Some(match v {
+        Value::IntVec(v) => BrepValues::Integers(v.iter().map(|i| i64::from(*i)).collect()),
+        Value::UintVec(v) => BrepValues::Integers(v.iter().map(|i| i64::from(*i)).collect()),
+        Value::Int64Vec(v) => BrepValues::Integers(v.clone()),
+        Value::DoubleVec(v) => BrepValues::Reals(v.clone()),
+        Value::FloatVec(v) => BrepValues::Reals(v.iter().map(|f| f64::from(*f)).collect()),
+        Value::Double(d) => BrepValues::Reals(vec![*d]),
+        Value::Vec2dVec(_) | Value::Vec2fVec(_) | Value::Vec2hVec(_) => BrepValues::Pairs(vec2s(v)?),
+        Value::Vec3dVec(_) | Value::Vec3fVec(_) | Value::Vec3hVec(_) => {
+            BrepValues::Triples(vec3s(v)?.into_iter().map(|p| p.to_array()).collect())
+        }
+        Value::Vec2iVec(v) => BrepValues::IntegerPairs(v.iter().map(|p| [i64::from(p.x), i64::from(p.y)]).collect()),
+        Value::TokenVec(v) => BrepValues::Tokens(v.iter().map(|t| t.as_str().to_owned()).collect()),
+        _ => return None,
+    })
 }
 
 /// A gprim's constant `primvars:displayColor` and `displayOpacity` as a material.
@@ -526,62 +762,19 @@ fn bound_material(prim: &Prim) -> Option<String> {
     targets.into_iter().next().map(|p| p.to_string())
 }
 
-/// A Material prim's constant look: UsdPreviewSurface or OmniPBR.
-fn read_material(material: &Prim) -> Option<Material> {
-    let name = material.path().name().unwrap_or_default().to_owned();
-    for output in ["outputs:surface", "outputs:mdl:surface"] {
-        let Ok(connections) = material.attribute(output).connections() else { continue };
-        let Some(source) = connections.into_iter().next() else { continue };
-        let shader = material.stage().prim(source.prim_path()).ok()?;
-        let id = attr_token(&shader, "info:id").unwrap_or_default();
-        let mdl = attr_value(&shader, "info:mdl:sourceAsset");
-        let preview = id == "UsdPreviewSurface";
-        let omni = mdl.is_some() || id.starts_with("Omni");
-        if !(preview || omni) {
-            continue;
-        }
-        let (color, metal, rough, texture) = if preview {
-            ("inputs:diffuseColor", "inputs:metallic", "inputs:roughness", None)
-        } else {
-            (
-                "inputs:diffuse_color_constant",
-                "inputs:metallic_constant",
-                "inputs:reflection_roughness_constant",
-                Some("inputs:diffuse_texture"),
-            )
-        };
-        let c = attr_value(&shader, color).as_ref().and_then(vec3).unwrap_or(DVec3::splat(if preview {
-            0.18
-        } else {
-            0.2
-        }));
-        let opacity = if preview { attr_float(&shader, "inputs:opacity").unwrap_or(1.0) } else { 1.0 };
-        let textured = shader.attribute(color).connections().is_ok_and(|c| !c.is_empty())
-            || texture.is_some_and(|t| attr_value(&shader, t).is_some());
-        return Some(Material {
-            name,
-            base_color: [srgb(c.x), srgb(c.y), srgb(c.z), opacity],
-            metallic: attr_float(&shader, metal).unwrap_or(0.0),
-            roughness: attr_float(&shader, rough).unwrap_or(0.5),
-            textured,
-        });
-    }
-    None
-}
-
-fn attr_value(prim: &Prim, name: &str) -> Option<Value> {
+pub(crate) fn attr_value(prim: &Prim, name: &str) -> Option<Value> {
     prim.attribute(name).get_at::<Value>(time()).ok().flatten()
 }
 
-fn attr_float(prim: &Prim, name: &str) -> Option<f64> {
+pub(crate) fn attr_float(prim: &Prim, name: &str) -> Option<f64> {
     attr_value(prim, name).as_ref().and_then(float)
 }
 
-fn attr_token(prim: &Prim, name: &str) -> Option<String> {
+pub(crate) fn attr_token(prim: &Prim, name: &str) -> Option<String> {
     attr_value(prim, name).as_ref().and_then(token)
 }
 
-fn float(v: &Value) -> Option<f64> {
+pub(crate) fn float(v: &Value) -> Option<f64> {
     match v {
         Value::Float(f) => Some(f64::from(*f)),
         Value::Double(d) => Some(*d),
@@ -591,7 +784,7 @@ fn float(v: &Value) -> Option<f64> {
     }
 }
 
-fn token(v: &Value) -> Option<String> {
+pub(crate) fn token(v: &Value) -> Option<String> {
     match v {
         Value::Token(t) => Some(t.as_str().to_owned()),
         Value::String(s) => Some(s.clone()),
@@ -608,7 +801,7 @@ fn ints(v: &Value) -> Option<Vec<i64>> {
     }
 }
 
-fn vec3(v: &Value) -> Option<DVec3> {
+pub(crate) fn vec3(v: &Value) -> Option<DVec3> {
     match v {
         Value::Vec3f(p) => Some(DVec3::new(f64::from(p.x), f64::from(p.y), f64::from(p.z))),
         Value::Vec3d(p) => Some(DVec3::new(p.x, p.y, p.z)),

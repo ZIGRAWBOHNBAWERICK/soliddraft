@@ -9,30 +9,38 @@
 //!
 //! What a format carries and this reads:
 //!
-//! | Format | Tree | Units, up axis | Materials | Joints |
+//! | Format | Tree | Units, up axis | Materials and textures | Joints |
 //! |---|---|---|---|---|
 //! | OpenUSD | prims under the default prim | `metersPerUnit`, `upAxis` | UsdPreviewSurface, OmniPBR | UsdPhysics joints |
-//! | glTF | nodes of the default scene | metres, Y up | metallic-roughness factors | sand3d's `s3d_joint` extras |
-//! | URDF | links by their joints, visuals in each | metres, Z up | `<material>` colours | every joint |
-//! | OBJ | one node per object | header comment or millimetres, Y up | MTL diffuse colours | none |
+//! | glTF | nodes of the default scene | metres, Y up | metallic-roughness | sand3d's `s3d_joint` extras |
+//! | URDF | links by their joints, visuals in each | metres, Z up | `<material>` colours and textures | every joint |
+//! | OBJ | one node per object | header comment or millimetres, Y up | MTL colours and maps | none |
 //! | STL | one node | header comment or millimetres, Z up | none | none |
 //!
-//! Texture maps are not read: a textured material keeps its constant factors and says it
-//! had a texture.
+//! A scene file reads only files in its own folder and below ([`folder`]). Whatever an
+//! import leaves out, a note names.
 
 pub mod assemble;
 pub mod export;
+mod export_looks;
+mod folder;
+mod gltf_data;
 mod gltf_read;
 mod obj;
 mod shapes;
+mod shown;
 mod stl;
 mod urdf;
 mod usd;
+mod usd_files;
+mod usd_look;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use glam::{DMat3, DMat4, DVec3};
 use serde::{Deserialize, Serialize};
+pub use soliddraft_assembly::surface::{Channel, Image, Slot, SurfaceMaterial as Material, Texture, Wrap};
 
 /// The file extensions [`read`] opens, without the dot.
 pub const EXTENSIONS: &[&str] = &["usd", "usda", "usdc", "usdz", "glb", "gltf", "urdf", "obj", "stl"];
@@ -147,6 +155,10 @@ pub struct Scene {
     pub meshes: Vec<Mesh>,
     /// The materials bodies use.
     pub materials: Vec<Material>,
+    /// The images the materials' textures show.
+    pub images: Vec<Image>,
+    /// The file's B-rep prims, read but not yet made into solids.
+    pub breps: Vec<BrepArray>,
     /// The joints between nodes.
     pub joints: Vec<Joint>,
     /// What the file had that the import left out, in words.
@@ -194,21 +206,45 @@ pub struct Mesh {
     pub triangles: Vec<[u32; 3]>,
     /// A normal per triangle corner, three per triangle, when the file has them.
     pub corner_normals: Option<Vec<DVec3>>,
+    /// Texture coordinates per triangle corner, origin at the bottom left, when the file
+    /// has them and a material of the mesh has a texture.
+    pub corner_uvs: Option<Vec<[f64; 2]>>,
+    /// A material per triangle, for a mesh whose faces do not share one. It takes the
+    /// place of the body's material.
+    pub face_materials: Option<Vec<Option<usize>>>,
 }
 
-/// A material's constant look.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Material {
+/// A USD B-rep prim as plain arrays, named as its schema names them.
+#[derive(Clone, Debug)]
+pub struct BrepArray {
     /// Its name in the file.
     pub name: String,
-    /// Base colour, sRGB, with alpha for opacity.
-    pub base_color: [f64; 4],
-    /// Metallic factor, 0 to 1.
-    pub metallic: f64,
-    /// Roughness factor, 0 to 1.
-    pub roughness: f64,
-    /// True when a texture drives the colour in the file; only the constant is kept.
-    pub textured: bool,
+    /// Its prim path.
+    pub source: String,
+    /// Takes a point of the arrays, in the file's units and axes, to the scene's root
+    /// frame: millimetres, Z up, once normalised.
+    pub to_root: DMat4,
+    /// The API schemas applied to the prim.
+    pub schemas: Vec<String>,
+    /// Every authored array of the B-rep, by attribute name.
+    pub arrays: BTreeMap<String, BrepValues>,
+}
+
+/// The values of one B-rep attribute.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BrepValues {
+    /// Counts and indices.
+    Integers(Vec<i64>),
+    /// Scalars.
+    Reals(Vec<f64>),
+    /// Parameter pairs.
+    Pairs(Vec<[f64; 2]>),
+    /// Points and vectors.
+    Triples(Vec<[f64; 3]>),
+    /// Vertex pairs.
+    IntegerPairs(Vec<[i64; 2]>),
+    /// Type names.
+    Tokens(Vec<String>),
 }
 
 /// How a joint lets its child move.
@@ -293,8 +329,20 @@ pub fn read(path: &Path, options: &Options) -> Result<Scene, ImportError> {
     }
     scene.prune();
     if !scene.nodes.iter().any(|n| n.body.is_some()) {
-        return Err(ImportError::new(format!("{} has no mesh bodies to import", path.display())));
+        let mut why = format!("{} has no mesh bodies to import", path.display());
+        for note in &scene.notes {
+            why.push_str(". ");
+            why.push_str(note);
+        }
+        return Err(ImportError::new(why));
     }
+    let unshown: Vec<String> = scene
+        .images
+        .iter()
+        .filter(|i| !matches!(i.mime.as_str(), "image/png" | "image/jpeg"))
+        .map(|i| format!("{}.{}", i.name, i.extension()))
+        .collect();
+    scene.note_each("textures that are kept but shown by their material's constant colour", &unshown);
     scene.normalise();
     scene.check()?;
     Ok(scene)
@@ -322,6 +370,8 @@ impl Scene {
             }],
             meshes: Vec::new(),
             materials: Vec::new(),
+            images: Vec::new(),
+            breps: Vec::new(),
             joints: Vec::new(),
             notes: Vec::new(),
             normalised: false,
@@ -348,6 +398,38 @@ impl Scene {
     fn add_mesh(&mut self, mesh: Mesh) -> usize {
         self.meshes.push(mesh);
         self.meshes.len() - 1
+    }
+
+    /// Adds an image, once per contents, and returns its index.
+    fn add_image(&mut self, name: &str, data: Vec<u8>) -> u32 {
+        if let Some(i) = self.images.iter().position(|i| *i.data == *data) {
+            return i as u32;
+        }
+        let mime = Image::mime_of(&data, name).to_owned();
+        let file = name.rsplit(['/', '\\', '[']).next().unwrap_or(name).trim_end_matches(']');
+        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+        let stem = if stem.is_empty() { "texture" } else { stem };
+        self.images.push(Image { name: stem.to_owned(), mime, data: data.into() });
+        self.images.len() as u32 - 1
+    }
+
+    /// Adds a material, once, and returns its index.
+    fn add_material(&mut self, material: Material) -> usize {
+        match self.materials.iter().position(|m| *m == material) {
+            Some(i) => i,
+            None => {
+                self.materials.push(material);
+                self.materials.len() - 1
+            }
+        }
+    }
+
+    /// Adds one note for a list of things left out: "what: a, b, c". Nothing for an
+    /// empty list.
+    fn note_each(&mut self, what: &str, names: &[String]) {
+        if !names.is_empty() {
+            self.note(format!("{what}: {}", names.join(", ")));
+        }
     }
 
     /// Adds a note, once.
@@ -481,6 +563,9 @@ impl Scene {
                 }
             }
         }
+        for b in &mut self.breps {
+            b.to_root = c * b.to_root;
+        }
         for j in &mut self.joints {
             j.frame = c * j.frame * c_inv;
             j.axis = (r * j.axis).normalize_or_zero();
@@ -515,6 +600,18 @@ impl Scene {
             }
             if m.corner_normals.as_ref().is_some_and(|n| n.len() != m.triangles.len() * 3) {
                 return Err(ImportError::new(format!("mesh {} has the wrong number of normals", m.name)));
+            }
+            if m.corner_uvs
+                .as_ref()
+                .is_some_and(|uv| uv.len() != m.triangles.len() * 3 || !uv.iter().flatten().all(|v| v.is_finite()))
+            {
+                return Err(ImportError::new(format!("mesh {} has texture coordinates that do not fit it", m.name)));
+            }
+            if m.face_materials
+                .as_ref()
+                .is_some_and(|f| f.len() != m.triangles.len() || f.iter().flatten().any(|i| *i >= self.materials.len()))
+            {
+                return Err(ImportError::new(format!("mesh {} has face materials that do not fit it", m.name)));
             }
         }
         Ok(())
@@ -681,7 +778,7 @@ mod tests {
             name: "m".into(),
             positions: vec![DVec3::ZERO, DVec3::X, DVec3::Z],
             triangles: vec![[0, 1, 2]],
-            corner_normals: None,
+            ..Mesh::default()
         });
         s.nodes[a].body = Some(Body { mesh, material: None });
         s.normalise();

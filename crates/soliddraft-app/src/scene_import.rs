@@ -12,7 +12,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use soliddraft_assistant::tools::schema::{one_of, optional, string};
 
-use crate::state::AppState;
+use crate::state::{AppState, NoteKind};
 
 /// The MCP and command line parameters.
 pub(crate) fn params() -> Vec<(&'static str, Value)> {
@@ -109,9 +109,18 @@ pub(crate) fn said(record: &Value) -> String {
     );
     let notes = record["notes"].as_array().map_or(0, Vec::len);
     if notes > 0 {
-        line.push_str(&format!(" · {notes} {} (see import.json)", if notes == 1 { "note" } else { "notes" }));
+        line.push_str(&format!(" · {notes} {} (see the import report)", if notes == 1 { "note" } else { "notes" }));
     }
     line
+}
+
+/// Says what came in; a record with notes links to the import report, which lists them.
+pub(crate) fn note(state: &mut AppState, record: &Value) {
+    if record["notes"].as_array().is_some_and(|n| !n.is_empty()) {
+        state.note_import(said(record), NoteKind::Info);
+    } else {
+        state.note(said(record), NoteKind::Ok);
+    }
 }
 
 /// MCP's `import_scene`: imports, opens the assembly and reports both.

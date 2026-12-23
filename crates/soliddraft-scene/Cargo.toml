@@ -11,8 +11,14 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.23.1"
+# Draco mesh decoding for KHR_draco_mesh_compression: pure Rust, so the browser builds it.
+draco-core = { version = "2.7", default-features = false, features = ["decoder", "edgebreaker_valence_decode", "legacy_bitstream_decode"] }
 glam.workspace = true
-gltf = { version = "1.4.1", default-features = false, features = ["names", "utils", "extras"] }
+gltf = { version = "1.4.1", default-features = false, features = ["names", "utils", "extras", "extensions", "KHR_materials_emissive_strength", "KHR_texture_transform"] }
+# A texture's average colour is what the viewer shows of it.
+image = { workspace = true, features = ["jpeg"] }
+# EXT and KHR_meshopt_compression: a pure Rust port of meshoptimizer's decoders.
+meshopt-pure = "1.3.0"
 # OpenUSD 0.8 pulls in zip 8 for USDZ. Keep the schemas on the same OpenUSD release.
 openusd = "0.9.0"
 openusd-schemas = { version = "0.9.0", features = ["geom", "shade"] }

@@ -374,6 +374,12 @@ struct Bench {
     file: PathBuf,
 }
 
+impl Drop for Bench {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 fn options() -> OpenOptions {
     OpenOptions {
         display: Some(Arc::new(KernelSource::new(kernel()))),
@@ -569,7 +575,8 @@ fn part_names_a_file_cannot_hold_are_changed_and_reported() {
 #[test]
 fn a_limit_a_format_or_joint_cannot_hold_is_named() {
     // Stops on the hinge that closes the parallelogram.
-    let dir = bench("loop-limit").dir;
+    let folder = bench("loop-limit");
+    let dir = folder.dir.clone();
     let Rig { mut doc, .. } = rig(dir.clone(), Some([-135.0, 135.0]));
     let (a, files) = weigh(|w| export::export_files(&mut doc, &dir.join("loop.xml"), w)).unwrap();
     assert!(a.notes.iter().any(|n| n.contains("Rod head") && n.contains("limit")), "{:?}", a.notes);

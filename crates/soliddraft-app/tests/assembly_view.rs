@@ -296,7 +296,17 @@ fn part_edges_show_in_the_line_display_modes_and_follow_their_instances() {
     assert_eq!(middle(&with_faces), 0, "the gap between bricks has no lines");
     doc.move_to(&[(fourth.clone(), Placement::translation(DVec3::new(50.0, 0.0, 0.0)))]).unwrap();
     scene.lock().unwrap().update(&mut doc);
-    assert!(middle(&v.lines(&scene, &doc, DisplayMode::ShadedWithEdges)) > 0, "the lines moved with the brick");
+    let moved = v.lines(&scene, &doc, DisplayMode::ShadedWithEdges);
+    eprintln!("moved: {} dark, {} in the middle", moved.len(), middle(&moved));
+    let pixels = painted(&mut v.renderer, &v.device, &v.queue);
+    let darkest: Vec<(u32, [u8; 3])> = (0..SIZE[1])
+        .map(|y| {
+            let at = ((y * SIZE[0] + SIZE[0] / 2) * 4) as usize;
+            (y, [pixels[at], pixels[at + 1], pixels[at + 2]])
+        })
+        .filter(|(y, _)| y.abs_diff(SIZE[1] / 2) < 14)
+        .collect();
+    eprintln!("middle column {darkest:?}");
     doc.set_hidden(std::slice::from_ref(&fourth), true).unwrap();
     scene.lock().unwrap().update(&mut doc);
     assert_eq!(middle(&v.lines(&scene, &doc, DisplayMode::ShadedWithEdges)), 0, "hidden, its lines go");

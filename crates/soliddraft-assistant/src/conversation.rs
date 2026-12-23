@@ -15,6 +15,7 @@ use crate::provider::{Delivery, Provider, ProviderError, ProviderResponse, Strea
 use crate::tools::{Caller, ToolHost, ToolOutput, ToolSpec, call_checked};
 use crate::wire::{ChatRequest, Effort, Message, Role, block_type, echo_content, text_block, tool_result_block};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -104,6 +105,15 @@ struct Pending {
     ids: Vec<(usize, String)>,
 }
 
+/// A reply's tool calls, while one of them still works.
+struct Calling {
+    /// The calls to make yet, with what stops one from running. The first is the one that works.
+    calls: VecDeque<(String, String, Value, Option<ToolOutput>)>,
+    results: Vec<Value>,
+    caller: Caller,
+    model: String,
+}
+
 /// A conversation with a model over a fixed set of tools.
 pub struct Conversation {
     provider: Arc<dyn Provider>,
@@ -114,6 +124,7 @@ pub struct Conversation {
     prompt: String,
     requests_this_turn: usize,
     pending: Option<Pending>,
+    calling: Option<Calling>,
     waker: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -129,6 +140,7 @@ impl Conversation {
             prompt: String::new(),
             requests_this_turn: 0,
             pending: None,
+            calling: None,
             waker: None,
         }
     }
@@ -156,7 +168,7 @@ impl Conversation {
 
     /// Whether a turn is running.
     pub fn busy(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.calling.is_some()
     }
 
     /// Starts a turn. `context` (the model summary, the selection) goes before the
@@ -180,8 +192,12 @@ impl Conversation {
 
     /// Stops the running turn at once and removes it from the history. The worker
     /// thread notices on its next event and ends; nothing it sends is read. Returns
-    /// whether a turn was running.
+    /// whether a turn was running. The host stops a tool that still works.
     pub fn cancel(&mut self) -> bool {
+        if self.calling.take().is_some() {
+            self.history.truncate(self.turn_start);
+            return true;
+        }
         match self.pending.take() {
             Some(p) => {
                 p.cancel.store(true, Ordering::SeqCst);
@@ -196,6 +212,11 @@ impl Conversation {
     /// here, on the caller's thread.
     pub fn poll(&mut self, host: &mut dyn ToolHost) -> Vec<ChatEvent> {
         let mut out = Vec::new();
+        if self.calling.is_some()
+            && let Some(output) = host.finished()
+        {
+            self.call_next(Some(output), host, &mut out);
+        }
         while let Some(p) = &self.pending {
             match p.rx.try_recv() {
                 Ok(msg) => self.handle(msg, host, &mut out),
@@ -211,7 +232,15 @@ impl Conversation {
     /// Runs the current turn to its end and returns everything that happened.
     pub fn wait(&mut self, host: &mut dyn ToolHost) -> Vec<ChatEvent> {
         let mut out = Vec::new();
-        while let Some(p) = &self.pending {
+        loop {
+            if self.calling.is_some() {
+                match host.finished() {
+                    Some(output) => self.call_next(Some(output), host, &mut out),
+                    None => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+                continue;
+            }
+            let Some(p) = &self.pending else { break };
             match p.rx.recv() {
                 Ok(msg) => self.handle(msg, host, &mut out),
                 Err(_) => self.fail("the assistant worker stopped unexpectedly".into(), &mut out),
@@ -339,28 +368,45 @@ impl Conversation {
             return;
         }
         let caller = Caller::Assistant { prompt: self.prompt.clone(), model: resp.model.clone() };
-        let mut results = Vec::new();
-        for (id, name, input) in calls {
-            let output = if stop == "max_tokens" {
-                ToolOutput::error(
+        let calls = calls.into_iter().map(|(id, name, input)| {
+            let refused = if stop == "max_tokens" {
+                Some(ToolOutput::error(
                     "the input was cut off at the output limit, so the call did not run; send a shorter call",
-                )
-            } else if let Some((_, raw)) = invalid.iter().find(|(i, _)| *i == id) {
-                ToolOutput::error(json!({ "INVALID_JSON": raw }).to_string())
+                ))
             } else {
-                call_checked(host, &name, input.clone(), &caller)
+                let raw = invalid.iter().find(|(i, _)| *i == id);
+                raw.map(|(_, raw)| ToolOutput::error(json!({ "INVALID_JSON": raw }).to_string()))
             };
-            results.push(tool_result_block(&id, &output.content, output.is_error, output.image.as_deref()));
+            (id, name, input, refused)
+        });
+        self.calling = Some(Calling { calls: calls.collect(), results: Vec::new(), caller, model: resp.model });
+        self.call_next(None, host, out);
+    }
+
+    /// Makes the reply's calls in order, until one goes on working or all have a result for
+    /// the model. `finished` is the result of the one that worked.
+    fn call_next(&mut self, mut finished: Option<ToolOutput>, host: &mut dyn ToolHost, out: &mut Vec<ChatEvent>) {
+        let Some(mut calling) = self.calling.take() else { return };
+        while let Some((id, name, input, refused)) = calling.calls.pop_front() {
+            let made = finished.take().or(refused);
+            let output = made.unwrap_or_else(|| call_checked(host, &name, input.clone(), &calling.caller));
+            if output.later {
+                calling.calls.push_front((id, name, input, None));
+                self.calling = Some(calling);
+                return;
+            }
+            let result = tool_result_block(&id, &output.content, output.is_error, output.image.as_deref());
+            calling.results.push(result);
             out.push(ChatEvent::ToolDone { id, name, input, output });
         }
-        self.push_user(results);
+        self.push_user(calling.results);
         if self.requests_this_turn >= self.config.max_requests_per_turn {
             // The history ends with the tool results; the next message joins them.
             out.push(ChatEvent::Failed(format!(
                 "stopped after {} requests in one turn",
                 self.config.max_requests_per_turn
             )));
-            out.push(ChatEvent::Finished { model: resp.model });
+            out.push(ChatEvent::Finished { model: calling.model });
             return;
         }
         out.push(ChatEvent::Requesting);
@@ -451,6 +497,52 @@ mod tests {
         let events = c.wait(&mut host);
         assert!(matches!(events.last(), Some(ChatEvent::Failed(_))), "{events:?}");
         assert_eq!(c.history().len(), 2, "the failed turn left nothing behind");
+    }
+
+    #[test]
+    fn a_tool_that_works_on_holds_the_next_calls_and_the_reply() {
+        /// `wait` works until the third time it is asked for its result.
+        struct Slow(Vec<String>, usize);
+        impl ToolHost for Slow {
+            fn tools(&self) -> Vec<ToolSpec> {
+                let input_schema =
+                    json!({"type": "object", "properties": {}, "required": [], "additionalProperties": false});
+                let tool = |name: &str| ToolSpec {
+                    name: name.into(),
+                    description: name.into(),
+                    input_schema: input_schema.clone(),
+                };
+                vec![tool("wait"), tool("then")]
+            }
+            fn call(&mut self, name: &str, _: Value, _: &Caller) -> ToolOutput {
+                self.0.push(name.into());
+                if name == "wait" { ToolOutput::later() } else { ToolOutput::json(&json!("then")) }
+            }
+            fn finished(&mut self) -> Option<ToolOutput> {
+                self.1 += 1;
+                (self.1 % 3 == 0).then(|| ToolOutput::json(&json!("waited")))
+            }
+        }
+        let turns =
+            || vec![MockTurn::tools("", vec![("wait", json!({})), ("then", json!({}))]), MockTurn::text("done")];
+        let mut host = Slow(Vec::new(), 0);
+        let mut c = Conversation::new(Arc::new(MockProvider::new(turns())), host.tools(), ConversationConfig::new("s"));
+        c.send("go", None).unwrap();
+        let events = c.wait(&mut host);
+        assert_eq!((host.0.join(" "), host.1), ("wait then".into(), 3));
+        assert!(matches!(events.last(), Some(ChatEvent::Finished { .. })), "{events:?}");
+        let results = &c.history()[2].content;
+        assert!(results.len() == 2 && results[0].to_string().contains("waited"), "{results:?}");
+
+        // Stopping while it works leaves nothing of the turn.
+        let mut host = Slow(Vec::new(), 0);
+        let mut c = Conversation::new(Arc::new(MockProvider::new(turns())), host.tools(), ConversationConfig::new("s"));
+        c.send("go", None).unwrap();
+        while host.0.is_empty() {
+            c.poll(&mut host);
+        }
+        assert!(c.busy() && c.cancel() && !c.busy());
+        assert!(c.history().is_empty() && c.poll(&mut host).is_empty());
     }
 
     #[test]

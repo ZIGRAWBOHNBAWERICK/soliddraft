@@ -28,6 +28,9 @@ pub struct ToolOutput {
     pub is_error: bool,
     /// A PNG that goes with the text, in base64.
     pub image: Option<String>,
+    /// The tool still works, and [`ToolHost::finished`] gives its result. Only the app's own
+    /// conversation waits for one.
+    pub later: bool,
 }
 
 impl ToolOutput {
@@ -37,13 +40,19 @@ impl ToolOutput {
             content: serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()),
             is_error: false,
             image: None,
+            later: false,
         }
     }
 
     /// A failed call with a reason the model or client can act on. A reason longer than
     /// [`MAX_ERROR_BYTES`] is cut: see [`clip_error`].
     pub fn error(msg: impl Into<String>) -> Self {
-        Self { content: clip_error(msg.into()), is_error: true, image: None }
+        Self { content: clip_error(msg.into()), is_error: true, image: None, later: false }
+    }
+
+    /// The tool has begun and [`ToolHost::finished`] will give its result.
+    pub fn later() -> Self {
+        Self { later: true, ..Self::json(&Value::Null) }
     }
 }
 
@@ -105,6 +114,12 @@ pub trait ToolHost {
 
     /// Runs a tool. The input already passed [`validate`] against the tool's schema.
     fn call(&mut self, name: &str, input: Value, caller: &Caller) -> ToolOutput;
+
+    /// The result of the call that answered [`ToolOutput::later`], once there is one. A
+    /// conversation asks each time it is polled and makes no other call before.
+    fn finished(&mut self) -> Option<ToolOutput> {
+        None
+    }
 }
 
 /// Checks the input against the named tool's schema, then runs it.

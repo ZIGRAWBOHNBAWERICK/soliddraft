@@ -1096,6 +1096,7 @@ impl eframe::App for SolidDraftApp {
             self.state.note(error, NoteKind::Error);
         }
         self.state.part_proof.poll(&self.state.doc, ctx);
+        crate::script::poll(&mut self.state);
         // Hover info is derived from the viewport's last pick so every panel sees the same name.
         let viewport = &self.state.viewport;
         self.state.hover_info = viewport
@@ -1114,6 +1115,7 @@ impl eframe::App for SolidDraftApp {
         // After the frame's controls are cleared, so the browser check finds its buttons.
         crate::assembly::show_choice(ctx, &mut self.state);
         crate::import::report::notice(ctx, &self.state);
+        crate::script::job::window(ctx, &mut self.state);
         self.building(ctx);
         crate::preferences::window(ctx, &mut self.preferences, &mut self.state);
         self.apply_actions(ctx);

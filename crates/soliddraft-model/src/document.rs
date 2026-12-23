@@ -675,6 +675,17 @@ impl Document {
         self.next_body
     }
 
+    /// Counts bodies from the first again in a part with no features. A command that puts
+    /// a feature back brings its body's identity with it.
+    pub fn restart_bodies(&mut self) {
+        let journal = self.journal_command(|| serde_json::json!({"op":"restart_bodies"}));
+        let _ = journal.finish(Ok::<_, String>({
+            if self.features.is_empty() {
+                self.next_body = 1;
+            }
+        }));
+    }
+
     /// The next unused feature identity.
     pub fn next_feature_id(&self) -> FeatureId {
         FeatureId(self.next_id)

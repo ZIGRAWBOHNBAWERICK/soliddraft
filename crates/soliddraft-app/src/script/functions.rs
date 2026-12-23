@@ -36,7 +36,7 @@ pub struct PartFunction {
     pub kind: Kind,
 }
 
-/// The commands that are no verbs but change the part as one does.
+/// The commands that change the part as a verb does, and are none or not all of them ones.
 const COMMANDS: [&str; 5] = ["rename", "edit_dimension", "delete_feature", "suppress", "grade_field"];
 
 /// The function behind `size`, which a script calls without `part`.
@@ -49,7 +49,9 @@ pub fn all() -> &'static [PartFunction] {
     static ALL: LazyLock<Vec<PartFunction>> = LazyLock::new(|| {
         let mut all = script_functions();
         for command in commands::verbs().chain(COMMANDS.iter().filter_map(|id| commands::get(id))) {
-            all.push(of_command(command, Kind::Command, made()));
+            if all.iter().all(|f| f.name != command.id) {
+                all.push(of_command(command, Kind::Command, made()));
+            }
         }
         for (id, result) in reads() {
             all.extend(commands::get(id).map(|command| of_command(command, Kind::Read, result)));
@@ -165,17 +167,23 @@ fn point(what: &str) -> Value {
 
 /// The registry commands a script reads the part with, and what each returns.
 fn reads() -> Vec<(&'static str, Value)> {
+    // A lattice or gyroid shows one region in place of faces, and nothing of it is measured.
+    let or_none = |mut schema: Value| {
+        schema["type"] = json!([schema["type"], "null"]);
+        schema
+    };
+    let kinds = ["plane", "cylinder", "cone", "sphere", "torus", "spline", "other", "field display region"];
     let face = open_object(&[
         ("name", string("Its name, for a command that takes a face")),
-        ("surface", string("Its type, such as Plane or Cylinder")),
-        ("area_mm2", number("Its area")),
-        ("centroid", point("Its centre [x, y, z]")),
+        ("surface", one_of(&kinds, "Its type")),
+        ("area_mm2", or_none(number("Its area; null for a lattice or gyroid"))),
+        ("centroid", or_none(point("Its centre [x, y, z]; null for a lattice or gyroid"))),
     ]);
     let edge = open_object(&[
         ("name", string("Its name, for a command that takes an edge")),
         ("length_mm", number("Its length")),
         ("midpoint", point("Its middle [x, y, z]")),
-        ("faces", array(string("A face's name"), "The two faces it joins")),
+        ("faces", array(string("A face's name"), "The faces it joins")),
     ]);
     let feature = |more: &[(&str, Value)]| {
         let mut fields = vec![
@@ -321,14 +329,16 @@ fn script_functions() -> Vec<PartFunction> {
 /// The `run_script` tool's parameters.
 pub fn run_params() -> Vec<(&'static str, Value)> {
     vec![
-        ("script", string("The TypeScript program. It calls the functions of `part`")),
+        ("script", optional(string("The TypeScript program. It calls the functions of `part`"))),
         ("summary", optional(string("One line on what it does, for the undo step and the card's title"))),
+        (
+            "functions",
+            optional(array(
+                string("A function's name, such as extrude"),
+                "In place of a script: answers the TypeScript declarations of these functions, and runs nothing. An empty list names every function with one line each",
+            )),
+        ),
     ]
-}
-
-/// The `script_functions` tool's parameters.
-pub fn describe_params() -> Vec<(&'static str, Value)> {
-    vec![("names", array(string("A function's name, such as extrude"), "Which to declare; empty lists every function"))]
 }
 
 #[cfg(test)]
@@ -347,6 +357,12 @@ mod tests {
         for word in ["catallax", "kernel", "proposal", "unproved", "certif", "proof"] {
             let line = text.lines().find(|line| line.to_lowercase().contains(word));
             assert_eq!(line, None, "`{word}` is in the declarations");
+        }
+        for f in all() {
+            assert_eq!(text.matches(&format!("\n  {}(", f.name)).count(), usize::from(f.name != SIZE), "{}", f.name);
+        }
+        for expected in ["\"plane\" | \"cylinder\"", "area_mm2: number | null;", "centroid: number[] | null;"] {
+            assert!(text.contains(expected), "{expected}");
         }
         assert!(describe(&["part.hole", "edges"]).unwrap().contains("hole(input: {"));
         assert!(describe(&["weld"]).is_err());

@@ -1610,6 +1610,10 @@ impl Document {
                 self.release_rollback();
                 Ok(())
             }
+            "restart_bodies" => {
+                self.restart_bodies();
+                Ok(())
+            }
             "settings" => self.set_settings(serde_json::from_value(parse("settings")?).map_err(|e| e.to_string())?),
             "group_undo" => {
                 self.group_undo(

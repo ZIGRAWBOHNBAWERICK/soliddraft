@@ -72,7 +72,7 @@ struct Clock {
 }
 
 /// What a program that ran past its own time is told.
-pub(crate) fn overtime(limits: &Limits) -> String {
+pub fn overtime(limits: &Limits) -> String {
     format!(
         "The script was stopped because it ran for more than {} seconds. Check for a loop that never ends.",
         limits.time.as_secs()

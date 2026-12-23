@@ -1952,10 +1952,20 @@ fn split_name(name: &str) -> Option<(&str, &str)> {
     Some((f.trim(), l.trim()))
 }
 
+/// The faces that share a label, in the part's order. A cut across a face, or a line
+/// imprinted on it, leaves several pieces with one label.
+fn pieces<'d>(doc: &'d Document, feature: FeatureId, label: &'d str) -> impl Iterator<Item = FaceId> + 'd {
+    doc.faces.iter().filter(move |f| f.feature == feature && f.label.eq_ignore_ascii_case(label)).map(|f| f.id)
+}
+
+/// The face `name_of_face` gives that name. A label alone is its first piece.
 pub(crate) fn face_by_name(doc: &Document, name: &str) -> Option<FaceId> {
     let (feature, label) = split_name(name)?;
     let id = doc.features.iter().find(|f| f.name == feature)?.id;
-    doc.faces.iter().find(|f| f.feature == id && f.label.eq_ignore_ascii_case(label)).map(|f| f.id)
+    pieces(doc, id, label).next().or_else(|| {
+        let (label, number) = label.strip_suffix(')')?.rsplit_once(" (")?;
+        pieces(doc, id, label).nth(number.parse::<usize>().ok()?.checked_sub(1)?)
+    })
 }
 
 fn edge_by_name(doc: &Document, name: &str) -> Option<soliddraft_kernel_api::EdgeId> {
@@ -1966,7 +1976,12 @@ fn edge_by_name(doc: &Document, name: &str) -> Option<soliddraft_kernel_api::Edg
 
 pub(crate) fn name_of_face(doc: &Document, face: FaceId) -> Option<String> {
     let nf = doc.named_face(face)?;
-    Some(format!("{} · {}", doc.feature(nf.feature).map(|f| f.name.as_str()).unwrap_or("Body"), nf.label))
+    let feature = doc.feature(nf.feature).map(|f| f.name.as_str()).unwrap_or("Body");
+    // The second piece of a divided face is `End cap (2)`, so each piece has its own name.
+    Some(match pieces(doc, nf.feature, &nf.label).position(|id| id == face) {
+        Some(piece) if piece > 0 => format!("{feature} · {} ({})", nf.label, piece + 1),
+        _ => format!("{feature} · {}", nf.label),
+    })
 }
 
 pub(crate) fn name_of_edge(doc: &Document, edge: soliddraft_kernel_api::EdgeId) -> Option<String> {
@@ -2324,9 +2339,11 @@ fn body_by_name(doc: &Document, name: &str) -> Result<u32, String> {
     let bodies: Vec<(u32, String)> =
         doc.model().live_bodies().iter().map(|(key, _)| (*key, doc.body_name(*key))).collect();
     let names = || bodies.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ");
-    bodies
-        .iter()
-        .find(|(_, body)| body.eq_ignore_ascii_case(name.trim()))
+    let is = |body: &str| body.eq_ignore_ascii_case(name.trim());
+    // A body the user has renamed since still answers to the name a script knew it by.
+    let shown = bodies.iter().find(|(_, body)| is(body));
+    shown
+        .or_else(|| bodies.iter().find(|(key, _)| is(&doc.plain_body_name(*key))))
         .map(|(key, _)| *key)
         .ok_or_else(|| format!("no body named `{name}`; the part has {}", names()))
 }
@@ -3078,15 +3095,8 @@ impl Line {
                 let body = body.as_ref().map(|name| body_by_name(doc, name)).transpose()?;
                 doc.set_material_for(body, Some(material), default_appearance)?;
             }
-            // Last first, so nothing is left without what it is built on.
             Line::StartOver => {
-                while let Some(id) = doc.features.last().map(|f| f.id) {
-                    run.apply(doc, Command::DeleteFeature(id))?;
-                }
-                if doc.material_assignment().is_some() {
-                    doc.set_material_for(None, None, None)?;
-                }
-                doc.target_selection(None);
+                doc.start_over()?;
                 run.last_sketch = None;
             }
         }
@@ -3659,6 +3669,9 @@ pub struct Proposal {
     /// Where it stands.
     pub status: ProposalStatus,
     builds: Option<PreparedBuilds>,
+    /// The part as a script found it. The script's questions about the part are answered
+    /// already in its lines, so they fit that part and no other.
+    found: Option<crate::script::Found>,
     /// The open part it was made for, and that part's name then. It applies only there.
     part: soliddraft_document::DocumentId,
     part_name: String,
@@ -3765,6 +3778,7 @@ impl ProposalBook {
             preview: Preview::default(),
             status: ProposalStatus::Pending,
             builds: None,
+            found: None,
             part: doc.instance(),
             part_name: doc.name.clone(),
         });
@@ -3914,6 +3928,7 @@ impl ProposalBook {
             },
             status: ProposalStatus::Pending,
             builds: Some(PreparedBuilds(std::sync::Arc::new(scratch.into_model()))),
+            found: Some(crate::script::Found::of(doc)),
             part: doc.instance(),
             part_name: doc.name.clone(),
         });
@@ -3943,6 +3958,7 @@ impl ProposalBook {
             rows: run.rows,
             preview: run.preview,
             builds: Some(run.builds),
+            found: None,
             status: ProposalStatus::Pending,
             part: doc.instance(),
             part_name: doc.name.clone(),
@@ -3959,6 +3975,13 @@ impl ProposalBook {
             return self.apply_call(doc, id).map(|_| Vec::new());
         }
         let p = &self.proposals[i];
+        if p.found.as_ref().is_some_and(|found| *found != crate::script::Found::of(doc)) {
+            return Err(format!(
+                "{} is out of date: the part changed since the script ran, and it could now change other things than \
+                 the card shows. Discard it and ask again.",
+                p.id
+            ));
+        }
         if let Some(builds) = &p.builds {
             doc.reuse_builds_from(&builds.0);
         }
@@ -4177,7 +4200,15 @@ fn edge_json(
         "length_mm": round(ne.length),
         "midpoint": vec3(ne.midpoint),
     });
-    if let Some(info) = topology.and_then(|t| t.edges.iter().find(|e| e.id == edge)) {
+    // The edges listed are those of every body, and `topology` is only the active one's.
+    let found = topology.and_then(|t| t.edge(edge)).cloned().or_else(|| {
+        doc.model()
+            .live_bodies()
+            .into_iter()
+            .find_map(|(_, body)| doc.kernel().topology(body).ok()?.edge(edge).cloned())
+    });
+    v["faces"] = json!([]);
+    if let Some(info) = found {
         v["faces"] = info.faces.iter().filter_map(|f| name_of_face(doc, *f)).collect::<Vec<_>>().into();
         match info.faces[..] {
             // The seam of a cylinder or cone joins a face to itself.
@@ -4712,7 +4743,6 @@ impl ToolHost for CommandTools<'_> {
                 picture = png;
                 report
             }),
-            "script_functions" => crate::script::tools::describe(&input),
             "document_command" if mcp => input["command_json"]
                 .as_str()
                 .ok_or_else(|| "missing command_json".to_owned())

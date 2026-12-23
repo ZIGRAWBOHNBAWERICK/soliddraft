@@ -151,6 +151,7 @@ asm     `soliddraft asm --help` describes the assembly commands.
 ";
 
 fn main() -> ExitCode {
+    soliddraft_app::script::serve_when_asked();
     let args: Vec<String> = std::env::args().skip(1).collect();
     dispatch(&args)
 }

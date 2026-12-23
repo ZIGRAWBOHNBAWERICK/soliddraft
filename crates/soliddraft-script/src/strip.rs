@@ -193,7 +193,11 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
     if let Some(start) = loads {
         return Err(Failure::new(NO_LOADING, Some(line_at(source, start))));
     }
-    let semantic = SemanticBuilder::new().with_check_syntax_error(true).with_enum_eval(true).build(&program);
+    let semantic = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .with_check_syntax_error(true)
+        .with_enum_eval(true)
+        .build(&program);
     if let Some(first) = semantic.diagnostics.errors().next() {
         return Err(refuse(first));
     }

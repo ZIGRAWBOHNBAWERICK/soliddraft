@@ -24,6 +24,7 @@ struct Fault {
 pub(super) struct PartHost {
     doc: Document,
     run: Run,
+    called: Vec<Called>,
     lines: Vec<Line>,
     /// Features that did not build before the run began. The script is not to blame.
     before: Vec<FeatureId>,
@@ -32,9 +33,21 @@ pub(super) struct PartHost {
     sizes: Vec<Value>,
 }
 
+/// One command of a script as it was called: its name and its input as JSON text. The text
+/// makes the same [`Line`] wherever it is read, to the last digit.
+pub(super) type Called = (String, String);
+
+/// The recipe line a call stands for.
+pub(super) fn line_of((name, input): &Called) -> Result<Line, String> {
+    let mut input: Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    input["op"] = json!(name);
+    serde_json::from_value(input).map_err(|e| e.to_string())
+}
+
 /// What a script left: the part, the commands that got it there, and its sizes.
 pub(super) struct Left {
     pub doc: Document,
+    pub called: Vec<Called>,
     pub lines: Vec<Line>,
     pub sizes: Vec<Value>,
 }
@@ -58,9 +71,14 @@ pub(super) fn plainly(error: &str) -> String {
 impl PartHost {
     pub(super) fn new(doc: &Document, assistant: bool) -> Self {
         let mut doc = doc.scratch();
+        // An edit can still be building beside the window. The script reads the edited part.
+        if doc.model().is_dirty() {
+            let _ = doc.rebuild();
+        }
         doc.set_assistant_mark(assistant);
         let before = doc.features.iter().filter(|f| broken(f)).map(|f| f.id).collect();
-        Self { doc, run: Run::default(), lines: Vec::new(), before, faults: BTreeMap::new(), sizes: Vec::new() }
+        let (run, called, lines, sizes) = Default::default();
+        Self { doc, run, called, lines, before, faults: BTreeMap::new(), sizes }
     }
 
     /// What the script left, or the first feature it left broken.
@@ -69,7 +87,7 @@ impl PartHost {
         let left = self.doc.features.iter().filter(|f| broken(f)).find_map(|f| self.faults.remove(&f.id));
         match left {
             Some(fault) => Err(Failure { message: fault.message, line: fault.line }),
-            None => Ok(Left { doc: self.doc, lines: self.lines, sizes: self.sizes }),
+            None => Ok(Left { doc: self.doc, called: self.called, lines: self.lines, sizes: self.sizes }),
         }
     }
 
@@ -80,11 +98,10 @@ impl PartHost {
     /// Runs one command. A command that fails, or whose own feature does not build, leaves
     /// the copy as it was, so a script can catch the error and try something else. One that
     /// breaks another feature stands for now: a later command may repair it.
-    fn command(&mut self, name: &str, mut input: Value, line: Option<u32>) -> Result<Value, String> {
-        input["op"] = json!(name);
+    fn command(&mut self, called: Called, input: &Value, line: Option<u32>) -> Result<Value, String> {
         let edited = input["feature"].as_str().or(input["sketch"].as_str()).map(str::to_owned);
-        let command: Line = serde_json::from_value(input).map_err(|e| plainly(&e.to_string()))?;
-        let depth = self.doc.undo_depth();
+        let command = line_of(&called).map_err(|e| plainly(&e))?;
+        let (depth, active) = (self.doc.undo_depth(), self.doc.active_body);
         let saved = self.run.clone();
         let edited = edited.and_then(|name| feature_by_name(&self.doc, &name).ok());
         let ran = command.run(&mut self.doc, &mut self.run).map_err(|e| plainly(&e)).and_then(|()| {
@@ -97,6 +114,7 @@ impl PartHost {
         if let Err(error) = ran {
             self.run = saved;
             self.doc.abandon(depth)?;
+            self.doc.active_body = active;
             return Err(error);
         }
         let faults: Vec<(FeatureId, String)> = self
@@ -110,6 +128,7 @@ impl PartHost {
         let doc = &self.doc;
         self.faults.retain(|id, _| doc.feature(*id).is_some_and(broken));
         self.lines.push(command);
+        self.called.push(called);
         let name = |id: FeatureId| self.doc.feature(id).map(|f| f.name.clone());
         let made: Vec<String> = self.run.made[saved.made.len()..].iter().filter_map(|id| name(*id)).collect();
         Ok(json!({ "feature": made.last().cloned().or_else(|| edited.and_then(name)), "made": made }))
@@ -140,7 +159,8 @@ impl PartHost {
         let size = json!({
             "name": name, "value": input["value"], "min": input["min"], "max": input["max"], "label": input["label"], "line": line,
         });
-        self.command("set_value", json!({ "name": name, "expression": value.to_string() }), line)?;
+        let set = json!({ "name": name, "expression": value.to_string() });
+        self.command(("set_value".into(), set.to_string()), &set, line)?;
         self.sizes.push(size);
         Ok(json!(value))
     }
@@ -215,13 +235,14 @@ fn only(what: &str, mut names: Vec<String>) -> Result<Value, String> {
 }
 
 impl Host for PartHost {
-    fn call(&mut self, name: &str, input: Value, line: Option<u32>) -> Result<Value, String> {
+    fn call(&mut self, name: &str, text: &str, line: Option<u32>) -> Result<String, String> {
         let function = functions::all().iter().find(|f| f.name == name).ok_or("There is no such function.")?;
+        let input: Value = serde_json::from_str(text).map_err(|e| format!("The input can't be read: {e}."))?;
         soliddraft_assistant::tools::validate(&function.input, &input).map_err(|e| {
             format!("part.{name} was given the wrong input: {}.", e.replace("$.", "").replace("$: ", ""))
         })?;
-        match function.kind {
-            Kind::Command => self.command(name, input, line),
+        let answer = match function.kind {
+            Kind::Command => self.command((name.into(), text.into()), &input, line),
             Kind::Read => {
                 let mut book = ProposalBook::default();
                 let mut tools =
@@ -240,6 +261,7 @@ impl Host for PartHost {
                 "edge" => only("edge", self.edges(&input)?),
                 _ => Ok(super::report::measured(&self.doc)),
             },
-        }
+        };
+        answer.map(|answer| answer.to_string())
     }
 }

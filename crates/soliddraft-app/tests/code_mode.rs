@@ -13,6 +13,8 @@ const FLANGE: &str = include_str!("scripts/c1-flange.ts");
 const BLOCK: &str = include_str!("scripts/c2-block.ts");
 
 fn state() -> AppState {
+    // The app is its own script engine, and this process is the test runner.
+    script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
     AppState::new(Document::new("Part1", soliddraft_app::startup::kernel()))
 }
 

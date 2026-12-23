@@ -50,7 +50,13 @@ pub enum Job {
     },
     /// Estimate or run a whole-edge proof in a worker isolated from viewport jobs.
     PartProof { estimate: bool },
+    /// Run a script on a copy of the part and answer with the commands it ran. The page
+    /// times the program and replaces the worker when it is past its time.
+    Script { source: String, assistant: bool, active_body: u32 },
 }
+
+/// The slot of a script.
+const SCRIPT: &str = "script";
 
 impl Job {
     /// Jobs of one slot replace each other while they wait.
@@ -60,6 +66,7 @@ impl Job {
             Job::Build { .. } => "build",
             Job::Remesh { .. } => "remesh",
             Job::PartProof { .. } => "part_proof",
+            Job::Script { .. } => SCRIPT,
         }
     }
 }
@@ -176,6 +183,9 @@ impl Host {
                 }
                 Ok(serde_json::Value::Null)
             }
+            Job::Script { source, assistant, active_body } => {
+                Ok(crate::script::job::in_worker(doc, source, *assistant, *active_body))
+            }
             Job::PartProof { estimate: true } => {
                 let estimate = crate::measure::part_proof::estimate(doc)?;
                 serde_json::to_value(estimate).map_err(|error| error.to_string())
@@ -240,6 +250,8 @@ fn built(doc: &model::Document, feature: model::FeatureId) -> Result<(), String>
 }
 
 #[cfg(target_arch = "wasm32")]
+pub(crate) use browser::tell_script_clock;
+#[cfg(target_arch = "wasm32")]
 pub use browser::{ProofWorker, abandon_unwanted, submit, submit_with_early, trace, worker_hand_over, worker_run};
 
 #[cfg(target_arch = "wasm32")]
@@ -262,7 +274,14 @@ mod browser {
         /// from the start again, so the page's kernel keeps each worker's ids apart.
         static SESSIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
         static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
+        /// Looks at the script's clock, once a script has run.
+        static WATCH: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
     }
+
+    /// How often the page looks at a script's clock, and how far past its time a script
+    /// gets to be stopped by the engine, which knows the line it is on.
+    const WATCH_EVERY_MS: i32 = 200;
+    const WATCH_GRACE_MS: f64 = 500.0;
 
     /// Whether the page still wants a job's builds: a cancelled or replaced job's answer
     /// still arrives, and its builds must not reach the kernel a later job reads.
@@ -287,6 +306,9 @@ mod browser {
         waiting: HashMap<u64, Waiting>,
         /// What runs when a job hands its rebuilt part over before its answer.
         early: HashMap<u64, Box<dyn FnMut()>>,
+        /// The running script's own time so far in milliseconds, and since when it runs;
+        /// none while one of its commands does.
+        script: (f64, Option<f64>),
         /// The last panic the worker reported, the reason for the trap that follows it.
         panic: Option<String>,
         stopped: bool,
@@ -432,6 +454,13 @@ mod browser {
             shared.panic = Some(panic);
             return;
         }
+        if let Some(runs) = get(data, "script_runs").as_bool() {
+            let (spent, since) = &mut shared.script;
+            let now = js_sys::Date::now();
+            *spent += since.take().map_or(0.0, |since| (now - since).max(0.0));
+            *since = runs.then_some(now);
+            return;
+        }
         let Some(id) = get(data, "id").as_f64().map(|id| id as u64) else {
             if let Some(fatal) = get(data, "fatal").as_string() {
                 let reason = shared.panic.take().unwrap_or(fatal);
@@ -503,6 +532,10 @@ mod browser {
                 *client = Some(Client::start(true)?);
             }
             let client = client.as_ref().expect("the kernel worker started");
+            if job.slot() == super::SCRIPT {
+                client.shared.borrow_mut().script = (0.0, None);
+                watch_script();
+            }
             let id = NEXT.with(|next| next.replace(next.get() + 1));
             let header = serde_json::to_string(job).map_err(|error| error.to_string())?;
             let sent = Sent { slot: job.slot(), header, part };
@@ -549,40 +582,99 @@ mod browser {
                 shared.early.remove(id);
                 trace("page abandoned job", *id, String::new());
             }
-            let wanted: Vec<(u64, Waiting)> = shared.waiting.drain().collect();
-            let mut early = std::mem::take(&mut shared.early);
             drop(shared);
-            // Dropping the old client terminates its worker, and the job it was running.
-            *client = None;
-            let fresh = match Client::start(true) {
-                Ok(fresh) => fresh,
-                Err(error) => {
-                    for (_, (answered, ctx, _, _, _)) in wanted {
-                        answered(Err(error.clone()));
-                        ctx.request_repaint();
-                    }
-                    return true;
-                }
-            };
-            for (id, waiting) in wanted {
-                match post(&fresh.worker, id, &waiting.4) {
-                    Ok(()) => {
-                        let mut shared = fresh.shared.borrow_mut();
-                        shared.waiting.insert(id, waiting);
-                        if let Some(early) = early.remove(&id) {
-                            shared.early.insert(id, early);
-                        }
-                    }
-                    Err(error) => {
-                        let (answered, ctx, _, _, _) = waiting;
-                        answered(Err(error));
-                        ctx.request_repaint();
-                    }
-                }
-            }
-            *client = Some(fresh);
+            replace(client);
             true
         })
+    }
+
+    /// Ends the worker and the job it runs, and sends the jobs still waiting to a new one.
+    fn replace(client: &mut Option<Client>) {
+        // Dropping the old client terminates its worker.
+        let Some(old) = client.take() else { return };
+        let (wanted, mut early) = {
+            let mut shared = old.shared.borrow_mut();
+            let wanted: Vec<(u64, Waiting)> = shared.waiting.drain().collect();
+            (wanted, std::mem::take(&mut shared.early))
+        };
+        drop(old);
+        let fresh = match Client::start(true) {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                for (_, (answered, ctx, _, _, _)) in wanted {
+                    answered(Err(error.clone()));
+                    ctx.request_repaint();
+                }
+                return;
+            }
+        };
+        for (id, waiting) in wanted {
+            match post(&fresh.worker, id, &waiting.4) {
+                Ok(()) => {
+                    let mut shared = fresh.shared.borrow_mut();
+                    shared.waiting.insert(id, waiting);
+                    if let Some(early) = early.remove(&id) {
+                        shared.early.insert(id, early);
+                    }
+                }
+                Err(error) => {
+                    let (answered, ctx, _, _, _) = waiting;
+                    answered(Err(error));
+                    ctx.request_repaint();
+                }
+            }
+        }
+        *client = Some(fresh);
+    }
+
+    /// Looks at the script's clock on a timer of the page's own, which goes on while no
+    /// frame is drawn. The engine stops most programs itself. One inside a built-in
+    /// function that never ends is stopped here, with the worker it runs in.
+    fn watch_script() {
+        WATCH.with_borrow_mut(|watch| {
+            if watch.is_some() {
+                return;
+            }
+            let look = Closure::<dyn FnMut()>::new(stop_overlong_script);
+            let set = web_sys::window().map(|window| {
+                window.set_interval_with_callback_and_timeout_and_arguments_0(
+                    look.as_ref().unchecked_ref(),
+                    WATCH_EVERY_MS,
+                )
+            });
+            if matches!(set, Some(Ok(_))) {
+                *watch = Some(look);
+            }
+        });
+    }
+
+    fn stop_overlong_script() {
+        let limits = soliddraft_script::Limits::default();
+        CLIENT.with_borrow_mut(|client| {
+            let Some(old) = client.as_ref() else { return };
+            let mut shared = old.shared.borrow_mut();
+            let (spent, Some(since)) = shared.script else { return };
+            if spent + js_sys::Date::now() - since < limits.time.as_secs_f64() * 1e3 + WATCH_GRACE_MS {
+                return;
+            }
+            shared.script = (0.0, None);
+            let script = shared.waiting.iter().find(|(_, waiting)| waiting.4.slot == super::SCRIPT).map(|(id, _)| *id);
+            let Some((answered, ctx, _, _, _)) = script.and_then(|id| shared.waiting.remove(&id)) else { return };
+            drop(shared);
+            replace(client);
+            answered(Err(soliddraft_script::engine::overtime(&limits)));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Tells the page, from the worker, that the script's own program runs or that it waits
+    /// for a command or has ended.
+    pub(crate) fn tell_script_clock(runs: bool) {
+        let message = js_sys::Object::new();
+        set(&message, "script_runs", &runs.into());
+        if let Ok(scope) = js_sys::global().dyn_into::<web_sys::DedicatedWorkerGlobalScope>() {
+            let _ = scope.post_message(&message);
+        }
     }
 
     /// The array a browser check sets as `sdKernelTrace` to follow each job, if any.

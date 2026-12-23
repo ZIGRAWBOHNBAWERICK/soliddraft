@@ -1,0 +1,440 @@
+//! STEP assemblies: a file opened as an assembly of part and sub-assembly documents
+//! ([`StepImport`]), and an open assembly written back as one file ([`write_step`]).
+//!
+//! Each distinct part becomes one `.dwprt` that keeps its own single-part STEP file, as
+//! any imported part does; each sub-assembly one `.dwasm`; each occurrence a component
+//! with the instance's name and placement. Components get no mates: they stay where the
+//! file puts them.
+
+mod write;
+
+pub use write::{StepWritten, write_step};
+
+use soliddraft_kernel_api::KernelError;
+
+/// A kernel's refusal of a file: its own sentence, without the error's kind.
+fn said(error: KernelError) -> String {
+    match error {
+        KernelError::InvalidInput(message) => message,
+        other => other.to_string(),
+    }
+}
+
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::Arc;
+
+use glam::{DQuat, DVec3};
+use serde_json::json;
+use soliddraft_document::{ConfigScope, DocKind, DocRef, DocumentId};
+use soliddraft_kernel_api::{ImportFormat, Kernel, StepContent, StepDefinition, StepStructure};
+use soliddraft_materials::{Appearance, Srgb};
+use soliddraft_model::configs::{self, PART_NUMBER};
+use soliddraft_model::{
+    AppearanceTarget, Command, Document as PartDocument, FeatureKind, FeatureStatus, ImportStepFeature,
+};
+use soliddraft_tessellation::Level;
+
+use crate::file::{FileError, RefCopy};
+use crate::placement::Placement;
+use crate::schema::Assembly;
+
+/// The tag of the record an assembly from a STEP file keeps in `import.json`: what the
+/// file called it and its product id, which an assembly has no field for.
+const RECORD_FORMAT: &str = "soliddraft-step-assembly/1";
+
+/// A STEP assembly being opened: its structure is read, and its parts are built one at a
+/// time by [`StepImport::step`], so the caller can show progress and stop.
+pub struct StepImport {
+    kernel: Arc<dyn Kernel>,
+    structure: StepStructure,
+    queue: VecDeque<usize>,
+    parts: BTreeMap<usize, Part>,
+    total: usize,
+    problems: Vec<String>,
+}
+
+struct Part {
+    id: DocumentId,
+    bytes: Vec<u8>,
+    copy: RefCopy,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl StepImport {
+    /// Builds what is left and writes the assembly as `out`, its parts and
+    /// sub-assemblies in a new folder beside it named for it with `.parts`. No file
+    /// but `out` is replaced. Returns the assembly's path and what came in.
+    pub fn write(self, out: &std::path::Path) -> Result<(std::path::PathBuf, StepDocuments), String> {
+        let out = soliddraft_document::kind::saved_path(out, DocKind::Assembly);
+        let dir = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        let stem = out.file_stem().map_or_else(|| "Imported".into(), |s| s.to_string_lossy().into_owned());
+        let mut folder = format!("{stem}.parts");
+        let mut k = 1;
+        while dir.join(&folder).exists() {
+            k += 1;
+            folder = format!("{stem}.parts {k}");
+        }
+        let documents = self.finish(&folder)?;
+        let root = documents.root_bytes().map_err(|e| e.to_string())?;
+        let wrote = |path: &std::path::Path, bytes: &[u8]| {
+            soliddraft_document::save_atomic(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
+        };
+        std::fs::create_dir_all(dir.join(&folder)).map_err(|e| format!("cannot make {folder}: {e}"))?;
+        for (name, bytes) in &documents.files {
+            wrote(&dir.join(&folder).join(name), bytes)?;
+        }
+        wrote(&out, &root)?;
+        Ok((out, documents))
+    }
+}
+
+/// The documents a STEP assembly became, not yet written anywhere.
+pub struct StepDocuments {
+    /// The root assembly's name.
+    pub name: String,
+    /// The root assembly, its id and the display copies it keeps.
+    pub root: (DocumentId, Assembly, Vec<RefCopy>),
+    /// The part and sub-assembly files, by name, in the folder the root places them from.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// Distinct parts.
+    pub parts: usize,
+    /// Parts placed, counting every occurrence.
+    pub occurrences: usize,
+    /// What could not be read or was left out, in words.
+    pub problems: Vec<String>,
+}
+
+impl StepDocuments {
+    /// The root assembly's file.
+    pub fn root_bytes(&self) -> Result<Vec<u8>, FileError> {
+        let (id, assembly, copies) = &self.root;
+        assembly.to_bytes(*id, None, copies)
+    }
+
+    /// One line: what came in and what did not.
+    pub fn summary(&self) -> String {
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let mut line = format!("{}: {} part{}, {} placed", self.name, self.parts, plural(self.parts), self.occurrences);
+        if !self.problems.is_empty() {
+            line.push_str(&format!(" · {}", self.problems.join("; ")));
+        }
+        line
+    }
+}
+
+/// Whether the file holds an assembly. Several products side by side, with nothing that
+/// places them, are the bodies of one part, as CAD systems write a multi-body part.
+fn is_assembly(source: &[u8], structure: &StepStructure) -> bool {
+    let Some(StepContent::Assembly(components)) = structure.definitions.get(structure.root).map(|d| &d.content) else {
+        return false;
+    };
+    // Mapped items place parts without a usage record.
+    has_occurrences(source)
+        || components.iter().enumerate().any(|(i, c)| {
+            c.translation_mm != [0.0; 3]
+                || c.rotation != [0.0, 0.0, 0.0, 1.0]
+                || !matches!(structure.definitions[c.definition].content, StepContent::Part { .. })
+                || components[..i].iter().any(|other| other.definition == c.definition)
+        })
+}
+
+/// Whether the file places parts, so a failure to read its structure is the file's to
+/// report rather than a reason to read it as one part.
+fn has_occurrences(source: &[u8]) -> bool {
+    const USAGE: &[u8] = b"NEXT_ASSEMBLY_USAGE_OCCURRENCE";
+    source.windows(USAGE.len()).any(|w| w == USAGE)
+}
+
+impl StepImport {
+    /// Reads the structure of a STEP file. `None` for a file of one part, which opens as a
+    /// part.
+    pub fn read(kernel: Arc<dyn Kernel>, source: &[u8]) -> Result<Option<StepImport>, String> {
+        let structure = match kernel.read_step_structure(source) {
+            Ok(structure) => structure,
+            Err(e) if has_occurrences(source) => return Err(said(e)),
+            // The part import says what is wrong with a file that places nothing.
+            Err(_) => return Ok(None),
+        };
+        if !is_assembly(source, &structure) {
+            return Ok(None);
+        }
+        let queue: VecDeque<usize> = structure
+            .definitions
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| matches!(d.content, StepContent::Part { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        let problems = structure.problems.iter().map(|p| format!("{}: {}", p.name, p.reason)).collect();
+        Ok(Some(StepImport { kernel, total: queue.len(), queue, parts: BTreeMap::new(), problems, structure }))
+    }
+
+    /// Parts built so far and in all.
+    pub fn progress(&self) -> (usize, usize) {
+        (self.total - self.queue.len(), self.total)
+    }
+
+    /// The name of the part [`StepImport::step`] builds next.
+    pub fn next_part(&self) -> Option<&str> {
+        self.queue.front().map(|&i| self.structure.definitions[i].name.as_str())
+    }
+
+    /// The part to build next, for [`build_part`], on this thread or another.
+    pub fn next_definition(&self) -> Option<&StepDefinition> {
+        self.queue.front().map(|&i| &self.structure.definitions[i])
+    }
+
+    /// Builds the next part. False once there is none left.
+    pub fn step(&mut self) -> bool {
+        let Some(definition) = self.next_definition() else { return false };
+        let built = build_part(&self.kernel, definition);
+        self.accept(built)
+    }
+
+    /// Takes what [`build_part`] made of the next part. False once there is none left. A
+    /// part that cannot be read is named in the problems and left out.
+    pub fn accept(&mut self, built: Result<BuiltPart, String>) -> bool {
+        let Some(index) = self.queue.pop_front() else { return false };
+        let name = &self.structure.definitions[index].name;
+        match built.and_then(|b| Ok((placed(b.bytes)?, b.whole))) {
+            Ok((part, whole)) => {
+                if !whole {
+                    self.problems.push(format!("{name}: some of this part could not be read"));
+                }
+                self.parts.insert(index, part);
+            }
+            Err(_) => self.problems.push(format!("{name}: this part could not be read and was left out")),
+        }
+        !self.queue.is_empty()
+    }
+
+    /// The documents, once every part is built. `folder` is where the root places its
+    /// files from, relative to itself: empty when they lie beside it.
+    pub fn finish(mut self, folder: &str) -> Result<StepDocuments, String> {
+        while self.step() {}
+        // The structure names a part that did not open once; the build names it again.
+        let mut seen = HashSet::new();
+        self.problems.retain(|p| seen.insert(p.clone()));
+        let mut names = FileNames::default();
+        let mut made: BTreeMap<usize, Made> = BTreeMap::new();
+        let mut files = Vec::new();
+        let root = self.structure.root;
+        for index in order(&self.structure) {
+            let definition = &self.structure.definitions[index];
+            match &definition.content {
+                StepContent::Part { .. } => {
+                    let Some(part) = self.parts.remove(&index) else { continue };
+                    let file = names.take(&definition.name, soliddraft_model::file::EXTENSION);
+                    let revision = part.copy.revision.clone();
+                    files.push((file.clone(), part.bytes));
+                    let reference = DocRef::new(part.id, DocKind::Part, file, revision);
+                    made.insert(index, Made { reference, copies: vec![part.copy], occurrences: 1 });
+                }
+                StepContent::Assembly(components) => {
+                    let mut assembly = Assembly::new(definition.name.clone());
+                    let mut copies: Vec<RefCopy> = Vec::new();
+                    let mut occurrences = 0;
+                    for component in components {
+                        let Some(child) = made.get(&component.definition) else { continue };
+                        let mut reference = child.reference.clone();
+                        if index == root && !folder.is_empty() {
+                            reference.path = format!("{folder}/{}", reference.path);
+                        }
+                        let source = assembly.add_source(reference);
+                        let rotation = DQuat::from_array(component.rotation).normalize();
+                        let placement = Placement::new(rotation, DVec3::from_array(component.translation_mm));
+                        let id = assembly.add_component(source, placement);
+                        let placed = assembly.component_mut(id).expect("just added");
+                        placed.name = Some(component.name.clone()).filter(|n| !n.is_empty());
+                        occurrences += child.occurrences;
+                        for copy in &child.copies {
+                            if !copies.iter().any(|c| c.document == copy.document && c.revision == copy.revision) {
+                                copies.push(copy.clone());
+                            }
+                        }
+                    }
+                    if assembly.components.is_empty() {
+                        continue;
+                    }
+                    assembly.normalize();
+                    assembly.import = Some(record(definition));
+                    let id = DocumentId::new();
+                    if index == root {
+                        let parts = files.iter().filter(|(n, _)| is_part(n)).count();
+                        return Ok(StepDocuments {
+                            name: definition.name.clone(),
+                            root: (id, assembly, copies),
+                            files,
+                            parts,
+                            occurrences,
+                            problems: self.problems,
+                        });
+                    }
+                    let file = names.take(&definition.name, soliddraft_document::kind::ASSEMBLY_EXTENSION);
+                    let revision = assembly.semantic_hash();
+                    let bytes = assembly.to_bytes(id, None, &copies).map_err(|e| e.to_string())?;
+                    copies.push(RefCopy::assembly(id, revision.clone(), &assembly.truth_entries()));
+                    files.push((file.clone(), bytes));
+                    let reference = DocRef::new(id, DocKind::Assembly, file, revision);
+                    made.insert(index, Made { reference, copies, occurrences });
+                }
+            }
+        }
+        Err(format!("No part in this file could be read. {}", self.problems.join("; ")))
+    }
+}
+
+/// A definition as written: how a parent places it, what it must keep a copy of, and how
+/// many parts it places.
+struct Made {
+    reference: DocRef,
+    copies: Vec<RefCopy>,
+    occurrences: usize,
+}
+
+fn is_part(file: &str) -> bool {
+    DocKind::of_path(std::path::Path::new(file)) == Some(DocKind::Part)
+}
+
+/// Definitions under the root, each after everything it places.
+fn order(structure: &StepStructure) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut stack = vec![(structure.root, false)];
+    while let Some((index, placed)) = stack.pop() {
+        if placed {
+            out.push(index);
+        } else if seen.insert(index) {
+            stack.push((index, true));
+            if let Some(StepContent::Assembly(components)) = structure.definitions.get(index).map(|d| &d.content) {
+                stack.extend(components.iter().rev().map(|c| (c.definition, false)));
+            }
+        }
+    }
+    out
+}
+
+/// A part file built from its own STEP file, and whether all of it came in.
+pub struct BuiltPart {
+    /// The `.dwprt` file.
+    pub bytes: Vec<u8>,
+    /// False when some of the part's bodies could not be built.
+    pub whole: bool,
+}
+
+/// A part file as the assembly places it: its id, revision and display copy, read from
+/// the file without a kernel.
+fn placed(bytes: Vec<u8>) -> Result<Part, String> {
+    let identity = soliddraft_document::identify(std::io::Cursor::new(&bytes)).map_err(|e| e.to_string())?;
+    let (mesh, made_by) = soliddraft_model::display::read_for_styling(&bytes, Level::Standard)
+        .map_err(|e| e.to_string())?
+        .ok_or("the part has no display data")?;
+    let copy = RefCopy::part(identity.id, identity.revision, &mesh, &made_by);
+    Ok(Part { id: identity.id, bytes, copy })
+}
+
+/// One part's document, imported from its own STEP file as any part is.
+pub fn build_part(kernel: &Arc<dyn Kernel>, definition: &StepDefinition) -> Result<BuiltPart, String> {
+    const UNREAD: &str = "the part could not be read";
+    let StepContent::Part { step, colour } = &definition.content else { return Err(UNREAD.into()) };
+    let file = ImportStepFeature::new(format!("{}.step", definition.name), step.clone());
+    let solids = kernel.source_solids(ImportFormat::Step, step).map_err(|e| e.to_string())?;
+    let selected: Vec<ImportStepFeature> = if solids.len() > 1 {
+        solids
+            .into_iter()
+            .map(|entity| {
+                let mut one = file.clone();
+                one.source_solid = Some(entity);
+                one
+            })
+            .collect()
+    } else {
+        vec![file]
+    };
+    let import = |imports: &[ImportStepFeature]| -> Result<PartDocument, String> {
+        let mut doc = PartDocument::new(definition.name.clone(), kernel.clone());
+        // Several solids are a body each, numbered from the part's first.
+        for (body, one) in (0u32..).zip(imports) {
+            let kind = FeatureKind::ImportStep(one.clone());
+            let command = if imports.len() == 1 {
+                Command::AddFeature { kind, name: None, position: None, via_assistant: false }
+            } else {
+                Command::AddFeatureInBody { body, kind, position: None, via_assistant: false }
+            };
+            doc.execute(command).map_err(|e| e.to_string())?;
+        }
+        Ok(doc)
+    };
+    let mut doc = import(&selected)?;
+    // A body that does not build leaves the others, as File > Import STEP does.
+    let built: Vec<bool> = doc.features().iter().map(|f| matches!(doc.status(f.id), Some(FeatureStatus::Ok))).collect();
+    let whole = built.iter().all(|ok| *ok);
+    if !whole {
+        let admitted: Vec<ImportStepFeature> =
+            selected.iter().zip(&built).filter(|(_, ok)| **ok).map(|(f, _)| f.clone()).collect();
+        if admitted.is_empty() {
+            return Err(UNREAD.into());
+        }
+        doc = import(&admitted)?;
+    }
+    let added: Vec<_> = doc.features().iter().map(|f| f.id).collect();
+    doc.adopt_step_pmi(&added);
+    if let Some(rgb) = colour {
+        let [r, g, b] = rgb.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let name = format!("#{r:02x}{g:02x}{b:02x}");
+        let appearance = Appearance::new(format!("step-{}", &name[1..]), name, Srgb::new(r, g, b));
+        let paint = Command::SetAppearance {
+            target: AppearanceTarget::Part,
+            appearance: Some(appearance),
+            scope: ConfigScope::All,
+        };
+        doc.execute(paint).map_err(|e| e.to_string())?;
+    }
+    let number = configs::Edit::Property {
+        configuration: "Default".into(),
+        name: PART_NUMBER.into(),
+        text: definition.part_number.clone(),
+    };
+    // A product id the property cannot hold is left off; the part still opens.
+    let _ = doc.execute(Command::EditParameters { edit: number });
+    let bytes = doc.to_bytes().map_err(|e| e.to_string())?;
+    Ok(BuiltPart { bytes, whole })
+}
+
+fn record(definition: &StepDefinition) -> String {
+    let record = json!({
+        "format": RECORD_FORMAT,
+        "name": definition.name,
+        "part_number": definition.part_number,
+    });
+    format!("{record:#}\n")
+}
+
+/// File names unique without regard to case.
+#[derive(Default)]
+struct FileNames(HashSet<String>);
+
+impl FileNames {
+    fn take(&mut self, name: &str, extension: &str) -> String {
+        let base = file_stem(name);
+        let mut k = 1;
+        loop {
+            let candidate = if k == 1 { format!("{base}.{extension}") } else { format!("{base} {k}.{extension}") };
+            if self.0.insert(candidate.to_lowercase()) {
+                return candidate;
+            }
+            k += 1;
+        }
+    }
+}
+
+/// A product name as a file name's stem.
+pub fn file_stem(name: &str) -> String {
+    let kept: String = name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ' | '(' | ')') { c } else { '_' })
+        .take(120)
+        .collect();
+    let trimmed = kept.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if trimmed.is_empty() { "Part".to_owned() } else { trimmed.to_owned() }
+}

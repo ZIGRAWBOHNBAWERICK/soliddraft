@@ -1451,6 +1451,9 @@ pub struct AppState {
     /// Import STEP asked the browser for a file: the next uploaded STEP file is reviewed
     /// for import, not opened as a document.
     pub step_upload: bool,
+    /// A STEP assembly the browser is building.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) step_building: Option<crate::step_assembly::Building>,
     /// The Import report window is open.
     pub import_report: bool,
     /// Files the importer refused this session, for the import report.
@@ -1707,6 +1710,8 @@ impl AppState {
             #[cfg(not(target_arch = "wasm32"))]
             step_open: None,
             step_upload: false,
+            #[cfg(target_arch = "wasm32")]
+            step_building: None,
             import_report: false,
             import_refusals: Vec::new(),
             cancelling: false,

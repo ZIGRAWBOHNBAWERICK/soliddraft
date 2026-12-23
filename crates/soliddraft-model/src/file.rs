@@ -53,18 +53,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use soliddraft_document::manifest::{self, Entry, LEGACY_PART_TRUTH, Manifest, Package, Section};
 use soliddraft_document::{
-    ContentHash, DocKind, DocumentId, EnvelopeError,
+    ConfigurationId, ContentHash, DocKind, DocumentId, EnvelopeError,
     kind::{format_major, found_tag},
 };
-use soliddraft_kernel_api::{BackendInfo, Kernel};
+use soliddraft_kernel_api::{BackendInfo, ImportFormat, Kernel};
 
 use soliddraft_materials::Snapshots;
 use soliddraft_tessellation::{Settings, settings};
 
+use crate::configs::PART_NUMBER;
 use crate::display;
 use crate::document::{Document, PartView};
 use crate::feature::{DatumPlane, Feature, FeatureId};
-use crate::materials::{AppearanceAssignment, MaterialAssignment, PartMaterials};
+use crate::materials::{AppearanceAssignment, AppearanceTarget, MaterialAssignment, PartMaterials};
 use crate::view::{self, Visibility};
 
 pub mod saved_view;
@@ -379,6 +380,45 @@ impl Document {
         Self::from_bytes_with_input(bytes, kernel, None, |_| {})
     }
 
+    /// What a STEP assembly writes about a part, read without building it.
+    pub fn read_step_head(
+        bytes: &[u8],
+        configuration: Option<&ConfigurationId>,
+        kernel: Arc<dyn Kernel>,
+    ) -> Result<StepHead, FileError> {
+        let doc = Self::from_bytes_unbuilt(bytes, kernel)?;
+        let own = doc.configurations.is_empty() && doc.rollback.is_none();
+        let imports: Vec<_> = doc
+            .features
+            .iter()
+            .map(|f| match &f.kind {
+                crate::FeatureKind::ImportStep(i)
+                    if !f.suppressed && i.format == ImportFormat::Step && i.decisions.is_empty() =>
+                {
+                    Some(i)
+                }
+                _ => None,
+            })
+            .collect();
+        let step_file = match imports.first() {
+            Some(Some(first)) if own && imports.iter().all(|i| i.is_some_and(|i| i.sha256 == first.sha256)) => {
+                Some(first.source.clone())
+            }
+            _ => None,
+        };
+        let painted = doc.materials.appearances.iter().any(|a| a.target == AppearanceTarget::Part);
+        Ok(StepHead {
+            name: doc.name.clone(),
+            part_number: doc.resolved_properties().get(PART_NUMBER).cloned(),
+            colour: painted.then(|| {
+                let c = doc.part_appearance(configuration).base_color;
+                [c.r, c.g, c.b]
+            }),
+            step_file,
+            has_pmi: !doc.pmi.items.is_empty(),
+        })
+    }
+
     /// Loads through the ordinary parser and rebuild loop, exposing authored input
     /// once before kernel work so a crash journal does not need the source file.
     /// A matching document on the same kernel may supply retained builds. Its cache
@@ -570,6 +610,21 @@ impl Document {
     pub fn open(path: impl AsRef<Path>, kernel: Arc<dyn Kernel>) -> Result<Document, FileError> {
         Self::from_bytes(&std::fs::read(path)?, kernel)
     }
+}
+
+/// What a STEP assembly writes about a part ([`Document::read_step_head`]).
+#[derive(Clone, Debug)]
+pub struct StepHead {
+    /// The part's name.
+    pub name: String,
+    /// The "Part number" property, when it has one.
+    pub part_number: Option<String>,
+    /// The colour given to the whole part, when one was.
+    pub colour: Option<[u8; 3]>,
+    /// The STEP file the part is an unchanged import of, when its features are only that.
+    pub step_file: Option<Vec<u8>>,
+    /// Whether the part holds manufacturing information.
+    pub has_pmi: bool,
 }
 
 /// Whether any saved path is offset.

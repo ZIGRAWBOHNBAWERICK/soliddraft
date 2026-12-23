@@ -94,6 +94,9 @@ pub enum Edit {
     Degrees(bool),
 }
 
+/// The text property a bill of materials reads as a part's number.
+pub const PART_NUMBER: &str = "Part number";
+
 impl Configurations {
     /// Whether the document has only its implicit Default row.
     pub fn is_empty(&self) -> bool {

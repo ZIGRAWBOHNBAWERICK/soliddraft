@@ -1,10 +1,12 @@
 //! `soliddraft asm pack`, `asm export` and `asm drawing`: the files an assembly writes.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::json;
-use soliddraft_assembly::{PackRequest, pack_and_go, pack_zip};
+use soliddraft_assembly::{KernelSource, PackRequest, StepImport, pack_and_go, pack_zip};
 use soliddraft_document::DocRef;
+use soliddraft_kernel_catallax::CatallaxKernel;
 
 use super::asm::Args;
 
@@ -41,13 +43,60 @@ pub(crate) fn pack(file: &Path, rest: &[String], a: &Args, search: Vec<PathBuf>)
     Ok(true)
 }
 
-/// `asm export <file.dwasm> <out.urdf | out.usda>`: links and joints for robotics tools.
+/// `asm import <file.dwasm> <file.step>`: a STEP assembly as an assembly and its parts.
+pub(crate) fn import(file: &Path, rest: &[String], a: &Args) -> Result<bool, String> {
+    let [source] = rest else { return Err("import takes the assembly to write and a STEP file".into()) };
+    let bytes = std::fs::read(source).map_err(|e| format!("{source}: {e}"))?;
+    let kernel = Arc::new(CatallaxKernel::new());
+    let import =
+        StepImport::read(kernel, &bytes)?.ok_or_else(|| format!("{source} holds one part, not an assembly"))?;
+    let (out, documents) = import.write(file)?;
+    if a.json {
+        println!(
+            "{}",
+            json!({ "assembly": out, "parts": documents.parts, "occurrences": documents.occurrences,
+                "problems": documents.problems })
+        );
+    } else {
+        println!("{}", documents.summary());
+        println!("wrote {}", out.display());
+    }
+    Ok(true)
+}
+
+/// `asm export` to STEP: each distinct part once, each occurrence placed.
+fn export_step(doc: &mut soliddraft_assembly::AssemblyDocument, out: &str, a: &Args) -> Result<bool, String> {
+    let source = KernelSource::new(Arc::new(CatallaxKernel::new()));
+    let written = soliddraft_assembly::write_step(doc, &source)?;
+    soliddraft_document::save_atomic(Path::new(out), &written.bytes).map_err(|e| format!("cannot write {out}: {e}"))?;
+    let notes: Vec<String> = written
+        .notes
+        .iter()
+        .map(|(name, why)| format!("{name}: {}", soliddraft_app::geometry_message::for_user(why)))
+        .collect();
+    if a.json {
+        println!("{}", json!({ "parts": written.parts, "occurrences": written.occurrences, "problems": notes }));
+    } else {
+        for note in &notes {
+            println!("note: {note}");
+        }
+        println!("wrote {} parts, {} placed; {out}", written.parts, written.occurrences);
+    }
+    Ok(false)
+}
+
+/// `asm export <file.dwasm> <out.step | out.urdf | out.usda>`: the assembly as STEP, or
+/// links and joints for robotics tools.
 pub(crate) fn export(
     doc: &mut soliddraft_assembly::AssemblyDocument,
     rest: &[String],
     a: &Args,
 ) -> Result<bool, String> {
-    let [out] = rest else { return Err("export takes the assembly and a .urdf or .usda file".into()) };
+    let [out] = rest else { return Err("export takes the assembly and a .step, .urdf or .usda file".into()) };
+    let extension = Path::new(out).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    if matches!(extension.as_deref(), Some("step" | "stp")) {
+        return export_step(doc, out, a);
+    }
     let (articulation, files) = soliddraft_scene::export::export(doc, Path::new(out))?;
     if a.json {
         println!("{}", json!({ "articulation": articulation, "files": files }));

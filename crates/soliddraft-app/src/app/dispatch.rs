@@ -1144,6 +1144,15 @@ impl SolidDraftApp {
                         self.state.open_in_new_tab = false;
                         self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::Open(path)));
                     }
+                    // A STEP file of one part is reviewed for import; an assembly opens
+                    // as one.
+                    None if crate::step_assembly::is_step(&path) => {
+                        self.state.open_in_new_tab = false;
+                        crate::drawing::show_part_tab(&mut self.dock);
+                        self.state.drawing.active = false;
+                        self.state.assembly.active = false;
+                        self.apply(ctx, AppAction::ImportStep(Some(path)));
+                    }
                     _ => {
                         let opened = file::open(&path, self.state.doc.kernel().clone(), Some(self.state.doc.model()));
                         if opened.is_ok() {

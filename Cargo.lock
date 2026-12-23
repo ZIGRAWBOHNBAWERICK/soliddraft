@@ -5454,6 +5454,7 @@ dependencies = [
  "serde",
  "serde_json",
  "soliddraft-document",
+ "soliddraft-exchange",
  "soliddraft-kernel-api",
  "soliddraft-kernel-catallax",
  "soliddraft-materials",

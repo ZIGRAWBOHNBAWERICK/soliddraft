@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
+use soliddraft_assembly::StepImport;
 use soliddraft_document::DocumentId;
 use soliddraft_kernel_api::Interrupt;
 
@@ -16,6 +17,9 @@ pub(crate) struct Opening {
     origin: (DocumentId, u64),
     name: String,
     answer: Receiver<Finished>,
+    /// What an assembly is building, once the file turned out to hold one.
+    progress: Receiver<String>,
+    building: Option<String>,
     #[cfg(test)]
     worker: Option<std::thread::JoinHandle<()>>,
 }
@@ -28,6 +32,7 @@ impl Drop for Opening {
 
 enum Finished {
     Review { path: PathBuf, preview: Result<Preview, String> },
+    Assembly { path: PathBuf, import: Box<StepImport> },
     Admission { preview: Preview, prepared: Result<Box<Prepared>, String>, decline: bool },
 }
 
@@ -35,14 +40,28 @@ fn origin(doc: &Document) -> (DocumentId, u64) {
     (doc.instance(), doc.revision())
 }
 
-fn start(ctx: &egui::Context, state: &mut AppState, name: String, work: impl FnOnce() -> Finished + Send + 'static) {
+fn start(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    name: String,
+    work: impl FnOnce(&dyn Fn(String) -> bool) -> Finished + Send + 'static,
+) {
     state.step_open = None;
     let interrupt = Interrupt::new();
     let stop = interrupt.clone();
     let (sender, answer) = mpsc::channel();
+    let (says, progress) = mpsc::channel();
     let repaint = ctx.clone();
     let spawned = std::thread::Builder::new().name("step-open".into()).spawn(move || {
-        let result = stop.run(work);
+        // False once nobody waits for the answer, so a long build stops between parts.
+        let report = {
+            let repaint = repaint.clone();
+            move |said| {
+                repaint.request_repaint();
+                says.send(said).is_ok()
+            }
+        };
+        let result = stop.run(|| work(&report));
         let _ = sender.send(result);
         repaint.request_repaint();
     });
@@ -53,6 +72,8 @@ fn start(ctx: &egui::Context, state: &mut AppState, name: String, work: impl FnO
                 origin: origin(&state.doc),
                 name,
                 answer,
+                progress,
+                building: None,
                 #[cfg(test)]
                 worker: Some(_worker),
             });
@@ -62,17 +83,41 @@ fn start(ctx: &egui::Context, state: &mut AppState, name: String, work: impl FnO
     }
 }
 
+enum Opened {
+    Part(Box<Preview>),
+    Assembly(Box<StepImport>),
+}
+
 pub(crate) fn start_step_open(ctx: &egui::Context, state: &mut AppState, path: PathBuf) {
     state.import_dialog = None;
     let kernel = state.doc.kernel().clone();
     let document = state.doc.model().id();
     let revision = state.doc.revision();
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    start(ctx, state, name, move || {
+    start(ctx, state, name, move |report| {
         let preview = read_file(&path).and_then(|(name, source)| {
-            Preview::propose(kernel.as_ref(), document, revision, &name, source, ImportFormat::Step)
+            match StepImport::read(kernel.clone(), &source)? {
+                // A file of one part is reviewed for import into the part.
+                None => Preview::propose(kernel.as_ref(), document, revision, &name, source, ImportFormat::Step)
+                    .map(|preview| Opened::Part(Box::new(preview))),
+                Some(mut import) => {
+                    loop {
+                        let (done, total) = import.progress();
+                        let Some(next) = import.next_part() else { break };
+                        if !report(crate::step_assembly::progress(done, total, next)) {
+                            break;
+                        }
+                        import.step();
+                    }
+                    Ok(Opened::Assembly(Box::new(import)))
+                }
+            }
         });
-        Finished::Review { path, preview }
+        match preview {
+            Ok(Opened::Assembly(import)) => Finished::Assembly { path, import },
+            Ok(Opened::Part(preview)) => Finished::Review { path, preview: Ok(*preview) },
+            Err(reason) => Finished::Review { path, preview: Err(reason) },
+        }
     });
 }
 
@@ -84,7 +129,7 @@ pub(super) fn start_admission(
     decline: bool,
 ) {
     let doc = state.doc.scratch();
-    start(ctx, state, preview.feature.source_name.clone(), move || {
+    start(ctx, state, preview.feature.source_name.clone(), move |_| {
         let prepared = prepare(&doc, &preview, feature).map(Box::new);
         Finished::Admission { preview, prepared, decline }
     });
@@ -92,15 +137,19 @@ pub(super) fn start_admission(
 
 /// Paint Cancel before taking the answer: a click wins even if the worker just finished.
 pub(super) fn window(ctx: &egui::Context, state: &mut AppState) -> bool {
-    let Some(pending) = state.step_open.take() else { return false };
-    if pending.origin != origin(&state.doc) || state.import_dialog.is_some() {
+    let Some(mut pending) = state.step_open.take() else { return false };
+    while let Ok(said) = pending.progress.try_recv() {
+        pending.building = Some(said);
+    }
+    // An assembly opens beside the part, so a change to the part does not end it.
+    if pending.building.is_none() && (pending.origin != origin(&state.doc) || state.import_dialog.is_some()) {
         return false;
     }
     let mut open = true;
     let mut cancel = false;
     egui::Window::new("Opening STEP").collapsible(false).open(&mut open).show(ctx, |ui| {
         ui.label(&pending.name);
-        ui.label("Checking STEP file…");
+        ui.label(pending.building.as_deref().unwrap_or("Checking STEP file…"));
         cancel = ui.button("Cancel").clicked();
     });
     if cancel || !open {
@@ -117,6 +166,7 @@ pub(super) fn window(ctx: &egui::Context, state: &mut AppState) -> bool {
             Ok(preview) => state.import_dialog = Some(preview),
             Err(reason) => report::refused(state, &path, ImportFormat::Step, reason),
         },
+        Ok(Finished::Assembly { path, import }) => crate::step_assembly::save_and_open(state, *import, &path),
         Ok(Finished::Admission { preview, prepared, decline }) => {
             if state.doc.proof_pending() {
                 return true;

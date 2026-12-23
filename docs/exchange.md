@@ -119,6 +119,22 @@ MCP clients use `preview_import {"path":"source.step"}` to read the preview, the
 
 The focused rollout check is `CARGO_BUILD_JOBS=3 cargo test -p soliddraft-app --test step_import_rollout -- --test-threads=1`. Set `SOLIDDRAFT_STEP_IMPORT_PROOF_DIR` to keep its source files, saved parts, display screenshots, measured f32 mesh bounds and checked export reports outside the checkout. The test uses the real import dialog and renderer. It also takes an approved seam through the dialog, renderer, save, reopen and export. It does not independently validate the export in another CAD application; the `import-repair` scenario does.
 
+## STEP assemblies
+
+Opening a STEP file that holds an assembly makes a SolidDraft assembly. The code is `soliddraft_assembly::step`; Catallax splits the file into one single-part STEP file for each distinct part and places them, and writes the same structure back.
+
+**Opening.** File > Open, File > Import STEP, dropping the file on the window, `soliddraft asm import <file.dwasm> <file.step>` and the MCP tool `import_step_assembly {path, out}` all make the assembly. A file of one part opens as before, into the review for [STEP import](#step-import), and so does a file of several products with nothing that places them.
+
+- Each distinct part becomes one `.dwprt` holding its own STEP file, imported as any part is, with automatic repairs only. Each sub-assembly becomes a `.dwasm`, and each occurrence a component with the instance's name and placement. Components get no mates: they stay where the file puts them until you move or mate them.
+- The product name names the file, the product id is the part's "Part number" property, and the part's colour is its appearance. A sub-assembly's product id is kept in its `import.json`.
+- A part that cannot be read, a repair that would need approval, and a mirrored or scaled copy are left out and named in the status line and the Import report. The rest opens.
+- The desktop asks where to save the assembly and writes its files in a new `<name>.parts` folder beside it, replacing nothing else. It reads the file and builds the parts off the interface thread, with progress and Cancel.
+- The browser holds the documents as files handed to the page and builds each part on the kernel worker, with progress and Cancel. The downloaded assembly keeps display copies only; use Pack and Go to zip to keep the part files.
+
+**Saving as STEP.** File > Export > Export STEP AP242 on an assembly, `soliddraft asm export <file.dwasm> out.step` and `assembly_export_step {path}` write one AP242 file with one copy of each part and of each distinct sub-assembly arrangement. A part that is still exactly its import, in its file's colour, is written from the part's own STEP file; any other part is exported as a part is, so a part with several bodies that was edited is named and left out. Suppressed occurrences are left out, hidden ones are written and pattern members are written as occurrences. Copies of one part in different colours are written in the part's own colour. The file has no [precision report](#step-precision-reports).
+
+PMI that belongs to an assembly, configurations, tessellated STEP and assemblies whose parts are in other files are not read.
+
 ## Import report
 
 File > Import report lists every STEP, IGES and mesh file imported into the part: what each opened as and why. Solid and Solid, repaired identify exact results; Tolerant identifies local fits within local tolerances. A surface body holds open faces with no volume or mass. A refusal is listed with its plain-words reason and no tree row. An unanswered review is not a refusal. Suppressed or rolled-back imports are not evaluated. Bodies from one file retain its repair evidence. A certified repaired face names its solid, so it counts for that body only; gap repairs belong to the file. Show in tree selects an import, and Replace file reviews a new source for it.

@@ -33,6 +33,10 @@ fn drawing_params() -> Vec<(&'static str, Value)> {
     ]
 }
 
+fn step_params() -> Vec<(&'static str, Value)> {
+    vec![("path", string("The file to write, ending in .step or .stp"))]
+}
+
 fn urdf_params() -> Vec<(&'static str, Value)> {
     vec![("path", string("The file to write, ending in .urdf; its meshes go in a folder beside it"))]
 }
@@ -87,6 +91,21 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         )
         .run(|_| AppAction::Assembly(AssemblyAction::Files(FilesAction::PackAndGoZip)))
         .app_only("It asks where to save the zip; assembly_pack_and_go with zip does the same for agents"),
+        row(
+            "assembly_export_step",
+            "Export STEP",
+            Icon::Import,
+            "Write the assembly as STEP AP242, each part once and each occurrence placed",
+        )
+        .on(Tab::Assembly, "File", Size::Small)
+        .run(|_| AppAction::Assembly(AssemblyAction::Files(FilesAction::Export("step"))))
+        .when(|s| s.assembly.is_active())
+        .agents(
+            Agents::Mcp,
+            "Keeps names, part numbers, colours, placements and subassemblies. Suppressed occurrences are left \
+             out; the reply names anything that could not be written. The assembly does not change.",
+            step_params,
+        ),
         row(
             "assembly_export_urdf",
             "Export URDF",

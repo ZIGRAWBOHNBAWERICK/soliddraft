@@ -110,7 +110,8 @@ const ITS_BODY: Group = group(
 const DELETE_FEATURE: Group = group(Target::Feature, &[C("delete_feature")]);
 const SCENES: Entry = More("Scene", &[&["scene_white", "scene_studio", "scene_faded", "scene_spot", "scene_graphite"]]);
 /// The sketch itself, below what a right-click on its geometry offers.
-const ITS_SKETCH: Group = group(Target::EmptySketch, &[C("normal_to"), C("zoom_fit"), C("exit_sketch")]);
+const ITS_SKETCH: Group =
+    group(Target::EmptySketch, &[C("normal_to"), C("zoom_fit"), C("sketch_dimensions"), C("exit_sketch")]);
 
 /// One command model for every click target, shared by the menu and the ring.
 pub static MENUS: [(Target, MenuSpec); 9] = [
@@ -478,18 +479,21 @@ fn applies(state: &AppState, id: &str) -> bool {
     let is = |test: fn(&FeatureKind) -> bool| feature.and_then(|id| doc.feature(id)).is_some_and(|f| test(&f.kind));
     let sketch = || is(|kind| matches!(kind, FeatureKind::Sketch(_)));
     let plane = doc.selection.is_some_and(|selection| doc.plane_item(selection).is_some());
+    // A suppressed, rolled-back or broken plane or sketch has no geometry.
+    let built = || feature.and_then(|id| doc.feature(id)).is_none_or(|f| f.plane.is_some());
     match id {
         // Only a flat face has a plane.
         "sketch" | "reference_plane" | "normal_to" => match doc.selection {
             Some(Selection::Face(face)) => {
                 doc.named_face(face).is_none_or(|f| f.surface == soliddraft_kernel_api::SurfaceKind::Plane)
             }
-            Some(Selection::Feature(_)) if id == "normal_to" => plane || sketch(),
+            Some(Selection::Feature(_)) if plane => built(),
+            Some(Selection::Feature(_)) if id == "normal_to" => sketch() && built(),
             _ => true,
         },
         // A sketch's own row edits it already.
         "edit_sketch" => state.selected_sketch().is_some() && !sketch(),
-        "show_or_hide" => plane || sketch(),
+        "show_or_hide" => (plane || sketch()) && built(),
         "edit_feature" | "rename" | "suppress" | "rollback_here" | "delete_feature" => feature.is_some(),
         "show_all_bodies" => crate::tree_visibility::any_body_hidden(doc),
         "sketch_horizontal" | "sketch_vertical" | "sketch_fix" => {

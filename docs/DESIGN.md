@@ -237,8 +237,10 @@ light or dark, with these parts from top to bottom:
 Icons, names and shortcuts each keep their own column. Longer lists, such as View,
 Scene and More body actions, open beside their row. A switch that is on carries a check.
 A command that means nothing for the thing clicked is left out; one that cannot run just
-now is greyed and says why. Sizes are the `MENU_` constants in `theme::edit_suite`. Do
-not add a menu with its own colours, a header bar or columns of commands.
+now is greyed and says why. Up and down arrows go round the rows, right or Enter goes
+into a list beside a row and left comes back. Sizes are the `MENU_` constants in
+`theme::edit_suite`. Do not add a menu with its own colours, a header bar or columns of
+commands.
 
 | Right-click on | First row |
 |---|---|
@@ -252,9 +254,10 @@ not add a menu with its own colours, a header bar or columns of commands.
 
 A plane has the same menu in the viewport and in the tree: Start sketch, Normal to,
 Offset plane and Show or Hide, and for a plane feature also its edit, rename, suppress,
-roll back and delete. In the viewport the model under the pointer comes first. An origin
-plane takes the click anywhere on it, and a plane feature on its outline, or anywhere on
-it once selected.
+roll back and delete. A suppressed or rolled-back plane keeps only the second list. In the
+viewport the model under the pointer comes first. An origin plane takes the click anywhere
+on it, and a plane feature on its outline, or anywhere on it once selected. An outline
+wins over the selected plane under it.
 
 Shift and a right-click open the ring of up to eight commands around the cursor instead,
 a marking menu for those who know it, on the same ground and colours. The menu and the

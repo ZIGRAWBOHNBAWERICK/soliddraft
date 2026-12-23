@@ -1360,15 +1360,17 @@ impl ViewportState {
         Some(corners)
     }
 
-    /// The plane a right-click at `at` is for: a plane feature by its outline, or anywhere
-    /// on it while it is selected, then an origin plane.
+    /// The plane a right-click at `at` is for: the plane feature whose outline is there, else
+    /// the selected one anywhere on it, else an origin plane.
     fn plane_at(&self, doc: &Document, scene: &ReferenceScene, rect: Rect, at: Pos2) -> Option<Selection> {
-        let feature = doc.features.iter().find(|f| {
-            self.plane_corners(doc, f, rect).is_some_and(|corners| {
-                on_outline(&corners, at)
-                    || doc.selection == Some(Selection::Feature(f.id)) && inside_outline(&corners, at)
+        let shown = || doc.features.iter().filter_map(|f| Some((f, self.plane_corners(doc, f, rect)?)));
+        let feature = shown()
+            .find(|(_, corners)| on_outline(corners, at))
+            .or_else(|| {
+                shown()
+                    .find(|(f, corners)| doc.selection == Some(Selection::Feature(f.id)) && inside_outline(corners, at))
             })
-        });
+            .map(|(f, _)| f);
         let chosen = match doc.selection {
             Some(Selection::Reference(Reference::Plane(plane))) => Some(plane),
             _ => None,

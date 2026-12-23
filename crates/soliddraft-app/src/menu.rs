@@ -11,7 +11,8 @@ use crate::theme::{self, edit_suite as size};
 use egui::containers::menu::{MenuConfig, MenuState, SubMenu, menu_style};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+    Align2, Color32, CornerRadius, FocusDirection, FontId, Id, Key, Modifiers, PointerButton, Pos2, Rect, Response,
+    Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use std::sync::Arc;
 
@@ -164,6 +165,7 @@ impl Row {
     /// Shows the row and closes the menu when it is chosen. Returns whether it was.
     pub fn show(self, ui: &mut Ui) -> bool {
         let response = self.draw(ui, false);
+        list_row(ui, self.enabled.then_some(response.id));
         let key = self.enabled
             && response.has_focus()
             && ui.input_mut(|input| {
@@ -196,7 +198,42 @@ impl Row {
         let id = SubMenu::id_from_widget_id(ui.next_auto_id());
         let open = MenuState::from_ui(ui, |state, _| state.open_item == Some(id));
         let response = self.draw(ui, open);
-        menu.show(ui, &response, add).map(|shown| shown.inner)
+        list_row(ui, self.enabled.then_some(response.id));
+        // Right goes into the submenu, and so does the key that opens it.
+        let right = response.has_focus() && arrow(ui, Key::ArrowRight);
+        let by_key = response.clicked() && !response.clicked_by(PointerButton::Primary);
+        if right {
+            // egui forgets an open submenu that has not been on screen yet.
+            MenuState::mark_shown(ui.ctx(), id);
+            MenuState::from_ui(ui, |state, _| state.open_item = Some(id));
+        }
+        let entering = id.with("entering");
+        if right || by_key && !open {
+            ui.data_mut(|data| data.insert_temp(entering, true));
+        }
+        let shown = menu.show(ui, &response, |ui| {
+            let (inner, rows) = level(ui, add);
+            if ui.data(|data| data.get_temp::<bool>(entering)).is_some() {
+                // The first frame only measures the submenu, and would lose the focus again.
+                if !ui.is_sizing_pass()
+                    && let Some(first) = rows.first()
+                {
+                    move_to(ui.ctx(), *first);
+                    ui.data_mut(|data| data.remove::<bool>(entering));
+                }
+                ui.ctx().request_repaint();
+            }
+            (inner, rows)
+        })?;
+        let (inner, rows) = shown.inner;
+        let within = ui.memory(|memory| memory.focused()).is_some_and(|focused| rows.contains(&focused));
+        if within && arrow(ui, Key::ArrowLeft) {
+            MenuState::from_ui(ui, |state, _| state.open_item = None);
+            move_to(ui.ctx(), response.id);
+        } else if !shown.response.should_close() && in_use(ui, id, shown.response.rect, within) {
+            MenuState::from_ui(ui, |state, _| state.open_item = Some(id));
+        }
+        Some(inner)
     }
 
     fn draw(&self, ui: &mut Ui, open: bool) -> Response {
@@ -252,6 +289,72 @@ impl Row {
     }
 }
 
+/// Where the rows of the menu on this layer are listed, as drawn this frame.
+fn rows_id(ui: &Ui) -> Id {
+    ui.layer_id().id.with("menu_rows")
+}
+
+/// Lists a row the keyboard can go to.
+fn list_row(ui: &Ui, row: Option<Id>) {
+    let list = rows_id(ui);
+    if let Some(row) = row {
+        ui.data_mut(|data| data.get_temp_mut_or_default::<Vec<Id>>(list).push(row));
+    }
+}
+
+/// Draws one menu's rows and returns them, then moves the keyboard among them: up and down
+/// go round, and no arrow takes it out of the menu.
+fn level<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> (R, Vec<Id>) {
+    let list = rows_id(ui);
+    ui.data_mut(|data| data.remove::<Vec<Id>>(list));
+    let shown = add(ui);
+    let rows: Vec<Id> = ui.data(|data| data.get_temp(list)).unwrap_or_default();
+    let focused = ui.memory(|memory| memory.focused());
+    if let Some(at) = rows.iter().position(|row| Some(*row) == focused) {
+        // Left and right are a submenu row's to read; here they only stay in the menu.
+        if ui.input(|input| input.key_pressed(Key::ArrowLeft) || input.key_pressed(Key::ArrowRight)) {
+            ui.memory_mut(|memory| memory.move_focus(FocusDirection::None));
+        }
+        let [up, down] = [Key::ArrowUp, Key::ArrowDown].map(|key| arrow(ui, key));
+        if up || down {
+            let step = if down { 1 } else { rows.len() - 1 };
+            move_to(ui.ctx(), rows[(at + step) % rows.len()]);
+            // A submenu shuts when the keyboard leaves its row.
+            MenuState::from_ui(ui, |state, _| state.open_item = None);
+        }
+    }
+    (shown, rows)
+}
+
+/// Takes an arrow key for the menu, so it does not move the focus by position as well.
+fn arrow(ui: &Ui, key: Key) -> bool {
+    let taken = ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
+    if taken {
+        ui.memory_mut(|memory| memory.move_focus(FocusDirection::None));
+    }
+    taken
+}
+
+/// Puts the keyboard on `row` and marks it.
+fn move_to(ctx: &egui::Context, row: Id) {
+    ctx.memory_mut(|memory| memory.request_focus(row));
+    ctx.data_mut(|data| data.remove::<Id>(quiet()));
+    ctx.request_repaint();
+}
+
+/// Whether a submenu stays although the pointer rests on another row, which would shut it:
+/// while something dragged from it is held, and until the pointer moves after that drag or
+/// with the keyboard inside.
+fn in_use(ui: &Ui, submenu: Id, rect: Rect, keyboard: bool) -> bool {
+    let (down, from, still) =
+        ui.input(|input| (input.pointer.any_down(), input.pointer.press_origin(), input.pointer.delta() == Vec2::ZERO));
+    let key = submenu.with("dragged");
+    let dragged = down && from.is_some_and(|at| rect.contains(at))
+        || still && ui.data(|data| data.get_temp::<bool>(key)) == Some(true);
+    ui.data_mut(|data| data.insert_temp(key, dragged));
+    dragged || still && keyboard
+}
+
 /// One line of text, cut short past [`LONGEST`], in the colour it is painted with.
 fn text(ui: &Ui, text: &str, font: FontId) -> Arc<egui::Galley> {
     let mut job = LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
@@ -299,7 +402,7 @@ pub(crate) fn line(ui: &mut Ui) {
 pub(crate) fn list<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let group = ui.scope(|ui| {
         title(ui, name);
-        add(ui)
+        level(ui, add).0
     });
     group.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Right-click menu"));
     group.inner
@@ -323,7 +426,6 @@ fn quiet() -> Id {
 
 /// Whether `response` has the keyboard and should show it.
 pub(crate) fn focus_shows(ctx: &egui::Context, response: &Response) -> bool {
-    use egui::Key;
     if !response.has_focus() {
         return false;
     }

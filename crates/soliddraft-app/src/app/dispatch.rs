@@ -431,12 +431,9 @@ impl SolidDraftApp {
                     return;
                 }
                 let plane = match self.state.doc.selection {
-                    Some(Selection::Feature(id))
-                        if matches!(
-                            self.state.doc.feature(id).map(|f| &f.kind),
-                            Some(FeatureKind::ReferencePlane(_))
-                        ) =>
-                    {
+                    // A suppressed or rolled-back plane has nothing to draw on, so it falls
+                    // through to the plane picker.
+                    Some(selection @ Selection::Feature(id)) if self.state.doc.selection_plane(selection).is_some() => {
                         Some(SketchPlane::Feature { feature: id, offset: 0.0 })
                     }
                     Some(Selection::Face(f)) => self.state.doc.face_ref(f).map(|face| SketchPlane::Face { face }),

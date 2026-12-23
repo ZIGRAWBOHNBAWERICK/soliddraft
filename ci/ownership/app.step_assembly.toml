@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.step_assembly"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/step_assembly.rs"]
+module = ["step_assembly"]

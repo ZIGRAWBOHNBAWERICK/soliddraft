@@ -814,6 +814,8 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let urdf = s.call("assembly_export_urdf", json!({ "path": s.path("robot/rig.urdf") }));
     assert!(urdf["exported"]["links"].as_array().unwrap().len() >= 3);
     s.call("assembly_export_usd", json!({ "path": s.path("robot/rig.usda") }));
+    let step = s.call("assembly_export_step", json!({ "path": s.path("rig.step") }));
+    assert_eq!(step["problems"], json!([]), "{step}");
     let at = s.call("model_summary", json!({}))["assembly"]["components"][1]["translation"].clone();
     let drawn = s.call("assembly_make_drawing", json!({}));
     assert!(!drawn["drawing"]["sheets"][0]["tables"][0]["bom"].as_array().unwrap().is_empty());
@@ -855,6 +857,10 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let scene = s.call("import_scene", json!({ "path": stl, "out": s.path("bracket.dwasm") }));
     assert_eq!(scene["assembly"]["occurrences"]["2"]["kind"], "mesh");
     assert_eq!(scene["assembly"]["occurrences"]["2"]["name"], "plate");
+
+    // The assembly exported above opens again as an assembly.
+    let back = s.call("import_step_assembly", json!({ "path": s.path("rig.step"), "out": s.path("back.dwasm") }));
+    assert_eq!(back["occurrences"], step["occurrences"], "{back}");
 
     s.call("assembly_show_part", json!({}));
     s.call("new_part", json!({}));

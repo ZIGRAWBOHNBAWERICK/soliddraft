@@ -185,7 +185,8 @@ pub fn remember(path: &Path) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(text) = serde_json::to_string_pretty(&list) {
-        let _ = std::fs::write(file, text);
+        // Whole or not at all: a reader never finds a half-written list and drops it.
+        let _ = soliddraft_document::save_atomic(&file, text.as_bytes());
     }
 }
 

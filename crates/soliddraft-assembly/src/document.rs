@@ -1306,11 +1306,7 @@ impl AssemblyDocument {
     /// its mates are matched to the faces of that configuration and solved again, and the
     /// patterns that follow it read its places again. A name the part or sub-assembly does
     /// not have is refused with the names it has, and nothing changes. One undo step.
-    pub fn set_configuration(
-        &mut self,
-        component: ComponentId,
-        name: Option<&str>,
-    ) -> Result<Reconfigured, EditError> {
+    pub fn set_configuration(&mut self, component: ComponentId, name: Option<&str>) -> Result<Reconfigured, EditError> {
         self.cancel_drag();
         let choices = self.configuration_choices(component)?;
         let wanted = match name {

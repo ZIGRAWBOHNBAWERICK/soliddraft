@@ -121,8 +121,7 @@ impl Session {
         let path = component.to_string();
         let row = summary["occurrences"][&path].clone();
         assert!(!row.is_null(), "no occurrence {path}");
-        let t = &summary["components"].as_array().unwrap().iter().find(|c| c["path"] == path.as_str()).unwrap()
-            ["translation"];
+        let t = &summary["components"].as_array().unwrap().iter().find(|c| c["path"] == path.as_str()).unwrap()["translation"];
         std::array::from_fn(|i| (t[i].as_f64().unwrap() * 1000.0).round() / 1000.0)
     }
 
@@ -272,14 +271,7 @@ fn every_assembly_tool_uses_the_selected_configurations() {
     s.call("assembly_component_configuration", json!({ "component": b, "configuration": "Tall" }));
     s.call("assembly_edit_mate", json!({ "mate": "Ax", "distance": "6 mm" }));
     s.call("assembly_set_value", json!({ "name": "gapB", "expression": "10 mm" }));
-    s.state
-        .assembly
-        .session
-        .as_mut()
-        .unwrap()
-        .doc
-        .set_suppressed(&[pin.to_string().parse().unwrap()], true)
-        .unwrap();
+    s.state.assembly.session.as_mut().unwrap().doc.set_suppressed(&[pin.to_string().parse().unwrap()], true).unwrap();
     s.call("assembly_save", json!({ "path": s.path("rig.dwasm") }));
     let open = s.semantic();
 
@@ -374,8 +366,11 @@ fn every_assembly_tool_uses_the_selected_configurations() {
     assert_eq!(s.bill(), ["BLK-10 x 1", "BLK-30 x 3", "PIN x 1", "PLT x 1"]);
 
     // The assistant's own tool chooses and switches configurations.
-    s.call("assembly_parts", json!({ "action": "component_configuration", "paths": [a.to_string()],
-                                     "configuration": "Tall" }));
+    s.call(
+        "assembly_parts",
+        json!({ "action": "component_configuration", "paths": [a.to_string()],
+                                     "configuration": "Tall" }),
+    );
     assert_eq!(s.height(a), 30.0);
     s.call("assembly_parts", json!({ "action": "add_configuration", "configuration": "Third" }));
     s.call("assembly_parts", json!({ "action": "activate_configuration", "configuration": "Default" }));

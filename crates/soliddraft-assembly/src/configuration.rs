@@ -299,10 +299,7 @@ impl ConfigState {
             overrides: assembly.overrides.clone(),
             values: assembly.values.clone(),
             explode: assembly.explode.clone(),
-            mates: assembly
-                .known_mates()
-                .filter_map(|m| Some(MateState { id: m.id(), value: m.value()? }))
-                .collect(),
+            mates: assembly.known_mates().filter_map(|m| Some(MateState { id: m.id(), value: m.value()? })).collect(),
         }
     }
 
@@ -333,8 +330,10 @@ impl ConfigState {
             if let Some(mate) = found {
                 let mut value = s.value.clone();
                 for expression in value.expressions_mut() {
-                    *expression =
-                        assembly.values.reworded(&self.values, expression).map_err(|e| Invalid(format!("mates: {e}")))?;
+                    *expression = assembly
+                        .values
+                        .reworded(&self.values, expression)
+                        .map_err(|e| Invalid(format!("mates: {e}")))?;
                 }
                 mate.set_value(&value);
             }

@@ -31,8 +31,7 @@ pub struct Reconfigured {
 impl Reconfigured {
     /// Each thing to tell the user, in words.
     pub fn messages(&self) -> Vec<String> {
-        let broken =
-            self.broken_mates.iter().map(|m| format!("mate {m} needs fixing: its face or edge is not there"));
+        let broken = self.broken_mates.iter().map(|m| format!("mate {m} needs fixing: its face or edge is not there"));
         broken.chain(self.notes.iter().cloned()).collect()
     }
 }

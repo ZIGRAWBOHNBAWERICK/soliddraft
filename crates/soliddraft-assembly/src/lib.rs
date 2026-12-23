@@ -86,9 +86,9 @@ pub use load::{LoadError, LoadEvent, OpenOptions};
 pub use mass::{MassReport, NamedPart};
 pub use mates::{
     Alignment, BoundedProof, ControllerPosition, EndView, EndpointSelector, Entity, FaceEndpoint, FaceSelector,
-    FreeMotion, GeneratorChoice, Mate, MateController, MateValue, MateEdit, MateEntry, MateId, MateRefusal, PartEndpoint,
-    PartPlane, PathOptions, PlaneMeasurement, PlaneProof, ProofIdentity, RefusalCode, SlotConstraint, SlotInput,
-    SolverState, SolverStatus, Steer, StoredPiece, StoredSpline, StoredSupport, StoredTurn, SupportProof,
+    FreeMotion, GeneratorChoice, Mate, MateController, MateEdit, MateEntry, MateId, MateRefusal, MateValue,
+    PartEndpoint, PartPlane, PathOptions, PlaneMeasurement, PlaneProof, ProofIdentity, RefusalCode, SlotConstraint,
+    SlotInput, SolverState, SolverStatus, Steer, StoredPiece, StoredSpline, StoredSupport, StoredTurn, SupportProof,
     WidthConstraint, WidthInput, controller_values,
 };
 pub use mesh::{DisplayMesh, MeshBounds, MeshFace, SharedMesh};

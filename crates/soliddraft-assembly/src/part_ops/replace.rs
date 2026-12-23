@@ -55,8 +55,7 @@ impl AssemblyDocument {
             let placed = truth.component(*c).and_then(|c| truth.source(c.source));
             placed.and_then(|s| s.document.configuration.clone())
         };
-        let now: HashMap<ComponentId, ConfigurationId> =
-            targets.iter().filter_map(|c| Some((*c, shown(c)?))).collect();
+        let now: HashMap<ComponentId, ConfigurationId> = targets.iter().filter_map(|c| Some((*c, shown(c)?))).collect();
         // A source of the same file at another revision takes the new one when nothing
         // else places it.
         let sharing = truth.components.iter().filter(|c| !targets.contains(&c.id));
@@ -160,9 +159,8 @@ impl AssemblyDocument {
                 Some((id, _)) => {
                     matched.insert(was, id.clone());
                 }
-                None => notes.push(format!(
-                    "the new file has no configuration {name}; it shows the one it was saved in there"
-                )),
+                None => notes
+                    .push(format!("the new file has no configuration {name}; it shows the one it was saved in there")),
             }
         }
         notes.sort();

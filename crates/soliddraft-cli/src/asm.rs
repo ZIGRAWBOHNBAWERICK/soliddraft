@@ -806,8 +806,9 @@ fn info(file: &Path, a: &Args) -> Result<bool, String> {
 }
 
 fn tree(file: &Path, a: &Args) -> Result<bool, String> {
-    let mut doc = AssemblyDocument::open(file, OpenOptions { search: search_folders(&a.search), ..OpenOptions::default() })
-        .map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut doc =
+        AssemblyDocument::open(file, OpenOptions { search: search_folders(&a.search), ..OpenOptions::default() })
+            .map_err(|e| format!("{}: {e}", file.display()))?;
     let depth: usize =
         a.value("--depth").map(|d| d.parse().map_err(|_| "--depth takes a number")).transpose()?.unwrap_or(usize::MAX);
     let t = doc.table();

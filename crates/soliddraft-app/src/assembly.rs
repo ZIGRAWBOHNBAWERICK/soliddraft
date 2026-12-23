@@ -942,11 +942,8 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
                 match s.doc.set_configuration(component, Some(&name)) {
                     Ok(done) => {
                         let messages = done.messages();
-                        let kind = if messages.is_empty() {
-                            crate::state::NoteKind::Ok
-                        } else {
-                            crate::state::NoteKind::Info
-                        };
+                        let kind =
+                            if messages.is_empty() { crate::state::NoteKind::Ok } else { crate::state::NoteKind::Info };
                         let said: Vec<String> = [format!("Showing {name}")].into_iter().chain(messages).collect();
                         state.note(said.join("; "), kind);
                     }

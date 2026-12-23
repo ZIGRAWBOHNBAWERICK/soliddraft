@@ -33,6 +33,8 @@
 //!   camera's view.
 //! - **Sub-assemblies** ([`subassembly`]): forming chosen parts into a new assembly file
 //!   that keeps their references, mates and freedoms.
+//! - **Part operations** ([`part_ops`]): Replace, mirror and pattern components, and
+//!   opposite-hand files that follow their sources.
 //! - **Surfaces** ([`surface`]): the materials and textures of an imported mesh.
 //! - **Mesh reference bodies** ([`reference_mesh`]): imported meshes an assembly places
 //!   and shows, with no exact solid (`.dwmsh`).
@@ -54,12 +56,14 @@ pub mod mates;
 pub mod mesh;
 pub mod occurrence;
 pub mod pack;
+pub mod part_ops;
 pub mod path;
 pub mod placement;
 pub mod reference_mesh;
 pub mod scene;
 pub mod schema;
 pub mod source;
+pub mod step;
 pub mod store;
 pub mod subassembly;
 pub mod surface;
@@ -91,14 +95,19 @@ pub use occurrence::{Counts, Flags, OccurrenceIndex, OccurrenceTable};
 pub use pack::{
     Folders, HeldFiles, Pack, PackError, PackReport, PackRequest, PackSource, PackedFile, gather, pack_and_go, pack_zip,
 };
+pub use part_ops::{
+    DiskFiles, FollowSource, MirrorAxis, MirrorChoice, MirrorPlane, Mirrored, PlannedCopy, Publish, Replaced,
+    mirrored_placement,
+};
 pub use path::{ComponentId, OccurrencePath, PatternId, SourceId, Step};
 pub use placement::{Aabb, Placement};
 pub use scene::{Draw, Instance, Picked, Scene};
 pub use schema::{
-    Assembly, AssemblyDisplay, Component, Direction, OccurrenceAppearance, Override, Pattern, PatternRule, Source,
-    Units,
+    Assembly, AssemblyDisplay, Component, Direction, OccurrenceAppearance, OppositeAssembly, Override, Pattern,
+    PatternRule, Source, Units,
 };
 pub use source::{DisplaySource, FileSource, KernelSource};
+pub use step::{BuiltPart, StepDocuments, StepImport, StepPlan, StepWritten, build_part, write_step};
 pub use store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, Freshness, LoadState};
 pub use subassembly::{FormCode, FormPlan, FormRefusal, FormRequest, FormStatus, Formed, Migration};
 

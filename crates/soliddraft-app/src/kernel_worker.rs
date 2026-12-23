@@ -50,6 +50,9 @@ pub enum Job {
     },
     /// Estimate or run a whole-edge proof in a worker isolated from viewport jobs.
     PartProof { estimate: bool },
+    /// Build the part file of one part of a STEP assembly. The bytes sent are the part's
+    /// own STEP file rather than a saved part.
+    StepPart { name: String, part_number: String, colour: Option<[f64; 3]> },
 }
 
 impl Job {
@@ -60,6 +63,7 @@ impl Job {
             Job::Build { .. } => "build",
             Job::Remesh { .. } => "remesh",
             Job::PartProof { .. } => "part_proof",
+            Job::StepPart { .. } => "step_part",
         }
     }
 }
@@ -95,6 +99,18 @@ impl Host {
     /// rebuilt, before its checked meshes are made.
     pub fn run_with(&mut self, part: &[u8], job: &Job, early: &dyn Fn(Vec<u8>)) -> Result<serde_json::Value, String> {
         let kernel = self.kernel.clone();
+        if let Job::StepPart { name, part_number, colour } = job {
+            let definition = soliddraft_kernel_api::StepDefinition {
+                name: name.clone(),
+                part_number: part_number.clone(),
+                content: soliddraft_kernel_api::StepContent::Part { step: part.to_vec(), colour: *colour },
+            };
+            let built = soliddraft_assembly::build_part(&kernel, &definition);
+            // The page only places the file, so it is offered none of the builds.
+            let _ = self.take_hand_over();
+            let built = built?;
+            return Ok(serde_json::json!({ "bytes": built.bytes, "whole": built.whole }));
+        }
         let doc = self.open(part)?;
         match job {
             Job::MassProperties { feature } => {
@@ -180,6 +196,7 @@ impl Host {
                 let estimate = crate::measure::part_proof::estimate(doc)?;
                 serde_json::to_value(estimate).map_err(|error| error.to_string())
             }
+            Job::StepPart { .. } => unreachable!("answered before the part is opened"),
             Job::PartProof { estimate: false } => {
                 let report = crate::measure::part_proof::prove(
                     doc,

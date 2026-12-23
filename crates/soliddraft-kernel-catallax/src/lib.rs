@@ -36,6 +36,7 @@ mod scan;
 mod shape;
 mod shell;
 mod step;
+mod step_assembly;
 mod sweep;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -2052,6 +2053,10 @@ impl Kernel for CatallaxKernel {
         self.observe("source_solids", || import::source_solids(self, format, source))
     }
 
+    fn source_solid_names(&self, format: ImportFormat, source: &[u8]) -> KernelResult<Vec<String>> {
+        self.observe("source_solid_names", || import::source_solid_names(self, format, source))
+    }
+
     fn import_source(
         &self,
         format: ImportFormat,
@@ -3512,6 +3517,14 @@ impl Kernel for CatallaxKernel {
             let write = || step::export(&solid.app, options, Some(&on_model));
             lattice::export_allowance("export_step", write).map(|(export, _)| StepExport { views, ..export })
         })
+    }
+
+    fn read_step_structure(&self, source: &[u8]) -> KernelResult<soliddraft_kernel_api::StepStructure> {
+        step_assembly::read(source)
+    }
+
+    fn write_step_structure(&self, structure: &soliddraft_kernel_api::StepStructure) -> KernelResult<Vec<u8>> {
+        step_assembly::write(structure)
     }
 
     fn read_step_pmi(&self, source: &[u8]) -> KernelResult<soliddraft_kernel_api::pmi::StepPmi> {

@@ -95,7 +95,17 @@ level of detail.
   pattern has an axis `origin` and `axis`, an `angle` between neighbours in degrees and a
   `count`. Counts include the seed. Member 0 is the seed itself; the rule generates
   members 1 and up, numbered row by row for two directions. Each member repeats every
-  seed, sub-assemblies included.
+  seed, sub-assemblies included. `skipped` leaves members out by number; the others
+  keep theirs. When an edit numbers the members afresh, as another count in a grid does,
+  what was left out, coloured or moved stays at its row and column. A third kind, `driven`, follows a part: see
+  [Patterns that follow a part](#patterns-that-follow-a-part).
+- **Unresolved mates** (`unresolved_mates`, by id) name a face or edge that a replaced
+  part does not have. They are kept and listed, and every solve leaves them out.
+- **Opposite hand** (`opposite_of`) records the sub-assembly a mirrored one was made
+  from, the configuration it was placed in, and in `parts` one record per occurrence
+  inside it that was posed or chosen: its `placement`, `hidden`, `suppressed` and
+  `flexible` where the mirrored instance had its own, and `same` with the flipped axis
+  where it is the same file turned; see [Mirror](#mirror).
 - **Overrides** change one occurrence below the assembly's own components: hide a part
   inside a sub-assembly, suppress one bolt of a pattern, move one member, make a sub-assembly
   inside another `flexible` or not. Unset fields
@@ -114,7 +124,8 @@ level of detail.
 - **Item numbers** the [bill of materials](#bill-of-materials) keeps, in `item_numbers`,
   only after an edit that would have renumbered a row. Outside the geometry hash. A file
   that holds them is written as `soliddraft-assembly/4`, which SolidDraft 0.11.x does not
-  open.
+  open. A file with left-out or followed pattern members, unresolved mates or an opposite
+  hand is written as `soliddraft-assembly/5`, which earlier versions do not open.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Configurations
@@ -605,7 +616,10 @@ one. Moving a part of a rigid sub-assembly moves the sub-assembly.
 | colour, or remove the colour | `set_colour(&paths, Option<Appearance>)` |
 | suppress, unsuppress | `set_suppressed(&paths, bool)` |
 | insert a part or assembly | `insert(doc_ref, placement)` |
-| pattern components | `add_pattern(seeds, rule)` |
+| pattern components, or change a pattern | `put_pattern(id, seeds, rule, skipped)` |
+| delete a pattern | `delete_pattern(id)` |
+| replace a component's file | `replace(component, doc_ref, every_copy)` |
+| mirror components | `mirror(&plane, &items, &inner, &mut files)` |
 | rename a component | `rename(id, name)` |
 | delete components | `delete(&ids)` |
 | make a sub-assembly flexible or rigid | `set_flexible(&path, bool)` |
@@ -614,6 +628,77 @@ one. Moving a part of a rigid sub-assembly moves the sub-assembly.
 
 `take_changes()` returns what the renderer must re-read since it last asked: definitions
 whose meshes arrived, rows that moved, rows whose flags changed, or a new structure.
+
+## Replace, mirror and pattern
+
+The code is `crates/soliddraft-assembly/src/part_ops/`. Each operation is one undo step
+and acts on the assembly's own components; a pattern's copy stands for its seed. In the
+app they are on the Assembly ribbon, a component's right-click menu in the tree and the
+command line, and `soliddraft asm` has them too. The assistant has one tool for them,
+`assembly_parts`, whose `action` is `replace`, `mirror`, `pattern` or `delete_pattern`;
+MCP clients also have `assembly_replace`, `assembly_mirror`, `assembly_pattern` and
+`assembly_delete_pattern`. An assistant's change waits on a card until the user applies
+it, unless auto-apply is on.
+
+### Replace
+
+A component takes another part or sub-assembly file, alone or together with every
+component placing the same file. It keeps its place, name and colour, and pattern copies
+follow their seeds. Each mate on it is matched against the new file by the same persistent
+face, edge or vertex name. A mate that finds it stays and is solved again; one that does
+not goes to `unresolved_mates`, shows as "needs fixing" in the tree and is named in the
+result. Nothing is dropped. Delete it and make it again to fix it, or replace with a file
+that has the face. A gear, rack or screw mate whose joint is unresolved is unresolved too.
+Replace is refused when the mates that remain cannot all hold. An unresolved mate stops no
+later edit or Update.
+
+### Mirror
+
+Components are mirrored across the Right, Front or Top plane, or a flat face. A placement
+cannot reflect, so each component, and each part inside a mirrored sub-assembly, is one of:
+
+- **The same part**, turned: its own axis facing the plane (or the one chosen) is flipped
+  about the middle of its exact box, then the whole is reflected. The result is the exact
+  mirror image when the part is symmetric about that plane. A flexible sub-assembly stays
+  flexible and keeps its pose.
+- **An opposite hand**: a new file, "<name> (mirrored)" beside the source unless named.
+  A part's holds the source's features and a final Mirror of each body across its Right
+  plane, in every configuration that has the body, and records the source and its revision
+  (`opposite_of`, format `soliddraft-part/12`, or `/13` with sheet metal flanges, whose
+  flat pattern is mirrored too). A sub-assembly's holds its parts mirrored,
+  in the pose they show, and no mates. Colours the assembly or the sub-assembly gives are
+  kept. One file serves every copy of a part, or of a sub-assembly in the same pose with
+  the same choices; another pose gets a file of its own.
+
+Update makes an opposite hand again when its source has changed, keeping its identity, so
+mates on it stay, and the pose and choices it was mirrored with. The source is found as a
+component's file is, so a moved or renamed one is followed. One whose source cannot be
+found, or that has been edited since it was made, is left alone and named; mirroring the
+source again then makes a new file and says so. In the browser the files are those handed
+to the page, and one made again is held there and downloaded.
+Undo removes the new components; the new files stay on disk.
+
+The panel draws each copy where it will go, over the view, before it is made.
+
+### Patterns that follow a part
+
+A `driven` pattern repeats its seeds after one feature of another component's part: the
+points of a hole feature, the copies of a pattern feature (linear or circular), or the
+points and circles of a sketch. The seed sits at one place, by default the one nearest its
+middle, and each member lies from the seed as its place lies from that one, turned with it
+for a circular pattern. The rule keeps those placements in the followed part's frame, so
+the copies move with that component, also when a mate moves it.
+
+The places are read again on Update, on Replace and when the component shows another
+configuration. Each keeps its number for as long as the part has it, so a member is known
+by its place: the sketch point, the row and column of a part's own pattern, or the
+position of a hole. With as many holes as before, the ones elsewhere are the same holes
+moved. In another part, put in the followed one's place, the feature is found by its name.
+If the feature is gone, or the place the seed sits at, the copies stay where they were and
+the result says so; it also says when a place left out is gone.
+
+Counts, spacings, angles and left-out members are edited on the pattern afterwards.
+Copies count in mass properties, the bill of materials and drawings as any occurrence does.
 
 ## Rebuild
 
@@ -777,6 +862,11 @@ soliddraft asm tree <file.dwasm> [--depth <n>] [--json]
 soliddraft asm insert <file.dwasm> <part.dwprt | sub.dwasm> [--at x,y,z] [--rotate ax,ay,az,deg]
 soliddraft asm pattern <file.dwasm> <component>... --linear dx,dy,dz --spacing <mm> --count <n>
 soliddraft asm pattern <file.dwasm> <component>... --circular ox,oy,oz,ax,ay,az --angle <deg> --count <n>
+soliddraft asm pattern <file.dwasm> <component>... --follow <component> --feature <name>
+soliddraft asm pattern <file.dwasm> --edit <pattern> [--count <n>] [--spacing <mm>] [--angle <deg>] [--skip <n,n,...>]
+soliddraft asm delete-pattern <file.dwasm> <pattern>
+soliddraft asm replace <file.dwasm> <component> <part.dwprt | sub.dwasm> [--every-copy]
+soliddraft asm mirror <file.dwasm> <component>... (--plane right|front|top | --face <path>=<face>) [--opposite] [--part <path>=opposite|same[:x|y|z]]...
 soliddraft asm move <file.dwasm> <path>... (--to x,y,z | --by x,y,z) [--rotate ax,ay,az,deg]
 soliddraft asm hide|show|suppress|unsuppress <file.dwasm> <path>...
 soliddraft asm colour <file.dwasm> <path>... (--rgb '#rrggbb' [--metallic <0-1>] [--roughness <0-1>] | --none)
@@ -786,7 +876,8 @@ soliddraft asm delete <file.dwasm> <component>...
 soliddraft asm config <file.dwasm> (list [--json] | add <name> | activate <name> | rename <name> <new> | delete <name>)
 soliddraft asm explode <file.dwasm> (list [--json] | add <path>... --direction x,y,z --distance <mm> | edit <step> ... | delete <step> | auto [--distance <mm>])
 soliddraft asm drawing <file.dwasm> <out.dwdrw> [--template <id>] [--exploded] [--json]
-soliddraft asm export <file.dwasm> <out.urdf | out.usda> [--json]
+soliddraft asm import <file.dwasm> <file.step> [--replace] [--json]
+soliddraft asm export <file.dwasm> <out.step | out.urdf | out.usda> [--json]
 soliddraft asm pack <file.dwasm> <folder | out.zip> [--prefix <text>] [--suffix <text>] [--flatten] [--drawings] [--json]
 soliddraft asm rebuild <file.dwasm> [--search <folder>]... [--json]
 soliddraft asm generate <folder> [--unique <n>] [--placements <n>] [--modules <n>] [--no-part-files] [--seed <n>]
@@ -840,6 +931,8 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
 - **Pack and Go** asks for an empty folder and packs the saved assembly, its parts and the
   drawings beside it there; **Pack and Go to zip** (File menu) asks for a zip file
   instead. **Export URDF** and **Export USD** ask where to write.
+- **Open** or **Import STEP** on a STEP file that holds an assembly makes one, and
+  **Export STEP** writes it back; see [exchange.md](exchange.md#step-assemblies).
 - **Save assembly** (Ctrl+S) and **Save assembly as** (Ctrl+Shift+S) write the `.dwasm`
   with its display copies; **File > Open** and Open recent open one with
   `open_in_background`. Undo and redo follow the active tab.

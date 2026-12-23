@@ -1160,6 +1160,8 @@ pub enum FeatureKind {
     Chamfer(ChamferParams),
     Hole(model::HoleFeature),
     Slot(model::slot::SlotFeature),
+    BaseFlange(model::sheet_metal::BaseFlangeFeature),
+    EdgeFlange(model::sheet_metal::EdgeFlangeFeature),
     Pattern(model::PatternFeature),
     Mirror(model::MirrorFeature),
     Draft(model::DraftFeature),
@@ -1190,6 +1192,8 @@ impl FeatureKind {
             FeatureKind::Chamfer(_) => "Chamfer",
             FeatureKind::Hole(_) => "Hole",
             FeatureKind::Slot(_) => "Slot",
+            FeatureKind::BaseFlange(_) => "Base-Flange",
+            FeatureKind::EdgeFlange(_) => "Edge-Flange",
             FeatureKind::Pattern(p) => match p.layout {
                 model::PatternSpec::Linear { .. } => "LPattern",
                 model::PatternSpec::Circular { .. } => "CirPattern",
@@ -1224,6 +1228,8 @@ impl FeatureKind {
             FeatureKind::Chamfer(_) => "chamfer",
             FeatureKind::Hole(_) => "hole",
             FeatureKind::Slot(_) => "slot",
+            FeatureKind::BaseFlange(_) => "base flange",
+            FeatureKind::EdgeFlange(_) => "edge flange",
             FeatureKind::Pattern(p) => match p.layout {
                 model::PatternSpec::Linear { .. } => "linear pattern",
                 model::PatternSpec::Circular { .. } => "circular pattern",
@@ -1251,6 +1257,7 @@ impl FeatureKind {
             FeatureKind::Revolve(r) => Some(app_id(r.sketch)),
             FeatureKind::Sweep(s) => Some(app_id(s.sketch)),
             FeatureKind::Wrap(w) => Some(app_id(w.sketch)),
+            FeatureKind::BaseFlange(b) => Some(app_id(b.sketch)),
             FeatureKind::Cut(p) => Some(p.sketch),
             FeatureKind::Hole(h) => h.sketch.map(app_id),
             _ => None,
@@ -1290,6 +1297,8 @@ impl FeatureKind {
             FeatureKind::Loft(l) => model::FeatureKind::Loft(l.clone()),
             FeatureKind::Hole(h) => model::FeatureKind::Hole(h.clone()),
             FeatureKind::Slot(s) => model::FeatureKind::Slot(s.clone()),
+            FeatureKind::BaseFlange(b) => model::FeatureKind::BaseFlange(b.clone()),
+            FeatureKind::EdgeFlange(e) => model::FeatureKind::EdgeFlange(e.clone()),
             FeatureKind::Pattern(p) => model::FeatureKind::Pattern(p.clone()),
             FeatureKind::Mirror(m) => model::FeatureKind::Mirror(m.clone()),
             FeatureKind::Draft(d) => model::FeatureKind::Draft(d.clone()),
@@ -1394,6 +1403,8 @@ impl FeatureKind {
             }),
             model::FeatureKind::Hole(h) => FeatureKind::Hole(h.clone()),
             model::FeatureKind::Slot(s) => FeatureKind::Slot(s.clone()),
+            model::FeatureKind::BaseFlange(b) => FeatureKind::BaseFlange(b.clone()),
+            model::FeatureKind::EdgeFlange(e) => FeatureKind::EdgeFlange(e.clone()),
             model::FeatureKind::Pattern(p) => FeatureKind::Pattern(p.clone()),
             model::FeatureKind::Mirror(m) => FeatureKind::Mirror(m.clone()),
             model::FeatureKind::Draft(d) => FeatureKind::Draft(d.clone()),
@@ -1714,6 +1725,7 @@ impl Feature {
                 };
                 format!("{} × {} mm, {depth}", fmt_mm(s.width), fmt_mm(s.length()))
             }
+            FeatureKind::BaseFlange(_) | FeatureKind::EdgeFlange(_) => crate::sheet_metal::tools::summary(&self.kind),
             FeatureKind::Mirror(m) => plane_ref_label(&m.plane),
             FeatureKind::Draft(d) => format!("{}°", fmt_mm(d.angle)),
             FeatureKind::DirectFace(d) => d.face.as_ref().map(|face| face.label.clone()).unwrap_or_default(),
@@ -4112,6 +4124,7 @@ impl Document {
                     (model::FeatureKind::Fillet(b) | model::FeatureKind::Chamfer(b), EntityRef::Edge(edge)) => {
                         *b.edges.get_mut(index).ok_or("no such reference")? = edge;
                     }
+                    (model::FeatureKind::EdgeFlange(e), EntityRef::Edge(edge)) if index == 0 => *e.edge = edge,
                     (model::FeatureKind::Hole(h), EntityRef::Face(face)) if index == 0 => h.face = face,
                     (model::FeatureKind::Mirror(m), EntityRef::Face(face)) if index == 0 => {
                         m.plane = model::PlaneRef::Face { face };
@@ -6303,7 +6316,7 @@ impl Document {
                     FeatureKind::Pattern(_) | FeatureKind::Mirror(_) => {
                         details.push(("Layout".to_owned(), f.summary()));
                     }
-                    FeatureKind::Slot(_) => {
+                    FeatureKind::Slot(_) | FeatureKind::BaseFlange(_) | FeatureKind::EdgeFlange(_) => {
                         details.push(("Size".to_owned(), f.summary()));
                     }
                     // A draft has an angle, not a layout of copies.
@@ -6695,6 +6708,9 @@ fn view_status(
                         ) => {
                             let label = b.edges.get(index as usize).map(|e| e.label.to_string()).unwrap_or_default();
                             (index as usize, RefKind::Edge, label)
+                        }
+                        (model::ReferenceSlot::Edge { index }, model::FeatureKind::EdgeFlange(e)) => {
+                            (index as usize, RefKind::Edge, e.edge.label.to_string())
                         }
                         (model::ReferenceSlot::Face { index }, model::FeatureKind::Wrap(w)) => {
                             let label = w.face.as_ref().map(|f| f.label.clone()).unwrap_or_default();
@@ -7150,6 +7166,16 @@ impl Document {
 
     /// Runs commands that change only the manufacturing information: one alone as it
     /// is, several as one undo entry called `label`. The body is not rebuilt.
+    /// The manufacturing information of the STEP file `added` was imported from, on its
+    /// faces; what was and was not read stays for the panel and the tools.
+    pub(crate) fn adopt_step_pmi(&mut self, added: &[FeatureId]) {
+        let added: Vec<_> = added.iter().map(|id| model_id(*id)).collect();
+        if let Some(report) = self.model.adopt_step_pmi(&added) {
+            self.touch();
+            self.pmi_import = Some(report);
+        }
+    }
+
     pub(crate) fn run_pmi(&mut self, label: &str, mut commands: Vec<model::Command>) -> Result<(), String> {
         let command = match commands.len() {
             0 => return Ok(()),

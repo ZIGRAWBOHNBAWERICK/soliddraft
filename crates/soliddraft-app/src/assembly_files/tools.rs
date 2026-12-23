@@ -55,6 +55,20 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
             let d = state.drawing.session.as_ref().ok_or("no drawing")?;
             Ok(json!({ "done": said, "drawing": &d.doc.drawing }))
         })(),
+        "assembly_export_step" => (|| {
+            let path = PathBuf::from(text(input, "path")?);
+            if !crate::step_assembly::is_step(&path) {
+                return Err("the path must end in .step or .stp".into());
+            }
+            let written = crate::step_assembly::export(state, &path)?;
+            Ok(json!({
+                "done": crate::step_assembly::exported(&written),
+                "parts": written.parts,
+                "occurrences": written.occurrences,
+                "problems": written.notes.iter().map(|(name, why)| format!("{name}: {why}")).collect::<Vec<_>>(),
+                "assembly": summary(state),
+            }))
+        })(),
         "assembly_export_urdf" | "assembly_export_usd" => (|| {
             let path = PathBuf::from(text(input, "path")?);
             let want = if name == "assembly_export_urdf" { "urdf" } else { "usda" };

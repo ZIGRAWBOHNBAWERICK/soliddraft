@@ -159,6 +159,10 @@ impl Kernel for Counting {
         self.inner.source_solids(format, source)
     }
 
+    fn source_solid_names(&self, format: crate::ImportFormat, source: &[u8]) -> KernelResult<Vec<String>> {
+        self.inner.source_solid_names(format, source)
+    }
+
     fn replace_import_file(&self, request: &crate::FileReplacementRequest<'_>) -> KernelResult<crate::FileReplacement> {
         self.inner.replace_import_file(request)
     }
@@ -717,6 +721,14 @@ impl Kernel for Counting {
         pmi: &crate::pmi::PmiForStep,
     ) -> KernelResult<crate::StepExport> {
         self.inner.export_step_with_pmi(body, options, pmi)
+    }
+
+    fn read_step_structure(&self, source: &[u8]) -> KernelResult<crate::StepStructure> {
+        self.inner.read_step_structure(source)
+    }
+
+    fn write_step_structure(&self, structure: &crate::StepStructure) -> KernelResult<Vec<u8>> {
+        self.inner.write_step_structure(structure)
     }
 
     fn read_step_pmi(&self, source: &[u8]) -> KernelResult<crate::pmi::StepPmi> {

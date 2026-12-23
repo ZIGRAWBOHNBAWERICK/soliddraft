@@ -282,6 +282,23 @@ impl SolidDraftApp {
     /// Opens the import review on a STEP file the browser uploaded for Import STEP: the
     /// same review a file picked on the desktop gets, from the same bytes.
     fn review_step_upload(&mut self, name: &str, bytes: Vec<u8>) {
+        // A file that holds an assembly opens as one instead.
+        #[cfg(target_arch = "wasm32")]
+        match soliddraft_assembly::StepImport::read(self.state.doc.kernel().clone(), &bytes) {
+            Ok(Some(import)) => {
+                self.state.step_building = Some(crate::step_assembly::Building::new(import, name.to_owned()));
+                return;
+            }
+            Ok(None) => {}
+            Err(message) => {
+                return crate::import::report::refused(
+                    &mut self.state,
+                    std::path::Path::new(name),
+                    soliddraft_kernel_api::ImportFormat::Step,
+                    message,
+                );
+            }
+        }
         match crate::import::Preview::from_bytes(&self.state.doc, name, bytes) {
             Ok(preview) => self.state.import_dialog = Some(preview),
             Err(message) => crate::import::report::refused(
@@ -306,12 +323,7 @@ impl SolidDraftApp {
         // A new upload replaces an Open assembly choice still waiting for an answer, so
         // the old choice cannot open over what this one opens.
         self.state.assembly.choice = None;
-        let is_step = |name: &str| {
-            std::path::Path::new(name)
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("step") || e.eq_ignore_ascii_case("stp"))
-        };
-        if step_asked && is_step(&files[0].0) {
+        if (step_asked || files.len() == 1) && crate::step_assembly::is_step(std::path::Path::new(&files[0].0)) {
             let (name, bytes) = files.swap_remove(0);
             return self.review_step_upload(&name, bytes);
         }
@@ -1039,12 +1051,14 @@ impl eframe::App for SolidDraftApp {
                 ctx.request_repaint();
             }
         }
-        // They are read as an upload is: placed in the active assembly, or else opened.
+        // They are read as an upload is: placed in the active assembly, or else opened. A
+        // STEP file is always opened.
         #[cfg(target_arch = "wasm32")]
         {
             let dropped: Vec<web_sys::File> =
                 ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.web_file().cloned()).collect());
-            let purpose = if self.state.assembly.is_active() {
+            let step = dropped.first().is_some_and(|f| crate::step_assembly::is_step(std::path::Path::new(&f.name())));
+            let purpose = if self.state.assembly.is_active() && !step {
                 crate::platform::Purpose::Insert
             } else {
                 crate::platform::Purpose::Open
@@ -1105,6 +1119,8 @@ impl eframe::App for SolidDraftApp {
         crate::web::begin_frame();
         self.edit_suite_frame(root);
         self.dialogs(ctx);
+        #[cfg(target_arch = "wasm32")]
+        crate::step_assembly::frame(ctx, &mut self.state);
         self.state.part_proof.dialogs(&self.state.doc, ctx);
         // After the frame's controls are cleared, so the browser check finds its buttons.
         crate::assembly::show_choice(ctx, &mut self.state);

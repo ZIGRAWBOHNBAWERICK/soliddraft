@@ -552,7 +552,7 @@ impl AssemblyDocument {
         sub.format = sub.written_format().into();
         let kernel = self.kernel_source().ok().map(|k| k.kernel().backend());
         let kernel = kernel.map(|b| format!("{} {}", b.name, b.version));
-        sub.to_bytes(id.unwrap_or_else(DocumentId::new), kernel, &[]).map_err(|e| invalid(e.to_string()))
+        sub.to_bytes(id.unwrap_or_default(), kernel, &[]).map_err(|e| invalid(e.to_string()))
     }
 }
 

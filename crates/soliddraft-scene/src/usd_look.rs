@@ -7,7 +7,7 @@ use openusd::usd::Prim;
 use openusd::vt::Value;
 
 use crate::folder::Refused;
-use crate::usd::{attr_float, attr_token, attr_value, float, token, vec3};
+use crate::usd::{attr_token, attr_value, float, token, vec3};
 use crate::usd_files::{Confined, short};
 use crate::{Channel, Material, Scene, Slot, Texture, Wrap, srgb};
 
@@ -331,10 +331,11 @@ fn omni(scene: &mut Scene, textures: &mut Textures<'_>, name: String, shader: &P
         weight
     });
     let c = input(shader, "inputs:diffuse_color_constant").as_ref().and_then(vec3).unwrap_or(DVec3::splat(0.2));
-    let metallic = attr_float(shader, "inputs:metallic_constant").unwrap_or(0.0);
-    let roughness = attr_float(shader, "inputs:reflection_roughness_constant").unwrap_or(0.5);
+    let constant = |n: &str| input(shader, n).as_ref().and_then(float);
+    let metallic = constant("inputs:metallic_constant").unwrap_or(0.0);
+    let roughness = constant("inputs:reflection_roughness_constant").unwrap_or(0.5);
     let mut material = Material::plain(name.clone(), [srgb(c.x), srgb(c.y), srgb(c.z), 1.0], metallic, roughness);
-    material.textured = attr_value(shader, "inputs:diffuse_texture").is_some()
+    material.textured = input(shader, "inputs:diffuse_texture").is_some()
         || shader.attribute("inputs:diffuse_color_constant").connections().is_ok_and(|c| !c.is_empty());
     let mut add = |material: &mut Material, scene: &mut Scene, input_name: &str, slots: &[(Slot, Option<Channel>)]| {
         let Some(file) = asset(input(shader, input_name)) else { return false };

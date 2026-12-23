@@ -754,7 +754,8 @@ impl AssemblyDocument {
                 }
             };
             let source = sub.add_source(document);
-            let name = authored.component(step.component).and_then(|c| c.name.clone());
+            let was = authored.component(step.component);
+            let name = was.and_then(|c| c.name.clone());
             kept.push(Component {
                 id: component,
                 name,
@@ -763,6 +764,7 @@ impl AssemblyDocument {
                 hidden: flags.has(Flags::HIDDEN_SELF),
                 suppressed: flags.has(Flags::SUPPRESSED_SELF),
                 rigid: flags.has(Flags::ASSEMBLY) && !flexible,
+                fixed: was.is_some_and(|c| c.fixed),
             });
         }
         // Sources took ids from the start; move them past every component's.

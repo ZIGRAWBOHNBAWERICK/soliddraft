@@ -222,7 +222,7 @@ impl Assembly {
     }
 
     /// The hash of what decides the assembly's shape: the truth without names, hidden
-    /// flags, colours, display states, other configurations, the exploded view and its
+    /// and fixed flags, colours, display states, other configurations, the exploded view and its
     /// id counter, and reference paths. Hiding, colouring or renaming a component, adding
     /// a configuration or an explode step changes the semantic hash and not this one.
     pub fn geometry_hash(&self) -> ContentHash {
@@ -252,6 +252,7 @@ impl Assembly {
                     for item in items.iter_mut().filter_map(Value::as_object_mut) {
                         item.remove("name");
                         item.remove("hidden");
+                        item.remove("fixed");
                     }
                 }
             }

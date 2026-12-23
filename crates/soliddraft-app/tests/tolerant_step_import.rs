@@ -54,7 +54,7 @@ fn holds_the_evidence_once(doc: &Document) {
     let table = inline.as_object_mut().unwrap().remove("import_evidence").unwrap();
     inline["format"] = "soliddraft-part/3".into();
     for feature in inline["features"].as_array_mut().unwrap() {
-        let record = &mut feature["kind"]["ImportStep"]["record"];
+        let record = &mut feature["kind"]["record"];
         let sha256 = record["source"]["sha256"].as_str().unwrap().to_owned();
         record["tolerant"] = table[&sha256].clone();
     }

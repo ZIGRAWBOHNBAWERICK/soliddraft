@@ -207,7 +207,7 @@ fn replace_mirror_and_pattern_from_the_ribbon_and_the_right_click_menu() {
 
 /// Sends `prompt` to an assistant that answers with one call of `name`.
 fn ask(state: &mut AppState, provider: &MockProvider, name: &str, input: Value) {
-    provider.push(vec![MockTurn::tool_use(name, input), MockTurn::text("Done.")]);
+    provider.push(vec![MockTurn::tools("", vec![(name, input)]), MockTurn::text("Done.")]);
     state.chat.draft = format!("please {name}");
     state.send_chat();
     state.wait_assistant();

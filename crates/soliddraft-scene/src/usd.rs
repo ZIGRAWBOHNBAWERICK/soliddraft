@@ -747,13 +747,8 @@ fn display_color(scene: &mut Scene, prim: &Prim) -> Option<Material> {
         .unwrap_or(1.0);
     let base_color = [srgb(c.x), srgb(c.y), srgb(c.z), opacity];
     let hex = |x: f64| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
-    Some(Material {
-        name: format!("displayColor #{:02x}{:02x}{:02x}", hex(base_color[0]), hex(base_color[1]), hex(base_color[2])),
-        base_color,
-        metallic: 0.0,
-        roughness: 0.5,
-        textured: false,
-    })
+    let name = format!("displayColor #{:02x}{:02x}{:02x}", hex(base_color[0]), hex(base_color[1]), hex(base_color[2]));
+    Some(Material::plain(name, base_color, 0.0, 0.5))
 }
 
 /// The path of the material bound directly to `prim`, if any.

@@ -397,7 +397,7 @@ fn read_mesh(
             None => None,
         };
         // An attribute's values: from the Draco mesh when it holds them.
-        let mut attribute = |data: &mut Data<'_>, semantic: &Semantic, accessor: &gltf::Accessor<'_>| {
+        let attribute = |data: &mut Data<'_>, semantic: &Semantic, accessor: &gltf::Accessor<'_>| {
             let key = semantic.to_string();
             match &draco {
                 Some((ext, mesh)) if ext["attributes"][&key].is_u64() => {

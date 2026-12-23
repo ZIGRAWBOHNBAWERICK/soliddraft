@@ -487,7 +487,7 @@ impl CatallaxKernel {
         let decisions: Vec<catallax_import::Decision> = wire(request.decisions)?;
         let mut model = catallax_topology::Model::new();
         let options = options(request.options)?;
-        let apply = || {
+        let mut apply = || {
             catallax_import::apply_source(
                 &mut model,
                 source_format(format),

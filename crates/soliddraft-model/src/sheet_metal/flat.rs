@@ -22,6 +22,8 @@ const CHORD: f64 = 1e-3;
 
 const NOT_THROUGH: &str = "The flat pattern shows only cuts that go straight through the sheet. Remove pockets, bosses \
                            and slanted holes to unfold this part.";
+const MORE_THAN_SHEET: &str = "This part has material that no flange made, so its flat pattern would leave something \
+                               out. Build every bent piece as a flange.";
 const NOT_ONE_SHEET: &str = "The sheet's faces no longer join up into one piece, so it cannot be unfolded.";
 
 /// One piece of the pattern's outline or of a hole, in millimetres.
@@ -144,6 +146,17 @@ impl FlatCurve {
         }
     }
 
+    /// Twice the area the curve sweeps round zero, positive counter-clockwise.
+    fn swept(&self) -> f64 {
+        match self {
+            FlatCurve::Arc { center, radius, from, to, clockwise } => {
+                center.cross(*to - *from) + radius * radius * sweep(*center, *from, *to, *clockwise)
+            }
+            FlatCurve::Circle { radius, .. } => radius * radius * std::f64::consts::TAU,
+            curve => curve.points().windows(2).map(|w| w[0].cross(w[1])).sum(),
+        }
+    }
+
     /// Points along the curve, close enough to measure it by.
     fn points(&self) -> Vec<P2> {
         use std::f64::consts::TAU;
@@ -156,14 +169,7 @@ impl FlatCurve {
         match self {
             FlatCurve::Line { from, to } => vec![*from, *to],
             FlatCurve::Arc { center, radius, from, to, clockwise } => {
-                let start = (*from - *center).angle();
-                let mut sweep = (*to - *center).angle() - start;
-                if *clockwise && sweep >= 0.0 {
-                    sweep -= TAU;
-                } else if !clockwise && sweep <= 0.0 {
-                    sweep += TAU;
-                }
-                round(center, *radius, start, sweep)
+                round(center, *radius, (*from - *center).angle(), sweep(*center, *from, *to, *clockwise))
             }
             FlatCurve::Circle { center, radius } => round(center, *radius, 0.0, TAU),
             FlatCurve::Spline { degree, knots, points, weights } => {
@@ -196,6 +202,19 @@ impl FlatCurve {
         points.into_iter().fold((P2::new(f64::MAX, f64::MAX), P2::new(f64::MIN, f64::MIN)), |(lo, hi), p| {
             (P2::new(lo.u.min(p.u), lo.v.min(p.v)), P2::new(hi.u.max(p.u), hi.v.max(p.v)))
         })
+    }
+}
+
+/// The signed angle an arc turns through, in radians.
+fn sweep(center: P2, from: P2, to: P2, clockwise: bool) -> f64 {
+    use std::f64::consts::TAU;
+    let turn = (to - center).angle() - (from - center).angle();
+    if clockwise && turn >= 0.0 {
+        turn - TAU
+    } else if !clockwise && turn <= 0.0 {
+        turn + TAU
+    } else {
+        turn
     }
 }
 
@@ -237,7 +256,8 @@ impl Ring {
             middle = middle + (a + b).scale(part / 3.0);
         }
         let middle = if area.abs() > 1e-12 { from + middle.scale(1.0 / area) } else { from };
-        Ring { curves, points, area: area.abs(), middle }
+        let area = curves.iter().map(FlatCurve::swept).sum::<f64>().abs() / 2.0;
+        Ring { curves, points, area, middle }
     }
 
     fn holds(&self, p: P2) -> bool {
@@ -428,17 +448,38 @@ fn unfold(document: &Document, body: BodyId, sheet: &Sheet, settings: &SheetSett
     let mut upper = unrolled(document, body, sheet, &laid, &allowances, 0)?.into_iter();
     let mut lower = unrolled(document, body, sheet, &laid, &allowances, 1)?.into_iter();
     let (Some(a), Some(b)) = (upper.next(), lower.next()) else { return Err(NOT_ONE_SHEET.into()) };
-    let mut outline = if a.area >= b.area { a.curves } else { b.curves };
+    let outer = if a.area >= b.area { a } else { b };
+    let mut area = outer.area;
+    let mut outline = outer.curves;
     let mut below: Vec<Ring> = lower.collect();
     let mut holes = Vec::new();
     for hole in upper {
         // A straight cut has the same middle on both faces, whatever its size.
         let other = below.iter().position(|other| other.middle.dist(hole.middle) <= 1e-3).ok_or(NOT_THROUGH)?;
         let other = below.swap_remove(other);
-        holes.push(if hole.area <= other.area { hole.curves } else { other.curves });
+        let through = if hole.area <= other.area { hole } else { other };
+        area -= through.area;
+        holes.push(through.curves);
     }
     if !below.is_empty() {
         return Err(NOT_THROUGH.into());
+    }
+    // The pattern folded up again holds at least the body: more would be a copied flange,
+    // or a boss, that the pattern does not show.
+    let folded: f64 = sheet
+        .bends
+        .iter()
+        .zip(&allowances)
+        .map(|(bend, allowance)| {
+            let across = sheet.thickness * (bend.radius + sheet.thickness / 2.0) * bend.angle_deg.to_radians();
+            (across - allowance * sheet.thickness) * bend.width
+        })
+        .sum();
+    let most = area * sheet.thickness + folded;
+    let formed = document.kernel().mass_properties(body).map_err(|_| NOT_ONE_SHEET)?.volume;
+    // Splines are measured along chords.
+    if formed > most * (1.0 + 1e-6) + 0.01 {
+        return Err(MORE_THAN_SHEET.into());
     }
 
     let (low, high) = outline

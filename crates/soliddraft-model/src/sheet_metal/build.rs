@@ -10,7 +10,7 @@ use soliddraft_sketch::{EntityId, EntityKind, P2, Sketch};
 
 use super::{
     BaseFlangeFeature, Bend, EdgeFlangeFeature, FlangeLength, Panel, Relief, SAME, Sheet, SheetPart, SheetSettings,
-    beyond_bend, half_tangent, mm, outside_setback, sin_cos, tidy, tidy3,
+    beyond_bend, half_tangent, mm, outside_setback, settled, sin_cos, tidy, tidy3,
 };
 use crate::document::{Document, FeatureStatus};
 use crate::evaluate::{Built, feature_error, number};
@@ -523,6 +523,14 @@ impl Document {
         let snapped = |v: f64| if v.abs() < 1e-12 { 0.0 } else { v };
         let out = P2::new(snapped(rim.dot(panel.x)), snapped(rim.dot(panel.y))).normalized();
         let along = P2::new(snapped(out.v), snapped(-out.u));
+        // Pieces only meet exactly along the model's own directions so far.
+        let square = |d: Vec3| {
+            let d = settled(d);
+            [d.x, d.y, d.z].iter().all(|v| *v == 0.0 || v.abs() == 1.0)
+        };
+        if ![panel.along(out), panel.along(along), panel.normal].into_iter().all(square) {
+            return Err("Coming soon".into());
+        }
         let place = |p: Vec3| {
             let p = panel.local(p);
             P2::new(tidy(p.u), tidy(p.v))

@@ -987,6 +987,18 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
         {"kind":"line","to":[10,0,0]},{"kind":"line","to":[10,10,3]},{"kind":"line","to":[0,10,0]},{"kind":"line","to":[0,0,0]}]});
     assert!(!s.call("fill", json!({"path":square})).is_null());
 
+    s.call("new_part", json!({}));
+    let plate = json!({"shape":"rectangle","center":[25,20,0],"width":50,"height":40});
+    s.call("sketch", json!({"plane":"top","shapes":[plate]}));
+    s.call("base_flange", json!({"sketch":"Sketch1","thickness":2,"radius":2}));
+    let faces = s.call("feature", json!({"name":"Base-Flange1"}))["faces"].clone();
+    let rim = faces.as_array().unwrap().iter().find(|f| f["normal"] == json!([1.0, 0.0, 0.0])).unwrap()["name"].clone();
+    s.call("edge_flange", json!({"between":["Base-Flange1 · End cap", rim],"length":30}));
+    s.call("edit_edge_flange", json!({"feature":"Edge-Flange1","length":40}));
+    s.call("edit_base_flange", json!({"feature":"Base-Flange1","k_factor":0.5}));
+    let flat = s.call("flat_pattern", json!({}));
+    assert_eq!(flat["size"], json!([86.712389, 40.0]), "{flat}");
+
     let tools: BTreeSet<String> = tool_specs(Surface::Mcp).into_iter().map(|t| t.name).collect();
     let missed: Vec<_> = tools.difference(&s.ran).collect();
     assert!(missed.is_empty(), "this test calls no {missed:?}; add each to it");

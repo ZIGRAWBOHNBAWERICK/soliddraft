@@ -86,6 +86,7 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
             }
         }
     }
+    place_draco_accessors(&mut json);
     let root: gltf::json::Root = serde_json::from_value(json).map_err(|e| invalid(&e))?;
     let document = gltf::Document::from_json(root).map_err(|e| invalid(&e))?;
     let folder = Folder::of(path)?;
@@ -175,6 +176,29 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
         .collect();
     scene.note_each("animations are not imported; the scene is shown at its rest pose", &animations);
     Ok(scene)
+}
+
+/// An accessor a Draco primitive fills has no buffer view, which the `gltf` crate's
+/// validation refuses. It is pointed at the compressed data, which is never read through
+/// it: its values come out of the Draco mesh.
+fn place_draco_accessors(json: &mut Value) {
+    let mut filled = Vec::new();
+    for mesh in json["meshes"].as_array().into_iter().flatten() {
+        for primitive in mesh["primitives"].as_array().into_iter().flatten() {
+            let ext = &primitive["extensions"][DRACO];
+            let Some(view) = ext["bufferView"].as_u64() else { continue };
+            let attributes = ext["attributes"].as_object().into_iter().flatten();
+            let accessors = attributes.map(|(name, _)| &primitive["attributes"][name]).chain([&primitive["indices"]]);
+            filled.extend(accessors.filter_map(Value::as_u64).map(|a| (a, view)));
+        }
+    }
+    let Some(accessors) = json.get_mut("accessors").and_then(Value::as_array_mut) else { return };
+    for (accessor, view) in filled {
+        let accessor = usize::try_from(accessor).ok().and_then(|i| accessors.get_mut(i));
+        if let Some(accessor) = accessor.and_then(Value::as_object_mut) {
+            accessor.entry("bufferView").or_insert(view.into());
+        }
+    }
 }
 
 /// What the walk leaves out, by name.

@@ -96,12 +96,16 @@ level of detail.
   `count`. Counts include the seed. Member 0 is the seed itself; the rule generates
   members 1 and up, numbered row by row for two directions. Each member repeats every
   seed, sub-assemblies included. `skipped` leaves members out by number; the others
-  keep theirs. A third kind, `driven`, follows a part: see
+  keep theirs. When an edit numbers the members afresh, as another count in a grid does,
+  what was left out, coloured or moved stays at its row and column. A third kind, `driven`, follows a part: see
   [Patterns that follow a part](#patterns-that-follow-a-part).
 - **Unresolved mates** (`unresolved_mates`, by id) name a face or edge that a replaced
   part does not have. They are kept and listed, and every solve leaves them out.
 - **Opposite hand** (`opposite_of`) records the sub-assembly a mirrored one was made
-  from; see [Mirror](#mirror).
+  from, the configuration it was placed in, and in `parts` one record per occurrence
+  inside it that was posed or chosen: its `placement`, `hidden`, `suppressed` and
+  `flexible` where the mirrored instance had its own, and `same` with the flipped axis
+  where it is the same file turned; see [Mirror](#mirror).
 - **Overrides** change one occurrence below the assembly's own components: hide a part
   inside a sub-assembly, suppress one bolt of a pattern, move one member, make a sub-assembly
   inside another `flexible` or not. Unset fields
@@ -615,10 +619,11 @@ whose meshes arrived, rows that moved, rows whose flags changed, or a new struct
 The code is `crates/soliddraft-assembly/src/part_ops/`. Each operation is one undo step
 and acts on the assembly's own components; a pattern's copy stands for its seed. In the
 app they are on the Assembly ribbon, a component's right-click menu in the tree and the
-command line, and `soliddraft asm` has them too. The assistant and MCP clients use
-`assembly_replace`, `assembly_mirror` and `assembly_pattern`, which also deletes a
-pattern; MCP clients have `assembly_delete_pattern` too. An assistant's change waits on a
-card until the user applies it, unless auto-apply is on.
+command line, and `soliddraft asm` has them too. The assistant has one tool for them,
+`assembly_parts`, whose `action` is `replace`, `mirror`, `pattern` or `delete_pattern`;
+MCP clients also have `assembly_replace`, `assembly_mirror`, `assembly_pattern` and
+`assembly_delete_pattern`. An assistant's change waits on a card until the user applies
+it, unless auto-apply is on.
 
 ### Replace
 
@@ -629,7 +634,8 @@ face, edge or vertex name. A mate that finds it stays and is solved again; one t
 not goes to `unresolved_mates`, shows as "needs fixing" in the tree and is named in the
 result. Nothing is dropped. Delete it and make it again to fix it, or replace with a file
 that has the face. A gear, rack or screw mate whose joint is unresolved is unresolved too.
-Replace is refused when the mates that remain cannot all hold.
+Replace is refused when the mates that remain cannot all hold. An unresolved mate stops no
+later edit or Update.
 
 ### Mirror
 
@@ -641,12 +647,19 @@ cannot reflect, so each component, and each part inside a mirrored sub-assembly,
   mirror image when the part is symmetric about that plane. A flexible sub-assembly stays
   flexible and keeps its pose.
 - **An opposite hand**: a new file, "<name> (mirrored)" beside the source unless named.
-  A part's holds the source's features and a final Mirror across its Right plane, and
-  records the source and its revision (`opposite_of`, format `soliddraft-part/12`).
-  A sub-assembly's holds its parts mirrored, in the pose they show, and no mates.
+  A part's holds the source's features and a final Mirror of each body across its Right
+  plane, in every configuration that has the body, and records the source and its revision
+  (`opposite_of`, format `soliddraft-part/12`). A sub-assembly's holds its parts mirrored,
+  in the pose they show, and no mates. Colours the assembly or the sub-assembly gives are
+  kept. One file serves every copy of a part, or of a sub-assembly in the same pose with
+  the same choices; another pose gets a file of its own.
 
 Update makes an opposite hand again when its source has changed, keeping its identity, so
-mates on it stay. One that has been edited since it was made is left alone and named.
+mates on it stay, and the pose and choices it was mirrored with. The source is found as a
+component's file is, so a moved or renamed one is followed. One whose source cannot be
+found, or that has been edited since it was made, is left alone and named; mirroring the
+source again then makes a new file and says so. In the browser the files are those handed
+to the page, and one made again is held there and downloaded.
 Undo removes the new components; the new files stay on disk.
 
 The panel draws each copy where it will go, over the view, before it is made.
@@ -655,11 +668,18 @@ The panel draws each copy where it will go, over the view, before it is made.
 
 A `driven` pattern repeats its seeds after one feature of another component's part: the
 points of a hole feature, the copies of a pattern feature (linear or circular), or the
-points and circles of a sketch. The seed sits at one place (`start`, by default the one
-nearest its middle), and each member lies from the seed as its place lies from that one,
-turned with it for a circular pattern. The rule keeps those placements in the followed
-part's frame, so the copies move with that component, and Update reads them again from the
-part. If the feature is gone the copies stay where they were and Update says so.
+points and circles of a sketch. The seed sits at one place, by default the one nearest its
+middle, and each member lies from the seed as its place lies from that one, turned with it
+for a circular pattern. The rule keeps those placements in the followed part's frame, so
+the copies move with that component, also when a mate moves it.
+
+The places are read again on Update, on Replace and when the component shows another
+configuration. Each keeps its number for as long as the part has it, so a member is known
+by its place: the sketch point, the row and column of a part's own pattern, or the
+position of a hole. With as many holes as before, the ones elsewhere are the same holes
+moved. In another part, put in the followed one's place, the feature is found by its name.
+If the feature is gone, or the place the seed sits at, the copies stay where they were and
+the result says so; it also says when a place left out is gone.
 
 Counts, spacings, angles and left-out members are edited on the pattern afterwards.
 Copies count in mass properties, the bill of materials and drawings as any occurrence does.
@@ -824,7 +844,7 @@ soliddraft asm pattern <file.dwasm> <component>... --follow <component> --featur
 soliddraft asm pattern <file.dwasm> --edit <pattern> [--count <n>] [--spacing <mm>] [--angle <deg>] [--skip <n,n,...>]
 soliddraft asm delete-pattern <file.dwasm> <pattern>
 soliddraft asm replace <file.dwasm> <component> <part.dwprt | sub.dwasm> [--every-copy]
-soliddraft asm mirror <file.dwasm> <component>... --plane right|front|top [--opposite]
+soliddraft asm mirror <file.dwasm> <component>... (--plane right|front|top | --face <path>=<face>) [--opposite] [--part <path>=opposite|same[:x|y|z]]...
 soliddraft asm move <file.dwasm> <path>... (--to x,y,z | --by x,y,z) [--rotate ax,ay,az,deg]
 soliddraft asm hide|show|suppress|unsuppress <file.dwasm> <path>...
 soliddraft asm colour <file.dwasm> <path>... (--rgb '#rrggbb' [--metallic <0-1>] [--roughness <0-1>] | --none)

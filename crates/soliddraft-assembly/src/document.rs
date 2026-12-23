@@ -32,6 +32,7 @@ use crate::mates::{MateEntry, MateRefusal, Proofs, SolverStatus};
 use crate::occurrence::{Flags, OccurrenceIndex, OccurrenceTable, label_of};
 use crate::path::{ComponentId, OccurrencePath, PatternId, SourceId, Step};
 use crate::placement::Placement;
+use crate::reference_mesh::MeshDocument;
 use crate::scene::Scene;
 use crate::schema::{Assembly, Component, OccurrenceAppearance, Override, Pattern, PatternRule, Source};
 use crate::source::{DisplaySource, KernelSource};
@@ -1790,6 +1791,17 @@ impl AssemblyDocument {
     }
 
     // ----- exact work -----
+
+    /// The mesh reference file a definition shows, at the pinned revision: what an export
+    /// reads for the materials and textures the display copy does not carry.
+    pub fn mesh_reference(&self, def: DefinitionIndex) -> Result<MeshDocument, String> {
+        let d = self.store.get(def);
+        if d.kind != DocKind::Mesh {
+            return Err(format!("{} is not a mesh reference body", d.label));
+        }
+        let r = self.refs.get(&def).ok_or("the definition has no reference")?;
+        MeshDocument::from_bytes(&self.revision_bytes(r)?).map_err(|e| e.to_string())
+    }
 
     /// The part a definition shows, rebuilt on `source`'s kernel at the pinned
     /// revision: what measure, mass and drawing projection read. The definition is

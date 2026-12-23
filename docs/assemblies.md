@@ -36,6 +36,7 @@ reference body; it has no exact solid". Scene import writes them
 | `manifest.json` | | id, kind `mesh`, format `soliddraft-mesh/1`; the geometry hash is the mesh's hash |
 | `mesh.json` | required | the name, the source (file name, format, SHA-256, node in the file), vertex and triangle counts, and the BLAKE3 hash of `mesh.bin` |
 | `mesh.bin` | required | the mesh as a [display mesh](#displaybin), in millimetres in the body's frame |
+| `surface.bin` | required when present | for a mesh with textures or several materials: the materials, the material of each face of the mesh, a texture coordinate per vertex and the image files (`crates/soliddraft-assembly/src/surface.rs`); `mesh.json` names its BLAKE3 hash |
 
 The revision is the semantic hash of `mesh.json`, which names the mesh's hash, so a
 changed mesh is a new revision and a renamed one keeps its geometry hash. A reader refuses
@@ -312,7 +313,11 @@ updates keeps its line work and its balloons.
 `soliddraft_scene::export` writes an assembly as URDF, with its meshes as binary STL in
 millimetres in a folder beside it, or as OpenUSD text with UsdPhysics joints. Every part
 occurrence that is not suppressed is a link with its display mesh as visual and collision
-geometry. The part with an Origin mate, else the first component, hangs from `base_link`
+geometry. A link shows the materials its mesh reference keeps, textures included, unless it
+has been given another colour since the import. OpenUSD carries colours and materials as
+UsdPreviewSurface materials, with the images in a `<name>_textures` folder. URDF carries
+them as `<material>` colours, or writes a mesh with textures or several materials as an OBJ
+with its MTL file and images. URDF has no ambient occlusion maps, and its MTL files cannot mirror a texture past its edge, so a mirrored wrap repeats; the report says both. The part with an Origin mate, else the first component, hangs from `base_link`
 at the assembly's origin. Mates become joints:
 
 | Mates between two parts | Joint |
@@ -930,7 +935,7 @@ plane came from, such as "in context: base<1> · Boss-Extrude1 · End cap".
 
 The browser app has these commands too, loading on the page's one thread and taking files
 handed to it in place of a folder ([web.md](web.md)). What it writes downloads: Pack and Go
-downloads one zip, Export USD the `.usda` file, and Export URDF one zip of the URDF and its
+downloads one zip, Export USD the `.usda` file (a zip when it has textures), and Export URDF one zip of the URDF and its
 meshes folder. Form subassembly writes new files beside the assembly's, so it stays in the
 desktop app.
 

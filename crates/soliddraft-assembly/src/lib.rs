@@ -35,6 +35,7 @@
 //!   that keeps their references, mates and freedoms.
 //! - **Part operations** ([`part_ops`]): Replace, mirror and pattern components, and
 //!   opposite-hand files that follow their sources.
+//! - **Surfaces** ([`surface`]): the materials and textures of an imported mesh.
 //! - **Mesh reference bodies** ([`reference_mesh`]): imported meshes an assembly places
 //!   and shows, with no exact solid (`.dwmsh`).
 //!
@@ -64,6 +65,7 @@ pub mod schema;
 pub mod source;
 pub mod store;
 pub mod subassembly;
+pub mod surface;
 
 pub use binary::BinaryError;
 pub use bom::{Bom, BomLine, BomView};

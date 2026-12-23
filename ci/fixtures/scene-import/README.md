@@ -36,3 +36,11 @@ and four joints.
 c047baa06ff3c6d4b14be0746ab5d5c36f6643c8, under the Apache License 2.0. It is binary
 USD (crate format), in metres with Z up. Its textures are not included; the import
 keeps only constant material factors.
+
+## khronos-box-draco and khronos-meshopt-cube
+
+Compressed glTF from the Khronos
+[glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets) at commit
+6927e3f720516e33929f0361d564a2c075f4b3d2: `Models/Box/glTF-Draco` (Draco, CC BY 4.0, Cesium) and
+`Models/MeshoptCubeTest/glTF-Meshopt` (`KHR_meshopt_compression` with quantised
+attributes, CC0 1.0). Each folder keeps its `LICENSE.md`.

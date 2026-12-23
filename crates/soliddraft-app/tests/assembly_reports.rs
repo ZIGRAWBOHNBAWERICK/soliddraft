@@ -129,7 +129,7 @@ fn delete_takes_the_component_that_was_selected_last() {
     apply(&mut s.state, &mut dock, AssemblyAction::Select(Some(plate_at.clone())));
     s.insert(&peg, [40.0, 0.0, 0.0], false);
     apply(&mut s.state, &mut dock, AssemblyAction::Delete(None));
-    assert_eq!(remaining(&mut s), [plate_at.clone()]);
+    assert_eq!(remaining(&mut s), std::slice::from_ref(&plate_at));
 
     // Ctrl-click the plate and the peg, then the peg again: only the plate is selected.
     let peg_at: OccurrencePath = s.insert(&peg, [40.0, 0.0, 0.0], false).parse().unwrap();

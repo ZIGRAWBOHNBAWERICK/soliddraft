@@ -28,10 +28,10 @@ use serde_json::Value;
 use soliddraft_document::ConfigurationId;
 use soliddraft_model::ValueTable;
 
-use crate::mates::{Mate, MateEntry, MateId, MateValue};
-use crate::path::{ComponentId, OccurrencePath, PatternId};
+use crate::mates::{MateEntry, MateId, MateValue};
+use crate::path::{ComponentId, OccurrencePath, PatternId, SourceId};
 use crate::placement::Placement;
-use crate::schema::{Assembly, Invalid, Override, Source, SourceId};
+use crate::schema::{Assembly, Invalid, Override, Source};
 
 /// The most root components an assembly with configurations may have: each configuration
 /// keeps every component's state.

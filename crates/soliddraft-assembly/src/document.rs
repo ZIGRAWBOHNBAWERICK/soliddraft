@@ -812,7 +812,7 @@ impl AssemblyDocument {
 
     // ----- edits -----
 
-    fn row(&self, path: &OccurrencePath) -> Result<OccurrenceIndex, EditError> {
+    pub(crate) fn row(&self, path: &OccurrencePath) -> Result<OccurrenceIndex, EditError> {
         if path.is_root() {
             return Err(EditError::Root);
         }

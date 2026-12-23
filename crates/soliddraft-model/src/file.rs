@@ -416,7 +416,7 @@ impl Document {
             })
             .collect();
         // Without one asked for, the part shows the row it was saved in.
-        let shown = configuration.or(doc.configurations.active.as_ref());
+        let shown = configuration.or(doc.active_configuration());
         let painted = doc.materials.appearances.iter().any(|a| a.target == AppearanceTarget::Part);
         Ok(StepHead {
             name: doc.name.clone(),

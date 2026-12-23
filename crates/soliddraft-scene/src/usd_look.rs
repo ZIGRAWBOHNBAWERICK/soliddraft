@@ -66,8 +66,10 @@ impl Textures<'_> {
 /// The shader or interface attribute a connected attribute reads.
 fn source(prim: &Prim, name: &str) -> Option<(Prim, String)> {
     let path = prim.attribute(name).connections().ok()?.into_iter().next()?;
-    let at = prim.stage().prim(path.prim_path()).ok()?;
-    Some((at, path.name().unwrap_or_default().to_owned()))
+    // The whole name, such as "outputs:rgb": a path's `name` keeps the prim's before it.
+    let (owner, property) = path.split_property()?;
+    let at = prim.stage().prim(owner).ok()?;
+    Some((at, property.to_owned()))
 }
 
 /// Follows connections through node graphs and material interfaces to a shader, or to

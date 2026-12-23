@@ -7,7 +7,7 @@ use base64::Engine;
 use glam::DVec3;
 use serde_json::{Value, json};
 use soliddraft_assembly::reference_mesh::MeshDocument;
-use soliddraft_assembly::surface::Slot;
+use soliddraft_assembly::surface::{Channel, Slot};
 use soliddraft_assembly::{AssemblyDocument, OpenOptions};
 use soliddraft_scene::{BrepValues, Options, Scene, assemble, export, read};
 
@@ -482,11 +482,23 @@ fn a_usd_input_fed_by_a_missing_texture_keeps_its_value() {
              rel material:binding = </World/{name}>\n}}\n"
         )
     };
+    // A value on the material's interface, and one channel of a texture that is there.
+    write(&dir.join("r.png"), png(&[[255, 128, 0, 255]]));
+    let shared = preview(
+        "/World",
+        "shared",
+        "color3f inputs:diffuseColor.connect = </World/shared.inputs:tint>\n \
+         float inputs:roughness.connect = </World/shared/T.outputs:g>",
+        "def Shader \"T\"\n {\n uniform token info:id = \"UsdUVTexture\"\n asset inputs:file = @./r.png@\n \
+         float outputs:g\n }\n color3f inputs:tint = (0, 0, 1)",
+    );
     let body = [
         material("authored", "color3f inputs:diffuseColor = (1, 0, 0)\n ", ""),
         material("fallback", "", "float4 inputs:fallback = (0, 1, 0, 1)"),
+        shared,
         cube("authored"),
         cube("fallback"),
+        cube("shared"),
     ]
     .concat();
     let scene = open(&write(&dir.join("m.usda"), stage(&body)));
@@ -494,6 +506,9 @@ fn a_usd_input_fed_by_a_missing_texture_keeps_its_value() {
     let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
     assert!(near(colour("authored"), [1.0, 0.0, 0.0, 1.0]), "{:?}", colour("authored"));
     assert!(near(colour("fallback"), [0.0, 1.0, 0.0, 1.0]), "{:?}", colour("fallback"));
+    assert!(near(colour("shared"), [0.0, 0.0, 1.0, 1.0]), "{:?}", colour("shared"));
+    let roughness = scene.materials.iter().find(|m| m.name == "shared").unwrap().texture(Slot::Roughness);
+    assert_eq!(roughness.map(|t| t.channel), Some(Some(Channel::G)));
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -91,12 +91,15 @@ fn row_menu(h: &mut App<'_>, row: &str, entry: &str) {
 fn boxes(h: &App<'_>) -> Vec<(String, [[f64; 3]; 2])> {
     let t = session(h).doc.table();
     let round = |v: glam::DVec3| v.to_array().map(|v| (v * 100.0).round() / 100.0 + 0.0);
-    t.subtree(soliddraft_assembly::OccurrenceIndex::ROOT)
+    let mut out: Vec<_> = t
+        .subtree(soliddraft_assembly::OccurrenceIndex::ROOT)
         .into_iter()
         .skip(1)
         .filter(|r| !t.flags(*r).has(soliddraft_assembly::Flags::REMOVED))
         .map(|r| (t.path(r).to_string(), [round(t.bounds(r).min), round(t.bounds(r).max)]))
-        .collect()
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
 fn bill(h: &mut App<'_>) -> Vec<(String, u32)> {

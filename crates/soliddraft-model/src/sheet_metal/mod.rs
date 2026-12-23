@@ -429,6 +429,12 @@ pub(crate) struct Bend {
     pub feature: FeatureId,
 }
 
+/// A unit direction, exactly along an axis when it is within rounding of one.
+fn settled(d: Vec3) -> Vec3 {
+    let settle = |v: f64| if (v - v.round()).abs() < 1e-12 { v.round() + 0.0 } else { v };
+    Vec3::new(settle(d.x), settle(d.y), settle(d.z))
+}
+
 /// How a formed sheet is put together, as the last flange left it.
 #[derive(Clone, Debug)]
 pub(crate) struct Sheet {
@@ -448,9 +454,9 @@ fn beyond_bend(from: &Panel, bend: &Bend, thickness: f64, skins: [Origin; 2]) ->
     let radius = if bend.up { bend.radius } else { bend.radius + thickness };
     Panel {
         origin: tidy3(from.point(bend.at) + out * (radius * sin) + normal * (turn * radius * (1.0 - cos))),
-        x: from.along(bend.along),
-        y: out * cos + normal * (turn * sin),
-        normal: normal * cos + out * (-turn * sin),
+        x: settled(from.along(bend.along)),
+        y: settled(out * cos + normal * (turn * sin)),
+        normal: settled(normal * cos + out * (-turn * sin)),
         skins,
     }
 }

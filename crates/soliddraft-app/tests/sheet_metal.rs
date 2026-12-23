@@ -253,29 +253,79 @@ fn s5_channel_from_a_bend_table() {
 }
 
 #[test]
-fn zz_probe_tilted_chain() {
-    let mut doc = plate(80.0, 60.0, json!({"thickness":1.5,"radius":1.5,"k_factor":0.45}));
-    let front = edge(&doc, [40.0, 60.0, 1.5]);
-    call(&mut doc, "edge_flange", json!({"edge":front,"length":25,"angle":45}));
-    for e in &doc.edges {
-        println!("{} {:?} {}", e.label, e.midpoint, e.length);
+fn zz_probe() {
+    fn show(doc: &mut Document, what: &str) {
+        let flat = invoke(doc, "flat_pattern", json!({}));
+        println!("{what}: v {} flat {}", volume(doc), flat.content);
     }
-    let far: Vec<String> = doc
+    fn try_flange(doc: &mut Document, what: &str, input: Value) {
+        let answer = invoke(doc, "edge_flange", input);
+        println!(
+            "{what}: refused {} {}",
+            answer.is_error,
+            if answer.is_error { answer.content } else { String::new() }
+        );
+    }
+    // Two full flanges at a corner.
+    let mut doc = plate(120.0, 80.0, json!({"thickness":1,"radius":1}));
+    let e = edge(&doc, [60.0, 0.0, 1.0]);
+    try_flange(&mut doc, "first side", json!({"edge":e,"length":25}));
+    let e = edge(&doc, [0.0, 41.0, 1.0]);
+    try_flange(&mut doc, "corner without relief", json!({"edge":e,"length":25}));
+    try_flange(&mut doc, "corner with offset", json!({"edge":e,"length":25,"offset":0,"width":76}));
+    show(&mut doc, "corner");
+    // The side edge of a flange, next to its bend.
+    let side = edge(&doc, [120.0, 0.0, 13.5]);
+    try_flange(&mut doc, "side of a flange", json!({"edge":side,"length":10}));
+    try_flange(&mut doc, "side of a flange, offset", json!({"edge":side,"length":10,"offset":2}));
+    try_flange(&mut doc, "side of a flange, width", json!({"edge":side,"length":10,"width":20}));
+    show(&mut doc, "side");
+    // Automatic reliefs, then a countersunk hole.
+    let mut doc = plate(80.0, 60.0, json!({"thickness":2,"radius":2}));
+    let e = edge(&doc, [40.0, 60.0, 2.0]);
+    try_flange(&mut doc, "automatic relief", json!({"edge":e,"length":20,"offset":20,"width":40}));
+    let top = face(&doc, [0.0, 0.0, 1.0], [40.0, 20.0, 2.0]);
+    call(
+        &mut doc,
+        "hole",
+        json!({"face":top,"points":[[20.0, 20.0, 2.0]],"diameter":4,"countersink":{"diameter":7,"angle":90}}),
+    );
+    show(&mut doc, "countersink");
+    call(&mut doc, "hole", json!({"face":top,"points":[[50.0, 20.0, 2.0]],"diameter":4,"depth":1}));
+    show(&mut doc, "blind");
+    // Level again after two 45° bends, then a square flange on the end.
+    let sheet = json!({"thickness":1.2,"radius":0.8,"width":30});
+    let mut doc = strip(&[[0.0, 0.0], [20.0, 0.0], [33.3, 13.3], [60.0, 13.3]], sheet);
+    show(&mut doc, "joggle");
+    for e in doc.edges.iter().filter(|e| (e.length - 30.0).abs() < 1e-3) {
+        println!("{:?}", e.midpoint);
+    }
+    let ends: Vec<_> = doc
         .edges
         .iter()
-        .filter(|e| (e.length - 80.0).abs() < 0.01 && e.midpoint.z > 15.0)
-        .map(|e| format!("{} · {}", doc.feature(e.feature).unwrap().name, e.label))
+        .filter(|e| (e.length - 30.0).abs() < 1e-3 && e.midpoint.x > 59.9)
+        .map(|e| e.midpoint)
         .collect();
-    for name in far {
-        for angle in [45, 90] {
-            let mut copy = doc.model().fork();
-            let _ = &mut copy;
-            let answer = invoke(&mut doc, "edge_flange", json!({"edge":name,"length":25,"angle":angle}));
-            println!("{name} {angle}: {} {}", answer.is_error, answer.content);
-            if !answer.is_error {
-                println!("{:?} {}", invoke(&mut doc, "flat_pattern", json!({})).content, volume(&doc));
-                call(&mut doc, "undo", json!({}));
-            }
-        }
+    let e = edge(&doc, ends[0].to_array());
+    try_flange(&mut doc, "after a joggle", json!({"edge":e,"length":15}));
+    show(&mut doc, "after a joggle");
+    // Slanted edges: 3-4-5 and 45 degrees.
+    for (corner, what) in [([40.0, 30.0], "3-4-5"), ([30.0, 30.0], "45")] {
+        let mut doc = blank();
+        let points = [[0.0, 0.0], [corner[0], 0.0], [0.0, corner[1]]];
+        let at = |p: [f64; 2]| json!({"u":p[0],"v":p[1]});
+        let lines: Vec<Value> = (0..3)
+            .map(|i| json!({"tool":"add","kind":{"type":"line","a":at(points[i]),"b":at(points[(i + 1) % 3])}}))
+            .collect();
+        call(&mut doc, "sketch_geometry", json!({"plane":"top","operations":lines}));
+        call(&mut doc, "base_flange", json!({"sketch":"Sketch1","thickness":1,"radius":1}));
+        let e = edge(&doc, [corner[0] as f32 / 2.0, corner[1] as f32 / 2.0, 1.0]);
+        try_flange(&mut doc, what, json!({"edge":e,"length":10,"offset":8,"width":20}));
+        show(&mut doc, what);
+        let mut doc2 = blank();
+        call(&mut doc2, "sketch_geometry", json!({"plane":"top","operations":lines}));
+        call(&mut doc2, "base_flange", json!({"sketch":"Sketch1","thickness":1,"radius":1}));
+        try_flange(&mut doc2, "full slanted", json!({"edge":e,"length":10}));
+        show(&mut doc2, "full slanted");
     }
 }

@@ -7,12 +7,11 @@
 //! through: the larger outline and the smaller hole.
 
 use serde::Serialize;
-use soliddraft_kernel_api::{BodyId, Vec3, drawing::Curve3};
+use soliddraft_kernel_api::{BodyId, Origin, Vec3, drawing::Curve3};
 use soliddraft_sketch::P2;
 
 use super::{Sheet, SheetSettings};
 use crate::document::Document;
-use crate::evaluate::feature_error;
 use crate::feature::{FeatureId, FeatureKind};
 
 /// How far apart two ends may lie and still meet, mm.
@@ -324,77 +323,84 @@ fn unrolled(
     side: usize,
 ) -> Result<Vec<Ring>, String> {
     let kernel = document.kernel();
-    let carriers = kernel.face_carriers(body).map_err(feature_error)?;
-    let mut loose = Vec::new();
-    for (i, (panel, laid)) in sheet.panels.iter().zip(laid).enumerate() {
-        // The lines where bends meet this panel are inside the pattern.
-        let folds: Vec<(P2, P2)> = sheet
-            .bends
-            .iter()
-            .filter_map(|bend| {
-                if bend.panels[0] == i {
-                    Some((bend.at, bend.at + bend.along.scale(bend.width)))
-                } else {
-                    (bend.panels[1] == i).then_some((P2::ZERO, P2::new(bend.width, 0.0)))
-                }
-            })
-            .collect();
-        let faces: Vec<_> = carriers.iter().filter(|face| face.origins.contains(&panel.skins[side])).collect();
-        if faces.is_empty() {
-            return Err(NOT_ONE_SHEET.into());
+    let carriers = kernel.face_carriers(body).map_err(|_| NOT_ONE_SHEET)?;
+    // The edges of every face some origin made, or why the sheet no longer has it.
+    let edges = |skin: &Origin| {
+        let mut edges = Vec::new();
+        for face in carriers.iter().filter(|face| face.origins.contains(skin)) {
+            edges.extend(kernel.face_loops(body, face.id).map_err(|_| NOT_ONE_SHEET)?.into_iter().flatten());
         }
-        for face in faces {
-            for curve in kernel.face_loops(body, face.id).map_err(feature_error)?.into_iter().flatten() {
-                let place = |p: Vec3| laid.point(panel.local(p));
-                let clockwise = |normal: Vec3| normal.dot(panel.normal) < 0.0;
-                match curve {
-                    Curve3::Line { a, b } => {
-                        let (from, to) = (panel.local(a), panel.local(b));
-                        let fold = |(p, q): &(P2, P2)| {
-                            (from.dist(*p) <= JOIN && to.dist(*q) <= JOIN)
-                                || (from.dist(*q) <= JOIN && to.dist(*p) <= JOIN)
-                        };
-                        if !folds.iter().any(fold) {
-                            loose.push(FlatCurve::Line { from: laid.point(from), to: laid.point(to) });
-                        }
-                    }
-                    Curve3::Arc { center, normal, radius, .. } => loose.push(FlatCurve::Arc {
-                        center: place(center),
-                        radius,
-                        from: place(curve.start()),
-                        to: place(curve.end()),
-                        clockwise: clockwise(normal),
-                    }),
-                    Curve3::Circle { center, radius, .. } => {
-                        loose.push(FlatCurve::Circle { center: place(center), radius });
-                    }
-                    Curve3::Nurbs { degree, knots, points, weights } => loose.push(FlatCurve::Spline {
-                        degree,
-                        knots,
-                        points: points.into_iter().map(place).collect(),
-                        weights,
-                    }),
-                    Curve3::Polyline { points } => {
-                        loose.extend(points.windows(2).map(|w| FlatCurve::Line { from: place(w[0]), to: place(w[1]) }));
-                    }
+        if edges.is_empty() { Err(NOT_ONE_SHEET) } else { Ok(edges) }
+    };
+    let mut pieces: Vec<Vec<FlatCurve>> = Vec::new();
+    for (panel, laid) in sheet.panels.iter().zip(laid) {
+        let place = |p: Vec3| laid.point(panel.local(p));
+        let mut piece = Vec::new();
+        for curve in edges(&panel.skins[side])? {
+            match curve {
+                Curve3::Line { a, b } => piece.push(FlatCurve::Line { from: place(a), to: place(b) }),
+                Curve3::Arc { center, normal, radius, .. } => piece.push(FlatCurve::Arc {
+                    center: place(center),
+                    radius,
+                    from: place(curve.start()),
+                    to: place(curve.end()),
+                    clockwise: normal.dot(panel.normal) < 0.0,
+                }),
+                Curve3::Circle { center, radius, .. } => {
+                    piece.push(FlatCurve::Circle { center: place(center), radius });
+                }
+                Curve3::Nurbs { degree, knots, points, weights } => piece.push(FlatCurve::Spline {
+                    degree,
+                    knots,
+                    points: points.into_iter().map(place).collect(),
+                    weights,
+                }),
+                Curve3::Polyline { points } => {
+                    piece.extend(points.windows(2).map(|w| FlatCurve::Line { from: place(w[0]), to: place(w[1]) }));
                 }
             }
         }
+        pieces.push(piece);
     }
     for (bend, allowance) in sheet.bends.iter().zip(allowances) {
-        let from = &laid[bend.panels[0]];
-        let across = from.direction(bend.out).scale(*allowance);
-        for end in [bend.at, bend.at + bend.along.scale(bend.width)] {
-            let end = from.point(end);
-            loose.push(FlatCurve::Line { from: end, to: end + across });
-        }
+        let (panel, laid) = (&sheet.panels[bend.panels[0]], &laid[bend.panels[0]]);
+        // A bend is whole, so each of its edges lies on one end of the bend or runs
+        // round it from one end to the other.
+        let place = |p: Vec3| {
+            let from_start = panel.local(p) - bend.at;
+            let past = if from_start.dot(bend.out).abs() <= JOIN { 0.0 } else { *allowance };
+            laid.point(bend.at + bend.along.scale(from_start.dot(bend.along)) + bend.out.scale(past))
+        };
+        let edges = edges(&bend.skins[side])?;
+        pieces.push(edges.iter().map(|e| FlatCurve::Line { from: place(e.start()), to: place(e.end()) }).collect());
     }
-    let mut rings = rings(loose)?;
+    let mut rings = rings(outside_edges(pieces))?;
     rings.sort_by(|a, b| b.area.total_cmp(&a.area));
     if rings.iter().skip(1).any(|hole| !rings[0].holds(hole.middle)) {
         return Err(NOT_ONE_SHEET.into());
     }
     Ok(rings)
+}
+
+/// The edges of the pieces laid side by side, without the ones two pieces share.
+fn outside_edges(pieces: Vec<Vec<FlatCurve>>) -> Vec<FlatCurve> {
+    let mut out: Vec<(usize, FlatCurve)> = Vec::new();
+    for (piece, curves) in pieces.into_iter().enumerate() {
+        for curve in curves {
+            let shared = out.iter().position(|(other, seen)| match (seen, &curve) {
+                (FlatCurve::Line { from: a, to: b }, FlatCurve::Line { from: c, to: d }) => {
+                    *other != piece
+                        && ((a.dist(*c) <= JOIN && b.dist(*d) <= JOIN) || (a.dist(*d) <= JOIN && b.dist(*c) <= JOIN))
+                }
+                _ => false,
+            });
+            match shared {
+                Some(index) => drop(out.swap_remove(index)),
+                None => out.push((piece, curve)),
+            }
+        }
+    }
+    out.into_iter().map(|(_, curve)| curve).collect()
 }
 
 fn unfold(document: &Document, body: BodyId, sheet: &Sheet, settings: &SheetSettings) -> Result<FlatPattern, String> {

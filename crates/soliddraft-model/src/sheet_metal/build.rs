@@ -3,14 +3,14 @@
 use std::sync::Arc;
 
 use soliddraft_kernel_api::{
-    BodyId, BooleanOp, Extrude, FaceRole, KernelResult, Loop, OpResult, OpTag, Origin, Plane, Point2, Profile, Segment,
-    Vec3, drawing::Curve3,
+    BodyId, BooleanOp, Extrude, FaceRole, KernelError, KernelResult, Loop, OpResult, OpTag, Origin, Plane, Point2,
+    Profile, Segment, Vec3, drawing::Curve3,
 };
 use soliddraft_sketch::{EntityId, EntityKind, P2, Sketch};
 
 use super::{
     BaseFlangeFeature, Bend, EdgeFlangeFeature, FlangeLength, Panel, Relief, SAME, Sheet, SheetPart, SheetSettings,
-    beyond_bend, half_tangent, mm, outside_setback, sin_cos, tidy,
+    beyond_bend, half_tangent, mm, outside_setback, sin_cos, tidy, tidy3,
 };
 use crate::document::{Document, FeatureStatus};
 use crate::evaluate::{Built, feature_error, number};
@@ -19,6 +19,18 @@ use crate::reference::{Generator, NamedFace, ReferenceSlot, RepairNeeded};
 
 /// What an edge flange needs picked.
 const PICK_AN_EDGE: &str = "Pick a straight outside edge of the sheet to fold the flange from.";
+
+/// Why a flange cannot start where another bend ends.
+const BESIDE_A_BEND: &str = "This edge ends at another bend. Leave room for a relief between them: give the flange \
+                             an offset, or a smaller width.";
+
+/// A kernel's refusal of a flange, for people.
+fn plain(error: KernelError) -> String {
+    match error {
+        KernelError::InvalidInput(_) | KernelError::Unsupported(_) => feature_error(error),
+        _ => "This flange could not be built with these sizes.".into(),
+    }
+}
 
 fn p2(p: P2) -> Point2 {
     Point2::new(tidy(p.u), tidy(p.v))
@@ -345,7 +357,7 @@ impl Document {
     ) -> Result<(OpResult, Vec<NamedFace>, Sheet), String> {
         let t = b.sheet.thickness;
         let direction = if b.flip { -plane.normal } else { plane.normal };
-        let result = self.swept(f.id, "base", &region.to_profile(plane), t, direction).map_err(feature_error)?;
+        let result = self.swept(f.id, "base", &region.to_profile(plane), t, direction).map_err(plain)?;
         let tag = &result.record.tag;
         let names = result
             .record
@@ -393,7 +405,7 @@ impl Document {
         let strip = strip(&lines, &corners, &b.sheet, b.flip)?;
         let (segments, faces): (Vec<_>, Vec<_>) = strip.pieces.into_iter().unzip();
         let profile = Profile { plane, outer: Loop(segments), holes: Vec::new() };
-        let result = self.swept(f.id, "base", &profile, width, plane.normal).map_err(feature_error)?;
+        let result = self.swept(f.id, "base", &profile, width, plane.normal).map_err(plain)?;
         let tag = &result.record.tag;
         let mut names = vec![
             (cap(tag, FaceRole::StartCap), Generator::StartCap, 0),
@@ -484,8 +496,7 @@ impl Document {
         sheet: &Sheet,
         radius: f64,
     ) -> Result<(OpResult, Vec<NamedFace>, Sheet), String> {
-        let t = sheet.thickness;
-        let topology = self.view_of(body).map_err(feature_error)?;
+        let topology = self.view_of(body).map_err(plain)?;
         let faces = &topology.edge(edge).ok_or(PICK_AN_EDGE)?.faces;
         // One of the edge's faces is a panel's upper or lower face, the other its rim.
         let skin = faces.iter().find_map(|id| {
@@ -494,10 +505,19 @@ impl Document {
             sheet.panels.iter().enumerate().find_map(|(i, panel)| on(panel).map(|side| (*id, i, side)))
         });
         let (skin, parent, side_of) = skin.ok_or(PICK_AN_EDGE)?;
-        let panel = &sheet.panels[parent];
+        // The panel where its faces really lie, so the new pieces meet them exactly.
+        let carriers = self.kernel.face_carriers(body).map_err(plain)?;
+        let height = |side: usize| {
+            let face = carriers.iter().find(|face| face.origins.contains(&sheet.panels[parent].skins[side]))?;
+            Some(tidy((face.on_plane? - sheet.panels[parent].origin).dot(sheet.panels[parent].normal)))
+        };
+        let (upper, lower) = height(0).zip(height(1)).ok_or(PICK_AN_EDGE)?;
+        let t = tidy(upper - lower);
+        let mut panel = sheet.panels[parent].clone();
+        panel.origin = tidy3(panel.origin + panel.normal * upper);
         let rim = faces.iter().find(|id| **id != skin).and_then(|id| topology.face(*id)).and_then(|face| face.normal);
         let rim = rim.filter(|normal| normal.dot(panel.normal).abs() < SAME).ok_or(PICK_AN_EDGE)?;
-        let Curve3::Line { a, b } = self.kernel.edge_curve(body, edge).map_err(feature_error)? else {
+        let Curve3::Line { a, b } = self.kernel.edge_curve(body, edge).map_err(plain)? else {
             return Err(PICK_AN_EDGE.into());
         };
         let snapped = |v: f64| if v.abs() < 1e-12 { 0.0 } else { v };
@@ -539,6 +559,24 @@ impl Document {
             None if setback <= SAME => None,
             None => Some(Relief { width: t, depth: tidy(setback + t) }),
         };
+
+        // A bend that ends where this one starts would be welded to it.
+        let beside = |end: P2| {
+            sheet.bends.iter().any(|bend| {
+                let (from, to) = if bend.panels[0] == parent {
+                    (bend.at, bend.at + bend.along.scale(bend.width))
+                } else if bend.panels[1] == parent {
+                    (P2::ZERO, P2::new(bend.width, 0.0))
+                } else {
+                    return false;
+                };
+                from.dist(end) + end.dist(to) - from.dist(to) <= SAME
+            })
+        };
+        let meets = (from <= SAME && beside(left)) || (edge_length - to <= SAME && beside(right));
+        if meets && setback > SAME {
+            return Err(BESIDE_A_BEND.into());
+        }
 
         let up = (side_of == 0) != e.flip;
         let mut names = Vec::new();
@@ -591,7 +629,7 @@ impl Document {
         for body in made {
             let _ = self.kernel.release(body);
         }
-        let (result, bend_skins, flat_skins) = run.map_err(feature_error)?;
+        let (result, bend_skins, flat_skins) = run.map_err(plain)?;
         let start = left + along.scale(from) - out.scale(setback);
         let bend = Bend {
             panels: [parent, sheet.panels.len()],
@@ -606,7 +644,7 @@ impl Document {
             feature: f.id,
         };
         let mut sheet = sheet.clone();
-        sheet.panels.push(beyond_bend(&sheet.panels[parent], &bend, t, flat_skins));
+        sheet.panels.push(beyond_bend(&panel, &bend, t, flat_skins));
         sheet.bends.push(bend);
         Ok((result, number(names), sheet))
     }

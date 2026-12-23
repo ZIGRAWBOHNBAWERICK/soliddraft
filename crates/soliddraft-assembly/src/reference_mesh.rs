@@ -11,7 +11,11 @@
 //!   from (file, format, SHA-256 of the file, the node in the file), its counts, and the
 //!   BLAKE3 hash of `mesh.bin`;
 //! - `mesh.bin` (required): the mesh as a [`DisplayMesh`], in millimetres in the body's
-//!   own frame.
+//!   own frame;
+//! - `surface.bin` (required when `mesh.json` names it): the materials, texture
+//!   coordinates and images of a mesh that has textures or several materials, as
+//!   [`Surface::encode`] writes them. A version that does not know it refuses the file
+//!   rather than dropping the textures on its next save.
 //!
 //! The semantic hash covers `mesh.json`, which names the mesh's hash, so a changed mesh
 //! is a new revision. The geometry hash is the mesh's hash alone. An assembly keeps the
@@ -26,6 +30,7 @@ use soliddraft_document::{ContentHash, DocKind, DocumentId, EnvelopeError, kind:
 
 use crate::file::{FileError, RefCopy};
 use crate::mesh::DisplayMesh;
+use crate::surface::Surface;
 
 /// The truth's format tag.
 pub const FORMAT: &str = "soliddraft-mesh/1";
@@ -33,6 +38,8 @@ pub const FORMAT: &str = "soliddraft-mesh/1";
 pub const TRUTH: &str = "mesh.json";
 /// The mesh entry.
 pub const MESH: &str = "mesh.bin";
+/// The surface entry.
+pub const SURFACE: &str = "surface.bin";
 /// What made the mesh, as its display copy records it.
 pub const MADE_BY: &str = "import";
 
@@ -51,6 +58,9 @@ pub struct MeshTruth {
     pub vertices: u32,
     /// Triangles in the mesh.
     pub triangles: u32,
+    /// The BLAKE3 hash of `surface.bin`, for a mesh that has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<ContentHash>,
 }
 
 /// Where a mesh reference body came from.
@@ -75,8 +85,12 @@ pub struct MeshDocument {
     pub truth: MeshTruth,
     /// The mesh.
     pub mesh: DisplayMesh,
+    /// The materials and textures, for a mesh that has them.
+    pub surface: Option<Surface>,
     /// `mesh.bin`'s bytes, as written.
     bytes: Vec<u8>,
+    /// `surface.bin`'s bytes, as written; empty without a surface.
+    surface_bytes: Vec<u8>,
 }
 
 impl MeshDocument {
@@ -92,10 +106,22 @@ impl MeshDocument {
                 mesh: ContentHash::of_bytes(&bytes),
                 vertices: mesh.positions.len() as u32,
                 triangles: mesh.triangle_count() as u32,
+                surface: None,
             },
             mesh,
+            surface: None,
             bytes,
+            surface_bytes: Vec::new(),
         }
+    }
+
+    /// This body with `surface`: a material per face and, for textures, a texture
+    /// coordinate per vertex.
+    pub fn with_surface(mut self, surface: Surface) -> MeshDocument {
+        self.surface_bytes = surface.encode();
+        self.truth.surface = Some(ContentHash::of_bytes(&self.surface_bytes));
+        self.surface = Some(surface);
+        self
     }
 
     /// The revision: the semantic hash of `mesh.json`.
@@ -113,10 +139,12 @@ impl MeshDocument {
         m.geometry_hash = Some(self.truth.mesh.clone());
         m.sections = vec![Section::required(TRUTH), Section::required(MESH)];
         let truth = serde_json::to_string_pretty(&self.truth)? + "\n";
-        Ok(manifest::write_package(
-            &m,
-            &[Entry::new(TRUTH, truth.as_bytes()), Entry::new(MESH, self.bytes.as_slice())],
-        )?)
+        let mut entries = vec![Entry::new(TRUTH, truth.as_bytes()), Entry::new(MESH, self.bytes.as_slice())];
+        if self.surface.is_some() {
+            m.sections.push(Section::required(SURFACE));
+            entries.push(Entry::new(SURFACE, self.surface_bytes.as_slice()));
+        }
+        Ok(manifest::write_package(&m, &entries)?)
     }
 
     /// Writes the file atomically.
@@ -132,7 +160,7 @@ impl MeshDocument {
             .manifest()
             .cloned()
             .ok_or_else(|| EnvelopeError::Unsupported("not a SolidDraft mesh reference: no manifest".into()))?;
-        m.check(DocKind::Mesh, &[TRUTH, MESH])?;
+        m.check(DocKind::Mesh, &[TRUTH, MESH, SURFACE])?;
         let json = package.read(TRUTH)?.ok_or_else(|| EnvelopeError::Unsupported(format!("no {TRUTH}")))?;
         let truth: MeshTruth = serde_json::from_slice(&json)?;
         if format_major(&truth.format, "soliddraft-mesh") != Some(1) {
@@ -146,7 +174,23 @@ impl MeshDocument {
             .into());
         }
         let (mesh, _) = DisplayMesh::decode(&bytes)?;
-        Ok(MeshDocument { id: m.id, truth, mesh, bytes })
+        let damaged = |what: String| FileError::from(EnvelopeError::Unsupported(what));
+        let mut surface = None;
+        let mut surface_bytes = Vec::new();
+        if let Some(named) = &truth.surface {
+            surface_bytes =
+                package.read(SURFACE)?.ok_or_else(|| EnvelopeError::Unsupported(format!("no {SURFACE}")))?;
+            if ContentHash::of_bytes(&surface_bytes) != *named {
+                return Err(damaged(format!("{SURFACE} is not the surface {TRUTH} names; the file is damaged")));
+            }
+            let read = Surface::decode(&surface_bytes).map_err(damaged)?;
+            if read.faces.len() != mesh.faces.len() || !(read.uvs.is_empty() || read.uvs.len() == mesh.positions.len())
+            {
+                return Err(damaged(format!("{SURFACE} does not fit {MESH}; the file is damaged")));
+            }
+            surface = Some(read);
+        }
+        Ok(MeshDocument { id: m.id, truth, mesh, surface, bytes, surface_bytes })
     }
 
     /// Reads a file.

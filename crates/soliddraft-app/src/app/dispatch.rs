@@ -1120,8 +1120,8 @@ impl SolidDraftApp {
                 };
                 match crate::scene_import::import(&path, &out, crate::scene_import::Choices::default()) {
                     Ok(record) => {
-                        self.state.note(crate::scene_import::said(&record), NoteKind::Ok);
                         self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::Open(out)));
+                        crate::scene_import::note(&mut self.state, &record);
                     }
                     Err(message) => self.state.note(message, NoteKind::Error),
                 }

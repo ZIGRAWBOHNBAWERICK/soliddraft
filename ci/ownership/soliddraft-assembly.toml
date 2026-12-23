@@ -13,6 +13,7 @@ paths = [
   "crates/soliddraft-assembly/src/occurrence.rs",
   "crates/soliddraft-assembly/src/placement.rs",
   "crates/soliddraft-assembly/src/reference_mesh.rs",
+  "crates/soliddraft-assembly/src/surface.rs",
   "crates/soliddraft-assembly/src/path.rs",
   "crates/soliddraft-assembly/src/source.rs",
   "crates/soliddraft-assembly/src/scene.rs",

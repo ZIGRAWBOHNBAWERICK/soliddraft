@@ -49,7 +49,7 @@ impl Confined {
                 }
                 false
             }
-            Err(Refused::Missing) => false,
+            Err(Refused::Missing | Refused::Unreadable) => false,
         }
     }
 

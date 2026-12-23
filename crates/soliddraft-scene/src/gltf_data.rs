@@ -50,7 +50,7 @@ pub(crate) fn uri_bytes(folder: &Folder, base: &Path, uri: &str, what: &str) -> 
     let name = percent_decode(uri);
     folder.read(base, &name).map_err(|refused| {
         ImportError(match refused {
-            Refused::Missing => format!("{what} {name} cannot be read"),
+            Refused::Missing | Refused::Unreadable => format!("{what} {name} cannot be read"),
             Refused::Outside => format!("{what} {name} is outside the folder of the opened file; it is not read"),
         })
     })

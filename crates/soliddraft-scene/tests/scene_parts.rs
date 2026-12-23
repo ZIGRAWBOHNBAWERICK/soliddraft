@@ -296,14 +296,15 @@ fn a_urdf_takes_no_file_by_a_folder_name_and_keeps_only_images() {
     write(&top.join("shared_pkg/package.xml"), "<package><name>shared</name></package>");
     write(&top.join("shared_pkg/a.png"), png(&[[9, 9, 9, 255]]));
     let name = top.file_name().unwrap().to_str().unwrap();
-    let textures = [
-        format!("package://{name}/private/key.png"),
-        "notes.png".to_owned(),
-        "package://shared_pkg/a.png".to_owned(),
-    ];
+    let textures =
+        [format!("package://{name}/private/key.png"), "notes.png".to_owned(), "package://shared_pkg/a.png".to_owned()];
     let scene = open(&write(&bot.join("r.urdf"), robot("quad.obj", &textures)));
     assert_eq!(scene.images.len(), 1, "{:?}", scene.notes);
-    assert!(noted(&scene, &format!("{name}/private/key.png")) && noted(&scene, "outside the folder"), "{:?}", scene.notes);
+    assert!(
+        noted(&scene, &format!("{name}/private/key.png")) && noted(&scene, "outside the folder"),
+        "{:?}",
+        scene.notes
+    );
     assert!(noted(&scene, "not images of a type this import keeps are left out: notes.png"), "{:?}", scene.notes);
     assert!(noted(&scene, "from a ROS package, outside the URDF's folder: shared_pkg/a.png"), "{:?}", scene.notes);
     let _ = std::fs::remove_dir_all(top);
@@ -347,7 +348,8 @@ fn two_faces(name: &str, subset: &[u32], material: &str) -> String {
 #[test]
 fn usd_instances_keep_their_own_material_beside_a_face_subset() {
     let dir = scratch("instances");
-    let colour = |root: &str, name: &str, c: &str| preview(root, name, &format!("color3f inputs:diffuseColor = {c}"), "");
+    let colour =
+        |root: &str, name: &str, c: &str| preview(root, name, &format!("color3f inputs:diffuseColor = {c}"), "");
     let instance = |name: &str, material: &str| {
         format!(
             "def \"{name}\" (instanceable = true\n prepend references = </Proto>\n \
@@ -467,9 +469,7 @@ fn look_data_that_cannot_be_read_does_not_refuse_the_file() {
 fn a_usd_input_fed_by_a_missing_texture_keeps_its_value() {
     let dir = scratch("usd-fallback");
     let material = |name: &str, authored: &str, fallback: &str| {
-        let inputs = format!(
-            "{authored}color3f inputs:diffuseColor.connect = </World/{name}/T.outputs:rgb>"
-        );
+        let inputs = format!("{authored}color3f inputs:diffuseColor.connect = </World/{name}/T.outputs:rgb>");
         let texture = format!(
             "def Shader \"T\"\n {{\n uniform token info:id = \"UsdUVTexture\"\n asset inputs:file = @./gone.png@\n \
              {fallback}\n float3 outputs:rgb\n }}"
@@ -541,7 +541,8 @@ fn a_glass_face_subset_over_a_whole_mesh_is_glass() {
 #[test]
 fn what_is_skipped_is_named() {
     let dir = scratch("named");
-    let reader = "def Shader \"R\"\n {\n uniform token info:id = \"UsdPrimvarReader_float3\"\n float3 outputs:result\n }";
+    let reader =
+        "def Shader \"R\"\n {\n uniform token info:id = \"UsdPrimvarReader_float3\"\n float3 outputs:result\n }";
     let inputs = "color3f inputs:diffuseColor.connect = </World/paint/R.outputs:result>\n \
         float inputs:clearcoat = 1\n float inputs:opacityThreshold = 0.5\n float inputs:ior = 1.5";
     let glass = "def Material \"omni\"\n{\n token outputs:mdl:surface.connect = </World/omni/S.outputs:out>\n \
@@ -641,7 +642,8 @@ fn a_urdf_export_names_the_mirrored_wraps_it_loses() {
     write(&dir.join("in/a.png"), png(&[[255, 0, 0, 255]]));
     let texture = "def Shader \"T\"\n {\n uniform token info:id = \"UsdUVTexture\"\n asset inputs:file = @./a.png@\n \
         token inputs:wrapS = \"mirror\"\n float3 outputs:rgb\n }";
-    let paint = preview("/World", "paint", "color3f inputs:diffuseColor.connect = </World/paint/T.outputs:rgb>", texture);
+    let paint =
+        preview("/World", "paint", "color3f inputs:diffuseColor.connect = </World/paint/T.outputs:rgb>", texture);
     let mesh = "def Mesh \"m\" (prepend apiSchemas = [\"MaterialBindingAPI\"])\n{\n \
         uniform token subdivisionScheme = \"none\"\n point3f[] points = [(0,0,0),(1,0,0),(0,1,0)]\n \
         int[] faceVertexCounts = [3]\n int[] faceVertexIndices = [0,1,2]\n \

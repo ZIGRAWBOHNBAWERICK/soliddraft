@@ -43,7 +43,9 @@ pub(crate) fn objects(scene: &mut Scene, folder: &Folder, path: &Path) -> Result
             }
             Err(refused) => {
                 unread.borrow_mut().push(match refused {
-                    Refused::Missing => format!("{what} cannot be read; its objects come in without colour"),
+                    Refused::Missing | Refused::Unreadable => {
+                        format!("{what} cannot be read; its objects come in without colour")
+                    }
                     Refused::Outside => refused.words(&what),
                 });
                 empty()

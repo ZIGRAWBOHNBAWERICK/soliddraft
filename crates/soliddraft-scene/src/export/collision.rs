@@ -293,13 +293,9 @@ fn hulls(mesh: &ExportMesh) -> Vec<ExportMesh> {
 /// The reach, millimetres, under which a part counts as inside its collision shapes.
 const INSIDE: f64 = 1e-2;
 
-/// Points on the mesh's surface: its corners, and with `fill` points across its
-/// triangles too, which matter where one shape does not hold a whole triangle.
-fn surface(mesh: &ExportMesh, fill: bool) -> Vec<DVec3> {
-    let mut points = mesh.positions.clone();
-    if !fill {
-        return points;
-    }
+/// Points on the mesh's surface: its corners, and points across its triangles, which no
+/// one piece of a convex set need hold whole.
+fn surface(mesh: &ExportMesh) -> Vec<DVec3> {
     let corners = |t: &[u32; 3]| t.map(|i| mesh.positions[i as usize]);
     let area: f64 = mesh
         .triangles
@@ -311,6 +307,7 @@ fn surface(mesh: &ExportMesh, fill: bool) -> Vec<DVec3> {
         .sum();
     // About this many points across the part, no closer than half a millimetre.
     let step = (area / 20_000.0).sqrt().max(0.5);
+    let mut points = mesh.positions.clone();
     let mut left: Vec<[DVec3; 3]> = mesh.triangles.iter().map(corners).collect();
     while let Some(t) = left.pop() {
         let (long, k) =
@@ -327,94 +324,63 @@ fn surface(mesh: &ExportMesh, fill: bool) -> Vec<DVec3> {
     points
 }
 
-/// The distance from `p` to the triangle `t`.
-fn to_triangle(p: DVec3, t: [DVec3; 3]) -> f64 {
-    let normal = (t[1] - t[0]).cross(t[2] - t[0]);
-    let over = |i: usize| (t[(i + 1) % 3] - t[i]).cross(p - t[i]).dot(normal) >= 0.0;
-    if let Some(normal) = normal.try_normalize()
-        && (0..3).all(over)
-    {
-        return (p - t[0]).dot(normal).abs();
-    }
-    (0..3)
-        .map(|i| {
-            let (a, along) = (t[i], t[(i + 1) % 3] - t[i]);
-            let s = ((p - a).dot(along) / along.length_squared().max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
-            p.distance(a + along * s)
-        })
-        .fold(f64::MAX, f64::min)
-}
-
-/// A shape as a point's distance to it is taken.
-struct Solid<'a> {
-    shape: &'a Shape,
-    /// The box round it, in the part's frame.
-    around: (DVec3, DVec3),
-    /// Takes a point of the part into the shape's frame.
-    into: DMat4,
-    /// A convex mesh's triangles, wound outward.
-    faces: Vec<[DVec3; 3]>,
-}
-
-impl<'a> Solid<'a> {
-    fn new(shape: &'a Shape, meshes: &[ExportMesh]) -> Solid<'a> {
-        // Round a primitive of half sizes `h` posed by `at`.
-        let posed = |at: &Frame, h: DVec3| {
-            let m = at.matrix();
-            let reach = DMat3::from_mat4(m);
-            let h = reach.x_axis.abs() * h.x + reach.y_axis.abs() * h.y + reach.z_axis.abs() * h.z;
-            let centre = m.w_axis.truncate();
-            ((centre - h, centre + h), m.inverse(), Vec::new())
-        };
-        let (around, into, faces) = match shape {
-            Shape::Box { pose, size } => posed(pose, DVec3::from_array(*size) * 0.5),
-            Shape::Cylinder { pose, radius, length } => posed(pose, DVec3::new(*radius, *radius, length * 0.5)),
-            Shape::Sphere { pose, radius } => posed(pose, DVec3::splat(*radius)),
-            Shape::Convex { mesh } => {
-                let mesh = &meshes[*mesh];
-                let faces = mesh.triangles.iter().map(|t| t.map(|i| mesh.positions[i as usize])).collect();
-                (bounds(&mesh.positions, DMat3::IDENTITY), DMat4::IDENTITY, faces)
-            }
-        };
-        Solid { shape, around, into, faces }
-    }
-
-    /// The distance from `p`, a point of the part, to the shape; zero inside it.
-    fn distance(&self, p: DVec3) -> f64 {
-        let q = self.into.transform_point3(p);
-        match self.shape {
-            Shape::Box { size, .. } => (q.abs() - DVec3::from_array(*size) * 0.5).max(DVec3::ZERO).length(),
-            Shape::Cylinder { radius, length, .. } => {
-                (q.truncate().length() - radius).max(0.0).hypot((q.z.abs() - length * 0.5).max(0.0))
-            }
-            Shape::Sphere { radius, .. } => (q.length() - radius).max(0.0),
-            Shape::Convex { .. } => {
-                let outside = |[a, b, c]: &[DVec3; 3]| (b - a).cross(c - a).dot(q - *a) > 0.0;
-                // Nearest to a convex mesh is on a face the point is outside of.
-                let near = self.faces.iter().filter(|f| outside(f)).map(|f| to_triangle(q, *f)).reduce(f64::min);
-                near.unwrap_or(0.0)
-            }
+/// The distance from `p` to the convex hull of `corners`, which is what a simulator makes of
+/// a convex mesh, by pairwise Frank-Wolfe steps. It stops as soon as it is within `enough`.
+/// The mesh's triangles are not read: the hulls made here can double some.
+fn to_hull(p: DVec3, corners: &[DVec3], enough: f64) -> f64 {
+    let first = (0..corners.len())
+        .min_by(|&a, &b| corners[a].distance_squared(p).total_cmp(&corners[b].distance_squared(p)))
+        .expect("a hull has corners");
+    // The point of the hull found, as weights of its corners.
+    let mut held = vec![(first, 1.0)];
+    let mut x = corners[first];
+    for _ in 0..1000 {
+        let g = x - p;
+        let along = |i: usize| g.dot(corners[i]);
+        let towards = (0..corners.len()).min_by(|&a, &b| along(a).total_cmp(&along(b))).expect("a hull has corners");
+        // Near enough, or no corner lies further towards the point.
+        if g.length() <= enough || g.dot(x) - along(towards) <= 1e-9 {
+            break;
         }
+        let away =
+            (0..held.len()).max_by(|&a, &b| along(held[a].0).total_cmp(&along(held[b].0))).expect("a corner is held");
+        let d = corners[towards] - corners[held[away].0];
+        let step = (-g.dot(d) / d.length_squared().max(f64::MIN_POSITIVE)).clamp(0.0, held[away].1);
+        x += d * step;
+        held[away].1 -= step;
+        match held.iter_mut().find(|h| h.0 == towards) {
+            Some(h) => h.1 += step,
+            None => held.push((towards, step)),
+        }
+        held.retain(|h| h.1 > 0.0);
     }
+    x.distance(p)
 }
 
-/// How far the mesh reaches outside every one of `shapes`.
+/// How far the mesh reaches outside every one of the convex pieces in `shapes`.
 fn reach(mesh: &ExportMesh, shapes: &[Shape], meshes: &[ExportMesh]) -> f64 {
-    if shapes.is_empty() {
+    let pieces: Vec<(&[DVec3], (DVec3, DVec3))> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Convex { mesh } => Some(meshes[*mesh].positions.as_slice()),
+            _ => None,
+        })
+        .map(|corners| (corners, bounds(corners, DMat3::IDENTITY)))
+        .collect();
+    if pieces.is_empty() {
         return 0.0;
     }
-    let solids: Vec<Solid> = shapes.iter().map(|s| Solid::new(s, meshes)).collect();
     let mut most = INSIDE;
     let mut last = 0;
-    for p in surface(mesh, solids.len() > 1) {
+    for p in surface(mesh) {
         let mut nearest = f64::MAX;
-        // The shape that held the last point likely holds this one.
-        for k in std::iter::once(last).chain(0..solids.len()) {
-            let (lo, hi) = solids[k].around;
+        // The piece that held the last point likely holds this one.
+        for k in std::iter::once(last).chain(0..pieces.len()) {
+            let (corners, (lo, hi)) = pieces[k];
             if p.distance(p.clamp(lo, hi)) >= nearest {
                 continue;
             }
-            let distance = solids[k].distance(p);
+            let distance = to_hull(p, corners, most);
             if distance < nearest {
                 (nearest, last) = (distance, k);
                 // This point cannot raise the most any more.
@@ -443,7 +409,10 @@ pub(super) fn note_reach(links: &[super::Link], notes: &mut Vec<String>) {
 /// best fit. Convex meshes are added to `meshes`.
 pub fn fit(mesh: &ExportMesh, chosen: Option<CollisionShape>, meshes: &mut Vec<ExportMesh>) -> Collision {
     let mut collision = pick(mesh, chosen, meshes);
-    collision.outside_mm = reach(mesh, &collision.shapes, meshes);
+    // A box, cylinder, sphere or single hull is made round the whole part; pieces are not.
+    if collision.used == CollisionShape::Hulls {
+        collision.outside_mm = reach(mesh, &collision.shapes, meshes);
+    }
     collision
 }
 

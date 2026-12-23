@@ -215,6 +215,18 @@ struct FileConfigurations {
     choices: Vec<(ConfigurationId, String)>,
 }
 
+impl FileConfigurations {
+    /// A sub-assembly's.
+    fn of(truth: &Assembly) -> FileConfigurations {
+        let id = |id: u32| ConfigurationId(id.to_string());
+        let rows = &truth.configurations;
+        FileConfigurations {
+            saved: rows.iter().find(|c| c.is_active()).map(|c| id(c.id)),
+            choices: rows.iter().map(|c| (id(c.id), c.name.clone())).collect(),
+        }
+    }
+}
+
 /// An open assembly.
 pub struct AssemblyDocument {
     /// What [`AssemblyDocument::shown_configuration`] has read; a key names a revision, so
@@ -1229,14 +1241,24 @@ impl AssemblyDocument {
             return found.clone();
         }
         // A file not read yet is asked again.
-        let reference = self.refs.get(&definition)?.clone();
-        let file = self.file_configurations(&reference).ok()?;
+        let file = self.definition_configurations(definition).ok()?;
         let id = key.configuration.clone().or(file.saved);
         let name = id.and_then(|id| file.choices.iter().find(|(c, _)| *c == id).map(|(_, name)| name.clone()));
         let choices: Vec<String> = file.choices.into_iter().map(|(_, name)| name).collect();
         let shown = name.filter(|_| choices.len() > 1).map(|name| Arc::new(ShownConfiguration { name, choices }));
         self.shown_configurations.insert(key, shown.clone());
         shown
+    }
+
+    /// What a definition's file says about its configurations: a sub-assembly's from the
+    /// structure read, which needs no file, and a part's from its file.
+    fn definition_configurations(&self, definition: DefinitionIndex) -> Result<FileConfigurations, String> {
+        let d = self.store.get(definition);
+        if d.kind == DocKind::Assembly {
+            let truth = d.original.as_ref().or(d.assembly.as_ref()).ok_or("the sub-assembly is not loaded")?;
+            return Ok(FileConfigurations::of(truth));
+        }
+        self.file_configurations(self.refs.get(&definition).ok_or("the file is not known")?)
     }
 
     /// What the part or assembly file `document` pins says about its configurations.
@@ -1251,12 +1273,7 @@ impl AssemblyDocument {
             DocKind::Assembly => {
                 let package =
                     AssemblyPackage::from_bytes(self.revision_bytes(&document)?).map_err(|e| e.to_string())?;
-                let rows = &package.assembly().configurations;
-                let id = |id: u32| ConfigurationId(id.to_string());
-                Ok(FileConfigurations {
-                    saved: rows.iter().find(|c| c.is_active()).map(|c| id(c.id)),
-                    choices: rows.iter().map(|c| (id(c.id), c.name.clone())).collect(),
-                })
+                Ok(FileConfigurations::of(package.assembly()))
             }
             _ => Ok(FileConfigurations::default()),
         }
@@ -1278,7 +1295,9 @@ impl AssemblyDocument {
         if !matches!(document.kind, DocKind::Part | DocKind::Assembly) {
             return Err(EditError::Invalid(format!("{} has no configurations", label_of(&document))));
         }
-        self.choices_of(&document)
+        let row = self.row(&crate::configure::component_path(component))?;
+        let file = self.definition_configurations(self.table.definition(row)).map_err(EditError::Invalid)?;
+        Ok(file.choices)
     }
 
     /// Shows root component `component` in its part's or sub-assembly's configuration

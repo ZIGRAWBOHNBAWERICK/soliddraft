@@ -467,7 +467,9 @@ impl AssemblyDocument {
                 ((document, (!own).then_some(configuration)), Some(named))
             }
             None => {
-                let named = configuration.0.clone();
+                // A sub-assembly's configuration, or a part's that cannot be read.
+                let shown = self.shown_configuration(definition);
+                let named = shown.map_or_else(|| configuration.0.clone(), |s| s.name.clone());
                 ((document, Some(configuration)), Some(named))
             }
         }

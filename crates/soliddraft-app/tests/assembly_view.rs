@@ -90,7 +90,7 @@ impl View {
         self.frame_from(scene, doc, new_meshes, 200.0, Detail::default())
     }
 
-    /// The pixels as dark as an edge in a frame drawn in `display`, looking down.
+    /// The pixels darker than any face or backdrop, so on a line, in a frame drawn in `display`, looking down.
     fn lines(&mut self, scene: &Arc<Mutex<Scene>>, doc: &AssemblyDocument, display: DisplayMode) -> Vec<[u32; 2]> {
         self.display = display;
         self.frame(scene, doc, self.standard_wanted);
@@ -99,7 +99,7 @@ impl View {
         pixels
             .chunks(4)
             .enumerate()
-            .filter(|(_, p)| p[0] < 110 && p[1] < 110 && p[2] < 120)
+            .filter(|(_, p)| p[0] < 170 && p[1] < 170 && p[2] < 180)
             .map(|(i, _)| [i as u32 % SIZE[0], i as u32 / SIZE[0]])
             .collect()
     }
@@ -296,17 +296,7 @@ fn part_edges_show_in_the_line_display_modes_and_follow_their_instances() {
     assert_eq!(middle(&with_faces), 0, "the gap between bricks has no lines");
     doc.move_to(&[(fourth.clone(), Placement::translation(DVec3::new(50.0, 0.0, 0.0)))]).unwrap();
     scene.lock().unwrap().update(&mut doc);
-    let moved = v.lines(&scene, &doc, DisplayMode::ShadedWithEdges);
-    eprintln!("moved: {} dark, {} in the middle", moved.len(), middle(&moved));
-    let pixels = painted(&mut v.renderer, &v.device, &v.queue);
-    let darkest: Vec<(u32, [u8; 3])> = (0..SIZE[1])
-        .map(|y| {
-            let at = ((y * SIZE[0] + SIZE[0] / 2) * 4) as usize;
-            (y, [pixels[at], pixels[at + 1], pixels[at + 2]])
-        })
-        .filter(|(y, _)| y.abs_diff(SIZE[1] / 2) < 14)
-        .collect();
-    eprintln!("middle column {darkest:?}");
+    assert!(middle(&v.lines(&scene, &doc, DisplayMode::ShadedWithEdges)) > 0, "the lines moved with the brick");
     doc.set_hidden(std::slice::from_ref(&fourth), true).unwrap();
     scene.lock().unwrap().update(&mut doc);
     assert_eq!(middle(&v.lines(&scene, &doc, DisplayMode::ShadedWithEdges)), 0, "hidden, its lines go");

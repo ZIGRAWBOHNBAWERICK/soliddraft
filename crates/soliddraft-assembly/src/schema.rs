@@ -60,9 +60,12 @@ pub const MODES_FORMAT: &str = "soliddraft-assembly/3";
 /// Assembly truth with recorded item numbers, which earlier versions do not know.
 pub const ITEM_NUMBERS_FORMAT: &str = "soliddraft-assembly/4";
 /// Assembly truth with chosen collision shapes, which earlier versions do not know.
-pub const COLLISION_FORMAT: &str = "soliddraft-assembly/5";
+pub const COLLISION_FORMAT: &str = "soliddraft-assembly/6";
 /// The newest assembly major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = 5;
+pub const NEWEST_FORMAT: u32 = 6;
+/// A major version kept for another kind of truth that this reader does not know yet: it is
+/// never written, and a file that has it is refused as a newer one is.
+pub const RESERVED_FORMAT: u32 = 5;
 
 /// The collision shape robot export gives a part, in place of the one it picks itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

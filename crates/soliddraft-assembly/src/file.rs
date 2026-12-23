@@ -349,14 +349,14 @@ impl Assembly {
                     let Ok(Probe { format: found }) = serde_json::from_slice::<Probe>(json) else {
                         return Err(e.into());
                     };
-                    if !matches!(format_major(&found, "soliddraft-assembly"), Some(1..=crate::schema::NEWEST_FORMAT)) {
+                    if !readable(&found) {
                         return Err(FileError::Format { found });
                     }
                     return Err(e.into());
                 }
             },
         };
-        if !matches!(format_major(&a.format, "soliddraft-assembly"), Some(1..=crate::schema::NEWEST_FORMAT)) {
+        if !readable(&a.format) {
             return Err(FileError::Format { found: a.format });
         }
         if early.is_none() && !says_rigid(&a.format) && a.overrides.iter().any(|o| o.flexible.is_some()) {
@@ -375,6 +375,12 @@ impl Assembly {
         a.validate()?;
         Ok(a)
     }
+}
+
+/// Whether this version reads a file of this format.
+fn readable(format: &str) -> bool {
+    let major = format_major(format, "soliddraft-assembly");
+    major.is_some_and(|m| (1..=crate::schema::NEWEST_FORMAT).contains(&m) && m != crate::schema::RESERVED_FORMAT)
 }
 
 /// Whether a file of this format says which of its sub-assemblies are rigid.
@@ -834,11 +840,13 @@ mod tests {
         v["format"] = "soliddraft-assembly/1.1".into();
         let b = Assembly::from_truth(serde_json::to_string(&v).unwrap().as_bytes(), None).unwrap();
         assert_eq!(b.semantic_hash(), a.semantic_hash());
-        v["format"] = format!("soliddraft-assembly/{}", crate::schema::NEWEST_FORMAT + 1).into();
-        assert!(matches!(
-            Assembly::from_truth(serde_json::to_string(&v).unwrap().as_bytes(), None),
-            Err(FileError::Format { .. })
-        ));
+        for unread in [crate::schema::RESERVED_FORMAT, crate::schema::NEWEST_FORMAT + 1] {
+            v["format"] = format!("soliddraft-assembly/{unread}").into();
+            assert!(matches!(
+                Assembly::from_truth(serde_json::to_string(&v).unwrap().as_bytes(), None),
+                Err(FileError::Format { .. })
+            ));
+        }
     }
 
     #[test]

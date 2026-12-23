@@ -306,6 +306,7 @@ fn an_arm_and_gripper_export_with_their_joints_masses_and_collision_shapes() {
         ..OpenOptions::default()
     };
     let reopened = AssemblyDocument::open(&file, options).unwrap();
+    assert_eq!(reopened.assembly().format, "soliddraft-assembly/6");
     assert_eq!(reopened.collision_shape(&finger), export::collision::choice("cylinder").unwrap());
     assert!(doc.undo());
     assert_eq!(doc.collision_shape(&finger), None);

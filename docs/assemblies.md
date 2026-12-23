@@ -116,8 +116,9 @@ level of detail.
   that holds them is written as `soliddraft-assembly/4`, which SolidDraft 0.11.x does not
   open.
 - **Collision shapes** chosen for [robot export](#robotics-export), in `collision`. Outside
-  the geometry hash. A file that holds any is written as `soliddraft-assembly/5`, which
-  earlier versions do not open.
+  the geometry hash. A file that holds any is written as `soliddraft-assembly/6`, which
+  earlier versions do not open. `soliddraft-assembly/5` is kept for another change: this
+  version does not write it and refuses it as a newer file.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Configurations
@@ -353,7 +354,7 @@ part of unknown mass has none in the file.
 **Collision shapes** are separate from the meshes shown. Each part gets a box, cylinder or
 sphere where it fills one, else one convex shape where that is close, else a convex set.
 The window, `asm collision` and `assembly_set_collision` choose another shape, or none; the
-choice is saved in the assembly (which is then written as `soliddraft-assembly/5`), and a
+choice is saved in the assembly (which is then written as `soliddraft-assembly/6`), and a
 sub-assembly's own choices come with it.
 
 **Checks** run before anything is written and are listed with the result: parts of

@@ -363,3 +363,98 @@ fn kernel_body_and_placed_bodies_adapters_match_on_catallax_view_section_and_reb
     assert_eq!(balloons.len(), 2);
     assert!(balloons.iter().all(|b| b.state == AnnotationState::Ok));
 }
+
+/// A panel stands behind a low block and two copies of a pin, all in front of its foot.
+/// Seen from the front, the block hides the panel's bottom edges from x 10 to 30 and the
+/// pins, of radius 3 at x 5 and 35, from 2 to 8 and from 32 to 38: of each 40 mm edge,
+/// 32 mm is hidden and 8 mm is visible, exactly and with no mesh in the view. The block
+/// is of another kernel session, and a cancel ends the view.
+#[test]
+fn parts_of_an_assembly_hide_each_other_exactly() {
+    use soliddraft_drawing::placed::{PlacedBodies, PlacedPart};
+    use soliddraft_drawing::{DrawingGeometry, Rigid};
+    use soliddraft_kernel_api::drawing::{Curve3, StandardView, ViewSpec};
+    use soliddraft_kernel_api::{Extrude, Interrupt, Kernel, OpTag, Plane, Point2, Profile, Vec3};
+    use soliddraft_kernel_catallax::CatallaxKernel;
+
+    let solid = |k: &CatallaxKernel, profile: Profile, depth: f64| {
+        let base = k.create_body_from_profile(&OpTag::new("profile"), &profile).unwrap();
+        k.extrude(&OpTag::new("body"), base.body, &Extrude { distance: depth, direction: None }).unwrap().body
+    };
+    let (one, two) = (CatallaxKernel::new(), CatallaxKernel::new());
+    let panel = solid(&one, Profile::rectangle(Plane::XY, Point2::new(20.0, 25.0), 40.0, 10.0), 30.0);
+    let pin = solid(&one, Profile::circle(Plane::XY, Point2::new(0.0, 0.0), 3.0), 17.0);
+    let block = solid(&two, Profile::rectangle(Plane::XY, Point2::new(20.0, 5.0), 20.0, 10.0), 10.0);
+    let at = |x, y, z| Rigid { translation: Vec3::new(x, y, z), ..Rigid::IDENTITY };
+    let parts = || {
+        PlacedBodies::new(vec![
+            PlacedPart::from_kernel(&one, panel, Rigid::IDENTITY, "1", "Panel<1>"),
+            PlacedPart::from_kernel(&two, block, at(0.0, 0.0, -5.0), "2", "Block<1>"),
+            PlacedPart::from_kernel(&one, pin, at(5.0, 5.0, -5.0), "3", "Pin<1>"),
+            PlacedPart::from_kernel(&one, pin, at(35.0, 5.0, -5.0), "4", "Pin<2>"),
+        ])
+        .unwrap()
+    };
+    let front = ViewSpec::standard(StandardView::Front);
+    let view = parts().view_curves(&front).unwrap();
+    assert!(view.approximate.is_empty() && view.catallax && !view.unproved, "{:?}", view.approximate);
+    let panel_faces = parts().topology().unwrap();
+    let owner = |curve: &soliddraft_kernel_api::drawing::ViewCurve| {
+        let soliddraft_kernel_api::drawing::CurveSource::Edge(edge) = curve.source else { return None };
+        let edge = panel_faces.edges.iter().find(|e| e.id == edge)?;
+        let face = panel_faces.faces.iter().find(|f| f.edges.contains(&edge.id))?;
+        face.origins.first().and_then(|o| o.tag.0.split_once('/')).map(|(component, _)| component.to_owned())
+    };
+    let (mut visible, mut hidden) = (0.0, 0.0);
+    for curve in &view.curves {
+        assert!(!curve.approximate && !curve.uncertain, "{curve:?}");
+        let Curve3::Line { a, b } = curve.curve else { continue };
+        if a.z.abs() < 1e-9 && b.z.abs() < 1e-9 && a.y == b.y && owner(curve).as_deref() == Some("1") {
+            *(if curve.visible { &mut visible } else { &mut hidden }) += (b.x - a.x).abs();
+        }
+    }
+    assert!((visible - 16.0).abs() < 1e-9 && (hidden - 64.0).abs() < 1e-9, "{visible} visible, {hidden} hidden");
+
+    let stop = Interrupt::new();
+    stop.stop();
+    assert!(stop.run(|| parts().view_curves(&front)).is_err(), "a cancel ends the view");
+}
+
+/// The window's Make drawing works the views out on another thread: Cancel drops it, and
+/// left alone it opens the drawing.
+#[test]
+fn a_drawing_made_from_the_window_can_be_cancelled() {
+    use egui::accesskit::Role;
+    use egui_dock::DockState;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soliddraft_app::app::Tab;
+    use soliddraft_app::assembly::{self, AssemblyAction};
+    use soliddraft_app::assembly_files::{FilesAction, drawing};
+
+    let mut s = Session::new("cancel");
+    s.block("block.dwprt", 40.0);
+    s.call("make_assembly", json!({}));
+    s.call("assembly_save", json!({ "path": s.path("cancel.dwasm") }));
+    let mut harness = Harness::new_state(|ctx, state: &mut AppState| drawing::job::window(ctx, state), s.state);
+    let start = |harness: &mut Harness<'_, AppState>| {
+        let mut dock = DockState::new(vec![Tab::Assembly]);
+        let make = AssemblyAction::Files(FilesAction::MakeDrawing);
+        assembly::apply(harness.state_mut(), &mut dock, make);
+        assert!(harness.state().assembly.drawing_job.is_some(), "{:?}", harness.state().note.as_ref().map(|n| &n.text));
+    };
+    start(&mut harness);
+    harness.step();
+    harness.get_by_role_and_label(Role::Button, "Cancel").click();
+    harness.step();
+    assert!(harness.state().assembly.drawing_job.is_none() && harness.state().drawing.session.is_none());
+
+    start(&mut harness);
+    let started = std::time::Instant::now();
+    while harness.state().assembly.drawing_job.is_some() {
+        assert!(started.elapsed().as_secs() < 600, "the drawing did not arrive");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        harness.step();
+    }
+    let said = harness.state().note.as_ref().map(|n| n.text.clone()).unwrap_or_default();
+    assert!(harness.state().drawing.session.is_some() && said.contains("1 BOM row"), "{said}");
+}

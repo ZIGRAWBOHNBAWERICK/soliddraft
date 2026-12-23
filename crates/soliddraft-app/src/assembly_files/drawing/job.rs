@@ -47,7 +47,7 @@ pub(super) fn start(state: &mut AppState, work: impl FnOnce() -> Finish + Send +
 
 /// Shows the job in progress and takes its answer. Cancel is painted before the answer is
 /// read, so a click wins even when the work has just finished.
-pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
+pub fn window(ctx: &egui::Context, state: &mut AppState) {
     let Some(job) = state.assembly.drawing_job.take() else { return };
     let mut open = true;
     let mut cancel = false;

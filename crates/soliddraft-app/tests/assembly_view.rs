@@ -30,13 +30,17 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue, Tier)> {
 
 /// Ten bricks in a row along x, 10 mm cubes 20 mm apart.
 fn sample() -> AssemblyDocument {
+    row(DisplayMesh::cuboid(DVec3::ZERO, DVec3::splat(10.0)))
+}
+
+/// Ten copies of `mesh` in that row.
+fn row(mesh: DisplayMesh) -> AssemblyDocument {
     let brick = (DocumentId::new(), ContentHash::of_bytes(b"brick"));
     let mut root = Assembly::new("Row");
     let s = root.add_source(DocRef::new(brick.0, DocKind::Part, "brick.dwprt", brick.1.clone()));
     for i in 0..10 {
         root.add_component(s, Placement::translation(DVec3::new(i as f64 * 20.0, 0.0, 0.0)));
     }
-    let mesh = DisplayMesh::cuboid(DVec3::ZERO, DVec3::splat(10.0));
     let bytes = root.to_bytes(DocumentId::new(), None, &[RefCopy::part(brick.0, brick.1, &mesh, "test")]).unwrap();
     let mut doc =
         AssemblyDocument::open_package(AssemblyPackage::from_bytes(bytes).unwrap(), None, OpenOptions::default())
@@ -58,18 +62,46 @@ struct View {
     meshes: Vec<(DefinitionIndex, SharedMesh)>,
     levels: Vec<(DefinitionIndex, Level, SharedMesh)>,
     deviations: Vec<(DefinitionIndex, [f32; 3])>,
+    display: DisplayMode,
+    /// The first `lines` frame has the standard mesh to send.
+    standard_wanted: bool,
 }
 
 impl View {
     fn new(renderer: ViewportRenderer, device: wgpu::Device, queue: wgpu::Queue) -> View {
         let pick = Arc::new(Mutex::new(PickSample::default()));
         let budget = DeviceBudget::from_buffer_limit(device.limits().max_buffer_size);
-        View { renderer, device, queue, pick, budget, meshes: Vec::new(), levels: Vec::new(), deviations: Vec::new() }
+        View {
+            renderer,
+            device,
+            queue,
+            pick,
+            budget,
+            meshes: Vec::new(),
+            levels: Vec::new(),
+            deviations: Vec::new(),
+            display: DisplayMode::Shaded,
+            standard_wanted: true,
+        }
     }
 
     /// Renders until a pick window that this frame's scene produced has come back.
     fn frame(&mut self, scene: &Arc<Mutex<Scene>>, doc: &AssemblyDocument, new_meshes: bool) -> [u32; 2] {
         self.frame_from(scene, doc, new_meshes, 200.0, Detail::default())
+    }
+
+    /// The pixels as dark as an edge in a frame drawn in `display`, looking down.
+    fn lines(&mut self, scene: &Arc<Mutex<Scene>>, doc: &AssemblyDocument, display: DisplayMode) -> Vec<[u32; 2]> {
+        self.display = display;
+        self.frame(scene, doc, self.standard_wanted);
+        self.standard_wanted = false;
+        let pixels = painted(&mut self.renderer, &self.device, &self.queue);
+        pixels
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, p)| p[0] < 110 && p[1] < 110 && p[2] < 120)
+            .map(|(i, _)| [i as u32 % SIZE[0], i as u32 / SIZE[0]])
+            .collect()
     }
 
     /// Renders looking straight down at the point (55, 5) from `height` above it.
@@ -102,7 +134,7 @@ impl View {
             distance: height,
             size_px: SIZE,
             pixels_per_point: 1.0,
-            display: DisplayMode::Shaded,
+            display: self.display,
             preset: Preset::default(),
             controls: Default::default(),
             backdrop: soliddraft_app::theme::viewport_backdrop().into(),
@@ -133,7 +165,7 @@ impl View {
                 levels: std::mem::take(&mut self.levels),
                 deviations: std::mem::take(&mut self.deviations),
                 budget: self.budget,
-                display: soliddraft_document::display_state::DisplayMode::Shaded,
+                display: self.display,
             }),
         };
         // The pick window comes back a frame late: wait for one drawn from here.
@@ -185,6 +217,89 @@ fn picks_name_the_occurrence_and_face_under_the_cursor() {
     doc.set_hidden(std::slice::from_ref(&fourth), true).unwrap();
     scene.lock().unwrap().update(&mut doc);
     assert_eq!(v.frame(&scene, &doc, false), [0, 0], "a hidden brick is not drawn or picked");
+}
+
+/// The last frame's colour picture, RGBA.
+fn painted(renderer: &mut ViewportRenderer, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u8> {
+    let extent = wgpu::Extent3d { width: SIZE[0], height: SIZE[1], depth_or_array_layers: 1 };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    let row = SIZE[0] * 4;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(row * SIZE[1]),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations::default(),
+                })],
+                ..Default::default()
+            })
+            .forget_lifetime();
+        renderer.paint(&mut pass);
+    }
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(SIZE[1]) },
+        },
+        extent,
+    );
+    queue.submit([encoder.finish()]);
+    buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    buffer.slice(..).get_mapped_range().unwrap().to_vec()
+}
+
+#[test]
+fn part_edges_show_in_the_line_display_modes_and_follow_their_instances() {
+    let Some((device, queue, tier)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let renderer = ViewportRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb, tier);
+    let mut v = View::new(renderer, device, queue);
+    // The brick with the outline of its top face.
+    let mut mesh = DisplayMesh::cuboid(DVec3::ZERO, DVec3::splat(10.0));
+    let top = [[0.0, 0.0, 10.0], [10.0, 0.0, 10.0], [10.0, 10.0, 10.0], [0.0, 10.0, 10.0], [0.0, 0.0, 10.0]];
+    mesh.edges.push(top.to_vec());
+    let mut doc = row(mesh);
+    let scene = Arc::new(Mutex::new(Scene::new(&mut doc)));
+
+    assert!(v.lines(&scene, &doc, DisplayMode::Shaded).is_empty());
+    let with_faces = v.lines(&scene, &doc, DisplayMode::ShadedWithEdges);
+    let alone = v.lines(&scene, &doc, DisplayMode::Wireframe);
+    assert!(with_faces.len() > 100 && alone.len() > 100, "{} and {}", with_faces.len(), alone.len());
+
+    // The camera looks down at x = 55, so a brick moved there puts lines around the middle
+    // of the picture, and hiding it takes them away.
+    let fourth: OccurrencePath = "5".parse().unwrap();
+    let middle = |lines: &[[u32; 2]]| lines.iter().filter(|p| p[0].abs_diff(SIZE[0] / 2) < 4).count();
+    assert_eq!(middle(&with_faces), 0, "the gap between bricks has no lines");
+    doc.move_to(&[(fourth.clone(), Placement::translation(DVec3::new(50.0, 0.0, 0.0)))]).unwrap();
+    scene.lock().unwrap().update(&mut doc);
+    assert!(middle(&v.lines(&scene, &doc, DisplayMode::ShadedWithEdges)) > 0, "the lines moved with the brick");
+    doc.set_hidden(std::slice::from_ref(&fourth), true).unwrap();
+    scene.lock().unwrap().update(&mut doc);
+    assert_eq!(middle(&v.lines(&scene, &doc, DisplayMode::ShadedWithEdges)), 0, "hidden, its lines go");
 }
 
 #[test]

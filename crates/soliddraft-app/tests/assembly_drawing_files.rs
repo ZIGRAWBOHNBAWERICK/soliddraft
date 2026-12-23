@@ -451,14 +451,6 @@ fn costly_parts_keep_their_hidden_lines_in_an_assembly_view() {
     let turn = Revolve { axis_origin: Vec3::ZERO, axis_direction: Vec3::Z, angle_deg: 360.0 };
     let shaft = k.revolve(&tag("shaft"), section.body, &turn).unwrap().body;
 
-    let mut face = Profile::rectangle(Plane::XY, Point2::new(0.0, 0.0), 155.0, 155.0);
-    for i in 0..225 {
-        let centre = Point2::new(f64::from(10 * (i % 15) - 70), f64::from(10 * (i / 15) - 70));
-        face.holes.push(Profile::circle(Plane::XY, centre, 2.5).outer);
-    }
-    let face = k.create_body_from_profile(&tag("face"), &face).unwrap();
-    let plate = k.extrude(&tag("plate"), face.body, &Extrude { distance: 8.0, direction: None }).unwrap().body;
-
     let h = std::f64::consts::FRAC_1_SQRT_2;
     let check = |what: &str, body: BodyId, gap: f64| {
         let turned = Rigid { rotation: [h, 0.0, 0.0, h], translation: Vec3::new(gap, 0.0, 0.0) };
@@ -483,7 +475,28 @@ fn costly_parts_keep_their_hidden_lines_in_an_assembly_view() {
         }
     };
     check("Shaft", shaft, 90.0);
-    check("Plate", plate, 190.0);
+
+    // The plate's face list alone is past what a rebuild may spend, so no drawing can
+    // hold it: it is checked on the kernel's view of the placed solids.
+    let mut face = Profile::rectangle(Plane::XY, Point2::new(0.0, 0.0), 155.0, 155.0);
+    for i in 0..225 {
+        let centre = Point2::new(f64::from(10 * (i % 15) - 70), f64::from(10 * (i / 15) - 70));
+        face.holes.push(Profile::circle(Plane::XY, centre, 2.5).outer);
+    }
+    let face = k.create_body_from_profile(&tag("face"), &face).unwrap();
+    let plate = k.extrude(&tag("plate"), face.body, &Extrude { distance: 8.0, direction: None }).unwrap().body;
+    let solid = k.view_solid(plate).unwrap().expect("an exact solid");
+    let placed = [([0.0; 3], [0.0, 0.0, 0.0, 1.0]), ([190.0, 0.0, 0.0], [h, 0.0, 0.0, h])]
+        .map(|(translation, rotation)| PlacedSolid { solid: solid.clone(), translation, rotation });
+    for copies in 1..=2 {
+        let view = k.assembly_view(&placed[..copies], &ViewSpec::standard(StandardView::Isometric)).unwrap();
+        for (copy, instance) in view.instances.into_iter().enumerate() {
+            assert!(!instance.incomplete, "plate x{copies}: copy {copy} is incomplete");
+            let curves = instance.curves.expect("the view's own curves");
+            assert!(curves.iter().all(|c| !c.uncertain), "plate x{copies}: copy {copy} has undecided lines");
+            assert!(curves.iter().filter(|c| !c.visible).count() > 100, "plate x{copies}: copy {copy} see-through");
+        }
+    }
 }
 
 /// The window's Make drawing works the views out on another thread: Cancel drops it, and

@@ -605,7 +605,7 @@ impl PartIdentity {
         let text = package.read_text(PART)?.ok_or_else(|| FileError::Archive("no part.json".into()))?;
         let recipe: Recipe = serde_json::from_str(&text)?;
         let edited = match &recipe.opposite_of {
-            Some(of) => of.generated != crate::opposite::unrecorded_hash(serde_json::from_str(&text)?),
+            Some(of) => of.generated != unrecorded_hash(serde_json::from_str(&text)?),
             None => false,
         };
         Ok(PartIdentity {
@@ -641,6 +641,15 @@ impl PartIdentity {
         let own = self.configurations.row_properties(id).and_then(|(_, p)| p.get(name));
         own.or_else(|| self.properties.get(name)).map(String::as_str)
     }
+}
+
+/// The hash of a part's truth without the opposite-hand record.
+pub(crate) fn unrecorded_hash(mut truth: Value) -> ContentHash {
+    if let Some(map) = truth.as_object_mut() {
+        map.remove("opposite_of");
+        map.remove("format");
+    }
+    manifest::semantic_hash(DocKind::Part, &truth)
 }
 
 /// Whether any saved path is offset.

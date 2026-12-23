@@ -8,8 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocumentId};
+use soliddraft_document::{ConfigurationId, ContentHash, DocumentId};
 use soliddraft_kernel_api::Kernel;
 
 use crate::configs::DEFAULT_ROW;
@@ -37,15 +36,6 @@ pub struct OppositeHand {
     pub generated: ContentHash,
 }
 
-/// The hash of a part's truth without the opposite-hand record.
-pub(crate) fn unrecorded_hash(mut truth: Value) -> ContentHash {
-    if let Some(map) = truth.as_object_mut() {
-        map.remove("opposite_of");
-        map.remove("format");
-    }
-    soliddraft_document::manifest::semantic_hash(DocKind::Part, &truth)
-}
-
 impl Document {
     /// What this part is the opposite hand of, if it is one.
     pub fn opposite_of(&self) -> Option<&OppositeHand> {
@@ -58,7 +48,7 @@ impl Document {
     }
 
     fn unrecorded_hash(&self) -> ContentHash {
-        unrecorded_hash(self.truth())
+        crate::file::unrecorded_hash(self.truth())
     }
 
     /// The opposite hand of the part in `source`, a part file's bytes: its features

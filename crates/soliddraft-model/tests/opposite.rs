@@ -27,7 +27,7 @@ fn opposite(bytes: &[u8]) -> Document {
 fn bodies(doc: &Document) -> Vec<(f64, f64)> {
     let round = |v: f64| (v * 1e6).round() / 1e6 + 0.0;
     let mass = |body| doc.kernel().mass_properties(body).unwrap();
-    doc.live_bodies().into_iter().map(|(_, b)| (round(mass(b).volume), round(mass(b).center_of_mass.x))).collect()
+    doc.live_bodies().into_iter().map(|(_, b)| (round(mass(b).volume), round(mass(b).centroid.x))).collect()
 }
 
 fn add(doc: &mut Document, body: u32, width: f64, depth: f64) -> FeatureId {

@@ -2,5 +2,5 @@
 name = "model.persistence"
 owner = "core"
 crate = "soliddraft-model"
-paths = ["crates/soliddraft-model/src/file.rs", "crates/soliddraft-model/src/opposite.rs"]
-module = ["file", "opposite"]
+paths = ["crates/soliddraft-model/src/file.rs"]
+module = ["file"]

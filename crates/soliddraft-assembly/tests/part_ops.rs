@@ -483,11 +483,27 @@ fn patterns_repeat_along_a_line_round_an_axis_and_after_a_parts_holes() {
     assert!(doc.undo());
     assert_eq!(pins(&mut doc, s).len(), 4);
 
+    // Sketch points are followed like holes: two circles 20 apart along the plate's Y.
+    let mut part = Document::open(&plate, kernel()).unwrap();
+    let mut marks = Sketch::new();
+    for y in [10.0, 30.0] {
+        marks.add(EntityKind::Circle { center: P2::new(50.0, y), radius: 1.0 }, false);
+    }
+    let marked = SketchPlane::Datum { datum: DatumPlane::Top, offset: 5.0 };
+    add(&mut part, FeatureKind::Sketch(SketchFeature { plane: marked, sketch: marks }));
+    part.save(&plate).unwrap();
+    doc.delete_pattern(id).unwrap();
+    assert_eq!(doc.rebuild().refusal, None);
+    let rule = doc.follow_rule(p, "Sketch2", &[s], None).unwrap();
+    doc.put_pattern(None, vec![s], rule, Vec::new()).unwrap();
+    // The seed at y = 30 is the second mark's place; the copy goes 20 back.
+    assert_eq!(pins(&mut doc, s), [(110.0, 10.0), (110.0, 30.0)]);
+
     // A pattern of the part's own holes is followed the same way.
     let mut part = Document::open(&plate, kernel()).unwrap();
     let layout =
         PatternSpec::Linear { direction: soliddraft_kernel_api::Vec3::Y, spacing: 8.0, count: 2, second: None };
     add(&mut part, FeatureKind::Pattern(PatternFeature { layout, source: Some(holes), skipped: Vec::new() }));
     let names: Vec<_> = part.repeats().into_iter().map(|r| (r.name, r.places.len())).collect();
-    assert_eq!(names, [("Hole1".to_owned(), 4), ("LPattern1".to_owned(), 2)]);
+    assert_eq!(names, [("Hole1".to_owned(), 4), ("Sketch2".to_owned(), 2), ("LPattern1".to_owned(), 2)]);
 }

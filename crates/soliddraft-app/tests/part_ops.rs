@@ -194,6 +194,18 @@ fn replace_mirror_and_pattern_from_the_ribbon_and_the_right_click_menu() {
     undo(&mut h);
     assert_eq!(boxes(&h).len(), 2);
 
+    // A flat face clicked in the view is a mirror plane too: the base's top, z = 5, takes
+    // the peg from z 5..25 to z -15..5. The click picks the plane and keeps the choice.
+    row_menu(&mut h, &peg_row, "Mirror…");
+    h.run_steps(8);
+    let s = session(&h);
+    let top = s.viewport.camera.project(glam::Vec3::new(35.0, -20.0, 5.0), s.viewport.rect).unwrap();
+    click_at(&mut h, top);
+    settle(&mut h);
+    button(&mut h, "Create mirror");
+    assert_eq!(boxes(&h).last().unwrap().1, [[15.0, 5.0, -15.0], [25.0, 15.0, 5.0]]);
+    undo(&mut h);
+
     // Replace from the right-click menu; the file is chosen as the dialog would.
     row_menu(&mut h, &peg_row, "Replace part…");
     snapshot(&mut h, "5-replace-panel");

@@ -209,7 +209,8 @@ fn usd_follows_references_and_payloads_inside_the_folder() {
     let scene = read(&write(&dir.join("in/t.obj"), obj), &Options::default()).unwrap();
     assert!(scene.materials.is_empty() && noted(&scene, "outside the folder"), "{:?}", scene.notes);
     write(&dir.join("secret.bin"), [0u8; 36]);
-    let gltf = r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"../secret.bin","byteLength":36}],"scenes":[{}]}"#;
+    let gltf =
+        r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"../secret.bin","byteLength":36}],"scenes":[{"nodes":[]}]}"#;
     let refused = read(&write(&dir.join("in/t.gltf"), gltf), &Options::default()).unwrap_err();
     assert!(refused.to_string().contains("outside the folder"), "{refused}");
     let _ = std::fs::remove_dir_all(dir);

@@ -814,7 +814,7 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     assert_eq!(mirrored["added"].as_array().unwrap().len(), 1);
     let line = json!({ "paths": [pin], "kind": "linear", "direction": [0, 1, 0], "spacing": 40, "count": 3 });
     let pattern = s.call("assembly_pattern", line)["pattern"].clone();
-    s.call("assembly_delete_pattern", json!({ "pattern": pattern }));
+    s.call("assembly_delete_pattern", json!({ "pattern_id": pattern }));
     for _ in 0..5 {
         s.call("undo", json!({}));
     }

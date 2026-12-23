@@ -58,7 +58,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         .lit(|s| lit(s, Operation::Pattern))
         .agents(
             Agents::Tool,
-            "Makes a component pattern, or changes pattern `pattern` keeping what is left out. Linear, circular, \
+            "Makes a component pattern, or changes pattern `pattern_id` keeping what is left out. Linear, circular, \
                  or following the holes, pattern or sketch points of another component's part, with members left out. \
                  model_summary lists the assembly's patterns. One undo step.",
             super::tools::pattern_params,

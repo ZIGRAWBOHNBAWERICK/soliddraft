@@ -63,7 +63,7 @@ pub(crate) fn pattern_params() -> Vec<(&'static str, Value)> {
     ]);
     vec![
         ("paths", optional(array(string("A component's path"), "The components to repeat"))),
-        ("pattern", optional(integer("A pattern's id, to change it"))),
+        ("pattern_id", optional(integer("A pattern's id, to change it"))),
         ("kind", optional(one_of(&["linear", "circular", "follow"], "Needed for a new pattern"))),
         ("direction", optional(vector("Linear: [x, y, z]"))),
         ("spacing", optional(number("Linear: mm between members"))),
@@ -78,7 +78,7 @@ pub(crate) fn pattern_params() -> Vec<(&'static str, Value)> {
 }
 
 pub(crate) fn delete_pattern_params() -> Vec<(&'static str, Value)> {
-    vec![("pattern", integer("The pattern's id, from model_summary"))]
+    vec![("pattern_id", integer("The pattern's id, from model_summary"))]
 }
 
 #[derive(Deserialize)]
@@ -154,7 +154,7 @@ struct PatternInput {
     #[serde(default)]
     paths: Option<Vec<String>>,
     #[serde(default)]
-    pattern: Option<u32>,
+    pattern_id: Option<u32>,
     #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
@@ -232,7 +232,7 @@ struct Asked {
 fn pattern_request(state: &mut AppState, input: &Value) -> Result<Asked, String> {
     let input: PatternInput = read(input)?;
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-    let id = input.pattern.map(PatternId);
+    let id = input.pattern_id.map(PatternId);
     let old = match id {
         Some(id) => Some(s.doc.assembly().pattern(id).cloned().ok_or(format!("the assembly has no pattern {id}"))?),
         None => None,
@@ -333,7 +333,10 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
             json!({ "pattern": super::put_pattern(state, id, seeds, rule, skipped)? })
         }
         _ => {
-            let id = input["pattern"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("pattern is its id")?;
+            let id = input["pattern_id"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or("pattern_id names the pattern")?;
             super::delete_pattern(state, PatternId(id))?;
             json!({ "deleted": id })
         }
@@ -400,7 +403,7 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
             }
             Ok((summary, rows))
         }
-        _ => Ok((format!("Delete pattern {}", input["pattern"]), Vec::new())),
+        _ => Ok((format!("Delete pattern {}", input["pattern_id"]), Vec::new())),
     }
 }
 

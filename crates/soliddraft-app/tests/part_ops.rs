@@ -247,9 +247,9 @@ fn the_assistants_change_waits_on_a_card_and_is_one_step() {
     // Under auto-apply the change runs at once; a count alone keeps the circle spread.
     state.chat.book.auto_apply = true;
     let id = tool(&mut state, "model_summary", json!({}))["assembly"]["patterns"][0]["id"].clone();
-    ask(&mut state, &provider, "assembly_pattern", json!({ "pattern": id, "count": 6 }));
+    ask(&mut state, &provider, "assembly_pattern", json!({ "pattern_id": id, "count": 6 }));
     assert_eq!(parts(&mut state), 6);
-    ask(&mut state, &provider, "assembly_delete_pattern", json!({ "pattern": id }));
+    ask(&mut state, &provider, "assembly_delete_pattern", json!({ "pattern_id": id }));
     assert_eq!(parts(&mut state), 1);
     tool(&mut state, "undo", json!({}));
     assert_eq!(parts(&mut state), 6);

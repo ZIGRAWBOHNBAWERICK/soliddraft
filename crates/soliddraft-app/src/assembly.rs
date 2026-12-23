@@ -184,6 +184,15 @@ pub struct AssemblySession {
     pub animation: Option<ControllerAnimation>,
 }
 
+impl AssemblySession {
+    /// Selects `path`, or nothing. It is then the one chosen occurrence, so an action on
+    /// the chosen ones and one on the selection act on the same component.
+    pub(crate) fn select(&mut self, path: Option<OccurrencePath>) {
+        self.chosen = path.iter().cloned().collect();
+        self.selected = path;
+    }
+}
+
 /// A Mate Controller animation holds each driver's start and end values.
 /// Each frame previews a pose. The last frame applies one undo step.
 pub struct ControllerAnimation {
@@ -596,7 +605,8 @@ fn from_part(state: &mut AppState) -> Result<(), String> {
         Placing::File(state.doc.path.clone().ok_or(SAVE_FIRST)?)
     };
     let mut session = new_session(state, format!("{} assembly", state.doc.name));
-    session.selected = Some(place(&mut session, &*state.revisions, &part, None)?);
+    let placed = place(&mut session, &*state.revisions, &part, None)?;
+    session.select(Some(placed));
     session.doc.finish_loading();
     install(state, session);
     refresh(state);
@@ -988,19 +998,22 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
         }
         AssemblyAction::Select(path) => {
             if let Some(s) = state.assembly.session.as_mut() {
-                s.chosen = path.iter().cloned().collect();
-                s.selected = path;
+                s.select(path);
             }
         }
         AssemblyAction::Choose(path) => {
             if let Some(s) = state.assembly.session.as_mut() {
                 match s.chosen.iter().position(|p| *p == path) {
+                    // A row taken away is not left selected.
                     Some(i) => {
                         s.chosen.remove(i);
+                        s.selected = s.chosen.last().cloned();
                     }
-                    None => s.chosen.push(path.clone()),
+                    None => {
+                        s.chosen.push(path.clone());
+                        s.selected = Some(path);
+                    }
                 }
-                s.selected = Some(path);
             }
         }
         AssemblyAction::Place(path, placement) => {
@@ -1086,7 +1099,7 @@ fn insert(state: &mut AppState, files: Vec<Placing>) {
         }
     }
     if let Some(last) = placed.last() {
-        s.selected = Some(last.clone());
+        s.select(Some(last.clone()));
         s.fit_pending = true;
     }
     match (placed.len(), problems.first()) {
@@ -1710,8 +1723,7 @@ pub(crate) fn delete_components(state: &mut AppState, paths: &[OccurrencePath]) 
         return Err("select a component to delete".into());
     }
     s.doc.delete(&ids).map_err(|e| e.to_string())?;
-    s.selected = None;
-    s.chosen.clear();
+    s.select(None);
     Ok(())
 }
 

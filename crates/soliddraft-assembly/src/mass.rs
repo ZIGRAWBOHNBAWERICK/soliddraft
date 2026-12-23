@@ -6,7 +6,9 @@
 //! - The frame is the open assembly's. Inertia is about the centre of mass, along the
 //!   assembly's axes.
 //! - Parts that overlap are counted as they are: the shared volume counts once for each.
-//! - A part that cannot be measured, such as a mesh reference, is left out and named.
+//! - A part's surface bodies enclose no volume and add nothing; its solids count.
+//! - A part that cannot be measured, such as a mesh reference, is left out and named, and
+//!   so is a sub-assembly that could not be read.
 //! - A part with no density has an unknown mass, so the assembly's mass, centre of mass
 //!   and inertia are unknown too; its volume still counts.
 
@@ -14,12 +16,13 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 use soliddraft_document::DocKind;
-use soliddraft_kernel_api::{BodyAccuracy, BodyId, Kernel, MassProperties};
+use soliddraft_kernel_api::{BodyAccuracy, BodyId, BodyKind, Kernel, MassProperties};
 use soliddraft_materials::mass::{self, Mass, Placed, Unknown};
 use soliddraft_model::{Document as PartDocument, FeatureStatus};
 
 use crate::configure::PlacedOccurrence;
 use crate::document::AssemblyDocument;
+use crate::occurrence::Flags;
 use crate::path::OccurrencePath;
 use crate::placement::Placement;
 use crate::source::KernelSource;
@@ -74,6 +77,13 @@ impl AssemblyDocument {
         let mut report = MassReport::default();
         let mut measured: HashMap<DefinitionIndex, Result<Measured, String>> = HashMap::new();
         let mut placed = Vec::new();
+        for occurrence in self.unread_sub_assemblies() {
+            report.left_out.push(NamedPart {
+                path: occurrence.path,
+                name: occurrence.label,
+                why: "the sub-assembly could not be read, so its parts are not counted".into(),
+            });
+        }
         let leaves: Vec<PlacedOccurrence> =
             self.placed_occurrences().into_iter().filter(PlacedOccurrence::is_active_leaf).collect();
         for occurrence in leaves {
@@ -114,6 +124,17 @@ impl AssemblyDocument {
         }
         report
     }
+
+    /// The unsuppressed sub-assemblies whose contents could not be read, so the tree has
+    /// nothing under them.
+    pub(crate) fn unread_sub_assemblies(&self) -> Vec<PlacedOccurrence> {
+        let unread = |o: &PlacedOccurrence| {
+            o.flags.has(Flags::ASSEMBLY)
+                && !o.flags.has(Flags::SUPPRESSED)
+                && self.store().get(o.definition).assembly.is_none()
+        };
+        self.placed_occurrences().into_iter().filter(unread).collect()
+    }
 }
 
 fn place(mass: Mass, at: Placement) -> Placed {
@@ -133,16 +154,15 @@ fn measure_part(part: &PartDocument, measure: &Measure<'_>) -> Result<Measured, 
     if part.statuses().iter().any(|(_, status)| broken(status)) {
         return Err("some of its features did not build".into());
     }
-    let bodies = part.live_bodies();
-    if bodies.is_empty() {
-        return Err("it has no solid body".into());
-    }
     let kernel = part.kernel();
     let mut volume = 0.0;
     let mut masses = Vec::new();
     let mut unknown = None;
     let mut approximate = false;
-    for (key, body) in bodies {
+    for (key, body) in part.live_bodies() {
+        if kernel.body_kind(body).is_ok_and(|kind| kind == BodyKind::Sheet) {
+            continue;
+        }
         let properties = measure(kernel.as_ref(), body)?;
         if properties.volume <= 0.0 {
             return Err("its body encloses no volume".into());
@@ -153,6 +173,9 @@ fn measure_part(part: &PartDocument, measure: &Measure<'_>) -> Result<Measured, 
             Ok(mass) => masses.push(mass),
             Err(why) => unknown = Some(why),
         }
+    }
+    if volume == 0.0 {
+        return Err("it has no solid body".into());
     }
     let mass = match unknown {
         Some(why) => Err(why),

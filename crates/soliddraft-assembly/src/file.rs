@@ -46,8 +46,8 @@ use crate::bulk::{self, PLACEMENTS};
 use crate::mates::MateEntry;
 use crate::mesh::{DISPLAY_MESH, DisplayMesh};
 use crate::schema::{
-    Assembly, AssemblyDisplay, Component, DISPLAY_FORMAT, Invalid, OccurrenceAppearance, Override, Pattern, Source,
-    Units,
+    Assembly, AssemblyDisplay, Component, ITEM_NUMBERS_FORMAT, Invalid, OccurrenceAppearance, Override, Pattern,
+    Source, Units,
 };
 
 /// The truth entry.
@@ -78,7 +78,7 @@ pub enum FileError {
     #[error("{0}")]
     Invalid(#[from] Invalid),
     /// The format tag is not one this version reads.
-    #[error("the file {}, this version reads through {DISPLAY_FORMAT}", found_tag(.found))]
+    #[error("the file {}, this version reads through {ITEM_NUMBERS_FORMAT}", found_tag(.found))]
     Format {
         /// The tag in the file.
         found: String,

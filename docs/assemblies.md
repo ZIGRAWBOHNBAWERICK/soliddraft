@@ -108,7 +108,9 @@ level of detail.
 - **Configurations and the exploded view**: see [Configurations](#configurations) and
   [Exploded views](#exploded-views).
 - **Item numbers** the [bill of materials](#bill-of-materials) keeps, in `item_numbers`,
-  only after an edit that would have renumbered a row. Outside the geometry hash.
+  only after an edit that would have renumbered a row. Outside the geometry hash. A file
+  that holds them is written as `soliddraft-assembly/3`, which SolidDraft 0.11.x does not
+  open.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Configurations
@@ -231,25 +233,29 @@ The window's panel, the drawing's table and the CSV export list the same rows
   panel or in Parameters, and so it can differ between configurations. A part without one,
   a sub-assembly and a mesh reference show their file name. It is read from the revision
   the assembly pins: Update brings in a number saved since.
-- Item numbers follow the tree, from 1. Deleting a component, or suppressing a
-  sub-assembly, first records the numbers in `assembly.json` as `item_numbers` when rows
-  would otherwise renumber. The others keep theirs, the gap stays, and the same part placed
-  again takes its old number. Undo takes the record back with the edit. A sub-assembly's
+- Item numbers follow the tree, from 1. Deleting a component, or suppressing anything,
+  first records the numbers in `assembly.json` as `item_numbers` when rows would otherwise
+  renumber. The others keep theirs, the gap stays, and the same part placed again takes its
+  old number. A new row, such as a sub-assembly copy with a part newly suppressed in it,
+  takes the next number. Undo takes the record back with the edit. A sub-assembly's
   contents are numbered as its own file numbers them.
+- A sub-assembly that cannot be read is named under the rows: its parts are in none.
 
 ## Mass properties
 
 Mass props on the assembly's Inspect tab (`crates/soliddraft-assembly/src/mass.rs`)
 measures each part once on its exact body, weighs each solid body at its material's
 density, and moves the result to every place the assembly puts the part, through
-sub-assemblies and patterns. It reports mass, volume, centre of mass and inertia.
+sub-assemblies and patterns. It reports mass, volume, centre of mass and inertia. Surface
+bodies enclose no volume and add nothing.
 
 - The frame is the open assembly's: its origin and axes. Inertia is about the centre of
   mass.
 - Hidden parts count; suppressed parts do not.
 - Overlapping parts are counted as they are, and the report says so.
 - A part that cannot be measured (a mesh reference, a part with no solid body or with
-  features that did not build, a missing revision) is left out of every number and named.
+  features that did not build, a missing revision) is left out of every number and named,
+  and so is a sub-assembly that cannot be read.
 - A part with no material, or a material with no density, has an unknown mass. The
   assembly's mass, centre of mass and inertia are then unknown, and the volume still
   counts.
@@ -278,7 +284,9 @@ A balloon carries its row's item number and a leader to a visible edge of one oc
 counted in that row, and sits outside the view clear of the others.
 The BOM sits in the sheet's top-right corner and the views beside it at the largest of the
 template's scales that fits. A BOM taller than the sheet, or views that fit at none of its
-scales, refuse the drawing; Rebuild refuses a BOM that would grow off the sheet.
+scales, refuse the drawing; Rebuild refuses a BOM that would grow off the sheet. A drawing
+saved before the PART NUMBER column shows its table as saved; Rebuild adds the column and
+widens the table to the left, so its right edge stays.
 
 Rebuild brings the drawing to the saved assembly as one undo step: every base view's line
 work at its scale, the BOM's rows, each balloon moved onto its occurrence and renumbered

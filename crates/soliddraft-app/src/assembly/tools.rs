@@ -196,7 +196,7 @@ fn insert_one(state: &mut AppState, input: &Value) -> Result<Value, String> {
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     let path = place(s, &*revisions, &Placing::File(PathBuf::from(file)), placement)?;
     s.doc.finish_loading();
-    s.selected = Some(path.clone());
+    s.select(Some(path.clone()));
     Ok(json!({ "inserted": path, "assembly": summary(state) }))
 }
 

@@ -55,8 +55,10 @@ use crate::placement::Placement;
 pub const FORMAT: &str = "soliddraft-assembly/1";
 /// Assembly truth with authored display states.
 pub const DISPLAY_FORMAT: &str = "soliddraft-assembly/2";
+/// Assembly truth with recorded item numbers, which earlier versions do not know.
+pub const ITEM_NUMBERS_FORMAT: &str = "soliddraft-assembly/3";
 /// The newest assembly major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = 2;
+pub const NEWEST_FORMAT: u32 = 3;
 
 /// An assembly's truth.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -447,7 +449,11 @@ impl Assembly {
     }
 
     pub(crate) fn written_format(&self) -> &'static str {
-        if self.viewport_states.is_empty() { FORMAT } else { DISPLAY_FORMAT }
+        match (self.item_numbers.is_empty(), self.viewport_states.is_empty()) {
+            (false, _) => ITEM_NUMBERS_FORMAT,
+            (true, false) => DISPLAY_FORMAT,
+            (true, true) => FORMAT,
+        }
     }
 
     /// Takes the next free id.

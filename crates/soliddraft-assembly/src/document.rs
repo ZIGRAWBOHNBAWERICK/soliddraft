@@ -1005,9 +1005,8 @@ impl AssemblyDocument {
         self.cancel_drag();
         let rows: Vec<OccurrenceIndex> = paths.iter().map(|p| self.row(p)).collect::<Result<_, _>>()?;
         let (comps, ovs) = split_owners(paths.iter());
-        // Suppressing a part keeps its row; a sub-assembly takes its parts' rows with it.
-        let hides_rows = suppressed && rows.iter().any(|r| self.table.flags(*r).has(Flags::ASSEMBLY));
-        let numbered = if hides_rows { self.item_numbering() } else { Vec::new() };
+        // Suppressing can take rows away, or split a sub-assembly's row in two.
+        let numbered = if suppressed { self.item_numbering() } else { Vec::new() };
         let mut before = self.image(&comps, &ovs);
         let rows_before = rows.iter().map(|r| self.row_state(*r)).collect();
         for (path, row) in paths.iter().zip(&rows) {
@@ -1018,7 +1017,7 @@ impl AssemblyDocument {
             let changed = self.table.set_suppressed(*row, suppressed);
             self.changes.flags.extend(changed);
         }
-        if hides_rows {
+        if suppressed {
             self.keep_item_numbers(&numbered, &mut before);
         }
         self.record(if suppressed { "Suppress" } else { "Unsuppress" }, before, rows_before);

@@ -466,6 +466,34 @@ fn with_rows<'k>(k: &'k BoxKernel, revision: &[u8], extra: u32) -> AssemblyModel
 }
 
 #[test]
+fn a_table_from_before_part_numbers_opens_as_saved_and_widens_to_the_left() {
+    let k = BoxKernel::new();
+    // Rows with no part number, as they were saved then: four columns, 138 mm.
+    let first = model(b"r1", vec![base(&k), post(&k, "3", 10.0)]);
+    let saved = drawing_of(&first, "iso-a3", vec![StandardView::Isometric], None);
+    let (mut old, _) = from_bytes(&to_bytes(&saved, &FileMeta::new("boxes", Units::Millimetre)).unwrap()).unwrap();
+    let table = old.sheets[0].tables[0].clone();
+    assert_eq!(table.size().0, 138.0);
+    assert!(!texts(&old).iter().any(|t| t == "PART NUMBER"));
+
+    let mut now = model(b"r2", vec![base(&k), post(&k, "3", 10.0)]);
+    now.reference.as_mut().unwrap().id = first.reference.as_ref().unwrap().id;
+    now.bom[0].part_number = "BA-100".into();
+    now.bom[1].part_number = "post".into();
+    let updated = update_assembly_drawing(&old, &now).unwrap();
+    let wider = &updated.sheets[0].tables[0];
+    assert_eq!(wider.size().0, 164.0);
+    assert_eq!(wider.position.u + 164.0, table.position.u + 138.0, "the right edge stays");
+    apply(&mut old, &Command::UpdateFromAssembly { drawing: Box::new(updated) }).unwrap();
+    assert!(texts(&old).iter().any(|t| t == "BA-100"));
+
+    // A table dragged past the right of the frame is refused for its width, not its height.
+    old.sheets[0].tables[0].position.u += 50.0;
+    let err = update_assembly_drawing(&old, &now).expect_err("the table leaves the frame").to_string();
+    assert!(err.contains("164 mm wide"), "{err}");
+}
+
+#[test]
 fn a_bom_too_tall_for_the_sheet_is_refused() {
     let k = BoxKernel::new();
     // Thirty rows make a 224 mm table; an A4 sheet is 210 mm tall.

@@ -228,7 +228,7 @@ impl Table {
     /// Width and height in sheet millimetres.
     pub fn size(&self) -> (f64, f64) {
         match self.kind {
-            TableKind::Bom => crate::assembly::bom_table_size(self.bom.len()),
+            TableKind::Bom => crate::assembly::bom_table_size(&self.bom),
             TableKind::Hole => crate::display::hole_table_size(self.holes.len()),
             _ => crate::display::revision_table_size(self.revisions.len()),
         }

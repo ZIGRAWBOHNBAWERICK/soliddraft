@@ -7,19 +7,21 @@
 //! - [`BomView::All`] lists the same rows with each sub-assembly's contents under it. A
 //!   quantity there counts what one of the row above holds.
 //!
-//! Hidden parts count; suppressed ones do not. A part placed in another of its
+//! Hidden parts count; suppressed ones do not. A sub-assembly that could not be read is
+//! named in the notes: its parts are in no row. A part placed in another of its
 //! configurations has a row of its own, and so does a sub-assembly occurrence whose
 //! contents differ from another's (one of them has a part suppressed, say).
 //!
 //! Item numbers follow the tree: the first thing placed is item 1. An edit that would
 //! renumber a row, such as deleting a part, first records the numbers in the assembly
 //! ([`ItemNumber`]), so the other rows keep theirs, the deleted row leaves a gap, and the
-//! same part placed again takes its old number.
+//! same part placed again takes its old number. Rows of one sub-assembly are told apart
+//! by what is suppressed in them, never by their order in the tree.
 
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use soliddraft_document::{ConfigurationId, DocKind, DocumentId};
+use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocumentId};
 use soliddraft_model::configs::PART_NUMBER;
 use soliddraft_model::file::PartIdentity;
 
@@ -91,7 +93,8 @@ pub struct ItemNumber {
     /// The configuration placed, when it is not the one the document was saved in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub configuration: Option<ConfigurationId>,
-    /// Tells apart rows of one sub-assembly whose contents differ, from 0.
+    /// Tells apart rows of one sub-assembly whose contents differ: 0 with nothing in it
+    /// suppressed, else made from what is.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub variant: u32,
     /// The number, from 1.
@@ -151,6 +154,35 @@ type Key = (DocumentId, Option<ConfigurationId>);
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Contents(Vec<(Key, u32, Contents)>);
 
+/// What is suppressed inside a sub-assembly occurrence, at any depth: an occurrence
+/// itself (nothing beside its key), or what is suppressed inside one that is not.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+struct Suppressed(Vec<(Key, Option<Suppressed>)>);
+
+impl Suppressed {
+    /// What the rows under one occurrence have suppressed.
+    fn under(groups: &[Group]) -> Suppressed {
+        let mut out = Vec::new();
+        for g in groups {
+            out.extend((0..g.suppressed).map(|_| (g.key.clone(), None)));
+            if !g.inside.0.is_empty() {
+                out.extend((0..g.quantity).map(|_| (g.key.clone(), Some(g.inside.clone()))));
+            }
+        }
+        out.sort();
+        Suppressed(out)
+    }
+
+    /// [`ItemNumber::variant`] for the row of an occurrence with this suppressed.
+    fn variant(&self) -> u32 {
+        if self.0.is_empty() {
+            return 0;
+        }
+        let bytes = serde_json::to_vec(self).expect("ids always serialise");
+        u32::from_str_radix(ContentHash::of_bytes(&bytes).short(), 16).expect("eight hex digits").max(1)
+    }
+}
+
 /// The occurrences of one row.
 struct Group {
     key: Key,
@@ -158,6 +190,10 @@ struct Group {
     definition: DefinitionIndex,
     /// Unset until an unsuppressed occurrence is found.
     contents: Option<Contents>,
+    /// What is suppressed inside each of its unsuppressed occurrences.
+    inside: Suppressed,
+    /// How many of its occurrences here are suppressed.
+    suppressed: u32,
     /// The unsuppressed occurrences, in every copy of the rows above.
     rows: Vec<OccurrenceIndex>,
     quantity: u32,
@@ -192,6 +228,10 @@ impl AssemblyDocument {
                 self.push_level(&mut lines, groups, self.root(), "", 0, view == BomView::All, &mut ids);
             }
         }
+        for unread in self.unread_sub_assemblies() {
+            ids.notes
+                .push(format!("{}: the sub-assembly could not be read, so its parts are not listed", unread.label));
+        }
         Bom { view, lines, notes: ids.notes }
     }
 
@@ -219,11 +259,20 @@ impl AssemblyDocument {
     /// when the edit renumbered or removed one of its rows.
     pub(crate) fn item_numbers_to_keep(&mut self, was: &[ItemNumber]) -> Option<Vec<ItemNumber>> {
         let now = self.item_numbering();
-        if was.iter().all(|w| now.contains(w)) {
+        let listed = |n: &ItemNumber| (n.list, n.item, n.document, n.configuration.clone());
+        let unchanged = was.iter().all(|w| match now.iter().find(|n| n.same_row(w)) {
+            Some(n) => n.item == w.item,
+            // Its contents changed where it stands: the same number, as a row that was
+            // not there before.
+            None => now.iter().any(|n| listed(n) == listed(w) && !was.iter().any(|o| o.same_row(n))),
+        });
+        if unchanged {
             return None;
         }
         let mut kept = was.to_vec();
-        kept.extend(self.assembly.item_numbers.iter().filter(|old| !was.iter().any(|w| w.same_row(old))).cloned());
+        // An older record stays unless its row, or its number, is recorded now.
+        let stale = |old: &ItemNumber| was.iter().any(|w| w.same_row(old) || (w.list, w.item) == (old.list, old.item));
+        kept.extend(self.assembly.item_numbers.iter().filter(|old| !stale(old)).cloned());
         kept.sort_by_key(|n| (n.list, n.item));
         Some(kept)
     }
@@ -239,14 +288,27 @@ impl AssemblyDocument {
         let recorded = || recorded.iter().filter(move |r| r.list == list);
         let mut next = recorded().map(|r| r.item).max().unwrap_or(0);
         let mut used = HashSet::new();
+        let of = |r: &ItemNumber, g: &Group| (r.document, &r.configuration) == (g.key.0, &g.key.1);
+        let own: Vec<Option<u32>> = groups
+            .iter()
+            .map(|g| {
+                let found = recorded().find(|r| of(r, g) && r.variant == g.variant);
+                found.map(|r| r.item).filter(|n| used.insert(*n))
+            })
+            .collect();
+        let found: HashSet<Key> =
+            groups.iter().zip(&own).filter(|(_, n)| n.is_some()).map(|(g, _)| g.key.clone()).collect();
         let mut out: Vec<(u32, Group)> = groups
             .into_iter()
-            .map(|g| {
-                let own = recorded()
-                    .find(|r| (r.document, &r.configuration, r.variant) == (g.key.0, &g.key.1, g.variant))
-                    .map(|r| r.item)
-                    .filter(|n| used.insert(*n));
-                let item = own.unwrap_or_else(|| {
+            .zip(own)
+            .map(|(g, own)| {
+                // What is suppressed in a sub-assembly can change with no row coming or
+                // going, such as at Update: the row keeps the number of its document.
+                let moved = || {
+                    let mut same = recorded().filter(|r| !found.contains(&g.key) && of(r, &g));
+                    same.find(|r| used.insert(r.item)).map(|r| r.item)
+                };
+                let item = own.or_else(moved).unwrap_or_else(|| {
                     next += 1;
                     next
                 });
@@ -306,24 +368,26 @@ impl AssemblyDocument {
             let suppressed = flags.has(Flags::SUPPRESSED);
             let under = if suppressed || !flags.has(Flags::ASSEMBLY) { Vec::new() } else { self.level(row, ids) };
             let contents = (!suppressed).then(|| contents(&under));
+            let inside = Suppressed::under(&under);
             let found = groups
                 .iter()
                 .position(|g| g.key == key && (contents.is_none() || g.contents.is_none() || g.contents == contents));
             let at = found.unwrap_or_else(|| {
-                let mut group = Group::new(key.clone(), definition);
-                group.variant = groups.iter().filter(|g| g.key == key).count() as u32;
-                groups.push(group);
+                groups.push(Group::new(key.clone(), definition));
                 groups.len() - 1
             });
             let group = &mut groups[at];
             group.named = group.named.take().or(named);
             if suppressed {
+                group.suppressed += 1;
                 continue;
             }
             group.rows.push(row);
             group.quantity += 1;
             if group.contents.is_none() {
                 group.contents = contents;
+                group.variant = inside.variant();
+                group.inside = inside;
                 group.definition = definition;
                 group.children = under;
             } else {
@@ -442,6 +506,8 @@ impl Group {
             variant: 0,
             definition,
             contents: None,
+            inside: Suppressed::default(),
+            suppressed: 0,
             rows: Vec::new(),
             quantity: 0,
             named: None,

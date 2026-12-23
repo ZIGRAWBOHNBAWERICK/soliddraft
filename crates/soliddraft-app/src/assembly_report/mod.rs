@@ -109,7 +109,9 @@ pub fn mass_report(state: &mut AppState) -> Result<MassReport, String> {
     let source = KernelSource::new(crate::startup::kernel());
     let mut report = s.doc.mass_report(&source, &measure_body);
     for named in report.left_out.iter_mut().chain(&mut report.unknown_mass) {
-        named.why = crate::geometry_message::for_user(&named.why);
+        // A refusal's class is not part of what the user reads.
+        let why = named.why.strip_prefix("unsupported: ").or_else(|| named.why.strip_prefix("invalid input: "));
+        named.why = crate::geometry_message::for_user(why.unwrap_or(&named.why));
     }
     Ok(report)
 }

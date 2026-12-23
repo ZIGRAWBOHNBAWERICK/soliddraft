@@ -1157,6 +1157,52 @@ pub struct MassProperties {
     /// Outward-rounded lower and upper endpoints for each fitted inertia component, in mm⁵.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inertia_enclosure: Option<[[[f64; 2]; 3]; 3]>,
+    /// Set when every number here is an estimate, as on a body whose geometry is
+    /// approximate. Whatever shows one of them says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<MassEstimate>,
+}
+
+/// How far estimated mass properties may be off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MassEstimate {
+    /// The volume's likely error as a share of the volume. `None` when it is not known.
+    pub volume_error: Option<f64>,
+}
+
+impl MassEstimate {
+    /// "estimate", with the volume's likely error rounded up when it is known. Volume and
+    /// mass are off by the same share.
+    pub fn words(&self) -> String {
+        match self.volume_error {
+            Some(share) => format!("estimate, within about {}%", percent_up(share)),
+            None => "estimate".into(),
+        }
+    }
+
+    /// The estimate for a total: these shares of these amounts. The error is unknown when
+    /// any part's is. `None` when no part is an estimate.
+    pub fn total(parts: impl IntoIterator<Item = (f64, Option<MassEstimate>)>) -> Option<MassEstimate> {
+        let (mut whole, mut off, mut any) = (0.0, Some(0.0), false);
+        for (amount, estimate) in parts {
+            whole += amount;
+            if let Some(estimate) = estimate {
+                any = true;
+                off = off.zip(estimate.volume_error).map(|(off, share)| off + share * amount);
+            }
+        }
+        any.then(|| MassEstimate { volume_error: off.filter(|_| whole > 0.0).map(|off| off / whole) })
+    }
+}
+
+/// A share as a percentage, rounded up to one digit and never below 0.01.
+fn percent_up(share: f64) -> f64 {
+    let percent = (share * 100.0).max(0.01);
+    let digits = -percent.log10().floor() as i32;
+    let scale = 10f64.powi(digits);
+    // A hair under the next digit is that digit's own rounding.
+    let up = (percent * scale - 1e-9).ceil();
+    if digits > 0 { up / scale } else { up * 10f64.powi(-digits) }
 }
 
 /// The result of [`Kernel::validate`].

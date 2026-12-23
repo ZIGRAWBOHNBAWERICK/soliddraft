@@ -6037,11 +6037,19 @@ impl Document {
     }
 
     pub fn mass_properties(&self, id: FeatureId) -> Option<soliddraft_kernel_api::MassProperties> {
-        if !self.current_exact_display() {
-            return None;
-        }
-        let body = self.feature(id)?.body?;
-        self.kernel().mass_properties(body).ok()
+        self.measure_mass(id).ok()
+    }
+
+    /// The mass properties after a feature, or why there are none.
+    pub fn measure_mass(&self, id: FeatureId) -> Result<soliddraft_kernel_api::MassProperties, String> {
+        let body = self.feature(id).filter(|_| self.current_exact_display()).and_then(|f| f.body);
+        let body = body.ok_or("no measurable body")?;
+        self.kernel().mass_properties(body).map_err(|error| crate::measure::mass::refusal(&error.to_string()))
+    }
+
+    /// Whether the shown body's geometry is approximate, so what is read off it is an estimate.
+    pub fn display_is_approximate(&self) -> bool {
+        self.display_body().is_some_and(|body| self.kernel_body_accuracy_words(body).is_some())
     }
 
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
@@ -6382,20 +6390,22 @@ impl Document {
                     && let Some(body) = f.body
                     && let Some(mp) = crate::measure::mass::cached(self, body)
                 {
-                    details.push(("Volume".to_owned(), format!("{:.0} mm³", mp.volume)));
-                    details.push(("Surface area".to_owned(), format!("{:.0} mm²", mp.area)));
+                    let within = crate::measure::mass::estimate_within(mp.estimate);
+                    let estimate = crate::measure::mass::estimate(mp.estimate);
+                    details.push(("Volume".to_owned(), format!("{:.0} mm³{within}", mp.volume)));
+                    details.push(("Surface area".to_owned(), format!("{:.0} mm²{estimate}", mp.area)));
                     let material = self.material();
                     let mass = soliddraft_materials::mass::of_body(&mp, material);
                     details.push((
                         "Mass".into(),
                         match mass {
-                            Ok(mass) => format!("{:.6} kg", mass.mass_kg),
+                            Ok(mass) => format!("{:.6} kg{within}", mass.mass_kg),
                             Err(why) => why.to_string(),
                         },
                     ));
                     details.push((
                         "Centre of mass".into(),
-                        format!("{:.3}, {:.3}, {:.3} mm", mp.centroid.x, mp.centroid.y, mp.centroid.z),
+                        format!("{:.3}, {:.3}, {:.3} mm{estimate}", mp.centroid.x, mp.centroid.y, mp.centroid.z),
                     ));
                 }
                 let made = self.faces.iter().filter(|nf| nf.feature == id).count();
@@ -6450,7 +6460,10 @@ impl Document {
                             }
                         },
                     ),
-                    ("Area".to_owned(), format!("{:.1} mm²", nf.area)),
+                    (
+                        "Area".to_owned(),
+                        format!("{:.1} mm²{}", nf.area, if self.display_is_approximate() { " (estimate)" } else { "" }),
+                    ),
                     ("Centroid".to_owned(), format!("{:.2}, {:.2}, {:.2}", c.x, c.y, c.z)),
                 ];
                 let mut details = details;

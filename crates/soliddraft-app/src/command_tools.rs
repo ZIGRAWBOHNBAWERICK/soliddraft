@@ -3400,7 +3400,7 @@ fn dry_run(doc: &Document, lines: &[Line], preview: bool) -> Result<DryRun, Stri
     let mut scratch = scratch_copy(doc);
     let before: Vec<(FeatureId, String, FeatureKind, bool, bool)> =
         scratch.features.iter().map(|f| (f.id, f.name.clone(), f.kind.clone(), f.suppressed, broken(f))).collect();
-    let volume_before = cached_body_mass(&scratch).map(|m| m.volume);
+    let volume_before = cached_body_mass(&scratch).map(|m| (m.volume, m.estimate));
     run_marked(&mut scratch, lines)?;
     // A proposal may not break what built before it, nor add something broken.
     let failing: Vec<String> = scratch
@@ -3421,7 +3421,7 @@ fn dry_run(doc: &Document, lines: &[Line], preview: bool) -> Result<DryRun, Stri
         .map(|f| f.name.clone())
         .collect();
     let removed: Vec<String> = before.iter().filter(|b| scratch.feature(b.0).is_none()).map(|b| b.1.clone()).collect();
-    let volume_after = cached_body_mass(&scratch).map(|m| m.volume);
+    let volume_after = cached_body_mass(&scratch).map(|m| (m.volume, m.estimate));
     let mut rows: Vec<(String, String)> = lines.iter().map(Line::describe).collect();
     let mut effect = Vec::new();
     if !added.is_empty() {
@@ -3434,8 +3434,10 @@ fn dry_run(doc: &Document, lines: &[Line], preview: bool) -> Result<DryRun, Stri
         effect.push(format!("{} removed", removed.join(", ")));
     }
     rows.push(("Effect".into(), effect.join(", ")));
-    if let (Some(before), Some(after)) = (volume_before, volume_after) {
-        rows.push(("Volume".into(), format!("{} → {} mm³", fmt_mm(before.round()), fmt_mm(after.round()))));
+    if let (Some((before, was)), Some((after, is))) = (volume_before, volume_after) {
+        let estimate = crate::measure::mass::estimate(was.or(is));
+        let change = format!("{} → {} mm³{estimate}", fmt_mm(before.round()), fmt_mm(after.round()));
+        rows.push(("Volume".into(), change));
     }
     let result = if preview {
         scratch.show();
@@ -3449,8 +3451,8 @@ fn dry_run(doc: &Document, lines: &[Line], preview: bool) -> Result<DryRun, Stri
             "features_added": added,
             "features_changed": changed,
             "features_removed": removed,
-            "volume_before_mm3": volume_before.map(round),
-            "volume_after_mm3": volume_after.map(round),
+            "volume_before_mm3": volume_before.map(|(volume, _)| round(volume)),
+            "volume_after_mm3": volume_after.map(|(volume, _)| round(volume)),
         }),
         preview: Preview { result, tool: None, removes: false, guides: Default::default() },
         builds: PreparedBuilds(std::sync::Arc::new(scratch.into_model())),
@@ -3963,6 +3965,9 @@ fn face_json(doc: &Document, face: FaceId) -> Value {
         "area_mm2": round(nf.area),
         "centroid": vec3(nf.centroid),
     });
+    if doc.display_is_approximate() {
+        v["estimate"] = "area_mm2 and centroid are estimates".into();
+    }
     if nf.surface == SurfaceKind::Plane
         && let Some(p) = doc.face_plane(face)
     {
@@ -4319,6 +4324,9 @@ impl CommandTools<'_> {
             "auto_apply": self.book.auto_apply,
             "undo": doc.undo_label(),
         });
+        if let Some(estimate) = mass.and_then(|m| m.estimate) {
+            summary["body"]["estimate"] = estimate.words().into();
+        }
         if body_context {
             summary["bodies"] =
                 doc.model().live_bodies().iter().map(|(key, _)| json!({"id":key,"name":doc.body_name(*key)})).collect();
@@ -4367,13 +4375,16 @@ impl CommandTools<'_> {
     fn mass_properties(&self, name: &str) -> Result<Value, String> {
         let doc = &*self.doc;
         let id = feature_by_name(doc, name)?;
-        let mass = doc.mass_properties(id).ok_or_else(|| format!("`{name}` has no measurable body"))?;
+        let mass = doc.measure_mass(id).map_err(|why| format!("`{name}` has no volume or mass to give: {why}"))?;
         let mut result = json!({
             "feature": name,
             "volume_mm3": round(mass.volume),
             "area_mm2": round(mass.area),
             "centre_of_mass": kvec(mass.centroid),
         });
+        if let Some(estimate) = mass.estimate {
+            result["estimate"] = estimate.words().into();
+        }
         if let Some(enclosure) = mass.inertia_enclosure {
             result["inertia_enclosure_mm5"] = json!(enclosure);
         }

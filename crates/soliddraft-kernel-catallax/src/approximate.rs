@@ -18,6 +18,7 @@ use soliddraft_kernel_api::*;
 
 use crate::{RequestPolicy, convert};
 
+mod cover;
 mod imported;
 
 enum Geometry {
@@ -45,7 +46,7 @@ pub(crate) struct Approximate {
     // Only answers are kept. A refusal may be the caller's allowance running out, and the
     // next caller, with a fresh one, must get the answer and not that refusal again.
     topology: OnceLock<Topology>,
-    mass: OnceLock<MassProperties>,
+    mass: OnceLock<cover::Measured>,
 }
 
 /// A planar face's support plane in exact numbers: its normal, a point on it, and whether
@@ -593,23 +594,64 @@ impl Approximate {
 
     /// Volume, area, centroid and inertia of the closed display sample.
     pub(crate) fn mass_properties(&self) -> KernelResult<MassProperties> {
-        if let Some(mass) = self.mass.get() {
-            return Ok(*mass);
-        }
-        let mass = self.compute_mass()?;
-        Ok(*self.mass.get_or_init(|| mass))
+        self.measured().map(|measured| measured.mass)
     }
 
-    fn compute_mass(&self) -> KernelResult<MassProperties> {
+    fn measured(&self) -> KernelResult<&cover::Measured> {
+        if let Some(measured) = self.mass.get() {
+            return Ok(measured);
+        }
+        let measured = self.measure()?;
+        Ok(self.mass.get_or_init(|| measured))
+    }
+
+    fn measure(&self) -> KernelResult<cover::Measured> {
         if self.kind() == BodyKind::Sheet {
             return Err(KernelError::Unsupported(
                 "A surface body encloses no volume, so it has no mass properties.".into(),
             ));
         }
-        match self.fitted_mass() {
-            Some(mass) => Ok(mass),
-            None => self.display_mass(),
+        if matches!(self.geometry, Geometry::Imported { .. } | Geometry::Direct(_)) {
+            return self.measure_faces();
         }
+        let mass = match self.fitted_mass() {
+            Some(mass) => mass,
+            None => self.display_mass()?,
+        };
+        Ok(cover::Measured { mass, areas: BTreeMap::new() })
+    }
+
+    /// An imported body measured on its real faces. The display only divides them up, and
+    /// one that strays from them gets no numbers.
+    fn measure_faces(&self) -> KernelResult<cover::Measured> {
+        if let Geometry::Imported { opened, index } = &self.geometry
+            && let Some(mass) = imported::healed_mass(opened, *index)
+        {
+            return Ok(cover::Measured { mass, areas: BTreeMap::new() });
+        }
+        let options = catallax_mesh::MeshOptions::default();
+        let sample = self.sample(&options)?;
+        // A healed body's display is Catallax's mesh of a checked model, which follows it.
+        if matches!(&self.geometry, Geometry::Imported { opened, index } if imported::healed(opened, *index)) {
+            return Ok(cover::Measured { mass: self.display_mass()?, areas: BTreeMap::new() });
+        }
+        let measured = on_request_allowance(RequestPolicy::Query, "mass_properties", |dec| {
+            let surfaces = match &self.geometry {
+                Geometry::Imported { opened, index } => imported::surfaces(opened, *index, dec)?,
+                _ => imported::written_surfaces(self.body().expect("a direct edit is numerical"), dec)?,
+            };
+            match cover::measure(&sample, &surfaces, options.chord_tolerance.to_f64_nearest(), dec) {
+                Err(cover::Gap::Refused(refusal)) => Err(refusal),
+                answer => Ok(answer),
+            }
+        })
+        .map_err(|refusal| crate::query_error("mass_properties", refusal))?;
+        measured.map_err(|gap| {
+            KernelError::Unsupported(match gap {
+                cover::Gap::Display(why) => why.into(),
+                _ => UNCOVERED.into(),
+            })
+        })
     }
 
     /// Volume, area and centroid measured on the rational fit the body was admitted from,
@@ -631,6 +673,7 @@ impl Approximate {
             centroid: Vec3::new(x, y, z),
             inertia: self.display_mass().ok().and_then(|sampled| sampled.inertia),
             inertia_enclosure: None,
+            estimate: Some(MassEstimate { volume_error: Some(half_width(&measured.volume)) }),
         })
     }
 
@@ -646,7 +689,7 @@ impl Approximate {
 
     /// Mass properties already estimated, without starting.
     pub(crate) fn cached_mass(&self) -> Option<MassProperties> {
-        self.mass.get().copied()
+        self.mass.get().map(|measured| measured.mass)
     }
 
     /// Catallax admitted the body under its stated tolerance; an exact check has no
@@ -663,8 +706,17 @@ impl Approximate {
         Ok(estimate(edge.length))
     }
 
-    /// The area of one face, estimated on the display sample.
+    /// The area of one face: measured on the real face of an imported body, and otherwise
+    /// estimated on the display sample.
     pub(crate) fn face_area(&self, face: FaceId) -> KernelResult<Measurement> {
+        if self.kind() == BodyKind::Solid && matches!(self.geometry, Geometry::Imported { .. } | Geometry::Direct(_)) {
+            let areas = &self.measured()?.areas;
+            if let Some((key, _)) = self.faces.iter().find(|(_, id)| **id == face)
+                && let Some(area) = areas.get(key)
+            {
+                return Ok(estimate(*area));
+            }
+        }
         let topology = self.topology()?;
         let face = topology.face(face).ok_or_else(|| KernelError::InvalidInput(format!("no face {face:?}")))?;
         Ok(estimate(face.area))
@@ -907,6 +959,16 @@ fn step_string(value: &str) -> String {
     out
 }
 
+/// Said of an imported part whose display strays from its faces.
+const UNCOVERED: &str = "The drawing of this imported part does not follow its faces closely enough to measure it, \
+                         so its volume, area and mass are not given.";
+
+/// Half the width of an enclosure as a share of its middle.
+fn half_width(enclosure: &catallax_measure::Enclosure) -> f64 {
+    let (lo, hi) = (enclosure.lo.to_f64_nearest(), enclosure.hi.to_f64_nearest());
+    ((hi - lo) / (hi + lo)).abs()
+}
+
 /// A value with no claimed bound.
 fn estimate(value: f64) -> Measurement {
     Measurement { value, lo: value, hi: value, certainty: Certainty::Approximate }
@@ -966,18 +1028,15 @@ fn width([a, b, c]: [Vec3; 3]) -> f64 {
     if longest > 0.0 { (b - a).cross(c - a).length() / longest } else { 0.0 }
 }
 
-/// Mass properties at unit density of the solid a closed triangle mesh encloses, by the
-/// divergence theorem over signed tetrahedra from the centre of the mesh's box, so a part
-/// far from the origin keeps its digits. Points at the same position are one vertex. The
-/// mesh must be closed and consistently wound: every edge used once in each direction.
+/// The triangles that close the mesh, by index. Points at the same position are one vertex.
+/// The mesh must be closed and consistently wound: every edge used once in each direction.
 /// A sliver no wider than `fold_tolerance` whose every side is used more often forward
 /// than back is a fold of the display over its neighbour, and is left out first.
-/// A mesh wound inward gives the same answer. The reason in words when it cannot answer.
-pub(crate) fn mass_of_closed(
+fn closing(
     positions: &[Vec3],
     triangles: &[[usize; 3]],
     fold_tolerance: f64,
-) -> Result<MassProperties, &'static str> {
+) -> Result<(Vec<usize>, Vec<usize>), &'static str> {
     const OPEN: &str = "The approximate display of this body is not closed, so its mass is not estimated.";
     // Weld points at the same position, as faces sample their shared edges alike.
     let mut welded: BTreeMap<[u64; 3], usize> = BTreeMap::new();
@@ -988,23 +1047,22 @@ pub(crate) fn mass_of_closed(
             *welded.entry([p.x, p.y, p.z].map(|v| (v + 0.0).to_bits())).or_insert(next)
         })
         .collect();
-    let sides = |triangle: &[usize; 3]| {
-        let [a, b, c] = triangle.map(|v| ids[v]);
+    let sides = |triangle: usize| {
+        let [a, b, c] = triangles[triangle].map(|v| ids[v]);
         [(a, b), (b, c), (c, a)]
     };
-    let mut used: Vec<[usize; 3]> =
-        triangles.iter().copied().filter(|t| sides(t).iter().all(|(a, b)| a != b)).collect();
+    let mut used: Vec<usize> = (0..triangles.len()).filter(|t| sides(*t).iter().all(|(a, b)| a != b)).collect();
     let mut directed: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-    for side in used.iter().flat_map(sides) {
+    for side in used.iter().flat_map(|t| sides(*t)) {
         *directed.entry(side).or_default() += 1;
     }
     // A face's display can fold a sliver over the boundary it shares with its neighbour,
     // within the display tolerance: three boundary samples taken as one more triangle.
     // Each of its sides is then used more often forward than back.
-    used.retain(|triangle| {
+    used.retain(|&triangle| {
         let count = |directed: &BTreeMap<(usize, usize), usize>, side| directed.get(&side).copied().unwrap_or(0);
         let fold = sides(triangle).iter().all(|&(a, b)| count(&directed, (a, b)) > count(&directed, (b, a)))
-            && width(triangle.map(|v| positions[v])) <= fold_tolerance;
+            && width(triangles[triangle].map(|v| positions[v])) <= fold_tolerance;
         if fold {
             for side in sides(triangle) {
                 *directed.entry(side).or_default() -= 1;
@@ -1016,25 +1074,39 @@ pub(crate) fn mass_of_closed(
     if used.is_empty() || directed.iter().any(|(&(a, b), &n)| n != 1 || directed.get(&(b, a)) != Some(&1)) {
         return Err(OPEN);
     }
-    let corners = used.iter().flatten().map(|v| positions[*v]);
-    let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-    let mut max = -min;
-    for p in corners {
-        min = Vec3::new(min.x.min(p.x), min.y.min(p.y), min.z.min(p.z));
-        max = Vec3::new(max.x.max(p.x), max.y.max(p.y), max.z.max(p.z));
+    Ok((used, ids))
+}
+
+/// The middle of the box around these points.
+fn box_middle(points: impl Iterator<Item = Vec3>) -> Vec3 {
+    let around = bounds(points, 0.0);
+    (around.min + around.max) * 0.5
+}
+
+/// Integrals over the solid inside a closed triangle mesh, by the divergence theorem over
+/// signed tetrahedra from `origin`. The middle of the mesh's box as the origin lets a part
+/// far from the world's keep its digits.
+#[derive(Clone, Copy)]
+struct Moments {
+    origin: Vec3,
+    volume: f64,
+    first: Vec3,
+    /// Second moments about `origin`: integrals of xx, yy, zz, xy, yz, zx.
+    second: [f64; 6],
+    area: f64,
+}
+
+impl Moments {
+    fn about(origin: Vec3) -> Self {
+        Self { origin, volume: 0.0, first: Vec3::ZERO, second: [0.0; 6], area: 0.0 }
     }
-    let origin = (min + max) * 0.5;
-    let mut volume = 0.0;
-    let mut first = Vec3::ZERO;
-    // Second moments about `origin`: integrals of xx, yy, zz, xy, yz, zx.
-    let mut second = [0.0_f64; 6];
-    let mut area = 0.0;
-    for triangle in &used {
-        let [a, b, c] = triangle.map(|v| positions[v] - origin);
-        area += (b - a).cross(c - a).length() * 0.5;
+
+    fn add(&mut self, corners: [Vec3; 3]) {
+        let [a, b, c] = corners.map(|corner| corner - self.origin);
+        self.area += (b - a).cross(c - a).length() * 0.5;
         let six = a.dot(b.cross(c));
-        volume += six / 6.0;
-        first = first + (a + b + c) * (six / 24.0);
+        self.volume += six / 6.0;
+        self.first = self.first + (a + b + c) * (six / 24.0);
         let p = [[a.x, a.y, a.z], [b.x, b.y, b.z], [c.x, c.y, c.z]];
         let co = |i: usize, j: usize| -> f64 {
             // Integral of x_i x_j over the tetrahedron (0, a, b, c): its signed volume
@@ -1045,35 +1117,64 @@ pub(crate) fn mass_of_closed(
             (products + sum_i * sum_j) / 120.0 * six
         };
         for (k, (i, j)) in [(0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (2, 0)].into_iter().enumerate() {
-            second[k] += co(i, j);
+            self.second[k] += co(i, j);
         }
     }
-    if !volume.is_finite() || volume.abs() <= f64::EPSILON * area.max(1.0) {
-        return Err("The approximate display of this body encloses no volume to measure.");
+
+    /// Properties at unit density. A mesh wound inward gives the same answer. The reason in
+    /// words when there is none.
+    fn properties(self) -> Result<MassProperties, &'static str> {
+        let Self { origin, mut volume, mut first, mut second, area } = self;
+        if !volume.is_finite() || volume.abs() <= f64::EPSILON * area.max(1.0) {
+            return Err("The approximate display of this body encloses no volume to measure.");
+        }
+        // An inward winding flips every signed integral together.
+        if volume < 0.0 {
+            volume = -volume;
+            first = -first;
+            second = second.map(|s| -s);
+        }
+        let local = first * (1.0 / volume);
+        let (cx, cy, cz) = (local.x, local.y, local.z);
+        // Second moments about the centroid.
+        let xx = second[0] - volume * cx * cx;
+        let yy = second[1] - volume * cy * cy;
+        let zz = second[2] - volume * cz * cz;
+        let xy = second[3] - volume * cx * cy;
+        let yz = second[4] - volume * cy * cz;
+        let zx = second[5] - volume * cz * cx;
+        let inertia = [[yy + zz, -xy, -zx], [-xy, xx + zz, -yz], [-zx, -yz, xx + yy]];
+        let centroid = origin + local;
+        let finite = [volume, area, centroid.x, centroid.y, centroid.z].iter().all(|v| v.is_finite())
+            && inertia.iter().flatten().all(|v| v.is_finite());
+        if !finite {
+            return Err("The mass of this approximate body could not be estimated in floating point.");
+        }
+        Ok(MassProperties {
+            volume,
+            area,
+            centroid,
+            inertia: Some(inertia),
+            inertia_enclosure: None,
+            estimate: Some(MassEstimate::default()),
+        })
     }
-    // An inward winding flips every signed integral together.
-    if volume < 0.0 {
-        volume = -volume;
-        first = -first;
-        second = second.map(|s| -s);
+}
+
+/// Mass properties at unit density of the solid a closed triangle mesh encloses. The reason
+/// in words when it cannot answer.
+pub(crate) fn mass_of_closed(
+    positions: &[Vec3],
+    triangles: &[[usize; 3]],
+    fold_tolerance: f64,
+) -> Result<MassProperties, &'static str> {
+    let (used, _) = closing(positions, triangles, fold_tolerance)?;
+    let corners = |t: &usize| triangles[*t].map(|v| positions[v]);
+    let mut moments = Moments::about(box_middle(used.iter().flat_map(corners)));
+    for triangle in &used {
+        moments.add(corners(triangle));
     }
-    let local = first * (1.0 / volume);
-    let (cx, cy, cz) = (local.x, local.y, local.z);
-    // Second moments about the centroid.
-    let xx = second[0] - volume * cx * cx;
-    let yy = second[1] - volume * cy * cy;
-    let zz = second[2] - volume * cz * cz;
-    let xy = second[3] - volume * cx * cy;
-    let yz = second[4] - volume * cy * cz;
-    let zx = second[5] - volume * cz * cx;
-    let inertia = [[yy + zz, -xy, -zx], [-xy, xx + zz, -yz], [-zx, -yz, xx + yy]];
-    let centroid = origin + local;
-    let finite = [volume, area, centroid.x, centroid.y, centroid.z].iter().all(|v| v.is_finite())
-        && inertia.iter().flatten().all(|v| v.is_finite());
-    if !finite {
-        return Err("The mass of this approximate body could not be estimated in floating point.");
-    }
-    Ok(MassProperties { volume, area, centroid, inertia: Some(inertia), inertia_enclosure: None })
+    moments.properties()
 }
 
 #[cfg(test)]

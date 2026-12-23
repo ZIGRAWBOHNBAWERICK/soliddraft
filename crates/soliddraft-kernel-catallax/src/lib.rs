@@ -3149,7 +3149,8 @@ impl Kernel for CatallaxKernel {
                                     | "numbers.geometric-gap-unproven"
                             ) && solid.has_splines() =>
                         {
-                            return display_mass(&solid);
+                            // An exact part reads as it did before estimates were marked.
+                            return display_mass(&solid).map(|mass| MassProperties { estimate: None, ..mass });
                         }
                         Err(refusal) => return Err(query_error("mass_properties", refusal)),
                     };
@@ -3175,6 +3176,7 @@ impl Kernel for CatallaxKernel {
                         )?,
                         inertia: mass.inertia.map(|i| i.map(|row| row.each_ref().map(convert::midpoint))),
                         inertia_enclosure,
+                        estimate: None,
                     })
                 })
                 .clone()

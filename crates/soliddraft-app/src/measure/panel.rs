@@ -190,7 +190,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             match state.measure.cached.as_ref().map(|c| &c.result) {
                 Some(Ok(value)) => {
                     ui.label(number(&value["value"], &value["unit"]));
-                    ui.label(value["certainty"].as_str().unwrap_or(""));
+                    ui.label(match value["certainty"].as_str().unwrap_or("") {
+                        "approximate" => "estimate",
+                        certainty => certainty,
+                    });
                     ui.add(egui::TextEdit::singleline(&mut state.measure.name).hint_text("Value name")).widget_info(
                         || egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Tracked value name"),
                     );

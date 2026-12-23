@@ -263,6 +263,8 @@ bodies enclose no volume and add nothing.
 - A part with no material, or a material with no density, has an unknown mass. The
   assembly's mass, centre of mass and inertia are then unknown, and the volume still
   counts.
+- An approximate part's numbers are estimates. It is named, and the totals that hold it
+  say how far off they may be. One that cannot be measured closely enough is left out.
 
 ## Drawings of assemblies
 

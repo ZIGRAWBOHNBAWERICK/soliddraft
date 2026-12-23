@@ -275,12 +275,13 @@ fn line(b: &BodySummary) -> String {
         soliddraft_kernel_api::BodyKind::Sheet => "sheet",
     };
     format!(
-        "{kind} faces {} edges {} vertices {} volume {:.4} area {:.4} valid {} digest {}",
+        "{kind} faces {} edges {} vertices {} volume {:.4} area {:.4}{} valid {} digest {}",
         b.faces,
         b.edges,
         b.vertices,
         b.volume,
         b.area,
+        b.estimate.map(|e| format!(" ({})", e.words())).unwrap_or_default(),
         if b.valid { "yes" } else { "no" },
         b.digest
     )
@@ -378,7 +379,8 @@ fn part(args: &[String]) -> ExitCode {
         }
         let body = body.and_then(Result::ok);
         if json {
-            let report = serde_json::json!({
+            let mass = doc.mass(None).ok();
+            let mut report = serde_json::json!({
                 "part": doc.name(),
                 "file": file,
                 "backend": kernel.backend(),
@@ -391,8 +393,11 @@ fn part(args: &[String]) -> ExitCode {
                 })).collect::<Vec<_>>(),
                 "body": body,
                 "material": doc.material(None).map(|m| &m.id),
-                "mass_kg": doc.mass(None).ok().map(|m| m.mass_kg),
+                "mass_kg": mass.map(|m| m.mass_kg),
             });
+            if let Some(estimate) = mass.and_then(|m| m.estimate) {
+                report["mass_estimate"] = serde_json::json!(estimate);
+            }
             println!("{report}");
         } else {
             let b = kernel.backend();
@@ -406,7 +411,12 @@ fn part(args: &[String]) -> ExitCode {
                 None => println!("  body: none"),
             }
             match (doc.material(None), doc.mass(None)) {
-                (Some(m), Ok(mass)) => println!("  material: {}, mass {:.6} kg", m.name, mass.mass_kg),
+                (Some(m), Ok(mass)) => println!(
+                    "  material: {}, mass {:.6} kg{}",
+                    m.name,
+                    mass.mass_kg,
+                    mass.estimate.map(|e| format!(" ({})", e.words())).unwrap_or_default()
+                ),
                 (Some(m), Err(e)) => println!("  material: {}, mass unknown ({e})", m.name),
                 (None, _) => println!("  material: not set"),
             }

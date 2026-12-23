@@ -875,6 +875,15 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     );
 
     s.call("new_part", json!({}));
+    let source = s.path("approximate.step");
+    std::fs::write(s.dir.join("approximate.step"), include_bytes!("data/native-tolerant-vertex.step")).unwrap();
+    let preview = s.call("preview_import", json!({"path": source}));
+    s.call("import_step", json!({"path": source, "preview_token": preview["token"]}));
+    let mass = s.call("mass_properties", json!({"name": "Import1"}));
+    assert!(mass["estimate"].as_str().is_some_and(|words| words.starts_with("estimate, within about")), "{mass}");
+    assert_eq!(s.call("model_summary", json!({}))["body"]["estimate"], mass["estimate"]);
+
+    s.call("new_part", json!({}));
     std::fs::write(s.dir.join("source.igs"), include_bytes!("../../../ci/fixtures/import/occt-box.igs")).unwrap();
     let source = s.path("source.igs");
     let preview = s.call("preview_import", json!({"path": source, "format": "iges"}));
@@ -883,6 +892,7 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     assert_eq!(imported["features"][0]["record"]["source"]["sha256"], preview["source_sha256"]);
     let mass = s.call("mass_properties", json!({"name": "Import1"}));
     assert_eq!(mass["volume_mm3"], 30.0);
+    assert!(mass.get("estimate").is_none(), "an exact part is not an estimate: {mass}");
     s.call("undo", json!({}));
     assert!(s.state.doc.features.is_empty());
     s.call("redo", json!({}));

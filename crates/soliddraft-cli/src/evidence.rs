@@ -223,7 +223,7 @@ impl<'a> Evidence<'a> {
             );
         }
         let mass = mass?;
-        let result = json!({
+        let mut result = json!({
             "backend":doc.kernel().backend(), "live_document":true,
             "request":self.sequence, "revision":doc.revision(),
             "volume_mm3":mass.map(|m| m.volume),
@@ -231,6 +231,9 @@ impl<'a> Evidence<'a> {
             "centre_of_mass":mass.map(|m| [m.centroid.x,m.centroid.y,m.centroid.z]),
             "inertia":mass.and_then(|m| m.inertia),
         });
+        if let Some(estimate) = mass.and_then(|m| m.estimate) {
+            result["estimate"] = json!(estimate);
+        }
         write_json(dir.join("measurement.json"), &result)?;
         Ok(result)
     }

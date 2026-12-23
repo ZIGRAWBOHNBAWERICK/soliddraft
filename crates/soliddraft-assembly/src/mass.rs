@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 use soliddraft_document::DocKind;
-use soliddraft_kernel_api::{BodyAccuracy, BodyId, BodyKind, Kernel, MassProperties};
+use soliddraft_kernel_api::{BodyAccuracy, BodyId, BodyKind, Kernel, MassEstimate, MassProperties};
 use soliddraft_materials::mass::{self, Mass, Placed, Unknown};
 use soliddraft_model::{Document as PartDocument, FeatureStatus};
 
@@ -47,6 +47,9 @@ pub struct NamedPart {
 pub struct MassReport {
     /// The volume of the parts counted, mm³.
     pub volume_mm3: f64,
+    /// Set when that volume holds an estimated part.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<MassEstimate>,
     /// Mass, centre of mass and inertia in the assembly's frame; unset while a part's
     /// mass is unknown or nothing was measured.
     pub mass: Option<Mass>,
@@ -66,7 +69,7 @@ pub struct MassReport {
 struct Measured {
     volume: f64,
     mass: Result<Mass, Unknown>,
-    approximate: bool,
+    estimate: Option<MassEstimate>,
 }
 
 impl AssemblyDocument {
@@ -77,6 +80,7 @@ impl AssemblyDocument {
         let mut report = MassReport::default();
         let mut measured: HashMap<DefinitionIndex, Result<Measured, String>> = HashMap::new();
         let mut placed = Vec::new();
+        let mut volumes = Vec::new();
         for occurrence in self.unread_sub_assemblies() {
             report.left_out.push(NamedPart {
                 path: occurrence.path,
@@ -106,8 +110,15 @@ impl AssemblyDocument {
             };
             report.parts += 1;
             report.volume_mm3 += part.volume;
-            if part.approximate {
-                report.approximate.push(named("built within a tolerance, so its numbers are estimates".into()));
+            volumes.push((part.volume, part.estimate));
+            if let Some(estimate) = part.estimate {
+                let within = match estimate.volume_error {
+                    Some(_) => format!(": {}", estimate.words()),
+                    None => String::new(),
+                };
+                report
+                    .approximate
+                    .push(named(format!("its shape is approximate, so its numbers are estimates{within}")));
             }
             match &part.mass {
                 Ok(mass) => {
@@ -119,6 +130,7 @@ impl AssemblyDocument {
                 Err(why) => report.unknown_mass.push(named(why.to_string())),
             }
         }
+        report.estimate = MassEstimate::total(volumes);
         if report.unknown_mass.is_empty() && !placed.is_empty() {
             report.mass = mass::combine(placed.into_iter().map(Ok)).ok();
         }
@@ -158,7 +170,7 @@ fn measure_part(part: &PartDocument, measure: &Measure<'_>) -> Result<Measured, 
     let mut volume = 0.0;
     let mut masses = Vec::new();
     let mut unknown = None;
-    let mut approximate = false;
+    let mut estimates = Vec::new();
     for (key, body) in part.live_bodies() {
         if kernel.body_kind(body).is_ok_and(|kind| kind == BodyKind::Sheet) {
             continue;
@@ -168,7 +180,8 @@ fn measure_part(part: &PartDocument, measure: &Measure<'_>) -> Result<Measured, 
             return Err("its body encloses no volume".into());
         }
         volume += properties.volume;
-        approximate |= kernel.body_accuracy(body).is_ok_and(|a| a != BodyAccuracy::Exact);
+        let approximate = kernel.body_accuracy(body).is_ok_and(|a| a != BodyAccuracy::Exact);
+        estimates.push((properties.volume, properties.estimate.or(approximate.then(MassEstimate::default))));
         match mass::of_body(&properties, part.body_material(key, part.active_configuration())) {
             Ok(mass) => masses.push(mass),
             Err(why) => unknown = Some(why),
@@ -181,5 +194,5 @@ fn measure_part(part: &PartDocument, measure: &Measure<'_>) -> Result<Measured, 
         Some(why) => Err(why),
         None => Ok(mass::combine_in_place(masses)),
     };
-    Ok(Measured { volume, mass, approximate })
+    Ok(Measured { volume, mass, estimate: MassEstimate::total(estimates) })
 }

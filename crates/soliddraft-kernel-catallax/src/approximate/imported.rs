@@ -1,5 +1,7 @@
 //! Display and picking for the default STEP reader's separately admitted bodies.
 
+use catallax_import::geometry_source::{AngleUnit, ParsedStep, Topology as Source};
+use catallax_import::tolerant::native::NativeSurface;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep};
 use catallax_mesh::PreviewOptions;
 use catallax_numbers::{Decider, Refusal};
@@ -126,6 +128,78 @@ pub(super) fn sample(
         Some(BodyView::Numerical(body)) => super::sample_through_step(body, options, dec),
         _ => Err(Refusal::new(INCOMPLETE, "the selected source body has no admitted display geometry")),
     }
+}
+
+/// Every face's surface, to measure the body on. A face without one is left out.
+pub(super) fn surfaces<'a>(
+    opened: &'a OpenedStep,
+    index: usize,
+    dec: &mut Decider,
+) -> Result<cover::Surfaces<'a>, Refusal> {
+    let mut surfaces = cover::Surfaces::new();
+    match opened.body(index) {
+        Some(BodyView::Tolerant { import, body }) => {
+            for face in import.bodies()[body].definition().shells().iter().flat_map(|shell| &shell.faces) {
+                let Some(entity) = face.name.strip_prefix('#').and_then(|name| name.parse().ok()) else { continue };
+                if let Ok(Source::Face { surface: Some(surface), .. }) = import.parsed_source().topology(entity, dec)
+                    && let Some(surface) = import.native_surface(surface)
+                {
+                    let surface = cover::Surface::new(cover::Source::Held(surface), face.same_sense, dec)?;
+                    surfaces.insert(face.name.clone(), surface);
+                }
+            }
+        }
+        Some(BodyView::Numerical(body)) => return written_surfaces(body, dec),
+        _ => {}
+    }
+    Ok(surfaces)
+}
+
+/// Every face's surface as its STEP file holds it, which is where it can be sampled.
+pub(super) fn written_surfaces(body: &NumericalBody, dec: &mut Decider) -> Result<cover::Surfaces<'static>, Refusal> {
+    let mut surfaces = cover::Surfaces::new();
+    let step = catallax_step::numerical::build(body, &Default::default(), dec)?;
+    let source = ParsedStep::read(step.bytes(), dec)
+        .map_err(|_| Refusal::new("approximate.surfaces", "the written body could not be read back"))?;
+    let keys: BTreeMap<String, &str> =
+        body.definition().faces.iter().map(|face| (step_string(&face.key), face.key.as_str())).collect();
+    let millimetre = Rational::from_ratio(1, 1).expect("one");
+    for (entity, label) in entity_labels(step.bytes(), &["ADVANCED_FACE"]) {
+        let Some(key) = keys.get(&label) else { continue };
+        let Some(entity) = entity.strip_prefix('#').and_then(|name| name.parse().ok()) else { continue };
+        if let Ok(Source::Face { surface: Some(surface), same_sense: Some(sense), .. }) = source.topology(entity, dec) {
+            let surface =
+                NativeSurface::from_source(&source, surface, &millimetre, AngleUnit::Radians, dec).map_err(error)?;
+            let surface = cover::Surface::new(cover::Source::Read(Box::new(surface)), sense, dec)?;
+            surfaces.insert((*key).to_owned(), surface);
+        }
+    }
+    Ok(surfaces)
+}
+
+/// Whether the body is a checked model of healed geometry.
+pub(super) fn healed(opened: &OpenedStep, index: usize) -> bool {
+    matches!(opened.body(index), Some(BodyView::Certified { .. }))
+}
+
+/// The mass of a healed body whose model Catallax can measure, within its enclosures. The
+/// model is not proof of the file's own shape, so the numbers stay an estimate.
+pub(super) fn healed_mass(opened: &OpenedStep, index: usize) -> Option<MassProperties> {
+    let Some(BodyView::Certified { model, body }) = opened.body(index) else { return None };
+    let accuracy = catallax_measure::Accuracy::default();
+    let measured = super::on_request_allowance(crate::RequestPolicy::Query, "mass_properties", |dec| {
+        catallax_numbers::refund_on_refusal(|| catallax_measure::mass_properties(model, body, &accuracy, dec))
+            .map(|answer| answer.value)
+    })
+    .ok()?;
+    Some(MassProperties {
+        volume: convert::midpoint(&measured.volume),
+        area: convert::midpoint(&measured.area),
+        centroid: Vec3::from(measured.centroid.as_ref()?.each_ref().map(convert::midpoint)),
+        inertia: measured.inertia.map(|tensor| tensor.map(|row| row.each_ref().map(convert::midpoint))),
+        inertia_enclosure: None,
+        estimate: Some(MassEstimate { volume_error: Some(super::half_width(&measured.volume)) }),
+    })
 }
 
 pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usize) -> KernelResult<Topology> {
@@ -438,7 +512,7 @@ pub(super) fn export_step(opened: &OpenedStep, index: usize, options: &StepOptio
     })
 }
 
-fn error(error: catallax_import::tolerant::Error) -> Refusal {
+pub(super) fn error(error: catallax_import::tolerant::Error) -> Refusal {
     match error {
         catallax_import::tolerant::Error::Numerical(error) => error,
         catallax_import::tolerant::Error::Source(_) => {

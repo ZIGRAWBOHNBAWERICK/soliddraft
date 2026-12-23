@@ -97,6 +97,11 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
                 assert!(doc.body_name(key).starts_with("Tolerant"));
                 assert!(doc.body_tolerance(key).is_none(), "local fits are not a whole-body deviation bound");
             }
+            let feature = doc.describe(Selection::Feature(doc.features[0].id)).unwrap();
+            for row in ["Volume", "Surface area", "Centre of mass"] {
+                let (_, value) = feature.details.iter().find(|(key, _)| key == row).unwrap();
+                assert!(value.contains("(estimate"), "{row}: {value}");
+            }
             let details = doc.describe(Selection::Body).unwrap();
             assert!(details.details.iter().any(|(key, value)| key == "Accuracy" && value.contains("Tolerant")));
             assert!(
@@ -123,6 +128,8 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
         } else {
             assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Exact);
             assert!(report::rows(doc, &[])[0].tier.label().starts_with("Solid"));
+            let feature = doc.describe(Selection::Feature(doc.features[0].id)).unwrap();
+            assert!(feature.details.iter().all(|(_, value)| !value.contains("estimate")), "{:?}", feature.details);
             let expected_volume = if name == "certified" { 480.0 } else { 10004.0 };
             assert!((doc.kernel().mass_properties(body).unwrap().volume - expected_volume).abs() < 1e-6);
         }

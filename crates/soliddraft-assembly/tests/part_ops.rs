@@ -694,6 +694,7 @@ fn pair_of_cubes(dir: &Path) -> (PathBuf, ComponentId, ComponentId) {
     let mut pair = assembly(&file);
     let first = pair.insert(reference(&file, &cube), Placement::IDENTITY).unwrap();
     let second = pair.insert(reference(&file, &cube), at(20.0, 0.0, 0.0)).unwrap();
+    pair.set_fixed(&[first], false).unwrap();
     pair.finish_loading();
     pair.save(None).unwrap();
     (file, first, second)

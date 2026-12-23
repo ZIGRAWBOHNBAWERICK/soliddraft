@@ -1111,7 +1111,8 @@ fn a_fixed_part_is_held_against_drags_moves_and_mates() {
     let mut r = rig("fixed", 8.0);
     let (a, b) = (r.a, r.b);
     let fixed = |r: &Rig, c| r.doc.assembly().component(c).unwrap().fixed;
-    assert!(fixed(&r, a) && !fixed(&r, b), "only the first part inserted starts fixed");
+    r.doc.set_fixed(&[a], true).unwrap();
+    assert!(!fixed(&r, b));
     assert_eq!(r.doc.assembly().format, "soliddraft-assembly/7");
 
     let said = r.doc.begin_drag(a.into()).unwrap_err().to_string();

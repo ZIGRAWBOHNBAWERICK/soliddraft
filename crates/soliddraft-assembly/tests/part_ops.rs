@@ -226,6 +226,96 @@ fn replace_keeps_the_mates_that_find_their_face_and_lists_the_rest() {
     // Back to the tile, the mate finds its face again.
     assert!(doc.replace(b, reference(&root, &tile), false).unwrap().unresolved.is_empty());
     assert_eq!(boxes(&mut doc)[&b.to_string()], [[5.0, 5.0, 10.0], [25.0, 15.0, 16.0]]);
+    // A mate that needs fixing can simply be deleted, and the file still saves.
+    doc.replace(b, reference(&root, &puck), false).unwrap();
+    doc.delete_mate("flush").unwrap();
+    assert!(doc.assembly().unresolved_mates.is_empty());
+    doc.save(None).unwrap();
+}
+
+/// A sub-assembly of two 10 mm cubes 20 apart, placed at x = 100: rigid and flexible, it
+/// is patterned, mirrored both ways and replaced.
+#[test]
+fn the_operations_work_on_rigid_and_flexible_subassemblies() {
+    let dir = folder("subassembly");
+    let (cube, post, ground) = (dir.join("cube.dwprt"), dir.join("post.dwprt"), dir.join("ground.dwprt"));
+    block(&cube, 10.0, 10.0, 10.0);
+    block(&post, 10.0, 10.0, 30.0);
+    block(&ground, 10.0, 10.0, 10.0);
+    let (pair_file, one_file) = (dir.join("pair.dwasm"), dir.join("one.dwasm"));
+    let mut pair = assembly(&pair_file);
+    let first = pair.insert(reference(&pair_file, &cube), Placement::IDENTITY).unwrap();
+    let second = pair.insert(reference(&pair_file, &cube), at(20.0, 0.0, 0.0)).unwrap();
+    pair.finish_loading();
+    pair.save(None).unwrap();
+    let mut one = assembly(&one_file);
+    one.insert(reference(&one_file, &post), Placement::IDENTITY).unwrap();
+    one.finish_loading();
+    one.save(None).unwrap();
+
+    let root = dir.join("rig.dwasm");
+    let mut doc = assembly(&root);
+    let g = doc.insert(reference(&root, &ground), at(-50.0, 100.0, 0.0)).unwrap();
+    let s = doc.insert(reference(&root, &pair_file), at(100.0, 0.0, 0.0)).unwrap();
+    doc.finish_loading();
+    let inner = |c: ComponentId| format!("{s}/{c}");
+    let (a, b) = (inner(first), inner(second));
+    let line = PatternRule::Linear { direction: [0.0, 1.0, 0.0], spacing: 40.0, count: 2, second: None };
+    let id = doc.put_pattern(None, vec![s], line, Vec::new()).unwrap();
+    let copy = |c: ComponentId| format!("{s}:{id}.1/{c}");
+    let rigid = boxes(&mut doc);
+    assert_eq!(rigid[&copy(second)], [[115.0, 35.0, 0.0], [125.0, 45.0, 10.0]]);
+    assert_eq!(bill(&mut doc), [("cube".into(), 4), ("ground".into(), 1)]);
+
+    // Flexible, its second cube raised by 5: the pattern's copy stays as the file has it.
+    doc.set_flexible(&path(s), true).unwrap();
+    doc.move_to(&[(b.parse().unwrap(), at(20.0, 0.0, 5.0))]).unwrap();
+    let posed = boxes(&mut doc);
+    assert_eq!(posed[&b], [[115.0, -5.0, 5.0], [125.0, 5.0, 15.0]]);
+    assert_eq!(posed[&copy(second)], rigid[&copy(second)]);
+
+    // The same sub-assembly turned about the middle of its box, x = 10 in its own frame,
+    // keeps the pose and stays flexible.
+    let right = MirrorPlane::datum("right").unwrap();
+    let none = BTreeMap::new();
+    let same = doc.mirror(&right, &[(s, MirrorChoice::Same { flip: None })], &none, &mut DiskFiles).unwrap();
+    let m = same.components[0];
+    let now = boxes(&mut doc);
+    assert_eq!(now[&format!("{m}/{first}")], [[-125.0, -5.0, 0.0], [-115.0, 5.0, 10.0]]);
+    assert_eq!(now[&format!("{m}/{second}")], [[-105.0, -5.0, 5.0], [-95.0, 5.0, 15.0]]);
+    assert!(!doc.assembly().component(m).unwrap().rigid);
+    assert!(doc.undo());
+
+    // Its opposite hand is the true mirror image of the shown pose.
+    let made = doc.mirror(&right, &[(s, MirrorChoice::Opposite { file: None })], &none, &mut DiskFiles).unwrap();
+    let m = made.components[0];
+    let now = boxes(&mut doc);
+    assert_eq!(now[&format!("{m}/{first}")], [[-105.0, -5.0, 0.0], [-95.0, 5.0, 10.0]]);
+    assert_eq!(now[&format!("{m}/{second}")], [[-125.0, -5.0, 5.0], [-115.0, 5.0, 15.0]]);
+    assert!(doc.undo());
+
+    // Replaced by a sub-assembly with one post under the first cube's id: a mate on that
+    // cube finds the post's face, one on the second finds nothing.
+    doc.set_flexible(&path(s), false).unwrap();
+    let part = |p: &str, generator| {
+        let feature = "Boss-Extrude1".into();
+        let face = FaceSelector::Generator { feature, generator, normal: None };
+        EndpointSelector { path: p.parse().unwrap(), face }
+    };
+    let top = part(&g.to_string(), GeneratorChoice::EndCap);
+    for (name, inside) in [("low", &a), ("high", &b)] {
+        let bottom = part(inside, GeneratorChoice::StartCap);
+        doc.mate_coincident(name, &top, &bottom, Alignment::Opposed, false).unwrap();
+    }
+    assert_eq!(boxes(&mut doc)[&a][0][2], 10.0, "the sub-assembly sits on the ground cube");
+    let done = doc.replace(s, reference(&root, &one_file), false).unwrap();
+    assert_eq!(done.unresolved, ["high"]);
+    let now = boxes(&mut doc);
+    assert_eq!(now[&a], [[95.0, -5.0, 10.0], [105.0, 5.0, 40.0]]);
+    assert_eq!(now[&copy(first)], [[95.0, 35.0, 10.0], [105.0, 45.0, 40.0]]);
+    assert_eq!(bill(&mut doc), [("ground".into(), 1), ("post".into(), 2)]);
+    assert!(doc.undo());
+    assert_eq!(bill(&mut doc), [("cube".into(), 4), ("ground".into(), 1)]);
 }
 
 /// An L at x = 50 mirrored across the Right plane, as itself and as its opposite hand; a

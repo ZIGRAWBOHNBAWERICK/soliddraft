@@ -2331,6 +2331,7 @@ impl AssemblyDocument {
         self.transact("Delete mate", false, |_, truth| {
             let id = mate_named(truth, name)?.id();
             truth.mates.retain(|m| m.known().is_none_or(|m| m.id() != id));
+            truth.unresolved_mates.retain(|m| *m != id);
             super::controller::forget(truth, id);
             Ok(())
         })

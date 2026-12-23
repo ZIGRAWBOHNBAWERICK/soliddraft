@@ -41,11 +41,14 @@ pub mod hole_wizard;
 mod inputs;
 pub mod interview;
 pub mod materials;
+mod opposite;
 pub mod params;
 pub mod pmi;
 pub mod query;
 pub mod rebuild;
 pub mod reference;
+pub mod repeats;
+pub mod sheet_metal;
 mod sketch_links;
 pub mod slot;
 mod thin;
@@ -76,6 +79,7 @@ pub use materials::{
     AppearanceAssignment, AppearanceTable, AppearanceTarget, LostAppearance, MassError, MaterialAssignment,
     PartDisplay, PartMaterials,
 };
+pub use opposite::OppositeHand;
 pub use reference::{
     Candidate, EdgeFingerprint, EdgePiece, EdgeRef, FaceFingerprint, FaceRef, Generator, NamedFace, NamingError,
     ReferenceSlot, RepairNeeded, RepairReason, VertexRef, face_refs,

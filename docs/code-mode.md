@@ -59,6 +59,6 @@ Types are removed, not checked. An editor checks them with the declarations; whe
 
 ## Declarations
 
-`soliddraft script types part.d.ts` writes the TypeScript declarations from the command registry. A copy is in `crates/soliddraft-app/tests/scripts/part.d.ts`. The test that compares the copy with the registry, `the_declarations_match_the_command_list`, is off until the assembly branches open in December 2026 have merged; then remove its `#[ignore]`.
+`soliddraft script types part.d.ts` writes the TypeScript declarations from the command registry. A copy is in `crates/soliddraft-app/tests/scripts/part.d.ts`. The test `the_declarations_match_the_command_list` compares the copy with the registry, so a change to a command's text or inputs needs the file written again.
 
 The engine is QuickJS (through rquickjs), with oxc removing the types, in `crates/soliddraft-script`. The app's side is `crates/soliddraft-app/src/script/`, and the queries are `crates/soliddraft-model/src/query.rs`.

@@ -14,6 +14,7 @@ pub mod assembly_report;
 pub mod bottom_popovers;
 pub mod chat;
 pub mod command_line;
+pub mod part_ops;
 #[macro_use]
 pub mod command_tools;
 pub mod commands;
@@ -77,6 +78,7 @@ pub mod scene_import;
 pub mod script;
 pub mod section;
 pub mod settings;
+pub mod sheet_metal;
 mod shortcut_menu;
 pub mod sketch_diagnostics;
 pub(crate) mod sketch_links;

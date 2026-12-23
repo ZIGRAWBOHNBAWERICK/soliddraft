@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.part_ops"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/part_ops/"]
+module = ["part_ops"]

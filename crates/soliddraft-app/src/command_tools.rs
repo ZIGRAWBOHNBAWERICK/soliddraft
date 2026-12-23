@@ -18,6 +18,7 @@ use crate::document::{
     FilletParams, PlaneKind, Preview, Selection, SketchPlane, VertexKey, fmt_mm, grade_text, hole_depth_text,
     hole_head_text, plane_ref_label, wall_thickness_text,
 };
+use crate::sheet_metal::tools as sheet;
 use crate::sketch::{self, ConstraintKind, EntityKind, P2, PointRef, Sketch};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -528,6 +529,14 @@ pub enum Line {
     },
     /// Changes endpoints while retaining the path segment's identity.
     EditSweep(EditSweepLine),
+    /// Starts a sheet metal part.
+    BaseFlange(sheet::BaseFlangeLine),
+    /// Changes the part's sheet settings.
+    EditBaseFlange(sheet::EditBaseFlangeLine),
+    /// Folds a flange from an edge of the sheet.
+    EdgeFlange(sheet::EdgeFlangeLine),
+    /// Changes an edge flange.
+    EditEdgeFlange(sheet::EditEdgeFlangeLine),
     /// Removes material: cuts a sketch's profiles into the part.
     Cut {
         /// The sketch's name, or `previous`.
@@ -1893,7 +1902,7 @@ pub fn line_schema(verb: &CommandSpec) -> Value {
 /// by name before it reaches the kernel.
 pub const MAX_LENGTH_MM: f64 = 100_000.0;
 
-fn positive(what: &str, v: f64) -> Result<f64, String> {
+pub(crate) fn positive(what: &str, v: f64) -> Result<f64, String> {
     if !v.is_finite() || v <= 0.0 {
         return Err(format!("{what} must be greater than 0, got {v}"));
     }
@@ -1989,7 +1998,7 @@ pub(crate) fn name_of_edge(doc: &Document, edge: soliddraft_kernel_api::EdgeId) 
     Some(format!("{} · {}", doc.feature(ne.feature).map(|f| f.name.as_str()).unwrap_or("Body"), ne.label))
 }
 
-fn edge_ref(doc: &Document, name: &str) -> Result<EdgeRef, String> {
+pub(crate) fn edge_ref(doc: &Document, name: &str) -> Result<EdgeRef, String> {
     let edge = edge_by_name(doc, name)
         .ok_or_else(|| format!("no edge named `{name}`; `feature` lists each feature's edges by name"))?;
     doc.edge_ref(edge).ok_or_else(|| match doc.model().edge_ref(edge) {
@@ -2653,6 +2662,22 @@ impl Line {
                 }
                 run.apply(doc, Command::AddFeature(FeatureKind::Slot(slot)))?;
             }
+            Line::BaseFlange(line) => {
+                let flange = line.feature(run.sketch(doc, &line.sketch)?)?;
+                run.apply(doc, Command::AddFeature(FeatureKind::BaseFlange(flange)))?;
+            }
+            Line::EdgeFlange(line) => {
+                let flange = line.feature(doc)?;
+                run.apply(doc, Command::AddFeature(FeatureKind::EdgeFlange(flange)))?;
+            }
+            Line::EditBaseFlange(line) => {
+                let (id, kind) = line.edited(doc)?;
+                run.apply(doc, Command::EditFeature { id, kind })?;
+            }
+            Line::EditEdgeFlange(line) => {
+                let (id, kind) = line.edited(doc)?;
+                run.apply(doc, Command::EditFeature { id, kind })?;
+            }
             Line::Lattice { cell, cell_size, radius, accuracy, min_detail } => {
                 let lattice = soliddraft_model::LatticeFeature {
                     cell: Some(*cell),
@@ -3115,6 +3140,8 @@ impl Line {
                 | Line::Revolve { .. }
                 | Line::Loft { .. }
                 | Line::Sweep(_)
+                | Line::BaseFlange(_)
+                | Line::EdgeFlange(_)
                 | Line::Cut { .. }
                 | Line::Fillet { .. }
                 | Line::RefusedFillet { target: None, .. }
@@ -3157,6 +3184,10 @@ impl Line {
             Line::EditLoft { .. } => "edit_loft",
             Line::Sweep(_) => "sweep",
             Line::EditSweep(_) => "edit_sweep",
+            Line::BaseFlange(_) => "base_flange",
+            Line::EditBaseFlange(_) => "edit_base_flange",
+            Line::EdgeFlange(_) => "edge_flange",
+            Line::EditEdgeFlange(_) => "edit_edge_flange",
             Line::EditRevolve { .. } => "edit_revolve",
             Line::Cut { .. } => "cut",
             Line::Fillet { .. } => "fillet",
@@ -3324,6 +3355,10 @@ impl Line {
                 "Circular pattern".into(),
                 format!("{}{count} × {}° about {}", source_prefix(source), fmt_mm(*angle), pt(axis_direction)),
             ),
+            Line::BaseFlange(line) => line.describe(),
+            Line::EditBaseFlange(line) => line.describe(),
+            Line::EdgeFlange(line) => line.describe(),
+            Line::EditEdgeFlange(line) => line.describe(),
             Line::Mirror { plane, keep_original } => {
                 ("Mirror".into(), format!("in {plane}{}", if *keep_original { ", keeping the original" } else { "" }))
             }
@@ -3698,6 +3733,7 @@ impl Proposal {
         match self.call.as_ref().map(|call| call.tool.as_str()) {
             None => "Applied to the tree as ordinary features.",
             Some(crate::pmi::assistant::PACKAGE) => "Written; the drawing is open.",
+            Some(tool) if tool.starts_with("assembly_") => "Done. Undo in the assembly takes it back.",
             Some(_) => "Applied to the part's manufacturing information.",
         }
     }
@@ -3783,6 +3819,34 @@ impl ProposalBook {
             part_name: doc.name.clone(),
         });
         Ok((id, json!(effect)))
+    }
+
+    /// Records a card for a change the app runs itself, outside the part, already checked.
+    pub(crate) fn propose_app(
+        &mut self,
+        doc: &Document,
+        call: ProposedCall,
+        summary: String,
+        rows: Vec<(String, String)>,
+        origin: Caller,
+    ) -> String {
+        self.next += 1;
+        let id = format!("P{}", self.next);
+        self.proposals.push(Proposal {
+            id: id.clone(),
+            summary,
+            lines: Vec::new(),
+            call: Some(call),
+            origin: Some(origin),
+            rows,
+            preview: Preview::default(),
+            status: ProposalStatus::Pending,
+            builds: None,
+            found: None,
+            part: doc.instance(),
+            part_name: doc.name.clone(),
+        });
+        id
     }
 
     /// Fails unless the proposal waits for the user and was made for `doc`: the
@@ -4388,6 +4452,8 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
         FeatureKind::Mirror(m) => {
             json!({ "type": "mirror", "plane": match &m.plane { PlaneRef::Feature { feature } => name(feature.0 as _), _ => plane_ref_label(&m.plane) }, "keep_original": m.keep_original })
         }
+        FeatureKind::BaseFlange(b) => sheet::params_json(kind, &name(u64::from(b.sketch.0))),
+        FeatureKind::EdgeFlange(_) => sheet::params_json(kind, ""),
         FeatureKind::Slot(s) => {
             use soliddraft_model::slot::{SlotEnds, SlotSection};
             let kind = match (s.section, s.ends) {
@@ -4802,7 +4868,8 @@ impl ToolHost for CommandTools<'_> {
             "feature" => self.feature(input["name"].as_str().unwrap_or_default()),
             "mass_properties" => self.mass_properties(input["name"].as_str().unwrap_or_default()),
             // The app answers these from its open assembly; a part's tools have none.
-            "assembly_mass_properties" | "assembly_bom" => Err("no assembly is open".into()),
+            "assembly_mass_properties" | "assembly_bom" | "assembly_parts" | "assembly_replace" | "assembly_mirror"
+            | "assembly_pattern" | "assembly_delete_pattern" => Err("no assembly is open".into()),
             "field_mass" => self
                 .doc
                 .model()
@@ -4811,6 +4878,7 @@ impl ToolHost for CommandTools<'_> {
             "selection" => Ok(json!({
                 "selection": self.doc.selection.map(|s| selection_json(self.doc, s)).unwrap_or(Value::Null)
             })),
+            "flat_pattern" => sheet::flat_pattern(self.doc),
             "measure_entity" | "track" | "measure" => crate::measure::tools::call(self.doc, name, &input),
             change if !mcp && crate::pmi::assistant::CHANGES.contains(&change) => self.propose_call(change, &input, caller),
             "pmi_recognise" | "pmi_interview" | "pmi_list" | "pmi_add" | "pmi_answer" | "pmi_remove" | "pmi_notes"

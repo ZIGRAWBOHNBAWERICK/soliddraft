@@ -206,9 +206,32 @@ fn reads() -> Vec<(&'static str, Value)> {
             "feature",
             feature(&[("faces", array(face, "The faces it made")), ("edges", array(edge, "The edges it made"))]),
         ),
+        ("flat_pattern", flat_pattern()),
         ("measure_entity", open_object(&[])),
         ("measure", open_object(&[])),
     ]
+}
+
+/// What `part.flat_pattern` returns.
+fn flat_pattern() -> Value {
+    let at = |what: &str| array(number("mm"), what);
+    let curve = || open_object(&[("type", one_of(&["line", "arc", "circle", "spline"], "Which curve it is"))]);
+    let bend = object(&[
+        ("feature", json!({"type": ["string", "null"], "description": "The flange that made it"})),
+        ("from", at("Where its line starts, [x, y]")),
+        ("to", at("Where its line ends, [x, y]")),
+        ("direction", one_of(&["up", "down"], "Which way it folds")),
+        ("angle", number("degrees")),
+        ("radius", number("The inside radius, mm")),
+        ("allowance", number("The flat length the bend takes, mm")),
+    ]);
+    object(&[
+        ("thickness", number("mm")),
+        ("size", at("Its size across and up")),
+        ("outline", array(curve(), "The outline, one closed chain")),
+        ("holes", array(array(curve(), "One closed chain"), "Every hole")),
+        ("bends", array(bend, "Every bend line")),
+    ])
 }
 
 /// What `part.measure_part` returns, and what a run reports.

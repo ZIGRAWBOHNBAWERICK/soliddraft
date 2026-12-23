@@ -239,6 +239,26 @@ impl ToolHost for AssistantTools<'_> {
             }
             return self.package(&id);
         }
+        if name == "apply" && crate::part_ops::tools::is_proposal(self.state, &id) {
+            if assistant && !self.state.chat.book.auto_apply {
+                return ToolOutput::error(
+                    "only the user can apply proposals in this session: they apply it from its card. Tell them the \
+                     proposal is ready.",
+                );
+            }
+            return match crate::part_ops::tools::apply_proposal(self.state, &id) {
+                Ok(v) => ToolOutput::json(&v),
+                Err(e) => ToolOutput::error(e),
+            };
+        }
+        let part_op = crate::part_ops::tools::propose(self.state, name, &input, caller)
+            .or_else(|| crate::part_ops::tools::run(self.state, name, &input));
+        if let Some(result) = part_op {
+            return match result {
+                Ok(v) => ToolOutput::json(&v),
+                Err(e) => ToolOutput::error(e),
+            };
+        }
         // The assembly's reports read the open assembly, which the part's tools cannot see.
         if let Some(result) = crate::assembly_report::tools::run(self.state, name, &input) {
             return match result {
@@ -561,6 +581,13 @@ impl AppState {
         if crate::pmi::assistant::is_package(self, id) {
             match crate::pmi::assistant::apply_package(self, id) {
                 Ok(report) => self.note(crate::pmi::package_summary(&report["report"]), NoteKind::Info),
+                Err(e) => self.note(e, NoteKind::Error),
+            }
+            return;
+        }
+        if crate::part_ops::tools::is_proposal(self, id) {
+            match crate::part_ops::tools::apply_proposal(self, id) {
+                Ok(_) => self.note(format!("{id} applied from the assistant"), NoteKind::Ok),
                 Err(e) => self.note(e, NoteKind::Error),
             }
             return;

@@ -152,6 +152,8 @@ pub struct Document {
     pub(crate) materials: PartMaterials,
     /// The manufacturing information: items on faces and the part's notes.
     pub(crate) pmi: crate::pmi::PartPmi,
+    /// The part this one is the opposite hand of, if it was made as one.
+    pub(crate) opposite_of: Option<crate::OppositeHand>,
     /// Viewport quality, export accuracy and whether to save display data: kept in the
     /// file's `settings.json`, outside the part's truth and hashes.
     pub(crate) settings: Settings,
@@ -207,6 +209,7 @@ impl Document {
             next_body: 1,
             materials: PartMaterials::default(),
             pmi: crate::pmi::PartPmi::default(),
+            opposite_of: None,
             settings: Settings::default(),
             view: PartView::default(),
             kernel,

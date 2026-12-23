@@ -514,11 +514,26 @@ fn a_deep_script_is_refused_and_the_app_goes_on() {
     assert_eq!(measured(&mut state).0, json!(24_000.0));
 }
 
-/// Compares the committed declarations with the command list. Off until the assembly
-/// branches that are open now have merged, since each adds commands: then remove
-/// `#[ignore]`. `soliddraft script types crates/soliddraft-app/tests/scripts/part.d.ts` writes the file.
+/// A part made of sheet metal, folded and unfolded by a script.
 #[test]
-#[ignore = "switched on once the open assembly branches have merged"]
+fn a_script_folds_a_sheet_and_reads_its_flat_pattern() {
+    let mut state = state();
+    let source = "part.start_over();
+part.sketch({ plane: 'top', shapes: [{ shape: 'rectangle', center: [0, 0, 0], width: 60, height: 40 }] });
+const flange = part.base_flange({ sketch: 'previous', thickness: 2, radius: 2 }).feature!;
+const [top, right] = (['top', 'right'] as const).map((side) => part.face({ feature: flange, side }));
+part.edge_flange({ between: [top, right], length: 20 });
+const { bends, holes, size, thickness } = part.flat_pattern();
+print(bends.length, holes.length, bends[0].angle, thickness, size.map((s) => s.toFixed(2)).join('x'));";
+    let report = ran(&mut state, source);
+    // Two outside lengths of 60 and 20, less 4 at each side of the corner, plus the bend at K 0.44.
+    let flat = 60.0 + 20.0 - 8.0 + std::f64::consts::FRAC_PI_2 * (2.0 + 0.44 * 2.0);
+    assert_eq!(report["printed"], json!([format!("1 0 90 2 {flat:.2}x40.00")]), "{report}");
+}
+
+/// Compares the committed declarations with the command list.
+/// `soliddraft script types crates/soliddraft-app/tests/scripts/part.d.ts` writes the file.
+#[test]
 fn the_declarations_match_the_command_list() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/scripts/part.d.ts");
     let committed = std::fs::read_to_string(path).unwrap();

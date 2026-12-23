@@ -195,6 +195,8 @@ impl Assembly {
             values: &self.values,
             mate_controller: self.mate_controller.as_ref(),
             item_numbers: &self.item_numbers,
+            unresolved_mates: &self.unresolved_mates,
+            opposite_of: self.opposite_of.as_ref(),
             next_id: self.next_id,
             next_configured_id: self.next_configured_id,
         };
@@ -209,6 +211,14 @@ impl Assembly {
     pub fn semantic_hash(&self) -> ContentHash {
         let (json, bulk) = self.split_truth(false);
         hash_truth(without_format(&json), bulk.as_deref())
+    }
+
+    /// The revision without the opposite-hand record: what tells a sub-assembly made as
+    /// one from the same one edited since.
+    pub(crate) fn without_opposite_hash(&self) -> ContentHash {
+        let mut plain = self.clone();
+        plain.opposite_of = None;
+        plain.semantic_hash()
     }
 
     /// The hash of what decides the assembly's shape: the truth without names, hidden
@@ -234,6 +244,8 @@ impl Assembly {
             // nothing. The revision keeps it.
             map.remove("next_configured_id");
             map.remove("mate_controller");
+            map.remove("unresolved_mates");
+            map.remove("opposite_of");
             map.remove("item_numbers");
             for list in ["components", "patterns"] {
                 if let Some(Value::Array(items)) = map.get_mut(list) {
@@ -432,6 +444,10 @@ struct TruthOut<'a> {
     mate_controller: Option<&'a crate::mates::MateController>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     item_numbers: &'a [crate::bom::ItemNumber],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    unresolved_mates: &'a [crate::mates::MateId],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opposite_of: Option<&'a crate::schema::OppositeAssembly>,
     next_id: u32,
     #[serde(skip_serializing_if = "is_first_id")]
     next_configured_id: u32,

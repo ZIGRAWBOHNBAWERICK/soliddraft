@@ -9,11 +9,12 @@ mod replace;
 
 use std::path::{Path, PathBuf};
 
-use soliddraft_document::resolve::{Location, Resolution};
+use soliddraft_document::resolve::{Location, OpenDocument, Resolution, Resolver};
 use soliddraft_document::{DocKind, DocRef};
 
 pub use mirror::{MirrorAxis, MirrorChoice, MirrorPlane, Mirrored, PlannedCopy, mirrored_placement};
 pub use pattern::FollowSource;
+pub(crate) use pattern::same_places;
 pub use replace::Replaced;
 
 use crate::document::{AssemblyDocument, EditError};
@@ -78,6 +79,39 @@ impl AssemblyDocument {
             },
             Resolution::Missing(_) => None,
         }
+    }
+
+    /// The bytes of the file at `path`, on the disk or handed over and held for the session.
+    fn bytes_at(&self, path: &Path) -> Option<Vec<u8>> {
+        if let Ok(bytes) = std::fs::read(path) {
+            return Some(bytes);
+        }
+        let held = self.options.open.iter().filter(|d| d.path.as_deref() == Some(path));
+        held.into_iter().find_map(|d| self.held_bytes(d))
+    }
+
+    fn held_bytes(&self, d: &OpenDocument) -> Option<Vec<u8>> {
+        self.options.revisions.as_ref()?.fetch(d.id, &d.revision).ok()
+    }
+
+    /// The document `r` names as the file `holder` stores it, found the way a component's
+    /// file is: where it was, or anywhere it was moved or renamed to. Its file and bytes now.
+    fn located(&self, holder: Option<&Path>, r: &DocRef) -> Option<(PathBuf, Vec<u8>)> {
+        let resolver = Resolver::new(holder)
+            .with_search_folders(self.options.search.iter())
+            .with_open(self.options.open.iter().cloned());
+        let Resolution::Found(target) = resolver.resolve(r) else { return None };
+        let ours =
+            |bytes: &[u8]| soliddraft_document::identify(std::io::Cursor::new(bytes)).is_ok_and(|i| Some(i.id) == r.id);
+        if let Some(path) = target.path()
+            && let Some(bytes) = std::fs::read(path).ok().filter(|bytes| ours(bytes))
+        {
+            return Some((path.to_path_buf(), bytes));
+        }
+        self.options.open.iter().filter(|d| Some(d.id) == r.id && d.kind == r.kind).find_map(|d| {
+            let path = d.path.clone().unwrap_or_else(|| PathBuf::from(&r.path));
+            Some((path, self.held_bytes(d)?))
+        })
     }
 
     /// A reference to the document in `bytes`, a file at `path`, as this assembly stores

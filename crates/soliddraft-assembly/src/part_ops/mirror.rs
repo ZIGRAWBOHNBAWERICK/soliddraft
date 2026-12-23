@@ -3,13 +3,13 @@
 //! when the part is symmetric), or a new opposite-hand file, a true mirror image that
 //! follows its source.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
-use soliddraft_document::{DocKind, DocRef, DocumentId};
+use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId};
 use soliddraft_model::Document as PartDocument;
 
 use super::{Publish, invalid, root_path};
@@ -20,7 +20,7 @@ use crate::mesh::MeshBounds;
 use crate::occurrence::{Flags, OccurrenceIndex};
 use crate::path::{ComponentId, OccurrencePath, Step};
 use crate::placement::{Aabb, Placement};
-use crate::schema::{Assembly, Component, OppositeAssembly};
+use crate::schema::{Assembly, Component, OccurrenceAppearance, OppositeAssembly, OppositePart, Override};
 
 /// One of a part's own axes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -127,6 +127,9 @@ pub struct PlannedCopy {
     pub placement: Placement,
     /// What it is, with the axis and file filled in.
     pub choice: MirrorChoice,
+    /// What the user should know about it: an earlier opposite hand is not used because it
+    /// has edits of its own.
+    pub note: Option<String>,
 }
 
 /// What a mirror made.
@@ -136,6 +139,80 @@ pub struct Mirrored {
     pub components: Vec<ComponentId>,
     /// The new files, sub-assemblies after their parts.
     pub files: Vec<PathBuf>,
+    /// What else the user should know.
+    pub notes: Vec<String>,
+}
+
+/// Which opposite hand of a document is wanted. A part has one; a sub-assembly has one for
+/// each pose and set of choices it is mirrored in.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Wanted {
+    document: DocumentId,
+    configuration: Option<ConfigurationId>,
+    parts: Vec<OppositePart>,
+}
+
+/// What a file is to an opposite hand that is wanted.
+enum Standing {
+    /// Something else.
+    Other,
+    /// It, with edits of its own.
+    Edited,
+    /// It.
+    Same,
+}
+
+impl Wanted {
+    /// The opposite hand the file in `bytes` was made as, if it is one.
+    pub(super) fn read(bytes: &[u8], kind: DocKind) -> Option<Wanted> {
+        match kind {
+            DocKind::Part => {
+                let part = soliddraft_model::file::PartIdentity::read(bytes).ok()?;
+                let document = part.opposite_of()?.document;
+                Some(Wanted { document, configuration: None, parts: Vec::new() })
+            }
+            _ => {
+                let package = crate::file::AssemblyPackage::from_bytes(bytes.to_vec()).ok()?;
+                let of = package.assembly().opposite_of.clone()?;
+                Some(Wanted { document: of.document, configuration: of.configuration, parts: of.parts })
+            }
+        }
+    }
+
+    fn standing(&self, bytes: &[u8], kind: DocKind, revision: &ContentHash) -> Standing {
+        if Wanted::read(bytes, kind).as_ref() != Some(self) {
+            return Standing::Other;
+        }
+        let made = match kind {
+            DocKind::Part => soliddraft_model::file::PartIdentity::read(bytes)
+                .ok()
+                .and_then(|p| Some((p.opposite_of()?.revision.clone(), p.edited_since_made()))),
+            _ => crate::file::AssemblyPackage::from_bytes(bytes.to_vec()).ok().and_then(|p| {
+                let of = p.assembly().opposite_of.as_ref()?;
+                Some((of.revision.clone(), p.assembly().without_opposite_hash() != of.generated))
+            }),
+        };
+        match made {
+            Some((_, true)) => Standing::Edited,
+            Some((made_from, false)) if made_from == *revision => Standing::Same,
+            _ => Standing::Other,
+        }
+    }
+}
+
+/// The file each opposite hand goes to: one file serves every copy of one, and two never
+/// share a file.
+type Chosen = Vec<(Wanted, PathBuf)>;
+
+fn choose(chosen: &mut Chosen, wanted: &Wanted, file: &Path) -> Result<(), EditError> {
+    match chosen.iter().find(|(_, taken)| taken == file) {
+        Some((by, _)) if by == wanted => Ok(()),
+        Some(_) => Err(invalid(format!("{} cannot hold two different opposite hands", file.display()))),
+        None => {
+            chosen.push((wanted.clone(), file.to_path_buf()));
+            Ok(())
+        }
+    }
 }
 
 /// What building opposite-hand files has made so far.
@@ -143,13 +220,15 @@ pub(super) struct Making<'a> {
     files: &'a mut dyn Publish,
     /// Every file written, to take back when the operation is refused.
     written: Vec<(PathBuf, Vec<u8>)>,
-    /// The opposite hand of each part made, so one file serves every copy of it.
-    pub(super) parts: HashMap<DocumentId, PathBuf>,
+    pub(super) chosen: Chosen,
+    /// Files used as they are, whatever was done to them since they were made.
+    pub(super) settled: HashSet<PathBuf>,
+    notes: Vec<String>,
 }
 
 impl<'a> Making<'a> {
     pub(super) fn new(files: &'a mut dyn Publish) -> Making<'a> {
-        Making { files, written: Vec::new(), parts: HashMap::new() }
+        Making { files, written: Vec::new(), chosen: Vec::new(), settled: HashSet::new(), notes: Vec::new() }
     }
 
     fn publish(&mut self, path: &Path, bytes: Vec<u8>) -> Result<(), EditError> {
@@ -157,24 +236,18 @@ impl<'a> Making<'a> {
         self.written.push((path.to_path_buf(), bytes));
         Ok(())
     }
-}
 
-/// Whether the file at `path` is the opposite hand of `document` at `revision` already.
-fn is_opposite_of(
-    bytes: &[u8],
-    kind: DocKind,
-    document: DocumentId,
-    revision: &soliddraft_document::ContentHash,
-) -> bool {
-    let of = match kind {
-        DocKind::Part => soliddraft_model::file::PartIdentity::read(bytes)
-            .ok()
-            .and_then(|p| p.opposite_of().map(|o| (o.document, o.revision.clone()))),
-        _ => crate::file::AssemblyPackage::from_bytes(bytes.to_vec())
-            .ok()
-            .and_then(|p| p.assembly().opposite_of.as_ref().map(|o| (o.document, o.revision.clone()))),
-    };
-    of.is_some_and(|(d, r)| d == document && r == *revision)
+    /// What the user should know about the files chosen.
+    pub(super) fn into_notes(self) -> Vec<String> {
+        self.notes
+    }
+
+    /// Takes back every file written.
+    pub(super) fn withdraw(self) {
+        for (path, bytes) in self.written {
+            self.files.withdraw(&path, &bytes);
+        }
+    }
 }
 
 impl AssemblyDocument {
@@ -233,11 +306,12 @@ impl AssemblyDocument {
     }
 
     /// Where a mirror of `items` across `plane` puts each copy, with the defaults filled
-    /// in. Changes nothing.
+    /// in; `inner` as in [`AssemblyDocument::mirror`]. Changes nothing.
     pub fn mirror_plan(
         &mut self,
         plane: &MirrorPlane,
         items: &[(ComponentId, MirrorChoice)],
+        inner: &BTreeMap<OccurrencePath, MirrorChoice>,
     ) -> Result<Vec<PlannedCopy>, EditError> {
         self.finish_loading();
         if !plane.normal.is_finite() || !plane.point.is_finite() || plane.normal.length() < 1e-9 {
@@ -248,9 +322,11 @@ impl AssemblyDocument {
         }
         let n = plane.normal.normalize();
         let mut planned: Vec<PlannedCopy> = Vec::new();
+        let mut chosen = Chosen::new();
         for (source, choice) in items {
             let c = self.assembly.component(*source).ok_or(EditError::NoComponent(*source))?.clone();
             let document = self.placed_document(*source)?;
+            let mut note = None;
             let (placement, choice) = match choice {
                 MirrorChoice::Same { flip } => {
                     let flip = flip.unwrap_or_else(|| MirrorAxis::facing(&c.placement, n));
@@ -262,32 +338,29 @@ impl AssemblyDocument {
                     if document.kind == DocKind::Mesh {
                         return Err(invalid("a mesh reference has no opposite hand; place the same one"));
                     }
+                    let row = self.table.find(&root_path(*source)).ok_or(EditError::NoComponent(*source))?;
+                    let wanted = self.wanted(row, &document, inner)?;
                     let file = match file {
                         Some(file) => file.clone(),
-                        None => planned
-                            .iter()
-                            .find_map(|p| match &p.choice {
-                                MirrorChoice::Opposite { file }
-                                    if self.placed_document(p.source).ok()?.id == document.id =>
-                                {
-                                    file.clone()
-                                }
-                                _ => None,
-                            })
-                            .unwrap_or_else(|| self.opposite_file(&document)),
+                        None => self.opposite_file(&document, &wanted, &chosen, &mut note),
                     };
+                    choose(&mut chosen, &wanted, &file)?;
                     let at = mirrored_placement(plane, &c.placement, DVec3::X, DVec3::ZERO);
                     (at, MirrorChoice::Opposite { file: Some(file) })
                 }
             };
-            planned.push(PlannedCopy { source: *source, placement, choice });
+            planned.push(PlannedCopy { source: *source, placement, choice, note });
         }
         Ok(planned)
     }
 
-    /// The name an opposite hand of `document` gets: "<name> (mirrored)" beside it, the
-    /// first that is free or already its opposite hand.
-    fn opposite_file(&self, document: &DocRef) -> PathBuf {
+    /// The file the `wanted` opposite hand of `document` gets: the one `chosen` for it, or
+    /// "<name> (mirrored)" beside the source, the first name that is free or holds it
+    /// already. `note` says when one was passed over because the user has edited it.
+    fn opposite_file(&self, document: &DocRef, wanted: &Wanted, chosen: &Chosen, note: &mut Option<String>) -> PathBuf {
+        if let Some((_, file)) = chosen.iter().find(|(by, _)| by == wanted) {
+            return file.clone();
+        }
         let source = self
             .source_file(document)
             .unwrap_or_else(|| self.path().map_or_else(|| PathBuf::from(&document.path), |p| document.stored_path(p)));
@@ -295,12 +368,23 @@ impl AssemblyDocument {
         let extension = source.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         (1..)
             .map(|n| match n {
-                1 => source.with_file_name(format!("{stem} (mirrored).{extension}")),
-                n => source.with_file_name(format!("{stem} (mirrored {n}).{extension}")),
+                1 => format!("{stem} (mirrored)"),
+                n => format!("{stem} (mirrored {n})"),
             })
-            .find(|file| match std::fs::read(file) {
-                Ok(bytes) => document.id.is_some_and(|id| is_opposite_of(&bytes, document.kind, id, &document.pinned)),
-                Err(_) => true,
+            .find_map(|name| {
+                let file = source.with_file_name(format!("{name}.{extension}"));
+                if chosen.iter().any(|(_, taken)| *taken == file) {
+                    return None;
+                }
+                let Some(bytes) = self.bytes_at(&file) else { return Some(file) };
+                match wanted.standing(&bytes, document.kind, &document.pinned) {
+                    Standing::Same => Some(file),
+                    Standing::Edited => {
+                        *note = Some(format!("{name} has edits of its own, so a new opposite hand is made beside it"));
+                        None
+                    }
+                    Standing::Other => None,
+                }
             })
             .expect("some name is free")
     }
@@ -316,18 +400,18 @@ impl AssemblyDocument {
         inner: &BTreeMap<OccurrencePath, MirrorChoice>,
         files: &mut dyn Publish,
     ) -> Result<Mirrored, EditError> {
-        let planned = self.mirror_plan(plane, items)?;
+        let planned = self.mirror_plan(plane, items, inner)?;
         let mut making = Making::new(files);
         let done = self.place_mirrored(&planned, inner, &mut making);
         match done {
             Ok(mut done) => {
                 done.files = making.written.into_iter().map(|(path, _)| path).collect();
+                done.notes = planned.into_iter().filter_map(|copy| copy.note).chain(making.notes).collect();
+                done.notes.dedup();
                 Ok(done)
             }
             Err(e) => {
-                for (path, bytes) in making.written {
-                    making.files.withdraw(&path, &bytes);
-                }
+                making.withdraw();
                 Err(e)
             }
         }
@@ -339,23 +423,30 @@ impl AssemblyDocument {
         inner: &BTreeMap<OccurrencePath, MirrorChoice>,
         making: &mut Making<'_>,
     ) -> Result<Mirrored, EditError> {
-        // Every file first: making them reads the structure as it is now.
-        let mut placed: Vec<(PlannedCopy, Option<DocRef>)> = Vec::new();
+        // The files planned are spoken for before the parts inside them choose theirs.
         for copy in planned {
+            if let MirrorChoice::Opposite { file: Some(file) } = &copy.choice {
+                let row = self.table.find(&root_path(copy.source)).ok_or(EditError::NoComponent(copy.source))?;
+                let wanted = self.wanted(row, &self.placed_document(copy.source)?, inner)?;
+                choose(&mut making.chosen, &wanted, file)?;
+            }
+        }
+        // Every file first: making them reads the structure as it is now.
+        let mut placed: Vec<(PlannedCopy, OccurrenceIndex, Option<DocRef>)> = Vec::new();
+        for copy in planned {
+            let row = self.table.find(&root_path(copy.source)).ok_or(EditError::NoComponent(copy.source))?;
             let reference = match &copy.choice {
                 MirrorChoice::Same { .. } => None,
                 MirrorChoice::Opposite { file } => {
-                    let file = file.as_deref().expect("planned with a file");
-                    let row = self.table.find(&root_path(copy.source)).ok_or(EditError::NoComponent(copy.source))?;
                     let document = self.placed_document(copy.source)?;
-                    Some(self.opposite_of_row(row, &document, file, inner, making)?)
+                    Some(self.opposite_of_row(row, &document, file.as_deref(), inner, making)?.1)
                 }
             };
-            placed.push((copy.clone(), reference));
+            placed.push((copy.clone(), row, reference));
         }
         let mut truth = self.assembly.clone();
         let mut done = Mirrored::default();
-        for (copy, reference) in placed {
+        for (copy, row, reference) in placed {
             let was = truth.component(copy.source).ok_or(EditError::NoComponent(copy.source))?.clone();
             let opposite = reference.is_some();
             let source = match reference {
@@ -368,7 +459,9 @@ impl AssemblyDocument {
             new.suppressed = was.suppressed;
             // A new opposite-hand sub-assembly has no mates to move by.
             new.rigid = was.rigid || (opposite && new.rigid);
-            if !opposite {
+            if opposite {
+                truth.appearances.extend(self.opposite_colours(row, id, inner));
+            } else {
                 new.rigid = was.rigid;
                 carry_over(&mut truth, copy.source, id);
             }
@@ -378,30 +471,197 @@ impl AssemblyDocument {
         Ok(done)
     }
 
-    /// The opposite hand of what `row` places, written to `file` unless it is there.
+    /// The assembly's colours on the component at `row` and what is inside it, for its
+    /// opposite hand `to`.
+    fn opposite_colours(
+        &self,
+        row: OccurrenceIndex,
+        to: ComponentId,
+        inner: &BTreeMap<OccurrencePath, MirrorChoice>,
+    ) -> Vec<OccurrenceAppearance> {
+        let own = self.table.path(row);
+        let colours = self.assembly.appearances.iter().filter(|c| c.path.starts_with(&own));
+        colours
+            .filter_map(|c| {
+                let mut steps = vec![Step::component(to)];
+                steps.extend(self.opposite_path(row, &below(&own, &c.path), inner)?.0);
+                Some(OccurrenceAppearance { path: OccurrencePath(steps), ..c.clone() })
+            })
+            .collect()
+    }
+
+    /// The rows directly under `row` that are not deleted.
+    fn live_children(&self, row: OccurrenceIndex) -> Vec<OccurrenceIndex> {
+        self.table.children(row).filter(|c| !self.table.flags(*c).has(Flags::REMOVED)).collect()
+    }
+
+    /// The truth of the sub-assembly at `row`, as it is placed there.
+    fn authored(&self, row: OccurrenceIndex) -> Result<Arc<Assembly>, EditError> {
+        if row == OccurrenceIndex::ROOT {
+            return Ok(Arc::new(self.assembly.clone()));
+        }
+        let sub = self.store.get(self.table.definition(row)).assembly.clone();
+        sub.ok_or_else(|| invalid("the sub-assembly could not be read, so it has no opposite hand"))
+    }
+
+    /// What the part or sub-assembly at `row`, inside a mirrored one, is to be, with the
+    /// axis filled in.
+    fn inner_choice(&self, row: OccurrenceIndex, inner: &BTreeMap<OccurrencePath, MirrorChoice>) -> MirrorChoice {
+        let mesh = self.reference(self.table.definition(row)).is_some_and(|r| r.kind == DocKind::Mesh);
+        let choice = inner.get(&self.table.path(row)).cloned();
+        match choice.unwrap_or(if mesh {
+            MirrorChoice::Same { flip: None }
+        } else {
+            MirrorChoice::Opposite { file: None }
+        }) {
+            MirrorChoice::Same { flip } => {
+                let flip = flip.unwrap_or_else(|| MirrorAxis::facing(&self.table.local(row), DVec3::X));
+                MirrorChoice::Same { flip: Some(flip) }
+            }
+            opposite => opposite,
+        }
+    }
+
+    /// What the assemblies above the occurrence at `path` say about those inside it, each by
+    /// its path from there. What an outer assembly says wins.
+    fn said_below(&self, path: &OccurrencePath) -> Vec<Override> {
+        let scope = Scope::new(&self.assembly, &self.table, &self.store);
+        let mut out: BTreeMap<OccurrencePath, Override> = BTreeMap::new();
+        for depth in 0..path.steps().len() {
+            let Some(holder) = scope.assembly_at(path, depth) else { continue };
+            let own = OccurrencePath(path.steps()[depth..].to_vec());
+            for o in holder.overrides.iter().filter(|o| o.path != own && o.path.starts_with(&own)) {
+                let rest = below(&own, &o.path);
+                let said = out.entry(rest.clone()).or_insert_with(|| Override::at(rest));
+                said.hidden = said.hidden.or(o.hidden);
+                said.suppressed = said.suppressed.or(o.suppressed);
+                said.placement = said.placement.or(o.placement);
+                said.flexible = said.flexible.or(o.flexible);
+                for (mate, angles) in &o.mechanical_angles {
+                    said.mechanical_angles.entry(*mate).or_insert(*angles);
+                }
+            }
+        }
+        out.into_values().collect()
+    }
+
+    /// What an opposite hand of the sub-assembly at `row` keeps for each occurrence inside.
+    pub(super) fn kept_parts(
+        &self,
+        row: OccurrenceIndex,
+        inner: &BTreeMap<OccurrencePath, MirrorChoice>,
+    ) -> Vec<OppositePart> {
+        let own = self.table.path(row);
+        let mut parts: BTreeMap<OccurrencePath, OppositePart> = BTreeMap::new();
+        for o in self.said_below(&own) {
+            let Override { path, placement, hidden, suppressed, flexible, .. } = o;
+            if placement.is_some() || hidden.is_some() || suppressed.is_some() || flexible.is_some() {
+                parts.insert(
+                    path.clone(),
+                    OppositePart { placement, hidden, suppressed, flexible, ..OppositePart::at(path) },
+                );
+            }
+        }
+        let mut stack = self.live_children(row);
+        while let Some(child) = stack.pop() {
+            match self.inner_choice(child, inner) {
+                MirrorChoice::Same { flip } => {
+                    let path = below(&own, &self.table.path(child));
+                    parts.entry(path.clone()).or_insert_with(|| OppositePart::at(path)).same = flip;
+                }
+                MirrorChoice::Opposite { .. } => stack.extend(self.live_children(child)),
+            }
+        }
+        parts.into_values().collect()
+    }
+
+    fn wanted(
+        &self,
+        row: OccurrenceIndex,
+        document: &DocRef,
+        inner: &BTreeMap<OccurrencePath, MirrorChoice>,
+    ) -> Result<Wanted, EditError> {
+        let id = document.id.ok_or_else(|| invalid("the source has no document id"))?;
+        Ok(match document.kind {
+            DocKind::Assembly => Wanted {
+                document: id,
+                configuration: document.configuration.clone(),
+                parts: self.kept_parts(row, inner),
+            },
+            _ => Wanted { document: id, configuration: None, parts: Vec::new() },
+        })
+    }
+
+    /// The component each occurrence directly inside the sub-assembly at `row` is in its
+    /// opposite hand. The source's component ids are kept, so what names a part of this one
+    /// still finds it when it is made again; pattern copies number on from the source's.
+    fn opposite_ids(&self, row: OccurrenceIndex) -> Result<HashMap<Step, ComponentId>, EditError> {
+        let mut next = self.authored(row)?.next_id.max(1);
+        let steps = self.live_children(row).into_iter().map(|child| self.table.step(child));
+        Ok(steps
+            .map(|step| match step.member {
+                None => (step, step.component),
+                Some(_) => {
+                    next += 1;
+                    (step, ComponentId(next - 1))
+                }
+            })
+            .collect())
+    }
+
+    /// Where the occurrence at `path`, inside the one at `row`, is in that one's opposite
+    /// hand. `None` when it is not there.
+    fn opposite_path(
+        &self,
+        row: OccurrenceIndex,
+        path: &OccurrencePath,
+        inner: &BTreeMap<OccurrencePath, MirrorChoice>,
+    ) -> Option<OccurrencePath> {
+        let (mut at, mut same) = (row, false);
+        let mut out = Vec::new();
+        for step in path.steps() {
+            let child = self.live_children(at).into_iter().find(|c| self.table.step(*c) == *step)?;
+            // Below the same file turned, nothing has another number.
+            out.push(if same { *step } else { Step::component(*self.opposite_ids(at).ok()?.get(step)?) });
+            same |= matches!(self.inner_choice(child, inner), MirrorChoice::Same { .. });
+            at = child;
+        }
+        Some(OccurrencePath(out))
+    }
+
+    /// The opposite hand of what `row` places, in `file` or one chosen for it, written
+    /// unless it is there. The file and a reference to it.
     fn opposite_of_row(
         &mut self,
         row: OccurrenceIndex,
         document: &DocRef,
-        file: &Path,
+        file: Option<&Path>,
         inner: &BTreeMap<OccurrencePath, MirrorChoice>,
         making: &mut Making<'_>,
-    ) -> Result<DocRef, EditError> {
-        let id = document.id.ok_or_else(|| invalid("the source has no document id"))?;
-        if let Some(made) = making.parts.get(&id).filter(|made| made.as_path() == file) {
-            let bytes = making.written.iter().find(|(path, _)| path == made).map(|(_, bytes)| bytes.clone());
-            let bytes = match bytes {
-                Some(bytes) => bytes,
-                None => std::fs::read(made).map_err(|e| invalid(e.to_string()))?,
-            };
-            return self.opposite_reference(file, &bytes, document);
+    ) -> Result<(PathBuf, DocRef), EditError> {
+        let wanted = self.wanted(row, document, inner)?;
+        let file = match file {
+            Some(file) => file.to_path_buf(),
+            None => {
+                let mut note = None;
+                let file = self.opposite_file(document, &wanted, &making.chosen, &mut note);
+                making.notes.extend(note);
+                file
+            }
+        };
+        choose(&mut making.chosen, &wanted, &file)?;
+        if let Some((_, bytes)) = making.written.iter().find(|(path, _)| *path == file) {
+            let made = self.opposite_reference(&file, bytes, document)?;
+            return Ok((file, made));
         }
-        if let Ok(bytes) = std::fs::read(file) {
-            if !is_opposite_of(&bytes, document.kind, id, &document.pinned) {
+        if let Some(bytes) = self.bytes_at(&file) {
+            let usable = making.settled.contains(&file)
+                || matches!(wanted.standing(&bytes, document.kind, &document.pinned), Standing::Same);
+            if !usable {
                 return Err(invalid(format!("{} already exists", file.display())));
             }
-            making.parts.insert(id, file.to_path_buf());
-            return self.opposite_reference(file, &bytes, document);
+            let made = self.opposite_reference(&file, &bytes, document)?;
+            return Ok((file, made));
         }
         let bytes = match document.kind {
             DocKind::Part => {
@@ -412,15 +672,15 @@ impl AssemblyDocument {
                 let bytes = self.revision_bytes(&source).map_err(invalid)?;
                 let from = self.source_file(&source);
                 let kernel = self.kernel_source()?.kernel().clone();
-                let relative = relative_to(file, from.as_deref(), &source);
+                let relative = relative_to(&file, from.as_deref(), &source);
                 let part = PartDocument::opposite_hand(&bytes, kernel, relative, None).map_err(invalid)?;
                 part.to_bytes().map_err(|e| invalid(e.to_string()))?
             }
-            _ => self.opposite_assembly(row, document, file, inner, making, None)?,
+            _ => self.opposite_assembly(row, document, &file, inner, making, None, wanted.parts)?,
         };
-        making.parts.insert(id, file.to_path_buf());
-        making.publish(file, bytes.clone())?;
-        self.opposite_reference(file, &bytes, document)
+        let made = self.opposite_reference(&file, &bytes, document)?;
+        making.publish(&file, bytes)?;
+        Ok((file, made))
     }
 
     fn opposite_reference(&self, file: &Path, bytes: &[u8], source: &DocRef) -> Result<DocRef, EditError> {
@@ -434,7 +694,8 @@ impl AssemblyDocument {
 
     /// The bytes of the opposite hand of the sub-assembly at `row`, for the file
     /// `file`: each part inside mirrored, in the pose it shows, with no mates. `id` keeps
-    /// an earlier file's identity.
+    /// an earlier file's identity, and `parts` is what the file records for each part.
+    #[allow(clippy::too_many_arguments, reason = "each is one input of the file made")]
     pub(super) fn opposite_assembly(
         &mut self,
         row: OccurrenceIndex,
@@ -443,26 +704,14 @@ impl AssemblyDocument {
         inner: &BTreeMap<OccurrencePath, MirrorChoice>,
         making: &mut Making<'_>,
         id: Option<DocumentId>,
+        parts: Vec<OppositePart>,
     ) -> Result<Vec<u8>, EditError> {
         let name = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let mut sub = Assembly::new(name);
         let across = MirrorPlane { point: DVec3::ZERO, normal: DVec3::X };
-        let authored = if row == OccurrenceIndex::ROOT {
-            Arc::new(self.assembly.clone())
-        } else {
-            let definition = self.table.definition(row);
-            self.store
-                .get(definition)
-                .assembly
-                .clone()
-                .ok_or_else(|| invalid("the sub-assembly could not be read, so it has no opposite hand"))?
-        };
-        let children: Vec<OccurrenceIndex> =
-            self.table.children(row).filter(|c| !self.table.flags(*c).has(Flags::REMOVED)).collect();
-        // The source's component ids are kept, so what names a part of this one still
-        // finds it when it is made again; pattern copies number on from the source's.
-        let mut next = authored.next_id.max(1);
-        let mut same = Vec::new();
+        let authored = self.authored(row)?;
+        let children = self.live_children(row);
+        let ids = self.opposite_ids(row)?;
         let mut kept = Vec::new();
         for child in children {
             let step = self.table.step(child);
@@ -476,18 +725,17 @@ impl AssemblyDocument {
                 .ok_or_else(|| invalid("a part inside the sub-assembly has no source"))?;
             let chain = Scope::new(&self.assembly, &self.table, &self.store).chain(&path);
             let source = self.rebased_source(&reference, &chain);
-            let choice = inner.get(&path).cloned().unwrap_or(match source.kind {
-                DocKind::Mesh => MirrorChoice::Same { flip: None },
-                _ => MirrorChoice::Opposite { file: None },
-            });
-            let (placement, document) = match choice {
+            let component = ids[&step];
+            let (placement, document) = match self.inner_choice(child, inner) {
                 MirrorChoice::Same { flip } => {
                     let flip = flip.unwrap_or_else(|| MirrorAxis::facing(&local, DVec3::X));
                     let middle = self.middle_of(child)?;
                     // Seen from the mirrored sub-assembly: its own reflection, then this one.
                     let at = mirrored_placement(&across, &local, flip.vector(), middle);
-                    if let Some(document) = source.id {
-                        same.push((document, flip));
+                    // It keeps the pose it shows: what is said of the parts inside it goes along.
+                    for mut o in self.said_below(&path) {
+                        o.path.0.insert(0, Step::component(component));
+                        sub.overrides.push(o);
                     }
                     let absolute = self.source_file(&source).unwrap_or_else(|| PathBuf::from(&source.path));
                     let mut r = source.clone();
@@ -495,10 +743,7 @@ impl AssemblyDocument {
                     (at, r)
                 }
                 MirrorChoice::Opposite { file: chosen } => {
-                    let to = chosen
-                        .or_else(|| source.id.and_then(|d| making.parts.get(&d).cloned()))
-                        .unwrap_or_else(|| self.opposite_file(&source));
-                    let made = self.opposite_of_row(child, &source, &to, inner, making)?;
+                    let (to, made) = self.opposite_of_row(child, &source, chosen.as_deref(), inner, making)?;
                     let at = mirrored_placement(&across, &local, DVec3::X, DVec3::ZERO);
                     let mut r = made;
                     r.set_path(file, &std::path::absolute(&to).map_err(|e| invalid(e.to_string()))?);
@@ -506,13 +751,6 @@ impl AssemblyDocument {
                 }
             };
             let source = sub.add_source(document);
-            let component = match step.member {
-                None => step.component,
-                Some(_) => {
-                    next += 1;
-                    ComponentId(next - 1)
-                }
-            };
             let name = authored.component(step.component).and_then(|c| c.name.clone());
             kept.push(Component {
                 id: component,
@@ -525,7 +763,7 @@ impl AssemblyDocument {
             });
         }
         // Sources took ids from the start; move them past every component's.
-        let top = kept.iter().map(|c| c.id.0).max().unwrap_or(0).max(next);
+        let top = kept.iter().map(|c| c.id.0).max().unwrap_or(0).max(authored.next_id.max(1));
         let shift: HashMap<_, _> =
             sub.sources.iter().enumerate().map(|(i, s)| (s.id, crate::path::SourceId(top + 1 + i as u32))).collect();
         for s in &mut sub.sources {
@@ -536,28 +774,39 @@ impl AssemblyDocument {
         }
         sub.next_id = top + 1 + sub.sources.len() as u32;
         sub.components = kept;
-        same.sort();
-        same.dedup();
+        let coloured: BTreeSet<&OccurrencePath> = authored.appearances.iter().map(|c| &c.path).collect();
+        for path in coloured {
+            if let (Some(colour), Some(to)) = (authored.colour_at(path, None), self.opposite_path(row, path, inner)) {
+                sub.set_colour(&to, Some(colour.clone()));
+            }
+        }
         let source_file = self.source_file(document);
         sub.opposite_of = Some(OppositeAssembly {
             document: document.id.ok_or_else(|| invalid("the source has no document id"))?,
             path: relative_to(file, source_file.as_deref(), document),
             revision: document.pinned.clone(),
             generated: document.pinned.clone(),
-            same,
+            configuration: document.configuration.clone(),
+            parts,
         });
         sub.normalize();
         let generated = sub.without_opposite_hash();
         sub.opposite_of.as_mut().expect("just set").generated = generated;
         sub.format = sub.written_format().into();
+        sub.validate().map_err(|e| invalid(e.0))?;
         let kernel = self.kernel_source().ok().map(|k| k.kernel().backend());
         let kernel = kernel.map(|b| format!("{} {}", b.name, b.version));
         sub.to_bytes(id.unwrap_or_default(), kernel, &[]).map_err(|e| invalid(e.to_string()))
     }
 }
 
+/// `path`, at or inside `above`, as seen from there.
+fn below(above: &OccurrencePath, path: &OccurrencePath) -> OccurrencePath {
+    OccurrencePath(path.steps()[above.steps().len()..].to_vec())
+}
+
 /// The path of `from` (or of the reference's own words) as seen from the file `holder`.
-fn relative_to(holder: &Path, from: Option<&Path>, r: &DocRef) -> String {
+pub(super) fn relative_to(holder: &Path, from: Option<&Path>, r: &DocRef) -> String {
     let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     let mut relative = r.clone();
     relative.set_path(&absolute(holder), &absolute(from.unwrap_or(Path::new(&r.path))));

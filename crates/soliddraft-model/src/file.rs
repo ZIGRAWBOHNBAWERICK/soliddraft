@@ -591,6 +591,7 @@ pub struct PartIdentity {
     properties: crate::configs::Properties,
     configurations: crate::configs::Configurations,
     opposite_of: Option<crate::OppositeHand>,
+    edited: bool,
 }
 
 impl PartIdentity {
@@ -603,7 +604,12 @@ impl PartIdentity {
         }
         let text = package.read_text(PART)?.ok_or_else(|| FileError::Archive("no part.json".into()))?;
         let recipe: Recipe = serde_json::from_str(&text)?;
+        let edited = match &recipe.opposite_of {
+            Some(of) => of.generated != crate::opposite::unrecorded_hash(serde_json::from_str(&text)?),
+            None => false,
+        };
         Ok(PartIdentity {
+            edited,
             properties: recipe.properties,
             configurations: recipe.configurations,
             opposite_of: recipe.opposite_of,
@@ -613,6 +619,11 @@ impl PartIdentity {
     /// What the part is the opposite hand of, if it is one.
     pub fn opposite_of(&self) -> Option<&crate::OppositeHand> {
         self.opposite_of.as_ref()
+    }
+
+    /// Whether an opposite-hand part holds anything its source did not give it.
+    pub fn edited_since_made(&self) -> bool {
+        self.edited
     }
 
     /// The configuration the file was saved in; `Default` for its Default.

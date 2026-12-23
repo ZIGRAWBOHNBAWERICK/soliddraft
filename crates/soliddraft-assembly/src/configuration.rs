@@ -27,7 +27,7 @@ use serde_json::Value;
 use soliddraft_document::ConfigurationId;
 use soliddraft_model::ValueTable;
 
-use crate::path::{ComponentId, OccurrencePath};
+use crate::path::{ComponentId, OccurrencePath, PatternId};
 use crate::placement::Placement;
 use crate::schema::{Assembly, Invalid, Override};
 
@@ -225,9 +225,9 @@ pub(crate) fn names_occurrence(assembly: &Assembly, path: &OccurrencePath) -> bo
     }
     match first.member {
         None => true,
-        Some((pid, index)) => assembly
-            .pattern(pid)
-            .is_some_and(|p| p.seeds.contains(&first.component) && index < p.rule.len() && !p.skips(index)),
+        Some((pid, index)) => {
+            assembly.pattern(pid).is_some_and(|p| p.seeds.contains(&first.component) && p.places(index))
+        }
     }
 }
 
@@ -419,6 +419,37 @@ impl Assembly {
         let mut now = ConfigState { explode: std::mem::take(&mut self.explode), ..Default::default() };
         now.forget(gone);
         self.explode = now.explode;
+    }
+
+    /// Gives the members of pattern `id` the numbers `number` says, in everything the
+    /// assembly says about them, and forgets what it says about those `number` has none for.
+    pub(crate) fn renumber_members(&mut self, id: PatternId, number: &dyn Fn(u32) -> Option<u32>) {
+        let member = |p: &OccurrencePath| {
+            let (of, index) = p.steps().first()?.member?;
+            (of == id).then_some(index)
+        };
+        self.forget_occurrences(&|p| member(p).is_some_and(|i| number(i).is_none()));
+        let renumber = |p: &mut OccurrencePath| {
+            if let Some(new) = member(p).and_then(number)
+                && let Some(first) = p.0.first_mut()
+            {
+                first.member = Some((id, new));
+            }
+        };
+        for state in self.configurations.iter_mut().filter_map(|c| c.state.as_mut()) {
+            state.overrides.iter_mut().for_each(|o| renumber(&mut o.path));
+            state.explode.iter_mut().flat_map(|s| &mut s.occurrences).for_each(renumber);
+        }
+        self.overrides.iter_mut().for_each(|o| renumber(&mut o.path));
+        self.explode.iter_mut().flat_map(|s| &mut s.occurrences).for_each(renumber);
+        self.appearances.iter_mut().for_each(|c| renumber(&mut c.path));
+        for view in self.viewport_states.views_mut() {
+            view.hidden.retain(|(p, _)| member(p).is_none_or(|i| number(i).is_some()));
+            view.appearances.retain(|(p, _)| member(p).is_none_or(|i| number(i).is_some()));
+            view.hidden.iter_mut().for_each(|(p, _)| renumber(p));
+            view.appearances.iter_mut().for_each(|(p, _)| renumber(p));
+        }
+        self.normalize();
     }
 
     /// Forgets everything the assembly says about the occurrences `gone` names: overrides,

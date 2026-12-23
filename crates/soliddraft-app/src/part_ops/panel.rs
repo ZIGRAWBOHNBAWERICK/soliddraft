@@ -206,6 +206,17 @@ impl Draft {
             .collect()
     }
 
+    /// Keeps the places left out when a count that numbers the members changes from `was`.
+    fn renumber_skipped(&mut self, was: Option<PatternRule>) {
+        let (Some(was), Some(now), Ok(skipped)) = (was, self.rule(), self.skipped()) else { return };
+        if was == now || skipped.is_empty() {
+            return;
+        }
+        let number = was.renumbering(&now);
+        let kept: Vec<String> = skipped.iter().filter_map(|i| number(*i)).map(|i| i.to_string()).collect();
+        self.skip = kept.join(", ");
+    }
+
     fn rule(&self) -> Option<PatternRule> {
         if let Some(rule) = &self.kept {
             return Some(rule.clone());
@@ -248,7 +259,8 @@ pub(super) fn mirror(state: &mut AppState) {
                 1 => ", 1 new file".to_owned(),
                 f => format!(", {f} new files"),
             };
-            state.note(format!("Mirrored {n} component{}{files}", if n == 1 { "" } else { "s" }), NoteKind::Ok);
+            let said = format!("Mirrored {n} component{}{files}", if n == 1 { "" } else { "s" });
+            state.note(crate::assembly::with_notes(said, &done.notes), NoteKind::Ok);
         }
         Err(e) => state.note(e, NoteKind::Error),
     }
@@ -517,6 +529,7 @@ fn axis(ui: &mut egui::Ui, label: &str, value: &mut usize) {
 
 fn pattern_fields(ui: &mut egui::Ui, draft: &mut Draft, session: &mut AssemblySession, chosen: &[ComponentId]) {
     let kind = draft.kind;
+    let was = draft.rule();
     ui.horizontal_wrapped(|ui| {
         ui.selectable_value(&mut draft.kind, Kind::Linear, "In a line");
         ui.selectable_value(&mut draft.kind, Kind::Circular, "Round an axis");
@@ -555,6 +568,7 @@ fn pattern_fields(ui: &mut egui::Ui, draft: &mut Draft, session: &mut AssemblySe
         }
         Kind::Follow => follow_fields(ui, draft, session, chosen),
     });
+    draft.renumber_skipped(was);
     ui.label("Leave out members (numbers, 0 is the original)");
     let response = ui.text_edit_singleline(&mut draft.skip);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Leave out members"));

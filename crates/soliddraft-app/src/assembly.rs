@@ -644,8 +644,28 @@ fn update_sources(
         return Err(Box::new(report));
     }
     session.update();
+    if let Err(e) = keep_files(state, &report.files) {
+        state.note(e, NoteKind::Error);
+    }
     refresh(state);
     Ok(report)
+}
+
+/// Holds the files an operation made for a page without folders, and downloads them.
+pub(crate) fn keep_files(state: &mut AppState, files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
+    for (path, bytes) in files {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        hold_all(state, &[(name, bytes.clone())]);
+        if cfg!(target_arch = "wasm32") {
+            crate::platform::write_file(path, bytes)?;
+        }
+    }
+    Ok(())
+}
+
+/// `said` with what else the user should know after it.
+pub(crate) fn with_notes(said: impl Into<String>, notes: &[String]) -> String {
+    notes.iter().fold(said.into(), |said, note| format!("{said}. {note}"))
 }
 
 /// Runs once a frame before the panels: tracks which document is active, takes an
@@ -932,7 +952,10 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
                 // other components keep the revisions they show.
                 if let Some(id) = newer.filter(|_| !state.doc.dirty) {
                     match update_sources(state, Some(&[id])) {
-                        Ok(_) => state.note("Updated the assembly with the edited part", NoteKind::Ok),
+                        Ok(report) => {
+                            let said = with_notes("Updated the assembly with the edited part", &report.notes);
+                            state.note(said, NoteKind::Ok)
+                        }
                         Err(report) => state.note(report.refusal.unwrap_or_default(), NoteKind::Error),
                     }
                 }
@@ -945,10 +968,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
         }
         AssemblyAction::Update => match update(state) {
             Ok(report) => {
-                let mut said = format!("Updated {} sources", report.updated());
-                for note in &report.notes {
-                    said = format!("{said}. {note}");
-                }
+                let said = with_notes(format!("Updated {} sources", report.updated()), &report.notes);
                 state.note(said, NoteKind::Ok)
             }
             Err(report) => {
@@ -1254,8 +1274,9 @@ pub(crate) fn edit_target(s: &AssemblySession) -> Option<OccurrencePath> {
 /// Brings what saving a part edited in context changed up the assembly that shows it:
 /// each sub-assembly from the one holding the part up to the open assembly takes the
 /// new revision of the document below it, and only that one, and is saved. Returns the
-/// files written, innermost first. A refusal or a failed write stops it and says why.
-pub(crate) fn save_chain(state: &mut AppState, own: &OccurrencePath) -> Result<Vec<PathBuf>, String> {
+/// files written, innermost first, and what else the updates say. A refusal or a failed
+/// write stops it and says why.
+pub(crate) fn save_chain(state: &mut AppState, own: &OccurrencePath) -> Result<(Vec<PathBuf>, Vec<String>), String> {
     refresh(state);
     let s = state.assembly.session.as_ref().ok_or("no assembly is open")?;
     let table = s.doc.table();
@@ -1267,7 +1288,8 @@ pub(crate) fn save_chain(state: &mut AppState, own: &OccurrencePath) -> Result<V
         row = parent;
     }
     subs.reverse();
-    let (mut written, child) = save_subassemblies(state, &subs)?;
+    let mut notes = Vec::new();
+    let (mut written, child) = save_subassemblies(state, &subs, &mut notes)?;
     let session = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     let report = session.doc.update_documents(&[child]);
     if let Some(why) = report.refusal {
@@ -1277,12 +1299,14 @@ pub(crate) fn save_chain(state: &mut AppState, own: &OccurrencePath) -> Result<V
         return Err(why);
     }
     session.update();
+    notes.extend(report.notes);
+    keep_files(state, &report.files)?;
     refresh(state);
     match save_file(state, None)? {
         Some(saved) => written.push(saved),
         None => return Err("the assembly has no file yet; choose where to save it".into()),
     }
-    Ok(written)
+    Ok((written, notes))
 }
 
 /// Updates and saves each sub-assembly in `subs`, innermost first, each taking only the
@@ -1292,6 +1316,7 @@ pub(crate) fn save_chain(state: &mut AppState, own: &OccurrencePath) -> Result<V
 fn save_subassemblies(
     state: &mut AppState,
     subs: &[OccurrenceIndex],
+    notes: &mut Vec<String>,
 ) -> Result<(Vec<PathBuf>, soliddraft_document::DocumentId), String> {
     let mut child = state.doc.model().id();
     let mut written = Vec::new();
@@ -1326,6 +1351,7 @@ fn save_subassemblies(
         if let Some(why) = report.refusal {
             return Err(format!("{}: {why}", file.display()));
         }
+        notes.extend(report.notes);
         let saved = doc.save(None).map_err(|e| format!("cannot save {}: {e}", file.display()))?;
         if let Ok(bytes) = std::fs::read(&saved) {
             state.revisions.record(id, &doc.revision(), &bytes);
@@ -1342,7 +1368,9 @@ fn save_subassemblies(
 fn save_subassemblies(
     state: &mut AppState,
     subs: &[OccurrenceIndex],
+    notes: &mut Vec<String>,
 ) -> Result<(Vec<PathBuf>, soliddraft_document::DocumentId), String> {
+    let _ = notes;
     if subs.is_empty() {
         return Ok((Vec::new(), state.doc.model().id()));
     }

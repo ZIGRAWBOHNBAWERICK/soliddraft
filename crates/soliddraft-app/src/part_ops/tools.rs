@@ -16,7 +16,8 @@ use soliddraft_assistant::tools::schema::{
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-const NAMES: [&str; 4] = ["assembly_replace", "assembly_mirror", "assembly_pattern", "assembly_delete_pattern"];
+const NAMES: [&str; 5] =
+    ["assembly_parts", "assembly_replace", "assembly_mirror", "assembly_pattern", "assembly_delete_pattern"];
 
 fn vector(what: &str) -> Value {
     array(number("mm or a direction component"), what)
@@ -74,8 +75,47 @@ pub(crate) fn pattern_params() -> Vec<(&'static str, Value)> {
         ("angle", optional(number("Circular: degrees between members; spread over 360 when left out"))),
         ("follow", optional(follow)),
         ("skip", optional(array(integer("A member number from 1"), "Members to leave out; [] leaves none"))),
-        ("delete", optional(boolean("Delete pattern_id and its copies; give nothing else"))),
     ]
+}
+
+/// The one tool the assistant has for all four, which keeps it within the number of tools a
+/// request may carry.
+pub(crate) fn parts_params() -> Vec<(&'static str, Value)> {
+    let actions = ["replace", "mirror", "pattern", "delete_pattern"];
+    let mut params = vec![
+        ("action", one_of(&actions, "What to do. Give only that action's fields")),
+        ("paths", optional(array(string("A component's path, such as \"4\""), "The components; one for replace"))),
+        ("with", optional(string("Replace: the part or assembly file that takes its place"))),
+        ("every_copy", optional(boolean("Replace: also every other component placing the same file"))),
+    ];
+    for (name, schema) in mirror_params().into_iter().chain(pattern_params()) {
+        if !params.iter().any(|(taken, _)| *taken == name) {
+            params.push((name, schema));
+        }
+    }
+    params
+}
+
+/// The single operation a call asks for: an `assembly_parts` call as the tool of its action.
+fn unfolded(name: &str, input: &Value) -> Result<(String, Value), String> {
+    if name != "assembly_parts" {
+        return Ok((name.to_owned(), input.clone()));
+    }
+    let mut input = input.clone();
+    let fields = input.as_object_mut().ok_or("bad input: not an object")?;
+    let action = fields.remove("action");
+    let action = action.as_ref().and_then(Value::as_str).unwrap_or_default();
+    if !["replace", "mirror", "pattern", "delete_pattern"].contains(&action) {
+        return Err("action is replace, mirror, pattern or delete_pattern".into());
+    }
+    if action == "replace" {
+        let paths = fields.remove("paths").unwrap_or_default();
+        let [path] = paths.as_array().map(Vec::as_slice).unwrap_or_default() else {
+            return Err("replace takes one path in paths".into());
+        };
+        fields.insert("path".into(), path.clone());
+    }
+    Ok((format!("assembly_{action}"), input))
 }
 
 pub(crate) fn delete_pattern_params() -> Vec<(&'static str, Value)> {
@@ -176,14 +216,6 @@ struct PatternInput {
     follow: Option<FollowInput>,
     #[serde(default)]
     skip: Option<Vec<u32>>,
-    /// Read before the rest: see `deletes`.
-    #[serde(default, rename = "delete")]
-    _delete: Option<bool>,
-}
-
-/// Whether a call deletes its pattern.
-fn deletes(name: &str, input: &Value) -> bool {
-    name == "assembly_delete_pattern" || input["delete"] == true
 }
 
 fn read<T: serde::de::DeserializeOwned>(input: &Value) -> Result<T, String> {
@@ -315,7 +347,7 @@ fn pattern_request(state: &mut AppState, input: &Value) -> Result<Asked, String>
     };
     let skipped = match (input.skip, &old) {
         (Some(skip), _) => skip,
-        (None, Some(old)) => old.skipped.iter().copied().filter(|i| *i < rule.len()).collect(),
+        (None, Some(old)) => old.left_out_under(&rule),
         (None, None) => Vec::new(),
     };
     Ok(Asked { id, seeds, rule, skipped })
@@ -325,8 +357,10 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
     if state.assembly.session.is_none() {
         return Err("no assembly is open".into());
     }
-    let mut answer = match name {
-        _ if deletes(name, input) => {
+    let (name, input) = unfolded(name, input)?;
+    let input = &input;
+    let mut answer = match name.as_str() {
+        "assembly_delete_pattern" => {
             let id = input["pattern_id"].as_u64().and_then(|n| u32::try_from(n).ok());
             let id = id.ok_or("pattern_id names the pattern")?;
             super::delete_pattern(state, PatternId(id))?;
@@ -341,7 +375,7 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
         "assembly_mirror" => {
             let (plane, items, inner) = mirror_request(state, input)?;
             let done = super::mirror(state, &plane, &items, &inner)?;
-            json!({ "added": done.components, "files": done.files })
+            json!({ "added": done.components, "files": done.files, "notes": done.notes })
         }
         _ => {
             let Asked { id, seeds, rule, skipped } = pattern_request(state, input)?;
@@ -367,8 +401,10 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
     };
     let labels =
         |state: &AppState, cs: &[ComponentId]| cs.iter().map(|c| label(state, *c)).collect::<Vec<_>>().join(", ");
-    match name {
-        _ if deletes(name, input) => Ok((format!("Delete pattern {}", input["pattern_id"]), Vec::new())),
+    let (name, input) = unfolded(name, input)?;
+    let input = &input;
+    match name.as_str() {
+        "assembly_delete_pattern" => Ok((format!("Delete pattern {}", input["pattern_id"]), Vec::new())),
         "assembly_replace" => {
             let input: ReplaceInput = read(input)?;
             let cs = components(&[input.path])?;
@@ -377,9 +413,9 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
             Ok((summary, vec![("With".into(), input.with.display().to_string())]))
         }
         "assembly_mirror" => {
-            let (plane, items, _) = mirror_request(state, input)?;
+            let (plane, items, inner) = mirror_request(state, input)?;
             let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-            let planned = s.doc.mirror_plan(&plane, &items).map_err(refusal_words)?;
+            let planned = s.doc.mirror_plan(&plane, &items, &inner).map_err(refusal_words)?;
             let rows = planned
                 .iter()
                 .map(|copy| {
@@ -389,7 +425,7 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
                             format!("opposite hand: {}", file.as_deref().unwrap_or_else(|| "".as_ref()).display())
                         }
                     };
-                    (label(state, copy.source), what)
+                    (label(state, copy.source), crate::assembly::with_notes(what, copy.note.as_slice()))
                 })
                 .collect();
             Ok((format!("Mirror {} component(s)", planned.len()), rows))

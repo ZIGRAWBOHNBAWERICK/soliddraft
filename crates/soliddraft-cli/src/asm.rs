@@ -3,6 +3,7 @@
 //! Every command that changes an assembly opens it, makes the change through the same
 //! [`AssemblyDocument`] calls the interface uses, and saves it atomically.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -11,8 +12,9 @@ use std::time::Instant;
 use glam::{DQuat, DVec3};
 use serde_json::{Value, json};
 use soliddraft_assembly::{
-    AssemblyDocument, ComponentId, Direction, DiskFiles, Flags, Freshness, KernelSource, LoadState, MirrorChoice,
-    MirrorPlane, OccurrenceIndex, OccurrencePath, OpenOptions, PatternId, PatternRule, Placement, RefChange,
+    AssemblyDocument, ComponentId, Direction, DiskFiles, EndpointSelector, FaceSelector, Flags, Freshness,
+    KernelSource, LoadState, MirrorAxis, MirrorChoice, MirrorPlane, OccurrenceIndex, OccurrencePath, OpenOptions,
+    PatternId, PatternRule, Placement, RefChange,
 };
 use soliddraft_document::{DocKind, DocRef, identify_file};
 use soliddraft_kernel_api::Kernel;
@@ -35,7 +37,7 @@ usage: soliddraft asm new <file.dwasm> [--name <name>]
        soliddraft asm pattern <file.dwasm> --edit <pattern> [--count <n>] [--spacing <mm>] [--angle <deg>] [--skip <n,n,...>]
        soliddraft asm delete-pattern <file.dwasm> <pattern>
        soliddraft asm replace <file.dwasm> <component> <part.dwprt | sub.dwasm> [--every-copy]
-       soliddraft asm mirror <file.dwasm> <component>... --plane right|front|top [--opposite]
+       soliddraft asm mirror <file.dwasm> <component>... (--plane right|front|top | --face <path>=<face>) [--opposite] [--part <path>=opposite|same[:x|y|z]]...
        soliddraft asm move <file.dwasm> <path>... (--to x,y,z | --by x,y,z) [--rotate ax,ay,az,deg]
        soliddraft asm hide|show|suppress|unsuppress <file.dwasm> <path>...
        soliddraft asm colour <file.dwasm> <path>... (--rgb '#rrggbb' [--metallic <0-1>] [--roughness <0-1>] | --none)
@@ -76,10 +78,12 @@ replace     Puts another file in a component's place, or in that of every
             component placing the same file. Mates that no longer find their face
             or edge are kept, listed and left out of the solve.
 
-mirror      Copies components as their mirror image across an assembly plane: the
+mirror      Copies components as their mirror image across an assembly plane, or
+            the flat face --face names, such as '4=Boss-Extrude1 · End cap': the
             same files turned (exact when a part is symmetric), or with
             --opposite new opposite-hand files beside the sources, which follow
-            them on rebuild.
+            them on rebuild. --part chooses for one component, or one part inside
+            an opposite-hand sub-assembly, by its path; same:x flips its X axis.
 
 move        Places occurrences: --to sets the position relative to the assembly
             that holds each (with --rotate, the rotation too); --by moves them in
@@ -197,7 +201,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             | "--spacing2" | "--count2" | "--circular" | "--angle" | "--to" | "--by" | "--rgb" | "--metallic"
             | "--roughness" | "--unique" | "--placements" | "--modules" | "--seed" | "--size" | "--frames"
             | "--set" | "--every" | "--direction" | "--distance" | "--prefix" | "--suffix" | "--template"
-            | "--skip" | "--edit" | "--follow" | "--feature" | "--plane") => {
+            | "--skip" | "--edit" | "--follow" | "--feature" | "--plane" | "--face" | "--part") => {
                 let v = it.next().ok_or(format!("{f} needs a value"))?;
                 a.values.push((f.to_owned(), v.clone()));
             }
@@ -406,7 +410,7 @@ fn pattern(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), 
     if let Some(id) = a.value("--edit") {
         let id = pattern_id(id)?;
         let old = doc.assembly().pattern(id).cloned().ok_or(format!("the assembly has no pattern {id}"))?;
-        let mut rule = old.rule;
+        let mut rule = old.rule.clone();
         if a.value("--count").is_some() {
             match &mut rule {
                 PatternRule::Linear { count: n, .. } | PatternRule::Circular { count: n, .. } => *n = count("--count")?,
@@ -419,8 +423,8 @@ fn pattern(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), 
         if let (Some(_), PatternRule::Circular { angle, .. }) = (a.value("--angle"), &mut rule) {
             *angle = number("--angle")?;
         }
+        let skipped = skip.unwrap_or_else(|| old.left_out_under(&rule));
         let seeds = if seeds.is_empty() { old.seeds } else { seeds };
-        let skipped = skip.unwrap_or_else(|| old.skipped.into_iter().filter(|i| *i < rule.len()).collect());
         doc.put_pattern(Some(id), seeds, rule, skipped).map_err(|e| e.to_string())?;
         println!("changed pattern {id}");
         return Ok(());
@@ -479,16 +483,47 @@ fn replace(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), 
     Ok(())
 }
 
+/// What `--part` picks: `opposite`, or `same` with the axis it flips.
+fn mirror_choice(text: &str) -> Result<MirrorChoice, String> {
+    Ok(match text {
+        "opposite" => MirrorChoice::Opposite { file: None },
+        "same" => MirrorChoice::Same { flip: None },
+        "same:x" => MirrorChoice::Same { flip: Some(MirrorAxis::X) },
+        "same:y" => MirrorChoice::Same { flip: Some(MirrorAxis::Y) },
+        "same:z" => MirrorChoice::Same { flip: Some(MirrorAxis::Z) },
+        _ => return Err(format!("{text} is not opposite, same, same:x, same:y or same:z")),
+    })
+}
+
 fn mirror(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), String> {
-    let plane = a.value("--plane").ok_or("mirror needs --plane right, front or top")?;
-    let plane = MirrorPlane::datum(plane).ok_or(format!("{plane} is not right, front or top"))?;
-    let choice = if a.value("--opposite").is_some() {
-        MirrorChoice::Opposite { file: None }
-    } else {
-        MirrorChoice::Same { flip: None }
+    let plane = match (a.value("--plane"), a.value("--face")) {
+        (Some(name), None) => MirrorPlane::datum(name).ok_or(format!("{name} is not right, front or top"))?,
+        (None, Some(face)) => {
+            let (path, name) = face.split_once('=').ok_or("--face takes <path>=<face name>")?;
+            let path = path.parse().map_err(|e| format!("{path}: {e}"))?;
+            let face = EndpointSelector { path, face: FaceSelector::Label(name.to_owned()) };
+            doc.face_mirror_plane(&face).map_err(|e| e.to_string())?
+        }
+        _ => return Err("mirror needs --plane right, front or top, or --face <path>=<face name>".into()),
     };
-    let items = rest.iter().map(|c| component(c).map(|c| (c, choice.clone()))).collect::<Result<Vec<_>, String>>()?;
-    let done = doc.mirror(&plane, &items, &Default::default(), &mut DiskFiles).map_err(|e| e.to_string())?;
+    let all = match a.value("--opposite") {
+        Some(_) => MirrorChoice::Opposite { file: None },
+        None => MirrorChoice::Same { flip: None },
+    };
+    let mut inner = BTreeMap::new();
+    for (_, part) in a.values.iter().filter(|(flag, _)| flag == "--part") {
+        let (path, choice) = part.split_once('=').ok_or("--part takes <path>=same or <path>=opposite")?;
+        let path: OccurrencePath = path.parse().map_err(|e| format!("{path}: {e}"))?;
+        inner.insert(path, mirror_choice(choice)?);
+    }
+    let items = rest
+        .iter()
+        .map(|c| component(c).map(|c| (c, inner.remove(&c.into()).unwrap_or_else(|| all.clone()))))
+        .collect::<Result<Vec<_>, String>>()?;
+    let done = doc.mirror(&plane, &items, &inner, &mut DiskFiles).map_err(|e| e.to_string())?;
+    for note in &done.notes {
+        println!("{note}");
+    }
     for file in &done.files {
         println!("wrote {}", file.display());
     }

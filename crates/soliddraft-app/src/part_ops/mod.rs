@@ -124,10 +124,7 @@ pub(crate) fn replaced_words(done: &Replaced) -> String {
     if !done.unresolved.is_empty() {
         said = format!("{said}. These mates need fixing: {}", done.unresolved.join(", "));
     }
-    for note in &done.notes {
-        said = format!("{said}. {note}");
-    }
-    said
+    crate::assembly::with_notes(said, &done.notes)
 }
 
 /// The assembly's own components at `paths`: a pattern's copy stands for its original.
@@ -233,10 +230,7 @@ pub(crate) fn mirror(
     s.doc.finish_loading();
     s.chosen = done.components.iter().map(|c| (*c).into()).collect();
     s.selected = s.chosen.last().cloned();
-    for (path, bytes) in page.0 {
-        crate::assembly::hold_all(state, &[(file_name(Some(&path)), bytes.clone())]);
-        crate::platform::write_file(&path, &bytes)?;
-    }
+    crate::assembly::keep_files(state, &page.0)?;
     Ok(done)
 }
 

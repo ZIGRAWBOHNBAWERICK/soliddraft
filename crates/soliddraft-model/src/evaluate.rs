@@ -1656,6 +1656,14 @@ impl Document {
     /// Resolves the 2D placement points of a hole feature: from its position sketch's
     /// non-construction `Point` entities when `h.sketch` is set, else from `h.points`.
     pub fn hole_points(&self, h: &HoleFeature) -> Result<Vec<soliddraft_sketch::P2>, String> {
+        Ok(self.hole_marks(h)?.into_iter().map(|(_, p)| p).collect())
+    }
+
+    /// The same points, each with its entity's id when a position sketch has it.
+    pub(crate) fn hole_marks(
+        &self,
+        h: &HoleFeature,
+    ) -> Result<Vec<(Option<soliddraft_sketch::EntityId>, soliddraft_sketch::P2)>, String> {
         if let Some(sketch_id) = h.sketch {
             let Some(feature) = self.feature(sketch_id) else {
                 return Err(format!("the hole position sketch {sketch_id} is missing"));
@@ -1663,13 +1671,13 @@ impl Document {
             let FeatureKind::Sketch(sf) = &feature.kind else {
                 return Err(format!("{} is not a sketch", feature.name));
             };
-            let pts: Vec<soliddraft_sketch::P2> = sf
+            let pts: Vec<_> = sf
                 .sketch
                 .entities
                 .iter()
                 .filter(|e| e.id != soliddraft_sketch::ORIGIN && !e.construction)
                 .filter_map(|e| match e.kind {
-                    soliddraft_sketch::EntityKind::Point { p } => Some(p),
+                    soliddraft_sketch::EntityKind::Point { p } => Some((Some(e.id), p)),
                     _ => None,
                 })
                 .collect();
@@ -1680,7 +1688,7 @@ impl Document {
         } else if h.points.is_empty() {
             Err("the hole has no points".into())
         } else {
-            Ok(h.points.clone())
+            Ok(h.points.iter().map(|p| (None, *p)).collect())
         }
     }
 

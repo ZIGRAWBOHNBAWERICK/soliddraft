@@ -42,6 +42,7 @@ use soliddraft_document::{
     display_state::{DisplayState, DisplayStates},
 };
 use soliddraft_materials::{Appearance, AppearanceId, Snapshots, scope};
+use soliddraft_model::repeats::PlaceKey;
 use soliddraft_model::{Expression, ValueTable};
 use soliddraft_tessellation::Settings;
 
@@ -165,9 +166,45 @@ pub struct OppositeAssembly {
     pub revision: ContentHash,
     /// This one's own revision as it was made, without this record.
     pub generated: ContentHash,
-    /// The parts placed as the same file turned, with the axis each flips, by document.
+    /// The configuration of the source it mirrors, when the source was placed in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<ConfigurationId>,
+    /// What it keeps for each occurrence inside the source: the pose of the instance that
+    /// was mirrored where it is not the source file's own, and which parts are the same
+    /// file turned. One record per path, in path order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub same: Vec<(DocumentId, MirrorAxis)>,
+    pub parts: Vec<OppositePart>,
+}
+
+/// What an opposite-hand sub-assembly keeps for one occurrence inside its source. Unset
+/// fields are as the source has them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OppositePart {
+    /// The occurrence, from the source sub-assembly.
+    pub path: OccurrencePath,
+    /// Where the mirrored instance had it, in the assembly that contains it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<Placement>,
+    /// Whether the instance hid it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    /// Whether the instance suppressed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suppressed: Option<bool>,
+    /// Whether the instance had it flexible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flexible: Option<bool>,
+    /// The axis it flips, when it is the same file turned and not an opposite hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same: Option<MirrorAxis>,
+}
+
+impl OppositePart {
+    /// A record that keeps nothing yet.
+    pub(crate) fn at(path: OccurrencePath) -> OppositePart {
+        OppositePart { path, placement: None, hidden: None, suppressed: None, flexible: None, same: None }
+    }
 }
 
 fn first_id() -> u32 {
@@ -251,7 +288,8 @@ pub struct Pattern {
     pub seeds: Vec<ComponentId>,
     /// The rule.
     pub rule: PatternRule,
-    /// Members left out, by number, in order. They keep their numbers.
+    /// Members left out, by number, in order. They keep their places: an edit that numbers
+    /// the members afresh renumbers these too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<u32>,
 }
@@ -262,9 +300,27 @@ impl Pattern {
         self.skipped.binary_search(&index).is_ok()
     }
 
+    /// Whether the pattern places a member `index` beside the seed.
+    pub fn places(&self, index: u32) -> bool {
+        index != 0 && self.rule.has(index) && !self.skips(index)
+    }
+
     /// The numbers of the members the pattern places beside the seed.
     pub fn members(&self) -> impl Iterator<Item = u32> + '_ {
-        (1..self.rule.len()).filter(|i| !self.skips(*i))
+        let (counted, followed) = match &self.rule {
+            PatternRule::Driven { places, .. } => (0, places.as_slice()),
+            rule => (rule.len(), &[][..]),
+        };
+        (1..counted).chain(followed.iter().map(|p| p.number).filter(|i| *i != 0)).filter(|i| !self.skips(*i))
+    }
+
+    /// The members left out, by the numbers their places have under `rule`. One whose
+    /// place `rule` does not have is not among them.
+    pub fn left_out_under(&self, rule: &PatternRule) -> Vec<u32> {
+        let number = self.rule.renumbering(rule);
+        let mut out: Vec<u32> = self.skipped.iter().filter_map(|i| number(*i)).collect();
+        out.sort();
+        out
     }
 }
 
@@ -300,14 +356,32 @@ pub enum PatternRule {
     Driven {
         /// The component whose part is followed.
         component: ComponentId,
+        /// The part that component placed when the places were last read.
+        document: DocumentId,
         /// The feature of that part whose places are followed.
         feature: u32,
-        /// The place the seed sits at.
-        start: u32,
-        /// How each member lies from the seed, in the followed part's frame. Read from
-        /// the part when the pattern is made and again on Update.
-        places: Vec<Placement>,
+        /// The feature's name, which finds it in another part put in that one's place.
+        name: String,
+        /// The places, the seed's (number 0) included, by number. Read from the part when
+        /// the pattern is made, and again whenever that part changes.
+        places: Vec<DrivenPlace>,
     },
+}
+
+/// One place of a pattern that follows a part. A place keeps its number for as long as
+/// the part has it, so what the assembly says about a member stays with that member.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrivenPlace {
+    /// The member's number; the seed's is 0.
+    pub number: u32,
+    /// How it lies from the seed's place, in the followed part's frame.
+    pub by: Placement,
+    /// Where it is in the followed part's frame.
+    pub at: [f64; 3],
+    /// Which of the feature's places it is, when the feature tells them apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<PlaceKey>,
 }
 
 /// The second direction of a linear pattern.
@@ -330,7 +404,37 @@ impl PatternRule {
                 count.saturating_mul(second.as_ref().map(|s| s.count).unwrap_or(1))
             }
             PatternRule::Circular { count, .. } => *count,
-            PatternRule::Driven { places, .. } => u32::try_from(places.len()).map_or(u32::MAX, |n| n.saturating_add(1)),
+            PatternRule::Driven { places, .. } => u32::try_from(places.len()).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// Whether the rule has a member numbered `index`. The numbers of a rule that follows a
+    /// part may have gaps, where a place is gone.
+    pub fn has(&self, index: u32) -> bool {
+        match self {
+            PatternRule::Driven { places, .. } => places.binary_search_by_key(&index, |p| p.number).is_ok(),
+            _ => index < self.len(),
+        }
+    }
+
+    /// The number each member of this rule has under `to`, by its place: the row and
+    /// column in a linear pattern, the place itself in one that follows a part. `None` for
+    /// a member `to` has no place for.
+    pub fn renumbering<'a>(&'a self, to: &'a PatternRule) -> Box<dyn Fn(u32) -> Option<u32> + 'a> {
+        match (self, to) {
+            (PatternRule::Linear { count: was, .. }, PatternRule::Linear { count, second, .. }) => {
+                let rows = second.as_ref().map_or(1, |s| s.count);
+                Box::new(move |index| {
+                    let (column, row) = (index % was.max(&1), index / was.max(&1));
+                    (column < *count && row < rows).then(|| row * count + column)
+                })
+            }
+            (PatternRule::Driven { .. }, PatternRule::Driven { .. }) => {
+                let numbers = crate::part_ops::same_places(self, to);
+                Box::new(move |index| numbers.get(&index).copied())
+            }
+            (PatternRule::Driven { .. }, _) | (_, PatternRule::Driven { .. }) => Box::new(|_| None),
+            _ => Box::new(move |index| to.has(index).then_some(index)),
         }
     }
 
@@ -365,9 +469,9 @@ impl PatternRule {
                 // About the axis through `origin`: move it to the origin, turn, move back.
                 Placement::new(r, o - r * o)
             }
-            PatternRule::Driven { places, .. } => match index.checked_sub(1).and_then(|i| places.get(i as usize)) {
-                Some(place) => frame.compose(place).compose(&frame.inverse()),
-                None => Placement::IDENTITY,
+            PatternRule::Driven { places, .. } => match places.binary_search_by_key(&index, |p| p.number) {
+                Ok(i) if index != 0 => frame.compose(&places[i].by).compose(&frame.inverse()),
+                _ => Placement::IDENTITY,
             },
         }
     }
@@ -390,7 +494,11 @@ impl PatternRule {
                     return Err("a circular pattern needs an axis, a finite angle and a count".into());
                 }
             }
-            PatternRule::Driven { .. } => {}
+            PatternRule::Driven { places, .. } => {
+                if places.first().is_none_or(|p| p.number != 0) || !places.is_sorted_by(|a, b| a.number < b.number) {
+                    return Err("a pattern that follows a part needs its places in order, the original's first".into());
+                }
+            }
         }
         if self.len() as u64 > MAX_PATTERN_MEMBERS {
             return Err(format!("a pattern may have at most {MAX_PATTERN_MEMBERS} members"));
@@ -781,7 +889,7 @@ impl Assembly {
             {
                 return bad(format!("pattern {} follows component {followed}, which is missing or repeated", p.id));
             }
-            if !p.skipped.is_sorted_by(|a, b| a < b) || p.skipped.iter().any(|i| *i == 0 || *i >= p.rule.len()) {
+            if !p.skipped.is_sorted_by(|a, b| a < b) || p.skipped.iter().any(|i| *i == 0 || !p.rule.has(*i)) {
                 return bad(format!("pattern {} leaves out members it does not have", p.id));
             }
             seeded.insert(p.id, p);
@@ -843,9 +951,7 @@ impl Assembly {
                 }
                 None => {}
                 Some((pid, index)) => {
-                    let ok = seeded
-                        .get(&pid)
-                        .is_some_and(|p| p.seeds.contains(&first.component) && index < p.rule.len() && !p.skips(index));
+                    let ok = seeded.get(&pid).is_some_and(|p| p.seeds.contains(&first.component) && p.places(index));
                     if !ok {
                         return bad(format!("override {} names a pattern member that does not exist", o.path));
                     }

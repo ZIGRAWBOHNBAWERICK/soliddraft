@@ -4600,7 +4600,7 @@ impl ToolHost for CommandTools<'_> {
             "feature" => self.feature(input["name"].as_str().unwrap_or_default()),
             "mass_properties" => self.mass_properties(input["name"].as_str().unwrap_or_default()),
             // The app answers these from its open assembly; a part's tools have none.
-            "assembly_mass_properties" | "assembly_bom" | "assembly_replace" | "assembly_mirror"
+            "assembly_mass_properties" | "assembly_bom" | "assembly_parts" | "assembly_replace" | "assembly_mirror"
             | "assembly_pattern" | "assembly_delete_pattern" => Err("no assembly is open".into()),
             "field_mass" => self
                 .doc

@@ -278,7 +278,7 @@ impl<'a> Scope<'a> {
 
     /// The truth of the assembly the first `depth` steps of `path` lead to: the root's for
     /// none, otherwise the sub-assembly's own.
-    fn assembly_at(&self, path: &OccurrencePath, depth: usize) -> Option<&'a Assembly> {
+    pub(crate) fn assembly_at(&self, path: &OccurrencePath, depth: usize) -> Option<&'a Assembly> {
         if depth == 0 {
             return Some(self.truth);
         }

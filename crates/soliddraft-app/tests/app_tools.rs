@@ -815,7 +815,10 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let line = json!({ "paths": [pin], "kind": "linear", "direction": [0, 1, 0], "spacing": 40, "count": 3 });
     let pattern = s.call("assembly_pattern", line)["pattern"].clone();
     s.call("assembly_delete_pattern", json!({ "pattern_id": pattern }));
-    for _ in 0..5 {
+    // The assistant's one tool does the same: replace takes one path.
+    let with = json!({ "action": "replace", "paths": [pin], "with": s.path("pin.dwprt") });
+    assert_eq!(s.call("assembly_parts", with)["replaced"], json!([pin.as_str().unwrap().parse::<u32>().unwrap()]));
+    for _ in 0..6 {
         s.call("undo", json!({}));
     }
     s.call("assembly_export_bom", json!({ "path": s.path("bom.csv") }));

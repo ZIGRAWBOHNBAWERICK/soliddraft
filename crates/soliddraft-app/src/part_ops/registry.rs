@@ -27,7 +27,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             .when(chosen)
             .lit(|s| lit(s, Operation::Replace))
             .agents(
-                Agents::Tool,
+                Agents::Mcp,
                 "The component takes another part or assembly file, for it alone or every copy of its file. Mates \
                  that still find their face or edge stay; the others are listed as unresolved and kept, to be \
                  deleted and made again. One undo step.",
@@ -40,7 +40,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             .when(chosen)
             .lit(|s| lit(s, Operation::Mirror))
             .agents(
-                Agents::Tool,
+                Agents::Mcp,
                 "Each component is mirrored as the same file turned (exact when the part is symmetric) or as a new \
                  opposite-hand file that follows its source on assembly_update. One undo step; new files stay.",
                 super::tools::mirror_params,
@@ -57,9 +57,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         .when(chosen)
         .lit(|s| lit(s, Operation::Pattern))
         .agents(
-            Agents::Tool,
-            "Makes a component pattern, changes pattern `pattern_id` keeping what is left out, or deletes it with \
-                 `delete`. Linear, circular, or following the holes, pattern or sketch points of another component's \
+            Agents::Mcp,
+            "Makes a component pattern, or changes pattern `pattern_id` keeping the places left out. Linear, circular, or following the holes, pattern or sketch points of another component's \
                  part, with members left out. model_summary lists the assembly's patterns. One undo step.",
             super::tools::pattern_params,
         )
@@ -69,6 +68,18 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                 Agents::Mcp,
                 "The seeds stay. One undo step. In the window it is on the pattern's right-click menu.",
                 super::tools::delete_pattern_params,
+            )
+            .undo(Undo::Step),
+        row("assembly_parts", "Replace, mirror or pattern", Icon::Cad("mirror"), "Replace, mirror or pattern components")
+            .agents(
+                Agents::Tool,
+                "action replace puts another part or assembly file in a component's place; mates that lose their \
+                 face are kept and listed. mirror makes each copy the same file turned (exact when the part is \
+                 symmetric) or a new opposite-hand file that follows its source on assembly_update. pattern repeats \
+                 components in a line, round an axis, or after the holes, pattern or sketch points of another \
+                 component's part, or changes pattern `pattern_id` keeping the places left out. delete_pattern \
+                 deletes pattern_id and its copies. model_summary lists the patterns. One undo step.",
+                super::tools::parts_params,
             )
             .undo(Undo::Step),
     ]

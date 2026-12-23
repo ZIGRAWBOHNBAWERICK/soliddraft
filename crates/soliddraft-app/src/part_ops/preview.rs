@@ -8,7 +8,7 @@ use crate::theme;
 use egui::{Pos2, Rect, Stroke};
 use glam::DVec3;
 use soliddraft_assembly::{
-    Flags, MirrorAxis, MirrorChoice, MirrorPlane, OccurrenceIndex, PlannedCopy, mirrored_placement,
+    Aabb, Flags, MeshBounds, MirrorAxis, MirrorChoice, MirrorPlane, OccurrenceIndex, PlannedCopy, mirrored_placement,
 };
 use soliddraft_document::ContentHash;
 
@@ -26,13 +26,13 @@ pub(crate) struct Preview {
 fn plan(draft: &mut Draft, session: &mut AssemblySession) -> Option<MirrorPlane> {
     let plane = draft.mirror_plane();
     let request = draft.mirror_request(session).ok();
-    let (Some(plane), Some((items, _))) = (plane, request) else {
+    let (Some(plane), Some((items, inner))) = (plane, request) else {
         draft.preview = Preview::default();
         return plane;
     };
-    let key = (session.doc.revision(), format!("{plane:?} {items:?}"));
+    let key = (session.doc.revision(), format!("{plane:?} {items:?} {inner:?}"));
     if draft.preview.made_from.as_ref() != Some(&key) {
-        draft.preview.planned = session.doc.mirror_plan(&plane, &items).unwrap_or_default();
+        draft.preview.planned = session.doc.mirror_plan(&plane, &items, &inner).unwrap_or_default();
         draft.preview.made_from = Some(key);
     }
     Some(plane)
@@ -70,10 +70,12 @@ pub(crate) fn paint(ui: &egui::Ui, draft: &mut Draft, session: &mut AssemblySess
                     let at = copy.placement.compose(&back.compose(&world));
                     Box::new(move |p| at.apply(p))
                 }
-                MirrorChoice::Opposite { .. } => match inner_flip(draft, session, source, row) {
-                    Some(flip) => {
-                        let middle = soliddraft_assembly::MeshBounds::bounds(&*mesh).center();
-                        let at = mirrored_placement(&plane, &world, flip.vector(), middle);
+                MirrorChoice::Opposite { .. } => match inner_same(draft, session, source, row) {
+                    Some((holder, flip)) => {
+                        let held = table.world(holder);
+                        let middle = middle(session, holder);
+                        let at = mirrored_placement(&plane, &held, flip.vector(), middle);
+                        let at = at.compose(&held.inverse().compose(&world));
                         Box::new(move |p| at.apply(p))
                     }
                     None => Box::new(move |p| plane.reflect(world.apply(p))),
@@ -91,21 +93,38 @@ pub(crate) fn paint(ui: &egui::Ui, draft: &mut Draft, session: &mut AssemblySess
     }
 }
 
-/// The axis a part inside an opposite-hand sub-assembly flips, when it is picked to be
-/// the same part turned rather than its opposite hand.
-fn inner_flip(
+/// What the part at `row`, inside an opposite-hand sub-assembly, turns with when it or a
+/// sub-assembly holding it is picked to be the same file turned rather than its opposite
+/// hand: the outermost such one, and the axis it flips.
+fn inner_same(
     draft: &Draft,
     session: &AssemblySession,
     source: OccurrenceIndex,
     row: OccurrenceIndex,
-) -> Option<MirrorAxis> {
-    if row == source {
-        return None;
-    }
+) -> Option<(OccurrenceIndex, MirrorAxis)> {
     let table = session.doc.table();
-    let choice = draft.choice(&table.path(row), true);
-    let local = table.world(source).inverse().compose(&table.world(row));
-    (!choice.opposite).then(|| choice.flip.unwrap_or_else(|| MirrorAxis::facing(&local, DVec3::X)))
+    let above = std::iter::successors(Some(row), |r| table.parent(*r)).take_while(|r| *r != source);
+    let picked = above.filter(|r| !draft.choice(&table.path(*r), true).opposite);
+    let holder = picked.last()?;
+    let flip = draft.choice(&table.path(holder), true).flip;
+    Some((holder, flip.unwrap_or_else(|| MirrorAxis::facing(&table.local(holder), DVec3::X))))
+}
+
+/// The middle of what `row` shows, in its own frame.
+fn middle(session: &AssemblySession, row: OccurrenceIndex) -> DVec3 {
+    let table = session.doc.table();
+    let back = table.world(row).inverse();
+    let mut all = Aabb::EMPTY;
+    for part in table.subtree(row) {
+        let flags = table.flags(part);
+        if flags.has(Flags::REMOVED) || flags.has(Flags::ASSEMBLY) {
+            continue;
+        }
+        if let Some(mesh) = &session.doc.store().get(table.definition(part)).mesh {
+            all.add(&MeshBounds::bounds(&**mesh).placed(&back.compose(&table.world(part))));
+        }
+    }
+    all.center()
 }
 
 fn paint_faces(

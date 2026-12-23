@@ -244,8 +244,8 @@ fn the_assistants_change_waits_on_a_card_and_is_one_step() {
     tool(&mut state, "make_assembly", json!({}));
     let parts = |state: &mut AppState| tool(state, "assembly_bom", json!({}))["lines"][0]["quantity"].clone();
 
-    let four = json!({ "paths": ["2"], "kind": "circular", "origin": [40, 0, 0], "axis": [0, 0, 1], "count": 4 });
-    ask(&mut state, &provider, "assembly_pattern", four);
+    let four = json!({ "action": "pattern", "paths": ["2"], "kind": "circular", "origin": [40, 0, 0], "axis": [0, 0, 1], "count": 4 });
+    ask(&mut state, &provider, "assembly_parts", four);
     let card = state.chat.book.proposals.last().expect("a card").clone();
     assert!(card.pending(), "nothing changes until it is applied");
     assert_eq!(card.rows, [("Pattern".to_owned(), "4 round an axis, 90° apart".to_owned())]);
@@ -259,9 +259,10 @@ fn the_assistants_change_waits_on_a_card_and_is_one_step() {
     // Under auto-apply the change runs at once; a count alone keeps the circle spread.
     state.chat.book.auto_apply = true;
     let id = tool(&mut state, "model_summary", json!({}))["assembly"]["patterns"][0]["id"].clone();
-    ask(&mut state, &provider, "assembly_pattern", json!({ "pattern_id": id, "count": 6 }));
+    let six = json!({ "action": "pattern", "pattern_id": id, "count": 6 });
+    ask(&mut state, &provider, "assembly_parts", six);
     assert_eq!(parts(&mut state), 6);
-    ask(&mut state, &provider, "assembly_pattern", json!({ "pattern_id": id, "delete": true }));
+    ask(&mut state, &provider, "assembly_parts", json!({ "action": "delete_pattern", "pattern_id": id }));
     assert_eq!(parts(&mut state), 1);
     tool(&mut state, "undo", json!({}));
     assert_eq!(parts(&mut state), 6);

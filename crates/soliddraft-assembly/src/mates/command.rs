@@ -756,8 +756,15 @@ impl AssemblyDocument {
             }
         }
         self.record(label, before, rows_before);
-        // A pattern's members follow their seed, and the table holds them as rows of their own.
-        if self.assembly.patterns.iter().any(|p| p.seeds.iter().any(|s| ids.contains(s))) {
+        // A pattern's members follow their seed, and the part the pattern follows, and the
+        // table holds them as rows of their own.
+        let moved = |c: &ComponentId| ids.contains(c);
+        if self
+            .assembly
+            .patterns
+            .iter()
+            .any(|p| p.seeds.iter().any(moved) || p.rule.follows().as_ref().is_some_and(moved))
+        {
             self.reflatten();
         }
     }
@@ -779,6 +786,10 @@ impl AssemblyDocument {
             let scope = Scope::new(&candidate.assembly, &candidate.table, &candidate.store);
             for (i, entry) in candidate.assembly.mates.iter().enumerate() {
                 let MateEntry::Known(m) = entry else { continue };
+                // A mate that lost its face or edge has nothing here to prove.
+                if candidate.assembly.unresolved_mates.contains(&m.id()) {
+                    continue;
+                }
                 for (j, e) in m.faces().into_iter().enumerate() {
                     if e.support.is_some() {
                         ends.push((i, j, self.end_of(&scope, e.path.clone(), e, m.name())?));

@@ -218,12 +218,18 @@ fn mirror_request(state: &mut AppState, input: &Value) -> Result<MirrorRequest, 
     Ok((plane, items, parts))
 }
 
-/// The pattern a call asks for: the id to change, the seeds, the rule and what is left
-/// out. What the call leaves out of a change stays as the pattern has it.
-fn pattern_request(
-    state: &mut AppState,
-    input: &Value,
-) -> Result<(Option<PatternId>, Vec<ComponentId>, PatternRule, Vec<u32>), String> {
+/// A pattern as a call asks for it.
+struct Asked {
+    /// The pattern to change.
+    id: Option<PatternId>,
+    seeds: Vec<ComponentId>,
+    rule: PatternRule,
+    skipped: Vec<u32>,
+}
+
+/// The pattern a call asks for. What the call leaves out of a change stays as the pattern
+/// has it.
+fn pattern_request(state: &mut AppState, input: &Value) -> Result<Asked, String> {
     let input: PatternInput = read(input)?;
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     let id = input.pattern.map(PatternId);
@@ -303,7 +309,7 @@ fn pattern_request(
         (None, Some(old)) => old.skipped.iter().copied().filter(|i| *i < rule.len()).collect(),
         (None, None) => Vec::new(),
     };
-    Ok((id, seeds, rule, skipped))
+    Ok(Asked { id, seeds, rule, skipped })
 }
 
 fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, String> {
@@ -323,7 +329,7 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
             json!({ "added": done.components, "files": done.files })
         }
         "assembly_pattern" => {
-            let (id, seeds, rule, skipped) = pattern_request(state, input)?;
+            let Asked { id, seeds, rule, skipped } = pattern_request(state, input)?;
             json!({ "pattern": super::put_pattern(state, id, seeds, rule, skipped)? })
         }
         _ => {
@@ -378,7 +384,7 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
             Ok((format!("Mirror {} component(s)", planned.len()), rows))
         }
         "assembly_pattern" => {
-            let (id, seeds, rule, skipped) = pattern_request(state, input)?;
+            let Asked { id, seeds, rule, skipped } = pattern_request(state, input)?;
             let what = match &rule {
                 PatternRule::Linear { spacing, count, .. } => format!("{count} in a line, {spacing} mm apart"),
                 PatternRule::Circular { count, angle, .. } => format!("{count} round an axis, {angle}° apart"),

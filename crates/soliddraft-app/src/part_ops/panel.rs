@@ -67,6 +67,10 @@ impl Line {
     }
 }
 
+/// What a mirror is asked for: each component's choice, and those of single parts inside
+/// opposite-hand sub-assemblies.
+pub(crate) type Request = (Vec<(ComponentId, MirrorChoice)>, BTreeMap<OccurrencePath, MirrorChoice>);
+
 /// The panel's fields.
 pub struct Draft {
     pub open: Option<Operation>,
@@ -179,10 +183,7 @@ impl Draft {
     }
 
     /// What the mirror would be asked for, for the components chosen now.
-    pub(crate) fn mirror_request(
-        &self,
-        session: &AssemblySession,
-    ) -> Result<(Vec<(ComponentId, MirrorChoice)>, BTreeMap<OccurrencePath, MirrorChoice>), String> {
+    pub(crate) fn mirror_request(&self, session: &AssemblySession) -> Result<Request, String> {
         let chosen = chosen_components(session)?;
         if chosen.is_empty() {
             return Err("choose the components to mirror in the tree".into());

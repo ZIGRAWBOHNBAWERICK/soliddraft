@@ -116,7 +116,7 @@ fn paint_faces(
 ) {
     let mut ghost = egui::Mesh::default();
     let fill = theme::accent_alpha(40);
-    for triangle in indices.chunks_exact(3) {
+    for triangle in indices.as_chunks::<3>().0 {
         let corners: Vec<Pos2> = triangle.iter().filter_map(|i| point(&positions[*i as usize])).collect();
         let [a, b, c] = corners[..] else { continue };
         let first = ghost.vertices.len() as u32;

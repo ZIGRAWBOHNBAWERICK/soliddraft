@@ -2316,6 +2316,198 @@ interface Part {
   };
 
   /**
+   * Start a sheet metal part from a sketch. A closed outline makes a flat plate. An open chain of
+   * lines makes a strip with a bend at each corner and needs a width. A part has one base flange,
+   * and its thickness, inside radius and K factor or bend table hold for every flange.
+   */
+  base_flange(input: {
+    /** Measured bends, which replace the K factor */
+    bend_table?: {
+      /**
+       * deduction, the default: how much shorter the flat sheet is than the two outside lengths.
+       * allowance: the flat length the bend takes up
+       */
+      measure?: "deduction" | "allowance";
+      /** One row per measured bend */
+      rows: Array<{
+        /** How far the sheet is bent, in degrees; 90 for a square corner */
+        angle: number;
+        /** Inside radius, mm */
+        radius: number;
+        /** Sheet thickness, mm */
+        thickness: number;
+        /** The deduction or allowance, mm */
+        value: number;
+      }>;
+    };
+    /** true puts the thickness on the other side of the sketch */
+    flip?: boolean;
+    /** K factor from 0 to 1; 0.44 when left out of a new part */
+    k_factor?: number;
+    /** Inside bend radius for the whole part, mm, greater than 0 */
+    radius: number;
+    /** The sketch's name, or `previous` for the sketch an earlier line made */
+    sketch: string;
+    /** Sheet thickness for the whole part, mm, greater than 0 */
+    thickness: number;
+    /** Width of an open profile's strip along the sketch normal, mm */
+    width?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Change the sheet settings of a sheet metal part. Only supplied settings change. Every flange
+   * and the flat pattern follow.
+   */
+  edit_base_flange(input: {
+    /** Measured bends, which replace the K factor */
+    bend_table?: {
+      /**
+       * deduction, the default: how much shorter the flat sheet is than the two outside lengths.
+       * allowance: the flat length the bend takes up
+       */
+      measure?: "deduction" | "allowance";
+      /** One row per measured bend */
+      rows: Array<{
+        /** How far the sheet is bent, in degrees; 90 for a square corner */
+        angle: number;
+        /** Inside radius, mm */
+        radius: number;
+        /** Sheet thickness, mm */
+        thickness: number;
+        /** The deduction or allowance, mm */
+        value: number;
+      }>;
+    };
+    /** true removes the bend table, so the K factor counts again */
+    clear_bend_table?: boolean;
+    /** The base flange's name */
+    feature: string;
+    /** true puts the thickness on the other side of the sketch */
+    flip?: boolean;
+    /** K factor from 0 to 1; 0.44 when left out of a new part */
+    k_factor?: number;
+    /** Inside bend radius for the whole part, mm, greater than 0 */
+    radius?: number;
+    /** Sheet thickness for the whole part, mm, greater than 0 */
+    thickness?: number;
+    /** Width of an open profile's strip along the sketch normal, mm */
+    width?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Fold a flange from a straight edge of the sheet. Name the edge with `edge` or `between`. The
+   * flange folds towards the face the edge is on.
+   */
+  edge_flange(input: {
+    /** How far the sheet is bent, in degrees; 90 when left out */
+    angle?: number;
+    /** Instead of `edge`: the two faces that meet at the edge */
+    between?: string[];
+    /** A straight outside edge's name, on the face to fold towards */
+    edge?: string;
+    /** true folds away from the face the edge is on */
+    flip?: boolean;
+    /** Flange length, mm, greater than 0 */
+    length: number;
+    /**
+     * What length measures. outside, the default: to the outside of the bend. flat: only the
+     * straight part
+     */
+    length_from?: "outside" | "flat";
+    /**
+     * Where the flange starts, mm from the edge's left end, seen from the base flange's upper side
+     * with the flange pointing away
+     */
+    offset?: number;
+    /** Inside radius, mm, when it is not the part's */
+    radius?: number;
+    /**
+     * The square notch at each end that has sheet beside it; sized from the thickness when left
+     * out
+     */
+    relief?: {
+      /** In from the edge, mm; past the start of the bend */
+      depth: number;
+      /** Across the edge, mm */
+      width: number;
+    };
+    /**
+     * How far in from the edge the bend starts, mm; left out, the outside of the part stays at the
+     * edge
+     */
+    setback?: number;
+    /** Width along the edge, mm; the rest of the edge when left out */
+    width?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /** Change an edge flange's size, angle, position or relief. Only supplied settings change. */
+  edit_edge_flange(input: {
+    /** How far the sheet is bent, in degrees; 90 when left out */
+    angle?: number;
+    /** Instead of `edge`: the two faces that meet at the edge */
+    between?: string[];
+    /** Another edge to fold from */
+    edge?: string;
+    /** The edge flange's name */
+    feature: string;
+    /** true folds away from the face the edge is on */
+    flip?: boolean;
+    /** Flange length, mm, greater than 0 */
+    length?: number;
+    /**
+     * What length measures. outside, the default: to the outside of the bend. flat: only the
+     * straight part
+     */
+    length_from?: "outside" | "flat";
+    /**
+     * Where the flange starts, mm from the edge's left end, seen from the base flange's upper side
+     * with the flange pointing away
+     */
+    offset?: number;
+    /** Inside radius, mm, when it is not the part's */
+    radius?: number;
+    /**
+     * The square notch at each end that has sheet beside it; sized from the thickness when left
+     * out
+     */
+    relief?: {
+      /** In from the edge, mm; past the start of the bend */
+      depth: number;
+      /** Across the edge, mm */
+      width: number;
+    };
+    /** Settings to put back to what they are when left out of a new flange */
+    reset?: Array<"radius" | "width" | "setback" | "relief">;
+    /**
+     * How far in from the edge the bend starts, mm; left out, the outside of the part stays at the
+     * edge
+     */
+    setback?: number;
+    /** Width along the edge, mm; the rest of the edge when left out */
+    width?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
    * Give the part or one body a material. The material comes from the material library and gives
    * the mass its density.
    */
@@ -2448,6 +2640,47 @@ interface Part {
     /** What it is, such as extrude */
     type?: string;
     [more: string]: any;
+  };
+
+  /**
+   * Unfold the sheet metal part as it is now. Returns the size, the outline, the holes and every
+   * bend line with its direction, angle and radius, in millimetres from the pattern's lower left
+   * corner, seen from the base flange's upper side. Changes nothing.
+   */
+  flat_pattern(): {
+    /** Every bend line */
+    bends: Array<{
+      /** The flat length the bend takes, mm */
+      allowance: number;
+      /** degrees */
+      angle: number;
+      /** Which way it folds */
+      direction: "up" | "down";
+      /** The flange that made it */
+      feature: string | null;
+      /** Where its line starts, [x, y] */
+      from: number[];
+      /** The inside radius, mm */
+      radius: number;
+      /** Where its line ends, [x, y] */
+      to: number[];
+    }>;
+    /** Every hole */
+    holes: Array<Array<{
+      /** Which curve it is */
+      type: "line" | "arc" | "circle" | "spline";
+      [more: string]: any;
+    }>>;
+    /** The outline, one closed chain */
+    outline: Array<{
+      /** Which curve it is */
+      type: "line" | "arc" | "circle" | "spline";
+      [more: string]: any;
+    }>;
+    /** Its size across and up */
+    size: number[];
+    /** mm */
+    thickness: number;
   };
 
   /**

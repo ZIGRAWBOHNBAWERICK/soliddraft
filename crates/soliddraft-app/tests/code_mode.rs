@@ -336,15 +336,19 @@ print(around.map((edges) => edges.length).join(), new Set(around.flat()).size);
     assert_eq!(split["printed"], json!(["Plate · End cap|Plate · End cap (2)", "4,4 8"]), "{split}");
     let why = script::run(&mut state.doc, "part.face({ feature: 'Plate', side: 'top' });", "").unwrap_err();
     assert!(why.message.ends_with("Plate · End cap, Plate · End cap (2)."), "{why}");
-    // Both pieces take a chamfer of 1 mm around them, and a hole on the second is in the second.
+    // What a command does to the second piece happens on the second piece.
     let volume = split["volume_mm3"].as_f64().unwrap();
-    let both = ran(
+    let second = ran(
         &mut state,
-        "part.chamfer({ edges: part.faces({ feature: 'Plate', side: 'top' }).flatMap((face) => part.edges({ face })), distance: 1 });",
+        "const second = part.faces({ feature: 'Plate', side: 'top' })[1];
+const { centroid } = part.feature({ name: 'Plate' }).faces.find((face) => face.name === second)!;
+part.chamfer({ edges: part.edges({ face: second, along: 'y' }), distance: 1 });
+part.hole({ face: second, points: [[centroid![0], 0, 10]], diameter: 6 });
+print(centroid![0] === part.feature({ name: 'Plate' }).faces.find((face) => face.name === second)!.centroid![0]);",
     );
-    // Each is 25 by 40: half a square millimetre along 130 mm, less a third at each corner.
-    let taken = 2.0 * (0.5 * 130.0 - 4.0 / 3.0 * 0.5);
-    assert!((volume - both["volume_mm3"].as_f64().unwrap() - taken).abs() < 0.5, "{both}");
+    // Two edges 40 mm long lose half a square millimetre, and the hole goes through 10 mm.
+    let taken = 40.0 + std::f64::consts::PI * 9.0 * 10.0;
+    assert!((volume - second["volume_mm3"].as_f64().unwrap() - taken).abs() < 0.02, "{second}");
 }
 
 #[test]

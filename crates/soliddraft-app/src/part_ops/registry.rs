@@ -1,0 +1,71 @@
+//! Replace, mirror and pattern command registry rows.
+
+use super::{Operation, PartOpsAction};
+use crate::assembly::AssemblyAction;
+use crate::commands::{Agents, CommandSpec, Size, Tab, Undo};
+use crate::icons::Icon;
+use crate::state::{AppAction, AppState};
+
+fn action(action: PartOpsAction) -> AppAction {
+    AppAction::Assembly(AssemblyAction::PartOps(action))
+}
+
+fn chosen(s: &AppState) -> bool {
+    s.assembly.session.as_ref().is_some_and(|s| s.selected.is_some() || !s.chosen.is_empty())
+}
+
+fn lit(s: &AppState, operation: Operation) -> bool {
+    s.assembly.part_ops.open == Some(operation)
+}
+
+pub(crate) fn commands() -> Vec<CommandSpec> {
+    let row = |id, label, icon, doc| CommandSpec::new(id, label, icon, doc).assembly();
+    vec![
+        row("assembly_replace", "Replace part", Icon::Cad("insert_comp"), "Put another file in a component's place")
+            .on(Tab::Assembly, "Component", Size::Small)
+            .run(|_| action(PartOpsAction::Open(Operation::Replace)))
+            .when(chosen)
+            .lit(|s| lit(s, Operation::Replace))
+            .agents(
+                Agents::Tool,
+                "The component takes another part or assembly file, for it alone or every copy of its file. Mates \
+                 that still find their face or edge stay; the others are listed as unresolved and kept, to be \
+                 deleted and made again. One undo step.",
+                super::tools::replace_params,
+            )
+            .undo(Undo::Step),
+        row("assembly_mirror", "Mirror parts", Icon::Cad("mirror"), "Mirror components across a plane or flat face")
+            .on(Tab::Assembly, "Component", Size::Small)
+            .run(|_| action(PartOpsAction::Open(Operation::Mirror)))
+            .when(chosen)
+            .lit(|s| lit(s, Operation::Mirror))
+            .agents(
+                Agents::Tool,
+                "Each component is mirrored as the same file turned (exact when the part is symmetric) or as a new \
+                 opposite-hand file that follows its source on assembly_update. One undo step; new files stay.",
+                super::tools::mirror_params,
+            )
+            .undo(Undo::Step),
+        row("assembly_pattern", "Pattern parts", Icon::Cad("linear"), "Repeat components in a line, round an axis or after a part's holes")
+            .on(Tab::Assembly, "Component", Size::Small)
+            .run(|_| action(PartOpsAction::Open(Operation::Pattern)))
+            .when(chosen)
+            .lit(|s| lit(s, Operation::Pattern))
+            .agents(
+                Agents::Tool,
+                "Makes a component pattern, or changes pattern `pattern` keeping what is left out. Linear, circular, \
+                 or following the holes, pattern or sketch points of another component's part, with members left out. \
+                 model_summary lists the assembly's patterns. One undo step.",
+                super::tools::pattern_params,
+            )
+            .undo(Undo::Step),
+        row("assembly_delete_pattern", "Delete pattern", Icon::Close, "Delete a component pattern and its copies")
+            .run(|s| match s.assembly.part_ops.open {
+                Some(Operation::EditPattern(id)) => action(PartOpsAction::DeletePattern(id)),
+                _ => action(PartOpsAction::Close),
+            })
+            .when(|s| matches!(s.assembly.part_ops.open, Some(Operation::EditPattern(_))))
+            .agents(Agents::Tool, "The seeds stay. One undo step.", super::tools::delete_pattern_params)
+            .undo(Undo::Step),
+    ]
+}

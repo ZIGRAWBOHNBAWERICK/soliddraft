@@ -3537,6 +3537,7 @@ impl Proposal {
         match self.call.as_ref().map(|call| call.tool.as_str()) {
             None => "Applied to the tree as ordinary features.",
             Some(crate::pmi::assistant::PACKAGE) => "Written; the drawing is open.",
+            Some(tool) if tool.starts_with("assembly_") => "Done. Undo in the assembly takes it back.",
             Some(_) => "Applied to the part's manufacturing information.",
         }
     }
@@ -3621,6 +3622,33 @@ impl ProposalBook {
             part_name: doc.name.clone(),
         });
         Ok((id, json!(effect)))
+    }
+
+    /// Records a card for a change the app runs itself, outside the part, already checked.
+    pub(crate) fn propose_app(
+        &mut self,
+        doc: &Document,
+        call: ProposedCall,
+        summary: String,
+        rows: Vec<(String, String)>,
+        origin: Caller,
+    ) -> String {
+        self.next += 1;
+        let id = format!("P{}", self.next);
+        self.proposals.push(Proposal {
+            id: id.clone(),
+            summary,
+            lines: Vec::new(),
+            call: Some(call),
+            origin: Some(origin),
+            rows,
+            preview: Preview::default(),
+            status: ProposalStatus::Pending,
+            builds: None,
+            part: doc.instance(),
+            part_name: doc.name.clone(),
+        });
+        id
     }
 
     /// Fails unless the proposal waits for the user and was made for `doc`: the
@@ -4572,7 +4600,8 @@ impl ToolHost for CommandTools<'_> {
             "feature" => self.feature(input["name"].as_str().unwrap_or_default()),
             "mass_properties" => self.mass_properties(input["name"].as_str().unwrap_or_default()),
             // The app answers these from its open assembly; a part's tools have none.
-            "assembly_mass_properties" | "assembly_bom" => Err("no assembly is open".into()),
+            "assembly_mass_properties" | "assembly_bom" | "assembly_replace" | "assembly_mirror"
+            | "assembly_pattern" | "assembly_delete_pattern" => Err("no assembly is open".into()),
             "field_mass" => self
                 .doc
                 .model()

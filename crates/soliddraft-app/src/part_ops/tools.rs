@@ -1,0 +1,425 @@
+//! The part operations as tools. An assistant's change waits on a card for the user to
+//! apply, unless auto-apply is on; MCP clients and scripts run them at once.
+
+use super::{With, components_of, refusal_words};
+use crate::command_tools::ProposedCall;
+use crate::state::AppState;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use soliddraft_assembly::{
+    ComponentId, Direction, FaceSelector, MirrorAxis, MirrorChoice, MirrorPlane, OccurrencePath, PatternId, PatternRule,
+};
+use soliddraft_assistant::Caller;
+use soliddraft_assistant::tools::schema::{array, boolean, integer, non_empty_array, number, object, one_of, optional, string};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+const NAMES: [&str; 4] = ["assembly_replace", "assembly_mirror", "assembly_pattern", "assembly_delete_pattern"];
+
+fn vector(what: &str) -> Value {
+    array(number("mm or a direction component"), what)
+}
+
+pub(crate) fn replace_params() -> Vec<(&'static str, Value)> {
+    vec![
+        ("path", string("The component's path, such as \"4\"")),
+        ("with", string("The part or assembly file that takes its place")),
+        ("every_copy", optional(boolean("Also every other component placing the same file"))),
+    ]
+}
+
+pub(crate) fn mirror_params() -> Vec<(&'static str, Value)> {
+    let face = object(&[
+        ("path", string("The part occurrence's path")),
+        ("face", string("The face's name, such as Boss-Extrude1 · End cap")),
+    ]);
+    let part = object(&[
+        ("path", string("A component in paths, or a part inside an opposite-hand sub-assembly")),
+        ("as", one_of(&["same", "opposite"], "The same file turned, or a new opposite-hand file")),
+        ("flip", optional(one_of(&["x", "y", "z"], "For same: the part's own axis to flip"))),
+        ("file", optional(string("For opposite: the new file"))),
+    ]);
+    vec![
+        ("paths", non_empty_array(string("A component's path"), "The components to mirror")),
+        ("plane", optional(one_of(&["right", "front", "top"], "The assembly plane to mirror across"))),
+        ("face", optional(face)),
+        ("as", optional(one_of(&["same", "opposite"], "What each copy is; same when left out"))),
+        ("parts", optional(array(part, "Choices for single components or parts inside them"))),
+    ]
+}
+
+pub(crate) fn pattern_params() -> Vec<(&'static str, Value)> {
+    let second = object(&[
+        ("direction", vector("[x, y, z]")),
+        ("spacing", number("mm")),
+        ("count", integer("How many along it, the first row included")),
+    ]);
+    let follow = object(&[
+        ("path", string("The component whose part is followed")),
+        ("feature", string("Its hole, pattern or sketch feature, such as Hole1")),
+        ("start", optional(integer("The place the seed sits at, from 0; the nearest when left out"))),
+    ]);
+    vec![
+        ("paths", optional(array(string("A component's path"), "The components to repeat"))),
+        ("pattern", optional(integer("A pattern's id, to change it"))),
+        ("kind", optional(one_of(&["linear", "circular", "follow"], "Needed for a new pattern"))),
+        ("direction", optional(vector("Linear: [x, y, z]"))),
+        ("spacing", optional(number("Linear: mm between members"))),
+        ("count", optional(integer("Linear and circular: how many, the original included"))),
+        ("second", optional(second)),
+        ("origin", optional(vector("Circular: a point on the axis; the origin when left out"))),
+        ("axis", optional(vector("Circular: the axis direction"))),
+        ("angle", optional(number("Circular: degrees between members; spread over 360 when left out"))),
+        ("follow", optional(follow)),
+        ("skip", optional(array(integer("A member number from 1"), "Members to leave out; [] leaves none"))),
+    ]
+}
+
+pub(crate) fn delete_pattern_params() -> Vec<(&'static str, Value)> {
+    vec![("pattern", integer("The pattern's id, from model_summary"))]
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplaceInput {
+    path: String,
+    with: PathBuf,
+    #[serde(default)]
+    every_copy: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FaceInput {
+    path: String,
+    face: String,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum As {
+    #[default]
+    Same,
+    Opposite,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PartInput {
+    path: String,
+    #[serde(rename = "as")]
+    kind: As,
+    #[serde(default)]
+    flip: Option<MirrorAxis>,
+    #[serde(default)]
+    file: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MirrorInput {
+    paths: Vec<String>,
+    #[serde(default)]
+    plane: Option<String>,
+    #[serde(default)]
+    face: Option<FaceInput>,
+    #[serde(default, rename = "as")]
+    kind: Option<As>,
+    #[serde(default)]
+    parts: Option<Vec<PartInput>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FollowInput {
+    path: String,
+    feature: String,
+    #[serde(default)]
+    start: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecondInput {
+    direction: [f64; 3],
+    spacing: f64,
+    count: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatternInput {
+    #[serde(default)]
+    paths: Option<Vec<String>>,
+    #[serde(default)]
+    pattern: Option<u32>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    direction: Option<[f64; 3]>,
+    #[serde(default)]
+    spacing: Option<f64>,
+    #[serde(default)]
+    count: Option<u32>,
+    #[serde(default)]
+    second: Option<SecondInput>,
+    #[serde(default)]
+    origin: Option<[f64; 3]>,
+    #[serde(default)]
+    axis: Option<[f64; 3]>,
+    #[serde(default)]
+    angle: Option<f64>,
+    #[serde(default)]
+    follow: Option<FollowInput>,
+    #[serde(default)]
+    skip: Option<Vec<u32>>,
+}
+
+fn read<T: serde::de::DeserializeOwned>(input: &Value) -> Result<T, String> {
+    serde_json::from_value(input.clone()).map_err(|e| format!("bad input: {e}"))
+}
+
+fn path(text: &str) -> Result<OccurrencePath, String> {
+    text.parse().map_err(|e| format!("{text}: {e}"))
+}
+
+fn components(paths: &[String]) -> Result<Vec<ComponentId>, String> {
+    let paths = paths.iter().map(|p| path(p)).collect::<Result<Vec<_>, _>>()?;
+    components_of(&paths)
+}
+
+fn choice(kind: As, flip: Option<MirrorAxis>, file: Option<PathBuf>) -> MirrorChoice {
+    match kind {
+        As::Same => MirrorChoice::Same { flip },
+        As::Opposite => MirrorChoice::Opposite { file },
+    }
+}
+
+type MirrorRequest = (MirrorPlane, Vec<(ComponentId, MirrorChoice)>, BTreeMap<OccurrencePath, MirrorChoice>);
+
+fn mirror_request(state: &mut AppState, input: &Value) -> Result<MirrorRequest, String> {
+    let input: MirrorInput = read(input)?;
+    let plane = match (input.plane, input.face) {
+        (Some(name), None) => MirrorPlane::datum(&name).ok_or(format!("{name} is not right, front or top"))?,
+        (None, Some(face)) => super::face_plane(state, path(&face.path)?, FaceSelector::Label(face.face))?,
+        _ => return Err("give plane or face, not both".into()),
+    };
+    let mut parts = BTreeMap::new();
+    for part in input.parts.into_iter().flatten() {
+        parts.insert(path(&part.path)?, choice(part.kind, part.flip, part.file));
+    }
+    let all = input.kind.unwrap_or_default();
+    let items = components(&input.paths)?
+        .into_iter()
+        .map(|c| (c, parts.remove(&c.into()).unwrap_or_else(|| choice(all, None, None))))
+        .collect();
+    Ok((plane, items, parts))
+}
+
+/// The pattern a call asks for: the id to change, the seeds, the rule and what is left
+/// out. What the call leaves out of a change stays as the pattern has it.
+fn pattern_request(
+    state: &mut AppState,
+    input: &Value,
+) -> Result<(Option<PatternId>, Vec<ComponentId>, PatternRule, Vec<u32>), String> {
+    let input: PatternInput = read(input)?;
+    let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
+    let id = input.pattern.map(PatternId);
+    let old = match id {
+        Some(id) => Some(s.doc.assembly().pattern(id).cloned().ok_or(format!("the assembly has no pattern {id}"))?),
+        None => None,
+    };
+    let seeds = match (&input.paths, &old) {
+        (Some(paths), _) => components(paths)?,
+        (None, Some(old)) => old.seeds.clone(),
+        (None, None) => return Err("paths names the components to pattern".into()),
+    };
+    let old_rule = old.as_ref().map(|p| &p.rule);
+    let kind = match (input.kind.as_deref(), old_rule) {
+        (Some(kind), _) => kind.to_owned(),
+        (None, Some(PatternRule::Linear { .. })) => "linear".into(),
+        (None, Some(PatternRule::Circular { .. })) => "circular".into(),
+        (None, Some(PatternRule::Driven { .. })) => "follow".into(),
+        (None, None) => return Err("kind is linear, circular or follow".into()),
+    };
+    let rule = match kind.as_str() {
+        "linear" => {
+            let (direction, spacing, count, second) = match old_rule {
+                Some(PatternRule::Linear { direction, spacing, count, second }) => {
+                    (Some(*direction), Some(*spacing), Some(*count), second.clone())
+                }
+                _ => (None, None, None, None),
+            };
+            let second = input.second.map(|s| Direction { direction: s.direction, spacing: s.spacing, count: s.count }).or(second);
+            PatternRule::Linear {
+                direction: input.direction.or(direction).ok_or("a linear pattern needs a direction")?,
+                spacing: input.spacing.or(spacing).ok_or("a linear pattern needs a spacing")?,
+                count: input.count.or(count).ok_or("a linear pattern needs a count")?,
+                second,
+            }
+        }
+        "circular" => {
+            let (origin, axis, angle, count) = match old_rule {
+                Some(PatternRule::Circular { origin, axis, angle, count }) => {
+                    (Some(*origin), Some(*axis), Some(*angle), Some(*count))
+                }
+                _ => (None, None, None, None),
+            };
+            let new_count = input.count;
+            let count = new_count.or(count).ok_or("a circular pattern needs a count")?;
+            // Members spread round the whole circle stay spread when their count changes.
+            let spread = angle.is_none_or(|a| old_rule.is_some_and(|r| (a * f64::from(r.len()) - 360.0).abs() < 1e-9));
+            let angle = match input.angle {
+                Some(angle) => angle,
+                None if spread => 360.0 / f64::from(count.max(1)),
+                None => angle.unwrap_or_default(),
+            };
+            PatternRule::Circular {
+                origin: input.origin.or(origin).unwrap_or_default(),
+                axis: input.axis.or(axis).ok_or("a circular pattern needs an axis")?,
+                angle,
+                count,
+            }
+        }
+        "follow" => match (input.follow, old_rule) {
+            (Some(follow), _) => {
+                let [component] = components(&[follow.path])?[..] else {
+                    return Err("follow one component".into());
+                };
+                s.doc.follow_rule(component, &follow.feature, &seeds, follow.start).map_err(refusal_words)?
+            }
+            (None, Some(rule @ PatternRule::Driven { .. })) => rule.clone(),
+            _ => return Err("follow names the component and feature to follow".into()),
+        },
+        other => return Err(format!("{other} is not linear, circular or follow")),
+    };
+    let skipped = match (input.skip, &old) {
+        (Some(skip), _) => skip,
+        (None, Some(old)) => old.skipped.iter().copied().filter(|i| *i < rule.len()).collect(),
+        (None, None) => Vec::new(),
+    };
+    Ok((id, seeds, rule, skipped))
+}
+
+fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, String> {
+    if state.assembly.session.is_none() {
+        return Err("no assembly is open".into());
+    }
+    let mut answer = match name {
+        "assembly_replace" => {
+            let input: ReplaceInput = read(input)?;
+            let [component] = components(&[input.path])?[..] else { return Err("replace one component".into()) };
+            let done = super::replace(state, component, With::File(input.with), input.every_copy)?;
+            json!({ "replaced": done.components, "unresolved_mates": done.unresolved, "notes": done.notes })
+        }
+        "assembly_mirror" => {
+            let (plane, items, inner) = mirror_request(state, input)?;
+            let done = super::mirror(state, &plane, &items, &inner)?;
+            json!({ "added": done.components, "files": done.files })
+        }
+        "assembly_pattern" => {
+            let (id, seeds, rule, skipped) = pattern_request(state, input)?;
+            json!({ "pattern": super::put_pattern(state, id, seeds, rule, skipped)? })
+        }
+        _ => {
+            let id = input["pattern"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("pattern is its id")?;
+            super::delete_pattern(state, PatternId(id))?;
+            json!({ "deleted": id })
+        }
+    };
+    answer["assembly"] = crate::assembly::tools::summary(state).unwrap_or_default();
+    Ok(answer)
+}
+
+pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Result<Value, String>> {
+    NAMES.contains(&name).then(|| execute(state, name, input))
+}
+
+/// What the card says an assistant's call will do, after checking that it can.
+fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<(String, String)>), String> {
+    if state.assembly.session.is_none() {
+        return Err("no assembly is open".into());
+    }
+    let label = |state: &AppState, c: ComponentId| {
+        let s = state.assembly.session.as_ref();
+        s.and_then(|s| s.doc.table().find(&c.into()).map(|row| s.doc.label(row))).unwrap_or_else(|| c.to_string())
+    };
+    let labels = |state: &AppState, cs: &[ComponentId]| {
+        cs.iter().map(|c| label(state, *c)).collect::<Vec<_>>().join(", ")
+    };
+    match name {
+        "assembly_replace" => {
+            let input: ReplaceInput = read(input)?;
+            let cs = components(&[input.path])?;
+            let which = if input.every_copy { " and every copy of it" } else { "" };
+            let summary = format!("Replace {}{which}", labels(state, &cs));
+            Ok((summary, vec![("With".into(), input.with.display().to_string())]))
+        }
+        "assembly_mirror" => {
+            let (plane, items, _) = mirror_request(state, input)?;
+            let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
+            let planned = s.doc.mirror_plan(&plane, &items).map_err(refusal_words)?;
+            let rows = planned
+                .iter()
+                .map(|copy| {
+                    let what = match &copy.choice {
+                        MirrorChoice::Same { .. } => "the same file, turned".to_owned(),
+                        MirrorChoice::Opposite { file } => {
+                            format!("opposite hand: {}", file.as_deref().unwrap_or_else(|| "".as_ref()).display())
+                        }
+                    };
+                    (label(state, copy.source), what)
+                })
+                .collect();
+            Ok((format!("Mirror {} component(s)", planned.len()), rows))
+        }
+        "assembly_pattern" => {
+            let (id, seeds, rule, skipped) = pattern_request(state, input)?;
+            let what = match &rule {
+                PatternRule::Linear { spacing, count, .. } => format!("{count} in a line, {spacing} mm apart"),
+                PatternRule::Circular { count, angle, .. } => format!("{count} round an axis, {angle}° apart"),
+                PatternRule::Driven { .. } => format!("{} places of a part's feature", rule.len()),
+            };
+            let summary = match id {
+                Some(id) => format!("Change pattern {id}"),
+                None => format!("Pattern {}", labels(state, &seeds)),
+            };
+            let mut rows = vec![("Pattern".to_owned(), what)];
+            if !skipped.is_empty() {
+                rows.push(("Left out".into(), format!("{skipped:?}")));
+            }
+            Ok((summary, rows))
+        }
+        _ => Ok((format!("Delete pattern {}", input["pattern"]), Vec::new())),
+    }
+}
+
+/// The assistant's way in: a card the user applies, or the change itself with auto-apply
+/// on. `None` for another tool, or a caller that runs at once.
+pub(crate) fn propose(state: &mut AppState, name: &str, input: &Value, caller: &Caller) -> Option<Result<Value, String>> {
+    if !NAMES.contains(&name) || !matches!(caller, Caller::Assistant { .. }) || state.chat.book.auto_apply {
+        return None;
+    }
+    Some(card(state, name, input).map(|(summary, rows)| {
+        let call = ProposedCall { tool: name.to_owned(), input: input.clone() };
+        let id = state.chat.book.propose_app(&state.doc, call, summary, rows, caller.clone());
+        json!({
+            "proposal_id": id, "status": "pending",
+            "note": "The user now sees a card with Apply and Discard. Nothing changes until they apply it; tell \
+                     them what it does.",
+        })
+    }))
+}
+
+/// Whether proposal `id` is one of these changes.
+pub(crate) fn is_proposal(state: &AppState, id: &str) -> bool {
+    state.chat.book.get(id).and_then(|p| p.call.as_ref()).is_some_and(|call| NAMES.contains(&call.tool.as_str()))
+}
+
+/// Runs a pending proposal for the user.
+pub(crate) fn apply_proposal(state: &mut AppState, id: &str) -> Result<Value, String> {
+    let call = state.chat.book.pending_call(&state.doc, id)?;
+    let answer = execute(state, &call.tool, &call.input)?;
+    state.chat.book.applied_by_app(&mut state.doc, id)?;
+    Ok(answer)
+}

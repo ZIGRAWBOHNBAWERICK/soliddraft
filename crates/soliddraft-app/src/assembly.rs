@@ -86,6 +86,8 @@ pub enum AssemblyAction {
     Files(crate::assembly_files::FilesAction),
     /// The mass properties and the bill of materials.
     Report(crate::assembly_report::ReportAction),
+    /// Replace, mirror and pattern parts.
+    PartOps(crate::part_ops::PartOpsAction),
     /// Deletes the given component, or the chosen or selected ones.
     Delete(Option<OccurrencePath>),
 }
@@ -132,6 +134,8 @@ pub struct AssemblyState {
     pub configure: crate::configurations::Draft,
     /// The mass properties and bill of materials panel.
     pub report: crate::assembly_report::Draft,
+    /// The Replace, Mirror and Pattern panel.
+    pub part_ops: crate::part_ops::Draft,
     pub collision_drag: bool,
     pub dynamic_clearance: bool,
     pub clearance_mm: f64,
@@ -960,6 +964,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
         AssemblyAction::Interference(action) => crate::interference::apply(state, action),
         AssemblyAction::Configure(action) => crate::configurations::apply(state, action),
         AssemblyAction::Report(action) => crate::assembly_report::apply(state, action),
+        AssemblyAction::PartOps(action) => crate::part_ops::apply(state, action),
         AssemblyAction::Delete(path) => {
             let paths = match (path, state.assembly.session.as_ref()) {
                 (Some(path), _) => vec![path],
@@ -1378,6 +1383,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     };
     let hovered = picked(s, events.hover_texel);
     let mate_open = state.assembly.mate.open;
+    let mirroring = state.assembly.part_ops.open == Some(crate::part_ops::Operation::Mirror);
     let hovered_path = hovered.map(|r| s.doc.table().path(r));
     if hovered_path != s.shown.1 {
         s.scene.lock().expect("the scene lock").set_hover(s.doc.table(), hovered);
@@ -1390,6 +1396,14 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
         // A click names the face under it; with the Mate panel open it also picks it.
         let face = texel.and_then(|t| s.scene.lock().expect("the scene lock").decode(t));
         s.picked = face.map(|f| s.doc.selection(&f));
+        if let Some(selection) = s.picked.clone().filter(|_| mirroring)
+            && let Some(name) = selection.face
+        {
+            actions.push(AppAction::Assembly(AssemblyAction::PartOps(crate::part_ops::PartOpsAction::PickFace(
+                selection.path,
+                name,
+            ))));
+        }
         if let Some(selection) = s.picked.clone().filter(|_| mate_open)
             && let Some(name) = selection.face
         {
@@ -1403,8 +1417,12 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
             }
             s.doc.table().path(r)
         });
-        actions.push(AppAction::Assembly(AssemblyAction::Select(top)));
+        // While the mirror panel is open a click picks its plane, not what it mirrors.
+        if !mirroring {
+            actions.push(AppAction::Assembly(AssemblyAction::Select(top)));
+        }
     }
+    crate::part_ops::preview::paint(ui, &mut state.assembly.part_ops, s, rect);
     if let Some(v) = events.set_view {
         s.viewport.camera.set_view(v);
     }
@@ -1572,6 +1590,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                     }
                     component_appearance(ui, s, r, &path, &mut actions);
                     menu::line(ui);
+                    part_operations(ui, s, &path, &mut actions);
                     crate::subassembly::panel::context_menu(ui, s, &path, &mut actions);
                     if path.steps().len() == 1 && path.steps()[0].member.is_none() {
                         menu::line(ui);
@@ -1595,14 +1614,41 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
         let assembly = s.doc.assembly();
         egui::CollapsingHeader::new(format!("Mates ({})", assembly.mates.len())).default_open(true).show(ui, |ui| {
             for entry in &assembly.mates {
-                ui.label(entry.known().map_or("Unsupported mate", |mate| mate.name()));
+                match entry.known() {
+                    Some(mate) if assembly.unresolved_mates.contains(&mate.id()) => {
+                        ui.colored_label(theme::warn(), format!("{} · needs fixing", mate.name())).on_hover_text(
+                            "A replaced part has no such face or edge. Delete the mate and make it again.",
+                        );
+                    }
+                    Some(mate) => {
+                        ui.label(mate.name());
+                    }
+                    None => {
+                        ui.label("Unsupported mate");
+                    }
+                }
             }
         });
         egui::CollapsingHeader::new(format!("Assembly features ({})", assembly.patterns.len()))
             .default_open(true)
             .show(ui, |ui| {
                 for pattern in &assembly.patterns {
-                    ui.label(pattern.name.clone().unwrap_or_else(|| format!("Pattern {}", pattern.id.0)));
+                    let name = pattern.name.clone().unwrap_or_else(|| format!("Pattern {}", pattern.id.0));
+                    let resp = ui.selectable_label(false, &name);
+                    let edit = crate::part_ops::PartOpsAction::Open(crate::part_ops::Operation::EditPattern(pattern.id));
+                    if resp.clicked() {
+                        actions.push(AppAction::Assembly(AssemblyAction::PartOps(edit.clone())));
+                    }
+                    menu::context(&resp, &name, |ui| {
+                        if Row::new(Icon::Pencil, "Edit pattern").lead().show(ui) {
+                            actions.push(AppAction::Assembly(AssemblyAction::PartOps(edit.clone())));
+                        }
+                        menu::line(ui);
+                        if Row::new(Icon::Close, "Delete pattern").danger(true).show(ui) {
+                            let delete = crate::part_ops::PartOpsAction::DeletePattern(pattern.id);
+                            actions.push(AppAction::Assembly(AssemblyAction::PartOps(delete)));
+                        }
+                    });
                 }
             });
         error = crate::display_states::show_assembly(ui, s).err();
@@ -1667,6 +1713,43 @@ pub(crate) fn component_part(state: &AppState, path: &OccurrencePath) -> Result<
             .map_or_else(|| reference.path.clone(), |name| name.to_string_lossy().into_owned());
         Ok(ComponentPart::Upload(name, bytes))
     }
+}
+
+/// Replace, mirror and pattern on a component's right-click menu; a pattern's copy also
+/// offers its pattern.
+fn part_operations(
+    ui: &mut egui::Ui,
+    session: &AssemblySession,
+    path: &OccurrencePath,
+    actions: &mut Vec<AppAction>,
+) {
+    use crate::part_ops::{Operation, PartOpsAction};
+    let [step] = path.steps() else { return };
+    let mut ask = |action| actions.push(AppAction::Assembly(AssemblyAction::PartOps(action)));
+    // The menu's row becomes the chosen one first, unless it is among those chosen.
+    let chosen = session.chosen.contains(path);
+    let mut open = None;
+    for (icon, words, operation) in [
+        (Icon::Open, "Replace part…", Operation::Replace),
+        (Icon::Mirror, "Mirror…", Operation::Mirror),
+        (Icon::Extrude, "Pattern…", Operation::Pattern),
+    ] {
+        if Row::new(icon, words).show(ui) {
+            open = Some(operation);
+        }
+    }
+    if let Some((pattern, _)) = step.member
+        && Row::new(Icon::Pencil, "Edit pattern").show(ui)
+    {
+        ask(PartOpsAction::Open(Operation::EditPattern(pattern)));
+    }
+    if let Some(operation) = open {
+        if !chosen {
+            actions.push(AppAction::Assembly(AssemblyAction::Select(Some(path.clone()))));
+        }
+        actions.push(AppAction::Assembly(AssemblyAction::PartOps(PartOpsAction::Open(operation))));
+    }
+    menu::line(ui);
 }
 
 fn component_appearance(
@@ -1770,6 +1853,7 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
     let checking = state.assembly.interference.open;
     let configuring = state.assembly.configure.open;
     let reporting = state.assembly.report.open.is_some();
+    let operating = state.assembly.part_ops.open.is_some();
     let collision_drag = &mut state.assembly.collision_drag;
     let dynamic_clearance = &mut state.assembly.dynamic_clearance;
     let clearance_mm = &mut state.assembly.clearance_mm;
@@ -1777,7 +1861,7 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
     let Some(s) = state.assembly.session.as_mut() else { return };
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     // A report is of the whole assembly, whatever is selected.
-    let selected = s.selected_row().filter(|_| !reporting);
+    let selected = s.selected_row().filter(|_| !reporting && !operating);
     let title = match selected {
         Some(r) => s.doc.label(r),
         None => s.doc.assembly().name.clone(),
@@ -1825,6 +1909,14 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
             egui::Frame::new()
                 .inner_margin(egui::Margin::symmetric(12, 0))
                 .show(ui, |ui| crate::assembly_report::panel::show(ui, state));
+        });
+        return;
+    }
+    if operating {
+        egui::ScrollArea::vertical().id_salt("assembly_part_ops").auto_shrink([false, true]).show(ui, |ui| {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(12, 0))
+                .show(ui, |ui| crate::part_ops::panel::show(ui, state));
         });
         return;
     }

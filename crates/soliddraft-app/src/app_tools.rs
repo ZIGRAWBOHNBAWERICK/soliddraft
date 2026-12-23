@@ -291,6 +291,9 @@ impl AppTools<'_> {
         if let Some(result) = crate::assembly::tools::run(self.state, name, input) {
             return Some(result);
         }
+        if let Some(result) = crate::part_ops::tools::run(self.state, name, input) {
+            return Some(result);
+        }
         if let Some(result) = crate::mates::tools::run(self.state, name, input) {
             return Some(result);
         }

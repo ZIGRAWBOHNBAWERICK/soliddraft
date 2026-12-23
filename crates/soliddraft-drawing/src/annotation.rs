@@ -195,6 +195,9 @@ pub enum AnnotationKind {
     Balloon {
         /// The BOM item.
         item: u32,
+        /// The item number shown, such as `2.1`; empty shows `item`.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        number: String,
         /// The occurrence the leader points at, by its path in the assembly.
         occurrence: String,
     },

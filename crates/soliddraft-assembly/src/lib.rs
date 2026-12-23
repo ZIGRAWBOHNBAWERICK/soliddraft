@@ -13,6 +13,8 @@
 //!   plane equations through one transaction.
 //! - **Interference** ([`interference`]): Interference Detection and Clearance
 //!   Verification between placed parts, proven on certified meshes.
+//! - **Reports**: the bill of materials ([`bom`]) and the mass properties of the whole
+//!   assembly ([`mass`]).
 //! - **Paths** ([`path`]): component, pattern and source ids, and occurrence paths made
 //!   of them, never of names.
 //! - **The file** ([`file`]): `.dwasm` in the document envelope, `placements.bin` for
@@ -37,6 +39,7 @@
 //! The schema is documented in `docs/assemblies.md`.
 
 mod binary;
+pub mod bom;
 pub mod bulk;
 pub mod bvh;
 pub mod configuration;
@@ -45,6 +48,7 @@ pub mod document;
 pub mod file;
 pub mod interference;
 pub mod load;
+pub mod mass;
 pub mod mates;
 pub mod mesh;
 pub mod occurrence;
@@ -59,6 +63,7 @@ pub mod store;
 pub mod subassembly;
 
 pub use binary::BinaryError;
+pub use bom::{Bom, BomLine, BomView};
 pub use configuration::{ComponentState, ConfigState, Configuration, Configurations, ExplodeStep};
 pub use configure::{PlacedOccurrence, component_path};
 pub use document::{AssemblyDocument, Changes, EditError, Opening, RebuildReport, RefChange, Selection, SourceReport};
@@ -69,6 +74,7 @@ pub use interference::{
     PairResult, SkippedPart,
 };
 pub use load::{LoadError, LoadEvent, OpenOptions};
+pub use mass::{MassReport, NamedPart};
 pub use mates::{
     Alignment, BoundedProof, ControllerPosition, EndView, EndpointSelector, Entity, FaceEndpoint, FaceSelector,
     FreeMotion, GeneratorChoice, Mate, MateController, MateEdit, MateEntry, MateId, MateRefusal, PartEndpoint,

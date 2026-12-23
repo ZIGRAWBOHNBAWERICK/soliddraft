@@ -872,7 +872,9 @@ impl Assembly {
                     return bad(format!("mate {} ties component {c}, which does not exist", mate.name()));
                 }
             }
-            for end in mate.ends() {
+            // A mate waiting for the user to fix it still names the part it lost.
+            let ends = if self.unresolved_mates.contains(&mate.id()) { Vec::new() } else { mate.ends() };
+            for end in ends {
                 let placed =
                     crate::mates::holder(end.path).and_then(|c| self.component(c)).and_then(|c| self.source(c.source));
                 // A part inside a sub-assembly is checked against the sub-assembly when it is

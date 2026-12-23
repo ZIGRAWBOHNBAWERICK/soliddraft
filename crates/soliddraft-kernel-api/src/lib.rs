@@ -69,7 +69,7 @@ pub use import::{
     Approval, DecimalBounds, Decision, Disposition, FaceTolerance, FileReplacement, FileReplacementRequest,
     ImportFormat, ImportOptions, ImportStepRequest, ImportStepResult, ImportedBody, LEGACY_REPAIR_FORMAT,
     PROPOSALS_FORMAT, PlanarRepairMethod, Proposal, ProposalSet, REPAIR_FORMAT, RepairChange, RepairDerivative,
-    RepairRecord, RepairSource, ReplacedImport, SourceIncidence, question_id, question_index,
+    RepairRecord, RepairSource, ReplacedImport, SharedJson, SourceIncidence, question_id, question_index,
 };
 pub use interrupt::{Interrupt, Registration, Stopper};
 pub use profile::{BezierControls, Loop, PROFILE_JOIN_TOLERANCE, Profile, ProfileError, Segment};

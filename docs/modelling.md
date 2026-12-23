@@ -656,6 +656,7 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/9` | Slots, stepped holes, linear patterns with a second direction or left-out copies, fillet setback fits and faces replaced onto a plane. |
 | `soliddraft-part/10` | Wraps, fills and references to the faces a split leaves. |
 | `soliddraft-part/11` | Sweep, Split and Imprint paths with an offset. |
+| `soliddraft-part/12` | One copy of a STEP file's import evidence for the bodies that share it, in `import_evidence`. |
 
 From format 5 onward, a file whose payload requires a newer version is refused.
 Graded walls in files tagged /1 through /4 still open and resave as format 8, including

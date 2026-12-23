@@ -10,8 +10,9 @@
 //!   body identities, `/4` from development builds that wrote extrusion options or the
 //!   first part options or Hole Wizard features, `/5` for parameter, configuration and
 //!   appearance data, `/6` for extrusion options, `/7` for Hole Wizard features,
-//!   `/8` for graded wall thickness, or `/9` for slots, stepped holes, grid patterns,
-//!   fillet setback fits and faces replaced onto a plane), the part's name and
+//!   `/8` for graded wall thickness, `/9` for slots, stepped holes, grid patterns,
+//!   fillet setback fits and faces replaced onto a plane, `/10` for wraps and fills,
+//!   `/11` for offset paths, or `/12` for import evidence several bodies share), the part's name and
 //!   units, every feature in tree order with its parameters, sketch and persistent
 //!   references, the rollback bar and the next free feature id, and when it has them
 //!   the part's text properties and its material and appearance assignments with copies
@@ -56,7 +57,7 @@ use soliddraft_document::{
     ConfigurationId, ContentHash, DocKind, DocumentId, EnvelopeError,
     kind::{format_major, found_tag},
 };
-use soliddraft_kernel_api::{BackendInfo, Kernel};
+use soliddraft_kernel_api::{BackendInfo, Kernel, RepairRecord, SharedJson};
 
 use soliddraft_materials::Snapshots;
 use soliddraft_tessellation::{Settings, settings};
@@ -101,12 +102,16 @@ const SURFACE_TOOLS_VERSION: u32 = 10;
 /// path's offset.
 pub const OFFSET_PATHS_FORMAT: &str = "soliddraft-part/11";
 const OFFSET_PATHS_VERSION: u32 = 11;
+/// Parts that keep one copy of an imported file's evidence for the bodies that share it
+/// require this version.
+pub const SHARED_EVIDENCE_FORMAT: &str = "soliddraft-part/12";
+const SHARED_EVIDENCE_VERSION: u32 = 12;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
 const EARLY_OPTIONS_VERSION: u32 = 4;
 /// The newest part major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = OFFSET_PATHS_VERSION;
+pub const NEWEST_FORMAT: u32 = SHARED_EVIDENCE_VERSION;
 /// The format tag of part files from before the document envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-part/1";
 /// The file name extension parts are saved under.
@@ -131,7 +136,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {SHARED_EVIDENCE_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -172,6 +177,10 @@ struct Recipe {
     name: String,
     units: Units,
     features: Vec<Feature>,
+    /// A file's tolerant import evidence, by the file's sha256, when more than one of
+    /// its bodies holds it. Their records point here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    import_evidence: BTreeMap<String, SharedJson>,
     #[serde(default, skip_serializing_if = "crate::values::Values::is_empty")]
     values: crate::values::Values,
     #[serde(default, skip_serializing_if = "crate::configs::Configurations::is_empty")]
@@ -242,7 +251,23 @@ impl Document {
     fn recipe(&self) -> Recipe {
         let cut_faces_named =
             self.stored_face_refs().iter().any(|(_, r)| r.generator == crate::reference::Generator::Cut);
-        let format = if uses_offset_paths(&self.features) {
+        let mut features: Vec<Feature> = self
+            .features
+            .iter()
+            .map(|feature| {
+                let mut saved = feature.clone();
+                if let crate::FeatureKind::ImportStep(import) = &mut saved.kind
+                    && let Some(record) = self.import_record(feature.id)
+                {
+                    import.record = Some(record.clone());
+                }
+                saved
+            })
+            .collect();
+        let import_evidence = share_evidence(&mut features);
+        let format = if !import_evidence.is_empty() {
+            SHARED_EVIDENCE_FORMAT
+        } else if uses_offset_paths(&self.features) {
             OFFSET_PATHS_FORMAT
         } else if uses_surface_tools(&self.features) || cut_faces_named {
             SURFACE_TOOLS_FORMAT
@@ -266,19 +291,8 @@ impl Document {
             format: format.into(),
             name: self.name.clone(),
             units: Units::Mm,
-            features: self
-                .features
-                .iter()
-                .map(|feature| {
-                    let mut saved = feature.clone();
-                    if let crate::FeatureKind::ImportStep(import) = &mut saved.kind
-                        && let Some(record) = self.import_record(feature.id)
-                    {
-                        import.record = Some(record.clone());
-                    }
-                    saved
-                })
-                .collect(),
+            features,
+            import_evidence,
             values: self.values.for_file(self.configurations.holds_formulas()),
             configurations: self.configurations.clone(),
             properties: self.properties.clone(),
@@ -528,6 +542,12 @@ impl Document {
         if version < OFFSET_PATHS_VERSION && uses_offset_paths(&recipe.features) {
             return Err(FileError::Invalid(format!("offset paths require {OFFSET_PATHS_FORMAT} or later")));
         }
+        if version < SHARED_EVIDENCE_VERSION && !recipe.import_evidence.is_empty() {
+            return Err(FileError::Invalid(format!(
+                "shared import evidence requires {SHARED_EVIDENCE_FORMAT} or later"
+            )));
+        }
+        unshare_evidence(&mut recipe.features, recipe.import_evidence)?;
         materials.snapshots.normalise();
         materials.check().map_err(FileError::Invalid)?;
         let mut doc = Document::new(recipe.name, kernel);
@@ -611,6 +631,60 @@ impl PartIdentity {
     }
 }
 
+/// What a record holds in place of evidence kept in the recipe's table.
+fn shared_marker() -> SharedJson {
+    serde_json::json!({"in": "import_evidence"}).into()
+}
+
+fn import_records(features: &mut [Feature]) -> impl Iterator<Item = &mut RepairRecord> {
+    features.iter_mut().filter_map(|feature| match &mut feature.kind {
+        crate::FeatureKind::ImportStep(import) => import.record.as_mut(),
+        _ => None,
+    })
+}
+
+/// Moves the evidence that several bodies of one file hold into a table, so the part
+/// holds it once however many bodies the file gave. One body keeps its own, as parts
+/// saved before there was a table do.
+fn share_evidence(features: &mut [Feature]) -> BTreeMap<String, SharedJson> {
+    let mut table: BTreeMap<String, (SharedJson, usize)> = BTreeMap::new();
+    for record in import_records(features) {
+        if let Some(own) = &record.tolerant {
+            let (first, bodies) = table.entry(record.source.sha256.clone()).or_insert_with(|| (own.clone(), 0));
+            *bodies += usize::from(first == own);
+        }
+    }
+    table.retain(|_, (_, bodies)| *bodies > 1);
+    for record in import_records(features) {
+        if let Some((shared, _)) = table.get(&record.source.sha256)
+            && record.tolerant.as_ref() == Some(shared)
+        {
+            record.tolerant = Some(shared_marker());
+        }
+    }
+    table.into_iter().map(|(sha256, (evidence, _))| (sha256, evidence)).collect()
+}
+
+/// Gives every body of a file the one copy of its evidence: the table's, or the first
+/// body's in a part saved before there was a table.
+fn unshare_evidence(features: &mut [Feature], mut table: BTreeMap<String, SharedJson>) -> Result<(), FileError> {
+    for record in import_records(features) {
+        let Some(own) = &mut record.tolerant else { continue };
+        if *own == shared_marker() {
+            *own = table
+                .get(&record.source.sha256)
+                .cloned()
+                .ok_or_else(|| FileError::Invalid("an imported body's evidence is missing".into()))?;
+        } else {
+            let shared = table.entry(record.source.sha256.clone()).or_insert_with(|| own.clone());
+            if shared == own {
+                *own = shared.clone();
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Whether any saved path is offset.
 fn uses_offset_paths(features: &[Feature]) -> bool {
     use soliddraft_kernel_api::ShapeEdit;
@@ -640,7 +714,11 @@ fn uses_surface_tools(features: &[Feature]) -> bool {
 
 /// Whether anything saved names a face a split left on its plane or sheet.
 fn names_cut_faces(features: &[Feature]) -> bool {
-    crate::reference::face_refs(&features).iter().any(|r| r.generator == crate::reference::Generator::Cut)
+    features
+        .iter()
+        // An import holds no face references, only megabytes to search through.
+        .filter(|f| !matches!(f.kind, crate::FeatureKind::ImportStep(_)))
+        .any(|f| crate::reference::face_refs(f).iter().any(|r| r.generator == crate::reference::Generator::Cut))
 }
 
 fn uses_slots_and_grids(features: &[Feature]) -> bool {

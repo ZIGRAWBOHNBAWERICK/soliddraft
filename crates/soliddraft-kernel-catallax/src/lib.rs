@@ -94,6 +94,9 @@ struct State {
     files: BTreeMap<String, Arc<[u8]>>,
     /// Default STEP admission shared by the file's body imports and repair preview.
     tolerant_imports: BTreeMap<String, Arc<catallax_import::tolerant::opened::OpenedStep>>,
+    /// Each admitted file's import evidence, shared by the records of its bodies. It
+    /// runs to megabytes, so a copy per body is what made assemblies take gigabytes.
+    tolerant_evidence: BTreeMap<String, (Arc<catallax_import::tolerant::opened::OpenedStep>, SharedJson)>,
     /// Builds this kernel made since [`Kernel::keep_builds`], by recipe key, as bytes.
     kept: Option<Vec<Kept>>,
     /// Every body stored while keeping builds, so a hand-over finds the topology of one

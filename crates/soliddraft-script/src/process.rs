@@ -204,7 +204,7 @@ fn drive(
 ) -> Result<Finished, Failure> {
     let lost = || Failure::new(LOST, None);
     let mut engine = start()?;
-    let mut input = engine.0.stdin.take().ok_or_else(lost)?;
+    let mut pipe = engine.0.stdin.take().ok_or_else(lost)?;
     let output = engine.0.stdout.take().ok_or_else(lost)?;
     let (sender, messages) = mpsc::channel();
     // It ends with the engine's process, which closes the pipe.
@@ -225,7 +225,7 @@ fn drive(
         "stack": limits.stack,
         "commands": limits.commands,
     });
-    send(&mut input, &job).map_err(|_| lost())?;
+    send(&mut pipe, &job).map_err(|_| lost())?;
     loop {
         let mut message = match messages.recv_timeout(TICK) {
             _ if stopped() => return Err(Failure::new(CANCELLED, None)),
@@ -243,7 +243,7 @@ fn drive(
                 return Err(Failure::new(CANCELLED, None));
             }
             // An engine that is gone says so in the next message, or by having none.
-            let _ = send(&mut input, &answer);
+            let _ = send(&mut pipe, &answer);
         } else if let Json::String(why) = message["failed"].take() {
             return Err(Failure::new(why, line));
         } else {

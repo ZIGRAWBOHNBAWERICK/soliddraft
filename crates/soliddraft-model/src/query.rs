@@ -114,10 +114,12 @@ impl Document {
             let Ok(topology) = self.view_of(body) else { continue };
             let made = query.feature.map(|f| reference::faces_of_feature(f, &View { topology: &topology }, &names));
             // A round wall can come in halves: two faces of one origin, with a seam between.
+            // Two flat faces of one origin are pieces of a divided face, and the edge between
+            // them is one the part really has.
             let seam = |faces: &[FaceId]| match faces {
                 [a, b] if a == b => true,
                 [a, b] => match (topology.face(*a), topology.face(*b)) {
-                    (Some(a), Some(b)) => !a.origins.is_empty() && a.origins == b.origins,
+                    (Some(a), Some(b)) => a.normal.is_none() && !a.origins.is_empty() && a.origins == b.origins,
                     _ => false,
                 },
                 _ => false,

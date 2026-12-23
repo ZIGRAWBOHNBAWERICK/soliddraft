@@ -1,0 +1,28 @@
+[package]
+name = "soliddraft-script"
+description = "Runs a TypeScript program against a host's functions, with no network, no files and limits on time, memory and depth."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.98"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+web-time.workspace = true
+# QuickJS. It compiles C, so the browser build needs a clang that targets WebAssembly.
+rquickjs = "0.15.0"
+# Removes the TypeScript types. The oxc crates release together.
+oxc_allocator = "0.164.0"
+oxc_ast = "0.164.0"
+oxc_ast_visit = "0.164.0"
+oxc_codegen = { version = "0.164.0", features = ["sourcemap"] }
+oxc_diagnostics = "0.164.0"
+oxc_parser = "0.164.0"
+oxc_semantic = "0.164.0"
+oxc_span = "0.164.0"
+oxc_transformer = "0.164.0"
+
+[lints]
+workspace = true

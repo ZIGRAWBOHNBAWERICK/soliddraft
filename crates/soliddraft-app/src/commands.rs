@@ -1525,7 +1525,8 @@ fn registry() -> Vec<CommandSpec> {
         cmd("model_summary", "Model summary", Icon::Tree, "The part as it is now").agents(
             Agents::Tool,
             "Every feature in tree order with its parameters and status, the body's bounding box, volume and \
-             area, values and tracked checks, the selection, pending proposals and what undo would undo. Tracked rows request an entity proof after each accepted rebuild.",
+             area, values and tracked checks, the selection by name with its details (what the user means by this, that or \
+             here), pending proposals and what undo would undo. Tracked rows request an entity proof after each accepted rebuild.",
             Vec::new,
         ),
         cmd("feature", "Feature details", Icon::Props, "One feature in detail").agents(
@@ -1539,7 +1540,8 @@ fn registry() -> Vec<CommandSpec> {
             tools::feature_params,
         ),
         cmd("selection", "Selection details", Icon::Search, "What the user has selected in the viewport or the tree")
-            .agents(Agents::Tool, "By name, with its details. Use it when the user says this, that or here.", Vec::new),
+            // The assistant reads it in model_summary, which leaves room in its list of tools.
+            .agents(Agents::Mcp, "By name, with its details. Use it when the user says this, that or here.", Vec::new),
         cmd("rollback", "Rollback", Icon::Rollback, "Move the rollback bar before a feature, or to the end").agents(
             Agents::Mcp,
             "Uses the same document rebuild as the tree rollback bar.",
@@ -3049,6 +3051,7 @@ fn registry() -> Vec<CommandSpec> {
     .chain(crate::assembly_files::registry::commands())
     .chain(crate::sheet_metal::registry::commands())
     .chain(crate::assembly_report::registry::commands())
+    .chain(crate::script::registry::commands())
     .chain(crate::part_ops::registry::commands())
     .collect()
 }

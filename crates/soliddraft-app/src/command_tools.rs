@@ -494,6 +494,9 @@ pub enum Line {
         /// Signed sharp taper angle in degrees.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         taper: Option<f64>,
+        /// Whether it joins the part; false keeps it as a separate body.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge: Option<bool>,
     },
     /// Revolves a meridian sketch around a model-space axis.
     Revolve { sketch: String, axis_origin: [f64; 3], axis_direction: [f64; 3], angle_deg: f64 },
@@ -906,6 +909,35 @@ pub enum Line {
         /// The feature's name.
         feature: String,
     },
+    /// Renames a feature.
+    Rename {
+        /// The feature's name.
+        feature: String,
+        /// Its new name.
+        name: String,
+    },
+    /// Sets one dimension of a sketch.
+    EditDimension {
+        /// The sketch's name.
+        sketch: String,
+        /// Its number, from 1, as the sketch lists them.
+        dimension: usize,
+        /// The size, in mm or degrees.
+        value: f64,
+    },
+    /// Gives the part or one body a material from the library.
+    SetMaterial {
+        /// The material's name or id.
+        material: String,
+        /// A density of its own, for a material the library does not have.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density_kg_m3: Option<f64>,
+        /// The body's name; none is the whole part.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+    },
+    /// Removes every feature, for a script that builds the part from nothing.
+    StartOver,
 }
 
 /// A counterbore in a hole line.
@@ -1066,7 +1098,23 @@ pub fn extrude_params() -> Vec<(&'static str, Value)> {
         ("flip", boolean("true extrudes against the sketch normal")),
     ];
     params.extend(up_to_params());
+    params.push(("merge", optional(boolean("false keeps the result as a separate body; default true joins the part"))));
     params
+}
+
+/// The `set_material` verb's parameters.
+pub fn set_material_params() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "material",
+            string("A material library's name or id, such as steel-aisi-4140, or any name with density_kg_m3"),
+        ),
+        (
+            "density_kg_m3",
+            optional(number("Density in kg/m³, for a material the library does not have; without it the library's")),
+        ),
+        ("body", optional(string("A body's name; without it the material is the whole part's"))),
+    ]
 }
 
 /// The `revolve` verb's parameters.
@@ -1913,10 +1961,20 @@ fn split_name(name: &str) -> Option<(&str, &str)> {
     Some((f.trim(), l.trim()))
 }
 
+/// The faces that share a label, in the part's order. A cut across a face, or a line
+/// imprinted on it, leaves several pieces with one label.
+fn pieces<'d>(doc: &'d Document, feature: FeatureId, label: &'d str) -> impl Iterator<Item = FaceId> + 'd {
+    doc.faces.iter().filter(move |f| f.feature == feature && f.label.eq_ignore_ascii_case(label)).map(|f| f.id)
+}
+
+/// The face `name_of_face` gives that name. A label alone is its first piece.
 pub(crate) fn face_by_name(doc: &Document, name: &str) -> Option<FaceId> {
     let (feature, label) = split_name(name)?;
     let id = doc.features.iter().find(|f| f.name == feature)?.id;
-    doc.faces.iter().find(|f| f.feature == id && f.label.eq_ignore_ascii_case(label)).map(|f| f.id)
+    pieces(doc, id, label).next().or_else(|| {
+        let (label, number) = label.strip_suffix(')')?.rsplit_once(" (")?;
+        pieces(doc, id, label).nth(number.parse::<usize>().ok()?.checked_sub(1)?)
+    })
 }
 
 fn edge_by_name(doc: &Document, name: &str) -> Option<soliddraft_kernel_api::EdgeId> {
@@ -1927,10 +1985,15 @@ fn edge_by_name(doc: &Document, name: &str) -> Option<soliddraft_kernel_api::Edg
 
 pub(crate) fn name_of_face(doc: &Document, face: FaceId) -> Option<String> {
     let nf = doc.named_face(face)?;
-    Some(format!("{} · {}", doc.feature(nf.feature).map(|f| f.name.as_str()).unwrap_or("Body"), nf.label))
+    let feature = doc.feature(nf.feature).map(|f| f.name.as_str()).unwrap_or("Body");
+    // The second piece of a divided face is `End cap (2)`, so each piece has its own name.
+    Some(match pieces(doc, nf.feature, &nf.label).position(|id| id == face) {
+        Some(piece) if piece > 0 => format!("{feature} · {} ({})", nf.label, piece + 1),
+        _ => format!("{feature} · {}", nf.label),
+    })
 }
 
-fn name_of_edge(doc: &Document, edge: soliddraft_kernel_api::EdgeId) -> Option<String> {
+pub(crate) fn name_of_edge(doc: &Document, edge: soliddraft_kernel_api::EdgeId) -> Option<String> {
     let ne = doc.named_edge(edge)?;
     Some(format!("{} · {}", doc.feature(ne.feature).map(|f| f.name.as_str()).unwrap_or("Body"), ne.label))
 }
@@ -2142,10 +2205,10 @@ fn draw(sketch: &mut Sketch, plane: &Plane, shape: &Shape, n: usize) -> Result<(
 }
 
 /// What a run of lines has made so far.
-#[derive(Default)]
-struct Run {
+#[derive(Clone, Default)]
+pub(crate) struct Run {
     last_sketch: Option<FeatureId>,
-    made: Vec<FeatureId>,
+    pub(crate) made: Vec<FeatureId>,
 }
 
 impl Run {
@@ -2223,6 +2286,77 @@ fn value_command(doc: &Document, name: &str, input: &Value) -> Result<Command, S
     }
 }
 
+fn rename_command(doc: &Document, feature: &str, name: &str) -> Result<Command, String> {
+    let id = feature_by_name(doc, feature)?;
+    let name = name.trim().to_owned();
+    if doc.features.iter().any(|f| f.name == name && f.id != id) {
+        return Err(format!("a feature is already named `{name}`"));
+    }
+    Ok(Command::Rename { id, name })
+}
+
+/// Sets dimension `number` of a sketch, counted from 1 as `feature` lists them.
+fn dimension_command(doc: &Document, name: &str, number: usize, value: f64) -> Result<Command, String> {
+    let id = feature_by_name(doc, name)?;
+    let Some(FeatureKind::Sketch(s)) = doc.feature(id).map(|f| &f.kind) else {
+        return Err(format!("`{name}` is not a sketch"));
+    };
+    if !value.is_finite() {
+        return Err("the value must be a finite number".into());
+    }
+    let mut sketch = s.sketch.clone();
+    let target = dimensions(&sketch)
+        .nth(number.wrapping_sub(1))
+        .map(|c| c.id)
+        .ok_or_else(|| format!("`{name}` has {} dimensions; number them from 1", dimensions(&sketch).count()))?;
+    let constraint = sketch.constraint_mut(target).expect("listed by dimensions");
+    if constraint.is_reference() {
+        return Err("Reference dimensions are read-only".into());
+    }
+    // Lengths are sizes: the sketch would build -4 as 4 and keep showing -4.
+    if !matches!(constraint.kind, ConstraintKind::Angle { .. }) && value <= 0.0 {
+        return Err(format!("a length must be greater than 0, got {value}"));
+    }
+    constraint.set_value(value);
+    Ok(Command::EditSketch { id, sketch })
+}
+
+/// A material from the library, or one of the caller's own with a name and a density.
+fn material_for(
+    name: &str,
+    density: Option<f64>,
+) -> Result<(soliddraft_materials::Material, Option<soliddraft_materials::Appearance>), String> {
+    if let Some(density) = density {
+        if name.is_empty() || !(density.is_finite() && density > 0.0) {
+            return Err("a material of your own needs a name and a density above 0".into());
+        }
+        let id: String = name.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+        let mut material = soliddraft_materials::Material::new(format!("user-{id}-{density}"), name);
+        material.category = "Custom".into();
+        material.density_kg_m3 = Some(density);
+        return Ok((material, None));
+    }
+    let catalog = crate::settings::material_catalog();
+    let (_, found) = catalog
+        .materials()
+        .find(|(_, m)| m.id.0 == name || m.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| format!("the material library has no `{name}`; give density_kg_m3 to use your own"))?;
+    Ok((found.clone(), catalog.default_appearance_of(found).cloned()))
+}
+
+fn body_by_name(doc: &Document, name: &str) -> Result<u32, String> {
+    let bodies: Vec<(u32, String)> =
+        doc.model().live_bodies().iter().map(|(key, _)| (*key, doc.body_name(*key))).collect();
+    let names = || bodies.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ");
+    let is = |body: &str| body.eq_ignore_ascii_case(name.trim());
+    // A body the user has renamed since still answers to the name a script knew it by.
+    let shown = bodies.iter().find(|(_, body)| is(body));
+    shown
+        .or_else(|| bodies.iter().find(|(key, _)| is(&doc.plain_body_name(*key))))
+        .map(|(key, _)| *key)
+        .ok_or_else(|| format!("no body named `{name}`; the part has {}", names()))
+}
+
 /// The faces a saved path imprint divides, for an edit that leaves them out.
 fn saved_imprint_faces(doc: &Document, feature: &Option<String>) -> Vec<crate::document::FaceRef> {
     let saved = feature.as_ref().and_then(|name| feature_by_name(doc, name).ok()).and_then(|id| doc.feature(id));
@@ -2249,7 +2383,7 @@ fn shape_command(
 
 impl Line {
     /// Runs the line on `doc` through the command layer.
-    fn run(&self, doc: &mut Document, run: &mut Run) -> Result<(), String> {
+    pub(crate) fn run(&self, doc: &mut Document, run: &mut Run) -> Result<(), String> {
         // An active field is last: a CAD add is refused before any of its inputs are read.
         if self.adds_cad()
             && let Some(refusal) = doc.model().cad_after_field()
@@ -2305,7 +2439,7 @@ impl Line {
                 run.apply(doc, Command::EditSketch { id, sketch: s })?;
                 run.last_sketch = Some(id);
             }
-            Line::Extrude { sketch, depth, flip, up_to_next, up_to_face, taper } => {
+            Line::Extrude { sketch, depth, flip, up_to_next, up_to_face, taper, merge } => {
                 let end = end_of(doc, *up_to_next, up_to_face)?;
                 let params = ExtrudeParams {
                     sketch: Some(run.sketch(doc, sketch)?),
@@ -2313,9 +2447,10 @@ impl Line {
                     flip: *flip,
                     end: end.unwrap_or_default(),
                     choices: crate::document::ExtrudeChoices { taper: *taper, ..Default::default() },
+                    merge: merge.unwrap_or(true),
                     ..Default::default()
                 };
-                run.apply(doc, Command::AddExtrude { params, via_assistant: true })?;
+                run.apply(doc, Command::AddExtrude { params, via_assistant: false })?;
             }
             Line::Loft { profiles, shape, rails } | Line::EditLoft { profiles, shape, rails, .. } => {
                 if profiles.len() < 2 {
@@ -2976,6 +3111,19 @@ impl Line {
                 let id = feature_by_name(doc, feature)?;
                 run.apply(doc, Command::DeleteFeature(id))?;
             }
+            Line::Rename { feature, name } => run.apply(doc, rename_command(doc, feature, name)?).map(|_| ())?,
+            Line::EditDimension { sketch, dimension, value } => {
+                run.apply(doc, dimension_command(doc, sketch, *dimension, *value)?)?;
+            }
+            Line::SetMaterial { material, density_kg_m3, body } => {
+                let (material, default_appearance) = material_for(material.trim(), *density_kg_m3)?;
+                let body = body.as_ref().map(|name| body_by_name(doc, name)).transpose()?;
+                doc.set_material_for(body, Some(material), default_appearance)?;
+            }
+            Line::StartOver => {
+                doc.start_over()?;
+                run.last_sketch = None;
+            }
         }
         Ok(())
     }
@@ -3080,6 +3228,10 @@ impl Line {
             Line::EditDraft { .. } => "edit_draft",
             Line::Suppress { .. } => "suppress",
             Line::DeleteFeature { .. } => "delete_feature",
+            Line::Rename { .. } => "rename",
+            Line::EditDimension { .. } => "edit_dimension",
+            Line::SetMaterial { .. } => "set_material",
+            Line::StartOver => "start_over",
         }
     }
 
@@ -3364,6 +3516,12 @@ impl Line {
                 (if *suppressed { "Suppress" } else { "Unsuppress" }.into(), feature.clone())
             }
             Line::DeleteFeature { feature } => ("Delete".into(), feature.clone()),
+            Line::Rename { feature, name } => (format!("Rename {feature}"), name.clone()),
+            Line::EditDimension { sketch, dimension, value } => {
+                (format!("{sketch}, dimension {dimension}"), fmt_mm(*value))
+            }
+            Line::SetMaterial { material, body, .. } => (body.clone().unwrap_or("Material".into()), material.clone()),
+            Line::StartOver => ("Start over".into(), "remove every feature".into()),
         }
     }
 }
@@ -3546,6 +3704,9 @@ pub struct Proposal {
     /// Where it stands.
     pub status: ProposalStatus,
     builds: Option<PreparedBuilds>,
+    /// The part as a script found it. The script's questions about the part are answered
+    /// already in its lines, so they fit that part and no other.
+    found: Option<crate::script::Found>,
     /// The open part it was made for, and that part's name then. It applies only there.
     part: soliddraft_document::DocumentId,
     part_name: String,
@@ -3653,6 +3814,7 @@ impl ProposalBook {
             preview: Preview::default(),
             status: ProposalStatus::Pending,
             builds: None,
+            found: None,
             part: doc.instance(),
             part_name: doc.name.clone(),
         });
@@ -3680,6 +3842,7 @@ impl ProposalBook {
             preview: Preview::default(),
             status: ProposalStatus::Pending,
             builds: None,
+            found: None,
             part: doc.instance(),
             part_name: doc.name.clone(),
         });
@@ -3789,6 +3952,53 @@ impl ProposalBook {
         result
     }
 
+    /// Records a clean script run as a pending proposal: the commands it ran, and the
+    /// result it already built.
+    pub(crate) fn propose_script(
+        &mut self,
+        doc: &Document,
+        summary: &str,
+        tried: crate::script::Tried,
+        report: &Value,
+        origin: Caller,
+    ) -> String {
+        let scratch = tried.scratch;
+        let list = |key: &str| {
+            let names: Vec<&str> = report[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            names.join(", ")
+        };
+        let mut rows = vec![("Script".to_owned(), format!("{} commands", tried.lines.len()))];
+        for (label, key) in [("Adds", "added"), ("Changes", "changed"), ("Removes", "removed")] {
+            rows.push((label.to_owned(), list(key)));
+        }
+        for (label, key, unit) in [("Volume", "volume_mm3", "mm³"), ("Mass", "mass_g", "g")] {
+            rows.push((label.to_owned(), report[key].as_f64().map(|v| format!("{v} {unit}")).unwrap_or_default()));
+        }
+        rows.retain(|(_, value)| !value.is_empty());
+        self.next += 1;
+        let id = format!("P{}", self.next);
+        self.proposals.push(Proposal {
+            id: id.clone(),
+            summary: if summary.is_empty() { "Run a script".to_owned() } else { summary.to_owned() },
+            lines: tried.lines,
+            call: None,
+            origin: Some(origin),
+            rows,
+            preview: Preview {
+                result: scratch.display_body().and_then(|b| scratch.meshes.get(&b).cloned()),
+                tool: None,
+                removes: false,
+                guides: Default::default(),
+            },
+            status: ProposalStatus::Pending,
+            builds: Some(PreparedBuilds(std::sync::Arc::new(scratch.into_model()))),
+            found: Some(crate::script::Found::of(doc)),
+            part: doc.instance(),
+            part_name: doc.name.clone(),
+        });
+        id
+    }
+
     fn propose_from(
         &mut self,
         doc: &Document,
@@ -3812,6 +4022,7 @@ impl ProposalBook {
             rows: run.rows,
             preview: run.preview,
             builds: Some(run.builds),
+            found: None,
             status: ProposalStatus::Pending,
             part: doc.instance(),
             part_name: doc.name.clone(),
@@ -3828,6 +4039,13 @@ impl ProposalBook {
             return self.apply_call(doc, id).map(|_| Vec::new());
         }
         let p = &self.proposals[i];
+        if p.found.as_ref().is_some_and(|found| *found != crate::script::Found::of(doc)) {
+            return Err(format!(
+                "{} is out of date: the part changed since the script ran, and it could now change other things than \
+                 the card shows. Discard it and ask again.",
+                p.id
+            ));
+        }
         if let Some(builds) = &p.builds {
             doc.reuse_builds_from(&builds.0);
         }
@@ -4046,7 +4264,15 @@ fn edge_json(
         "length_mm": round(ne.length),
         "midpoint": vec3(ne.midpoint),
     });
-    if let Some(info) = topology.and_then(|t| t.edges.iter().find(|e| e.id == edge)) {
+    // The edges listed are those of every body, and `topology` is only the active one's.
+    let found = topology.and_then(|t| t.edge(edge)).cloned().or_else(|| {
+        doc.model()
+            .live_bodies()
+            .into_iter()
+            .find_map(|(_, body)| doc.kernel().topology(body).ok()?.edge(edge).cloned())
+    });
+    v["faces"] = json!([]);
+    if let Some(info) = found {
         v["faces"] = info.faces.iter().filter_map(|f| name_of_face(doc, *f)).collect::<Vec<_>>().into();
         match info.faces[..] {
             // The seam of a cylinder or cone joins a face to itself.
@@ -4459,6 +4685,23 @@ impl CommandTools<'_> {
         preview: bool,
     ) -> Result<Value, String> {
         let (id, effect) = self.book.propose(self.doc, summary, lines, caller.clone(), preview)?;
+        self.proposed(id, effect, caller)
+    }
+
+    /// Records a clean script run as `propose` does its lines.
+    pub(crate) fn propose_script(
+        &mut self,
+        summary: &str,
+        tried: crate::script::Tried,
+        report: &Value,
+        caller: &Caller,
+    ) -> Result<Value, String> {
+        let id = self.book.propose_script(self.doc, summary, tried, report, caller.clone());
+        self.proposed(id, Value::Null, caller)
+    }
+
+    /// What the proposer hears: the card waits for the user, or it is applied.
+    fn proposed(&mut self, id: String, effect: Value, caller: &Caller) -> Result<Value, String> {
         let auto = match caller {
             Caller::Assistant { .. } => self.book.auto_apply,
             Caller::Mcp { .. } => false,
@@ -4525,27 +4768,10 @@ impl CommandTools<'_> {
 
     fn edit_dimension(&mut self, input: &Value) -> Result<Value, String> {
         let name = input["sketch"].as_str().unwrap_or_default();
-        let id = feature_by_name(self.doc, name)?;
-        let Some(FeatureKind::Sketch(s)) = self.doc.feature(id).map(|f| &f.kind) else {
-            return Err(format!("`{name}` is not a sketch"));
-        };
-        let mut sketch = s.sketch.clone();
         let number = input["dimension"].as_u64().unwrap_or(0) as usize;
-        let value = input["value"].as_f64().filter(|v| v.is_finite()).ok_or("the value must be a finite number")?;
-        let target = dimensions(&sketch)
-            .nth(number.wrapping_sub(1))
-            .map(|c| c.id)
-            .ok_or_else(|| format!("`{name}` has {} dimensions; number them from 1", dimensions(&sketch).count()))?;
-        let constraint = sketch.constraint_mut(target).expect("listed by dimensions");
-        if constraint.is_reference() {
-            return Err("Reference dimensions are read-only".into());
-        }
-        // Lengths are sizes: the sketch would build -4 as 4 and keep showing -4.
-        if !matches!(constraint.kind, ConstraintKind::Angle { .. }) && value <= 0.0 {
-            return Err(format!("a length must be greater than 0, got {value}"));
-        }
-        constraint.set_value(value);
-        self.doc.apply(Command::EditSketch { id, sketch })?;
+        let value = input["value"].as_f64().ok_or("the value must be a finite number")?;
+        let command = dimension_command(self.doc, name, number, value)?;
+        self.doc.apply(command)?;
         Ok(json!({ "sketch": name, "dimension": number, "value": value }))
     }
 
@@ -4577,7 +4803,12 @@ impl ToolHost for CommandTools<'_> {
             })
         });
         let mcp = self.surface == Surface::Mcp;
+        let mut picture = None;
         let result = match name {
+            "run_script" => crate::script::tools::run(self, &input, caller).map(|(report, png)| {
+                picture = png;
+                report
+            }),
             "document_command" if mcp => input["command_json"]
                 .as_str()
                 .ok_or_else(|| "missing command_json".to_owned())
@@ -4669,12 +4900,9 @@ impl ToolHost for CommandTools<'_> {
             })(),
             "undo" if mcp => self.doc.undo().map(|label| json!({ "undone": label, "undo": self.doc.undo_label() })),
             "rename" if mcp => (|| {
-                let id = feature_by_name(self.doc, input["feature"].as_str().unwrap_or_default())?;
-                let name = input["name"].as_str().unwrap_or_default().trim().to_owned();
-                if self.doc.features.iter().any(|f| f.name == name && f.id != id) {
-                    return Err(format!("a feature is already named `{name}`"));
-                }
-                self.doc.apply(Command::Rename { id, name: name.clone() })?;
+                let name = input["name"].as_str().unwrap_or_default().trim();
+                let command = rename_command(self.doc, input["feature"].as_str().unwrap_or_default(), name)?;
+                self.doc.apply(command)?;
                 Ok(json!({ "renamed": name }))
             })(),
             "rename_plane" if mcp => (|| {
@@ -4735,7 +4963,10 @@ impl ToolHost for CommandTools<'_> {
             self.doc.model().journal_key();
         }
         match result {
-            Ok(v) => ToolOutput::json(&v),
+            Ok(v) => ToolOutput {
+                image: picture.map(|png| soliddraft_assistant::tools::base64(&png)),
+                ..ToolOutput::json(&v)
+            },
             Err(e) => ToolOutput::error(e),
         }
     }
@@ -4759,6 +4990,7 @@ pub fn board_bracket() -> Document {
                 up_to_next: false,
                 up_to_face: None,
                 taper: None,
+                merge: None,
             },
         ],
         vec![
@@ -4770,6 +5002,7 @@ pub fn board_bracket() -> Document {
                 up_to_next: false,
                 up_to_face: None,
                 taper: None,
+                merge: None,
             },
         ],
         vec![
@@ -4785,6 +5018,7 @@ pub fn board_bracket() -> Document {
                 up_to_next: false,
                 up_to_face: None,
                 taper: None,
+                merge: None,
             },
         ],
         vec![

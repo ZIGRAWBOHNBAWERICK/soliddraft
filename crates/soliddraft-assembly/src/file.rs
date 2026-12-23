@@ -456,6 +456,7 @@ struct TruthOut<'a> {
     unresolved_mates: &'a [crate::mates::MateId],
     #[serde(skip_serializing_if = "Option::is_none")]
     opposite_of: Option<&'a crate::schema::OppositeAssembly>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
     collision: &'a [crate::schema::CollisionChoice],
     next_id: u32,
     #[serde(skip_serializing_if = "is_first_id")]

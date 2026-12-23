@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use glam::{DMat4, DQuat, DVec3, EulerRot};
 
-use crate::folder::{Folder, Refused};
+use crate::folder::{Folder, Refused, note_unread};
 use crate::{
     Body, Format, ImportError, Joint, JointKind, Material, Mimic, Scene, Slot, Texture, UpAxis, Wrap, obj, shapes, stl,
 };
@@ -25,6 +25,8 @@ struct Files<'a> {
     folder: Folder,
     /// Names read from the ROS package, outside the URDF's folder.
     from_package: Vec<String>,
+    /// Textures that were not read.
+    textures: Vec<(Refused, String)>,
 }
 
 /// The frame of a URDF origin: `xyz` then roll, pitch, yaw about the fixed axes.
@@ -44,7 +46,7 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
     let name = if robot.name.is_empty() { crate::stem(path) } else { robot.name.clone() };
     let mut scene = Scene::new(name, Format::Urdf, 1.0, UpAxis::Z);
     let base = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut files = Files { base, folder: Folder::of(path)?, from_package: Vec::new() };
+    let mut files = Files { base, folder: Folder::of(path)?, from_package: Vec::new(), textures: Vec::new() };
     let left: Vec<String> =
         ["inertial", "transmission", "gazebo", "sensor", "safety_controller", "calibration", "dynamics"]
             .iter()
@@ -214,6 +216,7 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
             mimic,
         });
     }
+    note_unread(&mut scene, "textures", &files.textures);
     scene.note_each("files read from the robot's ROS package, outside the URDF's folder", &files.from_package);
     Ok(scene)
 }
@@ -242,10 +245,12 @@ fn material(
                 let slot = Slot::BaseColor;
                 material.textures.push(Texture { slot, image, channel: None, wrap: [Wrap::Repeat; 2] });
             }
-            Err(refused) => scene.note(refused.words(&format!("the texture {}", t.filename))),
+            Err(refused) => files.textures.push((refused, t.filename.clone())),
         }
     }
-    Some(scene.add_material(material))
+    // A texture that cannot be read, with no colour beside it, leaves the mesh its own.
+    let bare = m.color.is_none() && shared.and_then(|n| n.color.as_ref()).is_none() && material.textures.is_empty();
+    (!bare).then(|| scene.add_material(material))
 }
 
 /// A mesh a visual's file holds, and the material the file gives it, as scene indices.

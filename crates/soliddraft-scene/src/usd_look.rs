@@ -6,6 +6,7 @@ use openusd::sdf;
 use openusd::usd::Prim;
 use openusd::vt::Value;
 
+use crate::folder::Refused;
 use crate::usd::{attr_float, attr_token, attr_value, float, token, vec3};
 use crate::usd_files::{Confined, short};
 use crate::{Channel, Material, Scene, Slot, Texture, Wrap, srgb};
@@ -45,8 +46,8 @@ pub(crate) struct Look {
 /// What reading a material's textures needs.
 pub(crate) struct Textures<'a> {
     pub files: &'a Confined,
-    /// Why a texture was left out, one line each.
-    pub unread: &'a mut Vec<String>,
+    /// The textures that were not read.
+    pub unread: &'a mut Vec<(Refused, String)>,
     /// Materials with textures placed differently from the rest, or otherwise adjusted.
     pub adjusted: &'a mut Vec<String>,
 }
@@ -122,11 +123,8 @@ fn image(scene: &mut Scene, textures: &mut Textures<'_>, asset: &sdf::AssetPath)
         return Some(scene.add_image(name, bytes));
     }
     let outside = textures.files.refused().iter().any(|p| short(p) == short(name));
-    let why = if outside { crate::folder::Refused::Outside } else { crate::folder::Refused::Missing };
-    let words = why.words(&format!("the texture {name}"));
-    if !textures.unread.contains(&words) {
-        textures.unread.push(words);
-    }
+    let why = if outside { Refused::Outside } else { Refused::Missing };
+    textures.unread.push((why, name.to_owned()));
     None
 }
 

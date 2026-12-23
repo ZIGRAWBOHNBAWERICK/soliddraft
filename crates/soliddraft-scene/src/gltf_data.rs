@@ -233,9 +233,13 @@ impl<'a> Data<'a> {
             .map_err(|e| bad(format!("a Draco primitive does not decode: {e}")))
     }
 
-    /// A file's bytes, from an image's URI.
-    pub(crate) fn uri(&self, uri: &str) -> Result<Vec<u8>, ImportError> {
-        uri_bytes(self.folder, self.base, uri, "the texture")
+    /// A texture's bytes, from its image's URI; else why not, and its name.
+    pub(crate) fn texture(&self, uri: &str) -> Result<Vec<u8>, (Refused, String)> {
+        if uri.starts_with("data:") {
+            return uri_bytes(self.folder, self.base, uri, "the texture").map_err(|e| (Refused::Missing, e.0));
+        }
+        let name = percent_decode(uri);
+        self.folder.read(self.base, &name).map_err(|refused| (refused, name))
     }
 }
 

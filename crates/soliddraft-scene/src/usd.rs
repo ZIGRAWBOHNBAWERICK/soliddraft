@@ -22,7 +22,7 @@ use openusd::usd::{self, Prim, Stage};
 use openusd::vt::Value;
 use openusd_schemas::geom::XformCache;
 
-use crate::folder::{Folder, Refused};
+use crate::folder::{Folder, Refused, note_unread};
 use crate::usd_files::Confined;
 use crate::usd_look::{self, Coordinates, Textures};
 use crate::{
@@ -115,7 +115,9 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
         }
     }
     reader.joints(&mut scene, &stage)?;
-    let (mut said, named) = files.composition(&stage.composition_errors());
+    let (mut said, mut named) = files.composition(&stage.composition_errors());
+    let textures = reader.unread.iter().filter(|(why, _)| *why == Refused::Outside);
+    named.extend(textures.map(|(_, name)| crate::usd_files::short(name)));
     for outside in files.refused() {
         if !named.contains(&crate::usd_files::short(&outside)) {
             said.push(Refused::Outside.words(&format!("the file {outside}")));
@@ -128,7 +130,7 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
     for (what, names) in std::mem::take(&mut reader.skipped) {
         scene.note_each(&what, &names);
     }
-    scene.note_each("textures that cannot be read are left out", &reader.unread);
+    note_unread(&mut scene, "textures", &reader.unread);
     scene.note_each(
         "textures with their own coordinates, or a bias, are not imported as the file has them, in these materials",
         &reader.adjusted,
@@ -154,8 +156,8 @@ struct Reader<'a> {
     nodes: HashMap<String, usize>,
     /// What the import leaves out: the prims of each kind, by path.
     skipped: BTreeMap<String, Vec<String>>,
-    /// Why textures were left out.
-    unread: Vec<String>,
+    /// The textures that were not read.
+    unread: Vec<(Refused, String)>,
     /// Materials whose textures are not imported as the file places them.
     adjusted: Vec<String>,
     files: &'a Confined,
@@ -254,6 +256,9 @@ impl Reader<'_> {
         if let Some(what) = left {
             self.skip(what, &at);
             return Ok(());
+        }
+        if prim.api_schemas().unwrap_or_default().iter().any(|s| s.as_str() == "PhysicsMassAPI") {
+            self.skip("mass and inertia are not imported", &at);
         }
         if kind == "SkelRoot" {
             scene.note("skinned meshes are shown in their rest pose; skeletons and animation are not imported");

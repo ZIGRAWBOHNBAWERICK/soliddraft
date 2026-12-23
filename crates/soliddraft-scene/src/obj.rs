@@ -8,7 +8,7 @@ use std::path::Path;
 
 use glam::{DMat4, DVec3};
 
-use crate::folder::{Folder, Refused};
+use crate::folder::{Folder, Refused, note_unread};
 use crate::{
     Body, Channel, Format, ImportError, Material, Mesh, Origin, Scene, Slot, Texture, UpAxis, Wrap, header_hints, stem,
     triangulate,
@@ -146,7 +146,7 @@ pub(crate) fn objects(scene: &mut Scene, folder: &Folder, path: &Path) -> Result
     }
     scene.note_each("MTL settings that are not imported", &skipped.into_iter().collect::<Vec<_>>());
     scene.note_each("texture maps with their own offset or scale are not imported, in these materials", &moved);
-    scene.note_each("textures that cannot be read are left out", &unreadable);
+    note_unread(scene, "textures", &unreadable);
     Ok(out)
 }
 
@@ -248,7 +248,7 @@ fn material(
     found: Option<(&Library, &Vec<(String, String)>)>,
     skipped: &mut BTreeSet<String>,
     moved: &mut Vec<String>,
-    unreadable: &mut Vec<String>,
+    unreadable: &mut Vec<(Refused, String)>,
 ) -> (Material, Option<Placement>) {
     let d = mtl.diffuse.unwrap_or([0.8, 0.8, 0.8]);
     let mut material = Material::plain(
@@ -304,12 +304,7 @@ fn material(
                 let channel = map.channel.or(one_value.then_some(Channel::R)).filter(|_| one_value);
                 material.textures.push(Texture { slot, image, channel, wrap: [map.wrap; 2] });
             }
-            Err(refused) => {
-                let words = refused.words(&format!("the texture {}", map.file));
-                if !unreadable.contains(&words) {
-                    unreadable.push(words);
-                }
-            }
+            Err(refused) => unreadable.push((refused, map.file)),
         }
     }
     (material, first)

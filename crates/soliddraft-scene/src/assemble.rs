@@ -249,7 +249,11 @@ impl Writer<'_> {
         let scene_mesh = &self.scene.meshes[body.mesh];
         // A surface is kept for textures and for several materials; one plain material
         // is the component's colour alone.
-        let textured = body.material.is_some_and(|m| !self.scene.materials[m].textures.is_empty());
+        let mapped = body.material.is_some_and(|m| !self.scene.materials[m].textures.is_empty());
+        let textured = mapped && scene_mesh.corner_uvs.is_some();
+        if mapped && !textured && scene_mesh.face_materials.is_none() {
+            self.note(format!("{} has no texture coordinates; its textures are not imported", node.name));
+        }
         let surfaced = textured || scene_mesh.face_materials.is_some();
         let key = (body.mesh, baked.to_cols_array().map(|v| (v + 0.0).to_bits()), body.material.filter(|_| surfaced));
         if !self.meshes.contains_key(&key) {

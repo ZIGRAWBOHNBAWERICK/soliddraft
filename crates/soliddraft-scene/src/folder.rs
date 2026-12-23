@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::ImportError;
+use crate::{ImportError, Scene};
 
 /// Why a file a scene names was not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +21,23 @@ impl Refused {
             Refused::Missing => format!("{what} cannot be found; it is left out"),
             Refused::Outside => format!("{what} is outside the folder of the opened file; it is not read"),
         }
+    }
+}
+
+/// Notes the files of one kind, such as "textures", that were not read: one note for
+/// those missing and one for those outside the folder, each naming its files.
+pub(crate) fn note_unread(scene: &mut Scene, what: &str, files: &[(Refused, String)]) {
+    for (why, words) in [
+        (Refused::Missing, "that cannot be found are left out"),
+        (Refused::Outside, "outside the folder of the opened file are not read"),
+    ] {
+        let mut names: Vec<String> = Vec::new();
+        for (_, name) in files.iter().filter(|f| f.0 == why) {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        scene.note_each(&format!("{what} {words}"), &names);
     }
 }
 

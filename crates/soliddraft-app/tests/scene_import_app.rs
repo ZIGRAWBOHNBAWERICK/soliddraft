@@ -143,10 +143,10 @@ fn imported_scenes_open_named_and_upright_in_the_window() {
     h.state_mut().state.push(AppAction::ShowImportReport);
     h.run_steps(12);
     snapshot(&mut h, "3-cubebox-report");
-    for note in out["import"]["notes"].as_array().unwrap() {
-        eprintln!("note: {note}");
-    }
     assert!(h.query_all_by_label_contains("cubebox_a02.usd was imported as a scene").next().is_some());
-    assert!(h.query_all_by_label_contains("textures that cannot be read are left out").next().is_some(), "{out}");
+    assert!(
+        h.query_all_by_label_contains("textures that cannot be found are left out: ./textures/").next().is_some(),
+        "{out}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

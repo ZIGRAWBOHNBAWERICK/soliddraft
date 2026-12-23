@@ -18,7 +18,7 @@ use gltf::mesh::{Mode, Semantic};
 use gltf::texture::WrappingMode;
 use serde_json::Value;
 
-use crate::folder::Folder;
+use crate::folder::{Folder, Refused, note_unread};
 use crate::gltf_data::{Data, draco_values};
 use crate::{
     Body, Channel, Format, ImportError, Joint, JointKind, Material, Mesh, Mimic, Scene, Slot, Texture, UpAxis, Wrap,
@@ -361,7 +361,7 @@ fn materials(
         placements.push(first.filter(|_| !material.textures.is_empty()));
         scene.materials.push(material);
     }
-    scene.note_each("textures that cannot be read are left out", &unread);
+    note_unread(scene, "textures", &unread);
     scene.note_each(
         "textures on their own texture coordinates or transform are not imported, in these materials",
         &moved_apart,
@@ -375,17 +375,17 @@ fn image(
     scene: &mut Scene,
     data: &mut Data<'_>,
     image: &gltf::Image<'_>,
-    unread: &mut Vec<String>,
+    unread: &mut Vec<(Refused, String)>,
 ) -> Result<Option<u32>, ImportError> {
     let label = image.name().map(str::to_owned);
     let (name, bytes) = match image.source() {
         gltf::image::Source::Uri { uri, .. } => {
             let file = if uri.starts_with("data:") { None } else { Some(uri.to_owned()) };
             let name = label.or_else(|| file.clone()).unwrap_or_else(|| "texture".into());
-            match data.uri(uri) {
+            match data.texture(uri) {
                 Ok(bytes) => (file.unwrap_or(name), bytes),
-                Err(e) => {
-                    once(unread, &e.0);
+                Err(refused) => {
+                    unread.push(refused);
                     return Ok(None);
                 }
             }

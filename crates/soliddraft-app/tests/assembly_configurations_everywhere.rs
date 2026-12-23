@@ -92,7 +92,7 @@ impl Session {
         let model = self.state.doc.model();
         let depth = model.values_table().groups.iter().flat_map(|g| &g.rows).map(|r| r.name.clone());
         let depth = depth.into_iter().find(|n| n.starts_with("Boss") && n.ends_with(".Depth")).unwrap();
-        let cut = model.features.iter().find(|f| f.name.starts_with("Cut")).unwrap().id;
+        let cut = model.features().iter().find(|f| f.name.starts_with("Cut")).unwrap().id;
         self.call("set_configuration_value", json!({ "configuration": "Tall", "name": depth, "expression": "30 mm" }));
         self.edit(Edit::Suppress { configuration: "Tall".into(), feature: cut, suppressed: Some(true) });
         self.property("Tall", "BLK-30");

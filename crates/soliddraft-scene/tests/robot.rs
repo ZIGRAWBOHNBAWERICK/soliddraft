@@ -735,18 +735,22 @@ fn collision_choices_follow_the_tree() {
 }
 
 #[test]
-fn the_report_says_how_far_a_part_reaches_outside_its_shapes() {
+fn a_thin_frame_is_held_by_its_pieces_and_the_report_says_so() {
     let mut b = bench("outside");
-    let frame = Profile::Rectangle([0.0, 0.0], [196.0, 96.0]);
-    part_cut(&b.path("frame"), 0.0, 3.0, Profile::Rectangle([0.0, 0.0], [200.0, 100.0]), vec![frame], true);
+    let inside = Profile::Rectangle([0.0, 0.0], [196.0, 96.0]);
+    part_cut(&b.path("frame"), 0.0, 3.0, Profile::Rectangle([0.0, 0.0], [200.0, 100.0]), vec![inside], true);
     b.insert("frame", "frame", [0.0, 0.0]);
-    b.block("block", 40.0, &[]);
     let a = b.articulate();
-    println!("PROBE {:?}", a.links.iter().flat_map(|l| &l.parts).map(|p| p.collision.outside_mm).collect::<Vec<_>>());
-    let reach: Vec<&String> = a.notes.iter().filter(|n| n.contains("outside")).collect();
-    assert!(reach.len() == 1 && reach[0].contains("frame"), "{}", said(&a));
-    // The frame's 2 mm walls stick out of the convex set by some tenths of a millimetre.
-    let thin = &a.links[1].parts[0];
-    assert!((0.3..1.0).contains(&thin.collision.outside_mm), "{}", said(&a));
-    assert_eq!(a.links[2].parts[0].collision.outside_mm, 0.0, "{}", said(&a));
+    assert!(a.hulls.len() > 1, "{}", said(&a));
+    // No face of a piece cuts through it: each has every corner behind it.
+    for piece in &a.hulls {
+        for t in &piece.triangles {
+            let [p, q, r] = t.map(|i| piece.positions[i as usize]);
+            let normal = (q - p).cross(r - p).normalize_or_zero();
+            let above = piece.positions.iter().map(|v| normal.dot(*v - p)).fold(0.0, f64::max);
+            assert!(above < 1e-2, "{}: a face has a corner {above} mm above it", piece.name);
+        }
+    }
+    assert_eq!(a.links[1].parts[0].collision.outside_mm, 0.0, "{}", said(&a));
+    assert!(said(&a).contains("no part reaches more than 0.01 mm outside them"), "{}", said(&a));
 }

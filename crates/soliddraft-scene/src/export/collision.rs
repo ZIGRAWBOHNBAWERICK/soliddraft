@@ -270,9 +270,28 @@ fn convex(name: String, middle: DVec3, points: &[Vector], triangles: Vec<[u32; 3
     ExportMesh { name, positions, triangles, uvs: Vec::new(), faces: Vec::new() }
 }
 
+/// The convex hull of `points` as a mesh with every corner behind every face. One pass can
+/// leave a face through the inside, which a simulator that reads the triangles takes as the
+/// surface, so the result is hulled again until none does.
+fn hulled(points: &[Vector]) -> Option<(Vec<Vector>, Vec<[u32; 3]>)> {
+    let (mut points, mut triangles) = try_convex_hull(points).ok()?;
+    for _ in 0..3 {
+        let inside = |t: &[u32; 3]| {
+            let [a, b, c] = t.map(|i| points[i as usize]);
+            let normal = (b - a).cross(c - a).normalize_or_zero();
+            points.iter().all(|p| normal.dot(*p - a) <= 1e-3)
+        };
+        if triangles.iter().all(inside) {
+            break;
+        }
+        (points, triangles) = try_convex_hull(&points).ok()?;
+    }
+    Some((points, triangles))
+}
+
 fn hull(mesh: &ExportMesh) -> Option<ExportMesh> {
     let middle = centre(&mesh.positions);
-    let (points, triangles) = try_convex_hull(&single(mesh, middle)).ok()?;
+    let (points, triangles) = hulled(&single(mesh, middle))?;
     Some(convex(format!("{}_hull", mesh.name), middle, &points, triangles))
 }
 
@@ -284,6 +303,7 @@ fn hulls(mesh: &ExportMesh) -> Vec<ExportMesh> {
     VHACD::decompose(&params, &points, &mesh.triangles, true)
         .compute_exact_convex_hulls(&points, &mesh.triangles)
         .into_iter()
+        .filter_map(|(points, _)| hulled(&points))
         .filter(|(points, triangles)| points.len() >= 4 && !triangles.is_empty())
         .enumerate()
         .map(|(i, (points, triangles))| convex(format!("{}_part{i}", mesh.name), middle, &points, triangles))
@@ -324,35 +344,58 @@ fn surface(mesh: &ExportMesh) -> Vec<DVec3> {
     points
 }
 
+/// The point nearest `p` on the simplex `corners`, and the corners of the face it is on.
+fn on_simplex(p: DVec3, corners: &[DVec3]) -> (DVec3, Vec<DVec3>) {
+    let mut best = (corners[0], vec![corners[0]]);
+    for set in 1..1u32 << corners.len() {
+        let face: Vec<DVec3> = (0..corners.len()).filter(|i| set >> i & 1 == 1).map(|i| corners[i]).collect();
+        // The foot of `p` on the face's plane or line, as weights of its edges.
+        let edge = |i: usize| face.get(i + 1).map_or(DVec3::ZERO, |q| *q - face[0]);
+        let edges = [edge(0), edge(1), edge(2)];
+        let used = face.len() - 1;
+        let gram =
+            DMat3::from_cols_array_2d(&std::array::from_fn(|i| {
+                std::array::from_fn(|j| {
+                    if i < used && j < used { edges[i].dot(edges[j]) } else { f64::from(u8::from(i == j)) }
+                })
+            }));
+        let size: f64 = edges[..used].iter().map(|e| e.length_squared()).product();
+        if gram.determinant() <= 1e-12 * size {
+            continue;
+        }
+        let weights = gram.inverse() * DVec3::from_array(edges.map(|e| e.dot(p - face[0])));
+        let w = weights.to_array();
+        if w[..used].iter().any(|&w| w < 0.0) || w[..used].iter().sum::<f64>() > 1.0 {
+            continue;
+        }
+        let foot = face[0] + DMat3::from_cols(edges[0], edges[1], edges[2]) * weights;
+        if foot.distance_squared(p) < best.0.distance_squared(p) {
+            best = (foot, face);
+        }
+    }
+    best
+}
+
 /// The distance from `p` to the convex hull of `corners`, which is what a simulator makes of
-/// a convex mesh, by pairwise Frank-Wolfe steps. It stops as soon as it is within `enough`.
-/// The mesh's triangles are not read: the hulls made here can double some.
+/// a convex mesh, by the GJK method; it stops as soon as it is within `enough`.
 fn to_hull(p: DVec3, corners: &[DVec3], enough: f64) -> f64 {
-    let first = (0..corners.len())
-        .min_by(|&a, &b| corners[a].distance_squared(p).total_cmp(&corners[b].distance_squared(p)))
-        .expect("a hull has corners");
-    // The point of the hull found, as weights of its corners.
-    let mut held = vec![(first, 1.0)];
-    let mut x = corners[first];
-    for _ in 0..1000 {
+    let mut simplex = vec![corners[0]];
+    let mut x = corners[0];
+    // Each step brings the simplex strictly nearer, so a few reach the nearest face.
+    for _ in 0..64 {
         let g = x - p;
-        let along = |i: usize| g.dot(corners[i]);
-        let towards = (0..corners.len()).min_by(|&a, &b| along(a).total_cmp(&along(b))).expect("a hull has corners");
+        let towards =
+            corners.iter().copied().min_by(|a, b| g.dot(*a).total_cmp(&g.dot(*b))).expect("a hull has corners");
         // Near enough, or no corner lies further towards the point.
-        if g.length() <= enough || g.dot(x) - along(towards) <= 1e-9 {
+        if g.length() <= enough || g.dot(x - towards) <= 1e-9 * g.length() {
             break;
         }
-        let away =
-            (0..held.len()).max_by(|&a, &b| along(held[a].0).total_cmp(&along(held[b].0))).expect("a corner is held");
-        let d = corners[towards] - corners[held[away].0];
-        let step = (-g.dot(d) / d.length_squared().max(f64::MIN_POSITIVE)).clamp(0.0, held[away].1);
-        x += d * step;
-        held[away].1 -= step;
-        match held.iter_mut().find(|h| h.0 == towards) {
-            Some(h) => h.1 += step,
-            None => held.push((towards, step)),
+        simplex.push(towards);
+        let (nearer, face) = on_simplex(p, &simplex);
+        if nearer.distance_squared(p) >= g.length_squared() {
+            break;
         }
-        held.retain(|h| h.1 > 0.0);
+        (x, simplex) = (nearer, face);
     }
     x.distance(p)
 }
@@ -392,17 +435,6 @@ fn reach(mesh: &ExportMesh, shapes: &[Shape], meshes: &[ExportMesh]) -> f64 {
         most = most.max(nearest);
     }
     if most > INSIDE { most } else { 0.0 }
-}
-
-/// Says the largest distance a part of `links` reaches outside its collision shapes.
-pub(super) fn note_reach(links: &[super::Link], notes: &mut Vec<String>) {
-    let parts = links.iter().flat_map(|l| &l.parts).filter(|p| p.collision.outside_mm > 0.0);
-    if let Some(p) = parts.max_by(|a, b| a.collision.outside_mm.total_cmp(&b.collision.outside_mm)) {
-        notes.push(format!(
-            "{} reaches up to {:.3} mm outside its collision shapes, the most of any part",
-            p.name, p.collision.outside_mm
-        ));
-    }
 }
 
 /// The collision shapes of a part with the display mesh `mesh`, `chosen` or else the
@@ -468,5 +500,39 @@ fn pick(mesh: &ExportMesh, chosen: Option<CollisionShape>, meshes: &mut Vec<Expo
     match one {
         Some(h) => made(CollisionShape::Hull, vec![keep(h)]),
         None => made(CollisionShape::Box, vec![boxed(mesh, &frames).0]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::{DMat4, DVec3};
+    use parry3d::math::Vector;
+    use parry3d::transformation::try_convex_hull;
+
+    use super::{ExportMesh, Shape, convex, reach};
+
+    /// A block from the origin to `size`.
+    fn block(size: DVec3) -> ExportMesh {
+        let corners: Vec<Vector> = (0..8)
+            .map(|i| {
+                let at = DVec3::new(f64::from(i & 1), f64::from(i >> 1 & 1), f64::from(i >> 2)) * size;
+                Vector::from_array(at.as_vec3().to_array())
+            })
+            .collect();
+        let (points, triangles) = try_convex_hull(&corners).unwrap();
+        convex("block".into(), DMat4::IDENTITY.w_axis.truncate(), &points, triangles)
+    }
+
+    #[test]
+    fn a_part_beyond_its_pieces_is_measured_to_them() {
+        let part = block(DVec3::new(100.0, 10.0, 10.0));
+        // Two pieces that stop 1.5 mm short of the part's top.
+        let low = block(DVec3::new(100.0, 10.0, 8.5));
+        let shapes = [Shape::Convex { mesh: 0 }, Shape::Convex { mesh: 1 }];
+        let found = reach(&part, &shapes, &[low.clone(), low]);
+        assert!((found - 1.5).abs() < 1e-6, "{found}");
+        // Pieces that hold it leave nothing outside.
+        let whole = block(DVec3::new(100.0, 10.0, 10.0));
+        assert_eq!(reach(&part, &shapes, &[whole.clone(), whole]), 0.0);
     }
 }

@@ -839,7 +839,6 @@ pub fn articulate(doc: &mut AssemblyDocument, weigh: &Weigh) -> Result<Articulat
     for (mate, _) in kinematics.limits.iter().zip(&held).filter(|(_, held)| !**held) {
         checks.push(Finding::warning(format!("no joint carries the limit of {mate}, so it is left out")));
     }
-    collision::note_reach(&links, &mut notes);
 
     // Parts and mass move from the assembly's frame into their link's.
     for link in &mut links {
@@ -874,6 +873,18 @@ pub fn articulate(doc: &mut AssemblyDocument, weigh: &Weigh) -> Result<Articulat
 }
 
 impl Articulation {
+    /// The largest distance a part reaches outside its collision shapes, in words.
+    pub fn reach_words(&self) -> String {
+        let parts = self.links.iter().flat_map(|l| &l.parts).filter(|p| p.collision.outside_mm > 0.0);
+        match parts.max_by(|a, b| a.collision.outside_mm.total_cmp(&b.collision.outside_mm)) {
+            Some(p) => format!(
+                "collision shapes: {} reaches up to {:.3} mm outside them, the most of any part",
+                p.name, p.collision.outside_mm
+            ),
+            None => "collision shapes: no part reaches more than 0.01 mm outside them".to_owned(),
+        }
+    }
+
     /// The model in lines: each link with its mass and its parts' collision shapes, each
     /// joint, the checks and the notes.
     pub fn report(&self) -> Vec<String> {
@@ -913,6 +924,7 @@ impl Articulation {
             }
             out.push(line);
         }
+        out.push(self.reach_words());
         out.extend(self.checks.iter().map(Finding::line));
         out.extend(self.notes.iter().map(|n| format!("note: {n}")));
         out

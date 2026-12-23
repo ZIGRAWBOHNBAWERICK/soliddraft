@@ -132,6 +132,7 @@ fn model_ui(ui: &mut egui::Ui, a: &Articulation, format: Format, asks: &mut Vec<
     }
     ui.add_space(8.0);
     ui.strong("Links and collision shapes");
+    ui.label(a.reach_words());
     egui::Grid::new("robot export collision").num_columns(4).striped(true).show(ui, |ui| {
         for heading in ["Link", "Part", "Collision shape", "In the file"] {
             ui.weak(heading);

@@ -59,6 +59,8 @@ impl SolidDraftApp {
                     FeatureKind::DirectFace(d) => EditorParams::DirectFace(d.clone()),
                     // An import has no editor; its repair questions have their own dialog.
                     FeatureKind::ImportStep(_) => return,
+                    // The sheet metal forms are not built yet; commands edit these.
+                    FeatureKind::BaseFlange(_) | FeatureKind::EdgeFlange(_) => return,
                     FeatureKind::Scan(_) => {
                         if !crate::scan::part_active(&self.state) {
                             return;

@@ -79,6 +79,10 @@ pub enum Parameter {
     CellSize,
     /// A gyroid's period.
     Period,
+    /// A sheet's K factor.
+    KFactor,
+    /// An edge flange's length.
+    Length,
 }
 
 impl Parameter {
@@ -117,6 +121,8 @@ impl Parameter {
             Parameter::Offset => "Offset",
             Parameter::CellSize => "CellSize",
             Parameter::Period => "Period",
+            Parameter::KFactor => "KFactor",
+            Parameter::Length => "Length",
         }
     }
 
@@ -304,6 +310,28 @@ pub fn parameters(feature: &Feature) -> Vec<Param> {
                 out.push(param(Parameter::Radius, Unit::Length, radius));
             }
         }
+        FeatureKind::BaseFlange(b) => {
+            out.push(param(Parameter::Thickness, Unit::Length, b.sheet.thickness));
+            out.push(param(Parameter::Radius, Unit::Length, b.sheet.radius));
+            // A bend table replaces the K factor.
+            if b.sheet.table.is_none() {
+                out.push(param(Parameter::KFactor, Unit::Number, b.sheet.k_factor));
+            }
+            if let Some(width) = b.width {
+                out.push(param(Parameter::Width, Unit::Length, width));
+            }
+        }
+        FeatureKind::EdgeFlange(e) => {
+            out.push(param(Parameter::Length, Unit::Length, e.length));
+            out.push(param(Parameter::Angle, Unit::Angle, e.angle_deg));
+            if let Some(radius) = e.radius {
+                out.push(param(Parameter::Radius, Unit::Length, radius));
+            }
+            out.push(param(Parameter::Offset, Unit::Length, e.offset));
+            if let Some(width) = e.width {
+                out.push(param(Parameter::Width, Unit::Length, width));
+            }
+        }
         FeatureKind::Shape(edit) => {
             if let Some(offset) = path_offset(edit) {
                 out.push(param(Parameter::Offset, Unit::Length, offset.distance));
@@ -415,6 +443,23 @@ fn write_parameter(
             crate::slot::SlotSection::RoundedU { radius } => *radius = positive("radius")?,
             _ => return missing(),
         },
+        (FeatureKind::BaseFlange(b), Parameter::Thickness) => b.sheet.thickness = positive("sheet thickness")?,
+        (FeatureKind::BaseFlange(b), Parameter::Radius) => b.sheet.radius = positive("inside radius")?,
+        (FeatureKind::BaseFlange(b), Parameter::KFactor) if b.sheet.table.is_none() => {
+            if !(0.0..=1.0).contains(&value) {
+                return Err("the K factor must be between 0 and 1".into());
+            }
+            b.sheet.k_factor = value;
+        }
+        (FeatureKind::BaseFlange(b), Parameter::Width) if b.width.is_some() => b.width = Some(positive("width")?),
+        (FeatureKind::EdgeFlange(e), Parameter::Length) => e.length = positive("length")?,
+        (FeatureKind::EdgeFlange(e), Parameter::Angle) => e.angle_deg = positive("bend angle")?,
+        (FeatureKind::EdgeFlange(e), Parameter::Radius) if e.radius.is_some() => {
+            e.radius = Some(positive("inside radius")?);
+        }
+        (FeatureKind::EdgeFlange(e), Parameter::Offset) if value >= 0.0 => e.offset = value,
+        (FeatureKind::EdgeFlange(_), Parameter::Offset) => return Err("the flange's offset cannot be negative".into()),
+        (FeatureKind::EdgeFlange(e), Parameter::Width) if e.width.is_some() => e.width = Some(positive("width")?),
         (FeatureKind::Hole(h), Parameter::Diameter) => h.diameter = positive("diameter")?,
         (FeatureKind::Hole(h), Parameter::Depth) if matches!(h.specified_depth(), Some(HoleDepth::Blind { .. })) => {
             h.set_depth(HoleDepth::Blind { depth: positive("depth")? });

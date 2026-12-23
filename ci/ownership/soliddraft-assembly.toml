@@ -47,3 +47,10 @@ owner = "V6"
 crate = "soliddraft-assembly"
 paths = ["crates/soliddraft-assembly/src/subassembly/"]
 module = ["subassembly"]
+
+[[areas]]
+name = "assembly.part_ops"
+owner = "core"
+crate = "soliddraft-assembly"
+paths = ["crates/soliddraft-assembly/src/part_ops/"]
+module = ["part_ops"]

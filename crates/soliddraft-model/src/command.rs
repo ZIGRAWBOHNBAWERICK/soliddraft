@@ -733,8 +733,21 @@ impl Document {
         Ok(())
     }
 
+    /// Checks that the part has one set of sheet settings at most.
+    fn check_one_sheet(features: &[Feature]) -> Result<(), CommandError> {
+        if features.iter().filter(|f| matches!(f.kind, FeatureKind::BaseFlange(_))).count() > 1 {
+            return Err(CommandError::Invalid(
+                "This part already has a base flange, which sets the sheet for the whole part. Add edge flanges to it."
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_kind(kind: &FeatureKind) -> Result<(), CommandError> {
         match kind {
+            FeatureKind::BaseFlange(b) => b.problem().map_or(Ok(()), |p| Err(CommandError::Invalid(p))),
+            FeatureKind::EdgeFlange(e) => e.problem().map_or(Ok(()), |p| Err(CommandError::Invalid(p))),
             FeatureKind::ReferencePlane(crate::SketchPlane::Context { .. }) => Err(CommandError::Invalid(
                 "a reference plane cannot take its plane from another component; sketch on that face while editing the part in its assembly".into(),
             )),
@@ -902,6 +915,7 @@ impl Document {
         next.insert(position, feature.clone());
         Self::check_order(&next)?;
         Self::check_field_last(&next)?;
+        Self::check_one_sheet(&next)?;
         self.next_id = self.next_id.max(feature.id.0 + 1);
         self.next_body = self.next_body.max(feature.body.saturating_add(1));
         self.features = next;

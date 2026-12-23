@@ -113,16 +113,23 @@ struct Record {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Design {
     mates: Vec<MateEntry>,
+    unresolved: Vec<crate::mates::MateId>,
     values: ValueTable,
     controller: Option<crate::mates::MateController>,
 }
 
 impl Design {
     pub(crate) fn of(truth: &Assembly) -> Design {
-        Design { mates: truth.mates.clone(), values: truth.values.clone(), controller: truth.mate_controller.clone() }
+        Design {
+            mates: truth.mates.clone(),
+            unresolved: truth.unresolved_mates.clone(),
+            values: truth.values.clone(),
+            controller: truth.mate_controller.clone(),
+        }
     }
 
     pub(crate) fn restore(&self, truth: &mut Assembly) {
+        truth.unresolved_mates = self.unresolved.clone();
         truth.mates = self.mates.clone();
         truth.values = self.values.clone();
         truth.mate_controller = self.controller.clone();
@@ -182,6 +189,8 @@ pub(crate) struct TruthImage {
     pub(crate) configured: Option<Configured>,
     /// The bill's recorded item numbers, when the edit recorded more.
     item_numbers: Option<Vec<ItemNumber>>,
+    /// The whole truth, for an edit that can touch any of it: a part operation.
+    pub(crate) whole: Option<Box<Assembly>>,
     pub(crate) next_id: u32,
 }
 
@@ -797,6 +806,7 @@ impl AssemblyDocument {
             design: None,
             configured: None,
             item_numbers: None,
+            whole: None,
             next_id: self.assembly.next_id,
         }
     }
@@ -812,7 +822,7 @@ impl AssemblyDocument {
 
     /// Records the bill's item numbers from before an edit, when the edit changed them,
     /// as part of its undo step.
-    fn keep_item_numbers(&mut self, was: &[ItemNumber], before: &mut TruthImage) {
+    pub(crate) fn keep_item_numbers(&mut self, was: &[ItemNumber], before: &mut TruthImage) {
         if let Some(kept) = self.item_numbers_to_keep(was) {
             before.item_numbers = Some(std::mem::replace(&mut self.assembly.item_numbers, kept));
         }
@@ -867,6 +877,7 @@ impl AssemblyDocument {
             design: like.design.as_ref().map(|_| Design::of(&self.assembly)),
             configured: like.configured.as_ref().map(|_| Configured::of(&self.assembly)),
             item_numbers: like.item_numbers.as_ref().map(|_| self.assembly.item_numbers.clone()),
+            whole: like.whole.as_ref().map(|_| Box::new(self.assembly.clone())),
             next_id: self.assembly.next_id,
         }
     }
@@ -918,14 +929,16 @@ impl AssemblyDocument {
     fn follow_seeds(&mut self, seeds: &[ComponentId]) {
         let mut placed = Vec::new();
         for p in &self.assembly.patterns {
-            for &id in p.seeds.iter().filter(|s| seeds.contains(s)) {
+            // A pattern that follows a part moves its copies with that part too.
+            let followed = p.rule.follows().is_some_and(|c| seeds.contains(&c));
+            for &id in p.seeds.iter().filter(|s| followed || seeds.contains(s)) {
                 let Some(seed) = self.assembly.component(id) else { continue };
-                for i in 1..p.rule.len() {
+                for i in p.members() {
                     let path = OccurrencePath::root().child(Step::member(id, p.id, i));
                     if self.assembly.override_at(&path).is_some_and(|o| o.placement.is_some()) {
                         continue;
                     }
-                    placed.push((path, p.rule.member(i).compose(&seed.placement)));
+                    placed.push((path, self.assembly.member_placement(p, i).compose(&seed.placement)));
                 }
             }
         }
@@ -1397,8 +1410,25 @@ impl AssemblyDocument {
             .map(|o| o.path.clone())
             .collect();
         before.overrides = overrides.iter().map(|p| (p.clone(), self.assembly.override_at(p).cloned())).collect();
-        let patterns: Vec<PatternId> =
-            self.assembly.patterns.iter().filter(|p| p.seeds.iter().any(|s| gone.contains(s))).map(|p| p.id).collect();
+        let follows_gone = |p: &Pattern| p.rule.follows().is_some_and(|c| gone.contains(&c));
+        let patterns: Vec<PatternId> = self
+            .assembly
+            .patterns
+            .iter()
+            .filter(|p| follows_gone(p) || p.seeds.iter().any(|s| gone.contains(s)))
+            .map(|p| p.id)
+            .collect();
+        // A pattern that goes with what it follows leaves no overrides or colours on its
+        // copies of components that stay.
+        let dropped: HashSet<PatternId> =
+            self.assembly.patterns.iter().filter(|p| follows_gone(p)).map(|p| p.id).collect();
+        if !dropped.is_empty() {
+            before.whole = Some(Box::new(self.assembly.clone()));
+            self.assembly.forget_occurrences(&|p| {
+                p.steps().first().and_then(|s| s.member).is_some_and(|(id, _)| dropped.contains(&id))
+            });
+            self.assembly.patterns.retain(|p| !dropped.contains(&p.id));
+        }
         before.patterns = patterns.iter().map(|p| (*p, self.assembly.pattern(*p).cloned())).collect();
         // A source goes with its last component, so a file nothing places any more
         // cannot block an Update.
@@ -1436,6 +1466,9 @@ impl AssemblyDocument {
         self.changes.flags.extend(removed.iter().copied());
         self.solver_status = None;
         self.keep_item_numbers(&numbered, &mut before);
+        if !dropped.is_empty() {
+            self.reflatten();
+        }
         let after = self.reimage(&before);
         self.undo.push(Record {
             label: "Delete".into(),
@@ -1509,6 +1542,12 @@ impl AssemblyDocument {
 
     fn apply_record(&mut self, r: &Record, undo: bool) {
         let (image, rows) = if undo { (&r.before, &r.rows_before) } else { (&r.after, &r.rows_after) };
+        if let Some(whole) = &image.whole {
+            self.assembly = (**whole).clone();
+            self.solver_status = None;
+            self.reflatten();
+            return;
+        }
         if let Some(configured) = &image.configured {
             configured.restore(&mut self.assembly);
         }
@@ -1563,12 +1602,13 @@ impl AssemblyDocument {
         self.assembly.format = self.assembly.written_format().into();
         self.assembly.normalize();
         self.solver_status = None;
+        let moved = |s: &ComponentId| image.components.iter().any(|(c, _)| c == s);
         let seed_moved = image.design.is_some()
             && self
                 .assembly
                 .patterns
                 .iter()
-                .any(|p| p.seeds.iter().any(|s| image.components.iter().any(|(c, _)| c == s)));
+                .any(|p| p.seeds.iter().any(moved) || p.rule.follows().as_ref().is_some_and(moved));
         let structural = !image.sources.is_empty()
             || image.configured.is_some()
             || !image.patterns.is_empty()
@@ -2025,7 +2065,7 @@ impl AssemblyDocument {
 
     /// Solves a loaded candidate's mates and moves its parts. Returns the components and
     /// overrides it changed.
-    fn solve_candidate(
+    pub(crate) fn solve_candidate(
         &mut self,
         candidate: &mut AssemblyDocument,
     ) -> Result<(Vec<ComponentId>, Vec<OccurrencePath>), MateRefusal> {
@@ -2083,13 +2123,17 @@ impl AssemblyDocument {
         self.cancel_drag();
         let started = web_time::Instant::now();
         self.finish_loading();
+        // Opposite hands are made again from changed sources before their pins are read.
+        let followed = self.follow_opposite_hands();
+        let only = only.map(|ids| ids.iter().copied().chain(followed.documents.iter().copied()).collect::<Vec<_>>());
+        let only = only.as_deref();
         let resolver = self.resolver();
         let mut proposed = self.assembly.clone();
         // A source no component places is not looked for: it goes, and the undo step
         // keeps it. Files saved before deletes dropped sources can hold one.
         let placed: HashSet<SourceId> = proposed.components.iter().map(|c| c.source).collect();
         proposed.sources.retain(|s| placed.contains(&s.id));
-        let mut report = RebuildReport::default();
+        let mut report = RebuildReport { notes: followed.notes, ..Default::default() };
         let mut problems = Vec::new();
         for source in &mut proposed.sources {
             let r = &mut source.document;
@@ -2169,6 +2213,8 @@ impl AssemblyDocument {
                     let changes = report.sources.iter().any(|s| s.status == RefChange::Updated || s.moved.is_some());
                     let mut moved = (Vec::new(), Vec::new());
                     if problems.is_empty() && changes {
+                        // A pattern that follows a part reads that part again.
+                        candidate.follow_patterns(None, &mut report.notes);
                         match self.solve_candidate(&mut candidate) {
                             Ok(placed) => moved = placed,
                             Err(refusal) => {
@@ -2183,6 +2229,9 @@ impl AssemblyDocument {
                         // Update stores the axes and points it proved on the mates, so
                         // Undo restores the mates as they were too.
                         before.design = Some(Design::of(&self.assembly));
+                        if self.assembly.patterns.iter().any(|p| p.rule.follows().is_some()) {
+                            before.whole = Some(Box::new(self.assembly.clone()));
+                        }
                         self.adopt("Update", candidate, before);
                     }
                 }
@@ -2250,6 +2299,9 @@ pub struct RebuildReport {
     pub refusal: Option<String>,
     /// The mates' refusal, when they were why.
     pub mate_refusal: Option<MateRefusal>,
+    /// What else the user should know: an opposite hand left as it was, or a pattern that
+    /// lost the feature it follows.
+    pub notes: Vec<String>,
     /// How long resolution and loading took.
     pub elapsed: std::time::Duration,
 }

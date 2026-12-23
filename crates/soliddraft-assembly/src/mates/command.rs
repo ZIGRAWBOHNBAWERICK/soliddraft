@@ -1107,6 +1107,28 @@ impl AssemblyDocument {
         })
     }
 
+    /// The plane of the planar face `selector` names, in the root's frame: a point on it
+    /// and its outward normal.
+    pub(crate) fn face_plane(
+        &mut self,
+        selector: &EndpointSelector,
+    ) -> Result<(glam::DVec3, glam::DVec3), MateRefusal> {
+        let truth = self.assembly.clone();
+        let endpoint = self.endpoint(&truth, selector)?;
+        let (end, world) = {
+            let scope = Scope::new(&self.assembly, &self.table, &self.store);
+            let world = scope.world(&endpoint.path);
+            let world = world.ok_or_else(|| MateRefusal::invalid(format!("no occurrence at {}", endpoint.path)))?;
+            (self.end_of(&scope, endpoint.path.clone(), &endpoint, "")?, world)
+        };
+        let source = self.rebased(&end);
+        let proof = self.prove(&source, &endpoint.entity)?;
+        let normal = glam::DVec3::from_array(proof.plane.normal().map(f64::from));
+        let offset = solver::rational(&proof.plane.offset).map(|v| solver::nearest(&v));
+        let offset = offset.ok_or_else(|| MateRefusal::invalid("the face's plane could not be read"))?;
+        Ok((world.apply(normal * offset), world.rotate(normal)))
+    }
+
     /// Measures the signed distance between two faces' planes. Changes no truth.
     pub fn measure_planes(
         &mut self,

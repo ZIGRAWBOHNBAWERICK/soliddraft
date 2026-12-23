@@ -225,9 +225,9 @@ pub(crate) fn names_occurrence(assembly: &Assembly, path: &OccurrencePath) -> bo
     }
     match first.member {
         None => true,
-        Some((pid, index)) => {
-            assembly.pattern(pid).is_some_and(|p| p.seeds.contains(&first.component) && index < p.rule.len())
-        }
+        Some((pid, index)) => assembly
+            .pattern(pid)
+            .is_some_and(|p| p.seeds.contains(&first.component) && index < p.rule.len() && !p.skips(index)),
     }
 }
 
@@ -299,11 +299,15 @@ impl ConfigState {
 
     /// Forgets the components in `gone`, and the overrides and explode steps under them.
     pub(crate) fn forget(&mut self, gone: &HashSet<ComponentId>) {
-        let under = |p: &OccurrencePath| p.steps().first().is_some_and(|s| gone.contains(&s.component));
         self.components.retain(|c| !gone.contains(&c.id));
-        self.overrides.retain(|o| !under(&o.path));
+        self.forget_occurrences(&|p| p.steps().first().is_some_and(|s| gone.contains(&s.component)));
+    }
+
+    /// Forgets the overrides and explode steps of every occurrence `gone` names.
+    pub(crate) fn forget_occurrences(&mut self, gone: &dyn Fn(&OccurrencePath) -> bool) {
+        self.overrides.retain(|o| !gone(&o.path));
         for s in &mut self.explode {
-            s.occurrences.retain(|p| !under(p));
+            s.occurrences.retain(|p| !gone(p));
         }
         self.explode.retain(|s| !s.occurrences.is_empty());
     }
@@ -415,6 +419,26 @@ impl Assembly {
         let mut now = ConfigState { explode: std::mem::take(&mut self.explode), ..Default::default() };
         now.forget(gone);
         self.explode = now.explode;
+    }
+
+    /// Forgets everything the assembly says about the occurrences `gone` names: overrides,
+    /// colours, display states, exploded steps and what other configurations hold.
+    pub(crate) fn forget_occurrences(&mut self, gone: &dyn Fn(&OccurrencePath) -> bool) {
+        for c in &mut self.configurations {
+            if let Some(s) = &mut c.state {
+                s.forget_occurrences(gone);
+            }
+        }
+        let mut now = ConfigState {
+            overrides: std::mem::take(&mut self.overrides),
+            explode: std::mem::take(&mut self.explode),
+            ..Default::default()
+        };
+        now.forget_occurrences(gone);
+        (self.overrides, self.explode) = (now.overrides, now.explode);
+        self.appearances.retain(|c| !gone(&c.path));
+        let used: Vec<_> = self.appearances.iter().map(|c| c.appearance.clone()).collect();
+        self.snapshots.retain_used(std::iter::empty(), used.iter());
     }
 
     /// Checks the configurations and the exploded view.

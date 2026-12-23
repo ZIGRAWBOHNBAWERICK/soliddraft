@@ -175,6 +175,7 @@ impl Document {
             next_body: self.next_body,
             materials: self.materials.clone(),
             pmi: self.pmi.clone(),
+            opposite_of: self.opposite_of.clone(),
             settings: self.settings.clone(),
             view: self.view.clone(),
             kernel: self.kernel.clone(),

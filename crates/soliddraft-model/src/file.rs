@@ -101,12 +101,17 @@ const SURFACE_TOOLS_VERSION: u32 = 10;
 /// path's offset.
 pub const OFFSET_PATHS_FORMAT: &str = "soliddraft-part/11";
 const OFFSET_PATHS_VERSION: u32 = 11;
+
+/// Written for a part that is the opposite hand of another, which versions before it do
+/// not know.
+pub const OPPOSITE_HAND_FORMAT: &str = "soliddraft-part/12";
+const OPPOSITE_HAND_VERSION: u32 = 12;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
 const EARLY_OPTIONS_VERSION: u32 = 4;
 /// The newest part major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = OFFSET_PATHS_VERSION;
+pub const NEWEST_FORMAT: u32 = OPPOSITE_HAND_VERSION;
 /// The format tag of part files from before the document envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-part/1";
 /// The file name extension parts are saved under.
@@ -131,7 +136,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -195,6 +200,8 @@ struct Recipe {
     pmi: crate::pmi::PartPmi,
     #[serde(default, skip_serializing_if = "soliddraft_document::display_state::DisplayStates::is_empty")]
     display_states: soliddraft_document::display_state::DisplayStates<crate::materials::PartDisplay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opposite_of: Option<crate::OppositeHand>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -242,7 +249,9 @@ impl Document {
     fn recipe(&self) -> Recipe {
         let cut_faces_named =
             self.stored_face_refs().iter().any(|(_, r)| r.generator == crate::reference::Generator::Cut);
-        let format = if uses_offset_paths(&self.features) {
+        let format = if self.opposite_of.is_some() {
+            OPPOSITE_HAND_FORMAT
+        } else if uses_offset_paths(&self.features) {
             OFFSET_PATHS_FORMAT
         } else if uses_surface_tools(&self.features) || cut_faces_named {
             SURFACE_TOOLS_FORMAT
@@ -291,6 +300,7 @@ impl Document {
             snapshots: self.materials.snapshots.clone(),
             pmi: self.pmi.clone(),
             display_states: self.materials.display_states.clone(),
+            opposite_of: self.opposite_of.clone(),
         }
     }
 
@@ -561,6 +571,7 @@ impl Document {
         doc.configurations = recipe.configurations;
         doc.properties = recipe.properties;
         doc.features = recipe.features;
+        doc.opposite_of = recipe.opposite_of;
         doc.rollback = recipe.rollback;
         doc.next_id = recipe.next_feature;
         doc.next_body = recipe.next_body.max(doc.features.iter().map(|f| f.body.saturating_add(1)).max().unwrap_or(1));
@@ -579,6 +590,7 @@ impl Document {
 pub struct PartIdentity {
     properties: crate::configs::Properties,
     configurations: crate::configs::Configurations,
+    opposite_of: Option<crate::OppositeHand>,
 }
 
 impl PartIdentity {
@@ -591,7 +603,16 @@ impl PartIdentity {
         }
         let text = package.read_text(PART)?.ok_or_else(|| FileError::Archive("no part.json".into()))?;
         let recipe: Recipe = serde_json::from_str(&text)?;
-        Ok(PartIdentity { properties: recipe.properties, configurations: recipe.configurations })
+        Ok(PartIdentity {
+            properties: recipe.properties,
+            configurations: recipe.configurations,
+            opposite_of: recipe.opposite_of,
+        })
+    }
+
+    /// What the part is the opposite hand of, if it is one.
+    pub fn opposite_of(&self) -> Option<&crate::OppositeHand> {
+        self.opposite_of.as_ref()
     }
 
     /// The configuration the file was saved in; `Default` for its Default.
@@ -786,6 +807,7 @@ fn shape_hash(truth: &Value) -> ContentHash {
             "properties",
             "next_body",
             "display_states",
+            "opposite_of",
         ] {
             map.remove(key);
         }

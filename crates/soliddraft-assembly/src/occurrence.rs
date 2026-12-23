@@ -204,10 +204,10 @@ impl OccurrenceTable {
             assembly.components.iter().map(|c| (Step::component(c.id), c.placement, c.source, c.hidden, c.suppressed));
         let members = assembly.patterns.iter().flat_map(|p| {
             p.seeds.iter().filter_map(|s| assembly.component(*s)).flat_map(move |seed| {
-                (1..p.rule.len()).map(move |i| {
+                p.members().map(move |i| {
                     (
                         Step::member(seed.id, p.id, i),
-                        p.rule.member(i).compose(&seed.placement),
+                        assembly.member_placement(p, i).compose(&seed.placement),
                         seed.source,
                         false,
                         false,
@@ -937,7 +937,7 @@ fn rows_under(def: DefinitionIndex, store: &DefinitionStore, memo: &mut HashMap<
     };
     let mut n: u64 = a.components.iter().map(|c| per_source(c.source)).sum();
     for p in &a.patterns {
-        let members = u64::from(p.rule.len().saturating_sub(1));
+        let members = p.members().count() as u64;
         for seed in p.seeds.iter().filter_map(|s| a.component(*s)) {
             n += members * per_source(seed.source);
         }

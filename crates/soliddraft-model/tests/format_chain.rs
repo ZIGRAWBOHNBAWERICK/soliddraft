@@ -5,7 +5,8 @@
 //! Tags: `/2` plain, `/3` several bodies, `/4` development files of the extrusion-option,
 //! part-option and Hole Wizard work (read only), `/5` parameter, configuration and
 //! appearance data, `/6` extrusion options, `/7` Hole Wizard features, `/8` graded walls,
-//! `/9` slots and grids, `/10` surface tools, `/11` offset paths.
+//! `/9` slots and grids, `/10` surface tools, `/11` offset paths, `/12` opposite-hand parts,
+//! `/13` sheet metal, opposite hands of it included.
 
 use std::sync::Arc;
 

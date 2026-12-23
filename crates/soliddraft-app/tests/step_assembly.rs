@@ -9,7 +9,10 @@ use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::document::{Command, Document, ExtrudeParams, ProfileKind};
 use soliddraft_app::state::AppState;
-use soliddraft_assembly::{AssemblyDocument, KernelSource, OpenOptions, Placement, StepImport, write_step};
+use soliddraft_assembly::{
+    AssemblyDocument, DiskFiles, Flags, KernelSource, MirrorChoice, MirrorPlane, OccurrenceIndex, OpenOptions,
+    PatternRule, Placement, StepImport, write_step,
+};
 use soliddraft_assistant::{Caller, tools::call_checked};
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
 use soliddraft_kernel_api::{Kernel, StepComponent, StepContent, StepDefinition, StepStructure};
@@ -216,6 +219,98 @@ fn new_part(path: &Path, depth: f64) {
     let params = ExtrudeParams { depth, ..Default::default() };
     doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
     doc.model().save(path).unwrap();
+}
+
+/// Every part placed, by its file's name, with the corners of its box to a hundredth.
+fn places(doc: &AssemblyDocument) -> Vec<(String, [[i64; 3]; 2])> {
+    let table = doc.table();
+    let round = |v: DVec3| v.to_array().map(|v| (v * 100.0).round() as i64);
+    let mut out: Vec<_> = table
+        .subtree(OccurrenceIndex::ROOT)
+        .into_iter()
+        .skip(1)
+        .filter(|r| !table.flags(*r).has(Flags::REMOVED) && !table.flags(*r).has(Flags::ASSEMBLY))
+        .map(|r| {
+            let bounds = table.bounds(r);
+            (doc.store().get(table.definition(r)).label.clone(), [round(bounds.min), round(bounds.max)])
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// A sheet metal bracket and a brick, each beside its opposite hand, and a line of four
+/// bricks without its third: written as STEP and opened again, every part is where it was
+/// and as often.
+#[test]
+fn mirrored_patterned_and_sheet_metal_parts_come_back_from_step() {
+    let dir = folder("joined");
+    let (bracket, brick) = (dir.join("bracket.dwprt"), dir.join("brick.dwprt"));
+    let mut state = AppState::new(Document::new("Part1", kernel()));
+    // A 50 x 40 x 2 plate with its corner at the origin and a 30 mm flange up on +X.
+    call(&mut state, "new_part", json!({}));
+    let plate = json!({ "shape": "rectangle", "center": [25, 20, 0], "width": 50, "height": 40 });
+    call(&mut state, "sketch", json!({ "plane": "top", "shapes": [plate] }));
+    call(&mut state, "base_flange", json!({ "sketch": "Sketch1", "thickness": 2, "radius": 2 }));
+    let faces = call(&mut state, "feature", json!({ "name": "Base-Flange1" }))["faces"].clone();
+    let rim = faces.as_array().unwrap().iter().find(|f| f["normal"] == json!([1.0, 0.0, 0.0])).unwrap();
+    let edge = json!({ "between": ["Base-Flange1 · End cap", rim["name"]], "length": 30, "offset": 5, "width": 20 });
+    call(&mut state, "edge_flange", edge);
+    call(&mut state, "save", json!({ "path": bracket }));
+    // A 10 x 6 x 8 block, its corner at the origin.
+    call(&mut state, "new_part", json!({}));
+    let shape = json!({ "shape": "rectangle", "center": [5, 3, 0], "width": 10, "height": 6 });
+    call(&mut state, "sketch", json!({ "plane": "top", "shapes": [shape] }));
+    call(&mut state, "extrude", json!({ "sketch": "Sketch1", "depth": 8, "flip": false }));
+    call(&mut state, "save", json!({ "path": brick }));
+
+    let root = dir.join("rig.dwasm");
+    let mut doc = AssemblyDocument::new_with("Rig", options());
+    doc.save(Some(&root)).unwrap();
+    let place = |x, y| Placement::translation(DVec3::new(x, y, 0.0));
+    let b = doc.insert(reference(&root, &bracket), place(100.0, 0.0)).unwrap();
+    let w = doc.insert(reference(&root, &brick), place(20.0, 100.0)).unwrap();
+    doc.finish_loading();
+    let opposite = MirrorChoice::Opposite { file: None };
+    let right = MirrorPlane::datum("right").unwrap();
+    let both = [(b, opposite.clone()), (w, opposite)];
+    doc.mirror(&right, &both, &Default::default(), &mut DiskFiles).unwrap();
+    let line = PatternRule::Linear { direction: [1.0, 0.0, 0.0], spacing: 15.0, count: 4, second: None };
+    doc.put_pattern(None, vec![w], line, vec![2]).unwrap();
+    doc.finish_loading();
+    doc.save(None).unwrap();
+    let before = places(&doc);
+    let at = |name: &str, low: [i64; 3], high: [i64; 3]| (name.to_owned(), [low, high].map(|c| c.map(|v| v * 100)));
+    let mut wanted = vec![
+        at("bracket", [100, 0, 0], [150, 40, 30]),
+        at("bracket (mirrored)", [-150, 0, 0], [-100, 40, 30]),
+        at("brick", [20, 100, 0], [30, 106, 8]),
+        at("brick", [35, 100, 0], [45, 106, 8]),
+        at("brick", [65, 100, 0], [75, 106, 8]),
+        at("brick (mirrored)", [-30, 100, 0], [-20, 106, 8]),
+    ];
+    wanted.sort();
+    assert_eq!(before, wanted);
+
+    let written = write_step(&mut doc, &KernelSource::new(kernel())).unwrap();
+    assert_eq!((written.parts, written.occurrences, written.notes), (4, 6, Vec::new()));
+    let back = import(&written.bytes, &dir.join("back.dwasm")).unwrap();
+    let mut back = AssemblyDocument::open(back, options()).unwrap();
+    back.finish_loading();
+    assert_eq!(places(&back), before);
+    // The flange itself, not only the box, comes back on the mirrored side: both brackets
+    // hold as much and their middles are mirror images.
+    let source = KernelSource::new(kernel());
+    let middle = |name: &str| {
+        let part = std::fs::read(dir.join(format!("back.parts/{name}.dwprt"))).unwrap();
+        let part = PartDocument::from_bytes(&part, source.kernel().clone()).unwrap();
+        let mass = part.kernel().mass_properties(part.body().unwrap()).unwrap();
+        (mass.volume, mass.centroid)
+    };
+    let ((v, c), (mirrored_v, m)) = (middle("bracket"), middle("bracket (mirrored)"));
+    assert!((v - mirrored_v).abs() < 1e-3, "{v} {mirrored_v}");
+    assert!((c.x + m.x).abs() < 1e-3 && (c.y - m.y).abs() < 1e-3 && (c.z - m.z).abs() < 1e-3, "{c:?} {m:?}");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

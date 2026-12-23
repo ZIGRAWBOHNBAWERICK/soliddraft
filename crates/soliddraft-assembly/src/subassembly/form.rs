@@ -506,8 +506,12 @@ fn check_carried(
         if component.hidden || component.suppressed {
             return refuse(c, "is hidden or suppressed");
         }
-        if truth.patterns.iter().any(|p| p.seeds.contains(c)) {
-            return refuse(c, "seeds a pattern");
+        if truth.patterns.iter().any(|p| p.seeds.contains(c) || p.rule.follows() == Some(*c)) {
+            return refuse(c, "seeds a pattern or is followed by one");
+        }
+        let lost = |m: &crate::mates::Mate| truth.unresolved_mates.contains(&m.id()) && m.components().contains(c);
+        if truth.known_mates().any(lost) {
+            return refuse(c, "has a mate that needs fixing");
         }
         let under = |p: &OccurrencePath| p.steps().first().is_some_and(|s| s.component == *c);
         if truth.overrides.iter().any(|o| under(&o.path)) {

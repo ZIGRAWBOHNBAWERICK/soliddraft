@@ -480,7 +480,7 @@ fn moving_a_pattern_seed_moves_its_copies() {
         let first: OccurrencePath = format!("{seed}:{pattern}.1").parse().unwrap();
         let seed_at = doc.assembly().component(seed).unwrap().placement;
         let row = doc.table().find(&first).unwrap();
-        let wanted = rule.member(1).compose(&seed_at);
+        let wanted = rule.member(1, &Placement::IDENTITY).compose(&seed_at);
         same_layout(&[("copy".into(), doc.table().world(row))], &[("copy".into(), wanted)], case);
         let row = doc.table().find(&own).unwrap();
         assert_eq!(doc.table().world(row), fixed, "{case}: the copy placed on its own stays");

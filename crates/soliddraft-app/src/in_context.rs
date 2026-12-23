@@ -536,6 +536,7 @@ fn and_list(items: &[String]) -> String {
 pub(crate) fn save(state: &mut AppState, path: &Path, thumbnail: Option<&[u8]>) -> Result<(String, NoteKind), String> {
     let own = state.assembly.in_context.as_ref().map(|ic| ic.path.clone()).ok_or("No part is edited in context.")?;
     let (mut warnings, mut flagged, mut written) = (Vec::new(), Vec::new(), Vec::new());
+    let mut notes: Vec<String> = Vec::new();
     let mut rounds = 0;
     loop {
         let (moved, broken) = follow_now(state)?;
@@ -554,8 +555,10 @@ pub(crate) fn save(state: &mut AppState, path: &Path, thumbnail: Option<&[u8]>) 
         warnings.extend(crate::file::save_with(&mut state.doc, path, &extras)?);
         state.remember_revision();
         state.recent = crate::file::recent();
-        written =
+        let said;
+        (written, said) =
             crate::assembly::save_chain(state, &own).map_err(|why| format!("Saved {} · {why}", path.display()))?;
+        notes.extend(said);
         rounds += 1;
     }
     let mut names = vec![path.display().to_string()];
@@ -566,6 +569,9 @@ pub(crate) fn save(state: &mut AppState, path: &Path, thumbnail: Option<&[u8]>) 
         text.push_str(&format!(" · {w}"));
         kind = NoteKind::Error;
     }
+    notes.sort();
+    notes.dedup();
+    text = crate::assembly::with_notes(text, &notes);
     flagged.sort();
     flagged.dedup();
     if !flagged.is_empty() {

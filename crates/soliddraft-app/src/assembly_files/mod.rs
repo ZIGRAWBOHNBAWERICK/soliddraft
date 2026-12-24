@@ -6,6 +6,8 @@
 //! `docs/assemblies.md`); this module holds the commands and their dialogs.
 
 pub mod drawing;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod live_link;
 pub(crate) mod registry;
 pub mod robot;
 pub(crate) mod tools;

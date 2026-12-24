@@ -24,6 +24,8 @@ openusd = "0.9.0"
 openusd-schemas = { version = "0.9.0", features = ["geom", "shade"] }
 # Convex hulls, convex sets and overlap tests for robot export's collision shapes: pure
 # Rust, so the browser builds it.
+# Robot files are taken apart to add simulator values and to read them back.
+quick-xml.workspace = true
 parry3d = { version = "0.31.1", default-features = false, features = ["required-features", "std", "alloc"] }
 serde.workspace = true
 serde_json.workspace = true

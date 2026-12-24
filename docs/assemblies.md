@@ -403,9 +403,8 @@ Linear Coupler between slides, make one joint follow another (URDF and SDF `mimi
 MJCF equality, `newton:mimicJoint` in OpenUSD). Couplings that share a joint all follow one
 leader. A Linear Coupler may measure from a part further up the slides, as on a telescoping
 stage. OpenUSD cannot couple the turn alone of a joint that also slides and says so. Other
-mechanisms are named as left out. Joint effort, velocity and drive force
-are placeholders (100 N or N·m, 1 m/s or rad/s) and the report says so; an assembly does
-not store them yet.
+mechanisms are named as left out. A joint with no stored effort or speed limit gets a
+placeholder (100 N or N·m, 1 m/s or rad/s) and the report says so.
 
 **Closed loops.** The joints form a tree from `base_link`; the tree takes slides first and
 turns after them, so a loop is cut at a turn. Planar motion and motion no joint names come
@@ -439,6 +438,57 @@ with its MTL file and images; SDF and MJCF carry flat colours. URDF has no ambie
 occlusion maps, and its MTL files cannot mirror a texture past its edge, so a mirrored wrap
 repeats; the report says both. Meshes are binary STL in millimetres in a `<name>_meshes`
 folder beside the file. URDF, MJCF, SDF and OpenUSD lengths are metres, Z up.
+
+### Simulator values
+
+A joint keeps effort, speed, damping and friction, in N or N·m, m/s or rad/s, and N·s/m or
+N·m·s/rad. A link keeps the friction of its surface. Type them in the Robot export window,
+set them with `soliddraft asm value`, or read them from a file. All four formats carry them:
+
+| Value | URDF | MJCF | SDF | OpenUSD |
+|---|---|---|---|---|
+| effort | `limit effort` | `actuatorfrcrange` | `limit/effort` | drive `maxForce` |
+| speed | `limit velocity` | custom number `soliddraft_velocity_<joint>` | `limit/velocity` | `physxJoint:maxJointVelocity` |
+| damping | `dynamics damping` | `damping` | `dynamics/damping` | drive `damping` |
+| friction | `dynamics friction` | `frictionloss` | `dynamics/friction` | `physxJoint:jointFriction` |
+| surface friction | Gazebo `mu1` and `mu2` | geom `friction` | `surface/friction/ode` | a physics material |
+
+**Ids.** Every link and joint has an id that the files and the live link use. A link's id
+names one of its parts (`link:4`) and a joint's the two links it ties (`joint:2~4`), so
+neither changes when a part is renamed or the mates that make the joint are redone. Deleting
+the parts drops their values. A sub-assembly's values come with it, unless the assembly
+stores its own for the same link or joint, and Form Subassembly refuses a part that has one.
+Values of a joint the mates no longer make are kept, and a check says so.
+
+**Reading a file back.** `Read values…` or `soliddraft asm read-values` takes an edited URDF or
+MJCF file. It compares the file with what SolidDraft would write for the same assembly
+without stored values. The values above are stored, including ones an MJCF file gives
+through a default class. Whatever else the file adds is kept and written back into later
+exports of that format: attributes, elements such as `safety_controller`, and whole
+sections such as `transmission`, `gazebo`, `actuator` or `sensor`. Names inside them follow a
+renamed part. What the model decides (names, frames, axes, limits, mass and shapes) is not
+read, and the report names what the file changed of it. A value the format has no place for
+stays as stored, such as the torsional and rolling friction when a URDF is read, so reading
+an unedited export changes nothing. Elements match by the id the export
+wrote, else by name, so a file another tool has laid out again still reads. SDF and OpenUSD
+files are written but not read.
+
+**Live link.** The `Live link` box in the Robot export window, off until ticked, listens on
+`127.0.0.1`, port 47800 or a free one. It is in the desktop app only. A simulator sends one
+JSON object a line and gets one back:
+
+```json
+{"op":"robot"}
+{"op":"move","joints":{"joint:2~4":0.5}}
+```
+
+`robot` lists the links and joints with their ids, values, limits, positions and poses.
+`move` sets joint positions, in radians or metres from where the assembly has them (a list
+for a joint with more than one freedom), shows the pose and answers with every link's frame.
+The assembly does not change: an edit or a disconnect shows it as assembled. A line that is
+not such an object ends the connection.
+
+An assembly with stored values is written as `soliddraft-assembly/10`.
 
 ## Occurrence paths
 

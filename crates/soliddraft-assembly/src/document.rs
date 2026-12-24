@@ -150,6 +150,7 @@ pub(crate) struct Configured {
     configurations: crate::configuration::Configurations,
     explode: Vec<crate::configuration::ExplodeStep>,
     collision: Vec<crate::schema::CollisionChoice>,
+    simulation: crate::simulation::Simulation,
     next_configured_id: u32,
 }
 
@@ -162,6 +163,7 @@ impl Configured {
             configurations: truth.configurations.clone(),
             explode: truth.explode.clone(),
             collision: truth.collision.clone(),
+            simulation: truth.simulation.clone(),
             next_configured_id: truth.next_configured_id,
         }
     }
@@ -173,6 +175,7 @@ impl Configured {
         truth.configurations = self.configurations.clone();
         truth.explode = self.explode.clone();
         truth.collision = self.collision.clone();
+        truth.simulation = self.simulation.clone();
         truth.next_configured_id = self.next_configured_id;
     }
 }
@@ -256,6 +259,8 @@ pub struct AssemblyDocument {
     pub(crate) drag: Option<crate::mates::drag::Drag>,
     /// True while the exploded view is shown.
     pub(crate) exploded: bool,
+    /// True while a simulator's pose is shown ([`AssemblyDocument::show_pose`]).
+    pub(crate) posed: bool,
     /// The accepted local placements of rows moved directly by the exploded view.
     pub(crate) explode_moved: Vec<(OccurrenceIndex, Placement)>,
     pub(crate) motion: Option<crate::interference::motion::Motion>,
@@ -413,6 +418,7 @@ impl AssemblyDocument {
             drag: None,
             exploded: false,
             explode_moved: Vec::new(),
+            posed: false,
             motion: None,
             motion_report: None,
             undo: Vec::new(),
@@ -1533,10 +1539,12 @@ impl AssemblyDocument {
         if !self.assembly.configurations.is_empty()
             || !self.assembly.explode.is_empty()
             || !self.assembly.collision.is_empty()
+            || !self.assembly.simulation.is_empty()
         {
             before.configured = Some(Configured::of(&self.assembly));
             self.assembly.forget_configured(&gone);
             self.assembly.collision.retain(|c| !c.path.steps().first().is_some_and(|s| gone.contains(&s.component)));
+            self.assembly.simulation.forget(&|p| p.steps().first().is_some_and(|s| gone.contains(&s.component)));
         }
         let overrides: Vec<OccurrencePath> = self
             .assembly
@@ -1627,6 +1635,10 @@ impl AssemblyDocument {
         }
         self.start_loading(lookup);
         // The new rows sit where the truth puts them; show the exploded view again on them.
+        if self.posed {
+            self.posed = false;
+            self.explode_moved.clear();
+        }
         if self.exploded {
             self.exploded = false;
             self.explode_moved.clear();

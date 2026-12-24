@@ -47,8 +47,8 @@ use crate::mates::MateEntry;
 use crate::mesh::{DISPLAY_MESH, DisplayMesh};
 use crate::path::ComponentId;
 use crate::schema::{
-    Assembly, AssemblyDisplay, COLLISION_FORMAT, Component, Invalid, MODES_FORMAT, OccurrenceAppearance, Override,
-    Pattern, Source, Units,
+    Assembly, AssemblyDisplay, Component, Invalid, MODES_FORMAT, OccurrenceAppearance, Override, Pattern,
+    SIMULATION_FORMAT, Source, Units,
 };
 
 /// The truth entry.
@@ -79,7 +79,7 @@ pub enum FileError {
     #[error("{0}")]
     Invalid(#[from] Invalid),
     /// The format tag is not one this version reads.
-    #[error("the file {}, this version reads through {COLLISION_FORMAT}", found_tag(.found))]
+    #[error("the file {}, this version reads through {SIMULATION_FORMAT}", found_tag(.found))]
     Format {
         /// The tag in the file.
         found: String,
@@ -198,6 +198,7 @@ impl Assembly {
             unresolved_mates: &self.unresolved_mates,
             opposite_of: self.opposite_of.as_ref(),
             collision: &self.collision,
+            simulation: &self.simulation,
             next_id: self.next_id,
             next_configured_id: self.next_configured_id,
         };
@@ -249,6 +250,7 @@ impl Assembly {
             map.remove("opposite_of");
             map.remove("item_numbers");
             map.remove("collision");
+            map.remove("simulation");
             for list in ["components", "patterns"] {
                 if let Some(Value::Array(items)) = map.get_mut(list) {
                     for item in items.iter_mut().filter_map(Value::as_object_mut) {
@@ -458,6 +460,8 @@ struct TruthOut<'a> {
     opposite_of: Option<&'a crate::schema::OppositeAssembly>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     collision: &'a [crate::schema::CollisionChoice],
+    #[serde(skip_serializing_if = "crate::simulation::Simulation::is_empty")]
+    simulation: &'a crate::simulation::Simulation,
     next_id: u32,
     #[serde(skip_serializing_if = "is_first_id")]
     next_configured_id: u32,

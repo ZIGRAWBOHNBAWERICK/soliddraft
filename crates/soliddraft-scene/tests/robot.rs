@@ -761,3 +761,196 @@ fn a_thin_frame_is_held_by_its_pieces_and_the_report_says_so() {
     assert_eq!(a.links[1].parts[0].collision.outside_mm, 0.0, "{}", said(&a));
     assert!(said(&a).contains("no part reaches more than 0.01 mm outside them"), "{}", said(&a));
 }
+
+/// `text` with `add` as the first thing inside the element whose start tag begins `open`.
+fn inside(text: &str, open: &str, add: &str) -> String {
+    let at = text.find(open).unwrap_or_else(|| panic!("no {open} in {text}"));
+    let end = at + text[at..].find('>').unwrap() + 1;
+    assert!(!text[..end].ends_with("/>"), "{open} holds nothing");
+    format!("{}{add}{}", &text[..end], &text[end..])
+}
+
+/// `text` with each `from` replaced, which it must hold.
+fn edited(text: &str, from: &str, to: &str) -> String {
+    assert!(text.contains(from), "no {from} in {text}");
+    text.replace(from, to)
+}
+
+#[test]
+fn simulator_values_come_back_from_edited_urdf_and_mjcf_files_and_follow_renamed_parts() {
+    use export::Quantity::{Effort, Friction, Velocity};
+    let folder = bench("sim-values");
+    let Rig { mut doc, dir, file } = rig(folder.dir.clone(), None);
+    let model = |doc: &mut AssemblyDocument| weigh(|w| export::articulate(doc, w)).unwrap();
+    let written = |doc: &mut AssemblyDocument, name: &str| {
+        let path = dir.join(name);
+        weigh(|w| export::export(doc, &path, w)).unwrap();
+        std::fs::read_to_string(path).unwrap()
+    };
+    let read = |doc: &mut AssemblyDocument, name: &str, text: &str| {
+        std::fs::write(dir.join(name), text).unwrap();
+        weigh(|w| export::read_values(doc, &dir.join(name), w)).unwrap()
+    };
+    // An export read straight back gives nothing.
+    for name in ["arm.urdf", "arm.xml"] {
+        let text = written(&mut doc, name);
+        assert_eq!(read(&mut doc, name, &text).notes, Vec::<String>::new());
+        assert!(doc.assembly().simulation.is_empty(), "{name}: {:?}", doc.assembly().simulation);
+    }
+    let a = model(&mut doc);
+    let (elbow, wrist) = (joint(&a, "forearm").0.id.clone(), joint(&a, "palm").0.id.clone());
+    let forearm = link(&a, "forearm").1.id.clone();
+    export::set_values(&mut doc, &a, &elbow, &[(Effort, Some(40.0)), (Velocity, Some(2.5))]).unwrap();
+    export::set_values(&mut doc, &a, &forearm, &[(Friction, Some(0.8))]).unwrap();
+
+    // A URDF another tool has added to: values, tags and sections SolidDraft does not
+    // write, and a change to a mass, which the model decides.
+    let urdf = written(&mut doc, "arm.urdf");
+    let urdf = edited(&urdf, "effort=\"40\"", "effort=\"55\"");
+    let urdf = inside(
+        &urdf,
+        "<joint name=\"palm_joint\"",
+        "<dynamics damping=\"0.7\" friction=\"0.2\"/><safety_controller k_velocity=\"12\"/>",
+    );
+    let urdf = inside(&urdf, "<link name=\"palm\"", "<contact><lateral_friction value=\"1.2\"/></contact>");
+    let urdf = inside(
+        &urdf,
+        "<robot ",
+        "<transmission name=\"wrist_drive\"><type>transmission_interface/SimpleTransmission</type>\
+         <joint name=\"palm_joint\"><hardwareInterface>EffortJointInterface</hardwareInterface></joint></transmission>\
+         <gazebo reference=\"palm\"><sensor name=\"touch\" type=\"contact\"/></gazebo>",
+    );
+    let at = urdf.find("<mass value=\"").unwrap() + "<mass value=\"".len();
+    let urdf = format!("{}9{}", &urdf[..at], &urdf[at..]);
+    let got = read(&mut doc, "arm.urdf", &urdf);
+    assert!(got.notes.iter().any(|n| n.contains("inertial")), "{:?}", got.notes);
+    let a = model(&mut doc);
+    let values = |a: &Articulation, id: &str| a.joint_by_id(id).unwrap().1.values;
+    let e = values(&a, &elbow);
+    assert_eq!((e.effort, e.velocity, e.damping), (Some(55.0), Some(2.5), None));
+    let w = values(&a, &wrist);
+    // The effort the export filled in is not taken for the user's.
+    assert_eq!((w.effort, w.velocity, w.damping, w.friction), (None, None, Some(0.7), Some(0.2)));
+    assert_eq!(link(&a, "forearm").1.values.friction, [0.8]);
+
+    // Another name for the part: the values and additions follow, the ids stay.
+    let palm = doc.assembly().components.iter().find(|c| c.name.as_deref() == Some("palm")).unwrap().id;
+    doc.rename(palm, Some("hand".into())).unwrap();
+    let a = model(&mut doc);
+    assert_eq!(joint(&a, "hand").0.id, wrist);
+    let urdf = written(&mut doc, "arm.urdf");
+    for kept in [
+        "damping=\"0.7\"",
+        "<safety_controller k_velocity=\"12\"/>",
+        "<lateral_friction value=\"1.2\"/>",
+        "<sensor name=\"touch\" type=\"contact\"/>",
+        "<gazebo reference=\"hand\">",
+        "<joint name=\"hand_joint\">",
+        "<mu1>0.8</mu1>",
+    ] {
+        assert!(urdf.contains(kept), "{kept} is not in {urdf}");
+    }
+    assert!(!urdf.contains("palm_joint"), "{urdf}");
+
+    // The same values go out as MJCF, where another tool adds its own.
+    let mjcf = written(&mut doc, "arm.xml");
+    assert!(mjcf.contains("actuatorfrcrange=\"-55 55\"") && mjcf.contains("damping=\"0.7\""), "{mjcf}");
+    let mjcf = edited(
+        &mjcf,
+        "<joint name=\"forearm_joint\"",
+        "<joint name=\"forearm_joint\" armature=\"0.01\" damping=\"0.3\" frictionloss=\"0.05\"",
+    );
+    let mjcf = edited(
+        &mjcf,
+        "name=\"soliddraft_velocity_forearm_joint\" data=\"2.5\"",
+        "name=\"soliddraft_velocity_forearm_joint\" data=\"3\"",
+    );
+    let mjcf = edited(&mjcf, "friction=\"0.8\"", "friction=\"0.6 0.01 0.001\"");
+    let mjcf = edited(&mjcf, "<geom group=\"3\"/>", "<geom group=\"3\" solref=\"0.004 1\"/>");
+    let mjcf = inside(&mjcf, "<worldbody", "<geom name=\"floor\" type=\"plane\" size=\"1 1 0.1\"/>");
+    let mjcf = inside(&mjcf, "<mujoco ", "<actuator><motor name=\"elbow_motor\" joint=\"forearm_joint\"/></actuator>");
+    read(&mut doc, "arm.xml", &mjcf);
+    doc.save(None).unwrap();
+    let mut reopened = AssemblyDocument::open(&file, options()).unwrap();
+    assert_eq!(reopened.assembly().format, "soliddraft-assembly/10");
+    reopened.finish_loading();
+    let a = model(&mut reopened);
+    let e = values(&a, &elbow);
+    assert_eq!((e.effort, e.velocity, e.damping, e.friction), (Some(55.0), Some(3.0), Some(0.3), Some(0.05)));
+    assert_eq!(link(&a, "forearm").1.values.friction, [0.6, 0.01, 0.001]);
+    let mjcf = written(&mut reopened, "arm.xml");
+    for kept in [
+        "armature=\"0.01\"",
+        "solref=\"0.004 1\"",
+        "<geom name=\"floor\" type=\"plane\" size=\"1 1 0.1\"/>",
+        "<motor name=\"elbow_motor\" joint=\"forearm_joint\"/>",
+        "friction=\"0.6 0.01 0.001\"",
+    ] {
+        assert!(mjcf.contains(kept), "{kept} is not in {mjcf}");
+    }
+    // Each format keeps its own additions, and every format gets the values.
+    let urdf = written(&mut reopened, "arm.urdf");
+    assert!(urdf.contains("damping=\"0.3\"") && urdf.contains("wrist_drive") && !urdf.contains("armature"), "{urdf}");
+    let sdf = written(&mut reopened, "arm.sdf");
+    assert!(sdf.contains("<damping>0.3</damping>") && sdf.contains("<mu>0.6</mu>"), "{sdf}");
+    let usd = written(&mut reopened, "arm.usda");
+    assert!(usd.contains("physxJoint:jointFriction = 0.05") && usd.contains("physics:staticFriction = 0.6"), "{usd}");
+
+    // Going round again adds nothing: each export read back leaves the values as they were,
+    // also where a format can say less than is stored. URDF has only the sliding friction,
+    // and MJCF none for a link without collision shapes.
+    let shapeless = link(&a, "forearm").1.parts[0].path.clone();
+    reopened.set_collision_shape(&shapeless, export::collision::choice("none").unwrap()).unwrap();
+    let held = reopened.assembly().simulation.clone();
+    for name in ["arm.urdf", "arm.xml", "arm.urdf"] {
+        let text = written(&mut reopened, name);
+        read(&mut reopened, name, &text);
+        assert_eq!(reopened.assembly().simulation, held, "{name}");
+    }
+
+    // One undo step takes the whole read back.
+    assert!(doc.undo());
+    assert_eq!(values(&model(&mut doc), &elbow).damping, None);
+}
+
+/// The live link moves joints by forward kinematics over the tree. The parallelogram's
+/// loop is cut there, so it closing again is a check on every frame along both sides.
+#[test]
+fn joint_positions_move_the_parts_and_still_close_the_parallelogram() {
+    let folder = bench("pose");
+    let Rig { mut doc, .. } = rig(folder.dir.clone(), None);
+    let a = weigh(|w| export::articulate(&mut doc, w)).unwrap();
+    let rest = a.link_frames(&export::Positions::new());
+    for (l, frame) in a.links.iter().zip(&rest) {
+        assert!(frame.abs_diff_eq(l.frame, 1e-9), "{}", l.name);
+    }
+    // The upper arm and the rod turn about +Z together and the forearm turns back
+    // against them; the finger slides 5 mm.
+    let turn = |child: &str, by: f64| {
+        let (j, _) = joint(&a, child);
+        let k = a.joint_by_id(&j.id).unwrap().0;
+        (k, vec![by * j.axis[2].signum()])
+    };
+    let slide = a.joint_by_id(&joint(&a, "left").0.id).unwrap().0;
+    let positions: export::Positions =
+        [turn("upper", 0.4), turn("forearm", -0.4), turn("rod", 0.4), (slide, vec![0.005])].into();
+    let frames = a.link_frames(&positions);
+    let closing = &a.loops[0];
+    let pivot = closing.frame.w_axis.truncate();
+    let by_parent = frames[closing.parent].transform_point3(pivot);
+    let at_rest = (a.links[closing.parent].frame * closing.frame).w_axis.truncate();
+    let in_child = a.links[closing.child].frame.inverse().transform_point3(at_rest);
+    let by_child = frames[closing.child].transform_point3(in_child);
+    assert!(by_parent.distance(by_child) < 1e-6, "{by_parent} {by_child}");
+    assert!(by_parent.distance(at_rest) > 10.0, "the pivot has not moved: {by_parent}");
+    let places = a.part_places(&frames);
+    let moved = |name: &str| {
+        let part = &link(&a, name).1.parts[0];
+        let now = places.iter().find(|(p, _)| *p == part.path).unwrap().1.translation;
+        now - (a.links[link(&a, name).0].frame * part.visual).w_axis.truncate()
+    };
+    // The palm rides the parallelogram without turning; the other finger mirrors the first.
+    let (palm, left, right) = (moved("palm"), moved("left"), moved("right"));
+    assert!((left - palm - DVec3::Y * 5.0).length() < 1e-6, "{left} {palm}");
+    assert!((right - palm + DVec3::Y * 5.0).length() < 1e-6, "{right} {palm}");
+}

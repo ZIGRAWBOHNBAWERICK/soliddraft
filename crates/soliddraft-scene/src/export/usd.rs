@@ -47,8 +47,8 @@ pub(super) fn notes(a: &Articulation) -> Vec<String> {
             a.links[j.child].name
         ));
     }
-    if a.joints.iter().any(|j| !drives(j.motion).is_empty()) {
-        notes.push(format!("joint drive forces are placeholders: {EFFORT} N or N·m"));
+    if a.joints.iter().any(|j| !drives(j.motion).is_empty() && j.values.effort.is_none()) {
+        notes.push(format!("joints with no stored effort limit get a placeholder drive force: {EFFORT} N or N·m"));
     }
     notes
 }
@@ -157,7 +157,7 @@ fn visual(x: &mut String, a: &Articulation, looks: &str, n: usize, p: &LinkPart)
 }
 
 /// One collision shape: a guide prim, so viewers hide it and physics still reads it.
-fn collider(x: &mut String, a: &Articulation, n: usize, p: &LinkPart, shape: &Shape) {
+fn collider(x: &mut String, a: &Articulation, n: usize, p: &LinkPart, shape: &Shape, surface: Option<&str>) {
     let pad = "            ";
     let inner = "                ";
     let (kind, api, at) = match shape {
@@ -168,11 +168,15 @@ fn collider(x: &mut String, a: &Articulation, n: usize, p: &LinkPart, shape: &Sh
         Shape::Sphere { pose, .. } => ("Sphere", "", p.visual * pose.matrix()),
         Shape::Convex { .. } => ("Mesh", ", \"PhysicsMeshCollisionAPI\"", p.visual),
     };
+    let bound = if surface.is_some() { ", \"MaterialBindingAPI\"" } else { "" };
     let _ = writeln!(
         x,
-        "{pad}def {kind} \"collider_{n}\" (\n{inner}prepend apiSchemas = [\"PhysicsCollisionAPI\"{api}]\n{pad})\n{pad}{{"
+        "{pad}def {kind} \"collider_{n}\" (\n{inner}prepend apiSchemas = [\"PhysicsCollisionAPI\"{api}{bound}]\n{pad})\n{pad}{{"
     );
     let _ = writeln!(x, "{inner}uniform token purpose = \"guide\"");
+    if let Some(surface) = surface {
+        let _ = writeln!(x, "{inner}rel material:binding:physics = <{surface}>");
+    }
     match shape {
         Shape::Box { .. } => {
             // A unit cube scaled to the box.
@@ -202,7 +206,31 @@ fn collider(x: &mut String, a: &Articulation, n: usize, p: &LinkPart, shape: &Sh
     let _ = writeln!(x, "{pad}}}");
 }
 
-fn rigid_body(x: &mut String, a: &Articulation, looks: &str, l: &Link) {
+/// The scope of the links' surface materials.
+const SURFACES: &str = "PhysicsMaterials";
+
+/// The friction of each link that has one, as physics materials.
+fn surfaces(x: &mut String, a: &Articulation) {
+    let rough: Vec<(&Link, f64)> =
+        a.links.iter().skip(1).filter_map(|l| Some((l, *l.values.friction.first()?))).collect();
+    if rough.is_empty() {
+        return;
+    }
+    let _ = writeln!(x, "    def Scope \"{SURFACES}\"\n    {{");
+    for (l, f) in rough {
+        let _ = writeln!(
+            x,
+            "        def Material \"{}\" (\n            prepend apiSchemas = [\"PhysicsMaterialAPI\"]\n        )\n        {{",
+            l.name
+        );
+        let _ = writeln!(x, "            float physics:dynamicFriction = {}", num(f));
+        let _ = writeln!(x, "            float physics:staticFriction = {}", num(f));
+        let _ = writeln!(x, "        }}");
+    }
+    let _ = writeln!(x, "    }}");
+}
+
+fn rigid_body(x: &mut String, a: &Articulation, root: &str, looks: &str, l: &Link) {
     let mass = if l.inertial.is_some() { ", \"PhysicsMassAPI\"" } else { "" };
     let _ = writeln!(
         x,
@@ -210,6 +238,7 @@ fn rigid_body(x: &mut String, a: &Articulation, looks: &str, l: &Link) {
         l.name
     );
     let pad = "        ";
+    let _ = writeln!(x, "{pad}custom string soliddraft:id = \"{}\"", l.id);
     if let Some(i) = &l.inertial {
         let (moments, axes) = check::principal(i.inertia_kg_mm2);
         let turn = DQuat::from_mat3(&DMat3::from_cols(axes[0], axes[1], axes[0].cross(axes[1]))).normalize();
@@ -226,8 +255,9 @@ fn rigid_body(x: &mut String, a: &Articulation, looks: &str, l: &Link) {
     let _ = writeln!(x, "{pad}}}");
     let _ = writeln!(x, "{pad}def Scope \"collisions\"\n{pad}{{");
     let shapes = l.parts.iter().flat_map(|p| p.collision.shapes.iter().map(move |s| (p, s)));
+    let surface = l.values.friction.first().map(|_| format!("/{root}/{SURFACES}/{}", l.name));
     for (n, (p, shape)) in shapes.enumerate() {
-        collider(x, a, n, p, shape);
+        collider(x, a, n, p, shape, surface.as_deref());
     }
     let _ = writeln!(x, "{pad}}}");
     let _ = writeln!(x, "    }}");
@@ -262,11 +292,15 @@ fn joint(x: &mut String, a: &Articulation, root: &str, j: &ExportJoint, closes: 
         JointMotion::Fixed | JointMotion::Unnamed { .. } => "PhysicsFixedJoint",
     };
     let driven = drives(j.motion);
+    let v = j.values;
     let schemas: Vec<String> = locked(j.motion)
         .iter()
         .map(|d| format!("\"PhysicsLimitAPI:{d}\""))
         .chain(
             driven.iter().flat_map(|d| [format!("\"PhysicsDriveAPI:{d}\""), format!("\"PhysicsJointStateAPI:{d}\"")]),
+        )
+        .chain(
+            (!driven.is_empty() && (v.velocity.is_some() || v.friction.is_some())).then(|| "\"PhysxJointAPI\"".into()),
         )
         .collect();
     let _ = write!(x, "        def {kind} \"{}\"", j.name);
@@ -275,6 +309,7 @@ fn joint(x: &mut String, a: &Articulation, root: &str, j: &ExportJoint, closes: 
     }
     let _ = writeln!(x, "\n        {{");
     let pad = "            ";
+    let _ = writeln!(x, "{pad}custom string soliddraft:id = \"{}\"", j.id);
     // With no body0 a joint holds to the world, which is where base_link is.
     if j.parent != 0 {
         let _ = writeln!(x, "{pad}rel physics:body0 = </{root}/{}>", a.links[j.parent].name);
@@ -315,11 +350,22 @@ fn joint(x: &mut String, a: &Articulation, root: &str, j: &ExportJoint, closes: 
         let _ = writeln!(x, "{pad}float limit:{dof}:physics:low = 1");
         let _ = writeln!(x, "{pad}float limit:{dof}:physics:high = -1");
     }
-    for d in driven {
+    // The stored values are of the joint's first freedom. USD counts angles in degrees.
+    for (i, d) in driven.iter().enumerate() {
+        let angular = matches!(*d, "angular" | "rotX");
+        let (per_value, per_damping) = if angular { (1f64.to_degrees(), 1f64.to_radians()) } else { (1.0, 1.0) };
+        let own = if i == 0 { v } else { Default::default() };
         let _ = writeln!(x, "{pad}uniform token drive:{d}:physics:type = \"force\"");
-        let _ = writeln!(x, "{pad}float drive:{d}:physics:maxForce = {EFFORT}");
+        let _ = writeln!(x, "{pad}float drive:{d}:physics:maxForce = {}", num(own.effort.unwrap_or(EFFORT)));
         let _ = writeln!(x, "{pad}float drive:{d}:physics:stiffness = 0");
-        let _ = writeln!(x, "{pad}float drive:{d}:physics:damping = 0");
+        let _ =
+            writeln!(x, "{pad}float drive:{d}:physics:damping = {}", num(own.damping.map_or(0.0, |c| c * per_damping)));
+        if let Some(f) = own.friction {
+            let _ = writeln!(x, "{pad}float physxJoint:jointFriction = {}", num(f));
+        }
+        if let Some(s) = own.velocity {
+            let _ = writeln!(x, "{pad}float physxJoint:maxJointVelocity = {}", num(s * per_value));
+        }
         let _ = writeln!(x, "{pad}float drive:{d}:physics:targetPosition = 0");
         let _ = writeln!(x, "{pad}float state:{d}:physics:position = 0");
         let _ = writeln!(x, "{pad}float state:{d}:physics:velocity = 0");
@@ -352,9 +398,10 @@ fn layer(a: &Articulation, textures: &str) -> String {
     let scope = "Looks";
     let looks = format!("/{root}/{scope}");
     for l in a.links.iter().skip(1) {
-        rigid_body(&mut x, a, &looks, l);
+        rigid_body(&mut x, a, &root, &looks, l);
     }
     x.push_str(&crate::export_looks::usd_looks(a, scope, &looks, textures));
+    surfaces(&mut x, a);
     let _ = writeln!(x, "    def Scope \"joints\"\n    {{");
     for j in &a.joints {
         joint(&mut x, a, &root, j, false);

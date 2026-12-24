@@ -9,8 +9,8 @@ use std::path::Path;
 use glam::{DMat4, DVec3};
 
 use super::{
-    Articulation, EFFORT, ExportJoint, Files, Inertial, JointMotion, Link, LinkPart, Shape, VELOCITY, escape, list,
-    mesh_folder, num, rpy, safe, shade, stl, xml_comment,
+    Articulation, EFFORT, ExportJoint, Files, Format, Inertial, JointMotion, Link, LinkPart, Quantity, Shape, VELOCITY,
+    escape, list, mesh_folder, num, overlay, rpy, safe, shade, stl, xml_comment,
 };
 use crate::{JointKind, Slot, Wrap};
 
@@ -83,11 +83,11 @@ pub(super) fn notes(a: &Articulation) -> Vec<String> {
             j.mates.join(", ")
         ));
     }
-    if a.joints.iter().any(|j| j.motion != JointMotion::Fixed) {
-        notes.push(format!(
-            "joint effort and speed limits are placeholders: {EFFORT} N or N·m, and {VELOCITY} m/s or rad/s"
-        ));
-    }
+    notes.extend(super::placeholders(
+        a,
+        &[Quantity::Effort, Quantity::Velocity],
+        format!("joints with no stored effort or speed limit get placeholders: {EFFORT} N or N·m, and {VELOCITY} m/s or rad/s"),
+    ));
     notes
 }
 
@@ -185,7 +185,7 @@ pub fn urdf_files(a: &Articulation, path: &Path) -> Files {
         let _ = writeln!(x, "  </joint>");
     }
     let _ = writeln!(x, "</robot>");
-    files.push((path.to_path_buf(), x.into_bytes()));
+    files.push((path.to_path_buf(), overlay::apply(a, Format::Urdf, &x).into_bytes()));
     files
 }
 

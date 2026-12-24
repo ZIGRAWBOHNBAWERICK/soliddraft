@@ -554,3 +554,85 @@ fn the_window_builds_an_assembly_from_dropped_parts() {
     drop(harness);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The Robot export window stores a typed value on a joint as one undo step, shows it, and
+/// turns the live link on and off.
+#[test]
+fn the_robot_window_keeps_a_typed_value_and_switches_the_live_link() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use serde_json::json;
+    use soliddraft_app::app_tools::AppTools;
+    use soliddraft_assistant::Caller;
+    use soliddraft_assistant::tools::call_checked;
+
+    let _turn = turn();
+    if !gpu_available() {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    }
+    let dir = folder("robot-window");
+    let mut h: App<'static> = Harness::builder()
+        .with_size(vec2(1600.0, 1000.0))
+        .wgpu()
+        .build_eframe(|cc| SolidDraftApp::new(cc, soliddraft_app::startup::new_document(), Automation::default()));
+    h.run_steps(3);
+
+    // Two pins, one hinged on the other.
+    let tool = |h: &mut App<'static>, name: &str, input: serde_json::Value| {
+        let caller = Caller::Mcp { client: "test".into() };
+        let out = call_checked(&mut AppTools { state: &mut h.state_mut().state }, name, input, &caller);
+        assert!(!out.is_error, "{name}: {}", out.content);
+        serde_json::from_str::<serde_json::Value>(&out.content).unwrap_or_default()
+    };
+    let circle = json!({ "shape": "circle", "center": [0, 0, 0], "diameter": 8 });
+    tool(&mut h, "sketch", json!({ "plane": "top", "shapes": [circle] }));
+    tool(&mut h, "extrude", json!({ "sketch": "Sketch1", "depth": 30, "flip": false }));
+    let pin = dir.join("pin.dwprt");
+    tool(&mut h, "save", json!({ "path": pin }));
+    let made = tool(&mut h, "make_assembly", json!({}));
+    let first: u64 = made["assembly"]["components"][0]["path"].as_str().unwrap().parse().unwrap();
+    tool(&mut h, "assembly_mate_origin", json!({ "name": "Fixed", "component": first, "align_axes": true }));
+    let second = tool(&mut h, "insert_component", json!({ "paths": [pin] }));
+    let second: u64 = second["inserted"].as_str().unwrap().parse().unwrap();
+    let face = |c: u64, which: &str| json!({ "component": c, "feature": "Boss-Extrude1", "generator": which });
+    let hinge = json!({
+        "name": "H",
+        "axes": [face(first, "side"), face(second, "side")],
+        "planes": [face(first, "end_cap"), face(second, "start_cap")],
+        "plane_alignment": "opposed",
+    });
+    tool(&mut h, "assembly_mate_hinge", hinge);
+    h.state_mut().state.run_command(soliddraft_app::commands::get("assembly_robot_export").unwrap());
+    h.run_steps(8);
+
+    let doc = |h: &App<'static>| {
+        let s = h.state().state.assembly.session.as_ref().unwrap();
+        (s.doc.undo_depth(), s.doc.assembly().simulation.clone())
+    };
+    let (depth, values) = doc(&h);
+    assert!(values.is_empty());
+    // The one joint that moves.
+    let cell = "effort of ";
+    h.get_by_label_contains(cell).focus();
+    h.run_steps(2);
+    h.get_by_label_contains(cell).type_text("12.5");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(8);
+    let (after, values) = doc(&h);
+    assert_eq!((after, values.joints.len(), values.joints[0].effort), (depth + 1, 1, Some(12.5)));
+    assert_eq!(h.get_by_label_contains(cell).accesskit_node().value().as_deref(), Some("12.5"));
+
+    h.get_by_label("Live link").click();
+    h.run_steps(4);
+    let address = h.state().state.live_link.as_ref().expect("the link is on").address();
+    assert!(h.query_by_label_contains(&address.to_string()).is_some(), "the address is not shown");
+    h.get_by_label("friction of pin_4").scroll_to_me();
+    h.run_steps(8);
+    save_frame(&mut h, "robot-window");
+    h.get_by_label("Live link").click();
+    h.run_steps(4);
+    assert!(h.state().state.live_link.is_none());
+    drop(h);
+    let _ = std::fs::remove_dir_all(dir);
+}

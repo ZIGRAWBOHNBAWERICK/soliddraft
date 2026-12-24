@@ -7,12 +7,6 @@ use super::*;
 
 const FORMAT: &str = "soliddraft-tolerant-import/1";
 
-/// The work one read of a file may spend. Every body has its tolerant solid after a small
-/// part of it, whatever its shape. The rest goes to proofs, and one that runs out leaves
-/// that solid as the body. It is a count, so every machine reads a file alike.
-const READ_WORK: u64 =
-    if cfg!(target_arch = "wasm32") { crate::APP_REQUEST_WORK } else { crate::request::EDIT_STOPGAP_WORK };
-
 fn admission_error(error: catallax_import::tolerant::Error) -> KernelError {
     match error {
         catallax_import::tolerant::Error::Source(error) => super::step_refusal(error),
@@ -110,15 +104,16 @@ impl CatallaxKernel {
         if let Some(opened) = self.state()?.tolerant_imports.get(&sha256) {
             return Ok(opened.clone());
         }
-        // Proofs take all they are given, so the read has a share and drawing the body the rest.
-        let (opened, share) = crate::request::within_share(READ_WORK, || {
+        // Every body has its solid after a small part of the work, whatever its shape. Proofs
+        // take what is left, and one that runs out leaves that solid as the body.
+        let (opened, share) = crate::request::within_share(OPENING_WORK, || {
             let step = catallax_recipe::StepId::new("import_source").expect("constant step id");
             opened::open_step(source, &sha256, &step, Default::default(), &mut Decider::default())
         });
         // Out of work before every body had its solid, or stopped by the user.
         let opened = opened.ok_or_else(|| KernelError::InvalidInput(TOO_COMPLEX.into()))?;
         let opened = Arc::new(opened.map_err(admission_error)?);
-        if share == READ_WORK {
+        if share == OPENING_WORK {
             self.state()?.tolerant_imports.insert(sha256, opened.clone());
         }
         Ok(opened)

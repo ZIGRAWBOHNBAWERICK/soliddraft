@@ -15,13 +15,14 @@ mod tolerant;
 
 pub(super) const TOO_COMPLEX: &str = "This file is too complex to open yet.";
 
-/// The work an import may spend on the exact route before the approximate read answers
-/// instead. Half of what an edit may do: an exact import reads its file twice, once for
-/// its record and once to build the body, so one that needs more could not finish inside
-/// the edit. Opening the saved part reads it the same two times, so what imports also
-/// opens. An import the user can cancel takes the same share, so the window and the
-/// command line give one answer.
-const EXACT_WORK: u64 = crate::request::EDIT_STOPGAP_WORK / 2;
+/// The work a file's exact route may spend, and the read that answers where it does not
+/// finish: what Catallax gives an opening of its own. On 412 public files 25 times as much
+/// made three more bodies exact and took half as long again.
+const OPENING_WORK: u64 = catallax_topology::numerical::DEFAULT_WORK;
+
+/// The work the exact route may spend on a body the part was saved with. It was exact, so its
+/// features may need it to be, and an earlier version may have spent this much to find out.
+const SAVED_EXACT_WORK: u64 = crate::request::EDIT_STOPGAP_WORK;
 
 fn options(input: &ImportOptions) -> KernelResult<catallax_import::ImportOptions> {
     Ok(catallax_import::ImportOptions {
@@ -146,15 +147,6 @@ fn refusal(format: ImportFormat, error: catallax_import::ImportRefusal) -> Kerne
     KernelError::InvalidInput(message)
 }
 
-/// Lets the open worker stop the source-certified reader without changing display limits.
-pub(super) fn during_open<T>(format: ImportFormat, run: impl FnOnce() -> T) -> KernelResult<T> {
-    if format != ImportFormat::Step || !soliddraft_kernel_api::Interrupt::current().is_some_and(|i| i.lifts_limits()) {
-        return Ok(run());
-    }
-    let (result, work) = crate::RequestPolicy::Open.run(run);
-    if work.exhausted_here() { Err(KernelError::InvalidInput(TOO_COMPLEX.into())) } else { Ok(result) }
-}
-
 pub(super) fn propose(
     kernel: &CatallaxKernel,
     format: ImportFormat,
@@ -170,7 +162,7 @@ pub(super) fn propose(
     // Only the exact route asks for repairs. A STEP file it cannot finish in its share opens
     // without one, as the import itself will.
     let proposals = if format == ImportFormat::Step {
-        crate::request::within_share(EXACT_WORK, read).0.unwrap_or(Err(catallax_import::ImportRefusal::ResourceLimit))
+        crate::request::within_share(OPENING_WORK, read).0.unwrap_or(Err(catallax_import::ImportRefusal::ResourceLimit))
     } else {
         read()
     };
@@ -546,12 +538,16 @@ impl CatallaxKernel {
         // For a new import with no repair answer, the approximate read can answer instead.
         let shared = format == ImportFormat::Step && request.route.is_none() && decisions.is_empty();
         let imported = if shared {
-            match crate::request::within_share(EXACT_WORK, || apply(&mut model)).0 {
+            match crate::request::within_share(OPENING_WORK, || apply(&mut model)).0 {
                 Some(imported) => imported,
                 None => return self.import_tolerant_body(tag, request),
             }
+        } else if format == ImportFormat::Step {
+            crate::request::within_share(SAVED_EXACT_WORK, || apply(&mut model))
+                .0
+                .ok_or_else(|| KernelError::InvalidInput(TOO_COMPLEX.into()))?
         } else {
-            during_open(format, || apply(&mut model))?
+            apply(&mut model)
         };
         let imported = match imported {
             Ok(imported) => imported,

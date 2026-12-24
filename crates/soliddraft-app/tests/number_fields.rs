@@ -14,14 +14,13 @@ use soliddraft_app::assembly::AssemblyAction;
 use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
 use soliddraft_app::document::{Command, Document, PlaneKind, Selection, SketchPlane};
 use soliddraft_app::sketch::{Constraint, ConstraintKind, DistanceKind, P2, PointRef, Sketch};
-use soliddraft_app::sketcher::SketchSel;
-use soliddraft_app::state::{AppAction, AppState};
+use soliddraft_app::state::{AppAction, AppState, SketchSel};
 use soliddraft_assistant::{Caller, tools::call_checked};
 use soliddraft_materials::Material;
 
 const DEPTH: f64 = 12.345_678_9;
 const BORE: f64 = 6.123_456_789;
-const DENSITY: f64 = 2710.123_456;
+const DENSITY: f64 = 2_710.123_456;
 const DIMENSION: f64 = 25.123_456_789;
 const PLACED: f64 = 60.123_456_789;
 
@@ -87,7 +86,7 @@ fn tabbing_through_forms_and_panels_keeps_every_value() {
     let face = format!("{} · {}", doc.feature(face.feature).unwrap().name, face.label);
     call(&mut doc, "hole", json!({"face":face,"position":[0,0],"diameter":BORE,"depth":5}));
     let custom = Material { density_kg_m3: Some(DENSITY), ..Material::new("test-alloy", "Test alloy") };
-    doc.set_material(custom, None).unwrap();
+    doc.set_material(Some(custom), None).unwrap();
     // A sketch with one dimension, apart from the solid.
     let plane = SketchPlane::Reference { plane: PlaneKind::Front, offset: 0.0 };
     let sketch = doc.apply(Command::AddSketch { plane }).unwrap().unwrap();

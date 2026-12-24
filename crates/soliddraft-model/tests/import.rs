@@ -317,11 +317,6 @@ fn source_bytes_and_decisions_reopen_identically() {
 
     let reopened = Document::from_bytes(&bytes, kernel.clone()).unwrap();
     let Some(FeatureKind::ImportStep(back)) = reopened.feature(id).map(|f| f.kind.clone()) else { panic!() };
-    let kept = back.record.clone().expect("a saved import keeps its record");
-    assert_eq!((kept.body.as_str(), kept.reader), ("solid0", Some(kernel.backend().version)));
-    let measured = kept.measured.unwrap();
-    assert!((measured.volume_mm3 - 500.0).abs() < 1e-3 && measured.tolerance_mm.is_none(), "{measured:?}");
-    i.record.clone_from(&back.record);
     assert_eq!(back, i);
     assert_eq!(back.source, source);
     assert_eq!(reopened.to_bytes().unwrap(), bytes, "saving an opened file reproduces it");
@@ -357,4 +352,83 @@ fn a_curved_body_imports() {
     let mut doc = Document::new("Part1", curved_importer());
     let id = add(&mut doc, FeatureKind::ImportStep(import())).unwrap();
     assert_eq!(status(&doc, id), FeatureStatus::Ok);
+}
+
+/// Adding a configuration copies the features. What a reader made of the file is in
+/// neither copy, so the part saves and opens in both orders, active or not, and a
+/// configured part holds one record and not two.
+#[test]
+fn a_configured_import_saves_before_and_after_it_is_reopened() {
+    let configure = |doc: &mut Document, name: &str| {
+        doc.execute(Command::AddConfiguration { name: name.into() }).unwrap();
+        doc.execute(Command::ActivateConfiguration { name: name.into() }).unwrap();
+    };
+    let kernel = Importer::new(1, &[]);
+    let mut doc = Document::new("Part1", kernel.clone());
+    let id = add(&mut doc, FeatureKind::ImportStep(import())).unwrap();
+    configure(&mut doc, "First");
+    let revision = doc.semantic_hash();
+    let mut doc = Document::from_bytes(&doc.to_bytes().unwrap(), kernel.clone()).unwrap();
+    assert_eq!(doc.semantic_hash(), revision);
+    configure(&mut doc, "Second");
+    let bytes = doc.to_bytes().unwrap();
+    let mut doc = Document::from_bytes(&bytes, kernel.clone()).unwrap();
+    assert_eq!((status(&doc, id), doc.configuration_names().len()), (FeatureStatus::Ok, 3));
+    assert_eq!(doc.to_bytes().unwrap(), bytes, "saving an opened file reproduces it");
+    assert!(!doc.part_json().contains("measured"));
+    let readings = |bytes: &[u8]| {
+        let text = soliddraft_document::manifest::Package::from_bytes(bytes).unwrap().read_text("readings.json");
+        serde_json::from_str::<serde_json::Value>(&text.unwrap().unwrap()).unwrap()
+    };
+    let kept = &readings(&bytes)["1"]["import"];
+    assert_eq!((kept["body"].as_str(), kept["reader"].as_str()), (Some("solid0"), Some(&*kernel.backend().version)));
+    assert!((kept["measured"]["volume_mm3"].as_f64().unwrap() - 500.0).abs() < 1e-3, "{kept}");
+
+    // The import comes back from undo with its record, and one that is gone leaves none.
+    doc.execute(Command::DeleteFeature { id }).unwrap();
+    let without = doc.to_bytes().unwrap();
+    assert!(
+        !soliddraft_document::manifest::Package::from_bytes(&without)
+            .unwrap()
+            .names()
+            .contains(&"readings.json".into())
+    );
+    doc.undo().unwrap();
+    assert_eq!(readings(&doc.to_bytes().unwrap()), readings(&bytes));
+}
+
+/// Earlier versions kept the record inside the feature and wrote it to one or both copies
+/// of a configured part, so some parts they saved no longer opened. They open now.
+#[test]
+fn a_configured_import_opens_whichever_copy_holds_an_earlier_record() {
+    let kernel = Importer::new(1, &[]);
+    let mut doc = Document::new("Part1", kernel.clone());
+    let id = add(&mut doc, FeatureKind::ImportStep(import())).unwrap();
+    doc.execute(Command::AddConfiguration { name: "Long".into() }).unwrap();
+    let record = serde_json::json!({
+        "format": soliddraft_kernel_api::REPAIR_FORMAT,
+        "source": {"name": "bracket.step", "sha256": sha256_hex(STEP)},
+        "derivative": null, "changes": [], "face_tolerances": [],
+    });
+    for (in_features, in_base) in [(true, false), (false, true), (true, true), (false, false)] {
+        let mut truth = doc.truth();
+        truth["format"] = "soliddraft-part/11".into();
+        if in_features {
+            truth["features"][0]["kind"]["record"] = record.clone();
+        }
+        if in_base {
+            truth["configurations"]["base"][0]["kind"]["record"] = record.clone();
+        }
+        let opened = Document::from_part_json(&truth.to_string(), kernel.clone()).unwrap();
+        assert_eq!(opened.part_json(), doc.part_json(), "{in_features} {in_base}");
+        let again = Document::from_bytes(&opened.to_bytes().unwrap(), kernel.clone()).unwrap();
+        assert_eq!((status(&again, id), again.configuration_names().len()), (FeatureStatus::Ok, 2));
+    }
+    // A record of another file still says that the part is damaged.
+    let mut truth = doc.truth();
+    truth["format"] = "soliddraft-part/11".into();
+    let mut other = record;
+    other["source"]["sha256"] = sha256_hex(b"other").into();
+    truth["features"][0]["kind"]["record"] = other;
+    assert!(Document::from_part_json(&truth.to_string(), kernel).is_err());
 }

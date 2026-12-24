@@ -1497,7 +1497,7 @@ pub trait Kernel: Send + Sync {
     }
 
     /// Fits supported analytic surfaces, retaining both sampled deviation maps.
-    fn fit_scan(&self, _source: &scan::ScanSource) -> KernelResult<scan::ScanFit> {
+    fn fit_scan(&self, _source: &scan::ScanSource) -> KernelResult<scan::FittedScan> {
         Err(KernelError::Unsupported("Coming soon".into()))
     }
 

@@ -1141,7 +1141,6 @@ impl Default for GyroidFeature {
 /// An imported body: the source file, kept unchanged, and what the user decided about
 /// its proposed repairs. The body is derived from the two and rebuilds from them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "ImportWire")]
 pub struct ImportStepFeature {
     /// One source entity key, bound to `sha256`; absent in older single-solid imports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1163,9 +1162,6 @@ pub struct ImportStepFeature {
     /// `decline`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub decisions: BTreeMap<String, String>,
-    /// What the part keeps of the body, to tell whether it opens as it was saved.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub record: Option<crate::import_record::SavedImport>,
     /// Names this file's faces keep from the file it replaced, by face key in this file.
     /// A face listed here is the verified partner of a face of the earlier file and is
     /// known by that face's name, so every reference to it, in this part or in another
@@ -1177,49 +1173,6 @@ pub struct ImportStepFeature {
     /// ordinal the earlier files used, so no new face takes an earlier face's number.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub new_ordinals_from: u32,
-}
-
-/// An import as any version saved it.
-#[derive(Deserialize)]
-struct ImportWire {
-    #[serde(default)]
-    source_solid: Option<String>,
-    #[serde(default)]
-    format: soliddraft_kernel_api::ImportFormat,
-    source_name: String,
-    #[serde(default)]
-    source_bound_names: bool,
-    sha256: String,
-    #[serde(with = "hex_bytes")]
-    source: Vec<u8>,
-    #[serde(default)]
-    decisions: BTreeMap<String, String>,
-    #[serde(default)]
-    record: Option<crate::import_record::RecordWire>,
-    #[serde(default)]
-    face_names: BTreeMap<String, InheritedName>,
-    #[serde(default)]
-    new_ordinals_from: u32,
-}
-
-impl TryFrom<ImportWire> for ImportStepFeature {
-    type Error = String;
-
-    fn try_from(wire: ImportWire) -> Result<Self, String> {
-        let record = wire.record.map(|record| record.read(wire.source_solid.as_deref(), &wire.sha256)).transpose()?;
-        Ok(ImportStepFeature {
-            source_solid: wire.source_solid,
-            format: wire.format,
-            source_name: wire.source_name,
-            source_bound_names: wire.source_bound_names,
-            sha256: wire.sha256,
-            source: wire.source,
-            decisions: wire.decisions,
-            record,
-            face_names: wire.face_names,
-            new_ordinals_from: wire.new_ordinals_from,
-        })
-    }
 }
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -1247,7 +1200,6 @@ impl ImportStepFeature {
             sha256: sha256_hex(&source),
             source,
             decisions: BTreeMap::new(),
-            record: None,
             face_names: BTreeMap::new(),
             new_ordinals_from: 0,
         }
@@ -1263,7 +1215,6 @@ impl ImportStepFeature {
     pub fn accepted(&self, question: &str, tolerance_mm: &str, approver: &str) -> ImportStepFeature {
         let mut out = self.clone();
         out.decisions.insert(question.to_string(), format!("accept:{tolerance_mm}:{approver}"));
-        out.record = None;
         out
     }
 
@@ -1271,7 +1222,6 @@ impl ImportStepFeature {
     pub fn declined(&self, question: &str) -> ImportStepFeature {
         let mut out = self.clone();
         out.decisions.insert(question.to_string(), "decline".to_string());
-        out.record = None;
         out
     }
 
@@ -1279,7 +1229,6 @@ impl ImportStepFeature {
     pub fn unanswered(&self, question: &str) -> ImportStepFeature {
         let mut out = self.clone();
         out.decisions.remove(question);
-        out.record = None;
         out
     }
 
@@ -1348,7 +1297,16 @@ mod hex_bytes {
 pub struct ScanFeature {
     /// Unchanged source in millimetres.
     pub source: soliddraft_kernel_api::scan::ScanSource,
-    /// Saved native definitions and both sampled deviation maps.
+    /// The accepted native definitions. How far the scan lies from them is
+    /// [`Document::scan_deviation`](crate::Document::scan_deviation).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fit: Option<soliddraft_kernel_api::scan::ScanFit>,
+}
+
+impl ScanFeature {
+    /// The hash of the fitted definitions, which its faces are named by.
+    pub(crate) fn fit_fingerprint(&self) -> Option<String> {
+        let recipe = &self.fit.as_ref()?.recipe;
+        Some(sha256_hex(&serde_json::to_vec(recipe).expect("recipe serializes")))
+    }
 }

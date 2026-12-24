@@ -12,13 +12,17 @@
 //!   appearance data, `/6` for extrusion options, `/7` for Hole Wizard features,
 //!   `/8` for graded wall thickness, `/9` for slots, stepped holes, grid patterns,
 //!   fillet setback fits and faces replaced onto a plane, `/10` for wraps and fills,
-//!   `/11` for offset paths, `/13` for sheet metal, or `/14` for import evidence several
-//!   bodies share), the part's name and
-//!   units, every feature in tree order with its parameters, sketch and persistent
+//!   `/11` for offset paths, `/13` for sheet metal, or `/17` for bodies read from a file),
+//!   the part's name and units, every feature in tree order with its parameters, sketch and persistent
 //!   references, the rollback bar and the next free feature id, and when it has them
 //!   the part's text properties and its material and appearance assignments with copies
 //!   of what they use (see [`materials`](crate::materials)). It never holds kernel ids or
 //!   geometry the kernel computes, so it rebuilds on any backend.
+//! - `readings.json`, when a body is read from a file the part holds: what the reader made
+//!   of the file, and the name the part gives each of its faces, by feature id (see
+//!   [`import_record`](crate::import_record)). A required section, since references need
+//!   the names, and outside both hashes, since a reading changes with the reader and not
+//!   with the part.
 //! - `settings.json`, when any setting differs from its default: viewport quality,
 //!   export accuracy and whether to save display data (see `soliddraft-tessellation`).
 //!   It is an optional section outside both hashes, so a quality change never gives the
@@ -68,6 +72,7 @@ use crate::configs::{DEFAULT_ROW, PART_NUMBER};
 use crate::display;
 use crate::document::{Document, PartView};
 use crate::feature::{DatumPlane, Feature, FeatureId};
+use crate::import_record::{Readings, reads_files};
 use crate::materials::{AppearanceAssignment, AppearanceTarget, MaterialAssignment, PartMaterials};
 use crate::view::{self, Visibility};
 
@@ -113,13 +118,14 @@ pub const OPPOSITE_HAND_FORMAT: &str = "soliddraft-part/12";
 pub const SHEET_METAL_FORMAT: &str = "soliddraft-part/13";
 const SHEET_METAL_VERSION: u32 = 13;
 /// Parts that kept one copy of an imported file's evidence for the bodies that shared it.
-/// They still open, and save as [`SAVED_IMPORT_FORMAT`].
+/// They still open, and save as [`READINGS_FORMAT`].
 pub const SHARED_EVIDENCE_FORMAT: &str = "soliddraft-part/14";
 const SHARED_EVIDENCE_VERSION: u32 = 14;
-/// Parts with an imported body require this version: the short record of each body, and
-/// faces named by their numbers in the file.
-pub const SAVED_IMPORT_FORMAT: &str = "soliddraft-part/17";
-const SAVED_IMPORT_VERSION: u32 = 17;
+/// Parts with an imported body or a fitted scan require this version: what the reader made
+/// of the file is kept beside the features, with the names of the file's faces by their
+/// numbers in it.
+pub const READINGS_FORMAT: &str = "soliddraft-part/17";
+const READINGS_VERSION: u32 = 17;
 /// Versions given to parts this reader does not know yet.
 const RESERVED_VERSIONS: [u32; 2] = [15, 16];
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
@@ -127,7 +133,7 @@ const RESERVED_VERSIONS: [u32; 2] = [15, 16];
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
 const EARLY_OPTIONS_VERSION: u32 = 4;
 /// The newest part major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = SAVED_IMPORT_VERSION;
+pub const NEWEST_FORMAT: u32 = READINGS_VERSION;
 /// The format tag of part files from before the document envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-part/1";
 /// The file name extension parts are saved under.
@@ -137,6 +143,8 @@ pub const LEGACY_EXTENSION: &str = soliddraft_document::LEGACY_PART_EXTENSION;
 
 /// The truth entry.
 const PART: &str = "part.json";
+/// The entry for what readers made of the files the part holds.
+const READINGS: &str = "readings.json";
 
 /// Why a part file could not be written or read.
 #[derive(Debug, thiserror::Error)]
@@ -152,7 +160,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {SAVED_IMPORT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {READINGS_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -196,7 +204,7 @@ struct Recipe {
     name: String,
     units: Units,
     features: Vec<Feature>,
-    /// The table of format 14, which [`import_record::inline_evidence`] reads first.
+    /// The table of format 14, which [`Readings::from_earlier`] reads.
     #[serde(default, skip_serializing, rename = "import_evidence")]
     _import_evidence: serde::de::IgnoredAny,
     #[serde(default, skip_serializing_if = "crate::values::Values::is_empty")]
@@ -238,6 +246,7 @@ enum Units {
 pub struct Snapshot {
     id: DocumentId,
     recipe: Recipe,
+    readings: Option<Value>,
     settings: Settings,
     view: PartView,
     backend: BackendInfo,
@@ -249,9 +258,10 @@ impl Snapshot {
     /// Display data and thumbnails are deliberately absent.
     pub fn encode(&self) -> Result<(Manifest, Vec<u8>), FileError> {
         let truth = serde_json::to_value(&self.recipe)?;
-        let mut m = part_manifest(self.id, &self.backend, &truth, &self.settings, &self.view);
+        let mut m = part_manifest(self.id, &self.backend, &truth, self.readings.is_some(), &self.settings, &self.view);
         m.semantic_hash = as_opened(m.semantic_hash, &self.opened_as);
         let mut entries = vec![Entry::new(PART, (serde_json::to_string_pretty(&self.recipe)? + "\n").into_bytes())];
+        entries.extend(readings_entry(self.readings.as_ref())?);
         entries.extend(optional_entries(&self.settings, &self.view)?);
         let bytes = manifest::write_package(&m, &entries)?;
         Ok((m, bytes))
@@ -264,6 +274,7 @@ impl Document {
         Snapshot {
             id: self.id,
             recipe: self.recipe(),
+            readings: self.readings.to_value(&self.features),
             settings: self.settings.clone(),
             view: self.view.clone(),
             backend: self.kernel.backend(),
@@ -274,21 +285,8 @@ impl Document {
     fn recipe(&self) -> Recipe {
         let cut_faces_named =
             self.stored_face_refs().iter().any(|(_, r)| r.generator == crate::reference::Generator::Cut);
-        let features: Vec<Feature> = self
-            .features
-            .iter()
-            .map(|feature| {
-                let mut saved = feature.clone();
-                if let crate::FeatureKind::ImportStep(import) = &mut saved.kind
-                    && let Some(record) = self.imported(feature.id).and_then(|imported| imported.saved.as_ref())
-                {
-                    import.record = Some(record.clone());
-                }
-                saved
-            })
-            .collect();
-        let format = if uses_imports(&self.features) {
-            SAVED_IMPORT_FORMAT
+        let format = if reads_files(&self.features) {
+            READINGS_FORMAT
         } else if uses_sheet_metal(&self.features) {
             SHEET_METAL_FORMAT
         } else if self.opposite_of.is_some() {
@@ -317,7 +315,7 @@ impl Document {
             format: format.into(),
             name: self.name.clone(),
             units: Units::Mm,
-            features,
+            features: self.features.clone(),
             _import_evidence: Default::default(),
             values: self.values.for_file(self.configurations.holds_formulas()),
             configurations: self.configurations.clone(),
@@ -366,7 +364,8 @@ impl Document {
     }
 
     fn manifest_for(&self, extras: &Extras<'_>) -> Manifest {
-        let mut m = part_manifest(self.id, &self.kernel.backend(), &self.truth(), &self.settings, &self.view);
+        let readings = self.readings.to_value(&self.features).is_some();
+        let mut m = part_manifest(self.id, &self.kernel.backend(), &self.truth(), readings, &self.settings, &self.view);
         m.semantic_hash = as_opened(m.semantic_hash, &self.opened_as);
         if self.saves_display_data(extras) {
             m.sections.push(Section::optional(display::FOLDER));
@@ -393,6 +392,7 @@ impl Document {
     /// The part file's bytes, with what `extras` adds or leaves out.
     pub fn to_bytes_with(&self, extras: &Extras<'_>) -> Result<Vec<u8>, FileError> {
         let mut entries = vec![Entry::new(PART, self.part_json().into_bytes())];
+        entries.extend(readings_entry(self.readings.to_value(&self.features).as_ref())?);
         entries.extend(optional_entries(&self.settings, &self.view)?);
         let mut m = self.manifest_for(extras);
         if self.saves_display_data(extras) {
@@ -554,21 +554,18 @@ impl Document {
             let text = package
                 .read_text(LEGACY_PART_TRUTH)?
                 .ok_or_else(|| FileError::Archive("no manifest.json or recipe.json".into()))?;
-            return Self::read_truth(&text, kernel, 1, None);
+            return Self::read_truth(&text, kernel, 1, None, None);
         };
-        m.check(DocKind::Part, &[PART])?;
+        m.check(DocKind::Part, &[PART, READINGS])?;
         let text = package.read_text(PART)?.ok_or_else(|| FileError::Archive("no part.json".into()))?;
-        let mut doc = Self::read_truth(&text, kernel, NEWEST_FORMAT, Some(&m.format))?;
+        let saved_by = m.kernel.as_deref().and_then(|kernel| Some(kernel.split_once(' ')?.1));
+        let mut doc = Self::read_truth(&text, kernel, NEWEST_FORMAT, Some(&m.format), saved_by)?;
+        if m.sections.iter().any(|section| section.name == READINGS) {
+            let text = package.read_text(READINGS)?.ok_or_else(|| FileError::Archive(format!("no {READINGS}")))?;
+            doc.readings = Readings::from_value(serde_json::from_str(&text)?, &doc.features)?;
+        }
         doc.id = m.id;
-        if uses_imports(&doc.features) {
-            let reader = m.kernel.as_deref().and_then(|kernel| Some(kernel.split_once(' ')?.1.to_owned()));
-            for feature in &mut doc.features {
-                if let crate::FeatureKind::ImportStep(import) = &mut feature.kind
-                    && let Some(record) = &mut import.record
-                {
-                    record.reader = record.reader.take().or_else(|| reader.clone());
-                }
-            }
+        if reads_files(&doc.features) {
             // The records of earlier parts counted in their revision. The part has not
             // changed, so what pins that revision still finds it.
             let now = revision_hash(doc.truth());
@@ -591,22 +588,24 @@ impl Document {
     /// rebuilds it on `kernel`. Without a manifest there is no recorded id, so the part
     /// gets the id derived from its content, as a pre-envelope file does.
     pub fn from_part_json(text: &str, kernel: Arc<dyn Kernel>) -> Result<Document, FileError> {
-        let mut doc = Self::read_truth(text, kernel, NEWEST_FORMAT, None)?;
+        let mut doc = Self::read_truth(text, kernel, NEWEST_FORMAT, None, None)?;
         doc.rebuild();
         Ok(doc)
     }
 
     /// Decodes authored truth without starting a kernel operation.
     pub(crate) fn from_part_json_unbuilt(text: &str, kernel: Arc<dyn Kernel>) -> Result<Document, FileError> {
-        Self::read_truth(text, kernel, NEWEST_FORMAT, None)
+        Self::read_truth(text, kernel, NEWEST_FORMAT, None, None)
     }
 
-    /// Reads truth text whose format's major version is at most `newest`.
+    /// Reads truth text whose format's major version is at most `newest`. `saved_by` is the
+    /// version of the kernel that saved it.
     fn read_truth(
         text: &str,
         kernel: Arc<dyn Kernel>,
         newest: u32,
         manifest_format: Option<&str>,
+        saved_by: Option<&str>,
     ) -> Result<Document, FileError> {
         let probe: Value = serde_json::from_str(text)?;
         let found = probe.get("format").and_then(|f| f.as_str()).unwrap_or_default().to_string();
@@ -620,13 +619,7 @@ impl Document {
             return Err(FileError::Invalid(format!("manifest format {tag} does not match part.json format {found}")));
         }
         let shared = probe.get("import_evidence").is_some();
-        let mut recipe: Recipe = if shared {
-            let mut truth = probe.clone();
-            crate::import_record::inline_evidence(&mut truth).map_err(FileError::Invalid)?;
-            serde_json::from_value(truth)?
-        } else {
-            serde_json::from_str(text)?
-        };
+        let mut recipe: Recipe = serde_json::from_str(text)?;
         let mut ids: Vec<FeatureId> = recipe.features.iter().map(|f| f.id).collect();
         ids.sort();
         if ids.windows(2).any(|w| w[0] == w[1]) {
@@ -738,12 +731,15 @@ impl Document {
         doc.configurations = recipe.configurations;
         doc.properties = recipe.properties;
         doc.features = recipe.features;
+        if version < READINGS_VERSION && reads_files(&doc.features) {
+            doc.readings = Readings::from_earlier(&probe, &doc.features, saved_by).map_err(FileError::Invalid)?;
+        }
         doc.opposite_of = recipe.opposite_of;
         doc.rollback = recipe.rollback;
         doc.next_id = recipe.next_feature;
         doc.next_body = recipe.next_body.max(doc.features.iter().map(|f| f.body.saturating_add(1)).max().unwrap_or(1));
         // An opposite hand made with an earlier record is as its source left it still.
-        if uses_imports(&doc.features)
+        if reads_files(&doc.features)
             && doc.opposite_of.as_ref().is_some_and(|of| of.generated == unrecorded_hash(probe))
         {
             let generated = unrecorded_hash(doc.truth());
@@ -831,10 +827,6 @@ fn as_opened(now: ContentHash, opened_as: &Option<(ContentHash, ContentHash)>) -
         Some((opened, stated)) if *opened == now => stated.clone(),
         _ => now,
     }
-}
-
-fn uses_imports(features: &[Feature]) -> bool {
-    features.iter().any(|f| matches!(f.kind, crate::FeatureKind::ImportStep(_)))
 }
 
 fn uses_sheet_metal(features: &[Feature]) -> bool {
@@ -943,16 +935,8 @@ fn revision_hash(mut truth: Value) -> ContentHash {
 /// The hash of a part's truth as it reads with a copy of its file's evidence in each
 /// record. That is how parts were hashed before there was a table, so a part saved then
 /// keeps its revision. The evidence is written out once and hashed where each record
-/// points to it. The short records saved now are left out: they say what a reader made of
-/// the file, which changes with the reader and not with the part.
+/// points to it. Parts saved now hold neither.
 fn inline_hash(mut truth: Value) -> ContentHash {
-    for feature in truth.get_mut("features").and_then(Value::as_array_mut).into_iter().flatten() {
-        if let Some(kind) = feature.get_mut("kind").and_then(Value::as_object_mut)
-            && kind.get("record").is_some_and(|record| record.get("format").is_none())
-        {
-            kind.remove("record");
-        }
-    }
     let table = match truth.as_object_mut().and_then(|map| map.remove("import_evidence")) {
         Some(Value::Object(table)) => table,
         _ => Default::default(),
@@ -1084,6 +1068,7 @@ fn part_manifest(
     id: DocumentId,
     backend: &BackendInfo,
     truth: &Value,
+    readings: bool,
     settings: &Settings,
     view: &PartView,
 ) -> Manifest {
@@ -1092,6 +1077,9 @@ fn part_manifest(
     m.format = truth.get("format").and_then(Value::as_str).unwrap_or(FORMAT).to_owned();
     m.geometry_hash = Some(shape_hash(truth));
     m.sections = vec![Section::required(PART)];
+    if readings {
+        m.sections.push(Section::required(READINGS));
+    }
     if !settings.is_default() {
         m.sections.push(Section::optional(settings::ENTRY));
     }
@@ -1102,6 +1090,12 @@ fn part_manifest(
         m.sections.push(Section::optional(saved_view::ENTRY));
     }
     m
+}
+
+/// The readings entry, when the part keeps any.
+fn readings_entry<'a>(readings: Option<&Value>) -> Result<Option<Entry<'a>>, FileError> {
+    let Some(readings) = readings else { return Ok(None) };
+    Ok(Some(Entry::new(READINGS, (serde_json::to_string_pretty(readings)? + "\n").into_bytes())))
 }
 
 /// The settings and view entries, each only when it holds something.
@@ -1188,6 +1182,9 @@ impl Document {
         let mut doc = Self::from_part_json_unbuilt(&state["part"].to_string(), kernel).map_err(|e| e.to_string())?;
         doc.id = serde_json::from_value(state["id"].clone()).map_err(|e| e.to_string())?;
         doc.settings = serde_json::from_value(state["settings"].clone()).map_err(|e| e.to_string())?;
+        if let Some(readings) = state.get("readings").filter(|readings| !readings.is_null()) {
+            doc.readings = Readings::from_value(readings.clone(), &doc.features).map_err(|e| e.to_string())?;
+        }
         doc.undo = serde_json::from_value(state["undo"].clone()).map_err(|e| e.to_string())?;
         doc.redo = serde_json::from_value(state["redo"].clone()).map_err(|e| e.to_string())?;
         doc.rebuild();
@@ -1197,7 +1194,8 @@ impl Document {
     /// Authored state and history for a portable journal baseline or file input.
     /// No display caches, kernel handles or measurements are included.
     pub fn journal_state(&self) -> serde_json::Value {
-        serde_json::json!({"part":self.truth(), "id":self.id, "settings":self.settings,
+        serde_json::json!({"part":self.truth(), "readings":self.readings.to_value(&self.features),
+            "id":self.id, "settings":self.settings,
             "undo":self.undo, "redo":self.redo, "backend":self.kernel.backend()})
     }
 }

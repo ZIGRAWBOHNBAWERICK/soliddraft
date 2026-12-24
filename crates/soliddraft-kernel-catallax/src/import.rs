@@ -499,24 +499,26 @@ impl CatallaxKernel {
         if format == ImportFormat::Mesh {
             return self.import_mesh_body(tag, request);
         }
-        // The reader that made a saved body is asked first, and the other one when it no
-        // longer opens the file. A declined repair leaves its solid open, which only the
-        // exact reader knows how to do.
-        let tolerant = || {
-            let opens = format == ImportFormat::Step
-                && !request.decisions.iter().any(|decision| matches!(decision, Decision::Decline { .. }));
-            opens.then(|| self.import_tolerant_body(tag, &ImportStepRequest { decisions: &[], ..*request }))
+        let exact = || self.import_exact_body(format, tag, request);
+        let tolerant = || self.import_tolerant_body(tag, &ImportStepRequest { decisions: &[], ..*request });
+        // A declined repair leaves its solid open, which only the exact reader knows how to do.
+        let declined = request.decisions.iter().any(|decision| matches!(decision, Decision::Decline { .. }));
+        let saved = request.route.filter(|_| format == ImportFormat::Step && !declined);
+        // The saved part had this body. A reader that gives none has not opened it, whether
+        // it refuses the file or asks about a gap it did not ask about then, so the reader
+        // that made the body is asked first and the other one after it.
+        let made = |answer: &KernelResult<ImportStepResult>| answer.as_ref().is_ok_and(|read| !read.bodies.is_empty());
+        let first = match saved {
+            Some(ImportRoute::Exact) => exact(),
+            Some(ImportRoute::Tolerant) => tolerant(),
+            None => return exact(),
         };
-        match request.route {
-            Some(ImportRoute::Tolerant) if request.decisions.is_empty() && format == ImportFormat::Step => self
-                .import_tolerant_body(tag, request)
-                .or_else(|refused| self.import_exact_body(format, tag, request).map_err(|_| refused)),
-            Some(_) => self.import_exact_body(format, tag, request).or_else(|refused| match tolerant() {
-                Some(Ok(opened)) => Ok(opened),
-                _ => Err(refused),
-            }),
-            None => self.import_exact_body(format, tag, request),
+        if made(&first) {
+            return first;
         }
+        let second = if saved == Some(ImportRoute::Exact) { tolerant() } else { exact() };
+        // When neither made it, a question comes before a refusal: the user can answer it.
+        if second.is_ok() { second } else { first }
     }
 
     /// The exact reader. A new STEP import it cannot finish within its share, or refuses,

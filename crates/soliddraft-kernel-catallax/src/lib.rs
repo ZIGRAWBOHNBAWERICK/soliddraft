@@ -1906,7 +1906,7 @@ impl Kernel for CatallaxKernel {
     fn fit_scan(
         &self,
         source: &soliddraft_kernel_api::scan::ScanSource,
-    ) -> KernelResult<soliddraft_kernel_api::scan::ScanFit> {
+    ) -> KernelResult<soliddraft_kernel_api::scan::FittedScan> {
         self.observe("fit_scan", || scan::fit(source))
     }
 

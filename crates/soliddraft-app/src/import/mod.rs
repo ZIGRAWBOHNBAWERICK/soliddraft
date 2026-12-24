@@ -258,7 +258,6 @@ impl Preview {
             self.feature.source_bound_names = old.source_bound_names;
             self.feature.face_names = old.face_names.clone();
             self.feature.new_ordinals_from = old.new_ordinals_from;
-            self.feature.record = old.record.clone();
         }
         self.replacement = Some(id);
         Ok(self)
@@ -371,7 +370,7 @@ fn match_file(doc: &Document, old: &ImportStepFeature, new: &ImportStepFeature) 
             let name = doc.feature(*id).map_or("An import of this file", |f| f.name.as_str());
             return Err(format!("{name} is not built, so its faces cannot be matched. Nothing was changed."));
         }
-        let mut first = matched.new_ordinals_from;
+        let mut first = matched.new_ordinals_from.max(doc.model().next_import_face(model_id(*id)));
         let mut current = BTreeMap::new();
         for face in faces {
             first = first.max(face.ordinal + 1);

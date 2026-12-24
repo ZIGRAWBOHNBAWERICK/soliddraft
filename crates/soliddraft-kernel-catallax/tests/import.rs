@@ -291,3 +291,35 @@ fn bodies_are_listed_without_reading_them_under_the_same_keys() {
         assert!(!listed.is_empty());
     }
 }
+
+/// A reader that asks about a gap has not opened a saved body, though it refuses nothing.
+/// This file stands for one the exact reader used to close by itself: a part that has the
+/// body opens it through the other reader. A new import, and an answer that leaves the
+/// solid open, still give none.
+#[test]
+fn a_saved_body_opens_when_its_reader_asks_a_new_question() {
+    let kernel = CatallaxKernel::new();
+    let options = ImportOptions::default();
+    let feature = ImportStepFeature::new("wide.step", WIDE.to_vec());
+    let new = ImportStepRequest {
+        source_solid: None,
+        name: &feature.source_name,
+        source: &feature.source,
+        sha256: &feature.sha256,
+        options: &options,
+        decisions: &[],
+        route: None,
+        numbering: None,
+    };
+    let asked = kernel.import_step(&OpTag::new("new"), &new).unwrap();
+    assert_eq!((asked.bodies.len(), asked.left_open.len()), (0, 1));
+    for route in [ImportRoute::Exact, ImportRoute::Tolerant] {
+        let saved = ImportStepRequest { route: Some(route), ..new };
+        let opened = kernel.import_step(&OpTag::new("saved"), &saved).unwrap();
+        assert_eq!((opened.bodies.len(), opened.record.route()), (1, ImportRoute::Tolerant));
+        assert_eq!(kernel.topology(opened.bodies[0].result.body).unwrap().faces.len(), 6);
+        let decline = [Decision::Decline { id: "g0".into() }];
+        let declined = kernel.import_step(&OpTag::new("open"), &ImportStepRequest { decisions: &decline, ..saved });
+        assert_eq!(declined.unwrap().bodies.len(), 0);
+    }
+}

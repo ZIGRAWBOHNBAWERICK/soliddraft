@@ -230,16 +230,21 @@ impl FaceFingerprint {
         }
     }
 
-    /// Which of `faces`, each with its name, this fingerprint was taken from, going by place:
-    /// the one of the same kind and facing whose centroid is no further than `within`, and
-    /// closest in place and area when several are. `None` when no face lies there, as when a later
-    /// feature had changed the face by then.
-    pub(crate) fn lies_on<'a>(&self, faces: &[(&'a str, &FaceInfo)], within: f64) -> Option<&'a str> {
+    /// Which of `faces` this fingerprint was taken from, going by place and size: the one of
+    /// the same kind and facing whose centroid is no further than `within` and whose area
+    /// differs by no more than its slack, the closest when several are. Each face comes with
+    /// its name and that slack. `None` when there is none, as when a later feature had
+    /// changed the face by then.
+    pub(crate) fn taken_from<'a>(&self, faces: &[(&'a str, &FaceInfo, f64)], within: f64) -> Option<&'a str> {
         faces
             .iter()
-            .filter(|(_, face)| self.mismatch(face).is_none() && face.centroid.distance(self.centroid) <= within)
-            .min_by(|(_, a), (_, b)| self.score(a).total_cmp(&self.score(b)))
-            .map(|(name, _)| *name)
+            .filter(|(_, face, slack)| {
+                self.mismatch(face).is_none()
+                    && face.centroid.distance(self.centroid) <= within
+                    && (face.area - self.area).abs() <= *slack
+            })
+            .min_by(|(_, a, _), (_, b, _)| self.score(a).total_cmp(&self.score(b)))
+            .map(|(name, ..)| *name)
     }
 
     fn score(&self, face: &FaceInfo) -> f64 {

@@ -157,6 +157,9 @@ pub struct Document {
     /// The revision this version gave the part on opening and the one its file states,
     /// when an earlier version counted something else in it.
     pub(crate) opened_as: Option<(soliddraft_document::ContentHash, soliddraft_document::ContentHash)>,
+    /// What the readers made of the files the part holds, and the names of those files'
+    /// faces: kept in the file's `readings.json`, outside the part's truth and hashes.
+    pub(crate) readings: crate::import_record::Readings,
     /// Viewport quality, export accuracy and whether to save display data: kept in the
     /// file's `settings.json`, outside the part's truth and hashes.
     pub(crate) settings: Settings,
@@ -214,6 +217,7 @@ impl Document {
             pmi: crate::pmi::PartPmi::default(),
             opposite_of: None,
             opened_as: None,
+            readings: Default::default(),
             settings: Settings::default(),
             view: PartView::default(),
             kernel,

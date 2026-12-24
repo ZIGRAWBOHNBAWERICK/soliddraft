@@ -409,7 +409,8 @@ fn entity_number(key: &str) -> u64 {
 /// The faces of the exact checkpoint `written` of an opened body, by their numbers there, to
 /// their numbers in the file the user imported. The writer keeps the body's face order. When
 /// it writes a face in several pieces, which piece is whose is not known, so each keeps its
-/// number there, marked so that it is never taken for a number in the user's file.
+/// number there, marked with the checkpoint's hash. It is then never taken for a number in
+/// the user's file, or for one in a checkpoint written otherwise.
 pub(crate) fn faces_from_checkpoint(opened: &OpenedStep, index: usize, written: &[u8]) -> BTreeMap<String, String> {
     let text = String::from_utf8_lossy(written);
     let mut there: Vec<&str> = statements(&text)
@@ -420,7 +421,8 @@ pub(crate) fn faces_from_checkpoint(opened: &OpenedStep, index: usize, written: 
     there.sort_by_key(|key| entity_number(key));
     let here = listed_faces(opened, index);
     if there.len() != here.len() {
-        return there.into_iter().map(|key| (key.to_owned(), format!("{key}/written"))).collect();
+        let checkpoint = catallax_import::sha256_hex(written);
+        return there.into_iter().map(|key| (key.to_owned(), format!("{key}/written/{checkpoint}"))).collect();
     }
     there.into_iter().map(str::to_owned).zip(here).collect()
 }

@@ -1628,6 +1628,10 @@ impl Document {
                 self.restart_bodies();
                 Ok(())
             }
+            "keep_scan_deviation" => self.keep_scan_deviation(
+                serde_json::from_value(parse("id")?).map_err(|e| e.to_string())?,
+                serde_json::from_value(parse("deviation")?).map_err(|e| e.to_string())?,
+            ),
             "settings" => self.set_settings(serde_json::from_value(parse("settings")?).map_err(|e| e.to_string())?),
             "group_undo" => {
                 self.group_undo(

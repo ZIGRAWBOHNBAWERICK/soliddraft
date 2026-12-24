@@ -190,7 +190,7 @@ impl AssemblyDocument {
     fn part_repeats(&mut self, component: ComponentId) -> Result<Vec<Repeats>, EditError> {
         let scope = Scope::new(&self.assembly, &self.table, &self.store);
         let path = super::root_path(component);
-        let source = scope.part_source(&path).map_err(|e| invalid(e.message))?;
+        let source = scope.part_file(&path).map_err(|e| invalid(e.message))?;
         let source = self.rebased_source(&source, &scope.chain(&path));
         let part = self.proof_part(&source).map_err(|e| invalid(e.message))?;
         let part = part.lock().expect("the part lock");

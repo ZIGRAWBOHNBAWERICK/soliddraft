@@ -25,7 +25,7 @@ use crate::document::AssemblyDocument;
 use crate::mates::bodies::Scope;
 use crate::mates::{Alignment, Entity, FaceEndpoint, Mate, MateRefusal, RefusalCode, solver};
 use crate::occurrence::{Flags, OccurrenceIndex};
-use crate::path::{OccurrencePath, Step};
+use crate::path::OccurrencePath;
 use crate::placement::Placement;
 use crate::store::LoadState;
 use geometry::Solid;
@@ -371,12 +371,6 @@ fn from_mate(r: MateRefusal) -> (CheckCode, String) {
     (code, r.message)
 }
 
-/// The path of the component a pattern member was generated from, at every step: it
-/// places the same definition.
-fn seed(path: &OccurrencePath) -> OccurrencePath {
-    OccurrencePath(path.steps().iter().map(|s| Step::component(s.component)).collect())
-}
-
 impl AssemblyDocument {
     /// Checks interference, or with `request.clearance` verifies a clearance, between
     /// every pair of parts in scope. Refines certified meshes with exact queries on
@@ -607,10 +601,8 @@ impl AssemblyDocument {
         }
         let source = {
             let scope = Scope::new(&self.assembly, &self.table, &self.store);
-            let seed = seed(&entry.path);
-            let source = scope.part_source(&seed).map_err(from_mate)?;
-            let chain = scope.chain(&seed);
-            self.rebased_source(&source, &chain)
+            let source = scope.part_shown(&entry.path).map_err(from_mate)?;
+            self.rebased_source(&source, &scope.chain(&entry.path))
         };
         let Some(mesh) = self.certified_mesh(&source, chord)? else {
             return Ok(Placed { mesh: None, source });

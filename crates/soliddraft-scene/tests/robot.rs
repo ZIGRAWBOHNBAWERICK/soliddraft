@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use glam::{DQuat, DVec3};
 use soliddraft_assembly::{
-    Alignment, AssemblyDocument, ComponentId, EndpointSelector, FaceSelector, FormRequest, GeneratorChoice,
-    KernelSource, MateEdit, OccurrencePath, OpenOptions, Placement, Step,
+    Alignment, AssemblyDocument, ComponentId, CutKind, CutProfile, CutScope, CutStart, EndpointSelector, FaceSelector,
+    FormRequest, GeneratorChoice, KernelSource, MateEdit, NewCut, OccurrencePath, OpenOptions, Placement, Step,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
 use soliddraft_kernel_api::{Kernel, MassEstimate};
@@ -777,6 +777,85 @@ fn a_thin_frame_is_held_by_its_pieces_and_the_report_says_so() {
     }
     assert_eq!(a.links[1].parts[0].collision.outside_mm, 0.0, "{}", said(&a));
     assert!(said(&a).contains("no part reaches more than 0.01 mm outside them"), "{}", said(&a));
+}
+
+/// Cuts and simulator values in one file: the newest format holds both, every robot file has
+/// the cut part's mass, and a pose on screen moves no hole.
+#[test]
+fn a_part_cut_in_the_assembly_is_exported_cut_and_its_twin_whole() {
+    let mut b = bench("cuts");
+    let cut = b.block("plate", 0.0, &[]);
+    let whole = b.insert("plate", "whole", [0.0, 40.0]);
+    let start = CutStart {
+        path: occurrence(cut),
+        point: [5.0, 0.0, 10.0],
+        normal: [0.0, 0.0, 1.0],
+        x_dir: [1.0, 0.0, 0.0],
+        face: None,
+    };
+    let kind = CutKind::Cut { profile: CutProfile::Circle { diameter: 4.0 }, depth: None };
+    let new = NewCut { name: None, start, kind, parts: vec![occurrence(cut), occurrence(whole)] };
+    // Shown on top of the plate, the twin is still beside the line.
+    b.doc.finish_loading();
+    b.doc.show_pose(&[(occurrence(whole), Placement::IDENTITY)]);
+    b.doc.add_cut(new, CutScope::ThisConfiguration).unwrap();
+    b.doc.end_pose();
+    let bore = std::f64::consts::PI * 4.0 * 10.0;
+    let check = |a: &Articulation| {
+        let mass = |name: &str| link(a, name).1.inertial.unwrap().mass_kg;
+        assert!((mass("plate") - (2000.0 - bore) * DENSITY).abs() < 1e-9, "{}", said(a));
+        assert!((mass("whole") - 2000.0 * DENSITY).abs() < 1e-9, "{}", said(a));
+        assert_eq!(a.meshes.len(), 2, "each shows its own shape");
+    };
+    let a = b.articulate();
+    check(&a);
+    b.doc.save(None).unwrap();
+    assert_eq!(b.doc.assembly().format, "soliddraft-assembly/8");
+
+    let plate = link(&a, "plate").1.id.clone();
+    export::set_values(&mut b.doc, &a, &plate, &[(export::Quantity::Friction, Some(0.7))]).unwrap();
+    b.doc.save(None).unwrap();
+    let saved = b.doc.assembly().clone();
+    assert_eq!((saved.format.as_str(), saved.cuts.len()), ("soliddraft-assembly/10", 1));
+    b.doc = AssemblyDocument::open(&b.file, options()).unwrap();
+    b.doc.finish_loading();
+    assert_eq!(*b.doc.assembly(), saved);
+    let a = b.articulate();
+    check(&a);
+    assert_eq!(link(&a, "plate").1.values.friction, [0.7]);
+    let dir = b.dir.clone();
+    for (name, open) in [
+        ("cut.urdf", "<mass value=\""),
+        ("cut.xml", " mass=\""),
+        ("cut.sdf", "<mass>"),
+        ("cut.usda", "physics:mass = "),
+    ] {
+        let text = export_text(&mut b.doc, &dir, name);
+        let masses: Vec<f64> = text
+            .split(open)
+            .skip(1)
+            .filter_map(|rest| rest.split(|c: char| !"0123456789.e-".contains(c)).next()?.parse().ok())
+            .collect();
+        for volume in [2000.0 - bore, 2000.0] {
+            assert!(masses.iter().any(|m| (m - volume * DENSITY).abs() < 1e-6), "{name}: {volume} in {masses:?}");
+        }
+    }
+    // An export read straight back leaves the values and the cut.
+    for name in ["cut.urdf", "cut.xml"] {
+        let text = export_text(&mut b.doc, &dir, name);
+        read_text(&mut b.doc, name, &text).unwrap();
+        assert_eq!(*b.doc.assembly(), saved, "{name}");
+    }
+
+    // The twin gone, the cut and the values stay with the plate; the plate gone, both go.
+    b.doc.delete(&[whole]).unwrap();
+    assert_eq!((b.doc.assembly().cuts[0].parts.len(), b.doc.assembly().simulation.links.len()), (1, 1));
+    assert!(b.doc.undo());
+    b.doc.delete(&[cut]).unwrap();
+    assert!(b.doc.assembly().cuts.is_empty() && b.doc.assembly().simulation.is_empty());
+    assert!(b.doc.undo());
+    b.doc.finish_loading();
+    assert_eq!(*b.doc.assembly(), saved);
 }
 
 /// `text` with `add` as the first thing inside the element whose start tag begins `open`.

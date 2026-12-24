@@ -140,6 +140,29 @@ fn assembly_drawing_bom_shares_only_the_part_filename() {
 }
 
 #[test]
+fn a_robot_finding_keeps_the_part_name_it_is_about() {
+    let dir = std::env::temp_dir().join(format!("soliddraft-robot-words-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session { state: AppState::new(board_bracket()), ran: BTreeSet::new(), dir: dir.clone() };
+    // A name that holds a word the app keeps from the user in messages of its own.
+    let part = dir.join("waterproof cover.dwprt");
+    s.call("save", json!({ "path": part }));
+    let id = soliddraft_document::identify_file(&part).unwrap();
+    let root = dir.join("rig.dwasm");
+    soliddraft_assembly::AssemblyDocument::new("Rig").save(Some(&root)).unwrap();
+    let mut rig = soliddraft_assembly::AssemblyDocument::open(&root, Default::default()).unwrap();
+    let reference = soliddraft_document::DocRef::new(id.id, id.kind, part.to_str().unwrap(), id.revision);
+    rig.insert(reference, soliddraft_assembly::Placement::IDENTITY).unwrap();
+    rig.save(None).unwrap();
+    s.call("open", json!({ "path": root }));
+
+    let robot = s.call("assembly_robot", json!({}));
+    let checks = robot["robot"]["checks"].to_string();
+    assert!(checks.contains("waterproof"), "{checks}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn assembly_drawing_uses_accepted_placements_while_exploded() {
     let dir = std::env::temp_dir().join(format!("soliddraft-drawing-accepted-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -838,6 +861,16 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     s.call("assembly_export_usd", json!({ "path": s.path("robot/rig.usda") }));
     let step = s.call("assembly_export_step", json!({ "path": s.path("rig.step") }));
     assert_eq!(step["problems"], json!([]), "{step}");
+    // The same model in the other two formats, and the collision shape chosen for a part.
+    let robot = s.call("assembly_robot", json!({}));
+    let part = robot["robot"]["links"][1]["parts"][0].clone();
+    assert_eq!(part["collision"]["chosen"], serde_json::Value::Null, "{part}");
+    s.call("assembly_set_collision", json!({ "part": part["path"], "shape": "sphere" }));
+    let robot = s.call("assembly_robot", json!({}));
+    assert_eq!(robot["robot"]["links"][1]["parts"][0]["collision"]["used"], "sphere");
+    s.call("undo", json!({}));
+    s.call("assembly_export_mjcf", json!({ "path": s.path("robot/rig.xml") }));
+    s.call("assembly_export_sdf", json!({ "path": s.path("robot/rig.sdf") }));
     let at = s.call("model_summary", json!({}))["assembly"]["components"][1]["translation"].clone();
     let drawn = s.call("assembly_make_drawing", json!({}));
     assert!(!drawn["drawing"]["sheets"][0]["tables"][0]["bom"].as_array().unwrap().is_empty());
@@ -1638,4 +1671,36 @@ fn canonical_drawing_commands_keep_the_linked_part() {
         );
         assert_eq!(state.drawing.session.as_ref().unwrap().doc.drawing, before);
     }
+}
+
+/// A plate with 12 rows of 12 holes. A mesh proved over all its faces takes more work than
+/// a display may spend, so its faces were once unknown and the saved part opened empty.
+#[test]
+fn a_plate_with_many_holes_opens_with_its_body() {
+    let dir = std::env::temp_dir().join(format!("soliddraft-many-holes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let empty = || AppState::new(soliddraft_app::document::Document::new("Plate", soliddraft_app::startup::kernel()));
+    let mut s = Session { state: empty(), ran: BTreeSet::new(), dir: dir.clone() };
+    let mut shapes = vec![json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 125, "height": 125 })];
+    shapes.extend(
+        (0..144).map(
+            |i| json!({ "shape": "circle", "center": [10 * (i % 12) - 55, 10 * (i / 12) - 55, 0], "diameter": 5 }),
+        ),
+    );
+    s.call("sketch", json!({ "plane": "top", "shapes": shapes }));
+    s.call("extrude", json!({ "sketch": "Sketch1", "depth": 8, "flip": false }));
+    let path = s.path("plate.dwprt");
+    s.call("save", json!({ "path": path }));
+
+    let mut s = Session { state: empty(), ran: BTreeSet::new(), dir: dir.clone() };
+    s.call("open", json!({ "path": path }));
+    let doc = &s.state.doc;
+    let body = doc.display_body().expect("the opened part has its body");
+    assert_eq!(doc.display_failure(), None);
+    assert_eq!(doc.faces.len(), 150);
+    assert!(doc.triangle_count() > 0, "nothing is drawn");
+    let volume = doc.kernel().mass_properties(body).unwrap().volume;
+    let expected = 8.0 * (125.0 * 125.0 - 144.0 * std::f64::consts::PI * 2.5 * 2.5);
+    assert!((volume - expected).abs() < 1e-6 * expected, "{volume}");
+    std::fs::remove_dir_all(dir).unwrap();
 }

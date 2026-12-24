@@ -4888,8 +4888,8 @@ impl ToolHost for CommandTools<'_> {
             "feature" => self.feature(input["name"].as_str().unwrap_or_default()),
             "mass_properties" => self.mass_properties(input["name"].as_str().unwrap_or_default()),
             // The app answers these from its open assembly; a part's tools have none.
-            "assembly_mass_properties" | "assembly_bom" | "assembly_parts" | "assembly_replace" | "assembly_mirror"
-            | "assembly_pattern" | "assembly_delete_pattern" => Err("no assembly is open".into()),
+            "assembly_mass_properties" | "assembly_bom" | "assembly_robot" | "assembly_parts" | "assembly_replace"
+            | "assembly_mirror" | "assembly_pattern" | "assembly_delete_pattern" => Err("no assembly is open".into()),
             "field_mass" => self
                 .doc
                 .model()
@@ -4938,10 +4938,23 @@ impl ToolHost for CommandTools<'_> {
             "save" if mcp => (|| {
                 let path = part_path(&input)?;
                 // The part file alone: no backups or recent-file list, which belong to the user's session.
-                crate::journal::save_part(self.doc, &path)?;
+                let bytes = crate::journal::save_part(self.doc, &path)?;
                 self.doc.path = Some(path.clone());
                 self.doc.dirty = false;
-                Ok(json!({ "saved": path }))
+                let mut said = json!({ "saved": path });
+                let model = self.doc.model();
+                // A part still building is one in a running window, which must not wait here
+                // for a second build of it.
+                if model.is_dirty() {
+                    said["warning"] =
+                        "the part was still building. Save again once it is built to learn whether the file opens the same"
+                            .into();
+                } else if model.may_be_slow_to_open()
+                    && let Some(problem) = model.open_check().problem(&bytes, crate::startup::kernel())
+                {
+                    said["warning"] = problem.into();
+                }
+                Ok(said)
             })(),
             "open" if mcp => (|| {
                 let path = part_path(&input)?;

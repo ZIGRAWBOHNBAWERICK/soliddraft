@@ -38,6 +38,7 @@ fn blank(drawing: &Drawing, kind: ViewKind, display: ViewDisplay) -> View {
         exploded: false,
         breaks: Vec::new(),
         half: None,
+        placed: Default::default(),
     }
 }
 

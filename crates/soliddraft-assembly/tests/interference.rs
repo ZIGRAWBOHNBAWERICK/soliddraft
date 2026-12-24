@@ -412,6 +412,7 @@ fn a_turn_near_an_axis_is_not_exactly_touching() {
     let mut doc = AssemblyDocument::new_with("Near", options());
     doc.save(Some(&root)).unwrap();
     let a = doc.insert(reference(&root, &a_file), Placement::translation(DVec3::new(0.0, 0.0, -16.0))).unwrap();
+    doc.set_fixed(&[a], false).unwrap();
     let tilt = DQuat::from_xyzw(0.0, -(2f64.powi(-42)), 0.0, 1.0).normalize();
     assert_eq!(Placement::new(tilt, DVec3::ZERO), Placement::IDENTITY, "a constructor stores the quarter turn");
     let b = doc.insert(reference(&root, &b_file), Placement { rotation: tilt, translation: DVec3::ZERO }).unwrap();
@@ -467,6 +468,8 @@ fn nested_at(name: &str, c_x: f64) -> Nested {
     let mut s = AssemblyDocument::new_with("Sub", options());
     s.save(Some(&sub)).unwrap();
     s.insert(reference(&sub, &c_file), Placement::translation(DVec3::new(c_x, 0.0, 0.0))).unwrap();
+    let first = s.assembly().components[0].id;
+    s.set_fixed(&[first], false).unwrap();
     s.finish_loading();
     s.save(None).unwrap();
     let mut doc = AssemblyDocument::new_with("Root", options());

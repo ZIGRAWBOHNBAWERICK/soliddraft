@@ -104,7 +104,7 @@ fn meshes_are_closed_and_within_their_chord_height() {
     let stl = export(&k, body, "bracket", Format::Stl, &tolerance).unwrap();
     let Report::Mesh(r) = &stl.report else { panic!("a mesh report") };
     assert!(r.closed, "the bracket's mesh is closed");
-    assert_eq!(r.chord_height, tolerance.chord_height);
+    assert_eq!(r.chord_height, Some(tolerance.chord_height));
     assert!(!r.unavailable_controls.is_empty(), "Catallax cannot guarantee the angle; the report says so");
     let summary = stl.report.summary();
     for control in &r.unavailable_controls {
@@ -138,7 +138,7 @@ fn meshes_are_closed_and_within_their_chord_height() {
 
     let obj = export(&k, body, "bracket", Format::Obj, &tolerance).unwrap();
     let Report::Mesh(obj_report) = &obj.report else { panic!("an OBJ mesh report") };
-    assert_eq!(obj_report.chord_height, tolerance.chord_height);
+    assert_eq!(obj_report.chord_height, Some(tolerance.chord_height));
     assert_eq!(obj_report.triangles, r.triangles);
     assert_eq!(obj_report.closed, r.closed);
     assert_eq!(obj_report.unavailable_controls, r.unavailable_controls);

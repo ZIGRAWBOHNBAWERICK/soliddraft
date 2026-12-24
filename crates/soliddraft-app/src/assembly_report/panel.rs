@@ -2,6 +2,7 @@
 //! materials.
 
 use super::{COLUMNS, OVERLAPS, Report, ReportAction, apply, bill};
+use crate::measure::mass::{estimate, estimate_within};
 use crate::state::AppState;
 use crate::theme;
 use soliddraft_assembly::{BomView, MassReport, NamedPart};
@@ -84,20 +85,21 @@ fn show_mass(ui: &mut egui::Ui, report: &MassReport) {
     ui.label(format!("{} part{} counted", report.parts, if report.parts == 1 { "" } else { "s" }));
     match &report.mass {
         Some(mass) => {
-            ui.label(format!("Mass: {:.6} kg", mass.mass_kg));
+            ui.label(format!("Mass: {:.6} kg{}", mass.mass_kg, estimate_within(mass.estimate)));
         }
         None => {
             ui.label(if report.parts == 0 { "Mass: nothing measured" } else { "Mass: unknown" });
         }
     }
-    ui.label(format!("Volume: {:.6} mm³", report.volume_mm3));
+    ui.label(format!("Volume: {:.6} mm³{}", report.volume_mm3, estimate_within(report.estimate)));
     if let Some(mass) = &report.mass {
+        let estimate = estimate(mass.estimate);
         // Rounding noise reads as zero, never as "-0.000000" or 4e-16.
         let [x, y, z] = mass.centre_mm.map(|v| settled(v, 1.0));
-        ui.label(format!("Centre of mass: ({x:.6}, {y:.6}, {z:.6}) mm"));
+        ui.label(format!("Centre of mass: ({x:.6}, {y:.6}, {z:.6}) mm{estimate}"));
         match mass.inertia_kg_mm2 {
             Some(tensor) => {
-                ui.label("Inertia about centre of mass (kg·mm²)");
+                ui.label(format!("Inertia about centre of mass (kg·mm²){estimate}"));
                 let largest = tensor.iter().flatten().fold(0.0f64, |a, v| a.max(v.abs()));
                 for row in tensor {
                     let [x, y, z] = row.map(|v| settled(v, largest));

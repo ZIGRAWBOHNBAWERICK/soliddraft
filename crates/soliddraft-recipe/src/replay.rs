@@ -72,6 +72,9 @@ pub struct BodySummary {
     pub volume: f64,
     /// Surface area.
     pub area: f64,
+    /// Set when volume and area are estimates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<soliddraft_kernel_api::MassEstimate>,
     /// Result of the kernel's validation.
     pub valid: bool,
     /// Geometric digest, see [`crate::digest`].
@@ -194,6 +197,7 @@ pub fn summarize(kernel: &dyn Kernel, body: BodyId) -> Result<BodySummary, Kerne
         vertices: topology.vertex_count,
         volume: mass.volume,
         area: mass.area,
+        estimate: mass.estimate,
         valid: validation.valid,
         digest: digest(&topology, &mass),
     })

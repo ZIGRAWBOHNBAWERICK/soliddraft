@@ -175,7 +175,7 @@ pub(crate) fn suggested_fillet_radius(message: &str, requested: f64) -> Option<f
 fn plain_message(message: &str) -> &str {
     if message.contains(soliddraft_kernel_api::AFTER_APPROXIMATE_BODY) {
         soliddraft_kernel_api::AFTER_APPROXIMATE_BODY
-    } else if message.trim_end().ends_with("is coming soon.") {
+    } else if message.trim_end().ends_with("is coming soon.") || message.trim_end().ends_with("Coming soon") {
         // Unfinished work says only Coming soon, not which part of it is unfinished.
         "Coming soon"
     } else if message.contains(soliddraft_model::AT_LIMIT_FACE) || message.contains(soliddraft_model::AT_START_FACE) {
@@ -639,7 +639,12 @@ mod tests {
         ] {
             assert_eq!(for_user(seen), "Coming soon", "{seen}");
         }
-        for unfinished in ["This sweep path is coming soon.", "Building on an imported body is coming soon."] {
+        for unfinished in [
+            "This sweep path is coming soon.",
+            "Building on an imported body is coming soon.",
+            "unsupported: Coming soon",
+            "Import1 · Face 1 and Import1 · Face 2 could not be measured: unsupported: Coming soon",
+        ] {
             assert_eq!(for_user(unfinished), "Coming soon");
         }
         // A feature after an approximate body says why, never Coming soon.

@@ -28,7 +28,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::{
-    CurveKind, EdgeId, EdgeInfo, FaceCarrier, FaceId, FaceInfo, HolePart, Origin, SurfaceKind, Topology, Vec3,
+    CurveKind, EdgeId, EdgeInfo, FaceAccuracy, FaceCarrier, FaceId, FaceInfo, FaceRole, HolePart, Origin, SurfaceKind,
+    Topology, Vec3,
 };
 use soliddraft_sketch::EntityId;
 
@@ -928,7 +929,18 @@ pub(crate) fn name_edge(edge: EdgeId, view: &View, names: &NameMap) -> Result<Ed
         r.piece = Some(Box::new(EdgePiece { ends }));
         resolved = resolve_edge(&r, view, names);
     }
-    if matches!(supports, [SurfaceKind::Cylinder, SurfaceKind::Plane] | [SurfaceKind::Plane, SurfaceKind::Cylinder])
+    // A file can give two faces several common edges of any kind, such as both halves of a rim.
+    let imported = [a, b].iter().all(|id| {
+        view.topology.face(**id).is_some_and(|face| {
+            face.accuracy != FaceAccuracy::Exact
+                && face.origins.iter().any(|origin| matches!(origin.role, FaceRole::Imported { .. }))
+        })
+    });
+    if (imported
+        || matches!(
+            supports,
+            [SurfaceKind::Cylinder, SurfaceKind::Plane] | [SurfaceKind::Plane, SurfaceKind::Cylinder]
+        ))
         && matches!(&resolved, Err(Unresolved { reason: RepairReason::Ambiguous, .. }))
     {
         // Two branches may end against the same faces. Only unchanged geometry

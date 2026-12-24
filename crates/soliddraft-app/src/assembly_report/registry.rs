@@ -39,7 +39,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Agents::Tool,
             "For the open assembly; mass_properties measures the part. Mass, volume, centre of mass and inertia in \
              the assembly's frame from each part's exact body and material. Hidden parts count, suppressed ones do \
-             not, overlaps are counted as they are, and parts that cannot be measured are named.",
+             not, overlaps are counted as they are, and parts that cannot be measured are named. An `estimate` \
+             field, and the parts under `approximate`, mark estimates: tell the user.",
             Vec::new,
         ),
         row("assembly_bom", "Bill of materials", Icon::Tree, "List the assembly's parts and how many of each")

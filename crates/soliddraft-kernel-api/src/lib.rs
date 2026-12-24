@@ -879,6 +879,17 @@ impl DisplayBound {
     }
 }
 
+/// The mesh to write for a body that is not exact.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SampledMesh {
+    /// The triangles.
+    pub mesh: Mesh,
+    /// The greatest distance found between the mesh and the body's faces and edges, in
+    /// millimetres, at points of every triangle. No bound is proven. `None` where some
+    /// face could not be measured.
+    pub stray_mm: Option<f64>,
+}
+
 /// A triangle mesh of a body, with each triangle labelled by the face it came from.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Mesh {
@@ -1161,6 +1172,52 @@ pub struct MassProperties {
     /// Outward-rounded lower and upper endpoints for each fitted inertia component, in mm⁵.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inertia_enclosure: Option<[[[f64; 2]; 3]; 3]>,
+    /// Set when every number here is an estimate, as on a body whose geometry is
+    /// approximate. Whatever shows one of them says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<MassEstimate>,
+}
+
+/// How far estimated mass properties may be off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MassEstimate {
+    /// The volume's likely error as a share of the volume. `None` when it is not known.
+    pub volume_error: Option<f64>,
+}
+
+impl MassEstimate {
+    /// "estimate", with the volume's likely error rounded up when it is known. Volume and
+    /// mass are off by the same share.
+    pub fn words(&self) -> String {
+        match self.volume_error {
+            Some(share) => format!("estimate, within about {}%", percent_up(share)),
+            None => "estimate".into(),
+        }
+    }
+
+    /// The estimate for a total: these shares of these amounts. The error is unknown when
+    /// any part's is. `None` when no part is an estimate.
+    pub fn total(parts: impl IntoIterator<Item = (f64, Option<MassEstimate>)>) -> Option<MassEstimate> {
+        let (mut whole, mut off, mut any) = (0.0, Some(0.0), false);
+        for (amount, estimate) in parts {
+            whole += amount;
+            if let Some(estimate) = estimate {
+                any = true;
+                off = off.zip(estimate.volume_error).map(|(off, share)| off + share * amount);
+            }
+        }
+        any.then(|| MassEstimate { volume_error: off.filter(|_| whole > 0.0).map(|off| off / whole) })
+    }
+}
+
+/// A share as a percentage, rounded up to one digit and never below 0.01.
+fn percent_up(share: f64) -> f64 {
+    let percent = (share * 100.0).max(0.01);
+    let digits = -percent.log10().floor() as i32;
+    let scale = 10f64.powi(digits);
+    // A hair under the next digit is that digit's own rounding.
+    let up = (percent * scale - 1e-9).ceil();
+    if digits > 0 { up / scale } else { up * 10f64.powi(-digits) }
 }
 
 /// The result of [`Kernel::validate`].
@@ -1318,6 +1375,12 @@ pub struct OpResult {
 pub const AFTER_APPROXIMATE_BODY: &str = "This body is approximate: an earlier feature built it within a tolerance, \
      and only a through hole can follow that feature so far. Add this feature before it in the history.";
 
+/// Unfinished work reads as that and no more, in every place that shows an error.
+fn refusal(kind: &str, why: &str) -> String {
+    let unfinished = why == "Coming soon" || why.ends_with(" is coming soon.");
+    if unfinished { why.to_owned() } else { format!("{kind}: {why}") }
+}
+
 /// Why a kernel call failed. A failed call never changes an existing body.
 #[derive(Clone, Debug, PartialEq, thiserror::Error, Serialize, Deserialize)]
 #[serde(tag = "error", content = "detail", rename_all = "snake_case")]
@@ -1345,7 +1408,7 @@ pub enum KernelError {
     #[error("bad profile: {0}")]
     Profile(#[from] ProfileError),
     /// An argument is out of range or does not fit the operation.
-    #[error("invalid input: {0}")]
+    #[error("{}", refusal("invalid input", .0))]
     InvalidInput(String),
     /// The kernel reported a failure.
     #[error("{op} failed in the kernel (status {code}): {message}")]
@@ -1402,11 +1465,21 @@ pub enum KernelError {
         message: String,
     },
     /// The backend does not implement this operation or input.
-    #[error("unsupported: {0}")]
+    #[error("{}", refusal("unsupported", .0))]
     Unsupported(String),
     /// The backend cannot run, for example because its kernel thread stopped.
     #[error("kernel unavailable: {0}")]
     Unavailable(String),
+}
+
+impl KernelError {
+    /// The reason in words: an unsupported request says why and no more.
+    pub fn reason(&self) -> String {
+        match self {
+            KernelError::Unsupported(why) => why.clone(),
+            other => other.to_string(),
+        }
+    }
 }
 
 /// Shorthand for kernel results.
@@ -1782,6 +1855,13 @@ pub trait Kernel: Send + Sync {
         Ok(None)
     }
 
+    /// The mesh to write for an imported body that is not exact, made as close to its faces
+    /// as `params.chord_height` asks where they allow. `None` for every other body.
+    fn sampled_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<SampledMesh>> {
+        let _ = (body, params);
+        Ok(None)
+    }
+
     /// Exports a field at an explicit accuracy without changing its saved settings.
     fn export_field_stl_at(&self, body: BodyId, accuracy_mm: f64) -> KernelResult<FieldExport> {
         let _ = (body, accuracy_mm);
@@ -2010,6 +2090,12 @@ pub trait Kernel: Send + Sync {
     /// Proven area of one trimmed face.
     fn face_area(&self, _body: BodyId, _face: FaceId) -> KernelResult<Measurement> {
         Err(KernelError::Unsupported("exact face area".into()))
+    }
+
+    /// An approximate body's face: estimates of its area and area centroid, or why there
+    /// are none. `None` for an exact body, whose topology gives the face's own.
+    fn estimated_face(&self, _body: BodyId, _face: FaceId) -> KernelResult<Option<(f64, Vec3)>> {
+        Ok(None)
     }
 
     /// Proven arc-length midpoint of one edge. Display polylines and pick rays cannot

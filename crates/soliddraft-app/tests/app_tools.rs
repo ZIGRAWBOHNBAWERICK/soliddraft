@@ -1695,3 +1695,35 @@ fn canonical_drawing_commands_keep_the_linked_part() {
         assert_eq!(state.drawing.session.as_ref().unwrap().doc.drawing, before);
     }
 }
+
+/// A plate with 12 rows of 12 holes. A mesh proved over all its faces takes more work than
+/// a display may spend, so its faces were once unknown and the saved part opened empty.
+#[test]
+fn a_plate_with_many_holes_opens_with_its_body() {
+    let dir = std::env::temp_dir().join(format!("soliddraft-many-holes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let empty = || AppState::new(soliddraft_app::document::Document::new("Plate", soliddraft_app::startup::kernel()));
+    let mut s = Session { state: empty(), ran: BTreeSet::new(), dir: dir.clone() };
+    let mut shapes = vec![json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 125, "height": 125 })];
+    shapes.extend(
+        (0..144).map(
+            |i| json!({ "shape": "circle", "center": [10 * (i % 12) - 55, 10 * (i / 12) - 55, 0], "diameter": 5 }),
+        ),
+    );
+    s.call("sketch", json!({ "plane": "top", "shapes": shapes }));
+    s.call("extrude", json!({ "sketch": "Sketch1", "depth": 8, "flip": false }));
+    let path = s.path("plate.dwprt");
+    s.call("save", json!({ "path": path }));
+
+    let mut s = Session { state: empty(), ran: BTreeSet::new(), dir: dir.clone() };
+    s.call("open", json!({ "path": path }));
+    let doc = &s.state.doc;
+    let body = doc.display_body().expect("the opened part has its body");
+    assert_eq!(doc.display_failure(), None);
+    assert_eq!(doc.faces.len(), 150);
+    assert!(doc.triangle_count() > 0, "nothing is drawn");
+    let volume = doc.kernel().mass_properties(body).unwrap().volume;
+    let expected = 8.0 * (125.0 * 125.0 - 144.0 * std::f64::consts::PI * 2.5 * 2.5);
+    assert!((volume - expected).abs() < 1e-6 * expected, "{volume}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -745,11 +745,10 @@ pub(super) fn topology(
 pub(super) fn rendering_topology(
     app: &AppBody,
     ids: &Ids,
-    mesh: &catallax_mesh::DisplayMesh,
+    geometry: &catallax_mesh::PreviewMesh,
     areas: Option<&super::face_areas::Query<'_>>,
 ) -> KernelResult<Topology> {
     let chord = catallax_mesh::MeshOptions::default().chord_tolerance.to_f64_nearest();
-    let geometry = &mesh.geometry;
     topology_view(
         app,
         ids,

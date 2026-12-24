@@ -50,7 +50,8 @@ pub fn dxf(list: &DisplayList) -> Result<Vec<u8>, DrawingError> {
     for name in LAYERS {
         let line_type = match name {
             "HIDDEN" | "CENTER" | "PHANTOM" => name,
-            "CUTTING" => "CENTER",
+            "CUTTING" | "BEND_UP" => "CENTER",
+            "BEND_DOWN" => "PHANTOM",
             _ => "CONTINUOUS",
         };
         d.add_layer(DxfLayer {

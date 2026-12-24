@@ -101,7 +101,12 @@ fn glyph(c: char) -> Option<&'static str> {
         '/' => "0,0 4,6",
         '\\' => "0,6 4,0",
         '+' => "0,3 4,3;2,1 2,5",
-        '-' | '\u{2212}' => "0,3 4,3",
+        // The en dash of a range, such as an edge break's.
+        '-' | '\u{2212}' | '\u{2013}' => "0,3 4,3",
+        // The circled letters of a material condition or a projected zone.
+        '\u{24c1}' => "1,0 0,1 0,5 1,6 3,6 4,5 4,1 3,0 1,0;1,4 1,2 3,2",
+        '\u{24c2}' => "1,0 0,1 0,5 1,6 3,6 4,5 4,1 3,0 1,0;1,2 1,4 2,3 3,4 3,2",
+        '\u{24c5}' => "1,0 0,1 0,5 1,6 3,6 4,5 4,1 3,0 1,0;1,1 1,5 2,5 3,4 2,3 1,3",
         '=' => "0,2 4,2;0,4 4,4",
         '_' => "0,-1 4,-1",
         '<' => "4,5 0,3 4,1",
@@ -401,7 +406,7 @@ mod tests {
 
     #[test]
     fn every_character_a_callout_writes_has_strokes_on_the_grid() {
-        let text = "ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789 \u{d8}\u{2300}\u{b1}\u{d7}\u{b0} .,:;!?'\"()[]|/+-=_<>*#%&";
+        let text = "ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789 \u{d8}\u{2300}\u{b1}\u{d7}\u{b0}\u{2013}\u{24c1}\u{24c2}\u{24c5} .,:;!?'\"()[]|/+-=_<>*#%&";
         let (strokes, width) = line(text, 6.0).unwrap();
         assert!(width > 400.0);
         for stroke in &strokes {

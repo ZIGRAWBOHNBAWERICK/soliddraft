@@ -13,15 +13,20 @@
 //! and its midpoint (or centroid) and length (or area). Kernel ids never leave a
 //! session.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use soliddraft_document::ConfigurationId;
 use soliddraft_kernel_api::drawing::Curve3;
 use soliddraft_kernel_api::{BodyId, EdgeId, FaceId, HistoryRecord, Kernel, KernelError, SurfaceKind, Vec3};
+use soliddraft_model::sheet_metal::{FlatNames, FlatPattern};
 
 use crate::entity::{EntityKind, EntityRef};
+use crate::flat::Unfolded;
 use crate::geometry::{DrawingGeometry, KernelBody};
 use crate::model_items::ModelDimension;
+use crate::project::ViewContext;
 use crate::{ContentHash, DrawingError};
 
 /// The part or assembly a drawing shows: its read-only geometry and what its definition
@@ -76,6 +81,14 @@ pub trait Namer {
     /// Finds the entity a reference with a model name ([`EntityRef::model`]) names, or
     /// `None` when the reference is not one of this document's.
     fn resolve(&self, r: &EntityRef) -> Option<Resolution>;
+
+    /// The flat pattern of the sheet metal part `component` names (empty for a part's
+    /// own drawing) with the body entities each of its lines came from, why it cannot
+    /// be unfolded, or `None` when it is no sheet metal part.
+    fn flat_pattern(&self, component: &str) -> Option<Result<(FlatPattern, FlatNames), String>> {
+        let _ = component;
+        None
+    }
 
     /// Whether this circular model edge comes from a hole or cut feature.
     fn is_hole(&self, _circle: &crate::project::CircleInfo) -> bool {
@@ -145,6 +158,8 @@ pub struct PartIndex<'k> {
     size: f64,
     /// The part document's names, when it has them.
     namer: Option<&'k dyn Namer>,
+    /// In the index of a flat view, the pattern its edges are laid in.
+    flat: Option<Arc<Unfolded>>,
 }
 
 /// Tolerance for treating two candidates as equally good, relative to the body's size.
@@ -216,7 +231,49 @@ impl<'k> PartIndex<'k> {
             tags: history.iter().map(|r| r.tag.as_str().to_owned()).collect(),
             size: topology.bbox.diagonal().max(1.0),
             namer: None,
+            flat: None,
         })
+    }
+
+    /// The entities `ctx`'s view draws, where it draws them: the part's, or for a flat
+    /// pattern view, the same entities in the unfolded sheet.
+    pub fn in_view(&self, ctx: &ViewContext) -> Cow<'_, PartIndex<'k>> {
+        match &ctx.unfolded {
+            Some(flat) => Cow::Owned(self.unfolded(flat.clone())),
+            None => Cow::Borrowed(self),
+        }
+    }
+
+    /// This index with its edges laid in the flat pattern. A flat view shows no faces,
+    /// and no edge that is not a line of the pattern or a bend.
+    pub(crate) fn unfolded(&self, flat: Arc<Unfolded>) -> PartIndex<'k> {
+        let line = |id: EdgeId, curve: &Curve3| IndexedEdge {
+            id,
+            faces: Vec::new(),
+            role: curve_role(curve),
+            curve: curve.clone(),
+            approximate: false,
+            origin: String::new(),
+            point: curve.point_at(0.5),
+            size: curve.sample(0.0).windows(2).map(|w| w[0].distance(w[1])).sum(),
+        };
+        let lines = flat.lines.iter().map(|(id, curve)| {
+            let body = self.edges.iter().find(|e| e.id == *id);
+            IndexedEdge {
+                faces: body.map(|e| e.faces.clone()).unwrap_or_default(),
+                origin: body.map(|e| e.origin.clone()).unwrap_or_default(),
+                ..line(*id, curve)
+            }
+        });
+        let edges = lines.chain(flat.bends.iter().map(|bend| line(bend.id, &bend.line))).collect();
+        PartIndex {
+            edges,
+            faces: Vec::new(),
+            tags: self.tags.clone(),
+            size: self.size,
+            namer: self.namer,
+            flat: Some(flat),
+        }
     }
 
     /// The part document's names, when the part has them.
@@ -256,6 +313,9 @@ impl<'k> PartIndex<'k> {
     /// The name of an edge, or `None` when it is not on the body.
     pub fn edge_ref(&self, id: EdgeId) -> Option<EntityRef> {
         let e = self.edges.iter().find(|e| e.id == id)?;
+        if let Some(name) = self.flat.as_ref().and_then(|flat| flat.bend(id)?.name.clone()) {
+            return Some(name);
+        }
         if let Some(mut r) = self.namer.and_then(|n| n.edge_ref(id)) {
             r.kernel_hint = Some(id.raw());
             return Some(r);
@@ -305,6 +365,25 @@ impl<'k> PartIndex<'k> {
     /// origin and role, the one whose fingerprint is nearest. It is lost when there is
     /// none, or when the second best is about as near as the best.
     pub fn resolve(&self, r: &EntityRef) -> Resolution {
+        let found = self.resolve_on_body(r);
+        let Some(flat) = &self.flat else { return found };
+        let gone = || match &flat.why {
+            Some(why) => Resolution::Lost(why.clone()),
+            None => Resolution::Lost(format!("{} is not a line of the flat pattern", feature_name(r))),
+        };
+        match found {
+            Resolution::Found(Entity::Edge(edge)) if flat.bend(edge).is_some() => found,
+            Resolution::Found(Entity::Edge(edge)) => {
+                flat.edges.get(&edge).map_or_else(gone, |line| Resolution::Found(Entity::Edge(*line)))
+            }
+            Resolution::Found(Entity::Face(face)) => {
+                flat.bend_of(face).map_or_else(gone, |bend| Resolution::Found(Entity::Edge(bend.id)))
+            }
+            lost => lost,
+        }
+    }
+
+    fn resolve_on_body(&self, r: &EntityRef) -> Resolution {
         if r.model.is_some()
             && let Some(found) = self.namer.and_then(|n| n.resolve(r))
         {

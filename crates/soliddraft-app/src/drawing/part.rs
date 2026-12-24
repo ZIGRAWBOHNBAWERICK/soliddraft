@@ -12,6 +12,7 @@ use soliddraft_drawing::{
     Resolution, feature_name,
 };
 use soliddraft_kernel_api::{BodyId, EdgeId, FaceId, Kernel, Point2, Topology, Vec3};
+use soliddraft_model::sheet_metal::{FlatNames, FlatPattern};
 use std::sync::Arc;
 
 /// The current proved body and the definitions that produced it.
@@ -161,6 +162,11 @@ impl Namer for PartContext<'_> {
             Ok(e) => Resolution::Found(e),
             Err(repair) => Resolution::Lost(repair.message),
         })
+    }
+
+    /// The model's own flat pattern, the one the DXF export writes.
+    fn flat_pattern(&self, component: &str) -> Option<Result<(FlatPattern, FlatNames), String>> {
+        component.is_empty().then(|| self.doc.model().flat_pattern_named()).flatten()
     }
 
     fn is_hole(&self, circle: &CircleInfo) -> bool {

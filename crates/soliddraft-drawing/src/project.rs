@@ -15,6 +15,7 @@
 //! [`clip_path`].
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use kurbo::{BezPath, ParamCurve, PathSeg, Point};
 use serde::{Deserialize, Serialize};
@@ -27,13 +28,14 @@ use soliddraft_kernel_api::drawing::StandardView;
 
 use crate::annotation::{Anchor, Annotation, AnnotationKind, AnnotationState, Attach, StyleOverrides};
 use crate::entity::{EntityKind, EntityRef};
+use crate::flat::Unfolded;
 use crate::ids::{AnnotationId, ViewId};
 use crate::part::{Entity, Part, PartIndex, Resolution, round};
 use crate::section_path::{Band, BentSection, CutPath, Turn};
 use crate::sheet::{Projection, Sheet};
 use crate::view::{
     Accuracy, AlignAxis, Boundary, Break, BreakGap, BrokenOut, Curve2, CurveKind, FoldDirection, HalfSection, Polygon,
-    View, ViewDisplay, ViewGeometry, ViewKind, ViewScale,
+    View, ViewDisplay, ViewGeometry, ViewKind, ViewLabel, ViewScale,
 };
 use crate::{Drawing, DrawingError};
 
@@ -295,6 +297,17 @@ pub struct ViewContext {
     pub pictorial: bool,
     /// The curves projected into the view.
     pub projected: Projected,
+    /// A flat pattern view's entities in the plane.
+    pub(crate) unfolded: Option<Arc<Unfolded>>,
+}
+
+impl ViewContext {
+    /// Whether this view looks square-on at the body itself, so the body's dimensions can
+    /// go on it and a section can be cut from it: not a pictorial view, and not a flat
+    /// pattern, which shows the sheet before it was folded.
+    pub(crate) fn shows_the_body_square_on(&self) -> bool {
+        !self.pictorial && self.unfolded.is_none()
+    }
 }
 
 /// Views computed so far, by id: the parents derived views are made from.
@@ -571,6 +584,17 @@ fn compute_view_at(
     if let ViewKind::Section { parent, .. } = &kind {
         memo[parent].xf.check_section_parent()?;
     }
+    // Asked of the drawing: a projected view takes only its direction from its parent,
+    // so the parent may not have been computed.
+    if let ViewKind::Section { parent, .. } | ViewKind::Auxiliary { parent, .. } | ViewKind::Projected { parent, .. } =
+        &kind
+        && shows_flat_pattern(drawing, *parent)
+    {
+        return Err(DrawingError::BadRequest(format!(
+            "{} cannot be made: a flat pattern has no other sides to show",
+            view.id
+        )));
+    }
     let mut ctx = match &kind {
         ViewKind::Base { .. } | ViewKind::Projected { .. } => {
             let spec = with_display(spec_in(drawing, sheet, view).ok_or(DrawingError::BadView(view.id))?, &display);
@@ -580,7 +604,10 @@ fn compute_view_at(
                 None => view_transform(&curves, &spec, scale, view)?,
             };
             let projected = project(index, &curves, &xf, part.digest.as_str(), part.preview);
-            ViewContext { id: view.id, curves, xf, pictorial: is_pictorial(&spec), projected }
+            ViewContext { id: view.id, curves, xf, pictorial: is_pictorial(&spec), projected, unfolded: None }
+        }
+        ViewKind::Flat { component } => {
+            crate::flat::compute(part, index, view, component, scale, projection.map(|(_, xf)| xf))?
         }
         ViewKind::Section { parent, line, flip, model_line, .. } if line.len() > 2 => {
             let pctx = &memo[parent];
@@ -640,7 +667,7 @@ fn compute_view_at(
                 })
                 .filter(|h| h.outer.len() >= 3)
                 .collect();
-            ViewContext { id: view.id, curves: unfolded.curves, xf, pictorial: false, projected }
+            ViewContext { id: view.id, curves: unfolded.curves, xf, pictorial: false, projected, unfolded: None }
         }
         ViewKind::Section { parent, line, flip, model_line, .. } => {
             let pctx = &memo[parent];
@@ -660,7 +687,7 @@ fn compute_view_at(
             let mut projected = project(index, &section.curves, &xf, part.digest.as_str(), part.preview);
             projected.geometry.display_only = display_only;
             projected.geometry.hatch = section.regions.iter().flat_map(|r| region_polygons(r, &xf, None)).collect();
-            ViewContext { id: view.id, curves: section.curves, xf, pictorial: false, projected }
+            ViewContext { id: view.id, curves: section.curves, xf, pictorial: false, projected, unfolded: None }
         }
         ViewKind::Detail { parent, center, radius, profile, model_center, .. } => {
             let original = drawing.view(*parent).ok_or(DrawingError::UnknownView(*parent))?;
@@ -742,6 +769,13 @@ fn compute_view_at(
                 breaks: Vec::new(),
                 symmetry_segments: Vec::new(),
                 symmetry_bounds: None,
+                labels: parent
+                    .geometry
+                    .labels
+                    .iter()
+                    .map(|label| ViewLabel { at: map(&label.at), ..label.clone() })
+                    .filter(|label| boundary.contains(label.at))
+                    .collect(),
             };
             let mut projected = Projected { geometry, transform: xf, circles };
             // Magnified and rounded, an end on the callout can land a hair outside the
@@ -752,7 +786,8 @@ fn compute_view_at(
             }
             projected.geometry.bbox = boundary.bounds().map(round);
             projected.geometry.outline = Some(boundary);
-            ViewContext { id: view.id, curves: pctx.curves.clone(), xf, pictorial: pctx.pictorial, projected }
+            let unfolded = pctx.unfolded.clone();
+            ViewContext { id: view.id, curves: pctx.curves.clone(), xf, pictorial: pctx.pictorial, projected, unfolded }
         }
         ViewKind::Auxiliary { parent, edge, flip, .. } => {
             let pctx = &memo[parent];
@@ -764,9 +799,12 @@ fn compute_view_at(
                 None => view_transform(&curves, &spec, scale, view)?,
             };
             let projected = project(index, &curves, &xf, part.digest.as_str(), part.preview);
-            ViewContext { id: view.id, curves, xf, pictorial: false, projected }
+            ViewContext { id: view.id, curves, xf, pictorial: false, projected, unfolded: None }
         }
     };
+    if ctx.unfolded.is_some() && (view.half.is_some() || !view.broken_out.is_empty()) {
+        return Err(DrawingError::BadRequest(format!("{} cannot be cut: a flat pattern has no depth", view.id)));
+    }
     if let Some(half) = &view.half {
         half_section(part, index, &mut ctx, half, &display).map_err(refused)?;
     }
@@ -802,7 +840,7 @@ fn compute_view_at(
 }
 
 /// The transform that centres `curves` at `scale`, with the view's breaks closed up.
-fn view_transform(
+pub(crate) fn view_transform(
     curves: &ViewCurves,
     spec: &ViewSpec,
     scale: f64,
@@ -1275,6 +1313,10 @@ fn view_axes<'a>(find: &Find<'a>, view: &View, projection: Projection, depth: u8
             let s = orientation.spec(&view.display);
             Some((s.direction, s.up))
         }
+        ViewKind::Flat { .. } => {
+            let s = ViewSpec::standard(StandardView::Top);
+            Some((s.direction, s.up))
+        }
         ViewKind::Projected { parent: p, direction, projection: placed } => {
             let (pd, pu) = parent(*p)?;
             let frame = ViewSpec::new(pd, pu).frame()?;
@@ -1677,15 +1719,9 @@ fn project_curves(
         breaks: Vec::new(),
         symmetry_segments: Vec::new(),
         symmetry_bounds: None,
+        labels: Vec::new(),
     };
     Projected { geometry, transform: *xf, circles }
-}
-
-/// Projects `part` for a view with orientation `spec` at `scale`.
-pub fn project_part(part: &Part, index: &PartIndex, spec: &ViewSpec, scale: f64) -> Result<Projected, DrawingError> {
-    let curves = view_curves(part, spec)?;
-    let xf = transform(&curves, spec, scale)?;
-    Ok(project(index, &curves, &xf, part.digest.as_str(), part.preview))
 }
 
 /// Centre marks for the circles a view sees face-on, one per centre (the largest circle
@@ -1752,6 +1788,7 @@ pub fn view_label_in(drawing: &Drawing, sheet: &Sheet, view: &View) -> String {
         ViewKind::Detail { label, .. } => format!("Detail {label}"),
         ViewKind::Auxiliary { label, .. } if !label.is_empty() => format!("View {label}"),
         ViewKind::Auxiliary { .. } => "Auxiliary view".into(),
+        ViewKind::Flat { .. } => "Flat pattern".into(),
         _ => match view_axes(&find, view, sheet.projection, 0).and_then(|(d, u)| standard_of(d, u)) {
             Some(s) => standard_label(s).to_owned(),
             None if matches!(view.kind, ViewKind::Base { .. }) => "Model view".into(),
@@ -1820,6 +1857,13 @@ pub fn descendants(sheet: &Sheet, parent: ViewId) -> Vec<ViewId> {
         }
     }
     out
+}
+
+/// Whether view `id` shows a flat pattern: a flat view, or a detail of one.
+pub fn shows_flat_pattern(drawing: &Drawing, id: ViewId) -> bool {
+    std::iter::successors(drawing.view(id), |view| view.geometry_parent().and_then(|parent| drawing.view(parent)))
+        .take(17)
+        .any(|view| matches!(view.kind, ViewKind::Flat { .. }))
 }
 
 /// Index of the sheet a view is on.
@@ -2147,6 +2191,9 @@ fn rescale_geometry(geometry: &mut ViewGeometry, ratio: f64, crop: Option<&Bound
     for c in &mut geometry.curves {
         c.path = scaled_path(&c.path, ratio, gap, Point2::default());
         c.ends = c.ends.map(|ends| ends.map(s));
+    }
+    for label in &mut geometry.labels {
+        label.at = s(label.at);
     }
     for poly in &mut geometry.hatch {
         for p in poly.outer.iter_mut().chain(poly.holes.iter_mut().flatten()) {

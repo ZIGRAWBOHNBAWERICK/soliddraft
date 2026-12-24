@@ -203,9 +203,12 @@ pub struct Table {
     /// or `all`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub bom_view: String,
-    /// The view a hole table lists.
+    /// The view a hole table or a bend table lists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hole_view: Option<ViewId>,
+    /// The bends of a flat pattern view at the drawing's pinned revision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bends: Vec<BendTableRow>,
     /// The visible holes at the drawing's pinned revision.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub holes: Vec<HoleRow>,
@@ -222,6 +225,7 @@ impl Table {
             bom_view: String::new(),
             hole_view: None,
             holes: Vec::new(),
+            bends: Vec::new(),
         }
     }
 
@@ -230,6 +234,7 @@ impl Table {
         match self.kind {
             TableKind::Bom => crate::assembly::bom_table_size(&self.bom),
             TableKind::Hole => crate::display::hole_table_size(self.holes.len()),
+            TableKind::Bend => crate::display::bend_table_size(self.bends.len()),
             _ => crate::display::revision_table_size(self.revisions.len()),
         }
     }
@@ -244,8 +249,29 @@ impl Table {
             bom_view: String::new(),
             hole_view: Some(view),
             holes,
+            bends: Vec::new(),
         }
     }
+
+    /// A bend table at a sheet position, linked to the flat pattern view it lists.
+    pub fn bend(position: Point2, view: ViewId, bends: Vec<BendTableRow>) -> Table {
+        Table { kind: TableKind::Bend, hole_view: Some(view), bends, ..Table::revision(position) }
+    }
+}
+
+/// One bend of a flat pattern view, as its bend table lists it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BendTableRow {
+    /// Where its tag goes, on the bend line, in view coordinates at 1:1.
+    pub tag_at: Point2,
+    /// Whether the sheet folds up, towards the viewer of the pattern, or down.
+    pub up: bool,
+    /// How far it is bent, in degrees.
+    pub angle_deg: f64,
+    /// The inside radius, mm.
+    pub radius: f64,
+    /// The length of flat sheet the bend takes up, mm.
+    pub allowance: f64,
 }
 
 /// One face-on hole diameter and its position.
@@ -288,4 +314,14 @@ pub enum TableKind {
     Hole,
     /// Bill of materials.
     Bom,
+    /// The bends of a flat pattern.
+    Bend,
+}
+
+impl TableKind {
+    /// Whether the table lists what one view shows. A person puts such a table beside
+    /// its view, and picks and deletes it there.
+    pub fn lists_a_view(self) -> bool {
+        matches!(self, TableKind::Hole | TableKind::Bend)
+    }
 }

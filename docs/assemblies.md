@@ -361,7 +361,7 @@ Dimensions, and other notes on edges and faces, move with their parts on Rebuild
 read again; a dimension whose value changed is marked as changed. One whose edge or face is
 gone, or whose part is no longer in the assembly, is kept and marked. Each view records
 where it shows each part (`placed`). A drawing saved before views did keeps only the notes
-whose edges have not moved, and marks the others to reattach.
+whose edges have not moved, and marks the others to be placed again.
 
 ## Robotics export
 

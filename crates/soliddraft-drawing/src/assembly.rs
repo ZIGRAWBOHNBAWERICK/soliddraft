@@ -596,7 +596,7 @@ fn follow(
                     .is_some_and(|e| e.fingerprint.point.distance(anchor.entity.fingerprint.point) <= UNMOVED);
                 if (marked || moved.is_none()) && !still {
                     lost.push(i);
-                    causes.push(format!("{name} has moved or changed since this was placed; reattach it"));
+                    causes.push(format!("{name} has moved or changed since this was placed; place it again"));
                 }
             }
         }

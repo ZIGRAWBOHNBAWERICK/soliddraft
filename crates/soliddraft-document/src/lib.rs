@@ -66,5 +66,5 @@ pub use manifest::{
 pub use recovery::{RecoveryCopy, Standing};
 pub use reference::DocRef;
 pub use resolve::{Location, OpenDocument, RefStatus, Resolution, Resolver, Target, Via};
-pub use save::{save_atomic, save_new};
+pub use save::{replace_soon, save_atomic, save_new};
 pub use store::{CacheOnlyStore, RevisionStore, StoreError};

@@ -317,8 +317,9 @@ pub fn remember(path: &Path) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(text) = serde_json::to_string_pretty(&list) {
-        // Whole or not at all: a reader never finds a half-written list and drops it.
-        let _ = soliddraft_document::save_atomic(&file, text.as_bytes());
+        // Whole or not at all: a reader never finds a half-written list and drops it. The
+        // window waits for this on every open, so it does not wait for the disk.
+        let _ = soliddraft_document::replace_soon(&file, text.as_bytes());
     }
 }
 

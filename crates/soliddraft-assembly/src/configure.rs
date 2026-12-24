@@ -564,6 +564,14 @@ impl AssemblyDocument {
         self.place_rows(&moved);
     }
 
+    /// Where `row` is placed under its parent. The table has where it is shown, which the
+    /// exploded view and [`Self::show_pose`] move; whatever reads a placement to keep it or
+    /// write it reads it here. A drag's preview counts, as it does in the table.
+    pub fn placed_local(&self, row: OccurrenceIndex) -> Placement {
+        let moved = self.explode_moved.iter().find(|(r, _)| *r == row);
+        moved.map_or_else(|| self.table.local(row), |(_, local)| *local)
+    }
+
     /// World placements in occurrence-table order, including the root, without viewport previews.
     pub fn accepted_worlds(&self) -> Cow<'_, [Placement]> {
         let drag = self.drag.as_ref().map_or(&[][..], |d| d.shown.as_slice());

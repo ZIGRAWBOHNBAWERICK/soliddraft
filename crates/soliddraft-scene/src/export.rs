@@ -22,12 +22,16 @@
 //! carries them as UsdPreviewSurface materials; URDF, SDF and MJCF as colours, and URDF
 //! also as OBJ meshes with MTL files where there are textures or several materials.
 
+mod additions;
+mod carry;
 pub mod check;
 pub mod collision;
 mod mjcf;
 mod overlay;
 mod pose;
 mod sdf;
+#[cfg(test)]
+mod tests;
 mod urdf;
 mod usd;
 mod values;
@@ -79,6 +83,9 @@ pub struct Weigh<'a> {
 pub struct Articulation {
     /// The robot's name: the assembly's.
     pub name: String,
+    /// The assembly's id, which the ids of its links and joints mean something in.
+    #[serde(skip)]
+    pub document: String,
     /// The links, `base_link` first.
     pub links: Vec<Link>,
     /// The joints of the tree; each link but `base_link` is the child of exactly one.
@@ -897,6 +904,7 @@ pub fn articulate(doc: &mut AssemblyDocument, weigh: &Weigh) -> Result<Articulat
     }
     let mut a = Articulation {
         name: doc.assembly().name.clone(),
+        document: doc.id().to_string(),
         links,
         joints: made.joints,
         loops: made.loops,
@@ -1060,12 +1068,6 @@ fn written(a: &Articulation, format: Format, path: &Path) -> String {
     };
     let named = files.into_iter().last().map(|(_, bytes)| bytes).unwrap_or_default();
     String::from_utf8(named).expect("robot files are text")
-}
-
-/// The note where joints that move have no stored value for some of `what`.
-pub(crate) fn placeholders(a: &Articulation, what: &[Quantity], note: String) -> Option<String> {
-    let moving = a.joints.iter().filter(|j| j.motion != JointMotion::Fixed);
-    moving.into_iter().any(|j| what.iter().any(|&q| j.values.get(q).is_none())).then_some(note)
 }
 
 /// The files of `a` in `format` at `path`, the named file last, with the format's own notes

@@ -7,9 +7,9 @@
 use std::path::Path;
 
 use serde::Serialize;
-use soliddraft_assembly::{AssemblyDocument, OccurrencePath, SimJoint, SimLink};
+use soliddraft_assembly::{AssemblyDocument, OccurrencePath, SimExtra, SimJoint, SimLink, SimRef, Simulation};
 
-use super::{Articulation, ExportJoint, Finding, Format, Weigh, articulate, overlay, written};
+use super::{Articulation, ExportJoint, Finding, Format, Weigh, articulate, overlay};
 
 /// A link's values.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -85,7 +85,19 @@ impl JointValues {
         }
     }
 
-    fn set(&mut self, which: Quantity, value: Option<f64>) {
+    /// These values without those not in `which`.
+    pub(super) fn only(mut self, which: &[Quantity]) -> JointValues {
+        Quantity::ALL.into_iter().filter(|q| !which.contains(q)).for_each(|q| self.set(q, None));
+        self
+    }
+
+    /// Stores these values in `record`.
+    pub(super) fn put(self, record: &mut SimJoint) {
+        let JointValues { effort, velocity, damping, friction } = self;
+        (record.effort, record.velocity, record.damping, record.friction) = (effort, velocity, damping, friction);
+    }
+
+    pub(super) fn set(&mut self, which: Quantity, value: Option<f64>) {
         *match which {
             Quantity::Effort => &mut self.effort,
             Quantity::Velocity => &mut self.velocity,
@@ -111,7 +123,7 @@ fn joint_at_mut(a: &mut Articulation, k: usize) -> &mut ExportJoint {
 
 /// The link that holds any of `parts`, or a part inside one of them; the base link for
 /// none.
-fn link_of(a: &Articulation, parts: &[OccurrencePath]) -> Option<usize> {
+pub(super) fn link_of(a: &Articulation, parts: &[OccurrencePath]) -> Option<usize> {
     if parts.is_empty() {
         return Some(0);
     }
@@ -120,7 +132,7 @@ fn link_of(a: &Articulation, parts: &[OccurrencePath]) -> Option<usize> {
         .find_map(|part| a.links.iter().position(|l| l.parts.iter().any(|p| p.path.steps().starts_with(part.steps()))))
 }
 
-fn joint_between(a: &Articulation, x: usize, y: usize) -> Option<usize> {
+pub(super) fn joint_between(a: &Articulation, x: usize, y: usize) -> Option<usize> {
     (0..joint_count(a)).find(|&k| {
         let j = joint_at(a, k);
         (j.parent, j.child) == (x, y) || (j.parent, j.child) == (y, x)
@@ -147,7 +159,7 @@ pub(super) fn joint_by_id(a: &Articulation, id: &str) -> Option<usize> {
 }
 
 /// The parts of link `i`, the one that names it first.
-fn parts_of(a: &Articulation, i: usize) -> Vec<OccurrencePath> {
+pub(super) fn parts_of(a: &Articulation, i: usize) -> Vec<OccurrencePath> {
     let link = &a.links[i];
     let mut parts: Vec<OccurrencePath> = link.parts.iter().map(|p| p.path.clone()).collect();
     parts.sort_by_key(|p| (link.anchor.as_ref() != Some(p), p.clone()));
@@ -158,56 +170,95 @@ fn prefixed(prefix: &OccurrencePath, parts: &[OccurrencePath]) -> Vec<Occurrence
     parts.iter().map(|p| OccurrencePath([prefix.steps(), p.steps()].concat())).collect()
 }
 
+/// `lists` of parts of the assembly at `prefix` as the robot has them. None where one is a
+/// sub-assembly's base link, which is not this robot's.
+fn seen<const N: usize>(prefix: &OccurrencePath, lists: &[Vec<OccurrencePath>; N]) -> Option<[Vec<OccurrencePath>; N]> {
+    let here = prefix.is_root() || lists.iter().all(|parts| !parts.is_empty());
+    here.then(|| lists.each_ref().map(|parts| prefixed(prefix, parts)))
+}
+
+fn seen_link(a: &Articulation, prefix: &OccurrencePath, record: &SimLink) -> Option<usize> {
+    let [parts] = seen(prefix, std::array::from_ref(&record.parts))?;
+    link_of(a, &parts)
+}
+
+fn seen_joint(a: &Articulation, prefix: &OccurrencePath, record: &SimJoint) -> Option<usize> {
+    let [x, y] = seen(prefix, &record.ends)?;
+    joint_between(a, link_of(a, &x)?, link_of(a, &y)?)
+}
+
+/// What the assembly at `prefix` stores as additions, naming links and joints as the robot
+/// has them.
+fn seen_extras(prefix: &OccurrencePath, extras: &[SimExtra]) -> Vec<SimExtra> {
+    let mut extras = extras.to_vec();
+    for named in extras.iter_mut().flat_map(|e| &mut e.refs) {
+        if !prefix.is_root() && named.lists().iter().any(Vec::is_empty) {
+            *named = SimRef::Gone;
+        }
+        for parts in named.lists_mut() {
+            *parts = prefixed(prefix, parts);
+        }
+    }
+    extras
+}
+
 /// Gives the links and joints their stored values and their ids.
 pub(super) fn attach(doc: &AssemblyDocument, a: &mut Articulation) {
-    let mut given_links = vec![false; a.links.len()];
-    let mut given_joints = vec![false; joint_count(a)];
-    let mut lost = 0;
+    // The assembly, by its place in the list, whose record each link and joint took.
+    let mut given_links: Vec<Option<usize>> = vec![None; a.links.len()];
+    let mut given_joints: Vec<Option<usize>> = vec![None; joint_count(a)];
+    // Records with no link or joint to go to, of the assembly and of its sub-assemblies.
+    let mut lost = [0, 0];
     for link in &mut a.links {
         link.anchor = link.parts.iter().map(|p| p.path.clone()).min();
     }
-    for (prefix, held) in doc.simulations() {
-        let own = prefix.is_root();
-        for record in &held.links {
-            let parts = prefixed(&prefix, &record.parts);
-            // A sub-assembly's base link is not this robot's.
-            if !own && parts.is_empty() {
-                continue;
+    for (n, (prefix, held)) in doc.simulations().into_iter().enumerate() {
+        // True for the first record of a link or joint. One an outer assembly has a record
+        // for is hidden, and any other has nowhere to go.
+        let mut take = |given: Option<&mut Option<usize>>| match given {
+            Some(by @ None) => {
+                *by = Some(n);
+                true
             }
-            match link_of(a, &parts) {
-                Some(i) if !given_links[i] => {
-                    given_links[i] = true;
-                    let link = &mut a.links[i];
-                    link.values = LinkValues { friction: record.friction.clone() };
-                    link.extras = record.extras.clone();
-                    link.anchor = parts.first().cloned();
-                }
-                _ => lost += usize::from(own),
+            Some(Some(by)) if *by != n => false,
+            _ => {
+                lost[n.min(1)] += 1;
+                false
+            }
+        };
+        for record in &held.links {
+            let at = seen_link(a, &prefix, record);
+            if take(at.map(|i| &mut given_links[i]))
+                && let Some(i) = at
+            {
+                let link = &mut a.links[i];
+                link.values = LinkValues { friction: record.friction.clone() };
+                link.extras = seen_extras(&prefix, &record.extras);
+                link.anchor = prefixed(&prefix, &record.parts).first().cloned();
             }
         }
         for record in &held.joints {
-            let ends = record.ends.each_ref().map(|end| link_of(a, &prefixed(&prefix, end)));
-            let found = match ends {
-                [Some(x), Some(y)] => joint_between(a, x, y),
-                _ => None,
-            };
-            match found {
-                Some(k) if !given_joints[k] => {
-                    given_joints[k] = true;
-                    let joint = joint_at_mut(a, k);
-                    joint.values = JointValues {
-                        effort: record.effort,
-                        velocity: record.velocity,
-                        damping: record.damping,
-                        friction: record.friction,
-                    };
-                    joint.extras = record.extras.clone();
-                }
-                _ => lost += usize::from(own),
+            let at = seen_joint(a, &prefix, record);
+            if take(at.map(|k| &mut given_joints[k]))
+                && let Some(k) = at
+            {
+                let joint = joint_at_mut(a, k);
+                joint.values = JointValues {
+                    effort: record.effort,
+                    velocity: record.velocity,
+                    damping: record.damping,
+                    friction: record.friction,
+                };
+                joint.extras = seen_extras(&prefix, &record.extras);
             }
         }
-        if own {
+        if prefix.is_root() {
             a.extras = held.extras.clone();
+        } else if !held.extras.is_empty() {
+            a.notes.push(format!(
+                "what an edited robot file added to the whole of sub-assembly {prefix} is for its own files, so it is \
+                 left out of this robot's"
+            ));
         }
     }
     let anchor = |link: &super::Link| link.anchor.as_ref().map_or_else(|| "base".to_owned(), ToString::to_string);
@@ -221,21 +272,28 @@ pub(super) fn attach(doc: &AssemblyDocument, a: &mut Articulation) {
         ends.sort();
         joint.id = format!("joint:{}~{}", ends[0], ends[1]);
     }
-    if lost > 0 {
+    let [own, inner] = lost;
+    if inner > 0 {
+        a.notes.push(format!(
+            "{inner} sets of simulator values in sub-assemblies belong to links or joints this robot does not have, so \
+             they are left out"
+        ));
+    }
+    if own > 0 {
         a.checks.push(Finding::warning(format!(
-            "{lost} sets of simulator values belong to links or joints the mates no longer make; they are kept in \
+            "{own} sets of simulator values belong to links or joints the mates no longer make; they are kept in \
              the assembly and left out of the files"
         )));
     }
 }
 
 /// What the assembly would store for link `i` as it stands.
-fn link_record(a: &Articulation, i: usize) -> SimLink {
+pub(super) fn link_record(a: &Articulation, i: usize) -> SimLink {
     let l = &a.links[i];
     SimLink { parts: parts_of(a, i), friction: l.values.friction.clone(), extras: l.extras.clone() }
 }
 
-fn joint_record(a: &Articulation, k: usize) -> SimJoint {
+pub(super) fn joint_record(a: &Articulation, k: usize) -> SimJoint {
     let j = joint_at(a, k);
     let JointValues { effort, velocity, damping, friction } = j.values;
     let ends = [parts_of(a, j.parent), parts_of(a, j.child)];
@@ -249,33 +307,21 @@ fn store(
     a: &Articulation,
     links: Vec<(usize, SimLink)>,
     joints: Vec<(usize, SimJoint)>,
-    file: Option<Vec<soliddraft_assembly::SimExtra>>,
+    file: Option<Vec<SimExtra>>,
 ) -> Result<(), String> {
-    let inherited: Vec<(OccurrencePath, soliddraft_assembly::Simulation)> =
+    let inherited: Vec<(OccurrencePath, Simulation)> =
         doc.simulations().into_iter().skip(1).map(|(p, s)| (p, s.clone())).collect();
     let mut next = doc.assembly().simulation.clone();
     for (i, record) in links {
         next.links.retain(|r| link_of(a, &r.parts) != Some(i));
-        let hides = || {
-            inherited.iter().any(|(p, s)| {
-                s.links.iter().any(|r| !r.parts.is_empty() && link_of(a, &prefixed(p, &r.parts)) == Some(i))
-            })
-        };
+        let hides = || inherited.iter().any(|(p, s)| s.links.iter().any(|r| seen_link(a, p, r) == Some(i)));
         if !record.is_empty() || hides() {
             next.links.push(record);
         }
     }
-    let between = |ends: [Vec<OccurrencePath>; 2]| {
-        let [x, y] = ends.map(|end| link_of(a, &end));
-        joint_between(a, x?, y?)
-    };
     for (k, record) in joints {
-        next.joints.retain(|r| between(r.ends.clone()) != Some(k));
-        let hides = || {
-            inherited.iter().any(|(p, s)| {
-                s.joints.iter().any(|r| between(r.ends.each_ref().map(|end| prefixed(p, end))) == Some(k))
-            })
-        };
+        next.joints.retain(|r| seen_joint(a, &OccurrencePath::root(), r) != Some(k));
+        let hides = || inherited.iter().any(|(p, s)| s.joints.iter().any(|r| seen_joint(a, p, r) == Some(k)));
         if !record.is_empty() || hides() {
             next.joints.push(record);
         }
@@ -313,8 +359,7 @@ pub fn set_values(
     for &(which, value) in changes {
         values.set(which, value);
     }
-    let JointValues { effort, velocity, damping, friction } = values;
-    (record.effort, record.velocity, record.damping, record.friction) = (effort, velocity, damping, friction);
+    values.put(&mut record);
     store(doc, a, Vec::new(), vec![(k, record)], None)
 }
 
@@ -336,9 +381,9 @@ impl ReadBack {
     }
 }
 
-/// Reads an edited URDF or MJCF file back: the values of the links and joints it names,
-/// and whatever else it adds to the robot, replace what the assembly stored for them. One
-/// undo step.
+/// Reads an edited URDF or MJCF file back: where it says something else of the links and
+/// joints it holds than SolidDraft's own export would now, that replaces what the assembly
+/// stored for them. One undo step.
 pub fn read_values(doc: &mut AssemblyDocument, path: &Path, weigh: &Weigh) -> Result<ReadBack, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     read_values_from(doc, path, &text, weigh)
@@ -351,70 +396,15 @@ pub fn read_values_from(
     text: &str,
     weigh: &Weigh,
 ) -> Result<ReadBack, String> {
-    let root = super::xml::parse(text).map_err(|e| format!("the file cannot be read: {e}"))?.root.tag;
+    let root = super::xml::root_tag(text).map_err(|e| format!("the file cannot be read: {e}"))?;
     let format = match root.as_str() {
         "robot" => Format::Urdf,
         "mujoco" => Format::Mjcf,
         _ => return Err("read values from a URDF or MJCF robot file".into()),
     };
     let a = articulate(doc, weigh)?;
-    let mut bare = a.clone();
-    bare.extras.clear();
-    for link in &mut bare.links {
-        (link.values, link.extras) = Default::default();
-    }
-    for j in bare.joints.iter_mut().chain(&mut bare.loops) {
-        (j.values, j.extras) = Default::default();
-    }
-    let base = written(&bare, format, path);
-    // The same with every value, each unlike the placeholders.
-    let mut full = bare.clone();
-    for link in &mut full.links {
-        link.values.friction = vec![0.5, 0.25, 0.125];
-    }
-    for j in full.joints.iter_mut().chain(&mut full.loops) {
-        j.values = JointValues { effort: Some(2.0), velocity: Some(3.0), damping: Some(4.0), friction: Some(5.0) };
-    }
-    let edited = overlay::read(&a, format, text, &base, &written(&full, format, path))?;
-    let key = format.key();
-    let mut links = Vec::new();
-    let mut joints = Vec::new();
-    let (mut with_links, mut with_joints) = (0, 0);
-    for (&i, found) in &edited.links {
-        let mut record = link_record(&a, i);
-        // Frictions past those the format says stay as stored, while it has any.
-        if found.can_friction > 0 {
-            let rest = record.friction.iter().skip(found.can_friction).copied();
-            let rest: Vec<f64> = if found.friction.is_empty() { Vec::new() } else { rest.collect() };
-            record.friction = found.friction.iter().copied().chain(rest).collect();
-        }
-        record.extras.retain(|e| e.format != key);
-        record.extras.extend(found.extras.iter().cloned());
-        with_links += usize::from(!found.friction.is_empty() || !found.extras.is_empty());
-        links.push((i, record));
-    }
-    for (&k, found) in &edited.joints {
-        let mut record = joint_record(&a, k);
-        let mut values = joint_at(&a, k).values;
-        for which in Quantity::ALL {
-            if found.can.get(which).is_some() {
-                values.set(which, found.values.get(which));
-            }
-        }
-        let JointValues { effort, velocity, damping, friction } = values;
-        (record.effort, record.velocity, record.damping, record.friction) = (effort, velocity, damping, friction);
-        record.extras.retain(|e| e.format != key);
-        record.extras.extend(found.extras.iter().cloned());
-        let given = found.values != JointValues::default() || !found.extras.is_empty();
-        with_joints += usize::from(given);
-        joints.push((k, record));
-    }
-    if links.len() + joints.len() == 0 {
-        return Err("the file names none of this robot's links or joints".into());
-    }
-    let mut file = a.extras.clone();
-    file.retain(|e| e.format != key);
-    file.extend(edited.file);
-    store(doc, &a, links, joints, Some(file))?;
-    Ok(ReadBack { links: with_links, joints: with_joints, notes: edited.notes })
+    let edited = overlay::read(&a, format, text, path)?;
+    let [links, joints] = edited.given;
+    store(doc, &a, edited.links, edited.joints, edited.file)?;
+    Ok(ReadBack { links, joints, notes: edited.notes })
 }

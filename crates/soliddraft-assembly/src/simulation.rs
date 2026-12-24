@@ -4,6 +4,10 @@
 //! A link is found again by the parts it is made of, and a joint by the links it ties, so
 //! the values survive renamed parts and re-made mates. Besides the values SolidDraft knows,
 //! a record keeps what an edited robot file added to the link or joint, to be written back.
+//!
+//! An addition names links and joints of its own, as a motor names its joint. Those names
+//! are a list beside the XML ([`SimExtra::refs`]), held by parts like the records
+//! themselves, so one walk over [`Simulation`]'s paths keeps all of them.
 
 use serde::{Deserialize, Serialize};
 
@@ -73,8 +77,53 @@ pub struct SimExtra {
     /// Which of a joint's several file joints, empty for its first.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub part: String,
-    /// The addition, as XML.
+    /// The addition, as XML. Where it names a link or joint of the robot it says `{sd:0}`,
+    /// `{sd:1}` and so on, for that one of `refs`.
     pub xml: String,
+    /// The links and joints it names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<SimRef>,
+}
+
+/// A link or joint an addition names.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SimRef {
+    /// A link, by its parts as in [`SimLink::parts`].
+    Link {
+        /// Its parts.
+        parts: Vec<OccurrencePath>,
+    },
+    /// A joint, by the links it ties as in [`SimJoint::ends`].
+    Joint {
+        /// The parts of the two links.
+        ends: [Vec<OccurrencePath>; 2],
+        /// Which of its several file joints, as in [`SimExtra::part`].
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        part: String,
+    },
+    /// One whose parts were deleted.
+    Gone,
+}
+
+impl SimRef {
+    /// The lists of parts that say which link or joint it is.
+    pub fn lists(&self) -> &[Vec<OccurrencePath>] {
+        match self {
+            SimRef::Link { parts } => std::slice::from_ref(parts),
+            SimRef::Joint { ends, .. } => ends,
+            SimRef::Gone => &[],
+        }
+    }
+
+    /// [`Self::lists`], to change.
+    pub fn lists_mut(&mut self) -> &mut [Vec<OccurrencePath>] {
+        match self {
+            SimRef::Link { parts } => std::slice::from_mut(parts),
+            SimRef::Joint { ends, .. } => ends,
+            SimRef::Gone => &mut [],
+        }
+    }
 }
 
 impl SimLink {
@@ -109,16 +158,32 @@ impl Simulation {
         self.joints.sort_by(|a, b| a.ends.cmp(&b.ends));
     }
 
-    fn paths_mut(&mut self) -> impl Iterator<Item = &mut Vec<OccurrencePath>> {
-        self.links.iter_mut().map(|l| &mut l.parts).chain(self.joints.iter_mut().flat_map(|j| &mut j.ends))
+    fn refs(&self) -> impl Iterator<Item = &SimRef> {
+        let links = self.links.iter().flat_map(|l| &l.extras);
+        links.chain(self.joints.iter().flat_map(|j| &j.extras)).chain(&self.extras).flat_map(|e| &e.refs)
+    }
+
+    fn refs_mut(&mut self) -> impl Iterator<Item = &mut SimRef> {
+        let links = self.links.iter_mut().flat_map(|l| &mut l.extras);
+        let joints = self.joints.iter_mut().flat_map(|j| &mut j.extras);
+        links.chain(joints).chain(&mut self.extras).flat_map(|e| &mut e.refs)
+    }
+
+    /// Every part path: of the records, and of what their additions name.
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &OccurrencePath> {
+        let records = self.links.iter().map(|l| &l.parts).chain(self.joints.iter().flat_map(|j| &j.ends));
+        records.chain(self.refs().flat_map(SimRef::lists)).flatten()
     }
 
     /// Changes every part path.
     pub(crate) fn renumber(&mut self, renumber: impl Fn(&mut OccurrencePath)) {
-        self.paths_mut().flatten().for_each(renumber);
+        let ends = self.joints.iter_mut().flat_map(|j| &mut j.ends);
+        self.links.iter_mut().map(|l| &mut l.parts).chain(ends).flatten().for_each(&renumber);
+        self.refs_mut().flat_map(SimRef::lists_mut).flatten().for_each(&renumber);
     }
 
-    /// Drops the parts that are `gone`, and the records of links that lose all of theirs.
+    /// Drops the parts that are `gone`, the records of links that lose all of theirs, and
+    /// what additions name by them.
     pub(crate) fn forget(&mut self, gone: &dyn Fn(&OccurrencePath) -> bool) {
         // A link with no part is the base link, which nothing takes away.
         let kept = |parts: &mut Vec<OccurrencePath>| {
@@ -128,6 +193,11 @@ impl Simulation {
         };
         self.links.retain_mut(|l| kept(&mut l.parts));
         self.joints.retain_mut(|j| j.ends.iter_mut().all(kept));
+        for named in self.refs_mut() {
+            if !named.lists_mut().iter_mut().all(kept) {
+                *named = SimRef::Gone;
+            }
+        }
     }
 
     /// Whether every number is one a simulator can take.

@@ -10,7 +10,7 @@ use glam::{DMat4, DVec3};
 
 use super::{
     Articulation, EFFORT, ExportJoint, Files, Format, Inertial, JointMotion, Link, LinkPart, Quantity, Shape, VELOCITY,
-    escape, list, mesh_folder, num, overlay, rpy, safe, shade, stl, xml_comment,
+    carry, escape, list, mesh_folder, num, overlay, rpy, safe, shade, stl, xml_comment,
 };
 use crate::{JointKind, Slot, Wrap};
 
@@ -83,11 +83,9 @@ pub(super) fn notes(a: &Articulation) -> Vec<String> {
             j.mates.join(", ")
         ));
     }
-    notes.extend(super::placeholders(
-        a,
-        &[Quantity::Effort, Quantity::Velocity],
-        format!("joints with no stored effort or speed limit get placeholders: {EFFORT} N or N·m, and {VELOCITY} m/s or rad/s"),
-    ));
+    if carry::missing(a, Format::Urdf, &[Quantity::Effort, Quantity::Velocity]) {
+        notes.push(format!("joints with no stored effort or speed limit get placeholders: {EFFORT} N or N·m, and {VELOCITY} m/s or rad/s"));
+    }
     notes
 }
 

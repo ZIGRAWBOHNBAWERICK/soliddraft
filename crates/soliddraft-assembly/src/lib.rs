@@ -110,7 +110,7 @@ pub use schema::{
     PatternRule, Source, Units,
 };
 pub use schema::{CollisionChoice, CollisionShape};
-pub use simulation::{SimExtra, SimJoint, SimLink, Simulation};
+pub use simulation::{SimExtra, SimJoint, SimLink, SimRef, Simulation};
 pub use source::{DisplaySource, FileSource, KernelSource};
 pub use step::{BuiltPart, StepDocuments, StepImport, StepPlan, StepWritten, build_part, write_step};
 pub use store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, Freshness, LoadState};

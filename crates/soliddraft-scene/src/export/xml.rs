@@ -6,8 +6,9 @@ use std::fmt::Write as _;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
-/// How deep a file may nest.
-const DEEPEST: usize = 256;
+/// How deep what a file adds to a robot may nest. An export nests as deep as its robot's
+/// longest chain, so a file read back may nest this much deeper than that.
+pub(super) const DEEPEST: usize = 256;
 
 /// One element.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -95,6 +96,11 @@ impl El {
 
     pub(super) fn set_text(&mut self, text: impl Into<String>) {
         self.kids = vec![Node::Text(text.into())];
+    }
+
+    /// How many elements deep it nests, itself counted.
+    pub(super) fn depth(&self) -> usize {
+        1 + self.elements().map(El::depth).max().unwrap_or(0)
     }
 
     /// Whether it has no attribute and no content.
@@ -190,7 +196,20 @@ fn tidy(el: &mut El) {
     }
 }
 
-pub(super) fn parse(text: &str) -> Result<Doc, String> {
+/// The tag of a file's root element.
+pub(super) fn root_tag(text: &str) -> Result<String, String> {
+    let mut reader = Reader::from_str(text);
+    loop {
+        match reader.read_event().map_err(|e| e.to_string())? {
+            Event::Start(e) | Event::Empty(e) => return Ok(start(&e)?.tag),
+            Event::Eof => return Err("the file has no element".into()),
+            _ => {}
+        }
+    }
+}
+
+/// Reads `text`, refusing one that nests deeper than `deepest`.
+pub(super) fn parse(text: &str, deepest: usize) -> Result<Doc, String> {
     let mut reader = Reader::from_str(text);
     // The element being filled is on top; the first stands for the file itself.
     let mut open = vec![El::default()];
@@ -198,7 +217,7 @@ pub(super) fn parse(text: &str) -> Result<Doc, String> {
     loop {
         match reader.read_event().map_err(|e| e.to_string())? {
             Event::Start(e) => {
-                if open.len() > DEEPEST {
+                if open.len() > deepest {
                     return Err("the file nests too deeply".into());
                 }
                 open.push(start(&e)?);

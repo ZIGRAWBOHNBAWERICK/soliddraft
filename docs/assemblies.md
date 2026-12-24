@@ -443,15 +443,24 @@ folder beside the file. URDF, MJCF, SDF and OpenUSD lengths are metres, Z up.
 
 A joint keeps effort, speed, damping and friction, in N or N·m, m/s or rad/s, and N·s/m or
 N·m·s/rad. A link keeps the friction of its surface. Type them in the Robot export window,
-set them with `soliddraft asm value`, or read them from a file. All four formats carry them:
+set them with `soliddraft asm value`, or read them from a file. The formats carry them so:
 
 | Value | URDF | MJCF | SDF | OpenUSD |
 |---|---|---|---|---|
 | effort | `limit effort` | `actuatorfrcrange` | `limit/effort` | drive `maxForce` |
-| speed | `limit velocity` | custom number `soliddraft_velocity_<joint>` | `limit/velocity` | `physxJoint:maxJointVelocity` |
+| speed | `limit velocity` | custom number `soliddraft_velocity_<joint>` | `limit/velocity` | `physxJointAxis:<axis>:maxJointVelocity` |
 | damping | `dynamics damping` | `damping` | `dynamics/damping` | drive `damping` |
-| friction | `dynamics friction` | `frictionloss` | `dynamics/friction` | `physxJoint:jointFriction` |
+| friction | `dynamics friction` | `frictionloss` | `dynamics/friction` | `physxJointAxis:<axis>:staticFrictionEffort` and `dynamicFrictionEffort` |
 | surface friction | Gazebo `mu1` and `mu2` | geom `friction` | `surface/friction/ode` | a physics material |
+
+A joint's values are of its turn, or of its slide when it only slides; a universal joint has
+them on both turns and a ball joint on all three. A format takes them where its own joint has
+that motion and its simulators use the value there. The export names each stored value it
+leaves out: those of planar, universal and ball joints in URDF and OpenUSD, of planar and
+ball joints in SDF, the effort of a ball joint in MJCF, those of a joint that closes a loop in
+URDF and MJCF, and the speed and friction of one in OpenUSD, which PhysX uses only inside an
+articulation. An effort of zero is written to MJCF as 1e-9, because MuJoCo reads an empty
+range as no limit.
 
 **Ids.** Every link and joint has an id that the files and the live link use. A link's id
 names one of its parts (`link:4`) and a joint's the two links it ties (`joint:2~4`), so
@@ -461,16 +470,26 @@ stores its own for the same link or joint, and Form Subassembly refuses a part t
 Values of a joint the mates no longer make are kept, and a check says so.
 
 **Reading a file back.** `Read values…` or `soliddraft asm read-values` takes an edited URDF or
-MJCF file. It compares the file with what SolidDraft would write for the same assembly
-without stored values. The values above are stored, including ones an MJCF file gives
-through a default class. Whatever else the file adds is kept and written back into later
-exports of that format: attributes, elements such as `safety_controller`, and whole
-sections such as `transmission`, `gazebo`, `actuator` or `sensor`. Names inside them follow a
-renamed part. What the model decides (names, frames, axes, limits, mass and shapes) is not
-read, and the report names what the file changed of it. A value the format has no place for
-stays as stored, such as the torsional and rolling friction when a URDF is read, so reading
-an unedited export changes nothing. Elements match by the id the export
-wrote, else by name, so a file another tool has laid out again still reads. SDF and OpenUSD
+MJCF file. It compares the file with what SolidDraft would write for the same assembly now,
+and stores what differs, for the links and joints the file holds. A file with one joint of
+ten changes that joint, reading an unedited export changes nothing, and a file that names no
+link or joint of the robot is refused. A value taken out of a link or joint the file holds is
+removed, and the report names it. A value the format has no place for stays as stored, such as
+the torsional and rolling friction when a URDF is read.
+
+Whatever else the file adds is kept and written back into later exports of that format:
+attributes, elements such as `safety_controller`, and whole sections such as `transmission`,
+`gazebo`, `actuator` or `sensor`. The links and joints they name are stored by their parts,
+like the values, so they follow a renamed part, a changed pattern and a sub-assembly. When one
+of them is gone, the smallest element that names it is left out with whatever cannot stand
+without it, and the report names it. What was added to the whole of a sub-assembly's file
+stays with that sub-assembly's own files.
+
+What the model decides (names, frames, axes, limits, mass and shapes) is not read, whether the
+file changes it, adds it or gives it through an MJCF default class; the report names it. A
+stored value an MJCF default class gives goes to each joint or shape it applies to. Elements
+match by the id the export wrote, else by name, so a file another tool has laid out again
+still reads; the ids of a file written from another assembly are not used. SDF and OpenUSD
 files are written but not read.
 
 **Live link.** The `Live link` box in the Robot export window, off until ticked, listens on

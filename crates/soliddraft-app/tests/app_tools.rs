@@ -1738,6 +1738,13 @@ fn the_live_link_shows_a_simulators_pose_and_leaves_the_assembly_alone() {
     let places = |s: &Session| s.state.assembly.session.as_ref().unwrap().doc.table().worlds().to_vec();
     let accepted = |s: &Session| s.state.assembly.session.as_ref().unwrap().doc.accepted_worlds().into_owned();
     let (rest, before) = (places(&s), depths(&s.state));
+    // Where the tools say the parts are placed.
+    let written = |s: &mut Session| {
+        let listed = s.call("assembly_robot", json!({}))["assembly"]["components"].clone();
+        let of = |key: &str| listed.as_array().unwrap().iter().map(|c| c[key].clone()).collect::<Vec<_>>();
+        (of("translation"), of("rotation"))
+    };
+    let as_built = written(&mut s);
     s.state.set_live_link(true, None).unwrap();
     let address = s.state.live_link.as_ref().unwrap().address();
     assert!(address.ip().is_loopback());
@@ -1788,6 +1795,8 @@ fn the_live_link_shows_a_simulators_pose_and_leaves_the_assembly_alone() {
     assert!((angle - 1.0).abs() < 1e-6, "{angle} {robot} {moved}");
     assert_ne!(places(&s), rest, "the pose is not shown");
     assert_eq!((accepted(&s), depths(&s.state)), (rest.clone(), before));
+    assert_eq!(written(&mut s), as_built);
+    assert_ne!(places(&s), rest, "the pose is still shown");
 
     go.send(()).unwrap();
     simulator.join().unwrap();

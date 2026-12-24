@@ -894,7 +894,7 @@ fn simulator_values_come_back_from_edited_urdf_and_mjcf_files_and_follow_renamed
     let sdf = written(&mut reopened, "arm.sdf");
     assert!(sdf.contains("<damping>0.3</damping>") && sdf.contains("<mu>0.6</mu>"), "{sdf}");
     let usd = written(&mut reopened, "arm.usda");
-    assert!(usd.contains("physxJoint:jointFriction = 0.05") && usd.contains("physics:staticFriction = 0.6"), "{usd}");
+    assert!(usd.contains("staticFrictionEffort = 0.05") && usd.contains("physics:staticFriction = 0.6"), "{usd}");
 
     // Going round again adds nothing: each export read back leaves the values as they were,
     // also where a format can say less than is stored. URDF has only the sliding friction,
@@ -953,4 +953,213 @@ fn joint_positions_move_the_parts_and_still_close_the_parallelogram() {
     let (palm, left, right) = (moved("palm"), moved("left"), moved("right"));
     assert!((left - palm - DVec3::Y * 5.0).length() < 1e-6, "{left} {palm}");
     assert!((right - palm + DVec3::Y * 5.0).length() < 1e-6, "{right} {palm}");
+}
+
+/// Writes the assembly's own file called `name` in `dir` and returns its text.
+fn export_text(doc: &mut AssemblyDocument, dir: &Path, name: &str) -> String {
+    let path = dir.join(name);
+    weigh(|w| export::export(doc, &path, w)).unwrap();
+    std::fs::read_to_string(path).unwrap()
+}
+
+fn read_text(doc: &mut AssemblyDocument, name: &str, text: &str) -> Result<export::ReadBack, String> {
+    weigh(|w| export::read_values_from(doc, Path::new(name), text, w))
+}
+
+/// `text` with `add` before the end of its root element.
+fn append(text: &str, add: &str) -> String {
+    let at = text.rfind("</").unwrap();
+    format!("{}{add}{}", &text[..at], &text[at..])
+}
+
+fn joint_id(doc: &mut AssemblyDocument, child: &str) -> (Articulation, String) {
+    let a = weigh(|w| export::articulate(doc, w)).unwrap();
+    let id = joint(&a, child).0.id.clone();
+    (a, id)
+}
+
+#[test]
+fn a_file_of_one_joint_or_of_another_robot_leaves_the_other_values_stored() {
+    use export::Quantity::{Damping, Effort};
+    let folder = bench("partial");
+    let Rig { mut doc, .. } = rig(folder.dir.clone(), None);
+    let (a, elbow) = joint_id(&mut doc, "forearm");
+    export::set_values(&mut doc, &a, &elbow, &[(Effort, Some(40.0)), (Damping, Some(0.3))]).unwrap();
+    let forearm = link(&a, "forearm").1.id.clone();
+    export::set_values(&mut doc, &a, &forearm, &[(export::Quantity::Friction, Some(0.8))]).unwrap();
+    let held = doc.assembly().simulation.clone();
+    for (name, other) in
+        [("other.urdf", "<robot name=\"other\"><link name=\"nothing_like_it\"/></robot>"), ("empty.xml", "<mujoco/>")]
+    {
+        assert!(read_text(&mut doc, name, other).unwrap_err().contains("names none"));
+        assert_eq!(doc.assembly().simulation, held);
+    }
+    // The least URDF that holds the wrist: its two links with nothing in them.
+    let part = "<robot name=\"Arm\"><link name=\"forearm\"/><link name=\"palm\"/><joint name=\"palm_joint\" type=\"revolute\">\
+                <parent link=\"forearm\"/><child link=\"palm\"/><limit effort=\"7\" velocity=\"2\"/></joint></robot>";
+    let read = read_text(&mut doc, "wrist.urdf", part).unwrap();
+    assert_eq!(read.joints, 1, "{read:?}");
+    let now = &doc.assembly().simulation;
+    assert_eq!((&now.links, now.joints.len()), (&held.links, 2));
+    assert!(now.joints.contains(&held.joints[0]), "{now:?}");
+    assert!(now.extras.is_empty(), "{now:?}");
+}
+
+#[test]
+fn deleting_a_part_leaves_the_rest_of_a_section_that_named_it() {
+    let folder = bench("stale");
+    let Rig { mut doc, dir, .. } = rig(folder.dir.clone(), None);
+    let urdf = export_text(&mut doc, &dir, "arm.urdf");
+    let six = ["upper", "forearm", "rod", "palm", "left", "right"].map(|l| format!("<joint name=\"{l}_joint\"/>"));
+    let urdf = append(&urdf, &format!("<ros2_control name=\"arm\" type=\"system\">{}</ros2_control>", six.concat()));
+    read_text(&mut doc, "arm.urdf", &urdf).unwrap();
+    let id = |doc: &AssemblyDocument, name: &str| {
+        doc.assembly().components.iter().find(|c| c.name.as_deref() == Some(name)).unwrap().id
+    };
+    let (palm, cap) = (id(&doc, "palm"), id(&doc, "cap"));
+    for mate in
+        ["Sync", "Grip", "left Top plane", "left Right plane", "right Top plane", "right Right plane", "Cap", "Wrist"]
+    {
+        doc.delete_mate(mate).unwrap();
+    }
+    doc.delete(&[palm, cap]).unwrap();
+    doc.finish_loading();
+    let (a, _) = weigh(|w| export::export_files(&mut doc, &dir.join("arm.urdf"), w)).unwrap();
+    assert!(a.notes.iter().any(|n| n.contains("joint of ros2_control arm")), "{:?}", a.notes);
+    let urdf = export_text(&mut doc, &dir, "arm.urdf");
+    let named = |l: &str| urdf.contains(&format!("<joint name=\"{l}_joint\"/>"));
+    assert_eq!(
+        ["upper", "forearm", "rod", "palm", "left", "right"].map(named),
+        [true, true, true, false, false, false]
+    );
+}
+
+/// A stored motor names the same copy of a patterned part after the pattern grows, and the
+/// same joint when its assembly is placed in another.
+#[test]
+fn what_an_addition_names_keeps_its_part_through_a_pattern_and_a_sub_assembly() {
+    use soliddraft_assembly::{Direction, PatternRule};
+    let mut b = bench("named-parts");
+    let base = b.bar("base", 0.0, &[0.0, 60.0]);
+    let lever = b.bar("lever", 10.0, &[0.0]);
+    let pin = b.bar("pin", 100.0, &[]);
+    b.ground(base);
+    b.hinge("Turn", (base, 1), (lever, 1));
+    let rows = Some(Direction { direction: [0.0, 1.0, 0.0], spacing: 60.0, count: 2 });
+    let grid = |count| PatternRule::Linear { direction: [1.0, 0.0, 0.0], spacing: 200.0, count, second: rows.clone() };
+    let pattern = b.doc.add_pattern(vec![pin], grid(2)).unwrap();
+    let dir = b.dir.clone();
+    // The copy on the second row, by where it is.
+    let copy = |doc: &mut AssemblyDocument| {
+        let a = weigh(|w| export::articulate(doc, w)).unwrap();
+        let there = |l: &&export::Link| {
+            l.parts.first().is_some_and(|p| (l.frame * p.visual).w_axis.truncate().distance(DVec3::Y * 60.0) < 1e-6)
+        };
+        a.links.iter().find(there).unwrap().name.clone()
+    };
+    let named = copy(&mut b.doc);
+    let text = export_text(&mut b.doc, &dir, "grid.xml");
+    let text = append(
+        &text,
+        &format!(
+            "<actuator><motor name=\"drive\" joint=\"lever_joint\"/></actuator>\
+             <sensor><framepos name=\"where\" objtype=\"body\" objname=\"{named}\"/></sensor>"
+        ),
+    );
+    read_text(&mut b.doc, "grid.xml", &text).unwrap();
+    // A value of the lever's own, with an addition that names another link.
+    let urdf = export_text(&mut b.doc, &dir, "grid.urdf");
+    let urdf = inside(&urdf, "<link name=\"lever\"", "<sensor name=\"cam\"><parent link=\"base\"/></sensor>");
+    read_text(&mut b.doc, "grid.urdf", &urdf).unwrap();
+    b.doc.put_pattern(Some(pattern), vec![pin], grid(3), Vec::new()).unwrap();
+    b.doc.finish_loading();
+    let now = copy(&mut b.doc);
+    let text = export_text(&mut b.doc, &dir, "grid.xml");
+    assert!(text.contains(&format!("objname=\"{now}\"")), "{now}: {text}");
+    b.doc.save(None).unwrap();
+
+    // In an assembly whose own components have the same numbers.
+    let file = dir.join("outer.dwasm");
+    let mut outer = AssemblyDocument::new_with("Outer", options());
+    outer.save(Some(&file)).unwrap();
+    for (name, x) in [("base", -500.0), ("lever", -800.0)] {
+        let at = Placement::translation(DVec3::new(x, 0.0, 0.0));
+        let id = outer.insert(reference(&file, &b.path(name)), at).unwrap();
+        outer.rename(id, Some(format!("outer {name}"))).unwrap();
+    }
+    let sub = outer.insert(reference(&file, &b.file), Placement::IDENTITY).unwrap();
+    outer.set_flexible(&occurrence(sub), true).unwrap();
+    outer.finish_loading();
+    let urdf = export_text(&mut outer, &dir, "outer.urdf");
+    assert!(
+        urdf.contains("<parent link=\"base\"/>") && !urdf.contains("<parent link=\"outer_base\"/>\n    </sensor>"),
+        "{urdf}"
+    );
+    // What was added to the whole of the sub-assembly's file is not this one's, and is named.
+    let a = weigh(|w| export::articulate(&mut outer, w)).unwrap();
+    assert!(a.notes.iter().any(|n| n.contains("added to the whole of sub-assembly")), "{:?}", a.notes);
+}
+
+#[test]
+fn a_sub_assemblys_values_go_to_its_own_joints_and_stay_its_own() {
+    use export::Quantity::Damping;
+    let mut b = bench("inner-values");
+    let base = b.bar("base", 0.0, &[0.0]);
+    let lever = b.bar("lever", 10.0, &[0.0]);
+    b.ground(base);
+    b.hinge("Turn", (base, 1), (lever, 1));
+    // One value on the hinge, and one on what holds the base to the sub-assembly's origin.
+    let (a, hinge) = joint_id(&mut b.doc, "lever");
+    export::set_values(&mut b.doc, &a, &hinge, &[(Damping, Some(0.5))]).unwrap();
+    let ground = joint(&a, "base").0.id.clone();
+    assert!(ground.contains("base"), "{ground}");
+    export::set_values(&mut b.doc, &a, &ground, &[(Damping, Some(7.0))]).unwrap();
+    b.doc.save(None).unwrap();
+
+    let file = b.dir.join("outer.dwasm");
+    let mut outer = AssemblyDocument::new_with("Outer", options());
+    outer.save(Some(&file)).unwrap();
+    let sub = outer.insert(reference(&file, &b.file), Placement::IDENTITY).unwrap();
+    outer.set_flexible(&occurrence(sub), true).unwrap();
+    outer.finish_loading();
+    let a = weigh(|w| export::articulate(&mut outer, w)).unwrap();
+    let values: Vec<_> =
+        a.joints.iter().filter_map(|j| Some((a.links[j.child].name.as_str(), j.values.damping?))).collect();
+    assert_eq!(values, [("lever", 0.5)], "{}", said(&a));
+    assert!(a.notes.iter().any(|n| n.contains("1 sets of simulator values in sub-assemblies")), "{:?}", a.notes);
+
+    // Its own export read back copies nothing out of the sub-assembly.
+    for name in ["outer.urdf", "outer.xml"] {
+        let text = export_text(&mut outer, &b.dir, name);
+        read_text(&mut outer, name, &text).unwrap();
+        assert!(outer.assembly().simulation.is_empty(), "{name}: {:?}", outer.assembly().simulation);
+    }
+}
+
+/// A pose and the exploded view move what is shown; what is written stays as assembled.
+#[test]
+fn a_step_file_written_while_a_pose_shows_has_the_assembled_places() {
+    let mut b = bench("posed-step");
+    let base = b.bar("base", 0.0, &[0.0]);
+    let lever = b.bar("lever", 10.0, &[0.0]);
+    b.ground(base);
+    b.hinge("Turn", (base, 1), (lever, 1));
+    let source = KernelSource::new(kernel());
+    let step = |doc: &mut AssemblyDocument| {
+        let bytes = soliddraft_assembly::write_step(doc, &source).unwrap().bytes;
+        let text = String::from_utf8(bytes).unwrap();
+        text.lines().filter(|l| !l.starts_with("FILE_NAME")).collect::<Vec<_>>().join("\n")
+    };
+    let assembled = step(&mut b.doc);
+    let a = b.articulate();
+    let turn = a.joint_by_id(&moving(&a, "lever").id).unwrap().0;
+    let frames = a.link_frames(&[(turn, vec![0.7])].into());
+    b.doc.show_pose(&a.part_places(&frames));
+    let row = b.doc.table().find(&occurrence(lever)).unwrap();
+    assert_ne!(b.doc.table().local(row), b.doc.placed_local(row));
+    assert_eq!(step(&mut b.doc), assembled);
+    b.doc.end_pose();
+    b.doc.auto_explode(30.0).unwrap();
+    b.doc.set_exploded(true).unwrap();
+    assert_eq!(step(&mut b.doc), assembled);
 }

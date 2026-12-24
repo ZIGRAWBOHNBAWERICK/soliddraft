@@ -630,6 +630,20 @@ fn the_robot_window_keeps_a_typed_value_and_switches_the_live_link() {
     h.get_by_label("friction of pin_4").scroll_to_me();
     h.run_steps(8);
     save_frame(&mut h, "robot-window");
+
+    // A pose moves the picture and not the selection's placement fields.
+    let path: OccurrencePath = second.to_string().parse().unwrap();
+    h.state_mut().state.assembly.session.as_mut().unwrap().selected = Some(path.clone());
+    h.run_steps(2);
+    let field = |h: &App<'static>| h.state().state.assembly.session.as_ref().unwrap().draft.as_ref().unwrap().source;
+    let assembled = field(&h);
+    let away = Placement::translation(DVec3::X * 50.0);
+    h.state_mut().state.assembly.session.as_mut().unwrap().doc.show_pose(&[(path, away)]);
+    h.run_steps(2);
+    let s = h.state().state.assembly.session.as_ref().unwrap();
+    assert_eq!(s.doc.table().local(s.selected_row().unwrap()), away, "the pose is not shown");
+    assert_eq!(field(&h), assembled);
+
     h.get_by_label("Live link").click();
     h.run_steps(4);
     assert!(h.state().state.live_link.is_none());

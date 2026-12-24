@@ -1967,7 +1967,8 @@ fn pieces<'d>(doc: &'d Document, feature: FeatureId, label: &'d str) -> impl Ite
     doc.faces.iter().filter(move |f| f.feature == feature && f.label.eq_ignore_ascii_case(label)).map(|f| f.id)
 }
 
-/// The face `name_of_face` gives that name. A label alone is its first piece.
+/// The face of that name, as `name_of_face` or `name_of_piece` gives it. A label alone is its
+/// first piece.
 pub(crate) fn face_by_name(doc: &Document, name: &str) -> Option<FaceId> {
     let (feature, label) = split_name(name)?;
     let id = doc.features.iter().find(|f| f.name == feature)?.id;
@@ -1985,11 +1986,17 @@ fn edge_by_name(doc: &Document, name: &str) -> Option<soliddraft_kernel_api::Edg
 
 pub(crate) fn name_of_face(doc: &Document, face: FaceId) -> Option<String> {
     let nf = doc.named_face(face)?;
-    let feature = doc.feature(nf.feature).map(|f| f.name.as_str()).unwrap_or("Body");
-    // The second piece of a divided face is `End cap (2)`, so each piece has its own name.
+    Some(format!("{} · {}", doc.feature(nf.feature).map(|f| f.name.as_str()).unwrap_or("Body"), nf.label))
+}
+
+/// A script's name for a face: the second piece of a divided face is `End cap (2)`, so each
+/// piece can be asked for. Everyone else reads the label all the pieces share.
+pub(crate) fn name_of_piece(doc: &Document, face: FaceId) -> Option<String> {
+    let name = name_of_face(doc, face)?;
+    let nf = doc.named_face(face)?;
     Some(match pieces(doc, nf.feature, &nf.label).position(|id| id == face) {
-        Some(piece) if piece > 0 => format!("{feature} · {} ({})", nf.label, piece + 1),
-        _ => format!("{feature} · {}", nf.label),
+        Some(piece) if piece > 0 => format!("{name} ({})", piece + 1),
+        _ => name,
     })
 }
 
@@ -4109,6 +4116,14 @@ pub enum Surface {
     Assistant,
     /// An MCP client: the same, plus every verb as a direct tool, `undo` and `redo`.
     Mcp,
+    /// A script reading the part: the MCP tools, with each piece of a divided face named.
+    Script,
+}
+
+impl Surface {
+    fn face_name(self, doc: &Document, face: FaceId) -> Option<String> {
+        if self == Surface::Script { name_of_piece(doc, face) } else { name_of_face(doc, face) }
+    }
 }
 
 /// The command layer as a [`ToolHost`].
@@ -4146,7 +4161,7 @@ pub(crate) const NAMES_HELP: &str = names_help!();
 /// The tools for a surface, in the registry's order.
 pub fn tool_specs(surface: Surface) -> Vec<ToolSpec> {
     commands::for_agents()
-        .filter(|c| surface == Surface::Mcp || c.agents == Agents::Tool)
+        .filter(|c| surface != Surface::Assistant || c.agents == Agents::Tool)
         .map(CommandSpec::tool_spec)
         .collect()
 }
@@ -4223,12 +4238,12 @@ fn corner(doc: &Document, edge_mid: Vec3, a: FaceId, b: FaceId) -> &'static str 
     }
 }
 
-fn face_json(doc: &Document, face: FaceId) -> Value {
+fn face_json(doc: &Document, face: FaceId, surface: Surface) -> Value {
     let Some(nf) = doc.named_face(face) else { return Value::Null };
     if doc.model().active_field().is_some_and(|f| doc.model().status(f.id).is_some_and(|s| s.is_ok())) {
         // A field's one display region is a placeholder with no measured area or centroid.
         return json!({
-            "name": name_of_face(doc, face),
+            "name": surface.face_name(doc, face),
             "surface": "field display region",
             "accuracy": soliddraft_kernel_api::FaceAccuracy::Unknown,
             "area_mm2": null,
@@ -4237,7 +4252,7 @@ fn face_json(doc: &Document, face: FaceId) -> Value {
         });
     }
     let mut v = json!({
-        "name": name_of_face(doc, face),
+        "name": surface.face_name(doc, face),
         "surface": format!("{:?}", nf.surface).to_lowercase(),
         "accuracy": nf.accuracy,
         "import_tolerance": doc.import_face_tolerance(face),
@@ -4257,6 +4272,7 @@ fn edge_json(
     doc: &Document,
     edge: soliddraft_kernel_api::EdgeId,
     topology: Option<&soliddraft_kernel_api::Topology>,
+    surface: Surface,
 ) -> Value {
     let Some(ne) = doc.named_edge(edge) else { return Value::Null };
     let mut v = json!({
@@ -4273,7 +4289,7 @@ fn edge_json(
     });
     v["faces"] = json!([]);
     if let Some(info) = found {
-        v["faces"] = info.faces.iter().filter_map(|f| name_of_face(doc, *f)).collect::<Vec<_>>().into();
+        v["faces"] = info.faces.iter().filter_map(|f| surface.face_name(doc, *f)).collect::<Vec<_>>().into();
         match info.faces[..] {
             // The seam of a cylinder or cone joins a face to itself.
             [a, b] if a == b => v["corner"] = "seam".into(),
@@ -4296,12 +4312,12 @@ fn mark_estimates(v: &mut Value, topology: Option<&soliddraft_kernel_api::Topolo
     }
 }
 
-fn selection_json(doc: &Document, sel: Selection) -> Value {
+fn selection_json(doc: &Document, sel: Selection, surface: Surface) -> Value {
     let Some(info) = doc.describe(sel) else { return Value::Null };
     let topology = doc.display_body().and_then(|b| doc.kernel().topology(b).ok());
     let mut v = match sel {
-        Selection::Face(f) => face_json(doc, f),
-        Selection::Edge(e) => edge_json(doc, e, topology.as_ref()),
+        Selection::Face(f) => face_json(doc, f, surface),
+        Selection::Edge(e) => edge_json(doc, e, topology.as_ref(), surface),
         _ => json!({}),
     };
     if matches!(sel, Selection::Face(_) | Selection::Edge(_)) {
@@ -4604,7 +4620,7 @@ impl CommandTools<'_> {
                 "faces": current.then_some(doc.faces.len()),
                 "edges": current.then_some(doc.edges.len()),
             },
-            "selection": doc.selection.map(|s| selection_json(doc, s)).unwrap_or(Value::Null),
+            "selection": doc.selection.map(|s| selection_json(doc, s, self.surface)).unwrap_or(Value::Null),
             "pending_proposals": self.book.proposals.iter().filter(|p| p.pending())
                 .map(|p| json!({ "id": p.id, "summary": p.summary })).collect::<Vec<_>>(),
             "auto_apply": self.book.auto_apply,
@@ -4637,9 +4653,13 @@ impl CommandTools<'_> {
         if matches!(f.kind, FeatureKind::Fillet(_) | FeatureKind::Chamfer(_)) {
             v["picked_edges"] = v["edges"].take();
         }
-        v["faces"] = doc.faces.iter().filter(|x| x.feature == id).map(|x| face_json(doc, x.id)).collect();
-        v["edges"] =
-            doc.edges.iter().filter(|x| x.feature == id).map(|x| edge_json(doc, x.id, topology.as_ref())).collect();
+        v["faces"] = doc.faces.iter().filter(|x| x.feature == id).map(|x| face_json(doc, x.id, self.surface)).collect();
+        v["edges"] = doc
+            .edges
+            .iter()
+            .filter(|x| x.feature == id)
+            .map(|x| edge_json(doc, x.id, topology.as_ref(), self.surface))
+            .collect();
         mark_estimates(&mut v, topology.as_ref());
         if let FeatureKind::Sketch(s) = &f.kind {
             v["dimensions"] = dimensions(&s.sketch)
@@ -4799,10 +4819,10 @@ impl ToolHost for CommandTools<'_> {
                 "assistant":matches!(caller, Caller::Assistant { .. }),
                 "auto_apply":self.book.auto_apply,
                 "drawing":drawing_key,
-                "surface":if self.surface == Surface::Mcp {"mcp"} else {"assistant"}
+                "surface":if self.surface == Surface::Assistant {"assistant"} else {"mcp"}
             })
         });
-        let mcp = self.surface == Surface::Mcp;
+        let mcp = self.surface != Surface::Assistant;
         let mut picture = None;
         let result = match name {
             "run_script" => crate::script::tools::run(self, &input, caller).map(|(report, png)| {
@@ -4876,7 +4896,7 @@ impl ToolHost for CommandTools<'_> {
                 .field_mass(&soliddraft_kernel_api::FieldMassAccuracy::default())
                 .map(|mass| json!({ "field_mass": mass, "density": "unit", "units": { "volume": "mm3", "centroid": "mm", "inertia": "mm5" } })),
             "selection" => Ok(json!({
-                "selection": self.doc.selection.map(|s| selection_json(self.doc, s)).unwrap_or(Value::Null)
+                "selection": self.doc.selection.map(|s| selection_json(self.doc, s, self.surface)).unwrap_or(Value::Null)
             })),
             "flat_pattern" => sheet::flat_pattern(self.doc),
             "measure_entity" | "track" | "measure" => crate::measure::tools::call(self.doc, name, &input),

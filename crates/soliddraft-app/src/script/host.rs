@@ -10,7 +10,7 @@ use soliddraft_script::{Failure, Host};
 
 use super::functions::{self, Kind};
 use crate::command_tools::{
-    CommandTools, Line, ProposalBook, Run, Surface, broken, face_by_name, feature_by_name, name_of_edge, name_of_face,
+    CommandTools, Line, ProposalBook, Run, Surface, broken, face_by_name, feature_by_name, name_of_edge, name_of_piece,
     status_text,
 };
 use crate::document::{Document, FeatureId};
@@ -179,7 +179,7 @@ impl PartHost {
                 None => None,
             },
         });
-        Ok(found.into_iter().filter_map(|id| name_of_face(&self.doc, id)).collect())
+        Ok(found.into_iter().filter_map(|id| name_of_piece(&self.doc, id)).collect())
     }
 
     fn edges(&self, query: &Value) -> Result<Vec<String>, String> {
@@ -246,7 +246,7 @@ impl Host for PartHost {
             Kind::Read => {
                 let mut book = ProposalBook::default();
                 let mut tools =
-                    CommandTools { doc: &mut self.doc, book: &mut book, surface: Surface::Mcp, drawing: None };
+                    CommandTools { doc: &mut self.doc, book: &mut book, surface: Surface::Script, drawing: None };
                 let answer = tools.call(name, input, &Caller::Mcp { client: "script".into() });
                 if answer.is_error {
                     return Err(plainly(&answer.content));

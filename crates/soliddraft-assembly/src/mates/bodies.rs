@@ -280,13 +280,21 @@ impl<'a> Scope<'a> {
     }
 
     /// The truth of the assembly the first `depth` steps of `path` lead to: the root's for
-    /// none, otherwise the sub-assembly's own.
+    /// none, otherwise the sub-assembly's own. What is inside a suppressed sub-assembly may
+    /// have no row; its structure is read all the same, so it is found through its file.
     pub(crate) fn assembly_at(&self, path: &OccurrencePath, depth: usize) -> Option<&'a Assembly> {
         if depth == 0 {
             return Some(self.truth);
         }
-        let row = self.table.find(&OccurrencePath(path.steps()[..depth].to_vec()))?;
-        self.store.get(self.table.definition(row)).assembly.as_deref()
+        let definition = match self.table.find(&OccurrencePath(path.steps()[..depth].to_vec())) {
+            Some(row) => self.table.definition(row),
+            None => {
+                let holder = self.assembly_at(path, depth - 1)?;
+                let placed = holder.component(path.steps()[depth - 1].component)?;
+                self.store.find(&crate::document::key_of(&holder.source(placed.source)?.document)?)?
+            }
+        };
+        self.store.get(definition).assembly.as_deref()
     }
 
     /// Where the occurrence at `path` sits in its containing assembly, as that assembly
@@ -444,12 +452,25 @@ impl<'a> Scope<'a> {
             .collect()
     }
 
-    /// The reference of the part placed at `path`, as the assembly holding it has it.
+    /// The reference of the part a mate reads at `path`, as the occurrence shows it.
     pub fn part_source(&self, path: &OccurrencePath) -> Result<DocRef, MateRefusal> {
-        let steps = path.steps();
-        let Some(last) = steps.last().filter(|_| steps.iter().all(|s| s.member.is_none())) else {
+        if path.steps().iter().any(|s| s.member.is_some()) {
             return Err(invalid(format!("mates reach components, not pattern members: {path}")));
-        };
+        }
+        self.part_shown(path)
+    }
+
+    /// The reference of the part at `path`, a pattern's copy too, as that very occurrence
+    /// shows it, its cuts included: what reads an occurrence's geometry builds from.
+    pub(crate) fn part_shown(&self, path: &OccurrencePath) -> Result<DocRef, MateRefusal> {
+        Ok(self.shown(path, self.part_file(path)?))
+    }
+
+    /// The reference of the part placed at `path`, as the assembly holding it has it: the
+    /// file, for what is decided about the part rather than this occurrence of it.
+    pub(crate) fn part_file(&self, path: &OccurrencePath) -> Result<DocRef, MateRefusal> {
+        let steps = path.steps();
+        let last = steps.last().ok_or_else(|| invalid("the assembly itself is not a part".into()))?;
         let holder = self
             .assembly_at(path, steps.len() - 1)
             .ok_or_else(|| invalid(format!("the assembly holding {path} is not loaded")))?;
@@ -459,6 +480,17 @@ impl<'a> Scope<'a> {
             return Err(invalid(format!("{path} is a subassembly; name one of the parts inside it by its path")));
         }
         Ok(source.document.clone())
+    }
+
+    /// `reference` as the occurrence at `path` shows its part. A part the assembly cuts
+    /// is a revision of its own, so that everything which builds the part from a
+    /// reference builds it cut ([`crate::cuts`]).
+    pub(crate) fn shown(&self, path: &OccurrencePath, mut reference: DocRef) -> DocRef {
+        let cut = self.table.find(path).and_then(|row| self.store.get(self.table.definition(row)).key.cut.as_ref());
+        if let Some(cut) = cut {
+            reference.pinned = crate::cuts::shape::shown_revision(&reference.pinned, cut);
+        }
+        reference
     }
 
     /// Whether a part `mate` ties, in the assembly at `prefix`, is suppressed.

@@ -126,6 +126,8 @@ level of detail.
   that holds them is written as `soliddraft-assembly/4`, which SolidDraft 0.11.x does not
   open. A file with left-out or followed pattern members, unresolved mates or an opposite
   hand is written as `soliddraft-assembly/5`, which earlier versions do not open.
+  A file with chosen collision shapes is `soliddraft-assembly/6`, and one with
+  [cuts or hole series](#cuts-and-hole-series) is `soliddraft-assembly/8`.
 - **Collision shapes** chosen for [robot export](#robotics-export), in `collision`. Outside
   the geometry hash. A file that holds any is written as `soliddraft-assembly/6`, which
   earlier versions do not open; it also holds anything `/5` holds.
@@ -134,8 +136,8 @@ level of detail.
   holds anything `/6` holds.
 - **[Simulator values](#simulator-values)** of robot export, in `simulation`. Outside the
   geometry hash. A file with any is written as `soliddraft-assembly/10`, which earlier
-  versions do not open; it also holds anything `/7` holds. `/8` and `/9` are kept for later
-  features, and a file with either is refused.
+  versions do not open; it also holds anything `/8` holds. `/9` is kept for a later
+  feature, and a file with it is refused.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Fix and float
@@ -896,6 +898,97 @@ out, coloured, moved) comes back with the place.
 
 Counts, spacings, angles and left-out members are edited on the pattern afterwards.
 Copies count in mass properties, the bill of materials and drawings as any occurrence does.
+
+## Cuts and hole series
+
+A cut removes material from several parts of an assembly. It starts at a point on a flat
+face of one part and goes square into it. A plain cut is a circle or a rectangle, through
+everything or to a depth from that face, and is always made in the assembly: the part files
+do not change. A hole series drills one line through parts, each by its role along it:
+clearance (ISO 273 fine, medium or coarse) in every part but the last, and tapped (ISO
+metric coarse, 6H or another internal class) or clearance in the last. The code is
+`crates/soliddraft-assembly/src/cuts/`; the window and tools are
+`crates/soliddraft-app/src/assembly_cuts/`.
+
+Every edit of the assembly ends in one step (`AssemblyDocument::record`) that works out what
+follows from it: the parts as the cuts leave them, then the mates that read a cut part, in
+turn until the mates are solved on the shapes shown. A mate on a series hole therefore holds
+its part where the hole ends up, not where it was before the edit. When a mate and a cut go
+round in a circle (the mate moves a part to its hole, and the hole goes back to its line) the
+edit is refused and nothing changes. A mate on a face a cut made or removed is found again or
+marked to fix. Writing holes into parts carries the mates on them to the written faces.
+
+**The truth** is a list in `assembly.json`:
+
+```json
+"cuts": [
+  { "id": 9, "name": "Hole series 1",
+    "start": { "path": "4", "point": [10.0, 5.0, 10.0], "normal": [0.0, 0.0, 1.0], "x_dir": [1.0, 0.0, 0.0], "face": { ... } },
+    "kind": { "type": "hole_series", "size": "M6" },
+    "parts": ["2", "3", "4"] }
+]
+```
+
+The start is kept in its part's own frame, on the face it names, and every other part is
+found by the line, so the cut follows the parts when they move and follows that face when
+its part changes. A start whose face is gone cuts nothing and says so. While the part it
+starts on is suppressed, the holes in the other parts stay where they last were: only that
+one part is gone. Deleting that part deletes the cut. A cut on a pattern's copy stays with
+that copy when the pattern changes. Suppression is per configuration (`cuts_off` in a
+configuration's state). A new cut is in the active configuration only unless it is asked for
+all. A sub-assembly's cuts apply wherever it is placed, and its opposite hand has them
+mirrored.
+
+**Which parts the screw goes through.** A series tries its hole on each part named and drills
+only those that lose material to it; those are the parts the screw's order counts, and the
+last of them gets the thread. A part beside the line, or with a wider hole there already,
+gets nothing, says so and holds no thread. What was found is saved with the parts' display
+copies, so opening the file does not try again. A hole starts on the first face square to the
+line with material under the screw's head, taken as 1.5 times the thread across (ISO 4762). A
+part of several bodies is drilled in each body the hole takes something from. The panel offers
+the parts the line meets, hidden ones too but not ticked, and keeps those left out.
+
+**The shape.** A part a cut reaches shows a definition of its own: its file rebuilt with a
+Hole, or a sketch and a Cut-Extrude, added in memory. A feature that removes nothing is left
+out, and a part that loses nothing is shown as it was. The view, mass, the bill of materials
+(a row for each shape, such as "plate (M6 tapped)"), interference, mates, drawings, STEP
+and robot export all read the cut part of that very occurrence, a pattern's copy included.
+Its faces are named by feature ids made from the cut's id and how many sub-assemblies lie
+between the part and the assembly that holds the cut, so they keep their names when other
+features or cuts come and go, and are the same whether that assembly is open or placed in
+another. Saved files keep the cut parts' display copies.
+
+**Holes in the part files.** A new series stays in this assembly unless the user asks for it
+in the parts. Written into them, each hole is an ordinary Hole, and a part shows it by
+showing a configuration of its file that has it. The series records, for each part, that
+configuration, the hole's features and the configuration the part showed before.
+
+Everything done to a written series (writing it, editing it, taking a part off it,
+suppressing it here, taking it back into the assembly) is one operation: the holes every
+part needs in every configuration of the assembly are worked out, and the files and the
+assembly are changed together to match, as one undo step with the save of the files.
+
+- A part whose placements all need the same hole gets it in the configuration it shows. When
+  some need another hole or none, each set of holes gets a configuration of its own, named
+  after the series, and the one shown before is left without.
+- A configuration that another assembly shows (in the files' folders or the referenced
+  documents folders) is not changed: the part gets a new one, unless the user writes into the
+  one it shows or into a copy of the file.
+- Holes nothing asks for any more are taken out of the file. A suppressed series keeps its
+  features there, suppressed.
+- If a file cannot be saved, every file and the assembly stay as they were.
+- Undo puts the files back too, except one that was changed since, which stays as it is.
+- Deleting the series leaves its holes in the files, as the parts' own.
+
+When the parts move, the series is marked and the holes stay until it is written again. A
+pattern's copies show their original's file, so the holes written there are in them too; a
+series that would give the copies different holes stays in the assembly. Parts inside
+sub-assemblies are not written. A part open in the part tab must be closed there first. The
+browser has no part files to write (Coming soon).
+
+Tools: `assembly_hole_series`, `assembly_cut`, `assembly_suppress_cut`,
+`assembly_delete_cut` and `assembly_write_holes`; the assistant reaches them through
+`assembly_parts`.
 
 ## Rebuild
 

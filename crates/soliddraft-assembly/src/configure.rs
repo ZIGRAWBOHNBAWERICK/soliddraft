@@ -9,7 +9,8 @@ use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, Documen
 use soliddraft_materials::Appearance;
 
 use crate::configuration::{ExplodeStep, Shows};
-use crate::document::{AssemblyDocument, Configured, EditError};
+use crate::cuts::files::FileChange;
+use crate::document::{AssemblyDocument, Configured, EditError, Edited};
 use crate::mates::MateId;
 use crate::mesh::SharedMesh;
 use crate::occurrence::{Flags, OccurrenceIndex, label_of};
@@ -145,7 +146,7 @@ impl AssemblyDocument {
         let mut before = self.image(&[], &[]);
         before.configured = Some(Configured::of(&self.assembly));
         self.assembly = next;
-        self.push_record(label, before);
+        self.record(label, Edited::of(before))?;
         if shown && !self.assembly.explode.is_empty() {
             self.show_explode();
         }
@@ -274,7 +275,18 @@ impl AssemblyDocument {
     /// parts now show is worked out again. Mates are matched to the faces there, patterns
     /// read what they follow, and the mates are solved. A configuration that cannot be
     /// shown, or mates that cannot all hold, refuse it and nothing changes.
-    pub(crate) fn reshow(&mut self, label: &str, mut truth: Assembly) -> Result<Reconfigured, EditError> {
+    pub(crate) fn reshow(&mut self, label: &str, truth: Assembly) -> Result<Reconfigured, EditError> {
+        self.reshow_with(label, truth, Vec::new())
+    }
+
+    /// [`AssemblyDocument::reshow`] for a change that saved part files, which its undo step
+    /// then puts back.
+    pub(crate) fn reshow_with(
+        &mut self,
+        label: &str,
+        mut truth: Assembly,
+        files: Vec<FileChange>,
+    ) -> Result<Reconfigured, EditError> {
         let shown = self.exploded;
         let mut done = Reconfigured::default();
         self.leave_gone_configurations(&mut truth, &mut done.notes);
@@ -318,7 +330,7 @@ impl AssemblyDocument {
         candidate.assembly.format = candidate.assembly.written_format().into();
         candidate.assembly.validate().map_err(|e| EditError::Invalid(e.0))?;
         self.solve_into(&mut candidate)?;
-        self.commit(label, candidate);
+        self.commit(label, candidate, files)?;
         if shown && !self.assembly.explode.is_empty() {
             self.show_explode();
         }

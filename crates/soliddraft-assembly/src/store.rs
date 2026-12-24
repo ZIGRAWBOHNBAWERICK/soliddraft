@@ -49,12 +49,15 @@ pub struct DefinitionKey {
     /// one part at two qualities are two definitions, each with its own mesh, so the
     /// scene, culling and picking draw them like any other definitions.
     pub quality: Option<String>,
+    /// The mark of the features assembly cuts add to the part, when they add any
+    /// ([`crate::cuts`]): the definition is that part cut so.
+    pub cut: Option<ContentHash>,
 }
 
 impl DefinitionKey {
     /// A document at a revision, in a configuration, at its own quality.
     pub fn new(document: DocumentId, configuration: Option<ConfigurationId>, revision: ContentHash) -> DefinitionKey {
-        DefinitionKey { document, configuration, revision, quality: None }
+        DefinitionKey { document, configuration, revision, quality: None, cut: None }
     }
 
     /// The same document, revision and configuration at `quality` (`None` for its own).

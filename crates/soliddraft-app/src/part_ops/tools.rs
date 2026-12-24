@@ -18,6 +18,8 @@ use std::path::PathBuf;
 
 const NAMES: [&str; 5] =
     ["assembly_parts", "assembly_replace", "assembly_mirror", "assembly_pattern", "assembly_delete_pattern"];
+/// What `assembly_parts` does with its `cut` object ([`crate::assembly_cuts`]).
+const CUT_ACTIONS: [&str; 5] = ["hole_series", "cut", "delete_cut", "suppress_cut", "write_holes"];
 
 fn vector(what: &str) -> Value {
     array(number("mm or a direction component"), what)
@@ -93,7 +95,8 @@ const ACTIONS: [&str; 9] = [
 /// The one tool the assistant has for these, which keeps it within the number of tools a
 /// request may carry.
 pub(crate) fn parts_params() -> Vec<(&'static str, Value)> {
-    let actions = ACTIONS;
+    let mut actions = ACTIONS.to_vec();
+    actions.extend(CUT_ACTIONS);
     let mut params = vec![
         ("action", one_of(&actions, "What to do. Give only that action's fields")),
         ("paths", optional(array(string("A component's path, such as \"4\""), "The components; one for replace"))),
@@ -112,6 +115,7 @@ pub(crate) fn parts_params() -> Vec<(&'static str, Value)> {
             params.push((name, schema));
         }
     }
+    params.push(("cut", optional(crate::assembly_cuts::tools::fields())));
     params
 }
 
@@ -124,8 +128,11 @@ fn unfolded(name: &str, input: &Value) -> Result<(String, Value), String> {
     let fields = input.as_object_mut().ok_or("bad input: not an object")?;
     let action = fields.remove("action");
     let action = action.as_ref().and_then(Value::as_str).unwrap_or_default();
+    if CUT_ACTIONS.contains(&action) {
+        return Ok((format!("assembly_{action}"), fields.remove("cut").unwrap_or_else(|| json!({}))));
+    }
     if !ACTIONS.contains(&action) {
-        return Err(format!("action is one of {}", ACTIONS.join(", ")));
+        return Err(format!("action is one of {} or {}", ACTIONS.join(", "), CUT_ACTIONS.join(", ")));
     }
     let mut one_path = || {
         let paths = fields.remove("paths").unwrap_or_default();
@@ -394,6 +401,9 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
         return Err("no assembly is open".into());
     }
     let (name, input) = unfolded(name, input)?;
+    if crate::assembly_cuts::tools::NAMES.contains(&name.as_str()) {
+        return crate::assembly_cuts::tools::execute(state, &name, &input);
+    }
     let input = &input;
     if let Some(done) = crate::configurations::tools::run(state, &name, input) {
         return done;
@@ -458,6 +468,9 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
     let labels =
         |state: &AppState, cs: &[ComponentId]| cs.iter().map(|c| label(state, *c)).collect::<Vec<_>>().join(", ");
     let (name, input) = unfolded(name, input)?;
+    if crate::assembly_cuts::tools::NAMES.contains(&name.as_str()) {
+        return crate::assembly_cuts::tools::card(state, &name, &input);
+    }
     let input = &input;
     match name.as_str() {
         "assembly_fix" | "assembly_float" => {

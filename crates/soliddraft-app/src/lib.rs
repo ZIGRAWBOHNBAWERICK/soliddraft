@@ -9,6 +9,7 @@
 pub mod app;
 pub mod app_tools;
 pub mod assembly;
+pub mod assembly_cuts;
 pub mod assembly_files;
 pub mod assembly_report;
 pub mod bottom_popovers;

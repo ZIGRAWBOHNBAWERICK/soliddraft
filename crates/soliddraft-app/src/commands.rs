@@ -3061,6 +3061,7 @@ fn registry() -> Vec<CommandSpec> {
     .chain(crate::assembly_report::registry::commands())
     .chain(crate::script::registry::commands())
     .chain(crate::part_ops::registry::commands())
+    .chain(crate::assembly_cuts::registry::commands())
     .collect()
 }
 

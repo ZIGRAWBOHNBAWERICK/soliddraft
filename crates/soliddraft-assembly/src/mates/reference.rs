@@ -28,6 +28,7 @@ use soliddraft_model::{
     RepairReason, SketchPlane, VertexRef,
 };
 
+use crate::cuts::shape::apply_features;
 use crate::document::AssemblyDocument;
 use crate::mates::{Entity, MateRefusal, PartPlane, RefusalCode, StoredSupport, datum_normal};
 use crate::path::{ComponentId, OccurrencePath};
@@ -330,7 +331,13 @@ impl AssemblyDocument {
         if let Some(part) = self.proofs.parts.get(&key) {
             return Ok(part.clone());
         }
-        let bytes = self.revision_bytes(r).map_err(unavailable)?;
+        // A revision the assembly's cuts made is the pinned file with their features added.
+        let (mut file, mut cuts) = (r.clone(), None);
+        if let Some(cut) = self.cut_revisions.lock().expect("the revisions lock").get(&r.pinned) {
+            file.pinned = cut.pinned.clone();
+            cuts = Some(cut.features.clone());
+        }
+        let bytes = self.revision_bytes(&file).map_err(unavailable)?;
         let display = self.options.display.clone();
         let source = display
             .as_deref()
@@ -343,6 +350,9 @@ impl AssemblyDocument {
                 return Err(MateRefusal::new(RefusalCode::UnsupportedConfiguration, message));
             }
             part.show_configuration(c).map_err(unavailable)?;
+        }
+        if let Some(features) = cuts {
+            apply_features(&mut part, &features);
         }
         let part = Arc::new(Mutex::new(part));
         if self.proofs.parts.len() == PARTS_KEPT {

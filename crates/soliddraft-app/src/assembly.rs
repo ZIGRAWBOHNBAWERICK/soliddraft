@@ -92,6 +92,7 @@ pub enum AssemblyAction {
     Report(crate::assembly_report::ReportAction),
     /// Replace, mirror and pattern parts.
     PartOps(crate::part_ops::PartOpsAction),
+    Cuts(crate::assembly_cuts::CutAction),
     /// Deletes the given component, or the chosen or selected ones.
     Delete(Option<OccurrencePath>),
 }
@@ -146,6 +147,8 @@ pub struct AssemblyState {
     pub report: crate::assembly_report::Draft,
     /// The Replace, Mirror and Pattern panel.
     pub part_ops: crate::part_ops::Draft,
+    /// The Hole series and Assembly cut panel.
+    pub cuts: crate::assembly_cuts::Draft,
     pub collision_drag: bool,
     pub dynamic_clearance: bool,
     pub clearance_mm: f64,
@@ -1032,6 +1035,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
         AssemblyAction::Configure(action) => crate::configurations::apply(state, action),
         AssemblyAction::Report(action) => crate::assembly_report::apply(state, action),
         AssemblyAction::PartOps(action) => crate::part_ops::apply(state, action),
+        AssemblyAction::Cuts(action) => crate::assembly_cuts::apply(state, action),
         AssemblyAction::SetFixed(path, fixed) => {
             let paths = path.map_or_else(|| picked(state), |path| vec![path]);
             match set_fixed(state, &paths, fixed) {
@@ -1466,6 +1470,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     let hovered = picked(s, events.hover_texel);
     let mate_open = state.assembly.mate.open;
     let mirroring = state.assembly.part_ops.open == Some(crate::part_ops::Operation::Mirror);
+    let cutting = state.assembly.cuts.open.is_some();
     let hovered_path = hovered.map(|r| s.doc.table().path(r));
     if hovered_path != s.shown.1 {
         s.scene.lock().expect("the scene lock").set_hover(s.doc.table(), hovered);
@@ -1486,6 +1491,18 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
                 name,
             ))));
         }
+        if cutting
+            && let Some(selection) = s.picked.clone()
+            && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+        {
+            let (origin, dir) = s.viewport.camera.ray(pos, rect);
+            let ray = |v: glam::Vec3| v.as_dvec3().to_array();
+            actions.push(AppAction::Assembly(AssemblyAction::Cuts(crate::assembly_cuts::CutAction::Pick(
+                selection.path,
+                ray(origin),
+                ray(dir),
+            ))));
+        }
         if let Some(selection) = s.picked.clone().filter(|_| mate_open)
             && let Some(name) = selection.face
         {
@@ -1499,8 +1516,9 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
             }
             s.doc.table().path(r)
         });
-        // While the mirror panel is open a click picks its plane, not what it mirrors.
-        if !mirroring {
+        // While the mirror panel is open a click picks its plane, not what it mirrors; while
+        // a cut's is, where the cut starts.
+        if !mirroring && !cutting {
             actions.push(AppAction::Assembly(AssemblyAction::Select(top)));
         }
     }
@@ -1735,9 +1753,10 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                 }
             }
         });
-        egui::CollapsingHeader::new(format!("Assembly features ({})", assembly.patterns.len()))
+        egui::CollapsingHeader::new(format!("Assembly features ({})", assembly.patterns.len() + assembly.cuts.len()))
             .default_open(true)
             .show(ui, |ui| {
+                cut_rows(ui, &s.doc, &mut actions);
                 for pattern in &assembly.patterns {
                     let name = pattern.name.clone().unwrap_or_else(|| format!("Pattern {}", pattern.id.0));
                     let resp = ui.selectable_label(false, &name);
@@ -1819,6 +1838,51 @@ pub(crate) fn component_part(state: &AppState, path: &OccurrencePath) -> Result<
             .and_then(|path| path.file_name())
             .map_or_else(|| reference.path.clone(), |name| name.to_string_lossy().into_owned());
         Ok(ComponentPart::Upload(name, bytes))
+    }
+}
+
+/// The cuts and hole series in the tree: a click opens one, the right-click menu the rest.
+fn cut_rows(ui: &mut egui::Ui, doc: &AssemblyDocument, actions: &mut Vec<AppAction>) {
+    use crate::assembly_cuts::CutAction;
+    let mut ask = |action| actions.push(AppAction::Assembly(AssemblyAction::Cuts(action)));
+    for cut in &doc.assembly().cuts {
+        let stale = doc.cut_out_of_date(cut.id);
+        let problem = doc.cut_results().iter().any(|r| r.cut == cut.id && r.problem.is_some());
+        let mut text = egui::RichText::new(if cut.suppressed {
+            format!("{} · suppressed", cut.name)
+        } else if stale {
+            format!("{} · parts moved", cut.name)
+        } else {
+            cut.name.clone()
+        });
+        if cut.suppressed {
+            text = text.color(theme::muted());
+        } else if stale || problem {
+            text = text.color(theme::warn());
+        }
+        let resp = ui.selectable_label(false, text);
+        if resp.clicked() {
+            ask(CutAction::Edit(cut.id));
+        }
+        menu::context(&resp, &cut.name, |ui| {
+            if Row::new(Icon::Pencil, "Edit cut").lead().show(ui) {
+                ask(CutAction::Edit(cut.id));
+            }
+            let words = if cut.suppressed { "Unsuppress here" } else { "Suppress here" };
+            if Row::new(Icon::Check, words).show(ui) {
+                ask(CutAction::Suppress(cut.id, !cut.suppressed));
+            }
+            if cut.is_holes() && !cut.suppressed && !cfg!(target_arch = "wasm32") {
+                let words = if cut.written.is_some() { "Update holes in parts" } else { "Write holes into parts" };
+                if Row::new(Icon::Open, words).show(ui) {
+                    ask(CutAction::Write(cut.id));
+                }
+            }
+            menu::line(ui);
+            if Row::new(Icon::Close, "Delete cut").danger(true).show(ui) {
+                ask(CutAction::Delete(cut.id));
+            }
+        });
     }
 }
 
@@ -2007,6 +2071,7 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
     let configuring = state.assembly.configure.open;
     let reporting = state.assembly.report.open.is_some();
     let operating = state.assembly.part_ops.open.is_some();
+    let cutting = state.assembly.cuts.open.is_some();
     let collision_drag = &mut state.assembly.collision_drag;
     let dynamic_clearance = &mut state.assembly.dynamic_clearance;
     let clearance_mm = &mut state.assembly.clearance_mm;
@@ -2014,7 +2079,7 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
     let Some(s) = state.assembly.session.as_mut() else { return };
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     // A report is of the whole assembly, whatever is selected.
-    let selected = s.selected_row().filter(|_| !reporting && !operating);
+    let selected = s.selected_row().filter(|_| !reporting && !operating && !cutting);
     let title = match selected {
         Some(r) => s.doc.label(r),
         None => s.doc.assembly().name.clone(),
@@ -2062,6 +2127,14 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
             egui::Frame::new()
                 .inner_margin(egui::Margin::symmetric(12, 0))
                 .show(ui, |ui| crate::assembly_report::panel::show(ui, state));
+        });
+        return;
+    }
+    if cutting {
+        egui::ScrollArea::vertical().id_salt("assembly_cuts").auto_shrink([false, true]).show(ui, |ui| {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(12, 0))
+                .show(ui, |ui| crate::assembly_cuts::panel::show(ui, state));
         });
         return;
     }

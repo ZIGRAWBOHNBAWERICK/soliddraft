@@ -805,9 +805,12 @@ impl ViewportState {
                     Selection::Edge(id) => {
                         doc.edges.iter().find(|e| e.id == id).map(|edge| format!("Length {:.3} mm", edge.length))
                     }
-                    Selection::Face(id) => {
-                        doc.faces.iter().find(|f| f.id == id).map(|face| format!("Area {:.3} mm²", face.area))
-                    }
+                    Selection::Face(id) => doc.named_face(id).map(|_| match doc.face_numbers(id) {
+                        Ok((area, _, estimate)) => {
+                            format!("Area {area:.3} mm²{}", if estimate { " (estimate)" } else { "" })
+                        }
+                        Err(why) => why,
+                    }),
                     Selection::Vertex(id) => {
                         doc.vertex_position(id).map(|p| format!("X {:.3} · Y {:.3} · Z {:.3} mm", p.x, p.y, p.z))
                     }

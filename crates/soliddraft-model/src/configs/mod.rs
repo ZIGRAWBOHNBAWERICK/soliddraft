@@ -11,6 +11,7 @@ use crate::command::Applied;
 use crate::{Command, CommandError, Document, Feature, FeatureId, values::Values};
 use serde::{Deserialize, Serialize};
 use soliddraft_document::{ConfigurationId, DocumentId};
+use soliddraft_kernel_api::BodyAccuracy;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Configuration rows and their common sketch starting state.
@@ -660,6 +661,8 @@ pub struct ValueRow {
     pub cells: Vec<Option<String>>,
     /// What the row comes to in each column, when that column resolves.
     pub values: Vec<Option<f64>>,
+    /// Whether each result comes from the mass or volume of an approximate body.
+    pub estimates: Vec<bool>,
 }
 
 /// A feature's parameters, in tree order.
@@ -707,6 +710,23 @@ impl Document {
         let value = |column: usize, name: &str| {
             resolved[column].as_ref().and_then(|c| c.iter().find(|(n, ..)| n == name)).map(|(_, q, _)| q)
         };
+        // Without the mass and volume, exactly the rows that read them do not resolve.
+        let estimated = physical.is_some()
+            && self
+                .live_bodies()
+                .into_iter()
+                .any(|(_, body)| self.kernel.body_accuracy(body).is_ok_and(|a| a != BodyAccuracy::Exact));
+        let unmeasured = estimated
+            .then(|| match active {
+                0 => Some(defaults.column(base, None)),
+                i => defaults.overlay(&state.rows[i - 1].overrides, base).ok().map(|v| v.column(base, None)),
+            })
+            .flatten();
+        let estimate = |column: usize, name: &str| {
+            column == active
+                && value(column, name).is_some_and(|q| q.is_ok())
+                && unmeasured.iter().flatten().any(|(n, q, _)| n == name && q.is_err())
+        };
         let unit = |name: &str| {
             resolved
                 .iter()
@@ -728,6 +748,7 @@ impl Document {
                 values: (0..columns.len())
                     .map(|c| value(c, name).and_then(|q| q.as_ref().ok()).map(|q| q.value))
                     .collect(),
+                estimates: (0..columns.len()).map(|c| estimate(c, name)).collect(),
                 logical: (0..columns.len())
                     .map(|c| value(c, name).and_then(|q| q.as_ref().ok()).is_some_and(|q| q.logical))
                     .collect(),

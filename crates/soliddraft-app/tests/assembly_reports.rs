@@ -11,6 +11,7 @@ use soliddraft_app::state::AppState;
 use soliddraft_assembly::{AssemblyDocument, BomView, KernelSource, OccurrencePath};
 use soliddraft_assistant::Caller;
 use soliddraft_assistant::tools::call_checked;
+use soliddraft_kernel_api::MassEstimate;
 use soliddraft_materials::Material;
 use soliddraft_model::configs::Edit;
 use std::path::PathBuf;
@@ -287,6 +288,21 @@ fn a_rig_with_a_subassembly_used_twice_reports_hand_checked_mass_and_bill() {
             close(&mass["inertia_kg_mm2"][row][column], *value);
         }
     }
+    assert!(report.get("estimate").is_none() && mass.get("estimate").is_none(), "{report}");
+
+    // With the plate an estimate within 2%, so are the totals, by its share of each.
+    let doc = &mut s.state.assembly.session.as_mut().unwrap().doc;
+    let source = KernelSource::new(soliddraft_app::startup::kernel());
+    let estimated = doc.mass_report(&source, &|kernel, body| {
+        let mut found = kernel.mass_properties(body).map_err(|e| e.to_string())?;
+        found.estimate = (found.volume > 10_000.0).then_some(MassEstimate { volume_error: Some(0.02) });
+        Ok(found)
+    });
+    assert_eq!(estimated.approximate.len(), 1, "{estimated:?}");
+    let off = |estimate: Option<MassEstimate>| estimate.and_then(|e| e.volume_error).unwrap();
+    assert!((off(estimated.estimate) - 0.02 * 50.0 / 60.0).abs() < 1e-9, "{estimated:?}");
+    assert!((off(estimated.mass.unwrap().estimate) - 0.02 * 0.4 / 0.42).abs() < 1e-9, "{estimated:?}");
+    assert_eq!(estimated.estimate.unwrap().words(), "estimate, within about 2%");
     assert_eq!(report["left_out"].as_array().unwrap().len(), 1, "{report}");
     assert_eq!(report["left_out"][0]["name"].as_str().map(|n| n.starts_with("plate")), Some(true), "{report}");
 

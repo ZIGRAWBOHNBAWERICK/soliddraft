@@ -2360,7 +2360,8 @@ fn registry() -> Vec<CommandSpec> {
         .run(|_| AppAction::MeasureMassProperties)
 .agents(
             Agents::Tool,
-            "Calculate volume in mm³, surface area in mm² and centre of mass after the named feature. \
+            "Calculate volume in mm³, surface area in mm² and centre of mass after the named feature. An `estimate` \
+             field marks an approximate part: tell the user the numbers are estimates. \
              Editing and model_summary report previously requested body properties. Tracked rows are standing requests for their own entity proofs.",
             tools::feature_params,
         ),

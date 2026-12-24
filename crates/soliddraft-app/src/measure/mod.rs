@@ -9,8 +9,9 @@ pub(crate) mod registry;
 pub(crate) mod tools;
 
 /// Work allowance for requested body mass properties in the desktop and its evidence captures.
-/// The oblique rim used 97.4M at f335a6c; keep roughly twice that allowance.
-pub const MASS_WORK_LIMIT: u64 = 200_000_000;
+/// The oblique rim used 97.4M at f335a6c; keep roughly twice that allowance. An approximate
+/// body is given as much by every other request too.
+pub const MASS_WORK_LIMIT: u64 = soliddraft_kernel_catallax::MASS_WORK;
 
 use crate::document::{Document, Selection};
 use serde_json::{Value, json};

@@ -5760,7 +5760,9 @@ impl Document {
         let failure = |error: soliddraft_kernel_api::KernelError| match error {
             soliddraft_kernel_api::KernelError::InvalidInput(message) => message,
             soliddraft_kernel_api::KernelError::Profile(error) => error.to_string(),
-            soliddraft_kernel_api::KernelError::Unsupported(message) if message.ends_with(" is coming soon.") => {
+            soliddraft_kernel_api::KernelError::Unsupported(message)
+                if message == "Coming soon" || message.ends_with(" is coming soon.") =>
+            {
                 "Coming soon".into()
             }
             _ => "This sweep could not finish. Try a simpler profile or path".into(),

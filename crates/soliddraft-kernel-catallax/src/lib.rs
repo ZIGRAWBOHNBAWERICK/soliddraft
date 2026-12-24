@@ -1022,7 +1022,7 @@ impl CatallaxKernel {
         source: &approximate::Approximate,
         params: &Hole,
     ) -> KernelResult<OpResult> {
-        let unfinished = || gap("This hole on this imported part");
+        let unfinished = approximate::not_yet;
         // A stage of a stepped hole starts on a face of an earlier body.
         if params.placements.iter().any(|p| p.on_face.is_some_and(|on| on.of.is_some_and(|of| of != body))) {
             return Err(unfinished());

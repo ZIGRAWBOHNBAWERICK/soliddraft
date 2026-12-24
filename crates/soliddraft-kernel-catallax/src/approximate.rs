@@ -66,8 +66,7 @@ pub(crate) fn feature_after() -> KernelError {
 /// What an imported body that is not exact cannot do yet: whatever Catallax has no
 /// construction for on such a body.
 pub(crate) fn not_yet() -> KernelError {
-    // The app shows such a message as Coming soon, and nothing more.
-    crate::gap("This command on this imported part")
+    KernelError::Unsupported("Coming soon".into())
 }
 
 fn entity_ids<'a, I: Copy>(

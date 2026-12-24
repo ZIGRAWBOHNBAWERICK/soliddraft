@@ -426,6 +426,18 @@ impl<'a> Scope<'a> {
     /// sub-assembly that is not suppressed and is in no rigid one, with its path; and how
     /// many occurrences move on their own: parts and rigid sub-assemblies, but not pattern
     /// members, which follow their seeds.
+    /// Whether a part `mate` ties, in the assembly at `prefix`, is suppressed.
+    pub(crate) fn left_out(&self, prefix: &OccurrencePath, mate: &Mate) -> bool {
+        let suppressed = |path: &OccurrencePath| {
+            let found = self.table.find(&under(prefix, path));
+            found.is_some_and(|row| self.table.flags(row).has(Flags::SUPPRESSED))
+        };
+        match mate {
+            Mate::Origin { component, .. } => suppressed(&OccurrencePath::root().child(Step::component(*component))),
+            _ => mate.ends().iter().any(|e| suppressed(e.path)),
+        }
+    }
+
     fn structure(&self) -> (Vec<(OccurrencePath, &'a Assembly)>, usize) {
         let mut holders = vec![(OccurrencePath::root(), self.truth)];
         let mut movers = 0;
@@ -577,8 +589,9 @@ impl AssemblyDocument {
                     format!("this version cannot solve the mate {}", serde_json::to_string(future).unwrap_or_default()),
                 ));
             }
-            // A mate that lost its face to a replaced part holds nothing until it is fixed.
-            let found = |m: &&Mate| !holder.unresolved_mates.contains(&m.id());
+            // A mate that lost its face to a replaced part holds nothing until it is fixed,
+            // and one on a suppressed part nothing while the part is left out.
+            let found = |m: &&Mate| !holder.unresolved_mates.contains(&m.id()) && !scope.left_out(&prefix, m);
             for mate in holder.mates.iter().filter_map(MateEntry::known).filter(found) {
                 let name = label(&prefix, mate.name());
                 let mut place = |body: &Body| {

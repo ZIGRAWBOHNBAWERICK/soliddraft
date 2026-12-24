@@ -9,7 +9,7 @@ It owns exactly one thing: the application around Catallax, meaning the document
 
 SolidDraft and Catallax are one project in two repositories, and SolidDraft runs only on Catallax.
 There is no fallback kernel and no second engine for building solids.
-Building and changing solid geometry belongs in Catallax, and a missing shape capability is fixed there rather than patched around in the application.
+Building and changing solid geometry belongs in Catallax, and a missing shape capability is fixed there, for every shape that shares the cause, rather than patched around in the application.
 When SolidDraft needs Catallax work, it goes to the Catallax repository as an issue, and Catallax resolves it one way or the other.
 Other geometry work, such as checks on meshes, can sit on either side; that boundary is decided case by case, and each decision is made on purpose.
 The application keeps undo, rebuild, caching and file formats on its side of one kernel boundary.
@@ -25,6 +25,15 @@ Nothing hangs: an edit that cannot finish in reasonable time fails fast with a p
 Over time, more parts are made to build within that limit.
 The browser app is the priority: a new feature works in the browser before it merges, and desktop-only work waits until the browser can run it.
 Measurement, timing and comparison tooling live in tests, CI and the development build, never in the runtime path of a user edit.
+
+## Fix the cause, for the whole class
+
+Every fix starts from its root cause: what is wrong in the method, not in the document that showed it.
+The fix is the general, long-term solution for every document, command and interface path that shares the cause, and the failing case is only its first witness.
+When the cause or the right method is not clear, the answer comes from the research notes in Catallax, published work and the way mature CAD systems solve it, and the change says which.
+A general fix replaces the special cases that stood in for it.
+It is proved on documents and paths that did not lead to it.
+A patch that makes one document, command or count work is not accepted, even when every test passes; if the general solution is too large for now, the cause and that solution are written down as work to do.
 
 ## Honest results
 
@@ -59,5 +68,5 @@ Work follows the most usable parametric CAD features first: parts and drawings, 
 File exchange includes the formats robot simulators read, such as URDF and USD, with joints taken from the mates.
 A strength analysis (FEA) tool belongs in SolidDraft's future, after the kernel work it depends on is sorted.
 
-A change aligns when it makes a feature work for a real part on Catallax, in the browser first, sends any Catallax work it needs to the Catallax repository as an issue, keeps each result honest, and adds no more machinery than the task needs.
-A change should be resisted when it works around Catallax for solid geometry instead of raising the Catallax issue, presents an unchecked result as finished, hides a kernel choice meant for the user, adds a mode the user did not need, lets the app hang instead of failing fast, or adds machinery whose job is to wait for, retry or wrap a proof.
+A change aligns when it makes a feature work for a real part on Catallax, in the browser first, fixes the root cause for every document, command and interface path that shares it, sends any Catallax work it needs to the Catallax repository as an issue, keeps each result honest, and adds no more machinery than the task needs.
+A change should be resisted when it works around Catallax for solid geometry instead of raising the Catallax issue, patches the one case that failed instead of fixing its cause, presents an unchecked result as finished, hides a kernel choice meant for the user, adds a mode the user did not need, lets the app hang instead of failing fast, or adds machinery whose job is to wait for, retry or wrap a proof.

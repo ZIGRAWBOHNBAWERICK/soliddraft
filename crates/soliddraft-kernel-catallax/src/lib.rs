@@ -3360,6 +3360,11 @@ impl Kernel for CatallaxKernel {
 
     fn face_carriers(&self, body: BodyId) -> KernelResult<Vec<FaceCarrier>> {
         self.observe("face_carriers", || {
+            if let Some(approximate) = self.approximate(body)?
+                && approximate.imported_solid()
+            {
+                return approximate.face_carriers();
+            }
             let solid = self.solid(body)?;
             convert::face_carriers(&solid.app, &solid.ids)
         })

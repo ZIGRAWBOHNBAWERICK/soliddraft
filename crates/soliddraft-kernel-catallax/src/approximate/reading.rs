@@ -160,6 +160,40 @@ impl Approximate {
         Ok(Reading::of_source(solid.faces()))
     }
 
+    /// Each face's plane or cylinder by the body's own definition, with no mesh.
+    pub(crate) fn face_carriers(&self) -> KernelResult<Vec<FaceCarrier>> {
+        let topology = self.topology()?;
+        let reading = self.reading()?;
+        let read: BTreeMap<FaceId, &ReadFace> =
+            reading.faces.iter().filter_map(|face| Some((*self.faces.get(&face.key)?, face))).collect();
+        let carrier = |face: &FaceInfo| {
+            let mut out = FaceCarrier {
+                id: face.id,
+                surface: face.surface,
+                normal: None,
+                on_plane: None,
+                axis: None,
+                origins: face.origins.clone(),
+            };
+            match read.get(&face.id).map(|read| &read.carrier) {
+                Some(Carrier::Plane { point, .. }) => {
+                    out.normal = face.normal;
+                    out.on_plane = Some(vec(point));
+                }
+                Some(Carrier::Cylinder { point, axis, radius }) => {
+                    out.axis = vec(axis).normalized().map(|direction| FaceAxis {
+                        point: vec(point),
+                        direction,
+                        radius: radius.to_f64_nearest(),
+                    });
+                }
+                _ => {}
+            }
+            out
+        };
+        Ok(topology.faces.iter().map(carrier).collect())
+    }
+
     /// The copy the feature finder reads, and the interface id of each of its faces.
     pub(crate) fn finder_copy(
         &self,

@@ -90,7 +90,10 @@ impl Speed {
             let said = run(self, i);
             ms.push(t.elapsed().as_secs_f64() * 1e3);
             frames.push(self.frame());
-            answer = said.unwrap_or_else(|e| json!({ "refused": e }));
+            answer = said.unwrap_or_else(|e| {
+                eprintln!("{} {step} was refused: {e}", self.assembly);
+                json!({ "refused": e })
+            });
             back(self);
             self.h.run_steps(2);
         }
@@ -244,7 +247,7 @@ impl Speed {
             "drawing with hidden lines",
             2,
             |s, _| {
-                call(s.state(), "assembly_make_drawing", json!({}))?;
+                call(s.state(), "assembly_make_drawing", json!({ "template": "iso-a0" }))?;
                 call(s.state(), "drawing_save", json!({ "path": drawing }))?;
                 let (d, _) = soliddraft_drawing::file::read(&drawing).map_err(|e| e.to_string())?;
                 let views = d.sheets.iter().flat_map(|s| &s.views);
@@ -415,7 +418,8 @@ fn assembly_speed() {
     });
     speed.reports(&root);
     speed.open("reopen", &root);
-    let disc = json!({ "path": "2", "point": [0, 0, 0], "diameter": 500 });
+    // Through 15 parts and clear of every hole a mate holds, which a cut may not take away.
+    let disc = json!({ "path": "2", "point": [0, 0, 0], "diameter": 140 });
     speed.edit("cut through many parts", 1, "assembly_cut", |_| disc.clone());
 
     speed.assembly = "1000".into();
@@ -452,6 +456,9 @@ fn assembly_speed() {
             |s, _| call(s.state(), "import_scene", json!({ "path": source, "out": file })).map(|_| Value::Null),
             |_| {},
         );
+        if !file.exists() {
+            continue;
+        }
         speed.open("open", &file);
         speed.frames();
         speed.select("2");

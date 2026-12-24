@@ -779,7 +779,10 @@ impl Document {
         };
         let mut out = Vec::new();
         for feature in &self.features {
-            out.extend(held(&feature.name, reference::face_refs(&feature.kind)));
+            // An import holds no face references, only megabytes to search through.
+            if !matches!(feature.kind, crate::FeatureKind::ImportStep(_)) {
+                out.extend(held(&feature.name, reference::face_refs(&feature.kind)));
+            }
         }
         for appearance in &self.materials.appearances {
             out.extend(held("Appearance", reference::face_refs(appearance)));

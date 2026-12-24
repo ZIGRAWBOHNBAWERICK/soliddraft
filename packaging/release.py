@@ -82,7 +82,9 @@ def archive(platform, source):
                 if path.is_file():
                     package.write(path, path.relative_to(source))
             for path in (ROOT / "LICENSE", ROOT / "NOTICE", ROOT / "THIRD-PARTY.md"):
-                package.write(path, path.name)
+                # A second copy under one name makes unzip stop and ask which to keep.
+                if path.name not in package.namelist():
+                    package.write(path, path.name)
 
 
 def collect(platform):

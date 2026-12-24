@@ -23,6 +23,7 @@ pub(super) fn before_configurations(id: &str, current: &Value, plain: fn(&Value)
         "bend",
         "twist",
         "wrap",
+        "set_material",
         "base_flange",
         "edit_base_flange",
         "edge_flange",

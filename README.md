@@ -18,6 +18,7 @@ SolidDraft is alpha software. Keep backups of your documents. In SolidDraft 0.8.
 - [Assemblies](docs/assemblies.md#in-the-app), on the desktop and [in the browser](docs/web.md). Insert parts and sub-assemblies, place them by position and rotation, save and reopen. Supported [mates](docs/mates.md) constrain components; [interference and clearance checks](docs/interference.md) report their proofs and refusals.
 - ISO and ANSI drawings with projected views, sections, details, dimensions and annotations. Export to SVG, PDF or DXF. See [working with drawings](docs/documents.md#drawing-views).
 - Lattices and gyroids with an unproved viewport preview and certified STL export. See [field modelling](docs/modelling.md#terminal-lattice) and [export limits](docs/exchange.md#terminal-fields).
+- [Code mode](docs/code-mode.md): build or edit a part with one TypeScript program, in the app, in the browser or on the command line.
 - A desktop [assistant and MCP interface](docs/assistant.md), plus a [headless command line](docs/development.md#command-line) for recipes, parts, drawings and exports. The public browser app has no AI assistant or API key.
 
 Broader modelling domains remain in design; a working command can still refuse unsupported inputs. See the [roadmap](ROADMAP.md) for what comes next. A failed or pending feature cannot export an unproved whole part.
@@ -32,7 +33,7 @@ Start with a sketch on a plane or planar face, add dimensions with `D`, then ext
 
 ## Build from source
 
-Install Rust 1.95 or later, then run these commands from the repository root. There is no C++ kernel, submodule or separate kernel build.
+Install Rust 1.98 or later and a C compiler, then run these commands from the repository root. There is no C++ kernel, submodule or separate kernel build; the C compiler builds the script engine.
 
 ```sh
 cargo build --release --locked

@@ -4733,6 +4733,28 @@ impl Document {
         self.publish_ready(ready, || fallback.unwrap_or(Ok(None)));
     }
 
+    /// Removes every feature and every material, and counts bodies from the first again,
+    /// so what is built next is named as it would be in a new part.
+    pub(crate) fn start_over(&mut self) -> Result<(), String> {
+        self.void_appearance_gesture();
+        for assigned in self.model.materials().material.clone() {
+            let (material, default_appearance, scope) = (None, None, assigned.scope);
+            let command = match assigned.body {
+                Some(body) => model::Command::SetBodyMaterial { body, material, default_appearance, scope },
+                None => model::Command::SetMaterial { material, default_appearance, scope },
+            };
+            self.model.execute(command).map_err(|e| refused(&self.model, e))?;
+            self.touch();
+        }
+        // Last first, so nothing is left without what it is built on.
+        while let Some(id) = self.features.last().map(|f| f.id) {
+            self.apply(Command::DeleteFeature(id))?;
+        }
+        self.model.restart_bodies();
+        self.active_body = 0;
+        Ok(())
+    }
+
     /// Starts the next additive feature in a separate body.
     pub fn new_body(&mut self) {
         self.active_body = if self.model.features().is_empty() { 0 } else { self.model.next_body() };
@@ -4748,9 +4770,11 @@ impl Document {
     /// as a STEP surface model imported as it is, is named a surface body, and one built
     /// within a stated tolerance an approximate body.
     pub fn body_name(&self, key: u32) -> String {
-        if let Some(name) = self.model.visibility().body_name(key) {
-            return name.to_owned();
-        }
+        self.model.visibility().body_name(key).map_or_else(|| self.plain_body_name(key), str::to_owned)
+    }
+
+    /// The label body `key` has while the user gives it no other.
+    pub(crate) fn plain_body_name(&self, key: u32) -> String {
         if self
             .model
             .live_bodies()

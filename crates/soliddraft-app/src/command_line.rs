@@ -159,7 +159,7 @@ impl StatusNote {
             NoteKind::Error => theme::error(),
         };
         Self {
-            text: crate::geometry_message::for_user(&note.text),
+            text: if note.plain { note.text.clone() } else { crate::geometry_message::for_user(&note.text) },
             color,
             fresh: note.at.elapsed() < NOTE_ON_BAR,
             report: note.report,

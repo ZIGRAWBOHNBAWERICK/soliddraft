@@ -298,6 +298,13 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     s.call("edit_cut", json!({ "feature": "Cut-Extrude2", "through_all": true, "depth": 1, "flip": false }));
     s.call("suppress", json!({ "feature": "Boss-Extrude4", "suppressed": true }));
     s.call("delete_feature", json!({ "feature": "Boss-Extrude4" }));
+    s.call("set_material", json!({ "material": "steel-generic" }));
+    s.call("undo", json!({}));
+    soliddraft_app::script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
+    let script = "part.set_material({ material: 'steel-generic' }); print(part.edges({ side: 'top' }).length > 0);";
+    let report = s.call("run_script", json!({ "script": script }));
+    assert_eq!((&report["status"], &report["printed"]), (&json!("applied"), &json!(["true"])), "{report}");
+    s.call("undo", json!({}));
     s.call("rename", json!({ "feature": "Cut-Extrude2", "name": "Hole" }));
     s.call("rename_plane", json!({ "plane": "right", "name": "Side" }));
     // The boss, not the plate: the plate's rectangle is centred, so a new size moves its edges

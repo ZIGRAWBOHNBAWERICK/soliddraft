@@ -621,7 +621,7 @@ fn perturbed(p: &Placement, k: usize, h: f64) -> Placement {
 }
 /// The rates of every residual row, by the motions of `movers`. `poses` holds the tied
 /// parts too. Each constraint is read at the poses it needs only.
-fn jacobian(
+pub(super) fn jacobian(
     movers: &BTreeMap<&Body, usize>,
     poses: &BTreeMap<Body, Placement>,
     mated: &Mated,

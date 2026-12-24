@@ -149,6 +149,37 @@ impl SheetSettings {
         twice.then(|| "The bend table has two rows for the same thickness, radius and angle.".into())
     }
 
+    /// The row a measured table would hold for this bend if it were made exactly as the
+    /// K factor says: the deduction, or for a bend past square where the flat sheet is
+    /// longer than the outside lengths, the allowance.
+    fn k_factor_value(&self, measure: BendMeasure, angle_deg: f64, radius: f64) -> f64 {
+        let allowance = angle_deg.to_radians() * (radius + self.k_factor * self.thickness);
+        match measure {
+            BendMeasure::Allowance => tidy(allowance),
+            BendMeasure::Deduction => tidy(2.0 * outside_setback(angle_deg, radius, self.thickness) - allowance),
+        }
+    }
+
+    /// A row for one bend of this sheet, holding what the K factor gives it.
+    pub fn table_row(&self, measure: BendMeasure, angle_deg: f64, radius: f64) -> BendRow {
+        let value = self.k_factor_value(measure, angle_deg, radius).max(0.0);
+        BendRow { thickness: self.thickness, radius, angle_deg, value }
+    }
+
+    /// A bend table that gives each of `bends`, an angle and an inside radius, the flat
+    /// length the K factor gives it, so the part keeps its flat size when the table takes
+    /// over. It holds deductions, or allowances when a bend's deduction would be below
+    /// zero, which a table cannot hold.
+    pub fn table_from_k_factor(&self, bends: &[(f64, f64)]) -> BendTable {
+        let negative =
+            bends.iter().any(|&(angle, radius)| self.k_factor_value(BendMeasure::Deduction, angle, radius) < 0.0);
+        let measure = if negative { BendMeasure::Allowance } else { BendMeasure::Deduction };
+        BendTable {
+            measure,
+            rows: bends.iter().map(|&(angle, radius)| self.table_row(measure, angle, radius)).collect(),
+        }
+    }
+
     /// The length of flat sheet a bend takes up, mm.
     pub fn allowance(&self, angle_deg: f64, radius: f64) -> Result<f64, String> {
         let Some(table) = &self.table else {
@@ -302,6 +333,18 @@ pub struct EdgeFlangeFeature {
 }
 
 impl EdgeFlangeFeature {
+    /// Where the bend starts when `setback` is left out, mm in from the edge: the outside
+    /// of the bent sheet stays where the edge was.
+    pub fn automatic_setback(angle_deg: f64, radius: f64, thickness: f64) -> f64 {
+        tidy(outside_setback(angle_deg, radius, thickness))
+    }
+
+    /// The relief notch when `relief` is left out: one thickness wide and one thickness
+    /// past where the bend starts.
+    pub fn automatic_relief(setback: f64, thickness: f64) -> Relief {
+        Relief { width: thickness, depth: tidy(setback + thickness) }
+    }
+
     /// A square flange along the whole of `edge`, `length` long outside.
     pub fn new(edge: EdgeRef, length: f64) -> Self {
         EdgeFlangeFeature {

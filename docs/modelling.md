@@ -353,8 +353,15 @@ reads from the top of the bar.
 
 A sheet metal part starts with one base flange, which holds the sheet settings for the
 whole part: the thickness, the inside radius, and a K factor or a bend table. Edge flanges
-fold from its edges. For now they are built with commands, by an agent or in a
-`soliddraft run` script. There are no ribbon buttons or forms yet.
+fold from its edges.
+
+The Sheet metal group on the Solid tab has Base flange, Edge flange and Flat DXF. Base
+flange starts from a sketch, and its form holds the sheet settings and the bend table. Edge
+flange folds from the edge you click, also offered in that edge's right-click menu. Edit
+feature opens either form again. A setting the flange works out for itself, such as its
+relief, has a box: ticking it starts from the value in use. Ticking "Use a bend table"
+starts with a row for each bend the part has, holding what the K factor gives, so the flat
+size stays as it was until you type your own numbers.
 
 | Command | What it does |
 |---|---|
@@ -363,6 +370,11 @@ fold from its edges. For now they are built with commands, by an agent or in a
 | `edge_flange` | Folds a flange from a straight outside edge. |
 | `edit_edge_flange` | Changes a flange's size, angle, position or relief. |
 | `flat_pattern` | Returns the unfolded part. |
+| `export_flat_dxf` | Writes the unfolded part as DXF. |
+
+Flat DXF, also in the File menu and the body's right-click menu, writes the flat pattern at
+full size in millimetres. The outline and holes are on layer `OUTLINE`, and the bend lines
+on `BEND_UP` and `BEND_DOWN`. A spline in the outline goes out as short lines.
 
 A closed outline makes a flat plate, thickened along the sketch's normal. An open chain of
 lines makes a strip `width` wide with a bend at each corner, and its sheet lies on the left

@@ -1069,9 +1069,9 @@ pub(crate) fn feature_icon(kind: &FeatureKind) -> Icon {
         FeatureKind::Draft(_) => Icon::Draft,
         FeatureKind::DirectFace(_) => Icon::Plane,
         FeatureKind::Combine { .. } => Icon::Extrude,
-        FeatureKind::Shell(_) | FeatureKind::Thicken(_) | FeatureKind::BaseFlange(_) | FeatureKind::EdgeFlange(_) => {
-            Icon::Shell
-        }
+        FeatureKind::Shell(_) | FeatureKind::Thicken(_) => Icon::Shell,
+        FeatureKind::BaseFlange(_) => Icon::BaseFlange,
+        FeatureKind::EdgeFlange(_) => Icon::EdgeFlange,
         FeatureKind::Wrap(_) => Icon::Wrap,
         FeatureKind::Shape(edit) => crate::feature_forms::shape_icon(edit),
         FeatureKind::Offset(_) => Icon::Cad("srf_offset"),

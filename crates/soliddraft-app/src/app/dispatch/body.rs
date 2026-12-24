@@ -28,6 +28,7 @@ pub enum BodyAction {
     StartShape(soliddraft_model::ShapeEdit),
     StartOffset,
     StartThicken,
+    StartEdgeFlange,
     StartLattice,
     StartGyroid,
     StartRepair(FeatureId),
@@ -198,6 +199,14 @@ impl SolidDraftApp {
                         side: soliddraft_kernel_api::ThickenSide::Front,
                     }),
                 );
+                self.state.doc.selection = None;
+            }
+            BodyAction::StartEdgeFlange => {
+                let edge = match self.state.doc.selection {
+                    Some(Selection::Edge(edge)) => self.state.doc.edge_ref(edge),
+                    _ => None,
+                };
+                self.open_editor(None, EditorParams::EdgeFlange(crate::sheet_metal::form::EdgeFlangeForm::new(edge)));
                 self.state.doc.selection = None;
             }
             BodyAction::StartShell => {

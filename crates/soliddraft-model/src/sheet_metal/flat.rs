@@ -10,9 +10,9 @@ use serde::Serialize;
 use soliddraft_kernel_api::{BodyId, Origin, Vec3, drawing::Curve3};
 use soliddraft_sketch::P2;
 
-use super::{Sheet, SheetSettings};
+use super::{BaseFlangeFeature, Sheet, SheetSettings};
 use crate::document::Document;
-use crate::feature::{FeatureId, FeatureKind};
+use crate::feature::{Feature, FeatureId, FeatureKind};
 
 /// How far apart two ends may lie and still meet, mm.
 const JOIN: f64 = 1e-5;
@@ -604,15 +604,21 @@ fn unfold(
 }
 
 impl Document {
+    /// The base flange the part's sheet starts from: none when the part has no flange
+    /// above the rollback bar that is not suppressed.
+    pub fn base_flange(&self) -> Option<(&Feature, &BaseFlangeFeature)> {
+        let active = self.active_count();
+        self.features()[..active].iter().filter(|f| !f.suppressed).find_map(|f| match &f.kind {
+            FeatureKind::BaseFlange(b) => Some((f, b)),
+            _ => None,
+        })
+    }
+
     /// The part's flat pattern as its body is now, or why there is none, for people.
     /// `None` for a part with no base flange.
     pub fn flat_pattern(&self) -> Option<Result<FlatPattern, String>> {
-        let active = self.active_count();
-        let (base, settings) =
-            self.features()[..active].iter().filter(|f| !f.suppressed).find_map(|f| match &f.kind {
-                FeatureKind::BaseFlange(b) => Some((f, &b.sheet)),
-                _ => None,
-            })?;
+        let (base, flange) = self.base_flange()?;
+        let settings = &flange.sheet;
         let end = self.built.len();
         let (Some(sheet), Some(body)) = (self.sheet_in(base.body, end), self.body_at(base.body, end)) else {
             return Some(Err("The base flange has not been built, so there is nothing to unfold.".into()));

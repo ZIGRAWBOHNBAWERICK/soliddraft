@@ -146,6 +146,8 @@ pub enum Key {
     RevolveFlip,
     /// Holds the place of a section a tick box has turned off, so its header shows.
     SectionOff,
+    /// A field of the Base flange or Edge flange form.
+    Sheet(crate::sheet_metal::form::SheetKey),
 }
 
 /// The section of an extrusion's or cut's start.
@@ -468,6 +470,8 @@ pub fn spec(
             }
             ("wrap", Icon::Wrap, fields)
         }
+        EditorParams::BaseFlange(_) => ("base_flange", Icon::BaseFlange, crate::sheet_metal::form::fields(params)),
+        EditorParams::EdgeFlange(_) => ("edge_flange", Icon::EdgeFlange, crate::sheet_metal::form::fields(params)),
         EditorParams::Thicken(_) => (
             "thicken",
             Icon::Shell,
@@ -532,6 +536,7 @@ pub fn spec(
                 crate::state::ProfileFeature::Revolve => Icon::Revolve,
                 crate::state::ProfileFeature::Sweep => Icon::Sweep,
                 crate::state::ProfileFeature::Wrap => Icon::Wrap,
+                crate::state::ProfileFeature::BaseFlange => Icon::BaseFlange,
             };
             ("pick_sketch", icon, fields)
         }
@@ -745,6 +750,8 @@ pub(crate) struct Context {
     grades: properties::GradeChoices,
     /// Whether the kernel builds a graded wall for the open Shell or Thicken.
     graded_thickness: bool,
+    /// What the sheet metal forms read from the part.
+    sheet: crate::sheet_metal::form::Facts,
 }
 
 impl Context {
@@ -796,6 +803,7 @@ pub(crate) fn context(state: &crate::state::AppState) -> Option<Context> {
     };
     Some(Context {
         editing: editor.target.is_some(),
+        sheet: crate::sheet_metal::form::facts(&state.doc, &editor.params, &editor.marks),
         graded_thickness,
         imprint_tools: if matches!(
             editor.params,
@@ -1032,7 +1040,7 @@ fn draft_option(ui: &mut egui::Ui, key: Key, draft: &mut Option<crate::document:
     }
 }
 
-fn number(ui: &mut egui::Ui, label: &str, unit: &str, widget: impl egui::Widget) {
+pub(crate) fn number(ui: &mut egui::Ui, label: &str, unit: &str, widget: impl egui::Widget) {
     number_field(ui, label, unit, widget);
 }
 
@@ -1145,7 +1153,7 @@ fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, name: &str, value: &mut T, cho
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, name));
 }
 
-fn readout(ui: &mut egui::Ui, text: impl Into<String>) {
+pub(crate) fn readout(ui: &mut egui::Ui, text: impl Into<String>) {
     let text = text.into();
     ui.add(egui::Label::new(&text).truncate()).on_hover_text(text);
 }
@@ -1449,6 +1457,13 @@ pub(crate) fn render(
     use soliddraft_kernel_api::{HoleDepth, LatticeCell};
     if key == Key::Edges {
         picked_edges(ui, editor);
+        return false;
+    }
+    if let Key::Sheet(key) = key {
+        let sketch_name = |id| {
+            context.sketches.iter().find(|(i, _)| *i == id).map_or_else(|| "Missing sketch".into(), |(_, n)| n.clone())
+        };
+        crate::sheet_metal::form::render(ui, key, &mut editor.params, &context.sheet, &sketch_name);
         return false;
     }
     if let Key::QuickProfile(circle) = key {

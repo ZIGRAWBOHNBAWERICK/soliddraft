@@ -1001,11 +1001,11 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
             Some(
                 crate::document::FeatureKind::Shell(_)
                 | crate::document::FeatureKind::Offset(_)
-                | crate::document::FeatureKind::Thicken(_)
-                | crate::document::FeatureKind::BaseFlange(_)
-                | crate::document::FeatureKind::EdgeFlange(_),
+                | crate::document::FeatureKind::Thicken(_),
             ),
         ) => Icon::Shell,
+        (Selection::Feature(_), Some(crate::document::FeatureKind::BaseFlange(_))) => Icon::BaseFlange,
+        (Selection::Feature(_), Some(crate::document::FeatureKind::EdgeFlange(_))) => Icon::EdgeFlange,
         (Selection::Feature(_), Some(crate::document::FeatureKind::Wrap(_))) => Icon::Wrap,
         (Selection::Feature(_), Some(crate::document::FeatureKind::Shape(edit))) => {
             crate::feature_forms::shape_icon(edit)

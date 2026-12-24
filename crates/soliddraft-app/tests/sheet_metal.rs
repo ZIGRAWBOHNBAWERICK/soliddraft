@@ -8,6 +8,7 @@ use soliddraft_app::geometry_message::for_user;
 use soliddraft_assistant::tools::call_checked;
 use soliddraft_assistant::{Caller, ToolOutput};
 use soliddraft_kernel_api::{BodyAccuracy, BodyKind};
+use soliddraft_model::sheet_metal::{BendMeasure, FlatCurve};
 use std::f64::consts::PI;
 
 fn blank() -> Document {
@@ -23,6 +24,10 @@ fn invoke(doc: &mut Document, tool: &str, input: Value) -> ToolOutput {
 fn call(doc: &mut Document, tool: &str, input: Value) -> Value {
     let answer = invoke(doc, tool, input);
     assert!(!answer.is_error, "{tool}: {}", answer.content);
+    // Every flat pattern these tests ask for is also written as DXF and read back.
+    if tool == "flat_pattern" {
+        dxf_reopens(doc);
+    }
     serde_json::from_str(&answer.content).unwrap()
 }
 
@@ -92,6 +97,101 @@ fn volume(doc: &Document) -> f64 {
 #[track_caller]
 fn close(found: f64, agreed: f64, within: f64) {
     assert!((found - agreed).abs() <= within, "{found} is not {agreed}");
+}
+
+/// One entity of a DXF file: its type, its layer and the numbers its group codes give.
+struct Drawn {
+    kind: String,
+    layer: String,
+    numbers: std::collections::HashMap<i32, f64>,
+}
+
+impl Drawn {
+    fn point(&self, code: i32) -> [f64; 2] {
+        [self.numbers[&code], self.numbers[&(code + 10)]]
+    }
+}
+
+/// The entities of a DXF file, read from its group codes by this test alone, so the file
+/// is not judged by the library that wrote it.
+fn entities(dxf: &[u8]) -> Vec<Drawn> {
+    let text = std::str::from_utf8(dxf).expect("an ASCII DXF");
+    assert!(text.contains("$INSUNITS\r\n 70\r\n     4\r\n"), "the file says its numbers are millimetres");
+    let mut lines = text.lines().map(str::trim);
+    let mut pairs = std::iter::from_fn(move || Some((lines.next()?.parse::<i32>().unwrap(), lines.next()?)));
+    assert!(pairs.any(|pair| pair == (2, "ENTITIES")));
+    let mut found: Vec<Drawn> = Vec::new();
+    for (code, value) in pairs.take_while(|pair| *pair != (0, "ENDSEC")) {
+        match (code, found.last_mut()) {
+            (0, _) => found.push(Drawn { kind: value.into(), layer: String::new(), numbers: Default::default() }),
+            (8, Some(entity)) => entity.layer = value.into(),
+            (10..=59, Some(entity)) => {
+                entity.numbers.insert(code, value.parse().unwrap());
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The part's flat pattern, written as DXF and read back, holds the same outline, holes
+/// and bend lines at full size, each on its layer.
+#[track_caller]
+fn dxf_reopens(doc: &Document) {
+    let pattern = doc.model().flat_pattern().expect("a base flange").unwrap();
+    let mut read = entities(&soliddraft_drawing::export::flat::flat_dxf(&pattern).unwrap());
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6;
+    let at = |p: &soliddraft_model::sketch::P2| [p.u, p.v];
+    let mut take = |layer: &str, kind: &str, same: &dyn Fn(&Drawn) -> bool| {
+        let found = read.iter().position(|e| e.layer == layer && e.kind == kind && same(e));
+        read.swap_remove(found.unwrap_or_else(|| panic!("no such {kind} on {layer}")));
+    };
+    let joins = |e: &Drawn, a: [f64; 2], b: [f64; 2]| {
+        near(e.point(10), a) && near(e.point(11), b) || near(e.point(10), b) && near(e.point(11), a)
+    };
+    let curves: Vec<&FlatCurve> = pattern.outline.iter().chain(pattern.holes.iter().flatten()).collect();
+    for curve in &curves {
+        match curve {
+            FlatCurve::Line { from, to } => take("OUTLINE", "LINE", &|e| joins(e, at(from), at(to))),
+            FlatCurve::Arc { center, radius, from, to, clockwise } => {
+                let (start, end) = if *clockwise { (to, from) } else { (from, to) };
+                let on = |degrees: f64| {
+                    let (sin, cos) = degrees.to_radians().sin_cos();
+                    [center.u + radius * cos, center.v + radius * sin]
+                };
+                take("OUTLINE", "ARC", &|e| {
+                    near(e.point(10), at(center))
+                        && near(on(e.numbers[&50]), at(start))
+                        && near(on(e.numbers[&51]), at(end))
+                });
+            }
+            FlatCurve::Circle { center, radius } => {
+                take("OUTLINE", "CIRCLE", &|e| near(e.point(10), at(center)) && (e.numbers[&40] - radius).abs() < 1e-6)
+            }
+            FlatCurve::Spline { .. } => {}
+        }
+    }
+    for bend in &pattern.bends {
+        let layer = if bend.up { "BEND_UP" } else { "BEND_DOWN" };
+        take(layer, "LINE", &|e| joins(e, at(&bend.from), at(&bend.to)));
+    }
+    // A spline goes out as short lines that run from one of its ends to the other. They
+    // are looked for last, when only they are left.
+    for curve in curves {
+        let FlatCurve::Spline { points, .. } = curve else { continue };
+        let (mut here, end) = (at(&points[0]), at(points.last().unwrap()));
+        let mut steps = 0;
+        while !near(here, end) {
+            let next = read.iter().position(|e| {
+                e.layer == "OUTLINE" && e.kind == "LINE" && (near(e.point(10), here) || near(e.point(11), here))
+            });
+            let line = read.swap_remove(next.unwrap_or_else(|| panic!("the spline's lines break off at {here:?}")));
+            here = if near(line.point(10), here) { line.point(11) } else { line.point(10) };
+            steps += 1;
+        }
+        assert!(steps > 8, "a curve in {steps} lines");
+    }
+    assert!(read.is_empty(), "the DXF holds more than the pattern");
 }
 
 /// Checks the formed volume and the flat size, saves, reopens and checks both again.
@@ -315,6 +415,63 @@ fn an_opposite_hand_unfolds_as_the_mirror_image() {
 
 /// Beyond the five parts: what a flange works out for itself, and the shapes that would
 /// give a wrong pattern, which are refused.
+#[test]
+fn a_spline_cut_is_in_the_dxf() {
+    let mut doc = plate(60.0, 40.0, json!({"thickness":2,"radius":2}));
+    let at = |p: [f64; 2]| json!({"u":p[0],"v":p[1]});
+    let line = |a, b| json!({"tool":"add","kind":{"type":"line","a":at(a),"b":at(b)},"construction":false});
+    let points = [[10.0, 10.0], [20.0, 18.0], [30.0, 6.0], [40.0, 14.0]].map(at);
+    let spline = json!({"tool":"add","kind":{"type":"spline","mode":"control","points":points},"construction":false});
+    let outline =
+        [spline, line([40.0, 14.0], [40.0, 30.0]), line([40.0, 30.0], [10.0, 30.0]), line([10.0, 30.0], [10.0, 10.0])];
+    call(&mut doc, "sketch_geometry", json!({"plane":"top","offset":10,"operations":outline}));
+    call(&mut doc, "cut", json!({"sketch":"Sketch2","through_all":true,"depth":10,"flip":false}));
+    let pattern = call(&mut doc, "flat_pattern", json!({}));
+    let holes = pattern["holes"].as_array().unwrap();
+    assert!(holes.len() == 1 && holes[0].as_array().unwrap().iter().any(|c| c["type"] == "spline"), "{pattern:#}");
+}
+
+/// Turning a bend table on must leave the part's flat size alone, whatever its bends:
+/// square, open, past square, of another radius and in an open strip.
+#[test]
+fn a_table_made_from_the_k_factor_keeps_the_flat_pattern() {
+    let take_over = |doc: &mut Document, shapes: usize, measure: BendMeasure| {
+        let before = call(doc, "flat_pattern", json!({}));
+        let (_, base) = doc.model().base_flange().expect("a base flange");
+        let bends = doc.model().bend_shapes(base);
+        assert_eq!(bends.len(), shapes, "{bends:?}");
+        let table = base.sheet.table_from_k_factor(&bends);
+        assert_eq!(table.measure, measure);
+        let row = |r: &soliddraft_model::sheet_metal::BendRow| json!({"thickness":r.thickness,"radius":r.radius,"angle":r.angle_deg,"value":r.value});
+        let rows: Vec<Value> = table.rows.iter().map(row).collect();
+        let feature = json!({"feature":"Base-Flange1","bend_table":{"measure":table.measure,"rows":rows}});
+        call(doc, "edit_base_flange", feature);
+        let after = call(doc, "flat_pattern", json!({}));
+        for i in 0..2 {
+            close(after["size"][i].as_f64().unwrap(), before["size"][i].as_f64().unwrap(), 1e-6);
+        }
+        assert_eq!(after["bends"].as_array().unwrap().len(), before["bends"].as_array().unwrap().len());
+    };
+
+    let mut doc = plate(80.0, 60.0, json!({"thickness":2,"radius":2}));
+    for (middle, settings) in [
+        ([40.0, 60.0, 2.0], json!({"length":20,"offset":10,"width":50})),
+        ([40.0, 0.0, 2.0], json!({"length":20,"offset":10,"width":50,"angle":45})),
+        ([80.0, 30.0, 2.0], json!({"length":20,"offset":10,"width":30,"angle":170})),
+        ([0.0, 30.0, 2.0], json!({"length":20,"offset":10,"width":30,"radius":4})),
+    ] {
+        let mut flange = json!({"edge":edge(&doc, middle)});
+        flange.as_object_mut().unwrap().extend(settings.as_object().unwrap().clone());
+        call(&mut doc, "edge_flange", flange);
+    }
+    // A bend past square that its outside lengths cannot express as a deduction.
+    take_over(&mut doc, 4, BendMeasure::Allowance);
+
+    let sheet = json!({"thickness":1,"radius":1,"width":30});
+    let mut doc = strip(&[[0.0, 0.0], [40.0, 0.0], [60.0, 20.0], [60.0, 50.0]], sheet);
+    take_over(&mut doc, 1, BendMeasure::Deduction);
+}
+
 #[test]
 fn flanges_the_pattern_can_and_cannot_unfold() {
     // Reliefs sized from the sheet, and a countersink, which is cut at its smaller size.

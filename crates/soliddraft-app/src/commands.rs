@@ -117,7 +117,7 @@ impl From<DrawingTab> for Tab {
 pub fn panels(tab: Tab) -> &'static [&'static str] {
     use DrawingTab as D;
     match tab {
-        Tab::Part(RibbonTab::Solid) => &["Sketch", "Create", "Remove", "Modify", "Pattern", "Reference"],
+        Tab::Part(RibbonTab::Solid) => &["Sketch", "Create", "Remove", "Modify", "Pattern", "Reference", "Sheet metal"],
         Tab::Part(RibbonTab::Sketch) => &["Sketch", "Draw", "Modify", "Transform", "Constrain", "Display", "View"],
         Tab::Part(RibbonTab::Inspect) => &["Measure", "Annotate", "Check", "Surface quality"],
         Tab::Part(RibbonTab::View) => &["Orientation", "Display", "Projection", "Panels"],
@@ -535,7 +535,7 @@ impl CommandSpec {
         self
     }
 
-    fn outside_sketch(mut self) -> Self {
+    pub(crate) fn outside_sketch(mut self) -> Self {
         self.outside_sketch = true;
         self.shown = |s| !s.in_sketch();
         self
@@ -1446,12 +1446,12 @@ fn has_body(s: &AppState) -> bool {
 /// Why no CAD feature may be added now: an active lattice or gyroid is the last feature.
 /// The same typed policy refuses the add in the document; the kernel's is
 /// `lattice.cad-after-lattice`.
-fn after_field(s: &AppState) -> Option<String> {
+pub(crate) fn after_field(s: &AppState) -> Option<String> {
     s.doc.model().cad_after_field().map(|e| e.to_string())
 }
 
 /// No terminal field stands in the way of adding a CAD feature.
-fn field_open(s: &AppState) -> bool {
+pub(crate) fn field_open(s: &AppState) -> bool {
     after_field(s).is_none()
 }
 
@@ -1468,7 +1468,7 @@ fn can_export(s: &AppState) -> bool {
         && has_body(s)
 }
 
-fn editing(s: &AppState, f: fn(&EditorParams) -> bool) -> bool {
+pub(crate) fn editing(s: &AppState, f: fn(&EditorParams) -> bool) -> bool {
     s.editor.as_ref().is_some_and(|e| f(&e.params))
 }
 
@@ -3656,7 +3656,10 @@ mod tests {
     #[test]
     fn the_ribbon_keeps_its_layout() {
         let panels = |tab: RibbonTab| ribbon(tab).iter().map(|(p, _)| *p).collect::<Vec<_>>();
-        assert_eq!(panels(RibbonTab::Solid), ["Sketch", "Create", "Remove", "Modify", "Pattern", "Reference"]);
+        assert_eq!(
+            panels(RibbonTab::Solid),
+            ["Sketch", "Create", "Remove", "Modify", "Pattern", "Reference", "Sheet metal"]
+        );
         assert_eq!(
             panels(RibbonTab::Sketch),
             ["Sketch", "Draw", "Modify", "Transform", "Constrain", "Display", "View"]

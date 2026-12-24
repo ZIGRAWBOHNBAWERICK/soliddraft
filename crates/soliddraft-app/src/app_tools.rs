@@ -339,6 +339,7 @@ impl AppTools<'_> {
             "export_3mf" => self.export_part(ExportFormat::ThreeMf, input),
             "export_obj" => self.export_part(ExportFormat::Obj, input),
             "export_stand_in" => self.export_part(ExportFormat::StandIn, input),
+            "export_flat_dxf" => self.export_flat_dxf(input),
             "roll_to_end" => self.roll_to_end(),
             "make_drawing" => self.make_drawing(input),
             "manufacturing_package" => self.manufacturing_package(input),
@@ -493,6 +494,17 @@ impl AppTools<'_> {
             result["manufacturing_information"] = json!(pmi);
         }
         Ok(result)
+    }
+
+    /// Writes a sheet metal part's flat pattern as a full-size DXF.
+    fn export_flat_dxf(&mut self, input: &Value) -> Result<Value, String> {
+        let path = PathBuf::from(input["path"].as_str().unwrap_or_default());
+        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dxf")) {
+            return Err("the path must end in .dxf".into());
+        }
+        let (bytes, size) = crate::sheet_metal::tools::flat_dxf(self.state)?;
+        crate::platform::write_file(&path, &bytes)?;
+        Ok(json!({ "exported": path, "size": size }))
     }
 
     fn roll_to_end(&mut self) -> Result<Value, String> {

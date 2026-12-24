@@ -162,6 +162,8 @@ pub struct Overlay<'a> {
 pub struct RoundingOverlay<'a> {
     /// "Fillet preview" or "Chamfer preview": the label's accessible name.
     pub title: &'static str,
+    /// The command's icon, beside the label.
+    pub icon: Icon,
     /// What the label reads, such as "R 5 mm · 2 edges".
     pub text: String,
     /// Whether a rounded body is shown in place of the part.
@@ -171,12 +173,22 @@ pub struct RoundingOverlay<'a> {
 }
 
 impl<'a> RoundingOverlay<'a> {
-    /// The overlay of an open editor, when it is a Fillet or Chamfer holding an edge.
+    /// The overlay of an open editor, when it is a Fillet, Chamfer or Edge flange holding
+    /// an edge.
     pub fn of(editor: &'a crate::state::FeatureEditor) -> Option<Self> {
         use crate::state::EditorParams;
-        let (title, size) = match &editor.params {
-            EditorParams::Fillet(f) => ("Fillet preview", format!("R {} mm", crate::document::fmt_mm(f.radius))),
-            EditorParams::Chamfer(c) => ("Chamfer preview", format!("{} mm", crate::document::fmt_mm(c.distance))),
+        let (title, icon, size) = match &editor.params {
+            EditorParams::Fillet(f) => {
+                ("Fillet preview", Icon::Fillet, format!("R {} mm", crate::document::fmt_mm(f.radius)))
+            }
+            EditorParams::Chamfer(c) => {
+                ("Chamfer preview", Icon::Chamfer, format!("{} mm", crate::document::fmt_mm(c.distance)))
+            }
+            EditorParams::EdgeFlange(f) => (
+                "Edge flange preview",
+                Icon::EdgeFlange,
+                format!("{} mm · {}°", crate::document::fmt_mm(f.length), crate::document::fmt_mm(f.angle_deg)),
+            ),
             _ => return None,
         };
         let count = editor.edges().len();
@@ -186,7 +198,7 @@ impl<'a> RoundingOverlay<'a> {
         let shown = editor.preview.result.is_some();
         let edges = format!("{count} edge{}", if count == 1 { "" } else { "s" });
         let text = if shown { format!("{size} · {edges}") } else { format!("No preview · {edges}") };
-        Some(Self { title, text, shown, edges: &editor.marks })
+        Some(Self { title, icon, text, shown, edges: &editor.marks })
     }
 }
 
@@ -1094,8 +1106,7 @@ impl ViewportState {
             if rounding.shown { (theme::hud_bg(), theme::highlight()) } else { (theme::hud_bg(), theme::line()) };
         painter.rect(pill, CornerRadius::same(14), fill, Stroke::new(1.0, edge), StrokeKind::Inside);
         let icon = Rect::from_center_size(pos2(pill.left() + 17.0, pill.center().y), vec2(14.0, 14.0));
-        let glyph = if rounding.title.starts_with("Chamfer") { Icon::Chamfer } else { Icon::Fillet };
-        icons::paint(painter, glyph, icon, if rounding.shown { theme::highlight() } else { theme::muted() });
+        icons::paint(painter, rounding.icon, icon, if rounding.shown { theme::highlight() } else { theme::muted() });
         painter.galley(pos2(icon.right() + 7.0, pill.center().y - galley.size().y / 2.0), galley, theme::ink());
         let response = ui.interact(pill, ui.id().with("rounding preview"), Sense::hover());
         response.widget_info(|| {

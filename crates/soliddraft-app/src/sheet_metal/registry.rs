@@ -1,7 +1,11 @@
 //! Sheet metal command registry rows.
 
-use crate::commands::{Agents, CommandSpec, Undo};
+use crate::app::{BodyAction, ProfileAction};
+use crate::commands::{Agents, CommandSpec, Size, Undo, after_field, editing, field_open};
+use crate::document::FeatureKind;
 use crate::icons::Icon;
+use crate::sheet_metal::tools::is_sheet_metal;
+use crate::state::{AppAction, AppState, EditorParams, ProfileFeature, RibbonTab};
 use serde_json::Value;
 use soliddraft_assistant::tools::schema::{
     array, boolean, described, non_empty_array, number, object, one_of, optional, string,
@@ -125,10 +129,41 @@ fn edit_edge_flange_params() -> Vec<(&'static str, Value)> {
     params
 }
 
+/// The ribbon group of the sheet metal commands.
+const PANEL: &str = "Sheet metal";
+
+fn has_flange(s: &AppState) -> bool {
+    is_sheet_metal(&s.doc)
+}
+
+/// A part takes one base flange, a suppressed or rolled back one included.
+fn has_base_flange_feature(s: &AppState) -> bool {
+    s.doc.features.iter().any(|f| matches!(f.kind, FeatureKind::BaseFlange(_)))
+}
+
+/// Why a command that works on a sheet metal part is off.
+fn needs_flange(s: &AppState) -> Option<String> {
+    (!has_flange(s)).then(|| "Start with a base flange".into())
+}
+
 pub(crate) fn commands() -> Vec<CommandSpec> {
-    let row = |id, label, doc| CommandSpec::new(id, label, Icon::Shell, doc);
+    let row = CommandSpec::new;
+    let tile = |id, label, icon, doc| {
+        CommandSpec::new(id, label, icon, doc).on(RibbonTab::Solid, PANEL, Size::Small).outside_sketch()
+    };
     vec![
-        row("base_flange", "Base flange", "Start a sheet metal part from a sketch")
+        tile("base_flange", "Base flange", Icon::BaseFlange, "Start a sheet metal part from a sketch")
+            .run(|_| AppAction::Profile(ProfileAction::BaseFlange))
+            .when(|s| field_open(s) && !has_base_flange_feature(s))
+            .lit(|s| {
+                editing(s, |p| {
+                    matches!(p, EditorParams::BaseFlange(_) | EditorParams::PickSketch(ProfileFeature::BaseFlange))
+                })
+            })
+            .hint(|s| {
+                after_field(s)
+                    .or_else(|| has_base_flange_feature(s).then(|| "This part already has a base flange".into()))
+            })
             .agents(
                 Agents::Verb,
                 "A closed outline makes a flat plate. An open chain of lines makes a strip with a bend at each corner \
@@ -137,28 +172,41 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                 base_flange_params,
             )
             .undo(Undo::Step),
-        row("edit_base_flange", "Edit base flange", "Change the sheet settings of a sheet metal part")
+        row("edit_base_flange", "Edit base flange", Icon::BaseFlange, "Change the sheet settings of a sheet metal part")
             .agents(
                 Agents::Verb,
                 "Only supplied settings change. Every flange and the flat pattern follow.",
                 edit_base_flange_params,
             )
             .undo(Undo::Step),
-        row("edge_flange", "Edge flange", "Fold a flange from a straight edge of the sheet")
+        tile("edge_flange", "Edge flange", Icon::EdgeFlange, "Fold a flange from a straight edge of the sheet")
+            .run(|_| AppAction::Body(BodyAction::StartEdgeFlange))
+            .when(|s| field_open(s) && has_flange(s))
+            .lit(|s| editing(s, |p| matches!(p, EditorParams::EdgeFlange(_))))
+            .hint(|s| after_field(s).or_else(|| needs_flange(s)))
             .agents(
                 Agents::Verb,
                 "Name the edge with `edge` or `between`. The flange folds towards the face the edge is on.",
                 edge_flange_params,
             )
             .undo(Undo::Step),
-        row("edit_edge_flange", "Edit edge flange", "Change an edge flange's size, angle, position or relief")
+        row("edit_edge_flange", "Edit edge flange", Icon::EdgeFlange, "Change an edge flange's size, angle, position or relief")
             .agents(Agents::Verb, "Only supplied settings change.", edit_edge_flange_params)
             .undo(Undo::Step),
-        row("flat_pattern", "Flat pattern", "Unfold the sheet metal part as it is now").agents(
+        row("flat_pattern", "Flat pattern", Icon::BaseFlange, "Unfold the sheet metal part as it is now").agents(
             Agents::Tool,
             "Returns the size, the outline, the holes and every bend line with its direction, angle and radius, in \
              millimetres from the pattern's lower left corner, seen from the base flange's upper side. Changes nothing.",
             Vec::new,
         ),
+        tile("export_flat_dxf", "Flat DXF", Icon::Save, "Export the flat pattern as a full-size DXF")
+            .run(|_| AppAction::ExportFlatDxf { path: None })
+            .when(has_flange)
+            .hint(needs_flange)
+            .agents(
+                Agents::Mcp,
+                "In millimetres. The outline and holes are on layer OUTLINE, the bend lines on BEND_UP and BEND_DOWN.",
+                crate::app_tools::dxf_path_params,
+            ),
     ]
 }

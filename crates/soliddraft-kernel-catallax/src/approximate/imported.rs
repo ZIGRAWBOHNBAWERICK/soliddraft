@@ -320,10 +320,23 @@ pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usiz
         }
         let (surface, normal) = match written_surface(import, &face.name, &mut dec) {
             Some(entity) => {
-                let (kind, normal) = written::surface(import.parsed_source(), entity, &mut dec);
-                // A trim can turn a surface over, and the face's sense is against the trimmed one.
-                let turned = import.native_surface(entity).is_some_and(|surface| surface.faces_back());
-                (kind, normal.map(|normal| if face.same_sense != turned { normal } else { -normal }))
+                match written::surface(import.parsed_source(), entity, &mut dec) {
+                    written::Stated::Plane(normal) => {
+                        // A trim can turn a surface over, and the face's sense is against the trimmed one.
+                        let turned = import.native_surface(entity).is_some_and(|surface| surface.faces_back());
+                        let outward = |normal: Vec3| if face.same_sense != turned { normal } else { -normal };
+                        (SurfaceKind::Plane, normal.map(outward))
+                    }
+                    // The triangles drawn on the face look out of the body.
+                    written::Stated::Turned(axis) => {
+                        let out: f64 = triangles.iter().map(|[a, b, c]| (*b - *a).cross(*c - *a).dot(axis)).sum();
+                        match out {
+                            0.0 => (SurfaceKind::Other, None),
+                            out => (SurfaceKind::Plane, Some(axis * out.signum())),
+                        }
+                    }
+                    written::Stated::Curved(kind) => (kind, None),
+                }
             }
             None => (SurfaceKind::Other, None),
         };

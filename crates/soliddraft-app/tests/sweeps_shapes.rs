@@ -779,8 +779,15 @@ fn an_extrusion_stops_on_a_twisted_loft_side() {
         10.0 - 10.0 * u * v
     };
     let expected = integral(|y, z| 30.0 - hit(y, z), [-2.0, 2.0], [8.0, 12.0]);
-    // The post's end is a trimmed piece of the side, so its volume comes from the display.
-    assert!((post - expected).abs() < 3e-3 * expected, "the post: {post} != {expected}");
+    // The post's end is a trimmed piece of the side, which has no proven measure. The post is
+    // exact, but its volume is an estimate and says how far it may be off.
+    let mass = doc.kernel().mass_properties(doc.model().live_bodies()[1].1).unwrap();
+    let stated = mass.estimate.and_then(|estimate| estimate.volume_error).expect("an estimate");
+    assert_eq!(
+        (mass.volume, doc.kernel().body_accuracy(doc.model().live_bodies()[1].1)),
+        (post, Ok(BodyAccuracy::Exact))
+    );
+    assert!((post - expected).abs() <= stated * expected && stated < 3e-3, "{post} != {expected} within {stated}");
 }
 #[test]
 fn changing_the_retained_side_in_the_property_panel() {

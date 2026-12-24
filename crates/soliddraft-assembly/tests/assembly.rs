@@ -462,6 +462,7 @@ fn moving_a_pattern_seed_moves_its_copies() {
         let mut doc = AssemblyDocument::new_with("Rig", with_kernel());
         doc.save(Some(&root)).unwrap();
         let seed = doc.insert(reference(&root, file), Placement::translation(DVec3::new(10.0, 0.0, 0.0))).unwrap();
+        doc.set_fixed(&[seed], false).unwrap();
         let pattern = doc.add_pattern(vec![seed], rule.clone()).unwrap();
         doc.finish_loading();
         // The second copy has a placement of its own, which a seed move must not change.
@@ -509,6 +510,7 @@ fn moving_a_seed_with_many_copies_scales() {
     let mut doc = AssemblyDocument::new_with("Rig", with_kernel());
     doc.save(Some(&root)).unwrap();
     let seed = doc.insert(reference(&root, &part), Placement::IDENTITY).unwrap();
+    doc.set_fixed(&[seed], false).unwrap();
     let rule = PatternRule::Linear { direction: [1.0, 0.0, 0.0], spacing: 20.0, count: COPIES, second: None };
     doc.add_pattern(vec![seed], rule).unwrap();
     doc.finish_loading();
@@ -572,6 +574,7 @@ fn undo_after_the_structure_is_reread_shows_what_the_file_holds() {
         let mut doc = AssemblyDocument::new_with("Rig", with_kernel());
         doc.save(Some(&root)).unwrap();
         let s_id = doc.insert(reference(&root, &sub), Placement::translation(DVec3::new(100.0, 0.0, 0.0))).unwrap();
+        doc.set_fixed(&[s_id], false).unwrap();
         doc.finish_loading();
         let s_path: OccurrencePath = format!("{s_id}").parse().unwrap();
         let child: OccurrencePath = format!("{s_id}/{}", parts[children as usize - 1]).parse().unwrap();
@@ -711,6 +714,7 @@ fn moving_a_sub_assembly_and_its_parts_together_moves_each_once() {
         let mut a = AssemblyDocument::new_with("Sub", with_kernel());
         a.save(Some(path)).unwrap();
         let id = a.insert(reference(path, inner), at).unwrap();
+        a.set_fixed(&[id], false).unwrap();
         a.finish_loading();
         a.save(None).unwrap();
         id
@@ -727,6 +731,7 @@ fn moving_a_sub_assembly_and_its_parts_together_moves_each_once() {
             let mut doc = AssemblyDocument::new_with("Rig", with_kernel());
             doc.save(Some(&root)).unwrap();
             let s_id = doc.insert(reference(&root, &s), Placement::translation(DVec3::new(100.0, 0.0, 0.0))).unwrap();
+            doc.set_fixed(&[s_id], false).unwrap();
             let other =
                 doc.insert(reference(&root, &part), Placement::translation(DVec3::new(0.0, 50.0, 0.0))).unwrap();
             doc.finish_loading();

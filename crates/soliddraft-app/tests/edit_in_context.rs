@@ -215,6 +215,9 @@ fn a_part_edited_in_its_assembly_takes_and_follows_a_face_of_another_component()
     });
     let plate_path = path_named(&harness.state().state, "plate");
     let base_path = path_named(&harness.state().state, "base");
+    // The base went in first, so it is fixed; this test moves it later.
+    let float = AssemblyAction::SetFixed(Some(base_path.clone()), false);
+    harness.state_mut().state.push(AppAction::Assembly(float));
     let up = Placement::translation(DVec3::new(0.0, 0.0, 30.0));
     harness.state_mut().state.push(AppAction::Assembly(AssemblyAction::Place(plate_path.clone(), up)));
     harness.run_steps(6);

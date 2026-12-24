@@ -87,6 +87,21 @@
       ]
     },
     {
+      "tool": "assembly_set_fixed",
+      "arguments": {
+        "paths": [
+          "2"
+        ],
+        "fixed": false
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/components/0/floating",
+          "equals": true
+        }
+      ]
+    },
+    {
       "tool": "assembly_save",
       "arguments": {
         "path": "{bundle}/work/rig.dwasm"
@@ -377,7 +392,7 @@
         {
           "pointer": "/summary/assembly/accepted_state",
           "same_as": {
-            "step": 18,
+            "step": 19,
             "pointer": "/summary/assembly/accepted_state"
           }
         }
@@ -407,7 +422,7 @@
         {
           "pointer": "/summary/assembly/accepted_state",
           "same_as": {
-            "step": 19,
+            "step": 20,
             "pointer": "/summary/assembly/accepted_state"
           }
         }
@@ -450,35 +465,35 @@
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
-            "step": 21,
+            "step": 22,
             "pointer": "/summary/assembly/accepted_state/truth"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/revision",
           "same_as": {
-            "step": 21,
+            "step": 22,
             "pointer": "/summary/assembly/accepted_state/revision"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/geometry",
           "same_as": {
-            "step": 21,
+            "step": 22,
             "pointer": "/summary/assembly/accepted_state/geometry"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/rows",
           "same_as": {
-            "step": 21,
+            "step": 22,
             "pointer": "/summary/assembly/accepted_state/rows"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/next_id",
           "same_as": {
-            "step": 21,
+            "step": 22,
             "pointer": "/summary/assembly/accepted_state/next_id"
           }
         },

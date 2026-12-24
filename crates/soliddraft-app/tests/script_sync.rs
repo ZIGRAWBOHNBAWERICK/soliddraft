@@ -646,6 +646,22 @@ fn picked_edges_come_and_go_one_by_one() {
     assert_eq!((volume(&state), text(&state).matches("part.edge(").count()), (80_360.28, 4));
     check(&state);
 
+    // One the script names goes from the list, and the list stays as it is written.
+    let source = "part.start_over();
+part.sketch({ plane: 'top', shapes: [{ shape: 'rectangle', center: [0, 0], width: 40, height: 30 }] });
+part.extrude({ sketch: 'previous', depth: 10, flip: false });
+const rim = part.edges({ feature: 'Boss-Extrude1', along: 'z' });
+part.fillet({ edges: [rim[0], rim[1]], radius: 2 }); // rims
+";
+    let mut state = self::state();
+    ran(&mut state, source);
+    let id = feature(&state, "Fillet1");
+    let Some(FeatureKind::Fillet(mut params)) = state.doc.feature(id).map(|f| f.kind.clone()) else { panic!() };
+    params.edges.remove(0);
+    state.doc.apply(Command::EditFillet { id, params }).unwrap();
+    assert_eq!(sync::follow_now(&mut state.doc), Ok(None));
+    assert_eq!(text(&state), source.replace("rim[0], ", ""));
+
     // A question for all of them becomes the ones that are picked.
     let mut state = self::state();
     ran(&mut state, BLOCK);

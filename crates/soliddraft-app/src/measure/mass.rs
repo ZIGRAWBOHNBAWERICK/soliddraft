@@ -3,7 +3,7 @@
 
 use crate::document::{Document, FeatureId};
 use soliddraft_document::DocumentId;
-use soliddraft_kernel_api::{BodyId, MassProperties};
+use soliddraft_kernel_api::{BodyId, MassEstimate, MassProperties};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::mpsc;
@@ -12,6 +12,21 @@ use std::sync::mpsc;
 /// starts a measurement.
 pub(crate) fn cached(doc: &Document, body: BodyId) -> Option<MassProperties> {
     doc.kernel().cached_mass_properties(body).or_else(|| measured(doc.instance(), body))
+}
+
+/// What follows a volume or a mass that is an estimate, with how far off it may be.
+pub(crate) fn estimate_within(estimate: Option<MassEstimate>) -> String {
+    estimate.map(|e| format!(" ({})", e.words())).unwrap_or_default()
+}
+
+/// What follows any other estimated number.
+pub(crate) fn estimate(estimate: Option<MassEstimate>) -> &'static str {
+    if estimate.is_some() { " (estimate)" } else { "" }
+}
+
+/// Why there are no properties, in the user's words.
+pub(crate) fn refusal(error: &str) -> String {
+    crate::geometry_message::for_user(error.strip_prefix("unsupported: ").unwrap_or(error))
 }
 
 /// Enough for every feature row of a long tree and a few earlier revisions.
@@ -358,6 +373,7 @@ mod tests {
             centroid: soliddraft_kernel_api::Vec3::new(0.0, 0.0, 0.0),
             inertia: None,
             inertia_enclosure: None,
+            estimate: None,
         }
     }
 

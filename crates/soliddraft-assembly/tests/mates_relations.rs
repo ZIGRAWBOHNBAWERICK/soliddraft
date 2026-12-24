@@ -188,6 +188,8 @@ fn loose(name: &str, parts: &[Inserted]) -> Rig {
         ids.push(doc.insert(reference(&root, &file), *at).unwrap());
         opened.push(Part::open(&file));
     }
+    // Every part floats, so the order they went in decides nothing.
+    doc.set_fixed(&ids[..1], false).unwrap();
     doc.finish_loading();
     doc.save(None).unwrap();
     Rig { dir, root, doc, ids, parts: opened }

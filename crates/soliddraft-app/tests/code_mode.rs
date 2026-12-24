@@ -542,3 +542,29 @@ fn the_declarations_match_the_command_list() {
         "part.d.ts is out of date: run `soliddraft script types crates/soliddraft-app/tests/scripts/part.d.ts`"
     );
 }
+
+#[test]
+fn a_run_on_an_approximate_part_says_its_numbers_are_estimates() {
+    use soliddraft_kernel_api::{Extrude, Kernel, OpTag, Plane, Profile, StepOptions};
+
+    // A disc with one rim vertex 0.1 mm off its rim opens within tolerances.
+    let kernel = soliddraft_kernel_catallax::CatallaxKernel::new();
+    let circle = Profile::circle(Plane::XY, [0.0, 0.0].into(), 10.0);
+    let profile = kernel.create_body_from_profile(&OpTag::new("p"), &circle).unwrap().body;
+    let extrude = Extrude { distance: 6.0, direction: None };
+    let exact = kernel.extrude(&OpTag::new("e"), profile, &extrude).unwrap().body;
+    let step = kernel.export_step(exact, &StepOptions::default()).unwrap().text;
+    let moved = step.replacen("=CARTESIAN_POINT('',(10.,0.,6.))", "=CARTESIAN_POINT('',(10.1,0.,6.))", 1);
+    assert_ne!(moved, step);
+    let path = std::env::temp_dir().join(format!("soliddraft-run-estimate-{}.step", std::process::id()));
+    std::fs::write(&path, moved).unwrap();
+
+    let mut state = state();
+    let preview = tool(&mut state, "preview_import", json!({ "path": path }));
+    tool(&mut state, "import_step", json!({ "path": path, "preview_token": preview["token"] }));
+    let report = ran(&mut state, "part.measure_part();");
+    let said = report["estimate"].as_str().unwrap_or_default();
+    assert!(said.starts_with("estimate"), "{report}");
+    assert_eq!(report["bodies"][0]["estimate"], said, "{report}");
+    std::fs::remove_file(path).unwrap();
+}

@@ -18,7 +18,7 @@
 //! | 72 each | records |
 //!
 //! A record: component id `u32`, source id `u32`, flags `u32` (bit 0 hidden, bit 1
-//! suppressed, bit 2 a rigid sub-assembly), zero `u32`, translation `3 x f64` in millimetres, rotation quaternion
+//! suppressed, bit 2 a rigid sub-assembly, bit 3 fixed), zero `u32`, translation `3 x f64` in millimetres, rotation quaternion
 //! `4 x f64` (x, y, z, w).
 
 use glam::{DQuat, DVec3};
@@ -39,6 +39,7 @@ const RECORD: u32 = 72;
 const HIDDEN: u32 = 1;
 const SUPPRESSED: u32 = 2;
 const RIGID: u32 = 4;
+const FIXED: u32 = 8;
 
 /// True when `c` is written to `placements.bin` in an assembly of `total` components.
 pub fn goes_to_bulk(c: &Component, total: usize) -> bool {
@@ -46,7 +47,7 @@ pub fn goes_to_bulk(c: &Component, total: usize) -> bool {
 }
 
 /// The entry's bytes for `components`, in the order given. With `geometry` the hidden
-/// flag is left out, for the geometry hash.
+/// and fixed flags are left out, for the geometry hash.
 pub fn encode<'a>(components: impl ExactSizeIterator<Item = &'a Component>, geometry: bool) -> Vec<u8> {
     let mut w = Writer::with_capacity(16 + components.len() * RECORD as usize);
     w.raw(MAGIC);
@@ -57,7 +58,8 @@ pub fn encode<'a>(components: impl ExactSizeIterator<Item = &'a Component>, geom
         w.u32(c.id.0);
         w.u32(c.source.0);
         let hidden = if c.hidden && !geometry { HIDDEN } else { 0 };
-        w.u32(hidden | if c.suppressed { SUPPRESSED } else { 0 } | if c.rigid { RIGID } else { 0 });
+        let fixed = if c.fixed && !geometry { FIXED } else { 0 };
+        w.u32(hidden | fixed | if c.suppressed { SUPPRESSED } else { 0 } | if c.rigid { RIGID } else { 0 });
         w.u32(0);
         for v in c.placement.translation.to_array() {
             w.f64(v);
@@ -115,6 +117,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Component>, BinaryError> {
             hidden: flags & HIDDEN != 0,
             suppressed: flags & SUPPRESSED != 0,
             rigid: flags & RIGID != 0,
+            fixed: flags & FIXED != 0,
         });
     }
     Ok(out)
@@ -135,11 +138,12 @@ mod tests {
         let mut b = Component::new(ComponentId(9), SourceId(2), Placement::IDENTITY);
         b.suppressed = true;
         b.rigid = true;
+        b.fixed = true;
         let bytes = encode([&a, &b].into_iter(), false);
         assert_eq!(bytes.len(), 16 + 2 * 72);
         assert_eq!(decode(&bytes).unwrap(), vec![a.clone(), b.clone()]);
         let geometry = decode(&encode([&a, &b].into_iter(), true)).unwrap();
-        assert!(!geometry[0].hidden && geometry[1].suppressed, "the geometry form drops only hidden");
+        assert!(!geometry[0].hidden && geometry[1].suppressed && !geometry[1].fixed, "no hidden or fixed there");
         assert!(decode(&bytes[..bytes.len() - 1]).is_err());
         assert!(decode(b"nope").is_err());
     }

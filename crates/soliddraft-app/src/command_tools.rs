@@ -4158,11 +4158,30 @@ macro_rules! names_help {
 
 pub(crate) const NAMES_HELP: &str = names_help!();
 
+/// An import's record as a reply gives it. What a tolerant read recorded runs to
+/// megabytes for an assembly, so only a caller who asks gets it.
+fn record_json(record: &soliddraft_kernel_api::RepairRecord, evidence: bool) -> Value {
+    let mut shown = record.clone();
+    if !evidence && let Some(recorded) = &record.tolerant {
+        shown.tolerant = Some(json!({ "controls": recorded["controls"] }).into());
+    }
+    json!(shown)
+}
+
 /// The tools for a surface, in the registry's order.
 pub fn tool_specs(surface: Surface) -> Vec<ToolSpec> {
     commands::for_agents()
         .filter(|c| surface != Surface::Assistant || c.agents == Agents::Tool)
         .map(CommandSpec::tool_spec)
+        .map(|mut spec| {
+            // Only for a program reading the file: the assistant has no use for it.
+            if surface == Surface::Mcp && spec.name == "feature" {
+                spec.input_schema["properties"]["import_evidence"] = soliddraft_assistant::tools::schema::boolean(
+                    "For an imported feature, also give everything recorded about how its file was read.",
+                );
+            }
+            spec
+        })
         .collect()
 }
 
@@ -4606,7 +4625,7 @@ impl CommandTools<'_> {
                     v["display_answer"] = json!(display);
                 }
                 if let Some(record) = doc.model().import_record(soliddraft_model::FeatureId(f.id as u32)) {
-                    v["record"] = json!(record);
+                    v["record"] = record_json(record, false);
                 }
                 if f.via_assistant {
                     v["via_assistant"] = true.into();
@@ -4634,7 +4653,7 @@ impl CommandTools<'_> {
         summary
     }
 
-    fn feature(&self, name: &str) -> Result<Value, String> {
+    fn feature(&self, name: &str, evidence: bool) -> Result<Value, String> {
         let doc = &*self.doc;
         let id = feature_by_name(doc, name)?;
         let f = doc.feature(id).expect("found by name");
@@ -4645,7 +4664,7 @@ impl CommandTools<'_> {
         v["name"] = f.name.clone().into();
         v["status"] = status_text(doc, id).into();
         if let Some(record) = doc.model().import_record(soliddraft_model::FeatureId(id as u32)) {
-            v["record"] = json!(record);
+            v["record"] = record_json(record, evidence);
         }
         let topology = doc.display_body().and_then(|b| doc.kernel().topology(b).ok());
         // A fillet's or chamfer's own edges are gone from the body it made; keep their names
@@ -4885,7 +4904,9 @@ impl ToolHost for CommandTools<'_> {
                 Ok(summary)
             })(),
             "model_summary" => Ok(self.summary()),
-            "feature" => self.feature(input["name"].as_str().unwrap_or_default()),
+            "feature" => {
+                self.feature(input["name"].as_str().unwrap_or_default(), input["import_evidence"] == true)
+            }
             "mass_properties" => self.mass_properties(input["name"].as_str().unwrap_or_default()),
             // The app answers these from its open assembly; a part's tools have none.
             "assembly_mass_properties" | "assembly_bom" | "assembly_robot" | "assembly_parts" | "assembly_replace"
@@ -5275,14 +5296,14 @@ mod tests {
             .doc
             .features
             .iter()
-            .flat_map(|f| tools.feature(&f.name).unwrap()["edges"].as_array().cloned().unwrap_or_default())
+            .flat_map(|f| tools.feature(&f.name, false).unwrap()["edges"].as_array().cloned().unwrap_or_default())
             .collect();
         let inside: Vec<&Value> = all.iter().filter(|e| e["corner"] == "concave").collect();
         let long: Vec<&&Value> = inside.iter().filter(|e| e["length_mm"].as_f64() == Some(120.0)).collect();
         assert_eq!(long.len(), 1, "{inside:#?}");
         assert_eq!(long[0]["midpoint"], json!([60.0, 10.0, 10.0]));
         // The bore's rims are outside edges; the boss's foot on the plate is an inside corner.
-        let of = |name: &str| tools.feature(name).unwrap()["edges"].as_array().cloned().unwrap_or_default();
+        let of = |name: &str| tools.feature(name, false).unwrap()["edges"].as_array().cloned().unwrap_or_default();
         let bore = of("Cut-Extrude1");
         assert!(bore.iter().filter(|e| e["corner"] == "convex").count() >= 2, "{bore:#?}");
         assert!(bore.iter().all(|e| e["corner"] == "convex" || e["corner"] == "seam"), "{bore:#?}");

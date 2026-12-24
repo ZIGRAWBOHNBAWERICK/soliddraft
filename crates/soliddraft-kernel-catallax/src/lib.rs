@@ -1742,6 +1742,12 @@ fn numerical<T>(
     result
 }
 
+/// Whether a certified display spent the whole allowance it was given for itself. One that
+/// ran out inside a caller's allowance is the caller's refusal, and carries another code.
+fn out_of_display_work(error: &KernelError) -> bool {
+    matches!(error, KernelError::QueryFailed { message, .. } if message.starts_with(Error::ResourceLimit.code()))
+}
+
 /// A rational lower bound of pi, so a requested angle in degrees becomes a bound in
 /// radians that is never looser than asked.
 const PI_BELOW: (i64, i64) = (314_159_265, 100_000_000);
@@ -3239,11 +3245,28 @@ impl Kernel for CatallaxKernel {
                     .topology
                     .get_or_init(|| {
                         let areas = reuse.then(|| self.recent_areas.query(&solid));
-                        convert::rendering_topology(&solid.app, &solid.ids, mesh, areas.as_ref())
+                        convert::rendering_topology(&solid.app, &solid.ids, &mesh.geometry, areas.as_ref())
                     })
                     .clone();
             }
-            let mesh = solid.display(&MeshOptions::default(), "topology")?;
+            let mesh = match solid.display(&MeshOptions::default(), "topology") {
+                Ok(mesh) => mesh,
+                // Certifying the mesh of a body with hundreds of faces can take more than a
+                // display may spend. All this view reads off the mesh is estimates, so the
+                // mesh the screen draws serves, and the body still opens.
+                Err(refused) if out_of_display_work(&refused) => {
+                    let preview = solid.preview(&MeshOptions::default(), "topology")?;
+                    let Some(mesh) = preview.as_ref() else { return Err(refused) };
+                    return solid
+                        .topology
+                        .get_or_init(|| {
+                            let areas = reuse.then(|| self.recent_areas.query(&solid));
+                            convert::rendering_topology(&solid.app, &solid.ids, mesh, areas.as_ref())
+                        })
+                        .clone();
+                }
+                Err(refused) => return Err(refused),
+            };
             solid
                 .topology
                 .get_or_init(|| {
@@ -3679,7 +3702,7 @@ mod tests {
             catallax_numbers::OperationResult::Bounded(answer) => answer.value(),
             catallax_numbers::OperationResult::Refused(refusal) => panic!("{refusal}"),
         };
-        convert::rendering_topology(&solid.app, &solid.ids, mesh, None).unwrap()
+        convert::rendering_topology(&solid.app, &solid.ids, &mesh.geometry, None).unwrap()
     }
 
     #[test]

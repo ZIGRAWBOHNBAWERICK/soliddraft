@@ -94,6 +94,9 @@ pub(crate) struct Built {
     pub version: u64,
     /// Work used for the retained build, also retained across cache reuse.
     pub work_used: Option<u64>,
+    /// The build ran out of the work it was given, so the same feature may still build
+    /// where a longer build is allowed.
+    pub unfinished: bool,
     /// The formed sheet as a base or edge flange leaves it.
     pub sheet: Option<Arc<crate::sheet_metal::Sheet>>,
     pub import_record: Option<soliddraft_kernel_api::RepairRecord>,
@@ -121,6 +124,7 @@ impl Built {
             plane: None,
             version: 0,
             work_used: None,
+            unfinished: false,
             sheet: None,
             import_record: None,
         }
@@ -319,6 +323,20 @@ impl Document {
         self.stale_tracked("the part is still building");
     }
 
+    /// Marks the first feature whose build ran out of work, and all below it, as still to
+    /// build, for a caller that can build them where the user can stop it. An edit made
+    /// there has no work limit, so a part saved after one can hold a feature that a plain
+    /// rebuild cannot finish. True when there was one.
+    pub fn defer_unfinished(&mut self) -> bool {
+        let Some(index) = self.built.iter().position(|built| built.unfinished) else { return false };
+        self.touch(index);
+        true
+    }
+
+    pub(crate) fn is_unfinished(&self, id: crate::FeatureId) -> bool {
+        self.built_index(id).is_some_and(|i| self.built[i].unfinished)
+    }
+
     /// Refreshes name-dependent checks without retrying refused geometry or dirtying proof.
     pub(crate) fn refresh_names(&mut self) {
         let mut cache = std::mem::take(&mut self.cache);
@@ -506,9 +524,13 @@ impl Document {
                 if let Some(body) = built.owned {
                     let _ = self.kernel.release(body);
                 }
-                built = Built::failed(current, feature_error(error));
+                built = Built { unfinished: true, ..Built::failed(current, feature_error(error)) };
             }
-            Err(_) => {}
+            Err(_) => built.unfinished = true,
+        }
+        if built.unfinished {
+            // Not kept, or a build with more work to spend would be answered with this one.
+            return built;
         }
         if let Some(refusal) = self.crossed_bend(f, &built) {
             if let Some(body) = built.owned {
@@ -666,6 +688,7 @@ impl Document {
             plane: None,
             version: 0,
             work_used: None,
+            unfinished: false,
             sheet: None,
             import_record: None,
         }
@@ -765,6 +788,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                unfinished: false,
                 sheet: None,
                 import_record: None,
             },
@@ -1289,6 +1313,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                unfinished: false,
                 sheet: None,
                 import_record: None,
             },
@@ -1378,6 +1403,7 @@ impl Document {
             plane: None,
             version: 0,
             work_used: None,
+            unfinished: false,
             sheet: None,
             import_record: None,
         }
@@ -1662,6 +1688,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                unfinished: false,
                 sheet: None,
                 import_record: None,
             },
@@ -2155,6 +2182,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                unfinished: false,
                 sheet: None,
                 import_record: None,
             },
@@ -2269,6 +2297,7 @@ impl Document {
                     plane: None,
                     version: 0,
                     work_used: None,
+                    unfinished: false,
                     sheet: None,
                     import_record: None,
                 }
@@ -2422,6 +2451,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                unfinished: false,
                 sheet: None,
                 import_record: None,
             },
@@ -2483,6 +2513,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                unfinished: false,
                 sheet: None,
                 import_record: None,
             },
@@ -2637,6 +2668,7 @@ impl Document {
                 plane: None,
                 version: 0,
                 work_used: None,
+                unfinished: false,
                 sheet: None,
                 import_record: None,
             },
@@ -3110,6 +3142,7 @@ impl Document {
                     plane: None,
                     version: 0,
                     work_used: None,
+                    unfinished: false,
                     sheet: None,
                     import_record: Some(r.record),
                 }

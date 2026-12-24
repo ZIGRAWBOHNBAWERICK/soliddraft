@@ -46,6 +46,11 @@ what is inside everywhere farther than the bound from either surface. Three rule
   point was found. Two parts that touch, overlap by less than the margin or stand apart by
   less than it all land here, and the result says which of those it cannot tell apart.
 
+Whether a pair is clear, by the clearance when one is asked for, is settled first, by asking
+only if any triangles come within that limit. Such a pair is counted and not listed, so how
+far apart it is goes unmeasured; every pair a report lists is measured in full. Pairs do not
+bear on each other, so the desktop settles them on every core.
+
 The meshes' distance is kept as two numbers, a proven lower bound and a proven upper bound.
 The search reaches every triangle pair that could be nearest, and each pair's distance is
 itself an enclosure: two triangles are nearest at a corner of one over the other's face, at

@@ -354,7 +354,8 @@ A drawing's model can be an assembly (`crates/soliddraft-drawing/src/assembly.rs
 shown part is rebuilt on the kernel at the revision the assembly pins. A view of the
 assembly is one Catallax view of all the placed solids (`assembly_view`), so parts hide
 each other by the same rules a part hides itself, and each part's own view is worked out
-once however often it is placed (`crates/soliddraft-drawing/src/placed.rs`). Hidden lines
+once however often it is placed (`crates/soliddraft-drawing/src/placed.rs`). The views of a
+new drawing or a rebuild are worked out side by side, one thread each. Hidden lines
 are dashed or left out by the view's setting. A line that could not be decided is drawn
 and labelled approximate. A part whose lines could not all be worked out is named in the
 status line, and `asm drawing` prints it (`incomplete` with `--json`). Each placed part is
@@ -760,7 +761,8 @@ Opening never waits for meshes or for other files.
    budget; call it once a frame.
 3. **Freshness.** Every referenced document is resolved, once per document, from the
    file that holds the reference (sub-assemblies first, then their parts on every
-   core), and its revision compared with the pin.
+   core), and its revision compared with the pin. The window does not check again unless
+   the documents open in the session changed meanwhile.
 
 `poll(budget)` takes in one batch at a time and stops when the budget is spent, so a
 frame never pays for more than it asked. Once loading is done the bounding volume
@@ -950,7 +952,11 @@ the parts the line meets, hidden ones too but not ticked, and keeps those left o
 
 **The shape.** A part a cut reaches shows a definition of its own: its file rebuilt with a
 Hole, or a sketch and a Cut-Extrude, added in memory. A feature that removes nothing is left
-out, and a part that loses nothing is shown as it was. The view, mass, the bill of materials
+out, and a part that loses nothing is shown as it was. Which it is shows in the part's
+boundary: a cut that takes material leaves a wall of its own, trims a face or removes one, so
+the faces' surfaces, corners and round edges are compared and no volume is measured. The same
+description tells two cut shapes apart in the bill. A part is built once and shared by all its
+cuts, and cut parts are built on every core. The view, mass, the bill of materials
 (a row for each shape, such as "plate (M6 tapped)"), interference, mates, drawings, STEP
 and robot export all read the cut part of that very occurrence, a pattern's copy included.
 Its faces are named by feature ids made from the cut's id and how many sub-assemblies lie

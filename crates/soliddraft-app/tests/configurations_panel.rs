@@ -175,6 +175,8 @@ fn the_panel_adds_activates_explodes_and_collapses() {
     h.state_mut().state.push(AppAction::Assembly(AssemblyAction::Select(Some(path))));
     settle(&mut h);
     assert!(texts(&h).iter().any(|t| t.contains("(Default)")), "{:?}", texts(&h));
+    snapshot(&mut h, "3-selected");
+    eprintln!("{:?}", texts(&h));
     h.get_by_label("Component configuration").click();
     h.run_steps(6);
     h.get_all_by_label("Tall").last().expect("Tall in the list").click();

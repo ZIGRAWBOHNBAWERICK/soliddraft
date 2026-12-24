@@ -558,6 +558,31 @@ impl<'k> PlacedBodies<'k> {
         Ok(Some(out))
     }
 
+    /// Works out the views `specs` ask for side by side, where there are threads, so that each
+    /// is there when it is next asked for. One that fails says so then. A cancel of the
+    /// drawing reaches them all.
+    pub(crate) fn work_out(&self, specs: &[ViewSpec]) {
+        let mut wanted: Vec<&ViewSpec> = Vec::new();
+        for spec in specs {
+            if !wanted.contains(&spec) {
+                wanted.push(spec);
+            }
+        }
+        if wanted.len() < 2 || cfg!(target_arch = "wasm32") {
+            return;
+        }
+        let interrupt = Interrupt::current();
+        std::thread::scope(|scope| {
+            for spec in wanted {
+                let interrupt = interrupt.clone();
+                scope.spawn(move || match interrupt {
+                    Some(interrupt) => drop(interrupt.run(|| self.view(spec))),
+                    None => drop(self.view(spec)),
+                });
+            }
+        });
+    }
+
     fn view(&self, spec: &ViewSpec) -> KernelResult<ViewCurves> {
         let frame =
             spec.frame().ok_or_else(|| KernelError::InvalidInput("view direction is zero or parallel to up".into()))?;

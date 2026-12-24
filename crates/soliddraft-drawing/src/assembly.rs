@@ -388,10 +388,14 @@ pub fn make_assembly_drawing(model: &AssemblyModel<'_>, new: &NewAssemblyDrawing
             t.size.name
         )));
     }
-    // Extents at full scale, with room for balloons around each view.
+    // Extents at full scale, with room for balloons around each view. Each view is asked for
+    // as it is shown, which is how a rebuild and the balloons ask for it too.
+    let display = ViewDisplay::PICTORIAL;
+    let spec = |v: &StandardView| project::with_display(ViewSpec::standard(*v), &display);
+    model.bodies(new.exploded)?.work_out(&new.views.iter().map(spec).collect::<Vec<_>>());
     let mut extents = Vec::new();
     for v in &new.views {
-        let (g, _) = assembly_view(model, &ViewSpec::standard(*v), 1.0, new.exploded)?;
+        let (g, _) = assembly_view(model, &spec(v), 1.0, new.exploded)?;
         extents.push((g.bbox[2] - g.bbox[0], g.bbox[3] - g.bbox[1]));
     }
     let room = 2.0 * (BALLOON_OFFSET + 2.0 * BALLOON_RADIUS);
@@ -409,7 +413,7 @@ pub fn make_assembly_drawing(model: &AssemblyModel<'_>, new: &NewAssemblyDrawing
     };
     drawing.sheets[0].scale = scale;
     for (i, v) in new.views.iter().enumerate() {
-        let (geometry, _) = assembly_view(model, &ViewSpec::standard(*v), scale.factor(), new.exploded)?;
+        let (geometry, _) = assembly_view(model, &spec(v), scale.factor(), new.exploded)?;
         let centre = Point2::new(round(region.0 + slot_w * (i as f64 + 0.5)), round(region.1 + slot_h / 2.0));
         drawing.sheets[0].views.push(View {
             id: ViewId(i as u32 + 1),
@@ -417,7 +421,7 @@ pub fn make_assembly_drawing(model: &AssemblyModel<'_>, new: &NewAssemblyDrawing
             position: centre,
             alignment: None,
             scale: ViewScale::Sheet,
-            display: ViewDisplay::PICTORIAL,
+            display,
             excluded_from_update: false,
             geometry,
             label: new.exploded.then(|| "Exploded view".to_owned()),
@@ -657,6 +661,13 @@ pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> 
         if ids.is_empty() {
             continue;
         }
+        let base = |sheet: usize, view: &View| {
+            let whole = matches!(view.kind, ViewKind::Base { .. } | ViewKind::Projected { .. });
+            (whole && ids.contains(&view.id)).then(|| project::spec_in(drawing, sheet, view)).flatten()
+        };
+        let sheets = drawing.sheets.iter().enumerate();
+        let specs: Vec<ViewSpec> = sheets.flat_map(|(i, s)| s.views.iter().filter_map(move |v| base(i, v))).collect();
+        model.bodies(exploded)?.work_out(&specs);
         with_part(model, exploded, |part, index| {
             let mut memo = Contexts::new();
             for &id in &ids {

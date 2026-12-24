@@ -67,6 +67,9 @@ pub struct BuiltSketch {
     /// The sketch with its curves projected from the part moved to where the part is
     /// now, when it has any; the regions are this sketch's.
     pub linked: Option<soliddraft_sketch::Sketch>,
+    /// The definition this build stands for: the sketch as saved, with its projected curves
+    /// where `linked` was solved from.
+    pub(crate) placed: Option<soliddraft_sketch::Sketch>,
 }
 
 /// What a refused fillet's message adds before the faces it would run into, named as
@@ -166,9 +169,9 @@ pub struct Document {
     /// Feature builds by exact inputs; owns every body the builds made, shared with
     /// forks.
     pub(crate) cache: BuildCache,
-    /// Each sketch's projected curves as the last rebuild that found their sources placed
-    /// them, so a rebuild that loses a source leaves its curves there.
-    pub(crate) linked_shapes: std::collections::HashMap<FeatureId, soliddraft_sketch::Sketch>,
+    /// True from opening a file to the first command: the part is as the file has it, so its
+    /// revision is the file's (see [`crate::sketch_links`]).
+    pub(crate) as_opened: bool,
     pub(crate) undo: Vec<UndoEntry>,
     pub(crate) redo: Vec<UndoEntry>,
     /// The redo stack the last command that found one cleared, with the undo depth just
@@ -216,7 +219,7 @@ impl Document {
             built: Vec::new(),
             dirty: 0,
             cache: BuildCache::default(),
-            linked_shapes: Default::default(),
+            as_opened: false,
             undo: Vec::new(),
             redo: Vec::new(),
             cleared_redo: None,

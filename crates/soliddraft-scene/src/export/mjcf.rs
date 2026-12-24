@@ -9,7 +9,8 @@ use std::path::Path;
 use glam::{DMat4, DVec3};
 
 use super::{
-    Articulation, ExportJoint, Files, JointMotion, Shape, escape, list, mesh_folder, num, safe, shade, stl, xml_comment,
+    Articulation, ExportJoint, Files, Format, JointMotion, Shape, escape, list, mesh_folder, num, overlay, safe, shade,
+    stl, xml_comment,
 };
 
 /// How far apart, metres, the two points that hold a loop's turning joint are.
@@ -216,6 +217,6 @@ pub fn mjcf_files(a: &Articulation, path: &Path) -> Files {
         let _ = writeln!(x, "  </equality>");
     }
     let _ = writeln!(x, "</mujoco>");
-    files.push((path.to_path_buf(), x.into_bytes()));
+    files.push((path.to_path_buf(), overlay::apply(a, Format::Mjcf, &x).into_bytes()));
     files
 }

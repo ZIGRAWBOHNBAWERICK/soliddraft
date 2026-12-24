@@ -572,6 +572,7 @@ impl Assembly {
         self.explode.iter_mut().flat_map(|s| &mut s.occurrences).for_each(renumber);
         self.appearances.iter_mut().for_each(|c| renumber(&mut c.path));
         self.collision.iter_mut().for_each(|c| renumber(&mut c.path));
+        self.simulation.renumber(renumber);
         for view in self.viewport_states.views_mut() {
             view.hidden.retain(|(p, _)| member(p).is_none_or(|i| number(i).is_some()));
             view.appearances.retain(|(p, _)| member(p).is_none_or(|i| number(i).is_some()));
@@ -598,6 +599,7 @@ impl Assembly {
         now.forget_occurrences(gone);
         (self.overrides, self.explode) = (now.overrides, now.explode);
         self.collision.retain(|c| !gone(&c.path));
+        self.simulation.forget(gone);
         self.appearances.retain(|c| !gone(&c.path));
         let used: Vec<_> = self.appearances.iter().map(|c| c.appearance.clone()).collect();
         self.snapshots.retain_used(std::iter::empty(), used.iter());

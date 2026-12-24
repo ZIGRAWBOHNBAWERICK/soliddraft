@@ -441,8 +441,11 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
     let (name, input) = unfolded(name, input)?;
     let input = &input;
     match name.as_str() {
-        "assembly_add_configuration" => Ok((format!("Add configuration {}", input["name"]), Vec::new())),
-        "assembly_activate_configuration" => Ok((format!("Activate configuration {}", input["name"]), Vec::new())),
+        "assembly_add_configuration" | "assembly_activate_configuration" => {
+            let what = if name == "assembly_add_configuration" { "Add" } else { "Activate" };
+            let named = input["name"].as_str().unwrap_or_default();
+            Ok((format!("{what} configuration {named}"), Vec::new()))
+        }
         "assembly_component_configuration" => {
             let id = input["component"].as_u64().and_then(|n| u32::try_from(n).ok());
             let id = ComponentId(id.ok_or("component is the component's id")?);

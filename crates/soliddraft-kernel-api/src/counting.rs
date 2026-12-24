@@ -187,6 +187,10 @@ impl Kernel for Counting {
         self.inner.body_kind(body)
     }
 
+    fn topology_ready(&self, body: BodyId) -> KernelResult<bool> {
+        self.inner.topology_ready(body)
+    }
+
     fn body_accuracy(&self, body: BodyId) -> KernelResult<crate::BodyAccuracy> {
         self.inner.body_accuracy(body)
     }

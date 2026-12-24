@@ -348,20 +348,26 @@ fn keep_recent(file: PathBuf, list: Vec<PathBuf>) {
 }
 
 fn write_recent(file: &Path) {
-    loop {
-        // Taken on its own line: the lock is let go before the disk is touched.
-        let newest = recent_waiting().get(file).cloned();
-        let Some(list) = newest else { return };
-        if let Ok(text) = serde_json::to_string_pretty(&list) {
-            // Whole or not at all: a reader never finds a half-written list and drops it.
-            let _ = soliddraft_document::save_atomic(file, text.as_bytes());
-        }
-        let mut waiting = recent_waiting();
-        if waiting.get(file) == Some(&list) {
-            waiting.remove(file);
-            RECENT_KEPT.notify_all();
-        }
+    while write_newest(file) {}
+}
+
+/// Writes the newest list and, when no newer one came meanwhile, strikes it off. False ends
+/// the writer: once its list is struck off, the next one starts a writer of its own.
+fn write_newest(file: &Path) -> bool {
+    // Taken on its own line: the lock is let go before the disk is touched.
+    let newest = recent_waiting().get(file).cloned();
+    let Some(list) = newest else { return false };
+    if let Ok(text) = serde_json::to_string_pretty(&list) {
+        // Whole or not at all: a reader never finds a half-written list and drops it.
+        let _ = soliddraft_document::save_atomic(file, text.as_bytes());
     }
+    let mut waiting = recent_waiting();
+    if waiting.get(file) != Some(&list) {
+        return true;
+    }
+    waiting.remove(file);
+    RECENT_KEPT.notify_all();
+    false
 }
 
 /// Waits until the recent-files lists are on disk, for a moment at most: the app does before
@@ -387,6 +393,17 @@ mod tests {
         finish_recent();
         let kept: Vec<PathBuf> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(kept, list(49));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_writer_ends_with_the_list_it_strikes_off() {
+        let dir = std::env::temp_dir().join(format!("soliddraft-recent-end-{}", std::process::id()));
+        let file = dir.join("recent.json");
+        recent_waiting().insert(file.clone(), vec![PathBuf::from("part.dwprt")]);
+        // Were it to look again, a list handed over meanwhile would have two writers.
+        assert!(!write_newest(&file));
+        assert!(!recent_waiting().contains_key(&file));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

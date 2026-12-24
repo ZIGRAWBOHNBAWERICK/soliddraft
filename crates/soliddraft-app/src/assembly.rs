@@ -728,8 +728,11 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
         None => {}
     }
     let mut loaded = false;
+    let open = documents(state);
     if let Some(s) = state.assembly.session.as_mut() {
-        loaded = s.doc.is_loading();
+        // Loading checked every file against the documents open when it began, away from this
+        // thread. They are only read again here when others are open now.
+        loaded = s.doc.is_loading() && !s.doc.checked_against(&open);
         s.update();
         if s.doc.is_loading() || s.doc.drag_pending() {
             ctx.request_repaint_after(Duration::from_millis(16));

@@ -2376,6 +2376,11 @@ impl AssemblyDocument {
             .with_open(self.options.open.iter().cloned())
     }
 
+    /// Whether the references were last checked with exactly these documents open.
+    pub fn checked_against(&self, open: &[OpenDocument]) -> bool {
+        self.options.open == open
+    }
+
     /// Refreshes every reference's status, the root's sources and those inside its
     /// sub-assemblies, without changing pins, truth, display or undo history. Each
     /// reference is resolved from the file that holds it. Before the first save, only

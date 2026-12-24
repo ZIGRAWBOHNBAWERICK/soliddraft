@@ -388,7 +388,8 @@ a loop with that motion leaves it out and names it too.
 
 **Mass.** Each link's mass, centre of mass and inertia come from the assembly's mass
 report ([Mass properties](#mass-properties)), moved into the link's frame. A link with a
-part of unknown mass or inertia has none in the file, and a check names the part.
+part of unknown mass or inertia has none in the file, and a check names the part. A link
+holding an approximate part has estimated numbers, and the export says so.
 
 **Collision shapes** are separate from the meshes shown. Each part gets a box, cylinder or
 sphere where it fills one, else one convex shape where that is close, else a convex set.

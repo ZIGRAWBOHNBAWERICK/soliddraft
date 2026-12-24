@@ -24,6 +24,9 @@ pub const EDIT_STOPGAP_REFUSAL: &str = concat!(
     "the most an edit may do while the window waits for it"
 );
 
+/// What one drawing query is given: a part's own view.
+pub(crate) const QUERY_WORK: u64 = 100_000_000;
+
 /// No work limit, as large as the phase 5 census used for one.
 pub(crate) const UNLIMITED_WORK: u64 = 1 << 62;
 
@@ -76,7 +79,7 @@ impl RequestPolicy {
             // Browser import still runs on the page thread.
             Self::Open if cfg!(target_arch = "wasm32") => 100_000_000,
             Self::Open => UNLIMITED_WORK,
-            Self::Query => 100_000_000,
+            Self::Query => QUERY_WORK,
             // A worker runs an edit under an interrupt when the user can cancel it, so it
             // needs no limit. One the window waits for keeps the stopgap.
             Self::Edit if Interrupt::current().is_some() => UNLIMITED_WORK,

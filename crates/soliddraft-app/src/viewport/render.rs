@@ -680,7 +680,13 @@ const EDGE_WIDTH: f32 = 1.3;
 /// How far edges are pulled toward the viewer, as a fraction of their distance.
 const EDGE_PULL: f32 = 0.003;
 
-const SCENE_SHADER: &str = concat!(include_str!("scene.wgsl"), "\n", include_str!("silhouette.wgsl"));
+const SCENE_SHADER: &str = concat!(
+    include_str!("scene.wgsl"),
+    "\n",
+    include_str!("silhouette.wgsl"),
+    "\n",
+    include_str!("assembly_lines.wgsl")
+);
 /// Reversed depth: the near plane clears to 1 and far is 0.
 const DEPTH_CLEAR: f32 = 0.0;
 const DEPTH_COMPARE: wgpu::CompareFunction = wgpu::CompareFunction::GreaterEqual;
@@ -1465,7 +1471,8 @@ impl ViewportRenderer {
             mapped_at_creation: false,
         });
 
-        let assembly = AssemblyRenderer::new(device, COLOR_FORMAT, depth_format, samples, ID_FORMAT);
+        let assembly =
+            AssemblyRenderer::new(device, &shader, &globals_layout, COLOR_FORMAT, depth_format, samples, ID_FORMAT);
         let part_view = assembly.part_cull_pipeline.as_ref().map(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("part cull view"),
@@ -2314,7 +2321,7 @@ impl ViewportRenderer {
                 draw_lines(&mut pass, &mut std::iter::once(body));
             }
             if show_edges {
-                self.assembly.draw_edges(&mut pass);
+                self.assembly.draw_edges(&mut pass, &self.globals_bind_group);
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
             }
             // Only the shaded-with-edges view gets apparent contours. Wireframe
@@ -2676,14 +2683,25 @@ mod tests {
             "vs_plane",
             "vs_edge",
             "vs_silhouette",
+            "vs_placed_edge",
+            "vs_placed_silhouette",
             "vs_shadow",
             "vs_id_face",
             "vs_id_edge",
             "vs_id_vertex",
             "vs_blit",
         ];
-        let fragment =
-            ["fs_face", "fs_ground", "fs_grid", "fs_plane", "fs_edge", "fs_id", "fs_blit_linear", "fs_blit_gamma"];
+        let fragment = [
+            "fs_face",
+            "fs_ground",
+            "fs_grid",
+            "fs_plane",
+            "fs_edge",
+            "fs_placed_edge",
+            "fs_id",
+            "fs_blit_linear",
+            "fs_blit_gamma",
+        ];
         let stages = vertex
             .iter()
             .map(|e| (naga::ShaderStage::Vertex, e))

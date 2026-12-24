@@ -73,7 +73,7 @@ pub use bom::{Bom, BomLine, BomView};
 pub use configuration::{ComponentState, ConfigState, Configuration, Configurations, ExplodeStep, MateState, Shows};
 pub use configure::{PlacedOccurrence, Reconfigured, component_path};
 pub use document::{
-    AssemblyDocument, Changes, EditError, Opening, RebuildReport, RefChange, Selection, ShownConfiguration,
+    AssemblyDocument, Changes, EditError, ExactInput, Opening, RebuildReport, RefChange, Selection, ShownConfiguration,
     SourceReport,
 };
 pub use file::{AssemblyPackage, CopyReader, FileError, RefCopy, TruthEntries};

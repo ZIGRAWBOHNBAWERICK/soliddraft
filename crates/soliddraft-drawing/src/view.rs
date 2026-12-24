@@ -87,7 +87,7 @@ impl View {
     /// The parent view, for every kind except a base view.
     pub fn parent(&self) -> Option<ViewId> {
         match self.kind {
-            ViewKind::Base { .. } => None,
+            ViewKind::Base { .. } | ViewKind::Flat { .. } => None,
             ViewKind::Projected { parent, .. }
             | ViewKind::Section { parent, .. }
             | ViewKind::Detail { parent, .. }
@@ -97,7 +97,7 @@ impl View {
 
     pub(crate) fn geometry_parent(&self) -> Option<ViewId> {
         match self.kind {
-            ViewKind::Base { .. } | ViewKind::Projected { .. } => None,
+            ViewKind::Base { .. } | ViewKind::Projected { .. } | ViewKind::Flat { .. } => None,
             _ => self.parent(),
         }
     }
@@ -186,6 +186,13 @@ pub enum ViewKind {
         /// when the parent's view moves. `None` in drawings made before phase D3.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model_center: Option<Vec3>,
+    },
+    /// The flat pattern of a sheet metal part: its unfolded outline, holes and bend
+    /// lines, seen from above, with a note on each bend.
+    Flat {
+        /// In a drawing of an assembly, the occurrence of the sheet metal part.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        component: String,
     },
     /// A view unfolded normal to a reference edge of the parent: it looks along the
     /// parent's sheet, square to the edge, so a face the parent sees edge on along that
@@ -524,6 +531,9 @@ pub struct ViewGeometry {
     /// The boundary a detail view is drawn inside, in view millimetres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outline: Option<Boundary>,
+    /// What the view itself writes: a flat pattern's bend notes, or why it has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<ViewLabel>,
     /// Bounds of the curves: `[min x, min y, max x, max y]`.
     pub bbox: [f64; 4],
     /// Drawn from the kernel's unproved preview, for the screen. Drawing exports refuse
@@ -549,6 +559,18 @@ pub struct ViewGeometry {
     /// Unclipped projected model bounds of a half section, in model millimetres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symmetry_bounds: Option<[f64; 4]>,
+}
+
+/// A line of text a view writes on itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ViewLabel {
+    /// The middle of the text's baseline, in view millimetres.
+    pub at: Point2,
+    /// Counter-clockwise rotation in degrees.
+    #[serde(default)]
+    pub angle: f64,
+    /// The text.
+    pub text: String,
 }
 
 /// A closed-up break as drawn: two break lines `gap` apart across the view.
@@ -721,6 +743,10 @@ pub enum CurveKind {
     Seam,
     /// Where a section plane cuts a face.
     Section,
+    /// A flat pattern's line to fold towards the viewer.
+    BendUp,
+    /// A flat pattern's line to fold away from the viewer.
+    BendDown,
 }
 
 /// A closed region in view millimetres.

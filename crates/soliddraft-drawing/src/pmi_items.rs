@@ -1650,7 +1650,7 @@ pub fn import(
         .collect();
     let candidates: Vec<_> = views
         .iter()
-        .filter(|v| !v.pictorial)
+        .filter(|v| v.shows_the_body_square_on())
         .filter(|v| drawing.view(v.id).is_some_and(|view| !matches!(view.kind, crate::ViewKind::Section { .. })))
         .collect();
     // The way out of the group of views, for each view: away from the middle of the

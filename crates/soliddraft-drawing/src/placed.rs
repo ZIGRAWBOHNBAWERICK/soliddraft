@@ -37,6 +37,7 @@ use soliddraft_kernel_api::{
 use crate::entity::EntityRef;
 use crate::geometry::{DrawingGeometry, KernelBody};
 use crate::part::{Entity, Namer, Resolution};
+use soliddraft_model::sheet_metal::{FlatNames, FlatPattern};
 
 /// The code a view carries when visibility between parts was measured on meshes.
 pub const PART_VISIBILITY: &str = "assembly.part-visibility";
@@ -783,6 +784,27 @@ impl Namer for PlacedBodies<'_> {
     fn face_ref(&self, face: FaceId) -> Option<EntityRef> {
         let (i, own) = self.face_of(face)?;
         Some(self.placed_ref(i, self.parts[i].namer.as_deref()?.face_ref(own)?))
+    }
+
+    fn flat_pattern(&self, component: &str) -> Option<Result<(FlatPattern, FlatNames), String>> {
+        let Some(i) = self.parts.iter().position(|p| p.component == component) else {
+            return Some(Err("The sheet metal part is no longer in the assembly.".to_owned()));
+        };
+        let found = self.parts[i].namer.as_deref()?.flat_pattern("")?;
+        // The pattern is the part's own, in its plane; only its names are the assembly's.
+        Some(found.map(|(pattern, names)| {
+            let edges = |lines: Vec<Vec<EdgeId>>| -> Vec<Vec<EdgeId>> {
+                let placed = |own: &EdgeId| self.edge_ids[i].get(own).copied();
+                lines.into_iter().map(|line| line.iter().filter_map(placed).collect()).collect()
+            };
+            let faces = |bend: Vec<FaceId>| bend.iter().filter_map(|f| self.face_ids[i].get(f).copied()).collect();
+            let names = FlatNames {
+                outline: edges(names.outline),
+                holes: names.holes.into_iter().map(edges).collect(),
+                bends: names.bends.into_iter().map(faces).collect(),
+            };
+            (pattern, names)
+        }))
     }
 
     fn resolve(&self, r: &EntityRef) -> Option<Resolution> {

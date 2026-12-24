@@ -448,14 +448,14 @@ impl DrawingDoc {
         };
         let mut with_view = s.clone();
         with_view.views.push(view.clone());
-        let spec = project::spec_of(&with_view, &view).ok_or("the view has no orientation")?;
-        let k = project::effective_scale(&with_view, &view);
         let part = ctx.part();
         let index = soliddraft_drawing::PartIndex::build(&part).map_err(|e| e.to_string())?;
-        let p = project::project_part(&part, &index, &spec, k)
+        // Computed as a rebuild computes it, so the view placed is the view its kind
+        // draws and refuses what its kind refuses.
+        let computed = project::compute_view(&self.drawing, &part, &index, &view, sheet, &mut Default::default())
             .map_err(|e| format!("{}: {e}", project::view_label_in(&self.drawing, &with_view, &view)))?;
-        view.geometry = p.geometry.clone();
-        Ok((view, p))
+        view.geometry = computed.projected.geometry.clone();
+        Ok((view, computed.projected))
     }
 
     /// Remembers a projection's transform and circles after its view was placed.

@@ -1,0 +1,6 @@
+[[areas]]
+name = "drawing.flat"
+owner = "core"
+crate = "soliddraft-drawing"
+paths = ["crates/soliddraft-drawing/src/flat.rs"]
+module = ["flat"]

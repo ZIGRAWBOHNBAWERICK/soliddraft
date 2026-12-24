@@ -91,6 +91,8 @@ pub enum PlaceKind {
     Standard(StandardView),
     /// A view folded off a parent; the direction follows the pointer.
     Projected { parent: ViewId },
+    /// The flat pattern of a sheet metal part.
+    FlatPattern,
 }
 
 /// The sheet canvas tools, small state machines driven by clicks.
@@ -110,6 +112,8 @@ pub enum DrawingTool {
     Weld,
     /// A view showing the holes face-on, then a table position.
     HoleTable,
+    /// A flat pattern view, then a table position.
+    BendTable,
     /// Picking a new entity for a lost end of an annotation.
     Reattach {
         annotation: AnnotationId,
@@ -151,6 +155,7 @@ impl DrawingTool {
             DrawingTool::Select => "Select",
             DrawingTool::PlaceView(PlaceKind::Standard(_)) => "Model view",
             DrawingTool::PlaceView(PlaceKind::Projected { .. }) => "Projected view",
+            DrawingTool::PlaceView(PlaceKind::FlatPattern) => "Flat pattern",
             DrawingTool::SmartDimension => "Smart dimension",
             DrawingTool::Note => "Note",
             DrawingTool::HoleCallout => "Hole callout",
@@ -159,6 +164,7 @@ impl DrawingTool {
             DrawingTool::Centreline => "Centreline",
             DrawingTool::Weld => "Weld symbol",
             DrawingTool::HoleTable => "Hole table",
+            DrawingTool::BendTable => "Bend table",
             DrawingTool::Reattach { .. } => "Reattach",
             DrawingTool::Section { replace: None } => "Section view",
             DrawingTool::Section { replace: Some(_) } => "Redraw cutting line",
@@ -213,6 +219,16 @@ impl DrawingTool {
             }
             DrawingTool::PlaceView(PlaceKind::Projected { .. }) => {
                 "Click to place. Esc cancels. The view folds off its parent; hold Ctrl to break alignment.".into()
+            }
+            DrawingTool::PlaceView(PlaceKind::FlatPattern) => {
+                "Flat pattern · click to place; in an assembly drawing, click the sheet metal part. Esc cancels.".into()
+            }
+            DrawingTool::BendTable => {
+                if picks > 0 {
+                    "Bend table · click to place the table".into()
+                } else {
+                    "Bend table · click a flat pattern view".into()
+                }
             }
             DrawingTool::SmartDimension => match picks {
                 0 => "Smart dimension · pick an edge, circle, arc, two edges or two ends".into(),
@@ -813,7 +829,7 @@ impl DrawingSession {
 
     /// The prompt of the current tool at its current stage.
     pub fn tool_prompt(&self) -> String {
-        if self.tool == DrawingTool::HoleTable {
+        if matches!(self.tool, DrawingTool::HoleTable | DrawingTool::BendTable) {
             self.tool.prompt(usize::from(self.draft.view.is_some()))
         } else if self.tool.is_derived()
             || self.tool.is_symbol()
@@ -937,6 +953,12 @@ pub enum DrawingAction {
     },
     Save(Option<PathBuf>),
     ModelItems,
+    /// Place the flat pattern of the sheet metal part at occurrence `component` of the
+    /// assembly, at the free place nearest `at`.
+    PlaceFlatPattern {
+        component: String,
+        at: Point2,
+    },
     AutoCentreMarks,
     StartReattach {
         annotation: AnnotationId,
@@ -1719,6 +1741,19 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
 
             state.options_details = true;
         }
+        DrawingAction::PlaceFlatPattern { component, at } => {
+            let placed = crate::assembly_files::drawing::flat_pattern(state, Some(&component), Some(at));
+            if let Some(s) = state.drawing.session.as_mut() {
+                s.set_tool(DrawingTool::Select);
+                match placed {
+                    Ok((label, id, _)) => {
+                        s.selection = Some(DrawingSel::View(ViewId(id)));
+                        s.say(format!("{label} view placed"));
+                    }
+                    Err(error) => s.say(error),
+                }
+            }
+        }
         DrawingAction::SetTab(t) => {
             if let Some(s) = state.drawing.session.as_mut() {
                 s.tab = t;
@@ -1899,7 +1934,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
                     s.selection = None;
                 }
                 Some(DrawingSel::HoleTable(table)) => {
-                    if s.sheet().tables.get(table).is_some_and(|t| t.kind == soliddraft_drawing::TableKind::Hole) {
+                    if s.sheet().tables.get(table).is_some_and(|t| t.kind.lists_a_view()) {
                         let _ = s.doc.apply(Command::DeleteTable { sheet: s.sheet, table }, None);
                     }
                     s.selection = None;

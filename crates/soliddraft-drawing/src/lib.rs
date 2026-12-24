@@ -30,6 +30,7 @@ mod entity;
 pub mod export;
 pub mod file;
 pub mod fixture;
+mod flat;
 mod geometry;
 mod ids;
 mod layout;
@@ -62,7 +63,7 @@ pub use model_items::{ImportReport, ModelDimension, ModelMeasure};
 pub use part::{Entity, Namer, Part, PartIndex, PartSource, Requirements, Resolution, feature_name};
 pub use placed::{PART_VISIBILITY, PlacedBodies, Rigid, ViewCache};
 pub use pmi_items::{PmiReport, Unplaced};
-pub use sheet::{HoleRow, Projection, RevisionRow, Scale, Sheet, Table, TableKind, TitleCell};
+pub use sheet::{BendTableRow, HoleRow, Projection, RevisionRow, Scale, Sheet, Table, TableKind, TitleCell};
 pub use soliddraft_document::{ContentHash, DocKind, DocRef, DocumentId};
 pub use template::{DimensionStyle, LineWidths, Margins, PaperSize, Template, TitleBlock, TitleField, ZoneGrid};
 pub use update::{
@@ -72,7 +73,7 @@ pub use update::{
 pub use view::{
     Accuracy, AccuracyCounts, AlignAxis, Alignment, Boundary, Break, BreakGap, BrokenOut, Curve2, CurveKind,
     FoldDirection, HalfSection, HiddenLines, Orientation, Polygon, TangentEdges, View, ViewDisplay, ViewGeometry,
-    ViewKind, ViewScale,
+    ViewKind, ViewLabel, ViewScale,
 };
 
 use serde::{Deserialize, Serialize};

@@ -15,8 +15,9 @@ use soliddraft_drawing::{
     Resolution, View, ViewId, library, project,
 };
 use soliddraft_kernel_api::drawing::StandardView;
-use soliddraft_kernel_api::{BodyId, EdgeId, FaceId, Kernel, Topology, Vec3};
+use soliddraft_kernel_api::{BodyId, EdgeId, FaceId, Kernel, Point2, Topology, Vec3};
 use soliddraft_model::Document as PartDocument;
+use soliddraft_model::sheet_metal::{FlatNames, FlatPattern};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -86,6 +87,10 @@ impl Namer for PartNames {
         let mut r = EntityRef::new(EntityKind::Face, &tag, &role, name.ordinal, face.centroid, face.area);
         r.model = Some(ModelEntity::Face(name));
         Some(r)
+    }
+
+    fn flat_pattern(&self, component: &str) -> Option<Result<(FlatPattern, FlatNames), String>> {
+        component.is_empty().then(|| self.document().flat_pattern_named()).flatten()
     }
 
     fn resolve(&self, r: &EntityRef) -> Option<Resolution> {
@@ -533,6 +538,19 @@ fn place_derived(
     make: impl FnOnce(&Drawing, &AssemblyModel<'_>, usize) -> Result<View, DrawingError>,
 ) -> Result<Placed, String> {
     let d = state.drawing.session.as_ref().ok_or("no drawing is open")?;
+    let sheet = project::sheet_of(&d.doc.drawing, parent).ok_or("no such view")?;
+    place_on(state, sheet, what, |drawing, model| make(drawing, model, sheet))
+}
+
+/// Places a view `make` draws from the assembly on sheet `sheet`, as one undo step. The
+/// drawing's assembly must be the open one, at the revision the drawing shows.
+fn place_on(
+    state: &mut AppState,
+    sheet: usize,
+    what: &str,
+    make: impl FnOnce(&Drawing, &AssemblyModel<'_>) -> Result<View, DrawingError>,
+) -> Result<Placed, String> {
+    let d = state.drawing.session.as_ref().ok_or("no drawing is open")?;
     let wanted = d.doc.drawing.model.id;
     let pinned = d.doc.drawing.model.pinned.clone();
     let a = state.assembly.session.as_mut().ok_or("open the drawing's assembly first")?;
@@ -548,9 +566,7 @@ fn place_derived(
     let exact = exact_parts(&mut a.doc, drawn_view(&d.doc.drawing))?;
     let model = exact.model();
     let d = state.drawing.session.as_mut().expect("checked above");
-    let drawing = &d.doc.drawing;
-    let sheet = project::sheet_of(drawing, parent).ok_or("no such view")?;
-    let view = make(drawing, &model, sheet).map_err(|e| format!("{what}: {e}"))?;
+    let view = make(&d.doc.drawing, &model).map_err(|e| format!("{what}: {e}"))?;
     let id = view.id;
     d.doc.apply(Command::PlaceView { sheet, view }, None)?;
     let drawing = &d.doc.drawing;
@@ -586,6 +602,39 @@ pub fn projected(state: &mut AppState, parent: ViewId, direction: FoldDirection)
     place_derived(state, parent, "Projected", |drawing, model, sheet| {
         assembly::new_assembly_projected(drawing, model, sheet, parent, direction)
     })
+}
+
+/// The flat pattern of a sheet metal part of an assembly drawing's assembly: the part at
+/// occurrence `component`, or the only sheet metal part when none is named. Placed on the
+/// shown sheet at the free place nearest `near`, as one undo step.
+pub fn flat_pattern(state: &mut AppState, component: Option<&str>, near: Option<Point2>) -> Result<Placed, String> {
+    let sheet = state.drawing.session.as_ref().ok_or("no drawing is open")?.sheet;
+    place_on(state, sheet, "Flat pattern", |drawing, model| {
+        let component = match component {
+            Some(component) => component.to_owned(),
+            None => only_sheet_part(model)?,
+        };
+        assembly::new_assembly_flat(drawing, model, sheet, &component, near)
+    })
+}
+
+/// The occurrence to unfold when the assembly has one sheet metal part, in any number.
+fn only_sheet_part(model: &AssemblyModel<'_>) -> Result<String, DrawingError> {
+    let sheets: Vec<_> = model
+        .parts
+        .iter()
+        .zip(&model.items)
+        .filter(|(part, _)| part.namer.as_deref().and_then(|namer| namer.flat_pattern("")).is_some())
+        .collect();
+    let Some((first, item)) = sheets.first() else {
+        return Err(DrawingError::BadRequest("The assembly has no sheet metal part.".into()));
+    };
+    if sheets.iter().any(|(_, other)| other != item) {
+        let names: Vec<String> =
+            sheets.iter().map(|(part, _)| format!("{} ({})", part.component, part.label)).collect();
+        return Err(DrawingError::BadRequest(format!("Name the sheet metal part to unfold: {}", names.join(", "))));
+    }
+    Ok(first.component.clone())
 }
 
 /// A detail of an assembly drawing's view `parent` round the model point `center`,

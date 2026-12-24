@@ -963,6 +963,23 @@ impl SolidDraftApp {
         }
     }
 
+    /// Closing while a saved file is still being read back would lose what that finds, so
+    /// the first close waits for it. Closing again quits at once.
+    fn hold_close(&mut self, ctx: &egui::Context) {
+        let running = self.state.saved_checks.running();
+        if running && !self.state.saved_checks.closing && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.state.saved_checks.closing = true;
+            self.state.note("Reading the saved file again before closing. Close again to quit now", NoteKind::Info);
+        } else if !running && self.state.saved_checks.closing {
+            self.state.saved_checks.closing = false;
+            // Changes made since the close was asked for keep the window.
+            if !self.state.doc.dirty {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
     /// Hands autosave the documents as this frame left them, notes any copy that failed,
     /// and wakes the app when the next copy is due.
     fn autosave(&mut self, ctx: &egui::Context) {
@@ -1001,6 +1018,7 @@ impl eframe::App for SolidDraftApp {
         }
         crate::multibody::show(root.ctx(), &mut self.state);
         crate::material_dialog::show(root.ctx(), &mut self.state);
+        crate::assembly_files::robot::show(root.ctx(), &mut self.state);
         crate::properties::show_appearance_editor(root.ctx(), &mut self.state);
         let ctx = &root.ctx().clone();
         log::debug!("ui frame {}", self.frame);
@@ -1106,6 +1124,7 @@ impl eframe::App for SolidDraftApp {
         if self.state.poll_drag() && cfg!(target_arch = "wasm32") {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
+        self.hold_close(ctx);
         if let Some(error) = self.state.mass.poll(&self.state.doc) {
             self.state.note(error, NoteKind::Error);
         }

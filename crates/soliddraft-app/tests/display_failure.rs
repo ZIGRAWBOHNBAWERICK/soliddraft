@@ -384,3 +384,20 @@ fn a_form_refused_over_an_undrawn_edit_returns_to_the_drawn_part_with_its_redo_s
     doc.redo().unwrap();
     assert_eq!(depth_of(&doc, id), 20.0);
 }
+
+/// A body whose faces cannot be listed would open with nothing on screen, so saving it is
+/// refused with the feature to change, and the file already there is left as it was.
+#[test]
+fn a_part_that_would_open_without_its_body_is_not_saved() {
+    let kernel = Arc::new(Gated::default());
+    let (doc, _) = part(kernel.clone());
+    let path = std::env::temp_dir().join(format!("soliddraft-would-not-open-{}.dwprt", std::process::id()));
+    doc.model().save(&path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    kernel.rules.lock().unwrap().refuse_topology_above = Some(1.0);
+    let refused = doc.model().save(&path).unwrap_err().to_string();
+    assert!(refused.contains("the body Boss-Extrude1 makes cannot be shown"), "{refused}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    std::fs::remove_file(path).unwrap();
+}

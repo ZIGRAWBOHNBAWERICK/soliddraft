@@ -1,12 +1,13 @@
 //! The files an open assembly writes, in the window and over MCP: Pack and Go (the
-//! assembly with every document it references, in a new folder or one zip), and URDF and
-//! OpenUSD with joints. The browser has no folders: there Pack and Go packs the files the
+//! assembly with every document it references, in a new folder or one zip), and the robot
+//! export of [`robot`]. The browser has no folders: there Pack and Go packs the files the
 //! page holds into a zip it downloads, and an export downloads its files, several as one
 //! zip. What each writes is `soliddraft-assembly`'s and `soliddraft-scene`'s (see
 //! `docs/assemblies.md`); this module holds the commands and their dialogs.
 
 pub mod drawing;
 pub(crate) mod registry;
+pub mod robot;
 pub(crate) mod tools;
 
 use crate::state::{AppState, NoteKind};
@@ -20,8 +21,12 @@ pub enum FilesAction {
     PackAndGo,
     /// Asks for a zip file and packs into it; the browser downloads it.
     PackAndGoZip,
-    /// Asks for a file and exports to it: `urdf`, `usda` or `step`.
-    Export(&'static str),
+    /// Opens the robot export window.
+    RobotExport,
+    /// Asks for a file and writes the robot there.
+    Export(soliddraft_scene::export::Format),
+    /// Asks for a file and writes the assembly there as STEP.
+    ExportStep,
     /// Makes a drawing of the assembly with a BOM and balloons.
     MakeDrawing,
 }
@@ -106,19 +111,6 @@ fn packed_note(state: &mut AppState, packed: Result<PackReport, String>, place: 
     }
 }
 
-/// Exports the open assembly to `path`, writing every file. In the browser the files
-/// download, several as one zip named after `path`.
-pub(crate) fn export(
-    state: &mut AppState,
-    path: &std::path::Path,
-) -> Result<(soliddraft_scene::export::Articulation, Vec<std::path::PathBuf>), String> {
-    let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-    let (articulation, files) = soliddraft_scene::export::export_files(&mut s.doc, path)?;
-    let paths: Vec<std::path::PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
-    crate::platform::write_export(path, files)?;
-    Ok((articulation, paths))
-}
-
 pub fn apply(state: &mut AppState, action: FilesAction) {
     match action {
         FilesAction::MakeDrawing => {
@@ -145,33 +137,13 @@ pub fn apply(state: &mut AppState, action: FilesAction) {
             let packed = pack(state, request, true, true);
             packed_note(state, packed, &into);
         }
+        FilesAction::RobotExport => state.robot_export = Some(robot::Dialog::default()),
+        FilesAction::Export(format) => robot::export_to_file(state, format),
         // The desktop's dispatch writes on a thread of its own instead.
-        FilesAction::Export("step") => {
+        FilesAction::ExportStep => {
             let Some(path) = crate::step_assembly::export_path(state) else { return };
             let result = crate::step_assembly::export(state, &path);
             crate::step_assembly::export_note(state, result);
-        }
-        FilesAction::Export(ext) => {
-            let Some(s) = state.assembly.session.as_ref() else { return };
-            let (label, filter) =
-                if ext == "urdf" { ("Export URDF", "URDF robot") } else { ("Export OpenUSD", "OpenUSD text") };
-            let name = format!("{}.{ext}", s.doc.assembly().name);
-            let Some(path) = crate::platform::save_path(label, filter, ext, &name) else { return };
-            match export(state, &path) {
-                Ok((a, files)) => {
-                    let moving = a.joints.iter().filter(|j| j.kind != soliddraft_scene::JointKind::Fixed).count();
-                    let notes = if a.notes.is_empty() { String::new() } else { format!(" · {}", a.notes.join("; ")) };
-                    state.note(
-                        format!(
-                            "Exported {} links and {moving} moving joints in {} files{notes}",
-                            a.links.len(),
-                            files.len()
-                        ),
-                        if a.notes.is_empty() { NoteKind::Ok } else { NoteKind::Info },
-                    );
-                }
-                Err(e) => state.note(e, NoteKind::Error),
-            }
         }
     }
 }

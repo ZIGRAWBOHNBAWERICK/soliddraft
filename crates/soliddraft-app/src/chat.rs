@@ -266,6 +266,14 @@ impl ToolHost for AssistantTools<'_> {
                 Err(e) => ToolOutput::error(e),
             };
         }
+        if name == "assembly_robot"
+            && let Some(result) = crate::assembly_files::tools::run(self.state, name, &input)
+        {
+            return match result {
+                Ok(v) => ToolOutput::json(&v),
+                Err(e) => ToolOutput::error(e),
+            };
+        }
         // A script runs beside the window, where the user can stop it.
         if name == "run_script" && crate::script::tools::runs(&input) {
             return match crate::script::job::start_for_assistant(self.state, input, caller) {

@@ -87,6 +87,8 @@ fn authored_slider_plane_and_ball_round_trip_through_both_scene_importers() {
         let file = dir.join(format!("rig.{extension}"));
         let exported = call(&mut state, tool, json!({ "path": file }));
         assert_eq!(&exported["assembly"]["accepted_state"], accepted);
+        let notes = exported["exported"]["notes"].to_string();
+        assert_eq!(notes.contains("URDF has no ball joint"), extension == "urdf", "{notes}");
         let joints = exported["exported"]["joints"].as_array().unwrap();
         let exported_joint = |name: &str| {
             joints
@@ -106,7 +108,9 @@ fn authored_slider_plane_and_ball_round_trip_through_both_scene_importers() {
             let exported = exported_joint(name);
             assert_eq!(exported["kind"], kind, "{exported}");
             let read = imported_joints.iter().find(|joint| joint["name"] == exported["name"]).unwrap();
-            assert_eq!(read["kind"], kind, "{read}");
+            // URDF readers know no ball joint, so URDF holds it and says so.
+            let written = if name == "Ball" && extension == "urdf" { "fixed" } else { kind };
+            assert_eq!(read["kind"], written, "{read}");
             assert_eq!(read["limits"], Value::Null, "{read}");
             if name == "Ball" {
                 // The planar link's X is the plane normal and the selected corner is

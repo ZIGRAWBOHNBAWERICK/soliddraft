@@ -1422,6 +1422,8 @@ pub struct AppState {
     pub feature_panel: crate::feature_panel::State,
     pub options_details: bool,
     pub(crate) material_dialog: Option<crate::material_dialog::Dialog>,
+    /// The open robot export window.
+    pub robot_export: Option<crate::assembly_files::robot::Dialog>,
     pub(crate) appearance_editor: Option<(soliddraft_document::DocumentId, soliddraft_model::AppearanceTarget)>,
     /// The selection's properties are drawing inside the options sheet, whose own X
     /// closes it: their Clear selection X would be a second close button.
@@ -1471,6 +1473,8 @@ pub struct AppState {
     /// Cancel was clicked and the build it cancels is still owed: the browser says
     /// Cancelling and offers no second Cancel. A refused Cancel clears it.
     pub cancelling: bool,
+    /// Saved part files being read back; see [`AppState::save_part`].
+    pub saved_checks: crate::file::SavedChecks,
     pub scan: crate::scan::Workspace,
     pub provider_dialog: Option<crate::chat::ProviderDialog>,
     /// The open File locations page.
@@ -1698,6 +1702,7 @@ impl AppState {
             feature_panel: Default::default(),
             options_details: false,
             material_dialog: None,
+            robot_export: None,
             appearance_editor: None,
             properties_in_sheet: false,
             editor: None,
@@ -1730,6 +1735,7 @@ impl AppState {
             import_report: false,
             import_refusals: Vec::new(),
             cancelling: false,
+            saved_checks: Default::default(),
             scan: Default::default(),
             provider_dialog: None,
             locations_dialog: None,
@@ -2208,10 +2214,26 @@ impl AppState {
         }
     }
 
+    /// Saves the active part as [`crate::file::save_with`] does, and reads the file back
+    /// when the part may not open as it is.
+    pub fn save_part(
+        &mut self,
+        path: &std::path::Path,
+        extras: &crate::file::Extras<'_>,
+    ) -> Result<Option<String>, String> {
+        let warning = crate::file::save_with(&mut self.doc, path, extras)?;
+        self.saved_checks.watch(&mut self.doc);
+        Ok(warning)
+    }
+
     /// Takes a dimension drag's answers, once per frame. A drag whose setup changed under
     /// it, such as by an undo, an assistant command or a new selection, ends with nothing
     /// applied. Returns true while the drag waits for an answer.
     pub fn poll_drag(&mut self) -> bool {
+        let lost = self.saved_checks.found();
+        if !lost.is_empty() {
+            self.note(lost.join(" · "), NoteKind::Error);
+        }
         let Some(d) = self.drag_preview.as_mut() else {
             return self.doc.poll_proof();
         };

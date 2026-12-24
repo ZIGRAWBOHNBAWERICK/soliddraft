@@ -127,6 +127,9 @@ pub struct AssemblyState {
     pub(crate) opened_note: Option<(String, NoteKind)>,
     pub active: bool,
     last_part: Option<soliddraft_document::OpenDocument>,
+    /// The documents open are not those the loader was given, so what it still finds of the
+    /// files is checked again.
+    overtaken: bool,
     /// The part and assembly files handed to the page this session, as the browser hands
     /// them over: uploaded to open an assembly with, inserted, or dropped. They count as
     /// open documents, their bytes held in the revision store, because the page has no
@@ -728,24 +731,31 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
         None => {}
     }
     let mut loaded = false;
-    let open = documents(state);
     if let Some(s) = state.assembly.session.as_mut() {
-        // Loading checked every file against the documents open when it began, away from this
-        // thread. They are only read again here when others are open now.
-        loaded = s.doc.is_loading() && !s.doc.checked_against(&open);
+        loaded = s.doc.is_loading();
         s.update();
         if s.doc.is_loading() || s.doc.drag_pending() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
     let part = open_part(state);
-    if loaded || state.assembly.last_part.as_ref() != Some(&part) {
+    state.assembly.overtaken &= loaded;
+    if state.assembly.overtaken || state.assembly.last_part.as_ref() != Some(&part) {
         // Another part opened: its in-context references are read afresh. Edits of the
         // same part do not ask, so undoing an update of its references stays undone.
         if state.assembly.last_part.as_ref().is_none_or(|p| p.id != part.id) {
             state.assembly.context_check = true;
         }
-        refresh(state);
+        // Loading checks every file against the documents that were open, away from this
+        // thread, so an assembly just opened has nothing to read again here.
+        let open = documents(state);
+        let checked = state.assembly.session.as_ref().is_some_and(|s| s.doc.checked_against(&open));
+        if checked && !state.assembly.overtaken {
+            state.assembly.last_part = Some(part);
+        } else {
+            state.assembly.overtaken = loaded;
+            refresh(state);
+        }
     }
     crate::in_context::frame(state);
     if let Some((text, kind)) = state.assembly.context_note.take() {

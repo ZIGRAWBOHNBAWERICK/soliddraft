@@ -2376,9 +2376,13 @@ impl AssemblyDocument {
             .with_open(self.options.open.iter().cloned())
     }
 
-    /// Whether the references were last checked with exactly these documents open.
+    /// Whether every reference was checked with exactly these documents open, or is being
+    /// checked so while the assembly loads.
     pub fn checked_against(&self, open: &[OpenDocument]) -> bool {
+        let checked = |i: DefinitionIndex, d: &Definition| i == self.root || d.freshness != crate::Freshness::Unchecked;
         self.options.open == open
+            && self.options.check_freshness
+            && (self.is_loading() || self.store.iter().all(|(i, d)| checked(i, d)))
     }
 
     /// Refreshes every reference's status, the root's sources and those inside its

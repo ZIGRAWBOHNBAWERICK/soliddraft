@@ -504,7 +504,8 @@ fn parameter_row(
     } else {
         ui.label("-");
     }
-    ui.label(RichText::new(&row.unit).color(theme::muted()));
+    let estimate = if row.estimates[column] { " (estimate)" } else { "" };
+    ui.label(RichText::new(format!("{}{estimate}", row.unit)).color(theme::muted()));
     let label = format!("Comment {}", row.name);
     let comment = Field::Comment(row.name.clone());
     if let Some(text) =

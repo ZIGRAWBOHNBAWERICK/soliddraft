@@ -10,7 +10,7 @@
 //! assemblies.
 
 use serde::Serialize;
-use soliddraft_kernel_api::MassProperties;
+use soliddraft_kernel_api::{MassEstimate, MassProperties};
 
 use crate::material::Material;
 
@@ -28,6 +28,9 @@ pub struct Mass {
     pub centre_mm: [f64; 3],
     /// Inertia tensor about the centre of mass, kg·mm². Absent when unavailable from the kernel.
     pub inertia_kg_mm2: Option<[[f64; 3]; 3]>,
+    /// Set when these numbers are estimates; `volume_error` is then the mass's share too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<MassEstimate>,
 }
 
 /// Why a mass is unknown.
@@ -75,6 +78,7 @@ pub fn at_density(props: &MassProperties, density_kg_m3: f64) -> Mass {
         volume_mm3: props.volume,
         centre_mm: [c.x, c.y, c.z],
         inertia_kg_mm2: props.inertia.map(|tensor| tensor.map(|row| row.map(|v| v * k))),
+        estimate: props.estimate,
     }
 }
 
@@ -128,6 +132,7 @@ pub fn combine_in_place(masses: Vec<Mass>) -> Mass {
     }
     let total: f64 = masses.iter().map(|p| p.mass_kg).sum();
     let volume: f64 = masses.iter().map(|p| p.volume_mm3).sum();
+    let estimate = MassEstimate::total(masses.iter().map(|p| (p.mass_kg, p.estimate)));
     let centre = if total > 0.0 {
         let mut c = [0.0; 3];
         for p in &masses {
@@ -142,7 +147,7 @@ pub fn combine_in_place(masses: Vec<Mass>) -> Mass {
     let mut inertia = [[0.0; 3]; 3];
     for p in &masses {
         let Some(tensor) = p.inertia_kg_mm2 else {
-            return Mass { mass_kg: total, volume_mm3: volume, centre_mm: centre, inertia_kg_mm2: None };
+            return Mass { mass_kg: total, volume_mm3: volume, centre_mm: centre, inertia_kg_mm2: None, estimate };
         };
         let d = [p.centre_mm[0] - centre[0], p.centre_mm[1] - centre[1], p.centre_mm[2] - centre[2]];
         let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
@@ -153,7 +158,7 @@ pub fn combine_in_place(masses: Vec<Mass>) -> Mass {
             }
         }
     }
-    Mass { mass_kg: total, volume_mm3: volume, centre_mm: centre, inertia_kg_mm2: Some(inertia) }
+    Mass { mass_kg: total, volume_mm3: volume, centre_mm: centre, inertia_kg_mm2: Some(inertia), estimate }
 }
 
 fn mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
@@ -205,6 +210,7 @@ mod tests {
                 [0.0, 0.0, v * (a * a + b * b) / 12.0],
             ]),
             inertia_enclosure: None,
+            estimate: None,
         }
     }
 

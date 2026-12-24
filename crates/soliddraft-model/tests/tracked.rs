@@ -242,6 +242,12 @@ impl Kernel for RefusingKernel {
     fn mass_properties(&self, body: BodyId) -> KernelResult<MassProperties> {
         self.0.mass_properties(body)
     }
+    fn face_area(&self, body: BodyId, face: FaceId) -> KernelResult<Measurement> {
+        if self.1.load(Ordering::SeqCst) {
+            return Err(KernelError::Unsupported("designed refusal".into()));
+        }
+        self.0.face_area(body, face)
+    }
     fn validate(&self, body: BodyId) -> KernelResult<Validation> {
         self.0.validate(body)
     }
@@ -260,4 +266,15 @@ impl Kernel for RefusingKernel {
         }
         self.0.edge_length(body, edge)
     }
+}
+
+#[test]
+fn a_refused_measurement_gives_its_reason_without_the_word_unsupported() {
+    let kernel = Arc::new(RefusingKernel(CatallaxKernel::new(), AtomicBool::new(false)));
+    let (d, _) = block(kernel.clone());
+    let face = d.kernel().topology(d.body().unwrap()).unwrap().faces[0].id;
+    let source = Source::Face { reference: d.face_ref(face).unwrap() };
+    kernel.1.store(true, Ordering::SeqCst);
+    let why = d.measure_source(&source).unwrap_err();
+    assert!(why.ends_with("could not be measured: designed refusal"), "{why}");
 }

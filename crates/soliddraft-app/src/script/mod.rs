@@ -25,6 +25,7 @@ use soliddraft_script::Limits;
 use crate::command_tools::{Line, Run};
 use crate::document::{Document, FeatureId};
 use crate::state::{AppState, Note, NoteKind};
+pub(crate) use report::estimated;
 pub use soliddraft_script::Failure;
 #[cfg(not(target_arch = "wasm32"))]
 pub use soliddraft_script::process::{serve_when_asked, use_engine};

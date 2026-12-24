@@ -18,7 +18,11 @@ use soliddraft_kernel_api::*;
 
 use crate::{RequestPolicy, convert};
 
+mod cover;
 mod imported;
+mod mesh;
+mod pairs;
+mod reading;
 
 enum Geometry {
     Sheet(Box<SplineSurfaceBody>),
@@ -33,6 +37,9 @@ pub(crate) type Sample = PreviewMesh<String, String>;
 /// A numerical body, its interface ids and what has been read from its sample.
 pub(crate) struct Approximate {
     geometry: Geometry,
+    /// For a body read from a STEP file to a tolerance, as it was read or after features,
+    /// what it states of its accuracy. Its recipe cannot be built again from the file.
+    imported: Option<BodyAccuracy>,
     /// The rational fit a numerical body was admitted from, when the adapter built it,
     /// which measures it within Catallax's enclosures.
     fitted: Option<Arc<crate::sweep::Fitted>>,
@@ -45,7 +52,9 @@ pub(crate) struct Approximate {
     // Only answers are kept. A refusal may be the caller's allowance running out, and the
     // next caller, with a fresh one, must get the answer and not that refusal again.
     topology: OnceLock<Topology>,
-    mass: OnceLock<MassProperties>,
+    // A measurement's refusal is kept too, when the caller had the whole allowance: the
+    // next would be refused the same, after the same work.
+    mass: OnceLock<KernelResult<Arc<cover::Measured>>>,
 }
 
 /// A planar face's support plane in exact numbers: its normal, a point on it, and whether
@@ -57,10 +66,10 @@ pub(crate) fn feature_after() -> KernelError {
     KernelError::Unsupported(AFTER_APPROXIMATE_BODY.into())
 }
 
-/// What an approximate body cannot do yet: anything that needs its exact model.
+/// What an imported body that is not exact cannot do yet: whatever Catallax has no
+/// construction for on such a body.
 pub(crate) fn not_yet() -> KernelError {
-    // The app shows such a message as Coming soon, and nothing more.
-    crate::gap("Exact work on an approximate body")
+    KernelError::Unsupported("Coming soon".into())
 }
 
 fn entity_ids<'a, I: Copy>(
@@ -143,6 +152,7 @@ impl Approximate {
             .collect();
         Approximate {
             geometry: Geometry::Numerical(outcome),
+            imported: before.and_then(|b| b.imported.clone()),
             fitted,
             faces,
             edges,
@@ -165,6 +175,7 @@ impl Approximate {
             edges: entity_ids(definition.edges.iter().map(|e| &e.key), None, || EdgeId::from_raw(id())),
             vertices: entity_ids(definition.vertices.iter().map(|v| &v.key), None, || VertexId::from_raw(id())),
             geometry: Geometry::Sheet(Box::new(sheet)),
+            imported: None,
             fitted: None,
             face_origins: BTreeMap::new(),
             samples: crate::MeshCache::new(),
@@ -193,19 +204,14 @@ impl Approximate {
     }
 
     pub(crate) fn accuracy(&self) -> BodyAccuracy {
+        // A feature leaves an imported part stating what it stated.
+        if let Some(stated) = &self.imported {
+            return stated.clone();
+        }
         match &self.geometry {
-            Geometry::Numerical(outcome) => {
-                BodyAccuracy::Approximate { tolerance_mm: decimal(&outcome.body().options().tolerance_mm) }
-            }
-            Geometry::Sheet(sheet) => {
-                BodyAccuracy::Approximate { tolerance_mm: decimal(&sheet.body().options().tolerance_mm) }
-            }
-            Geometry::Imported { .. } => BodyAccuracy::Tolerant,
-            Geometry::Direct(_) => BodyAccuracy::Approximate {
-                tolerance_mm: decimal(
-                    &self.body().expect("a completed direct edit is numerical").options().tolerance_mm,
-                ),
-            },
+            Geometry::Numerical(outcome) => within(outcome.body()),
+            Geometry::Sheet(sheet) => within(sheet.body()),
+            Geometry::Imported { .. } | Geometry::Direct(_) => unreachable!("an imported body states its accuracy"),
         }
     }
 
@@ -230,6 +236,8 @@ impl Approximate {
             Geometry::Imported { opened, index } => DirectSolid::from_opened(Arc::clone(opened), *index, dec)
                 .map(Arc::new)
                 .map_err(|_| crate::gap("Editing this imported solid")),
+            // Faces of a drilled import are still imported faces; editing them waits.
+            Geometry::Numerical(_) if self.imported_solid() => Err(not_yet()),
             Geometry::Sheet(_) | Geometry::Numerical(_) => {
                 Err(KernelError::InvalidInput("Pick a face on an imported STEP body".into()))
             }
@@ -270,8 +278,10 @@ impl Approximate {
             vertices: changes(&vertices, std::iter::empty(), None),
             face_roles: vec![],
         });
+        let imported = Some(within(body));
         Self {
             geometry: Geometry::Direct(Arc::new(solid)),
+            imported,
             fitted: None,
             faces,
             edges,
@@ -283,11 +293,73 @@ impl Approximate {
         }
     }
 
+    /// Whether a feature built this body, so that its recipe builds it again.
     pub(crate) fn numerical(&self) -> bool {
-        matches!(self.geometry, Geometry::Numerical(_))
+        !self.imported_solid() && matches!(self.geometry, Geometry::Numerical(_))
     }
 
-    /// The support plane of a planar face of a numerical build, in exact numbers: its
+    /// Whether the body was read from a file to a tolerance, before or after features.
+    pub(crate) fn imported_solid(&self) -> bool {
+        self.imported.is_some()
+    }
+
+    /// Drills `hole`, a Hole step of the body, as Catallax drills any body with tolerant
+    /// entities. The answer holds the body and the origins of its new walls.
+    pub(crate) fn drill(
+        &self,
+        hole: &catallax_recipe::Operation,
+        step: &catallax_recipe::StepId,
+        dec: &mut Decider,
+    ) -> Result<(NumericalBody, BTreeMap<String, Vec<catallax_recipe::Origin>>), Refusal> {
+        use catallax_features::hole::{HoleTool, through_tolerant};
+        use catallax_numbers::Sign;
+        use catallax_recipe::{HoleDepth, HolePart, Operation, Role};
+
+        let Operation::Hole { at, diameter, depth, tip, head, .. } = hole else {
+            unreachable!("a hole step");
+        };
+        if !matches!(depth, HoleDepth::Through) || head.is_some() {
+            return Err(Refusal::new("hole.numerical-tool", "only a plain through hole has a construction here"));
+        }
+        let mut body = self
+            .body()
+            .map_err(|_| Refusal::new("hole.numerical-tool", "the body has no numerical definition"))?
+            .clone();
+        // The tool only has to pass the whole body: a size no coordinate exceeds serves.
+        let far = body
+            .definition()
+            .vertices
+            .iter()
+            .flat_map(|vertex| &vertex.position)
+            .map(|value| value.to_f64_nearest().abs())
+            .fold(1.0, f64::max);
+        let far = Rational::from_f64_exact((far * 4.0).ceil())
+            .ok_or_else(|| Refusal::new("hole.numerical-tool", "the body has no finite size"))?;
+        let mut walls = BTreeMap::new();
+        for place in at {
+            let tool = HoleTool::new(place, diameter.value(), depth, tip, None, &far, dec)?;
+            let drilled = through_tolerant::through(&body, &format!("{step}/{}", place.id), &tool, dec)?;
+            if drilled.walls.is_empty() {
+                return Err(Refusal::new(MISSES, "the hole meets no material"));
+            }
+            for (wall, [low, high]) in drilled.walls {
+                // The placement point parts the tool's entry from its wall.
+                let parts = [
+                    (low.sign() == Sign::Negative).then_some(HolePart::Entry),
+                    (high.sign() == Sign::Positive).then_some(HolePart::Wall),
+                ];
+                let origin = |part| catallax_recipe::Origin {
+                    step: step.clone(),
+                    role: Role::Hole { at: place.id.clone(), part },
+                };
+                walls.insert(wall, parts.into_iter().flatten().map(origin).collect());
+            }
+            body = drilled.body;
+        }
+        Ok((body, walls))
+    }
+
+    /// The support plane of a planar face, in exact numbers: its
     /// normal, a point on it, and whether the face's material normal runs with it. A face
     /// on another surface, or one whose plane is not rational, has none.
     pub(crate) fn plane(&self, body: BodyId, face: FaceId) -> KernelResult<Option<FacePlane>> {
@@ -296,8 +368,11 @@ impl Approximate {
             .iter()
             .find_map(|(key, id)| (*id == face).then_some(key))
             .ok_or(KernelError::UnknownFace { body, face })?;
-        let Geometry::Numerical(outcome) = &self.geometry else { return Ok(None) };
-        let Some(face) = outcome.body().definition().faces.iter().find(|f| &f.key == key) else { return Ok(None) };
+        if matches!(self.geometry, Geometry::Sheet(_)) {
+            return Ok(None);
+        }
+        let Ok(definition) = self.body().map(NumericalBody::definition) else { return Ok(None) };
+        let Some(face) = definition.faces.iter().find(|f| &f.key == key) else { return Ok(None) };
         let catallax_shapes::Surface::Plane(plane) = &face.surface else { return Ok(None) };
         let exact = |x: &catallax_numbers::Real, y: &catallax_numbers::Real, z: &catallax_numbers::Real| {
             Some([x.as_rational()?, y.as_rational()?, z.as_rational()?])
@@ -368,11 +443,13 @@ impl Approximate {
             before.map(|b| &b.vertices),
         );
         if let Some(before) = before
-            && let (Geometry::Numerical(old), Geometry::Numerical(new)) = (&before.geometry, &self.geometry)
+            && (self.imported_solid() || matches!(before.geometry, Geometry::Numerical(_)))
+            && let Geometry::Numerical(new) = &self.geometry
+            && let Ok(old) = before.body()
         {
             // The through-hole adds an inner loop to each surviving end cap.
             let old_loops: BTreeMap<_, _> =
-                old.body().definition().faces.iter().map(|face| (&face.key, face.loops.len())).collect();
+                old.definition().faces.iter().map(|face| (&face.key, face.loops.len())).collect();
             faces.modified = new
                 .body()
                 .definition()
@@ -459,6 +536,53 @@ impl Approximate {
         }
         let triangles = sample.triangles.iter().map(|t| (t.vertices, self.faces[&t.face]));
         Ok(Mesh { unproved: true, ..convert::triangles(&sample.positions, triangles) })
+    }
+
+    /// The mesh to write an imported body with, as close to its faces as `chord` asks
+    /// where they allow, with how far it was found to stray.
+    pub(crate) fn export_mesh(&self, options: &catallax_mesh::MeshOptions, chord: f64) -> KernelResult<SampledMesh> {
+        // A request that names no chord height gets the display's, as `tessellate` does.
+        let chord = if chord > 0.0 { chord } else { options.chord_tolerance.to_f64_nearest() };
+        let mut asked = options.clone();
+        asked.chord_tolerance = Rational::from_f64_exact(chord)
+            .ok_or_else(|| KernelError::InvalidInput("the chord height must be a number".into()))?;
+        // A healed body has a checked model, which Catallax meshes to the chord itself.
+        if let Geometry::Imported { opened, index } = &self.geometry
+            && let Some((mesh, stray)) = imported::healed_mesh(opened, *index, &asked)
+        {
+            let positions = mesh.positions;
+            let triangles =
+                mesh.triangles.into_iter().map(|t| (t.vertices, self.faces[&imported::checked_key(t.face.index())]));
+            let mesh = Mesh { unproved: true, ..convert::triangles(&positions, triangles) };
+            return Ok(SampledMesh { mesh, stray_mm: Some(stray) });
+        }
+        // The screen's own sample is where the refinement starts: a finer one is no
+        // closer to the faces, and may not close.
+        let screen = catallax_mesh::MeshOptions::default();
+        let start = if options.chord_tolerance < screen.chord_tolerance { &screen } else { options };
+        let sample = self.sample(start)?;
+        // The allowance is for exact work. This ends at its triangle limit, or on Cancel.
+        let policy = RequestPolicy::Limited(crate::request::UNLIMITED_WORK);
+        let fitted =
+            on_request_allowance(policy, "tessellate", |dec| mesh::fit(&sample, &self.surfaces(dec)?, chord, dec));
+        let fitted = match fitted {
+            Ok(fitted) => fitted,
+            // A stopped request writes nothing. A body whose surfaces cannot be read is
+            // still written, and says its distance is not known.
+            Err(refusal) if refusal.code.contains("deadline") || refusal.code.contains("budget") => {
+                return Err(crate::query_error("tessellate", refusal));
+            }
+            Err(_) => return Ok(SampledMesh { mesh: self.mesh(start)?, stray_mm: None }),
+        };
+        if fitted.positions.iter().flatten().any(|v| !(*v as f32).is_finite()) {
+            return Err(KernelError::Unsupported("The display coordinates cannot be represented on screen".into()));
+        }
+        // The file holds 32-bit numbers, which move a point by up to half their spacing.
+        let far = fitted.positions.iter().flatten().fold(0.0_f64, |far, v| far.max(v.abs()));
+        let written = far * f64::from(f32::EPSILON);
+        let triangles = fitted.triangles.iter().map(|(corners, key)| (*corners, self.faces[key]));
+        let mesh = Mesh { unproved: true, ..convert::triangles(&fitted.positions, triangles) };
+        Ok(SampledMesh { mesh, stray_mm: fitted.stray.map(|stray| stray + written) })
     }
 
     pub(crate) fn edges(&self, options: &catallax_mesh::MeshOptions) -> KernelResult<Vec<EdgePolyline>> {
@@ -593,23 +717,88 @@ impl Approximate {
 
     /// Volume, area, centroid and inertia of the closed display sample.
     pub(crate) fn mass_properties(&self) -> KernelResult<MassProperties> {
-        if let Some(mass) = self.mass.get() {
-            return Ok(*mass);
-        }
-        let mass = self.compute_mass()?;
-        Ok(*self.mass.get_or_init(|| mass))
+        self.measured().map(|measured| measured.mass)
     }
 
-    fn compute_mass(&self) -> KernelResult<MassProperties> {
+    fn measured(&self) -> KernelResult<Arc<cover::Measured>> {
+        if let Some(measured) = self.mass.get() {
+            return measured.clone();
+        }
+        let lasting = whole_allowance();
+        let measured = self.measure().map(Arc::new);
+        // Numbers from no sample are the answer, however little the caller had left.
+        let complete = matches!(&measured, Ok(measured) if !measured.sampled);
+        if complete || (lasting && !stopped()) {
+            return self.mass.get_or_init(|| measured).clone();
+        }
+        measured
+    }
+
+    fn measure(&self) -> KernelResult<cover::Measured> {
         if self.kind() == BodyKind::Sheet {
             return Err(KernelError::Unsupported(
                 "A surface body encloses no volume, so it has no mass properties.".into(),
             ));
         }
-        match self.fitted_mass() {
-            Some(mass) => Ok(mass),
-            None => self.display_mass(),
+        if self.imported_solid() {
+            return self.measure_faces();
         }
+        let mass = match self.fitted_mass() {
+            Some(mass) => mass,
+            None => self.display_mass()?,
+        };
+        Ok(cover::Measured { mass, faces: cover::Faces::Display, sampled: false })
+    }
+
+    /// An imported body measured on its real faces. The display only divides them up, and
+    /// one that strays from them gets no numbers.
+    fn measure_faces(&self) -> KernelResult<cover::Measured> {
+        let shown = |mass| cover::Measured { mass, faces: cover::Faces::Display, sampled: false };
+        if let Geometry::Imported { opened, index } = &self.geometry {
+            if let Some(mass) = imported::healed_mass(opened, *index) {
+                return Ok(shown(mass));
+            }
+            // A healed body's display is Catallax's mesh of a checked model, which follows it.
+            if imported::healed(opened, *index) {
+                return Ok(shown(self.display_mass()?));
+            }
+        }
+        self.on_faces(|sample, surfaces, chord, dec| cover::measure(sample, surfaces, chord, cover::WALK_WORK, dec))
+    }
+
+    /// Each face's surface of an imported body, to carry its display onto.
+    fn surfaces(&self, dec: &mut Decider) -> Result<cover::Surfaces<'_>, Refusal> {
+        match &self.geometry {
+            Geometry::Imported { opened, index } => imported::surfaces(opened, *index, dec),
+            _ => imported::written_surfaces(
+                self.body().map_err(|_| Refusal::new("approximate.surfaces", "the body has no surfaces"))?,
+                dec,
+            ),
+        }
+    }
+
+    /// Runs `run` over the display sample and the surface of each face of an imported body.
+    fn on_faces<T>(
+        &self,
+        run: impl FnOnce(&Sample, &cover::Surfaces<'_>, f64, &mut Decider) -> Result<T, cover::Gap>,
+    ) -> KernelResult<T> {
+        let options = catallax_mesh::MeshOptions::default();
+        let sample = self.sample(&options)?;
+        let measured = on_request_allowance(RequestPolicy::Mass, "mass_properties", |dec| {
+            let surfaces = self.surfaces(dec)?;
+            match run(&sample, &surfaces, options.chord_tolerance.to_f64_nearest(), dec) {
+                Err(cover::Gap::Refused(refusal)) => Err(refusal),
+                answer => Ok(answer),
+            }
+        })
+        .map_err(|refusal| crate::query_error("mass_properties", refusal))?;
+        measured.map_err(|gap| {
+            KernelError::Unsupported(match gap {
+                cover::Gap::Display(why) => why.into(),
+                cover::Gap::Costly => TOO_DETAILED.into(),
+                _ => UNCOVERED.into(),
+            })
+        })
     }
 
     /// Volume, area and centroid measured on the rational fit the body was admitted from,
@@ -617,7 +806,7 @@ impl Approximate {
     /// no fit, or the measure does not answer within the query allowance.
     fn fitted_mass(&self) -> Option<MassProperties> {
         let fitted = self.fitted.as_ref()?;
-        let measured = on_request_allowance(RequestPolicy::Query, "mass_properties", |dec| {
+        let measured = on_request_allowance(RequestPolicy::Mass, "mass_properties", |dec| {
             let accuracy = catallax_measure::Accuracy::default();
             catallax_measure::swept_volume_area_centroid(&fitted.model, fitted.body, &accuracy, dec)
                 .map(|answer| answer.value)
@@ -631,6 +820,8 @@ impl Approximate {
             centroid: Vec3::new(x, y, z),
             inertia: self.display_mass().ok().and_then(|sampled| sampled.inertia),
             inertia_enclosure: None,
+            // The enclosures bound the fit, not how far the fit is from the shape asked for.
+            estimate: Some(MassEstimate::default()),
         })
     }
 
@@ -646,7 +837,7 @@ impl Approximate {
 
     /// Mass properties already estimated, without starting.
     pub(crate) fn cached_mass(&self) -> Option<MassProperties> {
-        self.mass.get().copied()
+        self.mass.get()?.as_ref().ok().map(|measured| measured.mass)
     }
 
     /// Catallax admitted the body under its stated tolerance; an exact check has no
@@ -663,11 +854,28 @@ impl Approximate {
         Ok(estimate(edge.length))
     }
 
-    /// The area of one face, estimated on the display sample.
+    /// The area of one face.
     pub(crate) fn face_area(&self, face: FaceId) -> KernelResult<Measurement> {
-        let topology = self.topology()?;
-        let face = topology.face(face).ok_or_else(|| KernelError::InvalidInput(format!("no face {face:?}")))?;
-        Ok(estimate(face.area))
+        self.face_numbers(face).map(|(area, _)| estimate(area))
+    }
+
+    /// One face's area and area centroid: measured on the real face of an imported solid,
+    /// and otherwise estimated on the display sample. A body that is refused gives none.
+    pub(crate) fn face_numbers(&self, face: FaceId) -> KernelResult<(f64, Vec3)> {
+        if self.kind() == BodyKind::Solid && self.imported_solid() {
+            let key = self.faces.iter().find(|(_, id)| **id == face).map(|(key, _)| key.as_str());
+            let key = key.ok_or_else(|| KernelError::InvalidInput(format!("no face {face:?}")))?;
+            if let cover::Faces::Measured(faces) = &self.measured()?.faces {
+                return faces.get(key).copied().ok_or_else(|| KernelError::Unsupported(FACE_NOT_MEASURED.into()));
+            }
+        }
+        // Read in place: this is asked on every frame a face is shown.
+        if self.topology.get().is_none() {
+            self.topology()?;
+        }
+        let found = self.topology.get().and_then(|topology| topology.face(face));
+        let found = found.ok_or_else(|| KernelError::InvalidInput(format!("no face {face:?}")))?;
+        Ok((found.area, found.centroid))
     }
 
     /// The body as a numerical STEP file: the file states that it is approximate. Catallax
@@ -716,7 +924,7 @@ impl Approximate {
                 removed_faces: 0,
                 removed_edges: 0,
                 warnings: Vec::new(),
-                tolerant: false,
+                tolerant: self.imported_solid(),
                 approximate: Some(ApproximateStep {
                     tolerance_mm: body.options().tolerance_mm.to_f64_nearest(),
                     max_length_rounding_mm: crate::step::f64_up(rounding),
@@ -739,6 +947,17 @@ impl Approximate {
         });
         bytes
     }
+}
+
+/// Whether this request may spend what a measurement is given, so that what it answers, a
+/// refusal included, any other such request would too.
+fn whole_allowance() -> bool {
+    let whole = crate::MASS_WORK - crate::MASS_WORK / 20;
+    !stopped() && catallax_numbers::operation_work_left().is_none_or(|left| left >= whole)
+}
+
+fn stopped() -> bool {
+    Interrupt::current().is_some_and(|interrupt| interrupt.stopped())
 }
 
 /// The numerical STEP writer's standalone allowance is smaller than the application's.
@@ -819,6 +1038,9 @@ fn sample_through_step(body: &NumericalBody, options: &PreviewOptions, dec: &mut
             .collect::<Result<_, Refusal>>()?,
     })
 }
+
+/// The refusal of a hole whose tool passes the body by.
+pub(crate) const MISSES: &str = "hole.misses";
 
 /// The refusal of a display sample that leaves out a face of the body.
 const INCOMPLETE: &str = "approximate.display-incomplete";
@@ -907,9 +1129,25 @@ fn step_string(value: &str) -> String {
     out
 }
 
+/// Said of an imported part whose display strays from its faces.
+const UNCOVERED: &str = "The drawing of this imported part does not follow its faces closely enough to measure it, \
+                         so its volume, area and mass are not given.";
+
+/// Said of an imported part that takes more than the allowance to measure.
+const TOO_DETAILED: &str = "This imported part is too detailed to measure closely enough, so its volume, area and \
+                            mass are not given.";
+
+/// Said of a face of an imported part that was not measured with the rest.
+const FACE_NOT_MEASURED: &str = "This face could not be measured, so its area is not given.";
+
 /// A value with no claimed bound.
 fn estimate(value: f64) -> Measurement {
     Measurement { value, lo: value, hi: value, certainty: Certainty::Approximate }
+}
+
+/// The accuracy of a body built within its tolerance.
+fn within(body: &NumericalBody) -> BodyAccuracy {
+    BodyAccuracy::Approximate { tolerance_mm: decimal(&body.options().tolerance_mm) }
 }
 
 /// A decimal for `value`, exact when it terminates, else to 20 significant places.
@@ -966,18 +1204,15 @@ fn width([a, b, c]: [Vec3; 3]) -> f64 {
     if longest > 0.0 { (b - a).cross(c - a).length() / longest } else { 0.0 }
 }
 
-/// Mass properties at unit density of the solid a closed triangle mesh encloses, by the
-/// divergence theorem over signed tetrahedra from the centre of the mesh's box, so a part
-/// far from the origin keeps its digits. Points at the same position are one vertex. The
-/// mesh must be closed and consistently wound: every edge used once in each direction.
+/// The triangles that close the mesh, by index. Points at the same position are one vertex.
+/// The mesh must be closed and consistently wound: every edge used once in each direction.
 /// A sliver no wider than `fold_tolerance` whose every side is used more often forward
 /// than back is a fold of the display over its neighbour, and is left out first.
-/// A mesh wound inward gives the same answer. The reason in words when it cannot answer.
-pub(crate) fn mass_of_closed(
+fn closing(
     positions: &[Vec3],
     triangles: &[[usize; 3]],
     fold_tolerance: f64,
-) -> Result<MassProperties, &'static str> {
+) -> Result<(Vec<usize>, Vec<usize>), &'static str> {
     const OPEN: &str = "The approximate display of this body is not closed, so its mass is not estimated.";
     // Weld points at the same position, as faces sample their shared edges alike.
     let mut welded: BTreeMap<[u64; 3], usize> = BTreeMap::new();
@@ -988,23 +1223,22 @@ pub(crate) fn mass_of_closed(
             *welded.entry([p.x, p.y, p.z].map(|v| (v + 0.0).to_bits())).or_insert(next)
         })
         .collect();
-    let sides = |triangle: &[usize; 3]| {
-        let [a, b, c] = triangle.map(|v| ids[v]);
+    let sides = |triangle: usize| {
+        let [a, b, c] = triangles[triangle].map(|v| ids[v]);
         [(a, b), (b, c), (c, a)]
     };
-    let mut used: Vec<[usize; 3]> =
-        triangles.iter().copied().filter(|t| sides(t).iter().all(|(a, b)| a != b)).collect();
+    let mut used: Vec<usize> = (0..triangles.len()).filter(|t| sides(*t).iter().all(|(a, b)| a != b)).collect();
     let mut directed: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-    for side in used.iter().flat_map(sides) {
+    for side in used.iter().flat_map(|t| sides(*t)) {
         *directed.entry(side).or_default() += 1;
     }
     // A face's display can fold a sliver over the boundary it shares with its neighbour,
     // within the display tolerance: three boundary samples taken as one more triangle.
     // Each of its sides is then used more often forward than back.
-    used.retain(|triangle| {
+    used.retain(|&triangle| {
         let count = |directed: &BTreeMap<(usize, usize), usize>, side| directed.get(&side).copied().unwrap_or(0);
         let fold = sides(triangle).iter().all(|&(a, b)| count(&directed, (a, b)) > count(&directed, (b, a)))
-            && width(triangle.map(|v| positions[v])) <= fold_tolerance;
+            && width(triangles[triangle].map(|v| positions[v])) <= fold_tolerance;
         if fold {
             for side in sides(triangle) {
                 *directed.entry(side).or_default() -= 1;
@@ -1016,25 +1250,56 @@ pub(crate) fn mass_of_closed(
     if used.is_empty() || directed.iter().any(|(&(a, b), &n)| n != 1 || directed.get(&(b, a)) != Some(&1)) {
         return Err(OPEN);
     }
-    let corners = used.iter().flatten().map(|v| positions[*v]);
-    let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-    let mut max = -min;
-    for p in corners {
-        min = Vec3::new(min.x.min(p.x), min.y.min(p.y), min.z.min(p.z));
-        max = Vec3::new(max.x.max(p.x), max.y.max(p.y), max.z.max(p.z));
+    Ok((used, ids))
+}
+
+/// The middle of the box around these points.
+fn box_middle(points: impl Iterator<Item = Vec3>) -> Vec3 {
+    let around = bounds(points, 0.0);
+    (around.min + around.max) * 0.5
+}
+
+/// The axis pairs of the second moments, in the order they are kept.
+const SECOND: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (2, 0)];
+
+/// Integrals over the solid inside a closed triangle mesh, by the divergence theorem over
+/// signed tetrahedra from `origin`. The middle of the mesh's box as the origin lets a part
+/// far from the world's keep its digits.
+#[derive(Clone, Copy)]
+struct Moments {
+    origin: Vec3,
+    volume: f64,
+    first: Vec3,
+    /// Second moments about `origin`: integrals of xx, yy, zz, xy, yz, zx.
+    second: [f64; 6],
+    area: f64,
+}
+
+impl Moments {
+    fn about(origin: Vec3) -> Self {
+        Self { origin, volume: 0.0, first: Vec3::ZERO, second: [0.0; 6], area: 0.0 }
     }
-    let origin = (min + max) * 0.5;
-    let mut volume = 0.0;
-    let mut first = Vec3::ZERO;
-    // Second moments about `origin`: integrals of xx, yy, zz, xy, yz, zx.
-    let mut second = [0.0_f64; 6];
-    let mut area = 0.0;
-    for triangle in &used {
-        let [a, b, c] = triangle.map(|v| positions[v] - origin);
-        area += (b - a).cross(c - a).length() * 0.5;
-        let six = a.dot(b.cross(c));
-        volume += six / 6.0;
-        first = first + (a + b + c) * (six / 24.0);
+
+    /// Adds the integrals of another, about its own origin, `times` over. What it holds
+    /// must be closed, so that they count alike from any origin.
+    fn add_moved(&mut self, other: &Moments, times: f64) {
+        let by = other.origin - self.origin;
+        let (first, volume) = (other.first, other.volume);
+        self.volume += times * volume;
+        self.first = self.first + (first + by * volume) * times;
+        let (d, f) = ([by.x, by.y, by.z], [first.x, first.y, first.z]);
+        for (k, (i, j)) in SECOND.into_iter().enumerate() {
+            self.second[k] += times * (other.second[k] + d[i] * f[j] + d[j] * f[i] + d[i] * d[j] * volume);
+        }
+    }
+
+    /// Adds the tetrahedron from the origin to a triangle, `times` over.
+    fn add(&mut self, corners: [Vec3; 3], times: f64) {
+        let [a, b, c] = corners.map(|corner| corner - self.origin);
+        self.area += times * (b - a).cross(c - a).length() * 0.5;
+        let six = times * a.dot(b.cross(c));
+        self.volume += six / 6.0;
+        self.first = self.first + (a + b + c) * (six / 24.0);
         let p = [[a.x, a.y, a.z], [b.x, b.y, b.z], [c.x, c.y, c.z]];
         let co = |i: usize, j: usize| -> f64 {
             // Integral of x_i x_j over the tetrahedron (0, a, b, c): its signed volume
@@ -1044,36 +1309,65 @@ pub(crate) fn mass_of_closed(
             let products: f64 = p.iter().map(|v| v[i] * v[j]).sum();
             (products + sum_i * sum_j) / 120.0 * six
         };
-        for (k, (i, j)) in [(0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (2, 0)].into_iter().enumerate() {
-            second[k] += co(i, j);
+        for (k, (i, j)) in SECOND.into_iter().enumerate() {
+            self.second[k] += co(i, j);
         }
     }
-    if !volume.is_finite() || volume.abs() <= f64::EPSILON * area.max(1.0) {
-        return Err("The approximate display of this body encloses no volume to measure.");
+
+    /// Properties at unit density. A mesh wound inward gives the same answer. The reason in
+    /// words when there is none.
+    fn properties(self) -> Result<MassProperties, &'static str> {
+        let Self { origin, mut volume, mut first, mut second, area } = self;
+        if !volume.is_finite() || volume.abs() <= f64::EPSILON * area.max(1.0) {
+            return Err("The approximate display of this body encloses no volume to measure.");
+        }
+        // An inward winding flips every signed integral together.
+        if volume < 0.0 {
+            volume = -volume;
+            first = -first;
+            second = second.map(|s| -s);
+        }
+        let local = first * (1.0 / volume);
+        let (cx, cy, cz) = (local.x, local.y, local.z);
+        // Second moments about the centroid.
+        let xx = second[0] - volume * cx * cx;
+        let yy = second[1] - volume * cy * cy;
+        let zz = second[2] - volume * cz * cz;
+        let xy = second[3] - volume * cx * cy;
+        let yz = second[4] - volume * cy * cz;
+        let zx = second[5] - volume * cz * cx;
+        let inertia = [[yy + zz, -xy, -zx], [-xy, xx + zz, -yz], [-zx, -yz, xx + yy]];
+        let centroid = origin + local;
+        let finite = [volume, area, centroid.x, centroid.y, centroid.z].iter().all(|v| v.is_finite())
+            && inertia.iter().flatten().all(|v| v.is_finite());
+        if !finite {
+            return Err("The mass of this approximate body could not be estimated in floating point.");
+        }
+        Ok(MassProperties {
+            volume,
+            area,
+            centroid,
+            inertia: Some(inertia),
+            inertia_enclosure: None,
+            estimate: Some(MassEstimate::default()),
+        })
     }
-    // An inward winding flips every signed integral together.
-    if volume < 0.0 {
-        volume = -volume;
-        first = -first;
-        second = second.map(|s| -s);
+}
+
+/// Mass properties at unit density of the solid a closed triangle mesh encloses. The reason
+/// in words when it cannot answer.
+pub(crate) fn mass_of_closed(
+    positions: &[Vec3],
+    triangles: &[[usize; 3]],
+    fold_tolerance: f64,
+) -> Result<MassProperties, &'static str> {
+    let (used, _) = closing(positions, triangles, fold_tolerance)?;
+    let corners = |t: &usize| triangles[*t].map(|v| positions[v]);
+    let mut moments = Moments::about(box_middle(used.iter().flat_map(corners)));
+    for triangle in &used {
+        moments.add(corners(triangle), 1.0);
     }
-    let local = first * (1.0 / volume);
-    let (cx, cy, cz) = (local.x, local.y, local.z);
-    // Second moments about the centroid.
-    let xx = second[0] - volume * cx * cx;
-    let yy = second[1] - volume * cy * cy;
-    let zz = second[2] - volume * cz * cz;
-    let xy = second[3] - volume * cx * cy;
-    let yz = second[4] - volume * cy * cz;
-    let zx = second[5] - volume * cz * cx;
-    let inertia = [[yy + zz, -xy, -zx], [-xy, xx + zz, -yz], [-zx, -yz, xx + yy]];
-    let centroid = origin + local;
-    let finite = [volume, area, centroid.x, centroid.y, centroid.z].iter().all(|v| v.is_finite())
-        && inertia.iter().flatten().all(|v| v.is_finite());
-    if !finite {
-        return Err("The mass of this approximate body could not be estimated in floating point.");
-    }
-    Ok(MassProperties { volume, area, centroid, inertia: Some(inertia), inertia_enclosure: None })
+    moments.properties()
 }
 
 #[cfg(test)]
@@ -1284,7 +1578,7 @@ mod tests {
         assert!(starved.unwrap_err().to_string().contains("numbers.operation-budget"));
         let (starved, work) = catallax_numbers::with_operation_budget(1, || approximate.mass_properties());
         assert!(work.exhausted && starved.is_err(), "{work:?}");
-        assert_eq!(approximate.cached_mass(), None);
+        assert!(approximate.mass.get().is_none());
         assert_eq!(approximate.topology().unwrap().faces.len(), 6);
         let mass = approximate.mass_properties().unwrap();
         assert!((mass.volume - 480.0).abs() < 1e-6, "{mass:?}");

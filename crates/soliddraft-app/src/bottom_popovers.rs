@@ -367,6 +367,10 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                     let cx = phys.length.from_mm(mp.centroid.x);
                     let cy = phys.length.from_mm(mp.centroid.y);
                     let cz = phys.length.from_mm(mp.centroid.z);
+                    if let Some(estimate) = mp.estimate {
+                        let text = format!("Every number below is an estimate. Mass and volume: {}.", estimate.words());
+                        ui.label(egui::RichText::new(text).size(11.0).color(theme::warn()));
+                    }
                     egui::Grid::new("pa_results").num_columns(2).spacing([14.0, 5.0]).show(ui, |ui| {
                         ui.label(egui::RichText::new("Mass").color(theme::muted()));
                         ui.label(
@@ -422,7 +426,7 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                         },
                         Some(id) => match state.mass.message(&state.doc, id) {
                             Some(message) if message == waiting => pending = true,
-                            Some(message) => refusal = Some(message.to_owned()),
+                            Some(message) => refusal = Some(crate::measure::mass::refusal(message)),
                             None => match state.mass.request(&state.doc, id, ui.ctx()) {
                                 Ok(()) => pending = true,
                                 Err(error) => refusal = Some(error),
@@ -433,7 +437,7 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             let text = if state.doc.proof_state().current_proved_display() {
-                                "Computing exact physical properties…"
+                                "Computing physical properties…"
                             } else {
                                 "Waiting for the rebuild to finish…"
                             };

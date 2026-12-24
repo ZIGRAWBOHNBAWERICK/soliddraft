@@ -4,10 +4,12 @@ use std::io::Write;
 
 use soliddraft_kernel_api::Mesh;
 
-pub(super) fn write(mesh: &Mesh, name: &str, chord_height: f64) -> Vec<u8> {
+pub(super) fn write(mesh: &Mesh, name: &str, chord_height: Option<f64>) -> Vec<u8> {
     let mut out = Vec::new();
     writeln!(out, "# SolidDraft mesh; millimetres").unwrap();
-    writeln!(out, "# chord_height_mm {chord_height}").unwrap();
+    if let Some(chord_height) = chord_height {
+        writeln!(out, "# chord_height_mm {chord_height}").unwrap();
+    }
     write!(out, "o ").unwrap();
     // An object name is one line, never another OBJ record.
     for c in name.chars() {
@@ -51,7 +53,7 @@ mod tests {
             triangle_faces: vec![FaceId::from_raw(7), FaceId::from_raw(9)],
             ..Mesh::default()
         };
-        let text = String::from_utf8(write(&mesh, "plate\ng fake\r\n# tail", 0.005)).unwrap();
+        let text = String::from_utf8(write(&mesh, "plate\ng fake\r\n# tail", Some(0.005))).unwrap();
         assert!(text.lines().any(|l| l == "o plate g fake  # tail"));
         assert_eq!(text.lines().filter(|l| l.starts_with("g ")).collect::<Vec<_>>(), ["g face_7"]);
         assert_eq!(text.lines().filter(|l| l.starts_with("f ")).collect::<Vec<_>>(), ["f 1//1 2//2 3//3"]);

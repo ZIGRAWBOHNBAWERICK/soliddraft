@@ -494,24 +494,26 @@ fn show_report(ui: &mut egui::Ui, report: &Report) {
         ui.strong("Mass properties");
         match &body.mass {
             Ok(mass) => {
-                ui.label(format!("Volume: {:.6} mm³", mass.volume));
-                ui.label(format!("Surface area: {:.6} mm²", mass.area));
+                let within = super::mass::estimate_within(mass.estimate);
+                let estimate = super::mass::estimate(mass.estimate);
+                ui.label(format!("Volume: {:.6} mm³{within}", mass.volume));
+                ui.label(format!("Surface area: {:.6} mm²{estimate}", mass.area));
                 let c = mass.centroid;
-                ui.label(format!("Centroid: ({:.6}, {:.6}, {:.6}) mm", c.x, c.y, c.z));
+                ui.label(format!("Centroid: ({:.6}, {:.6}, {:.6}) mm{estimate}", c.x, c.y, c.z));
                 if let Some(density) = body.density_kg_m3 {
                     let mass = soliddraft_materials::mass::at_density(mass, density);
-                    ui.label(format!("Mass: {:.6} kg", mass.mass_kg));
-                    tensor(ui, mass.inertia_kg_mm2, "kg·mm²");
+                    ui.label(format!("Mass: {:.6} kg{within}", mass.mass_kg));
+                    tensor(ui, mass.inertia_kg_mm2, &format!("kg·mm²{estimate}"));
                 } else {
                     ui.label("Mass: unknown (no material density)");
-                    tensor(ui, mass.inertia, "mm⁵ at unit density");
+                    tensor(ui, mass.inertia, &format!("mm⁵ at unit density{estimate}"));
                 }
                 if let Some(enclosure) = mass.inertia_enclosure {
                     super::mass::show_inertia_enclosure(ui, enclosure);
                 }
             }
             Err(error) => {
-                ui.label(error);
+                ui.label(super::mass::refusal(error));
             }
         }
         ui.separator();

@@ -148,8 +148,10 @@ fn an_assembly_is_made_from_two_parts_saved_and_reopened() {
     assert_eq!(s.selected.as_ref(), Some(&path_of(s, 1)), "the last inserted is selected");
     assert!(s.doc.is_dirty());
 
-    // Typed placement: up 5 mm and a quarter turn about z, one undo step.
+    // Typed placement: up 5 mm and a quarter turn about z, one undo step. The first one in
+    // is fixed, so it is floated first.
     let first = path_of(s, 0);
+    assembly::apply(&mut state, &mut dock, AssemblyAction::SetFixed(Some(first.clone()), false));
     let moved = Placement::new(DQuat::from_rotation_z(90f64.to_radians()), DVec3::new(0.0, 0.0, 5.0));
     assembly::apply(&mut state, &mut dock, AssemblyAction::Place(first.clone(), moved));
     assert!(close(components(session(&mut state))[0].1, moved));
@@ -262,6 +264,7 @@ fn an_assembly_of_files_handed_over_saves_and_reopens_without_their_folder() {
     // A move, then a save: the file's bytes, as the browser downloads them.
     let first = path_of(session(&mut state), 0);
     let moved = Placement::translation(DVec3::new(0.0, 0.0, 5.0));
+    assembly::apply(&mut state, &mut dock, AssemblyAction::SetFixed(Some(first.clone()), false));
     assembly::apply(&mut state, &mut dock, AssemblyAction::Place(first, moved));
     let file = dir.join("rig.dwasm");
     assembly::apply(&mut state, &mut dock, AssemblyAction::Save(Some(file.clone())));
@@ -504,6 +507,8 @@ fn the_window_builds_an_assembly_from_dropped_parts() {
 
     // Typed placement: lift the block, then save with Ctrl+S's command.
     let lifted = Placement::translation(DVec3::new(0.0, 0.0, 30.0));
+    let floated = AssemblyAction::SetFixed(Some(first.clone()), false);
+    harness.state_mut().state.push(AppAction::Assembly(floated));
     harness.state_mut().state.push(AppAction::Assembly(AssemblyAction::Place(first, lifted)));
     harness.run_steps(6);
     save_frame(&mut harness, "2-placed");

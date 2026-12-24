@@ -254,8 +254,12 @@ impl AssemblyDocument {
         let mut child_ref = DocRef::new(child_id, DocKind::Assembly, "", child_revision.clone());
         child_ref.set_path(&root_path, &destination);
         root.sources.push(crate::schema::Source { id: source, document: child_ref });
-        root.components
-            .push(crate::schema::Component { rigid: true, ..crate::schema::Component::new(component, source, frame) });
+        root.components.push(crate::schema::Component {
+            rigid: true,
+            // What held a part in place now holds the sub-assembly that carries it.
+            fixed: selected.iter().any(|c| truth.component(*c).is_some_and(|c| c.fixed)),
+            ..crate::schema::Component::new(component, source, frame)
+        });
         root.mates = kept_mates;
         crate::mates::controller::prune(&mut root);
         root.normalize();

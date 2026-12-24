@@ -192,7 +192,7 @@ impl Gathered {
         }
     }
 
-    fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &str {
         match self {
             Gathered::Origin { mate, .. } | Gathered::Between { mate, .. } | Gathered::Lock { mate, .. } => mate,
         }
@@ -234,7 +234,10 @@ pub(crate) struct Problem {
     /// Those of `bodies` that are flexible sub-assemblies' frames.
     pub frames: BTreeSet<Body>,
     pub mates: Vec<Gathered>,
+    /// What holds the fixed ones among `bodies`, solved beside the mates.
+    pub holds: Vec<Gathered>,
     /// Every mover that is not suppressed, frames left out: what has freedoms to count.
+    /// A fixed one that no mate reads has none and is not counted.
     pub movers: usize,
 }
 
@@ -317,6 +320,42 @@ impl<'a> Scope<'a> {
                 None => self.base(path),
             },
         }
+    }
+
+    /// Whether the component at `path` is fixed in the assembly that holds it. A pattern's
+    /// copy is as its seed.
+    pub fn fixed(&self, path: &OccurrencePath) -> bool {
+        let steps = path.steps();
+        let Some(last) = steps.last() else { return false };
+        let holder = self.assembly_at(path, steps.len() - 1);
+        holder.and_then(|a| a.component(last.component)).is_some_and(|c| c.fixed)
+    }
+
+    /// The label the tree shows for the occurrence in row `i`.
+    pub(crate) fn label(&self, i: OccurrenceIndex) -> String {
+        if i == OccurrenceIndex::ROOT {
+            return self.truth.name.clone();
+        }
+        let step = self.table.step(i);
+        let def = self.store.get(self.table.definition(i));
+        let named = if self.table.parent(i) == Some(OccurrenceIndex::ROOT) {
+            self.truth.component(step.component).and_then(|c| c.name.clone())
+        } else {
+            let parent = self.table.parent(i).map(|p| self.table.definition(p));
+            parent
+                .and_then(|p| self.store.get(p).assembly.clone())
+                .and_then(|a| a.component(step.component).and_then(|c| c.name.clone()))
+        };
+        let base = named.unwrap_or_else(|| format!("{}<{}>", def.label, step.component));
+        match step.member {
+            None => base,
+            Some((_, index)) => format!("{base} #{index}"),
+        }
+    }
+
+    /// What the tree calls the occurrence at `path`.
+    pub(crate) fn name_of(&self, path: &OccurrencePath) -> String {
+        self.table.find(path).map_or_else(|| path.to_string(), |row| self.label(row))
     }
 
     /// Whether the sub-assembly occurrence at `path` is flexible: what the root says of it,
@@ -422,10 +461,6 @@ impl<'a> Scope<'a> {
         Ok(source.document.clone())
     }
 
-    /// Every assembly whose mates the root solves: the root, then each flexible
-    /// sub-assembly that is not suppressed and is in no rigid one, with its path; and how
-    /// many occurrences move on their own: parts and rigid sub-assemblies, but not pattern
-    /// members, which follow their seeds.
     /// Whether a part `mate` ties, in the assembly at `prefix`, is suppressed.
     pub(crate) fn left_out(&self, prefix: &OccurrencePath, mate: &Mate) -> bool {
         let suppressed = |path: &OccurrencePath| {
@@ -438,9 +473,14 @@ impl<'a> Scope<'a> {
         }
     }
 
-    fn structure(&self) -> (Vec<(OccurrencePath, &'a Assembly)>, usize) {
+    /// Every assembly whose mates the root solves: the root, then each flexible
+    /// sub-assembly that is not suppressed and is in no rigid one, with its path; how
+    /// many occurrences move on their own: parts and rigid sub-assemblies, but not pattern
+    /// members, which follow their seeds; and which of those are fixed, not among the count.
+    fn structure(&self) -> (Vec<(OccurrencePath, &'a Assembly)>, usize, Vec<OccurrencePath>) {
         let mut holders = vec![(OccurrencePath::root(), self.truth)];
         let mut movers = 0;
+        let mut fixed = Vec::new();
         let mut stack = vec![OccurrenceIndex::ROOT];
         while let Some(row) = stack.pop() {
             for child in self.table.children(row) {
@@ -456,12 +496,19 @@ impl<'a> Scope<'a> {
                         holders.push((path, a));
                         stack.push(child);
                     }
-                    _ => movers += 1,
+                    _ => {
+                        let path = self.table.path(child);
+                        if self.fixed(&path) {
+                            fixed.push(path);
+                        } else {
+                            movers += 1;
+                        }
+                    }
                 }
             }
         }
         holders.sort_by(|a, b| a.0.cmp(&b.0));
-        (holders, movers)
+        (holders, movers, fixed)
     }
 }
 
@@ -501,7 +548,9 @@ pub(crate) fn locals(scope: &Scope, placed: &BTreeMap<Body, Placement>) -> Vec<K
             frame = frame.compose(&local);
         }
         let Some(before) = scope.local(path) else { continue };
-        if frame.compose(&before) == *world {
+        // A fixed one stays exactly where it is in the assembly that holds it, whatever a
+        // solve rounds.
+        if scope.fixed(path) || frame.compose(&before) == *world {
             continue;
         }
         let local = frame.inverse().compose(world);
@@ -578,7 +627,7 @@ impl AssemblyDocument {
         let mut ties = Ties::default();
         let mut frames = BTreeSet::new();
         let mut mates = Vec::new();
-        let (holders, movers) = scope.structure();
+        let (holders, mut movers, fixed) = scope.structure();
         for (prefix, holder) in holders {
             // The holder's own frame, which its mates may read: it moves when the holder is
             // a flexible sub-assembly.
@@ -815,6 +864,31 @@ impl AssemblyDocument {
                 }
             }
         }
+        // What is fixed is held where it is, or in the frame of the flexible sub-assembly
+        // that holds it: that frame may move, and carries it along.
+        let mut holds = Vec::new();
+        let mut waiting: Vec<Body> = bodies.keys().cloned().collect();
+        while let Some(body) = waiting.pop() {
+            if !scope.fixed(&body) {
+                continue;
+            }
+            let missing = || invalid(format!("{}: no occurrence at {body}", scope.name_of(&body)));
+            let mate = format!("Fixed {}", scope.name_of(&body));
+            if body.steps().len() == 1 {
+                let at = bodies[&body];
+                holds.push(Gathered::Origin { mate, body, axes: true, at, frame: None });
+                continue;
+            }
+            let above = OccurrencePath(body.steps()[..body.steps().len() - 1].to_vec());
+            if !bodies.contains_key(&above) {
+                bodies.insert(above.clone(), scope.world(&above).ok_or_else(missing)?);
+                waiting.push(above.clone());
+            }
+            frames.insert(above.clone());
+            let relative = scope.relative(&above, &body).ok_or_else(missing)?;
+            holds.push(Gathered::Lock { mate, a: above, b: body, relative });
+        }
+        movers += fixed.iter().filter(|path| bodies.contains_key(*path)).count();
         // A part placed in a configuration it could not be shown in cannot be solved on.
         for body in bodies.keys().chain(ties.0.keys()) {
             let Ok(source) = scope.part_source(body) else { continue };
@@ -828,7 +902,7 @@ impl AssemblyDocument {
                 return Err(MateRefusal { mates: named.collect(), ..refused });
             }
         }
-        Ok(Problem { bodies, ties, frames, mates, movers })
+        Ok(Problem { bodies, ties, frames, mates, holds, movers })
     }
 
     /// The mates each part occurrence takes part in, by path, and each rigid sub-assembly

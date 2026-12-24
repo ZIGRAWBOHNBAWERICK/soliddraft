@@ -159,6 +159,8 @@ fn rig(dir: PathBuf, head_stops: Option<[f64; 2]>) -> Rig {
     make("cap", 50.0, 4.0, Circle([0.0, 0.0], 10.0), &[]);
     make("finger", 50.0, 20.0, Rectangle([0.0, 0.0], [10.0, 8.0]), &[]);
     let base = insert(&mut doc, "base", [0.0, 0.0], false);
+    // The first component starts fixed; the Origin mate is what grounds this one.
+    doc.set_fixed(&[base], false).unwrap();
     let upper = insert(&mut doc, "upper", [0.0, 0.0], true);
     let forearm = insert(&mut doc, "forearm", [0.0, 100.0], false);
     let rod = insert(&mut doc, "rod", [30.0, 0.0], true);

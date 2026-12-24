@@ -458,6 +458,9 @@ impl AssemblyDocument {
             let new = truth.component_mut(id).expect("just added");
             new.hidden = was.hidden;
             new.suppressed = was.suppressed;
+            // A copy is placed by the plane from where the original is, so it stays there
+            // as the original does.
+            new.fixed = was.fixed;
             // A new opposite-hand sub-assembly has no mates to move by.
             new.rigid = was.rigid || (opposite && new.rigid);
             if opposite {
@@ -752,7 +755,8 @@ impl AssemblyDocument {
                 }
             };
             let source = sub.add_source(document);
-            let name = authored.component(step.component).and_then(|c| c.name.clone());
+            let was = authored.component(step.component);
+            let name = was.and_then(|c| c.name.clone());
             kept.push(Component {
                 id: component,
                 name,
@@ -761,6 +765,7 @@ impl AssemblyDocument {
                 hidden: flags.has(Flags::HIDDEN_SELF),
                 suppressed: flags.has(Flags::SUPPRESSED_SELF),
                 rigid: flags.has(Flags::ASSEMBLY) && !flexible,
+                fixed: was.is_some_and(|c| c.fixed),
             });
         }
         // Sources took ids from the start; move them past every component's.

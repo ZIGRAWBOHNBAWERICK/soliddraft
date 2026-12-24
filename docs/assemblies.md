@@ -129,7 +129,39 @@ level of detail.
 - **Collision shapes** chosen for [robot export](#robotics-export), in `collision`. Outside
   the geometry hash. A file that holds any is written as `soliddraft-assembly/6`, which
   earlier versions do not open; it also holds anything `/5` holds.
+- **Fixed components** carry `"fixed": true` ([Fix and float](#fix-and-float)). A file with
+  one is written as `soliddraft-assembly/7`, which earlier versions do not open; it also
+  holds anything `/6` holds.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
+
+## Fix and float
+
+A fixed component stays where it is: a drag, `move` and the typed placement refuse it, and
+mates and the solver treat it as held, moving the other parts. The tree writes `(f)` before
+its name. Fix and Float are on the component's right-click menu, in the Placement panel,
+in the command list, as `soliddraft asm fix|float`, and as the `fix` and `float` actions of
+the assistant's `assembly_parts` tool (`assembly_set_fixed` over MCP). Neither moves
+anything.
+
+- The first component inserted into an assembly starts fixed; later ones float. Every
+  component of an opened STEP assembly starts fixed. A file written before this says
+  nothing, so it opens with every component floating, as before.
+- A mate between two fixed parts that cannot hold is refused, naming the mate and the
+  parts, and neither moves. After an Update moves a face, such a mate is reported the same
+  way.
+- A fixed sub-assembly holds its frame. Rigid, its parts stay with it. Flexible, its parts
+  still move by its mates and by drag, except those fixed in its own file. A part fixed in
+  a floating flexible sub-assembly is held in that sub-assembly's frame, which moves as a
+  whole when a mate needs it to. Fix and Float change only the open assembly's own
+  components; open a sub-assembly to change one inside it.
+- A pattern's copies are as their seed. A mirrored copy takes the seed's state. A replaced
+  component keeps its state. Form subassembly fixes the new sub-assembly when any part that
+  went into it was fixed.
+- In [robotics export](#robotics-export) the fixed parts are one link with the parts mated to
+  the origin, held to `base_link`.
+- The state is not part of a configuration: it holds in all of them, while each still keeps
+  its own placements. A change of configuration holds each fixed part where that
+  configuration places it, and is refused when the mates cannot then hold.
 
 ## Configurations
 
@@ -360,7 +392,16 @@ balloon. A balloon stays on its point while that is still on a visible edge at l
 as long as the longest of its occurrence, and otherwise moves to the middle of the
 longest. Rebuild recomputes the projected, section and detail views too, and moves each
 cutting line and detail circle with the model point it went through. A view excluded from
-updates keeps its line work and its balloons.
+updates keeps its line work, its balloons and its notes.
+
+Dimensions, and other notes on edges and faces, move with their parts on Rebuild and are
+read again; a dimension whose value changed is marked as changed. An edge or face is found
+by its part's own name for it, as on a part drawing, so a note stays on it while the part
+changes size. One whose edge or face is gone, or whose part is no longer in the assembly,
+is kept and marked. So is one taken from a free point that its edge no longer passes
+through, and one on an edge or face with no such name that is not where and as it was.
+Each view records where it shows each part (`placed`). A drawing saved before views did
+keeps only the notes whose edges have not moved, and marks the others to be placed again.
 
 ## Robotics export
 
@@ -768,6 +809,7 @@ one. Moving a part of a rigid sub-assembly moves the sub-assembly.
 | replace a component's file | `replace(component, doc_ref, every_copy)` |
 | mirror components | `mirror(&plane, &items, &inner, &mut files)` |
 | rename a component | `rename(id, name)` |
+| fix or float components | `set_fixed(&ids, bool)` |
 | delete components | `delete(&ids)` |
 | make a sub-assembly flexible or rigid | `set_flexible(&path, bool)` |
 | form parts into a sub-assembly file | `form_subassembly(&request)`, see [subassemblies.md](subassemblies.md) |
@@ -1052,7 +1094,7 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
 
 - **File > New assembly** starts an empty assembly. **File > Make assembly from part**
   saves the open part if it has unsaved changes, then starts an assembly that places it
-  at the origin. The component is floating. The `make_assembly` MCP tool requires a
+  at the origin. The component is fixed. The `make_assembly` MCP tool requires a
   saved part without unsaved changes.
 - **Insert component** (Ctrl+I) asks for part or assembly files; dropping files on the
   window while the assembly is active does the same. The first component goes at the

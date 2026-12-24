@@ -112,6 +112,7 @@ fn rig(name: &str, profile: Profile) -> Rig {
     let mut reference = DocRef::new(identity.id, identity.kind, "", identity.revision);
     reference.set_path(&file, &source);
     let a = doc.insert(reference.clone(), Placement::IDENTITY).unwrap();
+    doc.set_fixed(&[a], false).unwrap();
     let b = doc.insert(reference, Placement::new(DQuat::from_rotation_z(0.4), DVec3::new(3.0, 4.0, 20.0))).unwrap();
     doc.finish_loading();
     doc.mate_origin("O", a, true, false).unwrap();

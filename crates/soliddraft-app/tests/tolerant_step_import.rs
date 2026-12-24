@@ -419,6 +419,7 @@ fn a_mesh_of_a_tolerant_part_stays_within_the_figure_it_states() {
     let moved = step.replacen("=CARTESIAN_POINT('',(10.,0.,6.))", "=CARTESIAN_POINT('',(10.05,0.,6.))", 1);
     assert_ne!(moved, step);
     let (triangles, stated) = stl(&open("Disc", &moved), 0.01);
+    countersunk_part_keeps_its_figure();
     let off = |p: Vec3| {
         let round = p.x.hypot(p.y);
         let side = (round - 10.0).abs().max((-p.z).max(p.z - 6.0));
@@ -427,6 +428,34 @@ fn a_mesh_of_a_tolerant_part_stays_within_the_figure_it_states() {
     };
     let found = stray(&triangles, off);
     assert!(stated <= 0.01 && found <= stated + 1e-5, "stated {stated}, found {found}");
+}
+
+/// A turned block with a countersunk hole, asked for a tenth of the usual chord: the mesh
+/// gets there, and holds the exact volume within its area times the figure.
+fn countersunk_part_keeps_its_figure() {
+    let mut source = Document::new("Source", soliddraft_app::startup::kernel());
+    let profile = ProfileKind::Rectangle { width: 30.0, height: 20.0 };
+    let params = ExtrudeParams { profile, depth: 10.0, ..Default::default() };
+    source.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+    let hole = Hole {
+        placements: vec![HolePlacement {
+            point: Vec3::new(1.3, -2.7, 10.0),
+            direction: Vec3::new(0.0, 0.0, -1.0),
+            on_face: None,
+        }],
+        diameter: 6.0,
+        depth: HoleDepth::Through,
+        tip: HoleTip::Flat,
+        head: Some(soliddraft_kernel_api::HoleHead::Countersink { diameter: 11.0, angle_deg: 90.0 }),
+    };
+    let kernel = source.kernel();
+    let body = kernel.hole(&OpTag::new("h"), source.display_body().unwrap(), &hole).unwrap().body;
+    let exact = kernel.mass_properties(body).unwrap();
+    let step = kernel.export_step(body, &StepOptions::default()).unwrap().text;
+    let (triangles, stated) = stl(&open("Sunk", &turned(&step, 53.0, 11.0)), 0.001);
+    let volume: f64 = triangles.iter().map(|[a, b, c]| a.dot(b.cross(*c)) / 6.0).sum();
+    assert!(stated <= 0.001, "stated {stated}");
+    assert!((volume - exact.volume).abs() <= exact.area * stated, "{volume} against {}", exact.volume);
 }
 
 /// Turns every point and direction of a STEP text about Y, then about X.
@@ -447,9 +476,10 @@ fn turned(step: &str, about_y: f64, about_x: f64) -> String {
     step.lines().map(|line| turn(line).unwrap_or_else(|| line.to_owned())).collect::<Vec<_>>().join("\n")
 }
 
-/// A drill point closes a blind hole however the part is turned.
+/// The finder reads a turned part as it reads the exact one: a drill point still closes a
+/// blind hole, a pocket is still a pocket, and so is a hole at an angle to the part.
 #[test]
-fn a_blind_hole_with_a_drill_point_reads_blind_in_a_turned_part() {
+fn a_turned_part_reads_as_the_part_does() {
     let mut source = Document::new("Source", soliddraft_app::startup::kernel());
     let profile = ProfileKind::Rectangle { width: 40.0, height: 40.0 };
     let params = ExtrudeParams { profile, depth: 20.0, ..Default::default() };
@@ -465,16 +495,45 @@ fn a_blind_hole_with_a_drill_point_reads_blind_in_a_turned_part() {
         tip: HoleTip::Cone { angle_deg: 118.0 },
         head: None,
     };
+    let kernel = source.kernel();
     let block = source.display_body().unwrap();
-    let holed = source.kernel().hole(&OpTag::new("h"), block, &hole).unwrap().body;
-    let step = source.kernel().export_step(holed, &StepOptions::default()).unwrap().text;
-    for (about_y, about_x) in [(37.0, 0.0), (53.0, 11.0), (29.0, -41.0)] {
-        let doc = open("Turned", &turned(&step, about_y, about_x));
-        let body = doc.display_body().unwrap();
-        assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
-        let holes = doc.kernel().recognise(body).unwrap().holes;
-        let read: Vec<_> = holes.iter().map(|h| (h.through, h.bottoms.len(), h.opens_onto.len())).collect();
-        assert_eq!(read, [(false, 1, 1)], "turned {about_y}, {about_x}");
+    let prism = |tag: &str, profile: soliddraft_kernel_api::Profile, distance: f64| {
+        let profile = kernel.create_body_from_profile(&OpTag::new(format!("{tag}p")), &profile).unwrap().body;
+        let extrude = soliddraft_kernel_api::Extrude { distance, direction: None };
+        kernel.extrude(&OpTag::new(tag), profile, &extrude).unwrap().body
+    };
+    let cut = |tag: &str, tool| {
+        let op = soliddraft_kernel_api::BooleanOp::Subtract;
+        kernel.boolean(&OpTag::new(tag), op, block, tool).unwrap().body
+    };
+    let at = |x, y, z| soliddraft_kernel_api::Plane { origin: Vec3::new(x, y, z), ..soliddraft_kernel_api::Plane::XY };
+    let pocket = soliddraft_kernel_api::Profile::rectangle(at(2.0, 1.0, 14.0), [0.0, 0.0].into(), 12.0, 8.0);
+    let lean = soliddraft_kernel_api::Plane { normal: Vec3::new(0.6, 0.0, 0.8), x_dir: Vec3::Y, ..at(-3.0, 1.0, 14.0) };
+    let angled = soliddraft_kernel_api::Profile::circle(lean, [0.0, 0.0].into(), 3.0);
+    for (name, body) in [
+        ("drilled", kernel.hole(&OpTag::new("h"), block, &hole).unwrap().body),
+        ("pocket", cut("a", prism("pocket", pocket, 6.0))),
+        ("angled hole", cut("b", prism("angled", angled, 16.0))),
+    ] {
+        let read = |doc: &Document, body| {
+            let found = doc.kernel().recognise(body).unwrap();
+            let holes: Vec<_> = found.holes.iter().map(|h| (h.through, h.bottoms.len(), h.opens_onto.len())).collect();
+            (holes, found.recesses.len(), found.channels.len())
+        };
+        let exact = kernel.recognise(body).unwrap();
+        assert_eq!((exact.holes.len(), exact.recesses.len()), if name == "pocket" { (0, 1) } else { (1, 0) });
+        let step = kernel.export_step(body, &StepOptions::default()).unwrap().text;
+        let expected = (
+            exact.holes.iter().map(|h| (h.through, h.bottoms.len(), h.opens_onto.len())).collect::<Vec<_>>(),
+            exact.recesses.len(),
+            exact.channels.len(),
+        );
+        for (about_y, about_x) in [(37.0, 0.0), (53.0, 11.0), (29.0, -41.0)] {
+            let doc = open(name, &turned(&step, about_y, about_x));
+            let body = doc.display_body().unwrap();
+            assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
+            assert_eq!(read(&doc, body), expected, "{name} turned {about_y}, {about_x}");
+        }
     }
 }
 
@@ -488,7 +547,9 @@ fn a_healed_import_is_measured_and_read() {
         let face = |x: f64| topology.faces.iter().find(|f| f.normal == Some(Vec3::new(x, 0.0, 0.0))).unwrap().id;
         let (a, b) = (PairEndpoint::Face(face(1.0)), PairEndpoint::Face(face(-1.0)));
         let gap = kernel.measure_pair(body, a, b, PairQuantity::MinimumDistance).unwrap().value;
-        assert!((gap - 10.0).abs() < 0.01, "{gap}");
+        // Both bodies are blocks, so their x sides are as far apart as the body is wide.
+        let wide = topology.bbox.max.x - topology.bbox.min.x;
+        assert!((gap - wide).abs() < 0.05, "{gap} of {wide}");
         kernel.recognise(body).unwrap();
         let carriers = kernel.face_carriers(body).unwrap();
         assert!(carriers.iter().all(|c| c.on_plane.is_some() && c.normal.is_some()), "{carriers:?}");

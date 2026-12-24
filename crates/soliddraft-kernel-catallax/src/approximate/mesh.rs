@@ -4,7 +4,7 @@
 //! leaves its face by more than the chord asked for is halved, and the new point carried onto
 //! the face, or onto both faces of an edge. The mesh is then measured against them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use catallax_import::tolerant::native::NativeLocation;
 use catallax_numbers::{Decider, Refusal};
@@ -48,6 +48,9 @@ struct Net<'a, 's> {
     last: HashMap<usize, NativeLocation>,
     /// How far each corner is from each of its faces.
     corners: HashMap<(usize, usize), Option<f64>>,
+    /// How far each side's middle, and each triangle's inside, was found to be.
+    sided: HashMap<Side, Option<f64>>,
+    inner: HashMap<[usize; 3], f64>,
     chord: f64,
 }
 
@@ -68,12 +71,21 @@ impl Net<'_, '_> {
             })
             .collect();
         let mut on = point;
+        // A foot found from the corners' own that is near for their distance apart is
+        // theirs; only a farther one is worth searching the whole surface for.
+        let mut span: f64 = 0.0;
+        for a in near {
+            for b in near {
+                span = span.max(self.points[*a].distance(self.points[*b]));
+            }
+        }
+        let reach = self.chord.max(span * 0.25);
         // Faces that meet take turns until the point stays on all of them.
         for _ in 0..32 {
             let mut moved: f64 = 0.0;
             for (face, seed) in faces.iter().zip(&mut seeds) {
                 let Some(surface) = self.surfaces.get(self.keys[*face]) else { return Ok(None) };
-                let Some(foot) = surface.foot(on, *seed, self.chord, dec)? else { return Ok(None) };
+                let Some(foot) = surface.foot(on, *seed, reach, dec)? else { return Ok(None) };
                 moved = moved.max(foot.point.distance(on));
                 on = foot.point;
                 *seed = Some(foot.at);
@@ -162,10 +174,34 @@ impl Net<'_, '_> {
         Ok(self.onto(middle, faces, &pair, dec)?.map(|(on, at)| (on, at, on.distance(middle))))
     }
 
+    /// The farthest of a triangle's inner points from its face. It stops at the first past
+    /// `most`, and keeps the answer only when it looked at all of them.
+    fn inside(
+        &mut self,
+        corners: [usize; 3],
+        face: usize,
+        most: f64,
+        dec: &mut Decider,
+    ) -> Result<Option<f64>, Refusal> {
+        if let Some(off) = self.inner.get(&corners) {
+            return Ok(Some(*off));
+        }
+        let [a, b, c] = corners.map(|corner| self.points[corner]);
+        let mut far: f64 = 0.0;
+        for [u, v, w] in INSIDE {
+            let Some(off) = self.off(a * u + b * v + c * w, face, &corners, dec)? else { return Ok(None) };
+            far = far.max(off);
+            if far > most {
+                return Ok(Some(far));
+            }
+        }
+        self.inner.insert(corners, far);
+        Ok(Some(far))
+    }
+
     /// Halves the sides that leave the faces, until none does or halving cannot help.
-    fn refine(&mut self, measured: &mut HashMap<Side, Option<f64>>, dec: &mut Decider) -> Result<(), Refusal> {
+    fn refine(&mut self, dec: &mut Decider) -> Result<(), Refusal> {
         let target = self.chord * 0.9;
-        let mut settled: HashSet<Side> = HashSet::new();
         for _ in 0..PASSES {
             dec.check_deadline()?;
             let sides = self.sides();
@@ -174,12 +210,13 @@ impl Net<'_, '_> {
             for (corners, face) in &triangles {
                 let pairs: [Side; 3] = std::array::from_fn(|i| side(corners[i], corners[(i + 1) % 3]));
                 for pair in pairs {
-                    if settled.contains(&pair) || halved.contains_key(&pair) {
+                    // A side kept in an earlier pass stays kept.
+                    if self.sided.contains_key(&pair) || halved.contains_key(&pair) {
                         continue;
                     }
                     let faces = &sides[&pair];
                     let found = self.middle(pair, faces, dec)?;
-                    measured.insert(pair, found.as_ref().map(|(_, _, off)| *off));
+                    let measured = found.as_ref().map(|(_, _, off)| *off);
                     let mut given: f64 = 0.0;
                     for &face in faces {
                         for corner in pair {
@@ -194,7 +231,7 @@ impl Net<'_, '_> {
                         _ => {}
                     }
                     if !halved.contains_key(&pair) {
-                        settled.insert(pair);
+                        self.sided.insert(pair, measured);
                     }
                 }
                 if pairs.iter().any(|pair| halved.contains_key(pair)) {
@@ -205,22 +242,20 @@ impl Net<'_, '_> {
                 for &corner in corners {
                     given = given.max(self.corner(corner, *face, dec)?.unwrap_or(0.0));
                 }
-                let [a, b, c] = corners.map(|corner| self.points[corner]);
-                for [u, v, w] in INSIDE {
-                    let off = self.off(a * u + b * v + c * w, *face, corners, dec)?.unwrap_or(0.0);
-                    if off > target && off > given * 1.25 {
-                        let longest = pairs
-                            .into_iter()
-                            .max_by(|p, q| {
-                                let long = |s: &Side| self.points[s[0]].distance(self.points[s[1]]);
-                                long(p).total_cmp(&long(q))
-                            })
-                            .expect("three sides");
-                        let faces = &sides[&longest];
-                        if let Some((on, at, _)) = self.middle(longest, faces, dec)? {
-                            self.halve(&mut halved, longest, faces, on, &at, off);
-                        }
-                        break;
+                let most = target.max(given * 1.25);
+                let off = self.inside(*corners, *face, most, dec)?.unwrap_or(0.0);
+                if off > most {
+                    let longest = pairs
+                        .into_iter()
+                        .max_by(|p, q| {
+                            let long = |s: &Side| self.points[s[0]].distance(self.points[s[1]]);
+                            long(p).total_cmp(&long(q))
+                        })
+                        .expect("three sides");
+                    let faces = &sides[&longest];
+                    if let Some((on, at, _)) = self.middle(longest, faces, dec)? {
+                        self.halve(&mut halved, longest, faces, on, &at, off);
+                        self.sided.remove(&longest);
                     }
                 }
             }
@@ -292,11 +327,11 @@ impl Net<'_, '_> {
 
     /// The greatest distance of the mesh from its faces and edges, or `None` where some
     /// point could not be measured.
-    fn stray(&mut self, measured: &HashMap<Side, Option<f64>>, dec: &mut Decider) -> Result<Option<f64>, Refusal> {
+    fn stray(&mut self, dec: &mut Decider) -> Result<Option<f64>, Refusal> {
         let sides = self.sides();
         let mut most: f64 = 0.0;
         for (pair, faces) in &sides {
-            let off = match measured.get(pair) {
+            let off = match self.sided.get(pair) {
                 Some(off) => *off,
                 None => self.middle(*pair, faces, dec)?.map(|(_, _, off)| off),
             };
@@ -310,11 +345,8 @@ impl Net<'_, '_> {
                 let Some(off) = self.corner(corner, *face, dec)? else { return Ok(None) };
                 most = most.max(off);
             }
-            let [a, b, c] = corners.map(|corner| self.points[corner]);
-            for [u, v, w] in INSIDE {
-                let Some(off) = self.off(a * u + b * v + c * w, *face, corners, dec)? else { return Ok(None) };
-                most = most.max(off);
-            }
+            let Some(off) = self.inside(*corners, *face, f64::INFINITY, dec)? else { return Ok(None) };
+            most = most.max(off);
         }
         Ok(Some(most))
     }
@@ -366,12 +398,13 @@ pub(super) fn fit(sample: &Sample, surfaces: &Surfaces<'_>, chord: f64, dec: &mu
         seeds: HashMap::new(),
         last: HashMap::new(),
         corners: HashMap::new(),
+        sided: HashMap::new(),
+        inner: HashMap::new(),
         chord,
     };
     net.settle(dec)?;
-    let mut measured = HashMap::new();
-    net.refine(&mut measured, dec)?;
-    let stray = net.stray(&measured, dec)?;
+    net.refine(dec)?;
+    let stray = net.stray(dec)?;
     Ok(Fitted {
         positions: net.points.iter().map(|p| [p.x, p.y, p.z]).collect(),
         triangles: net.triangles.iter().map(|(corners, face)| (*corners, net.keys[*face].to_owned())).collect(),

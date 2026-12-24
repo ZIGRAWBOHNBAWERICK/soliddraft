@@ -69,8 +69,7 @@ impl Approximate {
             .collect();
         Ok(Self {
             geometry: Geometry::Imported { opened, index },
-            imported: true,
-            stated: false,
+            imported: Some(BodyAccuracy::Tolerant),
             fitted: None,
             faces,
             edges,

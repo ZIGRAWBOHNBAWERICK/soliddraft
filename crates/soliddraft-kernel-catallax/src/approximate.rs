@@ -37,12 +37,9 @@ pub(crate) type Sample = PreviewMesh<String, String>;
 /// A numerical body, its interface ids and what has been read from its sample.
 pub(crate) struct Approximate {
     geometry: Geometry,
-    /// Whether the body comes from a STEP file whose geometry is only read to a tolerance,
-    /// as it was read or after features. Its recipe cannot be built again from the file.
-    imported: bool,
-    /// Whether an imported body is stated to a tolerance, as a face edit leaves it,
-    /// which later features keep.
-    stated: bool,
+    /// For a body read from a STEP file to a tolerance, as it was read or after features,
+    /// what it states of its accuracy. Its recipe cannot be built again from the file.
+    imported: Option<BodyAccuracy>,
     /// The rational fit a numerical body was admitted from, when the adapter built it,
     /// which measures it within Catallax's enclosures.
     fitted: Option<Arc<crate::sweep::Fitted>>,
@@ -153,8 +150,7 @@ impl Approximate {
             .collect();
         Approximate {
             geometry: Geometry::Numerical(outcome),
-            imported: before.is_some_and(|b| b.imported),
-            stated: before.is_some_and(|b| b.stated),
+            imported: before.and_then(|b| b.imported.clone()),
             fitted,
             faces,
             edges,
@@ -177,8 +173,7 @@ impl Approximate {
             edges: entity_ids(definition.edges.iter().map(|e| &e.key), None, || EdgeId::from_raw(id())),
             vertices: entity_ids(definition.vertices.iter().map(|v| &v.key), None, || VertexId::from_raw(id())),
             geometry: Geometry::Sheet(Box::new(sheet)),
-            imported: false,
-            stated: false,
+            imported: None,
             fitted: None,
             face_origins: BTreeMap::new(),
             samples: crate::MeshCache::new(),
@@ -207,21 +202,14 @@ impl Approximate {
     }
 
     pub(crate) fn accuracy(&self) -> BodyAccuracy {
+        // A feature leaves an imported part stating what it stated.
+        if let Some(stated) = &self.imported {
+            return stated.clone();
+        }
         match &self.geometry {
-            // A feature leaves an imported part the tolerant part it was.
-            Geometry::Numerical(_) if self.imported && !self.stated => BodyAccuracy::Tolerant,
-            Geometry::Numerical(outcome) => {
-                BodyAccuracy::Approximate { tolerance_mm: decimal(&outcome.body().options().tolerance_mm) }
-            }
-            Geometry::Sheet(sheet) => {
-                BodyAccuracy::Approximate { tolerance_mm: decimal(&sheet.body().options().tolerance_mm) }
-            }
-            Geometry::Imported { .. } => BodyAccuracy::Tolerant,
-            Geometry::Direct(_) => BodyAccuracy::Approximate {
-                tolerance_mm: decimal(
-                    &self.body().expect("a completed direct edit is numerical").options().tolerance_mm,
-                ),
-            },
+            Geometry::Numerical(outcome) => within(outcome.body()),
+            Geometry::Sheet(sheet) => within(sheet.body()),
+            Geometry::Imported { .. } | Geometry::Direct(_) => unreachable!("an imported body states its accuracy"),
         }
     }
 
@@ -247,7 +235,7 @@ impl Approximate {
                 .map(Arc::new)
                 .map_err(|_| crate::gap("Editing this imported solid")),
             // Faces of a drilled import are still imported faces; editing them waits.
-            Geometry::Numerical(_) if self.imported => Err(not_yet()),
+            Geometry::Numerical(_) if self.imported_solid() => Err(not_yet()),
             Geometry::Sheet(_) | Geometry::Numerical(_) => {
                 Err(KernelError::InvalidInput("Pick a face on an imported STEP body".into()))
             }
@@ -288,10 +276,10 @@ impl Approximate {
             vertices: changes(&vertices, std::iter::empty(), None),
             face_roles: vec![],
         });
+        let imported = Some(within(body));
         Self {
             geometry: Geometry::Direct(Arc::new(solid)),
-            imported: true,
-            stated: true,
+            imported,
             fitted: None,
             faces,
             edges,
@@ -305,12 +293,12 @@ impl Approximate {
 
     /// Whether a feature built this body, so that its recipe builds it again.
     pub(crate) fn numerical(&self) -> bool {
-        !self.imported && matches!(self.geometry, Geometry::Numerical(_))
+        !self.imported_solid() && matches!(self.geometry, Geometry::Numerical(_))
     }
 
     /// Whether the body was read from a file to a tolerance, before or after features.
     pub(crate) fn imported_solid(&self) -> bool {
-        self.imported
+        self.imported.is_some()
     }
 
     /// Drills `hole`, a Hole step of the body, as Catallax drills any body with tolerant
@@ -453,7 +441,7 @@ impl Approximate {
             before.map(|b| &b.vertices),
         );
         if let Some(before) = before
-            && (self.imported || matches!(before.geometry, Geometry::Numerical(_)))
+            && (self.imported_solid() || matches!(before.geometry, Geometry::Numerical(_)))
             && let Geometry::Numerical(new) = &self.geometry
             && let Ok(old) = before.body()
         {
@@ -551,10 +539,11 @@ impl Approximate {
     /// The mesh to write an imported body with, as close to its faces as `chord` asks
     /// where they allow, with how far it was found to stray.
     pub(crate) fn export_mesh(&self, options: &catallax_mesh::MeshOptions, chord: f64) -> KernelResult<SampledMesh> {
+        // A request that names no chord height gets the display's, as `tessellate` does.
+        let chord = if chord > 0.0 { chord } else { options.chord_tolerance.to_f64_nearest() };
         let mut asked = options.clone();
         asked.chord_tolerance = Rational::from_f64_exact(chord)
-            .filter(|chord| chord.sign() == catallax_numbers::Sign::Positive)
-            .ok_or_else(|| KernelError::InvalidInput("the chord height must be a positive number".into()))?;
+            .ok_or_else(|| KernelError::InvalidInput("the chord height must be a number".into()))?;
         // A healed body has a checked model, which Catallax meshes to the chord itself.
         if let Geometry::Imported { opened, index } = &self.geometry
             && let Some((mesh, stray)) = imported::healed_mesh(opened, *index, &asked)
@@ -565,8 +554,14 @@ impl Approximate {
             let mesh = Mesh { unproved: true, ..convert::triangles(&positions, triangles) };
             return Ok(SampledMesh { mesh, stray_mm: Some(stray) });
         }
-        let sample = self.sample(options)?;
-        let fitted = on_request_allowance(RequestPolicy::Export, "tessellate", |dec| {
+        // The screen's own sample is where the refinement starts: a finer one is no
+        // closer to the faces, and may not close.
+        let screen = catallax_mesh::MeshOptions::default();
+        let start = if options.chord_tolerance < screen.chord_tolerance { &screen } else { options };
+        let sample = self.sample(start)?;
+        // The allowance is for exact work. This ends at its triangle limit, or on Cancel.
+        let policy = RequestPolicy::Limited(crate::request::UNLIMITED_WORK);
+        let fitted = on_request_allowance(policy, "tessellate", |dec| {
             let surfaces = match &self.geometry {
                 Geometry::Imported { opened, index } => imported::surfaces(opened, *index, dec)?,
                 _ => imported::written_surfaces(
@@ -576,9 +571,14 @@ impl Approximate {
             };
             mesh::fit(&sample, &surfaces, chord, dec)
         });
-        // A body that cannot be measured is still written, and says so.
-        let Ok(fitted) = fitted else {
-            return Ok(SampledMesh { mesh: self.mesh(options)?, stray_mm: None });
+        let fitted = match fitted {
+            Ok(fitted) => fitted,
+            // A stopped request writes nothing. A body whose surfaces cannot be read is
+            // still written, and says its distance is not known.
+            Err(refusal) if refusal.code.contains("deadline") || refusal.code.contains("budget") => {
+                return Err(crate::query_error("tessellate", refusal));
+            }
+            Err(_) => return Ok(SampledMesh { mesh: self.mesh(start)?, stray_mm: None }),
         };
         if fitted.positions.iter().flatten().any(|v| !(*v as f32).is_finite()) {
             return Err(KernelError::Unsupported("The display coordinates cannot be represented on screen".into()));
@@ -740,7 +740,7 @@ impl Approximate {
                 "A surface body encloses no volume, so it has no mass properties.".into(),
             ));
         }
-        if self.imported {
+        if self.imported_solid() {
             return self.measure_faces();
         }
         let mass = match self.fitted_mass() {
@@ -839,7 +839,7 @@ impl Approximate {
     /// The area of one face: measured on the real face of an imported body, and otherwise
     /// estimated on the display sample.
     pub(crate) fn face_area(&self, face: FaceId) -> KernelResult<Measurement> {
-        if self.kind() == BodyKind::Solid && self.imported {
+        if self.kind() == BodyKind::Solid && self.imported_solid() {
             let areas = &self.measured()?.areas;
             if let Some((key, _)) = self.faces.iter().find(|(_, id)| **id == face)
                 && let Some(area) = areas.get(key)
@@ -898,7 +898,7 @@ impl Approximate {
                 removed_faces: 0,
                 removed_edges: 0,
                 warnings: Vec::new(),
-                tolerant: self.imported,
+                tolerant: self.imported_solid(),
                 approximate: Some(ApproximateStep {
                     tolerance_mm: body.options().tolerance_mm.to_f64_nearest(),
                     max_length_rounding_mm: crate::step::f64_up(rounding),
@@ -1099,6 +1099,11 @@ const UNCOVERED: &str = "The drawing of this imported part does not follow its f
 /// A value with no claimed bound.
 fn estimate(value: f64) -> Measurement {
     Measurement { value, lo: value, hi: value, certainty: Certainty::Approximate }
+}
+
+/// The accuracy of a body built within its tolerance.
+fn within(body: &NumericalBody) -> BodyAccuracy {
+    BodyAccuracy::Approximate { tolerance_mm: decimal(&body.options().tolerance_mm) }
 }
 
 /// A decimal for `value`, exact when it terminates, else to 20 significant places.

@@ -1,10 +1,12 @@
 //! What an approximate body's own faces and edges say, and a copy of them for the feature
 //! finder.
 //!
-//! The finder's rules compare directions, axes and radii exactly. A file written in rounded
-//! decimals states them to its last digit, so the two halves of one bore can differ by
-//! 1e-16 mm. The copy gives carriers that agree within [`AGREE_MM`] one shared value. It is
-//! read and dropped: no feature, measurement or export takes geometry from it.
+//! The finder's rules compare directions, axes, radii and corners exactly. A file written in
+//! rounded decimals states them to its last digit, so the two halves of one bore can differ
+//! by 1e-16 mm, and in a turned part no face, axis or corner lines up exactly. The copy is
+//! therefore set in the part's own frame, where its faces run along the axes, and gives what
+//! agrees within [`AGREE_MM`] one shared value. It is read and dropped: no feature,
+//! measurement or export takes geometry from it.
 
 use catallax_numbers::{MarkLog, Real};
 use catallax_shapes::{
@@ -20,6 +22,8 @@ type R3 = [Rational; 3];
 const AGREE_MM: f64 = 1e-5;
 /// Directions closer than this, in radians, are the same direction in the copy.
 const AGREE_RAD: f64 = 1e-8;
+/// Directions this near to square, or to each other, are taken as such in choosing a frame.
+const SQUARE: f64 = 1e-6;
 /// Coordinates are read to this many places before they are compared.
 const GRID: i64 = 1_000_000_000;
 
@@ -201,11 +205,14 @@ impl Approximate {
         Ok(topology.faces.iter().map(carrier).collect())
     }
 
-    /// The copy the feature finder reads, and the interface id of each of its faces.
-    pub(crate) fn finder_copy(
-        &self,
-    ) -> KernelResult<(Model, catallax_topology::BodyId, BTreeMap<catallax_topology::FaceId, FaceId>)> {
-        let reading = self.reading()?;
+    /// The features the finder reads on a copy of the body set in its own frame, with
+    /// their points and directions turned back into the part's.
+    pub(crate) fn recognise(&self) -> KernelResult<recognition::Recognised> {
+        let mut reading = self.reading()?;
+        let frame = reading.frame();
+        if let Some(axes) = &frame {
+            reading.turn(axes);
+        }
         let (model, body, faces) = reading.copy();
         let ids = faces
             .into_iter()
@@ -213,7 +220,24 @@ impl Approximate {
             .map(|(native, face)| Some((native, *self.faces.get(&face.key)?)))
             .collect::<Option<_>>()
             .ok_or_else(|| KernelError::Unavailable("a face of the body has no interface id".into()))?;
-        Ok((model, body, ids))
+        let mut found = crate::recognition::recognise(&model, body, &ids)?;
+        if let Some([x, y, z]) = frame {
+            let back = |v: &mut Vec3| *v = x * v.x + y * v.y + z * v.z;
+            for hole in &mut found.compound_holes {
+                back(&mut hole.mouth_center);
+                back(&mut hole.direction);
+            }
+            for hole in &mut found.stepped_holes {
+                back(&mut hole.direction);
+                for end in &mut hole.ends {
+                    back(&mut end.center);
+                }
+            }
+            for channel in &mut found.channels {
+                back(&mut channel.run);
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -352,6 +376,59 @@ impl Reading {
         reading
     }
 
+    /// The frame most of the body's faces run along, as its three unit axes, or `None`
+    /// where that is the part's own.
+    fn frame(&self) -> Option<[Vec3; 3]> {
+        // Each direction the faces take, either way along it, and how many take it.
+        let mut taken: Vec<(Vec3, usize)> = Vec::new();
+        for face in &self.faces {
+            let direction = match &face.carrier {
+                Carrier::Plane { normal, .. } => normal,
+                Carrier::Cylinder { axis, .. } | Carrier::Cone { axis, .. } => axis,
+                Carrier::Other => continue,
+            };
+            let Some(direction) = vec(direction).normalized() else { continue };
+            match taken.iter_mut().find(|(known, _)| known.cross(direction).length() < SQUARE) {
+                Some((_, count)) => *count += 1,
+                None => taken.push((direction, 1)),
+            }
+        }
+        // The first of equals wins, so the frame does not depend on the order of ties.
+        taken.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        let z = taken.first()?.0;
+        let square = taken.iter().map(|(direction, _)| *direction).find(|d| d.dot(z).abs() < SQUARE);
+        let square = square.unwrap_or_else(|| if z.x.abs() < 0.5 { Vec3::X } else { Vec3::Y });
+        let x = (square - z * square.dot(z)).normalized()?;
+        let aligned = |v: Vec3| [Vec3::X, Vec3::Y, Vec3::Z].iter().any(|axis| v.cross(*axis).length() < AGREE_RAD);
+        (!aligned(z) || !aligned(x)).then(|| [x, z.cross(x), z])
+    }
+
+    /// Sets every point and direction in the frame of `axes`.
+    fn turn(&mut self, axes: &[Vec3; 3]) {
+        let turn = |p: &mut R3| {
+            let at = vec(p);
+            if let Some(turned) = exact(Vec3::new(at.dot(axes[0]), at.dot(axes[1]), at.dot(axes[2]))) {
+                *p = turned;
+            }
+        };
+        for face in &mut self.faces {
+            match &mut face.carrier {
+                Carrier::Plane { point, normal } => [point, normal].into_iter().for_each(turn),
+                Carrier::Cylinder { point, axis, .. } => [point, axis].into_iter().for_each(turn),
+                Carrier::Cone { apex, axis, .. } => [apex, axis].into_iter().for_each(turn),
+                Carrier::Other => {}
+            }
+        }
+        for edge in &mut self.edges {
+            match &mut edge.path {
+                Path::Line { point, direction } => [point, direction].into_iter().for_each(turn),
+                Path::Circle { center, normal, .. } => [center, normal].into_iter().for_each(turn),
+                Path::Other => {}
+            }
+        }
+        self.vertices.iter_mut().for_each(turn);
+    }
+
     /// The planar support of a face: a point on it and its unit outward normal.
     pub(super) fn plane(&self, key: &str) -> Option<(Vec3, Vec3)> {
         let face = self.faces.iter().find(|face| face.key == key)?;
@@ -366,7 +443,7 @@ impl Reading {
         let carriers: Vec<_> = self.faces.iter().map(|face| shared.carrier(&face.carrier)).collect();
         let carriers: Vec<_> = carriers.into_iter().map(|carrier| shared.tangent(carrier)).collect();
         let paths: Vec<_> = self.edges.iter().map(|edge| shared.path(&edge.path)).collect();
-        let mut points: Vec<R3> = self.vertices.iter().map(on_grid).collect();
+        let mut points: Vec<R3> = self.vertices.iter().map(|point| shared.point(point)).collect();
         let mut placed = vec![false; points.len()];
         for (edge, path) in self.edges.iter().zip(&paths) {
             let Path::Circle { center, normal, radius } = path else { continue };
@@ -465,10 +542,6 @@ fn read_to_grid(value: &Rational) -> Rational {
     } else {
         value.clone()
     }
-}
-
-fn on_grid(p: &R3) -> R3 {
-    p.each_ref().map(read_to_grid)
 }
 
 /// The axis an axis-aligned unit direction runs along.
@@ -580,6 +653,8 @@ struct Shared {
     slopes: Vec<Rational>,
     /// The cylinders, by axis and radius.
     rounds: Vec<(usize, Rational)>,
+    /// The values each coordinate has taken, by the cell of width [`AGREE_MM`] each is in.
+    coordinates: [BTreeMap<i64, Rational>; 3],
 }
 
 impl Shared {
@@ -591,7 +666,26 @@ impl Shared {
             radii: Vec::new(),
             slopes: Vec::new(),
             rounds: Vec::new(),
+            coordinates: Default::default(),
         }
+    }
+
+    /// A point whose coordinates are shared with those that agree with them.
+    fn point(&mut self, point: &R3) -> R3 {
+        std::array::from_fn(|axis| {
+            let value = point[axis].to_f64_nearest();
+            let cell = (value / AGREE_MM).floor() as i64;
+            let known = &mut self.coordinates[axis];
+            let near = [cell, cell.saturating_sub(1), cell.saturating_add(1)]
+                .iter()
+                .filter_map(|cell| known.get(cell))
+                .find(|same| (same.to_f64_nearest() - value).abs() < AGREE_MM);
+            near.cloned().unwrap_or_else(|| {
+                let made = read_to_grid(&point[axis]);
+                known.insert(cell, made.clone());
+                made
+            })
+        })
     }
 
     /// The shared direction `d` runs along, and `d` on it.
@@ -615,16 +709,18 @@ impl Shared {
             .iter()
             .position(|(of, on, _)| *of == direction && (vec(point) - vec(on)).cross(line).length() < AGREE_MM);
         near.unwrap_or_else(|| {
-            self.axes.push((direction, on_grid(point), Vec::new()));
+            let point = self.point(point);
+            self.axes.push((direction, point, Vec::new()));
             self.axes.len() - 1
         })
     }
 
     /// The point of an axis at `point`'s height, shared with the others at that height.
     fn on_axis(&mut self, axis: usize, point: &R3) -> R3 {
+        let point = self.point(point);
         let (direction, on, heights) = &mut self.axes[axis];
         let direction = &self.directions[*direction];
-        let height = &dot(&less(&on_grid(point), on), direction) / &dot(direction, direction);
+        let height = &dot(&less(&point, on), direction) / &dot(direction, direction);
         let length = vec(direction).length();
         let near = heights.iter().find(|h| (*h - &height).to_f64_nearest().abs() * length < AGREE_MM).cloned();
         let height = near.unwrap_or_else(|| {
@@ -655,7 +751,7 @@ impl Shared {
                     let point = match near {
                         Some((_, on)) => on.clone(),
                         None => {
-                            let point = on_grid(point);
+                            let point = shared.point(point);
                             shared.planes.push((direction, point.clone()));
                             point
                         }
@@ -730,7 +826,7 @@ impl Shared {
         let read = |shared: &mut Self| {
             Some(match path {
                 Path::Line { point, direction } => {
-                    Path::Line { point: on_grid(point), direction: shared.direction(direction)?.1 }
+                    Path::Line { point: shared.point(point), direction: shared.direction(direction)?.1 }
                 }
                 Path::Circle { center, normal, radius } => {
                     let (direction, normal) = shared.direction(normal)?;

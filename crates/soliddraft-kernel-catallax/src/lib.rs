@@ -3623,8 +3623,7 @@ impl Kernel for CatallaxKernel {
     fn recognise(&self, body: BodyId) -> KernelResult<soliddraft_kernel_api::recognition::Recognised> {
         self.observe("recognise", || {
             if let Some(approximate) = self.imported_approximate(body)? {
-                let (model, native, faces) = approximate.finder_copy()?;
-                return recognition::recognise(&model, native, &faces);
+                return approximate.recognise();
             }
             let solid = self.solid(body)?;
             let built = solid.app.checkpoint.built();

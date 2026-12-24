@@ -1376,8 +1376,9 @@ pub const AFTER_APPROXIMATE_BODY: &str = "This body is approximate: an earlier f
      and only a through hole can follow that feature so far. Add this feature before it in the history.";
 
 /// Unfinished work reads as that and no more, in every place that shows an error.
-fn unsupported(why: &str) -> String {
-    if why == "Coming soon" { why.to_owned() } else { format!("unsupported: {why}") }
+fn refusal(kind: &str, why: &str) -> String {
+    let unfinished = why == "Coming soon" || why.ends_with(" is coming soon.");
+    if unfinished { why.to_owned() } else { format!("{kind}: {why}") }
 }
 
 /// Why a kernel call failed. A failed call never changes an existing body.
@@ -1407,7 +1408,7 @@ pub enum KernelError {
     #[error("bad profile: {0}")]
     Profile(#[from] ProfileError),
     /// An argument is out of range or does not fit the operation.
-    #[error("invalid input: {0}")]
+    #[error("{}", refusal("invalid input", .0))]
     InvalidInput(String),
     /// The kernel reported a failure.
     #[error("{op} failed in the kernel (status {code}): {message}")]
@@ -1464,7 +1465,7 @@ pub enum KernelError {
         message: String,
     },
     /// The backend does not implement this operation or input.
-    #[error("{}", unsupported(.0))]
+    #[error("{}", refusal("unsupported", .0))]
     Unsupported(String),
     /// The backend cannot run, for example because its kernel thread stopped.
     #[error("kernel unavailable: {0}")]

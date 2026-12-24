@@ -102,12 +102,14 @@ clearance limits and refusals.
 
 ## Features on tolerant imports
 
-An imported STEP body that is not exact takes mesh exports, measuring, the feature finder and drawings. The adapter drills a plain through hole in one that Catallax reads as a `NumericalBody`, by calling `hole::through_tolerant::through` on it directly. The finder reads a copy of the faces in which carriers that agree within 1e-5 mm are equal, and nothing else uses that copy. Everything else needs Catallax:
+An imported STEP body that is not exact takes mesh exports, measuring, the feature finder and drawings. The adapter drills a plain through hole in one that Catallax reads as a `NumericalBody`, by calling `hole::through_tolerant::through` on it directly. The finder reads a copy of the faces, set in the frame most of them run along, in which what agrees within 1e-5 mm is equal, and nothing else uses that copy. Mesh exports refine the display sample in the adapter and measure the result at points, so their figure is no bound. Everything else needs Catallax:
 
 - A recipe has to go on from an `ImportStep` that does not open exact. `boolean_tolerant`, the numerical fillet and the numerical chamfer take a body with tolerant entities, but only one an earlier step of the recipe fitted.
 - A sampled import (`BodyView::Tolerant`) needs a numerical body, or constructions that read a `TolerantSolid`. Writing one rim of a bore as two arcs is enough to lose the numerical body (`numerical.invalid-trim`): compare [bored-block.step](../crates/soliddraft-app/tests/data/bored-block.step) with [bored-block-split-rim.step](../crates/soliddraft-app/tests/data/bored-block-split-rim.step).
 - The bore refuses a tilted face, whose unit normal is not rational (`hole.numerical-frame`), an exit at an angle (`hole.numerical-oblique-face`), an edge or curved face on its way (`hole.numerical-not-clear`), and any hole that is blind or has a head (`hole.numerical-tool`).
 - Mirror, pattern, split, shell and draft have no construction on a body with tolerant entities, and `write_iges_styled` has no entry for one.
+- A mesher for `TolerantSolid` and `NumericalBody` that proves its chord height, as `mesh_body` does for a `Model`. `preview_tolerant_body` and `preview_numerical_body` draw curved faces on a grid of at most 16 divisions, whatever chord is asked for.
+- A feature finder that compares within the body's tolerance. Its rules are exact, so a relation that holds only to a file's rounding is made exact in the adapter's copy first, which can only do so for the frame and relations it knows.
 
 ## Measuring approximate solids
 

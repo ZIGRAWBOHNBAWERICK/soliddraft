@@ -60,7 +60,7 @@ pub use ids::{AnnotationId, SHEET, TemplateId, ViewId};
 pub use layout::{MadeDrawing, NewDrawing, default_views, make_drawing};
 pub use model_items::{ImportReport, ModelDimension, ModelMeasure};
 pub use part::{Entity, Namer, Part, PartIndex, PartSource, Requirements, Resolution, feature_name};
-pub use placed::{PART_VISIBILITY, PlacedBodies, Rigid};
+pub use placed::{PART_VISIBILITY, PlacedBodies, Rigid, ViewCache};
 pub use pmi_items::{PmiReport, Unplaced};
 pub use sheet::{HoleRow, Projection, RevisionRow, Scale, Sheet, Table, TableKind, TitleCell};
 pub use soliddraft_document::{ContentHash, DocKind, DocRef, DocumentId};

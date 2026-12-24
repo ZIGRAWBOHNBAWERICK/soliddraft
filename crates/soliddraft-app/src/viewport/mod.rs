@@ -4,6 +4,7 @@
 
 mod annotation_drag;
 pub mod assembly;
+mod assembly_lines;
 pub mod camera;
 pub mod dimensions;
 pub mod environment;

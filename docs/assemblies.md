@@ -280,20 +280,33 @@ bodies enclose no volume and add nothing.
 ## Drawings of assemblies
 
 A drawing's model can be an assembly (`crates/soliddraft-drawing/src/assembly.rs`). Each
-shown part is rebuilt on the kernel at the revision the assembly pins, and its line work is
-Catallax's own view of that part, placed where the assembly puts it
-(`crates/soliddraft-drawing/src/placed.rs`). A part the kernel refuses refuses the view by
-name, as in a part drawing, and so does a part with no exact body, such as a mesh reference.
-No kernel query sees two parts at once, so where one part hides another the hiding is
-measured against the other parts' meshes; a curve that measurement decided is labelled
-approximate, and the view carries the code `assembly.part-visibility`. Each curve keeps the
-occurrence it belongs to. A view can show the exploded view. PDF, SVG and DXF exports
-work as for a part drawing.
+shown part is rebuilt on the kernel at the revision the assembly pins. A view of the
+assembly is one Catallax view of all the placed solids (`assembly_view`), so parts hide
+each other by the same rules a part hides itself, and each part's own view is worked out
+once however often it is placed (`crates/soliddraft-drawing/src/placed.rs`). Hidden lines
+are dashed or left out by the view's setting. A line that could not be decided is drawn
+and labelled approximate. A part whose lines could not all be worked out is named in the
+status line, and `asm drawing` prints it (`incomplete` with `--json`). Each placed part is
+allowed the work its own part view gets; a part the view still runs short for is drawn by
+its own view and named the same way, as is any part whose own view left lines undecided.
+
+A body built within a tolerance has no exact solid: it is drawn by its own view, and
+where it hides or is hidden by another part that is measured on meshes; the view then
+carries the code `assembly.part-visibility`. The same measurement stands in if the kernel
+cannot view the parts together. A part the kernel refuses refuses the view by name, as in
+a part drawing, and so does a part with no body to draw, such as a mesh reference. Each
+curve keeps the occurrence it belongs to. A view can show the exploded view. PDF, SVG and
+DXF exports work as for a part drawing.
+
+From the window, Make drawing and Rebuild rebuild the parts and work the views out off the
+interface thread, with a Cancel button; in the browser the window waits. The command line
+and the MCP tools wait for the same views.
 
 Projected, section and detail views come off an assembly drawing's views as off a part
 drawing's (`drawing_projected`, `drawing_section` and `drawing_detail` over MCP). A section
 cuts every part with its own kernel, so its hatch regions are the kernel's, and a cutting
-line that meets no part is refused.
+line that meets no part is refused. Where one part of a section hides another, that is
+still measured on meshes.
 
 The drawing's table lists the [bill of materials](#bill-of-materials) in the view the
 drawing was made with (parts only unless another was chosen), and Rebuild keeps that view.
@@ -310,7 +323,9 @@ work at its scale, the BOM's rows, each balloon moved onto its occurrence and re
 from its row, a balloon for every new row, and the new pin. A balloon whose occurrence is
 gone, or shows no edge in the view, is marked as needing attention and shows `?`: its old
 number may be another row's now, so it numbers no row, and a row it numbered gets a new
-balloon. Rebuild recomputes the projected, section and detail views too, and moves each
+balloon. A balloon stays on its point while that is still on a visible edge at least half
+as long as the longest of its occurrence, and otherwise moves to the middle of the
+longest. Rebuild recomputes the projected, section and detail views too, and moves each
 cutting line and detail circle with the model point it went through. A view excluded from
 updates keeps its line work and its balloons.
 
@@ -786,8 +801,14 @@ new structure starts a new build. Hidden and suppressed parts keep their leaves,
 suppressing and their Undo need no rebuild: the queries leave out what is suppressed or
 deleted by its flags at the time they run.
 
-Edges are not drawn for assemblies yet; the viewport's kernel-sampled wide edges will
-draw them from the display copies' edge polylines.
+In **Shaded with edges** and **Wireframe** each definition's edge polylines from its
+display copy are drawn at every instance, by the part viewport's shader and so with its
+width and colour; Shaded with edges adds the outlines of curved faces
+(`crates/soliddraft-app/src/viewport/assembly_lines.rs`). A definition's lines are
+uploaded once. Hiding, moving and suppressing change only the instances. Seams are left
+out of the display data, as the part view leaves them out; a copy saved earlier keeps
+them until its part is saved again. An assembly opens drawn with edges, as a part does,
+unless it has more than 10,000 instances, which opens shaded.
 
 ## Scale
 

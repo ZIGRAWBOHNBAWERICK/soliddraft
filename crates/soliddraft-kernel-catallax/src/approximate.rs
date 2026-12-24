@@ -714,9 +714,9 @@ impl Approximate {
         }
         let lasting = whole_allowance();
         let measured = self.measure().map(Arc::new);
-        // Numbers from no sample are the answer, however little the caller had left.
-        let complete = matches!(&measured, Ok(measured) if !measured.sampled);
-        if complete || (lasting && !stopped()) {
+        // Settled numbers are the answer, however little the caller had left.
+        let settled = matches!(&measured, Ok(measured) if measured.settled);
+        if settled || (lasting && !stopped()) {
             return self.mass.get_or_init(|| measured).clone();
         }
         measured
@@ -728,16 +728,18 @@ impl Approximate {
                 "A surface body encloses no volume, so it has no mass properties.".into(),
             ));
         }
-        let shown = |mass| cover::Measured { mass, faces: cover::Faces::Display, sampled: false };
-        if !self.imported_solid()
-            && let Some(mass) = self.fitted_mass()
-        {
-            return Ok(shown(mass));
+        if self.imported_solid() {
+            return self.measure_faces();
+        }
+        if let Some(mass) = self.fitted_mass() {
+            return Ok(shown(mass, true));
         }
         match self.measure_faces() {
             // A body a feature built always has its display's numbers, which stray from its
             // faces by no more than the display does.
-            Err(_) if !self.imported_solid() && !stopped() => self.display_mass().map(shown),
+            Err(_) if !stopped() => self.display_mass().map(|mass| shown(mass, false)),
+            // The fit measures it better, where the caller has enough left for that.
+            Ok(measured) if self.fitted.is_some() => Ok(cover::Measured { settled: false, ..measured }),
             measured => measured,
         }
     }
@@ -745,14 +747,13 @@ impl Approximate {
     /// A body measured on its real faces. The display only divides them up, and one that
     /// strays from them gives no numbers.
     fn measure_faces(&self) -> KernelResult<cover::Measured> {
-        let shown = |mass| cover::Measured { mass, faces: cover::Faces::Display, sampled: false };
         if let Geometry::Imported { opened, index } = &self.geometry {
             if let Some(mass) = imported::healed_mass(opened, *index) {
-                return Ok(shown(mass));
+                return Ok(shown(mass, true));
             }
             // A healed body's display is Catallax's mesh of a checked model, which follows it.
             if imported::healed(opened, *index) {
-                return Ok(shown(self.display_mass()?));
+                return Ok(shown(self.display_mass()?, false));
             }
         }
         self.on_faces(|sample, surfaces, chord, dec| cover::measure(sample, surfaces, chord, cover::WALK_WORK, dec))
@@ -940,14 +941,19 @@ impl Approximate {
     }
 }
 
+/// Numbers of a body that was not measured face by face.
+fn shown(mass: MassProperties, settled: bool) -> cover::Measured {
+    cover::Measured { mass, faces: cover::Faces::Display, settled }
+}
+
 /// Whether this request may spend what a measurement is given, so that what it answers, a
 /// refusal included, any other such request would too.
-fn whole_allowance() -> bool {
+pub(crate) fn whole_allowance() -> bool {
     let whole = crate::MASS_WORK - crate::MASS_WORK / 20;
     !stopped() && catallax_numbers::operation_work_left().is_none_or(|left| left >= whole)
 }
 
-fn stopped() -> bool {
+pub(crate) fn stopped() -> bool {
     Interrupt::current().is_some_and(|interrupt| interrupt.stopped())
 }
 

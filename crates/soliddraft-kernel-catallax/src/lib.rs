@@ -99,8 +99,9 @@ struct State {
     /// The file and body each exact checkpoint of a tolerant import was made from, by the
     /// checkpoint's SHA-256.
     checkpoints: BTreeMap<String, (String, String)>,
-    /// Default STEP admission shared by the file's body imports and repair preview.
-    tolerant_imports: BTreeMap<String, Arc<catallax_import::tolerant::opened::OpenedStep>>,
+    /// Default STEP admission shared by the file's body imports and repair preview, with the
+    /// largest share of work it is known to be the answer for.
+    tolerant_imports: BTreeMap<String, (Arc<catallax_import::tolerant::opened::OpenedStep>, u64)>,
     /// Each admitted file's import evidence, shared by the records of its bodies. It
     /// runs to megabytes, so a copy per body is what made assemblies take gigabytes.
     tolerant_evidence: BTreeMap<String, (Arc<catallax_import::tolerant::opened::OpenedStep>, SharedJson)>,
@@ -1786,8 +1787,9 @@ fn query_error(query: &str, error: catallax_numbers::Refusal) -> KernelError {
     KernelError::QueryFailed { query: query.into(), code: 0, message: format!("{}: {}", error.code, error.detail) }
 }
 
-/// An exact body's mass properties, within the enclosures Catallax proves for them.
-fn proven_mass(solid: &Solid) -> KernelResult<MassProperties> {
+/// An exact body's mass properties, within the enclosures Catallax proves for them. `None`
+/// where it has no proof for the body's spline faces.
+fn proven_mass(solid: &Solid) -> KernelResult<Option<MassProperties>> {
     let built = solid.app.checkpoint.built();
     let accuracy = catallax_measure::Accuracy::default();
     let fitted = built.model.blend_base(built.result).is_some();
@@ -1814,16 +1816,14 @@ fn proven_mass(solid: &Solid) -> KernelResult<MassProperties> {
     let mass = match mass {
         Ok(answer) => answer.value,
         // A spline face whose moments the measure cannot enclose within its
-        // budget, or a trimmed piece of a spline face it has no measure for:
-        // the display estimates them, as it does for an approximate body.
+        // budget, or a trimmed piece of a spline face it has no measure for.
         Err(refusal)
             if matches!(
                 refusal.code,
                 "measure.budget-exhausted" | "measure.unsupported-surface" | "numbers.geometric-gap-unproven"
             ) && solid.has_splines() =>
         {
-            // An exact part reads as it did before estimates were marked.
-            return display_mass(solid).map(|mass| MassProperties { estimate: None, ..mass });
+            return Ok(None);
         }
         Err(refusal) => return Err(query_error("mass_properties", refusal)),
     };
@@ -1836,7 +1836,7 @@ fn proven_mass(solid: &Solid) -> KernelResult<MassProperties> {
     } else {
         None
     };
-    Ok(MassProperties {
+    Ok(Some(MassProperties {
         volume: convert::midpoint(&mass.volume),
         area: convert::midpoint(&mass.area),
         centroid: mass.centroid.map(|c| Vec3::from(c.each_ref().map(convert::midpoint))).ok_or_else(|| {
@@ -1847,13 +1847,14 @@ fn proven_mass(solid: &Solid) -> KernelResult<MassProperties> {
         inertia: mass.inertia.map(|i| i.map(|row| row.each_ref().map(convert::midpoint))),
         inertia_enclosure,
         estimate: None,
-    })
+    }))
 }
 
-/// An exact body's mass properties without a proof, for when that takes more work than a
-/// request may do: measured on its faces as an approximate body's are, or from its display
-/// alone where its faces cannot be read one by one.
-fn estimated_mass(solid: &Solid) -> KernelResult<MassProperties> {
+/// An exact body's mass properties without a proof, for when there is none or it takes more
+/// work than a request may do: measured on its faces as an approximate body's are, or from
+/// its display alone where its faces cannot be read one by one. Either way they say how far
+/// they may be off. Also whether more to spend would give the same.
+fn estimated_mass(solid: &Solid) -> KernelResult<(MassProperties, bool)> {
     let answer = solid.rendering()?;
     let display = match answer.as_ref() {
         catallax_numbers::OperationResult::Proven(answer) => &answer.value,
@@ -1879,7 +1880,7 @@ fn estimated_mass(solid: &Solid) -> KernelResult<MassProperties> {
         approximate::measure_on_faces(&sample, &surfaces, chord, approximate::WALK_WORK, &mut dec).ok()
     });
     if let Some(measured) = measured {
-        return Ok(measured.mass);
+        return Ok((measured.mass, measured.settled));
     }
     // The display's measured distance from the curved faces, over their area, bounds how
     // much volume it can miss.
@@ -1897,11 +1898,11 @@ fn estimated_mass(solid: &Solid) -> KernelResult<MassProperties> {
         })
         .sum();
     let missed = area * display.measurement.maximum_deviation.to_f64_nearest();
-    Ok(MassProperties { estimate: Some(MassEstimate { volume_error: Some(missed / mass.volume) }), ..mass })
+    let estimate = Some(MassEstimate { volume_error: Some(missed / mass.volume) });
+    Ok((MassProperties { estimate, ..mass }, false))
 }
 
-/// A spline body's mass properties estimated on its display mesh, for when the measure
-/// cannot enclose them within its budget or has no measure for a trimmed spline face.
+/// The mass properties of what an exact body's display encloses, marked as an estimate.
 fn display_mass(solid: &Solid) -> KernelResult<MassProperties> {
     let answer = solid.rendering()?;
     let mesh = match answer.as_ref() {
@@ -3344,15 +3345,23 @@ impl Kernel for CatallaxKernel {
             // The weight is known whether or not its proof fits the work a request may do.
             let work = solid.mass_proof;
             let (proven, share) = request::within_share(work, || proven_mass(&solid));
-            let mass = match proven {
-                Some(mass) => mass,
-                None if Interrupt::current().is_some_and(|interrupt| interrupt.stopped()) => {
+            // Whether the next to ask would get no further with the proof.
+            let tried = proven.is_some() || share == work;
+            let (mass, lasts) = match proven.transpose() {
+                Ok(Some(Some(mass))) => (Ok(mass), true),
+                Err(refusal) => (Err(refusal), true),
+                _ if approximate::stopped() => {
                     return Err(KernelError::Unavailable("the measurement was stopped".into()));
                 }
-                None => estimated_mass(&solid),
+                _ => {
+                    let whole = approximate::whole_allowance();
+                    let measured = estimated_mass(&solid);
+                    let settled = measured.as_ref().is_ok_and(|(_, settled)| *settled);
+                    (measured.map(|(mass, _)| mass), settled || (whole && !approximate::stopped()))
+                }
             };
-            // One with less to spend may have ended early, so the next is asked again.
-            if share == work { solid.mass.get_or_init(|| mass).clone() } else { mass }
+            // One that ended early is not the answer for the next, who may have more to spend.
+            if tried && lasts { solid.mass.get_or_init(|| mass).clone() } else { mass }
         })
     }
 

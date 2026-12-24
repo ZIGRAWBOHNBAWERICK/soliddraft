@@ -98,10 +98,22 @@ pub(super) fn has_refused_siblings(opened: &OpenedStep) -> bool {
     false
 }
 
+/// Whether every body of the file is proven as the file states it, which no further work
+/// can better.
+fn all_proven(opened: &OpenedStep) -> bool {
+    opened.bodies().iter().all(|body| body.tier() == Tier::ValidSolid && !body.approximate())
+}
+
 impl CatallaxKernel {
+    /// The file's read, made once. A proof that ran out leaves a body as its solid, so a read
+    /// answers everyone who has no more to give it than it had, and one with every body
+    /// proven answers everyone. Only a caller who could learn more reads the file again.
     pub(in crate::import) fn opened_step(&self, source: &[u8]) -> KernelResult<Arc<OpenedStep>> {
         let sha256 = catallax_import::sha256_hex(source);
-        if let Some(opened) = self.state()?.tolerant_imports.get(&sha256) {
+        let share = crate::request::share_of(READ_WORK);
+        if let Some((opened, answers)) = self.state()?.tolerant_imports.get(&sha256)
+            && share <= *answers
+        {
             return Ok(opened.clone());
         }
         // Every body has its solid after a small part of the work, whatever its shape. Proofs
@@ -113,9 +125,8 @@ impl CatallaxKernel {
         // Out of work before every body had its solid, or stopped by the user.
         let opened = opened.ok_or_else(|| KernelError::InvalidInput(TOO_COMPLEX.into()))?;
         let opened = Arc::new(opened.map_err(admission_error)?);
-        if share == READ_WORK {
-            self.state()?.tolerant_imports.insert(sha256, opened.clone());
-        }
+        let answers = if all_proven(&opened) { u64::MAX } else { share };
+        self.state()?.tolerant_imports.insert(sha256, (opened.clone(), answers));
         Ok(opened)
     }
 
@@ -326,8 +337,8 @@ mod tests {
     }
 
     /// A caller with little left still gets every body, as a solid. One with less than the
-    /// solids take is told so. Neither answer is kept, so the next caller with a whole share
-    /// gets the proofs too.
+    /// solids take is told so. Neither answers the next caller with a whole share, who gets
+    /// the proofs too.
     #[test]
     fn a_read_short_of_work_keeps_every_solid_and_a_whole_one_adds_the_proofs() {
         let source = mixed(CLOSED, TOLERANT);
@@ -471,14 +482,31 @@ mod tests {
             self.add(format!("CLOSED_SHELL('',({}))", Self::list(&faces)))
         }
 
-        fn file(mut self, solid: usize) -> Vec<u8> {
+        /// `count` boxes side by side, every corner written `off` to one side of its planes.
+        fn boxes(count: usize, off: f64) -> Vec<u8> {
+            let mut text = Self::default();
+            let solids: Vec<usize> = (0..count)
+                .map(|i| {
+                    let from = 30.0 * i as f64;
+                    let shell = text.shell([from, 0., 0.], [from + 20., 16., 12.], off, false);
+                    text.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"))
+                })
+                .collect();
+            text.files(&solids)
+        }
+
+        fn file(self, solid: usize) -> Vec<u8> {
+            self.files(&[solid])
+        }
+
+        fn files(mut self, solids: &[usize]) -> Vec<u8> {
             let length = self.add("( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )".into());
             let angle = self.add("( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) )".into());
             let context = self.add(format!(
                 "( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#{length},#{angle})) \
                  REPRESENTATION_CONTEXT('','') )"
             ));
-            self.add(format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',(#{solid}),#{context})"));
+            self.add(format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',({}),#{context})", Self::list(solids)));
             let data: String = self.0.iter().enumerate().map(|(i, text)| format!("#{}={text};\n", i + 1)).collect();
             format!(
                 "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\n\
@@ -486,6 +514,92 @@ mod tests {
             )
             .into_bytes()
         }
+    }
+
+    /// Imports the file's bodies one by one, as opening a part does.
+    fn import_each(kernel: &CatallaxKernel, source: &[u8]) -> Vec<KernelResult<ImportStepResult>> {
+        let names = super::super::source_solid_names(kernel, ImportFormat::Step, source).unwrap();
+        let options = Default::default();
+        let sha256 = catallax_import::sha256_hex(source);
+        let import = |(i, name): (usize, &String)| {
+            let request = ImportStepRequest {
+                source_solid: Some(name),
+                name: "boxes.step",
+                source,
+                sha256: &sha256,
+                options: &options,
+                decisions: &[],
+                route: Some(ImportRoute::Tolerant),
+                numbering: None,
+            };
+            kernel.import_step(&OpTag::new(format!("box{i}")), &request)
+        };
+        names.iter().enumerate().map(import).collect()
+    }
+
+    /// A cylinder whose flat ends are written as radii turned about its axis, and whose side as
+    /// a circle swept along it. Its faces are what they are, and the ends face out of it.
+    #[test]
+    fn a_flat_end_written_as_a_turned_line_is_a_plane_facing_out() {
+        let kernel = CatallaxKernel::new();
+        let body = imported(&kernel, include_bytes!("../../../soliddraft-app/tests/data/turned-disc.step"));
+        let faces = kernel.topology(body).unwrap().faces;
+        assert_eq!(faces.iter().filter(|face| face.surface == SurfaceKind::Cylinder).count(), 1);
+        for (height, out) in [(0.0, -Vec3::Z), (6.0, Vec3::Z)] {
+            let end = faces.iter().find(|face| face.centroid.distance(Vec3::new(0.0, 0.0, height)) < 0.01).unwrap();
+            assert_eq!((end.surface, end.normal), (SurfaceKind::Plane, Some(out)));
+        }
+    }
+
+    /// A corner written off its planes moves none of them, so the weight is the box's own and
+    /// what is stated for it stays far below the most that is ever stated.
+    #[test]
+    fn a_box_with_corners_off_its_planes_states_a_small_error() {
+        let mut text = Text::default();
+        let shell = text.shell([0.; 3], [20., 16., 12.], 0.02, false);
+        let solid = text.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+        let kernel = CatallaxKernel::new();
+        let body = imported(&kernel, &text.file(solid));
+        let mass = kernel.mass_properties(body).unwrap();
+        let stated = mass.estimate.unwrap().volume_error.unwrap();
+        assert!((mass.volume / 3840.0 - 1.0).abs() <= stated && stated < 0.0005, "{mass:?}");
+    }
+
+    /// The bodies of a saved part are asked for one by one, each with less of the caller's
+    /// allowance left than the one before. The file is read for the first and not again.
+    #[test]
+    fn every_body_of_a_file_comes_from_one_read_whatever_the_caller_has_left() {
+        const BODIES: usize = 12;
+        for off in [0.0, 0.02] {
+            let source = Text::boxes(BODIES, off);
+            let (alone, whole) =
+                crate::with_request_allowance(1 << 40, || import_each(&CatallaxKernel::new(), &source));
+            assert!(alone.iter().all(Result::is_ok), "{off}: {alone:?}");
+            // One far more than it takes, and one whose half barely holds two reads.
+            for allowance in [100_000_000, 4 * whole.used] {
+                let kernel = CatallaxKernel::new();
+                let (opened, work) = crate::with_request_allowance(allowance, || import_each(&kernel, &source));
+                assert!(opened.iter().all(Result::is_ok), "{off}: {opened:?}");
+                assert!(work.used <= whole.used + whole.used / 10, "{off}: {work:?} where one read takes {whole:?}");
+            }
+        }
+    }
+
+    /// Who has more to spend than a read had may learn more from the file, unless every body
+    /// is proven already.
+    #[test]
+    fn a_read_answers_whoever_has_no_more_to_give_it() {
+        let same = |source: &[u8]| {
+            let kernel = CatallaxKernel::new();
+            let read = |work| crate::with_request_allowance(work, || kernel.opened_step(source).unwrap()).0;
+            let first = read(100_000_000);
+            assert!(Arc::ptr_eq(&first, &read(100_000_000)) && Arc::ptr_eq(&first, &read(1_000)));
+            let more = kernel.opened_step(source).unwrap();
+            assert!(Arc::ptr_eq(&more, &read(100_000_000)));
+            Arc::ptr_eq(&first, &more)
+        };
+        assert!(same(CLOSED.as_bytes()), "a proven file is read once");
+        assert!(!same(TOLERANT.as_bytes()), "a proof may need more than the first caller had");
     }
 
     fn imported(kernel: &CatallaxKernel, source: &[u8]) -> BodyId {

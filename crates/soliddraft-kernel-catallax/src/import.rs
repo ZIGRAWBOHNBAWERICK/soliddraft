@@ -750,6 +750,37 @@ fn checked_mesh(source: &[u8]) -> KernelResult<()> {
 mod tests {
     use super::*;
 
+    /// A weight measured with little left is not kept for a caller with more: whatever was
+    /// answered first, the next whole request gets what a first one would.
+    #[test]
+    fn a_weight_that_ended_early_is_not_the_answer_for_the_next_request() {
+        let disc = || {
+            let kernel = CatallaxKernel::new();
+            let profile = Profile::circle(Plane::XY, [0.0, 0.0].into(), 10.0);
+            let profile = kernel.create_body_from_profile(&OpTag::new("p"), &profile).unwrap().body;
+            let extrude = Extrude { distance: 6.0, direction: None };
+            let body = kernel.extrude(&OpTag::new("e"), profile, &extrude).unwrap().body;
+            // No work for a proof, so the weight is measured.
+            let mut state = kernel.state().unwrap();
+            let solid = state.bodies.get_mut(&body).unwrap().solid.as_mut().unwrap();
+            Arc::get_mut(solid).unwrap().mass_proof = 1;
+            drop(state);
+            (kernel, body)
+        };
+        let (kernel, body) = disc();
+        let whole = kernel.mass_properties(body).unwrap();
+        let stated = |mass: &MassProperties| mass.estimate.and_then(|estimate| estimate.volume_error).unwrap();
+        assert_eq!(kernel.cached_mass_properties(body), Some(whole));
+        let mut coarser = 0;
+        for allowance in [100, 10_000, 100_000, 1_000_000, 10_000_000] {
+            let (kernel, body) = disc();
+            let (early, _) = crate::with_request_allowance(allowance, || kernel.mass_properties(body));
+            coarser += usize::from(early.is_ok_and(|early| stated(&early) > stated(&whole)));
+            assert_eq!(kernel.mass_properties(body).unwrap(), whole, "after {allowance}");
+        }
+        assert!(coarser > 0, "no request ended early, so this proves nothing");
+    }
+
     /// A reader that leaves a gap open refuses nothing and makes no body. The other reader
     /// is asked then too, and what the first one said stands when neither makes the body.
     #[test]

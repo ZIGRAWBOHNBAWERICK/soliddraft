@@ -18,7 +18,7 @@ use soliddraft_model::{
     Command, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureKind, ProfileSource, SketchFeature,
     SketchPlane,
 };
-use soliddraft_scene::export::{self, Articulation};
+use soliddraft_scene::export::{self, Articulation, Weigh};
 use soliddraft_scene::{JointKind, Options, Scene, read};
 
 const LID_TURN: f64 = 0.2;
@@ -26,6 +26,11 @@ const LID_STOPS_FROM_REST: [f64; 2] = [-30.0 - LID_TURN.to_degrees(), 45.0 - LID
 
 fn kernel() -> Arc<dyn Kernel> {
     Arc::new(CatallaxKernel::new())
+}
+
+fn weigh<R>(f: impl FnOnce(&Weigh) -> R) -> R {
+    let source = KernelSource::new(kernel());
+    f(&Weigh { source: &source, measure: &|k, b| k.mass_properties(b).map_err(|e| e.to_string()) })
 }
 
 fn folder(name: &str) -> PathBuf {
@@ -151,7 +156,7 @@ fn add_hinge(doc: &mut AssemblyDocument, name: &str, [a, b]: [ComponentId; 2], l
 }
 
 fn exported_scene(doc: &mut AssemblyDocument, path: &Path) -> Scene {
-    export::export(doc, path).unwrap();
+    weigh(|w| export::export(doc, path, w)).unwrap();
     read(path, &Options::default()).unwrap()
 }
 
@@ -228,23 +233,23 @@ fn check_read(scene: &Scene, what: &str) {
 fn urdf_and_usd_carry_the_hinges_the_gear_and_the_placements() {
     let dir = folder("robot");
     let mut doc = rig(&dir, false);
-    let articulation = export::articulate(&mut doc).unwrap();
+    let articulation = weigh(|w| export::articulate(&mut doc, w)).unwrap();
     check_joints(&articulation);
 
     let urdf = dir.join("out/rig.urdf");
     std::fs::create_dir_all(urdf.parent().unwrap()).unwrap();
-    let (_, files) = export::export(&mut doc, &urdf).unwrap();
+    let (_, files) = weigh(|w| export::export(&mut doc, &urdf, w)).unwrap();
     assert_eq!(files.last(), Some(&urdf));
     assert!(files.iter().any(|f| f.extension().is_some_and(|e| e == "stl")));
     check_read(&read(&urdf, &Options::default()).unwrap(), "URDF");
 
     let usd = dir.join("out/rig.usda");
-    export::export(&mut doc, &usd).unwrap();
+    weigh(|w| export::export(&mut doc, &usd, w)).unwrap();
     check_read(&read(&usd, &Options::default()).unwrap(), "USD");
 
     // The export changes nothing in the assembly, and refuses another extension.
     assert!(!doc.is_dirty());
-    assert!(export::export(&mut doc, &dir.join("out/rig.step")).is_err());
+    assert!(weigh(|w| export::export(&mut doc, &dir.join("out/rig.step"), w)).is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -260,7 +265,8 @@ fn export_uses_saved_placements_while_exploded_or_dragging() {
     doc.finish_loading();
     let row = doc.table().find(&loose).unwrap();
     let paths = [dir.join("rig.urdf"), dir.join("rig.usda")];
-    let files = |doc: &mut AssemblyDocument| paths.each_ref().map(|p| export::export_files(doc, p).unwrap().1);
+    let files =
+        |doc: &mut AssemblyDocument| paths.each_ref().map(|p| weigh(|w| export::export_files(doc, p, w)).unwrap().1);
     let accepted = files(&mut doc);
 
     doc.set_exploded(true).unwrap();
@@ -321,20 +327,20 @@ fn export_keeps_mates_in_each_subassembly_occurrence() {
     let placed = [doc.insert(child.clone(), Placement::IDENTITY).unwrap(), doc.insert(child, turned).unwrap()];
     doc.finish_loading();
     // Rigid, each rig is one body: only fixed joints hold its parts.
-    let rigid = export::articulate(&mut doc).unwrap();
+    let rigid = weigh(|w| export::articulate(&mut doc, w)).unwrap();
     assert!(rigid.joints.iter().all(|j| j.kind == JointKind::Fixed), "{:?}", rigid.joints);
     for id in placed {
         doc.set_flexible(&component(id), true).unwrap();
     }
     doc.save(None).unwrap();
     let mut doc = AssemblyDocument::open(&file, options()).unwrap();
-    let a = export::articulate(&mut doc).unwrap();
+    let a = weigh(|w| export::articulate(&mut doc, w)).unwrap();
     let mut axes = Vec::new();
     for joint in &a.joints {
         if let Some((leader, multiplier)) = &joint.mimic {
             assert!((multiplier + 2.0).abs() < 1e-12, "{joint:?}");
             let leader = a.joints.iter().find(|j| j.name == *leader).unwrap();
-            let holder = |link: usize| a.links[link].path.as_deref().unwrap().split_once('/').unwrap().0;
+            let holder = |link: usize| a.links[link].parts[0].path.to_string().split_once('/').unwrap().0.to_owned();
             assert_eq!(holder(leader.child), holder(joint.child));
             axes.push(DVec3::from_array(joint.axis));
         }
@@ -354,7 +360,7 @@ fn export_keeps_mates_in_each_subassembly_occurrence() {
 /// A rigid sub-assembly held by mates on two of its parts is one body in the file: one joint
 /// from the base carries all three mates, and the two parts are fixed to each other.
 #[test]
-fn export_joins_a_rigid_sub_assembly_to_the_rest_by_one_joint() {
+fn export_makes_one_link_of_what_the_mates_hold_rigid() {
     let dir = folder("rigid-body");
     let block = dir.join("block.dwprt");
     part(&block, false);
@@ -385,16 +391,13 @@ fn export_joins_a_rigid_sub_assembly_to_the_rest_by_one_joint() {
     ] {
         doc.mate_distance(name, &datum(bed, plane), &inside(to, plane), distance, Alignment::Aligned, false).unwrap();
     }
-    let a = export::articulate(&mut doc).unwrap();
-    let link = |path: String| a.links.iter().position(|l| l.path.as_deref() == Some(&path)).unwrap();
-    let [bed, base, pin] = [format!("{bed}"), format!("{sub}/{base}"), format!("{sub}/{pin}")].map(link);
-    let between = |x: usize, y: usize| {
-        a.joints.iter().find(|j| [(x, y), (y, x)].contains(&(j.parent, j.child))).map(|j| (j.kind, j.mates.clone()))
-    };
-    assert_eq!(between(base, pin), Some((JointKind::Fixed, Vec::new())), "{:?}", a.joints);
-    let held = [between(bed, base), between(bed, pin)];
-    let mates = ["Height", "Across", "Along"].map(String::from).to_vec();
-    assert_eq!(held.iter().flatten().collect::<Vec<_>>(), [&(JointKind::Fixed, mates)], "{:?}", a.joints);
+    let a = weigh(|w| export::articulate(&mut doc, w)).unwrap();
+    // Nothing can move against the bed, so the bed and both parts of the pack are one link,
+    // held to base_link by one fixed joint.
+    let parts: Vec<String> = a.links[1].parts.iter().map(|p| p.path.to_string()).collect();
+    assert_eq!((a.links.len(), parts), (2, vec![format!("{bed}"), format!("{sub}/{base}"), format!("{sub}/{pin}")]));
+    let joints: Vec<_> = a.joints.iter().map(|j| (j.kind, j.parent, j.child)).collect();
+    assert_eq!(joints, [(JointKind::Fixed, 0, 1)], "{:?}", a.joints);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -431,7 +434,7 @@ fn check_hinge_stops(reversed: bool) {
 fn gear_multiplier_uses_the_exported_direction_of_each_hinge() {
     let dir = folder("reverse-gear");
     let mut doc = rig(&dir, true);
-    let a = export::articulate(&mut doc).unwrap();
+    let a = weigh(|w| export::articulate(&mut doc, w)).unwrap();
     let lid = a.joints.iter().find(|j| j.mates.iter().any(|m| m == "Lid")).unwrap();
     let spin = a.joints.iter().find(|j| j.mates.iter().any(|m| m == "Spin")).unwrap();
     assert_eq!(spin.mimic, Some((lid.name.clone(), 2.0)));
@@ -450,7 +453,8 @@ fn lock_holds_an_existing_hinge_fixed_in_both_exports() {
     for extension in ["urdf", "usda"] {
         let scene = exported_scene(&mut doc, &dir.join(format!("rig.{extension}")));
         let kinds: Vec<_> = scene.joints.iter().map(|j| j.kind).collect();
-        assert_eq!(kinds, [JointKind::Fixed, JointKind::Fixed], "{extension}");
+        // Locked parts are one link, held to base_link.
+        assert_eq!(kinds, [JointKind::Fixed], "{extension}");
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

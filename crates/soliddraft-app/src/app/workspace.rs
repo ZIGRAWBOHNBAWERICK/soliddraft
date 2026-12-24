@@ -963,6 +963,23 @@ impl SolidDraftApp {
         }
     }
 
+    /// Closing while a saved file is still being read back would lose what that finds, so
+    /// the first close waits for it. Closing again quits at once.
+    fn hold_close(&mut self, ctx: &egui::Context) {
+        let running = self.state.saved_checks.running();
+        if running && !self.state.saved_checks.closing && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.state.saved_checks.closing = true;
+            self.state.note("Reading the saved file again before closing. Close again to quit now", NoteKind::Info);
+        } else if !running && self.state.saved_checks.closing {
+            self.state.saved_checks.closing = false;
+            // Changes made since the close was asked for keep the window.
+            if !self.state.doc.dirty {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
     /// Hands autosave the documents as this frame left them, notes any copy that failed,
     /// and wakes the app when the next copy is due.
     fn autosave(&mut self, ctx: &egui::Context) {
@@ -1001,6 +1018,7 @@ impl eframe::App for SolidDraftApp {
         }
         crate::multibody::show(root.ctx(), &mut self.state);
         crate::material_dialog::show(root.ctx(), &mut self.state);
+        crate::assembly_files::robot::show(root.ctx(), &mut self.state);
         crate::properties::show_appearance_editor(root.ctx(), &mut self.state);
         let ctx = &root.ctx().clone();
         log::debug!("ui frame {}", self.frame);
@@ -1079,6 +1097,11 @@ impl eframe::App for SolidDraftApp {
                 crate::platform::Purpose::Parameters => {
                     crate::values_tab::apply_upload(&mut self.state, uploaded.files)
                 }
+                crate::platform::Purpose::Script => {
+                    for (name, bytes) in &uploaded.files {
+                        crate::script::run_file(&mut self.state, name, bytes);
+                    }
+                }
                 crate::platform::Purpose::Theme(_) | crate::platform::Purpose::ViewportPicture(_) => {
                     if let Some(preferences) = &mut self.preferences {
                         preferences.appearance_upload(uploaded);
@@ -1101,10 +1124,12 @@ impl eframe::App for SolidDraftApp {
         if self.state.poll_drag() && cfg!(target_arch = "wasm32") {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
+        self.hold_close(ctx);
         if let Some(error) = self.state.mass.poll(&self.state.doc) {
             self.state.note(error, NoteKind::Error);
         }
         self.state.part_proof.poll(&self.state.doc, ctx);
+        crate::script::poll(&mut self.state);
         // Hover info is derived from the viewport's last pick so every panel sees the same name.
         let viewport = &self.state.viewport;
         self.state.hover_info = viewport
@@ -1125,6 +1150,7 @@ impl eframe::App for SolidDraftApp {
         // After the frame's controls are cleared, so the browser check finds its buttons.
         crate::assembly::show_choice(ctx, &mut self.state);
         crate::import::report::notice(ctx, &self.state);
+        crate::script::job::window(ctx, &mut self.state);
         self.building(ctx);
         crate::preferences::window(ctx, &mut self.preferences, &mut self.state);
         self.apply_actions(ctx);

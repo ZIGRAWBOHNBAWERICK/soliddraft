@@ -83,12 +83,15 @@ impl Gated {
             let stopped = stopped.clone();
             interrupt.register(Box::new(move || stopped.store(true, Ordering::SeqCst)))
         });
+        self.rules.lock().unwrap().holding = Some(distance);
+        self.changed.notify_all();
         let give_up = Instant::now() + Duration::from_secs(60);
         while !stopped.load(Ordering::SeqCst) && Instant::now() < give_up {
             std::thread::sleep(Duration::from_millis(5));
         }
         drop(registration);
         let stopped = stopped.load(Ordering::SeqCst);
+        self.rules.lock().unwrap().holding = None;
         self.rules.lock().unwrap().spun.push(stopped);
         self.changed.notify_all();
         if stopped {
@@ -102,14 +105,17 @@ impl Gated {
     }
 
     fn check_extrude(&self, distance: f64) -> KernelResult<()> {
+        {
+            let mut rules = self.rules.lock().unwrap();
+            if rules.long == Some(distance) && !Interrupt::current().is_some_and(|i| i.lifts_limits()) {
+                rules.ran_out = true;
+                return Err(KernelError::Unavailable("the scenario gives this extrusion too little work".into()));
+            }
+        }
         if self.rules.lock().unwrap().spin == Some(distance) {
             self.spin(distance)?;
         }
         let mut rules = self.rules.lock().unwrap();
-        if rules.long == Some(distance) && Interrupt::current().is_none() {
-            rules.ran_out = true;
-            return Err(KernelError::Unavailable("the scenario gives this extrusion too little work".into()));
-        }
         if rules.hold_next {
             rules.hold_next = false;
             rules.hold = Some(distance);

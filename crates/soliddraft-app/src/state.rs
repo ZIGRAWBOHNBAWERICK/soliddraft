@@ -139,6 +139,8 @@ pub enum AppAction {
     /// Opens the File locations page, on one kind of reference file or the first.
     ShowFileLocations(Option<soliddraft_document::LocationKind>),
     NewPart,
+    /// Asks for a script file and runs it on the part.
+    RunScript,
     /// Makes a drawing of the open part, or asks for a part file first when the part has
     /// no body.
     NewDrawing,
@@ -1328,6 +1330,8 @@ pub struct Note {
     pub at: Instant,
     /// The status bar's details link to the import report.
     pub report: bool,
+    /// Shown as it is, for text that never came from the geometry code.
+    pub plain: bool,
 }
 
 /// Inline rename of a tree row.
@@ -1403,6 +1407,7 @@ pub struct AppState {
     pub print_check: Option<crate::print_check::Dialog>,
     pub section: crate::section::State,
     pub(crate) mass: crate::measure::mass::State,
+    pub script: crate::script::State,
     pub(crate) part_proof: crate::measure::part_proof::State,
     pub viewport: ViewportState,
     /// The appearance on screen, which an open Preferences window may be previewing.
@@ -1417,6 +1422,8 @@ pub struct AppState {
     pub feature_panel: crate::feature_panel::State,
     pub options_details: bool,
     pub(crate) material_dialog: Option<crate::material_dialog::Dialog>,
+    /// The open robot export window.
+    pub robot_export: Option<crate::assembly_files::robot::Dialog>,
     pub(crate) appearance_editor: Option<(soliddraft_document::DocumentId, soliddraft_model::AppearanceTarget)>,
     /// The selection's properties are drawing inside the options sheet, whose own X
     /// closes it: their Clear selection X would be a second close button.
@@ -1466,6 +1473,8 @@ pub struct AppState {
     /// Cancel was clicked and the build it cancels is still owed: the browser says
     /// Cancelling and offers no second Cancel. A refused Cancel clears it.
     pub cancelling: bool,
+    /// Saved part files being read back; see [`AppState::save_part`].
+    pub saved_checks: crate::file::SavedChecks,
     pub scan: crate::scan::Workspace,
     pub provider_dialog: Option<crate::chat::ProviderDialog>,
     /// The open File locations page.
@@ -1681,6 +1690,7 @@ impl AppState {
             print_check: None,
             section: Default::default(),
             mass: Default::default(),
+            script: Default::default(),
             part_proof: Default::default(),
             viewport: ViewportState::default(),
             appearance: Default::default(),
@@ -1692,6 +1702,7 @@ impl AppState {
             feature_panel: Default::default(),
             options_details: false,
             material_dialog: None,
+            robot_export: None,
             appearance_editor: None,
             properties_in_sheet: false,
             editor: None,
@@ -1724,6 +1735,7 @@ impl AppState {
             import_report: false,
             import_refusals: Vec::new(),
             cancelling: false,
+            saved_checks: Default::default(),
             scan: Default::default(),
             provider_dialog: None,
             locations_dialog: None,
@@ -2034,13 +2046,13 @@ impl AppState {
                 serde_json::json!({"type": "diagnostic", "code": "app-warning", "level": "warning"}),
             );
         }
-        self.note = Some(Note { text: text.into(), kind, at: Instant::now(), report: false });
+        self.note = Some(Note { text: text.into(), kind, at: Instant::now(), report: false, plain: false });
     }
 
     /// A note about an import that did not open as an exact solid, with a link from the
     /// status bar's details to the import report.
     pub fn note_import(&mut self, text: impl Into<String>, kind: NoteKind) {
-        self.note = Some(Note { text: text.into(), kind, at: Instant::now(), report: true });
+        self.note = Some(Note { text: text.into(), kind, at: Instant::now(), report: true, plain: false });
     }
 
     /// Ghost geometry the viewport shows this frame: added or removed material.
@@ -2202,12 +2214,25 @@ impl AppState {
         }
     }
 
+    /// Saves the active part as [`crate::file::save_with`] does, and reads the file back
+    /// when the part may not open as it is.
+    pub fn save_part(
+        &mut self,
+        path: &std::path::Path,
+        extras: &crate::file::Extras<'_>,
+    ) -> Result<Option<String>, String> {
+        let warning = crate::file::save_with(&mut self.doc, path, extras)?;
+        self.saved_checks.watch(&mut self.doc);
+        Ok(warning)
+    }
+
     /// Takes a dimension drag's answers, once per frame. A drag whose setup changed under
     /// it, such as by an undo, an assistant command or a new selection, ends with nothing
     /// applied. Returns true while the drag waits for an answer.
     pub fn poll_drag(&mut self) -> bool {
-        if let Some(problem) = self.doc.saved_problem() {
-            self.note(problem, NoteKind::Error);
+        let lost = self.saved_checks.found();
+        if !lost.is_empty() {
+            self.note(lost.join(" · "), NoteKind::Error);
         }
         let Some(d) = self.drag_preview.as_mut() else {
             return self.doc.poll_proof();

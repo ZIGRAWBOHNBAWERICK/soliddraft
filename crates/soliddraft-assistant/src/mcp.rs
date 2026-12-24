@@ -114,6 +114,9 @@ impl McpSession {
                         "content": [{ "type": "text", "text": out.content }],
                         "isError": out.is_error,
                     });
+                    if let (Some(png), Some(content)) = (&out.image, result["content"].as_array_mut()) {
+                        content.push(json!({ "type": "image", "data": png, "mimeType": "image/png" }));
+                    }
                     if let Ok(v @ Value::Object(_)) = serde_json::from_str::<Value>(&out.content) {
                         result["structuredContent"] = v;
                     }

@@ -8,8 +8,15 @@ use glam::DVec3;
 use serde_json::{Value, json};
 use soliddraft_assembly::reference_mesh::MeshDocument;
 use soliddraft_assembly::surface::{Channel, Slot};
-use soliddraft_assembly::{AssemblyDocument, OpenOptions};
+use soliddraft_assembly::{AssemblyDocument, KernelSource, OpenOptions};
+use soliddraft_kernel_catallax::CatallaxKernel;
+use soliddraft_scene::export::Weigh;
 use soliddraft_scene::{BrepValues, Options, Scene, assemble, export, read};
+
+fn weigh<R>(f: impl FnOnce(&Weigh) -> R) -> R {
+    let source = KernelSource::new(std::sync::Arc::new(CatallaxKernel::new()));
+    f(&Weigh { source: &source, measure: &|k, b| k.mass_properties(b).map_err(|e| e.to_string()) })
+}
 
 fn fixture(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/fixtures/scene-import").join(rel)
@@ -152,15 +159,17 @@ fn materials_and_textures_survive_import_and_both_exports() {
     doc.finish_loading();
     let usd = dir.join("usd/two.usda");
     std::fs::create_dir_all(usd.parent().unwrap()).unwrap();
-    export::export(&mut doc, &usd).unwrap();
+    weigh(|w| export::export(&mut doc, &usd, w)).unwrap();
     let again = dir.join("again.dwasm");
     let scene = import(&usd, &again);
-    assert!(scene.notes.is_empty(), "{:?}", scene.notes);
+    // The collision shapes are physics, not parts, and the import says it passes them.
+    let unexpected: Vec<_> = scene.notes.iter().filter(|n| !n.starts_with("guide geometry")).collect();
+    assert!(unexpected.is_empty(), "{unexpected:?}");
     check(&again);
     // And URDF, as an OBJ with its MTL: a part per material, the image with it.
     let urdf = dir.join("urdf/two.urdf");
     std::fs::create_dir_all(urdf.parent().unwrap()).unwrap();
-    export::export(&mut doc, &urdf).unwrap();
+    weigh(|w| export::export(&mut doc, &urdf, w)).unwrap();
     let robot = read(&urdf, &Options::default()).unwrap();
     assert_eq!(robot.images.len(), 1);
     assert_eq!(&*robot.images[0].data, png.as_slice());
@@ -669,7 +678,7 @@ fn a_urdf_export_names_the_mirrored_wraps_it_loses() {
     import(&write(&dir.join("in/m.usda"), stage(&(paint + mesh))), &out);
     let mut doc = AssemblyDocument::open(&out, OpenOptions::default()).unwrap();
     doc.finish_loading();
-    let (articulation, _) = export::export_files(&mut doc, &dir.join("m.urdf")).unwrap();
+    let (articulation, _) = weigh(|w| export::export_files(&mut doc, &dir.join("m.urdf"), w)).unwrap();
     let notes = articulation.notes.join("\n");
     assert!(notes.contains("cannot mirror a texture past its edge; it repeats instead, for: paint"), "{notes}");
     let _ = std::fs::remove_dir_all(dir);

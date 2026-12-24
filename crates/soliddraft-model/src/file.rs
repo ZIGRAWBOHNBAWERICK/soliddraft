@@ -53,6 +53,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use soliddraft_document::hash::canonical_json;
 use soliddraft_document::manifest::{self, Entry, LEGACY_PART_TRUTH, Manifest, Package, Section};
 use soliddraft_document::{
     ConfigurationId, ContentHash, DocKind, DocumentId, EnvelopeError,
@@ -340,7 +341,7 @@ impl Document {
     /// The part's revision: BLAKE3 over its canonical truth, unsaved edits included.
     /// Equal while nothing about the part changed; a drawing or assembly pins it.
     pub fn semantic_hash(&self) -> ContentHash {
-        manifest::semantic_hash(DocKind::Part, &self.truth())
+        revision_hash(self.truth())
     }
 
     /// The hash of what decides the part's shape: the truth without the part's and
@@ -427,19 +428,32 @@ impl Document {
 
     /// Whether opening this part may cost far more than building it did in this session. An
     /// import reads its file once and keeps the result, and a build in the background has no
-    /// work limit, while an opened file pays for all of it within one.
+    /// work limit, while an opened file pays for all of it within one. What a feature still
+    /// to build, or rolled back for a view, will cost is not known.
     pub fn may_be_slow_to_open(&self) -> bool {
-        self.features.iter().any(|f| {
-            !f.suppressed
-                && (matches!(f.kind, crate::FeatureKind::ImportStep(_))
-                    || self.feature_work(f.id).is_some_and(|work| work > SLOW_FEATURE_WORK))
-        })
+        self.is_dirty()
+            || self.rollback != self.saved_rollback()
+            || self.features.iter().any(|f| {
+                !f.suppressed
+                    && (matches!(f.kind, crate::FeatureKind::ImportStep(_))
+                        || self.is_unfinished(f.id)
+                        || self.feature_work(f.id).is_some_and(|work| work > SLOW_FEATURE_WORK))
+            })
     }
 
-    /// What this part shows now, to compare with what its saved file opens as. `None`
-    /// while edits are still to build.
-    pub fn open_check(&self) -> Option<OpenCheck> {
-        (!self.is_dirty()).then(|| OpenCheck { shown: Shown::of(self) })
+    /// What is known now of what this part's saved file should open as.
+    pub fn open_check(&self) -> OpenCheck {
+        // Features still to build keep the status of the definitions before the edit.
+        let built = Shown::built(self, self.dirty);
+        // Only a part built to where its file holds the rollback bar shows the bodies the
+        // file should open with.
+        let whole = (!self.is_dirty() && self.rollback == self.saved_rollback()).then(|| Shown::of(self));
+        OpenCheck { built, whole }
+    }
+
+    /// The first feature an ordinary rebuild ran out of work on.
+    pub fn unfinished_feature(&self) -> Option<&str> {
+        self.features.iter().find(|f| self.is_unfinished(f.id)).map(|f| f.name.as_str())
     }
 
     /// Writes the part file atomically: a failed save never leaves a half-written part.
@@ -722,10 +736,15 @@ struct Shown {
 }
 
 impl Shown {
+    /// The features that built among the first `first` of the tree.
+    fn built(doc: &Document, first: usize) -> Vec<FeatureId> {
+        doc.statuses().into_iter().take(first).filter(|(_, status)| status.is_ok()).map(|(id, _)| id).collect()
+    }
+
     fn of(doc: &Document) -> Shown {
         let counts = |body| doc.kernel.topology(body).ok().map(|t| (t.faces.len(), t.edges.len()));
         Shown {
-            built: doc.statuses().into_iter().filter(|(_, status)| status.is_ok()).map(|(id, _)| id).collect(),
+            built: Shown::built(doc, usize::MAX),
             bodies: doc.live_bodies().into_iter().map(|(key, body)| (key, counts(body))).collect(),
         }
     }
@@ -733,31 +752,41 @@ impl Shown {
 
 /// A part as it was when saved ([`Document::open_check`]).
 pub struct OpenCheck {
-    shown: Shown,
+    /// The features the session had built from the definitions saved.
+    built: Vec<FeatureId>,
+    /// All the file should open as, when the session showed all of it.
+    whole: Option<Shown>,
 }
 
 impl OpenCheck {
     /// Opens the saved `bytes` on `kernel`, which must be a fresh one so that nothing this
-    /// session kept is reused, and says what the file loses. `None` when it opens with the
-    /// same features and bodies.
+    /// session kept is reused, and says what the file loses. `None` when it loses nothing
+    /// that can be told.
     pub fn problem(&self, bytes: &[u8], kernel: Arc<dyn Kernel>) -> Option<String> {
         let opened = match Document::from_bytes(bytes, kernel) {
             Ok(opened) => opened,
             Err(e) => return Some(format!("the file does not open again: {e}")),
         };
         let shown = Shown::of(&opened);
-        if shown == self.shown {
-            return None;
+        let lost = opened
+            .features
+            .iter()
+            .find(|f| !shown.built.contains(&f.id) && (opened.is_unfinished(f.id) || self.built.contains(&f.id)));
+        if let Some(f) = lost {
+            return Some(if opened.is_unfinished(f.id) {
+                format!(
+                    "{} takes very long to build. The desktop app finishes it after opening the file; in the browser, an assembly or a script its body is missing",
+                    f.name
+                )
+            } else {
+                format!("the file opens without {}, which does not build again", f.name)
+            });
         }
-        let lost = opened.features.iter().find(|f| self.shown.built.contains(&f.id) && !shown.built.contains(&f.id));
-        Some(match lost {
-            Some(f) if opened.is_unfinished(f.id) => format!(
-                "{} takes very long to build. The desktop app finishes it after opening the file; in the browser, an assembly or a script its body is missing",
-                f.name
-            ),
-            Some(f) => format!("the file opens without {}, which does not build again", f.name),
-            None => "the file opens with a different body".into(),
-        })
+        if shown.bodies.iter().any(|(_, counts)| counts.is_none()) {
+            return Some("the file opens without its body, which cannot be shown".into());
+        }
+        let differs = self.whole.as_ref().is_some_and(|whole| *whole != shown);
+        differs.then(|| "the file opens with a different body".into())
     }
 }
 
@@ -847,9 +876,37 @@ impl PartIdentity {
 pub(crate) fn unrecorded_hash(mut truth: Value) -> ContentHash {
     if let Some(map) = truth.as_object_mut() {
         map.remove("opposite_of");
+    }
+    revision_hash(truth)
+}
+
+/// A part's semantic hash, which does not count the format tag.
+fn revision_hash(mut truth: Value) -> ContentHash {
+    if let Some(map) = truth.as_object_mut() {
         map.remove("format");
     }
-    manifest::semantic_hash(DocKind::Part, &truth)
+    inline_hash(truth)
+}
+
+/// The hash of a part's truth as it reads with a copy of its file's evidence in each
+/// record. That is how parts were hashed before there was a table, so a part saved then
+/// keeps its revision. The evidence is written out once and hashed where each record
+/// points to it.
+fn inline_hash(mut truth: Value) -> ContentHash {
+    let table = match truth.as_object_mut().and_then(|map| map.remove("import_evidence")) {
+        Some(Value::Object(table)) => table,
+        _ => Default::default(),
+    };
+    let table: BTreeMap<String, String> =
+        table.into_iter().map(|(sha256, evidence)| (sha256, canonical_json(&evidence))).collect();
+    let marker = shared_marker();
+    ContentHash::of_entries_standing_in([(PART, &truth)], |record, key| {
+        if key != "tolerant" || record.get(key) != Some(&*marker) {
+            return None;
+        }
+        let sha256 = record.get("source")?.get("sha256")?.as_str()?;
+        table.get(sha256).map(String::as_str)
+    })
 }
 
 /// What a record holds in place of evidence kept in the recipe's table.
@@ -1023,7 +1080,7 @@ fn part_manifest(
     settings: &Settings,
     view: &PartView,
 ) -> Manifest {
-    let mut m = Manifest::new(id, DocKind::Part, manifest::semantic_hash(DocKind::Part, truth));
+    let mut m = Manifest::new(id, DocKind::Part, revision_hash(truth.clone()));
     m.kernel = Some(format!("{} {}", backend.name, backend.version));
     m.format = truth.get("format").and_then(Value::as_str).unwrap_or(FORMAT).to_owned();
     m.geometry_hash = Some(shape_hash(truth));
@@ -1100,7 +1157,7 @@ fn shape_hash(truth: &Value) -> ContentHash {
         }
     }
     strip_labels(&mut truth);
-    ContentHash::of_entries([(PART, &truth)])
+    inline_hash(truth)
 }
 
 /// Removes every `label` key: the words a reference keeps for repair prompts.

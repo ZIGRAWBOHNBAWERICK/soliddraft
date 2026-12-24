@@ -763,7 +763,17 @@ fn before_shape_options(id: &str, current: &mut Value) {
                 let rails = properties.remove("rails").expect("guide paths");
                 assert_eq!(rails["items"]["required"], json!(["start"]));
             }
-            "extrude" | "cut" => assert_eq!(properties.remove("taper"), Some(json!({"type":"number"}))),
+            "extrude" | "cut" => {
+                assert_eq!(properties.remove("taper"), Some(json!({"type":"number"})));
+                if verb == "extrude" {
+                    assert_eq!(
+                        properties.remove("merge"),
+                        Some(json!({"type":"boolean"})),
+                        "merge is one optional flag"
+                    );
+                    assert!(!schema["required"].as_array().unwrap().contains(&json!("merge")), "merge stays optional");
+                }
+            }
             _ => {}
         }
     };
@@ -1231,6 +1241,11 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
         // Balloon and BOM arrived with drawings of assemblies: the app runs them there.
         if matches!(id.as_str(), "drawing_balloon" | "drawing_bom") {
             assert_eq!((row["agents"].as_str(), current["agents"].as_str()), (Some("none"), Some("app")));
+            current["agents"] = row["agents"].clone();
+        }
+        // The assistant reads the selection in model_summary, and MCP clients keep the tool.
+        if id == "selection" {
+            assert_eq!((row["agents"].as_str(), current["agents"].as_str()), (Some("tool"), Some("mcp")));
             current["agents"] = row["agents"].clone();
         }
         // S opens the shortcut menu in every workspace: a command that had S gives it up

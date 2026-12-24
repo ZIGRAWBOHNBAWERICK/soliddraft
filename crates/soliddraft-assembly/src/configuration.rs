@@ -443,6 +443,7 @@ impl Assembly {
         self.overrides.iter_mut().for_each(|o| renumber(&mut o.path));
         self.explode.iter_mut().flat_map(|s| &mut s.occurrences).for_each(renumber);
         self.appearances.iter_mut().for_each(|c| renumber(&mut c.path));
+        self.collision.iter_mut().for_each(|c| renumber(&mut c.path));
         for view in self.viewport_states.views_mut() {
             view.hidden.retain(|(p, _)| member(p).is_none_or(|i| number(i).is_some()));
             view.appearances.retain(|(p, _)| member(p).is_none_or(|i| number(i).is_some()));
@@ -453,7 +454,8 @@ impl Assembly {
     }
 
     /// Forgets everything the assembly says about the occurrences `gone` names: overrides,
-    /// colours, display states, exploded steps and what other configurations hold.
+    /// colours, collision shapes, display states, exploded steps and what other
+    /// configurations hold.
     pub(crate) fn forget_occurrences(&mut self, gone: &dyn Fn(&OccurrencePath) -> bool) {
         for c in &mut self.configurations {
             if let Some(s) = &mut c.state {
@@ -467,6 +469,7 @@ impl Assembly {
         };
         now.forget_occurrences(gone);
         (self.overrides, self.explode) = (now.overrides, now.explode);
+        self.collision.retain(|c| !gone(&c.path));
         self.appearances.retain(|c| !gone(&c.path));
         let used: Vec<_> = self.appearances.iter().map(|c| c.appearance.clone()).collect();
         self.snapshots.retain_used(std::iter::empty(), used.iter());

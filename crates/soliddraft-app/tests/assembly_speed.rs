@@ -411,7 +411,7 @@ fn assembly_speed() {
         "change configuration",
         4,
         "assembly_activate_configuration",
-        |i| json!({ "name": ["Raised", "Default"][i % 2] }),
+        |i| json!({ "name": if i % 2 == 0 { "Raised" } else { "Default" } }),
     );
     let slab = json!({ "path": "2", "point": [0, 0, 0], "width": 1500, "height": 1500 });
     speed.edit("cut through many parts", 1, "assembly_cut", |_| slab.clone());

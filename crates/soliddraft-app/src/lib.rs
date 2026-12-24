@@ -75,6 +75,7 @@ pub mod review;
 mod ring_menu;
 pub mod scan;
 pub mod scene_import;
+pub mod script;
 pub mod section;
 pub mod settings;
 pub mod sheet_metal;

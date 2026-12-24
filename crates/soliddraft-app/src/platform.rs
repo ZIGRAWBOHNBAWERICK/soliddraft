@@ -15,6 +15,8 @@ pub enum Purpose {
     Insert,
     /// To import cells into the part's configuration table.
     Parameters,
+    /// To run on the open part as a script.
+    Script,
     Theme(u32),
     ViewportPicture(u32),
 }
@@ -66,6 +68,22 @@ pub fn open_parameters(extensions: &[&str]) -> Option<PathBuf> {
     #[cfg(target_arch = "wasm32")]
     {
         crate::web::upload(extensions, false, Purpose::Parameters);
+        None
+    }
+}
+
+/// Asks for a script file and reads it. In the browser the file arrives later through
+/// [`take_upload`], for [`Purpose::Script`].
+pub fn open_script(extensions: &[&str]) -> Option<Result<(String, Vec<u8>), String>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = open_path("Run script", "Script", extensions)?;
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        Some(std::fs::read(&path).map_err(|e| format!("Cannot read {name}: {e}")).map(|bytes| (name, bytes)))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::web::upload(extensions, false, Purpose::Script);
         None
     }
 }

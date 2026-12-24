@@ -155,6 +155,8 @@ user asks for alternatives.
 proposing and tell the user, in one or two sentences, what the proposal does and why.
 - If `propose` rejects the lines, read the reason, fix the lines and propose again. Do not guess names: read them \
 from the model summary or the `feature` tool.
+- For repeated or calculated features, or a whole part, `run_script` takes one TypeScript program instead of many \
+lines and makes the same kind of card. Read the functions it needs first: `run_script` with `functions` declares them.
 
 The part:
 - Units are millimetres. Z is up. The Top plane is XY (normal +Z), the Front plane is XZ with its normal toward \
@@ -209,8 +211,7 @@ struct AssistantTools<'a> {
 
 impl AssistantTools<'_> {
     fn part(&mut self) -> CommandTools<'_> {
-        let st = &mut *self.state;
-        CommandTools { doc: &mut st.doc, book: &mut st.chat.book, surface: Surface::Assistant, drawing: None }
+        self.state.assistant_tools()
     }
 
     fn package(&mut self, id: &str) -> ToolOutput {
@@ -265,6 +266,13 @@ impl ToolHost for AssistantTools<'_> {
                 Err(e) => ToolOutput::error(e),
             };
         }
+        // A script runs beside the window, where the user can stop it.
+        if name == "run_script" && crate::script::tools::runs(&input) {
+            return match crate::script::job::start_for_assistant(self.state, input, caller) {
+                Ok(()) => ToolOutput::later(),
+                Err(e) => ToolOutput::error(e),
+            };
+        }
         let out = self.part().call(name, input, caller);
         if name == crate::pmi::assistant::PACKAGE && !out.is_error && assistant && self.state.chat.book.auto_apply {
             let made: Value = serde_json::from_str(&out.content).unwrap_or_default();
@@ -278,6 +286,11 @@ impl ToolHost for AssistantTools<'_> {
             return written;
         }
         out
+    }
+
+    fn finished(&mut self) -> Option<ToolOutput> {
+        crate::script::job::poll(self.state);
+        self.state.script.answer.take()
     }
 }
 
@@ -416,6 +429,11 @@ fn short(output: &str) -> String {
 }
 
 impl AppState {
+    /// The part's command layer, as the assistant has it.
+    pub(crate) fn assistant_tools(&mut self) -> CommandTools<'_> {
+        CommandTools { doc: &mut self.doc, book: &mut self.chat.book, surface: Surface::Assistant, drawing: None }
+    }
+
     /// Sends the composer's text to the assistant.
     pub fn send_chat(&mut self) {
         let text = self.chat.draft.trim().to_owned();
@@ -455,6 +473,7 @@ impl AppState {
         if let Link::Connected(c) = &mut self.chat.link
             && c.cancel()
         {
+            crate::script::job::stop_for_assistant(self);
             self.chat.end_stream();
             self.chat.messages.push(ChatMessage::new(Role::System, "Stopped."));
         }

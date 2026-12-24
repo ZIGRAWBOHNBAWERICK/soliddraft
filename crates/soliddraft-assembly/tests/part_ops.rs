@@ -712,7 +712,7 @@ fn switching_configurations_keeps_what_each_says_about_its_copies() {
     let placed = above.insert(reference(&top, &sub), Placement::IDENTITY).unwrap();
     assert_eq!(bill(&mut above), default_bill);
     above.set_configuration(placed, Some("Other")).unwrap();
-    assert_eq!(bill(&mut above), [("pin".to_owned(), 1), ("plate".to_owned(), 1)]);
+    assert_eq!(bill(&mut above), [("pin".to_owned(), 1), ("plate (Two)".to_owned(), 1)]);
 }
 
 /// Review 10: Undo of deleting a followed plate brings its exploded step back too.

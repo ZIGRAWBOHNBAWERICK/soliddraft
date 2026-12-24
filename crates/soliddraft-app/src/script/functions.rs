@@ -237,7 +237,10 @@ fn flat_pattern() -> Value {
 /// What `part.measure_part` returns, and what a run reports.
 fn measurements() -> Value {
     let maybe = |what: &str| json!({"type": ["number", "null"], "description": what});
+    let estimate =
+        || ("estimate", optional(string("Set when the volume and mass are estimates of an approximate shape")));
     object(&[
+        estimate(),
         ("volume_mm3", maybe("The volume of every body together; null when one can't be measured")),
         ("mass_g", maybe("The mass of every body together; null until each has a material with a density")),
         (
@@ -248,6 +251,7 @@ fn measurements() -> Value {
                     ("volume_mm3", maybe("Its volume")),
                     ("mass_g", maybe("Its mass")),
                     ("material", json!({"type": ["string", "null"], "description": "Its material"})),
+                    estimate(),
                 ]),
                 "Each separate body",
             ),

@@ -1,7 +1,7 @@
 //! What a run tells its caller about the part it left.
 
 use serde_json::{Value, json};
-use soliddraft_kernel_api::{BodyId, PlacedBody};
+use soliddraft_kernel_api::{BodyId, MassEstimate, PlacedBody};
 
 use crate::document::Document;
 
@@ -14,6 +14,7 @@ pub(super) fn measured(doc: &Document) -> Value {
     let bodies: Vec<(u32, BodyId, String)> =
         doc.model().live_bodies().into_iter().map(|(key, body)| (key, body, doc.body_name(key))).collect();
     let mut rows = Vec::new();
+    let mut estimates = Vec::new();
     let (mut volume, mut mass) = (Some(0.0), Some(0.0));
     for (key, body, name) in &bodies {
         let properties = doc.kernel().mass_properties(*body).ok();
@@ -25,22 +26,38 @@ pub(super) fn measured(doc: &Document) -> Value {
             .map(|mass| mass.mass_kg * 1000.0);
         volume = volume.zip(own).map(|(all, one)| all + one);
         mass = mass.zip(weight).map(|(all, one)| all + one);
-        rows.push(json!({
+        let mut row = json!({
             "name": name,
             "volume_mm3": own.map(hundredths),
             "mass_g": weight.map(hundredths),
             "material": material.map(|m| m.name.clone()),
-        }));
+        });
+        if let Some(properties) = &properties {
+            estimates.push((properties.volume, properties.estimate));
+            if let Some(estimate) = properties.estimate {
+                row["estimate"] = estimate.words().into();
+            }
+        }
+        rows.push(row);
     }
     let (clashes, not_compared) = clashes(doc, &bodies);
     let some = !bodies.is_empty();
-    json!({
+    let mut report = json!({
         "volume_mm3": volume.filter(|_| some).map(hundredths),
         "mass_g": mass.filter(|_| some).map(hundredths),
         "bodies": rows,
         "clashes": clashes,
         "not_compared": not_compared,
-    })
+    });
+    if let Some(estimate) = MassEstimate::total(estimates) {
+        report["estimate"] = estimate.words().into();
+    }
+    report
+}
+
+/// What follows the report's volume and mass when they are estimates.
+pub(crate) fn estimated(report: &Value) -> String {
+    report["estimate"].as_str().map(|words| format!(" ({words})")).unwrap_or_default()
 }
 
 /// The pairs of bodies that share space, and the pairs that could not be compared.
@@ -101,7 +118,7 @@ pub(super) fn sentence(report: &Value) -> String {
     if let Some(mass) = report["mass_g"].as_f64() {
         parts.push(format!("{mass:.1} g"));
     }
-    let mut text = if parts.is_empty() { "ran".to_owned() } else { parts.join(", ") };
+    let mut text = if parts.is_empty() { "ran".to_owned() } else { parts.join(", ") + &estimated(report) };
     for clash in report["clashes"].as_array().into_iter().flatten() {
         let name = |i: usize| clash["bodies"][i].as_str().unwrap_or_default();
         text += &format!(". {} and {} clash over {} mm³", name(0), name(1), clash["volume_mm3"]);

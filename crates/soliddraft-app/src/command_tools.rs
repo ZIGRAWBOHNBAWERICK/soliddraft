@@ -3985,7 +3985,8 @@ impl ProposalBook {
             rows.push((label.to_owned(), list(key)));
         }
         for (label, key, unit) in [("Volume", "volume_mm3", "mm³"), ("Mass", "mass_g", "g")] {
-            rows.push((label.to_owned(), report[key].as_f64().map(|v| format!("{v} {unit}")).unwrap_or_default()));
+            let value = report[key].as_f64().map(|v| format!("{v} {unit}{}", crate::script::estimated(report)));
+            rows.push((label.to_owned(), value.unwrap_or_default()));
         }
         rows.retain(|(_, value)| !value.is_empty());
         self.next += 1;

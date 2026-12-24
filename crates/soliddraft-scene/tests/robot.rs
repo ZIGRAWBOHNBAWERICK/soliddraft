@@ -16,7 +16,7 @@ use soliddraft_assembly::{
     KernelSource, MateEdit, OccurrencePath, OpenOptions, Placement, Step,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
-use soliddraft_kernel_api::Kernel;
+use soliddraft_kernel_api::{Kernel, MassEstimate};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_materials::{Catalog, MaterialId};
 use soliddraft_model::sketch::{P2, Sketch, solve::solve};
@@ -711,6 +711,21 @@ fn a_part_without_inertia_is_named_not_dropped_silently() {
     let a = export::articulate(&mut b.doc, &Weigh { source: &source, measure: &measure }).unwrap();
     assert!(link(&a, "odd").1.inertial.is_none());
     assert!(a.checks.iter().any(|c| c.text.contains("has no mass")), "{}", said(&a));
+}
+
+#[test]
+fn a_link_weighed_from_an_estimate_says_so() {
+    let mut b = bench("estimated");
+    b.block("odd", 0.0, &[]);
+    let source = KernelSource::new(kernel());
+    let measure = |k: &dyn Kernel, body| {
+        let mut p = k.mass_properties(body).map_err(|e| e.to_string())?;
+        p.estimate = Some(MassEstimate { volume_error: Some(0.02) });
+        Ok(p)
+    };
+    let a = export::articulate(&mut b.doc, &Weigh { source: &source, measure: &measure }).unwrap();
+    let said = "the mass, centre of mass and inertia of link odd are estimates, within about 2%";
+    assert!(a.notes.iter().any(|note| note == said), "{:?}", a.notes);
 }
 
 #[test]

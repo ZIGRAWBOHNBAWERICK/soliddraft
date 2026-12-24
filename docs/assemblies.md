@@ -132,6 +132,9 @@ level of detail.
 - **Fixed components** carry `"fixed": true` ([Fix and float](#fix-and-float)). A file with
   one is written as `soliddraft-assembly/7`, which earlier versions do not open; it also
   holds anything `/6` holds.
+- **[Simulator values](#simulator-values)** of robot export, in `simulation`. Outside the
+  geometry hash. A file with any is written as `soliddraft-assembly/10`, which earlier
+  versions do not open; it also holds anything `/7` holds.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Fix and float

@@ -1103,6 +1103,8 @@ fn what_an_addition_names_keeps_its_part_through_a_pattern_and_a_sub_assembly() 
         let at = Placement::translation(DVec3::new(x, 0.0, 0.0));
         let id = outer.insert(reference(&file, &b.path(name)), at).unwrap();
         outer.rename(id, Some(format!("outer {name}"))).unwrap();
+        // The first component starts fixed, which would make it one link with the inner base.
+        outer.set_fixed(&[id], false).unwrap();
     }
     let sub = outer.insert(reference(&file, &b.file), Placement::IDENTITY).unwrap();
     outer.set_flexible(&occurrence(sub), true).unwrap();

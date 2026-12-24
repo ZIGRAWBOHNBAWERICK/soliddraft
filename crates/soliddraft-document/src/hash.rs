@@ -11,7 +11,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// A content hash, written "blake3:" and 64 hex digits.
 ///
@@ -44,6 +44,25 @@ impl ContentHash {
             hasher.update(b"\0");
         }
         ContentHash(format!("blake3:{}", hasher.finalize().to_hex()))
+    }
+
+    /// [`Self::of_entries`] with the text `stand_in` gives for a member of an object hashed
+    /// in place of the member's value, so a value held once can count at each place it
+    /// is used without a copy for each. The text must be in canonical form.
+    pub fn of_entries_standing_in<'a, 't>(
+        entries: impl IntoIterator<Item = (&'a str, &'a Value)>,
+        stand_in: impl Fn(&Map<String, Value>, &str) -> Option<&'t str>,
+    ) -> ContentHash {
+        let mut entries: Vec<(&str, &Value)> = entries.into_iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+        let mut hasher = Hashing(blake3::Hasher::new());
+        for (name, value) in entries {
+            hasher.0.update(name.as_bytes());
+            hasher.0.update(b"\0");
+            write_canonical(value, &mut hasher, &stand_in);
+            hasher.0.update(b"\0");
+        }
+        ContentHash(format!("blake3:{}", hasher.0.finalize().to_hex()))
     }
 
     /// A hash kept from an older file, such as a pre-phase-0 drawing's part digest.
@@ -79,37 +98,59 @@ impl fmt::Display for ContentHash {
 /// `serde_json` writes them (shortest round-trip form for floats).
 pub fn canonical_json(value: &Value) -> String {
     let mut out = String::new();
-    write_canonical(value, &mut out);
+    write_canonical(value, &mut out, &|_, _| None);
     out
 }
 
-fn write_canonical(value: &Value, out: &mut String) {
+/// A hasher that canonical JSON is written straight into.
+struct Hashing(blake3::Hasher);
+
+impl fmt::Write for Hashing {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.0.update(text.as_bytes());
+        Ok(())
+    }
+}
+
+/// Writes `value` in canonical form. Neither a `String` nor a hasher refuses a write.
+fn write_canonical<'t>(
+    value: &Value,
+    out: &mut impl fmt::Write,
+    stand_in: &impl Fn(&Map<String, Value>, &str) -> Option<&'t str>,
+) {
     match value {
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
             keys.sort();
-            out.push('{');
+            let _ = out.write_char('{');
             for (i, k) in keys.into_iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    let _ = out.write_char(',');
                 }
-                out.push_str(&serde_json::to_string(k).expect("strings serialise"));
-                out.push(':');
-                write_canonical(&map[k], out);
+                let _ = out.write_str(&serde_json::to_string(k).expect("strings serialise"));
+                let _ = out.write_char(':');
+                match stand_in(map, k) {
+                    Some(text) => {
+                        let _ = out.write_str(text);
+                    }
+                    None => write_canonical(&map[k], out, stand_in),
+                }
             }
-            out.push('}');
+            let _ = out.write_char('}');
         }
         Value::Array(items) => {
-            out.push('[');
+            let _ = out.write_char('[');
             for (i, v) in items.iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    let _ = out.write_char(',');
                 }
-                write_canonical(v, out);
+                write_canonical(v, out, stand_in);
             }
-            out.push(']');
+            let _ = out.write_char(']');
         }
-        other => out.push_str(&serde_json::to_string(other).expect("scalars serialise")),
+        other => {
+            let _ = out.write_str(&serde_json::to_string(other).expect("scalars serialise"));
+        }
     }
 }
 

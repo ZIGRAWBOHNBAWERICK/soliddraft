@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use glam::DVec3;
 use serde::Serialize;
-use soliddraft_document::{ContentHash, DocKind, DocRef, DocumentId};
+use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId};
 use soliddraft_kernel_api::{BodyQueryRefusal, Certainty, FaceId, KernelError, Measurement, TessellationParams};
 
 use crate::document::AssemblyDocument;
@@ -342,8 +342,11 @@ pub(crate) struct LocalMesh {
 /// nothing but how soon the next check comes.
 #[derive(Clone, Default)]
 pub(crate) struct Certified {
-    meshes: HashMap<(DocumentId, ContentHash, u64), Arc<LocalMesh>>,
+    meshes: HashMap<MeshKey, Arc<LocalMesh>>,
 }
+
+/// Which part, configuration and chord a certified mesh is of.
+type MeshKey = (DocumentId, ContentHash, Option<ConfigurationId>, u64);
 
 /// Meshes kept between checks.
 const MESHES_KEPT: usize = 256;
@@ -631,7 +634,7 @@ impl AssemblyDocument {
     /// The certified mesh of the part `r` pins, rebuilt from that revision's bytes.
     fn certified_mesh(&mut self, r: &DocRef, chord: f64) -> Result<Option<Arc<LocalMesh>>, (CheckCode, String)> {
         let id = r.id.ok_or((CheckCode::ProofUnavailable, "the reference has no document id".to_owned()))?;
-        let key = (id, r.pinned.clone(), chord.to_bits());
+        let key = (id, r.pinned.clone(), r.configuration.clone(), chord.to_bits());
         if let Some(mesh) = self.certified.meshes.get(&key) {
             return Ok(Some(mesh.clone()));
         }

@@ -2,20 +2,40 @@
 //! and the exploded view is shown by moving rows of the occurrence table, never the truth.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use glam::DVec3;
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId};
 use soliddraft_materials::Appearance;
 
-use crate::configuration::ExplodeStep;
+use crate::configuration::{ExplodeStep, Shows};
 use crate::document::{AssemblyDocument, Configured, EditError};
+use crate::mates::MateId;
 use crate::mesh::SharedMesh;
-use crate::occurrence::{Flags, OccurrenceIndex};
-use crate::path::{OccurrencePath, Step};
+use crate::occurrence::{Flags, OccurrenceIndex, label_of};
+use crate::part_ops::Recheck;
+use crate::path::{ComponentId, OccurrencePath, Step};
 use crate::placement::{Aabb, Placement};
 use crate::schema::{Assembly, Invalid};
-use crate::store::{DefinitionIndex, DefinitionKey};
+use crate::store::{DefinitionIndex, DefinitionKey, LoadState};
+
+/// What showing another configuration did that the user should know.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reconfigured {
+    /// The mates whose face or edge is not there now, by name. They are kept and left out
+    /// of every solve until a configuration that has it is shown.
+    pub broken_mates: Vec<String>,
+    /// Anything else, such as a pattern that lost what it follows.
+    pub notes: Vec<String>,
+}
+
+impl Reconfigured {
+    /// Each thing to tell the user, in words.
+    pub fn messages(&self) -> Vec<String> {
+        let broken = self.broken_mates.iter().map(|m| format!("mate {m} needs fixing: its face or edge is not there"));
+        broken.chain(self.notes.iter().cloned()).collect()
+    }
+}
 
 /// A live (non-removed) occurrence in an open assembly with its path, pinned definition
 /// and configuration, flags, and accepted world placement.
@@ -109,12 +129,10 @@ impl PlacedOccurrence {
 impl AssemblyDocument {
     /// Changes the configurations or the exploded view on a copy of the truth with `edit`,
     /// checks the copy, and takes it as one undo step labelled `label`. A refusal changes
-    /// nothing. `structural` rereads the structure, for a change of suppression or
-    /// placements.
+    /// nothing.
     fn configure<T>(
         &mut self,
         label: &str,
-        structural: bool,
         edit: impl FnOnce(&mut Assembly) -> Result<T, Invalid>,
     ) -> Result<T, EditError> {
         let shown = self.exploded;
@@ -127,9 +145,6 @@ impl AssemblyDocument {
         let mut before = self.image(&[], &[]);
         before.configured = Some(Configured::of(&self.assembly));
         self.assembly = next;
-        if structural {
-            self.reflatten();
-        }
         self.push_record(label, before);
         if shown && !self.assembly.explode.is_empty() {
             self.show_explode();
@@ -160,7 +175,7 @@ impl AssemblyDocument {
             return Ok(());
         }
         let path = path.clone();
-        self.configure("Collision shape", false, move |a| {
+        self.configure("Collision shape", move |a| {
             a.collision.retain(|c| c.path != path);
             if let Some(shape) = shape {
                 a.collision.push(crate::schema::CollisionChoice { path, shape });
@@ -185,27 +200,115 @@ impl AssemblyDocument {
     /// Adds an inactive configuration called `name` holding the assembly's state now, and
     /// returns its id. The first one added also adds `Default`, active. One undo step.
     pub fn add_configuration(&mut self, name: &str) -> Result<u32, EditError> {
-        self.configure("Add configuration", false, |a| a.add_configuration(name))
+        self.configure("Add configuration", |a| a.add_configuration(name))
     }
 
-    /// Makes configuration `id` the active one: its suppression, placements, overrides,
-    /// values and exploded view replace the assembly's, which the configuration that was
-    /// active keeps. One undo step.
-    pub fn activate_configuration(&mut self, id: u32) -> Result<(), EditError> {
+    /// Makes configuration `id` the active one: its suppression, placements, the part
+    /// configurations its components show, overrides, mate values and exploded view
+    /// replace the assembly's, which the configuration that was active keeps. The mates
+    /// are solved again. One undo step.
+    pub fn activate_configuration(&mut self, id: u32) -> Result<Reconfigured, EditError> {
         let name = self.configuration_name(id)?;
-        self.configure(&format!("Activate {name}"), true, |a| a.activate_configuration(id))
+        if self.assembly.configurations.iter().any(|c| c.id == id && c.is_active()) {
+            return Ok(Reconfigured::default());
+        }
+        self.cancel_drag();
+        self.finish_loading();
+        let mut truth = self.assembly.clone();
+        truth.activate_configuration(id).map_err(|e| EditError::Invalid(e.0))?;
+        self.reshow(&format!("Activate {name}"), truth)
+    }
+
+    /// Takes `truth`, in which components may show other configurations or be back from
+    /// suppression, as one undo step: its structure is read, and what follows from what the
+    /// parts now show is worked out again. Mates are matched to the faces there, patterns
+    /// read what they follow, and the mates are solved. A configuration that cannot be
+    /// shown, or mates that cannot all hold, refuse it and nothing changes.
+    pub(crate) fn reshow(&mut self, label: &str, mut truth: Assembly) -> Result<Reconfigured, EditError> {
+        let shown = self.exploded;
+        let mut done = Reconfigured::default();
+        self.leave_gone_configurations(&mut truth, &mut done.notes);
+        // The components that show another configuration now, which must be there.
+        let configuration =
+            |a: &Assembly, c: ComponentId| a.source(a.component(c)?.source).map(|s| s.document.configuration.clone());
+        let reconfigured: Vec<ComponentId> = truth
+            .components
+            .iter()
+            .filter(|c| !c.suppressed && configuration(&self.assembly, c.id) != configuration(&truth, c.id))
+            .map(|c| c.id)
+            .collect();
+        let unresolved: HashSet<MateId> = self.assembly.unresolved_mates.iter().copied().collect();
+        truth.normalize();
+        truth.format = truth.written_format().into();
+        // The mates are matched against what the new structure places, so they are set
+        // aside while it is read.
+        let mates = std::mem::take(&mut truth.mates);
+        let lost = std::mem::take(&mut truth.unresolved_mates);
+        let controller = truth.mate_controller.take();
+        let mut candidate = self.read_candidate(truth)?;
+        candidate.assembly.mates = mates;
+        candidate.assembly.mate_controller = controller;
+        candidate.assembly.unresolved_mates = lost;
+        for c in &reconfigured {
+            let row = candidate.row(&component_path(*c))?;
+            let definition = candidate.store.get(candidate.table.definition(row));
+            if definition.key.configuration.is_some() && definition.state == LoadState::Failed {
+                let why = definition.problem.clone().unwrap_or_else(|| "the configuration cannot be shown".into());
+                return Err(EditError::Invalid(why));
+            }
+        }
+        candidate.match_mates(Recheck::Unsuppressed);
+        done.broken_mates = candidate
+            .assembly
+            .known_mates()
+            .filter(|m| candidate.assembly.unresolved_mates.contains(&m.id()) && !unresolved.contains(&m.id()))
+            .map(|m| m.name().to_owned())
+            .collect();
+        candidate.follow_patterns(None, &mut done.notes);
+        candidate.assembly.format = candidate.assembly.written_format().into();
+        candidate.assembly.validate().map_err(|e| EditError::Invalid(e.0))?;
+        self.solve_into(&mut candidate)?;
+        self.commit(label, candidate);
+        if shown && !self.assembly.explode.is_empty() {
+            self.show_explode();
+        }
+        Ok(done)
+    }
+
+    /// Shows a component whose configuration its file no longer has in the one the file
+    /// was saved in, and notes it: the rest of what was asked for still holds.
+    fn leave_gone_configurations(&mut self, truth: &mut Assembly, notes: &mut Vec<String>) {
+        let shown: Vec<ComponentId> = truth.components.iter().filter(|c| !c.suppressed).map(|c| c.id).collect();
+        for id in shown {
+            let Some(c) = truth.component(id) else { continue };
+            let Some(source) = truth.source(c.source) else { continue };
+            let (source, document) = (source.id, source.document.clone());
+            let Some(wanted) = &document.configuration else { continue };
+            // A file that cannot be read says nothing about what it has.
+            let Ok(choices) = self.choices_of(&document) else { continue };
+            if choices.iter().any(|(id, _)| id == wanted) {
+                continue;
+            }
+            let name = c.name.clone().unwrap_or_else(|| label_of(&document));
+            notes.push(format!(
+                "{name}: its file no longer has the configuration it showed; it shows the one the file was saved in"
+            ));
+            truth.show(id, &Shows { source, configuration: None });
+        }
+        truth.prune_sources();
+        notes.sort();
     }
 
     /// Renames configuration `id`. One undo step.
     pub fn rename_configuration(&mut self, id: u32, name: &str) -> Result<(), EditError> {
         self.configuration_name(id)?;
-        self.configure("Rename configuration", false, |a| a.rename_configuration(id, name))
+        self.configure("Rename configuration", |a| a.rename_configuration(id, name))
     }
 
     /// Deletes an inactive configuration. One undo step.
     pub fn delete_configuration(&mut self, id: u32) -> Result<(), EditError> {
         self.configuration_name(id)?;
-        self.configure("Delete configuration", false, |a| a.delete_configuration(id))
+        self.configure("Delete configuration", |a| a.delete_configuration(id))
     }
 
     /// The id of the configuration called `name`.
@@ -234,7 +337,7 @@ impl AssemblyDocument {
         for p in &occurrences {
             self.table.find(p).ok_or_else(|| EditError::NoOccurrence(p.clone()))?;
         }
-        self.configure("Explode step", false, |a| {
+        self.configure("Explode step", |a| {
             let id = a.take_configured_id();
             a.explode.push(ExplodeStep { id, occurrences, direction: direction.to_array(), distance });
             Ok(id)
@@ -248,7 +351,7 @@ impl AssemblyDocument {
         direction: Option<DVec3>,
         distance: Option<f64>,
     ) -> Result<(), EditError> {
-        self.configure("Edit explode step", false, |a| {
+        self.configure("Edit explode step", |a| {
             let step = a
                 .explode
                 .iter_mut()
@@ -266,7 +369,7 @@ impl AssemblyDocument {
 
     /// Deletes an explode step. One undo step.
     pub fn delete_explode_step(&mut self, id: u32) -> Result<(), EditError> {
-        self.configure("Delete explode step", false, |a| {
+        self.configure("Delete explode step", |a| {
             let before = a.explode.len();
             a.explode.retain(|s| s.id != id);
             if a.explode.len() == before {
@@ -306,7 +409,7 @@ impl AssemblyDocument {
             .min_by(|(_, a), (_, b)| a.1.center().distance(middle).total_cmp(&b.1.center().distance(middle)))
             .map(|(i, _)| i)
             .expect("two rows at least");
-        self.configure("Auto explode", false, |a| {
+        self.configure("Auto explode", |a| {
             a.explode.clear();
             let mut ids = Vec::new();
             for (i, (path, b)) in rows.iter().enumerate() {

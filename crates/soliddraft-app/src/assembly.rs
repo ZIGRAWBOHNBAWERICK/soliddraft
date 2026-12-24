@@ -75,6 +75,8 @@ pub enum AssemblyAction {
     SetColour(OccurrencePath, Option<soliddraft_materials::Appearance>),
     /// Hides or shows a component.
     SetHidden(OccurrencePath, bool),
+    /// Shows a component in one of its part's or sub-assembly's configurations.
+    SetConfiguration(soliddraft_assembly::ComponentId, String),
     Mate(crate::mates::MateAction),
     Form(crate::subassembly::FormAction),
     /// Makes a subassembly flexible, or rigid.
@@ -944,6 +946,20 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
                 state.note(error.to_string(), crate::state::NoteKind::Error);
             }
         }
+        AssemblyAction::SetConfiguration(component, name) => {
+            if let Some(s) = state.assembly.session.as_mut() {
+                match s.doc.set_configuration(component, Some(&name)) {
+                    Ok(done) => {
+                        let messages = done.messages();
+                        let kind =
+                            if messages.is_empty() { crate::state::NoteKind::Ok } else { crate::state::NoteKind::Info };
+                        let said: Vec<String> = [format!("Showing {name}")].into_iter().chain(messages).collect();
+                        state.note(said.join("; "), kind);
+                    }
+                    Err(error) => state.note(error.to_string(), crate::state::NoteKind::Error),
+                }
+            }
+        }
         AssemblyAction::Show => {
             if state.assembly.session.is_some() {
                 state.assembly.active = true;
@@ -1561,6 +1577,8 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
         egui::CollapsingHeader::new(format!("Components ({})", components.len())).default_open(true).show(ui, |ui| {
             let mut stack: Vec<(OccurrenceIndex, u8)> = components.into_iter().rev().map(|r| (r, 0)).collect();
             while let Some((r, indent)) = stack.pop() {
+                let definition = s.doc.table().definition(r);
+                let configuration = s.doc.shown_configuration(definition);
                 let table = s.doc.table();
                 let flags = table.flags(r);
                 let path = table.path(r);
@@ -1580,6 +1598,10 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                     (false, false) => "",
                 };
                 let chosen = s.chosen.contains(&path);
+                let name = match &configuration {
+                    Some(shown) => format!("{name} ({})", shown.name),
+                    None => name,
+                };
                 let resp = row(
                     ui,
                     RowSpec {
@@ -1622,7 +1644,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                 menu::context(&resp, &name, |ui| {
                     let mut facts = None;
                     if !sub {
-                        let config = def.key.configuration.as_ref().map_or("Default", |id| id.0.as_str());
+                        let config = configuration.as_ref().map_or("Default", |shown| shown.name.as_str());
                         let display = s
                             .doc
                             .reference(table.definition(r))
@@ -1644,6 +1666,17 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                         actions.push(AppAction::Assembly(AssemblyAction::SetHidden(path.clone(), !hidden)));
                     }
                     component_appearance(ui, s, r, &path, &mut actions);
+                    if let (Some(component), Some(shown)) = (root_component(&path), &configuration) {
+                        Row::new(Icon::Config, "Configuration").panel(ui, |ui| {
+                            for name in &shown.choices {
+                                let icon = if *name == shown.name { Icon::Check } else { Icon::Config };
+                                if Row::new(icon, name).show(ui) {
+                                    let action = AssemblyAction::SetConfiguration(component, name.clone());
+                                    actions.push(AppAction::Assembly(action));
+                                }
+                            }
+                        });
+                    }
                     menu::line(ui);
                     part_operations(ui, s, &path, &mut actions);
                     crate::subassembly::panel::context_menu(ui, s, &path, &mut actions);
@@ -1773,6 +1806,15 @@ pub(crate) fn component_part(state: &AppState, path: &OccurrencePath) -> Result<
 
 /// Replace, mirror and pattern on a component's right-click menu; a pattern's copy also
 /// offers its pattern.
+/// The root component at `path`, when it is one and not a pattern's copy or a part
+/// inside a sub-assembly: what has a configuration of its own to choose.
+fn root_component(path: &OccurrencePath) -> Option<soliddraft_assembly::ComponentId> {
+    match path.steps() {
+        [step] if step.member.is_none() => Some(step.component),
+        _ => None,
+    }
+}
+
 fn part_operations(ui: &mut egui::Ui, session: &AssemblySession, path: &OccurrencePath, actions: &mut Vec<AppAction>) {
     use crate::part_ops::{Operation, PartOpsAction};
     let [step] = path.steps() else { return };
@@ -1972,7 +2014,41 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
         return;
     }
     let mut actions = Vec::new();
+    let configuration = selected.and_then(|r| {
+        let component = root_component(&s.doc.table().path(r));
+        let shown = s.doc.shown_configuration(s.doc.table().definition(r))?;
+        Some((component, shown))
+    });
     egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+        if let Some((component, shown)) = &configuration {
+            theme::section_label(ui, "Configuration");
+            match component {
+                Some(component) => {
+                    let mut chosen = shown.name.clone();
+                    let combo = egui::ComboBox::from_id_salt("component_configuration")
+                        .selected_text(chosen.clone())
+                        .width(160.0)
+                        .show_ui(ui, |ui| {
+                            for name in &shown.choices {
+                                ui.selectable_value(&mut chosen, name.clone(), name);
+                            }
+                        });
+                    combo.response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Component configuration")
+                    });
+                    #[cfg(target_arch = "wasm32")]
+                    crate::web::show_control("Component configuration", combo.response.rect);
+                    if chosen != shown.name {
+                        let action = AssemblyAction::SetConfiguration(*component, chosen);
+                        actions.push(AppAction::Assembly(action));
+                    }
+                }
+                None => {
+                    ui.label(&shown.name);
+                }
+            }
+            ui.add_space(6.0);
+        }
         let Some(draft) = s.draft.as_mut() else {
             let counts = s.doc.table().counts();
             theme::section_label(ui, "Assembly");

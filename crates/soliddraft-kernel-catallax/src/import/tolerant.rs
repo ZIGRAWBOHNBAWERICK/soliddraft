@@ -7,6 +7,10 @@ use super::*;
 
 pub(super) const FORMAT: &str = "soliddraft-tolerant-import/1";
 
+/// The work a read may spend before the file is read again under Catallax's own limits.
+/// It is what an edit may do, so every file read within an edit reads as before.
+const READ_PROOF_WORK: u64 = crate::request::EDIT_STOPGAP_WORK;
+
 fn admission_error(error: catallax_import::tolerant::Error) -> KernelError {
     match error {
         catallax_import::tolerant::Error::Source(error) => super::step_refusal(error),
@@ -130,11 +134,45 @@ impl CatallaxKernel {
             let complete = !resource_incomplete(&opened);
             Ok((Arc::new(opened), complete))
         };
-        let (opened, complete) = crate::RequestPolicy::Open.run(read).0?;
+        // The browser and a caller's own allowance keep their limit.
+        let (opened, complete) = if cfg!(target_arch = "wasm32") || crate::request::active() {
+            crate::RequestPolicy::Open.run(read).0?
+        } else {
+            let (first, work) = crate::RequestPolicy::Limited(READ_PROOF_WORK).run(read);
+            if work.request.exhausted && !Interrupt::current().is_some_and(|interrupt| interrupt.stopped()) {
+                // The read first tries to prove each body exact, which can take tens of
+                // billions of units on a plain block. With no allowance Catallax stops
+                // that proof after a small share of its own and samples the body. That
+                // is the file's answer, so it is kept.
+                (read()?.0, true)
+            } else {
+                first?
+            }
+        };
         if complete {
             self.state()?.tolerant_imports.insert(sha256, opened.clone());
         }
         Ok(opened)
+    }
+
+    /// What the file's read recorded, the same for every body of the file.
+    fn evidence(&self, sha256: &str, opened: &Arc<OpenedStep>) -> KernelResult<SharedJson> {
+        if let Some((read, evidence)) = self.state()?.tolerant_evidence.get(sha256)
+            && Arc::ptr_eq(read, opened)
+        {
+            return Ok(evidence.clone());
+        }
+        let bodies: Vec<_> = opened.bodies().iter().enumerate().map(|(index, body)| {
+            let numerical_record = match opened.admission(index) {
+                Some(catallax_import::numerical::StepImport::Numerical(import)) => Some(import.record()),
+                _ => None,
+            };
+            json!({"source_solid": opened.source().bodies()[index].name(), "tier": body.tier(), "numerical_record": numerical_record})
+        }).collect();
+        let evidence = SharedJson::from(json!({"controls": opened.saved_controls(), "bodies": bodies,
+            "native": opened.tolerant_admission().map(|import| import.evidence())}));
+        self.state()?.tolerant_evidence.insert(sha256.to_owned(), (opened.clone(), evidence.clone()));
+        Ok(evidence)
     }
 
     pub(in crate::import) fn import_tolerant_body(
@@ -177,13 +215,7 @@ impl CatallaxKernel {
             None
         };
         let derivative_sha256 = certified_source.as_deref().map(catallax_import::sha256_hex);
-        let bodies: Vec<_> = opened.bodies().iter().enumerate().map(|(index, body)| {
-            let numerical_record = match opened.admission(index) {
-                Some(catallax_import::numerical::StepImport::Numerical(import)) => Some(import.record()),
-                _ => None,
-            };
-            json!({"source_solid": opened.source().bodies()[index].name(), "tier": body.tier(), "numerical_record": numerical_record})
-        }).collect();
+        let evidence = self.evidence(request.sha256, &opened)?;
         let record = RepairRecord {
             format: FORMAT.into(),
             source: RepairSource { name: request.name.into(), sha256: request.sha256.into() },
@@ -191,8 +223,7 @@ impl CatallaxKernel {
             changes: Vec::new(),
             face_tolerances: Vec::new(),
             source_incidence: Vec::new(),
-            tolerant: Some(json!({"controls": opened.saved_controls(), "bodies": bodies,
-                "native": opened.tolerant_admission().map(|import| import.evidence())})),
+            tolerant: Some(evidence),
         };
         if request.record.is_some_and(|saved| saved != &record) {
             return Err(KernelError::InvalidInput(

@@ -70,7 +70,12 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                 super::tools::delete_pattern_params,
             )
             .undo(Undo::Step),
-        row("assembly_parts", "Replace, mirror or pattern", Icon::Cad("mirror"), "Replace, mirror or pattern components")
+        row(
+            "assembly_parts",
+            "Replace, mirror, pattern or configure",
+            Icon::Cad("mirror"),
+            "Replace, mirror or pattern components, and choose configurations",
+        )
             .agents(
                 Agents::Tool,
                 "action replace puts another part or assembly file in a component's place; mates that lose their \
@@ -78,7 +83,10 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                  symmetric) or a new opposite-hand file that follows its source on assembly_update. pattern repeats \
                  components in a line, round an axis, or after the holes, pattern or sketch points of another \
                  component's part, or changes pattern `pattern_id` keeping the places left out. delete_pattern \
-                 deletes pattern_id and its copies. model_summary lists the patterns. One undo step.",
+                 deletes pattern_id and its copies. component_configuration shows one component in a \
+                 configuration of its part or sub-assembly. add_configuration keeps the assembly's state now as \
+                 a new assembly configuration; activate_configuration shows one. model_summary lists the patterns \
+                 and configurations. One undo step.",
                 super::tools::parts_params,
             )
             .undo(Undo::Step),

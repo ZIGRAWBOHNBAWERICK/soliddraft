@@ -462,13 +462,14 @@ fn a_sub_assembly_switched_and_switched_back_stays_one_row_of_the_bill() {
 #[test]
 fn a_part_file_put_back_shows_its_configurations_after_update() {
     let dir = folder("put-back");
-    let (part, aside) = (dir.join("p.dwprt"), dir.join("aside.dwprt"));
+    let part = dir.join("p.dwprt");
     pocketed(&part, &[("Tall", "30")]);
     let (mut doc, root, c) = rig_of(&dir, &part);
     doc.save(None).unwrap();
     drop(doc);
-    std::fs::rename(&part, &aside).unwrap();
-    let mut back = AssemblyDocument::open(&root, OpenOptions { revisions: None, ..options() }).unwrap();
+    let bytes = std::fs::read(&part).unwrap();
+    std::fs::remove_file(&part).unwrap();
+    let mut back = AssemblyDocument::open(&root, options()).unwrap();
     let names = |doc: &mut AssemblyDocument| {
         doc.finish_loading();
         let row = doc.table().find(&component_path(c)).unwrap();
@@ -476,7 +477,7 @@ fn a_part_file_put_back_shows_its_configurations_after_update() {
         doc.shown_configuration(definition).map(|s| s.choices.clone())
     };
     assert_eq!(names(&mut back), None);
-    std::fs::rename(&aside, &part).unwrap();
+    std::fs::write(&part, bytes).unwrap();
     back.rebuild();
     assert_eq!(names(&mut back), Some(vec!["Default".to_owned(), "Tall".to_owned()]));
 }

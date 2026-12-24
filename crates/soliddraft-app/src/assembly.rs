@@ -161,6 +161,8 @@ pub struct AssemblyState {
     /// What they were last read against: they are read again only against another part
     /// or another revision of the assembly (see `in_context::follow`).
     pub context_seen: Option<crate::in_context::Seen>,
+    /// The sketches whose in-context curves wait for the sketch to be built.
+    pub context_waiting: Vec<soliddraft_model::FeatureId>,
     /// A component whose part is opening to be edited in context, in the browser.
     pub entering: Option<OccurrencePath>,
     /// What the last update of the in-context references found, said at the next frame.
@@ -283,7 +285,7 @@ struct Outbox {
 }
 
 impl AssemblySession {
-    fn new(mut doc: AssemblyDocument, scene: Scene) -> AssemblySession {
+    pub(crate) fn new(mut doc: AssemblyDocument, scene: Scene) -> AssemblySession {
         let fit_pending = true;
         let mut viewport = ViewportState::default();
         // Lines are drawn for every instance, so a very large assembly opens without them.
@@ -746,7 +748,7 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
     if let Some((text, kind)) = state.assembly.context_note.take() {
         state.note(text, kind);
     }
-    if state.assembly.context_check {
+    if state.assembly.context_check || crate::in_context::waited(state) {
         crate::in_context::follow(state);
     }
     #[cfg(target_arch = "wasm32")]

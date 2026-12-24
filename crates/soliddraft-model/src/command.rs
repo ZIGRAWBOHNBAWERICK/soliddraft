@@ -12,6 +12,7 @@ use soliddraft_sketch::{ConstraintId, SolveStatus};
 use crate::document::Document;
 use crate::feature::{DatumPlane, Feature, FeatureId, FeatureKind, PatternSpec};
 use crate::materials::{AppearanceTarget, MaterialAssignment, PartMaterials};
+use crate::sketch_links::LinkedState;
 
 /// A change to a document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -415,6 +416,10 @@ pub(crate) struct UndoEntry {
     /// runs in its place names its bodies as if it had never been.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_body: Option<u32>,
+    /// The sketches with projected curves on the other side of the command: before it on the
+    /// undo stack, after it on the redo stack.
+    #[serde(default, skip_serializing_if = "LinkedState::is_empty")]
+    pub linked: LinkedState,
 }
 
 /// What applying a command did.
@@ -474,11 +479,22 @@ impl Document {
         let journal = self.journal_command(|| serde_json::json!({"op":"execute_deferred", "command":command}));
         journal.finish((|| {
             let next_body = Some(self.next_body);
-            let applied = self.apply(command, false)?;
+            let linked = self.linked_state();
+            // Moving a dimension's text is no change to the part.
+            if !matches!(command, Command::SetAnnotationPlacement { .. }) {
+                self.leave_opened();
+            }
+            let applied = match self.apply(command, false) {
+                Ok(applied) => applied,
+                Err(e) => {
+                    self.put_links(linked);
+                    return Err(e);
+                }
+            };
             self.log.push(applied.label.clone());
             let depth = self.undo.len();
             let (label, undo, redo) = (applied.label.clone(), applied.inverse, applied.redo);
-            self.undo.push(UndoEntry { label, undo, redo, next_body });
+            self.undo.push(UndoEntry { label, undo, redo, next_body, linked });
             if !self.redo.is_empty() {
                 self.cleared_redo = Some((depth, std::mem::take(&mut self.redo)));
             }
@@ -528,11 +544,13 @@ impl Document {
     pub fn undo_deferred(&mut self) -> Result<String, CommandError> {
         let journal = self.journal_command(|| serde_json::json!({"op":"undo_deferred"}));
         journal.finish((|| {
-            let entry = self.undo.pop().ok_or(CommandError::Empty("undo"))?;
+            let mut entry = self.undo.pop().ok_or(CommandError::Empty("undo"))?;
+            let linked = self.linked_state();
             if let Err(e) = self.apply(entry.undo.clone(), true) {
                 self.undo.push(entry);
                 return Err(e);
             }
+            self.restore_links(std::mem::replace(&mut entry.linked, linked));
             self.cleared_redo = None;
             self.log.push(format!("undo {}", entry.label));
             let label = entry.label.clone();
@@ -555,11 +573,13 @@ impl Document {
     pub fn redo_deferred(&mut self) -> Result<String, CommandError> {
         let journal = self.journal_command(|| serde_json::json!({"op":"redo_deferred"}));
         journal.finish((|| {
-            let entry = self.redo.pop().ok_or(CommandError::Empty("redo"))?;
+            let mut entry = self.redo.pop().ok_or(CommandError::Empty("redo"))?;
+            let linked = self.linked_state();
             if let Err(e) = self.apply(entry.redo.clone(), true) {
                 self.redo.push(entry);
                 return Err(e);
             }
+            self.restore_links(std::mem::replace(&mut entry.linked, linked));
             self.cleared_redo = None;
             self.log.push(format!("redo {}", entry.label));
             let label = entry.label.clone();
@@ -592,12 +612,13 @@ impl Document {
             self.cleared_redo = None;
             let entries = self.undo.split_off(depth);
             let next_body = entries.first().and_then(|entry| entry.next_body);
+            let linked = entries.first().map(|entry| entry.linked.clone()).unwrap_or_default();
             let undo = Command::Batch {
                 label: label.clone(),
                 commands: entries.iter().rev().map(|e| e.undo.clone()).collect(),
             };
             let redo = Command::Batch { label: label.clone(), commands: entries.into_iter().map(|e| e.redo).collect() };
-            self.undo.push(UndoEntry { label, undo, redo, next_body });
+            self.undo.push(UndoEntry { label, undo, redo, next_body, linked });
             Ok(())
         })());
     }
@@ -633,6 +654,7 @@ impl Document {
         while self.undo.len() > depth {
             let entry = self.undo.pop().expect("the stack is deeper than depth");
             self.apply(entry.undo, true)?;
+            self.restore_links(entry.linked);
             self.next_body = entry.next_body.unwrap_or(self.next_body);
             self.log.push(format!("abandon {}", entry.label));
         }

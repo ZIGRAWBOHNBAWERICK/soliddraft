@@ -2834,6 +2834,13 @@ fn registry() -> Vec<CommandSpec> {
             .when(|s| selected_feature_is(s, |f| matches!(f.status, crate::document::FeatureStatus::NeedsRepair(_))))
             .shown(|s| selected_feature_is(s, |f| matches!(f.status, crate::document::FeatureStatus::NeedsRepair(_))))
             .app_only(EDITOR),
+        cmd("delink", "Delink", Icon::Sketch, "Keep the selected sketch as it is and stop following the other parts of the assembly")
+            .run(|s| AppAction::Command(Command::Delink { sketch: crate::in_context::links::selected_sketch(s), component: None }))
+            .outside_sketch()
+            .when(|s| crate::in_context::links::selected_sketch(s).is_some())
+            .shown(|s| crate::in_context::links::selected_sketch(s).is_some())
+            .app_only("In-context references are made and cut while a part is edited inside the assembly's window")
+            .undo(Undo::Step),
         cmd("rollback_here", "Roll back to here", Icon::Rollback, "Build the part through the selected feature")
             .run(|s| {
                 let id = s.selected_feature().expect("enabled with a selected feature");

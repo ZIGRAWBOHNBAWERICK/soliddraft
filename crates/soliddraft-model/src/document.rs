@@ -856,6 +856,12 @@ impl Document {
 
     /// Finds a face reference in a body, as a feature reading that body would.
     pub fn resolve_face(&self, r: &FaceRef, body: BodyId) -> Result<FaceId, RepairNeeded> {
+        // A name is found by where its face came from, which needs no mesh of the body.
+        if let Ok(carriers) = self.kernel.face_carriers(body)
+            && let Some(face) = reference::carrier_face(r, &carriers, &self.name_map())
+        {
+            return Ok(face);
+        }
         let t = self.view_of(body).map_err(|e| kernel_repair(ReferenceSlot::SketchPlane, e))?;
         reference::resolve_face(r, &View { topology: &t }, &self.name_map())
             .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane))
@@ -1019,6 +1025,14 @@ impl Document {
 
     /// The name of a face for people, such as "Boss-Extrude1 · End cap".
     pub fn face_label(&self, face: FaceId) -> Option<FaceLabel> {
+        // The latest body that has the face, asked without a mesh where the kernel can answer.
+        for body in self.bodies() {
+            let Ok(carriers) = self.kernel.face_carriers(body) else { break };
+            if let Some(f) = carriers.iter().find(|f| f.id == face) {
+                let (feature, generator, ordinal) = reference::origins_label(&f.origins, &self.name_map())?;
+                return self.name_label(feature, generator, ordinal);
+            }
+        }
         let t = self.body_with(|t| t.face(face).is_some())?;
         self.label_in(face, &t)
     }

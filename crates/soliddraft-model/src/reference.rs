@@ -562,6 +562,15 @@ pub(crate) fn resolve_plane(r: &FaceRef, view: &View, names: &NameMap) -> Result
     }
 }
 
+/// The face [`resolve_face`] finds, from exact carriers alone, which need no mesh of the body.
+/// `None` when it finds none: the display topology then says why and ranks the candidates.
+pub(crate) fn carrier_face(r: &FaceRef, carriers: &[FaceCarrier], names: &NameMap) -> Option<FaceId> {
+    let seed = names.get(&r.feature)?.iter().find(|n| n.generator == r.generator && n.ordinal == r.ordinal)?;
+    let mut pieces = carriers.iter().filter(|f| f.origins.contains(&seed.origin));
+    let (first, second) = (pieces.next()?, pieces.next());
+    (second.is_none() && r.fingerprint.changed(first.surface, first.normal).is_none()).then_some(first.id)
+}
+
 /// The normal and a point of the plane [`resolve_plane`] would find, from exact carriers
 /// alone. `None` leaves the answer to `resolve_plane` and the display topology: a broken
 /// reference ranks its repair candidates by area and centroid, and only an axis-aligned
@@ -816,20 +825,17 @@ fn order_along(edges: &mut [&EdgeInfo]) {
 /// from several carries several names; the earliest feature's comes first.
 fn origin_name(face: FaceId, view: &View, names: &NameMap) -> Result<FaceRef, NamingError> {
     let info = view.topology.face(face).ok_or_else(|| NamingError::NotInModel(face.to_string()))?;
+    let (feature, generator, ordinal) =
+        origins_label(&info.origins, names).ok_or_else(|| NamingError::NoOrigin(face.to_string()))?;
+    Ok(FaceRef { feature, generator, ordinal, fingerprint: FaceFingerprint::of(info), label: String::new() })
+}
+
+/// The generator and ordinal of a face with these origins: the earliest feature's that made it.
+pub(crate) fn origins_label(origins: &[Origin], names: &NameMap) -> Option<(FeatureId, Generator, u32)> {
     let mut ids: Vec<&FeatureId> = names.keys().collect();
     ids.sort();
-    for id in ids {
-        if let Some(n) = names[id].iter().find(|n| info.origins.contains(&n.origin)) {
-            return Ok(FaceRef {
-                feature: *id,
-                generator: n.generator.clone(),
-                ordinal: n.ordinal,
-                fingerprint: FaceFingerprint::of(info),
-                label: String::new(),
-            });
-        }
-    }
-    Err(NamingError::NoOrigin(face.to_string()))
+    let made = |id: &FeatureId| names[id].iter().find(|n| origins.contains(&n.origin));
+    ids.into_iter().find_map(|id| made(id).map(|n| (*id, n.generator.clone(), n.ordinal)))
 }
 
 /// The names of an edge's two faces from the construction pair the kernel reports. A

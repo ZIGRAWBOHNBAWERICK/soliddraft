@@ -24,6 +24,8 @@ mod mesh;
 mod pairs;
 mod reading;
 
+pub(crate) use imported::{earlier_faces, faces_from_checkpoint, imported_tolerance};
+
 enum Geometry {
     Sheet(Box<SplineSurfaceBody>),
     Numerical(Arc<NumericalApplicationBody>),
@@ -548,11 +550,10 @@ impl Approximate {
             .ok_or_else(|| KernelError::InvalidInput("the chord height must be a number".into()))?;
         // A healed body has a checked model, which Catallax meshes to the chord itself.
         if let Geometry::Imported { opened, index } = &self.geometry
-            && let Some((mesh, stray)) = imported::healed_mesh(opened, *index, &asked)
+            && let Some((mesh, keys, stray)) = imported::healed_mesh(opened, *index, &asked)
         {
             let positions = mesh.positions;
-            let triangles =
-                mesh.triangles.into_iter().map(|t| (t.vertices, self.faces[&imported::checked_key(t.face.index())]));
+            let triangles = mesh.triangles.into_iter().map(|t| (t.vertices, self.faces[&keys[&t.face]]));
             let mesh = Mesh { unproved: true, ..convert::triangles(&positions, triangles) };
             return Ok(SampledMesh { mesh, stray_mm: Some(stray) });
         }

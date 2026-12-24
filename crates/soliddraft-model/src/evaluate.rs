@@ -5,16 +5,20 @@ use std::sync::Arc;
 
 use soliddraft_kernel_api::{
     Aabb, BodyId, BooleanOp, Draft, EdgeId, Extrude, ExtrudeLimit, FaceEdit, FaceId, FacePoint, FaceRole, FaceSupport,
-    Gyroid, HistoryRecord, Hole, HoleDepth, HoleHead, HolePlacement, HoleTip, ImportFormat, ImportOptions,
-    ImportStepRequest, ImportStepResult, KernelError, KernelResult, Lattice, Mirror, OpResult, OpTag, Origin,
-    PatternLayout, Plane, Point2, Profile, ShapeEdit, Vec3, drawing::Curve3,
+    Gyroid, HistoryRecord, Hole, HoleDepth, HoleHead, HolePlacement, HoleTip, ImportFormat, ImportOptions, ImportRoute,
+    ImportStepRequest, ImportStepResult, ImportedBody, KernelError, KernelResult, Lattice, Mirror, OpResult, OpTag,
+    Origin, PatternLayout, Plane, Point2, Profile, ShapeEdit, Vec3, drawing::Curve3,
 };
 
 use crate::feature::{
     BlendFeature, Contour, DirectFaceFeature, DirectFaceOperation, DraftFeature, EndCondition, ExtrudeFeature,
     ExtrudeOp, ExtrudeStart, Feature, FeatureId, FeatureKind, GyroidFeature, HoleFeature, ImportStepFeature,
-    LatticeFeature, MirrorFeature, PatternFeature, PatternSpec, PlaneRef, ProfileSource, PullRef, RevolveFeature,
-    SketchFeature, SketchPlane,
+    InheritedName, LatticeFeature, MirrorFeature, PatternFeature, PatternSpec, PlaneRef, ProfileSource, PullRef,
+    RevolveFeature, SketchFeature, SketchPlane,
+};
+use crate::import_record::{
+    EarlierFaces, ImportNote, Imported, KeptNames, MEASURED_WITHIN, Measured, SavedImport, keep_names, note,
+    own_generator,
 };
 use crate::rebuild::BuildCache;
 use crate::reference::{self, Generator, NamedFace, ReferenceSlot, RepairNeeded, RepairReason, View};
@@ -99,7 +103,7 @@ pub(crate) struct Built {
     pub unfinished: bool,
     /// The formed sheet as a base or edge flange leaves it.
     pub sheet: Option<Arc<crate::sheet_metal::Sheet>>,
-    pub import_record: Option<soliddraft_kernel_api::RepairRecord>,
+    pub import_record: Option<Imported>,
 }
 
 impl Built {
@@ -183,6 +187,7 @@ impl Document {
             materials: self.materials.clone(),
             pmi: self.pmi.clone(),
             opposite_of: self.opposite_of.clone(),
+            opened_as: self.opened_as.clone(),
             settings: self.settings.clone(),
             view: self.view.clone(),
             kernel: self.kernel.clone(),
@@ -376,7 +381,7 @@ impl Document {
         // dialog does, so an approximate part that opened once opens again.
         if let FeatureKind::ImportStep(import) = &f.kind
             && import.format == ImportFormat::Step
-            && import.record.as_ref().is_none_or(|record| record.tolerant.is_some())
+            && import.record.as_ref().is_none_or(|record| record.route == ImportRoute::Tolerant)
         {
             // A file that cannot be read says so when the feature builds.
             let _ = self.kernel.source_solids(import.format, &import.source);
@@ -546,6 +551,9 @@ impl Document {
                 let _ = self.kernel.release(body);
             }
             built = Built::failed(current, refusal);
+        }
+        if let FeatureKind::ImportStep(import) = &f.kind {
+            self.settle_import(f.id, import, &mut built);
         }
         cache.insert(key, built.in_body(f), &self.kernel)
     }
@@ -3083,7 +3091,48 @@ impl Document {
 
     /// The last rebuild's repair record, including a declined import with no body.
     pub fn import_record(&self, id: FeatureId) -> Option<&soliddraft_kernel_api::RepairRecord> {
+        Some(&self.imported(id)?.record)
+    }
+
+    pub(crate) fn imported(&self, id: FeatureId) -> Option<&Imported> {
         self.built.get(self.built_index(id)?)?.import_record.as_ref()
+    }
+
+    /// What to tell the user of the imports another version of the app saved, once each is
+    /// built, in tree order.
+    pub fn import_notes(&self) -> Vec<(FeatureId, &ImportNote)> {
+        self.features.iter().filter_map(|f| Some((f.id, self.imported(f.id)?.note.as_ref()?))).collect()
+    }
+
+    /// Finishes a built import outside the work its build may do: carries over the face
+    /// names of an earlier part, and compares the body with the one the part was saved with.
+    fn settle_import(&self, id: FeatureId, import: &ImportStepFeature, built: &mut Built) {
+        let (Some(body), Some(imported)) = (built.owned, &mut built.import_record) else { return };
+        let Some(now) = &mut imported.saved else { return };
+        let kernel = self.kernel.as_ref();
+        now.faces = match import.record.as_ref().and_then(|saved| saved.faces.clone()) {
+            Some(EarlierFaces::Order(_)) => {
+                let refs = self.stored_face_refs().into_iter().map(|(_, r)| r).filter(|r| r.feature == id);
+                let within = 2.0 * (imported.tolerance_mm.unwrap_or(0.0) + MEASURED_WITHIN);
+                kernel.topology(body).ok().map(|topology| {
+                    let refs: Vec<_> = refs.collect();
+                    EarlierFaces::Names(keep_names(import, &imported.earlier, &refs, &topology, within))
+                })
+            }
+            kept => kept,
+        };
+        if let Some(EarlierFaces::Names(kept)) = &now.faces {
+            rename_imported(&mut built.names, import, kept);
+        }
+        let saved = import.record.as_ref();
+        // The same reader makes the same body, so what was measured still holds.
+        if let Some(saved) = saved.filter(|saved| saved.reader == now.reader && saved.measured.is_some()) {
+            now.measured = saved.measured;
+            return;
+        }
+        let (measured, area) = Measured::of(kernel, body, imported.tolerance_mm).unzip();
+        now.measured = measured;
+        imported.note = saved.and_then(|saved| note(&import.source_name, saved, now, area.unwrap_or(0.0)));
     }
 
     fn build_import(&self, f: &Feature, i: &ImportStepFeature, current: Option<BodyId>) -> Built {
@@ -3104,7 +3153,11 @@ impl Document {
             sha256: &i.sha256,
             options: &ImportOptions::default(),
             decisions: &decisions,
-            record: i.record.as_ref(),
+            route: i.record.as_ref().map(|saved| saved.route),
+            numbering: match i.record.as_ref().and_then(|saved| saved.faces.as_ref()) {
+                Some(EarlierFaces::Order(numbering)) => Some(*numbering),
+                _ => None,
+            },
         };
         match self.kernel.import_source(i.format, &OpTag::new(format!("{}.import", f.id)), &request) {
             Ok(mut r) => {
@@ -3131,15 +3184,28 @@ impl Document {
                             "{names} not imported until the gap is resolved: a declined or unanswered repair leaves the solid open and unbuilt. The original file was never changed"
                         ),
                     );
-                    built.import_record = Some(r.record);
+                    built.import_record = Some(Imported {
+                        record: r.record,
+                        saved: None,
+                        earlier: Vec::new(),
+                        tolerance_mm: None,
+                        note: None,
+                    });
                     return built;
                 }
                 if r.bodies.len() != 1 {
                     release(&r);
                     return Built::failed(current, "Choose one source solid for each imported body.");
                 }
-                let result = r.bodies.remove(0).result;
+                let ImportedBody { name, result, tolerance_mm, earlier_faces } = r.bodies.remove(0);
                 let body = result.body;
+                let saved = SavedImport {
+                    body: name,
+                    reader: Some(self.kernel.backend().version),
+                    route: r.record.route(),
+                    measured: None,
+                    faces: None,
+                };
                 Built {
                     body_key: 0,
                     consumed_tool: None,
@@ -3153,7 +3219,13 @@ impl Document {
                     work_used: None,
                     unfinished: false,
                     sheet: None,
-                    import_record: Some(r.record),
+                    import_record: Some(Imported {
+                        record: r.record,
+                        saved: Some(saved),
+                        earlier: earlier_faces,
+                        tolerance_mm,
+                        note: None,
+                    }),
                 }
             }
             Err(KernelError::Unsupported(_)) => Built::failed(current, "Coming soon"),
@@ -3361,6 +3433,20 @@ pub(crate) fn number(mut faces: Vec<(Origin, Generator, usize)>) -> Vec<NamedFac
         .collect()
 }
 
+/// Gives the faces of an import the names an earlier part gave them. The others are
+/// numbered from the first ordinal that part never used.
+fn rename_imported(names: &mut [NamedFace], import: &ImportStepFeature, kept: &KeptNames) {
+    let mut next = kept.next;
+    for face in names {
+        let FaceRole::Imported { key } = &face.origin.role else { continue };
+        let name = kept.names.get(key).cloned().unwrap_or_else(|| {
+            next += 1;
+            InheritedName { generator: own_generator(import), ordinal: next - 1 }
+        });
+        (face.generator, face.ordinal) = (name.generator, name.ordinal);
+    }
+}
+
 /// The faces of an imported body, ranked by their entity names in the source file:
 /// `#17` before `#40` before `#102`. The saved source never changes, so neither do the
 /// ranks, and the faces read "Face 1", "Face 2" and so on. A face the import inherited a
@@ -3372,8 +3458,9 @@ fn imported_names(record: &HistoryRecord, import: &ImportStepFeature) -> Vec<Nam
         .iter()
         .filter_map(|o| match &o.role {
             FaceRole::Imported { key } => {
-                let number = key.strip_prefix('#').and_then(|n| n.parse().ok()).unwrap_or(u64::MAX);
-                Some((number, key.as_str(), &o.role))
+                // A file face read as several counts them on after its number: `#17/2`.
+                let number = key.strip_prefix('#').and_then(|n| n.split('/').next()?.parse().ok());
+                Some((number.unwrap_or(u64::MAX), key.as_str(), &o.role))
             }
             _ => None,
         })
@@ -3392,15 +3479,7 @@ fn imported_names(record: &HistoryRecord, import: &ImportStepFeature) -> Vec<Nam
                 None => {
                     let ordinal = next;
                     next += 1;
-                    NamedFace {
-                        origin,
-                        generator: if import.source_bound_names {
-                            Generator::Imported { sha256: import.sha256.clone().into_boxed_str() }
-                        } else {
-                            Generator::Other
-                        },
-                        ordinal,
-                    }
+                    NamedFace { origin, generator: own_generator(import), ordinal }
                 }
             }
         })

@@ -255,6 +255,20 @@ impl Ids {
         ids
     }
 
+    /// Gives an imported body's faces the keys `keys` maps theirs to. Later features read
+    /// the names of the faces they keep from here, so they carry the new keys too.
+    pub fn rename_imported(&mut self, keys: &BTreeMap<String, String>) {
+        let origins = self.face_origins.values_mut().flatten();
+        let origins = origins.chain(self.named.iter_mut().map(|(_, named)| named));
+        for origin in origins.chain(self.edge_origins.values_mut().flatten()) {
+            if let FaceRole::Imported { key } = &mut origin.role
+                && let Some(source) = keys.get(key)
+            {
+                key.clone_from(source);
+            }
+        }
+    }
+
     /// The exact identity keys, computed from the body the first time they are needed.
     fn keys(&self) -> &IdKeys {
         self.keys.get_or_init(|| {

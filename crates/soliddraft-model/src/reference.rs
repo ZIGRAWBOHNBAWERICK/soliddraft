@@ -230,6 +230,18 @@ impl FaceFingerprint {
         }
     }
 
+    /// Which of `faces`, each with its name, this fingerprint was taken from, going by place:
+    /// the one of the same kind and facing whose centroid is no further than `within`, and
+    /// closest in place and area when several are. `None` when no face lies there, as when a later
+    /// feature had changed the face by then.
+    pub(crate) fn lies_on<'a>(&self, faces: &[(&'a str, &FaceInfo)], within: f64) -> Option<&'a str> {
+        faces
+            .iter()
+            .filter(|(_, face)| self.mismatch(face).is_none() && face.centroid.distance(self.centroid) <= within)
+            .min_by(|(_, a), (_, b)| self.score(a).total_cmp(&self.score(b)))
+            .map(|(name, _)| *name)
+    }
+
     fn score(&self, face: &FaceInfo) -> f64 {
         let kind = if face.surface == self.surface { 0.0 } else { 1e6 };
         kind + face.centroid.distance(self.centroid) + (face.area - self.area).abs().sqrt()

@@ -106,6 +106,11 @@ table is also excluded: bound inputs are stored as resolved feature parameters, 
 renaming their expressions changes no shape. Readers check that those parameters
 agree with their drivers before accepting the file.
 
+Neither hash counts the record of an imported body, which says what a reader made of the
+file and changes with the reader. Parts saved before `soliddraft-part/17` counted it, so
+such a part has another hash now. An unchanged part keeps the revision its manifest
+states, through opening and saving, so what pins it still finds it.
+
 Neither hash depends on Rust `Debug` output.
 
 ## References

@@ -212,7 +212,7 @@ pub(super) fn propose(
 
 fn require_repair_format(source: ImportFormat, format: &str) -> KernelResult<()> {
     match format {
-        REPAIR_FORMAT | LEGACY_REPAIR_FORMAT | catallax_import::INCIDENCE_REPAIR_FORMAT => Ok(()),
+        REPAIR_FORMAT | catallax_import::INCIDENCE_REPAIR_FORMAT => Ok(()),
         _ if source == ImportFormat::Iges => Err(KernelError::InvalidInput(
             "This IGES file needs a repair record that cannot be replayed yet. Try exporting it as a STEP solid."
                 .into(),
@@ -341,11 +341,17 @@ impl CatallaxKernel {
                     return Err(crate::gap("Direct editing on this body"));
                 }
                 let sha = step["file"]["sha256"].as_str().expect("an import records its source hash");
+                // The faces carry the numbers of the file the user imported, so a checkpoint
+                // made from it is edited through that file.
+                let (sha, selected) = match state.checkpoints.get(sha) {
+                    Some((sha, body)) => (sha.as_str(), Some(body.as_str())),
+                    None => (sha, step["source_solid"].as_str()),
+                };
                 let bytes = state
                     .files
                     .get(sha)
                     .ok_or_else(|| KernelError::InvalidInput("The original STEP file is no longer loaded".into()))?;
-                Some((bytes.clone(), step["source_solid"].as_str().map(str::to_owned)))
+                Some((bytes.clone(), selected.map(str::to_owned)))
             } else {
                 None
             };
@@ -493,12 +499,34 @@ impl CatallaxKernel {
         if format == ImportFormat::Mesh {
             return self.import_mesh_body(tag, request);
         }
-        if format == ImportFormat::Step && request.record.is_some_and(|saved| saved.format == tolerant::FORMAT) {
-            return self.import_tolerant_body(tag, request);
+        // The reader that made a saved body is asked first, and the other one when it no
+        // longer opens the file. A declined repair leaves its solid open, which only the
+        // exact reader knows how to do.
+        let tolerant = || {
+            let opens = format == ImportFormat::Step
+                && !request.decisions.iter().any(|decision| matches!(decision, Decision::Decline { .. }));
+            opens.then(|| self.import_tolerant_body(tag, &ImportStepRequest { decisions: &[], ..*request }))
+        };
+        match request.route {
+            Some(ImportRoute::Tolerant) if request.decisions.is_empty() && format == ImportFormat::Step => self
+                .import_tolerant_body(tag, request)
+                .or_else(|refused| self.import_exact_body(format, tag, request).map_err(|_| refused)),
+            Some(_) => self.import_exact_body(format, tag, request).or_else(|refused| match tolerant() {
+                Some(Ok(opened)) => Ok(opened),
+                _ => Err(refused),
+            }),
+            None => self.import_exact_body(format, tag, request),
         }
-        if let Some(saved) = request.record {
-            require_repair_format(format, &saved.format)?;
-        }
+    }
+
+    /// The exact reader. A new STEP import it cannot finish within its share, or refuses,
+    /// goes to the tolerant one.
+    fn import_exact_body(
+        &self,
+        format: ImportFormat,
+        tag: &OpTag,
+        request: &ImportStepRequest<'_>,
+    ) -> KernelResult<ImportStepResult> {
         let decisions: Vec<catallax_import::Decision> = wire(request.decisions)?;
         let mut model = catallax_topology::Model::new();
         let options = options(request.options)?;
@@ -513,8 +541,8 @@ impl CatallaxKernel {
                 None,
             )
         };
-        // With no saved record and no repair answer, the approximate read can answer instead.
-        let shared = format == ImportFormat::Step && request.record.is_none() && decisions.is_empty();
+        // For a new import with no repair answer, the approximate read can answer instead.
+        let shared = format == ImportFormat::Step && request.route.is_none() && decisions.is_empty();
         let imported = during_open(format, || {
             if shared { within_exact_share(|| apply(&mut model)) } else { Some(apply(&mut model)) }
         })?;
@@ -533,7 +561,7 @@ impl CatallaxKernel {
         };
         let imported = match imported {
             Ok(imported) => imported,
-            Err(error) if format == ImportFormat::Step && request.decisions.is_empty() && request.record.is_none() => {
+            Err(error) if shared => {
                 if matches!(&error, catallax_import::ImportRefusal::InvalidDecision { .. })
                     && !self.opened_step(request.source).is_ok_and(|opened| tolerant::has_refused_siblings(&opened))
                 {
@@ -544,29 +572,6 @@ impl CatallaxKernel {
             Err(error) => return Err(refusal(format, error)),
         };
         require_repair_format(format, &imported.record.format)?;
-        let mismatch =
-            || KernelError::InvalidInput("the saved import record does not match this file and its decisions".into());
-        match request.record {
-            // `apply` above redid the import and certified it again, which is what a record
-            // from before face tolerances needs. It may not be relabelled, only matched.
-            Some(saved) if saved.format == LEGACY_REPAIR_FORMAT => {
-                let fresh: RepairRecord = wire(&imported.record)?;
-                if (&saved.source, &saved.derivative, &saved.changes)
-                    != (&fresh.source, &fresh.derivative, &fresh.changes)
-                {
-                    return Err(mismatch());
-                }
-            }
-            // A current record matches whole. Importing a third time to check it would
-            // make a saved part cost more to open than it did to import.
-            Some(saved) => {
-                let saved: catallax_import::RepairRecord = wire(saved)?;
-                if saved != imported.record {
-                    return Err(mismatch());
-                }
-            }
-            None => {}
-        }
         let selected = match request.source_solid {
             Some(entity) => imported.bodies.iter().find(|(key, _)| key == entity),
             None if imported.bodies.len() + imported.left_open.len() == 1 => imported.bodies.first(),
@@ -588,7 +593,7 @@ impl CatallaxKernel {
             ImportFormat::Iges => OpKind::ImportIges,
             ImportFormat::Mesh => unreachable!(),
         };
-        self.build_imported_body(kind, tag, request, record, name)
+        self.build_imported_body(kind, tag, request, record, name, None)
     }
 
     fn import_mesh_body(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
@@ -605,12 +610,11 @@ impl CatallaxKernel {
             source_incidence: Vec::new(),
             tolerant: None,
         };
-        if request.record.is_some_and(|saved| saved != &record) {
-            return Err(KernelError::InvalidInput("The saved mesh import does not match this file.".into()));
-        }
-        self.build_imported_body(OpKind::ImportMesh, tag, request, record, request.name)
+        self.build_imported_body(OpKind::ImportMesh, tag, request, record, request.name, None)
     }
 
+    /// Builds the body on its exact checkpoint. `faces` maps the face keys of `request`'s
+    /// file to those of the file the user imported, when they are not the same file.
     fn build_imported_body(
         &self,
         kind: OpKind,
@@ -618,6 +622,7 @@ impl CatallaxKernel {
         request: &ImportStepRequest<'_>,
         record: RepairRecord,
         name: &str,
+        faces: Option<&BTreeMap<String, String>>,
     ) -> KernelResult<ImportStepResult> {
         let mut state = self.state()?;
         let seq = state.id();
@@ -674,7 +679,10 @@ impl CatallaxKernel {
         let mut state = self.state()?;
         state.files.entry(request.sha256.to_owned()).or_insert_with(|| request.source.into());
         let tags = BTreeMap::from([(result.clone(), tag.clone())]);
-        let ids = convert::Ids::new(&app, &[], &tags, &mut state.next, &[]);
+        let mut ids = convert::Ids::new(&app, &[], &tags, &mut state.next, &[]);
+        if let Some(faces) = faces {
+            ids.rename_imported(faces);
+        }
         let history = ids.record(seq, tag, kind, &result, &[]);
         let body = BodyId::from_raw(state.id());
         state.bodies.insert(
@@ -706,7 +714,12 @@ impl CatallaxKernel {
             },
         );
         Ok(ImportStepResult {
-            bodies: vec![ImportedBody { name: name.to_owned(), result: OpResult { body, record: history } }],
+            bodies: vec![ImportedBody {
+                name: name.to_owned(),
+                result: OpResult { body, record: history },
+                tolerance_mm: record.largest_movement_mm(),
+                earlier_faces: Vec::new(),
+            }],
             left_open: Vec::new(),
             record,
         })

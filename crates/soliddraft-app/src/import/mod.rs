@@ -258,6 +258,7 @@ impl Preview {
             self.feature.source_bound_names = old.source_bound_names;
             self.feature.face_names = old.face_names.clone();
             self.feature.new_ordinals_from = old.new_ordinals_from;
+            self.feature.record = old.record.clone();
         }
         self.replacement = Some(id);
         Ok(self)

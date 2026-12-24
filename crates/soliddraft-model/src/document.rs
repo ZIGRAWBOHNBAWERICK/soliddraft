@@ -154,6 +154,9 @@ pub struct Document {
     pub(crate) pmi: crate::pmi::PartPmi,
     /// The part this one is the opposite hand of, if it was made as one.
     pub(crate) opposite_of: Option<crate::OppositeHand>,
+    /// The revision this version gave the part on opening and the one its file states,
+    /// when an earlier version counted something else in it.
+    pub(crate) opened_as: Option<(soliddraft_document::ContentHash, soliddraft_document::ContentHash)>,
     /// Viewport quality, export accuracy and whether to save display data: kept in the
     /// file's `settings.json`, outside the part's truth and hashes.
     pub(crate) settings: Settings,
@@ -210,6 +213,7 @@ impl Document {
             materials: PartMaterials::default(),
             pmi: crate::pmi::PartPmi::default(),
             opposite_of: None,
+            opened_as: None,
             settings: Settings::default(),
             view: PartView::default(),
             kernel,

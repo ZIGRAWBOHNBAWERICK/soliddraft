@@ -615,17 +615,19 @@ impl SolidDraftApp {
                 if std::mem::take(&mut self.state.drawing_after_open) {
                     self.state.push(AppAction::Drawing(crate::drawing::DrawingAction::MakeDrawing));
                 }
-                if problems == 0 {
-                    self.state.note(format!("Opened {} · {n} features rebuilt", self.state.doc.name), NoteKind::Ok);
+                let name = &self.state.doc.name;
+                let (said, kind) = if problems == 0 {
+                    (format!("Opened {name} · {n} features rebuilt"), NoteKind::Ok)
                 } else {
-                    self.state.note(
-                        format!(
-                            "Opened {} · {problems} feature{} need attention",
-                            self.state.doc.name,
-                            if problems == 1 { "" } else { "s" }
-                        ),
-                        NoteKind::Error,
-                    );
+                    let s = if problems == 1 { "" } else { "s" };
+                    (format!("Opened {name} · {problems} feature{s} need attention"), NoteKind::Error)
+                };
+                match crate::import::report::read_again(&self.state.doc) {
+                    Some((again, changed)) => {
+                        self.state
+                            .note_import(format!("{said}. {again}"), if changed { NoteKind::Error } else { kind });
+                    }
+                    None => self.state.note(said, kind),
                 }
             }
             Err(e) => {

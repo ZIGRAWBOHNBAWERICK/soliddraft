@@ -721,7 +721,10 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/11` | Sweep, Split and Imprint paths with an offset. |
 | `soliddraft-part/12` | An opposite-hand part's record of its source ([assemblies](assemblies.md#mirror)). |
 | `soliddraft-part/13` | Sheet metal base and edge flanges, also in an opposite-hand part. |
-| `soliddraft-part/14` | One copy of a STEP file's import evidence for the bodies that share it, in `import_evidence`. |
+| `soliddraft-part/14` | One copy of a STEP file's import evidence for the bodies that share it, in `import_evidence`. Still opens; no longer written. |
+| `soliddraft-part/17` | Every part with an imported body: the short record of each body, and faces known by their numbers in the file ([opening a saved import](exchange.md#opening-a-saved-import)). |
+
+Versions 15 and 16 are kept for work not in this version, and a file with either is refused.
 
 From format 5 onward, a file whose payload requires a newer version is refused.
 Graded walls in files tagged /1 through /4 still open and resave as format 8, including

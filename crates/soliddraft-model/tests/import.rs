@@ -120,7 +120,12 @@ impl Kernel for Importer {
                     &Extrude { distance: 5.0, direction: None },
                 );
                 let _ = self.inner.release(sheet.body);
-                bodies.push(ImportedBody { name: format!("solid{i}"), result: solid? });
+                bodies.push(ImportedBody {
+                    name: format!("solid{i}"),
+                    result: solid?,
+                    tolerance_mm: None,
+                    earlier_faces: Vec::new(),
+                });
             }
         }
         let change = RepairChange {
@@ -312,7 +317,11 @@ fn source_bytes_and_decisions_reopen_identically() {
 
     let reopened = Document::from_bytes(&bytes, kernel.clone()).unwrap();
     let Some(FeatureKind::ImportStep(back)) = reopened.feature(id).map(|f| f.kind.clone()) else { panic!() };
-    i.record = doc.import_record(id).cloned();
+    let kept = back.record.clone().expect("a saved import keeps its record");
+    assert_eq!((kept.body.as_str(), kept.reader), ("solid0", Some(kernel.backend().version)));
+    let measured = kept.measured.unwrap();
+    assert!((measured.volume_mm3 - 500.0).abs() < 1e-3 && measured.tolerance_mm.is_none(), "{measured:?}");
+    i.record.clone_from(&back.record);
     assert_eq!(back, i);
     assert_eq!(back.source, source);
     assert_eq!(reopened.to_bytes().unwrap(), bytes, "saving an opened file reproduces it");

@@ -38,6 +38,7 @@ mod feature;
 pub mod file;
 pub mod hole_stack;
 pub mod hole_wizard;
+pub mod import_record;
 mod inputs;
 pub mod interview;
 pub mod materials;

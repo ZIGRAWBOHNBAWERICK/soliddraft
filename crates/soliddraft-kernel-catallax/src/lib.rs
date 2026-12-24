@@ -96,6 +96,9 @@ struct State {
     /// Imported STEP sources by SHA-256. Catallax reads them again for every build
     /// that continues an imported body, even when the import itself is reused.
     files: BTreeMap<String, Arc<[u8]>>,
+    /// The file and body each exact checkpoint of a tolerant import was made from, by the
+    /// checkpoint's SHA-256.
+    checkpoints: BTreeMap<String, (String, String)>,
     /// Default STEP admission shared by the file's body imports and repair preview.
     tolerant_imports: BTreeMap<String, Arc<catallax_import::tolerant::opened::OpenedStep>>,
     /// Each admitted file's import evidence, shared by the records of its bodies. It

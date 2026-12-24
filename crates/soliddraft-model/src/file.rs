@@ -59,7 +59,7 @@ use soliddraft_document::{
     ConfigurationId, ContentHash, DocKind, DocumentId, EnvelopeError,
     kind::{format_major, found_tag},
 };
-use soliddraft_kernel_api::{BackendInfo, ImportFormat, Kernel, RepairRecord, SharedJson};
+use soliddraft_kernel_api::{BackendInfo, ImportFormat, Kernel};
 
 use soliddraft_materials::Snapshots;
 use soliddraft_tessellation::{Settings, settings};
@@ -112,16 +112,22 @@ pub const OPPOSITE_HAND_FORMAT: &str = "soliddraft-part/12";
 /// not know either.
 pub const SHEET_METAL_FORMAT: &str = "soliddraft-part/13";
 const SHEET_METAL_VERSION: u32 = 13;
-/// Parts that keep one copy of an imported file's evidence for the bodies that share it
-/// require this version.
+/// Parts that kept one copy of an imported file's evidence for the bodies that shared it.
+/// They still open, and save as [`SAVED_IMPORT_FORMAT`].
 pub const SHARED_EVIDENCE_FORMAT: &str = "soliddraft-part/14";
 const SHARED_EVIDENCE_VERSION: u32 = 14;
+/// Parts with an imported body require this version: the short record of each body, and
+/// faces named by their numbers in the file.
+pub const SAVED_IMPORT_FORMAT: &str = "soliddraft-part/17";
+const SAVED_IMPORT_VERSION: u32 = 17;
+/// Versions given to parts this reader does not know yet.
+const RESERVED_VERSIONS: [u32; 2] = [15, 16];
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
 const EARLY_OPTIONS_VERSION: u32 = 4;
 /// The newest part major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = SHARED_EVIDENCE_VERSION;
+pub const NEWEST_FORMAT: u32 = SAVED_IMPORT_VERSION;
 /// The format tag of part files from before the document envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-part/1";
 /// The file name extension parts are saved under.
@@ -146,7 +152,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {SAVED_IMPORT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -190,10 +196,9 @@ struct Recipe {
     name: String,
     units: Units,
     features: Vec<Feature>,
-    /// A file's tolerant import evidence, by the file's sha256, when more than one of
-    /// its bodies holds it. Their records point here.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    import_evidence: BTreeMap<String, SharedJson>,
+    /// The table of format 14, which [`import_record::inline_evidence`] reads first.
+    #[serde(default, skip_serializing, rename = "import_evidence")]
+    _import_evidence: serde::de::IgnoredAny,
     #[serde(default, skip_serializing_if = "crate::values::Values::is_empty")]
     values: crate::values::Values,
     #[serde(default, skip_serializing_if = "crate::configs::Configurations::is_empty")]
@@ -236,6 +241,7 @@ pub struct Snapshot {
     settings: Settings,
     view: PartView,
     backend: BackendInfo,
+    opened_as: Option<(ContentHash, ContentHash)>,
 }
 
 impl Snapshot {
@@ -243,7 +249,8 @@ impl Snapshot {
     /// Display data and thumbnails are deliberately absent.
     pub fn encode(&self) -> Result<(Manifest, Vec<u8>), FileError> {
         let truth = serde_json::to_value(&self.recipe)?;
-        let m = part_manifest(self.id, &self.backend, &truth, &self.settings, &self.view);
+        let mut m = part_manifest(self.id, &self.backend, &truth, &self.settings, &self.view);
+        m.semantic_hash = as_opened(m.semantic_hash, &self.opened_as);
         let mut entries = vec![Entry::new(PART, (serde_json::to_string_pretty(&self.recipe)? + "\n").into_bytes())];
         entries.extend(optional_entries(&self.settings, &self.view)?);
         let bytes = manifest::write_package(&m, &entries)?;
@@ -260,28 +267,28 @@ impl Document {
             settings: self.settings.clone(),
             view: self.view.clone(),
             backend: self.kernel.backend(),
+            opened_as: self.opened_as.clone(),
         }
     }
 
     fn recipe(&self) -> Recipe {
         let cut_faces_named =
             self.stored_face_refs().iter().any(|(_, r)| r.generator == crate::reference::Generator::Cut);
-        let mut features: Vec<Feature> = self
+        let features: Vec<Feature> = self
             .features
             .iter()
             .map(|feature| {
                 let mut saved = feature.clone();
                 if let crate::FeatureKind::ImportStep(import) = &mut saved.kind
-                    && let Some(record) = self.import_record(feature.id)
+                    && let Some(record) = self.imported(feature.id).and_then(|imported| imported.saved.as_ref())
                 {
                     import.record = Some(record.clone());
                 }
                 saved
             })
             .collect();
-        let import_evidence = share_evidence(&mut features);
-        let format = if !import_evidence.is_empty() {
-            SHARED_EVIDENCE_FORMAT
+        let format = if uses_imports(&self.features) {
+            SAVED_IMPORT_FORMAT
         } else if uses_sheet_metal(&self.features) {
             SHEET_METAL_FORMAT
         } else if self.opposite_of.is_some() {
@@ -311,7 +318,7 @@ impl Document {
             name: self.name.clone(),
             units: Units::Mm,
             features,
-            import_evidence,
+            _import_evidence: Default::default(),
             values: self.values.for_file(self.configurations.holds_formulas()),
             configurations: self.configurations.clone(),
             properties: self.properties.clone(),
@@ -341,7 +348,7 @@ impl Document {
     /// The part's revision: BLAKE3 over its canonical truth, unsaved edits included.
     /// Equal while nothing about the part changed; a drawing or assembly pins it.
     pub fn semantic_hash(&self) -> ContentHash {
-        revision_hash(self.truth())
+        as_opened(revision_hash(self.truth()), &self.opened_as)
     }
 
     /// The hash of what decides the part's shape: the truth without the part's and
@@ -360,6 +367,7 @@ impl Document {
 
     fn manifest_for(&self, extras: &Extras<'_>) -> Manifest {
         let mut m = part_manifest(self.id, &self.kernel.backend(), &self.truth(), &self.settings, &self.view);
+        m.semantic_hash = as_opened(m.semantic_hash, &self.opened_as);
         if self.saves_display_data(extras) {
             m.sections.push(Section::optional(display::FOLDER));
         }
@@ -552,6 +560,20 @@ impl Document {
         let text = package.read_text(PART)?.ok_or_else(|| FileError::Archive("no part.json".into()))?;
         let mut doc = Self::read_truth(&text, kernel, NEWEST_FORMAT, Some(&m.format))?;
         doc.id = m.id;
+        if uses_imports(&doc.features) {
+            let reader = m.kernel.as_deref().and_then(|kernel| Some(kernel.split_once(' ')?.1.to_owned()));
+            for feature in &mut doc.features {
+                if let crate::FeatureKind::ImportStep(import) = &mut feature.kind
+                    && let Some(record) = &mut import.record
+                {
+                    record.reader = record.reader.take().or_else(|| reader.clone());
+                }
+            }
+            // The records of earlier parts counted in their revision. The part has not
+            // changed, so what pins that revision still finds it.
+            let now = revision_hash(doc.truth());
+            doc.opened_as = (now != m.semantic_hash).then_some((now, m.semantic_hash));
+        }
         if let Ok(Some(text)) = package.read_text(settings::ENTRY) {
             doc.settings = Settings::from_json(&text).unwrap_or_default();
         }
@@ -588,7 +610,7 @@ impl Document {
     ) -> Result<Document, FileError> {
         let probe: Value = serde_json::from_str(text)?;
         let found = probe.get("format").and_then(|f| f.as_str()).unwrap_or_default().to_string();
-        let known = |m: &u32| (1..=newest).contains(m);
+        let known = |m: &u32| (1..=newest).contains(m) && !RESERVED_VERSIONS.contains(m);
         let Some(version) = format_major(&found, "soliddraft-part").filter(known) else {
             return Err(FileError::Format { found });
         };
@@ -597,7 +619,14 @@ impl Document {
         {
             return Err(FileError::Invalid(format!("manifest format {tag} does not match part.json format {found}")));
         }
-        let mut recipe: Recipe = serde_json::from_str(text)?;
+        let shared = probe.get("import_evidence").is_some();
+        let mut recipe: Recipe = if shared {
+            let mut truth = probe.clone();
+            crate::import_record::inline_evidence(&mut truth).map_err(FileError::Invalid)?;
+            serde_json::from_value(truth)?
+        } else {
+            serde_json::from_str(text)?
+        };
         let mut ids: Vec<FeatureId> = recipe.features.iter().map(|f| f.id).collect();
         ids.sort();
         if ids.windows(2).any(|w| w[0] == w[1]) {
@@ -671,7 +700,7 @@ impl Document {
         if version < SHEET_METAL_VERSION && uses_sheet_metal(&recipe.features) {
             return Err(FileError::Invalid(format!("sheet metal flanges require {SHEET_METAL_FORMAT} or later")));
         }
-        if version < SHARED_EVIDENCE_VERSION && !recipe.import_evidence.is_empty() {
+        if version < SHARED_EVIDENCE_VERSION && shared {
             return Err(FileError::Invalid(format!(
                 "shared import evidence requires {SHARED_EVIDENCE_FORMAT} or later"
             )));
@@ -708,13 +737,18 @@ impl Document {
         doc.values = recipe.values;
         doc.configurations = recipe.configurations;
         doc.properties = recipe.properties;
-        // Last, so the checks above never copy the evidence once for each body.
-        unshare_evidence(&mut recipe.features, recipe.import_evidence)?;
         doc.features = recipe.features;
         doc.opposite_of = recipe.opposite_of;
         doc.rollback = recipe.rollback;
         doc.next_id = recipe.next_feature;
         doc.next_body = recipe.next_body.max(doc.features.iter().map(|f| f.body.saturating_add(1)).max().unwrap_or(1));
+        // An opposite hand made with an earlier record is as its source left it still.
+        if uses_imports(&doc.features)
+            && doc.opposite_of.as_ref().is_some_and(|of| of.generated == unrecorded_hash(probe))
+        {
+            let generated = unrecorded_hash(doc.truth());
+            doc.opposite_of.iter_mut().for_each(|of| of.generated = generated.clone());
+        }
         Ok(doc)
     }
 
@@ -788,6 +822,19 @@ impl OpenCheck {
         let differs = self.whole.as_ref().is_some_and(|whole| *whole != shown);
         differs.then(|| "the file opens with a different body".into())
     }
+}
+
+/// The revision `now`, as the file the part was opened from calls it: `opened_as` holds
+/// the revision this version gave the part on opening and the one its file states.
+fn as_opened(now: ContentHash, opened_as: &Option<(ContentHash, ContentHash)>) -> ContentHash {
+    match opened_as {
+        Some((opened, stated)) if *opened == now => stated.clone(),
+        _ => now,
+    }
+}
+
+fn uses_imports(features: &[Feature]) -> bool {
+    features.iter().any(|f| matches!(f.kind, crate::FeatureKind::ImportStep(_)))
 }
 
 fn uses_sheet_metal(features: &[Feature]) -> bool {
@@ -896,76 +943,31 @@ fn revision_hash(mut truth: Value) -> ContentHash {
 /// The hash of a part's truth as it reads with a copy of its file's evidence in each
 /// record. That is how parts were hashed before there was a table, so a part saved then
 /// keeps its revision. The evidence is written out once and hashed where each record
-/// points to it.
+/// points to it. The short records saved now are left out: they say what a reader made of
+/// the file, which changes with the reader and not with the part.
 fn inline_hash(mut truth: Value) -> ContentHash {
+    for feature in truth.get_mut("features").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(kind) = feature.get_mut("kind").and_then(Value::as_object_mut)
+            && kind.get("record").is_some_and(|record| record.get("format").is_none())
+        {
+            kind.remove("record");
+        }
+    }
     let table = match truth.as_object_mut().and_then(|map| map.remove("import_evidence")) {
         Some(Value::Object(table)) => table,
         _ => Default::default(),
     };
     let table: BTreeMap<String, String> =
         table.into_iter().map(|(sha256, evidence)| (sha256, canonical_json(&evidence))).collect();
-    let marker = shared_marker();
+    // What a record holds in place of evidence kept in the table.
+    let marker = serde_json::json!({"in": "import_evidence"});
     ContentHash::of_entries_standing_in([(PART, &truth)], |record, key| {
-        if key != "tolerant" || record.get(key) != Some(&*marker) {
+        if key != "tolerant" || record.get(key) != Some(&marker) {
             return None;
         }
         let sha256 = record.get("source")?.get("sha256")?.as_str()?;
         table.get(sha256).map(String::as_str)
     })
-}
-
-/// What a record holds in place of evidence kept in the recipe's table.
-fn shared_marker() -> SharedJson {
-    serde_json::json!({"in": "import_evidence"}).into()
-}
-
-fn import_records(features: &mut [Feature]) -> impl Iterator<Item = &mut RepairRecord> {
-    features.iter_mut().filter_map(|feature| match &mut feature.kind {
-        crate::FeatureKind::ImportStep(import) => import.record.as_mut(),
-        _ => None,
-    })
-}
-
-/// Moves the evidence that several bodies of one file hold into a table, so the part
-/// holds it once however many bodies the file gave. One body keeps its own, as parts
-/// saved before there was a table do.
-fn share_evidence(features: &mut [Feature]) -> BTreeMap<String, SharedJson> {
-    let mut table: BTreeMap<String, (SharedJson, usize)> = BTreeMap::new();
-    for record in import_records(features) {
-        if let Some(own) = &record.tolerant {
-            let (first, bodies) = table.entry(record.source.sha256.clone()).or_insert_with(|| (own.clone(), 0));
-            *bodies += usize::from(first == own);
-        }
-    }
-    table.retain(|_, (_, bodies)| *bodies > 1);
-    for record in import_records(features) {
-        if let Some((shared, _)) = table.get(&record.source.sha256)
-            && record.tolerant.as_ref() == Some(shared)
-        {
-            record.tolerant = Some(shared_marker());
-        }
-    }
-    table.into_iter().map(|(sha256, (evidence, _))| (sha256, evidence)).collect()
-}
-
-/// Gives every body of a file the one copy of its evidence: the table's, or the first
-/// body's in a part saved before there was a table.
-fn unshare_evidence(features: &mut [Feature], mut table: BTreeMap<String, SharedJson>) -> Result<(), FileError> {
-    for record in import_records(features) {
-        let Some(own) = &mut record.tolerant else { continue };
-        if *own == shared_marker() {
-            *own = table
-                .get(&record.source.sha256)
-                .cloned()
-                .ok_or_else(|| FileError::Invalid("an imported body's evidence is missing".into()))?;
-        } else {
-            let shared = table.entry(record.source.sha256.clone()).or_insert_with(|| own.clone());
-            if shared == own {
-                *own = shared.clone();
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Whether any saved path is offset.

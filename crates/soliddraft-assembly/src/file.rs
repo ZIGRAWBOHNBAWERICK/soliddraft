@@ -47,8 +47,8 @@ use crate::mates::MateEntry;
 use crate::mesh::{DISPLAY_MESH, DisplayMesh};
 use crate::path::ComponentId;
 use crate::schema::{
-    Assembly, AssemblyDisplay, COLLISION_FORMAT, Component, Invalid, MODES_FORMAT, OccurrenceAppearance, Override,
-    Pattern, Source, Units,
+    Assembly, AssemblyDisplay, Component, FIXED_FORMAT, Invalid, MODES_FORMAT, OccurrenceAppearance, Override, Pattern,
+    Source, Units,
 };
 
 /// The truth entry.
@@ -79,7 +79,7 @@ pub enum FileError {
     #[error("{0}")]
     Invalid(#[from] Invalid),
     /// The format tag is not one this version reads.
-    #[error("the file {}, this version reads through {COLLISION_FORMAT}", found_tag(.found))]
+    #[error("the file {}, this version reads through {FIXED_FORMAT}", found_tag(.found))]
     Format {
         /// The tag in the file.
         found: String,
@@ -224,7 +224,7 @@ impl Assembly {
     }
 
     /// The hash of what decides the assembly's shape: the truth without names, hidden
-    /// flags, colours, display states, other configurations, the exploded view and its
+    /// and fixed flags, colours, display states, other configurations, the exploded view and its
     /// id counter, and reference paths. Hiding, colouring or renaming a component, adding
     /// a configuration or an explode step changes the semantic hash and not this one.
     pub fn geometry_hash(&self) -> ContentHash {
@@ -255,6 +255,7 @@ impl Assembly {
                     for item in items.iter_mut().filter_map(Value::as_object_mut) {
                         item.remove("name");
                         item.remove("hidden");
+                        item.remove("fixed");
                     }
                 }
             }

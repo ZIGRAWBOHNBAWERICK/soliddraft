@@ -304,6 +304,8 @@ fn export_keeps_disconnected_hinges() {
     doc.finish_loading();
     doc.mate_origin("Ground", ground, true, false).unwrap();
     add_hinge(&mut doc, "Separate hinge", ends, None);
+    // The first component starts fixed, which would join the hinge to the ground.
+    doc.set_fixed(&ends[..1], false).unwrap();
     doc.save(None).unwrap();
     let mut doc = AssemblyDocument::open(&file, options()).unwrap();
     for extension in ["urdf", "usda"] {
@@ -311,6 +313,18 @@ fn export_keeps_disconnected_hinges() {
         let kinds: Vec<_> = scene.joints.iter().map(|j| j.kind).collect();
         assert_eq!(kinds, [JointKind::Fixed, JointKind::Fixed, JointKind::Continuous], "{extension}");
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_fixed_part_with_no_mate_belongs_to_the_ground_link() {
+    let dir = folder("fixed");
+    let (mut doc, [a, b]) = shafts(&dir, "Rig");
+    doc.set_fixed(&[a, b], true).unwrap();
+    let robot = weigh(|w| export::articulate(&mut doc, w)).unwrap();
+    let links: Vec<usize> = robot.links.iter().map(|l| l.parts.len()).collect();
+    let joints: Vec<_> = robot.joints.iter().map(|j| (j.kind, j.parent, j.child)).collect();
+    assert_eq!((links, joints), (vec![0, 2], vec![(JointKind::Fixed, 0, 1)]));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -91,6 +91,21 @@
       ]
     },
     {
+      "tool": "assembly_set_fixed",
+      "arguments": {
+        "paths": [
+          "2"
+        ],
+        "fixed": false
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/components/0/floating",
+          "equals": true
+        }
+      ]
+    },
+    {
       "tool": "assembly_save",
       "arguments": {
         "path": "{bundle}/work/rig.dwasm"
@@ -240,7 +255,7 @@
         {
           "pointer": "/summary/assembly/accepted_state",
           "same_as": {
-            "step": 14,
+            "step": 15,
             "pointer": "/summary/assembly/accepted_state"
           }
         },
@@ -368,7 +383,7 @@
         {
           "pointer": "/summary/assembly/accepted_state",
           "same_as": {
-            "step": 17,
+            "step": 18,
             "pointer": "/summary/assembly/accepted_state"
           }
         }
@@ -426,14 +441,14 @@
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
-            "step": 19,
+            "step": 20,
             "pointer": "/summary/assembly/accepted_state/truth"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/revision",
           "same_as": {
-            "step": 19,
+            "step": 20,
             "pointer": "/summary/assembly/accepted_state/revision"
           }
         },
@@ -683,7 +698,7 @@
         {
           "pointer": "/summary/assembly/accepted_state",
           "same_as": {
-            "step": 34,
+            "step": 35,
             "pointer": "/summary/assembly/accepted_state"
           }
         }

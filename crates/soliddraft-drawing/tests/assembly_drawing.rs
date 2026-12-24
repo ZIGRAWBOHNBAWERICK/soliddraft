@@ -15,8 +15,9 @@ use soliddraft_drawing::file::{FileMeta, from_bytes, to_bytes};
 use soliddraft_drawing::placed::{PlacedPart, component_of};
 use soliddraft_drawing::project;
 use soliddraft_drawing::{
-    AlignAxis, AnnotationKind, AnnotationState, Attach, Boundary, Command, ContentHash, CurveKind, DocKind, DocRef,
-    DocumentId, Drawing, DrawingMeta, FoldDirection, Rigid, Scale, TableKind, Template, Units, ViewKind, apply,
+    AlignAxis, Anchor, Annotation, AnnotationKind, AnnotationState, Attach, Boundary, Command, ContentHash, CurveKind,
+    DimValue, Dimension, DimensionKind, DocKind, DocRef, DocumentId, Drawing, DrawingMeta, FoldDirection,
+    LinearOrientation, Rigid, Scale, TableKind, Template, Units, ViewKind, apply,
 };
 use soliddraft_kernel_api::Vec3;
 use soliddraft_kernel_api::drawing::StandardView;
@@ -687,4 +688,89 @@ fn part_and_assembly_adapters_share_view_section_rebuild_and_evidence_rules() {
     assert!(err.to_string().contains("Part<9>"), "refusal names the component: {err}");
     let fallback = refused_bodies.view_curves(&ViewSpec { preview: true, ..front_spec }).unwrap();
     assert!(fallback.unproved && !fallback.catallax && !fallback.curves.is_empty());
+}
+
+/// The front view's dimension, level across the sheet, from the base's left edge to the
+/// post's, as the Dimension tool anchors it.
+fn width_between(drawing: &mut Drawing) {
+    let view = &drawing.sheets[0].views[0];
+    let anchor = |point: Vec3| {
+        let curve = view.geometry.curves.iter().find(|c| c.source.fingerprint.point.distance(point) < 1e-6);
+        let entity = curve.unwrap_or_else(|| panic!("no edge at {point:?}")).source.clone();
+        Anchor { entity, attach: Attach::Mid, cached: Default::default() }
+    };
+    let kind = DimensionKind::Linear { orientation: LinearOrientation::Horizontal };
+    let annotation = Annotation {
+        id: drawing.next_annotation_id(),
+        view: view.id,
+        body: AnnotationKind::Dimension(Dimension::measured(kind, 10.0, 2)),
+        anchors: vec![anchor(Vec3::new(0.0, 0.0, 5.0)), anchor(Vec3::new(10.0, 20.0, 40.0))],
+        placement: Default::default(),
+        style: Default::default(),
+        state: AnnotationState::Ok,
+        source: None,
+    };
+    apply(drawing, &Command::AddAnnotation { annotation }).unwrap();
+}
+
+/// The dimension's value and whether it is marked, with why.
+fn width(drawing: &Drawing) -> (f64, AnnotationState) {
+    let dimensions = drawing.sheets[0].annotations.iter().filter_map(|a| match &a.body {
+        AnnotationKind::Dimension(Dimension { value: DimValue::Measured { value }, .. }) => {
+            Some((*value, a.state.clone()))
+        }
+        _ => None,
+    });
+    let mut found: Vec<_> = dimensions.collect();
+    assert_eq!(found.len(), 1, "a dimension is never dropped");
+    found.remove(0)
+}
+
+#[test]
+fn an_assembly_drawings_dimension_follows_its_part_and_is_marked_when_its_edge_goes() {
+    let k = BoxKernel::new();
+    let at = |revision: &[u8], x: f64| model(revision, vec![base(&k), post(&k, "3", x)]);
+    let first = at(b"r1", 10.0);
+    let mut drawing = drawing_of(&first, "iso-a3", vec![StandardView::Front], None);
+    width_between(&mut drawing);
+    let rebuild = |drawing: &Drawing, model: &AssemblyModel<'_>| update_assembly_drawing(drawing, model).unwrap();
+
+    // The post goes past the base's edge, farther than its own width: the edge nearest to
+    // where the dimension was is its other side.
+    let moved = rebuild(&drawing, &at(b"r2", -30.0));
+    let (value, state) = width(&moved);
+    assert_eq!(value, 30.0);
+    assert!(matches!(state, AnnotationState::Changed { .. }), "{state:?}");
+
+    let gone = rebuild(&moved, &model(b"r3", vec![base(&k)]));
+    let (value, state) = width(&gone);
+    let AnnotationState::Dangling { lost, cause } = state else { panic!("{state:?}") };
+    assert_eq!((value, lost, cause.as_str()), (30.0, vec![1], "3 is no longer in the assembly"));
+    let back = rebuild(&gone, &at(b"r4", -30.0));
+    assert!(!matches!(width(&back).1, AnnotationState::Dangling { .. }), "{:?}", width(&back));
+
+    // Another part stands where the post did: its edge is not the one dimensioned.
+    let body = k.add("f2", Vec3::ZERO, Vec3::new(20.0, 20.0, 60.0));
+    let place = Rigid { translation: Vec3::new(-30.0, 20.0, 10.0), ..Rigid::IDENTITY };
+    let other = PlacedPart::new(Arc::new(k.geometry(body)), place, "3", "Other");
+    let replaced = rebuild(&moved, &model(b"r5", vec![base(&k), (other, 2)]));
+    let AnnotationState::Dangling { cause, .. } = width(&replaced).1 else { panic!("{:?}", width(&replaced)) };
+    assert_eq!(cause, "Other no longer has the edge this was on");
+
+    // The post, which names none of its edges, grows by a millimetre: the edge now nearest
+    // is found by place alone and is not read.
+    let body = k.add("f1", Vec3::new(-1.0, 0.0, 0.0), Vec3::new(21.0, 20.0, 60.0));
+    let place = Rigid { translation: Vec3::new(-30.0, 20.0, 10.0), ..Rigid::IDENTITY };
+    let wider = PlacedPart::new(Arc::new(k.geometry(body)), place, "3", "Post");
+    let widened = rebuild(&moved, &model(b"r8", vec![base(&k), (wider, 2)]));
+    let (value, state) = width(&widened);
+    assert!(value == 30.0 && matches!(state, AnnotationState::Dangling { .. }), "{value} {state:?}");
+
+    // A drawing made before views said where their parts stood takes only what has not
+    // moved.
+    for view in &mut drawing.sheets[0].views {
+        view.placed.clear();
+    }
+    assert!(matches!(width(&rebuild(&drawing, &at(b"r6", 10.0))).1, AnnotationState::Ok));
+    assert!(matches!(width(&rebuild(&drawing, &at(b"r7", -30.0))).1, AnnotationState::Dangling { .. }));
 }

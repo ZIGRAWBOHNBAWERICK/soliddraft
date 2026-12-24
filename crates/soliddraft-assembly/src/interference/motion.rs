@@ -446,6 +446,8 @@ fn advance(
             && push
             && let Some(id) = met
             && Some(id) != dragged
+            // A fixed part is never pushed: the drag stops against it.
+            && !doc.assembly.component(id).is_some_and(|c| c.fixed)
             && !carried.contains(&id)
             && carried.len() < 16
         {

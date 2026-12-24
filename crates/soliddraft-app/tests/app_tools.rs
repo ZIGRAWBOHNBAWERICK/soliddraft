@@ -163,6 +163,23 @@ fn a_robot_finding_keeps_the_part_name_it_is_about() {
 }
 
 #[test]
+fn a_fixed_part_no_mate_reads_lists_no_free_motion() {
+    let dir = std::env::temp_dir().join(format!("soliddraft-fixed-motions-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session { state: AppState::new(board_bracket()), ran: BTreeSet::new(), dir: dir.clone() };
+    s.call("save", json!({ "path": s.path("bracket.dwprt") }));
+    let made = s.call("make_assembly", json!({}));
+    let path = made["assembly"]["components"][0]["path"].as_str().unwrap().to_owned();
+    // The first component starts fixed, so it is floated first.
+    for (fixed, motions) in [(false, 6), (true, 0)] {
+        let answer = s.call("assembly_set_fixed", json!({ "paths": [path], "fixed": fixed }));
+        let free = &answer["assembly"]["occurrences"][path.as_str()]["free"];
+        assert_eq!(free.as_array().map(Vec::len), Some(motions), "fixed {fixed}: {free}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn assembly_drawing_uses_accepted_placements_while_exploded() {
     let dir = std::env::temp_dir().join(format!("soliddraft-drawing-accepted-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -173,6 +190,7 @@ fn assembly_drawing_uses_accepted_placements_while_exploded() {
     s.call("save", json!({ "path": part }));
     let inserted = s.call("make_assembly", json!({}));
     let mover = inserted["assembly"]["components"][0]["path"].as_str().unwrap();
+    s.call("assembly_set_fixed", json!({ "paths": [mover], "fixed": false }));
     s.call("assembly_explode_step", json!({ "paths": [mover], "direction": [1, 0, 0], "distance": 75 }));
     s.call("assembly_save", json!({ "path": assembly }));
     s.call("open", json!({ "path": assembly }));
@@ -838,6 +856,14 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     s.call("assembly_bom", json!({ "view": "all" }));
     // Replace, mirror and pattern a new pin, then take each back.
     let pin = s.call("insert_component", json!({ "paths": [s.path("pin.dwprt")] }))["inserted"].clone();
+    // It floats; the MCP command and the assistant's tool fix and float it.
+    let held = |answer: serde_json::Value| answer["assembly"]["occurrences"][pin.as_str().unwrap()]["fixed"].clone();
+    assert_eq!(held(s.call("assembly_set_fixed", json!({ "paths": [pin], "fixed": true }))), true);
+    assert_eq!(held(s.call("assembly_parts", json!({ "action": "float", "paths": [pin] }))), false);
+    assert_eq!(held(s.call("assembly_parts", json!({ "action": "fix", "paths": [pin] }))), true);
+    for _ in 0..3 {
+        s.call("undo", json!({}));
+    }
     let with = json!({ "path": pin, "with": s.path("pin.dwprt") });
     assert_eq!(s.call("assembly_replace", with)["unresolved_mates"], json!([]));
     let mirrored = s.call("assembly_mirror", json!({ "paths": [pin], "plane": "right" }));

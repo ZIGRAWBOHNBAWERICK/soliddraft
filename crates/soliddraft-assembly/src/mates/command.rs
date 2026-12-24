@@ -152,6 +152,8 @@ pub(super) struct ProvenProblem {
     ties: Ties,
     frames: BTreeSet<Body>,
     movers: usize,
+    /// The names of those `constraints` that hold a fixed part, which are not mates.
+    holds: BTreeSet<String>,
 }
 
 impl ProvenProblem {
@@ -162,7 +164,38 @@ impl ProvenProblem {
         let constraints: Vec<Constraint> = constraints.into_iter().map(|c| c.carried(&ties).unwrap_or(c)).collect();
         let read: BTreeSet<Body> = constraints.iter().flat_map(|c| c.tied().into_iter().cloned()).collect();
         ties.0.retain(|part, _| read.contains(part));
-        ProvenProblem { bodies, constraints, ties, frames, movers }
+        ProvenProblem { bodies, constraints, ties, frames, movers, holds: BTreeSet::new() }
+    }
+
+    /// What `problem` puts on its movers: its mates, each end as `read` gives it, and what
+    /// holds its fixed parts. A mate with an end `read` has nothing for is left out. Every
+    /// solve and status takes its constraints from here.
+    fn of(
+        problem: Problem,
+        mut read: impl FnMut(&str, &End) -> Result<Option<Read>, MateRefusal>,
+    ) -> Result<ProvenProblem, MateRefusal> {
+        let moved =
+            Moved { bodies: problem.bodies, ties: problem.ties, frames: problem.frames, movers: problem.movers };
+        let holds = (problem.holds.iter()).map(|hold| hold.name().to_owned()).collect();
+        let mut constraints = Vec::new();
+        for mate in problem.mates.into_iter().chain(problem.holds) {
+            match mate {
+                Gathered::Origin { mate, body, axes, at, frame } => {
+                    constraints.push(origin(mate, body, axes, at, frame));
+                }
+                Gathered::Lock { mate, a, b, relative } => constraints.push(Constraint::Lock { mate, a, b, relative }),
+                Gathered::Between { mate, ends, rule } => {
+                    let mut planes = Vec::new();
+                    for end in &ends {
+                        planes.extend(read(&mate, end)?);
+                    }
+                    if planes.len() == ends.len() {
+                        constraints.extend(constraint(mate, planes, &rule)?);
+                    }
+                }
+            }
+        }
+        Ok(ProvenProblem { holds, ..ProvenProblem::new(moved, constraints) })
     }
 
     fn mated(&self, explain: bool) -> Mated<'_> {
@@ -396,7 +429,14 @@ impl ProvenProblem {
         let mated = self.bodies.keys().filter(|b| !self.frames.contains(*b)).count();
         let mut status = status_of(dof + 6 * self.movers.saturating_sub(mated), free);
         status.bounded = motion::certificates(placed, &self.mated(true))?;
+        status.bounded.retain(|proof| !self.holds.contains(&proof.mate));
         Ok(status)
+    }
+
+    /// `refusal` listing only mates: its message also says which fixed part it met.
+    fn unheld(&self, mut refusal: MateRefusal) -> MateRefusal {
+        refusal.mates.retain(|name| !self.holds.contains(name));
+        refusal
     }
 }
 
@@ -708,7 +748,7 @@ impl AssemblyDocument {
             .iter()
             .filter(|c| {
                 let old = self.assembly.component(c.id);
-                old.is_none_or(|old| old.placement != c.placement || old.rigid != c.rigid)
+                old.is_none_or(|old| old.placement != c.placement || old.rigid != c.rigid || old.fixed != c.fixed)
             })
             .collect();
         let ids: Vec<ComponentId> = changed.iter().map(|c| c.id).collect();
@@ -737,6 +777,7 @@ impl AssemblyDocument {
             if let Some(c) = self.assembly.component_mut(new.id) {
                 c.placement = new.placement;
                 c.rigid = new.rigid;
+                c.fixed = new.fixed;
             }
         }
         for p in &overrides {
@@ -810,41 +851,25 @@ impl AssemblyDocument {
 
     /// Proves the faces `problem` reads and solves it.
     pub(super) fn prove_problem(&mut self, problem: Problem) -> Result<ProvenProblem, MateRefusal> {
-        let moved =
-            Moved { bodies: problem.bodies, ties: problem.ties, frames: problem.frames, movers: problem.movers };
-        let mut constraints = Vec::new();
         let mut dangling: Vec<(String, String)> = Vec::new();
-        for mate in problem.mates {
-            match mate {
-                Gathered::Origin { mate, body, axes, at, frame } => {
-                    constraints.push(origin(mate, body, axes, at, frame))
+        let proven = ProvenProblem::of(problem, |mate, end| {
+            let source = self.rebased(end);
+            match self.read_end(mate, &source, end) {
+                Ok(read) => Ok(Some(read)),
+                Err(r) if r.code == RefusalCode::DanglingReference => {
+                    let at = format!(
+                        "{}: occurrence {}, {}: {}",
+                        end.source.path,
+                        end.body,
+                        end.entity.describe(),
+                        r.message
+                    );
+                    dangling.push((mate.to_owned(), at));
+                    Ok(None)
                 }
-                Gathered::Lock { mate, a, b, relative } => constraints.push(Constraint::Lock { mate, a, b, relative }),
-                Gathered::Between { mate, ends, rule } => {
-                    let mut planes = Vec::new();
-                    for end in &ends {
-                        let source = self.rebased(end);
-                        match self.read_end(&mate, &source, end) {
-                            Ok(read) => planes.push(read),
-                            Err(r) if r.code == RefusalCode::DanglingReference => {
-                                let at = format!(
-                                    "{}: occurrence {}, {}: {}",
-                                    end.source.path,
-                                    end.body,
-                                    end.entity.describe(),
-                                    r.message
-                                );
-                                dangling.push((mate.clone(), at));
-                            }
-                            Err(r) => return Err(MateRefusal { mates: vec![mate.clone()], ..r }),
-                        }
-                    }
-                    if planes.len() == ends.len() {
-                        constraints.extend(constraint(mate, planes, &rule)?);
-                    }
-                }
+                Err(r) => Err(MateRefusal { mates: vec![mate.to_owned()], ..r }),
             }
-        }
+        })?;
         if !dangling.is_empty() {
             let mut mates: Vec<String> = dangling.iter().map(|(m, _)| m.clone()).collect();
             mates.dedup();
@@ -852,12 +877,12 @@ impl AssemblyDocument {
             let message = format!("{}; mates {}", list.join("; "), mates.join(", "));
             return Err(MateRefusal { mates, ..MateRefusal::new(RefusalCode::DanglingReference, message) });
         }
-        Ok(ProvenProblem::new(moved, constraints))
+        Ok(proven)
     }
 
     pub(crate) fn verify_problem(&mut self, problem: Problem) -> Result<SolverStatus, MateRefusal> {
         let p = self.prove_problem(problem)?;
-        p.status(&p.bodies)
+        p.status(&p.bodies).map_err(|r| p.unheld(r))
     }
 
     /// Solves `after`, which differs from the accepted `before` in its mates' values: a closed
@@ -883,8 +908,8 @@ impl AssemblyDocument {
                 None => motion::solve(&p.bodies, &mated),
             }
         };
-        let placements = p.settled(&p.bodies, None, solve, |_| true)?;
-        let status = p.status(&placements)?;
+        let placements = p.settled(&p.bodies, None, solve, |_| true).map_err(|r| p.unheld(r))?;
+        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
         Ok(Solved { placements, status })
     }
 
@@ -894,8 +919,8 @@ impl AssemblyDocument {
             let (constraints, explain) = p.beside(hold);
             motion::solve(&p.bodies, &p.holding(&constraints, explain))
         };
-        let placements = p.settled(&p.bodies, None, solve, |_| true)?;
-        let status = p.status(&placements)?;
+        let placements = p.settled(&p.bodies, None, solve, |_| true).map_err(|r| p.unheld(r))?;
+        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
         Ok(Solved { placements, status })
     }
 
@@ -927,10 +952,10 @@ impl AssemblyDocument {
         let within = if whole.holds.is_empty() { None } else { solve(&whole.constraints()).ok().filter(gives) };
         let placements = match within.or_else(|| p.along(&held, path).filter(gives)) {
             Some(placements) => placements,
-            None => p.settled(&held, Some(path), solve, gives)?,
+            None => p.settled(&held, Some(path), solve, gives).map_err(|r| p.unheld(r))?,
         };
-        let placements = motion::solve(&placements, &p.mated(true))?;
-        let status = p.status(&placements)?;
+        let placements = motion::solve(&placements, &p.mated(true)).map_err(|r| p.unheld(r))?;
+        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
         Ok(Solved { placements, status })
     }
 
@@ -959,22 +984,16 @@ impl AssemblyDocument {
 
     fn read_status(&self) -> Result<Option<SolverStatus>, String> {
         let problem = self.gather(&Scope::new(&self.assembly, &self.table, &self.store)).map_err(|r| r.to_string())?;
-        let stored = |end: &End| stored_read(end).ok_or("a mate's face has no stored normal, axis or point");
-        let mut constraints = Vec::new();
-        let moved =
-            Moved { bodies: problem.bodies, ties: problem.ties, frames: problem.frames, movers: problem.movers };
-        for mate in problem.mates {
-            constraints.push(match mate {
-                Gathered::Origin { mate, body, axes, at, frame } => origin(mate, body, axes, at, frame),
-                Gathered::Lock { mate, a, b, relative } => Constraint::Lock { mate, a, b, relative },
-                Gathered::Between { mate, ends, rule } => {
-                    let planes = ends.iter().map(stored).collect::<Result<Vec<_>, _>>()?;
-                    constraints.extend(constraint(mate, planes, &rule).map_err(|r| r.to_string())?);
-                    continue;
-                }
-            });
+        let mut unstored = false;
+        let p = ProvenProblem::of(problem, |_, end| {
+            let read = stored_read(end);
+            unstored |= read.is_none();
+            Ok(read)
+        })
+        .map_err(|r| r.to_string())?;
+        if unstored {
+            return Err("a mate's face has no stored normal, axis or point".into());
         }
-        let p = ProvenProblem::new(moved, constraints);
         if motion::needs_motion(&p.bodies, &p.mated(false)) {
             return Ok(None);
         }

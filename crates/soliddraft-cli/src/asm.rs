@@ -40,6 +40,7 @@ usage: soliddraft asm new <file.dwasm> [--name <name>]
        soliddraft asm mirror <file.dwasm> <component>... (--plane right|front|top | --face <path>=<face>) [--opposite] [--part <path>=opposite|same[:x|y|z]]...
        soliddraft asm move <file.dwasm> <path>... (--to x,y,z | --by x,y,z) [--rotate ax,ay,az,deg]
        soliddraft asm hide|show|suppress|unsuppress <file.dwasm> <path>...
+       soliddraft asm fix|float <file.dwasm> <component>...
        soliddraft asm colour <file.dwasm> <path>... (--rgb '#rrggbb' [--metallic <0-1>] [--roughness <0-1>] | --none)
        soliddraft asm quality <file.dwasm> [<path>... (--set <quality> | --none)] [--every <quality>] [--json]
        soliddraft asm rename <file.dwasm> <component> <name>
@@ -92,6 +93,10 @@ mirror      Copies components as their mirror image across an assembly plane, or
 move        Places occurrences: --to sets the position relative to the assembly
             that holds each (with --rotate, the rotation too); --by moves them in
             the root's frame.
+
+fix, float  A fixed component of the root does not move by drag, move, mate or
+            solve. The first component inserted into an assembly, and every one
+            of an imported STEP assembly, starts fixed.
 
 hide, show, suppress, unsuppress
             Change occurrences. An occurrence below the root's own components is
@@ -316,6 +321,10 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         "suppress" | "unsuppress" => {
             edit(&file, &a, |doc| doc.set_suppressed(&paths(rest)?, command == "suppress").map_err(|e| e.to_string()))
         }
+        "fix" | "float" => edit(&file, &a, |doc| {
+            let ids = rest.iter().map(|c| component(c)).collect::<Result<Vec<_>, _>>()?;
+            doc.set_fixed(&ids, command == "fix").map_err(|e| e.to_string())
+        }),
         "colour" | "color" => edit(&file, &a, |doc| colour(doc, rest, &a)),
         "quality" if rest.is_empty() && a.value("--every").is_none() => quality_info(&file, &a),
         "quality" => edit(&file, &a, |doc| quality(doc, rest, &a)),
@@ -851,6 +860,7 @@ fn tree(file: &Path, a: &Args) -> Result<bool, String> {
                     "configuration": configuration,
                     "kind": if f.has(Flags::ASSEMBLY) { "assembly" } else { "part" },
                     "hidden": f.has(Flags::HIDDEN), "suppressed": f.has(Flags::SUPPRESSED),
+                    "fixed": doc.is_fixed(&t.path(*r)),
                     "colour": t.colour(*r).map(|a| a.base_color.to_string()),
                     "quality": t.quality(*r).map(Quality::describe),
                     "translation": p.translation.to_array(), "rotation": p.rotation.to_array(),
@@ -863,6 +873,9 @@ fn tree(file: &Path, a: &Args) -> Result<bool, String> {
         for ((r, d), configuration) in rows.into_iter().zip(shown) {
             let f = t.flags(r);
             let mut marks = configuration.map(|name| format!(" <{name}>")).unwrap_or_default();
+            if doc.is_fixed(&t.path(r)) {
+                marks.push_str(" (fixed)");
+            }
             if f.has(Flags::HIDDEN_SELF) {
                 marks.push_str(" (hidden)");
             }

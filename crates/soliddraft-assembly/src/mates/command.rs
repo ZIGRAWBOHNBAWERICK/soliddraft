@@ -827,8 +827,9 @@ impl AssemblyDocument {
             let scope = Scope::new(&candidate.assembly, &candidate.table, &candidate.store);
             for (i, entry) in candidate.assembly.mates.iter().enumerate() {
                 let MateEntry::Known(m) = entry else { continue };
-                // A mate that lost its face or edge has nothing here to prove.
-                if candidate.assembly.unresolved_mates.contains(&m.id()) {
+                // A mate that lost its face or edge, or is on a suppressed part, has
+                // nothing here to prove.
+                if candidate.assembly.unresolved_mates.contains(&m.id()) || scope.left_out(&OccurrencePath::root(), m) {
                     continue;
                 }
                 for (j, e) in m.faces().into_iter().enumerate() {

@@ -115,7 +115,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "assembly_activate_configuration",
             "Activate configuration",
             Icon::Config,
-            "Show another configuration's suppression, placements, values and exploded view",
+            "Show another configuration's suppression, part configurations, placements, mate values and exploded view",
         )
         .agents(Agents::Mcp, "The configuration that was active keeps the state the assembly had.", name_params)
         .undo(Undo::Step),

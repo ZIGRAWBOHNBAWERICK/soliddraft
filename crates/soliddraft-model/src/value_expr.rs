@@ -758,29 +758,33 @@ impl ValueTable {
         let mut out = self.clone();
         for entry in &mut out.entries {
             let Some(old) = saved.expression(entry.id) else { continue };
-            let mut text = String::new();
-            let mut at = 0;
-            for token in tokenize(&old.text)? {
-                let start = token.as_ptr() as usize - old.text.as_ptr() as usize;
-                text.push_str(&old.text[at..start]);
-                let first = token.as_bytes()[0];
-                let id = (first.is_ascii_alphabetic() || first == b'_').then(|| saved.id_of(token)).flatten();
-                match id {
-                    Some(id) => text.push_str(
-                        self.name_of(id).ok_or_else(|| format!("{} reads a value that is gone", entry.name))?,
-                    ),
-                    None => text.push_str(token),
-                }
-                at = start + token.len();
-            }
-            text.push_str(&old.text[at..]);
-            if self.parse(&text)?.tree != old.tree {
-                return Err(format!("{}: {text} no longer reads what it read", entry.name));
-            }
-            entry.expression = Expression { text, tree: old.tree.clone() };
+            entry.expression = self.reworded(saved, old).map_err(|e| format!("{}: {e}", entry.name))?;
         }
         resolve(&out.entries)?;
         Ok(out)
+    }
+
+    /// `old`, an expression written against `saved`, under the names its values have now.
+    /// Fails when it no longer reads what it read.
+    pub fn reworded(&self, saved: &ValueTable, old: &Expression) -> Result<Expression, String> {
+        let mut text = String::new();
+        let mut at = 0;
+        for token in tokenize(&old.text)? {
+            let start = token.as_ptr() as usize - old.text.as_ptr() as usize;
+            text.push_str(&old.text[at..start]);
+            let first = token.as_bytes()[0];
+            let id = (first.is_ascii_alphabetic() || first == b'_').then(|| saved.id_of(token)).flatten();
+            match id {
+                Some(id) => text.push_str(self.name_of(id).ok_or("it reads a value that is gone")?),
+                None => text.push_str(token),
+            }
+            at = start + token.len();
+        }
+        text.push_str(&old.text[at..]);
+        if self.parse(&text)?.tree != old.tree {
+            return Err(format!("{text} no longer reads what it read"));
+        }
+        Ok(Expression { text, tree: old.tree.clone() })
     }
 
     /// The ids in use.

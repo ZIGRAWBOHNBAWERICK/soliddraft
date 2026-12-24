@@ -70,10 +70,11 @@ pub mod surface;
 
 pub use binary::BinaryError;
 pub use bom::{Bom, BomLine, BomView};
-pub use configuration::{ComponentState, ConfigState, Configuration, Configurations, ExplodeStep};
-pub use configure::{PlacedOccurrence, component_path};
+pub use configuration::{ComponentState, ConfigState, Configuration, Configurations, ExplodeStep, MateState, Shows};
+pub use configure::{PlacedOccurrence, Reconfigured, component_path};
 pub use document::{
-    AssemblyDocument, Changes, EditError, ExactInput, Opening, RebuildReport, RefChange, Selection, SourceReport,
+    AssemblyDocument, Changes, EditError, ExactInput, Opening, RebuildReport, RefChange, Selection, ShownConfiguration,
+    SourceReport,
 };
 pub use file::{AssemblyPackage, CopyReader, FileError, RefCopy, TruthEntries};
 pub use interference::{
@@ -85,9 +86,9 @@ pub use load::{LoadError, LoadEvent, OpenOptions};
 pub use mass::{MassReport, NamedPart, PartMass};
 pub use mates::{
     Alignment, BoundedProof, ControllerPosition, EndView, EndpointSelector, Entity, FaceEndpoint, FaceSelector,
-    FreeMotion, GeneratorChoice, Mate, MateController, MateEdit, MateEntry, MateId, MateRefusal, PartEndpoint,
-    PartPlane, PathOptions, PlaneMeasurement, PlaneProof, ProofIdentity, RefusalCode, SlotConstraint, SlotInput,
-    SolverState, SolverStatus, Steer, StoredPiece, StoredSpline, StoredSupport, StoredTurn, SupportProof,
+    FreeMotion, GeneratorChoice, Mate, MateController, MateEdit, MateEntry, MateId, MateRefusal, MateValue,
+    PartEndpoint, PartPlane, PathOptions, PlaneMeasurement, PlaneProof, ProofIdentity, RefusalCode, SlotConstraint,
+    SlotInput, SolverState, SolverStatus, Steer, StoredPiece, StoredSpline, StoredSupport, StoredTurn, SupportProof,
     WidthConstraint, WidthInput, controller_values,
 };
 pub use mates::{Kinematics, Motion, Relative, SlideCoupling, Stop, mate_axis};

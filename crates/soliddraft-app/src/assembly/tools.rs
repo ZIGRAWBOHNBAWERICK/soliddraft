@@ -13,6 +13,8 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
     let part = state.assembly.last_part.clone().into_iter().collect();
     s.doc.refresh_references(part);
     let components: Vec<_> = s.components().into_iter().map(|row| {
+        let definition = s.doc.table().definition(row);
+        let configuration = s.doc.shown_configuration(definition).map(|shown| shown.name.clone());
         let table = s.doc.table();
         let def = s.doc.store().get(table.definition(row));
         let reference = s.doc.reference(table.definition(row));
@@ -29,7 +31,7 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
         let (status, now) = freshness(def);
         json!({
             "path": table.path(row),
-            "document": def.key.document,
+            "document": def.key.document, "configuration": configuration,
             "shown": def.key.revision,
             "pinned": reference.map(|r| &r.pinned),
             "now": now, "status": status, "warning": warning(def),

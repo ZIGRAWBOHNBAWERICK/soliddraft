@@ -647,7 +647,7 @@ fn a_followed_part_is_read_again_when_its_configuration_or_file_changes() {
     let rule = doc.follow_rule(p, "LPattern1", &[s], None).unwrap();
     let up = doc.put_pattern(None, vec![s], rule, Vec::new()).unwrap();
     assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (10.0, 30.0)]);
-    assert_eq!(doc.set_configuration(p, Some("Wide")).unwrap(), Vec::<String>::new());
+    assert_eq!(doc.set_configuration(p, Some("Wide")).unwrap(), Default::default());
     assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (10.0, 40.0)]);
     assert!(doc.undo(), "one step");
     assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (10.0, 30.0)]);
@@ -662,6 +662,97 @@ fn a_followed_part_is_read_again_when_its_configuration_or_file_changes() {
     let done = doc.replace(p, reference(&root, &bare), false).unwrap();
     assert!(done.notes[0].contains("no longer finds Hole1"), "{:?}", done.notes);
     assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (50.0, 10.0)], "the copies stay");
+}
+
+/// A plate with four holes in Default and two in Two, followed by a pin. What one
+/// configuration says about a copy another does not place is its own, and a sub-assembly
+/// placed in one has that one's copies.
+#[test]
+fn switching_configurations_keeps_what_each_says_about_its_copies() {
+    let dir = folder("copies-per-configuration");
+    let (plate, pin) = (dir.join("plate.dwprt"), dir.join("pin.dwprt"));
+    cylinder(&pin, 4.0, 12.0);
+    let holes = plate_with_holes(&plate, &[(10.0, 10.0)]);
+    let mut part = Document::open(&plate, kernel()).unwrap();
+    let layout =
+        PatternSpec::Linear { direction: soliddraft_kernel_api::Vec3::X, spacing: 10.0, count: 4, second: None };
+    add(&mut part, FeatureKind::Pattern(PatternFeature { layout, source: Some(holes), skipped: Vec::new() }));
+    let table = part.values_table();
+    let mut names = table.groups.iter().flat_map(|g| &g.rows).map(|r| r.name.clone());
+    let count = names.find(|n| n.contains("LPattern1") && n.to_lowercase().contains("count")).unwrap();
+    part.execute(Command::AddConfiguration { name: "Two".into() }).unwrap();
+    let two = Command::SetValueCell { configuration: "Two".into(), name: count, expression: Some("2".into()) };
+    part.execute(two).unwrap();
+    part.save(&plate).unwrap();
+
+    let sub = dir.join("sub.dwasm");
+    let mut doc = assembly(&sub);
+    let p = doc.insert(reference(&sub, &plate), Placement::IDENTITY).unwrap();
+    let s = doc.insert(reference(&sub, &pin), at(10.0, 10.0, 0.0)).unwrap();
+    let rule = doc.follow_rule(p, "LPattern1", &[s], None).unwrap();
+    let id = doc.put_pattern(None, vec![s], rule, vec![1]).unwrap();
+    let second: OccurrencePath = format!("{s}:{id}.2").parse().unwrap();
+    doc.set_suppressed(std::slice::from_ref(&second), true).unwrap();
+    doc.set_colour(&[format!("{s}:{id}.3").parse().unwrap()], painted("red", "#ff0000")).unwrap();
+    let default_bill = [("pin".to_owned(), 2), ("plate".to_owned(), 1)];
+    assert_eq!(bill(&mut doc), default_bill);
+
+    let other = doc.add_configuration("Other").unwrap();
+    let default = doc.configuration_id("Default").unwrap();
+    doc.activate_configuration(other).unwrap();
+    doc.set_configuration(p, Some("Two")).unwrap();
+    assert_eq!(pins(&mut doc, s), [(10.0, 10.0)], "the copy left out stays out");
+    doc.activate_configuration(default).unwrap();
+    assert_eq!(bill(&mut doc), default_bill, "the suppressed and the left out copy");
+    assert_eq!(shown_colour(&doc, &format!("{s}:{id}.3")).as_deref(), Some("red"));
+    assert_eq!(doc.assembly().pattern(id).unwrap().skipped, [1]);
+    doc.save(None).unwrap();
+
+    let top = dir.join("top.dwasm");
+    let mut above = assembly(&top);
+    let placed = above.insert(reference(&top, &sub), Placement::IDENTITY).unwrap();
+    assert_eq!(bill(&mut above), default_bill);
+    above.set_configuration(placed, Some("Other")).unwrap();
+    assert_eq!(bill(&mut above), [("pin".to_owned(), 1), ("plate (Two)".to_owned(), 1)]);
+}
+
+/// A hole that goes and comes back brings what was said about its copy with it, with no
+/// assembly configurations, also when the pattern was made again in between.
+#[test]
+fn a_place_that_comes_back_keeps_what_was_said_about_it() {
+    let dir = folder("place-comes-back");
+    let (plate, pin) = (dir.join("plate.dwprt"), dir.join("pin.dwprt"));
+    cylinder(&pin, 4.0, 12.0);
+    let all = [(10.0, 10.0), (20.0, 10.0), (30.0, 10.0), (40.0, 10.0)];
+    let holes = plate_with_holes(&plate, &all);
+    let root = dir.join("rig.dwasm");
+    let mut doc = assembly(&root);
+    let p = doc.insert(reference(&root, &plate), Placement::IDENTITY).unwrap();
+    let s = doc.insert(reference(&root, &pin), at(10.0, 10.0, 0.0)).unwrap();
+    let rule = doc.follow_rule(p, "Hole1", &[s], None).unwrap();
+    let id = doc.put_pattern(None, vec![s], rule, vec![3]).unwrap();
+    let second: OccurrencePath = format!("{s}:{id}.2").parse().unwrap();
+    doc.set_collision_shape(&second, Some(soliddraft_assembly::CollisionShape::Box)).unwrap();
+    doc.set_suppressed(std::slice::from_ref(&second), true).unwrap();
+    let before = [("pin".to_owned(), 2), ("plate".to_owned(), 1)];
+    assert_eq!(bill(&mut doc), before);
+
+    move_holes(&plate, holes, &[(10.0, 10.0), (20.0, 10.0)]);
+    assert_eq!(doc.rebuild().refusal, None);
+    assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (20.0, 10.0)]);
+    doc.save(None).unwrap();
+    let mut doc = AssemblyDocument::open(&root, options()).unwrap();
+    doc.finish_loading();
+    let again = doc.follow_rule(p, "Hole1", &[s], None).unwrap();
+    doc.put_pattern(Some(id), vec![s], again, Vec::new()).unwrap();
+
+    move_holes(&plate, holes, &all);
+    assert_eq!(doc.rebuild().refusal, None);
+    assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (20.0, 10.0), (30.0, 10.0)], "the fourth is still left out");
+    assert_eq!(bill(&mut doc), before);
+    let row = doc.table().find(&second).unwrap();
+    assert!(doc.table().flags(row).has(soliddraft_assembly::Flags::SUPPRESSED));
+    assert_eq!(doc.collision_shape(&second), Some(soliddraft_assembly::CollisionShape::Box), "chosen for robot export");
 }
 
 /// Review 10: Undo of deleting a followed plate brings its exploded step back too.

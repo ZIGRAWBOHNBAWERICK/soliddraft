@@ -21,15 +21,18 @@ use std::sync::{Arc, Mutex};
 use soliddraft_document::resolve::{Resolution, Resolver, repin};
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId, OpenDocument};
 use soliddraft_materials::{Appearance, Snapshots};
+use soliddraft_model::file::PartIdentity;
 use soliddraft_model::{Document as PartDocument, ValueTable};
 use soliddraft_tessellation::{Level, Quality, Settings};
 
 use crate::bom::ItemNumber;
+use crate::configure::Reconfigured;
 use crate::file::{AssemblyPackage, FileError, RefCopy, display_entry, level_entry};
 use crate::load::{self, LevelJob, LevelWorker, LoadError, LoadEvent, LoadHandle, Lookup, OpenOptions, Structure};
 use crate::mates::bodies::{self, Scope};
 use crate::mates::{MateEntry, MateRefusal, Proofs, SolverStatus};
 use crate::occurrence::{Flags, OccurrenceIndex, OccurrenceTable, label_of};
+use crate::part_ops::Recheck;
 use crate::path::{ComponentId, OccurrencePath, PatternId, SourceId, Step};
 use crate::placement::Placement;
 use crate::reference_mesh::MeshDocument;
@@ -198,8 +201,41 @@ pub(crate) struct TruthImage {
     pub(crate) next_id: u32,
 }
 
+/// What a placed file can show, and what it shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShownConfiguration {
+    /// The configuration shown, by name.
+    pub name: String,
+    /// Every configuration the file has.
+    pub choices: Vec<String>,
+}
+
+/// What a part or assembly file says about its configurations.
+#[derive(Default)]
+pub(crate) struct FileConfigurations {
+    /// The one it was saved in.
+    pub(crate) saved: Option<ConfigurationId>,
+    /// All of them, by id and name.
+    pub(crate) choices: Vec<(ConfigurationId, String)>,
+}
+
+impl FileConfigurations {
+    /// A sub-assembly's.
+    fn of(truth: &Assembly) -> FileConfigurations {
+        let id = |id: u32| ConfigurationId(id.to_string());
+        let rows = &truth.configurations;
+        FileConfigurations {
+            saved: rows.iter().find(|c| c.is_active()).map(|c| id(c.id)),
+            choices: rows.iter().map(|c| (id(c.id), c.name.clone())).collect(),
+        }
+    }
+}
+
 /// An open assembly.
 pub struct AssemblyDocument {
+    /// What [`AssemblyDocument::shown_configuration`] has read; a key names a revision, so
+    /// an entry never goes stale.
+    shown_configurations: HashMap<DefinitionKey, Option<Arc<ShownConfiguration>>>,
     path: Option<PathBuf>,
     id: DocumentId,
     pub(crate) assembly: Assembly,
@@ -373,6 +409,7 @@ impl AssemblyDocument {
             loading: None,
             levels: None,
             exact: HashMap::new(),
+            shown_configurations: HashMap::new(),
             drag: None,
             exploded: false,
             explode_moved: Vec::new(),
@@ -787,7 +824,7 @@ impl AssemblyDocument {
 
     // ----- edits -----
 
-    fn row(&self, path: &OccurrencePath) -> Result<OccurrenceIndex, EditError> {
+    pub(crate) fn row(&self, path: &OccurrencePath) -> Result<OccurrenceIndex, EditError> {
         if path.is_root() {
             return Err(EditError::Root);
         }
@@ -1044,12 +1081,25 @@ impl AssemblyDocument {
         Ok(())
     }
 
-    /// Suppresses or unsuppresses occurrences. One undo step. A sub-assembly that was
-    /// suppressed when the document opened has no rows below it; unsuppressing it
-    /// rereads the structure.
+    /// Suppresses or unsuppresses occurrences. One undo step. What is suppressed is left
+    /// out of mates and solves, so unsuppressing works out again what follows from the
+    /// parts, as showing a configuration does, and is refused when the mates cannot all
+    /// hold. A sub-assembly that was suppressed when the document opened has no rows below
+    /// it; unsuppressing it rereads the structure.
     pub fn set_suppressed(&mut self, paths: &[OccurrencePath], suppressed: bool) -> Result<(), EditError> {
         self.cancel_drag();
         let rows: Vec<OccurrenceIndex> = paths.iter().map(|p| self.row(p)).collect::<Result<_, _>>()?;
+        if !suppressed && self.works_out_from_parts(paths) {
+            self.finish_loading();
+            let mut truth = self.assembly.clone();
+            for path in paths {
+                match Self::owner(path) {
+                    Ok(c) => truth.component_mut(c).ok_or(EditError::NoComponent(c))?.suppressed = false,
+                    Err(p) => truth.override_mut(&p).suppressed = Some(false),
+                }
+            }
+            return self.reshow("Unsuppress", truth).map(drop);
+        }
         let (comps, ovs) = split_owners(paths.iter());
         // Suppressing can take rows away, or split a sub-assembly's row in two.
         let numbered = if suppressed { self.item_numbering() } else { Vec::new() };
@@ -1071,6 +1121,19 @@ impl AssemblyDocument {
             self.regrow();
         }
         Ok(())
+    }
+
+    /// Whether anything on the components holding `paths` can be worked out from the parts
+    /// they show: a mate here or in a sub-assembly, a followed pattern, or a chosen
+    /// configuration. Without one, showing them again changes rows only.
+    fn works_out_from_parts(&self, paths: &[OccurrencePath]) -> bool {
+        let held = paths.iter().filter_map(|p| self.assembly.component(p.steps().first()?.component));
+        let of_their_own = held
+            .filter_map(|c| self.assembly.source(c.source))
+            .any(|s| s.document.kind == DocKind::Assembly || s.document.configuration.is_some());
+        of_their_own
+            || self.assembly.known_mates().next().is_some()
+            || self.assembly.patterns.iter().any(|p| p.rule.follows().is_some())
     }
 
     /// Rereads the structure when a sub-assembly that is shown has no rows below it
@@ -1192,7 +1255,7 @@ impl AssemblyDocument {
     }
 
     /// The configurations root component `component` can show: a part's from its file at
-    /// the revision it is pinned at, Default first; a sub-assembly's from its truth.
+    /// the revision it is pinned at, Default first; a sub-assembly's from its file there.
     pub fn configurations_for(&mut self, component: ComponentId) -> Result<Vec<String>, EditError> {
         Ok(self.configuration_choices(component)?.into_iter().map(|(_, name)| name).collect())
     }
@@ -1208,44 +1271,106 @@ impl AssemblyDocument {
         Ok(Some(choices.into_iter().find(|(c, _)| *c == id).map_or(id.0, |(_, name)| name)))
     }
 
-    fn configuration_choices(&mut self, component: ComponentId) -> Result<Vec<(ConfigurationId, String)>, EditError> {
-        self.finish_loading();
-        let c = self.assembly.component(component).ok_or(EditError::NoComponent(component))?;
-        let mut document =
-            self.assembly.source(c.source).map(|s| s.document.clone()).ok_or(EditError::NoComponent(component))?;
+    /// The name of the configuration `definition` shows, the one its file was saved in
+    /// included, and the names it can show; `None` for a file with no configurations.
+    /// Read from the file once per definition, so it can be asked every frame.
+    pub fn shown_configuration(&mut self, definition: DefinitionIndex) -> Option<Arc<ShownConfiguration>> {
+        let key = self.store.get(definition).key.clone();
+        if let Some(found) = self.shown_configurations.get(&key) {
+            return found.clone();
+        }
+        // A definition not read yet is asked again; a file that cannot be read is not
+        // until the next Update, so that asking every frame costs nothing.
+
+        let d = self.store.get(definition);
+        let read = match d.kind {
+            DocKind::Assembly => d.original.is_some() || d.assembly.is_some(),
+            _ => self.refs.contains_key(&definition),
+        };
+        if !read {
+            return None;
+        }
+        let shown = self.definition_configurations(definition).ok().and_then(|file| {
+            let id = key.configuration.clone().or(file.saved)?;
+            let name = file.choices.iter().find(|(c, _)| *c == id).map(|(_, name)| name.clone())?;
+            let choices: Vec<String> = file.choices.into_iter().map(|(_, name)| name).collect();
+            (choices.len() > 1).then(|| Arc::new(ShownConfiguration { name, choices }))
+        });
+        self.shown_configurations.insert(key, shown.clone());
+        shown
+    }
+
+    /// The configuration `definition` shows when it is another than the one its file was
+    /// saved in: a placement that names that one is the same as one that names none.
+    pub(crate) fn other_configuration(&self, definition: DefinitionIndex) -> Option<ConfigurationId> {
+        let shown = self.store.get(definition).key.configuration.clone()?;
+        let saved = self.definition_configurations(definition).ok().and_then(|f| f.saved);
+        (saved.as_ref() != Some(&shown)).then_some(shown)
+    }
+
+    /// What a definition's file says about its configurations: a sub-assembly's from the
+    /// structure read, which needs no file, and a part's from its file.
+    pub(crate) fn definition_configurations(&self, definition: DefinitionIndex) -> Result<FileConfigurations, String> {
+        let d = self.store.get(definition);
+        if d.kind == DocKind::Assembly {
+            let truth = d.original.as_ref().or(d.assembly.as_ref()).ok_or("the sub-assembly is not loaded")?;
+            return Ok(FileConfigurations::of(truth));
+        }
+        self.file_configurations(self.refs.get(&definition).ok_or("the file is not known")?)
+    }
+
+    /// What the part or assembly file `document` pins says about its configurations.
+    fn file_configurations(&self, document: &DocRef) -> Result<FileConfigurations, String> {
+        let mut document = document.clone();
         document.configuration = None;
         match document.kind {
             DocKind::Part => {
-                let source = self
-                    .options
-                    .display
-                    .as_deref()
-                    .and_then(|d| d.kernel_source())
-                    .ok_or_else(|| EditError::Invalid("reading a part's configurations needs the kernel".into()))?;
-                let bytes = self.revision_bytes(&document).map_err(EditError::Invalid)?;
-                let part = source.exact(&bytes, None).map_err(EditError::Invalid)?;
-                Ok(part.configuration_names())
+                let part = PartIdentity::read(&self.revision_bytes(&document)?).map_err(|e| e.to_string())?;
+                Ok(FileConfigurations { saved: Some(part.saved_configuration()), choices: part.configuration_names() })
             }
             DocKind::Assembly => {
+                let package =
+                    AssemblyPackage::from_bytes(self.revision_bytes(&document)?).map_err(|e| e.to_string())?;
+                Ok(FileConfigurations::of(package.assembly()))
+            }
+            _ => Ok(FileConfigurations::default()),
+        }
+    }
+
+    /// The configurations a part or assembly file has at the revision `document` pins.
+    pub(crate) fn choices_of(&mut self, document: &DocRef) -> Result<Vec<(ConfigurationId, String)>, EditError> {
+        Ok(self.file_configurations(document).map_err(EditError::Invalid)?.choices)
+    }
+
+    pub(crate) fn configuration_choices(
+        &mut self,
+        component: ComponentId,
+    ) -> Result<Vec<(ConfigurationId, String)>, EditError> {
+        self.finish_loading();
+        let c = self.assembly.component(component).ok_or(EditError::NoComponent(component))?;
+        let document =
+            self.assembly.source(c.source).map(|s| s.document.clone()).ok_or(EditError::NoComponent(component))?;
+        match document.kind {
+            DocKind::Part => self.choices_of(&document),
+            // A sub-assembly's are in the structure already read, with or without its file.
+            DocKind::Assembly => {
                 let row = self.row(&crate::configure::component_path(component))?;
-                let sub = self.store.get(self.table.definition(row)).clone();
-                let truth = sub
-                    .original
-                    .or(sub.assembly)
-                    .ok_or_else(|| EditError::Invalid(format!("{} is not loaded", label_of(&document))))?;
-                Ok(truth.configurations.iter().map(|c| (ConfigurationId(c.id.to_string()), c.name.clone())).collect())
+                let file = self.definition_configurations(self.table.definition(row)).map_err(EditError::Invalid)?;
+                Ok(file.choices)
             }
             _ => Err(EditError::Invalid(format!("{} has no configurations", label_of(&document)))),
         }
     }
 
     /// Shows root component `component` in its part's or sub-assembly's configuration
-    /// `name`, or in the one its file was saved in (`None`). The component keeps its
-    /// placement and its mates, which are solved again on the configuration's shape, and
-    /// the patterns that follow it read its places again. A name the part or sub-assembly
-    /// does not have is refused with the names it has, and nothing changes. One undo step.
-    /// Returns what the user should know: a pattern that lost what it follows.
-    pub fn set_configuration(&mut self, component: ComponentId, name: Option<&str>) -> Result<Vec<String>, EditError> {
+    /// `name`, or in the one its file was saved in (`None`), in the active assembly
+    /// configuration. The others keep what they held when they were last left; one added
+    /// before the component was, or saved by an earlier version, has nothing held for it
+    /// and shows this one until it is left. The component keeps its placement,
+    /// its mates are matched to the faces of that configuration and solved again, and the
+    /// patterns that follow it read its places again. A name the part or sub-assembly does
+    /// not have is refused with the names it has, and nothing changes. One undo step.
+    pub fn set_configuration(&mut self, component: ComponentId, name: Option<&str>) -> Result<Reconfigured, EditError> {
         self.cancel_drag();
         let choices = self.configuration_choices(component)?;
         let wanted = match name {
@@ -1256,55 +1381,19 @@ impl AssemblyDocument {
                 EditError::Invalid(format!("no configuration {name}; it has {has}"))
             })?),
         };
-        let name = name.unwrap_or("the saved configuration");
         let old = self.assembly.component(component).ok_or(EditError::NoComponent(component))?.source;
         let mut document = self.assembly.source(old).ok_or(EditError::NoComponent(component))?.document.clone();
         if document.configuration == wanted {
-            return Ok(Vec::new());
+            return Ok(Reconfigured::default());
         }
-        document.configuration = wanted.clone();
-        let changed = document.id;
-        let mut proposed = self.assembly.clone();
-        let source = proposed.add_source(document);
-        proposed.component_mut(component).expect("checked above").source = source;
-        let mut candidate = AssemblyDocument::from_parts(
-            self.path.clone(),
-            self.id,
-            proposed,
-            self.packages.clone(),
-            self.options.clone(),
-        );
-        candidate.store = self.store.clone();
-        let mut lookup = Lookup::with_packages(self.packages.clone(), self.path.as_deref(), &self.options);
-        candidate.restructure(&mut lookup).map_err(|e| EditError::Invalid(e.to_string()))?;
-        candidate.start_loading(lookup);
-        candidate.finish_loading();
-        // A configuration that cannot be shown is refused, and nothing changes.
-        if let Some((_, d)) = candidate.store.iter().find(|(_, d)| {
-            Some(d.key.document) == changed && d.key.configuration == wanted && d.state == LoadState::Failed
-        }) {
-            return Err(EditError::Invalid(d.problem.clone().unwrap_or_else(|| format!("{name} cannot be shown"))));
+        document.configuration = wanted;
+        let mut truth = self.assembly.clone();
+        let source = truth.add_source(document);
+        truth.component_mut(component).expect("checked above").source = source;
+        if !truth.components.iter().any(|c| c.source == old) {
+            truth.sources.retain(|s| s.id != old);
         }
-        // Its shape changed: the patterns that follow it read it again, and the mates are
-        // solved again on it.
-        let mut notes = Vec::new();
-        let followed = candidate.follow_patterns(Some(&HashSet::from([component])), &mut notes);
-        let (mut components, overrides) =
-            self.solve_candidate(&mut candidate).map_err(|r| EditError::Invalid(r.to_string()))?;
-        if !components.contains(&component) {
-            components.push(component);
-        }
-        let mut before = self.image(&components, &overrides);
-        before.sources = self.assembly.sources.iter().map(|s| (s.id, Some(s.clone()))).collect();
-        if !self.assembly.sources.iter().any(|s| s.id == source) {
-            before.sources.push((source, None));
-        }
-        before.design = Some(Design::of(&self.assembly));
-        if followed {
-            before.whole = Some(Box::new(self.assembly.clone()));
-        }
-        self.adopt("Configuration", candidate, before);
-        Ok(notes)
+        self.reshow("Configuration", truth)
     }
 
     /// Fixes or floats components of the root. Nothing moves. One undo step.
@@ -2228,6 +2317,8 @@ impl AssemblyDocument {
         self.cancel_drag();
         let started = web_time::Instant::now();
         self.finish_loading();
+        // A file that was missing may be back.
+        self.shown_configurations.retain(|_, shown| shown.is_some());
         // Opposite hands are made again from changed sources before their pins are read.
         let followed = self.follow_opposite_hands();
         let only = only.map(|ids| ids.iter().copied().chain(followed.documents.iter().copied()).collect::<Vec<_>>());
@@ -2318,8 +2409,12 @@ impl AssemblyDocument {
                     let mut changes =
                         report.sources.iter().any(|s| s.status == RefChange::Updated || s.moved.is_some());
                     if problems.is_empty() {
-                        // A pattern that follows a part reads that part again.
+                        // A pattern that follows a part reads that part again, and a mate
+                        // waiting to be fixed looks for what it lost.
                         changes |= candidate.follow_patterns(None, &mut report.notes);
+                        if changes {
+                            candidate.match_mates(Recheck::Marked);
+                        }
                     }
                     let mut moved = (Vec::new(), Vec::new());
                     if problems.is_empty() && changes {

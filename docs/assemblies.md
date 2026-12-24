@@ -99,8 +99,8 @@ level of detail.
   keep theirs. When an edit numbers the members afresh, as another count in a grid does,
   what was left out, coloured or moved stays at its row and column. A third kind, `driven`, follows a part: see
   [Patterns that follow a part](#patterns-that-follow-a-part).
-- **Unresolved mates** (`unresolved_mates`, by id) name a face or edge that a replaced
-  part does not have. They are kept and listed, and every solve leaves them out.
+- **Unresolved mates** (`unresolved_mates`, by id) name a face or edge that the part now
+  there, replaced or shown in another configuration, does not have. They are kept and listed, and every solve leaves them out.
 - **Opposite hand** (`opposite_of`) records the sub-assembly a mirrored one was made
   from, the configuration it was placed in, and in `parts` one record per occurrence
   inside it that was posed or chosen: its `placement`, `hidden`, `suppressed` and
@@ -160,31 +160,53 @@ anything.
 - In [robotics export](#robotics-export) the fixed parts are one link with the parts mated to
   the origin, held to `base_link`.
 - The state is not part of a configuration: it holds in all of them, while each still keeps
-  its own placements.
+  its own placements. A change of configuration holds each fixed part where that
+  configuration places it, and is refused when the mates cannot then hold.
 
 ## Configurations
 
 A configuration is a named state of the assembly: which components are hidden or
-suppressed, where each sits, the overrides below them, the values that drive its mates and
-its exploded view. The truth always holds the active configuration's state, so loading,
-mates, interference and saving read it as they read any assembly. Every other
-configuration keeps its own state in its row:
+suppressed, where each sits, which configuration of its part or sub-assembly each shows,
+the overrides below them, its mates' distances, limits and angles, the values that drive
+them, which of its mates need fixing, the places of its patterns that follow a part and its
+exploded view. The truth always holds the active configuration's state, so
+loading, mates, interference, mass, the bill of materials, drawings and every export read
+it as they read any assembly. Every other configuration keeps its own state in its row:
 
 ```json
 "configurations": [
   { "id": 9, "name": "Default" },
   { "id": 10, "name": "Open", "state": {
-      "components": [ { "id": 2 }, { "id": 4, "placement": { "translation": [10.0, 10.0, 44.0] } } ],
-      "values": [ { "id": 8, "name": "gap", "expression": "30 mm" } ] } }
+      "components": [
+        { "id": 2, "shows": { "source": 1 } },
+        { "id": 4, "placement": { "translation": [10.0, 10.0, 44.0] }, "shows": { "source": 6, "configuration": "cfg1" } } ],
+      "values": [ ... ],
+      "mates": [ { "id": 7, "value": { "kind": "distance", "distance": { ... } } } ],
+      "patterns": [ { "id": 8, "places": [ ... ] } ],
+      "unresolved_mates": [] } }
 ]
 ```
 
 - The row without a `state` is the active one. Adding the first configuration also adds
   `Default`, active, for the state the assembly had; the new one starts as a copy of it.
 - Activating a configuration swaps: the truth's state goes into the row that was active
-  and the chosen row's state into the truth, as one undo step. A component inserted while
-  another configuration was active keeps its state; a value is matched by id, and its
-  expression keeps reading the values it read when saved, under their names now.
+  and the chosen row's state into the truth, as one undo step. The structure is read
+  again, what follows from the parts is worked out again (every mate is matched to the
+  faces now there, at all its ends, and patterns that follow a part read its places), and
+  the mates are solved. A mate that loses its face or edge is named and kept as
+  [needing fixing](#replace) until a configuration that has it is shown. Mates that cannot
+  all hold refuse the change and name themselves. A component or mate added while another
+  configuration was active keeps its state; a value is matched by id, and its expression
+  keeps reading the values it read when saved, under their names now. A row saved before
+  configurations kept part configurations leaves what each component shows as it is. A
+  part or sub-assembly configuration that its file no longer has gives way to the one the
+  file was saved in, and the change says so.
+- A mate on a suppressed part holds nothing until the part is back. Unsuppressing works
+  out the same things again, and is refused when the mates cannot all hold.
+- A sub-assembly placed in a configuration that is not its saved one shows what that
+  configuration held when it was last left: its pattern places and the mates then needing
+  fixing. A mate added or a part file changed since then is not looked at until the
+  configuration is activated in the sub-assembly and saved.
 - Every other edit changes the active configuration. Deleting a component takes it out of
   every configuration, and Undo brings it back.
 - Names are unique. The active configuration cannot be deleted; with one row left the
@@ -207,9 +229,18 @@ Each component can also show one of its own document's configurations
 - A sub-assembly placed in a configuration shows that configuration's placements,
   suppression, hiding and overrides. Its copy in the file stays the sub-assembly's own
   truth.
-- The component keeps its placement, and its mates are solved again on the new shape. A
-  name the document does not have is refused with the names it has, and nothing changes.
-  One undo step; the assembly's own configurations do not record the choice.
+- The component keeps its placement, its mates are matched to the faces of that
+  configuration and solved again, and a mate whose face is not there is named. A name the
+  document does not have is refused with the names it has, and nothing changes. One undo
+  step, in the active assembly configuration only.
+- The tree shows each component with its configuration, as `Block<2> (Tall)`; the
+  property panel and the component's menu change it, as do
+  `assembly_component_configuration`, the assistant's `assembly_parts` and
+  `soliddraft asm config <file> component <id> <name>`.
+- Replace keeps each component's configuration by name when the new file has it, in every
+  assembly configuration, and says when it does not; that component then shows the one the
+  new file was saved in. When the old file cannot be read, a configuration is kept only if
+  the new file is the same document and still has it.
 - The bill of materials lists a part once per configuration placed, as `name (configuration)`.
 
 ## Exploded views
@@ -721,7 +752,9 @@ The code is `crates/soliddraft-assembly/src/part_ops/`. Each operation is one un
 and acts on the assembly's own components; a pattern's copy stands for its seed. In the
 app they are on the Assembly ribbon, a component's right-click menu in the tree and the
 command line, and `soliddraft asm` has them too. The assistant has one tool for them,
-`assembly_parts`, whose `action` is `replace`, `mirror`, `pattern` or `delete_pattern`;
+`assembly_parts`, whose `action` is `replace`, `mirror`, `pattern` or `delete_pattern`, and
+also chooses configurations (`component_configuration`, `add_configuration`,
+`activate_configuration`);
 MCP clients also have `assembly_replace`, `assembly_mirror`, `assembly_pattern` and
 `assembly_delete_pattern`. An assistant's change waits on a card until the user applies
 it, unless auto-apply is on.
@@ -734,7 +767,7 @@ follow their seeds. Each mate on it is matched against the new file by the same 
 face, edge or vertex name. A mate that finds it stays and is solved again; one that does
 not goes to `unresolved_mates`, shows as "needs fixing" in the tree and is named in the
 result. Nothing is dropped. Delete it and make it again to fix it, or replace with a file
-that has the face. A gear, rack or screw mate whose joint is unresolved is unresolved too.
+that has the face. An Update that brings the face back clears the mark. A gear, rack or screw mate whose joint is unresolved is unresolved too.
 Replace is refused when the mates that remain cannot all hold. An unresolved mate stops no
 later edit or Update.
 
@@ -776,12 +809,14 @@ for a circular pattern. The rule keeps those placements in the followed part's f
 the copies move with that component, also when a mate moves it.
 
 The places are read again on Update, on Replace and when the component shows another
-configuration. Each keeps its number for as long as the part has it, so a member is known
-by its place: the sketch point, the row and column of a part's own pattern, or the
-position of a hole. With as many holes as before, the ones elsewhere are the same holes
-moved. In another part, put in the followed one's place, the feature is found by its name.
+configuration. Each place keeps its number, so a member is known by its place: the sketch
+point, the row and column of a part's own pattern, or the position of a hole. With as many
+holes as before, the ones elsewhere are the same holes moved. In another part, put in the followed one's place, the feature is found by its name.
 If the feature is gone, or the place the seed sits at, the copies stay where they were and
 the result says so; it also says when a place left out is gone.
+A place the part does not have any more stays in the rule, marked `"gone": true`: no
+member is placed there, and what the assembly says about that member (suppressed, left
+out, coloured, moved) comes back with the place.
 
 Counts, spacings, angles and left-out members are edited on the pattern afterwards.
 Copies count in mass properties, the bill of materials and drawings as any occurrence does.
@@ -959,7 +994,7 @@ soliddraft asm colour <file.dwasm> <path>... (--rgb '#rrggbb' [--metallic <0-1>]
 soliddraft asm quality <file.dwasm> [<path>... (--set <quality> | --none)] [--every <quality>] [--json]
 soliddraft asm rename <file.dwasm> <component> <name>
 soliddraft asm delete <file.dwasm> <component>...
-soliddraft asm config <file.dwasm> (list [--json] | add <name> | activate <name> | rename <name> <new> | delete <name>)
+soliddraft asm config <file.dwasm> (list [--json] | add <name> | activate <name> | rename <name> <new> | delete <name> | component <id> [<name> | --saved])
 soliddraft asm explode <file.dwasm> (list [--json] | add <path>... --direction x,y,z --distance <mm> | edit <step> ... | delete <step> | auto [--distance <mm>])
 soliddraft asm drawing <file.dwasm> <out.dwdrw> [--template <id>] [--exploded] [--json]
 soliddraft asm import <file.dwasm> <file.step> [--replace] [--json]

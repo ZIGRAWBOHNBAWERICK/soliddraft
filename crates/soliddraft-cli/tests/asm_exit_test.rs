@@ -75,6 +75,31 @@ fn save_block(path: &std::path::Path, w: f64) {
     doc.save(path).unwrap();
 }
 
+/// The command line places a component in a part configuration, per assembly
+/// configuration, and says which each shows.
+#[test]
+fn a_component_takes_a_part_configuration_from_the_command_line() {
+    let d = Dir::new("configurations");
+    let block = d.0.join("block.dwprt");
+    save_block(&block, 40.0);
+    let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
+    let mut part = Document::open(&block, kernel).unwrap();
+    part.execute(Command::AddConfiguration { name: "Wide".into() }).unwrap();
+    part.save(&block).unwrap();
+
+    d.ok(&["asm", "new", "rig.dwasm"]);
+    d.ok(&["asm", "insert", "rig.dwasm", "block.dwprt"]);
+    let id = d.json(&["asm", "tree", "rig.dwasm", "--json"])[0]["path"].as_str().unwrap().to_owned();
+    d.ok(&["asm", "config", "rig.dwasm", "add", "Second"]);
+    d.ok(&["asm", "config", "rig.dwasm", "activate", "Second"]);
+    d.ok(&["asm", "config", "rig.dwasm", "component", &id, "Wide"]);
+    let shown = |d: &Dir| d.json(&["asm", "config", "rig.dwasm", "component", &id, "--json"]);
+    assert_eq!(shown(&d)["configuration"], "Wide");
+    assert!(d.ok(&["asm", "tree", "rig.dwasm"]).contains("<Wide>"));
+    d.ok(&["asm", "config", "rig.dwasm", "activate", "Default"]);
+    assert_eq!(shown(&d)["configuration"], "Default");
+}
+
 #[test]
 fn assemblies_are_built_edited_and_rebuilt_from_the_command_line() {
     let d = Dir::new("build");

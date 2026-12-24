@@ -343,6 +343,12 @@ impl Pattern {
 
     /// Whether the pattern places a member `index` beside the seed.
     pub fn places(&self, index: u32) -> bool {
+        self.knows(index) && !self.rule.gone(index)
+    }
+
+    /// Whether the assembly may say something about member `index`: one that is placed,
+    /// or whose place the followed part does not have as it is shown now.
+    pub fn knows(&self, index: u32) -> bool {
         index != 0 && self.rule.has(index) && !self.skips(index)
     }
 
@@ -352,7 +358,8 @@ impl Pattern {
             PatternRule::Driven { places, .. } => (0, places.as_slice()),
             rule => (rule.len(), &[][..]),
         };
-        (1..counted).chain(followed.iter().map(|p| p.number).filter(|i| *i != 0)).filter(|i| !self.skips(*i))
+        let followed = followed.iter().filter(|p| !p.gone).map(|p| p.number);
+        (1..counted).chain(followed.filter(|i| *i != 0)).filter(|i| !self.skips(*i))
     }
 
     /// The members left out, by the numbers their places have under `rule`. One whose
@@ -409,8 +416,8 @@ pub enum PatternRule {
     },
 }
 
-/// One place of a pattern that follows a part. A place keeps its number for as long as
-/// the part has it, so what the assembly says about a member stays with that member.
+/// One place of a pattern that follows a part. A place keeps its number, also while the
+/// part does not have it, so what the assembly says about a member stays with that member.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DrivenPlace {
@@ -423,6 +430,10 @@ pub struct DrivenPlace {
     /// Which of the feature's places it is, when the feature tells them apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<PlaceKey>,
+    /// The part does not have it as it is shown now. No member is placed there; what the
+    /// assembly says about that member waits for the place to come back.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gone: bool,
 }
 
 /// The second direction of a linear pattern.
@@ -476,6 +487,16 @@ impl PatternRule {
             }
             (PatternRule::Driven { .. }, _) | (_, PatternRule::Driven { .. }) => Box::new(|_| None),
             _ => Box::new(move |index| to.has(index).then_some(index)),
+        }
+    }
+
+    /// Whether member `index`'s place is one the followed part does not have now.
+    pub fn gone(&self, index: u32) -> bool {
+        match self {
+            PatternRule::Driven { places, .. } => {
+                places.binary_search_by_key(&index, |p| p.number).is_ok_and(|i| places[i].gone)
+            }
+            _ => false,
         }
     }
 
@@ -998,7 +1019,7 @@ impl Assembly {
                 }
                 None => {}
                 Some((pid, index)) => {
-                    let ok = seeded.get(&pid).is_some_and(|p| p.seeds.contains(&first.component) && p.places(index));
+                    let ok = seeded.get(&pid).is_some_and(|p| p.seeds.contains(&first.component) && p.knows(index));
                     if !ok {
                         return bad(format!("override {} names a pattern member that does not exist", o.path));
                     }

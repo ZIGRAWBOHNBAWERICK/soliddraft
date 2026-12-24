@@ -229,18 +229,23 @@ fn a_part_saved_while_it_is_still_building_is_read_back() {
     assert!(found.len() == 1 && found[0].contains("Boss-Extrude1 takes very long"), "{found:?}");
 }
 
-#[test]
-fn a_save_from_a_rolled_back_view_compares_only_what_the_view_shows() {
-    let case = ribbon::case("edit-cancel-save-rolled-back");
+/// Two extrusions, 25 and 40 mm, seen as an editor opened on the second shows them.
+fn rolled_back_view() -> Document {
     let mut doc = Document::new("Views", Arc::new(gated::Gated::default()));
     for depth in [25.0, 40.0] {
         let params = ExtrudeParams { depth, ..Default::default() };
         doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
     }
-    // As an editor opened on the second extrusion does.
     doc.hold_rollback();
     doc.rollback = Some(1);
     doc.rebuild().unwrap();
+    doc
+}
+
+#[test]
+fn a_save_from_a_rolled_back_view_compares_only_what_the_view_shows() {
+    let case = ribbon::case("edit-cancel-save-rolled-back");
+    let doc = rolled_back_view();
     let mut state = AppState::new(doc);
     let path = case.path("views.dwprt");
 
@@ -260,24 +265,20 @@ fn a_save_from_a_rolled_back_view_compares_only_what_the_view_shows() {
 #[test]
 fn a_loss_is_said_after_the_part_is_replaced_and_keeps_the_window() {
     let case = ribbon::case("edit-cancel-save-replaced");
-    let (bytes, path) = saved_block(&case);
-    let (_release, doc) = still_building(&bytes);
     let mut app = ribbon::app(Document::new("Other", Arc::new(gated::Gated::default())));
+    // The first extrusion, which the view shows, does not build in the file once let go.
     let check = Arc::new(gated::Gated::default());
     {
         let mut rules = check.rules.lock().unwrap();
         rules.hold = Some(25.0);
-        rules.long = Some(25.0);
+        rules.refuse = vec![25.0];
     }
     let _check = Release(check.clone());
-    // The file builds nowhere without a limit, after the check is let go.
     let held = check.clone();
     let state = &mut app.state_mut().state;
-    let other = std::mem::replace(&mut state.doc, doc);
     state.saved_checks.open_on(move || held.clone());
-    check.rules.lock().unwrap().long = None;
-    check.rules.lock().unwrap().refuse = vec![25.0];
-    state.save_part(&path, &Default::default()).unwrap();
+    let other = std::mem::replace(&mut state.doc, rolled_back_view());
+    state.save_part(&case.path("views.dwprt"), &Default::default()).unwrap();
     state.doc = other;
 
     let root = egui::ViewportId::ROOT;

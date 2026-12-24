@@ -772,7 +772,7 @@
           ]
         },
         {
-          "pointer": "/summary/assembly/components/0/floating",
+          "pointer": "/summary/assembly/components/0/fixed",
           "equals": true
         },
         {

@@ -152,6 +152,8 @@ impl SolidDraftApp {
         crate::shortcut_menu::teach(&mut self.state);
         crate::part_check::show(ctx, &mut self.state);
         crate::print_check::show(ctx, &mut self.state);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::assembly_files::drawing::job::window(ctx, &mut self.state);
         crate::palette::show(ctx, &mut self.state);
         crate::top_bar::dialogs(ctx, &mut self.state);
         crate::shortcut_menu::customize(ctx, &mut self.state);

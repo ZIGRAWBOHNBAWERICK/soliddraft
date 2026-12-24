@@ -37,7 +37,9 @@ pub use assembly_measure::{
 };
 pub use measure::{Certainty, Measurement, PairEndpoint, PairQuantity, PointProof};
 mod assembly_measure;
+mod assembly_view;
 mod body_relation;
+pub use assembly_view::{AssemblyViewCurves, InstanceCurves, PlacedSolid, ViewSolid};
 pub use body_relation::{BodyContactFaces, BodyDistance, BodyQueryRefusal, BodyRelation, OverlapVolume, PlacedBody};
 mod checks;
 mod edit;
@@ -2075,6 +2077,18 @@ pub trait Kernel: Send + Sync {
     fn view_curves(&self, body: BodyId, spec: &drawing::ViewSpec) -> KernelResult<drawing::ViewCurves> {
         let _ = (body, spec);
         Err(KernelError::Unsupported("view_curves".into()))
+    }
+
+    /// `body`'s exact solid for a view of several parts, or `None` when it has none, as
+    /// an approximate body, a lattice or a sheet.
+    fn view_solid(&self, _body: BodyId) -> KernelResult<Option<ViewSolid>> {
+        Ok(None)
+    }
+
+    /// The hidden-line view of placed solids that hide each other. The solids come from
+    /// [`Kernel::view_solid`] of this backend, from this session or another.
+    fn assembly_view(&self, _parts: &[PlacedSolid], _spec: &drawing::ViewSpec) -> KernelResult<AssemblyViewCurves> {
+        Err(KernelError::Unsupported("assembly_view".into()))
     }
 
     /// The outline of `body` seen from `direction` (towards the eye), without

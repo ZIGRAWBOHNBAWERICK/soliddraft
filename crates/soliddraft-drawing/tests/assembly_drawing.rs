@@ -15,8 +15,8 @@ use soliddraft_drawing::file::{FileMeta, from_bytes, to_bytes};
 use soliddraft_drawing::placed::{PlacedPart, component_of};
 use soliddraft_drawing::project;
 use soliddraft_drawing::{
-    AlignAxis, AnnotationKind, AnnotationState, Boundary, Command, ContentHash, CurveKind, DocKind, DocRef, DocumentId,
-    Drawing, DrawingMeta, FoldDirection, Rigid, Scale, TableKind, Template, Units, ViewKind, apply,
+    AlignAxis, AnnotationKind, AnnotationState, Attach, Boundary, Command, ContentHash, CurveKind, DocKind, DocRef,
+    DocumentId, Drawing, DrawingMeta, FoldDirection, Rigid, Scale, TableKind, Template, Units, ViewKind, apply,
 };
 use soliddraft_kernel_api::Vec3;
 use soliddraft_kernel_api::drawing::StandardView;
@@ -47,6 +47,7 @@ fn model<'k>(revision: &[u8], parts: Vec<(PlacedPart<'k>, u32)>) -> AssemblyMode
         items,
         exploded: Vec::new(),
         bom,
+        views: Default::default(),
         bom_view: String::new(),
     }
 }
@@ -448,6 +449,47 @@ fn a_balloon_leader_lands_on_a_visible_stretch_of_its_edge() {
         .map(|c| distance_to(&c.path, at))
         .fold(f64::INFINITY, f64::min);
     assert!(on_visible < 1e-6, "the leader lands {on_visible} mm from the base's visible line work, at {at:?}");
+}
+
+/// A part drawn by its own view, as every box here is, is named when that view left lines
+/// undecided: they are drawn as visible, so the part shows see-through.
+#[test]
+fn a_part_whose_own_view_left_lines_undecided_is_named() {
+    let mut k = BoxKernel::new();
+    k.undecided = true;
+    let first = model(b"r1", vec![base(&k)]);
+    drawing_of(&first, "iso-a3", vec![StandardView::Isometric], None);
+    assert_eq!(first.views.incomplete(), ["Part<2>"]);
+}
+
+/// A box's edges along one axis are as long as each other. A balloon stays on whichever of
+/// them it is on, so a rebuild with no change to the model moves no balloon.
+#[test]
+fn a_rebuild_keeps_a_balloon_on_the_edge_it_is_on() {
+    let k = BoxKernel::new();
+    let first = model(b"r1", vec![base(&k)]);
+    let drawing = drawing_of(&first, "iso-a3", vec![StandardView::Isometric], None);
+    let next = later(&first, b"r2", vec![base(&k)]);
+    let on = |d: &Drawing| {
+        let balloon =
+            d.sheets[0].annotations.iter().find(|a| matches!(a.body, AnnotationKind::Balloon { .. })).unwrap();
+        let Attach::Point { at } = balloon.anchors[0].attach else { panic!("a balloon on a point") };
+        at
+    };
+    assert_eq!(on(&update_assembly_drawing(&drawing, &next).unwrap()), on(&drawing));
+
+    // The middles of the base's four 100 mm edges. Three of them show in this view.
+    let mut kept = 0;
+    for at in [(0.0, 0.0), (0.0, 10.0), (60.0, 0.0), (60.0, 10.0)].map(|(y, z)| Vec3::new(50.0, y, z)) {
+        let mut moved = drawing.clone();
+        for a in &mut moved.sheets[0].annotations {
+            for anchor in &mut a.anchors {
+                anchor.attach = Attach::Point { at };
+            }
+        }
+        kept += u32::from(on(&update_assembly_drawing(&moved, &next).unwrap()) == at);
+    }
+    assert_eq!(kept, 3);
 }
 
 /// The base and a post, with `extra` more rows in the BOM.

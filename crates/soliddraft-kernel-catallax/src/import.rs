@@ -322,6 +322,22 @@ pub(super) fn replace_file(request: &FileReplacementRequest<'_>) -> KernelResult
     Ok(FileReplacement::Verified { old_recipe_sha256: analysis.old_recipe_sha256, imports })
 }
 
+/// The body a saved part had, from the reader that made it or, failing that, from the
+/// other one. A reader that gives no body has not opened it, however it says so: it may
+/// refuse the file, or leave a gap open that was closed when the part was saved.
+fn saved_body(
+    own: impl FnOnce() -> KernelResult<ImportStepResult>,
+    other: impl FnOnce() -> KernelResult<ImportStepResult>,
+) -> KernelResult<ImportStepResult> {
+    let made = |answer: &KernelResult<ImportStepResult>| answer.as_ref().is_ok_and(|read| !read.bodies.is_empty());
+    let first = own();
+    if made(&first) {
+        return first;
+    }
+    let second = other();
+    if made(&second) { second } else { first }
+}
+
 impl CatallaxKernel {
     pub(super) fn direct_face(
         &self,
@@ -503,20 +519,11 @@ impl CatallaxKernel {
         let tolerant = || self.import_tolerant_body(tag, &ImportStepRequest { decisions: &[], ..*request });
         // A declined repair leaves its solid open, which only the exact reader knows how to do.
         let declined = request.decisions.iter().any(|decision| matches!(decision, Decision::Decline { .. }));
-        let saved = request.route.filter(|_| format == ImportFormat::Step && !declined);
-        // The saved part had this body, so a reader that gives none has not opened it, however
-        // it says so. The reader that made the body is asked first, then the other one.
-        let made = |answer: &KernelResult<ImportStepResult>| answer.as_ref().is_ok_and(|read| !read.bodies.is_empty());
-        let first = match saved {
-            Some(ImportRoute::Exact) => exact(),
-            Some(ImportRoute::Tolerant) => tolerant(),
-            None => return exact(),
-        };
-        if made(&first) {
-            return first;
+        match request.route.filter(|_| format == ImportFormat::Step && !declined) {
+            None => exact(),
+            Some(ImportRoute::Exact) => saved_body(exact, tolerant),
+            Some(ImportRoute::Tolerant) => saved_body(tolerant, exact),
         }
-        let second = if saved == Some(ImportRoute::Exact) { tolerant() } else { exact() };
-        if made(&second) { second } else { first }
     }
 
     /// The exact reader. A new STEP import it cannot finish within its share, or refuses,
@@ -742,4 +749,51 @@ fn checked_mesh(source: &[u8]) -> KernelResult<()> {
         return Err(KernelError::InvalidInput("Import one closed mesh solid at a time.".into()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reader that leaves a gap open refuses nothing and makes no body. The other reader
+    /// is asked then too, and what the first one said stands when neither makes the body.
+    #[test]
+    fn a_saved_body_is_asked_of_the_other_reader_when_the_first_leaves_it_open() {
+        let read = |bodies: &[&str], left_open: &[&str]| {
+            let record = HistoryRecord {
+                seq: 1,
+                tag: OpTag::new("F1.import"),
+                op: OpKind::ImportStep,
+                faces: Default::default(),
+                edges: Default::default(),
+                vertices: Default::default(),
+                face_roles: Vec::new(),
+            };
+            let body = |name: &&str| ImportedBody {
+                name: (*name).to_owned(),
+                result: OpResult { body: BodyId::from_raw(1), record: record.clone() },
+                tolerance_mm: None,
+                earlier_faces: Vec::new(),
+            };
+            Ok(ImportStepResult {
+                bodies: bodies.iter().map(body).collect(),
+                left_open: left_open.iter().map(|name| (*name).to_owned()).collect(),
+                record: RepairRecord {
+                    format: REPAIR_FORMAT.into(),
+                    source: RepairSource { name: "a.step".into(), sha256: String::new() },
+                    derivative: None,
+                    changes: Vec::new(),
+                    face_tolerances: Vec::new(),
+                    source_incidence: Vec::new(),
+                    tolerant: None,
+                },
+            })
+        };
+        let refused = || Err(KernelError::InvalidInput("refused".into()));
+        let opened = saved_body(|| read(&[], &["#1"]), || read(&["#1"], &[])).unwrap();
+        assert_eq!((opened.bodies.len(), opened.left_open.len()), (1, 0));
+        assert_eq!(saved_body(refused, || read(&["#1"], &[])).unwrap().bodies.len(), 1);
+        assert_eq!(saved_body(|| read(&[], &["#1"]), refused).unwrap().left_open, ["#1"]);
+        assert!(saved_body(refused, || read(&[], &["#1"])).is_err());
+    }
 }

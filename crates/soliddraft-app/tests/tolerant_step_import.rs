@@ -641,3 +641,45 @@ fn a_part_the_released_app_saved_keeps_its_references_on_the_same_faces() {
     assert!(!again.model().part_json().contains("checked:"));
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+/// SolidDraft 0.11.2 saved this part and could not open it again: two imported bodies, with
+/// planes on eight of their faces, and a configuration added before the part was first
+/// reopened. That version kept what it read of the file in one copy of the features only.
+#[test]
+fn a_configured_part_the_released_app_could_not_reopen_opens_whole() {
+    let saved = include_bytes!("data/configured-import-0.11.2.dwprt");
+    let open = |bytes: &[u8]| {
+        soliddraft_app::file::open_bytes("two.dwprt", bytes, soliddraft_app::startup::kernel(), None).unwrap()
+    };
+    let whole = |doc: &Document| {
+        assert!(doc.features.iter().all(|f| f.status == soliddraft_app::document::FeatureStatus::Ok));
+        assert_eq!((doc.features.len(), doc.model().live_bodies().len()), (10, 2));
+        let refs = doc.model().stored_face_refs();
+        assert_eq!(refs.len(), 8);
+        for (owner, face) in refs {
+            let named = doc.faces.iter().find(|named| {
+                soliddraft_model::FeatureId(named.feature as u32) == face.feature
+                    && face.label.ends_with(&format!(" · {}", named.label))
+            });
+            let (now, was) = (named.expect("the face has its name").centroid, face.fingerprint.centroid);
+            let apart = Vec3::new(now.x.into(), now.y.into(), now.z.into()).distance(was);
+            assert!(apart < 0.02, "{owner}: {} moved {apart} mm", face.label);
+        }
+    };
+    let configuration = |doc: &Document| doc.model().active_configuration().cloned();
+    let mut doc = open(saved);
+    whole(&doc);
+    assert!(configuration(&doc).is_some(), "the part opens in the configuration it was saved in");
+    assert_eq!(doc.model().configuration_names().len(), 2);
+    assert_eq!(doc.model().import_notes().len(), 2);
+
+    // It saves and opens in either configuration, and has nothing left to say.
+    doc = open(&doc.model().to_bytes().unwrap());
+    whole(&doc);
+    assert!(doc.model().import_notes().is_empty());
+    doc.apply(Command::ActivateConfiguration { name: "Default".into() }).unwrap();
+    whole(&doc);
+    doc = open(&doc.model().to_bytes().unwrap());
+    whole(&doc);
+    assert_eq!((configuration(&doc), doc.model().configuration_names().len()), (None, 2));
+}

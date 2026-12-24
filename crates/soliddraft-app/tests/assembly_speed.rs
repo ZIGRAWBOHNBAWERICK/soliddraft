@@ -53,6 +53,7 @@ fn memory(field: &str) -> f64 {
 
 struct Speed {
     h: App,
+    out: PathBuf,
     assembly: String,
     times: Vec<Value>,
     answers: serde_json::Map<String, Value>,
@@ -97,6 +98,15 @@ impl Speed {
         self.answers.insert(format!("{}/{step}", self.assembly), answer);
     }
 
+    /// Writes what is known so far, so a run that is stopped leaves what it measured.
+    fn keep(&self) {
+        let times = serde_json::to_string_pretty(&self.times).unwrap();
+        std::fs::write(self.out.join("times.json"), times).unwrap();
+        // What each operation answered, without the folder it ran in.
+        let answers = serde_json::to_string_pretty(&self.answers).unwrap().replace(self.out.to_str().unwrap(), "");
+        std::fs::write(self.out.join("answers.json"), answers).unwrap();
+    }
+
     fn note(&mut self, step: &str, ms: Vec<f64>, more: Value) {
         let mut sorted = ms.clone();
         sorted.sort_by(f64::total_cmp);
@@ -115,6 +125,7 @@ impl Speed {
             memory("VmHWM:")
         );
         self.times.push(row);
+        self.keep();
     }
 
     /// The accepted placements, freedoms and mates: what a faster build must leave as it was.
@@ -378,7 +389,8 @@ fn assembly_speed() {
         .wgpu()
         .build_eframe(|cc| SolidDraftApp::new(cc, soliddraft_app::startup::new_document(), Automation::default()));
     h.run_steps(10);
-    let mut speed = Speed { h, assembly: "200".into(), times: Vec::new(), answers: serde_json::Map::new() };
+    let mut speed =
+        Speed { h, out: out.clone(), assembly: "200".into(), times: Vec::new(), answers: serde_json::Map::new() };
 
     let t = Instant::now();
     two_hundred(speed.state(), &out);
@@ -440,9 +452,5 @@ fn assembly_speed() {
         speed.select("2");
         speed.reports(&file);
     }
-    std::fs::write(out.join("times.json"), serde_json::to_string_pretty(&speed.times).unwrap()).unwrap();
-    // What each operation answered, without the folder it ran in.
-    let answers = serde_json::to_string_pretty(&speed.answers).unwrap().replace(out.to_str().unwrap(), "");
-    std::fs::write(out.join("answers.json"), answers).unwrap();
     soliddraft_app::file::set_config_dir(None);
 }

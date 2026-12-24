@@ -9,6 +9,7 @@ use soliddraft_model::hole_wizard::HoleFit;
 use soliddraft_model::thread::INTERNAL_CLASSES;
 
 use super::{CutAction, CutTool, Request, make};
+use crate::number_field::NumberField;
 use crate::state::{AppState, NoteKind};
 use crate::theme;
 
@@ -248,7 +249,7 @@ pub(super) fn apply(state: &mut AppState) {
 fn millimetres(ui: &mut egui::Ui, label: &str, value: &mut f64, lowest: f64) {
     ui.horizontal(|ui| {
         ui.label(label);
-        ui.add(egui::DragValue::new(value).speed(0.1).range(lowest..=100_000.0).suffix(" mm"));
+        ui.add(NumberField::new(value).speed(0.1).range(lowest..=100_000.0).suffix(" mm"));
     });
 }
 
@@ -381,7 +382,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
             ui.horizontal(|ui| {
                 ui.label("Move");
                 for value in &mut draft.nudge {
-                    ui.add(egui::DragValue::new(value).speed(0.1).suffix(" mm"));
+                    ui.add(NumberField::new(value).speed(0.1).suffix(" mm"));
                 }
             });
             note(ui, "Click another face to start there instead.");

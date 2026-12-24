@@ -250,7 +250,9 @@ fn detail_panel(ui: &mut egui::Ui, s: &mut DrawingSession, actions: &mut Vec<Dra
             }
         }
         labelled(ui, "Custom", |ui| {
-            let r = ui.add(egui::DragValue::new(&mut s.draft.factor).speed(0.1).range(1.0..=20.0).suffix("×"));
+            let r = ui.add(
+                crate::number_field::NumberField::new(&mut s.draft.factor).speed(0.1).range(1.0..=20.0).suffix("×"),
+            );
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Detail factor"));
         });
         value_row(ui, "Label", &s.doc.drawing.next_view_label);
@@ -335,7 +337,12 @@ fn broken_out_panel(ui: &mut egui::Ui, s: &mut DrawingSession, actions: &mut Vec
         section_gap(ui);
         theme::section_label(ui, "Depth");
         labelled(ui, "Depth", |ui| {
-            let r = ui.add(egui::DragValue::new(&mut s.draft.depth).speed(0.5).range(0.1..=10_000.0).suffix(" mm"));
+            let r = ui.add(
+                crate::number_field::NumberField::new(&mut s.draft.depth)
+                    .speed(0.5)
+                    .range(0.1..=10_000.0)
+                    .suffix(" mm"),
+            );
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Broken-out depth"));
         });
         hint(ui, "Model millimetres from the point of the part nearest the eye.");
@@ -419,7 +426,9 @@ pub fn gdt_editor(ui: &mut egui::Ui, g: &mut GdtDraft, salt: &str) -> bool {
     section_gap(ui);
     theme::section_label(ui, "Tolerance");
     labelled(ui, "Value", |ui| {
-        let r = ui.add(egui::DragValue::new(&mut g.tolerance).speed(0.01).range(0.0001..=100.0).max_decimals(4));
+        let r = ui.add(
+            crate::number_field::NumberField::new(&mut g.tolerance).speed(0.01).range(0.0001..=100.0).max_decimals(4),
+        );
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Tolerance value"));
         changed |= r.changed();
         if ui.selectable_label(g.diameter, "⌀").on_hover_text("Cylindrical zone").clicked() {
@@ -736,7 +745,9 @@ pub fn view_extras(ui: &mut egui::Ui, s: &DrawingSession, v: &View, actions: &mu
             if profile.len() < 3 {
                 labelled(ui, "Radius", |ui| {
                     let mut r = *radius;
-                    let resp = ui.add(egui::DragValue::new(&mut r).speed(0.5).range(1.0..=1000.0).suffix(" mm"));
+                    let resp = ui.add(
+                        crate::number_field::NumberField::new(&mut r).speed(0.5).range(1.0..=1000.0).suffix(" mm"),
+                    );
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Detail radius"));
                     if (resp.drag_stopped() || (resp.lost_focus() && resp.changed())) && (r - radius).abs() > 1e-6 {
                         actions.push(DrawingAction::Command(Command::EditView {

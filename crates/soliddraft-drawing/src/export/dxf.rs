@@ -468,7 +468,7 @@ fn normalize(deg: f64) -> f64 {
     deg.rem_euclid(360.0)
 }
 
-fn line_type(name: &str, description: &str, pattern: &[f64]) -> LineType {
+pub(super) fn line_type(name: &str, description: &str, pattern: &[f64]) -> LineType {
     LineType {
         name: name.to_owned(),
         description: description.to_owned(),

@@ -1290,7 +1290,7 @@ fn datum_target(ui: &mut egui::Ui, doc: &Document, form: &mut State) {
     }
     let mut number = form.target_number.trim().parse::<u32>().unwrap_or(1);
     caption(ui, "Number", |ui| {
-        ui.add(egui::DragValue::new(&mut number).range(1..=999))
+        ui.add(crate::number_field::NumberField::new(&mut number).range(1..=999))
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Target number"));
     });
     form.target_number = number.to_string();

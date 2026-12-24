@@ -286,7 +286,8 @@ impl State {
                 });
             ui.horizontal(|ui| {
                 ui.label("Offset");
-                let response = ui.add(egui::DragValue::new(&mut self.offset).speed(0.25).suffix(" mm"));
+                let response =
+                    ui.add(crate::number_field::NumberField::new(&mut self.offset).speed(0.25).suffix(" mm"));
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Section offset"));
                 self.dragging = response.dragged();
             });

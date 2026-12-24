@@ -146,6 +146,8 @@ pub enum Key {
     RevolveFlip,
     /// Holds the place of a section a tick box has turned off, so its header shows.
     SectionOff,
+    /// A field of the Base flange or Edge flange form.
+    Sheet(crate::sheet_metal::form::SheetKey),
 }
 
 /// The section of an extrusion's or cut's start.
@@ -468,6 +470,8 @@ pub fn spec(
             }
             ("wrap", Icon::Wrap, fields)
         }
+        EditorParams::BaseFlange(_) => ("base_flange", Icon::BaseFlange, crate::sheet_metal::form::fields(params)),
+        EditorParams::EdgeFlange(_) => ("edge_flange", Icon::EdgeFlange, crate::sheet_metal::form::fields(params)),
         EditorParams::Thicken(_) => (
             "thicken",
             Icon::Shell,
@@ -532,6 +536,7 @@ pub fn spec(
                 crate::state::ProfileFeature::Revolve => Icon::Revolve,
                 crate::state::ProfileFeature::Sweep => Icon::Sweep,
                 crate::state::ProfileFeature::Wrap => Icon::Wrap,
+                crate::state::ProfileFeature::BaseFlange => Icon::BaseFlange,
             };
             ("pick_sketch", icon, fields)
         }
@@ -587,7 +592,7 @@ fn shape_fields(ui: &mut egui::Ui, edit: &mut soliddraft_model::ShapeEdit, tools
     let scalar = |ui: &mut egui::Ui, label: &str, unit: &str, value: &mut f64| {
         ui.horizontal(|ui| {
             ui.label(label);
-            ui.add(egui::DragValue::new(value).speed(0.1).suffix(unit));
+            ui.add(crate::number_field::NumberField::new(value).speed(0.1).suffix(unit));
         });
     };
     // Split and Imprint each cut with a plane or a body, or with a path. A new Fill fills
@@ -745,6 +750,8 @@ pub(crate) struct Context {
     grades: properties::GradeChoices,
     /// Whether the kernel builds a graded wall for the open Shell or Thicken.
     graded_thickness: bool,
+    /// What the sheet metal forms read from the part.
+    sheet: crate::sheet_metal::form::Facts,
 }
 
 impl Context {
@@ -796,6 +803,7 @@ pub(crate) fn context(state: &crate::state::AppState) -> Option<Context> {
     };
     Some(Context {
         editing: editor.target.is_some(),
+        sheet: crate::sheet_metal::form::facts(&state.doc, &editor.params, editor.target),
         graded_thickness,
         imprint_tools: if matches!(
             editor.params,
@@ -1005,7 +1013,7 @@ fn sharp_taper(ui: &mut egui::Ui, choices: &mut crate::document::ExtrudeChoices)
         choices.taper = enabled.then_some(3.0);
     }
     if let Some(angle) = &mut choices.taper {
-        ui.add(egui::DragValue::new(angle).speed(0.1).suffix("°"))
+        ui.add(crate::number_field::NumberField::new(angle).speed(0.1).suffix("°"))
             .on_hover_text("Positive narrows the material away from the sketch");
     }
 }
@@ -1023,7 +1031,7 @@ fn draft_option(ui: &mut egui::Ui, key: Key, draft: &mut Option<crate::document:
             ui,
             "Draft angle",
             "°",
-            egui::DragValue::new(&mut d.angle).speed(0.25).range(0.01..=89.0).fixed_decimals(2),
+            crate::number_field::NumberField::new(&mut d.angle).speed(0.25).range(0.01..=89.0).fixed_decimals(2),
         ),
         (Key::TaperOutward, Some(d)) => {
             ui.checkbox(&mut d.outward, "Outward").on_hover_text("Widen the sides as they grow, not narrow them");
@@ -1032,7 +1040,7 @@ fn draft_option(ui: &mut egui::Ui, key: Key, draft: &mut Option<crate::document:
     }
 }
 
-fn number(ui: &mut egui::Ui, label: &str, unit: &str, widget: impl egui::Widget) {
+pub(crate) fn number(ui: &mut egui::Ui, label: &str, unit: &str, widget: impl egui::Widget) {
     number_field(ui, label, unit, widget);
 }
 
@@ -1047,7 +1055,7 @@ fn number_field(ui: &mut egui::Ui, label: &str, unit: &str, widget: impl egui::W
 /// preview's depth asks.
 fn depth_field(ui: &mut egui::Ui, value: &mut f64, focus: bool) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(36.0), 24.0), egui::Sense::hover());
-    let widget = egui::DragValue::new(value).speed(0.5).range(0.01..=100_000.0).fixed_decimals(2);
+    let widget = crate::number_field::NumberField::new(value).speed(0.5).range(0.01..=100_000.0).fixed_decimals(2);
     let response = crate::form_bar::value_cell(ui, rect, "mm", |ui, inner| ui.put(inner, widget));
     if focus {
         response.request_focus();
@@ -1056,7 +1064,12 @@ fn depth_field(ui: &mut egui::Ui, value: &mut f64, focus: bool) {
 }
 
 fn mm(ui: &mut egui::Ui, label: &str, value: &mut f64) {
-    number(ui, label, "mm", egui::DragValue::new(value).speed(0.5).range(0.01..=100_000.0).fixed_decimals(2));
+    number(
+        ui,
+        label,
+        "mm",
+        crate::number_field::NumberField::new(value).speed(0.5).range(0.01..=100_000.0).fixed_decimals(2),
+    );
 }
 
 /// A choice whose box and open entries a browser check can find: the box is noted as
@@ -1145,7 +1158,7 @@ fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, name: &str, value: &mut T, cho
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, name));
 }
 
-fn readout(ui: &mut egui::Ui, text: impl Into<String>) {
+pub(crate) fn readout(ui: &mut egui::Ui, text: impl Into<String>) {
     let text = text.into();
     ui.add(egui::Label::new(&text).truncate()).on_hover_text(text);
 }
@@ -1383,7 +1396,7 @@ fn shared(
 fn thickness(ui: &mut egui::Ui, label: &str, grade: &mut soliddraft_model::FieldGrade, available: bool) -> bool {
     match grade {
         Grade::Constant(value) => {
-            let _response = number_field(ui, label, "mm", egui::DragValue::new(value).speed(0.1));
+            let _response = number_field(ui, label, "mm", crate::number_field::NumberField::new(value).speed(0.1));
             #[cfg(target_arch = "wasm32")]
             crate::web::show_control("Thickness value", _response.rect);
         }
@@ -1451,6 +1464,13 @@ pub(crate) fn render(
         picked_edges(ui, editor);
         return false;
     }
+    if let Key::Sheet(key) = key {
+        let sketch_name = |id| {
+            context.sketches.iter().find(|(i, _)| *i == id).map_or_else(|| "Missing sketch".into(), |(_, n)| n.clone())
+        };
+        crate::sheet_metal::form::render(ui, key, &mut editor.params, &context.sheet, &sketch_name);
+        return false;
+    }
     if let Key::QuickProfile(circle) = key {
         let (name, profile) = if circle {
             ("Circle", ProfileKind::Circle { diameter: 24.0 })
@@ -1474,7 +1494,7 @@ pub(crate) fn render(
             shape_fields(ui, edit, &context.imprint_tools, context.editing)
         }
         (EditorParams::Offset(p), Key::Offset) => {
-            number(ui, "Offset", "mm", egui::DragValue::new(&mut p.distance).speed(0.1));
+            number(ui, "Offset", "mm", crate::number_field::NumberField::new(&mut p.distance).speed(0.1));
         }
         (EditorParams::Thicken(p), Key::Thickness) => {
             return thickness(ui, "Thickness", &mut p.thickness, context.graded_thickness);
@@ -1498,7 +1518,12 @@ pub(crate) fn render(
             );
         }
         (EditorParams::Wrap(w), Key::WrapHeight) => {
-            number(ui, "Height", "mm", egui::DragValue::new(&mut w.height).speed(0.1).range(0.0..=f64::MAX));
+            number(
+                ui,
+                "Height",
+                "mm",
+                crate::number_field::NumberField::new(&mut w.height).speed(0.1).range(0.0..=f64::MAX),
+            );
         }
         (EditorParams::Thicken(p), Key::ThickenFaces) => {
             let labels: Vec<&str> = p.faces.iter().map(|f| f.label.as_str()).collect();
@@ -1625,9 +1650,12 @@ pub(crate) fn render(
                 }
             });
         }
-        (EditorParams::Revolve(p), Key::Angle) => {
-            number(ui, "Angle", "°", egui::DragValue::new(&mut p.angle_deg).speed(1.0).range(0.0..=360.0))
-        }
+        (EditorParams::Revolve(p), Key::Angle) => number(
+            ui,
+            "Angle",
+            "°",
+            crate::number_field::NumberField::new(&mut p.angle_deg).speed(1.0).range(0.0..=360.0),
+        ),
         (EditorParams::Sweep(p), Key::Profile) => readout(ui, sketch_name(p.sketch.0 as u64)),
         (EditorParams::Sweep(p), Key::PathStart) => {
             if ui
@@ -1665,7 +1693,12 @@ pub(crate) fn render(
         (EditorParams::Sweep(p), Key::SweepTwist) => {
             // A twist already saved stays editable, so it can be cleared after the path changes.
             if crate::sweep_panel::turnable(&p.path) || p.twist_deg != 0.0 {
-                number(ui, "Twist", "°", egui::DragValue::new(&mut p.twist_deg).speed(1.0).range(-3600.0..=3600.0));
+                number(
+                    ui,
+                    "Twist",
+                    "°",
+                    crate::number_field::NumberField::new(&mut p.twist_deg).speed(1.0).range(-3600.0..=3600.0),
+                );
             } else {
                 readout(ui, "Coming soon");
             }
@@ -1942,7 +1975,12 @@ pub(crate) fn render(
         }
         (EditorParams::Hole(p), Key::TipAngle) => {
             if let HoleTip::Cone { angle_deg } = &mut p.tip {
-                number(ui, "Tip angle", "°", egui::DragValue::new(angle_deg).speed(0.5).range(1.0..=179.0));
+                number(
+                    ui,
+                    "Tip angle",
+                    "°",
+                    crate::number_field::NumberField::new(angle_deg).speed(0.5).range(1.0..=179.0),
+                );
             }
         }
         (EditorParams::Hole(p), Key::HeadKind) => {
@@ -1973,7 +2011,12 @@ pub(crate) fn render(
         }
         (EditorParams::Hole(p), Key::HeadAngle) => {
             if let Some(HoleHead::Countersink { angle_deg, .. }) = &mut p.head {
-                number(ui, "Head angle", "°", egui::DragValue::new(angle_deg).speed(0.5).range(1.0..=179.0));
+                number(
+                    ui,
+                    "Head angle",
+                    "°",
+                    crate::number_field::NumberField::new(angle_deg).speed(0.5).range(1.0..=179.0),
+                );
             }
         }
         (EditorParams::Lattice(_), Key::Body) | (EditorParams::Gyroid(_), Key::Body) => readout(ui, "Part body"),
@@ -1986,7 +2029,7 @@ pub(crate) fn render(
         ),
         (EditorParams::Pattern(p), Key::Count) => {
             let (PatternSpec::Linear { count, .. } | PatternSpec::Circular { count, .. }) = &mut p.layout;
-            number(ui, "Copies", "", egui::DragValue::new(count).speed(1.0).range(2..=1000));
+            number(ui, "Copies", "", crate::number_field::NumberField::new(count).speed(1.0).range(2..=1000));
         }
         (EditorParams::Pattern(p), Key::Spacing) => {
             if let PatternSpec::Linear { spacing, .. } = &mut p.layout {
@@ -2007,7 +2050,12 @@ pub(crate) fn render(
         }
         (EditorParams::Pattern(p), Key::Count2) => {
             if let PatternSpec::Linear { second: Some(row), .. } = &mut p.layout {
-                number(ui, "Rows", "", egui::DragValue::new(&mut row.count).speed(1.0).range(1..=1000));
+                number(
+                    ui,
+                    "Rows",
+                    "",
+                    crate::number_field::NumberField::new(&mut row.count).speed(1.0).range(1..=1000),
+                );
             }
         }
         (EditorParams::Pattern(p), Key::Spacing2) => {
@@ -2027,7 +2075,7 @@ pub(crate) fn render(
                     ui,
                     "Angle",
                     "°",
-                    egui::DragValue::new(angle).speed(0.5).range(0.01..=100_000.0).fixed_decimals(2),
+                    crate::number_field::NumberField::new(angle).speed(0.5).range(0.01..=100_000.0).fixed_decimals(2),
                 );
             }
         }
@@ -2059,7 +2107,12 @@ pub(crate) fn render(
         (EditorParams::ReferencePlane(source), Key::Offset) => {
             let mut offset = source.offset();
             let plane = source_plane(source);
-            number(ui, "Offset", "mm", egui::DragValue::new(&mut offset).speed(0.5).range(-100_000.0..=100_000.0));
+            number(
+                ui,
+                "Offset",
+                "mm",
+                crate::number_field::NumberField::new(&mut offset).speed(0.5).range(-100_000.0..=100_000.0),
+            );
             set_source(source, plane, offset);
         }
         (EditorParams::Mirror(p), Key::PlaneSource) => {
@@ -2180,7 +2233,7 @@ pub(crate) fn render(
                     if let Some(turn) = turn {
                         use soliddraft_kernel_api::Vec3;
                         choice(ui, "Rotate about", &mut turn.axis, &[(Vec3::X, "X"), (Vec3::Y, "Y"), (Vec3::Z, "Z")]);
-                        number(ui, "Angle", "°", egui::DragValue::new(&mut turn.degrees).speed(0.1));
+                        number(ui, "Angle", "°", crate::number_field::NumberField::new(&mut turn.degrees).speed(0.1));
                         properties::coord(ui, "direct_pivot_x", "Pivot X", &mut turn.origin.x);
                         properties::coord(ui, "direct_pivot_y", "Pivot Y", &mut turn.origin.y);
                         properties::coord(ui, "direct_pivot_z", "Pivot Z", &mut turn.origin.z);
@@ -2245,7 +2298,7 @@ pub(crate) fn render(
             ui,
             "Angle",
             "°",
-            egui::DragValue::new(&mut p.angle).speed(0.5).range(0.01..=100_000.0).fixed_decimals(2),
+            crate::number_field::NumberField::new(&mut p.angle).speed(0.5).range(0.01..=100_000.0).fixed_decimals(2),
         ),
         (EditorParams::Draft(p), Key::Reverse) => {
             ui.checkbox(&mut p.reverse, "Reverse pull");
@@ -2297,14 +2350,28 @@ pub(crate) fn render(
                 info
             });
         }
+        // A lattice saved before it had sizes holds none; showing the fields gives it none.
         (EditorParams::Lattice(p), Key::CellSize) => {
-            number(ui, "Cell size", "mm", egui::DragValue::new(p.cell_size_mm.get_or_insert(0.0)).speed(0.1))
+            let mut size = p.cell_size_mm.unwrap_or(0.0);
+            number(ui, "Cell size", "mm", crate::number_field::NumberField::new(&mut size).speed(0.1));
+            if p.cell_size_mm.unwrap_or(0.0) != size {
+                p.cell_size_mm = Some(size);
+            }
         }
-        (EditorParams::Lattice(p), Key::BeamRadius) => match p.radius_mm.get_or_insert(Grade::Constant(0.0)) {
-            Grade::Constant(v) => number(ui, "Beam radius", "mm", egui::DragValue::new(v).speed(0.1)),
-            graded => {
+        (EditorParams::Lattice(p), Key::BeamRadius) => match &mut p.radius_mm {
+            Some(Grade::Constant(v)) => {
+                number(ui, "Beam radius", "mm", crate::number_field::NumberField::new(v).speed(0.1));
+            }
+            Some(graded) => {
                 if ui.button(graded.kind().label()).clicked() {
                     return true;
+                }
+            }
+            None => {
+                let mut radius = 0.0;
+                number(ui, "Beam radius", "mm", crate::number_field::NumberField::new(&mut radius).speed(0.1));
+                if radius != 0.0 {
+                    p.radius_mm = Some(Grade::Constant(radius));
                 }
             }
         },
@@ -2317,16 +2384,16 @@ pub(crate) fn render(
             &context.grades,
         ),
         (EditorParams::Lattice(p), Key::Accuracy) => {
-            number(ui, "Accuracy", "mm", egui::DragValue::new(&mut p.accuracy_mm).speed(0.01))
+            number(ui, "Accuracy", "mm", crate::number_field::NumberField::new(&mut p.accuracy_mm).speed(0.01))
         }
         (EditorParams::Lattice(p), Key::MinimumDetail) => {
-            number(ui, "Minimum detail", "mm", egui::DragValue::new(&mut p.min_detail_mm).speed(0.01))
+            number(ui, "Minimum detail", "mm", crate::number_field::NumberField::new(&mut p.min_detail_mm).speed(0.01))
         }
         (EditorParams::Gyroid(p), Key::Period) => {
-            number(ui, "Period", "mm", egui::DragValue::new(&mut p.period_mm).speed(0.1))
+            number(ui, "Period", "mm", crate::number_field::NumberField::new(&mut p.period_mm).speed(0.1))
         }
         (EditorParams::Gyroid(p), Key::Level) => match &mut p.level {
-            Grade::Constant(v) => number(ui, "Level", "", egui::DragValue::new(v).speed(0.01)),
+            Grade::Constant(v) => number(ui, "Level", "", crate::number_field::NumberField::new(v).speed(0.01)),
             graded => {
                 if ui.button(graded.kind().label()).clicked() {
                     return true;
@@ -2337,10 +2404,10 @@ pub(crate) fn render(
             properties::grade_options(ui, "Network level", &mut p.level, "", 0.01, &context.grades)
         }
         (EditorParams::Gyroid(p), Key::Accuracy) => {
-            number(ui, "Accuracy", "mm", egui::DragValue::new(&mut p.accuracy_mm).speed(0.01))
+            number(ui, "Accuracy", "mm", crate::number_field::NumberField::new(&mut p.accuracy_mm).speed(0.01))
         }
         (EditorParams::Gyroid(p), Key::MinimumDetail) => {
-            number(ui, "Minimum detail", "mm", egui::DragValue::new(&mut p.min_detail_mm).speed(0.01))
+            number(ui, "Minimum detail", "mm", crate::number_field::NumberField::new(&mut p.min_detail_mm).speed(0.01))
         }
         (EditorParams::PickPlane, Key::PlaneDatum(i)) => {
             if let Some((plane, name)) = context.datums.get(i as usize)

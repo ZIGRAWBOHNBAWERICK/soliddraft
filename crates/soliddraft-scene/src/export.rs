@@ -432,9 +432,11 @@ fn bodies(
         for (part, why) in &unknown {
             checks.push(Finding::warning(format!("{name} has no mass in the file. {part}")).because(why.clone()));
         }
+        let mut estimate = None;
         let inertial = (unknown.is_empty() && !masses.is_empty())
             .then(|| soliddraft_materials::mass::combine_in_place(masses))
             .and_then(|m| {
+                estimate = m.estimate;
                 Some(Inertial {
                     mass_kg: m.mass_kg,
                     volume_mm3: m.volume_mm3,
@@ -442,6 +444,12 @@ fn bodies(
                     inertia_kg_mm2: m.inertia_kg_mm2?,
                 })
             });
+        if let Some(estimate) = estimate.filter(|_| inertial.is_some()) {
+            // "estimate, within about 0.2%" reads on from "estimates".
+            let words = estimate.words();
+            let within = words.trim_start_matches("estimate");
+            notes.push(format!("the mass, centre of mass and inertia of link {name} are estimates{within}"));
+        }
         of.push(links.len());
         links.push(Link { name, parts, inertial, frame });
     }

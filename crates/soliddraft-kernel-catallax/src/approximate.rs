@@ -52,7 +52,9 @@ pub(crate) struct Approximate {
     // Only answers are kept. A refusal may be the caller's allowance running out, and the
     // next caller, with a fresh one, must get the answer and not that refusal again.
     topology: OnceLock<Topology>,
-    mass: OnceLock<cover::Measured>,
+    // A measurement's refusal is kept too, when the caller had the whole allowance: the
+    // next would be refused the same, after the same work.
+    mass: OnceLock<KernelResult<Arc<cover::Measured>>>,
 }
 
 /// A planar face's support plane in exact numbers: its normal, a point on it, and whether
@@ -561,16 +563,8 @@ impl Approximate {
         let sample = self.sample(start)?;
         // The allowance is for exact work. This ends at its triangle limit, or on Cancel.
         let policy = RequestPolicy::Limited(crate::request::UNLIMITED_WORK);
-        let fitted = on_request_allowance(policy, "tessellate", |dec| {
-            let surfaces = match &self.geometry {
-                Geometry::Imported { opened, index } => imported::surfaces(opened, *index, dec)?,
-                _ => imported::written_surfaces(
-                    self.body().map_err(|_| Refusal::new("approximate.surfaces", "the body has no surfaces"))?,
-                    dec,
-                )?,
-            };
-            mesh::fit(&sample, &surfaces, chord, dec)
-        });
+        let fitted =
+            on_request_allowance(policy, "tessellate", |dec| mesh::fit(&sample, &self.surfaces(dec)?, chord, dec));
         let fitted = match fitted {
             Ok(fitted) => fitted,
             // A stopped request writes nothing. A body whose surfaces cannot be read is
@@ -726,12 +720,18 @@ impl Approximate {
         self.measured().map(|measured| measured.mass)
     }
 
-    fn measured(&self) -> KernelResult<&cover::Measured> {
+    fn measured(&self) -> KernelResult<Arc<cover::Measured>> {
         if let Some(measured) = self.mass.get() {
-            return Ok(measured);
+            return measured.clone();
         }
-        let measured = self.measure()?;
-        Ok(self.mass.get_or_init(|| measured))
+        let lasting = whole_allowance();
+        let measured = self.measure().map(Arc::new);
+        // Numbers from no sample are the answer, however little the caller had left.
+        let complete = matches!(&measured, Ok(measured) if !measured.sampled);
+        if complete || (lasting && !stopped()) {
+            return self.mass.get_or_init(|| measured).clone();
+        }
+        measured
     }
 
     fn measure(&self) -> KernelResult<cover::Measured> {
@@ -747,29 +747,46 @@ impl Approximate {
             Some(mass) => mass,
             None => self.display_mass()?,
         };
-        Ok(cover::Measured { mass, areas: BTreeMap::new() })
+        Ok(cover::Measured { mass, faces: cover::Faces::Display, sampled: false })
     }
 
     /// An imported body measured on its real faces. The display only divides them up, and
     /// one that strays from them gets no numbers.
     fn measure_faces(&self) -> KernelResult<cover::Measured> {
-        if let Geometry::Imported { opened, index } = &self.geometry
-            && let Some(mass) = imported::healed_mass(opened, *index)
-        {
-            return Ok(cover::Measured { mass, areas: BTreeMap::new() });
+        let shown = |mass| cover::Measured { mass, faces: cover::Faces::Display, sampled: false };
+        if let Geometry::Imported { opened, index } = &self.geometry {
+            if let Some(mass) = imported::healed_mass(opened, *index) {
+                return Ok(shown(mass));
+            }
+            // A healed body's display is Catallax's mesh of a checked model, which follows it.
+            if imported::healed(opened, *index) {
+                return Ok(shown(self.display_mass()?));
+            }
         }
+        self.on_faces(|sample, surfaces, chord, dec| cover::measure(sample, surfaces, chord, cover::WALK_WORK, dec))
+    }
+
+    /// Each face's surface of an imported body, to carry its display onto.
+    fn surfaces(&self, dec: &mut Decider) -> Result<cover::Surfaces<'_>, Refusal> {
+        match &self.geometry {
+            Geometry::Imported { opened, index } => imported::surfaces(opened, *index, dec),
+            _ => imported::written_surfaces(
+                self.body().map_err(|_| Refusal::new("approximate.surfaces", "the body has no surfaces"))?,
+                dec,
+            ),
+        }
+    }
+
+    /// Runs `run` over the display sample and the surface of each face of an imported body.
+    fn on_faces<T>(
+        &self,
+        run: impl FnOnce(&Sample, &cover::Surfaces<'_>, f64, &mut Decider) -> Result<T, cover::Gap>,
+    ) -> KernelResult<T> {
         let options = catallax_mesh::MeshOptions::default();
         let sample = self.sample(&options)?;
-        // A healed body's display is Catallax's mesh of a checked model, which follows it.
-        if matches!(&self.geometry, Geometry::Imported { opened, index } if imported::healed(opened, *index)) {
-            return Ok(cover::Measured { mass: self.display_mass()?, areas: BTreeMap::new() });
-        }
-        let measured = on_request_allowance(RequestPolicy::Query, "mass_properties", |dec| {
-            let surfaces = match &self.geometry {
-                Geometry::Imported { opened, index } => imported::surfaces(opened, *index, dec)?,
-                _ => imported::written_surfaces(self.body().expect("a direct edit is numerical"), dec)?,
-            };
-            match cover::measure(&sample, &surfaces, options.chord_tolerance.to_f64_nearest(), dec) {
+        let measured = on_request_allowance(RequestPolicy::Mass, "mass_properties", |dec| {
+            let surfaces = self.surfaces(dec)?;
+            match run(&sample, &surfaces, options.chord_tolerance.to_f64_nearest(), dec) {
                 Err(cover::Gap::Refused(refusal)) => Err(refusal),
                 answer => Ok(answer),
             }
@@ -778,6 +795,7 @@ impl Approximate {
         measured.map_err(|gap| {
             KernelError::Unsupported(match gap {
                 cover::Gap::Display(why) => why.into(),
+                cover::Gap::Costly => TOO_DETAILED.into(),
                 _ => UNCOVERED.into(),
             })
         })
@@ -788,7 +806,7 @@ impl Approximate {
     /// no fit, or the measure does not answer within the query allowance.
     fn fitted_mass(&self) -> Option<MassProperties> {
         let fitted = self.fitted.as_ref()?;
-        let measured = on_request_allowance(RequestPolicy::Query, "mass_properties", |dec| {
+        let measured = on_request_allowance(RequestPolicy::Mass, "mass_properties", |dec| {
             let accuracy = catallax_measure::Accuracy::default();
             catallax_measure::swept_volume_area_centroid(&fitted.model, fitted.body, &accuracy, dec)
                 .map(|answer| answer.value)
@@ -819,7 +837,7 @@ impl Approximate {
 
     /// Mass properties already estimated, without starting.
     pub(crate) fn cached_mass(&self) -> Option<MassProperties> {
-        self.mass.get().map(|measured| measured.mass)
+        self.mass.get()?.as_ref().ok().map(|measured| measured.mass)
     }
 
     /// Catallax admitted the body under its stated tolerance; an exact check has no
@@ -836,20 +854,28 @@ impl Approximate {
         Ok(estimate(edge.length))
     }
 
-    /// The area of one face: measured on the real face of an imported body, and otherwise
-    /// estimated on the display sample.
+    /// The area of one face.
     pub(crate) fn face_area(&self, face: FaceId) -> KernelResult<Measurement> {
+        self.face_numbers(face).map(|(area, _)| estimate(area))
+    }
+
+    /// One face's area and area centroid: measured on the real face of an imported solid,
+    /// and otherwise estimated on the display sample. A body that is refused gives none.
+    pub(crate) fn face_numbers(&self, face: FaceId) -> KernelResult<(f64, Vec3)> {
         if self.kind() == BodyKind::Solid && self.imported_solid() {
-            let areas = &self.measured()?.areas;
-            if let Some((key, _)) = self.faces.iter().find(|(_, id)| **id == face)
-                && let Some(area) = areas.get(key)
-            {
-                return Ok(estimate(*area));
+            let key = self.faces.iter().find(|(_, id)| **id == face).map(|(key, _)| key.as_str());
+            let key = key.ok_or_else(|| KernelError::InvalidInput(format!("no face {face:?}")))?;
+            if let cover::Faces::Measured(faces) = &self.measured()?.faces {
+                return faces.get(key).copied().ok_or_else(|| KernelError::Unsupported(FACE_NOT_MEASURED.into()));
             }
         }
-        let topology = self.topology()?;
-        let face = topology.face(face).ok_or_else(|| KernelError::InvalidInput(format!("no face {face:?}")))?;
-        Ok(estimate(face.area))
+        // Read in place: this is asked on every frame a face is shown.
+        if self.topology.get().is_none() {
+            self.topology()?;
+        }
+        let found = self.topology.get().and_then(|topology| topology.face(face));
+        let found = found.ok_or_else(|| KernelError::InvalidInput(format!("no face {face:?}")))?;
+        Ok((found.area, found.centroid))
     }
 
     /// The body as a numerical STEP file: the file states that it is approximate. Catallax
@@ -921,6 +947,17 @@ impl Approximate {
         });
         bytes
     }
+}
+
+/// Whether this request may spend what a measurement is given, so that what it answers, a
+/// refusal included, any other such request would too.
+fn whole_allowance() -> bool {
+    let whole = crate::MASS_WORK - crate::MASS_WORK / 20;
+    !stopped() && catallax_numbers::operation_work_left().is_none_or(|left| left >= whole)
+}
+
+fn stopped() -> bool {
+    Interrupt::current().is_some_and(|interrupt| interrupt.stopped())
 }
 
 /// The numerical STEP writer's standalone allowance is smaller than the application's.
@@ -1096,6 +1133,13 @@ fn step_string(value: &str) -> String {
 const UNCOVERED: &str = "The drawing of this imported part does not follow its faces closely enough to measure it, \
                          so its volume, area and mass are not given.";
 
+/// Said of an imported part that takes more than the allowance to measure.
+const TOO_DETAILED: &str = "This imported part is too detailed to measure closely enough, so its volume, area and \
+                            mass are not given.";
+
+/// Said of a face of an imported part that was not measured with the rest.
+const FACE_NOT_MEASURED: &str = "This face could not be measured, so its area is not given.";
+
 /// A value with no claimed bound.
 fn estimate(value: f64) -> Measurement {
     Measurement { value, lo: value, hi: value, certainty: Certainty::Approximate }
@@ -1215,6 +1259,9 @@ fn box_middle(points: impl Iterator<Item = Vec3>) -> Vec3 {
     (around.min + around.max) * 0.5
 }
 
+/// The axis pairs of the second moments, in the order they are kept.
+const SECOND: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (2, 0)];
+
 /// Integrals over the solid inside a closed triangle mesh, by the divergence theorem over
 /// signed tetrahedra from `origin`. The middle of the mesh's box as the origin lets a part
 /// far from the world's keep its digits.
@@ -1233,10 +1280,24 @@ impl Moments {
         Self { origin, volume: 0.0, first: Vec3::ZERO, second: [0.0; 6], area: 0.0 }
     }
 
-    fn add(&mut self, corners: [Vec3; 3]) {
+    /// Adds the integrals of another, about its own origin, `times` over. What it holds
+    /// must be closed, so that they count alike from any origin.
+    fn add_moved(&mut self, other: &Moments, times: f64) {
+        let by = other.origin - self.origin;
+        let (first, volume) = (other.first, other.volume);
+        self.volume += times * volume;
+        self.first = self.first + (first + by * volume) * times;
+        let (d, f) = ([by.x, by.y, by.z], [first.x, first.y, first.z]);
+        for (k, (i, j)) in SECOND.into_iter().enumerate() {
+            self.second[k] += times * (other.second[k] + d[i] * f[j] + d[j] * f[i] + d[i] * d[j] * volume);
+        }
+    }
+
+    /// Adds the tetrahedron from the origin to a triangle, `times` over.
+    fn add(&mut self, corners: [Vec3; 3], times: f64) {
         let [a, b, c] = corners.map(|corner| corner - self.origin);
-        self.area += (b - a).cross(c - a).length() * 0.5;
-        let six = a.dot(b.cross(c));
+        self.area += times * (b - a).cross(c - a).length() * 0.5;
+        let six = times * a.dot(b.cross(c));
         self.volume += six / 6.0;
         self.first = self.first + (a + b + c) * (six / 24.0);
         let p = [[a.x, a.y, a.z], [b.x, b.y, b.z], [c.x, c.y, c.z]];
@@ -1248,7 +1309,7 @@ impl Moments {
             let products: f64 = p.iter().map(|v| v[i] * v[j]).sum();
             (products + sum_i * sum_j) / 120.0 * six
         };
-        for (k, (i, j)) in [(0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (2, 0)].into_iter().enumerate() {
+        for (k, (i, j)) in SECOND.into_iter().enumerate() {
             self.second[k] += co(i, j);
         }
     }
@@ -1304,7 +1365,7 @@ pub(crate) fn mass_of_closed(
     let corners = |t: &usize| triangles[*t].map(|v| positions[v]);
     let mut moments = Moments::about(box_middle(used.iter().flat_map(corners)));
     for triangle in &used {
-        moments.add(corners(triangle));
+        moments.add(corners(triangle), 1.0);
     }
     moments.properties()
 }
@@ -1517,7 +1578,7 @@ mod tests {
         assert!(starved.unwrap_err().to_string().contains("numbers.operation-budget"));
         let (starved, work) = catallax_numbers::with_operation_budget(1, || approximate.mass_properties());
         assert!(work.exhausted && starved.is_err(), "{work:?}");
-        assert_eq!(approximate.cached_mass(), None);
+        assert!(approximate.mass.get().is_none());
         assert_eq!(approximate.topology().unwrap().faces.len(), 6);
         let mass = approximate.mass_properties().unwrap();
         assert!((mass.volume - 480.0).abs() < 1e-6, "{mass:?}");

@@ -143,6 +143,14 @@ fn track(state: &mut AppState, request: Request) {
     state.measure.error = result.err();
 }
 
+/// How sure a measurement is, in the word every other readout uses for an estimate.
+fn certainty_words(certainty: &Value) -> &str {
+    match certainty.as_str().unwrap_or("") {
+        "approximate" => "estimate",
+        certainty => certainty,
+    }
+}
+
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     if state.measure.open {
         theme::section_label(ui, "Measure");
@@ -190,10 +198,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             match state.measure.cached.as_ref().map(|c| &c.result) {
                 Some(Ok(value)) => {
                     ui.label(number(&value["value"], &value["unit"]));
-                    ui.label(match value["certainty"].as_str().unwrap_or("") {
-                        "approximate" => "estimate",
-                        certainty => certainty,
-                    });
+                    ui.label(certainty_words(&value["certainty"]));
                     ui.add(egui::TextEdit::singleline(&mut state.measure.name).hint_text("Value name")).widget_info(
                         || egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Tracked value name"),
                     );
@@ -229,7 +234,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         if tracked["state"] == "stale" {
             ui.label(format!("Stale: {}", tracked["reason"].as_str().unwrap_or("the part is still building")));
         } else {
-            ui.label(tracked["certainty"].as_str().unwrap_or(""));
+            ui.label(certainty_words(&tracked["certainty"]));
         }
         if !check.is_empty() {
             ui.colored_label(row_color(check), format!("Check: {check}"));

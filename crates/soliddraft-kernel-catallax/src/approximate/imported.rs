@@ -205,7 +205,7 @@ pub(super) fn healed_mesh(
 pub(super) fn healed_mass(opened: &OpenedStep, index: usize) -> Option<MassProperties> {
     let Some(BodyView::Certified { model, body }) = opened.body(index) else { return None };
     let accuracy = catallax_measure::Accuracy::default();
-    let measured = super::on_request_allowance(crate::RequestPolicy::Query, "mass_properties", |dec| {
+    let measured = super::on_request_allowance(crate::RequestPolicy::Mass, "mass_properties", |dec| {
         catallax_numbers::refund_on_refusal(|| catallax_measure::mass_properties(model, body, &accuracy, dec))
             .map(|answer| answer.value)
     })

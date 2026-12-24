@@ -3,7 +3,8 @@
 //! The display's triangles only divide the faces up, and may stray from them. Each side and
 //! centre of a triangle is carried to the face's own surface, and each side two faces share
 //! to both, which puts it on their edge. The integrals are taken over the flat triangles and
-//! over their quarters on the faces, and carried on from the two.
+//! over their quarters on the faces, and carried on from the two. Where walking every
+//! triangle takes more than the allowance, a sample of them spread by area stands for all.
 
 use std::collections::HashMap;
 
@@ -97,6 +98,8 @@ pub(crate) enum Gap {
     Uncovered,
     /// The display is open or encloses nothing, in words.
     Display(&'static str),
+    /// Measuring it closely enough takes more than the allowance.
+    Costly,
     Refused(Refusal),
 }
 
@@ -110,9 +113,34 @@ impl From<Refusal> for Gap {
 #[derive(Clone, Debug)]
 pub(crate) struct Measured {
     pub mass: MassProperties,
-    /// Each face's area by its key, mm². Empty where the faces were not measured apart.
-    pub areas: BTreeMap<String, f64>,
+    pub faces: Faces,
+    /// Whether the walk took a sample of the triangles.
+    pub sampled: bool,
 }
+
+/// Where each face's own area and centroid come from.
+#[derive(Clone, Debug)]
+pub(crate) enum Faces {
+    /// The display sample: the body was not measured face by face.
+    Display,
+    /// Measured with the body, by face key. A face too detailed to measure is not there.
+    Measured(BTreeMap<String, (f64, Vec3)>),
+}
+
+/// About how many triangles are walked first, spread over each face by area. They tell
+/// whether the walk of every triangle fits the allowance, and are what is measured from
+/// when it does not.
+const SAMPLE: usize = 1500;
+
+/// The fewest triangles of a face the sample takes, where the face has as many.
+const PER_FACE: usize = 16;
+
+/// The most one triangle of the sample may take, so that a few cannot spend the rest.
+const TRIANGLE_WORK: u64 = crate::MASS_WORK / 200;
+
+/// The most the walk of every triangle may take once the sample has been walked. A fixed
+/// share, so that a caller with more to spare gets the same answer.
+pub(crate) const WALK_WORK: u64 = crate::MASS_WORK / 4 * 3;
 
 #[derive(Clone, Copy)]
 pub(super) struct Foot {
@@ -177,62 +205,97 @@ impl<'a> Walk<'a, '_> {
     }
 }
 
-/// Measures the solid the display closes, on `surfaces`.
-pub(crate) fn measure(
-    sample: &Sample,
-    surfaces: &Surfaces<'_>,
-    chord: f64,
-    dec: &mut Decider,
-) -> Result<Measured, Gap> {
-    let positions: Vec<Vec3> = sample.positions.iter().copied().map(Vec3::from).collect();
-    let triangles: Vec<[usize; 3]> = sample.triangles.iter().map(|t| t.vertices).collect();
-    let (mut used, ids) = closing(&positions, &triangles, chord).map_err(Gap::Display)?;
-    let corners = |t: usize| triangles[t].map(|v| positions[v]);
-    let area = |t: usize| {
-        let [a, b, c] = corners(t);
-        (b - a).cross(c - a).length() * 0.5
-    };
-    let sides = |t: usize| {
-        let [a, b, c] = triangles[t].map(|v| ids[v]);
-        [[a, b], [b, c], [c, a]]
-    };
-    let mut flat = Moments::about(box_middle(used.iter().flat_map(|t| corners(*t))));
-    let mut fine = flat;
-    let mut owner: HashMap<[usize; 2], &str> = HashMap::new();
-    for &t in &used {
-        flat.add(corners(t));
-        for side in sides(t) {
-            owner.insert(side, &sample.triangles[t].face);
-        }
+/// The solid the display closes, and the surfaces to carry it onto.
+struct Solid<'a> {
+    sample: &'a Sample,
+    positions: Vec<Vec3>,
+    triangles: Vec<[usize; 3]>,
+    /// The triangles that close it, and each point's welded id.
+    used: Vec<usize>,
+    ids: Vec<usize>,
+    /// The face on each directed side.
+    owner: HashMap<[usize; 2], &'a str>,
+}
+
+/// One triangle carried onto its face.
+struct Patch {
+    /// What the curved triangle adds to the flat one: the integrals over the thin solid
+    /// between them. Its sides are closed, so it counts alike wherever it is taken from,
+    /// and the sides of neighbours cancel.
+    change: Moments,
+    /// Its area along the face's own direction.
+    covers: f64,
+    centroid: Vec3,
+    /// The volume its centre shows the quarters still miss.
+    missed: f64,
+}
+
+/// What a walk adds to the flat triangles, each triangle by its weight.
+struct Change<'a> {
+    moments: Moments,
+    missed: f64,
+    /// Each face's added area and area moment.
+    faces: BTreeMap<&'a str, (f64, Vec3)>,
+}
+
+impl<'a> Solid<'a> {
+    fn new(sample: &'a Sample, chord: f64) -> Result<Self, Gap> {
+        let positions: Vec<Vec3> = sample.positions.iter().copied().map(Vec3::from).collect();
+        let triangles: Vec<[usize; 3]> = sample.triangles.iter().map(|t| t.vertices).collect();
+        let (used, ids) = closing(&positions, &triangles, chord).map_err(Gap::Display)?;
+        let mut solid = Self { sample, positions, triangles, used, ids, owner: HashMap::new() };
+        let owner = solid
+            .used
+            .iter()
+            .flat_map(|&t| solid.sides(t).map(|side| (side, sample.triangles[t].face.as_str())))
+            .collect();
+        solid.owner = owner;
+        Ok(solid)
     }
-    let most = flat.volume.abs() * MOST_IN_DOUBT;
-    // The widest triangles first: a display that strays from its faces shows it early.
-    used.sort_by(|a, b| area(*b).total_cmp(&area(*a)));
-    let mut walk = Walk { surfaces, chord, seeds: HashMap::new(), middles: HashMap::new() };
-    let mut areas: BTreeMap<String, f64> = BTreeMap::new();
-    let mut missed = 0.0;
-    for &t in &used {
-        let key = sample.triangles[t].face.as_str();
-        let surface = surfaces.get(key).ok_or(Gap::Uncovered)?;
-        let corner = corners(t);
-        let shared = sides(t).map(|[a, b]| [a.min(b), a.max(b)]);
+
+    fn corners(&self, t: usize) -> [Vec3; 3] {
+        self.triangles[t].map(|v| self.positions[v])
+    }
+
+    fn area(&self, t: usize) -> f64 {
+        let [a, b, c] = self.corners(t);
+        (b - a).cross(c - a).length() * 0.5
+    }
+
+    fn sides(&self, t: usize) -> [[usize; 2]; 3] {
+        let [a, b, c] = self.triangles[t].map(|v| self.ids[v]);
+        [[a, b], [b, c], [c, a]]
+    }
+
+    fn face(&self, t: usize) -> &'a str {
+        self.sample.triangles[t].face.as_str()
+    }
+
+    fn middle_of_box(&self) -> Vec3 {
+        box_middle(self.used.iter().flat_map(|t| self.corners(*t)))
+    }
+}
+
+impl<'a> Walk<'a, '_> {
+    fn patch(&mut self, solid: &Solid<'a>, t: usize, dec: &mut Decider) -> Result<Patch, Gap> {
+        let key = solid.face(t);
+        let surface = self.surfaces.get(key).ok_or(Gap::Uncovered)?;
+        let corner = solid.corners(t);
+        let shared = solid.sides(t).map(|[a, b]| [a.min(b), a.max(b)]);
         let mut middle = [Vec3::ZERO; 3];
-        for (i, [from, to]) in sides(t).into_iter().enumerate() {
-            let other = owner.get(&[to, from]).copied().filter(|other| *other != key).unwrap_or(key);
-            middle[i] = walk.middle(shared[i], [corner[i], corner[(i + 1) % 3]], key, other, dec)?;
+        for (i, [from, to]) in solid.sides(t).into_iter().enumerate() {
+            let other = solid.owner.get(&[to, from]).copied().filter(|other| *other != key).unwrap_or(key);
+            middle[i] = self.middle(shared[i], [corner[i], corner[(i + 1) % 3]], key, other, dec)?;
         }
-        let seeds = walk.seeds.entry(key).or_default();
+        let seeds = self.seeds.entry(key).or_default();
         let outward = shared.map(|side| surface.outward(*seeds.middles.get(&side)?, dec));
         let [a, b, c] = corner;
         let [ab, bc, ca] = middle;
         // The centre of the curved triangle through the corners and the three middles.
         let centre = (ab + bc + ca) * (4.0 / 9.0) - (a + b + c) * (1.0 / 9.0);
         let near = shared.iter().find_map(|side| seeds.middles.get(side)).copied().or(seeds.last);
-        let on = surface.foot(centre, near, chord.max(0.2 * area(t).sqrt()), dec)?.ok_or(Gap::Uncovered)?;
-        missed += area(t) * on.point.distance(centre);
-        if missed > most {
-            return Err(Gap::Uncovered);
-        }
+        let area = solid.area(t);
+        let on = surface.foot(centre, near, self.chord.max(0.2 * area.sqrt()), dec)?.ok_or(Gap::Uncovered)?;
         // The curved triangle's area, by its direction at the three middles. Measured along
         // the face's own, so what is folded or stands off the face does not add to it.
         let mut covers = 0.0;
@@ -242,32 +305,262 @@ pub(crate) fn measure(
             let patch = (to - from).cross(inward) * 0.5;
             covers += outward.map_or(patch.length(), |outward| patch.dot(outward)) / 3.0;
         }
-        *areas.entry(key.to_owned()).or_default() += covers;
-        for quarter in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
-            fine.add(quarter);
+        let quarters = [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]];
+        let middle_of = |[p, q, r]: [Vec3; 3]| (p + q + r) * (1.0 / 3.0);
+        let area_of = |[p, q, r]: [Vec3; 3]| (q - p).cross(r - p).length() * 0.5;
+        let mut change = Moments::about(middle_of(corner));
+        let (mut fine_area, mut fine_moment) = (0.0, Vec3::ZERO);
+        for quarter in quarters {
+            change.add(quarter, 1.0);
+            fine_area += area_of(quarter);
+            fine_moment = fine_moment + middle_of(quarter) * area_of(quarter);
+        }
+        change.add(corner, -1.0);
+        for [from, on, to] in [[a, ab, b], [b, bc, c], [c, ca, a]] {
+            change.add([from, on, to], -1.0);
+        }
+        let flat_centroid = middle_of(corner);
+        let fine_centroid = if fine_area > 0.0 { fine_moment * (1.0 / fine_area) } else { flat_centroid };
+        Ok(Patch {
+            change,
+            covers,
+            centroid: fine_centroid + (fine_centroid - flat_centroid) * (1.0 / 3.0),
+            missed: area * on.point.distance(centre),
+        })
+    }
+}
+
+impl<'a> Change<'a> {
+    fn new(origin: Vec3) -> Self {
+        Self { moments: Moments::about(origin), missed: 0.0, faces: BTreeMap::new() }
+    }
+
+    /// Adds what one face's walk found, `times` over.
+    fn add_face(&mut self, face: &Change<'a>, times: f64) {
+        self.moments.add_moved(&face.moments, times);
+        self.missed += times * face.missed;
+        for (key, (area, moment)) in &face.faces {
+            let (total, sum) = self.faces.entry(key).or_insert((0.0, Vec3::ZERO));
+            *total += times * area;
+            *sum = *sum + *moment * times;
         }
     }
+
+    fn add(&mut self, solid: &Solid<'a>, t: usize, patch: &Patch, weight: f64) {
+        self.moments.add_moved(&patch.change, weight);
+        self.missed += weight * patch.missed;
+        let flat = solid.area(t);
+        let [a, b, c] = solid.corners(t);
+        let (area, moment) = self.faces.entry(solid.face(t)).or_insert((0.0, Vec3::ZERO));
+        *area += weight * (patch.covers - flat);
+        *moment = *moment + (patch.centroid * patch.covers - (a + b + c) * (flat / 3.0)) * weight;
+    }
+}
+
+/// `count` picks from `of` spread by area, each with the weight that makes the picks stand
+/// for all of them. A triangle wider than a pick's share is taken for itself.
+fn spread(solid: &Solid<'_>, of: &[usize], count: usize) -> Vec<(usize, f64)> {
+    if count >= of.len() {
+        return of.iter().map(|t| (*t, 1.0)).collect();
+    }
+    let total: f64 = of.iter().map(|t| solid.area(*t)).sum();
+    let wide = |t: usize| solid.area(t) * count as f64 >= total;
+    let mut picks: Vec<(usize, f64)> = of.iter().filter(|t| wide(**t)).map(|t| (*t, 1.0)).collect();
+    let rest: f64 = of.iter().filter(|t| !wide(**t)).map(|t| solid.area(*t)).sum();
+    let step = rest / count.saturating_sub(picks.len()).max(1) as f64;
+    let (mut reached, mut next) = (0.0, step * 0.5);
+    for &t in of.iter().filter(|t| !wide(**t)) {
+        reached += solid.area(t);
+        if step > 0.0 && next < reached {
+            let mut times = 0.0;
+            while next < reached {
+                times += 1.0;
+                next += step;
+            }
+            picks.push((t, times * step / solid.area(t)));
+        }
+    }
+    picks
+}
+
+/// Walks every triangle of `of`, widest first: a display that strays from its faces shows
+/// it early.
+fn walk_all<'a>(
+    walk: &mut Walk<'a, '_>,
+    solid: &Solid<'a>,
+    mut of: Vec<usize>,
+    most: f64,
+    dec: &mut Decider,
+) -> Result<Change<'a>, Gap> {
+    of.sort_by(|a, b| solid.area(*b).total_cmp(&solid.area(*a)));
+    let mut change = Change::new(solid.middle_of_box());
+    for t in of {
+        let patch = walk.patch(solid, t, dec)?;
+        change.add(solid, t, &patch, 1.0);
+        if change.missed > most {
+            return Err(Gap::Uncovered);
+        }
+    }
+    Ok(change)
+}
+
+/// One face of the sample: its triangles, and what the walk of the picked ones found.
+struct Part<'a> {
+    area: f64,
+    of: Vec<usize>,
+    change: Change<'a>,
+    /// The area the walked picks stand for, and the volume each adds per area.
+    stood: f64,
+    shares: Vec<f64>,
+}
+
+impl Part<'_> {
+    fn new(origin: Vec3) -> Self {
+        Self { area: 0.0, of: Vec::new(), change: Change::new(origin), stood: 0.0, shares: Vec::new() }
+    }
+}
+
+/// What the walk of every triangle adds, or where that takes more than `walk_work`, a
+/// sample of them, with how far in volume the sample may be off.
+fn walk_or_sample<'a>(
+    walk: &mut Walk<'a, '_>,
+    solid: &Solid<'a>,
+    most: f64,
+    walk_work: u64,
+    dec: &mut Decider,
+) -> Result<(Change<'a>, Option<f64>), Gap> {
+    if solid.used.len() <= SAMPLE {
+        return Ok((walk_all(walk, solid, solid.used.clone(), most, dec)?, None));
+    }
+    let origin = solid.middle_of_box();
+    let mut faces: BTreeMap<&str, Part<'a>> = BTreeMap::new();
+    for &t in &solid.used {
+        let face = faces.entry(solid.face(t)).or_insert_with(|| Part::new(origin));
+        face.area += solid.area(t);
+        face.of.push(t);
+    }
+    let total: f64 = faces.values().map(|face| face.area).sum();
+    let mut picks: Vec<(usize, f64)> = faces
+        .values()
+        .flat_map(|face| spread(solid, &face.of, ((SAMPLE as f64 * face.area / total) as usize).max(PER_FACE)))
+        .collect();
+    // The widest triangles first: a display that strays from its faces shows it early.
+    picks.sort_by(|a, b| solid.area(b.0).total_cmp(&solid.area(a.0)));
+    let (mut costly, mut missed) = (0, 0.0);
+    let before = catallax_numbers::current_operation_work().used;
+    for &(t, weight) in &picks {
+        // With less left than a triangle may take, running out is the caller's allowance
+        // ending and says nothing about the triangle.
+        let short = catallax_numbers::operation_work_left().is_some_and(|left| left < TRIANGLE_WORK);
+        let (patch, ran_out) = catallax_numbers::shared_attempt(TRIANGLE_WORK, || walk.patch(solid, t, dec));
+        if ran_out.is_some() {
+            if short {
+                return Err(Refusal::new("numbers.operation-budget", "the allowance ran out").into());
+            }
+            costly += 1;
+            continue;
+        }
+        let patch = patch?;
+        let Some(face) = faces.get_mut(solid.face(t)) else { continue };
+        face.change.add(solid, t, &patch, weight);
+        face.stood += weight * solid.area(t);
+        face.shares.push(patch.change.volume * (4.0 / 3.0) / solid.area(t));
+        missed += weight * patch.missed;
+        if missed > most {
+            return Err(Gap::Uncovered);
+        }
+    }
+    let mut change = Change::new(origin);
+    let (mut unmeasured, mut variance) = (0.0, 0.0);
+    for face in faces.values() {
+        if face.stood <= 0.0 {
+            unmeasured += face.area;
+            continue;
+        }
+        change.add_face(&face.change, face.area / face.stood);
+        let n = face.shares.len() as f64;
+        if face.shares.len() > 1 && face.shares.len() < face.of.len() {
+            let mean = face.shares.iter().sum::<f64>() / n;
+            let spread = face.shares.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0);
+            variance += face.area * face.area * spread / n;
+        }
+    }
+    if change.missed > most {
+        return Err(Gap::Uncovered);
+    }
+    let spent = catallax_numbers::current_operation_work().used - before;
+    // Too much to leave out: the sample would not stand for the whole.
+    if unmeasured * 100.0 > total {
+        return Err(Gap::Costly);
+    }
+    // A triangle of the sample shares few sides with another, so the whole walk takes less
+    // for each than the sample did. One that ran out took at least its cap.
+    let whole = (spent + costly * TRIANGLE_WORK) / picks.len() as u64 * solid.used.len() as u64;
+    if whole / 2 <= walk_work {
+        let (answer, ran_out) =
+            catallax_numbers::shared_attempt(walk_work, || walk_all(walk, solid, solid.used.clone(), most, dec));
+        if ran_out.is_none() {
+            return Ok((answer?, None));
+        }
+    }
+    Ok((change, Some(3.0 * variance.sqrt())))
+}
+
+/// Measures the solid the display closes, on `surfaces`: every triangle where that takes no
+/// more than `walk_work`, and otherwise a sample.
+pub(crate) fn measure(
+    sample: &Sample,
+    surfaces: &Surfaces<'_>,
+    chord: f64,
+    walk_work: u64,
+    dec: &mut Decider,
+) -> Result<Measured, Gap> {
+    let solid = Solid::new(sample, chord)?;
+    let mut flat = Moments::about(solid.middle_of_box());
+    for &t in &solid.used {
+        flat.add(solid.corners(t), 1.0);
+    }
+    let most = flat.volume.abs() * MOST_IN_DOUBT;
+    let mut walk = Walk { surfaces, chord, seeds: HashMap::new(), middles: HashMap::new() };
+    let (change, spread) = walk_or_sample(&mut walk, &solid, most, walk_work, dec)?;
     // Chords miss a curved face by the square of their length, so halving them leaves a
     // quarter of the miss: a third of the change more takes it out.
-    let on = |fine: f64, flat: f64| fine + (fine - flat) / 3.0;
-    let whole = Moments {
-        origin: fine.origin,
-        volume: on(fine.volume, flat.volume),
-        first: fine.first + (fine.first - flat.first) * (1.0 / 3.0),
-        second: std::array::from_fn(|k| on(fine.second[k], flat.second[k])),
-        area: areas.values().sum::<f64>().abs(),
-    };
-    // What the centres show the quarters still miss, and a twentieth of all the faces changed.
-    let error = missed + (whole.volume - flat.volume).abs() / 20.0;
-    if error > most {
+    let mut whole = flat;
+    whole.add_moved(&change.moments, 4.0 / 3.0);
+    whole.area = (flat.area + change.faces.values().map(|(area, _)| area).sum::<f64>()).abs();
+    // What the centres show the quarters still miss, a twentieth of all the faces changed,
+    // and three times how far a sample of them usually lies from all.
+    let coarse = change.missed + (whole.volume - flat.volume).abs() / 20.0;
+    if coarse > most {
         return Err(Gap::Uncovered);
+    }
+    let error = coarse + spread.unwrap_or(0.0);
+    if error > most {
+        return Err(Gap::Costly);
     }
     let mut mass = whole.properties().map_err(Gap::Display)?;
     mass.estimate = Some(MassEstimate { volume_error: Some(error / mass.volume) });
-    for area in areas.values_mut() {
-        *area = area.abs();
+    let faces = Faces::Measured(face_numbers(&solid, &change));
+    Ok(Measured { mass, faces, sampled: spread.is_some() })
+}
+
+/// The area and centroid of each walked face, its flat triangles and what the walk added.
+fn face_numbers(solid: &Solid<'_>, change: &Change<'_>) -> BTreeMap<String, (f64, Vec3)> {
+    let mut flat: BTreeMap<&str, (f64, Vec3)> = BTreeMap::new();
+    for &t in &solid.used {
+        let [a, b, c] = solid.corners(t);
+        let area = solid.area(t);
+        let (total, moment) = flat.entry(solid.face(t)).or_insert((0.0, Vec3::ZERO));
+        *total += area;
+        *moment = *moment + (a + b + c) * (area / 3.0);
     }
-    Ok(Measured { mass, areas })
+    flat.into_iter()
+        .filter_map(|(key, (flat, moment))| {
+            let (added, moved) = *change.faces.get(key)?;
+            let area = flat + added;
+            (area != 0.0).then(|| (key.to_owned(), (area.abs(), (moment + moved) * (1.0 / area))))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -326,20 +619,110 @@ mod tests {
         assert!((disc.face_area(round.id).unwrap().value / side - 1.0).abs() < 0.001);
     }
 
-    #[test]
-    fn a_display_that_strays_from_the_faces_gives_no_numbers() {
-        let disc = disc();
+    /// The disc's display with one point of the rim, wherever the faces repeat it, pulled
+    /// well off the part.
+    fn pulled(disc: &Approximate) -> Sample {
         let options = catallax_mesh::MeshOptions::default();
         let mut sample = (*disc.sample(&options).unwrap()).clone();
-        // One point of the rim, wherever the faces repeat it, is pulled well off the part.
         let pulled = sample.positions[sample.triangles[0].vertices[0]];
         for point in sample.positions.iter_mut().filter(|point| **point == pulled) {
             point[2] += 4.0;
         }
+        sample
+    }
+
+    #[test]
+    fn a_display_that_strays_from_the_faces_gives_no_numbers() {
+        let disc = disc();
+        let sample = pulled(&disc);
         let Geometry::Imported { opened, index } = &disc.geometry else { unreachable!() };
         assert!(matches!(opened.body(*index), Some(BodyView::Tolerant { .. })));
         let mut dec = Decider::default();
         let surfaces = imported::surfaces(opened, *index, &mut dec).unwrap();
-        assert!(matches!(measure(&sample, &surfaces, 0.01, &mut dec), Err(Gap::Uncovered)));
+        let refused = measure(&sample, &surfaces, 0.01, WALK_WORK, &mut dec);
+        assert!(matches!(refused, Err(Gap::Uncovered)));
+    }
+
+    #[test]
+    fn a_refused_part_is_measured_once_and_its_faces_give_the_same_reason() {
+        let disc = disc();
+        let Geometry::Imported { opened, index } = &disc.geometry else { unreachable!() };
+        let refused = Approximate::imported(opened.clone(), *index, &OpTag::new("disc"), &mut 0).unwrap();
+        let sample = pulled(&disc);
+        refused.samples.get(crate::display_key(&Default::default()), || Ok(sample)).unwrap();
+        let first = refused.mass_properties().unwrap_err();
+        assert!(first.to_string().contains("does not follow its faces"), "{first}");
+        let (again, work) = crate::with_request_allowance(crate::MASS_WORK, || refused.mass_properties());
+        assert_eq!((again.unwrap_err(), work.used), (first.clone(), 0));
+        let face = *refused.faces.values().next().unwrap();
+        assert_eq!(refused.face_numbers(face).unwrap_err(), first);
+    }
+
+    /// The window wraps its request in the mass allowance. A direct one, as an assistant's
+    /// or the command line's is, is given the same.
+    #[test]
+    fn a_direct_mass_request_has_the_windows_allowance() {
+        let limit = disc().on_faces(|_, _, _, _| Ok(crate::request::request_limit())).unwrap();
+        assert_eq!(limit, crate::MASS_WORK);
+    }
+
+    /// The same surface, each triangle cut into four at the middles of its sides, on the
+    /// face or the edge they lie on.
+    fn quartered(sample: &Sample, surfaces: &Surfaces<'_>, dec: &mut Decider) -> Sample {
+        let solid = Solid::new(sample, 0.01).unwrap();
+        let mut walk = Walk { surfaces, chord: 0.01, seeds: HashMap::new(), middles: HashMap::new() };
+        let mut positions = sample.positions.clone();
+        let mut made = HashMap::new();
+        let mut triangles = Vec::new();
+        for &t in &solid.used {
+            let face = &sample.triangles[t].face;
+            let [a, b, c] = sample.triangles[t].vertices;
+            let corner = solid.corners(t);
+            let sides = solid.sides(t);
+            let [ab, bc, ca] = [0, 1, 2].map(|i| {
+                let [from, to] = sides[i];
+                let side = [from.min(to), from.max(to)];
+                *made.entry(side).or_insert_with(|| {
+                    let other = solid.owner.get(&[to, from]).copied().unwrap_or(solid.face(t));
+                    let ends = [corner[i], corner[(i + 1) % 3]];
+                    let on = walk.middle(side, ends, solid.face(t), other, dec).unwrap();
+                    positions.push([on.x, on.y, on.z]);
+                    positions.len() - 1
+                })
+            });
+            for vertices in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
+                triangles.push(catallax_mesh::Triangle { vertices, face: face.clone() });
+            }
+        }
+        Sample { positions, triangles, ..sample.clone() }
+    }
+
+    #[test]
+    fn a_walk_too_long_for_its_share_is_measured_from_a_sample() {
+        use std::f64::consts::PI;
+
+        let disc = disc();
+        let Geometry::Imported { opened, index } = &disc.geometry else { unreachable!() };
+        let mut dec = Decider::default();
+        let surfaces = imported::surfaces(opened, *index, &mut dec).unwrap();
+        // The disc's display is too small to sample, so each triangle is cut into four.
+        let sample = quartered(&disc.sample(&Default::default()).unwrap(), &surfaces, &mut dec);
+        assert!(sample.triangles.len() > 2 * SAMPLE, "{}", sample.triangles.len());
+        // The walk's share is only held inside an allowance.
+        let (measured, _) = catallax_numbers::with_operation_budget(crate::MASS_WORK, || {
+            measure(&sample, &surfaces, 0.01, 1, &mut dec)
+        });
+        let measured = measured.unwrap();
+        assert!(measured.sampled);
+        let stated = measured.mass.estimate.unwrap().volume_error.unwrap();
+        let volume = PI * RADIUS * RADIUS * HEIGHT;
+        assert!((measured.mass.volume / volume - 1.0).abs() <= stated && stated < 0.005, "{:?}", measured.mass);
+        assert!(measured.mass.centroid.distance(Vec3::new(0.0, 0.0, HEIGHT / 2.0)) < 0.01);
+        let round = disc.topology().unwrap().faces.into_iter().find(|f| f.surface == SurfaceKind::Cylinder).unwrap();
+        let key = disc.faces.iter().find(|(_, id)| **id == round.id).unwrap().0;
+        let Faces::Measured(faces) = measured.faces else { panic!("every face is measured") };
+        let (area, centroid) = faces[key];
+        assert!((area / (2.0 * PI * RADIUS * HEIGHT) - 1.0).abs() < 0.001, "{area}");
+        assert!(centroid.distance(Vec3::new(0.0, 0.0, HEIGHT / 2.0)) < 0.05, "{centroid:?}");
     }
 }

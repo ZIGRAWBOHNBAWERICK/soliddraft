@@ -1602,6 +1602,8 @@ pub enum FeatureStatus {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NamedFace {
     pub id: FaceId,
+    /// The body it is on.
+    pub body: BodyId,
     pub feature: FeatureId,
     pub label: String,
     pub surface: SurfaceKind,
@@ -6140,9 +6142,15 @@ impl Document {
         self.kernel().mass_properties(body).map_err(|error| crate::measure::mass::refusal(&error.to_string()))
     }
 
-    /// Whether the shown body's geometry is approximate, so what is read off it is an estimate.
-    pub fn display_is_approximate(&self) -> bool {
-        self.display_body().is_some_and(|body| self.kernel_body_accuracy_words(body).is_some())
+    /// A face's area and area centroid, and whether they are estimates, judged by the face's
+    /// own body. Why there are none, on a part that is refused.
+    pub fn face_numbers(&self, face: FaceId) -> Result<(f64, Vec3, bool), String> {
+        let face = self.named_face(face).ok_or("no such face")?;
+        match self.kernel().estimated_face(face.body, face.id) {
+            Ok(Some((area, centroid))) => Ok((area, kv(centroid), true)),
+            Ok(None) => Ok((face.area, face.centroid, false)),
+            Err(error) => Err(crate::measure::mass::refusal(&error.to_string())),
+        }
     }
 
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
@@ -6535,7 +6543,6 @@ impl Document {
                     SurfaceKind::Spline => "Spline",
                     SurfaceKind::Other => "Other",
                 };
-                let c = nf.centroid;
                 let name = f.map(|f| f.name.clone()).unwrap_or("Body".into());
                 let details = vec![
                     ("Feature".to_owned(), name.clone()),
@@ -6553,13 +6560,16 @@ impl Document {
                             }
                         },
                     ),
-                    (
-                        "Area".to_owned(),
-                        format!("{:.1} mm²{}", nf.area, if self.display_is_approximate() { " (estimate)" } else { "" }),
-                    ),
-                    ("Centroid".to_owned(), format!("{:.2}, {:.2}, {:.2}", c.x, c.y, c.z)),
                 ];
                 let mut details = details;
+                match self.face_numbers(fid) {
+                    Ok((area, c, estimate)) => {
+                        let mark = if estimate { " (estimate)" } else { "" };
+                        details.push(("Area".into(), format!("{area:.1} mm²{mark}")));
+                        details.push(("Centroid".into(), format!("{:.2}, {:.2}, {:.2}{mark}", c.x, c.y, c.z)));
+                    }
+                    Err(why) => details.push(("Area".into(), why)),
+                }
                 if let Some(tolerance) = self.import_face_tolerance(fid) {
                     details.push((
                         "Import deviation".into(),
@@ -6611,6 +6621,7 @@ fn named_entities(model: &model::Document, body: BodyId, topology: &Topology) ->
             };
             NamedFace {
                 id: face.id,
+                body,
                 feature,
                 label,
                 surface: face.surface,

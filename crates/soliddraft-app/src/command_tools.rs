@@ -3645,15 +3645,19 @@ fn dry_run(doc: &Document, lines: &[Line], preview: bool) -> Result<DryRun, Stri
     } else {
         None
     };
+    let mut volumes = json!({
+        "features_added": added,
+        "features_changed": changed,
+        "features_removed": removed,
+        "volume_before_mm3": volume_before.map(|(volume, _)| round(volume)),
+        "volume_after_mm3": volume_after.map(|(volume, _)| round(volume)),
+    });
+    if [volume_before, volume_after].iter().flatten().any(|(_, estimate)| estimate.is_some()) {
+        volumes["estimate"] = "volume_before_mm3 and volume_after_mm3 are estimates".into();
+    }
     Ok(DryRun {
         rows,
-        effect: json!({
-            "features_added": added,
-            "features_changed": changed,
-            "features_removed": removed,
-            "volume_before_mm3": volume_before.map(|(volume, _)| round(volume)),
-            "volume_after_mm3": volume_after.map(|(volume, _)| round(volume)),
-        }),
+        effect: volumes,
         preview: Preview { result, tool: None, removes: false, guides: Default::default() },
         builds: PreparedBuilds(std::sync::Arc::new(scratch.into_model())),
     })
@@ -3981,7 +3985,8 @@ impl ProposalBook {
             rows.push((label.to_owned(), list(key)));
         }
         for (label, key, unit) in [("Volume", "volume_mm3", "mm³"), ("Mass", "mass_g", "g")] {
-            rows.push((label.to_owned(), report[key].as_f64().map(|v| format!("{v} {unit}")).unwrap_or_default()));
+            let value = report[key].as_f64().map(|v| format!("{v} {unit}{}", crate::script::estimated(report)));
+            rows.push((label.to_owned(), value.unwrap_or_default()));
         }
         rows.retain(|(_, value)| !value.is_empty());
         self.next += 1;
@@ -4277,11 +4282,20 @@ fn face_json(doc: &Document, face: FaceId, surface: Surface) -> Value {
         "surface": format!("{:?}", nf.surface).to_lowercase(),
         "accuracy": nf.accuracy,
         "import_tolerance": doc.import_face_tolerance(face),
-        "area_mm2": round(nf.area),
-        "centroid": vec3(nf.centroid),
     });
-    if doc.display_is_approximate() {
-        v["estimate"] = "area_mm2 and centroid are estimates".into();
+    match doc.face_numbers(face) {
+        Ok((area, centroid, estimate)) => {
+            v["area_mm2"] = json!(round(area));
+            v["centroid"] = json!(vec3(centroid));
+            if estimate {
+                v["estimate"] = "area_mm2 and centroid are estimates".into();
+            }
+        }
+        Err(why) => {
+            v["area_mm2"] = Value::Null;
+            v["centroid"] = Value::Null;
+            v["not_measured"] = why.into();
+        }
     }
     if nf.surface == SurfaceKind::Plane
         && let Some(p) = doc.face_plane(face)

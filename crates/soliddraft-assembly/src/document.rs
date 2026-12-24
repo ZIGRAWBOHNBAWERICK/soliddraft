@@ -32,6 +32,7 @@ use crate::load::{self, LevelJob, LevelWorker, LoadError, LoadEvent, LoadHandle,
 use crate::mates::bodies::{self, Scope};
 use crate::mates::{MateEntry, MateRefusal, Proofs, SolverStatus};
 use crate::occurrence::{Flags, OccurrenceIndex, OccurrenceTable, label_of};
+use crate::part_ops::Recheck;
 use crate::path::{ComponentId, OccurrencePath, PatternId, SourceId, Step};
 use crate::placement::Placement;
 use crate::reference_mesh::MeshDocument;
@@ -232,8 +233,6 @@ pub struct AssemblyDocument {
     /// What [`AssemblyDocument::shown_configuration`] has read; a key names a revision, so
     /// an entry never goes stale.
     shown_configurations: HashMap<DefinitionKey, Option<Arc<ShownConfiguration>>>,
-    /// Those of them whose file could not be read.
-    unread_configurations: HashSet<DefinitionKey>,
     path: Option<PathBuf>,
     id: DocumentId,
     pub(crate) assembly: Assembly,
@@ -408,7 +407,6 @@ impl AssemblyDocument {
             levels: None,
             exact: HashMap::new(),
             shown_configurations: HashMap::new(),
-            unread_configurations: HashSet::new(),
             drag: None,
             exploded: false,
             explode_moved: Vec::new(),
@@ -1096,16 +1094,16 @@ impl AssemblyDocument {
         Ok(())
     }
 
-    /// Suppresses or unsuppresses occurrences. One undo step. A sub-assembly that was
-    /// suppressed when the document opened has no rows below it; unsuppressing it
-    /// rereads the structure. A suppressed component's mates and followed patterns were
-    /// left as they were, so where it has any, unsuppressing matches, reads and solves
-    /// them as showing a configuration does, and is refused when the mates cannot hold.
+    /// Suppresses or unsuppresses occurrences. One undo step. What is suppressed is left
+    /// out of mates and solves, so unsuppressing works out again what follows from the
+    /// parts, as showing a configuration does, and is refused when the mates cannot all
+    /// hold. A sub-assembly that was suppressed when the document opened has no rows below
+    /// it; unsuppressing it rereads the structure.
     pub fn set_suppressed(&mut self, paths: &[OccurrencePath], suppressed: bool) -> Result<(), EditError> {
         self.cancel_drag();
         let rows: Vec<OccurrenceIndex> = paths.iter().map(|p| self.row(p)).collect::<Result<_, _>>()?;
-        let (comps, ovs) = split_owners(paths.iter());
-        if !suppressed && self.holds_anything(paths) {
+        if !suppressed && self.works_out_from_parts(paths) {
+            self.finish_loading();
             let mut truth = self.assembly.clone();
             for path in paths {
                 match Self::owner(path) {
@@ -1115,6 +1113,7 @@ impl AssemblyDocument {
             }
             return self.reshow("Unsuppress", truth).map(drop);
         }
+        let (comps, ovs) = split_owners(paths.iter());
         // Suppressing can take rows away, or split a sub-assembly's row in two.
         let numbered = if suppressed { self.item_numbering() } else { Vec::new() };
         let mut before = self.image(&comps, &ovs);
@@ -1137,19 +1136,17 @@ impl AssemblyDocument {
         Ok(())
     }
 
-    /// True when a mate or a followed pattern is on one of the components holding
-    /// `paths`, and all their files can be read.
-    fn holds_anything(&mut self, paths: &[OccurrencePath]) -> bool {
-        let held: HashSet<ComponentId> = paths.iter().filter_map(|p| Some(p.steps().first()?.component)).collect();
-        let mated = self.assembly.known_mates().any(|m| m.components().iter().any(|c| held.contains(c)));
-        if !mated && !self.assembly.patterns.iter().any(|p| p.rule.follows().is_some_and(|c| held.contains(&c))) {
-            return false;
-        }
-        self.finish_loading();
-        held.iter().all(|c| {
-            let row = self.table.find(&crate::configure::component_path(*c));
-            row.is_some_and(|row| self.store.get(self.table.definition(row)).state != LoadState::Failed)
-        })
+    /// Whether anything on the components holding `paths` can be worked out from the parts
+    /// they show: a mate here or in a sub-assembly, a followed pattern, or a chosen
+    /// configuration. Without one, showing them again changes rows only.
+    fn works_out_from_parts(&self, paths: &[OccurrencePath]) -> bool {
+        let held = paths.iter().filter_map(|p| self.assembly.component(p.steps().first()?.component));
+        let of_their_own = held
+            .filter_map(|c| self.assembly.source(c.source))
+            .any(|s| s.document.kind == DocKind::Assembly || s.document.configuration.is_some());
+        of_their_own
+            || self.assembly.known_mates().next().is_some()
+            || self.assembly.patterns.iter().any(|p| p.rule.follows().is_some())
     }
 
     /// Rereads the structure when a sub-assembly that is shown has no rows below it
@@ -1297,6 +1294,7 @@ impl AssemblyDocument {
         }
         // A definition not read yet is asked again; a file that cannot be read is not
         // until the next Update, so that asking every frame costs nothing.
+
         let d = self.store.get(definition);
         let read = match d.kind {
             DocKind::Assembly => d.original.is_some() || d.assembly.is_some(),
@@ -1305,11 +1303,7 @@ impl AssemblyDocument {
         if !read {
             return None;
         }
-        let read = self.definition_configurations(definition);
-        if read.is_err() {
-            self.unread_configurations.insert(key.clone());
-        }
-        let shown = read.ok().and_then(|file| {
+        let shown = self.definition_configurations(definition).ok().and_then(|file| {
             let id = key.configuration.clone().or(file.saved)?;
             let name = file.choices.iter().find(|(c, _)| *c == id).map(|(_, name)| name.clone())?;
             let choices: Vec<String> = file.choices.into_iter().map(|(_, name)| name).collect();
@@ -1317,6 +1311,14 @@ impl AssemblyDocument {
         });
         self.shown_configurations.insert(key, shown.clone());
         shown
+    }
+
+    /// The configuration `definition` shows when it is another than the one its file was
+    /// saved in: a placement that names that one is the same as one that names none.
+    pub(crate) fn other_configuration(&self, definition: DefinitionIndex) -> Option<ConfigurationId> {
+        let shown = self.store.get(definition).key.configuration.clone()?;
+        let saved = self.definition_configurations(definition).ok().and_then(|f| f.saved);
+        (saved.as_ref() != Some(&shown)).then_some(shown)
     }
 
     /// What a definition's file says about its configurations: a sub-assembly's from the
@@ -2287,9 +2289,7 @@ impl AssemblyDocument {
         let started = web_time::Instant::now();
         self.finish_loading();
         // A file that was missing may be back.
-        for key in self.unread_configurations.drain() {
-            self.shown_configurations.remove(&key);
-        }
+        self.shown_configurations.retain(|_, shown| shown.is_some());
         // Opposite hands are made again from changed sources before their pins are read.
         let followed = self.follow_opposite_hands();
         let only = only.map(|ids| ids.iter().copied().chain(followed.documents.iter().copied()).collect::<Vec<_>>());
@@ -2380,8 +2380,12 @@ impl AssemblyDocument {
                     let mut changes =
                         report.sources.iter().any(|s| s.status == RefChange::Updated || s.moved.is_some());
                     if problems.is_empty() {
-                        // A pattern that follows a part reads that part again.
+                        // A pattern that follows a part reads that part again, and a mate
+                        // waiting to be fixed looks for what it lost.
                         changes |= candidate.follow_patterns(None, &mut report.notes);
+                        if changes {
+                            candidate.match_mates(Recheck::Marked);
+                        }
                     }
                     let mut moved = (Vec::new(), Vec::new());
                     if problems.is_empty() && changes {

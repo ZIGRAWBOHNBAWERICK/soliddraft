@@ -483,7 +483,9 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
             let what = match &rule {
                 PatternRule::Linear { spacing, count, .. } => format!("{count} in a line, {spacing} mm apart"),
                 PatternRule::Circular { count, angle, .. } => format!("{count} round an axis, {angle}° apart"),
-                PatternRule::Driven { .. } => format!("{} places of a part's feature", rule.len()),
+                PatternRule::Driven { places, .. } => {
+                    format!("{} places of a part's feature", places.iter().filter(|p| !p.gone).count())
+                }
             };
             let summary = match id {
                 Some(id) => format!("Change pattern {id}"),

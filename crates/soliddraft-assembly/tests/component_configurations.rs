@@ -11,7 +11,7 @@ use std::sync::Arc;
 use glam::DVec3;
 use soliddraft_assembly::{
     Alignment, AssemblyDocument, BomView, ComponentId, EndpointSelector, FaceSelector, GeneratorChoice, KernelSource,
-    OccurrencePath, OpenOptions, Placement, component_path,
+    OccurrencePath, OpenOptions, Placement, component_path, write_step,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
 use soliddraft_kernel_api::Kernel;
@@ -319,6 +319,34 @@ fn unsuppressing_solves_the_mates_left_aside() {
 }
 
 #[test]
+fn unsuppressing_inside_a_flexible_sub_assembly_solves_its_own_mates() {
+    let dir = folder("unsuppress-flexible");
+    let (cube, sub_file) = (dir.join("c.dwprt"), dir.join("rig.dwasm"));
+    block(10.0, 10.0, 10.0).save(&cube).unwrap();
+    let (mut sub, root, a) = rig_of(&dir, &cube);
+    let b = sub.insert(reference(&root, &cube), Placement::translation(DVec3::new(0.0, 0.0, 30.0))).unwrap();
+    sub.finish_loading();
+    let (top, bottom) = (face(a, GeneratorChoice::EndCap, None), face(b, GeneratorChoice::StartCap, None));
+    sub.mate_distance("Z", &top, &bottom, "5 mm", Alignment::Opposed, false).unwrap();
+    sub.save(None).unwrap();
+    let above = dir.join("above");
+    std::fs::create_dir_all(&above).unwrap();
+    let (mut doc, _, s) = rig_of(&above, &sub_file);
+    doc.set_flexible(&component_path(s), true).unwrap();
+    let inside = |c: ComponentId| component_path(s).child(component_path(c).steps()[0]);
+    let z = |doc: &AssemblyDocument, c: ComponentId| {
+        let row = doc.table().find(&inside(c)).unwrap();
+        doc.table().world(row).translation.z
+    };
+    doc.set_suppressed(&[inside(b)], true).unwrap();
+    doc.move_to(&[(inside(a), Placement::translation(DVec3::new(0.0, 0.0, 7.0)))]).unwrap();
+    assert!((z(&doc, b) - 15.0).abs() < 1e-9, "left where it was");
+    doc.set_suppressed(&[inside(b)], false).unwrap();
+    doc.finish_loading();
+    assert!((z(&doc, b) - z(&doc, a) - 15.0).abs() < 1e-9, "5 mm above the other cube's top again");
+}
+
+#[test]
 fn a_mate_is_back_only_when_both_its_ends_are() {
     let dir = folder("both-ends");
     let (p_file, pin_file, sub_file) = (dir.join("p.dwprt"), dir.join("pin.dwprt"), dir.join("rig.dwasm"));
@@ -352,6 +380,19 @@ fn a_mate_is_back_only_when_both_its_ends_are() {
     assert_eq!(waiting(&doc), 1);
     doc.activate_configuration(sound).unwrap();
     assert_eq!(waiting(&doc), 0);
+
+    // A new revision of the part with the face back clears the mark at Update.
+    let as_it_was = std::fs::read(&p_file).unwrap();
+    doc.activate_configuration(lost).unwrap();
+    let mut part = Document::open(&p_file, kernel()).unwrap();
+    let cut = part.features().iter().find(|f| f.name.starts_with("Cut")).unwrap().id;
+    let edit = Edit::Suppress { configuration: "Tall".into(), feature: cut, suppressed: Some(false) };
+    part.execute(Command::EditParameters { edit }).unwrap();
+    part.save(&p_file).unwrap();
+    assert_eq!(doc.rebuild().refusal, None);
+    assert_eq!(waiting(&doc), 0);
+    std::fs::write(&p_file, as_it_was).unwrap();
+    assert!(doc.undo());
 
     // A sub-assembly placed in a configuration has that one's broken mates, not those of
     // the one it was saved in.
@@ -457,6 +498,10 @@ fn a_sub_assembly_switched_and_switched_back_stays_one_row_of_the_bill() {
     assert_eq!(rows(&mut top), [1, 1]);
     top.set_configuration(one, Some("Default")).unwrap();
     assert_eq!(rows(&mut top), [2]);
+    // And one part of an exported file.
+    top.finish_loading();
+    let step = write_step(&mut top, &KernelSource::new(kernel())).unwrap();
+    assert_eq!((step.parts, step.occurrences), (1, 2));
 }
 
 #[test]

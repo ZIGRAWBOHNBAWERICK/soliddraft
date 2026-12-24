@@ -13,6 +13,7 @@ use crate::document::{AssemblyDocument, Configured, EditError};
 use crate::mates::MateId;
 use crate::mesh::SharedMesh;
 use crate::occurrence::{Flags, OccurrenceIndex, label_of};
+use crate::part_ops::Recheck;
 use crate::path::{ComponentId, OccurrencePath, Step};
 use crate::placement::{Aabb, Placement};
 use crate::schema::{Assembly, Invalid};
@@ -174,43 +175,24 @@ impl AssemblyDocument {
     }
 
     /// Takes `truth`, in which components may show other configurations or be back from
-    /// suppression, as one undo step: its structure is read, the mates on what changed are
-    /// matched to the faces now there, the patterns that follow it read it again, and the
-    /// mates are solved. A configuration that cannot be shown, or mates that cannot all
-    /// hold, refuse it and nothing changes.
+    /// suppression, as one undo step: its structure is read, and what follows from what the
+    /// parts now show is worked out again. Mates are matched to the faces there, patterns
+    /// read what they follow, and the mates are solved. A configuration that cannot be
+    /// shown, or mates that cannot all hold, refuse it and nothing changes.
     pub(crate) fn reshow(&mut self, label: &str, mut truth: Assembly) -> Result<Reconfigured, EditError> {
         let shown = self.exploded;
-        let shows = |a: &Assembly, c: ComponentId| {
-            let component = a.component(c)?;
-            let configuration = a.source(component.source)?.document.configuration.clone();
-            // What is suppressed below it, such as in a sub-assembly, changes what it shows.
-            let under = |p: &OccurrencePath| p.steps().first().is_some_and(|s| s.component == c);
-            let below = a.overrides.iter().filter(|o| under(&o.path) && o.suppressed.is_some());
-            let below: Vec<_> = below.map(|o| (o.path.clone(), o.suppressed)).collect();
-            Some((configuration, component.suppressed, below))
-        };
-        let changed: HashSet<ComponentId> = truth
+        let mut done = Reconfigured::default();
+        self.leave_gone_configurations(&mut truth, &mut done.notes);
+        // The components that show another configuration now, which must be there.
+        let configuration =
+            |a: &Assembly, c: ComponentId| a.source(a.component(c)?.source).map(|s| s.document.configuration.clone());
+        let reconfigured: Vec<ComponentId> = truth
             .components
             .iter()
-            .filter(|c| !c.suppressed && shows(&self.assembly, c.id) != shows(&truth, c.id))
+            .filter(|c| !c.suppressed && configuration(&self.assembly, c.id) != configuration(&truth, c.id))
             .map(|c| c.id)
             .collect();
-        let mut done = Reconfigured::default();
-        self.leave_gone_configurations(&mut truth, &changed, &mut done.notes);
-        // The components that show another configuration now, which must be there.
-        let configuration = |a: &Assembly, c: ComponentId| shows(a, c).map(|(configuration, ..)| configuration);
-        let reconfigured: Vec<ComponentId> =
-            changed.iter().copied().filter(|&c| configuration(&self.assembly, c) != configuration(&truth, c)).collect();
         let unresolved: HashSet<MateId> = self.assembly.unresolved_mates.iter().copied().collect();
-        // A mate marked on one side only is looked at again.
-        let marked: HashSet<MateId> = truth.unresolved_mates.iter().copied().collect();
-        let marked: HashSet<MateId> = unresolved.symmetric_difference(&marked).copied().collect();
-        // The patterns read their part again where it changed or their places did.
-        let mut followed = changed.clone();
-        followed.extend(truth.patterns.iter().filter_map(|p| {
-            let c = p.rule.follows().filter(|c| truth.component(*c).is_some_and(|c| !c.suppressed))?;
-            (self.assembly.pattern(p.id) != Some(p)).then_some(c)
-        }));
         truth.normalize();
         truth.format = truth.written_format().into();
         // The mates are matched against what the new structure places, so they are set
@@ -230,14 +212,14 @@ impl AssemblyDocument {
                 return Err(EditError::Invalid(why));
             }
         }
-        candidate.match_mates(&changed, &marked, true);
+        candidate.match_mates(Recheck::Unsuppressed);
         done.broken_mates = candidate
             .assembly
             .known_mates()
             .filter(|m| candidate.assembly.unresolved_mates.contains(&m.id()) && !unresolved.contains(&m.id()))
             .map(|m| m.name().to_owned())
             .collect();
-        candidate.follow_patterns(Some(&followed), &mut done.notes);
+        candidate.follow_patterns(None, &mut done.notes);
         candidate.assembly.format = candidate.assembly.written_format().into();
         candidate.assembly.validate().map_err(|e| EditError::Invalid(e.0))?;
         self.solve_into(&mut candidate)?;
@@ -248,15 +230,11 @@ impl AssemblyDocument {
         Ok(done)
     }
 
-    /// Shows a component of `changed` whose configuration its file no longer has in the
-    /// one the file was saved in, and notes it: the rest of the configuration still holds.
-    fn leave_gone_configurations(
-        &mut self,
-        truth: &mut Assembly,
-        changed: &HashSet<ComponentId>,
-        notes: &mut Vec<String>,
-    ) {
-        for &id in changed {
+    /// Shows a component whose configuration its file no longer has in the one the file
+    /// was saved in, and notes it: the rest of what was asked for still holds.
+    fn leave_gone_configurations(&mut self, truth: &mut Assembly, notes: &mut Vec<String>) {
+        let shown: Vec<ComponentId> = truth.components.iter().filter(|c| !c.suppressed).map(|c| c.id).collect();
+        for id in shown {
             let Some(c) = truth.component(id) else { continue };
             let Some(source) = truth.source(c.source) else { continue };
             let (source, document) = (source.id, source.document.clone());

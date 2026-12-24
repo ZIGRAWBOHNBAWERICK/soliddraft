@@ -19,7 +19,6 @@
 //! the viewport, picking and drawings show and never changes a placement. The steps belong
 //! to the configuration, so each configuration has its own.
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::{Deref, DerefMut};
 
@@ -32,7 +31,7 @@ use soliddraft_model::ValueTable;
 use crate::mates::{MateEntry, MateId, MateValue};
 use crate::path::{ComponentId, OccurrencePath, PatternId, SourceId};
 use crate::placement::Placement;
-use crate::schema::{Assembly, DrivenPlace, Invalid, Override, Pattern, PatternRule, Source};
+use crate::schema::{Assembly, DrivenPlace, Invalid, Override, PatternRule, Source};
 
 /// The most root components an assembly with configurations may have: each configuration
 /// keeps every component's state.
@@ -175,9 +174,6 @@ pub struct PatternState {
     pub id: PatternId,
     /// Its places.
     pub places: Vec<DrivenPlace>,
-    /// The members left out, those only this configuration places among them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skipped: Vec<u32>,
 }
 
 /// A mate's distance, limits or angle in a configuration.
@@ -249,7 +245,7 @@ impl ExplodeStep {
         DVec3::from_array(self.direction).normalize_or_zero() * self.distance
     }
 
-    fn check(&self, assembly: &Assembly, state: Option<&ConfigState>) -> Result<(), String> {
+    fn check(&self, assembly: &Assembly) -> Result<(), String> {
         let d = DVec3::from_array(self.direction);
         if !d.is_finite() || d.length() < 1e-12 {
             return Err(format!("explode step {} needs a direction", self.id));
@@ -261,7 +257,7 @@ impl ExplodeStep {
             return Err(format!("explode step {} moves nothing", self.id));
         }
         for p in &self.occurrences {
-            if !names_occurrence_in(assembly, state, p) {
+            if !names_occurrence(assembly, p) {
                 return Err(format!("explode step {} moves {p}, which is not in the assembly", self.id));
             }
         }
@@ -269,25 +265,18 @@ impl ExplodeStep {
     }
 }
 
-/// True when the first step of `path` names a component or a pattern member of
-/// `assembly`. Deeper steps are checked when the structure is read.
+/// True when the first step of `path` names a component or a pattern member
+/// `assembly` knows, placed now or not. Deeper steps are checked when the structure is read.
 pub(crate) fn names_occurrence(assembly: &Assembly, path: &OccurrencePath) -> bool {
-    names_occurrence_in(assembly, None, path)
-}
-
-/// [`names_occurrence`] as the configuration holding `state` places its patterns' members;
-/// `None` for the truth itself.
-fn names_occurrence_in(assembly: &Assembly, state: Option<&ConfigState>, path: &OccurrencePath) -> bool {
     let Some(first) = path.steps().first() else { return false };
     if assembly.component(first.component).is_none() {
         return false;
     }
     match first.member {
         None => true,
-        Some((pid, index)) => assembly.pattern(pid).is_some_and(|p| {
-            let p = state.map_or(Cow::Borrowed(p), |s| Cow::Owned(s.pattern(p)));
-            p.seeds.contains(&first.component) && p.places(index)
-        }),
+        Some((pid, index)) => {
+            assembly.pattern(pid).is_some_and(|p| p.seeds.contains(&first.component) && p.knows(index))
+        }
     }
 }
 
@@ -333,30 +322,12 @@ impl ConfigState {
                 .patterns
                 .iter()
                 .filter_map(|p| match &p.rule {
-                    PatternRule::Driven { places, .. } => {
-                        Some(PatternState { id: p.id, places: places.clone(), skipped: p.skipped.clone() })
-                    }
+                    PatternRule::Driven { places, .. } => Some(PatternState { id: p.id, places: places.clone() }),
                     _ => None,
                 })
                 .collect(),
             unresolved_mates: Some(assembly.unresolved_mates.clone()),
         }
-    }
-
-    /// `pattern` as this configuration has it. A member both place is left out as the
-    /// pattern says now; one only this configuration places, as it was left.
-    pub(crate) fn pattern(&self, pattern: &Pattern) -> Pattern {
-        let mut out = pattern.clone();
-        if let Some(kept) = self.patterns.iter().find(|k| k.id == pattern.id)
-            && let PatternRule::Driven { places, .. } = &mut out.rule
-        {
-            places.clone_from(&kept.places);
-            let here = |i: &u32| kept.places.iter().any(|p| p.number == *i);
-            out.skipped.retain(here);
-            out.skipped.extend(kept.skipped.iter().copied().filter(|i| here(i) && !pattern.rule.has(*i)));
-            out.skipped.sort();
-        }
-        out
     }
 
     /// Puts this state into the truth. Components and mates it does not know keep theirs;
@@ -374,8 +345,16 @@ impl ConfigState {
             }
         }
         assembly.prune_sources();
-        for i in 0..assembly.patterns.len() {
-            assembly.patterns[i] = self.pattern(&assembly.patterns[i]);
+        for kept in &self.patterns {
+            let pattern = assembly.patterns.iter_mut().find(|p| p.id == kept.id);
+            if let Some(PatternRule::Driven { places, .. }) = pattern.map(|p| &mut p.rule) {
+                for place in places {
+                    match kept.places.iter().find(|k| k.number == place.number) {
+                        Some(was) => place.clone_from(was),
+                        None => place.gone = true,
+                    }
+                }
+            }
         }
         if let Some(unresolved) = &self.unresolved_mates {
             let known: HashSet<MateId> = assembly.known_mates().map(|m| m.id()).collect();
@@ -604,22 +583,9 @@ impl Assembly {
     /// Forgets everything the assembly says about the occurrences `gone` names: overrides,
     /// colours, display states, exploded steps and what other configurations hold.
     pub(crate) fn forget_occurrences(&mut self, gone: &dyn Fn(&OccurrencePath) -> bool) {
-        self.forget_where(&|_, p| gone(p));
-    }
-
-    /// [`Assembly::forget_occurrences`] where each configuration has its own occurrences:
-    /// `gone` is asked with the state of an inactive one, or `None` for the truth. What a
-    /// configuration says goes by its own answer; a colour, which all of them share, goes
-    /// only when every one of them says so.
-    pub(crate) fn forget_where(&mut self, gone: &dyn Fn(Option<&ConfigState>, &OccurrencePath) -> bool) {
-        let states = &self.configurations;
-        self.appearances.retain(|c| {
-            !(gone(None, &c.path) && states.iter().filter_map(|c| c.state.as_deref()).all(|s| gone(Some(s), &c.path)))
-        });
         for c in &mut self.configurations {
             if let Some(s) = &mut c.state {
-                let held = s.clone();
-                s.forget_occurrences(&|p| gone(Some(&held), p));
+                s.forget_occurrences(gone);
             }
         }
         let mut now = ConfigState {
@@ -627,8 +593,9 @@ impl Assembly {
             explode: std::mem::take(&mut self.explode),
             ..Default::default()
         };
-        now.forget_occurrences(&|p| gone(None, p));
+        now.forget_occurrences(gone);
         (self.overrides, self.explode) = (now.overrides, now.explode);
+        self.appearances.retain(|c| !gone(&c.path));
         let used: Vec<_> = self.appearances.iter().map(|c| c.appearance.clone()).collect();
         self.snapshots.retain_used(std::iter::empty(), used.iter());
     }
@@ -651,12 +618,12 @@ impl Assembly {
                 if !s.overrides.is_sorted_by(|a, b| a.path < b.path) {
                     return bad(format!("configuration {} lists its overrides out of order", c.name));
                 }
-                if let Some(o) = s.overrides.iter().find(|o| !names_occurrence_in(self, Some(s), &o.path)) {
+                if let Some(o) = s.overrides.iter().find(|o| !names_occurrence(self, &o.path)) {
                     return bad(format!("configuration {} overrides {}, which is not in the assembly", c.name, o.path));
                 }
                 let mut steps = HashSet::new();
                 for step in &s.explode {
-                    step.check(self, Some(s)).map_err(|m| Invalid(format!("configuration {}: {m}", c.name)))?;
+                    step.check(self).map_err(|m| Invalid(format!("configuration {}: {m}", c.name)))?;
                     if !steps.insert(step.id) || step.id >= self.next_configured_id {
                         return bad(format!(
                             "configuration {} has explode step id {} twice or too high",
@@ -684,7 +651,7 @@ impl Assembly {
             return bad("an assembly with configurations has at least two".into());
         }
         for step in &self.explode {
-            step.check(self, None).map_err(Invalid)?;
+            step.check(self).map_err(Invalid)?;
         }
         Ok(())
     }

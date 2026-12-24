@@ -99,8 +99,8 @@ level of detail.
   keep theirs. When an edit numbers the members afresh, as another count in a grid does,
   what was left out, coloured or moved stays at its row and column. A third kind, `driven`, follows a part: see
   [Patterns that follow a part](#patterns-that-follow-a-part).
-- **Unresolved mates** (`unresolved_mates`, by id) name a face or edge that a replaced
-  part does not have. They are kept and listed, and every solve leaves them out.
+- **Unresolved mates** (`unresolved_mates`, by id) name a face or edge that the part now
+  there, replaced or shown in another configuration, does not have. They are kept and listed, and every solve leaves them out.
 - **Opposite hand** (`opposite_of`) records the sub-assembly a mirrored one was made
   from, the configuration it was placed in, and in `parts` one record per occurrence
   inside it that was posed or chosen: its `placement`, `hidden`, `suppressed` and
@@ -147,7 +147,7 @@ it as they read any assembly. Every other configuration keeps its own state in i
         { "id": 4, "placement": { "translation": [10.0, 10.0, 44.0] }, "shows": { "source": 6, "configuration": "cfg1" } } ],
       "values": [ ... ],
       "mates": [ { "id": 7, "value": { "kind": "distance", "distance": { ... } } } ],
-      "patterns": [ { "id": 8, "places": [ ... ], "skipped": [2] } ],
+      "patterns": [ { "id": 8, "places": [ ... ] } ],
       "unresolved_mates": [] } }
 ]
 ```
@@ -156,9 +156,9 @@ it as they read any assembly. Every other configuration keeps its own state in i
   `Default`, active, for the state the assembly had; the new one starts as a copy of it.
 - Activating a configuration swaps: the truth's state goes into the row that was active
   and the chosen row's state into the truth, as one undo step. The structure is read
-  again, the mates on components whose configuration or suppression changed are matched to
-  the faces now there at both their ends, patterns that follow them read their places
-  again, and the mates are solved. A mate that loses its face or edge is named and kept as
+  again, what follows from the parts is worked out again (every mate is matched to the
+  faces now there, at all its ends, and patterns that follow a part read its places), and
+  the mates are solved. A mate that loses its face or edge is named and kept as
   [needing fixing](#replace) until a configuration that has it is shown. Mates that cannot
   all hold refuse the change and name themselves. A component or mate added while another
   configuration was active keeps its state; a value is matched by id, and its expression
@@ -166,11 +166,12 @@ it as they read any assembly. Every other configuration keeps its own state in i
   configurations kept part configurations leaves what each component shows as it is. A
   part or sub-assembly configuration that its file no longer has gives way to the one the
   file was saved in, and the change says so.
-- What a configuration says about a pattern's copy (suppressed, left out, moved in the
-  exploded view) stays with it while another configuration's part has no place for that
-  copy.
-- A mate on a suppressed part holds nothing until the part is back. Unsuppressing matches
-  and solves it, and is refused when the mates cannot all hold.
+- A mate on a suppressed part holds nothing until the part is back. Unsuppressing works
+  out the same things again, and is refused when the mates cannot all hold.
+- A sub-assembly placed in a configuration that is not its saved one shows what that
+  configuration held when it was last left: its pattern places and the mates then needing
+  fixing. A mate added or a part file changed since then is not looked at until the
+  configuration is activated in the sub-assembly and saved.
 - Every other edit changes the active configuration. Deleting a component takes it out of
   every configuration, and Undo brings it back.
 - Names are unique. The active configuration cannot be deleted; with one row left the
@@ -679,7 +680,7 @@ follow their seeds. Each mate on it is matched against the new file by the same 
 face, edge or vertex name. A mate that finds it stays and is solved again; one that does
 not goes to `unresolved_mates`, shows as "needs fixing" in the tree and is named in the
 result. Nothing is dropped. Delete it and make it again to fix it, or replace with a file
-that has the face. A gear, rack or screw mate whose joint is unresolved is unresolved too.
+that has the face. An Update that brings the face back clears the mark. A gear, rack or screw mate whose joint is unresolved is unresolved too.
 Replace is refused when the mates that remain cannot all hold. An unresolved mate stops no
 later edit or Update.
 
@@ -721,12 +722,14 @@ for a circular pattern. The rule keeps those placements in the followed part's f
 the copies move with that component, also when a mate moves it.
 
 The places are read again on Update, on Replace and when the component shows another
-configuration. Each keeps its number for as long as the part has it, so a member is known
-by its place: the sketch point, the row and column of a part's own pattern, or the
-position of a hole. With as many holes as before, the ones elsewhere are the same holes
-moved. In another part, put in the followed one's place, the feature is found by its name.
+configuration. Each place keeps its number, so a member is known by its place: the sketch
+point, the row and column of a part's own pattern, or the position of a hole. With as many
+holes as before, the ones elsewhere are the same holes moved. In another part, put in the followed one's place, the feature is found by its name.
 If the feature is gone, or the place the seed sits at, the copies stay where they were and
 the result says so; it also says when a place left out is gone.
+A place the part does not have any more stays in the rule, marked `"gone": true`: no
+member is placed there, and what the assembly says about that member (suppressed, left
+out, coloured, moved) comes back with the place.
 
 Counts, spacings, angles and left-out members are edited on the pattern afterwards.
 Copies count in mass properties, the bill of materials and drawings as any occurrence does.

@@ -15,6 +15,7 @@ use soliddraft_document::{DocKind, DocRef};
 pub use mirror::{MirrorAxis, MirrorChoice, MirrorPlane, Mirrored, PlannedCopy, mirrored_placement};
 pub use pattern::FollowSource;
 pub(crate) use pattern::same_places;
+pub(crate) use replace::Recheck;
 pub use replace::Replaced;
 
 use crate::document::{AssemblyDocument, EditError};
@@ -154,7 +155,9 @@ impl AssemblyDocument {
     }
 
     pub(crate) fn solve_into(&mut self, candidate: &mut AssemblyDocument) -> Result<(), EditError> {
-        if candidate.assembly.known_mates().any(|m| !candidate.assembly.unresolved_mates.contains(&m.id())) {
+        // The mates of a flexible sub-assembly are solved here as the root's own are.
+        let holds = |(_, a): &(_, &Assembly)| a.known_mates().any(|m| !a.unresolved_mates.contains(&m.id()));
+        if candidate.mate_holders().iter().any(holds) {
             self.solve_candidate(candidate).map_err(|refusal| invalid(refusal.to_string()))?;
         }
         Ok(())

@@ -715,6 +715,43 @@ fn switching_configurations_keeps_what_each_says_about_its_copies() {
     assert_eq!(bill(&mut above), [("pin".to_owned(), 1), ("plate (Two)".to_owned(), 1)]);
 }
 
+/// A hole that goes and comes back brings what was said about its copy with it, with no
+/// assembly configurations, also when the pattern was made again in between.
+#[test]
+fn a_place_that_comes_back_keeps_what_was_said_about_it() {
+    let dir = folder("place-comes-back");
+    let (plate, pin) = (dir.join("plate.dwprt"), dir.join("pin.dwprt"));
+    cylinder(&pin, 4.0, 12.0);
+    let all = [(10.0, 10.0), (20.0, 10.0), (30.0, 10.0), (40.0, 10.0)];
+    let holes = plate_with_holes(&plate, &all);
+    let root = dir.join("rig.dwasm");
+    let mut doc = assembly(&root);
+    let p = doc.insert(reference(&root, &plate), Placement::IDENTITY).unwrap();
+    let s = doc.insert(reference(&root, &pin), at(10.0, 10.0, 0.0)).unwrap();
+    let rule = doc.follow_rule(p, "Hole1", &[s], None).unwrap();
+    let id = doc.put_pattern(None, vec![s], rule, vec![3]).unwrap();
+    let second: OccurrencePath = format!("{s}:{id}.2").parse().unwrap();
+    doc.set_suppressed(std::slice::from_ref(&second), true).unwrap();
+    let before = [("pin".to_owned(), 2), ("plate".to_owned(), 1)];
+    assert_eq!(bill(&mut doc), before);
+
+    move_holes(&plate, holes, &[(10.0, 10.0), (20.0, 10.0)]);
+    assert_eq!(doc.rebuild().refusal, None);
+    assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (20.0, 10.0)]);
+    doc.save(None).unwrap();
+    let mut doc = AssemblyDocument::open(&root, options()).unwrap();
+    doc.finish_loading();
+    let again = doc.follow_rule(p, "Hole1", &[s], None).unwrap();
+    doc.put_pattern(Some(id), vec![s], again, Vec::new()).unwrap();
+
+    move_holes(&plate, holes, &all);
+    assert_eq!(doc.rebuild().refusal, None);
+    assert_eq!(pins(&mut doc, s), [(10.0, 10.0), (20.0, 10.0), (30.0, 10.0)], "the fourth is still left out");
+    assert_eq!(bill(&mut doc), before);
+    let row = doc.table().find(&second).unwrap();
+    assert!(doc.table().flags(row).has(soliddraft_assembly::Flags::SUPPRESSED));
+}
+
 /// Review 10: Undo of deleting a followed plate brings its exploded step back too.
 #[test]
 fn undo_of_deleting_a_followed_part_restores_everything() {

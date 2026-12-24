@@ -158,9 +158,10 @@ fn placed(doc: &AssemblyDocument, row: OccurrenceIndex) -> Vec<OccurrenceIndex> 
     table.children(row).filter(|&c| !left_out(table.flags(c))).collect()
 }
 
+/// One part of the file: two placements of one shape are one, however they name it.
 fn key(doc: &AssemblyDocument, def: DefinitionIndex) -> PartKey {
     let k = &doc.store().get(def).key;
-    (k.document, k.configuration.clone(), k.revision.clone())
+    (k.document, doc.other_configuration(def), k.revision.clone())
 }
 
 impl Reader {

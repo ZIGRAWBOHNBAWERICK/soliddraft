@@ -13,6 +13,17 @@ use crate::mates::{FaceEndpoint, Mate, MateEntry, MateId};
 use crate::path::{ComponentId, OccurrencePath};
 use crate::schema::Assembly;
 
+/// Which mates [`AssemblyDocument::match_mates`] looks at again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Recheck {
+    /// Every one: a component places another document now.
+    All,
+    /// Every one that holds something: what the parts show may have changed.
+    Unsuppressed,
+    /// Those waiting to be fixed: new revisions of the files may have what they lost.
+    Marked,
+}
+
 /// What a Replace did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Replaced {
@@ -108,7 +119,7 @@ impl AssemblyDocument {
         candidate.assembly.mates = mates;
         candidate.assembly.mate_controller = controller;
         candidate.assembly.unresolved_mates = unresolved;
-        candidate.match_mates(&gone, &HashSet::new(), false);
+        candidate.match_mates(Recheck::All);
         done.unresolved = candidate
             .assembly
             .known_mates()
@@ -175,35 +186,32 @@ impl AssemblyDocument {
         Ok(matched)
     }
 
-    /// Points every end of the mates on the replaced components, and of the mates `also`
-    /// names, at the part now there, and marks a mate with an end whose face or edge its
-    /// part does not have. A mate marked before is tried again then. With
-    /// `skip_suppressed`, a mate on a suppressed occurrence, which holds nothing, is left
-    /// as it is.
-    pub(crate) fn match_mates(
-        &mut self,
-        replaced: &HashSet<ComponentId>,
-        also: &HashSet<MateId>,
-        skip_suppressed: bool,
-    ) {
-        let touches = |p: &OccurrencePath| p.steps().first().is_some_and(|s| replaced.contains(&s.component));
+    /// Points the ends of the mates `which` names at the parts now there, and marks a mate
+    /// with an end whose face or edge its part does not have; one with every end found is
+    /// unmarked. A part that cannot be read says nothing, so its mates keep their mark.
+    pub(crate) fn match_mates(&mut self, which: Recheck) {
         let mut mates = std::mem::take(&mut self.assembly.mates);
         let mut lost: HashSet<MateId> = self.assembly.unresolved_mates.iter().copied().collect();
         for entry in &mut mates {
             let MateEntry::Known(mate) = entry else { continue };
-            if !also.contains(&mate.id()) && !mate.ends().iter().any(|e| touches(e.path)) {
-                continue;
-            }
-            if skip_suppressed
-                && Scope::new(&self.assembly, &self.table, &self.store).left_out(&OccurrencePath::root(), mate)
+            // A mate on a suppressed occurrence holds nothing and is left as it is, except
+            // by Replace, which puts another document there.
+            if (which == Recheck::Marked && !lost.contains(&mate.id()))
+                || (which != Recheck::All
+                    && Scope::new(&self.assembly, &self.table, &self.store).left_out(&OccurrencePath::root(), mate))
             {
                 continue;
             }
-            let mut found = true;
+            // Whether every end was found, and whether every end could be looked for.
+            let (mut found, mut read) = (true, true);
             // Every end: one end coming back says nothing about the others.
             for end in mate.faces_mut() {
-                if !end.path.steps().is_empty() {
-                    found &= self.match_end(end);
+                if end.path.steps().is_empty() {
+                    continue;
+                }
+                match self.match_end(end) {
+                    Some(there) => found &= there,
+                    None => read = false,
                 }
             }
             for end in mate.part_ends_mut() {
@@ -220,10 +228,10 @@ impl AssemblyDocument {
                     Err(_) => found = false,
                 }
             }
-            if found {
-                lost.remove(&mate.id());
-            } else {
+            if !found {
                 lost.insert(mate.id());
+            } else if read {
+                lost.remove(&mate.id());
             }
         }
         // A gear, rack or screw reads other mates' motion: without them it has none.
@@ -240,11 +248,12 @@ impl AssemblyDocument {
     }
 
     /// Retargets one face end to the part now at its path, when that part has the face.
-    fn match_end(&mut self, end: &mut FaceEndpoint) -> bool {
+    /// `None` when the part cannot be read, so nothing is known about its faces.
+    fn match_end(&mut self, end: &mut FaceEndpoint) -> Option<bool> {
         let scope = Scope::new(&self.assembly, &self.table, &self.store);
-        let Ok(source) = scope.part_source(&end.path) else { return false };
+        let Ok(source) = scope.part_source(&end.path) else { return Some(false) };
         let source = self.rebased_source(&source, &scope.chain(&end.path));
-        let Some(document) = source.id else { return false };
+        let Some(document) = source.id else { return Some(false) };
         let shape = end.support.as_ref().and_then(crate::mates::StoredSupport::shape);
         let support = match shape {
             Some(kind) => self.prove_shape(&source, &end.entity, kind, None).map(|s| Some(s.stored())),
@@ -256,9 +265,10 @@ impl AssemblyDocument {
                 end.document = document;
                 end.configuration = source.configuration;
                 end.support = support;
-                true
+                Some(true)
             }
-            _ => false,
+            Ok(_) => Some(false),
+            Err(_) => self.proof_part(&source).is_ok().then_some(false),
         }
     }
 }

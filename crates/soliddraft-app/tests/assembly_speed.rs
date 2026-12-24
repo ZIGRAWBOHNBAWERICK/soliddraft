@@ -128,11 +128,14 @@ impl Speed {
         self.keep();
     }
 
-    /// The accepted placements, freedoms and mates: what a faster build must leave as it was.
-    fn poses(&mut self) -> Value {
+    /// The accepted placements, freedoms and mates, what the cuts took from each part and the
+    /// bill that tells the cut parts apart: what a faster build must leave as it was.
+    fn accepted(&mut self) -> Value {
         let summary = tool(self.state(), "model_summary", json!({}));
+        let bill = tool(self.state(), "assembly_bom", json!({}));
         let a = &summary["assembly"];
-        json!({ "solver": a["solver"], "rows": a["accepted_state"]["rows"], "mates": a["mates"] })
+        json!({ "solver": a["solver"], "rows": a["accepted_state"]["rows"], "mates": a["mates"], "cuts": a["cuts"],
+                "bill": bill["lines"] })
     }
 
     /// Opens a file the way File > Open does and draws until all of it shows.
@@ -201,8 +204,8 @@ impl Speed {
     /// One tool, taken back with Undo each time.
     fn edit(&mut self, step: &str, repeats: usize, name: &str, input: impl Fn(usize) -> Value) {
         self.time(step, repeats, |s, i| call(s.state(), name, input(i)).map(|_| Value::Null), |_| {});
-        let poses = self.poses();
-        self.answers.insert(format!("{}/{step}", self.assembly), poses);
+        let accepted = self.accepted();
+        self.answers.insert(format!("{}/{step}", self.assembly), accepted);
         for i in 0..repeats {
             let t = Instant::now();
             self.state().push(AppAction::Assembly(AssemblyAction::Undo));
@@ -371,8 +374,8 @@ fn drag(speed: &mut Speed, step: &str, part: &str, place: impl Fn(usize) -> Plac
     let t = Instant::now();
     session(&mut speed.h).doc.commit_drag().unwrap();
     speed.note(&format!("{step}: let go"), vec![t.elapsed().as_secs_f64() * 1e3], Value::Null);
-    let poses = speed.poses();
-    speed.answers.insert(format!("{}/{step}", speed.assembly), poses);
+    let accepted = speed.accepted();
+    speed.answers.insert(format!("{}/{step}", speed.assembly), accepted);
     speed.state().push(AppAction::Assembly(AssemblyAction::Undo));
     speed.h.run_steps(2);
 }

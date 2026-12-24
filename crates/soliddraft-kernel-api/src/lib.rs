@@ -1453,6 +1453,16 @@ pub enum KernelError {
     Unavailable(String),
 }
 
+impl KernelError {
+    /// The reason in words: an unsupported request says why and no more.
+    pub fn reason(&self) -> String {
+        match self {
+            KernelError::Unsupported(why) => why.clone(),
+            other => other.to_string(),
+        }
+    }
+}
+
 /// Shorthand for kernel results.
 pub type KernelResult<T> = Result<T, KernelError>;
 
@@ -2054,6 +2064,12 @@ pub trait Kernel: Send + Sync {
     /// Proven area of one trimmed face.
     fn face_area(&self, _body: BodyId, _face: FaceId) -> KernelResult<Measurement> {
         Err(KernelError::Unsupported("exact face area".into()))
+    }
+
+    /// An approximate body's face: estimates of its area and area centroid, or why there
+    /// are none. `None` for an exact body, whose topology gives the face's own.
+    fn estimated_face(&self, _body: BodyId, _face: FaceId) -> KernelResult<Option<(f64, Vec3)>> {
+        Ok(None)
     }
 
     /// Proven arc-length midpoint of one edge. Display polylines and pick rays cannot

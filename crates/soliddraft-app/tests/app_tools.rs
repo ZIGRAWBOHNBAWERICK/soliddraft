@@ -1639,3 +1639,59 @@ fn canonical_drawing_commands_keep_the_linked_part() {
         assert_eq!(state.drawing.session.as_ref().unwrap().doc.drawing, before);
     }
 }
+
+/// A coarsely drawn disc imported beside exact bodies. Each face's numbers come from the
+/// real face and are marked by the face's own body, in Details and to the assistant.
+#[test]
+fn an_imported_faces_numbers_are_measured_and_marked_by_its_own_body() {
+    use soliddraft_app::document::{Command, ExtrudeParams, Selection};
+    use soliddraft_kernel_api::{Extrude, Kernel, OpTag, Plane, Profile, StepOptions};
+
+    let dir = std::env::temp_dir().join(format!("soliddraft-face-numbers-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // One rim vertex 0.1 mm off its rim opens within tolerances and draws with long chords.
+    let kernel = soliddraft_kernel_catallax::CatallaxKernel::new();
+    let circle = Profile::circle(Plane::XY, [0.0, 0.0].into(), 10.0);
+    let profile = kernel.create_body_from_profile(&OpTag::new("p"), &circle).unwrap().body;
+    let extrude = Extrude { distance: 6.0, direction: None };
+    let exact = kernel.extrude(&OpTag::new("e"), profile, &extrude).unwrap().body;
+    let step = kernel.export_step(exact, &StepOptions::default()).unwrap().text;
+    let moved = step.replacen("=CARTESIAN_POINT('',(10.,0.,6.))", "=CARTESIAN_POINT('',(10.1,0.,6.))", 1);
+    assert_ne!(moved, step);
+    std::fs::write(dir.join("disc.step"), moved).unwrap();
+
+    let mut s = Session { state: AppState::new(board_bracket()), ran: BTreeSet::new(), dir: dir.clone() };
+    s.call("new_part", json!({}));
+    let source = s.path("disc.step");
+    let preview = s.call("preview_import", json!({"path": source}));
+    s.call("import_step", json!({"path": source, "preview_token": preview["token"]}));
+
+    // The proposal reads the active body's volume, here the disc's.
+    s.call("mass_properties", json!({"name": "Import1"}));
+    let lines = json!([{ "op": "set_value", "name": "spare", "expression": "1" }]);
+    let proposal = s.call("propose", json!({ "summary": "A spare value", "commands": lines }));
+    assert!(proposal.to_string().contains("volume_after_mm3 are estimates"), "{proposal}");
+
+    // An exact body of its own, active beside the imported one.
+    let block = ExtrudeParams { merge: false, ..Default::default() };
+    s.state.doc.apply(Command::AddExtrude { params: block, via_assistant: false }).unwrap();
+    let rows = |s: &Session, imported: bool| -> Vec<(String, String)> {
+        let doc = &s.state.doc;
+        let faces = doc.faces.iter().filter(|face| face.imported_key.is_some() == imported);
+        let details = faces.map(|face| doc.describe(Selection::Face(face.id)).unwrap().details);
+        details.flatten().filter(|(key, _)| key == "Area" || key == "Centroid").collect()
+    };
+    let disc = rows(&s, true);
+    assert!(disc.iter().any(|(_, value)| value == "377.0 mm² (estimate)"), "{disc:?}");
+    assert!(disc.iter().all(|(_, value)| value.ends_with("(estimate)")), "{disc:?}");
+    let block = rows(&s, false);
+    assert!(!block.is_empty() && block.iter().all(|(_, value)| !value.contains("estimate")), "{block:?}");
+
+    for feature in s.state.doc.features.iter().map(|f| (f.name.clone(), f.name == "Import1")).collect::<Vec<_>>() {
+        let answered = s.call("feature", json!({ "name": feature.0 }));
+        for face in answered["faces"].as_array().into_iter().flatten() {
+            assert_eq!(face["estimate"].is_string(), feature.1, "{answered}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

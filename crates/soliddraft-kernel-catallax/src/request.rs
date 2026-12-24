@@ -11,6 +11,10 @@ use soliddraft_kernel_api::Interrupt;
 /// The application export ceiling and the legacy default for naming a raw kernel allowance.
 pub const APP_REQUEST_WORK: u64 = 100_000_000;
 
+/// The most work one measurement of an approximate body's mass may take, whoever asks:
+/// the window, an assistant, the command line or a formula.
+pub const MASS_WORK: u64 = 200_000_000;
+
 /// The work target for one measured edit. Exceeding it does not refuse work.
 pub const APP_WORK_TARGET: u64 = 20_000_000;
 
@@ -51,6 +55,7 @@ pub(crate) enum RequestPolicy {
     Edit,
     Display,
     Query,
+    Mass,
     Measured(u64),
     Limited(u64),
     Export,
@@ -77,6 +82,7 @@ impl RequestPolicy {
             Self::Open if cfg!(target_arch = "wasm32") => 100_000_000,
             Self::Open => UNLIMITED_WORK,
             Self::Query => 100_000_000,
+            Self::Mass => MASS_WORK,
             // A worker runs an edit under an interrupt when the user can cancel it, so it
             // needs no limit. One the window waits for keeps the stopgap.
             Self::Edit if Interrupt::current().is_some() => UNLIMITED_WORK,

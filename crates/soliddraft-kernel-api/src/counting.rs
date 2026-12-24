@@ -660,6 +660,10 @@ impl Kernel for Counting {
         self.inner.face_area(body, face)
     }
 
+    fn estimated_face(&self, body: BodyId, face: FaceId) -> KernelResult<Option<(f64, Vec3)>> {
+        self.inner.estimated_face(body, face)
+    }
+
     fn edge_midpoint(&self, body: BodyId, edge: EdgeId) -> KernelResult<PointProof> {
         self.inner.edge_midpoint(body, edge)
     }

@@ -55,7 +55,9 @@ use serde_json::{Value, json};
 use soliddraft_kernel_api::*;
 
 use request::RequestPolicy;
-pub use request::{APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, RequestWork, with_request_allowance};
+pub use request::{
+    APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, MASS_WORK, RequestWork, with_request_allowance,
+};
 
 /// The pinned Catallax application entry revision.
 pub const CATALLAX_REVISION: &str = "9ff0df269d3b6c688812884f011e41517a416460";
@@ -3289,6 +3291,11 @@ impl Kernel for CatallaxKernel {
             Some(approximate) => approximate.edge_length(edge),
             None => measure::edge_length(self, body, edge),
         })
+    }
+
+    fn estimated_face(&self, body: BodyId, face: FaceId) -> KernelResult<Option<(f64, Vec3)>> {
+        // Read on every frame a face is shown, so it keeps no diagnostics record.
+        self.approximate(body)?.map(|approximate| approximate.face_numbers(face)).transpose()
     }
 
     fn face_area(&self, body: BodyId, face: FaceId) -> KernelResult<Measurement> {

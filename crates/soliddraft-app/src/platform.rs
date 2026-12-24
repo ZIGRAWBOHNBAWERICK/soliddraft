@@ -17,6 +17,8 @@ pub enum Purpose {
     Parameters,
     /// To run on the open part as a script.
     Script,
+    /// To read simulator values back from an edited robot file.
+    RobotValues,
     Theme(u32),
     ViewportPicture(u32),
 }
@@ -84,6 +86,22 @@ pub fn open_script(extensions: &[&str]) -> Option<Result<(String, Vec<u8>), Stri
     #[cfg(target_arch = "wasm32")]
     {
         crate::web::upload(extensions, false, Purpose::Script);
+        None
+    }
+}
+
+/// Asks for an edited URDF or MJCF file and reads it. In the browser the file arrives
+/// later through [`take_upload`], for [`Purpose::RobotValues`].
+pub fn open_robot_file() -> Option<Result<(String, Vec<u8>), String>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = open_path("Read simulator values", "Robot file", &["urdf", "xml"])?;
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        Some(std::fs::read(&path).map_err(|e| format!("Cannot read {name}: {e}")).map(|bytes| (name, bytes)))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::web::upload(&["urdf", "xml"], false, Purpose::RobotValues);
         None
     }
 }

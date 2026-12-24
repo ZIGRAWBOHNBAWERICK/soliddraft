@@ -978,6 +978,9 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
         });
         ui.add_space(12.0);
         part_panel(ui, state);
+        if !crate::in_context::links::groups(state, None).is_empty() {
+            section(ui, "In-context references", |ui| crate::in_context::links::section(ui, state, None));
+        }
         return;
     };
     let Some(info) = state.doc.describe(sel) else { return };
@@ -1089,6 +1092,12 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
             if let Some(message) = state.mass.message(&state.doc, id) {
                 hint(ui, &crate::geometry_message::for_user(message));
             }
+        }
+        if matches!(sel, Selection::Feature(_))
+            && let Some(sketch) = crate::in_context::links::selected_sketch(state)
+        {
+            ui.add_space(8.0);
+            section(ui, "In-context references", |ui| crate::in_context::links::section(ui, state, Some(sketch)));
         }
         if let Some(FeatureStatus::NeedsRepair(items)) = &status
             && let Some(id) = info.feature

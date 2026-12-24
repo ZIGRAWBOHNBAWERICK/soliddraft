@@ -86,6 +86,7 @@ const ITS_FEATURE: Group = group(
     &[
         C("edit_feature"),
         C("edit_sketch"),
+        C("delink"),
         C("suppress"),
         More(
             "More feature actions",
@@ -500,6 +501,7 @@ fn applies(state: &AppState, id: &str) -> bool {
         },
         // A sketch's own row edits it already.
         "edit_sketch" => state.selected_sketch().is_some() && !sketch(),
+        "delink" => crate::in_context::links::selected_sketch(state).is_some(),
         "show_or_hide" => (plane || sketch()) && built(),
         "edit_feature" | "rename" | "suppress" | "rollback_here" | "delete_feature" => feature.is_some(),
         "show_all_bodies" => crate::tree_visibility::any_body_hidden(doc),

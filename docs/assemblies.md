@@ -132,6 +132,10 @@ level of detail.
 - **Fixed components** carry `"fixed": true` ([Fix and float](#fix-and-float)). A file with
   one is written as `soliddraft-assembly/7`, which earlier versions do not open; it also
   holds anything `/6` holds.
+- **[Simulator values](#simulator-values)** of robot export, in `simulation`. Outside the
+  geometry hash. A file with any is written as `soliddraft-assembly/10`, which earlier
+  versions do not open; it also holds anything `/7` holds. `/8` and `/9` are kept for later
+  features, and a file with either is refused.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Fix and float
@@ -446,9 +450,8 @@ Linear Coupler between slides, make one joint follow another (URDF and SDF `mimi
 MJCF equality, `newton:mimicJoint` in OpenUSD). Couplings that share a joint all follow one
 leader. A Linear Coupler may measure from a part further up the slides, as on a telescoping
 stage. OpenUSD cannot couple the turn alone of a joint that also slides and says so. Other
-mechanisms are named as left out. Joint effort, velocity and drive force
-are placeholders (100 N or N·m, 1 m/s or rad/s) and the report says so; an assembly does
-not store them yet.
+mechanisms are named as left out. A joint with no stored effort or speed limit gets a
+placeholder (100 N or N·m, 1 m/s or rad/s) and the report says so.
 
 **Closed loops.** The joints form a tree from `base_link`; the tree takes slides first and
 turns after them, so a loop is cut at a turn. Planar motion and motion no joint names come
@@ -483,6 +486,76 @@ with its MTL file and images; SDF and MJCF carry flat colours. URDF has no ambie
 occlusion maps, and its MTL files cannot mirror a texture past its edge, so a mirrored wrap
 repeats; the report says both. Meshes are binary STL in millimetres in a `<name>_meshes`
 folder beside the file. URDF, MJCF, SDF and OpenUSD lengths are metres, Z up.
+
+### Simulator values
+
+A joint keeps effort, speed, damping and friction, in N or N·m, m/s or rad/s, and N·s/m or
+N·m·s/rad. A link keeps the friction of its surface. Type them in the Robot export window,
+set them with `soliddraft asm value`, or read them from a file. The formats carry them so:
+
+| Value | URDF | MJCF | SDF | OpenUSD |
+|---|---|---|---|---|
+| effort | `limit effort` | `actuatorfrcrange` | `limit/effort` | drive `maxForce` |
+| speed | `limit velocity` | custom number `soliddraft_velocity_<joint>` | `limit/velocity` | `physxJointAxis:<axis>:maxJointVelocity` |
+| damping | `dynamics damping` | `damping` | `dynamics/damping` | drive `damping` |
+| friction | `dynamics friction` | `frictionloss` | `dynamics/friction` | `physxJointAxis:<axis>:staticFrictionEffort` and `dynamicFrictionEffort` |
+| surface friction | Gazebo `mu1` and `mu2` | geom `friction` | `surface/friction/ode` | a physics material |
+
+A joint's values are of its turn, or of its slide when it only slides; a universal joint has
+them on both turns and a ball joint on all three. A format takes them where its own joint has
+that motion and its simulators use the value there. The export names each stored value it
+leaves out: those of planar, universal and ball joints in URDF and OpenUSD, of planar and
+ball joints in SDF, the effort of a ball joint in MJCF, those of a joint that closes a loop in
+URDF and MJCF, and the speed and friction of one in OpenUSD, which PhysX uses only inside an
+articulation. An effort of zero is written to MJCF as 1e-9, because MuJoCo reads an empty
+range as no limit.
+
+**Ids.** Every link and joint has an id that the files and the live link use. A link's id
+names one of its parts (`link:4`) and a joint's the two links it ties (`joint:2~4`), so
+neither changes when a part is renamed or the mates that make the joint are redone. Deleting
+the parts drops their values. A sub-assembly's values come with it, unless the assembly
+stores its own for the same link or joint, and Form Subassembly refuses a part that has one.
+Values of a joint the mates no longer make are kept, and a check says so.
+
+**Reading a file back.** `Read values…` or `soliddraft asm read-values` takes an edited URDF or
+MJCF file. It compares the file with what SolidDraft would write for the same assembly now,
+and stores what differs, for the links and joints the file holds. A file with one joint of
+ten changes that joint, reading an unedited export changes nothing, and a file that names no
+link or joint of the robot is refused. A value taken out of a link or joint the file holds is
+removed, and the report names it. A value the format has no place for stays as stored, such as
+the torsional and rolling friction when a URDF is read.
+
+Whatever else the file adds is kept and written back into later exports of that format:
+attributes, elements such as `safety_controller`, and whole sections such as `transmission`,
+`gazebo`, `actuator` or `sensor`. The links and joints they name are stored by their parts,
+like the values, so they follow a renamed part, a changed pattern and a sub-assembly. When one
+of them is gone, the smallest element that names it is left out with whatever cannot stand
+without it, and the report names it. What was added to the whole of a sub-assembly's file
+stays with that sub-assembly's own files.
+
+What the model decides (names, frames, axes, limits, mass and shapes) is not read, whether the
+file changes it, adds it or gives it through an MJCF default class; the report names it. A
+stored value an MJCF default class gives goes to each joint or shape it applies to. Elements
+match by the id the export wrote, else by name, so a file another tool has laid out again
+still reads; the ids of a file written from another assembly are not used. SDF and OpenUSD
+files are written but not read.
+
+**Live link.** The `Live link` box in the Robot export window, off until ticked, listens on
+`127.0.0.1`, port 47800 or a free one. It is in the desktop app only. A simulator sends one
+JSON object a line and gets one back:
+
+```json
+{"op":"robot"}
+{"op":"move","joints":{"joint:2~4":0.5}}
+```
+
+`robot` lists the links and joints with their ids, values, limits, positions and poses.
+`move` sets joint positions, in radians or metres from where the assembly has them (a list
+for a joint with more than one freedom), shows the pose and answers with every link's frame.
+The assembly does not change: an edit or a disconnect shows it as assembled. A line that is
+not such an object ends the connection.
+
+An assembly with stored values is written as `soliddraft-assembly/10`.
 
 ## Occurrence paths
 
@@ -1083,15 +1156,69 @@ to be saved first, as Open part does.
   read in the part's frame. Only a sketch takes one; the model refuses a reference plane on
   another component's face. The part builds on the plane it keeps, so it rebuilds
   anywhere, also without the assembly. A face without a persistent name cannot be picked.
-  Faces on any solid body of the other part can be.
+  Faces on any solid body of the other part can be. **Assembly planes** on the bar draws
+  on the assembly's own Front, Top or Right plane instead.
+- **Linking curves.** In a sketch, **Convert entities** takes an edge of a dimmed part, or
+  every edge of a face, and **Silhouette edges** takes a curved face's outline.
+  **Assembly axes** on the bar projects an axis or the origin of the assembly. Each curve
+  is linked (`soliddraft_model::sketch::LinkContext` on the sketch's link): it keeps the
+  names above and the curve as last read, in the part's frame, and every rebuild projects
+  that copy onto the sketch and writes where it lands into the saved sketch. So the file,
+  a suppressed sketch and Delink all have the shape last shown. Relations and dimensions
+  to the curve follow it. A reading counts only when it still gives the sketch the same
+  number of curves in the same order.
+- **Finding the source again.** A name says where a face came from: the feature and the
+  sketch curve that made it. When a neighbour's outline is drawn afresh, nothing comes from
+  there any more. So a reference also keeps what its source is, as a face query such as
+  "the right side of Boss-Extrude1" (`FaceQuery`), and for an edge the queries of the two
+  faces it separates. The query is asked only when the name finds nothing. It is worked out
+  afresh at every reading and kept only when it finds that face alone, so a reference to a
+  deleted hole is lost once a reading has seen a second hole that fits it as well. The
+  update's note says what was found again. Limit: a neighbour changed several times between
+  two readings is compared with the earlier one only. When its one hole was deleted and
+  another drawn by the same feature in the meantime, the reference takes the new hole, and
+  the note names it.
+- **Mates that may break a reference.** The bar, the note after linking and the
+  **In-context references** list in the property panel name the mates on every chain that
+  joins the two parts (`AssemblyDocument::mates_between`), or those on either part when no
+  chain does. A [fixed](#fix-and-float) part counts as part of the assembly, so a mate
+  between fixed parts is not named, and the list says when both parts are fixed. Fixing
+  stops moves only: a fixed source that is redrawn is still followed. The list also says
+  when the mates leave motion free, since a drag can then move the source too. While the assembly is closed the list says which one to open.
+  Limit: mates are named, not checked for loops. When a mate places the source by geometry
+  that the reference itself shapes, each save can move the source, and the source moves the
+  sketch again at the next reading. Such a pair can drift with every save. Delink one side
+  or mate the source to something else.
+- **Delinking.** References are linked until **Delink** cuts them: on the options bar and
+  the right-click menu for the selected sketch, and beside each component in the list,
+  where it cuts only that assembly's component. The plane stays where it is and the curves
+  become ordinary sketch geometry where they are shown, as one undo step. A dimension that
+  disagreed with a linked curve would now pull it away, so it becomes a reference dimension
+  that measures the curve; a relation that disagreed is removed.
+- **No loops.** A reference that would make the part depend on itself is refused, and the
+  message names the parts in order, such as "base would depend on itself: base → plate →
+  base". The check follows every way one part is made from another, for each part the
+  assembly holds: its in-context references, and the source of an opposite hand that still
+  follows it. It runs at every reading. A loop that comes about later, through a replaced
+  component or another assembly, marks the reference broken. A part this assembly does not
+  hold is recognised by its id, but what it follows cannot be read from here. A part whose
+  file cannot be read blocks new references through it and leaves the ones you have.
 - **Following the assembly.** While the assembly is open, each new revision of it, and
   opening another part, reads the part's references to it afresh from the other parts'
   exact bodies, where the assembly's design places them: the exploded view and a drag
   being previewed move only what is shown. A moved face updates the references as one
   undo step, **Update in-context references**; undoing it keeps the old plane until the
   assembly changes again, whatever the user selects or leaves and enters meanwhile. The
-  update is queued for that part only. A face that cannot be found any more marks its
-  reference broken: the plane stays as it was, and the tree warns on the sketch.
+  update is queued for that part only. A face or edge that cannot be found any more, that
+  now gives another number or order of curves, or whose component is gone or now shows another
+  document, marks its reference broken: the plane or curve stays as it was, and the tree
+  and the sketch name what was lost. The curves of a suppressed or rolled back sketch are
+  read when it is built again.
+- **Copies.** A reference is read from the place in the assembly where it was made. A copy
+  made with Save As keeps the part's identity, so wherever it is placed it reads what the
+  original reads and has the same shape. When that place holds a part of another identity,
+  the reference is marked broken. An opposite hand takes its source's references with the
+  rest of its shape and reads none itself.
 - **Saving.** Save (Ctrl+S) reads the references afresh, writes the part, then brings the
   new revision up the assembly: a sub-assembly holding the part takes it and is saved,
   then the next one up, then the open assembly. Each takes only the revision of the
@@ -1104,8 +1231,8 @@ to be saved first, as Open part does.
   the assembly at once. Making the assembly tab active, opening another part or losing
   the component also ends the editing.
 
-A part on its own shows nothing of the assembly: its tree notes only where a sketch's
-plane came from, such as "in context: base<1> · Boss-Extrude1 · End cap".
+A part on its own shows nothing of the assembly: its tree notes only what a sketch follows,
+such as "in context: base<1> · Boss-Extrude1 · End cap" or "in context: base<1> · 4 curves".
 
 The browser app has these commands too, loading on the page's one thread and taking files
 handed to it in place of a folder ([web.md](web.md)). What it writes downloads: Pack and Go

@@ -2717,7 +2717,8 @@ fn paint_status(ui: &mut egui::Ui, s: &mut SketchSession, rect: Rect) {
     // A curve projected from the part whose edge or face is gone keeps its last shape.
     let lost = s.sketch.missing_links().count();
     let (status_color, status) = if lost > 0 {
-        (theme::error(), format!("{status} · {lost} lost from the part"))
+        let from = if s.sketch.missing_links().any(|l| l.context.is_none()) { " from the part" } else { "" };
+        (theme::error(), format!("{status} · {lost} lost{from}"))
     } else {
         (status_color, status)
     };

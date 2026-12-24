@@ -527,6 +527,9 @@ fn check_carried(
         if truth.collision.iter().any(|a| under(&a.path)) {
             return refuse(c, "has a collision shape of its own chosen");
         }
+        if truth.simulation.paths().any(under) {
+            return refuse(c, "has simulator values of its own");
+        }
         if truth.explode.iter().any(|s| s.occurrences.iter().any(under)) {
             return refuse(c, "is moved by the exploded view");
         }

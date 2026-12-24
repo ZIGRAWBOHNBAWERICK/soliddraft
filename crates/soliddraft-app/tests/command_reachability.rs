@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::commands;
-use soliddraft_app::document::{Command, FeatureKind, FeatureStatus, Selection};
+use soliddraft_app::document::{Command, FeatureKind, FeatureStatus, Selection, SketchPlane};
 use soliddraft_app::drawing::{self, DrawingSel, DrawingTool};
 use soliddraft_app::palette::Palette;
 use soliddraft_app::state::{AppState, SketchSel, SketchSession};
@@ -120,6 +120,15 @@ fn part_contexts(pending: &mut BTreeSet<&str>) {
     find_and_dispatch(&mut state, pending);
     let feature = state.doc.features.last().unwrap().id;
     state.doc.selection = Some(Selection::Feature(feature));
+    find_and_dispatch(&mut state, pending);
+
+    // A sketch on a face of another part of an assembly, selected.
+    let mut state = AppState::new(soliddraft_app::startup::new_document());
+    let ends = (("assembly", "Rig"), ("1", "base<1>"), ("{}", "End cap"));
+    let context = soliddraft_model::ContextFace::new(ends.0, "2", ends.1, ends.2, Plane::XY);
+    let plane = SketchPlane::Context { context: Box::new(context), offset: 0.0 };
+    let sketch = state.doc.apply(Command::AddSketch { plane }).unwrap().unwrap();
+    state.doc.selection = Some(Selection::Feature(sketch));
     find_and_dispatch(&mut state, pending);
 
     let mut state = AppState::new(soliddraft_app::startup::new_document());

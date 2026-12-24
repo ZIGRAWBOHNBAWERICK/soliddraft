@@ -954,15 +954,43 @@ to be saved first, as Open part does.
   read in the part's frame. Only a sketch takes one; the model refuses a reference plane on
   another component's face. The part builds on the plane it keeps, so it rebuilds
   anywhere, also without the assembly. A face without a persistent name cannot be picked.
-  Faces on any solid body of the other part can be.
+  Faces on any solid body of the other part can be. **Assembly planes** on the bar draws
+  on the assembly's own Front, Top or Right plane instead.
+- **Linking curves.** In a sketch, **Convert entities** takes an edge of a dimmed part, or
+  every edge of a face, and **Silhouette edges** takes a curved face's outline.
+  **Assembly axes** on the bar projects an axis or the origin of the assembly. Each curve
+  is linked (`soliddraft_model::sketch::LinkContext` on the sketch's link): it keeps the
+  names above and the curve as last read, in the part's frame, and every rebuild projects
+  that copy onto the sketch. Relations and dimensions to it follow it.
+- **Finding the source again.** A name says where a face came from: the feature and the
+  sketch curve that made it. When a neighbour's outline is drawn afresh, nothing comes from
+  there any more. So a reference also keeps what its source is, as a face query such as
+  "the right side of Boss-Extrude1" (`FaceQuery`), and for an edge the queries of the two
+  faces it separates. The query is kept only when it finds that face alone, and is asked
+  only when the name finds nothing. The update's note says what was found again.
+- **Mates that may break a reference.** The bar, the note after linking and the
+  **In-context references** list in the property panel name the mates on every chain that
+  joins the two parts (`AssemblyDocument::mates_between`), or those on either part when no
+  chain does. The list also says when the mates leave motion free, since a drag can then
+  move the source too. While the assembly is closed the list says which one to open.
+- **Delinking.** References are linked until **Delink** cuts them: on the options bar and
+  the right-click menu for the selected sketch, and beside each component in the list. The
+  plane stays where it is and the curves become ordinary sketch geometry, as one undo step.
+- **No loops.** A reference that would make the part depend on itself is refused, and the
+  message names the parts in order, such as "base would depend on itself: base → plate →
+  base". The check follows the references of each part the assembly holds and runs at every
+  reading. A loop that comes about later, through a replaced component or another assembly,
+  marks the reference broken. A part this assembly does not hold is recognised by its id,
+  but its own references cannot be read from here.
 - **Following the assembly.** While the assembly is open, each new revision of it, and
   opening another part, reads the part's references to it afresh from the other parts'
   exact bodies, where the assembly's design places them: the exploded view and a drag
   being previewed move only what is shown. A moved face updates the references as one
   undo step, **Update in-context references**; undoing it keeps the old plane until the
   assembly changes again, whatever the user selects or leaves and enters meanwhile. The
-  update is queued for that part only. A face that cannot be found any more marks its
-  reference broken: the plane stays as it was, and the tree warns on the sketch.
+  update is queued for that part only. A face or edge that cannot be found any more, or
+  whose component is gone or now shows another document, marks its reference broken: the
+  plane or curve stays as it was, and the tree and the sketch name what was lost.
 - **Saving.** Save (Ctrl+S) reads the references afresh, writes the part, then brings the
   new revision up the assembly: a sub-assembly holding the part takes it and is saved,
   then the next one up, then the open assembly. Each takes only the revision of the
@@ -975,8 +1003,8 @@ to be saved first, as Open part does.
   the assembly at once. Making the assembly tab active, opening another part or losing
   the component also ends the editing.
 
-A part on its own shows nothing of the assembly: its tree notes only where a sketch's
-plane came from, such as "in context: base<1> · Boss-Extrude1 · End cap".
+A part on its own shows nothing of the assembly: its tree notes only what a sketch follows,
+such as "in context: base<1> · Boss-Extrude1 · End cap" or "in context: base<1> · 4 curves".
 
 The browser app has these commands too, loading on the page's one thread and taking files
 handed to it in place of a folder ([web.md](web.md)). What it writes downloads: Pack and Go

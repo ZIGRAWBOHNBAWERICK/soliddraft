@@ -721,6 +721,10 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/11` | Sweep, Split and Imprint paths with an offset. |
 | `soliddraft-part/12` | An opposite-hand part's record of its source ([assemblies](assemblies.md#mirror)). |
 | `soliddraft-part/13` | Sheet metal base and edge flanges, also in an opposite-hand part. |
+| `soliddraft-part/16` | Sketch planes and curves that follow other parts of an assembly ([assemblies](assemblies.md#editing-a-part-in-context)). A sketch on another part's face saved before format 16 still opens and keeps its older format until it is delinked or made again. |
+
+Versions 14 and 15 are kept for many-body imports and scripts. This version refuses them
+as it refuses any newer file.
 
 From format 5 onward, a file whose payload requires a newer version is refused.
 Graded walls in files tagged /1 through /4 still open and resave as format 8, including

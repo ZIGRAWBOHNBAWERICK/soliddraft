@@ -1104,3 +1104,19 @@ fn a_coincident_keeps_a_free_eighth_turn() {
     let mut reopened = AssemblyDocument::open(&r.root, options()).unwrap();
     check(&mut reopened);
 }
+
+#[test]
+fn the_mates_that_place_one_part_against_another_are_named() {
+    let mut r = rig("between", 10.0);
+    let (a, b, root): (OccurrencePath, OccurrencePath, _) = (r.a.into(), r.b.into(), OccurrencePath::root());
+    assert!(r.doc.mates_between(&b, &a).is_empty());
+    r.graph();
+    // A third block sits on A, on no chain between A and B.
+    let c = r.doc.insert(reference(&r.root, &r.b_file), Placement::translation(DVec3::new(-10.0, 0.0, 40.0))).unwrap();
+    r.doc.finish_loading();
+    r.doc.mate_distance("Side", &top(r.a), &bottom(c), "30 mm", Alignment::Opposed, false).unwrap();
+    assert_eq!(r.doc.mates_between(&b, &a), ["X", "Y", "Z"]);
+    assert_eq!(r.doc.mates_between(&a, &b), ["X", "Y", "Z"]);
+    assert_eq!(r.doc.mates_between(&b, &root), ["O", "X", "Y", "Z"], "the assembly's own planes");
+    assert_eq!(r.doc.mates_between(&c.into(), &a), ["Side"]);
+}

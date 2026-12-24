@@ -5,9 +5,14 @@
 //! source as the part model wrote it. The model reads the name on every rebuild, finds
 //! the edge or face again and moves the entities to its new projection. The solver holds
 //! linked entities where the model put them, so geometry joined to them follows the part.
+//!
+//! A link can also follow an edge or outline of another component of an assembly, or an
+//! axis of the assembly itself. The part has no assembly of its own, so such a link keeps
+//! the curves it last read ([`LinkContext`]) and projects those on every rebuild.
 
 use crate::{EntityId, Sketch};
 use serde::{Deserialize, Serialize};
+use soliddraft_kernel_api::{Vec3, drawing::Curve3};
 
 /// What a link projects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -17,6 +22,40 @@ pub enum ModelLinkKind {
     Edge,
     /// The outline of one curved face, seen along the sketch's normal.
     Silhouette,
+    /// An axis or the origin of the assembly the part was edited in.
+    Datum,
+}
+
+/// Where a link's curves come from when they are not the part's own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LinkContext {
+    /// The assembly's document id, as text.
+    pub assembly: String,
+    /// The assembly's name when the curves were last read.
+    pub assembly_name: String,
+    /// This part's own occurrence in the assembly, whose frame the curves are in.
+    pub own: String,
+    /// The component, by its occurrence path in the assembly; the assembly's own path for
+    /// one of its axes.
+    pub component: String,
+    /// The component's name in the assembly tree when the curves were last read.
+    pub component_name: String,
+    /// The component's document id, as text. Empty for the assembly's own geometry.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub document: String,
+    /// What finds the edge or face by what it is when its name no longer does, as the
+    /// part model wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find: Option<serde_json::Value>,
+    /// The curves as last read, in this part's frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub curves: Vec<Curve3>,
+    /// The points as last read, in this part's frame. Their entities follow the curves'.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<Vec3>,
+    /// Why the last update could not follow the source. The curves stay as they were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken: Option<String>,
 }
 
 /// Entities of the sketch that follow one edge or face of the part.
@@ -32,6 +71,9 @@ pub struct ModelLink {
     /// What the source was called when the link was made, for messages.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
+    /// The assembly the source is in, when it is not this part's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<Box<LinkContext>>,
     /// Why the last rebuild could not follow the source, when it could not. The entities
     /// then keep the shape and place they last had. Never saved.
     #[serde(skip)]
@@ -78,6 +120,7 @@ mod tests {
             kind: ModelLinkKind::Silhouette,
             reference: serde_json::Value::Null,
             label: String::new(),
+            context: None,
             missing: None,
         });
         s.remove_entity(a);

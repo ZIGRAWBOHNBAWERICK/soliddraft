@@ -11,7 +11,7 @@
 
 use soliddraft_kernel_api::drawing::{Curve3, CurveSource};
 use soliddraft_kernel_api::{Plane, Vec3};
-use soliddraft_sketch::{EntityId, EntityKind, ModelLink, ModelLinkKind, P2, Sketch, SplineMode};
+use soliddraft_sketch::{EntityId, EntityKind, LinkContext, ModelLink, ModelLinkKind, P2, Sketch, SplineMode};
 
 use crate::document::Document;
 use crate::feature::FeatureId;
@@ -45,6 +45,7 @@ impl LinkSource {
             ModelLinkKind::Silhouette => {
                 serde_json::from_value(link.reference.clone()).map(Self::Silhouette).map_err(unreadable)
             }
+            ModelLinkKind::Datum => Err("it is not geometry of this part".into()),
         }
     }
 
@@ -59,6 +60,7 @@ impl LinkSource {
             kind,
             reference: reference.expect("persistent names serialise"),
             label: self.label(),
+            context: None,
             missing: None,
         }
     }
@@ -97,14 +99,20 @@ impl Document {
         let mut out = sketch.clone();
         let last = self.linked_shapes.get(&id);
         for i in 0..out.links.len() {
-            let projected = LinkSource::read(&out.links[i]).and_then(|s| self.project_source(&s, plane, end));
+            // Another component's curves come from the copy the part keeps, also when the
+            // component is lost.
+            let context = out.links[i].context.as_deref();
+            let projected = match context {
+                Some(context) => Ok(project_context(context, &plane)),
+                None => LinkSource::read(&out.links[i]).and_then(|s| self.project_source(&s, plane, end)),
+            };
             let entities = out.links[i].entities.clone();
             let (kinds, missing) = match projected {
-                Ok(kinds) if kinds.len() == entities.len() => (kinds, None),
+                Ok(kinds) if kinds.len() == entities.len() => (kinds, context.and_then(|c| c.broken.clone())),
                 Ok(kinds) => (Vec::new(), Some(format!("it now gives {} curves, not {}", kinds.len(), entities.len()))),
                 Err(why) => (Vec::new(), Some(why)),
             };
-            let kinds = if missing.is_some() {
+            let kinds = if missing.is_some() && kinds.is_empty() {
                 // The curves stay where the last rebuild that found the source put them; in
                 // a part opened since, where the sketch was saved.
                 entities.iter().filter_map(|e| last.and_then(|s| s.entity(*e)).map(|e| e.kind.clone())).collect()
@@ -157,6 +165,17 @@ impl Document {
         }
         Ok(kinds)
     }
+}
+
+/// What the geometry a part keeps from another component projects to on `plane`, in the
+/// plane's coordinates: its curves, then its points. A curve that projects to a point
+/// gives nothing.
+pub fn project_context(context: &LinkContext, plane: &Plane) -> Vec<EntityKind> {
+    let points = context.points.iter().map(|p| {
+        let d = *p - plane.origin;
+        EntityKind::Point { p: P2::new(d.dot(plane.x_dir), d.dot(plane.y_dir())) }
+    });
+    context.curves.iter().filter_map(|curve| project_curve(curve, plane)).chain(points).collect()
 }
 
 /// `curve` seen along `plane`'s normal, in the plane's coordinates: a line, circle, arc,

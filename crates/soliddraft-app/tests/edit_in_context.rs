@@ -16,7 +16,8 @@ use soliddraft_app::app::{Automation, SolidDraftApp};
 use soliddraft_app::assembly::{AssemblyAction, AssemblySession};
 use soliddraft_app::document::{Command, ExtrudeParams, PlaneKind, ProfileKind};
 use soliddraft_app::file;
-use soliddraft_app::state::{AppAction, AppState, NoteKind};
+use soliddraft_app::in_context::links;
+use soliddraft_app::state::{AppAction, AppState, NoteKind, Tool};
 use soliddraft_assembly::{OccurrencePath, Placement};
 use soliddraft_model::sketch::{EntityKind, P2};
 use std::path::{Path, PathBuf};
@@ -632,6 +633,182 @@ fn a_part_inside_a_sub_assembly_saves_through_it_and_nothing_else() {
         assert!(!ok && !text.contains("rig.dwasm"), "{text}");
     }
     assert_eq!(pinned(&sub, &plate), kept, "the sub-assembly keeps the plate it could show");
+    drop(harness);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The open part's body box along x.
+fn widths(state: &AppState) -> Option<(f64, f64)> {
+    let m = state.doc.model();
+    let b = m.kernel().topology(m.body()?).ok()?.bbox;
+    Some((b.min.x, b.max.x))
+}
+
+/// A sketch on the plate takes the base's outline and an axis of the assembly. The curves
+/// survive save and reopen, follow a rebuilt base, are named with the mate that may break
+/// them, refuse a loop, keep their shape when the base goes, and are cut by one click.
+#[test]
+fn a_sketch_follows_the_edges_of_another_part_until_it_is_delinked() {
+    if !gpu_available() {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("soliddraft-in-context-curves-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("parts")).unwrap();
+    file::set_config_dir(Some(dir.join("config")));
+    let (base, plate) = (dir.join("parts/base.dwprt"), dir.join("parts/plate.dwprt"));
+    let mut base_doc = block(100.0, 100.0, 10.0);
+    let made = base_doc.features.last().unwrap().name.clone();
+    file::save(&mut base_doc, &base).unwrap();
+    file::save(&mut block(40.0, 40.0, 5.0), &plate).unwrap();
+    let mut harness = window();
+    new_assembly(&mut harness, vec![base.clone(), plate.clone()]);
+    let plate_path = path_named(&harness.state().state, "plate");
+    let base_path = path_named(&harness.state().state, "base");
+    let base_label = {
+        let s = session(&harness.state().state);
+        s.doc.label(s.doc.table().find(&base_path).unwrap())
+    };
+    let gone = format!("{base_label} is no longer in the assembly");
+    let up = Placement::translation(DVec3::new(0.0, 0.0, 30.0));
+    harness.state_mut().state.push(AppAction::Assembly(AssemblyAction::Place(plate_path.clone(), up)));
+    harness.run_steps(6);
+    {
+        use soliddraft_assembly::{Alignment, EndpointSelector, FaceSelector, GeneratorChoice};
+        let on = |path: &OccurrencePath, generator| EndpointSelector {
+            path: path.clone(),
+            face: FaceSelector::Generator { feature: made.clone(), generator, normal: None },
+        };
+        let s = harness.state_mut().state.assembly.session.as_mut().unwrap();
+        let (top, under) = (on(&base_path, GeneratorChoice::EndCap), on(&plate_path, GeneratorChoice::StartCap));
+        s.doc.mate_distance("Gap", &top, &under, "20 mm", Alignment::Opposed, false).unwrap();
+    }
+    harness.state_mut().state.push(AppAction::Assembly(AssemblyAction::Save(Some(dir.join("rig.dwasm")))));
+    harness.run_steps(4);
+    let edit = |harness: &mut App<'_>, path: &OccurrencePath| {
+        harness.state_mut().state.push(AppAction::Assembly(AssemblyAction::Show));
+        harness.run_steps(4);
+        harness.state_mut().state.push(AppAction::Assembly(AssemblyAction::EditPartInContext(Some(path.clone()))));
+        soon(harness, "editing in context", |st| {
+            st.assembly.in_context.as_ref().is_some_and(|c| c.path == *path)
+                && soliddraft_app::in_context::shown(st)["context"].as_u64().is_some_and(|n| n > 0)
+        });
+    };
+    edit(&mut harness, &plate_path);
+
+    // Convert entities: a click on one edge of the base takes it, one on the face the rest.
+    let top = soliddraft_app::document::SketchPlane::Reference { plane: PlaneKind::Top, offset: 0.0 };
+    harness.state_mut().state.push(AppAction::StartSketchOn(top));
+    until(&mut harness, "the sketch", |st| st.sketch.is_some());
+    harness.state_mut().state.push(AppAction::SketchTool(Tool::Convert));
+    harness.run_steps(30);
+    harness.state_mut().state.viewport.camera.distance = 420.0;
+    harness.run_steps(4);
+    let click = |harness: &mut App<'_>, x: f32, y: f32| {
+        let st = &harness.state().state;
+        let at = st.viewport.camera.project(glam::Vec3::new(x, y, -20.0), st.viewport.rect).expect("in view");
+        click_at(harness, at);
+        harness.run_steps(6);
+    };
+    let linked = |st: &AppState| st.sketch.as_ref().map_or(0, |s| s.sketch.links.len());
+    click(&mut harness, 50.0, 12.0);
+    assert_eq!(linked(&harness.state().state), 1, "{:?}", harness.state().state.sketch.as_ref().unwrap().message);
+    click(&mut harness, 36.0, 12.0);
+    assert_eq!(linked(&harness.state().state), 4, "{:?}", harness.state().state.sketch.as_ref().unwrap().message);
+    let said = harness.state().state.sketch.as_ref().unwrap().message.as_ref().unwrap().0.clone();
+    assert!(said.contains(&base_label) && said.contains("Gap may move it"), "{said}");
+    harness.get_by_label("Assembly axes").click();
+    harness.run_steps(5);
+    harness.get_by_label("Assembly X axis").click();
+    harness.run_steps(6);
+    assert_eq!(linked(&harness.state().state), 5);
+    save_frame(&mut harness, "10-linked-curves");
+    let sketch = harness.state().state.sketch.as_ref().unwrap().feature;
+    harness.state_mut().state.push(AppAction::ExitSketch);
+    harness.run_steps(6);
+    let params = ExtrudeParams { sketch: Some(sketch), depth: 8.0, ..Default::default() };
+    harness.state_mut().state.push(AppAction::Command(Command::AddExtrude { params, via_assistant: false }));
+    until(&mut harness, "the pad as wide as the base", |st| near(widths(st), (-50.0, 50.0)));
+    {
+        let found = links::groups(&harness.state().state, Some(sketch));
+        assert_eq!(found.len(), 2, "the base and the assembly");
+        assert_eq!((found[0].name.as_str(), found[0].holds().as_str()), (base_label.as_str(), "4 curves"));
+        assert_eq!(found[0].mates.as_deref(), Some(&["Gap".to_owned()][..]));
+    }
+    harness.state_mut().state.push(AppAction::Save);
+    harness.run_steps(8);
+
+    // The file holds the curves and builds without the assembly.
+    let open_alone = || {
+        let kernel = std::sync::Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new());
+        soliddraft_model::Document::open(&plate, kernel).unwrap()
+    };
+    let alone = open_alone();
+    assert!(alone.part_json().contains(soliddraft_model::file::IN_CONTEXT_FORMAT));
+    assert!(alone.statuses().iter().all(|(_, s)| matches!(s, soliddraft_model::FeatureStatus::Ok)));
+    assert_eq!(soliddraft_model::context::all(alone.features()).len(), 5);
+
+    // The base is redrawn wider in its own file; Update brings it in and the plate follows.
+    let id = base_doc.features.last().unwrap().id;
+    let wider = ExtrudeParams {
+        profile: ProfileKind::Rectangle { width: 120.0, height: 100.0 },
+        plane: PlaneKind::Top,
+        depth: 10.0,
+        ..Default::default()
+    };
+    base_doc.apply(Command::EditExtrude { id, params: wider }).unwrap();
+    file::save(&mut base_doc, &base).unwrap();
+    harness.state_mut().state.push(AppAction::Assembly(AssemblyAction::Update));
+    until(&mut harness, "the plate to follow the wider base", |st| near(widths(st), (-60.0, 60.0)));
+    assert_eq!(harness.state().state.doc.undo_label(), Some("Update in-context references"));
+    harness.state_mut().state.push(AppAction::Save);
+    harness.run_steps(8);
+
+    // The base cannot take the plate's face in turn: each would depend on the other.
+    edit(&mut harness, &base_path);
+    let at = {
+        let st = &harness.state().state;
+        // The part being edited takes a click through a dimmed one, so the click goes to the
+        // plate's corner that stands clear of it.
+        [(-59.0, -49.0), (59.0, -49.0), (-59.0, 49.0), (59.0, 49.0)]
+            .into_iter()
+            .filter_map(|(x, y)| st.viewport.camera.project(glam::Vec3::new(x, y, 38.0), st.viewport.rect))
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .expect("the plate is in view")
+    };
+    click_at(&mut harness, at);
+    save_frame(&mut harness, "11-loop-pick");
+    assert!(harness.state().state.assembly.in_context.as_ref().is_some_and(|c| c.picked.is_some()));
+    harness.state_mut().state.push(AppAction::StartSketch);
+    harness.run_steps(6);
+    let (refusal, ok) = note(&harness.state().state);
+    assert!(!ok && refusal.contains("base would depend on itself: base → plate → base"), "{refusal}");
+    assert!(harness.state().state.sketch.is_none());
+
+    // The base goes: the reference is named as lost and the plate keeps its shape.
+    edit(&mut harness, &plate_path);
+    {
+        let st = &mut harness.state_mut().state;
+        let s = st.assembly.session.as_mut().unwrap();
+        s.doc.delete_mate("Gap").unwrap();
+        s.doc.delete(&[base_path.steps()[0].component]).unwrap();
+        st.assembly.context_check = true;
+    }
+    until(&mut harness, "the lost reference", |st| {
+        links::groups(st, None).iter().any(|g| g.broken.as_ref().is_some_and(|why| *why == gone))
+    });
+    assert!(near(widths(&harness.state().state), (-60.0, 60.0)));
+
+    // One click on Delink, one undo step; the shape stays.
+    harness.state_mut().state.push(AppAction::Select(Some(soliddraft_app::document::Selection::Feature(sketch))));
+    harness.run_steps(6);
+    save_frame(&mut harness, "12-lost-reference");
+    harness.get_by_label("Delink").click();
+    until(&mut harness, "the cut references", |st| links::groups(st, None).is_empty());
+    assert!(near(widths(&harness.state().state), (-60.0, 60.0)));
+    assert_eq!(harness.state().state.doc.undo_label(), Some("Delink"));
+    assert!(harness.query_by_label("Delink").is_none());
     drop(harness);
     let _ = std::fs::remove_dir_all(dir);
 }

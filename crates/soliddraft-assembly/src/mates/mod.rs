@@ -27,6 +27,7 @@ pub(crate) mod controller;
 pub(crate) mod drag;
 mod mechanical;
 pub use mechanical::Mechanism;
+mod between;
 mod motion;
 mod reference;
 pub(crate) mod solver;

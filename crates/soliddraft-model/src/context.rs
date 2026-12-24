@@ -7,11 +7,71 @@
 //! While the part is edited in the assembly again, the application reads the face afresh
 //! and updates the copy through an ordinary feature edit, or marks the reference broken
 //! when the face cannot be found; a broken reference keeps its last plane.
+//!
+//! A sketch takes two things in context: the plane it is drawn on ([`ContextFace`]), and
+//! curves projected from edges and outlines ([`LinkContext`] on the sketch's links). Both
+//! may also come from the assembly's own planes and axes ([`AssemblyDatum`]). The source
+//! is named as features name faces and edges, with a query beside the name that says what
+//! it is ([`crate::query`]), for when a rebuilt part no longer has the name.
 
 use serde::{Deserialize, Serialize};
+use soliddraft_kernel_api::drawing::Curve3;
 use soliddraft_kernel_api::{Plane, Vec3};
+use soliddraft_sketch::{LinkContext, ModelLink, Sketch};
 
-use crate::feature::{Feature, FeatureId, FeatureKind, SketchPlane};
+use crate::feature::{DatumAxis, DatumPlane, Feature, FeatureId, FeatureKind, SketchPlane};
+use crate::query::FaceQuery;
+
+/// Half the length, in millimetres, of the line an assembly axis gives a sketch.
+const AXIS_REACH: f64 = 50.0;
+
+/// Geometry every assembly has: its planes, axes and origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssemblyDatum {
+    /// One of its three planes.
+    Plane(DatumPlane),
+    /// One of its three axes.
+    Axis(DatumAxis),
+    /// Its origin.
+    Origin,
+}
+
+impl AssemblyDatum {
+    /// Name for people.
+    pub fn label(self) -> &'static str {
+        match self {
+            AssemblyDatum::Plane(plane) => plane.label(),
+            AssemblyDatum::Axis(DatumAxis::X) => "X axis",
+            AssemblyDatum::Axis(DatumAxis::Y) => "Y axis",
+            AssemblyDatum::Axis(DatumAxis::Z) => "Z axis",
+            AssemblyDatum::Origin => "Origin",
+        }
+    }
+
+    /// The name a reference stores.
+    pub fn name(self) -> String {
+        serde_json::to_string(&self).expect("a datum serialises")
+    }
+
+    /// The datum a stored name means, if it is one.
+    pub fn read(name: &str) -> Option<AssemblyDatum> {
+        serde_json::from_str(name).ok()
+    }
+
+    /// The line an axis gives a sketch, in the assembly's frame: a stretch of it about the
+    /// origin. Relations treat a sketch line as endless, so its length is only what shows.
+    pub fn curve(self) -> Option<Curve3> {
+        let AssemblyDatum::Axis(axis) = self else { return None };
+        let reach = axis.direction() * AXIS_REACH;
+        Some(Curve3::Line { a: -reach, b: reach })
+    }
+
+    /// The point the origin gives a sketch, in the assembly's frame.
+    pub fn point(self) -> Option<Vec3> {
+        (self == AssemblyDatum::Origin).then_some(Vec3::ZERO)
+    }
+}
 
 /// How far a stored plane may stray from unit length or square axes before it is
 /// refused: the planes are made from unit vectors in double precision.
@@ -44,6 +104,16 @@ pub struct ContextFace {
     /// Why the last update could not follow the face. The plane stays as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broken: Option<String>,
+    /// The component's document id, as text. Empty for the assembly's own planes and in
+    /// parts saved before it was kept.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub document: String,
+    /// What finds the face by what it is when its name no longer does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find: Option<FaceQuery>,
+    /// The user cut the link: the plane stays where it is and follows nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delinked: bool,
 }
 
 fn array(v: Vec3) -> [f64; 3] {
@@ -77,6 +147,9 @@ impl ContextFace {
             normal: array(plane.normal),
             x_dir: array(plane.x_dir),
             broken: None,
+            document: String::new(),
+            find: None,
+            delinked: false,
         }
     }
 
@@ -100,7 +173,8 @@ impl ContextFace {
     /// "Bracket<1> · End cap": the component and the face, for the tree and messages.
     pub fn label(&self) -> String {
         let face = if self.face_label.is_empty() { &self.face } else { &self.face_label };
-        format!("{} · {face}", self.component_name)
+        let label = format!("{} · {face}", self.component_name);
+        if self.delinked { format!("fixed plane, from {label}") } else { label }
     }
 
     /// This reference read afresh: the same names with the plane and names now found.
@@ -122,19 +196,117 @@ impl ContextFace {
     }
 }
 
-/// The in-context reference of a feature: a sketch on another component's face. A
-/// reference plane never takes one (see [`crate::Command`]).
+/// The in-context plane of a feature: a sketch on another component's face, unless it was
+/// delinked. A reference plane never takes one (see [`crate::Command`]).
 pub fn of_feature(kind: &FeatureKind) -> Option<&ContextFace> {
     match kind {
         FeatureKind::Sketch(s) => match &s.plane {
-            SketchPlane::Context { context, .. } => Some(context),
+            SketchPlane::Context { context, .. } if !context.delinked => Some(context),
             _ => None,
         },
         _ => None,
     }
 }
 
-/// Every in-context reference of the part, with its feature, in tree order.
+/// One in-context reference, for lists and messages.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reference<'a> {
+    /// The assembly's document id.
+    pub assembly: &'a str,
+    /// The assembly's name.
+    pub assembly_name: &'a str,
+    /// This part's own occurrence in it.
+    pub own: &'a str,
+    /// The component's occurrence path.
+    pub component: &'a str,
+    /// The component's name in the assembly tree.
+    pub component_name: &'a str,
+    /// The component's document id; empty when it was not kept.
+    pub document: &'a str,
+    /// True for a projected curve, false for the sketch's plane.
+    pub curve: bool,
+    /// Why it could not be followed.
+    pub broken: Option<&'a str>,
+}
+
+/// The in-context references of a sketch on `plane`, the plane's first.
+pub fn of_sketch<'a>(plane: Option<&'a ContextFace>, sketch: &'a Sketch) -> Vec<Reference<'a>> {
+    let plane = plane.filter(|c| !c.delinked).map(|c| Reference {
+        assembly: &c.assembly,
+        assembly_name: &c.assembly_name,
+        own: &c.own,
+        component: &c.component,
+        component_name: &c.component_name,
+        document: &c.document,
+        curve: false,
+        broken: c.broken.as_deref(),
+    });
+    let curves = sketch.links.iter().filter_map(|l| l.context.as_deref()).map(|c| Reference {
+        assembly: &c.assembly,
+        assembly_name: &c.assembly_name,
+        own: &c.own,
+        component: &c.component,
+        component_name: &c.component_name,
+        document: &c.document,
+        curve: true,
+        broken: c.broken.as_deref(),
+    });
+    plane.into_iter().chain(curves).collect()
+}
+
+/// Every in-context reference of the part, planes and curves, with its feature.
+pub fn all(features: &[Feature]) -> Vec<(FeatureId, Reference<'_>)> {
+    features
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FeatureKind::Sketch(s) => Some((f.id, of_sketch(of_feature(&f.kind), &s.sketch))),
+            _ => None,
+        })
+        .flat_map(|(id, found)| found.into_iter().map(move |r| (id, r)))
+        .collect()
+}
+
+/// `kind` with its references to `component`, or to every component, cut: the plane stays
+/// where it is and the curves become ordinary geometry where they lie. `built` is the
+/// sketch as the last rebuild left it. `None` when there is nothing to cut.
+pub fn delinked(kind: &FeatureKind, built: Option<&Sketch>, component: Option<&str>) -> Option<FeatureKind> {
+    let FeatureKind::Sketch(s) = kind else { return None };
+    let chosen = |path: &str| component.is_none_or(|c| c == path);
+    let mut out = s.clone();
+    let mut cut = false;
+    if let SketchPlane::Context { context, .. } = &mut out.plane
+        && !context.delinked
+        && chosen(&context.component)
+    {
+        (context.delinked, context.broken) = (true, None);
+        cut = true;
+    }
+    let goes = |l: &ModelLink| l.context.as_deref().is_some_and(|c: &LinkContext| chosen(&c.component));
+    if out.sketch.links.iter().any(goes) {
+        if let Some(built) = built {
+            out.sketch = built.clone();
+        }
+        out.sketch.links.retain(|l| !goes(l));
+        soliddraft_sketch::solve::solve(&mut out.sketch, None, true);
+        cut = true;
+    }
+    cut.then_some(FeatureKind::Sketch(out))
+}
+
+/// True when a feature holds what only [`crate::file::IN_CONTEXT_FORMAT`] carries. A plane
+/// saved before then had neither a document id nor a query and could not be delinked.
+pub(crate) fn needs_format(features: &[Feature]) -> bool {
+    features.iter().any(|f| match &f.kind {
+        FeatureKind::Sketch(s) => {
+            s.sketch.links.iter().any(|l| l.context.is_some())
+                || matches!(&s.plane, SketchPlane::Context { context: c, .. }
+                    if c.delinked || c.find.is_some() || !c.document.is_empty() || AssemblyDatum::read(&c.face).is_some())
+        }
+        _ => false,
+    })
+}
+
+/// Every in-context plane of the part, with its feature, in tree order.
 pub fn references(features: &[Feature]) -> Vec<(FeatureId, &ContextFace)> {
     features.iter().filter_map(|f| of_feature(&f.kind).map(|c| (f.id, c))).collect()
 }

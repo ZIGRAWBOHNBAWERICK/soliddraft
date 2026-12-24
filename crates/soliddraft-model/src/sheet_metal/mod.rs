@@ -376,11 +376,17 @@ pub struct EdgeFlangeFeature {
 /// The settings of an edge flange that decide what it takes for those left out.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlangeSettings {
+    /// How far the sheet is bent, in degrees.
     pub angle_deg: f64,
+    /// The flange's own inside radius, mm.
     pub radius: Option<f64>,
+    /// Where the flange starts along the edge, mm.
     pub offset: f64,
+    /// Its own width, mm.
     pub width: Option<f64>,
+    /// Its own setback, mm.
     pub setback: Option<f64>,
+    /// Its own relief notch.
     pub relief: Option<Relief>,
 }
 

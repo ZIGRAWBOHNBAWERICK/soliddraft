@@ -27,10 +27,12 @@ use soliddraft_tessellation::{Level, Quality, Settings};
 
 use crate::bom::ItemNumber;
 use crate::configure::Reconfigured;
-use crate::cuts::shape::{Built, CutPartState, CutRevisions, CutShape, apply_features};
+use crate::cuts::files::FileChange;
+use crate::cuts::shape::{Built, CutAsked, CutEffects, CutPartState, CutRevisions, CutShape, Wanted, apply_features};
 use crate::file::{AssemblyPackage, FileError, RefCopy, display_entry, level_entry};
 use crate::load::{self, LevelJob, LevelWorker, LoadError, LoadEvent, LoadHandle, Lookup, OpenOptions, Structure};
-use crate::mates::bodies::{self, Scope};
+use crate::mates::bodies::{self, Gathered, Scope};
+use crate::mates::command::Solved;
 use crate::mates::{MateEntry, MateRefusal, Proofs, SolverStatus};
 use crate::mesh::{DisplayMesh, SharedMesh};
 use crate::occurrence::{Flags, OccurrenceIndex, OccurrenceTable, label_of};
@@ -92,6 +94,12 @@ pub enum EditError {
     Cycle(OccurrencePath),
 }
 
+impl From<MateRefusal> for EditError {
+    fn from(refusal: MateRefusal) -> EditError {
+        EditError::Invalid(refusal.to_string())
+    }
+}
+
 /// One occurrence's editable state, for undo. It names the occurrence by path, since
 /// rereading the structure renumbers the rows.
 #[derive(Clone, Debug, PartialEq)]
@@ -110,9 +118,27 @@ struct Record {
     after: TruthImage,
     rows_before: Vec<RowState>,
     rows_after: Vec<RowState>,
-    /// Rows the edit added (undo removes them) or removed (undo restores them).
-    added: Vec<OccurrenceIndex>,
+    /// Rows the edit removed; undo restores them.
     removed: Vec<OccurrenceIndex>,
+    /// Part files saved with it; undo puts them back.
+    files: Vec<FileChange>,
+}
+
+/// What an edit keeps for its undo step: the records of the truth it touches and the rows it
+/// moves, as they were, the rows it removes and the part files it saved.
+#[derive(Default)]
+pub(crate) struct Edited {
+    pub before: TruthImage,
+    pub rows: Vec<RowState>,
+    pub removed: Vec<OccurrenceIndex>,
+    pub files: Vec<FileChange>,
+}
+
+impl Edited {
+    /// An edit that touches the records `before` holds.
+    pub(crate) fn of(before: TruthImage) -> Edited {
+        Edited { before, ..Default::default() }
+    }
 }
 
 /// The mates and values, whole: a change to one can touch what reads it.
@@ -199,6 +225,8 @@ pub(crate) struct TruthImage {
     pub(crate) design: Option<Design>,
     /// The configurations and what they hold, when the edit changed them.
     pub(crate) configured: Option<Configured>,
+    /// The cuts, when only where they start changed.
+    pub(crate) cuts: Option<Vec<crate::cuts::AssemblyCut>>,
     /// The bill's recorded item numbers, when the edit recorded more.
     item_numbers: Option<Vec<ItemNumber>>,
     /// The whole truth, for an edit that can touch any of it: a part operation.
@@ -268,6 +296,17 @@ pub struct AssemblyDocument {
     pub(crate) cut_states: Vec<CutPartState>,
     /// The hole series whose written holes no longer lie where the parts are.
     pub(crate) cuts_out_of_date: HashSet<u32>,
+    /// The holes the written series ask of the part files as the parts are now.
+    pub(crate) cuts_wanted: Vec<Wanted>,
+    /// What a feature was found to take from a part. Derived.
+    pub(crate) cut_effects: CutEffects,
+    /// What of it the cuts as they are now rest on, which the file keeps.
+    pub(crate) cut_asked: CutAsked,
+    /// Parts cut in memory while the cuts are being worked out.
+    pub(crate) cut_trials: HashMap<ContentHash, crate::cuts::shape::Trial>,
+    /// The cut shapes the mates were last solved on, by part. Unset before a file's or an
+    /// undone step's are shown: its poses were solved on them.
+    pub(crate) solved_on: Option<Vec<(OccurrencePath, ContentHash)>>,
     pub(crate) drag: Option<crate::mates::drag::Drag>,
     /// True while the exploded view is shown.
     pub(crate) exploded: bool,
@@ -433,6 +472,11 @@ impl AssemblyDocument {
             cut_meshes: HashMap::new(),
             cut_states: Vec::new(),
             cuts_out_of_date: HashSet::new(),
+            cuts_wanted: Vec::new(),
+            cut_effects: CutEffects::default(),
+            cut_asked: CutAsked::default(),
+            cut_trials: HashMap::new(),
+            solved_on: None,
             shown_configurations: HashMap::new(),
             drag: None,
             exploded: false,
@@ -582,7 +626,7 @@ impl AssemblyDocument {
         let done = self.loading.as_ref().is_some_and(LoadHandle::is_done);
         if done {
             self.loading = None;
-            self.sync_cuts();
+            self.show_settled_cuts();
             if self.bvh.is_none() && self.bvh_job.is_none() {
                 self.start_bvh();
             }
@@ -603,7 +647,7 @@ impl AssemblyDocument {
             }
         }
         if was_loading {
-            self.sync_cuts();
+            self.show_settled_cuts();
         }
         times
     }
@@ -890,6 +934,7 @@ impl AssemblyDocument {
             settings: None,
             design: None,
             configured: None,
+            cuts: None,
             item_numbers: None,
             whole: None,
             next_id: self.assembly.next_id,
@@ -913,38 +958,149 @@ impl AssemblyDocument {
         }
     }
 
-    pub(crate) fn record(&mut self, label: &str, before: TruthImage, rows_before: Vec<RowState>) {
+    /// Takes the truth now as the undo step `label`, once what follows from it is worked out:
+    /// the parts as the cuts leave them and the mated parts where the mates put them
+    /// ([`AssemblyDocument::settle`]). Every change to the truth ends here. One whose cuts and
+    /// mates cannot agree is taken back whole and refused. True when parts were moved to
+    /// follow the cuts.
+    pub(crate) fn record(&mut self, label: &str, mut edited: Edited) -> Result<bool, MateRefusal> {
         self.solver_status = None;
+        let settled = self.settle(&mut edited);
+        let Edited { before, rows: rows_before, removed, files } = edited;
         let after = self.reimage(&before);
         let rows_after = rows_before.iter().filter_map(|r| Some(self.row_state(self.table.find(&r.path)?))).collect();
-        self.undo.push(Record {
-            label: label.to_owned(),
-            before,
-            after,
-            rows_before,
-            rows_after,
-            added: Vec::new(),
-            removed: Vec::new(),
-        });
+        let record = Record { label: label.to_owned(), before, after, rows_before, rows_after, removed, files };
+        if settled.is_err() {
+            self.apply_record(&record, true);
+            return settled;
+        }
+        self.undo.push(record);
         self.redo.clear();
-        self.sync_cuts();
+        settled
     }
 
-    /// Takes the truth now as the undo step `label` from `before`, with no rows to restore.
-    pub(crate) fn push_record(&mut self, label: &str, before: TruthImage) {
-        self.solver_status = None;
-        let after = self.reimage(&before);
-        self.undo.push(Record {
-            label: label.to_owned(),
-            before,
-            after,
-            rows_before: Vec::new(),
-            rows_after: Vec::new(),
-            added: Vec::new(),
-            removed: Vec::new(),
-        });
-        self.redo.clear();
+    /// Works out what follows from the truth as it is. A mate may hold a part to a hole that a
+    /// cut makes, and where a cut makes its hole follows from where the parts are, so the
+    /// shapes and the poses are worked out in turn until the mates have been solved on the
+    /// shapes shown. Each turn settles what hangs on one more cut, so a chain of them is done
+    /// after as many turns as there are cuts; what still moves then runs in a circle and is
+    /// refused. True when the mates were solved again.
+    pub(crate) fn settle(&mut self, edited: &mut Edited) -> Result<bool, MateRefusal> {
+        if !self.has_cuts() {
+            return Ok(false);
+        }
+        let mut solved_on = self.solved_on.take();
+        if self.mates_read_cuts() {
+            self.finish_loading();
+        }
+        let turns = self.active_cuts() + 1;
+        for turn in 0..=turns {
+            self.sync_cuts();
+            self.reseat_cuts(edited);
+            if self.is_loading() {
+                // No mate reads a cut part, so none waits for the shapes.
+                self.solved_on = None;
+                return Ok(false);
+            }
+            let shown = self.mated_cuts();
+            if solved_on.as_ref() == Some(&shown) {
+                self.solved_on = solved_on;
+                return Ok(turn > 0);
+            }
+            if turn < turns {
+                self.solve_on_cuts(edited)?;
+            }
+            solved_on = Some(shown);
+        }
+        let names = self.mates_on_cuts().join(", ");
+        Err(MateRefusal::new(
+            crate::mates::RefusalCode::OverConstrained,
+            format!(
+                "{names} and the cuts cannot agree: the mate moves a part to its hole, and the hole then goes back to \
+                 where the cut puts it. Suppress one of them"
+            ),
+        ))
+    }
+
+    /// Shows the cuts of a file just read or a step just undone, whose parts sit where the
+    /// mates put them on these very shapes.
+    fn show_settled_cuts(&mut self) {
         self.sync_cuts();
+        if self.solved_on.is_none() && !self.is_loading() {
+            self.solved_on = Some(self.mated_cuts());
+        }
+    }
+
+    /// Keeps the records of `components` and `overrides` as they are now, and the poses of
+    /// their rows, in an edit that did not touch them so far.
+    fn keep_poses(&self, edited: &mut Edited, components: &[ComponentId], overrides: &[OccurrencePath]) {
+        let paths = components.iter().map(|c| OccurrencePath::from(*c)).chain(overrides.iter().cloned());
+        for path in paths {
+            if let Some(row) = self.table.find(&path)
+                && !edited.rows.iter().any(|r| r.path == path)
+            {
+                edited.rows.push(self.row_state(row));
+            }
+        }
+        let now = self.image(components, overrides);
+        let before = &mut edited.before;
+        for (id, c) in now.components {
+            if !before.components.iter().any(|(known, _)| *known == id) {
+                before.components.push((id, c));
+            }
+        }
+        for (path, o) in now.overrides {
+            if !before.overrides.iter().any(|(known, _)| *known == path) {
+                before.overrides.push((path, o));
+            }
+        }
+    }
+
+    /// Makes `candidate`, which differs in mates, values, placements, which sub-assemblies are
+    /// flexible, and the overrides below the root's components only, the truth, and moves the
+    /// rows. What was there goes into `edited`.
+    pub(crate) fn take_poses(&mut self, candidate: Assembly, edited: &mut Edited) {
+        let changed: Vec<&Component> = candidate
+            .components
+            .iter()
+            .filter(|c| {
+                let old = self.assembly.component(c.id);
+                old.is_none_or(|old| old.placement != c.placement || old.rigid != c.rigid || old.fixed != c.fixed)
+            })
+            .collect();
+        let ids: Vec<ComponentId> = changed.iter().map(|c| c.id).collect();
+        let said = self.assembly.overrides.iter().chain(&candidate.overrides).map(|o| o.path.clone());
+        let mut overrides: Vec<OccurrencePath> =
+            said.filter(|p| self.assembly.override_at(p) != candidate.override_at(p)).collect();
+        overrides.sort();
+        overrides.dedup();
+        self.keep_poses(edited, &ids, &overrides);
+        self.keep_design(edited);
+        Design::of(&candidate).restore(&mut self.assembly);
+        self.assembly.next_id = candidate.next_id;
+        for new in &changed {
+            if let Some(c) = self.assembly.component_mut(new.id) {
+                c.placement = new.placement;
+                c.rigid = new.rigid;
+                c.fixed = new.fixed;
+            }
+        }
+        for p in &overrides {
+            self.assembly.overrides.retain(|o| o.path != *p);
+            self.assembly.overrides.extend(candidate.override_at(p).cloned());
+        }
+        self.assembly.overrides.sort_by(|a, b| a.path.cmp(&b.path));
+        let scope = Scope::new(&self.assembly, &self.table, &self.store);
+        let moved = ids.iter().map(|c| OccurrencePath::from(*c)).chain(overrides);
+        let placed: Vec<(OccurrenceIndex, Placement)> =
+            moved.filter_map(|p| Some((self.table.find(&p)?, scope.local(&p)?))).collect();
+        self.place_rows(&placed);
+        self.follow_seeds(&ids);
+    }
+
+    /// Keeps the mates and values as they are now in an edit that did not touch them so far.
+    pub(crate) fn keep_design(&self, edited: &mut Edited) {
+        edited.before.design.get_or_insert_with(|| Design::of(&self.assembly));
     }
 
     /// The records `like` holds, as an edit leaves them. The format says what the truth uses
@@ -963,6 +1119,7 @@ impl AssemblyDocument {
             settings: like.settings.as_ref().map(|_| self.assembly.settings.clone()),
             design: like.design.as_ref().map(|_| Design::of(&self.assembly)),
             configured: like.configured.as_ref().map(|_| Configured::of(&self.assembly)),
+            cuts: like.cuts.as_ref().map(|_| self.assembly.cuts.clone()),
             item_numbers: like.item_numbers.as_ref().map(|_| self.assembly.item_numbers.clone()),
             whole: like.whole.as_ref().map(|_| Box::new(self.assembly.clone())),
             next_id: self.assembly.next_id,
@@ -1008,7 +1165,7 @@ impl AssemblyDocument {
         let placed: Vec<_> = rows.iter().copied().zip(moves.iter().map(|(_, p)| *p)).collect();
         self.place_rows(&placed);
         self.follow_seeds(&comps);
-        self.record("Move", before, rows_before);
+        self.record("Move", Edited { rows: rows_before, ..Edited::of(before) })?;
         Ok(())
     }
 
@@ -1089,7 +1246,7 @@ impl AssemblyDocument {
         let mut before = self.image(&[], &[]);
         before.viewport_states = Some(std::mem::replace(&mut self.assembly.viewport_states, states));
         self.reflatten();
-        self.record("Change display state", before, Vec::new());
+        self.record("Change display state", Edited::of(before))?;
         Ok(())
     }
 
@@ -1115,7 +1272,7 @@ impl AssemblyDocument {
             let changed = self.table.set_hidden(*row, hidden);
             self.changes.flags.extend(changed);
         }
-        self.record(if hidden { "Hide" } else { "Show" }, before, rows_before);
+        self.record(if hidden { "Hide" } else { "Show" }, Edited { rows: rows_before, ..Edited::of(before) })?;
         Ok(())
     }
 
@@ -1154,7 +1311,8 @@ impl AssemblyDocument {
         if suppressed {
             self.keep_item_numbers(&numbered, &mut before);
         }
-        self.record(if suppressed { "Suppress" } else { "Unsuppress" }, before, rows_before);
+        let label = if suppressed { "Suppress" } else { "Unsuppress" };
+        self.record(label, Edited { rows: rows_before, ..Edited::of(before) })?;
         if !suppressed {
             self.regrow();
         }
@@ -1162,7 +1320,7 @@ impl AssemblyDocument {
     }
 
     /// Whether anything on the components holding `paths` can be worked out from the parts
-    /// they show: a mate here or in a sub-assembly, a followed pattern, or a chosen
+    /// they show: a mate here or in a sub-assembly, a followed pattern, a cut or a chosen
     /// configuration. Without one, showing them again changes rows only.
     fn works_out_from_parts(&self, paths: &[OccurrencePath]) -> bool {
         let held = paths.iter().filter_map(|p| self.assembly.component(p.steps().first()?.component));
@@ -1172,6 +1330,7 @@ impl AssemblyDocument {
         of_their_own
             || self.assembly.known_mates().next().is_some()
             || self.assembly.patterns.iter().any(|p| p.rule.follows().is_some())
+            || self.has_cuts()
     }
 
     /// Rereads the structure when a sub-assembly that is shown has no rows below it
@@ -1221,7 +1380,7 @@ impl AssemblyDocument {
             let changed = self.table.set_colour(*row, shown.as_ref());
             self.changes.colours.extend(changed);
         }
-        self.record(if appearance.is_some() { "Colour" } else { "Remove colour" }, before, Vec::new());
+        self.record(if appearance.is_some() { "Colour" } else { "Remove colour" }, Edited::of(before))?;
         Ok(())
     }
 
@@ -1256,8 +1415,7 @@ impl AssemblyDocument {
         for p in paths {
             next.set_override(&p.to_string(), quality);
         }
-        self.change_settings(if quality.is_some() { "Quality" } else { "Remove quality" }, next);
-        Ok(())
+        self.change_settings(if quality.is_some() { "Quality" } else { "Remove quality" }, next)
     }
 
     /// Shows every part of the assembly at `quality` instead of at its own, or at its
@@ -1267,29 +1425,19 @@ impl AssemblyDocument {
         self.cancel_drag();
         quality.check().map_err(EditError::Invalid)?;
         let next = Settings { viewport: quality, ..self.assembly.settings.clone() };
-        self.change_settings("Assembly quality", next);
-        Ok(())
+        self.change_settings("Assembly quality", next)
     }
 
-    fn change_settings(&mut self, label: &str, next: Settings) {
+    fn change_settings(&mut self, label: &str, next: Settings) -> Result<(), EditError> {
         if next == self.assembly.settings {
-            return;
+            return Ok(());
         }
         let mut before = self.image(&[], &[]);
         before.settings = Some(self.assembly.settings.clone());
         self.assembly.settings = next;
         self.reflatten();
-        let after = self.reimage(&before);
-        self.undo.push(Record {
-            label: label.into(),
-            before,
-            after,
-            rows_before: Vec::new(),
-            rows_after: Vec::new(),
-            added: Vec::new(),
-            removed: Vec::new(),
-        });
-        self.redo.clear();
+        self.record(label, Edited::of(before))?;
+        Ok(())
     }
 
     /// The configurations root component `component` can show: a part's from its file at
@@ -1450,8 +1598,7 @@ impl AssemblyDocument {
         for c in &changing {
             self.assembly.component_mut(*c).expect("checked").fixed = fixed;
         }
-        self.solver_status = None;
-        self.record(if fixed { "Fix" } else { "Float" }, before, Vec::new());
+        self.record(if fixed { "Fix" } else { "Float" }, Edited::of(before))?;
         Ok(())
     }
 
@@ -1475,7 +1622,7 @@ impl AssemblyDocument {
         let before = self.image(&[component], &[]);
         self.assembly.component_mut(component).ok_or(EditError::NoComponent(component))?.name =
             name.filter(|n| !n.trim().is_empty());
-        self.record("Rename", before, Vec::new());
+        self.record("Rename", Edited::of(before))?;
         Ok(())
     }
 
@@ -1520,18 +1667,7 @@ impl AssemblyDocument {
             });
         }
         self.start_loading(lookup);
-        self.solver_status = None;
-        let after = self.reimage(&before);
-        self.undo.push(Record {
-            label: "Insert component".into(),
-            before,
-            after,
-            rows_before: Vec::new(),
-            rows_after: Vec::new(),
-            added: Vec::new(),
-            removed: Vec::new(),
-        });
-        self.redo.clear();
+        self.record("Insert component", Edited::of(before))?;
         Ok(id)
     }
 
@@ -1550,17 +1686,7 @@ impl AssemblyDocument {
         }
         before.patterns.push((id, None));
         self.reflatten();
-        let after = self.reimage(&before);
-        self.undo.push(Record {
-            label: "Pattern".into(),
-            before,
-            after,
-            rows_before: Vec::new(),
-            rows_after: Vec::new(),
-            added: Vec::new(),
-            removed: Vec::new(),
-        });
-        self.redo.clear();
+        self.record("Pattern", Edited::of(before))?;
         Ok(id)
     }
 
@@ -1593,19 +1719,29 @@ impl AssemblyDocument {
         if !self.assembly.configurations.is_empty()
             || !self.assembly.explode.is_empty()
             || !self.assembly.collision.is_empty()
+            || !self.assembly.cuts.is_empty()
         {
             before.configured = Some(Configured::of(&self.assembly));
-            self.assembly.forget_configured(&gone);
-            self.assembly.collision.retain(|c| !c.path.steps().first().is_some_and(|s| gone.contains(&s.component)));
         }
-        let overrides: Vec<OccurrencePath> = self
-            .assembly
-            .overrides
-            .iter()
-            .filter(|o| o.path.steps().first().is_some_and(|s| gone.contains(&s.component)))
-            .map(|o| o.path.clone())
-            .collect();
+        let goes = |p: &OccurrencePath| {
+            p.steps().first().is_some_and(|s| {
+                gone.contains(&s.component) || s.member.is_some_and(|(pattern, _)| dropped.contains(&pattern))
+            })
+        };
+        let overrides: Vec<OccurrencePath> =
+            self.assembly.overrides.iter().filter(|o| goes(&o.path)).map(|o| o.path.clone()).collect();
         before.overrides = overrides.iter().map(|p| (p.clone(), self.assembly.override_at(p).cloned())).collect();
+        // The root's colours on what goes, at any depth, go too: a colour must name an
+        // occurrence of the assembly for it to save.
+        if self.assembly.appearances.iter().any(|c| goes(&c.path)) {
+            before.colours = Some((self.assembly.appearances.clone(), self.assembly.snapshots.clone(), Vec::new()));
+        }
+        if !self.assembly.viewport_states.is_empty() {
+            before.viewport_states = Some(self.assembly.viewport_states.clone());
+        }
+        if !self.assembly.settings.overrides.is_empty() {
+            before.settings = Some(self.assembly.settings.clone());
+        }
         let patterns: Vec<PatternId> = self
             .assembly
             .patterns
@@ -1613,14 +1749,6 @@ impl AssemblyDocument {
             .filter(|p| follows_gone(p) || p.seeds.iter().any(|s| gone.contains(s)))
             .map(|p| p.id)
             .collect();
-        // A pattern that goes with what it follows leaves no overrides or colours on its
-        // copies of components that stay.
-        if !dropped.is_empty() {
-            self.assembly.forget_occurrences(&|p| {
-                p.steps().first().and_then(|s| s.member).is_some_and(|(id, _)| dropped.contains(&id))
-            });
-            self.assembly.patterns.retain(|p| !dropped.contains(&p.id));
-        }
         before.patterns = patterns.iter().map(|p| (*p, self.assembly.pattern(*p).cloned())).collect();
         // A source goes with its last component, so a file nothing places any more
         // cannot block an Update.
@@ -1635,16 +1763,13 @@ impl AssemblyDocument {
             .collect();
         before.sources =
             self.assembly.sources.iter().filter(|s| sources.contains(&s.id)).map(|s| (s.id, Some(s.clone()))).collect();
-        // The root's colours on what goes, at any depth, go too: a colour must name an
-        // occurrence of the assembly for it to save.
-        if self.assembly.appearances.iter().any(|c| c.path.steps().first().is_some_and(|s| gone.contains(&s.component)))
-        {
-            before.colours = Some((self.assembly.appearances.clone(), self.assembly.snapshots.clone(), Vec::new()));
-            self.assembly.forget_colours_under(&gone);
-        }
+        // A pattern that goes with what it follows leaves nothing said about its copies of
+        // components that stay.
+        self.assembly.forget_components(&gone);
+        self.assembly.forget_occurrences(&goes);
+        self.assembly.patterns.retain(|p| !dropped.contains(&p.id));
         self.assembly.components.retain(|c| !gone.contains(&c.id));
         self.assembly.sources.retain(|s| !sources.contains(&s.id));
-        self.assembly.overrides.retain(|o| !overrides.contains(&o.path));
         for p in &mut self.assembly.patterns {
             p.seeds.retain(|s| !gone.contains(s));
         }
@@ -1656,22 +1781,11 @@ impl AssemblyDocument {
             .collect();
         let removed = self.table.remove_all(&rows);
         self.changes.flags.extend(removed.iter().copied());
-        self.solver_status = None;
         self.keep_item_numbers(&numbered, &mut before);
         if !dropped.is_empty() {
             self.reflatten();
         }
-        let after = self.reimage(&before);
-        self.undo.push(Record {
-            label: "Delete".into(),
-            before,
-            after,
-            rows_before: Vec::new(),
-            rows_after: Vec::new(),
-            added: Vec::new(),
-            removed,
-        });
-        self.redo.clear();
+        self.record("Delete", Edited { removed, ..Edited::of(before) })?;
         Ok(())
     }
 
@@ -1733,8 +1847,15 @@ impl AssemblyDocument {
     }
 
     fn apply_record(&mut self, r: &Record, undo: bool) {
+        // The part files first: what the step's truth pins is then on the disk again. One
+        // that was changed since, or is open to be changed, is left as it is, and the pin is
+        // read from the revisions kept.
+        let open = |f: &&FileChange| self.options.open.iter().any(|d| d.id == f.document);
+        let files: Vec<FileChange> = r.files.iter().filter(|f| !open(f)).cloned().collect();
+        crate::cuts::files::put_back(&files, undo);
         self.restore_record(r, undo);
-        self.sync_cuts();
+        self.solved_on = None;
+        self.show_settled_cuts();
     }
 
     fn restore_record(&mut self, r: &Record, undo: bool) {
@@ -1793,6 +1914,9 @@ impl AssemblyDocument {
         if let Some(design) = &image.design {
             design.restore(&mut self.assembly);
         }
+        if let Some(cuts) = &image.cuts {
+            self.assembly.cuts = cuts.clone();
+        }
         if let Some(item_numbers) = &image.item_numbers {
             self.assembly.item_numbers = item_numbers.clone();
         }
@@ -1810,7 +1934,6 @@ impl AssemblyDocument {
             || image.configured.is_some()
             || !image.patterns.is_empty()
             || !r.removed.is_empty()
-            || !r.added.is_empty()
             || image.settings.is_some()
             || image.viewport_states.is_some()
             || seed_moved;
@@ -1920,6 +2043,12 @@ impl AssemblyDocument {
             }
         }
         for c in &mut out {
+            // What the cuts were found to take from the part, so that they need not be tried
+            // again when the file is opened.
+            if let Some(asked) = self.cut_asked.get(&(c.document, c.revision.clone())) {
+                let bytes = serde_json::to_vec(asked).expect("effects always serialise");
+                c.entries.push((crate::cuts::shape::EFFECTS_ENTRY.into(), bytes.into()));
+            }
             c.entries.sort_by(|a, b| a.0.cmp(&b.0));
         }
         out
@@ -1978,10 +2107,9 @@ impl AssemblyDocument {
         if rebasing {
             for record in self.undo.iter_mut().chain(&mut self.redo) {
                 for image in [&mut record.before, &mut record.after] {
-                    for (_, source) in &mut image.sources {
-                        if let Some(source) = source {
-                            rebase(source);
-                        }
+                    let whole = image.whole.iter_mut().flat_map(|truth| &mut truth.sources);
+                    for source in image.sources.iter_mut().filter_map(|(_, source)| source.as_mut()).chain(whole) {
+                        rebase(source);
                     }
                 }
             }
@@ -2163,6 +2291,11 @@ impl AssemblyDocument {
         })
     }
 
+    /// The entry `name` of the copies of a part in the files this document reads.
+    pub(crate) fn saved_entries(&self, part: &(DocumentId, ContentHash), name: &str) -> Vec<Vec<u8>> {
+        self.packages.iter().filter_map(|p| p.reader().entry(part.0, &part.1, name).ok().flatten()).collect()
+    }
+
     // ----- references -----
 
     /// A resolver for this document's references.
@@ -2263,6 +2396,7 @@ impl AssemblyDocument {
         doc.certified = self.certified.clone();
         doc.cut_shapes = self.cut_shapes.clone();
         doc.cut_revisions = self.cut_revisions.clone();
+        doc.cut_effects = self.cut_effects.clone();
         doc.drag = self.drag.clone();
         doc
     }
@@ -2284,6 +2418,7 @@ impl AssemblyDocument {
         candidate.store = self.store.clone();
         candidate.cut_shapes = self.cut_shapes.clone();
         candidate.cut_revisions = self.cut_revisions.clone();
+        candidate.cut_effects = self.cut_effects.clone();
         candidate.cut_meshes = self.cut_meshes.clone();
         let mut lookup = Lookup::with_packages(packages, candidate.path.as_deref(), &self.options);
         candidate.restructure(&mut lookup)?;
@@ -2312,9 +2447,13 @@ impl AssemblyDocument {
     }
 
     /// Makes a candidate's truth and structure this document's, as one undo step.
-    pub(crate) fn adopt(&mut self, label: &str, candidate: AssemblyDocument, before: TruthImage) {
+    pub(crate) fn adopt(
+        &mut self,
+        label: &str,
+        candidate: AssemblyDocument,
+        edited: Edited,
+    ) -> Result<bool, MateRefusal> {
         self.assembly = candidate.assembly;
-        self.solver_status = None;
         self.store = candidate.store;
         self.table = candidate.table;
         self.root = candidate.root;
@@ -2327,23 +2466,15 @@ impl AssemblyDocument {
         self.cut_meshes = candidate.cut_meshes;
         self.cut_states = candidate.cut_states;
         self.cuts_out_of_date = candidate.cuts_out_of_date;
+        self.cuts_wanted = candidate.cuts_wanted;
+        self.cut_asked = candidate.cut_asked;
+        self.solved_on = candidate.solved_on;
         self.bvh = None;
         self.bvh_job = None;
         self.bvh_moved.clear();
         self.generation += 1;
         self.changes = Changes { structure: true, ..Changes::default() };
-        let after = self.reimage(&before);
-        self.undo.push(Record {
-            label: label.into(),
-            before,
-            after,
-            rows_before: Vec::new(),
-            rows_after: Vec::new(),
-            added: Vec::new(),
-            removed: Vec::new(),
-        });
-        self.redo.clear();
-        self.sync_cuts();
+        self.record(label, edited)
     }
 
     /// True when moving the occurrence at `path` moves a part a mate reads: it is one, or
@@ -2354,46 +2485,65 @@ impl AssemblyDocument {
             || Self::owner(path).is_ok_and(|c| self.assembly.known_mates().any(|m| m.components().contains(&c)))
     }
 
-    /// Solves a loaded candidate's mates and moves its parts. Returns the components and
-    /// overrides it changed.
-    pub(crate) fn solve_candidate(
-        &mut self,
-        candidate: &mut AssemblyDocument,
-    ) -> Result<(Vec<ComponentId>, Vec<OccurrencePath>), MateRefusal> {
-        let problem = self.gather(&Scope::new(&candidate.assembly, &candidate.table, &candidate.store))?;
+    /// Solves a loaded candidate's mates and moves its parts, with the proofs this document
+    /// has.
+    pub(crate) fn solve_candidate(&mut self, candidate: &mut AssemblyDocument) -> Result<(), MateRefusal> {
+        std::mem::swap(&mut self.proofs, &mut candidate.proofs);
+        let solved = candidate.solve_shown();
+        std::mem::swap(&mut self.proofs, &mut candidate.proofs);
+        solved
+    }
+
+    /// Solves this document's mates on the shapes it shows, and then on those that follow.
+    fn solve_shown(&mut self) -> Result<(), MateRefusal> {
+        let mut edited = Edited::default();
+        let shown = self.mated_cuts();
+        let problem = self.gather(&Scope::new(&self.assembly, &self.table, &self.store))?;
         let solved = self.solve_problem(problem)?;
-        self.refresh_supports(candidate)?;
-        let kept =
-            bodies::locals(&Scope::new(&candidate.assembly, &candidate.table, &candidate.store), &solved.placements);
-        let (mut components, mut overrides) = (Vec::new(), Vec::new());
-        for k in &kept {
-            match Self::owner(&k.path) {
-                Ok(c) => components.push(c),
-                Err(p) => overrides.push(p),
+        self.refresh_supports()?;
+        self.take_solved(solved, &mut edited)?;
+        self.solved_on = Some(shown);
+        self.settle(&mut edited)?;
+        Ok(())
+    }
+
+    /// Solves the mates again after the cuts changed the shapes they read. The parts the cuts
+    /// go through stay where they are as long as the mates allow: moving one would only move
+    /// its holes again.
+    fn solve_on_cuts(&mut self, edited: &mut Edited) -> Result<(), MateRefusal> {
+        self.keep_design(edited);
+        self.match_mates(Recheck::Unsuppressed);
+        let mut held = self.gather(&Scope::new(&self.assembly, &self.table, &self.store))?;
+        if held.mates.is_empty() {
+            return Ok(());
+        }
+        for body in self.movers_of_cut_parts() {
+            if let Some(at) = held.bodies.get(&body).copied() {
+                held.holds.push(Gathered::Origin { mate: format!("Cut {body}"), body, axes: true, at, frame: None });
             }
         }
-        let placed: Vec<(OccurrencePath, Placement)> = kept.iter().map(|k| (k.path.clone(), k.local)).collect();
-        bodies::keep(&mut candidate.assembly, kept);
-        let mut truth = candidate.assembly.clone();
-        candidate.refresh_mechanical(&mut truth, None)?;
-        for o in &truth.overrides {
-            if candidate.assembly.override_at(&o.path) != Some(o) && !overrides.contains(&o.path) {
-                overrides.push(o.path.clone());
+        let solved = match self.solve_problem(held) {
+            Ok(solved) => solved,
+            Err(_) => {
+                let free = self.gather(&Scope::new(&self.assembly, &self.table, &self.store))?;
+                self.solve_problem(free)?
             }
-        }
-        candidate.assembly = truth;
+        };
+        self.take_solved(solved, edited)
+    }
+
+    /// Puts the parts where a solve placed them.
+    fn take_solved(&mut self, solved: Solved, edited: &mut Edited) -> Result<(), MateRefusal> {
+        let mut truth = self.assembly.clone();
+        let scope = Scope::new(&self.assembly, &self.table, &self.store);
+        bodies::keep(&mut truth, bodies::locals(&scope, &solved.placements));
+        self.refresh_mechanical(&mut truth, None)?;
         if !solved.status.bounded.is_empty() {
-            let problem = self.gather(&Scope::new(&candidate.assembly, &candidate.table, &candidate.store))?;
+            let problem = self.gather(&Scope::new(&truth, &self.table, &self.store))?;
             self.verify_problem(problem)?;
         }
-        for (path, placement) in placed {
-            if let Some(row) = candidate.table.find(&path) {
-                candidate.table.set_local(row, placement, &candidate.store);
-            }
-        }
-        // The copies of what moved, and of patterns that follow a part that moved, go along.
-        candidate.follow_seeds(&components);
-        Ok((components, overrides))
+        self.take_poses(truth, edited);
+        Ok(())
     }
 
     /// Accepts every root source together, only after its proposed revision can be
@@ -2487,6 +2637,7 @@ impl AssemblyDocument {
             );
             candidate.store = self.store.clone();
             candidate.cut_revisions = self.cut_revisions.clone();
+            candidate.cut_effects = self.cut_effects.clone();
             let mut lookup = Lookup::with_packages(self.packages.clone(), self.path.as_deref(), &self.options);
             match candidate.restructure(&mut lookup) {
                 Err(error) => problems.push(format!(
@@ -2516,26 +2667,15 @@ impl AssemblyDocument {
                             candidate.match_mates(Recheck::Marked);
                         }
                     }
-                    let mut moved = (Vec::new(), Vec::new());
-                    if problems.is_empty() && changes {
-                        match self.solve_candidate(&mut candidate) {
-                            Ok(placed) => moved = placed,
-                            Err(refusal) => {
-                                problems.push(refusal.to_string());
-                                report.mate_refusal = Some(refusal);
-                            }
-                        }
-                    }
-                    if problems.is_empty() && changes {
-                        let mut before = self.image(&moved.0, &moved.1);
-                        before.sources = self.assembly.sources.iter().map(|s| (s.id, Some(s.clone()))).collect();
-                        // Update stores the axes and points it proved on the mates, so
-                        // Undo restores the mates as they were too.
-                        before.design = Some(Design::of(&self.assembly));
-                        if self.assembly.patterns.iter().any(|p| p.rule.follows().is_some()) {
-                            before.whole = Some(Box::new(self.assembly.clone()));
-                        }
-                        self.adopt("Update", candidate, before);
+                    if problems.is_empty()
+                        && changes
+                        && let Err(refusal) = self.solve_candidate(&mut candidate).and_then(|()| {
+                            let before = self.whole_truth();
+                            self.adopt("Update", candidate, Edited::of(before)).map(drop)
+                        })
+                    {
+                        problems.push(refusal.to_string());
+                        report.mate_refusal = Some(refusal);
                     }
                 }
             }

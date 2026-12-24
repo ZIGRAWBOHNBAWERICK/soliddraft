@@ -6,7 +6,7 @@ pub(crate) mod panel;
 pub(crate) mod registry;
 pub(crate) mod tools;
 
-use soliddraft_assembly::{CutPartState, CutScope, NewCut, OccurrencePath, PartsWrite, SharedParts};
+use soliddraft_assembly::{CutInto, CutPartState, CutScope, NewCut, OccurrencePath, PartsWrite, SharedParts};
 
 use crate::state::{AppState, NoteKind};
 
@@ -53,9 +53,13 @@ pub fn apply(state: &mut AppState, action: CutAction) {
             said(state, done, "Deleted the cut");
         }
         CutAction::Suppress(id, suppressed) => {
-            let done = change(state, |doc| doc.set_cut_suppressed(id, suppressed));
             let words = if suppressed { "Suppressed the cut here" } else { "Unsuppressed the cut here" };
-            said(state, done, words);
+            let mut files = PartsWrite::default();
+            let done = change(state, |doc| {
+                files = doc.set_cut_suppressed(id, suppressed)?;
+                Ok(())
+            });
+            said(state, done, &with_files(words, &files));
         }
         CutAction::Write(id) => match write(state, id, SharedParts::default()) {
             Ok(done) => state.note(written_words(&done), NoteKind::Ok),
@@ -94,30 +98,42 @@ pub(crate) fn spoken(state: &CutPartState) -> CutPartState {
     state
 }
 
+fn part_files(n: usize) -> String {
+    format!("{n} part file{}", if n == 1 { "" } else { "s" })
+}
+
 /// What a written series says.
 pub(crate) fn written_words(done: &PartsWrite) -> String {
-    let n = done.files.len();
-    let said = format!("Wrote the holes into {n} part file{}", if n == 1 { "" } else { "s" });
+    let said = if done.files.is_empty() {
+        "The part files hold the holes already".to_owned()
+    } else {
+        format!("Wrote the holes into {}", part_files(done.files.len()))
+    };
     crate::assembly::with_notes(said, &done.notes)
 }
 
-/// Writes series `id` into its parts, unless one of them is open in the part tab, whose
-/// own save would take the holes out again.
-pub(crate) fn write(state: &mut AppState, id: u32, shared: SharedParts) -> Result<PartsWrite, String> {
+/// `words` and the part files an edit of the holes in them saved.
+fn with_files(words: &str, done: &PartsWrite) -> String {
+    let said = match done.files.len() {
+        0 => words.to_owned(),
+        n => format!("{words} and saved {}", part_files(n)),
+    };
+    crate::assembly::with_notes(said, &done.notes)
+}
+
+/// Why holes cannot go into part files in this window, when they cannot.
+fn no_files() -> Option<String> {
     // A page has no part files to write.
-    if cfg!(target_arch = "wasm32") {
-        return Err("writing holes into part files in the browser: Coming soon".into());
+    cfg!(target_arch = "wasm32").then(|| "writing holes into part files in the browser: Coming soon".into())
+}
+
+/// Writes series `id` into its parts.
+pub(crate) fn write(state: &mut AppState, id: u32, shared: SharedParts) -> Result<PartsWrite, String> {
+    if let Some(why) = no_files() {
+        return Err(why);
     }
     crate::assembly::refresh(state);
-    let open = state.doc.model().id();
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-    let plan = s.doc.plan_holes_write(id).map_err(crate::part_ops::refusal_words)?;
-    for part in &plan.parts {
-        if soliddraft_document::identify_file(&part.file).is_ok_and(|i| i.id == open) {
-            let name = part.file.file_name().unwrap_or_default().to_string_lossy();
-            return Err(format!("{name} is open in the part tab; close it there first"));
-        }
-    }
     let done = s.doc.write_holes(id, shared).map_err(crate::part_ops::refusal_words)?;
     s.doc.finish_loading();
     Ok(done)
@@ -133,45 +149,57 @@ pub(crate) struct Request {
     /// Writes a hole series into the part files.
     pub into_parts: bool,
     pub shared: SharedParts,
+    /// Hidden parts it reaches that were not asked for.
+    pub hidden: Vec<OccurrencePath>,
 }
 
 /// How a cut came out.
 pub(crate) struct Made {
     pub id: u32,
-    pub written: Option<PartsWrite>,
+    /// The holes went into the part files.
+    pub into_parts: bool,
+    /// The part files saved with it.
+    pub files: PartsWrite,
     /// Why holes asked into the parts stayed in the assembly.
     pub kept: Option<String>,
     /// The parts that got nothing, by name, and why.
     pub problems: Vec<(String, String)>,
 }
 
+/// Makes or changes a cut, with the part files when its holes go into them: one undo step. A
+/// new series that cannot be written stays in the assembly, and says why.
 pub(crate) fn make(state: &mut AppState, request: Request) -> Result<Made, String> {
     crate::assembly::refresh(state);
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     s.doc.finish_loading();
-    let id = match request.id {
-        Some(id) => s.doc.edit_cut(id, request.cut).map(|()| id),
-        None => s.doc.add_cut(request.cut, request.scope),
-    }
-    .map_err(crate::part_ops::refusal_words)?;
-    s.doc.finish_loading();
-    let (mut written, mut kept) = (None, None);
-    if request.into_parts {
-        match write(state, id, request.shared) {
-            Ok(done) => written = Some(done),
-            Err(why) => kept = Some(why),
+    let Request { id, cut, scope, into_parts, shared, .. } = request;
+    let written = id.and_then(|id| s.doc.assembly().cut(id)).is_some_and(|c| c.written.is_some());
+    let mut kept = no_files().filter(|_| into_parts);
+    let mut done = None;
+    if into_parts && kept.is_none() {
+        match s.doc.put_cut(id, cut.clone(), scope, CutInto::Parts(shared)) {
+            Ok(made) => done = Some(made),
+            Err(why) => kept = Some(crate::part_ops::refusal_words(why)),
         }
     }
+    let (id, files) = match (done, &kept) {
+        (Some(done), _) => done,
+        // Its holes are in the part files as they were; taking them out is not what was asked.
+        (None, Some(why)) if written => return Err(why.clone()),
+        (None, _) => s.doc.put_cut(id, cut, scope, CutInto::Assembly).map_err(crate::part_ops::refusal_words)?,
+    };
+    s.doc.finish_loading();
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     let states = s.doc.cut_states().iter().filter(|c| c.cut == id);
     let problems = states.filter_map(|c| Some((c.label.clone(), spoken(c).problem?))).collect();
-    Ok(Made { id, written, kept, problems })
+    Ok(Made { id, into_parts: into_parts && kept.is_none(), files, kept, problems })
 }
 
 impl Made {
     /// What the window says of it, and how.
     pub(crate) fn words(&self) -> (String, NoteKind) {
-        let mut said = self.written.as_ref().map_or_else(|| "Made the cut".to_owned(), written_words);
+        let mut said =
+            if self.into_parts { written_words(&self.files) } else { with_files("Made the cut", &self.files) };
         let mut kind = NoteKind::Ok;
         if let Some(why) = &self.kept {
             said = format!("{said}. The holes stay in this assembly: {why}");

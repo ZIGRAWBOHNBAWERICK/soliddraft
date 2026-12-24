@@ -49,13 +49,19 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             )
             .undo(Undo::Step),
         row("assembly_suppress_cut", "Suppress cut", Icon::Close, "Leave a cut out of this configuration")
-            .agents(Agents::Mcp, "In the active configuration only. One undo step.", super::tools::suppress_params)
+            .agents(
+                Agents::Mcp,
+                "In the active configuration only. Parts whose files hold the holes show them without; the files \
+                 may be saved for it. One undo step.",
+                super::tools::suppress_params,
+            )
             .undo(Undo::Step),
         row("assembly_write_holes", "Update holes in parts", Icon::Cad("hole"), "Write a hole series into its parts")
             .agents(
                 Agents::Mcp,
                 "Writes the series into the part files and saves them; after the parts move, moves the holes it wrote. \
-                 A part another assembly uses gets a new configuration unless used_elsewhere says otherwise.",
+                 A part another assembly uses gets a new configuration unless used_elsewhere says otherwise. One undo \
+                 step, which puts the files back.",
                 super::tools::write_params,
             )
             .undo(Undo::Step),

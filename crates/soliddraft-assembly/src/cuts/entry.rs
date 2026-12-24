@@ -23,10 +23,10 @@ const LEVEL: f64 = 1e-4;
 /// How far before the start point a line starts, so the start part's own face is met.
 const BACK: f64 = 1e-3;
 
-/// The radius of a socket head cap screw's head over its thread diameter: ISO 4762 makes
-/// the head at least one and a half times the thread across. A screw bears on whatever
-/// lies under its head, so a face starts its hole when material lies within this of the
-/// line, whatever hole the line itself runs down.
+/// How far from the line, over the thread diameter, a flat face counts as one the screw could
+/// start on: the radius of a socket head cap screw's head, which ISO 4762 makes at least one
+/// and a half times the thread across. Every hole of a series is narrower, so no face that
+/// loses material is missed; whether one does is found by drilling it.
 pub(super) const HEAD_RADIUS: f64 = 0.75;
 
 /// The line a cut runs along, in the frame of one part.
@@ -161,12 +161,13 @@ pub(super) fn enter(mesh: &DisplayMesh, origin: DVec3, dir: DVec3) -> Option<(f6
     best
 }
 
-/// The face a screw along `line` first bears on, with a head of radius `head`: how far
-/// along the line it lies, and its index in the mesh.
-pub(super) fn screw_entry(mesh: &DisplayMesh, line: &Line, head: f64) -> Result<(f64, usize), String> {
+/// The flat faces square to `line` that have material within `near` of it: how far along the
+/// line each lies and its index in the mesh, in the order a drill meets them, and of those
+/// level with each other the nearest to the line first.
+pub(super) fn faces_along(mesh: &DisplayMesh, line: &Line, near: f64) -> Result<Vec<(f64, usize)>, String> {
     let origin = line.origin - line.along * BACK;
-    // How far along, how far off the line its material is, and the face.
-    let mut best: Option<(f64, f64, usize)> = None;
+    // The level it lies at, how far off the line its material is, how far along, and the face.
+    let mut found: Vec<(i64, f64, f64, usize)> = Vec::new();
     for (index, face) in mesh.faces.iter().enumerate() {
         if !square(mesh, face, line.along) {
             continue;
@@ -178,19 +179,22 @@ pub(super) fn screw_entry(mesh: &DisplayMesh, line: &Line, head: f64) -> Result<
         }
         let at = origin + line.along * t;
         let off = triangles(mesh, face).map(|(corners, _)| away(at, corners)).fold(f64::INFINITY, f64::min);
-        let better = best.is_none_or(|(bt, bo, _)| t < bt - LEVEL || (t < bt + LEVEL && off < bo));
-        if off < head && better {
-            best = Some((t, off, index));
+        if off < near {
+            found.push(((t / LEVEL).round() as i64, off, t, index));
         }
     }
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     // A slope or a curve the line itself meets first is where the screw would start.
     if let Some((t, face)) = enter(mesh, origin, line.along)
         && !square(mesh, &mesh.faces[face], line.along)
-        && best.is_none_or(|(bt, ..)| t < bt - LEVEL)
+        && found.first().is_none_or(|first| t < first.2 - LEVEL)
     {
         return Err("its face there is not flat and square to the holes".into());
     }
-    best.map(|(t, _, face)| (t - BACK, face)).ok_or_else(|| "the line of the holes does not pass through it".into())
+    if found.is_empty() {
+        return Err("the line of the holes does not pass through it".into());
+    }
+    Ok(found.into_iter().map(|(_, _, t, face)| (t - BACK, face)).collect())
 }
 
 #[cfg(test)]

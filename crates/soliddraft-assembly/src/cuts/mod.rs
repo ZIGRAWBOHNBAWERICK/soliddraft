@@ -12,7 +12,8 @@
 //! of its own, its part rebuilt with the cut's features added in memory. Everything that
 //! reads a definition (the view, mass, the bill of materials, interference, drawings, STEP
 //! and robot export) therefore shows the cut part. A series whose holes were written into
-//! the part files ([`parts`]) derives nothing; it remembers what it wrote.
+//! the part files ([`parts`]) derives nothing; it remembers what it wrote and what each part
+//! showed before.
 
 use std::collections::HashSet;
 
@@ -22,11 +23,13 @@ use soliddraft_model::hole_wizard::{HoleFit, HoleStandard, HoleType, fastener_ta
 use soliddraft_model::thread::is_internal_class;
 use soliddraft_model::{FaceRef, FeatureId};
 
+use crate::cuts::parts::{PartsWrite, SharedParts};
 use crate::document::{AssemblyDocument, EditError};
 use crate::path::OccurrencePath;
 use crate::schema::{Assembly, Invalid};
 
 mod entry;
+pub(crate) mod files;
 pub mod parts;
 pub mod shape;
 
@@ -150,13 +153,20 @@ pub struct WrittenPart {
     pub path: OccurrencePath,
     /// The part file's document.
     pub document: DocumentId,
-    /// The part configuration that holds the hole; `None` for the one the file is saved in.
+    /// The part configuration that holds the hole, as the part's placement names it; `None`
+    /// for the one the file is saved in. A part has a record for each configuration it shows
+    /// the hole in, in the configurations of the assembly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub configuration: Option<ConfigurationId>,
-    /// The hole's feature in that part.
-    pub feature: FeatureId,
+    /// The configuration the part showed before: what it shows without the hole.
+    pub before: ConfigurationId,
+    /// The hole's features in that part, one for each body it goes through.
+    pub features: Vec<FeatureId>,
     /// A mark of the hole as written, which tells when the parts have moved since.
     pub made: String,
+    /// The features of series deleted since, whose holes stay in the part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<FeatureId>,
 }
 
 /// A cut to add or to put in another's place.
@@ -182,6 +192,16 @@ pub enum CutScope {
     AllConfigurations,
 }
 
+/// Where the holes of a series go. A plain cut is always the assembly's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CutInto {
+    /// This assembly only: the part files stay as they are.
+    #[default]
+    Assembly,
+    /// The part files, which are saved in the same undo step.
+    Parts(SharedParts),
+}
+
 impl Assembly {
     /// The cut with this id.
     pub fn cut(&self, id: u32) -> Option<&AssemblyCut> {
@@ -190,6 +210,19 @@ impl Assembly {
 
     fn cut_mut(&mut self, id: u32) -> Result<&mut AssemblyCut, EditError> {
         self.cuts.iter_mut().find(|c| c.id == id).ok_or_else(|| no_cut(id))
+    }
+
+    /// Forgets in every configuration the cuts that are not there any more.
+    pub(crate) fn forget_gone_cuts(&mut self) {
+        let there: HashSet<u32> = self.cuts.iter().map(|c| c.id).collect();
+        for state in self.configurations.iter_mut().filter_map(|c| c.state.as_mut()) {
+            state.cuts_off.retain(|id| there.contains(id));
+        }
+    }
+
+    /// Whether the holes of cut `id` are written into the part files.
+    fn is_written(&self, id: u32) -> bool {
+        self.cut(id).is_some_and(|c| c.written.is_some())
     }
 
     /// The ids of the cuts the truth leaves out.
@@ -286,43 +319,73 @@ fn check(cut: &AssemblyCut) -> Result<(), String> {
 }
 
 impl AssemblyDocument {
-    /// Changes the cuts as one undo step. The parts show other faces afterwards, so the
-    /// change goes the way a component's change of configuration does: the mates find
-    /// their faces again, and one whose face is gone is marked to fix.
-    pub(crate) fn change_cuts<T>(
+    /// Changes the cut whose id `change` returns, as one undo step. The parts show other
+    /// faces afterwards, so the change goes the way a component's change of configuration
+    /// does: the mates find their faces again, and one whose face is gone is marked to fix.
+    /// Where its holes are or were in the part files, the files change with it.
+    fn change_cut(
         &mut self,
         label: &str,
-        change: impl FnOnce(&mut Assembly) -> Result<T, EditError>,
-    ) -> Result<T, EditError> {
+        shared: SharedParts,
+        change: impl FnOnce(&mut Assembly) -> Result<u32, EditError>,
+    ) -> Result<(u32, PartsWrite), EditError> {
         self.cancel_drag();
         self.finish_loading();
         let mut truth = self.assembly.clone();
-        let out = change(&mut truth)?;
+        let id = change(&mut truth)?;
         truth.validate_cuts().map_err(|e| EditError::Invalid(e.0))?;
-        self.reshow(label, truth)?;
-        Ok(out)
+        let done = if truth.is_written(id) || self.assembly.is_written(id) {
+            self.reconcile(label, truth, shared)?
+        } else {
+            self.reshow(label, truth)?;
+            PartsWrite::default()
+        };
+        Ok((id, done))
     }
 
-    /// Adds a cut and returns its id. One undo step.
-    pub fn add_cut(&mut self, mut cut: NewCut, scope: CutScope) -> Result<u32, EditError> {
+    /// Adds a cut, or with `id` gives that one another name, start, size, list of parts and
+    /// place for its holes; `scope` is a new one's. Returns its id and what was done to the
+    /// part files. One undo step.
+    pub fn put_cut(
+        &mut self,
+        id: Option<u32>,
+        mut new: NewCut,
+        scope: CutScope,
+        into: CutInto,
+    ) -> Result<(u32, PartsWrite), EditError> {
         self.finish_loading();
-        self.name_start_face(&mut cut.start)?;
-        let label = match cut.kind {
+        self.name_start_face(&mut new.start)?;
+        let kind = match new.kind {
             CutKind::HoleSeries { .. } => "Hole series",
             CutKind::Cut { .. } => "Cut",
         };
-        self.change_cuts(label, |truth| {
-            let number = 1 + truth.cuts.iter().filter(|c| c.name.starts_with(label)).count();
-            let name = cut.name.unwrap_or_else(|| format!("{label} {number}"));
+        let shared = match into {
+            CutInto::Parts(shared) => shared,
+            CutInto::Assembly => SharedParts::default(),
+        };
+        let filed = matches!((into, &new.kind), (CutInto::Parts(_), CutKind::HoleSeries { .. }));
+        let written = |was: Option<Vec<WrittenPart>>| filed.then(|| was.unwrap_or_default());
+        let label = if id.is_some() { "Edit cut" } else { kind };
+        self.change_cut(label, shared, |truth| {
+            if let Some(id) = id {
+                let cut = truth.cut_mut(id)?;
+                cut.written = written(cut.written.take());
+                if let Some(name) = new.name {
+                    cut.name = name;
+                }
+                (cut.start, cut.kind, cut.parts) = (new.start, new.kind, new.parts);
+                return Ok(id);
+            }
+            let number = 1 + truth.cuts.iter().filter(|c| c.name.starts_with(kind)).count();
             let id = truth.take_id();
             truth.cuts.push(AssemblyCut {
                 id,
-                name,
-                start: cut.start,
-                kind: cut.kind,
-                parts: cut.parts,
+                written: written(None),
+                name: new.name.unwrap_or_else(|| format!("{kind} {number}")),
+                start: new.start,
+                kind: new.kind,
+                parts: new.parts,
                 suppressed: false,
-                written: None,
             });
             if scope == CutScope::ThisConfiguration {
                 for state in truth.configurations.iter_mut().filter_map(|c| c.state.as_mut()) {
@@ -333,44 +396,62 @@ impl AssemblyDocument {
         })
     }
 
-    /// Gives cut `id` another name, start, size or list of parts. One undo step. Holes
-    /// already written into part files stay as they are until they are written again.
-    pub fn edit_cut(&mut self, id: u32, mut new: NewCut) -> Result<(), EditError> {
-        self.finish_loading();
-        self.name_start_face(&mut new.start)?;
-        self.change_cuts("Edit cut", |truth| {
+    /// Adds a cut to this assembly only and returns its id. One undo step.
+    pub fn add_cut(&mut self, cut: NewCut, scope: CutScope) -> Result<u32, EditError> {
+        self.put_cut(None, cut, scope, CutInto::Assembly).map(|(id, _)| id)
+    }
+
+    /// Gives cut `id` another name, start, size or list of parts. One undo step. Holes written
+    /// into part files move with it.
+    pub fn edit_cut(&mut self, id: u32, new: NewCut) -> Result<(), EditError> {
+        let written = self.assembly.is_written(id);
+        let into = if written { CutInto::Parts(SharedParts::default()) } else { CutInto::Assembly };
+        self.put_cut(Some(id), new, CutScope::default(), into).map(drop)
+    }
+
+    /// Writes series `id` into the part files, or again where its parts are now. One undo
+    /// step with the files, which undo puts back unless they were changed since.
+    pub fn write_holes(&mut self, id: u32, shared: SharedParts) -> Result<PartsWrite, EditError> {
+        let written = self.change_cut("Holes into parts", shared, |truth| {
             let cut = truth.cut_mut(id)?;
-            if let Some(name) = new.name {
-                cut.name = name;
-            }
-            cut.start = new.start;
-            cut.kind = new.kind;
-            cut.parts = new.parts;
             if !cut.is_holes() {
-                cut.written = None;
+                return Err(EditError::Invalid("only a hole series is written into the parts".into()));
             }
-            Ok(())
-        })
+            cut.written.get_or_insert_default();
+            Ok(id)
+        });
+        written.map(|(_, done)| done)
     }
 
-    /// Removes a cut. One undo step. Holes it wrote into part files stay there.
-    pub fn delete_cut(&mut self, id: u32) -> Result<(), EditError> {
-        self.change_cuts("Delete cut", |truth| {
-            truth.cut_mut(id)?;
-            truth.cuts.retain(|c| c.id != id);
-            for state in truth.configurations.iter_mut().filter_map(|c| c.state.as_mut()) {
-                state.cuts_off.retain(|c| *c != id);
-            }
-            Ok(())
-        })
-    }
-
-    /// Leaves a cut out of the active configuration, or puts it back. One undo step.
-    pub fn set_cut_suppressed(&mut self, id: u32, suppressed: bool) -> Result<(), EditError> {
+    /// Leaves a cut out of the active configuration, or puts it back. One undo step. Its parts
+    /// show the configurations without its holes there, when they are in the part files.
+    pub fn set_cut_suppressed(&mut self, id: u32, suppressed: bool) -> Result<PartsWrite, EditError> {
         let label = if suppressed { "Suppress cut" } else { "Unsuppress cut" };
-        self.change_cuts(label, |truth| {
+        let changed = self.change_cut(label, SharedParts::default(), |truth| {
             truth.cut_mut(id)?.suppressed = suppressed;
-            Ok(())
-        })
+            Ok(id)
+        });
+        changed.map(|(_, done)| done)
+    }
+
+    /// Removes a cut. One undo step. Holes it wrote into part files stay there, as the parts'
+    /// own.
+    pub fn delete_cut(&mut self, id: u32) -> Result<(), EditError> {
+        self.cancel_drag();
+        self.finish_loading();
+        let mut truth = self.assembly.clone();
+        let gone = truth.cut_mut(id)?.written.take().unwrap_or_default();
+        truth.cuts.retain(|c| c.id != id);
+        truth.forget_gone_cuts();
+        // Other series in the same parts go on showing its holes beside theirs.
+        for there in truth.cuts.iter_mut().flat_map(|c| c.written.iter_mut().flatten()) {
+            for w in gone.iter().filter(|w| (&w.path, w.document) == (&there.path, there.document)) {
+                there.kept.extend(w.features.iter().chain(&w.kept));
+            }
+            there.kept.sort();
+            there.kept.dedup();
+        }
+        self.reshow("Delete cut", truth)?;
+        Ok(())
     }
 }

@@ -1,6 +1,6 @@
 //! Static alignment of bore axes read from pinned native cylinder definitions.
 
-use super::{CheckCode, CheckRefusal, CheckRequest, CheckScope, SkippedPart, from_mate, invalid, seed};
+use super::{CheckCode, CheckRefusal, CheckRequest, CheckScope, SkippedPart, from_mate, invalid};
 use crate::AssemblyDocument;
 use crate::mates::{bodies::Scope, solver};
 use crate::{OccurrencePath, Placement};
@@ -173,9 +173,8 @@ impl AssemblyDocument {
                     ));
                 }
                 let scope = Scope::new(&self.assembly, &self.table, &self.store);
-                let path = seed(&entry.path);
-                let r = scope.part_source(&path).map_err(from_mate)?;
-                Ok(self.rebased_source(&r, &scope.chain(&path)))
+                let r = scope.part_shown(&entry.path).map_err(from_mate)?;
+                Ok(self.rebased_source(&r, &scope.chain(&entry.path)))
             })();
             let found = source
                 .and_then(|source| self.hole_axes(&source, self.table.world(entry.row), &entry.path, &entry.label));

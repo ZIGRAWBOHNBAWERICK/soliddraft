@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use glam::{DQuat, DVec3};
 use soliddraft_assembly::{
-    Alignment, AssemblyDocument, ComponentId, EndpointSelector, FaceSelector, FormRequest, GeneratorChoice,
-    KernelSource, MateEdit, OccurrencePath, OpenOptions, Placement, Step,
+    Alignment, AssemblyDocument, ComponentId, CutKind, CutProfile, CutScope, CutStart, EndpointSelector, FaceSelector,
+    FormRequest, GeneratorChoice, KernelSource, MateEdit, NewCut, OccurrencePath, OpenOptions, Placement, Step,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
 use soliddraft_kernel_api::{Kernel, MassEstimate};
@@ -777,4 +777,27 @@ fn a_thin_frame_is_held_by_its_pieces_and_the_report_says_so() {
     }
     assert_eq!(a.links[1].parts[0].collision.outside_mm, 0.0, "{}", said(&a));
     assert!(said(&a).contains("no part reaches more than 0.01 mm outside them"), "{}", said(&a));
+}
+
+#[test]
+fn a_part_cut_in_the_assembly_is_exported_cut_and_its_twin_whole() {
+    let mut b = bench("cuts");
+    let cut = b.block("plate", 0.0, &[]);
+    b.insert("plate", "whole", [0.0, 40.0]);
+    let start = CutStart {
+        path: occurrence(cut),
+        point: [5.0, 0.0, 10.0],
+        normal: [0.0, 0.0, 1.0],
+        x_dir: [1.0, 0.0, 0.0],
+        face: None,
+    };
+    let kind = CutKind::Cut { profile: CutProfile::Circle { diameter: 4.0 }, depth: None };
+    let new = NewCut { name: None, start, kind, parts: vec![occurrence(cut)] };
+    b.doc.add_cut(new, CutScope::ThisConfiguration).unwrap();
+    let a = b.articulate();
+    let mass = |name: &str| link(&a, name).1.inertial.unwrap().mass_kg;
+    let bore = std::f64::consts::PI * 4.0 * 10.0;
+    assert!((mass("plate") - (2000.0 - bore) * DENSITY).abs() < 1e-9, "{}", said(&a));
+    assert!((mass("whole") - 2000.0 * DENSITY).abs() < 1e-9, "{}", said(&a));
+    assert_eq!(a.meshes.len(), 2, "each shows its own shape");
 }

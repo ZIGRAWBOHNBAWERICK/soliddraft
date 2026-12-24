@@ -1,6 +1,6 @@
 //! A hole series through a three-plate stack made through the tools: what each plate gets,
-//! the bill, the mass and the drawing in each configuration, and the assistant's card for a
-//! plain cut. The plate is 40 x 40 x 10.
+//! the bill, the mass and the drawing in each configuration, a section, a STEP file, and the
+//! assistant's card for a plain cut. The plate is 40 x 40 x 10.
 
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
@@ -72,6 +72,38 @@ fn drawn(state: &mut AppState, file: &Path, diameters: [f64; 2]) -> [bool; 2] {
     })
 }
 
+/// How far the straight upright lines of a section across the hole at (10, 5) are from the
+/// middle of the plates.
+fn sectioned(state: &mut AppState, file: &Path) -> Vec<f64> {
+    let made = tool(state, "assembly_make_drawing", json!({ "views": ["front"] }));
+    let front = made["drawing"]["sheets"][0]["views"][0]["id"].clone();
+    let across = json!({ "view": front, "through": [10, 5, 15], "direction": "vertical", "flip": false });
+    tool(state, "drawing_section", across);
+    tool(state, "drawing_save", json!({ "path": file }));
+    let (drawing, _) = soliddraft_drawing::file::read(file).unwrap();
+    tool(state, "drawing_close", json!({}));
+    tool(state, "show_assembly", json!({}));
+    let section = drawing.sheets[0].views.last().unwrap();
+    let mut upright = Vec::new();
+    for curve in &section.geometry.curves {
+        let mut points = Vec::new();
+        kurbo::flatten(curve.path.iter(), 1e-4, |el| {
+            if let PathEl::MoveTo(p) | PathEl::LineTo(p) = el {
+                points.push(p);
+            }
+        });
+        if points.len() > 1 && points.iter().all(|p| (p.x - points[0].x).abs() < 1e-6) {
+            upright.push(points[0].x);
+        }
+    }
+    let (low, high) = upright.iter().fold((f64::MAX, f64::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
+    let (middle, scale) = ((low + high) / 2.0, (high - low) / 40.0);
+    let mut out: Vec<f64> = upright.iter().map(|x| ((x - middle).abs() / scale * 10.0).round() / 10.0).collect();
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    out
+}
+
 #[test]
 fn a_hole_series_through_three_plates_shows_in_each_configuration_and_its_drawing() {
     let dir: PathBuf = std::env::temp_dir().join(format!("soliddraft-app-cuts-{}", std::process::id()));
@@ -126,5 +158,19 @@ fn a_hole_series_through_three_plates_shows_in_each_configuration_and_its_drawin
     assert!((volume(&mut state) - bored).abs() < 0.5);
     tool(&mut state, "undo", json!({}));
     assert!((volume(&mut state) - 3.0 * 16000.0).abs() < 0.5);
+
+    // A section across the holes shows each plate's own, and a STEP file read back has them.
+    tool(&mut state, "assembly_activate_configuration", json!({ "name": "Default" }));
+    tool(&mut state, "assembly_save", json!({ "path": root }));
+    let lines = sectioned(&mut state, &dir.join("section.dwdrw"));
+    for edge in [1.7, 8.3, 2.5, 7.5, 20.0] {
+        assert!(lines.contains(&edge), "no line at {edge}: {lines:?}");
+    }
+    let step = tool(&mut state, "assembly_export_step", json!({ "path": dir.join("stack.step") }));
+    assert_eq!(step["problems"], json!([]), "{step}");
+    let back = json!({ "path": dir.join("stack.step"), "out": dir.join("back.dwasm") });
+    tool(&mut state, "import_step_assembly", back);
+    let cut = 3.0 * 16000.0 - PI / 4.0 * 10.0 * (2.0 * 6.6 * 6.6 + 25.0);
+    assert!((volume(&mut state) - cut).abs() < 0.5, "{}", volume(&mut state));
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -20,9 +20,14 @@ pub struct Draft {
     start: Option<CutStart>,
     /// How far the start moved from where it was picked, along the face.
     nudge: [f64; 2],
-    /// The parts the cut reaches, and whether each is ticked.
-    reached: Vec<(OccurrencePath, bool)>,
-    /// What `reached` was worked out for.
+    /// The parts offered, and what the list says of one that is not shown on the line.
+    offered: Vec<(OccurrencePath, &'static str)>,
+    /// Whether each part offered so far is cut. One left out stays left out.
+    ticks: Vec<(OccurrencePath, bool)>,
+    /// The parts of the cut being changed that its line did not reach when it was opened:
+    /// they are suppressed, or have moved, and stay in it.
+    apart: Vec<OccurrencePath>,
+    /// What `offered` was worked out for.
     asked: Option<(CutStart, CutKind)>,
     size: String,
     fit: HoleFit,
@@ -50,7 +55,9 @@ impl Default for Draft {
             editing: None,
             start: None,
             nudge: [0.0; 2],
-            reached: Vec::new(),
+            offered: Vec::new(),
+            ticks: Vec::new(),
+            apart: Vec::new(),
             asked: None,
             size: "M6".into(),
             fit: HoleFit::Normal,
@@ -62,9 +69,8 @@ impl Default for Draft {
             width: 20.0,
             height: 10.0,
             depth: None,
-            // A hole series drills real holes unless the user keeps them in the assembly.
-            // A page has no part files to write.
-            into_parts: !cfg!(target_arch = "wasm32"),
+            // Part files change only when the user asks.
+            into_parts: false,
             everywhere: false,
             shared: SharedParts::NewConfiguration,
             plan: None,
@@ -102,27 +108,46 @@ impl Draft {
         }
     }
 
-    /// Works out which parts the cut reaches when the start or the sizes changed, keeping
-    /// the ticks.
+    /// Works out which parts to offer when the start or the sizes changed, keeping the ticks.
+    /// A part offered for the first time is ticked unless it is hidden.
     fn follow(&mut self, doc: &mut AssemblyDocument) {
         let Some(start) = self.start() else { return };
         let asked = (start, self.kind());
         if self.asked.as_ref() == Some(&asked) {
             return;
         }
-        let unticked: Vec<OccurrencePath> = self.reached.iter().filter(|(_, on)| !on).map(|(p, _)| p.clone()).collect();
-        let reached = doc.parts_reached(&asked.0, &asked.1).into_iter();
-        self.reached = reached.map(|p| (p.clone(), !unticked.contains(&p))).collect();
+        let reached = doc.parts_reached(&asked.0, &asked.1);
+        for part in &reached {
+            if !self.ticks.iter().any(|(path, _)| *path == part.path) {
+                self.ticks.push((part.path.clone(), !part.hidden));
+            }
+        }
+        let apart: Vec<_> = self.apart.iter().filter(|path| !reached.iter().any(|r| r.path == **path)).collect();
+        let apart: Vec<_> = apart.into_iter().map(|path| (path.clone(), whereabouts(doc, path))).collect();
+        let reached = reached.into_iter().map(|r| (r.path, if r.hidden { " (hidden)" } else { "" }));
+        self.offered = reached.chain(apart).collect();
         self.asked = Some(asked);
     }
 
+    fn ticked(&self, path: &OccurrencePath) -> bool {
+        self.ticks.iter().any(|(p, on)| p == path && *on)
+    }
+
     fn cut(&self) -> Option<NewCut> {
-        let parts: Vec<_> = self.reached.iter().filter(|(_, on)| *on).map(|(p, _)| p.clone()).collect();
+        let parts = self.offered.iter().filter(|(path, _)| self.ticked(path)).map(|(path, _)| path.clone()).collect();
         Some(NewCut { name: None, start: self.start()?, kind: self.kind(), parts })
     }
 
     fn holes_into_parts(&self) -> bool {
         self.open == Some(CutTool::Holes) && self.into_parts
+    }
+}
+
+/// Why a part of a cut is not on its line.
+fn whereabouts(doc: &AssemblyDocument, path: &OccurrencePath) -> &'static str {
+    match doc.placed_occurrence(path) {
+        Some(o) if !o.is_suppressed() => " (not on the line)",
+        _ => " (suppressed)",
     }
 }
 
@@ -156,7 +181,7 @@ pub(super) fn edit(state: &mut AppState, id: u32) {
         open: Some(if cut.is_holes() { CutTool::Holes } else { CutTool::Cut }),
         editing: Some(id),
         start: Some(cut.start.clone()),
-        reached: cut.parts.iter().map(|p| (p.clone(), true)).collect(),
+        ticks: cut.parts.iter().map(|p| (p.clone(), true)).collect(),
         into_parts: cut.written.is_some(),
         ..Draft::default()
     };
@@ -177,7 +202,11 @@ pub(super) fn edit(state: &mut AppState, id: u32) {
             }
         }
     }
-    draft.asked = Some((cut.start, cut.kind));
+    // What the cut leaves out now stays out until it is ticked.
+    let reached: Vec<OccurrencePath> = s.doc.parts_reached(&cut.start, &cut.kind).into_iter().map(|r| r.path).collect();
+    draft.ticks.extend(reached.iter().filter(|p| !cut.parts.contains(p)).map(|p| (p.clone(), false)));
+    draft.apart = cut.parts.into_iter().filter(|p| !reached.contains(p)).collect();
+    draft.follow(&mut s.doc);
     state.assembly.cuts = draft;
     alone(state);
 }
@@ -189,7 +218,6 @@ pub(super) fn pick(state: &mut AppState, path: &OccurrencePath, origin: DVec3, d
             let draft = &mut state.assembly.cuts;
             draft.start = Some(start);
             draft.nudge = [0.0; 2];
-            draft.reached.clear();
             draft.asked = None;
         }
         Err(why) => state.note(crate::geometry_message::for_user(&why), NoteKind::Info),
@@ -205,6 +233,7 @@ pub(super) fn apply(state: &mut AppState) {
         scope: if draft.everywhere { CutScope::AllConfigurations } else { CutScope::ThisConfiguration },
         into_parts: draft.holes_into_parts(),
         shared: draft.shared,
+        hidden: Vec::new(),
     };
     match make(state, request) {
         Ok(made) => {
@@ -294,8 +323,8 @@ fn destination(ui: &mut egui::Ui, draft: &mut Draft, doc: &mut AssemblyDocument)
         note(ui, "Writing them into the part files in the browser: Coming soon");
         return;
     }
-    ui.radio_value(&mut draft.into_parts, true, "Each part file");
     ui.radio_value(&mut draft.into_parts, false, "This assembly only");
+    ui.radio_value(&mut draft.into_parts, true, "Each part file");
     if !draft.into_parts {
         return;
     }
@@ -318,7 +347,7 @@ fn destination(ui: &mut egui::Ui, draft: &mut Draft, doc: &mut AssemblyDocument)
                 ui.radio_value(&mut draft.shared, SharedParts::WriteAnyway, "Write anyway");
                 ui.radio_value(&mut draft.shared, SharedParts::SaveCopy, "Save a copy of the part");
             }
-            note(ui, "Part files are saved at once. Undo does not change them back.");
+            note(ui, "Part files are saved at once. Undo puts them back.");
         }
         Some(Err(why)) => {
             ui.colored_label(theme::warn(), why);
@@ -366,9 +395,11 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
     if draft.start.is_some() {
         draft.follow(doc);
         ui.add_space(4.0);
-        ui.label(if draft.reached.is_empty() { "It reaches no part" } else { "Parts" });
-        for (path, on) in &mut draft.reached {
-            ui.checkbox(on, label(doc, path));
+        ui.label(if draft.offered.is_empty() { "It reaches no part" } else { "Parts" });
+        for (path, note) in &draft.offered {
+            if let Some((_, on)) = draft.ticks.iter_mut().find(|(p, _)| p == path) {
+                ui.checkbox(on, format!("{}{note}", label(doc, path)));
+            }
         }
     }
     if let Some(id) = draft.editing {
@@ -409,5 +440,139 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
     for action in actions {
         super::apply(state, action);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use serde_json::{Value, json};
+    use soliddraft_assistant::Caller;
+    use soliddraft_assistant::tools::call_checked;
+
+    use super::*;
+    use crate::app_tools::AppTools;
+
+    fn tool(state: &mut AppState, name: &str, input: Value) -> Value {
+        let caller = Caller::Mcp { client: "test".into() };
+        let out = call_checked(&mut AppTools { state }, name, input, &caller);
+        assert!(!out.is_error, "{name}: {}", out.content);
+        serde_json::from_str(&out.content).unwrap()
+    }
+
+    /// Three plates of one file stacked down from z = 10, saved, with the file closed.
+    fn stack(name: &str) -> (AppState, [OccurrencePath; 3], std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("soliddraft-cut-panel-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join("plate.dwprt");
+        let mut state = AppState::new(crate::startup::new_document());
+        let square = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 40, "height": 40 });
+        tool(&mut state, "sketch", json!({ "plane": "top", "shapes": [square] }));
+        tool(&mut state, "extrude", json!({ "sketch": "Sketch1", "depth": 10, "flip": false }));
+        tool(&mut state, "save", json!({ "path": part }));
+        let made = tool(&mut state, "make_assembly", json!({}));
+        let mut paths = vec![made["assembly"]["components"][0]["path"].as_str().unwrap().to_owned()];
+        for z in [-10, -20] {
+            let placement = json!({ "translation": [0, 0, z], "rotation": [0, 0, 0, 1] });
+            let placed = tool(&mut state, "insert_component", json!({ "paths": [part], "placement": placement }));
+            paths.push(placed["inserted"].as_str().unwrap().to_owned());
+        }
+        tool(&mut state, "assembly_save", json!({ "path": dir.join("stack.dwasm") }));
+        tool(&mut state, "assembly_show_part", json!({}));
+        tool(&mut state, "new_part", json!({}));
+        tool(&mut state, "show_assembly", json!({}));
+        let paths: Vec<OccurrencePath> = paths.iter().map(|p| p.parse().unwrap()).collect();
+        (state, paths.try_into().unwrap(), part)
+    }
+
+    fn doc(state: &mut AppState) -> &mut AssemblyDocument {
+        &mut state.assembly.session.as_mut().unwrap().doc
+    }
+
+    fn panel(state: AppState) -> Harness<'static, AppState> {
+        let mut ready = false;
+        let draw = move |ui: &mut egui::Ui, state: &mut AppState| {
+            if ready {
+                show(ui, state);
+            } else {
+                // The fonts are there from the next frame.
+                theme::install(ui.ctx(), theme::Mode::Light);
+                ready = true;
+            }
+        };
+        let mut h = Harness::builder().with_size([360.0, 900.0]).build_ui_state(draw, state);
+        h.run_steps(4);
+        h
+    }
+
+    fn click(h: &mut Harness<'static, AppState>, label: &str) {
+        h.get_by_label(label).click();
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn a_new_series_leaves_the_part_files_alone_unless_asked_and_undoes_in_one_step() {
+        let (mut state, [upper, ..], part) = stack("undo");
+        let plain = std::fs::read(&part).unwrap();
+        open(&mut state, CutTool::Holes);
+        pick(&mut state, &upper, DVec3::new(10.0, 5.0, 50.0), DVec3::NEG_Z);
+        let mut h = panel(state);
+        click(&mut h, "Create hole series");
+        let cuts = |h: &mut Harness<'static, AppState>| -> Vec<bool> {
+            doc(h.state_mut()).assembly().cuts.iter().map(|c| c.written.is_some()).collect()
+        };
+        assert_eq!(cuts(&mut h), [false]);
+        assert!(std::fs::read(&part).unwrap() == plain, "the part file is as it was");
+        assert!(doc(h.state_mut()).undo());
+
+        open(h.state_mut(), CutTool::Holes);
+        pick(h.state_mut(), &upper, DVec3::new(10.0, 5.0, 50.0), DVec3::NEG_Z);
+        h.run_steps(3);
+        click(&mut h, "Each part file");
+        click(&mut h, "Create hole series");
+        assert_eq!(cuts(&mut h), [true]);
+        assert!(std::fs::read(&part).unwrap() != plain);
+        assert!(doc(h.state_mut()).undo());
+        assert!(cuts(&mut h).is_empty() && std::fs::read(&part).unwrap() == plain, "one Undo takes both back");
+    }
+
+    #[test]
+    fn a_part_left_out_stays_out_and_one_not_on_the_line_stays_in() {
+        let (mut state, [upper, middle, lower], _) = stack("ticks");
+        let name = |state: &mut AppState, path: &OccurrencePath| {
+            let row = doc(state).table().find(path).unwrap();
+            doc(state).label(row)
+        };
+        let names = [&upper, &middle, &lower].map(|path| name(&mut state, path));
+        doc(&mut state).set_hidden(std::slice::from_ref(&middle), true).unwrap();
+        open(&mut state, CutTool::Holes);
+        pick(&mut state, &upper, DVec3::new(10.0, 5.0, 50.0), DVec3::NEG_Z);
+        let mut h = panel(state);
+        // The hidden plate is offered and not ticked; the others are.
+        assert!(h.query_by_label(&format!("{} (hidden)", names[1])).is_some());
+        click(&mut h, "Create hole series");
+        let parts = |h: &mut Harness<'static, AppState>| doc(h.state_mut()).assembly().cuts[0].parts.clone();
+        assert_eq!(parts(&mut h), [upper.clone(), lower.clone()]);
+        let id = doc(h.state_mut()).assembly().cuts[0].id;
+
+        // Shown again, it is still left out when something else about the series changes.
+        doc(h.state_mut()).set_hidden(std::slice::from_ref(&middle), false).unwrap();
+        edit(h.state_mut(), id);
+        h.state_mut().assembly.cuts.size = "M5".into();
+        h.run_steps(3);
+        click(&mut h, "Apply");
+        assert_eq!(parts(&mut h), [upper.clone(), lower.clone()]);
+
+        // A suppressed part keeps its place in the series.
+        doc(h.state_mut()).set_suppressed(std::slice::from_ref(&lower), true).unwrap();
+        edit(h.state_mut(), id);
+        h.state_mut().assembly.cuts.size = "M6".into();
+        h.run_steps(3);
+        assert!(h.query_by_label(&format!("{} (suppressed)", names[2])).is_some());
+        click(&mut h, &names[1]);
+        click(&mut h, "Apply");
+        assert_eq!(parts(&mut h), [upper, middle, lower]);
     }
 }

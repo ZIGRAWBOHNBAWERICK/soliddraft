@@ -18,7 +18,8 @@ pub(crate) use pattern::same_places;
 pub(crate) use replace::Recheck;
 pub use replace::Replaced;
 
-use crate::document::{AssemblyDocument, EditError};
+use crate::cuts::files::FileChange;
+use crate::document::{AssemblyDocument, EditError, Edited};
 use crate::path::{ComponentId, OccurrencePath, Step};
 use crate::schema::Assembly;
 use crate::source::KernelSource;
@@ -143,8 +144,7 @@ impl AssemblyDocument {
         truth.validate().map_err(|e| invalid(e.0))?;
         let mut candidate = self.read_candidate(truth)?;
         self.solve_into(&mut candidate)?;
-        self.commit(label, candidate);
-        Ok(())
+        self.commit(label, candidate, Vec::new())
     }
 
     pub(crate) fn read_candidate(&self, truth: Assembly) -> Result<AssemblyDocument, EditError> {
@@ -158,13 +158,19 @@ impl AssemblyDocument {
         // The mates of a flexible sub-assembly are solved here as the root's own are.
         let holds = |(_, a): &(_, &Assembly)| a.known_mates().any(|m| !a.unresolved_mates.contains(&m.id()));
         if candidate.mate_holders().iter().any(holds) {
-            self.solve_candidate(candidate).map_err(|refusal| invalid(refusal.to_string()))?;
+            self.solve_candidate(candidate)?;
         }
         Ok(())
     }
 
-    /// Makes a read and solved candidate the document, as one undo step.
-    pub(crate) fn commit(&mut self, label: &str, mut candidate: AssemblyDocument) {
+    /// Makes a read and solved candidate the document, as one undo step that puts `files`
+    /// back too.
+    pub(crate) fn commit(
+        &mut self,
+        label: &str,
+        mut candidate: AssemblyDocument,
+        files: Vec<FileChange>,
+    ) -> Result<(), EditError> {
         self.cancel_drag();
         // Rows that stay keep their item numbers.
         let numbered = self.item_numbering();
@@ -173,8 +179,9 @@ impl AssemblyDocument {
             candidate.assembly.format = candidate.assembly.written_format().into();
         }
         let before = self.whole_truth();
-        self.adopt(label, candidate, before);
+        self.adopt(label, candidate, Edited { files, ..Edited::of(before) })?;
         let open = self.options.open.clone();
         self.refresh_references(open);
+        Ok(())
     }
 }

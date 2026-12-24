@@ -13,6 +13,7 @@ use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, Documen
 use soliddraft_model::Document as PartDocument;
 
 use super::{Publish, invalid, root_path};
+use crate::cuts::{AssemblyCut, CutStart};
 use crate::document::{AssemblyDocument, EditError};
 use crate::mates::EndpointSelector;
 use crate::mates::bodies::Scope;
@@ -786,6 +787,16 @@ impl AssemblyDocument {
                 sub.set_colour(&to, Some(colour.clone()));
             }
         }
+        for cut in authored.cuts.iter().filter(|c| c.written.is_none()) {
+            match self.mirrored_cut(row, cut, inner)? {
+                Some(cut) => sub.cuts.push(cut),
+                None => making.notes.push(format!(
+                    "{} is not in {}: the part it starts on is not there",
+                    cut.name,
+                    file.file_name().unwrap_or_default().to_string_lossy()
+                )),
+            }
+        }
         let source_file = self.source_file(document);
         sub.opposite_of = Some(OppositeAssembly {
             document: document.id.ok_or_else(|| invalid("the source has no document id"))?,
@@ -803,6 +814,68 @@ impl AssemblyDocument {
         let kernel = self.kernel_source().ok().map(|k| k.kernel().backend());
         let kernel = kernel.map(|b| format!("{} {}", b.name, b.version));
         sub.to_bytes(id.unwrap_or_default(), kernel, &[]).map_err(|e| invalid(e.to_string()))
+    }
+}
+
+impl AssemblyDocument {
+    /// `cut`, one of the sub-assembly at `row`, in that one's opposite hand: its line is the
+    /// mirror image, seen from the part it starts on there, and its parts are theirs. Holes
+    /// that were written into part files are in the opposite hands of those files. `None` when
+    /// the part it starts on, or every part it cuts, has none.
+    fn mirrored_cut(
+        &mut self,
+        row: OccurrenceIndex,
+        cut: &AssemblyCut,
+        inner: &BTreeMap<OccurrencePath, MirrorChoice>,
+    ) -> Result<Option<AssemblyCut>, EditError> {
+        let own = self.table.path(row);
+        let Some(path) = self.opposite_path(row, &cut.start.path, inner) else { return Ok(None) };
+        let parts: Vec<OccurrencePath> = cut.parts.iter().filter_map(|p| self.opposite_path(row, p, inner)).collect();
+        if parts.is_empty() {
+            return Ok(None);
+        }
+        let cut = self.seated_cut(&own, cut);
+        // Where the start part is in the sub-assembly, and where it is in the opposite hand.
+        let across = MirrorPlane { point: DVec3::ZERO, normal: DVec3::X };
+        let (mut at, mut there) = (Placement::IDENTITY, Placement::IDENTITY);
+        let (mut parent, mut same) = (row, false);
+        for step in cut.start.path.steps() {
+            let child = self.live_children(parent).into_iter().find(|c| self.table.step(*c) == *step);
+            let child = child.expect("it has a path there");
+            let local = self.table.local(child);
+            let placed = match self.inner_choice(child, inner) {
+                _ if same => local,
+                MirrorChoice::Same { flip } => {
+                    same = true;
+                    let flip = flip.unwrap_or_else(|| MirrorAxis::facing(&local, DVec3::X));
+                    mirrored_placement(&across, &local, flip.vector(), self.middle_of(child)?)
+                }
+                MirrorChoice::Opposite { .. } => mirrored_placement(&across, &local, DVec3::X, DVec3::ZERO),
+            };
+            (at, there) = (at.compose(&local), there.compose(&placed));
+            parent = child;
+        }
+        let flat = |v: DVec3| DVec3::new(-v.x, v.y, v.z);
+        // An opposite hand is its part's own mirror image, so the line is mirrored in it
+        // exactly; on the same file turned it is where the image of the line runs.
+        let into = there.inverse();
+        let point = |p: [f64; 3]| {
+            let p = DVec3::from_array(p);
+            if same { into.apply(flat(at.apply(p))) } else { flat(p) }
+        };
+        let direction = |v: [f64; 3]| {
+            let v = DVec3::from_array(v);
+            if same { into.rotate(flat(at.rotate(v))).normalize() } else { flat(v) }
+        };
+        let tidy = |v: DVec3| v.to_array().map(|v| (v * 1e9).round() / 1e9 + 0.0);
+        let start = CutStart {
+            path,
+            point: tidy(point(cut.start.point)),
+            normal: direction(cut.start.normal).to_array(),
+            x_dir: direction(cut.start.x_dir).to_array(),
+            face: None,
+        };
+        Ok(Some(AssemblyCut { start, parts, ..cut }))
     }
 }
 

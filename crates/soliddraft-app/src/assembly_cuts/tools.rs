@@ -21,7 +21,13 @@ fn start() -> Vec<(&'static str, Value)> {
     vec![
         ("path", optional(string("The part the cut starts on, such as \"2\"; needed for a new cut"))),
         ("point", optional(point())),
-        ("parts", optional(array(string("A part's path"), "The parts to cut; every part it reaches when left out"))),
+        (
+            "parts",
+            optional(array(
+                string("A part's path"),
+                "The parts to cut; every part shown that it reaches when left out",
+            )),
+        ),
         ("configurations", optional(one_of(&["this", "all"], "New cut: this assembly configuration (default) or all"))),
         ("cut_id", optional(integer("A cut's id from model_summary, to change it"))),
     ]
@@ -174,10 +180,15 @@ fn request(state: &mut AppState, holes: bool, input: &Value) -> Result<Request, 
         };
         CutKind::Cut { profile, depth: input.depth.or(depth) }
     };
+    let mut hidden = Vec::new();
     let parts = match (&input.parts, &old) {
         (Some(parts), _) => parts.iter().map(|p| path(p)).collect::<Result<Vec<_>, _>>()?,
         (None, Some(old)) => old.parts.clone(),
-        (None, None) => s.doc.parts_reached(&start, &kind),
+        (None, None) => {
+            let (out, shown): (Vec<_>, Vec<_>) = s.doc.parts_reached(&start, &kind).into_iter().partition(|r| r.hidden);
+            hidden.extend(out.into_iter().map(|r| r.path));
+            shown.into_iter().map(|r| r.path).collect()
+        }
     };
     let into_parts = match input.into.as_deref() {
         Some("parts") if holes => true,
@@ -192,7 +203,8 @@ fn request(state: &mut AppState, holes: bool, input: &Value) -> Result<Request, 
         Some(other) => return Err(format!("{other} is not this or all")),
     };
     let cut = NewCut { name: old.as_ref().map(|c| c.name.clone()), start, kind, parts };
-    Ok(Request { id: input.cut_id, cut, scope, into_parts, shared: shared(input.used_elsewhere.as_deref())? })
+    let shared = shared(input.used_elsewhere.as_deref())?;
+    Ok(Request { id: input.cut_id, cut, scope, into_parts, shared, hidden })
 }
 
 fn id_of(input: &Value) -> Result<u32, String> {
@@ -210,14 +222,18 @@ pub(crate) fn execute(state: &mut AppState, name: &str, input: &Value) -> Result
     let mut answer = match name {
         "assembly_hole_series" | "assembly_cut" => {
             let request = request(state, name == "assembly_hole_series", input)?;
+            let hidden = request.hidden.clone();
             let made = make(state, request)?;
             let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
             let states = s.doc.cut_states().iter().filter(|c| c.cut == made.id);
             let parts: Vec<_> = states.map(super::spoken).collect();
             let mut answer = json!({ "cut_id": made.id, "parts": parts });
-            if let Some(done) = &made.written {
-                answer["files"] = json!(done.files);
-                answer["notes"] = json!(done.notes);
+            if made.into_parts || !made.files.files.is_empty() {
+                answer["files"] = json!(made.files.files);
+                answer["notes"] = json!(made.files.notes);
+            }
+            if !hidden.is_empty() {
+                answer["hidden_parts_not_cut"] = json!(hidden);
             }
             if let Some(why) = &made.kept {
                 answer["kept_in_assembly"] = json!(why);
@@ -237,9 +253,9 @@ pub(crate) fn execute(state: &mut AppState, name: &str, input: &Value) -> Result
             let suppressed = read(input)?.suppressed.ok_or("suppressed is true or false")?;
             session(state)?;
             let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-            s.doc.set_cut_suppressed(id, suppressed).map_err(crate::part_ops::refusal_words)?;
+            let done = s.doc.set_cut_suppressed(id, suppressed).map_err(crate::part_ops::refusal_words)?;
             s.doc.finish_loading();
-            json!({ "cut_id": id, "suppressed": suppressed })
+            json!({ "cut_id": id, "suppressed": suppressed, "files": done.files, "notes": done.notes })
         }
         _ => {
             let input = read(input)?;

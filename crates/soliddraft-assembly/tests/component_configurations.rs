@@ -10,12 +10,13 @@ use std::sync::Arc;
 
 use glam::DVec3;
 use soliddraft_assembly::{
-    Alignment, AssemblyDocument, ComponentId, EndpointSelector, FaceSelector, GeneratorChoice, KernelSource,
+    Alignment, AssemblyDocument, BomView, ComponentId, EndpointSelector, FaceSelector, GeneratorChoice, KernelSource,
     OccurrencePath, OpenOptions, Placement, component_path,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
 use soliddraft_kernel_api::Kernel;
 use soliddraft_kernel_catallax::CatallaxKernel;
+use soliddraft_model::configs::Edit;
 use soliddraft_model::sketch::{P2, Sketch, solve::solve};
 use soliddraft_model::{
     Command, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureKind, ProfileSource, SketchFeature,
@@ -232,4 +233,250 @@ fn a_sub_assembly_is_placed_in_the_configuration_the_assembly_above_names() {
     back.undo();
     back.finish_loading();
     assert!(shown_z(&back, low).abs() < 1e-9);
+}
+
+/// A 20 x 20 block, 10 mm tall with a 4 x 4 x 2 pocket in its bottom face in Default, and
+/// in each of `more` as tall as that says without the pocket.
+fn pocketed(path: &Path, more: &[(&str, &str)]) {
+    let mut doc = block(20.0, 20.0, 10.0);
+    let add = |doc: &mut Document, kind| {
+        let kind = Command::AddFeature { kind, name: None, position: None, via_assistant: false };
+        doc.execute(kind).unwrap().created.unwrap()
+    };
+    let mut sketch = Sketch::new();
+    sketch.rectangle(P2::new(0.0, 0.0), 4.0, 4.0).unwrap();
+    solve(&mut sketch, None, true);
+    let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset: 0.0 };
+    let s = add(&mut doc, FeatureKind::Sketch(SketchFeature { plane, sketch }));
+    let cut = add(
+        &mut doc,
+        FeatureKind::Extrude(ExtrudeFeature {
+            profile: ProfileSource::Sketch { feature: s },
+            operation: ExtrudeOp::Cut,
+            end: EndCondition::Blind { depth: 2.0 },
+            reverse: false,
+            options: Default::default(),
+        }),
+    );
+    let table = doc.values_table();
+    let mut names = table.groups.iter().flat_map(|g| &g.rows).map(|r| r.name.clone());
+    let depth = names.find(|n| n.starts_with("Boss") && n.ends_with(".Depth")).unwrap();
+    for (name, tall) in more {
+        doc.execute(Command::AddConfiguration { name: (*name).into() }).unwrap();
+        let value = Command::SetValueCell {
+            configuration: (*name).into(),
+            name: depth.clone(),
+            expression: Some((*tall).into()),
+        };
+        doc.execute(value).unwrap();
+        let edit = Edit::Suppress { configuration: (*name).into(), feature: cut, suppressed: Some(true) };
+        doc.execute(Command::EditParameters { edit }).unwrap();
+    }
+    doc.save(path).unwrap();
+}
+
+/// A block placed once, in an assembly saved at `rig.dwasm`.
+fn rig_of(dir: &Path, part: &Path) -> (AssemblyDocument, PathBuf, ComponentId) {
+    let root = dir.join("rig.dwasm");
+    let mut doc = AssemblyDocument::new_with("Rig", options());
+    doc.save(Some(&root)).unwrap();
+    let c = doc.insert(reference(&root, part), Placement::IDENTITY).unwrap();
+    doc.finish_loading();
+    (doc, root, c)
+}
+
+fn shown_height(doc: &mut AssemblyDocument, c: ComponentId) -> f64 {
+    doc.finish_loading();
+    (height(doc, &component_path(c)) * 1000.0).round() / 1000.0
+}
+
+fn waiting(doc: &AssemblyDocument) -> usize {
+    doc.assembly().unresolved_mates.len()
+}
+
+#[test]
+fn unsuppressing_solves_the_mates_left_aside() {
+    let dir = folder("unsuppress");
+    let (a_file, b_file) = (dir.join("a.dwprt"), dir.join("b.dwprt"));
+    new_block_a(&a_file);
+    block(20.0, 10.0, 6.0).save(&b_file).unwrap();
+    let (mut doc, root, a) = rig_of(&dir, &a_file);
+    let b = doc.insert(reference(&root, &b_file), Placement::translation(DVec3::new(0.0, 0.0, 30.0))).unwrap();
+    doc.finish_loading();
+    doc.mate_origin("O", a, true, false).unwrap();
+    let (top, bottom) = (face(a, GeneratorChoice::EndCap, None), face(b, GeneratorChoice::StartCap, None));
+    doc.mate_distance("Z", &top, &bottom, "5 mm", Alignment::Opposed, false).unwrap();
+
+    doc.set_suppressed(&[component_path(b)], true).unwrap();
+    doc.set_configuration(a, Some("Tall")).unwrap();
+    assert!((z_of(&doc, b) - 19.0).abs() < 1e-9, "a suppressed part is left where it is");
+    let depth = doc.undo_depth();
+    doc.set_suppressed(&[component_path(b)], false).unwrap();
+    assert!((z_of(&doc, b) - 33.0).abs() < 1e-9, "5 mm above A's 28 mm top");
+    assert_eq!(doc.undo_depth(), depth + 1, "one undo step");
+    assert!(doc.undo());
+    assert!((z_of(&doc, b) - 19.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_mate_is_back_only_when_both_its_ends_are() {
+    let dir = folder("both-ends");
+    let (p_file, pin_file, sub_file) = (dir.join("p.dwprt"), dir.join("pin.dwprt"), dir.join("rig.dwasm"));
+    pocketed(&p_file, &[("Tall", "30")]);
+    block(2.0, 2.0, 2.0).save(&pin_file).unwrap();
+    let (mut doc, root, p) = rig_of(&dir, &p_file);
+    let pin = doc.insert(reference(&root, &pin_file), Placement::IDENTITY).unwrap();
+    doc.finish_loading();
+    doc.mate_origin("O", p, true, false).unwrap();
+    let ceiling = EndpointSelector {
+        path: p.into(),
+        face: FaceSelector::Generator {
+            feature: "Cut-Extrude1".into(),
+            generator: GeneratorChoice::EndCap,
+            normal: None,
+        },
+    };
+    let pin_top = face(pin, GeneratorChoice::EndCap, None);
+    doc.mate_coincident("Pz", &ceiling, &pin_top, Alignment::Opposed, false).unwrap();
+    let sound = doc.add_configuration("Sound").unwrap();
+    assert_eq!(doc.set_configuration(p, Some("Tall")).unwrap().broken_mates, ["Pz"]);
+    let lost = doc.add_configuration("Lost").unwrap();
+
+    // Only the pin changes on the way into Lost, and the pocket is still not there.
+    doc.set_suppressed(&[component_path(pin)], true).unwrap();
+    doc.activate_configuration(lost).unwrap();
+    assert_eq!(waiting(&doc), 1);
+    // Unsuppressing where the pocket is gone names the mate and stops nothing else.
+    doc.set_suppressed(&[component_path(pin)], true).unwrap();
+    doc.set_suppressed(&[component_path(pin)], false).unwrap();
+    assert_eq!(waiting(&doc), 1);
+    doc.activate_configuration(sound).unwrap();
+    assert_eq!(waiting(&doc), 0);
+
+    // A sub-assembly placed in a configuration has that one's broken mates, not those of
+    // the one it was saved in.
+    doc.activate_configuration(lost).unwrap();
+    doc.save(None).unwrap();
+    let above = dir.join("above");
+    std::fs::create_dir_all(&above).unwrap();
+    let (mut top, _, sub) = rig_of(&above, &sub_file);
+    let inside = |top: &mut AssemblyDocument| {
+        top.finish_loading();
+        let row = top.table().find(&component_path(sub)).unwrap();
+        let definition = top.store().get(top.table().definition(row));
+        definition.assembly.as_ref().unwrap().unresolved_mates.len()
+    };
+    assert_eq!(inside(&mut top), 1);
+    top.set_configuration(sub, Some("Sound")).unwrap();
+    assert_eq!(inside(&mut top), 0);
+}
+
+#[test]
+fn replace_keeps_every_configuration_on_its_own_choice_or_the_saved_one() {
+    let dir = folder("replace-choice");
+    let (old, new) = (dir.join("old.dwprt"), dir.join("new.dwprt"));
+    pocketed(&old, &[("Tall", "30"), ("Short", "6")]);
+    pocketed(&new, &[("Short", "6")]);
+    let (mut doc, root, c) = rig_of(&dir, &old);
+    let open = doc.add_configuration("Open").unwrap();
+    let default = doc.configuration_id("Default").unwrap();
+    doc.activate_configuration(open).unwrap();
+    doc.set_configuration(c, Some("Tall")).unwrap();
+    doc.activate_configuration(default).unwrap();
+    doc.set_configuration(c, Some("Short")).unwrap();
+
+    let done = doc.replace(c, reference(&root, &new), false).unwrap();
+    assert!(done.notes[0].contains("no configuration Tall"), "{:?}", done.notes);
+    assert_eq!(shown_height(&mut doc, c), 6.0);
+    doc.activate_configuration(open).unwrap();
+    assert_eq!(shown_height(&mut doc, c), 10.0, "the one the new file was saved in, not Default's choice");
+}
+
+#[test]
+fn a_missing_part_with_a_chosen_configuration_can_be_replaced() {
+    let dir = folder("replace-missing");
+    let (old, new) = (dir.join("old.dwprt"), dir.join("new.dwprt"));
+    pocketed(&old, &[("Tall", "30")]);
+    block(20.0, 20.0, 12.0).save(&new).unwrap();
+    let (mut doc, root, c) = rig_of(&dir, &old);
+    doc.set_configuration(c, Some("Tall")).unwrap();
+    doc.save(None).unwrap();
+    std::fs::remove_file(&old).unwrap();
+
+    let mut back = AssemblyDocument::open(&root, options()).unwrap();
+    let done = back.replace(c, reference(&root, &new), false).unwrap();
+    assert!(done.notes[0].contains("old file cannot be read"), "{:?}", done.notes);
+    assert_eq!(shown_height(&mut back, c), 12.0);
+}
+
+#[test]
+fn a_configuration_whose_part_configuration_was_deleted_can_still_be_shown() {
+    let dir = folder("deleted-choice");
+    let part = dir.join("p.dwprt");
+    pocketed(&part, &[("Tall", "30")]);
+    let (mut doc, _, c) = rig_of(&dir, &part);
+    let open = doc.add_configuration("Open").unwrap();
+    let default = doc.configuration_id("Default").unwrap();
+    doc.activate_configuration(open).unwrap();
+    doc.set_configuration(c, Some("Tall")).unwrap();
+    doc.move_to(&[(component_path(c), Placement::translation(DVec3::new(50.0, 0.0, 0.0)))]).unwrap();
+    doc.activate_configuration(default).unwrap();
+
+    let mut edited = Document::open(&part, kernel()).unwrap();
+    let edit = Edit::Delete { configuration: "Tall".into() };
+    edited.execute(Command::EditParameters { edit }).unwrap();
+    edited.save(&part).unwrap();
+    assert_eq!(doc.rebuild().refusal, None);
+
+    let done = doc.activate_configuration(open).unwrap();
+    assert!(done.notes[0].contains("no longer has the configuration"), "{:?}", done.notes);
+    assert_eq!(shown_height(&mut doc, c), 10.0);
+    let moved = doc.assembly().component(c).unwrap().placement.translation.x;
+    assert_eq!(moved, 50.0, "the rest of the configuration holds");
+}
+
+#[test]
+fn a_sub_assembly_switched_and_switched_back_stays_one_row_of_the_bill() {
+    let dir = folder("one-row");
+    let (cube, sub_file) = (dir.join("cube.dwprt"), dir.join("rig.dwasm"));
+    block(10.0, 10.0, 10.0).save(&cube).unwrap();
+    let (mut sub, _, _) = rig_of(&dir, &cube);
+    sub.add_configuration("Open").unwrap();
+    sub.save(None).unwrap();
+    let above = dir.join("above");
+    std::fs::create_dir_all(&above).unwrap();
+    let (mut top, root, one) = rig_of(&above, &sub_file);
+    top.insert(reference(&root, &sub_file), Placement::translation(DVec3::new(100.0, 0.0, 0.0))).unwrap();
+    top.finish_loading();
+    let rows = |top: &mut AssemblyDocument| {
+        top.finish_loading();
+        top.bom(BomView::Top).lines.iter().map(|l| l.quantity).collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&mut top), [2]);
+    top.set_configuration(one, Some("Open")).unwrap();
+    assert_eq!(rows(&mut top), [1, 1]);
+    top.set_configuration(one, Some("Default")).unwrap();
+    assert_eq!(rows(&mut top), [2]);
+}
+
+#[test]
+fn a_part_file_put_back_shows_its_configurations_after_update() {
+    let dir = folder("put-back");
+    let (part, aside) = (dir.join("p.dwprt"), dir.join("aside.dwprt"));
+    pocketed(&part, &[("Tall", "30")]);
+    let (mut doc, root, c) = rig_of(&dir, &part);
+    doc.save(None).unwrap();
+    drop(doc);
+    std::fs::rename(&part, &aside).unwrap();
+    let mut back = AssemblyDocument::open(&root, options()).unwrap();
+    let names = |doc: &mut AssemblyDocument| {
+        doc.finish_loading();
+        let row = doc.table().find(&component_path(c)).unwrap();
+        let definition = doc.table().definition(row);
+        doc.shown_configuration(definition).map(|s| s.choices.clone())
+    };
+    assert_eq!(names(&mut back), None);
+    std::fs::rename(&aside, &part).unwrap();
+    back.rebuild();
+    assert_eq!(names(&mut back), Some(vec!["Default".to_owned(), "Tall".to_owned()]));
 }

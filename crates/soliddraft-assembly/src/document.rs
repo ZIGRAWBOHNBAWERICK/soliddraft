@@ -208,11 +208,11 @@ pub struct ShownConfiguration {
 
 /// What a part or assembly file says about its configurations.
 #[derive(Default)]
-struct FileConfigurations {
+pub(crate) struct FileConfigurations {
     /// The one it was saved in.
-    saved: Option<ConfigurationId>,
+    pub(crate) saved: Option<ConfigurationId>,
     /// All of them, by id and name.
-    choices: Vec<(ConfigurationId, String)>,
+    pub(crate) choices: Vec<(ConfigurationId, String)>,
 }
 
 impl FileConfigurations {
@@ -232,6 +232,8 @@ pub struct AssemblyDocument {
     /// What [`AssemblyDocument::shown_configuration`] has read; a key names a revision, so
     /// an entry never goes stale.
     shown_configurations: HashMap<DefinitionKey, Option<Arc<ShownConfiguration>>>,
+    /// Those of them whose file could not be read.
+    unread_configurations: HashSet<DefinitionKey>,
     path: Option<PathBuf>,
     id: DocumentId,
     pub(crate) assembly: Assembly,
@@ -406,6 +408,7 @@ impl AssemblyDocument {
             levels: None,
             exact: HashMap::new(),
             shown_configurations: HashMap::new(),
+            unread_configurations: HashSet::new(),
             drag: None,
             exploded: false,
             explode_moved: Vec::new(),
@@ -1095,11 +1098,23 @@ impl AssemblyDocument {
 
     /// Suppresses or unsuppresses occurrences. One undo step. A sub-assembly that was
     /// suppressed when the document opened has no rows below it; unsuppressing it
-    /// rereads the structure.
+    /// rereads the structure. A suppressed component's mates and followed patterns were
+    /// left as they were, so where it has any, unsuppressing matches, reads and solves
+    /// them as showing a configuration does, and is refused when the mates cannot hold.
     pub fn set_suppressed(&mut self, paths: &[OccurrencePath], suppressed: bool) -> Result<(), EditError> {
         self.cancel_drag();
         let rows: Vec<OccurrenceIndex> = paths.iter().map(|p| self.row(p)).collect::<Result<_, _>>()?;
         let (comps, ovs) = split_owners(paths.iter());
+        if !suppressed && self.holds_anything(paths) {
+            let mut truth = self.assembly.clone();
+            for path in paths {
+                match Self::owner(path) {
+                    Ok(c) => truth.component_mut(c).ok_or(EditError::NoComponent(c))?.suppressed = false,
+                    Err(p) => truth.override_mut(&p).suppressed = Some(false),
+                }
+            }
+            return self.reshow("Unsuppress", truth).map(drop);
+        }
         // Suppressing can take rows away, or split a sub-assembly's row in two.
         let numbered = if suppressed { self.item_numbering() } else { Vec::new() };
         let mut before = self.image(&comps, &ovs);
@@ -1120,6 +1135,21 @@ impl AssemblyDocument {
             self.regrow();
         }
         Ok(())
+    }
+
+    /// True when a mate or a followed pattern is on one of the components holding
+    /// `paths`, and all their files can be read.
+    fn holds_anything(&mut self, paths: &[OccurrencePath]) -> bool {
+        let held: HashSet<ComponentId> = paths.iter().filter_map(|p| Some(p.steps().first()?.component)).collect();
+        let mated = self.assembly.known_mates().any(|m| m.components().iter().any(|c| held.contains(c)));
+        if !mated && !self.assembly.patterns.iter().any(|p| p.rule.follows().is_some_and(|c| held.contains(&c))) {
+            return false;
+        }
+        self.finish_loading();
+        held.iter().all(|c| {
+            let row = self.table.find(&crate::configure::component_path(*c));
+            row.is_some_and(|row| self.store.get(self.table.definition(row)).state != LoadState::Failed)
+        })
     }
 
     /// Rereads the structure when a sub-assembly that is shown has no rows below it
@@ -1265,8 +1295,8 @@ impl AssemblyDocument {
         if let Some(found) = self.shown_configurations.get(&key) {
             return found.clone();
         }
-        // A definition not read yet is asked again; a file that cannot be read is not, so
-        // that asking every frame costs nothing.
+        // A definition not read yet is asked again; a file that cannot be read is not
+        // until the next Update, so that asking every frame costs nothing.
         let d = self.store.get(definition);
         let read = match d.kind {
             DocKind::Assembly => d.original.is_some() || d.assembly.is_some(),
@@ -1275,7 +1305,11 @@ impl AssemblyDocument {
         if !read {
             return None;
         }
-        let shown = self.definition_configurations(definition).ok().and_then(|file| {
+        let read = self.definition_configurations(definition);
+        if read.is_err() {
+            self.unread_configurations.insert(key.clone());
+        }
+        let shown = read.ok().and_then(|file| {
             let id = key.configuration.clone().or(file.saved)?;
             let name = file.choices.iter().find(|(c, _)| *c == id).map(|(_, name)| name.clone())?;
             let choices: Vec<String> = file.choices.into_iter().map(|(_, name)| name).collect();
@@ -1287,7 +1321,7 @@ impl AssemblyDocument {
 
     /// What a definition's file says about its configurations: a sub-assembly's from the
     /// structure read, which needs no file, and a part's from its file.
-    fn definition_configurations(&self, definition: DefinitionIndex) -> Result<FileConfigurations, String> {
+    pub(crate) fn definition_configurations(&self, definition: DefinitionIndex) -> Result<FileConfigurations, String> {
         let d = self.store.get(definition);
         if d.kind == DocKind::Assembly {
             let truth = d.original.as_ref().or(d.assembly.as_ref()).ok_or("the sub-assembly is not loaded")?;
@@ -1341,7 +1375,9 @@ impl AssemblyDocument {
 
     /// Shows root component `component` in its part's or sub-assembly's configuration
     /// `name`, or in the one its file was saved in (`None`), in the active assembly
-    /// configuration; the others keep what they show. The component keeps its placement,
+    /// configuration. The others keep what they held when they were last left; one added
+    /// before the component was, or saved by an earlier version, has nothing held for it
+    /// and shows this one until it is left. The component keeps its placement,
     /// its mates are matched to the faces of that configuration and solved again, and the
     /// patterns that follow it read its places again. A name the part or sub-assembly does
     /// not have is refused with the names it has, and nothing changes. One undo step.
@@ -2250,6 +2286,10 @@ impl AssemblyDocument {
         self.cancel_drag();
         let started = web_time::Instant::now();
         self.finish_loading();
+        // A file that was missing may be back.
+        for key in self.unread_configurations.drain() {
+            self.shown_configurations.remove(&key);
+        }
         // Opposite hands are made again from changed sources before their pins are read.
         let followed = self.follow_opposite_hands();
         let only = only.map(|ids| ids.iter().copied().chain(followed.documents.iter().copied()).collect::<Vec<_>>());

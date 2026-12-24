@@ -468,9 +468,11 @@ impl AssemblyDocument {
             }
             None => {
                 // A sub-assembly's configuration, or a part's that cannot be read.
-                let shown = self.shown_configuration(definition);
-                let named = shown.map_or_else(|| configuration.0.clone(), |s| s.name.clone());
-                ((document, Some(configuration)), Some(named))
+                let file = self.definition_configurations(definition).ok();
+                let own = file.as_ref().is_some_and(|f| f.saved.as_ref() == Some(&configuration));
+                let named = file.and_then(|f| f.choices.into_iter().find(|(id, _)| *id == configuration));
+                let named = named.map_or_else(|| configuration.0.clone(), |(_, name)| name);
+                ((document, (!own).then_some(configuration)), Some(named))
             }
         }
     }

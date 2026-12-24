@@ -79,11 +79,9 @@ impl AssemblyDocument {
         let states = truth.configurations.iter_mut().filter_map(|c| c.state.as_mut());
         for state in states {
             for component in state.components.iter_mut().filter(|c| targets.contains(&c.id)) {
-                let was = component.shows.as_ref().and_then(|s| s.configuration.clone());
-                let Some(was) = was else { continue };
-                match (kept_names.get(&was), &mut component.shows) {
-                    (Some(now), Some(shows)) => shows.configuration = Some(now.clone()),
-                    _ => component.shows = None,
+                if let Some(shows) = &mut component.shows {
+                    let matched = shows.configuration.as_ref().and_then(|was| kept_names.get(was));
+                    shows.configuration = matched.cloned().or_else(|| with.configuration.clone());
                 }
             }
         }
@@ -110,7 +108,7 @@ impl AssemblyDocument {
         candidate.assembly.mates = mates;
         candidate.assembly.mate_controller = controller;
         candidate.assembly.unresolved_mates = unresolved;
-        candidate.match_mates(&gone, false);
+        candidate.match_mates(&gone, &HashSet::new(), false);
         done.unresolved = candidate
             .assembly
             .known_mates()
@@ -127,7 +125,8 @@ impl AssemblyDocument {
 
     /// For each configuration `targets` show, in the active assembly configuration or
     /// another, the configuration of the same name in `with`. A name `with` does not have
-    /// is noted, and that component shows the one the new file was saved in.
+    /// is noted, and that component shows the one the new file was saved in. Without the
+    /// old file, which may be what Replace is for, a configuration is matched by identity.
     fn match_configurations(
         &mut self,
         truth: &Assembly,
@@ -151,31 +150,48 @@ impl AssemblyDocument {
         }
         let new = self.choices_of(with)?;
         for (was, component) in shown {
-            let old = self.configuration_choices(component)?;
-            let name = old.iter().find(|(id, _)| *id == was).map_or_else(|| was.0.clone(), |(_, name)| name.clone());
-            match new.iter().find(|(_, n)| *n == name) {
+            let old = self.configuration_choices(component).ok();
+            let name = old.and_then(|old| old.into_iter().find(|(id, _)| *id == was).map(|(_, name)| name));
+            let found = match &name {
+                Some(name) => new.iter().find(|(_, n)| n == name),
+                None => new.iter().find(|(id, _)| *id == was),
+            };
+            match found {
                 Some((id, _)) => {
                     matched.insert(was, id.clone());
                 }
-                None => notes
-                    .push(format!("the new file has no configuration {name}; it shows the one it was saved in there")),
+                None => notes.push(match name {
+                    Some(name) => {
+                        format!("the new file has no configuration {name}; it shows the one it was saved in there")
+                    }
+                    None => {
+                        "the old file cannot be read, so the new one shows the configuration it was saved in".into()
+                    }
+                }),
             }
         }
         notes.sort();
+        notes.dedup();
         Ok(matched)
     }
 
-    /// Points every mate end on the replaced components at the part now there, and marks
-    /// the mates whose face or edge that part does not have. A mate marked before is
-    /// tried again when its component is replaced. With `skip_suppressed`, a mate on a
-    /// suppressed occurrence, which holds nothing, is left as it is.
-    pub(crate) fn match_mates(&mut self, replaced: &HashSet<ComponentId>, skip_suppressed: bool) {
+    /// Points every end of the mates on the replaced components, and of the mates `also`
+    /// names, at the part now there, and marks a mate with an end whose face or edge its
+    /// part does not have. A mate marked before is tried again then. With
+    /// `skip_suppressed`, a mate on a suppressed occurrence, which holds nothing, is left
+    /// as it is.
+    pub(crate) fn match_mates(
+        &mut self,
+        replaced: &HashSet<ComponentId>,
+        also: &HashSet<MateId>,
+        skip_suppressed: bool,
+    ) {
         let touches = |p: &OccurrencePath| p.steps().first().is_some_and(|s| replaced.contains(&s.component));
         let mut mates = std::mem::take(&mut self.assembly.mates);
         let mut lost: HashSet<MateId> = self.assembly.unresolved_mates.iter().copied().collect();
         for entry in &mut mates {
             let MateEntry::Known(mate) = entry else { continue };
-            if !mate.ends().iter().any(|e| touches(e.path)) {
+            if !also.contains(&mate.id()) && !mate.ends().iter().any(|e| touches(e.path)) {
                 continue;
             }
             if skip_suppressed
@@ -184,13 +200,14 @@ impl AssemblyDocument {
                 continue;
             }
             let mut found = true;
+            // Every end: one end coming back says nothing about the others.
             for end in mate.faces_mut() {
-                if touches(&end.path) {
+                if !end.path.steps().is_empty() {
                     found &= self.match_end(end);
                 }
             }
             for end in mate.part_ends_mut() {
-                if !touches(&end.path) {
+                if end.path.steps().is_empty() {
                     continue;
                 }
                 match Scope::new(&self.assembly, &self.table, &self.store).part_source(&end.path) {

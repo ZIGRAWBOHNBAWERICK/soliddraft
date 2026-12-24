@@ -112,15 +112,17 @@ pub(crate) fn same_places(from: &PatternRule, to: &PatternRule) -> HashMap<u32, 
     found.into_iter().zip(new).filter_map(|(o, p)| Some((old[o?].number, p.number))).collect()
 }
 
-/// Forgets what the assembly says about members of pattern `id` that it no longer places.
+/// Forgets what the assembly says about members of pattern `id` that are no longer placed:
+/// each configuration by the places it has itself.
 fn forget_members(truth: &mut Assembly, id: PatternId) {
     let pattern = truth.pattern(id).cloned();
-    truth.forget_occurrences(&|p: &OccurrencePath| {
+    truth.forget_where(&|state, p: &OccurrencePath| {
         let Some(step) = p.steps().first() else { return false };
         match step.member {
-            Some((member_of, i)) if member_of == id => {
-                pattern.as_ref().is_none_or(|p| !p.places(i) || !p.seeds.contains(&step.component))
-            }
+            Some((member_of, i)) if member_of == id => pattern.as_ref().is_none_or(|p| {
+                let p = state.map_or_else(|| p.clone(), |s| s.pattern(p));
+                !p.places(i) || !p.seeds.contains(&step.component)
+            }),
             _ => false,
         }
     });
@@ -233,7 +235,13 @@ impl AssemblyDocument {
             Some(id) => {
                 let missing = || invalid(format!("the assembly has no pattern {id}"));
                 let was = truth.pattern(id).ok_or_else(missing)?.rule.clone();
-                truth.renumber_members(id, &*was.renumbering(&rule));
+                // Other configurations keep the places they had only while the rule is the same.
+                if was != rule {
+                    truth.renumber_members(id, &*was.renumbering(&rule));
+                    for state in truth.configurations.iter_mut().filter_map(|c| c.state.as_mut()) {
+                        state.patterns.retain(|p| p.id != id);
+                    }
+                }
                 let pattern = truth.patterns.iter_mut().find(|p| p.id == id).ok_or_else(missing)?;
                 (pattern.seeds, pattern.rule, pattern.skipped) = (seeds, rule, skipped);
                 ("Edit pattern", id)
@@ -284,15 +292,29 @@ impl AssemblyDocument {
                 continue;
             };
             let new: Vec<_> = repeats.places.iter().map(|p| (p.key, vector(p.at))).collect();
-            let mut next = old.iter().map(|p| p.number).max().unwrap_or(0);
-            let numbers: Vec<u32> = matched(old, &new, same)
+            // Places only another configuration has keep their numbers for when they return.
+            let mut elsewhere: Vec<DrivenPlace> = Vec::new();
+            let states = self.assembly.configurations.iter().filter_map(|c| c.state.as_ref());
+            for p in states.flat_map(|s| &s.patterns).filter(|p| p.id == id).flat_map(|p| &p.places) {
+                if old.iter().chain(&elsewhere).all(|o| o.number != p.number) {
+                    elsewhere.push(p.clone());
+                }
+            }
+            let mut found: Vec<Option<u32>> =
+                matched(old, &new, same).into_iter().map(|o| Some(old[o?].number)).collect();
+            let unknown: Vec<usize> = (0..new.len()).filter(|n| found[*n].is_none()).collect();
+            let rest: Vec<Read> = unknown.iter().map(|n| new[*n]).collect();
+            for (n, o) in unknown.into_iter().zip(matched(&elsewhere, &rest, same)) {
+                found[n] = o.map(|o| elsewhere[o].number);
+            }
+            let mut next = old.iter().chain(&elsewhere).map(|p| p.number).max().unwrap_or(0);
+            let numbers: Vec<u32> = found
                 .into_iter()
-                .map(|o| match o {
-                    Some(o) => old[o].number,
-                    None => {
+                .map(|number| {
+                    number.unwrap_or_else(|| {
                         next += 1;
                         next
-                    }
+                    })
                 })
                 .collect();
             if !numbers.contains(&0) {

@@ -51,15 +51,16 @@ async function run(v, name, change) {
   return runText(v, name, source);
 }
 
-// Runs a program and answers its report. `meanwhile` acts once it has been chosen.
-async function runText(v, name, source, meanwhile = async () => {}) {
+// Runs a program and answers its report. `meanwhile` acts once it has been chosen, after
+// `chosen`, which is the visitor's usual wait unless given.
+async function runText(v, name, source, meanwhile = async () => {}, chosen) {
   // Each run prints its own number, so its report is not taken for the one before it.
   const mark = `run ${++runs}`;
   const file = path.join(out, name);
   fs.writeFileSync(file, `${source}\nprint("${mark}");\n`);
   const before = await v.eval('window.wasmBindings.shown_script()');
   const began = Date.now();
-  await v.choose(file, () => v.command('Run script'));
+  await v.choose(file, () => v.command('Run script'), chosen);
   await meanwhile();
   for (let t = 0; t < 1200; t++) {
     await v.stopped(name);
@@ -124,13 +125,13 @@ async function main() {
   }
   same((await run(v, 'measure.ts')).volume_mm3, 80360.28, 'the plate after five bad scripts');
 
-  const failed = async (name, source, says, meanwhile) => {
+  const failed = async (name, source, says, meanwhile, chosen) => {
     // A failure is told apart from the one before it by its text, so clear that first.
     await run(v, 'measure.ts');
     // Counted from before the script is chosen, so a page it holds is seen.
     await v.eval('window.longestGap = 0');
     const began = Date.now();
-    const report = await runText(v, name, source, meanwhile);
+    const report = await runText(v, name, source, meanwhile, chosen);
     check(report.failed?.includes(says), `${name}: ${JSON.stringify(report)}`);
     return Date.now() - began;
   };
@@ -166,12 +167,12 @@ async function main() {
     check(took < 20000, `${source}: stopped after ${took} ms`);
     check(gap < 4000, `${source}: the page drew nothing for ${gap} ms`);
   }
-  // The message is its own: past its time the script would say that instead.
+  // The message is its own: past its time the script would say that instead. Cancel is
+  // clicked once its window is drawn, with no other wait on a frame: at a second or more a
+  // frame, such waits alone outlast the script's 5 s.
   await failed('cancelled.ts', 'new Array(4294967295).sort();', 'was cancelled', async () => {
-    const cancel = await v.control('Cancel script');
-    await v.shot('running');
-    await v.click(cancel);
-  });
+    await v.press(await v.control('Cancel script'));
+  }, () => {});
   await v.shot('after-cancel');
   same((await run(v, 'measure.ts')).volume_mm3, 80360.28, 'the plate after the endless scripts');
   check(fs.readFileSync(await save('the plate again')).equals(saved), 'the saved plate changed');

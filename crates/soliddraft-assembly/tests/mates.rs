@@ -1202,6 +1202,12 @@ fn a_fixed_subassembly_holds_its_frame_and_its_parts_follow_its_mode() {
     doc.mate_coincident("On", &top(ground), &under, Alignment::Opposed, false).unwrap();
     close(at(&doc).translation, [0.0, 40.0, 6.0]);
     assert!(doc.assembly().overrides.iter().all(|o| o.placement.is_none()), "{:?}", doc.assembly().overrides);
+    // Read back without a solve, the freedom count is the solve's.
+    let solved = doc.solver().remaining_dof;
+    doc.save(None).unwrap();
+    let mut read = AssemblyDocument::open(&root, options()).unwrap();
+    read.finish_loading();
+    assert_eq!(read.solver().remaining_dof, solved);
 
     // Fixed, the frame stays, and a mate that would move it is refused.
     doc.set_fixed(&[module], true).unwrap();

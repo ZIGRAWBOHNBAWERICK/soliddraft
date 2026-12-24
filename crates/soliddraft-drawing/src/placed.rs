@@ -139,7 +139,7 @@ pub struct PlacedPart<'k> {
     /// The name the interface shows, such as "Bracket<1>". Refusals name the part with it.
     pub label: String,
     /// The part document's own names for its entities, in its own frame, when it has them.
-    pub namer: Option<Arc<dyn Namer + 'k>>,
+    pub namer: Option<Arc<dyn Namer + Send + Sync + 'k>>,
 }
 
 impl<'k> PlacedPart<'k> {
@@ -156,7 +156,7 @@ impl<'k> PlacedPart<'k> {
     /// The part with its own persistent names, which keep a note on its edge or face while
     /// the part changes.
     #[must_use]
-    pub fn named_by(mut self, namer: Arc<dyn Namer + 'k>) -> PlacedPart<'k> {
+    pub fn named_by(mut self, namer: Arc<dyn Namer + Send + Sync + 'k>) -> PlacedPart<'k> {
         self.namer = Some(namer);
         self
     }

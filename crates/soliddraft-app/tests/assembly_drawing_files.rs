@@ -367,9 +367,10 @@ fn kernel_body_and_placed_bodies_adapters_match_on_catallax_view_section_and_reb
     assert!(balloons.iter().all(|b| b.state == AnnotationState::Ok));
 }
 
-/// A `w` x 20 x 100 block with a corner on the origin: made at `path`, or the block already
-/// there given that width, its sketch entities and features kept.
-fn save_block(path: &std::path::Path, w: f64) {
+/// A `w` x 20 x 100 plate with a corner on the origin and a hole of each diameter at each x,
+/// all in one sketch: made at `path`, or the plate already there redrawn, its sketch entities
+/// and features kept.
+fn save_plate(path: &std::path::Path, w: f64, holes: [(f64, f64); 2]) {
     use soliddraft_model::sketch::{P2, Sketch, solve::solve};
     use soliddraft_model::{
         Command, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureKind, ProfileSource,
@@ -378,6 +379,9 @@ fn save_block(path: &std::path::Path, w: f64) {
     let kernel = std::sync::Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new());
     let mut sketch = Sketch::new();
     sketch.rectangle(P2::new(w / 2.0, 10.0), w, 20.0).unwrap();
+    for (x, diameter) in holes {
+        sketch.circle_at(P2::new(x, 10.0), diameter).unwrap();
+    }
     solve(&mut sketch, None, true);
     let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset: 0.0 };
     let drawn = FeatureKind::Sketch(SketchFeature { plane, sketch });
@@ -388,7 +392,7 @@ fn save_block(path: &std::path::Path, w: f64) {
         doc.save(path).unwrap();
         return;
     }
-    let mut doc = Document::new("Block", kernel);
+    let mut doc = Document::new("Plate", kernel);
     let add = |doc: &mut Document, kind| {
         doc.execute(Command::AddFeature { kind, name: None, position: None, via_assistant: false })
             .unwrap()
@@ -407,39 +411,53 @@ fn save_block(path: &std::path::Path, w: f64) {
     doc.save(path).unwrap();
 }
 
-/// The width across the top of a block, dimensioned on its left and right edges, and the
-/// same from a free point on the right edge.
+/// A plate's width between its left and right edges, the same from a free point on the right
+/// edge, the distance between its two like holes and the second hole's diameter, as the
+/// plate is resized, its holes pass each other and another part replaces it.
 #[test]
-fn a_dimension_stays_on_its_edges_when_its_part_is_resized() {
+fn dimensions_stay_on_their_own_edges_when_the_part_changes() {
     use soliddraft_drawing::{
         Anchor, Annotation, AnnotationKind, AnnotationState, Attach, Command, DimValue, Dimension, DimensionKind,
         LinearOrientation,
     };
     use soliddraft_kernel_api::Vec3;
     let mut s = Session::new("resized");
-    let (part, assembly) = (s.path("block.dwprt"), s.path("rig.dwasm"));
-    save_block(part.as_ref(), 40.0);
+    let (part, other, assembly) = (s.path("plate.dwprt"), s.path("other.dwprt"), s.path("rig.dwasm"));
+    save_plate(part.as_ref(), 40.0, [(10.0, 2.0), (30.0, 2.0)]);
+    save_plate(other.as_ref(), 120.0, [(10.0, 2.0), (30.0, 2.0)]);
     s.call("open", json!({ "path": part }));
-    s.call("make_assembly", json!({}));
+    let made = s.call("make_assembly", json!({}));
+    let component = made["assembly"]["components"][0]["path"].clone();
     s.call("assembly_save", json!({ "path": assembly }));
     s.call("assembly_make_drawing", json!({ "views": ["top"] }));
 
     let doc = &mut s.state.drawing.session.as_mut().unwrap().doc;
-    for free in [false, true] {
-        let view = &doc.drawing.sheets[0].views[0];
-        let anchor = |x: f64, at: Option<Vec3>| {
-            let middle = Vec3::new(x, 10.0, 100.0);
-            let curve = view.geometry.curves.iter().find(|c| c.source.fingerprint.point.distance(middle) < 1e-6);
-            let entity = curve.unwrap_or_else(|| panic!("no edge at {middle:?}")).source.clone();
-            let attach = at.map_or(Attach::Mid, |at| Attach::Point { at });
-            Anchor { entity, attach, cached: Default::default() }
-        };
-        let kind = DimensionKind::Linear { orientation: LinearOrientation::Horizontal };
+    let view = doc.drawing.sheets[0].views[0].clone();
+    // The edge of the top face whose middle is `reach` from the point at `x`: a side of the
+    // plate, or a hole's rim by its radius.
+    let anchor = |x: f64, reach: f64, attach: Attach| {
+        let point = Vec3::new(x, 10.0, 100.0);
+        let curve = view.geometry.curves.iter().find(|c| {
+            let middle = c.source.fingerprint.point;
+            (middle.z - 100.0).abs() < 1e-6 && (middle.distance(point) - reach).abs() < 1e-6
+        });
+        let entity = curve.unwrap_or_else(|| panic!("no edge at {point:?}")).source.clone();
+        Anchor { entity, attach, cached: Default::default() }
+    };
+    let level = DimensionKind::Linear { orientation: LinearOrientation::Horizontal };
+    let left = anchor(0.0, 0.0, Attach::Mid);
+    let free = Attach::Point { at: Vec3::new(40.0, 5.0, 100.0) };
+    for (kind, value, anchors) in [
+        (level.clone(), 40.0, vec![left.clone(), anchor(40.0, 0.0, Attach::Mid)]),
+        (level.clone(), 40.0, vec![left, anchor(40.0, 0.0, free)]),
+        (level, 20.0, vec![anchor(10.0, 1.0, Attach::Centre), anchor(30.0, 1.0, Attach::Centre)]),
+        (DimensionKind::Diameter, 2.0, vec![anchor(30.0, 1.0, Attach::Centre)]),
+    ] {
         let annotation = Annotation {
             id: doc.drawing.next_annotation_id(),
             view: view.id,
-            body: AnnotationKind::Dimension(Dimension::measured(kind, 40.0, 2)),
-            anchors: vec![anchor(0.0, None), anchor(40.0, free.then(|| Vec3::new(40.0, 5.0, 100.0)))],
+            body: AnnotationKind::Dimension(Dimension::measured(kind, value, 2)),
+            anchors,
             placement: Default::default(),
             style: Default::default(),
             state: AnnotationState::Ok,
@@ -448,30 +466,40 @@ fn a_dimension_stays_on_its_edges_when_its_part_is_resized() {
         doc.apply(Command::AddAnnotation { annotation }, None).unwrap();
     }
 
-    for width in [200.0, 25.0] {
-        s.call("assembly_show_part", json!({}));
-        s.call("new_part", json!({}));
-        save_block(part.as_ref(), width);
-        s.call("show_assembly", json!({}));
-        s.call("assembly_update", json!({}));
+    // Each change of the part, and then what the width, the holes' distance and the
+    // diameter read.
+    let changes: [(Option<(f64, [(f64, f64); 2])>, [f64; 3]); 3] = [
+        (Some((200.0, [(34.0, 2.0), (30.0, 2.0)])), [200.0, 4.0, 2.0]),
+        (Some((45.0, [(36.0, 2.0), (30.0, 6.0)])), [45.0, 6.0, 6.0]),
+        (None, [120.0, 20.0, 2.0]),
+    ];
+    for (resized, [width, apart, diameter]) in changes {
+        if let Some((w, holes)) = resized {
+            s.call("assembly_show_part", json!({}));
+            s.call("new_part", json!({}));
+            save_plate(part.as_ref(), w, holes);
+            s.call("show_assembly", json!({}));
+            s.call("assembly_update", json!({}));
+        } else {
+            s.call("show_assembly", json!({}));
+            s.call("assembly_replace", json!({ "path": component, "with": other }));
+        }
         s.call("assembly_save", json!({ "path": assembly }));
         s.call("drawing_rebuild", json!({}));
         let drawing = &s.state.drawing.session.as_ref().unwrap().doc.drawing;
-        let dimensions: Vec<_> = drawing.sheets[0]
+        let read: Vec<_> = drawing.sheets[0]
             .annotations
             .iter()
             .filter_map(|a| match &a.body {
                 AnnotationKind::Dimension(Dimension { value: DimValue::Measured { value }, .. }) => {
-                    Some((*value, &a.state))
+                    Some((*value, matches!(a.state, AnnotationState::Dangling { .. })))
                 }
                 _ => None,
             })
             .collect();
-        let [(across, followed), (_, free)] = dimensions[..] else { panic!("{dimensions:?}") };
-        assert_eq!(across, width, "{followed:?}");
-        assert!(matches!(followed, AnnotationState::Changed { .. }), "{followed:?}");
-        // The point the second was taken from is no longer on the edge: it is marked.
-        assert!(matches!(free, AnnotationState::Dangling { .. }), "at {width}: {free:?}");
+        // The point the second width was taken from is no longer on its edge: it is marked.
+        let expected = [(width, false), (40.0, true), (apart, false), (diameter, false)];
+        assert_eq!(read, expected, "width {width}");
     }
 }
 

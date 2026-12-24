@@ -278,18 +278,28 @@ and the temporary file is renamed over the target. A failed save leaves the prev
 whole.
 
 A part file is read back before it is written. The save is refused, with the reason, when
-the reader would turn the file away or when the finished body's faces cannot be listed,
+the reader would turn the file away or when the faces of a finished body cannot be listed,
 since the part would then open with nothing on screen. A part with edits still building is
 only read back. Recovery copies skip this check, so work is kept either way.
 
 An edit or import built in the background has no work limit, because it can be cancelled,
 while opening a part builds it with the window waiting and has one. When a feature reaches
-that limit, the desktop app opens the part and finishes the feature in the background. The
-browser, the command line, the MCP tools and an assembly placing the part show that feature
-as failed. So after saving a part with an imported file, or with a feature that took over
-half of that limit, SolidDraft opens the new file on a fresh kernel and compares its
-features and bodies. The app does this in the background and says in the status bar what
-the file loses; the MCP `save` tool waits for it and returns it as `warning`.
+that limit, the desktop window opens the part and finishes the feature in the background,
+where Cancel leaves it failed. The browser, the command line, the MCP tools and an
+assembly placing the part show that feature as failed.
+
+So the desktop app and the MCP `save` tool open the new file again on a fresh kernel when
+it may not open as the part is: with an imported file, with a feature that took over half
+of that limit or could not finish, with edits still building, or with the part rolled back
+for an editor or an early sketch. A feature that does not build and a body that cannot be
+shown are reported. The features and the faces and edges of the bodies are compared only
+when the session shows the whole saved part. The app does this in the background and says
+in the status bar what the file loses, also after the part is closed or replaced. A newer
+save of the same file stops the older check, and closing the window while one runs waits
+for it once. The MCP `save` tool waits and returns the loss as `warning`.
+
+The browser does not open the file again: it only warns when the part holds a feature it
+could not finish itself. The parts a STEP assembly import writes are not checked.
 
 ## Backups
 

@@ -413,19 +413,32 @@ impl Document {
 
     /// Whether opening this part may cost far more than building it did in this session. An
     /// import reads its file once and keeps the result, and a build in the background has no
-    /// work limit, while an opened file pays for all of it within one.
+    /// work limit, while an opened file pays for all of it within one. What a feature still
+    /// to build, or rolled back for a view, will cost is not known.
     pub fn may_be_slow_to_open(&self) -> bool {
-        self.features.iter().any(|f| {
-            !f.suppressed
-                && (matches!(f.kind, crate::FeatureKind::ImportStep(_))
-                    || self.feature_work(f.id).is_some_and(|work| work > SLOW_FEATURE_WORK))
-        })
+        self.is_dirty()
+            || self.rollback != self.saved_rollback()
+            || self.features.iter().any(|f| {
+                !f.suppressed
+                    && (matches!(f.kind, crate::FeatureKind::ImportStep(_))
+                        || self.is_unfinished(f.id)
+                        || self.feature_work(f.id).is_some_and(|work| work > SLOW_FEATURE_WORK))
+            })
     }
 
-    /// What this part shows now, to compare with what its saved file opens as. `None`
-    /// while edits are still to build.
-    pub fn open_check(&self) -> Option<OpenCheck> {
-        (!self.is_dirty()).then(|| OpenCheck { shown: Shown::of(self) })
+    /// What is known now of what this part's saved file should open as.
+    pub fn open_check(&self) -> OpenCheck {
+        // Features still to build keep the status of the definitions before the edit.
+        let built = Shown::built(self, self.dirty);
+        // Only a part built to where its file holds the rollback bar shows the bodies the
+        // file should open with.
+        let whole = (!self.is_dirty() && self.rollback == self.saved_rollback()).then(|| Shown::of(self));
+        OpenCheck { built, whole }
+    }
+
+    /// The first feature an ordinary rebuild ran out of work on.
+    pub fn unfinished_feature(&self) -> Option<&str> {
+        self.features.iter().find(|f| self.is_unfinished(f.id)).map(|f| f.name.as_str())
     }
 
     /// Writes the part file atomically: a failed save never leaves a half-written part.
@@ -701,10 +714,15 @@ struct Shown {
 }
 
 impl Shown {
+    /// The features that built among the first `first` of the tree.
+    fn built(doc: &Document, first: usize) -> Vec<FeatureId> {
+        doc.statuses().into_iter().take(first).filter(|(_, status)| status.is_ok()).map(|(id, _)| id).collect()
+    }
+
     fn of(doc: &Document) -> Shown {
         let counts = |body| doc.kernel.topology(body).ok().map(|t| (t.faces.len(), t.edges.len()));
         Shown {
-            built: doc.statuses().into_iter().filter(|(_, status)| status.is_ok()).map(|(id, _)| id).collect(),
+            built: Shown::built(doc, usize::MAX),
             bodies: doc.live_bodies().into_iter().map(|(key, body)| (key, counts(body))).collect(),
         }
     }
@@ -712,31 +730,41 @@ impl Shown {
 
 /// A part as it was when saved ([`Document::open_check`]).
 pub struct OpenCheck {
-    shown: Shown,
+    /// The features the session had built from the definitions saved.
+    built: Vec<FeatureId>,
+    /// All the file should open as, when the session showed all of it.
+    whole: Option<Shown>,
 }
 
 impl OpenCheck {
     /// Opens the saved `bytes` on `kernel`, which must be a fresh one so that nothing this
-    /// session kept is reused, and says what the file loses. `None` when it opens with the
-    /// same features and bodies.
+    /// session kept is reused, and says what the file loses. `None` when it loses nothing
+    /// that can be told.
     pub fn problem(&self, bytes: &[u8], kernel: Arc<dyn Kernel>) -> Option<String> {
         let opened = match Document::from_bytes(bytes, kernel) {
             Ok(opened) => opened,
             Err(e) => return Some(format!("the file does not open again: {e}")),
         };
         let shown = Shown::of(&opened);
-        if shown == self.shown {
-            return None;
+        let lost = opened
+            .features
+            .iter()
+            .find(|f| !shown.built.contains(&f.id) && (opened.is_unfinished(f.id) || self.built.contains(&f.id)));
+        if let Some(f) = lost {
+            return Some(if opened.is_unfinished(f.id) {
+                format!(
+                    "{} takes very long to build. The desktop app finishes it after opening the file; in the browser, an assembly or a script its body is missing",
+                    f.name
+                )
+            } else {
+                format!("the file opens without {}, which does not build again", f.name)
+            });
         }
-        let lost = opened.features.iter().find(|f| self.shown.built.contains(&f.id) && !shown.built.contains(&f.id));
-        Some(match lost {
-            Some(f) if opened.is_unfinished(f.id) => format!(
-                "{} takes very long to build. The desktop app finishes it after opening the file; in the browser, an assembly or a script its body is missing",
-                f.name
-            ),
-            Some(f) => format!("the file opens without {}, which does not build again", f.name),
-            None => "the file opens with a different body".into(),
-        })
+        if shown.bodies.iter().any(|(_, counts)| counts.is_none()) {
+            return Some("the file opens without its body, which cannot be shown".into());
+        }
+        let differs = self.whole.as_ref().is_some_and(|whole| *whole != shown);
+        differs.then(|| "the file opens with a different body".into())
     }
 }
 

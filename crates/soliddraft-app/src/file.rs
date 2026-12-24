@@ -5,7 +5,7 @@
 //! files from before the envelope open, and saving one writes a `.dwprt` beside it.
 
 use crate::document::Document;
-use soliddraft_kernel_api::Kernel;
+use soliddraft_kernel_api::{Interrupt, Kernel};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,7 +37,7 @@ pub fn save_with(doc: &mut Document, path: &Path, extras: &Extras<'_>) -> Result
     let path = &with_extension(path);
     let bytes = doc.model().to_bytes_with(extras).map_err(|e| format!("cannot save the part: {e}"))?;
     let warning = write_document(path, &bytes)?;
-    doc.check_saved(path, bytes);
+    doc.note_saved_file(path, bytes);
     doc.path = Some(path.to_path_buf());
     doc.name = part_name(path);
     doc.dirty = false;
@@ -72,49 +72,169 @@ pub fn write_document(path: &Path, bytes: &[u8]) -> Result<Option<String>, Strin
 }
 
 /// Opens a part file and rebuilds it. A part with a broken feature still opens;
-/// the tree shows what failed.
+/// the tree shows what failed. A feature too long to build within its limit is one, for a
+/// caller with no window to finish it in.
 pub fn open(
     path: &Path,
     kernel: Arc<dyn Kernel>,
     source: Option<&soliddraft_model::Document>,
 ) -> Result<Document, String> {
-    let mut model = std::fs::read(path)
+    Ok(opened_at(path, Document::from_model(read(path, kernel, source)?)))
+}
+
+/// Opens a part file for the window, which finishes in the background what
+/// [`open`] would leave failed.
+pub fn open_in_window(
+    path: &Path,
+    kernel: Arc<dyn Kernel>,
+    source: Option<&soliddraft_model::Document>,
+) -> Result<Document, String> {
+    Ok(opened_at(path, Document::opened_in_window(read(path, kernel, source)?)))
+}
+
+fn read(
+    path: &Path,
+    kernel: Arc<dyn Kernel>,
+    source: Option<&soliddraft_model::Document>,
+) -> Result<soliddraft_model::Document, String> {
+    std::fs::read(path)
         .map_err(soliddraft_model::FileError::from)
         .and_then(|bytes| soliddraft_model::Document::from_bytes_with_input(&bytes, kernel, source, |_| {}))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    finish_in_background(&mut model);
-    let mut doc = Document::from_model(model);
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn opened_at(path: &Path, mut doc: Document) -> Document {
     doc.name = part_name(path);
     doc.path = Some(path.to_path_buf());
     doc.dirty = false;
     remember(path);
-    Ok(doc)
+    doc
 }
 
-/// Leaves a feature too long to build while the window waits to the background build, where
-/// it has no limit and the window stays usable. The browser's worker has the same limit as
-/// its page, so there the feature stays failed.
-fn finish_in_background(model: &mut soliddraft_model::Document) {
-    if cfg!(not(target_arch = "wasm32")) {
-        model.defer_unfinished();
-    }
-}
-
-/// Opens a part from the bytes of a file called `name`, such as one uploaded to the
-/// browser, and rebuilds it.
+/// Opens a part for the window from the bytes of a file called `name`, such as one
+/// uploaded to the browser, and rebuilds it.
 pub fn open_bytes(
     name: &str,
     bytes: &[u8],
     kernel: Arc<dyn Kernel>,
     source: Option<&soliddraft_model::Document>,
 ) -> Result<Document, String> {
-    let mut model = soliddraft_model::Document::from_bytes_with_input(bytes, kernel, source, |_| {})
+    let model = soliddraft_model::Document::from_bytes_with_input(bytes, kernel, source, |_| {})
         .map_err(|e| format!("{name}: {e}"))?;
-    finish_in_background(&mut model);
-    let mut doc = Document::from_model(model);
+    let mut doc = Document::opened_in_window(model);
     doc.name = part_name(Path::new(name));
     doc.dirty = false;
     Ok(doc)
+}
+
+/// The saved part files being read back. They are held apart from the documents saved, so
+/// what one loses is still said after its part is closed or replaced.
+pub struct SavedChecks {
+    /// Makes the kernel a file is opened on: a fresh one, so nothing is reused.
+    kernel: Box<dyn Fn() -> Arc<dyn Kernel> + Send>,
+    /// Whether a file can be opened on a thread of its own. The page has none.
+    threads: bool,
+    running: Vec<SavedCheck>,
+    found: Vec<String>,
+    /// The window was asked to close and waits for the checks still running.
+    pub(crate) closing: bool,
+}
+
+struct SavedCheck {
+    path: PathBuf,
+    /// Stops the kernel without raising the limit the file opens with.
+    interrupt: Interrupt,
+    problem: std::sync::mpsc::Receiver<String>,
+}
+
+impl Drop for SavedCheck {
+    fn drop(&mut self) {
+        self.interrupt.stop();
+    }
+}
+
+impl Default for SavedChecks {
+    fn default() -> Self {
+        Self {
+            kernel: Box::new(crate::startup::kernel),
+            threads: cfg!(not(target_arch = "wasm32")),
+            running: Vec::new(),
+            found: Vec::new(),
+            closing: false,
+        }
+    }
+}
+
+impl SavedChecks {
+    /// Opens saved files on the kernels `kernel` makes.
+    pub fn open_on(&mut self, kernel: impl Fn() -> Arc<dyn Kernel> + Send + 'static) {
+        self.kernel = Box::new(kernel);
+    }
+
+    /// Checks as the page does, which has no second thread.
+    pub fn without_threads(&mut self) {
+        self.threads = false;
+    }
+
+    /// Reads back the file `doc` was just saved to, when it may cost more to open than the
+    /// part did here. A check of an older save of that file stops.
+    pub fn watch(&mut self, doc: &mut Document) {
+        let Some((path, bytes, repaint)) = doc.take_saved_file() else { return };
+        self.running.retain(|check| check.path != path);
+        let model = doc.model();
+        if !self.threads {
+            // The page opens a file within the limit it built the part with, so what the
+            // session could not build is all there is to say.
+            self.found.extend(model.unfinished_feature().map(|name| {
+                format!(
+                    "Saved {}, but {name} takes very long to build and the browser cannot show it. The desktop app finishes it after opening the file",
+                    path.display()
+                )
+            }));
+            return;
+        }
+        if !model.may_be_slow_to_open() {
+            return;
+        }
+        let (check, kernel, said) = (model.open_check(), (self.kernel)(), path.display().to_string());
+        let interrupt = Interrupt::within_limits();
+        let stop = interrupt.clone();
+        let (sender, problem) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("saved-check".into()).spawn(move || {
+            let found = stop.run(|| check.problem(&bytes, kernel));
+            // A stopped check refuses whatever it has not built, which says nothing.
+            if let Some(found) = found.filter(|_| !stop.stopped()) {
+                let _ = sender.send(format!("Saved {said}, but {found}"));
+            }
+            drop(sender);
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
+        });
+        if spawned.is_ok() {
+            self.running.push(SavedCheck { path, interrupt, problem });
+        }
+    }
+
+    /// What saved files have been found to lose since the last call.
+    pub fn found(&mut self) -> Vec<String> {
+        use std::sync::mpsc::TryRecvError;
+        let mut found = std::mem::take(&mut self.found);
+        self.running.retain(|check| match check.problem.try_recv() {
+            Ok(problem) => {
+                found.push(problem);
+                false
+            }
+            Err(error) => error == TryRecvError::Empty,
+        });
+        // A loss found while the window waits to close keeps it open to be read.
+        self.closing &= found.is_empty();
+        found
+    }
+
+    pub fn running(&self) -> bool {
+        !self.running.is_empty()
+    }
 }
 
 /// The part name shown in the title and the tree: the file stem.

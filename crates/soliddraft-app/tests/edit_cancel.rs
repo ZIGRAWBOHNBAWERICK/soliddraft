@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::kittest::Queryable;
 use soliddraft_app::document::{Command, Document, ExtrudeParams, FeatureId, FeatureStatus};
-use soliddraft_app::state::AppAction;
+use soliddraft_app::state::{AppAction, AppState, NoteKind};
 
 struct Release(Arc<gated::Gated>);
 
@@ -155,7 +155,7 @@ fn a_part_with_a_feature_too_long_to_open_at_once_finishes_in_the_background() {
     let fresh = Arc::new(gated::Gated::default());
     fresh.rules.lock().unwrap().long = Some(25.0);
     // Opened anywhere but the desktop app the file loses its body, and the save says so.
-    let check = app.state().state.doc.model().open_check().unwrap();
+    let check = app.state().state.doc.model().open_check();
     let problem = check.problem(&saved, fresh.clone()).expect("the loss is noticed");
     assert!(problem.contains("Boss-Extrude1 takes very long to build"), "{problem}");
     assert_eq!(check.problem(&saved, Arc::new(gated::Gated::default())), None);
@@ -172,4 +172,180 @@ fn a_part_with_a_feature_too_long_to_open_at_once_finishes_in_the_background() {
     let volume = |doc: &Document| doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
     assert_eq!(volume(&doc), volume(&app.state().state.doc));
     drop(kernel);
+}
+
+/// A part file of one 25 mm extrusion, and where to save it again.
+fn saved_block(case: &ribbon::Case) -> (Vec<u8>, std::path::PathBuf) {
+    let mut doc = Document::new("Block", Arc::new(gated::Gated::default()));
+    let params = ExtrudeParams { depth: 25.0, ..Default::default() };
+    doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+    (doc.model().to_bytes().unwrap(), case.path("block.dwprt"))
+}
+
+/// A kernel on which an extrusion `depth` deep builds only where it can be cancelled.
+fn too_long(depth: f64) -> Arc<gated::Gated> {
+    let kernel = Arc::new(gated::Gated::default());
+    kernel.rules.lock().unwrap().long = Some(depth);
+    kernel
+}
+
+/// The window's part opened from `bytes`, its extrusion still building for as long as
+/// the returned guard lives.
+fn still_building(bytes: &[u8]) -> (Release, Document) {
+    let kernel = too_long(25.0);
+    kernel.rules.lock().unwrap().spin = Some(25.0);
+    let doc = soliddraft_app::file::open_bytes("block.dwprt", bytes, kernel.clone(), None).unwrap();
+    assert!(doc.proof_pending());
+    (Release(kernel), doc)
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let asked = Instant::now();
+    while !done() {
+        assert!(asked.elapsed() < Duration::from_secs(120), "never {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// What the saved files lose, once every check has ended.
+fn lost(state: &mut AppState) -> Vec<String> {
+    let mut found = Vec::new();
+    wait_until("read the saved file back", || {
+        found.extend(state.saved_checks.found());
+        !state.saved_checks.running()
+    });
+    found
+}
+
+#[test]
+fn a_part_saved_while_it_is_still_building_is_read_back() {
+    let case = ribbon::case("edit-cancel-save-building");
+    let (bytes, path) = saved_block(&case);
+    let (_release, doc) = still_building(&bytes);
+    let mut state = AppState::new(doc);
+    state.saved_checks.open_on(|| too_long(25.0));
+    state.save_part(&path, &Default::default()).unwrap();
+    let found = lost(&mut state);
+    assert!(found.len() == 1 && found[0].contains("Boss-Extrude1 takes very long"), "{found:?}");
+}
+
+#[test]
+fn a_save_from_a_rolled_back_view_compares_only_what_the_view_shows() {
+    let case = ribbon::case("edit-cancel-save-rolled-back");
+    let mut doc = Document::new("Views", Arc::new(gated::Gated::default()));
+    for depth in [25.0, 40.0] {
+        let params = ExtrudeParams { depth, ..Default::default() };
+        doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+    }
+    // As an editor opened on the second extrusion does.
+    doc.hold_rollback();
+    doc.rollback = Some(1);
+    doc.rebuild().unwrap();
+    let mut state = AppState::new(doc);
+    let path = case.path("views.dwprt");
+
+    state.saved_checks.open_on(|| Arc::new(gated::Gated::default()));
+    state.save_part(&path, &Default::default()).unwrap();
+    assert_eq!(lost(&mut state), Vec::<String>::new());
+
+    // A slow feature below the view's bar is still looked for.
+    state.saved_checks.open_on(|| too_long(40.0));
+    state.save_part(&path, &Default::default()).unwrap();
+    let found = lost(&mut state);
+    assert!(found.len() == 1 && found[0].contains("Boss-Extrude2 takes very long"), "{found:?}");
+}
+
+/// The check outlives the part it was made for, and the window waits for it once before
+/// closing, so what it finds is said.
+#[test]
+fn a_loss_is_said_after_the_part_is_replaced_and_keeps_the_window() {
+    let case = ribbon::case("edit-cancel-save-replaced");
+    let (bytes, path) = saved_block(&case);
+    let (_release, doc) = still_building(&bytes);
+    let mut app = ribbon::app(Document::new("Other", Arc::new(gated::Gated::default())));
+    let check = Arc::new(gated::Gated::default());
+    {
+        let mut rules = check.rules.lock().unwrap();
+        rules.hold = Some(25.0);
+        rules.long = Some(25.0);
+    }
+    let _check = Release(check.clone());
+    // The file builds nowhere without a limit, after the check is let go.
+    let held = check.clone();
+    let state = &mut app.state_mut().state;
+    let other = std::mem::replace(&mut state.doc, doc);
+    state.saved_checks.open_on(move || held.clone());
+    check.rules.lock().unwrap().long = None;
+    check.rules.lock().unwrap().refuse = vec![25.0];
+    state.save_part(&path, &Default::default()).unwrap();
+    state.doc = other;
+
+    let root = egui::ViewportId::ROOT;
+    app.input_mut().viewports.entry(root).or_default().events.push(egui::ViewportEvent::Close);
+    app.step();
+    let commands = &app.output().viewport_output[&root].commands;
+    assert!(commands.contains(&egui::ViewportCommand::CancelClose), "{commands:?}");
+    app.input_mut().viewports.entry(root).or_default().events.clear();
+
+    check.rules.lock().unwrap().hold = None;
+    check.changed.notify_all();
+    wait_until("said what the file loses", || {
+        app.step();
+        let commands = &app.output().viewport_output[&root].commands;
+        assert!(!commands.contains(&egui::ViewportCommand::Close), "the window closed over the warning");
+        app.state().state.note.as_ref().is_some_and(|note| note.kind == NoteKind::Error)
+    });
+}
+
+#[test]
+fn the_browser_says_what_it_could_not_finish_in_the_part_it_saves() {
+    let case = ribbon::case("edit-cancel-save-browser");
+    let (bytes, path) = saved_block(&case);
+    std::fs::write(&path, &bytes).unwrap();
+    let mut state = AppState::new(soliddraft_app::file::open(&path, too_long(25.0), None).unwrap());
+    state.saved_checks.without_threads();
+    state.save_part(&path, &Default::default()).unwrap();
+    let found = lost(&mut state);
+    assert!(found.len() == 1 && found[0].contains("the browser cannot show it"), "{found:?}");
+}
+
+/// The command line and MCP have no frames to take a background build.
+#[test]
+fn a_part_opened_without_a_window_shows_a_slow_feature_as_failed() {
+    let case = ribbon::case("edit-cancel-headless-open");
+    let (bytes, path) = saved_block(&case);
+    std::fs::write(&path, &bytes).unwrap();
+    let doc = soliddraft_app::file::open(&path, too_long(25.0), None).unwrap();
+    assert!(!doc.proof_pending());
+    assert!(matches!(doc.features[0].status, FeatureStatus::Error(_)), "{:?}", doc.features[0].status);
+}
+
+#[test]
+fn a_newer_save_stops_the_check_of_the_older_one() {
+    let case = ribbon::case("edit-cancel-save-again");
+    let (bytes, path) = saved_block(&case);
+    let (_release, doc) = still_building(&bytes);
+    let check = Arc::new(gated::Gated::default());
+    check.rules.lock().unwrap().spin = Some(25.0);
+    let _check = Release(check.clone());
+    let mut state = AppState::new(doc);
+    let kernel = check.clone();
+    state.saved_checks.open_on(move || kernel.clone());
+    state.save_part(&path, &Default::default()).unwrap();
+    wait_until("started the first check", || check.rules.lock().unwrap().holding.is_some());
+    state.save_part(&path, &Default::default()).unwrap();
+    wait_until("stopped the first check", || check.rules.lock().unwrap().spun.first() == Some(&true));
+}
+
+#[test]
+fn cancel_stops_the_build_an_open_started() {
+    let case = ribbon::case("edit-cancel-open");
+    let (bytes, _) = saved_block(&case);
+    let (release, mut doc) = still_building(&bytes);
+    wait_until("started to build", || release.0.rules.lock().unwrap().holding.is_some());
+    doc.cancel_build().unwrap();
+    assert!(!doc.proof_pending());
+    assert!(!doc.dirty, "nothing the file holds changed");
+    assert!(matches!(doc.features[0].status, FeatureStatus::Error(_)), "{:?}", doc.features[0].status);
+    wait_until("stopped the build", || release.0.rules.lock().unwrap().spun == [true]);
 }

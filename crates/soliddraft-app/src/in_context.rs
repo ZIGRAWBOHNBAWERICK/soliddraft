@@ -552,7 +552,7 @@ pub(crate) fn save(state: &mut AppState, path: &Path, thumbnail: Option<&[u8]>) 
             ));
         }
         let extras = crate::file::Extras { thumbnail, ..Default::default() };
-        warnings.extend(crate::file::save_with(&mut state.doc, path, &extras)?);
+        warnings.extend(state.save_part(path, &extras)?);
         state.remember_revision();
         state.recent = crate::file::recent();
         let said;

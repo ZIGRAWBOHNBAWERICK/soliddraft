@@ -2444,8 +2444,11 @@ pub struct Document {
     bounded_answers: HashMap<ContentHash, HashMap<FeatureId, FeatureBounds>>,
     last_proved: Option<ProvedRevision>,
     worker: Option<crate::drag::Worker>,
-    /// What the background check of the last saved file found; see [`Document::check_saved`].
-    saved_check: Option<std::sync::mpsc::Receiver<String>>,
+    /// The file the last save wrote, until [`crate::file::SavedChecks::watch`] takes it.
+    saved_file: Option<(std::path::PathBuf, Vec<u8>)>,
+    /// A part opened with features left to the background build, as it was before they
+    /// were: where Cancel returns while no revision has been proved.
+    as_opened: Option<Arc<model::Document>>,
     /// Woken when a background answer arrives; see [`Document::set_repaint`].
     repaint: Option<egui::Context>,
     pending: Option<PendingBuild>,
@@ -2477,6 +2480,21 @@ fn kv(v: soliddraft_kernel_api::Vec3) -> Vec3 {
 impl Document {
     pub fn new(name: &str, kernel: Arc<dyn Kernel>) -> Self {
         Self::from_model(model::Document::new(name, kernel))
+    }
+
+    /// A part the window opened. A feature too long to build while the window waits goes
+    /// to the background build, where it has no limit and the window stays usable. Cancel
+    /// leaves the part as it opened, with that feature failed. The browser's worker has
+    /// the same limit as its page, so there the feature stays failed.
+    pub(crate) fn opened_in_window(mut model: model::Document) -> Self {
+        if cfg!(target_arch = "wasm32") || model.unfinished_feature().is_none() {
+            return Self::from_model(model);
+        }
+        let as_opened = model.fork();
+        model.defer_unfinished();
+        let mut doc = Self::from_model(model);
+        doc.as_opened = Some(Arc::new(as_opened));
+        doc
     }
 
     /// A document over a part the model already holds, such as one opened from a file.
@@ -2515,7 +2533,8 @@ impl Document {
             bounded_answers: HashMap::new(),
             last_proved: None,
             worker: None,
-            saved_check: None,
+            saved_file: None,
+            as_opened: None,
             repaint: None,
             pending: None,
             provisional: None,
@@ -2577,7 +2596,8 @@ impl Document {
                 model: proved.model.clone(),
             }),
             worker: None,
-            saved_check: None,
+            saved_file: None,
+            as_opened: self.as_opened.clone(),
             repaint: self.repaint.clone(),
             pending: None,
             provisional: None,
@@ -2738,35 +2758,13 @@ impl Document {
         self.record_answer_within_bound(id, answer)
     }
 
-    /// Opens the file just saved on a thread and a kernel of its own, when the part may
-    /// cost more to open than it did here, and keeps what the file loses for
-    /// [`Document::saved_problem`]. The browser has no such thread, and one limit for both.
-    pub(crate) fn check_saved(&mut self, path: &std::path::Path, bytes: Vec<u8>) {
-        self.saved_check = None;
-        if cfg!(target_arch = "wasm32") || !self.model.may_be_slow_to_open() {
-            return;
-        }
-        let Some(check) = self.model.open_check() else { return };
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let (path, repaint) = (path.to_path_buf(), self.repaint.clone());
-        let spawned = std::thread::Builder::new().name("saved-check".into()).spawn(move || {
-            if let Some(problem) = check.problem(&bytes, crate::startup::kernel()) {
-                let _ = sender.send(format!("Saved {}, but {problem}", path.display()));
-                if let Some(ctx) = repaint {
-                    ctx.request_repaint();
-                }
-            }
-        });
-        self.saved_check = spawned.is_ok().then_some(receiver);
+    pub(crate) fn note_saved_file(&mut self, path: &std::path::Path, bytes: Vec<u8>) {
+        self.saved_file = Some((path.to_path_buf(), bytes));
     }
 
-    /// What the last saved file would lose when opened, once, when the check has found it.
-    pub fn saved_problem(&mut self) -> Option<String> {
-        let found = self.saved_check.as_ref()?.try_recv();
-        if !matches!(found, Err(std::sync::mpsc::TryRecvError::Empty)) {
-            self.saved_check = None;
-        }
-        found.ok()
+    /// The file the last save wrote, once, and what to wake when it has been read back.
+    pub(crate) fn take_saved_file(&mut self) -> Option<(std::path::PathBuf, Vec<u8>, Option<egui::Context>)> {
+        self.saved_file.take().map(|(path, bytes)| (path, bytes, self.repaint.clone()))
     }
 
     pub fn proof_state(&self) -> ProofState {
@@ -2842,6 +2840,7 @@ impl Document {
             depth: self.model.undo_depth(),
             model: Arc::new(self.model.fork()),
         });
+        self.as_opened = None;
     }
 
     /// Returns a part still building to its last accepted revision, and drops the
@@ -2855,15 +2854,20 @@ impl Document {
         if !self.proof_pending() {
             return Ok(());
         }
-        let accepted = self.last_proved.as_ref().ok_or("There is no earlier part to return to")?;
-        let (depth, model) = (accepted.depth, accepted.model.clone());
+        let proved = self.last_proved.as_ref().map(|proved| (proved.depth, proved.model.clone()));
+        let (depth, model) = proved
+            .or_else(|| self.as_opened.clone().map(|model| (model.undo_depth(), model)))
+            .ok_or("There is no earlier part to return to")?;
         let wanted = model.geometry_hash();
+        // Cancelling the build an open started changes nothing the file holds.
+        let opening =
+            self.last_proved.is_none() && self.model.undo_depth() == depth && self.model.geometry_hash() == wanted;
         if self.walk_history(depth, &wanted)? || self.restore_definitions(&model, &wanted)? {
             // The restored definitions are the ones already proved, so their builds are
             // taken from that proof rather than proved again: the part is usable at once.
             // If they cannot be (another kernel, retained inputs gone), the part is proved
             // as before.
-            match self.model.rebuild_reusing(&model) {
+            let reused = match self.model.rebuild_reusing(&model) {
                 Ok(()) => {
                     // Nothing is proved for the restored part, so the cancelled build is
                     // no longer wanted: its answer is dropped and its job can be stopped.
@@ -2873,10 +2877,23 @@ impl Document {
                     }
                     self.pending = None;
                     self.edit_request = None;
+                    true
                 }
-                Err(why) => log::debug!("cancel proves the restored part again: {why}"),
+                Err(why) => {
+                    log::debug!("cancel proves the restored part again: {why}");
+                    false
+                }
+            };
+            if opening && reused {
+                self.provisional = None;
+                self.revision += 1;
+                self.shown_revision = self.revision;
+                self.mesh_version += 1;
+                self.sync();
+                self.refresh_display();
+            } else {
+                self.after_history_change();
             }
-            self.after_history_change();
             // The cancelled build stops now instead of running to its end, so the restored
             // part does not wait behind it.
             if let Some(worker) = self.worker.as_mut() {

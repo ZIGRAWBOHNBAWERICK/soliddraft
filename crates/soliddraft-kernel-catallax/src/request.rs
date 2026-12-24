@@ -82,7 +82,7 @@ impl RequestPolicy {
             Self::Query => QUERY_WORK,
             // A worker runs an edit under an interrupt when the user can cancel it, so it
             // needs no limit. One the window waits for keeps the stopgap.
-            Self::Edit if Interrupt::current().is_some() => UNLIMITED_WORK,
+            Self::Edit if Interrupt::current().is_some_and(|i| i.lifts_limits()) => UNLIMITED_WORK,
             Self::Edit => EDIT_STOPGAP_WORK,
             Self::Display => catallax_app::DEFAULT_BUILD_WORK,
             Self::Measured(limit) | Self::Limited(limit) => limit,
@@ -205,6 +205,7 @@ mod tests {
     fn an_edit_that_can_be_cancelled_has_no_work_limit() {
         assert_eq!(RequestPolicy::Edit.limit(), EDIT_STOPGAP_WORK);
         assert!(Interrupt::new().run(|| RequestPolicy::Edit.limit()) > 1_000 * EDIT_STOPGAP_WORK);
+        assert_eq!(Interrupt::within_limits().run(|| RequestPolicy::Edit.limit()), EDIT_STOPGAP_WORK);
         assert_eq!(RequestPolicy::Display.limit(), catallax_app::DEFAULT_BUILD_WORK);
     }
 

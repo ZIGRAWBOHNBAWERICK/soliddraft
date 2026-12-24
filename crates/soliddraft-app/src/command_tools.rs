@@ -4696,8 +4696,7 @@ impl ToolHost for CommandTools<'_> {
                 let mut said = json!({ "saved": path });
                 let model = self.doc.model();
                 if model.may_be_slow_to_open()
-                    && let Some(problem) =
-                        model.open_check().and_then(|check| check.problem(&bytes, crate::startup::kernel()))
+                    && let Some(problem) = model.open_check().problem(&bytes, crate::startup::kernel())
                 {
                     said["warning"] = problem.into();
                 }

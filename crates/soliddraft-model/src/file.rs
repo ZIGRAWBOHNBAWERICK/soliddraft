@@ -53,6 +53,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use soliddraft_document::hash::canonical_json;
 use soliddraft_document::manifest::{self, Entry, LEGACY_PART_TRUTH, Manifest, Package, Section};
 use soliddraft_document::{
     ConfigurationId, ContentHash, DocKind, DocumentId, EnvelopeError,
@@ -340,7 +341,7 @@ impl Document {
     /// The part's revision: BLAKE3 over its canonical truth, unsaved edits included.
     /// Equal while nothing about the part changed; a drawing or assembly pins it.
     pub fn semantic_hash(&self) -> ContentHash {
-        manifest::semantic_hash(DocKind::Part, &self.truth())
+        revision_hash(self.truth())
     }
 
     /// The hash of what decides the part's shape: the truth without the part's and
@@ -875,9 +876,37 @@ impl PartIdentity {
 pub(crate) fn unrecorded_hash(mut truth: Value) -> ContentHash {
     if let Some(map) = truth.as_object_mut() {
         map.remove("opposite_of");
+    }
+    revision_hash(truth)
+}
+
+/// A part's semantic hash, which does not count the format tag.
+fn revision_hash(mut truth: Value) -> ContentHash {
+    if let Some(map) = truth.as_object_mut() {
         map.remove("format");
     }
-    manifest::semantic_hash(DocKind::Part, &truth)
+    inline_hash(truth)
+}
+
+/// The hash of a part's truth as it reads with a copy of its file's evidence in each
+/// record. That is how parts were hashed before there was a table, so a part saved then
+/// keeps its revision. The evidence is written out once and hashed where each record
+/// points to it.
+fn inline_hash(mut truth: Value) -> ContentHash {
+    let table = match truth.as_object_mut().and_then(|map| map.remove("import_evidence")) {
+        Some(Value::Object(table)) => table,
+        _ => Default::default(),
+    };
+    let table: BTreeMap<String, String> =
+        table.into_iter().map(|(sha256, evidence)| (sha256, canonical_json(&evidence))).collect();
+    let marker = shared_marker();
+    ContentHash::of_entries_standing_in([(PART, &truth)], |record, key| {
+        if key != "tolerant" || record.get(key) != Some(&*marker) {
+            return None;
+        }
+        let sha256 = record.get("source")?.get("sha256")?.as_str()?;
+        table.get(sha256).map(String::as_str)
+    })
 }
 
 /// What a record holds in place of evidence kept in the recipe's table.
@@ -1051,7 +1080,7 @@ fn part_manifest(
     settings: &Settings,
     view: &PartView,
 ) -> Manifest {
-    let mut m = Manifest::new(id, DocKind::Part, manifest::semantic_hash(DocKind::Part, truth));
+    let mut m = Manifest::new(id, DocKind::Part, revision_hash(truth.clone()));
     m.kernel = Some(format!("{} {}", backend.name, backend.version));
     m.format = truth.get("format").and_then(Value::as_str).unwrap_or(FORMAT).to_owned();
     m.geometry_hash = Some(shape_hash(truth));
@@ -1128,7 +1157,7 @@ fn shape_hash(truth: &Value) -> ContentHash {
         }
     }
     strip_labels(&mut truth);
-    ContentHash::of_entries([(PART, &truth)])
+    inline_hash(truth)
 }
 
 /// Removes every `label` key: the words a reference keeps for repair prompts.

@@ -15,6 +15,7 @@ use soliddraft_app::{
     state::AppAction,
 };
 use soliddraft_assistant::{Caller, ToolHost};
+use soliddraft_document::{DocKind, manifest::semantic_hash};
 use soliddraft_kernel_api::{BodyAccuracy, StepOptions};
 
 #[path = "support/import_open.rs"]
@@ -61,6 +62,8 @@ fn holds_the_evidence_once(doc: &Document) {
     let kernel = soliddraft_app::startup::kernel();
     let before = soliddraft_model::Document::from_part_json(&inline.to_string(), kernel.clone()).unwrap();
     assert_eq!(before.part_json(), saved);
+    // Hashed as it was with a copy in each record, so a part saved then keeps its revision.
+    assert_eq!(before.semantic_hash(), semantic_hash(DocKind::Part, &inline));
 
     let mut doc = Document::new("Replies", kernel);
     let path = std::env::temp_dir().join(format!("soliddraft-evidence-{}.step", std::process::id()));

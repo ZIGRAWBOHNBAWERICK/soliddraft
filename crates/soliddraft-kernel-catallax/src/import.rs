@@ -17,9 +17,10 @@ pub(super) const TOO_COMPLEX: &str = "This file is too complex to open yet.";
 
 /// The work an import may spend on the exact route before the approximate read answers
 /// instead. Half of what an edit may do: an exact import reads its file twice, so one
-/// that needs more could not finish inside the edit, and a part that did could not be
-/// opened again. An import the user can cancel takes the same share, so the window and
-/// the command line give one answer.
+/// that needs more could not finish inside the edit. Opening the saved part reads it a
+/// third time, so near this share the window finishes it in the background. An import
+/// the user can cancel takes the same share, so the window and the command line give one
+/// answer.
 const EXACT_WORK: u64 = crate::request::EDIT_STOPGAP_WORK / 2;
 
 /// What the exact route may spend when the approximate read could not open the body and
@@ -525,7 +526,8 @@ impl CatallaxKernel {
         let imported = match imported {
             Some(imported) => imported,
             None => match self.import_tolerant_body(tag, request) {
-                Err(refused) if soliddraft_kernel_api::Interrupt::current().is_some() => {
+                // Not the check of a saved part, which has to open it as it will open.
+                Err(refused) if soliddraft_kernel_api::Interrupt::current().is_some_and(|i| i.lifts_limits()) => {
                     model = catallax_topology::Model::new();
                     match during_open(format, || within_share(LAST_RESORT_WORK, || apply(&mut model)))? {
                         Some(Ok(imported)) => Ok(imported),

@@ -391,10 +391,10 @@ fn assembly_speed() {
     drag(&mut speed, "drag a crank", "9/4", |i| {
         Placement::new(DQuat::from_rotation_z((60.0 + 6.0 * (i + 1) as f64).to_radians()), DVec3::new(0.0, 0.0, 11.0))
     });
-    let disc = json!({ "path": "2", "point": [0, 0, 0], "diameter": 500 });
-    speed.edit("cut through many parts", 1, "assembly_cut", |_| disc.clone());
     speed.reports(&root);
     speed.open("reopen", &root);
+    let disc = json!({ "path": "2", "point": [0, 0, 0], "diameter": 500 });
+    speed.edit("cut through many parts", 1, "assembly_cut", |_| disc.clone());
 
     speed.assembly = "1000".into();
     speed.open("open", &thousand);
@@ -413,10 +413,10 @@ fn assembly_speed() {
         "assembly_activate_configuration",
         |i| json!({ "name": if i % 2 == 0 { "Raised" } else { "Default" } }),
     );
-    let slab = json!({ "path": "2", "point": [0, 0, 0], "width": 1500, "height": 1500 });
-    speed.edit("cut through many parts", 1, "assembly_cut", |_| slab.clone());
     speed.reports(&thousand);
     speed.open("reopen", &thousand);
+    let slab = json!({ "path": "2", "point": [0, 0, 0], "width": 1500, "height": 1500 });
+    speed.edit("cut through many parts", 1, "assembly_cut", |_| slab.clone());
 
     let repo = std::env::var_os("SPEED_REPO")
         .map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), PathBuf::from);

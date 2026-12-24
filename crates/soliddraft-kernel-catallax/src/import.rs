@@ -16,28 +16,23 @@ mod tolerant;
 pub(super) const TOO_COMPLEX: &str = "This file is too complex to open yet.";
 
 /// The work an import may spend on the exact route before the approximate read answers
-/// instead. Half of what an edit may do: an exact import reads its file twice, so one
-/// that needs more could not finish inside the edit. Opening the saved part reads it a
-/// third time, so near this share the window finishes it in the background. An import
-/// the user can cancel takes the same share, so the window and the command line give one
-/// answer.
+/// instead. Half of what an edit may do: an exact import reads its file twice, once for
+/// its record and once to build the body, so one that needs more could not finish inside
+/// the edit. Opening the saved part reads it the same two times, so what imports also
+/// opens. An import the user can cancel takes the same share, so the window and the
+/// command line give one answer.
 const EXACT_WORK: u64 = crate::request::EDIT_STOPGAP_WORK / 2;
 
-/// What the exact route may spend when the approximate read could not open the body and
-/// the import can be cancelled: some bodies only the exact route can draw.
-const LAST_RESORT_WORK: u64 = 200 * crate::request::EDIT_STOPGAP_WORK;
-
-/// Runs the exact route of a STEP import under a share of the request, so the import
-/// cannot spend what reading and drawing the approximate body needs. `None` once it
-/// reaches that share. The share is counted in work units, so every machine stops at the
-/// same place.
-fn within_share<T>(share: u64, run: impl FnOnce() -> T) -> Option<T> {
+/// Runs the exact route of a STEP import under [`EXACT_WORK`], so the import cannot spend
+/// what reading and drawing the approximate body needs. `None` once it reaches that share.
+/// The share is counted in work units, so every machine stops at the same place.
+fn within_exact_share<T>(run: impl FnOnce() -> T) -> Option<T> {
     let attempt = catallax_numbers::capped_attempt(|| {
-        catallax_numbers::cap_attempt(share);
+        catallax_numbers::cap_attempt(EXACT_WORK);
         Ok(run())
     });
     // The stopped attempt did its work, so the request still pays for it.
-    attempt.map_err(|_| drop(catallax_numbers::OperationAllowance::reserve(share))).ok()
+    attempt.map_err(|_| drop(catallax_numbers::OperationAllowance::reserve(EXACT_WORK))).ok()
 }
 
 fn options(input: &ImportOptions) -> KernelResult<catallax_import::ImportOptions> {
@@ -521,18 +516,17 @@ impl CatallaxKernel {
         // With no saved record and no repair answer, the approximate read can answer instead.
         let shared = format == ImportFormat::Step && request.record.is_none() && decisions.is_empty();
         let imported = during_open(format, || {
-            if shared { within_share(EXACT_WORK, || apply(&mut model)) } else { Some(apply(&mut model)) }
+            if shared { within_exact_share(|| apply(&mut model)) } else { Some(apply(&mut model)) }
         })?;
         let imported = match imported {
             Some(imported) => imported,
             None => match self.import_tolerant_body(tag, request) {
+                // The share only keeps room for the approximate body. With none to show,
+                // an import the user can cancel runs the exact route as far as it goes.
                 // Not the check of a saved part, which has to open it as it will open.
                 Err(refused) if soliddraft_kernel_api::Interrupt::current().is_some_and(|i| i.lifts_limits()) => {
                     model = catallax_topology::Model::new();
-                    match during_open(format, || within_share(LAST_RESORT_WORK, || apply(&mut model)))? {
-                        Some(Ok(imported)) => Ok(imported),
-                        _ => return Err(refused),
-                    }
+                    Ok(during_open(format, || apply(&mut model))?.map_err(|_| refused)?)
                 }
                 answer => return answer,
             },
@@ -563,17 +557,10 @@ impl CatallaxKernel {
                     return Err(mismatch());
                 }
             }
+            // A current record matches whole. Importing a third time to check it would
+            // make a saved part cost more to open than it did to import.
             Some(saved) => {
                 let saved: catallax_import::RepairRecord = wire(saved)?;
-                catallax_import::rebuild_source(
-                    &mut catallax_topology::Model::new(),
-                    source_format(format),
-                    request.source,
-                    &options,
-                    &saved,
-                    None,
-                )
-                .map_err(|error| refusal(format, error))?;
                 if saved != imported.record {
                     return Err(mismatch());
                 }

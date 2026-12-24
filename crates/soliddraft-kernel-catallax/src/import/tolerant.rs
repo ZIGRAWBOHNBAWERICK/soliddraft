@@ -1,8 +1,5 @@
 //! Retain the default reader's geometry and evidence without an exact-model cast.
 
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
-
 use catallax_import::tolerant::admission::NativeStage;
 use catallax_import::tolerant::opened::{self, BodyView, OpenedStep, Tier};
 
@@ -13,40 +10,6 @@ pub(super) const FORMAT: &str = "soliddraft-tolerant-import/1";
 /// The work a read may spend before the file is read again under Catallax's own limits.
 /// It is what an edit may do, so every file read within an edit reads as before.
 const READ_PROOF_WORK: u64 = crate::request::EDIT_STOPGAP_WORK;
-
-/// Runs a read where Cancel ends the wait for it. Catallax stops a read only through a
-/// work allowance, and under one it gives another answer, so a cancelled read without one
-/// runs on to its end on its own thread and is dropped.
-fn unless_cancelled<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    let Some(interrupt) = Interrupt::current() else { return Some(read()) };
-    let (sender, answer) = mpsc::channel();
-    let reading = std::thread::Builder::new()
-        .name("step-read".into())
-        .stack_size(8 * 1024 * 1024)
-        .spawn(move || drop(sender.send(read())))
-        .ok()?;
-    loop {
-        match answer.recv_timeout(Duration::from_millis(10)) {
-            Ok(value) => return Some(value),
-            Err(RecvTimeoutError::Timeout) if interrupt.stopped() => return None,
-            Err(RecvTimeoutError::Timeout) => {}
-            // The read panicked, which the caller is to see as before.
-            Err(RecvTimeoutError::Disconnected) => std::panic::resume_unwind(reading.join().err()?),
-        }
-    }
-}
-
-/// Reads a file into the kernel's bodies, and says whether none was cut short by a limit.
-fn read_step(source: &[u8], sha256: &str) -> KernelResult<(Arc<OpenedStep>, bool)> {
-    let step = catallax_recipe::StepId::new("import_source").expect("constant step id");
-    let opened = opened::open_step(source, sha256, &step, Default::default(), &mut Decider::default())
-        .map_err(admission_error)?;
-    if catallax_numbers::current_operation_work().exhausted {
-        return Err(KernelError::InvalidInput(TOO_COMPLEX.into()));
-    }
-    let complete = !resource_incomplete(&opened);
-    Ok((Arc::new(opened), complete))
-}
 
 fn admission_error(error: catallax_import::tolerant::Error) -> KernelError {
     match error {
@@ -161,7 +124,16 @@ impl CatallaxKernel {
         if let Some(opened) = self.state()?.tolerant_imports.get(&sha256) {
             return Ok(opened.clone());
         }
-        let read = || read_step(source, &sha256);
+        let read = || {
+            let step = catallax_recipe::StepId::new("import_source").expect("constant step id");
+            let opened = opened::open_step(source, &sha256, &step, Default::default(), &mut Decider::default())
+                .map_err(admission_error)?;
+            if catallax_numbers::current_operation_work().exhausted {
+                return Err(KernelError::InvalidInput(TOO_COMPLEX.into()));
+            }
+            let complete = !resource_incomplete(&opened);
+            Ok((Arc::new(opened), complete))
+        };
         // The browser and a caller's own allowance keep their limit.
         let (opened, complete) = if cfg!(target_arch = "wasm32") || crate::request::active() {
             crate::RequestPolicy::Open.run(read).0?
@@ -172,9 +144,7 @@ impl CatallaxKernel {
                 // billions of units on a plain block. With no allowance Catallax stops
                 // that proof after a small share of its own and samples the body. That
                 // is the file's answer, so it is kept.
-                let (source, sha256) = (source.to_vec(), sha256.clone());
-                let again = unless_cancelled(move || read_step(&source, &sha256));
-                (again.ok_or_else(|| KernelError::InvalidInput(TOO_COMPLEX.into()))??.0, true)
+                (read()?.0, true)
             } else {
                 first?
             }
@@ -335,15 +305,6 @@ mod tests {
         }
         let (prefix, suffix) = first.rsplit_once("ENDSEC;").unwrap();
         format!("{prefix}{renamed}ENDSEC;{suffix}").into_bytes()
-    }
-
-    #[test]
-    fn cancel_ends_the_wait_for_a_read_it_cannot_stop() {
-        let interrupt = Interrupt::new();
-        let (end, ended) = mpsc::channel::<()>();
-        interrupt.stop();
-        assert!(interrupt.run(|| unless_cancelled(move || ended.recv())).is_none());
-        drop(end);
     }
 
     #[test]

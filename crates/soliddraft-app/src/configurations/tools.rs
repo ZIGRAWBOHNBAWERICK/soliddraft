@@ -107,7 +107,8 @@ fn run_one(state: &mut AppState, tool: &str, input: &Value) -> Result<Value, Str
         }
         "assembly_activate_configuration" => {
             let id = id_of(doc, &name(input, "name")?)?;
-            edit(doc.activate_configuration(id))?;
+            let done = doc.activate_configuration(id).map_err(|e| e.to_string())?;
+            extra = json!({ "broken_mates": done.broken_mates, "notes": done.notes });
         }
         "assembly_rename_configuration" => {
             let id = id_of(doc, &name(input, "name")?)?;
@@ -146,12 +147,15 @@ fn run_one(state: &mut AppState, tool: &str, input: &Value) -> Result<Value, Str
         "assembly_component_configuration" => {
             let id = id_in(input, "component", "component is the component's id")?;
             let component = soliddraft_assembly::ComponentId(id);
-            let notes = doc.set_configuration(component, input["configuration"].as_str()).map_err(|e| e.to_string())?;
+            let done = doc.set_configuration(component, input["configuration"].as_str()).map_err(|e| e.to_string())?;
             doc.finish_loading();
             let choices = doc.configurations_for(component).map_err(|e| e.to_string())?;
             let shown = doc.configuration_of(component).map_err(|e| e.to_string())?;
-            extra =
-                json!({ "component": { "id": id, "configuration": shown, "configurations": choices }, "notes": notes });
+            extra = json!({
+                "component": { "id": id, "configuration": shown, "configurations": choices },
+                "broken_mates": done.broken_mates,
+                "notes": done.notes,
+            });
         }
         _ => unreachable!("listed in run"),
     }

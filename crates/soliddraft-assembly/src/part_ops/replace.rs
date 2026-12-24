@@ -2,15 +2,27 @@
 //! finds its face or edge there stays; one that does not is kept, listed and left out of
 //! the solve until the user fixes it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use soliddraft_document::{DocKind, DocRef};
+use soliddraft_document::{ConfigurationId, DocKind, DocRef};
 
 use super::invalid;
 use crate::document::{AssemblyDocument, EditError};
 use crate::mates::bodies::Scope;
 use crate::mates::{FaceEndpoint, Mate, MateEntry, MateId};
 use crate::path::{ComponentId, OccurrencePath};
+use crate::schema::Assembly;
+
+/// Which mates [`AssemblyDocument::match_mates`] looks at again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Recheck {
+    /// Every one: a component places another document now.
+    All,
+    /// Every one that holds something: what the parts show may have changed.
+    Unsuppressed,
+    /// Those waiting to be fixed: new revisions of the files may have what they lost.
+    Marked,
+}
 
 /// What a Replace did.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -48,28 +60,41 @@ impl AssemblyDocument {
             vec![component]
         };
         let same_document = with.id == old.id;
+        let mut done = Replaced { components: targets.clone(), ..Default::default() };
+        let kept_names = self.match_configurations(&truth, &targets, &with, &mut done.notes)?;
+        let shown = |c: &ComponentId| {
+            let placed = truth.component(*c).and_then(|c| truth.source(c.source));
+            placed.and_then(|s| s.document.configuration.clone())
+        };
+        let now: HashMap<ComponentId, ConfigurationId> = targets.iter().filter_map(|c| Some((*c, shown(c)?))).collect();
         // A source of the same file at another revision takes the new one when nothing
         // else places it.
         let sharing = truth.components.iter().filter(|c| !targets.contains(&c.id));
         let kept: HashSet<_> = sharing.map(|c| c.source).collect();
         truth.sources.retain(|s| kept.contains(&s.id));
-        let shared = truth
-            .sources
-            .iter()
-            .find(|s| s.document.id == with.id && s.document.configuration == with.configuration)
-            .map(|s| (s.id, s.document.pinned.clone()));
-        let source = match shared {
-            Some((_, pinned)) if pinned != with.pinned => {
-                return Err(invalid("the assembly places another revision of that file; Update it first"));
-            }
-            _ => truth.add_source(with.clone()),
-        };
+        if truth.sources.iter().any(|s| s.document.id == with.id && s.document.pinned != with.pinned) {
+            return Err(invalid("the assembly places another revision of that file; Update it first"));
+        }
         let assembly = with.kind == DocKind::Assembly;
         for id in &targets {
-            let c = truth.component_mut(*id).ok_or(EditError::NoComponent(*id))?;
+            let mut document = with.clone();
+            let matched = now.get(id).and_then(|was| kept_names.get(was).cloned());
+            document.configuration = matched.or(with.configuration.clone());
+            let source = truth.add_source(document);
+            let c = truth.component_mut(*id).expect("found above");
             let was_rigid = c.rigid;
             c.source = source;
             c.rigid = assembly && (was_rigid || old.kind != DocKind::Assembly);
+        }
+        // What each configuration shows of the replaced components is matched the same way.
+        let states = truth.configurations.iter_mut().filter_map(|c| c.state.as_mut());
+        for state in states {
+            for component in state.components.iter_mut().filter(|c| targets.contains(&c.id)) {
+                if let Some(shows) = &mut component.shows {
+                    let matched = shows.configuration.as_ref().and_then(|was| kept_names.get(was));
+                    shows.configuration = matched.cloned().or_else(|| with.configuration.clone());
+                }
+            }
         }
         let gone: HashSet<ComponentId> = targets.iter().copied().collect();
         // What the assembly said about the insides of another file does not apply to this one.
@@ -87,7 +112,6 @@ impl AssemblyDocument {
             }
         }
         truth.prune_overrides();
-        let mut done = Replaced { components: targets.clone(), ..Default::default() };
         truth.normalize();
         truth.format = truth.written_format().into();
         // Read the new structure first: the mates are matched against what it places. The
@@ -99,7 +123,7 @@ impl AssemblyDocument {
         candidate.assembly.mates = mates;
         candidate.assembly.mate_controller = controller;
         candidate.assembly.unresolved_mates = unresolved;
-        candidate.match_mates(&gone);
+        candidate.match_mates(Recheck::All);
         done.unresolved = candidate
             .assembly
             .known_mates()
@@ -114,26 +138,88 @@ impl AssemblyDocument {
         Ok(done)
     }
 
-    /// Points every mate end on the replaced components at the part now there, and marks
-    /// the mates whose face or edge that part does not have. A mate marked before is
-    /// tried again when its component is replaced.
-    fn match_mates(&mut self, replaced: &HashSet<ComponentId>) {
-        let touches = |p: &OccurrencePath| p.steps().first().is_some_and(|s| replaced.contains(&s.component));
+    /// For each configuration `targets` show, in the active assembly configuration or
+    /// another, the configuration of the same name in `with`. A name `with` does not have
+    /// is noted, and that component shows the one the new file was saved in. Without the
+    /// old file, which may be what Replace is for, a configuration is matched by identity.
+    fn match_configurations(
+        &mut self,
+        truth: &Assembly,
+        targets: &[ComponentId],
+        with: &DocRef,
+        notes: &mut Vec<String>,
+    ) -> Result<HashMap<ConfigurationId, ConfigurationId>, EditError> {
+        let mut shown: HashMap<ConfigurationId, ComponentId> = HashMap::new();
+        for &target in targets {
+            let states = truth.configurations.iter().filter_map(|c| c.state.as_ref());
+            let kept = states.flat_map(|s| &s.components).filter(|c| c.id == target);
+            let kept = kept.filter_map(|c| c.shows.as_ref()?.configuration.clone());
+            let now = truth.component(target).and_then(|c| truth.source(c.source));
+            for configuration in kept.chain(now.and_then(|s| s.document.configuration.clone())) {
+                shown.entry(configuration).or_insert(target);
+            }
+        }
+        let mut matched = HashMap::new();
+        if shown.is_empty() {
+            return Ok(matched);
+        }
+        let new = self.choices_of(with)?;
+        for (was, component) in shown {
+            let old = self.configuration_choices(component).ok();
+            let name = old.and_then(|old| old.into_iter().find(|(id, _)| *id == was).map(|(_, name)| name));
+            let found = match &name {
+                Some(name) => new.iter().find(|(_, n)| n == name),
+                None => new.iter().find(|(id, _)| *id == was),
+            };
+            match found {
+                Some((id, _)) => {
+                    matched.insert(was, id.clone());
+                }
+                None => notes.push(match name {
+                    Some(name) => {
+                        format!("the new file has no configuration {name}; it shows the one it was saved in there")
+                    }
+                    None => {
+                        "the old file cannot be read, so the new one shows the configuration it was saved in".into()
+                    }
+                }),
+            }
+        }
+        notes.sort();
+        notes.dedup();
+        Ok(matched)
+    }
+
+    /// Points the ends of the mates `which` names at the parts now there, and marks a mate
+    /// with an end whose face or edge its part does not have; one with every end found is
+    /// unmarked. A part that cannot be read says nothing, so its mates keep their mark.
+    pub(crate) fn match_mates(&mut self, which: Recheck) {
         let mut mates = std::mem::take(&mut self.assembly.mates);
         let mut lost: HashSet<MateId> = self.assembly.unresolved_mates.iter().copied().collect();
         for entry in &mut mates {
             let MateEntry::Known(mate) = entry else { continue };
-            if !mate.ends().iter().any(|e| touches(e.path)) {
+            // A mate on a suppressed occurrence holds nothing and is left as it is, except
+            // by Replace, which puts another document there.
+            if (which == Recheck::Marked && !lost.contains(&mate.id()))
+                || (which != Recheck::All
+                    && Scope::new(&self.assembly, &self.table, &self.store).left_out(&OccurrencePath::root(), mate))
+            {
                 continue;
             }
-            let mut found = true;
+            // Whether every end was found, and whether every end could be looked for.
+            let (mut found, mut read) = (true, true);
+            // Every end: one end coming back says nothing about the others.
             for end in mate.faces_mut() {
-                if touches(&end.path) {
-                    found &= self.match_end(end);
+                if end.path.steps().is_empty() {
+                    continue;
+                }
+                match self.match_end(end) {
+                    Some(there) => found &= there,
+                    None => read = false,
                 }
             }
             for end in mate.part_ends_mut() {
-                if !touches(&end.path) {
+                if end.path.steps().is_empty() {
                     continue;
                 }
                 match Scope::new(&self.assembly, &self.table, &self.store).part_source(&end.path) {
@@ -146,10 +232,10 @@ impl AssemblyDocument {
                     Err(_) => found = false,
                 }
             }
-            if found {
-                lost.remove(&mate.id());
-            } else {
+            if !found {
                 lost.insert(mate.id());
+            } else if read {
+                lost.remove(&mate.id());
             }
         }
         // A gear, rack or screw reads other mates' motion: without them it has none.
@@ -166,11 +252,12 @@ impl AssemblyDocument {
     }
 
     /// Retargets one face end to the part now at its path, when that part has the face.
-    fn match_end(&mut self, end: &mut FaceEndpoint) -> bool {
+    /// `None` when the part cannot be read, so nothing is known about its faces.
+    fn match_end(&mut self, end: &mut FaceEndpoint) -> Option<bool> {
         let scope = Scope::new(&self.assembly, &self.table, &self.store);
-        let Ok(source) = scope.part_source(&end.path) else { return false };
+        let Ok(source) = scope.part_source(&end.path) else { return Some(false) };
         let source = self.rebased_source(&source, &scope.chain(&end.path));
-        let Some(document) = source.id else { return false };
+        let Some(document) = source.id else { return Some(false) };
         let shape = end.support.as_ref().and_then(crate::mates::StoredSupport::shape);
         let support = match shape {
             Some(kind) => self.prove_shape(&source, &end.entity, kind, None).map(|s| Some(s.stored())),
@@ -182,9 +269,10 @@ impl AssemblyDocument {
                 end.document = document;
                 end.configuration = source.configuration;
                 end.support = support;
-                true
+                Some(true)
             }
-            _ => false,
+            Ok(_) => Some(false),
+            Err(_) => self.proof_part(&source).is_ok().then_some(false),
         }
     }
 }

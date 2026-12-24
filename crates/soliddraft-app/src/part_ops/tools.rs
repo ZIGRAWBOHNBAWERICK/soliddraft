@@ -80,13 +80,30 @@ pub(crate) fn pattern_params() -> Vec<(&'static str, Value)> {
 
 /// The one tool the assistant has for all four, which keeps it within the number of tools a
 /// request may carry.
+const ACTIONS: [&str; 7] = [
+    "replace",
+    "mirror",
+    "pattern",
+    "delete_pattern",
+    "component_configuration",
+    "add_configuration",
+    "activate_configuration",
+];
+
 pub(crate) fn parts_params() -> Vec<(&'static str, Value)> {
-    let actions = ["replace", "mirror", "pattern", "delete_pattern"];
+    let actions = ACTIONS;
     let mut params = vec![
         ("action", one_of(&actions, "What to do. Give only that action's fields")),
         ("paths", optional(array(string("A component's path, such as \"4\""), "The components; one for replace"))),
         ("with", optional(string("Replace: the part or assembly file that takes its place"))),
         ("every_copy", optional(boolean("Replace: also every other component placing the same file"))),
+        (
+            "configuration",
+            optional(string(
+                "The configuration's name. component_configuration: the part's or sub-assembly's, left out for \
+                 the one its file was saved in; the others: the assembly's",
+            )),
+        ),
     ];
     for (name, schema) in mirror_params().into_iter().chain(pattern_params()) {
         if !params.iter().any(|(taken, _)| *taken == name) {
@@ -105,15 +122,32 @@ fn unfolded(name: &str, input: &Value) -> Result<(String, Value), String> {
     let fields = input.as_object_mut().ok_or("bad input: not an object")?;
     let action = fields.remove("action");
     let action = action.as_ref().and_then(Value::as_str).unwrap_or_default();
-    if !["replace", "mirror", "pattern", "delete_pattern"].contains(&action) {
-        return Err("action is replace, mirror, pattern or delete_pattern".into());
+    if !ACTIONS.contains(&action) {
+        return Err(format!("action is one of {}", ACTIONS.join(", ")));
     }
-    if action == "replace" {
+    let mut one_path = || {
         let paths = fields.remove("paths").unwrap_or_default();
-        let [path] = paths.as_array().map(Vec::as_slice).unwrap_or_default() else {
-            return Err("replace takes one path in paths".into());
-        };
-        fields.insert("path".into(), path.clone());
+        match paths.as_array().map(Vec::as_slice).unwrap_or_default() {
+            [path] => Ok(path.clone()),
+            _ => Err(format!("{action} takes one path in paths")),
+        }
+    };
+    match action {
+        "replace" => {
+            let path = one_path()?;
+            fields.insert("path".into(), path);
+        }
+        "component_configuration" => {
+            let path = one_path()?;
+            let id = path.as_str().and_then(|p| p.parse::<u32>().ok());
+            let id = id.ok_or("component_configuration takes the path of one of the assembly's own components")?;
+            fields.insert("component".into(), json!(id));
+        }
+        "add_configuration" | "activate_configuration" => {
+            let name = fields.remove("configuration").ok_or("configuration names the configuration")?;
+            fields.insert("name".into(), name);
+        }
+        _ => {}
     }
     Ok((format!("assembly_{action}"), input))
 }
@@ -359,6 +393,9 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
     }
     let (name, input) = unfolded(name, input)?;
     let input = &input;
+    if let Some(done) = crate::configurations::tools::run(state, &name, input) {
+        return done;
+    }
     let mut answer = match name.as_str() {
         "assembly_delete_pattern" => {
             let id = input["pattern_id"].as_u64().and_then(|n| u32::try_from(n).ok());
@@ -404,6 +441,17 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
     let (name, input) = unfolded(name, input)?;
     let input = &input;
     match name.as_str() {
+        "assembly_add_configuration" | "assembly_activate_configuration" => {
+            let what = if name == "assembly_add_configuration" { "Add" } else { "Activate" };
+            let named = input["name"].as_str().unwrap_or_default();
+            Ok((format!("{what} configuration {named}"), Vec::new()))
+        }
+        "assembly_component_configuration" => {
+            let id = input["component"].as_u64().and_then(|n| u32::try_from(n).ok());
+            let id = ComponentId(id.ok_or("component is the component's id")?);
+            let shown = input["configuration"].as_str().unwrap_or("the configuration its file was saved in");
+            Ok((format!("Show {} in {shown}", label(state, id)), Vec::new()))
+        }
         "assembly_delete_pattern" => Ok((format!("Delete pattern {}", input["pattern_id"]), Vec::new())),
         "assembly_replace" => {
             let input: ReplaceInput = read(input)?;
@@ -435,7 +483,9 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
             let what = match &rule {
                 PatternRule::Linear { spacing, count, .. } => format!("{count} in a line, {spacing} mm apart"),
                 PatternRule::Circular { count, angle, .. } => format!("{count} round an axis, {angle}° apart"),
-                PatternRule::Driven { .. } => format!("{} places of a part's feature", rule.len()),
+                PatternRule::Driven { places, .. } => {
+                    format!("{} places of a part's feature", places.iter().filter(|p| !p.gone).count())
+                }
             };
             let summary = match id {
                 Some(id) => format!("Change pattern {id}"),

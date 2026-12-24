@@ -3,11 +3,12 @@
 
 use glam::DVec3;
 use serde_json::{Value, json};
-use soliddraft_assembly::AssemblyDocument;
+use soliddraft_assembly::{AssemblyDocument, ComponentId};
 
 use super::asm::{Args, numbers, paths};
 
-/// `asm config <file> <list | add NAME | activate NAME | rename NAME NEW | delete NAME>`.
+/// `asm config <file> <list | add NAME | activate NAME | rename NAME NEW | delete NAME |
+/// component ID [NAME | --saved]>`.
 pub(crate) fn config(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<bool, String> {
     let id = |doc: &AssemblyDocument, name: &str| {
         doc.configuration_id(name).ok_or(format!("there is no configuration called {name}"))
@@ -23,8 +24,30 @@ pub(crate) fn config(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> R
         }
         [verb, name] if verb == "activate" => {
             let c = id(doc, name)?;
-            doc.activate_configuration(c).map_err(|e| e.to_string())?;
+            let done = doc.activate_configuration(c).map_err(|e| e.to_string())?;
             println!("activated {name}");
+            done.messages().iter().for_each(|m| println!("{m}"));
+        }
+        [verb, component] if verb == "component" && !a.saved => {
+            let component = component_id(component)?;
+            let choices = doc.configurations_for(component).map_err(|e| e.to_string())?;
+            let definition = doc.table().find(&component.into()).map(|row| doc.table().definition(row));
+            let shown = definition.and_then(|d| doc.shown_configuration(d));
+            let shown = shown.map(|s| s.name.clone());
+            if a.json {
+                println!("{}", json!({"component": component.0, "configuration": shown, "configurations": choices}));
+            } else {
+                let shown = shown.unwrap_or_else(|| "its only configuration".into());
+                println!("component {component} shows {shown}; it has {}", choices.join(", "));
+            }
+            return Ok(false);
+        }
+        [verb, component, rest @ ..] if verb == "component" && rest.len() == usize::from(!a.saved) => {
+            let component = component_id(component)?;
+            let name = rest.first().map(String::as_str);
+            let done = doc.set_configuration(component, name).map_err(|e| e.to_string())?;
+            println!("component {component} shows {}", name.unwrap_or("the configuration its file was saved in"));
+            done.messages().iter().for_each(|m| println!("{m}"));
         }
         [verb, name, new] if verb == "rename" => {
             let c = id(doc, name)?;
@@ -36,9 +59,17 @@ pub(crate) fn config(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> R
             doc.delete_configuration(c).map_err(|e| e.to_string())?;
             println!("deleted {name}");
         }
-        _ => return Err("config takes list, add NAME, activate NAME, rename NAME NEW or delete NAME".into()),
+        _ => {
+            return Err("config takes list, add NAME, activate NAME, rename NAME NEW, delete NAME or \
+                        component ID [NAME | --saved]"
+                .into());
+        }
     }
     Ok(true)
+}
+
+fn component_id(text: &str) -> Result<ComponentId, String> {
+    text.parse::<u32>().map(ComponentId).map_err(|_| format!("{text} is not a component id"))
 }
 
 /// The configurations as JSON: each with its id, name and whether it is active.

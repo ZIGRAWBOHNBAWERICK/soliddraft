@@ -11,7 +11,7 @@ use crate::document::{AssemblyDocument, EditError};
 use crate::mates::bodies::Scope;
 use crate::path::{ComponentId, OccurrencePath, PatternId};
 use crate::placement::Placement;
-use crate::schema::{Assembly, DrivenPlace, PatternRule};
+use crate::schema::{Assembly, DrivenPlace, Pattern, PatternRule};
 
 /// How near two readings of one place are, in millimetres.
 const SAME_PLACE: f64 = 1e-6;
@@ -56,6 +56,7 @@ fn numbered(repeats: &Repeats, numbers: &[u32]) -> Vec<DrivenPlace> {
             by: if number == 0 { Placement::IDENTITY } else { at(i).compose(&back) },
             at: vector(place.at).to_array(),
             key: place.key,
+            gone: false,
         })
         .collect();
     out.sort_by_key(|p| p.number);
@@ -95,6 +96,62 @@ fn matched(old: &[DrivenPlace], new: &[Read], same: bool) -> Vec<Option<usize>> 
     found
 }
 
+/// The number each of `new` has among the places a pattern knows. Those the part has now
+/// are matched first, then those it did not have; the others take numbers after all.
+fn numbers_for(old: &[DrivenPlace], new: &[Read], same: bool) -> Vec<u32> {
+    let (gone, present): (Vec<DrivenPlace>, Vec<DrivenPlace>) = old.iter().cloned().partition(|p| p.gone);
+    let mut found: Vec<Option<u32>> =
+        matched(&present, new, same).into_iter().map(|o| Some(present[o?].number)).collect();
+    let unknown: Vec<usize> = (0..new.len()).filter(|n| found[*n].is_none()).collect();
+    let rest: Vec<Read> = unknown.iter().map(|n| new[*n]).collect();
+    for (n, o) in unknown.into_iter().zip(matched(&gone, &rest, same)) {
+        found[n] = o.map(|o| gone[o].number);
+    }
+    let mut next = old.iter().map(|p| p.number).max().unwrap_or(0);
+    found
+        .into_iter()
+        .map(|number| {
+            number.unwrap_or_else(|| {
+                next += 1;
+                next
+            })
+        })
+        .collect()
+}
+
+/// Keeps in `places`, as gone, those of `old` that have no number among them.
+fn keep_gone(places: &mut Vec<DrivenPlace>, old: &[DrivenPlace]) {
+    let gone = old.iter().filter(|o| places.iter().all(|p| p.number != o.number));
+    let gone: Vec<DrivenPlace> = gone.map(|o| DrivenPlace { gone: true, ..o.clone() }).collect();
+    places.extend(gone);
+    places.sort_by_key(|p| p.number);
+}
+
+/// `rule`, keeping the places `was` knows and it does not have when both follow the same
+/// feature: the pattern made again knows them under numbers after its own, and `skipped`
+/// leaves out those that were left out.
+fn keeping_places(was: &Pattern, mut rule: PatternRule, skipped: &mut Vec<u32>) -> PatternRule {
+    if let (
+        PatternRule::Driven { component: c, document: d, feature: f, places: old, .. },
+        PatternRule::Driven { component, document, feature, places, .. },
+    ) = (&was.rule, &mut rule)
+        && (c, d, f) == (component, document, feature)
+    {
+        let new: Vec<Read> = places.iter().map(|p| (p.key, DVec3::from_array(p.at))).collect();
+        let found = matched(old, &new, true);
+        let mut next = places.iter().map(|p| p.number).max().unwrap_or(0);
+        for (_, place) in old.iter().enumerate().filter(|(i, _)| !found.contains(&Some(*i))) {
+            next += 1;
+            if was.skips(place.number) && !skipped.contains(&next) {
+                skipped.push(next);
+            }
+            places.push(DrivenPlace { number: next, gone: true, ..place.clone() });
+        }
+        skipped.sort();
+    }
+    rule
+}
+
 /// The number each place of `from` has in `to`, two rules that follow a part.
 pub(crate) fn same_places(from: &PatternRule, to: &PatternRule) -> HashMap<u32, u32> {
     let (
@@ -112,14 +169,15 @@ pub(crate) fn same_places(from: &PatternRule, to: &PatternRule) -> HashMap<u32, 
     found.into_iter().zip(new).filter_map(|(o, p)| Some((old[o?].number, p.number))).collect()
 }
 
-/// Forgets what the assembly says about members of pattern `id` that it no longer places.
+/// Forgets what the assembly says about members of pattern `id` that it no longer knows:
+/// an edit of the pattern left them out or does not make them.
 fn forget_members(truth: &mut Assembly, id: PatternId) {
     let pattern = truth.pattern(id).cloned();
     truth.forget_occurrences(&|p: &OccurrencePath| {
         let Some(step) = p.steps().first() else { return false };
         match step.member {
             Some((member_of, i)) if member_of == id => {
-                pattern.as_ref().is_none_or(|p| !p.places(i) || !p.seeds.contains(&step.component))
+                pattern.as_ref().is_none_or(|p| !p.knows(i) || !p.seeds.contains(&step.component))
             }
             _ => false,
         }
@@ -232,8 +290,16 @@ impl AssemblyDocument {
         let (label, id) = match id {
             Some(id) => {
                 let missing = || invalid(format!("the assembly has no pattern {id}"));
-                let was = truth.pattern(id).ok_or_else(missing)?.rule.clone();
-                truth.renumber_members(id, &*was.renumbering(&rule));
+                let was = truth.pattern(id).ok_or_else(missing)?.clone();
+                let (mut rule, mut skipped) = (rule, skipped);
+                if was.rule != rule {
+                    rule = keeping_places(&was, rule, &mut skipped);
+                    truth.renumber_members(id, &*was.rule.renumbering(&rule));
+                    // What other configurations placed is read again when they are shown.
+                    for state in truth.configurations.iter_mut().filter_map(|c| c.state.as_mut()) {
+                        state.patterns.retain(|p| p.id != id);
+                    }
+                }
                 let pattern = truth.patterns.iter_mut().find(|p| p.id == id).ok_or_else(missing)?;
                 (pattern.seeds, pattern.rule, pattern.skipped) = (seeds, rule, skipped);
                 ("Edit pattern", id)
@@ -262,7 +328,8 @@ impl AssemblyDocument {
     }
 
     /// Reads again the places of the patterns that follow a part (of `only` these
-    /// components, when given), and shows them. A place the part still has keeps its member.
+    /// components, when given), and shows them. A place keeps its number, and one the part
+    /// does not have now is kept as gone, with what the assembly says about its member.
     /// A pattern whose feature is gone, or whose original's place is, keeps its copies where
     /// they were and is named in `notes`. True when a pattern changed.
     pub(crate) fn follow_patterns(&mut self, only: Option<&HashSet<ComponentId>>, notes: &mut Vec<String>) -> bool {
@@ -284,41 +351,31 @@ impl AssemblyDocument {
                 continue;
             };
             let new: Vec<_> = repeats.places.iter().map(|p| (p.key, vector(p.at))).collect();
-            let mut next = old.iter().map(|p| p.number).max().unwrap_or(0);
-            let numbers: Vec<u32> = matched(old, &new, same)
-                .into_iter()
-                .map(|o| match o {
-                    Some(o) => old[o].number,
-                    None => {
-                        next += 1;
-                        next
-                    }
-                })
-                .collect();
+            let numbers = numbers_for(old, &new, same);
             if !numbers.contains(&0) {
                 notes.push(format!(
                     "{name} no longer has the place the original of pattern {id} sits at; its copies stay where they were"
                 ));
                 continue;
             }
+            let mut places = numbered(repeats, &numbers);
+            keep_gone(&mut places, old);
             let rule = PatternRule::Driven {
                 component: *component,
                 document: now,
                 feature: repeats.feature.0,
                 name: repeats.name.clone(),
-                places: numbered(repeats, &numbers),
+                places,
             };
             let Some(pattern) = self.assembly.patterns.iter_mut().find(|p| p.id == id) else { continue };
             if pattern.rule != rule {
-                pattern.rule = rule;
-                let kept: Vec<u32> = pattern.skipped.iter().copied().filter(|i| pattern.rule.has(*i)).collect();
-                if kept.len() < pattern.skipped.len() {
-                    let lost = pattern.skipped.len() - kept.len();
+                let lost = |i: &&u32| !pattern.rule.gone(**i) && rule.gone(**i);
+                let lost = pattern.skipped.iter().filter(lost).count();
+                if lost > 0 {
                     let places = if lost == 1 { "a place" } else { "places" };
                     notes.push(format!("{name} no longer has {places} pattern {id} left out"));
                 }
-                pattern.skipped = kept;
-                forget_members(&mut self.assembly, id);
+                pattern.rule = rule;
                 changed = true;
             }
         }

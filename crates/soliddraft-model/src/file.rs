@@ -838,6 +838,11 @@ impl PartIdentity {
         self.configurations.active().cloned().unwrap_or_else(|| ConfigurationId(DEFAULT_ROW.into()))
     }
 
+    /// The configurations a placement can name, by stable id and name, Default first.
+    pub fn configuration_names(&self) -> Vec<(ConfigurationId, String)> {
+        self.configurations.names()
+    }
+
     /// The name of configuration `id`.
     pub fn configuration_name<'a>(&'a self, id: &'a ConfigurationId) -> &'a str {
         self.configurations.row_properties(id).map_or(&id.0, |(name, _)| name)

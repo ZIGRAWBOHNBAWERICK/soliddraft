@@ -1240,12 +1240,22 @@ impl AssemblyDocument {
         if let Some(found) = self.shown_configurations.get(&key) {
             return found.clone();
         }
-        // A file not read yet is asked again.
-        let file = self.definition_configurations(definition).ok()?;
-        let id = key.configuration.clone().or(file.saved);
-        let name = id.and_then(|id| file.choices.iter().find(|(c, _)| *c == id).map(|(_, name)| name.clone()));
-        let choices: Vec<String> = file.choices.into_iter().map(|(_, name)| name).collect();
-        let shown = name.filter(|_| choices.len() > 1).map(|name| Arc::new(ShownConfiguration { name, choices }));
+        // A definition not read yet is asked again; a file that cannot be read is not, so
+        // that asking every frame costs nothing.
+        let d = self.store.get(definition);
+        let read = match d.kind {
+            DocKind::Assembly => d.original.is_some() || d.assembly.is_some(),
+            _ => self.refs.contains_key(&definition),
+        };
+        if !read {
+            return None;
+        }
+        let shown = self.definition_configurations(definition).ok().and_then(|file| {
+            let id = key.configuration.clone().or(file.saved)?;
+            let name = file.choices.iter().find(|(c, _)| *c == id).map(|(_, name)| name.clone())?;
+            let choices: Vec<String> = file.choices.into_iter().map(|(_, name)| name).collect();
+            (choices.len() > 1).then(|| Arc::new(ShownConfiguration { name, choices }))
+        });
         self.shown_configurations.insert(key, shown.clone());
         shown
     }
@@ -1292,12 +1302,16 @@ impl AssemblyDocument {
         let c = self.assembly.component(component).ok_or(EditError::NoComponent(component))?;
         let document =
             self.assembly.source(c.source).map(|s| s.document.clone()).ok_or(EditError::NoComponent(component))?;
-        if !matches!(document.kind, DocKind::Part | DocKind::Assembly) {
-            return Err(EditError::Invalid(format!("{} has no configurations", label_of(&document))));
+        match document.kind {
+            DocKind::Part => self.choices_of(&document),
+            // A sub-assembly's are in the structure already read, with or without its file.
+            DocKind::Assembly => {
+                let row = self.row(&crate::configure::component_path(component))?;
+                let file = self.definition_configurations(self.table.definition(row)).map_err(EditError::Invalid)?;
+                Ok(file.choices)
+            }
+            _ => Err(EditError::Invalid(format!("{} has no configurations", label_of(&document)))),
         }
-        let row = self.row(&crate::configure::component_path(component))?;
-        let file = self.definition_configurations(self.table.definition(row)).map_err(EditError::Invalid)?;
-        Ok(file.choices)
     }
 
     /// Shows root component `component` in its part's or sub-assembly's configuration

@@ -243,6 +243,9 @@ struct Recipe {
     opposite_of: Option<crate::OppositeHand>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     script: Option<crate::PartScript>,
+    /// The edits that script does not say yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsaid_edits: Vec<crate::script::UnsaidEdit>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -296,9 +299,13 @@ impl Document {
     fn recipe(&self) -> Recipe {
         let cut_faces_named =
             self.stored_face_refs().iter().any(|(_, r)| r.generator == crate::reference::Generator::Cut);
-        let format = if reads_files(&self.features) {
+        let unsaid_edits = self.unsaid();
+        let holds = |needs: fn(&[Feature]) -> bool| {
+            needs(&self.features) || unsaid_edits.iter().any(|edit| needs(&edit.before.features))
+        };
+        let format = if holds(reads_files) {
             READINGS_FORMAT
-        } else if crate::context::needs_format(&self.features) {
+        } else if holds(crate::context::needs_format) {
             IN_CONTEXT_FORMAT
         } else if self.script.is_some() {
             SCRIPT_FORMAT
@@ -345,7 +352,8 @@ impl Document {
             pmi: self.pmi.clone(),
             display_states: self.materials.display_states.clone(),
             opposite_of: self.opposite_of.clone(),
-            script: self.saved_script(),
+            script: self.filed_script(),
+            unsaid_edits,
         }
     }
 
@@ -768,8 +776,8 @@ impl Document {
             let generated = unrecorded_hash(doc.truth());
             doc.opposite_of.iter_mut().for_each(|of| of.generated = generated.clone());
         }
-        // Without the part it describes beside it, the script describes this one.
-        doc.put_script(recipe.script);
+        // Without edits it does not say, the script describes this part.
+        doc.read_script(recipe.script, recipe.unsaid_edits).map_err(FileError::Invalid)?;
         Ok(doc)
     }
 
@@ -1170,6 +1178,7 @@ fn shape_hash(truth: &Value) -> ContentHash {
             "display_states",
             "opposite_of",
             "script",
+            "unsaid_edits",
         ] {
             map.remove(key);
         }

@@ -46,6 +46,9 @@ pub(crate) fn run(tools: &mut CommandTools<'_>, input: &Value, caller: &Caller) 
     if cfg!(target_arch = "wasm32") {
         return Err("a script runs from Run script or from the assistant here".into());
     }
+    if !tools.doc.model().in_step() {
+        return Err("The part's script does not say the last change yet. Close the open sketch or form first.".into());
+    }
     let how = How { assistant: matches!(caller, Caller::Assistant { .. }), ..How::default() };
     let tried = super::attempt(tools.doc, source, how, &super::alike(tools.doc), &|| false).map_err(|f| said(&f))?;
     tools.proposed_script(input, tried, caller)

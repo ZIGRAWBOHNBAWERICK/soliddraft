@@ -10,12 +10,14 @@
 //!
 //! Each undo entry is settled by itself, the first one first, so a refused edit takes no other
 //! with it. Edits made meanwhile, colours and other things a script does not describe stay.
+//! What waits for that, a script to run or the answer to a tool call, waits for this part as
+//! it is, and only the app's own writing may change it meanwhile.
 
 use std::time::Duration;
 
 use serde_json::json;
 use soliddraft_document::DocumentId;
-use soliddraft_model::{Contents, PartScript};
+use soliddraft_model::{Contents, Outcome, PartScript};
 use soliddraft_script::Failure;
 use web_time::Instant;
 
@@ -39,6 +41,36 @@ pub(crate) struct Sync {
     seen: Option<(DocumentId, u64, u64)>,
     /// What became of an edit while a sketch or a form was open. It waits until that is closed.
     ready: Option<(Edit, Result<Option<Tried>, String>)>,
+    /// What the user was told, and why edits were refused, since the part was last in step.
+    /// One message does not take the place of another.
+    told: Vec<String>,
+    refused: Vec<String>,
+    /// Whether the part has been in step since.
+    over: bool,
+}
+
+/// Why edits were refused since the part was last in step, and what else the script changed.
+pub fn said(state: &AppState) -> (&[String], &[String]) {
+    (&state.script.sync.refused, &state.script.sync.told)
+}
+
+/// What became of the last edits, once the part and its script are in step.
+pub(crate) fn outcome(state: &AppState) -> Result<Option<String>, String> {
+    let sync = &state.script.sync;
+    if !sync.refused.is_empty() {
+        return Err(sync.refused.join(" "));
+    }
+    Ok((!sync.told.is_empty()).then(|| sync.told.join(" ")))
+}
+
+/// Whether a sketch or a form is open, which holds the part as it is.
+fn form_open(state: &AppState) -> bool {
+    state.in_sketch() || state.editor.is_some()
+}
+
+/// Whether an edit is still to be written into the script, and nothing keeps it from being.
+pub(crate) fn writes(state: &AppState) -> bool {
+    !settled_now(state) && !form_open(state)
 }
 
 /// One edit that is being written into the script, with all it was written for: an answer
@@ -47,7 +79,6 @@ pub(crate) struct Sync {
 pub(crate) struct Edit {
     part: DocumentId,
     depth: usize,
-    entry: bool,
     script: PartScript,
     wanted: Contents,
 }
@@ -55,9 +86,9 @@ pub(crate) struct Edit {
 impl Edit {
     /// The first edit the script of `doc` does not say yet, and a copy of the part with it.
     fn first(doc: &Document) -> Option<(Self, Document)> {
-        let (depth, entry, copy) = doc.due()?;
+        let (depth, copy) = doc.due()?;
         let script = doc.model().script()?.clone();
-        let edit = Self { part: doc.instance(), depth, entry, script, wanted: copy.model().contents() };
+        let edit = Self { part: doc.instance(), depth, script, wanted: copy.model().contents() };
         Some((edit, copy))
     }
 }
@@ -91,7 +122,7 @@ pub(super) fn follow_up(doc: &mut Document, stopped: &dyn Fn() -> bool) -> Resul
     };
     let wanted = doc.model().contents();
     let deletes = was.features.iter().any(|f| wanted.features.iter().all(|own| own.id != f.id));
-    let mut why = None;
+    let mut why: Option<String> = None;
     for way in [Way::Lines, Way::AtEnd].into_iter().take(1 + usize::from(deletes)) {
         let made = back::write_back(doc, script, was, way, stopped).and_then(|back| {
             let Some(back) = back else { return Ok(None) };
@@ -105,7 +136,9 @@ pub(super) fn follow_up(doc: &mut Document, stopped: &dyn Fn() -> bool) -> Resul
         match made {
             Ok(made) => return Ok(made),
             Err(_) if stopped() => return Err(TOO_LONG.into()),
-            Err(error) => drop(why.get_or_insert(error)),
+            // The second way may know the reason where the first only knows that it can't.
+            Err(error) if why.as_ref().is_none_or(|why| why == back::UNSAID) => why = Some(error),
+            Err(_) => {}
         }
     }
     Err(why.unwrap_or_default())
@@ -119,29 +152,29 @@ fn settle(
     ran: Result<Option<Tried>, String>,
     wait: bool,
 ) -> Result<Option<String>, String> {
-    let at = (edit.depth, edit.entry);
     let lost = |labels: Vec<String>| {
         let labels = labels.join(", ");
         if labels.is_empty() { String::new() } else { format!(" What came after it went too: {labels}.") }
     };
-    match ran {
+    let why = match ran {
         Ok(Some(tried)) => {
-            let script = tried.script(&edit.script.name);
-            let labels = doc.settle(at, Some((tried.scratch.model(), script)), wait)?;
-            match lost(labels) {
-                lost if lost.is_empty() => Ok(tried.told),
-                lost => Err(format!("The script changed what a later change was made on.{lost}")),
+            let made = tried.scratch.model();
+            let outcome = Outcome::Written(Box::new(made.whole()), tried.script(&edit.script.name));
+            match doc.settle(edit.depth, outcome, Some(made), wait).map(lost) {
+                Ok(lost) if lost.is_empty() => return Ok(tried.told),
+                Ok(lost) => return Err(format!("The script changed what a later change was made on.{lost}")),
+                Err(why) => why,
             }
         }
-        Ok(None) => {
-            doc.take_as_said(edit.wanted.clone(), edit.depth + usize::from(edit.entry));
-            Ok(None)
-        }
-        Err(why) => {
-            let labels = doc.settle(at, None, wait)?;
-            Err(format!("{why} {TAKEN_BACK}{}", lost(labels)))
-        }
-    }
+        Ok(None) => match doc.settle(edit.depth, Outcome::Said, None, wait) {
+            Ok(_) => return Ok(None),
+            Err(why) => why,
+        },
+        Err(why) => why,
+    };
+    // Whatever stood in the way, the edit does not stay without a script that says it.
+    let labels = doc.settle(edit.depth, Outcome::Refused, None, wait)?;
+    Err(format!("{why} {TAKEN_BACK}{}", lost(labels)))
 }
 
 /// Brings the part's script in step with the part before it returns, for a command line or an
@@ -164,7 +197,7 @@ pub fn follow_now(doc: &mut Document) -> Result<Option<String>, String> {
 
 /// Keeps the open part and its script in step while the window runs, without holding it.
 pub(super) fn follow(state: &mut AppState) {
-    let open = state.in_sketch() || state.editor.is_some();
+    let open = form_open(state);
     if !open && let Some((edit, ran)) = state.script.sync.ready.take() {
         take(state, &edit, ran);
     }
@@ -172,8 +205,12 @@ pub(super) fn follow(state: &mut AppState) {
     if state.script.sync.seen == Some(now) {
         return;
     }
+    if state.script.sync.seen.is_some_and(|(part, ..)| part != now.0) {
+        state.script.sync.over = true;
+    }
     if settled_now(state) {
         state.script.sync.seen = Some(now);
+        state.script.sync.over = true;
         // The edit it was for was undone.
         state.script.job.take_if(|job| job.edit().is_some());
         return;
@@ -189,6 +226,10 @@ pub(super) fn follow(state: &mut AppState) {
         return;
     }
     state.script.job = None;
+    if std::mem::take(&mut state.script.sync.over) {
+        state.script.sync.told.clear();
+        state.script.sync.refused.clear();
+    }
     if let Err(why) = job::follow(state, edit, copy) {
         state.note(why, NoteKind::Error);
     }
@@ -203,7 +244,7 @@ pub(super) fn settled_now(state: &AppState) -> bool {
 pub(super) fn settled(state: &mut AppState, edit: Edit, ran: Result<Option<Tried>, Failure>, cancelled: bool) {
     let ran = ran.map_err(|failure| if cancelled { CANCELLED.to_owned() } else { failure.message });
     // What is open holds the part as it is.
-    if state.in_sketch() || state.editor.is_some() {
+    if form_open(state) {
         state.script.sync.ready = Some((edit, ran));
         return;
     }
@@ -224,13 +265,20 @@ fn take(state: &mut AppState, edit: &Edit, ran: Result<Option<Tried>, String>) {
     }
     let before = Found::of(&state.doc);
     match settle(&mut state.doc, edit, ran, false) {
+        Ok(told) => state.script.sync.told.extend(told),
+        Err(why) => state.script.sync.refused.push(why),
+    }
+    match outcome(state) {
         Ok(Some(told)) => state.note(told, NoteKind::Info),
         Ok(None) => {}
         Err(why) => refused(state, why),
     }
-    // A script file being chosen meanwhile was asked for on this part, not on another.
-    if state.script.asked == Some(before) {
-        state.script.asked = Some(Found::of(&state.doc));
+    // What waits was asked for on this part, which only the app has changed since.
+    let after = Found::of(&state.doc);
+    for found in state.script.asked.iter_mut().chain(state.script.next.iter_mut().map(|next| &mut next.found)) {
+        if found.same_part(before) {
+            *found = after;
+        }
     }
 }
 

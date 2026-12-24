@@ -2457,7 +2457,7 @@ pub struct Document {
     saved_file: Option<(std::path::PathBuf, Vec<u8>)>,
     /// A part opened with features left to the background build, as it was before they
     /// were: where Cancel returns while no revision has been proved.
-    as_opened: Option<Arc<model::Document>>,
+    as_opened: Option<(usize, Arc<model::Document>)>,
     /// Woken when a background answer arrives; see [`Document::set_repaint`].
     repaint: Option<egui::Context>,
     pending: Option<PendingBuild>,
@@ -2480,8 +2480,6 @@ pub struct Document {
     assistant_mark: bool,
     /// Names faces and edges but makes no display meshes; see [`Document::scratch`].
     headless: bool,
-    /// The undo depth when the part and its script were last in step.
-    step_depth: usize,
     /// A copy that only shows what commands make of a feature's definition: it builds
     /// sketches, whose planes later commands read, and no body.
     unbuilt: bool,
@@ -2504,10 +2502,10 @@ impl Document {
         if cfg!(target_arch = "wasm32") || model.unfinished_feature().is_none() {
             return Self::from_model(model);
         }
-        let as_opened = model.fork();
+        let as_opened = (model.undo_depth(), Arc::new(model.fork()));
         model.defer_unfinished();
         let mut doc = Self::from_model(model);
-        doc.as_opened = Some(Arc::new(as_opened));
+        doc.as_opened = Some(as_opened);
         doc
     }
 
@@ -2560,7 +2558,6 @@ impl Document {
             shown_revision: 0,
             assistant_mark: false,
             headless: false,
-            step_depth: 0,
             unbuilt: false,
         };
         doc.sync();
@@ -2626,7 +2623,6 @@ impl Document {
             quality: self.quality.fork(self.kernel().clone()),
             assistant_mark: self.assistant_mark,
             headless: self.headless,
-            step_depth: self.step_depth,
             unbuilt: self.unbuilt,
         }
     }
@@ -2873,9 +2869,8 @@ impl Document {
             return Ok(());
         }
         let proved = self.last_proved.as_ref().map(|proved| (proved.depth, proved.model.clone()));
-        let (depth, model) = proved
-            .or_else(|| self.as_opened.clone().map(|model| (model.undo_depth(), model)))
-            .ok_or("There is no earlier part to return to")?;
+        let (depth, model) =
+            proved.or_else(|| self.as_opened.clone()).ok_or("There is no earlier part to return to")?;
         let wanted = model.geometry_hash();
         // Cancelling the build an open started changes nothing the file holds.
         let opening =
@@ -3347,9 +3342,7 @@ impl Document {
 
     pub fn undo_interactive(&mut self) -> Result<String, String> {
         if self.model.annotation_history(false) {
-            let label = self.model.undo_deferred().map_err(|error| error.to_string());
-            self.note_step();
-            return label;
+            return self.model.undo_deferred().map_err(|error| error.to_string());
         }
         let label = self.model.undo_deferred().map_err(|error| error.to_string())?;
         self.touch();
@@ -3366,9 +3359,7 @@ impl Document {
 
     pub fn redo_interactive(&mut self) -> Result<String, String> {
         if self.model.annotation_history(true) {
-            let label = self.model.redo_deferred().map_err(|error| error.to_string());
-            self.note_step();
-            return label;
+            return self.model.redo_deferred().map_err(|error| error.to_string());
         }
         let label = self.model.redo_deferred().map_err(|error| error.to_string())?;
         self.touch();
@@ -3588,8 +3579,6 @@ impl Document {
     /// called `label`, so the commands of an assistant proposal undo together.
     pub fn group_undo(&mut self, depth: usize, label: String) {
         self.model.group_undo(depth, label);
-        self.step_depth = self.step_depth.min(depth);
-        self.note_step();
     }
 
     /// Puts the part back as it was when the undo stack was `depth` deep and forgets
@@ -3714,9 +3703,7 @@ impl Document {
         // the part back to where it began.
         self.void_appearance_gesture();
         if self.model.annotation_history(false) {
-            let label = self.model.undo_deferred().map_err(|error| error.to_string());
-            self.note_step();
-            return label;
+            return self.model.undo_deferred().map_err(|error| error.to_string());
         }
         let journal = self.model.journal_command(|| serde_json::json!({"op":"app_undo"}));
         journal.finish((|| {
@@ -3733,9 +3720,7 @@ impl Document {
     pub fn redo(&mut self) -> Result<String, String> {
         self.void_appearance_gesture();
         if self.model.annotation_history(true) {
-            let label = self.model.redo_deferred().map_err(|error| error.to_string());
-            self.note_step();
-            return label;
+            return self.model.redo_deferred().map_err(|error| error.to_string());
         }
         let journal = self.model.journal_command(|| serde_json::json!({"op":"app_redo"}));
         journal.finish((|| {
@@ -3785,7 +3770,6 @@ impl Document {
                 "op":"app_command", "command":command, "assistant_mark":self.assistant_mark
             })
         });
-        self.note_step();
         journal.finish((|| {
             let label = command.label();
             let rounding = matches!(command, Command::AddFillet { .. } | Command::AddChamfer { .. });
@@ -4450,7 +4434,6 @@ impl Document {
 
     /// Copies the model's tree into the panels' shape.
     fn sync(&mut self) {
-        self.note_step();
         self.geometry = self.model.geometry_hash();
         let m = &self.model;
         let bounded = self.bounded_answers.get(&self.geometry);
@@ -4877,58 +4860,36 @@ impl Document {
     pub(crate) fn drop_script(&mut self) -> Result<(), String> {
         self.model.execute_deferred(model::Command::SetScript { script: None }).map_err(|e| e.to_string())?;
         self.touch();
-        self.note_step();
         Ok(())
     }
 
-    /// Notes how deep the undo stack is while the part and its script are in step.
-    fn note_step(&mut self) {
-        if self.model.in_step() {
-            self.step_depth = self.model.undo_depth();
-        }
-    }
-
-    /// The first edit the part's script does not say yet, with a copy of the part that has
-    /// that edit and none of the later ones.
-    pub(crate) fn due(&self) -> Option<(usize, bool, Self)> {
-        let model::Due { depth, entry, part } = self.model.due(self.step_depth)?;
+    /// The first edit the part's script does not say yet: how deep the undo stack was before
+    /// it, and a copy of the part that has that edit and none of the later ones.
+    pub(crate) fn due(&self) -> Option<(usize, Self)> {
+        let model::Due { depth, part } = self.model.due()?;
         let mut copy = self.scratch();
         copy.model = part;
         copy.rollback = None;
-        copy.step_depth = 0;
-        Some((depth, entry, copy))
+        Some((depth, copy))
     }
 
-    /// Takes the part for the one its script describes, after an edit that changed nothing a
-    /// script says.
-    pub(crate) fn take_as_said(&mut self, contents: model::Contents, depth: usize) {
-        self.model.describe(contents);
-        self.step_depth = depth.min(self.model.undo_depth());
-        self.note_step();
-    }
-
-    /// Settles the edit [`Self::due`] gave: with what a run of its new script made, or by
-    /// taking it back. See [`model::Document::settle`]. With `wait` the part is built when this
-    /// returns. Without, what is left to build is built beside the window.
+    /// Settles the edit [`Self::due`] gave; see [`model::Document::settle`]. `made` is the copy
+    /// a new script made. With `wait` the part is built when this returns. Without, what is left
+    /// to build is built beside the window. Answers the labels of later edits that went too.
     pub(crate) fn settle(
         &mut self,
-        (depth, entry): (usize, bool),
-        made: Option<(&model::Document, model::PartScript)>,
+        depth: usize,
+        outcome: model::Outcome,
+        made: Option<&model::Document>,
         wait: bool,
     ) -> Result<Vec<String>, String> {
         self.void_appearance_gesture();
-        let stays = made.is_some();
-        let made = made.map(|(part, script)| {
-            self.model.reuse_builds_from(part);
-            (part.whole(), script)
-        });
-        let lost = self.model.settle(depth, entry, made).map_err(|e| e.to_string())?;
-        self.step_depth = depth + usize::from(entry && stays);
-        if entry
-            && !stays
-            && let Some(proved) = self.last_proved.as_mut().filter(|proved| proved.depth > depth)
-        {
-            proved.depth -= 1;
+        if let Some(made) = made {
+            self.model.reuse_builds_from(made);
+        }
+        let model::Settled { lost, depths } = self.model.settle(depth, outcome).map_err(|e| e.to_string())?;
+        if let Some(proved) = self.last_proved.as_mut().filter(|proved| proved.depth > depth) {
+            proved.depth = depths.get(proved.depth - depth - 1).copied().unwrap_or(proved.depth);
         }
         self.touch();
         if wait {

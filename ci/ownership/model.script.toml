@@ -2,5 +2,5 @@
 name = "model.script"
 owner = "core"
 crate = "soliddraft-model"
-paths = ["crates/soliddraft-model/src/script.rs"]
-module = ["script"]
+paths = ["crates/soliddraft-model/src/carry.rs", "crates/soliddraft-model/src/pairing.rs", "crates/soliddraft-model/src/script.rs"]
+module = ["carry", "pairing", "script"]

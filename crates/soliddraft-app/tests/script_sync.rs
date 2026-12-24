@@ -360,7 +360,8 @@ fn a_part_file_with_a_script_is_newer_and_older_files_still_open() {
     assert!(part.contains("\"format\": \"soliddraft-part/15\""));
     let open = |text: &str| soliddraft_model::Document::from_part_json(text, soliddraft_app::startup::kernel());
     assert!(open(&part.replace("soliddraft-part/15", "soliddraft-part/13")).is_err());
-    assert!(open(&part.replace("soliddraft-part/15", "soliddraft-part/16")).is_err());
+    let newer = format!("soliddraft-part/{}", soliddraft_model::file::NEWEST_FORMAT + 1);
+    assert!(open(&part.replace("soliddraft-part/15", &newer)).is_err());
     let shape = state.doc.model().geometry_hash();
     state.script.panel.open = true;
     state.doc.apply(Command::Rename { id: feature(&state, "Groove"), name: "Groove 2".into() }).unwrap();
@@ -1106,6 +1107,446 @@ fn facts(state: &AppState) -> Vec<Value> {
     all
 }
 
+/// A block whose two holes follow its height.
+const FOLLOW: &str = "part.start_over();
+const h = 10;
+part.sketch({ plane: 'top', shapes: [{ shape: 'rectangle', center: [0, 0, 0], width: 100, height: 60 }] });
+part.extrude({ sketch: 'previous', depth: h, flip: false });
+part.hole({ face: part.face({ feature: 'Boss-Extrude1', side: 'front' }), points: [[-30, -30, h / 2], [30, -30, h / 2]], diameter: 5, depth: 5 });
+";
+
+fn hole(state: &AppState) -> soliddraft_model::HoleFeature {
+    let holes = state.doc.features.iter().filter_map(|f| match &f.kind {
+        FeatureKind::Hole(hole) => Some(hole.clone()),
+        _ => None,
+    });
+    holes.last().expect("a hole")
+}
+
+fn edit_hole(state: &mut AppState, change: impl FnOnce(&mut soliddraft_model::HoleFeature)) {
+    let mut kind = hole(state);
+    change(&mut kind);
+    let id = state.doc.features.iter().rfind(|f| matches!(f.kind, FeatureKind::Hole(_))).unwrap().id;
+    state.doc.apply(Command::EditFeature { id, kind: FeatureKind::Hole(kind) }).unwrap();
+}
+
+fn points(state: &AppState) -> Vec<(f64, f64)> {
+    hole(state).points.iter().map(|p| (p.u, p.v)).collect()
+}
+
+/// A box that keeps no script, for another tab.
+fn boxed() -> Document {
+    let mut doc = state().doc;
+    let plane = SketchPlane::Reference { plane: PlaneKind::Top, offset: 0.0 };
+    let id = doc.apply(Command::AddSketch { plane }).unwrap().unwrap();
+    let mut sketch = Sketch::new();
+    sketch.rectangle(P2::ZERO, 40.0, 30.0).unwrap();
+    doc.apply(Command::EditSketch { id, sketch }).unwrap();
+    let params = ExtrudeParams { sketch: Some(id), depth: 7.0, ..Default::default() };
+    doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+    doc
+}
+
+/// Finding 1: what waits for a part runs on that part, as it was, or not at all.
+#[test]
+fn a_script_that_waits_runs_on_its_own_part_only() {
+    type Ask = fn(&mut AppState);
+    let panel: Ask = |state| {
+        state.script.panel.draft = SHAFT.replace("depth: 1.3", "depth: 1.4");
+        script::panel::run(state);
+    };
+    let file: Ask = |state| script::start(state, "ask.ts", SHAFT);
+    for ask in [panel, file] {
+        let mut state = state();
+        ran(&mut state, SHAFT);
+        set_depth(&mut state, "Shoulder", 48.0);
+        until_job(&mut state);
+        ask(&mut state);
+        let shaft = std::mem::replace(&mut state.doc, boxed());
+        let before = (ids(&state), volume(&state), state.doc.undo_depth());
+        settle(&mut state);
+        assert_eq!((ids(&state), volume(&state), state.doc.undo_depth()), before);
+        assert!(state.doc.model().script().is_none());
+        assert!(failed(&state).unwrap().contains("Another part was opened"), "{:?}", failed(&state));
+        // Back in its own tab, the edit is written and nothing else runs.
+        state.doc = shaft;
+        settle(&mut state);
+        assert_eq!(text(&state), SHAFT.replace("depth: 50", "depth: 48"));
+        check(&state);
+
+        // One more edit before it could run: it would take that away.
+        set_depth(&mut state, "Shoulder", 47.0);
+        until_job(&mut state);
+        ask(&mut state);
+        set_depth(&mut state, "Journal", 45.0);
+        settle(&mut state);
+        assert!(state.note.as_ref().unwrap().text.contains("changed before the script could run"));
+        assert_eq!((depth(&state, "Shoulder"), depth(&state, "Journal")), (47.0, 45.0));
+        check(&state);
+    }
+
+    // The text that waited does not say the edit it waited for.
+    let mut state = state();
+    ran(&mut state, SHAFT);
+    set_depth(&mut state, "Shoulder", 48.0);
+    until_job(&mut state);
+    let typed = SHAFT.replace("depth: 1.3", "depth: 1.4");
+    state.script.panel.draft.clone_from(&typed);
+    script::panel::run(&mut state);
+    settle(&mut state);
+    assert_eq!((depth(&state, "Shoulder"), &state.script.panel.draft), (48.0, &typed));
+    assert!(failed(&state).unwrap().contains("last change of the part"), "{:?}", failed(&state));
+    // The user has been told, and may say so again.
+    script::panel::run(&mut state);
+    settle(&mut state);
+    assert_eq!((text(&state), depth(&state, "Shoulder")), (typed, 50.0));
+}
+
+/// Finding 2: a part that is closed and opened while its script catches up ends as the one
+/// that stayed open.
+#[test]
+fn saved_edits_follow_one_by_one_after_the_part_is_opened() {
+    let two = "part.start_over();
+part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [0, 0, 0], diameter: 10 }] });
+part.extrude({ sketch: 'previous', depth: 'abcdabcdabcdabcdabcd'.length, flip: false, merge: false });
+part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [30, 0, 0], diameter: 12 }] });
+part.extrude({ sketch: 'previous', depth: 25, flip: false, merge: false });
+";
+    type Edits = fn(&mut AppState);
+    let cases: [(&str, Edits, bool); 5] = [
+        (FOLLOW, |state| edit_hole(state, |hole| hole.diameter = 6.0), false),
+        (FOLLOW, |state| edit_hole(state, |hole| hole.points.push(P2::new(5.0, 5.0))), false),
+        (FOLLOW, |state| edit_hole(state, |hole| hole.points.truncate(1)), false),
+        (
+            FOLLOW,
+            |state| {
+                edit_hole(state, |hole| hole.diameter = 6.0);
+                let red = soliddraft_materials::Srgb::new(196, 48, 40);
+                let red = soliddraft_materials::Appearance::new("red", "Red", red);
+                state.doc.set_appearance(soliddraft_model::AppearanceTarget::Part, Some(red)).unwrap();
+                edit_hole(state, |hole| hole.points[1].u = 31.0);
+            },
+            false,
+        ),
+        (two, |state| set_depth(state, "Boss-Extrude2", 40.0), true),
+    ];
+    for (source, more, refused) in cases {
+        let mut state = state();
+        ran(&mut state, source);
+        set_depth(&mut state, "Boss-Extrude1", 20.5);
+        more(&mut state);
+        let mut opened = reopened(&state);
+        assert_eq!((facts(&opened), text(&opened)), (facts(&state), text(&state)));
+        let mut twice = reopened(&opened);
+        for state in [&mut state, &mut opened, &mut twice] {
+            settle(state);
+            check(state);
+            assert_eq!(failed(state).is_some(), refused, "{:?}", failed(state));
+        }
+        let end = |state: &AppState| (facts(state), text(state), ids(state), failed(state));
+        assert_eq!(end(&opened), end(&state));
+        assert_eq!(end(&twice), end(&state));
+        // Each is a step that can be undone, as it was.
+        while opened.doc.undo_depth() > 0 {
+            opened.doc.undo().unwrap();
+            // The file does not hold that a colour was a step of its own.
+            while state.doc.undo().unwrap().contains("appearance") {}
+            settle(&mut opened);
+            settle(&mut state);
+            assert_eq!((facts(&opened), text(&opened)), (facts(&state), text(&state)));
+        }
+        assert_eq!(text(&opened), source);
+    }
+}
+
+/// A file of a development build holds the described part and no steps.
+#[test]
+fn a_part_saved_with_all_its_edits_as_one_still_opens() {
+    let mut state = state();
+    ran(&mut state, SHAFT);
+    set_depth(&mut state, "Shoulder", 48.0);
+    let mut part: Value = serde_json::from_str(&state.doc.model().part_json()).unwrap();
+    let edits = part.as_object_mut().unwrap().remove("unsaid_edits").unwrap();
+    part["script"]["described"] = edits[0]["before"].clone();
+    let kernel = soliddraft_app::startup::kernel();
+    let model = soliddraft_model::Document::from_part_json(&part.to_string(), kernel).unwrap();
+    let mut opened = self::state();
+    opened.doc = Document::from_model(model);
+    settle(&mut opened);
+    assert_eq!((text(&opened), failed(&opened)), (SHAFT.replace("depth: 50", "depth: 48"), None));
+}
+
+/// Finding 3: an edit made while the one before it is being written ends as the same edit made
+/// a moment later.
+#[test]
+fn an_edit_of_a_list_during_a_write_is_the_edit_it_was() {
+    let minus = FOLLOW.replace("h / 2", "h - 5");
+    type Change = fn(&mut soliddraft_model::HoleFeature);
+    let changes: [(Change, &[(f64, f64)]); 6] = [
+        (|hole| hole.points.push(P2::new(5.0, 5.0)), &[(-30.0, 0.0), (30.0, 0.0), (5.0, 5.0)]),
+        (|hole| hole.points.insert(1, P2::new(5.0, 5.0)), &[(-30.0, 0.0), (5.0, 5.0), (30.0, 0.0)]),
+        (
+            |hole| {
+                hole.points.remove(0);
+            },
+            &[(30.0, 0.0)],
+        ),
+        // One goes and a new one comes at the height the others had.
+        (
+            |hole| {
+                hole.points.remove(0);
+                hole.points.push(P2::new(0.0, 5.0));
+            },
+            &[(30.0, 0.0), (0.0, 5.0)],
+        ),
+        (|hole| hole.points[0].u = -31.0, &[(-31.0, 0.0), (30.0, 0.0)]),
+        (|hole| hole.diameter = 6.0, &[(-30.0, 0.0), (30.0, 0.0)]),
+    ];
+    for (source, height) in [(FOLLOW, 10.0), (minus.as_str(), 15.0)] {
+        for (change, wanted) in changes {
+            let mut state = state();
+            ran(&mut state, source);
+            set_depth(&mut state, "Boss-Extrude1", 20.0);
+            until_job(&mut state);
+            edit_hole(&mut state, change);
+            settle(&mut state);
+            // A height of 0 stands for the one the script works out.
+            let wanted: Vec<(f64, f64)> =
+                wanted.iter().map(|(u, v)| (*u, if *v == 0.0 { height } else { *v })).collect();
+            assert_eq!((points(&state), failed(&state)), (wanted.clone(), None), "{}", text(&state));
+            check(&state);
+            // It can be undone and done again without another word.
+            for _ in 0..2 {
+                state.doc.undo().unwrap();
+                settle(&mut state);
+                assert_eq!(points(&state), [(-30.0, height), (30.0, height)]);
+                state.doc.redo().unwrap();
+                settle(&mut state);
+                assert_eq!((points(&state), failed(&state)), (wanted.clone(), None));
+            }
+        }
+    }
+}
+
+/// Finding 6: what was undone while the script caught up is redone as it was, and nothing is
+/// called taken back.
+#[test]
+fn a_redo_after_a_write_takes_nothing_back() {
+    let changes: [fn(&mut soliddraft_model::HoleFeature); 2] =
+        [|hole| hole.diameter = 6.0, |hole| hole.points.push(P2::new(5.0, 5.0))];
+    for change in changes {
+        let mut state = state();
+        ran(&mut state, FOLLOW);
+        set_depth(&mut state, "Boss-Extrude1", 20.0);
+        until_job(&mut state);
+        edit_hole(&mut state, change);
+        edit_hole(&mut state, |hole| hole.points[0].u = -20.0);
+        state.doc.undo_interactive().unwrap();
+        state.doc.undo_interactive().unwrap();
+        settle(&mut state);
+        assert_eq!(points(&state), [(-30.0, 10.0), (30.0, 10.0)]);
+        state.doc.redo_interactive().unwrap();
+        state.doc.redo_interactive().unwrap();
+        // The followed heights are there at once, not after a correction.
+        assert_eq!(points(&state)[..2], [(-20.0, 10.0), (30.0, 10.0)]);
+        settle(&mut state);
+        assert_eq!((points(&state)[..2].to_vec(), failed(&state)), (vec![(-20.0, 10.0), (30.0, 10.0)], None));
+        assert!(sync::said(&state).0.is_empty());
+        check(&state);
+    }
+}
+
+/// What the script adds by itself never takes the place of what the user adds meanwhile: ids,
+/// names and bodies of both stay apart.
+#[test]
+fn what_the_script_and_the_user_add_at_once_stay_apart() {
+    let source = "const n = size('n', 2);
+part.start_over();
+for (let i = 0; i < n; i++) {
+  part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [i * 30, 0], diameter: 10 }] });
+  part.extrude({ sketch: 'previous', depth: 20, flip: false, merge: false });
+}
+";
+    let mut state = state();
+    ran(&mut state, source);
+    state.doc.apply(Command::SetValue { name: "n".into(), expression: "3".into() }).unwrap();
+    until_job(&mut state);
+    let plane = SketchPlane::Reference { plane: PlaneKind::Top, offset: 0.0 };
+    let id = state.doc.apply(Command::AddSketch { plane }).unwrap().unwrap();
+    let mut sketch = Sketch::new();
+    sketch.rectangle(P2::new(0.0, 60.0), 20.0, 20.0).unwrap();
+    state.doc.apply(Command::EditSketch { id, sketch }).unwrap();
+    let params = ExtrudeParams { sketch: Some(id), depth: 7.0, merge: false, ..Default::default() };
+    let own = state.doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap().unwrap();
+    let red = soliddraft_materials::Appearance::new("red", "Red", soliddraft_materials::Srgb::new(196, 48, 40));
+    let body = state.doc.model().features().last().unwrap().body;
+    state.doc.set_appearance(soliddraft_model::AppearanceTarget::Body { body }, Some(red)).unwrap();
+    settle(&mut state);
+    assert_eq!(failed(&state), None, "{}", text(&state));
+    assert_eq!(state.doc.features.len(), 8);
+    let last = state.doc.model().features().last().unwrap().clone();
+    assert_eq!(u64::from(last.id.0), own);
+    let bodies: std::collections::BTreeSet<u32> = state.doc.model().features().iter().map(|f| f.body).collect();
+    assert_eq!(bodies.len(), 4, "{bodies:?}");
+    let shown: Vec<_> = state.doc.model().materials().appearances.iter().map(|a| a.target.clone()).collect();
+    assert_eq!(shown, [soliddraft_model::AppearanceTarget::Body { body: last.body }]);
+    check(&state);
+}
+
+/// Finding 4: a line that sets a value stands before what reads it, whichever came first.
+#[test]
+fn values_are_written_before_what_reads_them() {
+    let mut state = plate();
+    script::save_as_script(&mut state.doc).unwrap();
+    let plate = feature(&state, "Plate");
+    let input = soliddraft_model::values::Input::Depth { feature: soliddraft_model::FeatureId(plate as u32) };
+    let follow = |state: &mut AppState, command: Command| {
+        state.doc.apply(command).unwrap();
+        settle(state);
+        assert_eq!(failed(state), None, "{}", text(state));
+        check(state);
+    };
+    let value = |name: &str, text: &str| Command::SetValue { name: name.into(), expression: text.into() };
+    follow(&mut state, value("wall", "12"));
+    follow(&mut state, Command::Drive { input: input.clone(), expression: "wall".into() });
+    assert_eq!(depth(&state, "Plate"), 12.0);
+    // A size the script declares, and then a value a command sets, called something else.
+    follow(&mut state, Command::RenameValue { name: "thickness".into(), to: "t".into() });
+    assert!(text(&state).contains("size(\"t\", 10)"), "{}", text(&state));
+    follow(&mut state, Command::RenameValue { name: "wall".into(), to: "skin".into() });
+    assert!(!text(&state).contains("wall") && text(&state).contains("\"skin\""), "{}", text(&state));
+    // One that is there already comes to read one that is set after it, and a third.
+    follow(&mut state, value("extra", "t / 5"));
+    follow(&mut state, value("more", "1"));
+    follow(&mut state, value("skin", "t + extra"));
+    assert_eq!(depth(&state, "Plate"), 12.0);
+    follow(&mut state, value("extra", "t / 5 + more"));
+    assert_eq!(depth(&state, "Plate"), 13.0);
+    // All of it at once, and two edits during one write.
+    state.doc.apply(value("base", "9")).unwrap();
+    until_job(&mut state);
+    state.doc.apply(Command::Drive { input: input.clone(), expression: "base * 2".into() }).unwrap();
+    state.doc.apply(Command::RenameValue { name: "base".into(), to: "foot".into() }).unwrap();
+    settle(&mut state);
+    assert_eq!((failed(&state), depth(&state, "Plate")), (None, 18.0), "{}", text(&state));
+    check(&state);
+    for wanted in [18.0, 13.0, 13.0, 12.0] {
+        state.doc.undo().unwrap();
+        settle(&mut state);
+        assert_eq!(depth(&state, "Plate"), wanted);
+        check(&state);
+    }
+}
+
+const HAND: &str = "part.start_over();
+part.sketch({ plane: 'top', shapes: [{ shape: 'rectangle', center: [0, 0, 0], width: 100, height: 100 }] });
+part.extrude({ sketch: 'previous', depth: 20, flip: false });
+part.sketch({ plane: 'top', offset: 20, shapes: [{ shape: 'circle', center: [-30, -30, 20], diameter: 8 }] });
+part.cut({ sketch: 'previous', depth: 10, flip: false, through_all: true });
+part.linear_pattern({ source: 'Cut-Extrude1', direction: [1, 0, 0], spacing: 20, count: 3, second_direction: [0, 1, 0], second_spacing: 20, second_count: 2 });
+part.hole({
+  face: part.face({ feature: 'Boss-Extrude1', side: 'top' }),
+  points: [[-30, 30, 20], [0, 30, 20]],
+  diameter: 6,
+  depth: 12,
+  counterbore: { diameter: 11, depth: 4 },
+});
+";
+
+/// Turns the second row of the last pattern on or off.
+fn second_row(state: &mut AppState, row: Option<u32>) {
+    let pattern = |f: &soliddraft_app::document::Feature| match &f.kind {
+        FeatureKind::Pattern(pattern) => Some((f.id, pattern.clone())),
+        _ => None,
+    };
+    let (id, mut pattern) = state.doc.features.iter().rev().find_map(pattern).expect("a pattern");
+    let soliddraft_model::PatternSpec::Linear { second, .. } = &mut pattern.layout else { panic!("a linear one") };
+    *second = row.map(|count| soliddraft_model::PatternRow {
+        direction: soliddraft_kernel_api::Vec3::new(0.0, 1.0, 0.0),
+        spacing: 20.0,
+        count,
+    });
+    state.doc.apply(Command::EditFeature { id, kind: FeatureKind::Pattern(pattern) }).unwrap();
+}
+
+/// Finding 5: fields of one call that change together are written together.
+#[test]
+fn two_fields_of_a_call_change_at_once() {
+    use soliddraft_kernel_api::HoleHead;
+    let mut state = state();
+    ran(&mut state, HAND);
+    let sink = HoleHead::Countersink { diameter: 11.0, angle_deg: 90.0 };
+    edit_hole(&mut state, |hole| (hole.head, hole.wizard) = (Some(sink), None));
+    settle(&mut state);
+    assert_eq!((failed(&state), hole(&state).head), (None, Some(sink)), "{}", text(&state));
+    assert!(text(&state).contains("  depth: 12,\n  countersink: {") && !text(&state).contains("counterbore"));
+    check(&state);
+    edit_hole(&mut state, |hole| {
+        (hole.head, hole.diameter) = (None, 7.0);
+        hole.points.remove(1);
+        hole.points.push(P2::new(30.0, 30.0));
+    });
+    settle(&mut state);
+    assert_eq!((failed(&state), hole(&state).head), (None, None), "{}", text(&state));
+    check(&state);
+    for row in [None, Some(3)] {
+        second_row(&mut state, row);
+        settle(&mut state);
+        assert_eq!((failed(&state), text(&state).contains("second")), (None, row.is_some()), "{}", text(&state));
+        check(&state);
+    }
+}
+
+/// Finding 7: a client's call that changes a part made by a script holds no frame while the
+/// script is written. It is answered with what came of that, and the next one starts then.
+#[test]
+fn a_call_waits_for_the_script_and_the_window_does_not() {
+    let source = "part.start_over();
+part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [0, 0], diameter: 10 }] });
+part.extrude({ sketch: 'previous', depth: 'four'.length, flip: false });
+";
+    let mut state = state();
+    ran(&mut state, source);
+    state.script.write_takes = std::time::Duration::from_millis(1500);
+    let url = state.start_mcp(0, None).unwrap();
+    let client = std::thread::spawn(move || {
+        let (mut client, _) = soliddraft_assistant::mcp::HttpClient::connect(&url, "test").unwrap();
+        let mut call = |name: &str, input: Value| {
+            let began = std::time::Instant::now();
+            (client.call_tool(name, input).unwrap(), began.elapsed())
+        };
+        [
+            call("edit_dimension", json!({ "sketch": "Sketch1", "dimension": 1, "value": 12 })),
+            // The depth is worked out, so this one is refused, and its answer says why.
+            call("edit_extrude", json!({ "feature": "Boss-Extrude1", "depth": 9, "flip": false })),
+            call("run_script", json!({ "script": "print(part.measure_part().bodies.length);" })),
+            call("model_summary", json!({})),
+        ]
+    });
+    let (mut longest, began) = (std::time::Duration::ZERO, std::time::Instant::now());
+    while !client.is_finished() {
+        let frame = std::time::Instant::now();
+        script::poll(&mut state);
+        state.service_mcp();
+        state.doc.poll_proof();
+        longest = longest.max(frame.elapsed());
+        assert!(began.elapsed() < std::time::Duration::from_secs(100));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let answers = client.join().unwrap();
+    let least = std::time::Duration::from_millis(1500);
+    assert!(longest < least / 2, "a frame took {longest:?}");
+    let (edited, took) = &answers[0];
+    assert!(edited["isError"] == false && *took >= least, "{edited} {took:?}");
+    let (refused, took) = &answers[1];
+    let why = refused["content"][0]["text"].as_str().unwrap();
+    assert!(refused["isError"] == true && *took >= least, "{refused} {took:?}");
+    assert!(why.contains("worked out") && why.contains("taken back"), "{why}");
+    assert_eq!(answers[2].0["structuredContent"]["printed"], json!(["1"]), "{}", answers[2].0);
+    assert_eq!(answers[3].0["isError"], false, "{}", answers[3].0);
+    assert_eq!(text(&state), source.replace("diameter: 10", "diameter: 12"));
+}
+
 /// The same numbers for a seed on every machine.
 struct Dice(u64);
 
@@ -1116,103 +1557,412 @@ impl Dice {
         self.0 ^= self.0 << 17;
         (self.0 >> 11) as usize % sides.max(1)
     }
+
+    fn pick<T: Clone>(&mut self, of: &[T]) -> Option<T> {
+        of.get(self.roll(of.len())).cloned()
+    }
 }
 
-/// Random edits, undo, redo, save and reopen, some before the script says the last one. The
-/// part and its script agree whenever the app is at rest, and an edit is there or the app has
-/// said why not. `SOLIDDRAFT_SCRIPT_ROUNDS` runs more of them. Without `fillets` it adds none.
-fn random_edits(part: impl Fn() -> AppState, seed: u64, fillets: bool) {
+/// What an edit asked for, and how to see that it is there.
+struct Wish {
+    /// What it is about. A later wish about the same takes its place.
+    about: Vec<String>,
+    /// The feature it is about, for what the app says of it.
+    name: String,
+    holds: Box<dyn Fn(&AppState) -> bool>,
+}
+
+fn wish(about: impl Into<String>, name: &str, holds: impl Fn(&AppState) -> bool + 'static) -> Option<Wish> {
+    Some(Wish { about: vec![about.into()], name: name.to_owned(), holds: Box::new(holds) })
+}
+
+fn numbered(state: &AppState, id: u64) -> Option<soliddraft_model::Feature> {
+    state.doc.model().feature(soliddraft_model::FeatureId(id as u32)).cloned()
+}
+
+fn hole_of(state: &AppState, id: u64) -> Option<soliddraft_model::HoleFeature> {
+    match numbered(state, id)?.kind {
+        soliddraft_model::FeatureKind::Hole(hole) => Some(hole),
+        _ => None,
+    }
+}
+
+/// One random edit: what it was, and what it asked for when it was done.
+fn random_edit(state: &mut AppState, dice: &mut Dice, step: usize, fillets: bool) -> (String, Option<Wish>) {
     use soliddraft_materials::{Appearance, Srgb};
-    let rounds: u64 = std::env::var("SOLIDDRAFT_SCRIPT_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(1);
-    for round in 0..rounds {
+    let doc = &mut state.doc;
+    let any = dice.pick(&doc.features).map(|f| (f.id, f.name.clone(), f.suppressed));
+    let holes: Vec<u64> =
+        doc.features.iter().filter(|f| matches!(f.kind, FeatureKind::Hole(_))).map(|f| f.id).collect();
+    let contents = doc.model().contents();
+    let sizes = contents.values.parameter_names(&contents.features);
+    let values: Vec<String> = contents.values.globals().map(|(name, _)| name.to_owned()).collect();
+    let cell = |name: &str, text: String| Command::SetValueCell {
+        configuration: "Default".into(),
+        name: name.to_owned(),
+        expression: Some(text),
+    };
+    let same = |a: f64, b: f64| (a - b).abs() < 1e-5;
+    match (dice.roll(18), any) {
+        (0..=3, _) => {
+            let Some(size) = dice.pick(&sizes) else { return ("nothing".into(), None) };
+            let factor = [0.9, 1.1, 1.05, 0.95][dice.roll(4)];
+            let new = if size.unit == soliddraft_model::params::Unit::Count {
+                size.stored + 1.0
+            } else {
+                (size.stored * factor * 100.0).round() / 100.0
+            };
+            let done = doc.apply(cell(&size.name, new.to_string())).is_ok();
+            let (input, name) = (size.input.clone(), size.name.clone());
+            let about = format!("{input:?}");
+            let owner = doc.model().feature(input.feature()).map(|f| f.name.clone()).unwrap_or_default();
+            let holds = move |state: &AppState| {
+                let contents = state.doc.model().contents();
+                let sizes = contents.values.parameter_names(&contents.features);
+                sizes.iter().any(|size| size.input == input && same(size.stored, new))
+            };
+            (format!("{name} = {new}: {done}"), done.then(|| wish(about, &owner, holds)).flatten())
+        }
+        (4, Some((id, name, _))) => {
+            let new = format!("Step {step}");
+            let done = doc.apply(Command::Rename { id, name: new.clone() }).is_ok();
+            let is = new.clone();
+            let holds = move |state: &AppState| numbered(state, id).is_some_and(|f| f.name == is);
+            (
+                format!("rename {name} to {new}: {done}"),
+                done.then(|| wish(format!("name {id}"), &name, holds)).flatten(),
+            )
+        }
+        (5, Some((id, name, suppressed))) => {
+            let done = doc.apply(Command::Suppress { id, suppressed: !suppressed }).is_ok();
+            let holds = move |state: &AppState| numbered(state, id).is_some_and(|f| f.suppressed != suppressed);
+            (format!("suppress {name}: {done}"), done.then(|| wish(format!("suppress {id}"), &name, holds)).flatten())
+        }
+        (6, Some((id, name, _))) if doc.features.len() > 3 => {
+            let done = doc.apply(Command::DeleteFeature(id)).is_ok();
+            let holds = move |state: &AppState| numbered(state, id).is_none();
+            (format!("delete {name}: {done}"), done.then(|| wish(format!("delete {id}"), &name, holds)).flatten())
+        }
+        (7, _) if fillets => {
+            let edges = doc.model().find_edges(&Default::default());
+            let edge = dice.pick(&edges).and_then(|edge| doc.edge_ref(edge));
+            let params = FilletParams { edges: edge.into_iter().collect(), radius: 0.4, style: Default::default() };
+            let made = doc.apply(Command::AddFillet { params }).ok().flatten();
+            let holds = move |state: &AppState| made.is_some_and(|id| numbered(state, id).is_some());
+            (format!("fillet: {}", made.is_some()), made.and_then(|id| wish(format!("add {id}"), "Fillet", holds)))
+        }
+        (8, _) => {
+            // A named value, by a number or from one there is.
+            let name = format!("v{step}");
+            let text = match dice.pick(&values) {
+                Some(other) if dice.roll(2) == 0 => format!("{other} * 2"),
+                _ => format!("{}", 5 + dice.roll(10)),
+            };
+            let done = doc.apply(Command::SetValue { name: name.clone(), expression: text.clone() }).is_ok();
+            let is = name.clone();
+            let holds = move |state: &AppState| state.doc.model().values().has_global(&is);
+            (
+                format!("value {name} = {text}: {done}"),
+                done.then(|| wish(format!("value {name}"), &name, holds)).flatten(),
+            )
+        }
+        (9, _) => {
+            // A size comes to follow a value, at the size it has.
+            let lengths: Vec<_> =
+                sizes.iter().filter(|size| size.unit == soliddraft_model::params::Unit::Length).cloned().collect();
+            let (Some(size), Some(value)) = (dice.pick(&lengths), dice.pick(&values)) else {
+                return ("nothing".into(), None);
+            };
+            let text = format!("{} + {value} - {value}", size.stored);
+            let command = Command::Drive { input: size.input.clone(), expression: text.clone() };
+            let done = doc.apply(command).is_ok();
+            let (input, name) = (size.input.clone(), size.name.clone());
+            let holds = move |state: &AppState| state.doc.model().values().driver(&input).is_some();
+            (
+                format!("{name} follows {text}: {done}"),
+                done.then(|| wish(format!("{:?}", size.input), &name, holds)).flatten(),
+            )
+        }
+        (10, _) => {
+            let Some(name) = dice.pick(&values) else { return ("nothing".into(), None) };
+            let new = format!("w{step}");
+            let done = doc.apply(Command::RenameValue { name: name.clone(), to: new.clone() }).is_ok();
+            let (is, was) = (new.clone(), name.clone());
+            let holds = move |state: &AppState| {
+                let values = state.doc.model().values();
+                values.has_global(&is) && !values.has_global(&was)
+            };
+            let about = vec![format!("value {new}"), format!("value {name}")];
+            let text = format!("rename value {name} to {new}: {done}");
+            (text, done.then(|| Wish { about, name, holds: Box::new(holds) }))
+        }
+        (11..=14, _) if !holes.is_empty() => {
+            // The points of a hole grow, shrink and change places, or two of its fields change.
+            let id = holes[dice.roll(holes.len())];
+            let hole = move |state: &AppState| hole_of(state, id);
+            let mut kind = hole_of(state, id).expect("a hole");
+            let name = numbered(state, id).unwrap().name;
+            let at = dice.roll(kind.points.len());
+            let near = move |a: P2, b: P2| same(a.u, b.u) && same(a.v, b.v);
+            let (what, holds): (&str, Box<dyn Fn(&AppState) -> bool>) = match dice.roll(5) {
+                0 if kind.sketch.is_none() => {
+                    let new = P2::new(kind.points[at].u + 1.5, kind.points[at].v);
+                    kind.points.insert(at, new);
+                    (
+                        "one more point",
+                        Box::new(move |s| hole(s).is_some_and(|h| h.points.iter().any(|p| near(*p, new)))),
+                    )
+                }
+                1 if kind.sketch.is_none() && kind.points.len() > 1 => {
+                    kind.points.remove(at);
+                    let count = kind.points.len();
+                    ("one point less", Box::new(move |s| hole(s).is_some_and(|h| h.points.len() == count)))
+                }
+                2 if kind.sketch.is_none() => {
+                    let new = P2::new(kind.points[at].u, kind.points[at].v + 1.0);
+                    kind.points.remove(at);
+                    kind.points.push(new);
+                    (
+                        "another point",
+                        Box::new(move |s| hole(s).is_some_and(|h| h.points.iter().any(|p| near(*p, new)))),
+                    )
+                }
+                3 => {
+                    use soliddraft_kernel_api::HoleHead;
+                    let wide = kind.diameter + 3.0;
+                    let head = match kind.head {
+                        None => Some(HoleHead::Counterbore { diameter: wide, depth: 1.0 }),
+                        Some(HoleHead::Counterbore { .. }) => {
+                            Some(HoleHead::Countersink { diameter: wide, angle_deg: 90.0 })
+                        }
+                        _ => None,
+                    };
+                    (kind.head, kind.wizard) = (head, None);
+                    ("another head", Box::new(move |s| hole(s).is_some_and(|h| h.head.is_some() == head.is_some())))
+                }
+                _ => {
+                    let new = kind.diameter + 0.25;
+                    (kind.diameter, kind.wizard) = (new, None);
+                    kind.depth = soliddraft_kernel_api::HoleDepth::Blind { depth: 3.0 };
+                    ("two fields", Box::new(move |s| hole(s).is_some_and(|h| same(h.diameter, new))))
+                }
+            };
+            let done = state.doc.apply(Command::EditFeature { id, kind: FeatureKind::Hole(kind) }).is_ok();
+            let of = |size: &str| format!("Parameter {{ feature: FeatureId({id}), parameter: {size} }}");
+            let about = match what {
+                "another head" => vec![of("HeadDiameter"), of("HeadDepth"), of("HeadAngle"), format!("head {id}")],
+                "two fields" => vec![of("Diameter"), of("Depth")],
+                _ => vec![format!("points {id}")],
+            };
+            let wish = done.then(|| Wish { about, name: name.clone(), holds });
+            (format!("{name}, {what}: {done}"), wish)
+        }
+        (15, _) => {
+            let patterns = |f: &soliddraft_app::document::Feature| match &f.kind {
+                FeatureKind::Pattern(p) => match p.layout {
+                    soliddraft_model::PatternSpec::Linear { second, .. } => {
+                        Some((f.id, f.name.clone(), second.is_some()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some((id, name, on)) = doc.features.iter().rev().find_map(patterns) else {
+                return ("nothing".into(), None);
+            };
+            second_row(state, (!on).then_some(2));
+            let holds = move |state: &AppState| match numbered(state, id).map(|f| f.kind) {
+                Some(soliddraft_model::FeatureKind::Pattern(p)) => match p.layout {
+                    soliddraft_model::PatternSpec::Linear { second, .. } => second.is_some() != on,
+                    _ => false,
+                },
+                _ => false,
+            };
+            (format!("second row of {name}: {}", !on), wish(format!("row {id}"), &name, holds))
+        }
+        _ => {
+            let red = Appearance::new("red", "Red", Srgb::new(196, 48, 40));
+            doc.set_appearance(soliddraft_model::AppearanceTarget::Part, Some(red)).unwrap();
+            ("colour".to_owned(), None)
+        }
+    }
+}
+
+/// What the app has said since the last rest, read each frame as the user would.
+#[derive(Default)]
+struct Heard {
+    now: (Vec<String>, Vec<String>),
+    refused: Vec<String>,
+    told: Vec<String>,
+}
+
+impl Heard {
+    fn frame(&mut self, state: &mut AppState) -> bool {
+        let runs = script::poll(state);
+        state.doc.poll_proof();
+        let (refused, told) = sync::said(state);
+        let new = |now: &[String], was: &[String]| now.strip_prefix(was).unwrap_or(now).to_vec();
+        self.refused.extend(new(refused, &self.now.0));
+        self.told.extend(new(told, &self.now.1));
+        self.now = (refused.to_vec(), told.to_vec());
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        runs
+    }
+
+    fn settle(&mut self, state: &mut AppState) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        while self.frame(state) || !state.doc.model().in_step() || state.doc.proof_pending() {
+            assert!(std::time::Instant::now() < until, "still not in step");
+        }
+    }
+
+    /// How many edits were taken back, or went with one that was.
+    fn refusals(&self) -> usize {
+        let lost = |why: &String| why.split_once("went too: ").map_or(0, |(_, list)| list.split(", ").count());
+        self.refused.iter().map(|why| usize::from(why.contains("taken back")) + lost(why)).sum()
+    }
+}
+
+/// The part's script makes the part from nothing, and all that was asked for since the last
+/// rest is there, or the app has said why it is not.
+fn at_rest(state: &AppState, wishes: &[Wish], heard: &Heard, say: &dyn Fn() -> String) {
+    assert!(state.doc.model().in_step(), "{}", say());
+    let mut again = self::state();
+    let ran = script::run(&mut again.doc, &text(state), "part.ts");
+    assert!(ran.is_ok(), "{ran:?} {}", say());
+    similar(&facts(&again), &facts(state), say);
+    let told = heard.told.join(" ");
+    let last = |i: usize| {
+        let same = |later: &Wish| later.about.iter().any(|about| wishes[i].about.contains(about));
+        !wishes[i + 1..].iter().any(same)
+    };
+    // What is about a feature that was deleted since went with it.
+    let missing: Vec<&str> = (0..wishes.len())
+        .filter(|i| last(*i) && !(wishes[*i].holds)(state))
+        .filter(|i| !told.contains(&wishes[*i].name) && !told.contains(" more changed too"))
+        .filter(|i| {
+            let deleted = |later: &Wish| later.about[0].starts_with("delete ") && (later.holds)(state);
+            !wishes[i + 1..].iter().any(deleted)
+        })
+        .map(|i| wishes[i].about[0].as_str())
+        .collect();
+    assert!(missing.len() <= heard.refusals(), "{missing:?} is not there, and nothing says so. {}", say());
+}
+
+/// Random edits, undo, redo, Run, another tab, save and reopen, at any moment of a write that
+/// takes long. `SOLIDDRAFT_SCRIPT_ROUNDS` runs more rounds, from `SOLIDDRAFT_SCRIPT_FIRST` on.
+/// Without `fillets` it adds none.
+fn random_edits(part: impl Fn() -> AppState, seed: u64, fillets: bool) {
+    let number = |name: &str| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
+    let first = number("SOLIDDRAFT_SCRIPT_FIRST").unwrap_or(0);
+    for round in first..first + number("SOLIDDRAFT_SCRIPT_ROUNDS").unwrap_or(1) {
         let mut dice = Dice((seed + round * 1000).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut state = part();
-        let mut did = Vec::new();
+        // The part as it was made. Undo goes no further back.
+        let mut start = state.doc.undo_depth();
+        let (mut wishes, mut undone): (Vec<Wish>, Vec<Wish>) = Default::default();
+        let mut did: Vec<String> = Vec::new();
+        // A text that runs or waits to is no part of a file.
+        let mut runs = false;
+        let mut heard = Heard::default();
         for step in 0..24 {
-            state.script.last = None;
-            let doc = &mut state.doc;
-            let count = doc.features.len();
-            let any = doc.features.get(dice.roll(count)).map(|f| (f.id, f.name.clone(), f.suppressed));
-            let mut wanted = None;
-            let what = match (dice.roll(12), any) {
-                (0..=4, _) => {
-                    let contents = doc.model().contents();
-                    let sizes = contents.values.parameter_names(&contents.features);
-                    let size = &sizes[dice.roll(sizes.len())];
-                    let factor = [0.9, 1.1, 1.05, 0.95][dice.roll(4)];
-                    let new = if size.unit == soliddraft_model::params::Unit::Count {
-                        size.stored + 1.0
-                    } else {
-                        (size.stored * factor * 100.0).round() / 100.0
-                    };
-                    let command = Command::SetValueCell {
-                        configuration: "Default".into(),
-                        name: size.name.clone(),
-                        expression: Some(new.to_string()),
-                    };
-                    let done = doc.apply(command).is_ok();
-                    wanted = done.then(|| (size.input.clone(), new));
-                    format!("{} = {new}: {done}", size.name)
+            state.script.write_takes = std::time::Duration::from_millis([0, 20, 120][dice.roll(3)]);
+            let say = |state: &AppState, did: &[String]| {
+                format!("seed {seed} round {round}: {did:#?}\n{:?}\n{}", sync::said(state), text(state))
+            };
+            let what = match dice.roll(8) {
+                0 => {
+                    let done = state.doc.undo_depth() > start && state.doc.undo().is_ok();
+                    if done && let Some(wish) = wishes.pop() {
+                        undone.push(wish);
+                    }
+                    format!("undo: {done}")
                 }
-                (5, Some((id, name, _))) => {
-                    let done = doc.apply(Command::Rename { id, name: format!("Step {step}") }).is_ok();
-                    format!("rename {name}: {done}")
+                1 => {
+                    let done = state.doc.redo().is_ok();
+                    if done && let Some(wish) = undone.pop() {
+                        wishes.push(wish);
+                    }
+                    format!("redo: {done}")
                 }
-                (6, Some((id, name, suppressed))) => {
-                    let done = doc.apply(Command::Suppress { id, suppressed: !suppressed }).is_ok();
-                    format!("suppress {name}: {done}")
+                2 if dice.roll(2) == 0 => {
+                    // Run in the panel, with a text that makes the same part.
+                    state.script.panel.draft = format!("{}// Run {step}\n", text(&state));
+                    script::panel::run(&mut state);
+                    runs = true;
+                    "run".to_owned()
                 }
-                (7, Some((id, name, _))) if count > 3 => {
-                    format!("delete {name}: {}", doc.apply(Command::DeleteFeature(id)).is_ok())
+                3 if dice.roll(2) == 0 => {
+                    let other = boxed();
+                    let own = std::mem::replace(&mut state.doc, other);
+                    let before = (ids(&state), state.doc.undo_depth());
+                    for _ in 0..dice.roll(40) {
+                        heard.frame(&mut state);
+                    }
+                    assert_eq!((ids(&state), state.doc.undo_depth()), before, "{}", did.join("\n"));
+                    state.doc = own;
+                    "another tab and back".to_owned()
                 }
-                (8, _) if fillets => {
-                    let edges = doc.model().find_edges(&Default::default());
-                    let edge = edges.get(dice.roll(edges.len())).and_then(|edge| doc.edge_ref(*edge));
-                    let params =
-                        FilletParams { edges: edge.into_iter().collect(), radius: 0.4, style: Default::default() };
-                    format!("fillet: {}", doc.apply(Command::AddFillet { params }).is_ok())
-                }
-                (9, _) => format!("undo: {}", doc.undo_depth() > 1 && doc.undo().is_ok()),
-                (10, _) => format!("redo: {}", doc.redo().is_ok()),
                 _ => {
-                    let red = Appearance::new("red", "Red", Srgb::new(196, 48, 40));
-                    doc.set_appearance(soliddraft_model::AppearanceTarget::Part, Some(red)).unwrap();
-                    "colour".to_owned()
+                    let (what, wish) = random_edit(&mut state, &mut dice, step, fillets);
+                    if let Some(wish) = wish {
+                        wishes.push(wish);
+                        undone.clear();
+                    }
+                    what
                 }
             };
             println!("{step}: {what}");
             did.push(what);
-            let say =
-                |state: &AppState| format!("seed {seed} round {round}: {did:#?}\n{:?}\n{}", failed(state), text(state));
-            let rests = dice.roll(3) > 0;
-            if !rests && step < 23 {
-                script::poll(&mut state);
-                if dice.roll(3) == 0 {
-                    state = reopened(&state);
-                    did.push("save and reopen before it follows".into());
+            if dice.roll(3) > 0 && step < 23 {
+                // Some way into the write.
+                for _ in 0..dice.roll(60) {
+                    heard.frame(&mut state);
+                }
+                if !runs && dice.roll(4) == 0 {
+                    // Closed and opened, it goes on as the one that stays open does.
+                    let mut opened = reopened(&state);
+                    settle(&mut opened);
+                    heard.settle(&mut state);
+                    did.push("save during the write and reopen".into());
+                    assert_eq!((ids(&opened), text(&opened)), (ids(&state), text(&state)), "{}", say(&state, &did));
+                    similar(&facts(&opened), &facts(&state), &|| say(&state, &did));
+                    at_rest(&state, &wishes, &heard, &|| say(&state, &did));
+                    (wishes, undone, heard.refused, heard.told) = Default::default();
                 }
                 continue;
             }
-            settle(&mut state);
-            let said = failed(&state).is_some();
-            if let Some((input, new)) = wanted.filter(|_| !said) {
-                let contents = state.doc.model().contents();
-                let sizes = contents.values.parameter_names(&contents.features);
-                let is = sizes.iter().find(|size| size.input == input).map(|size| size.stored);
-                assert!(is.is_some_and(|is| (is - new).abs() < 1e-5), "{is:?}, not {new}. {}", say(&state));
-            }
-            let mut again = self::state();
-            let ran = script::run(&mut again.doc, &text(&state), "part.ts");
-            assert!(ran.is_ok(), "{ran:?} {}", say(&state));
-            similar(&facts(&again), &facts(&state), &|| say(&state));
+            heard.settle(&mut state);
+            runs = false;
+            heard.refused.iter().for_each(|why| println!("refused: {why}"));
+            at_rest(&state, &wishes, &heard, &|| say(&state, &did));
+            (wishes, undone, heard.refused, heard.told) = Default::default();
+            did.push("rest".into());
             if dice.roll(5) == 0 {
                 let before = (ids(&state), facts(&state));
                 state = reopened(&state);
-                assert!(state.doc.model().in_step(), "{}", say(&state));
+                start = 0;
+                assert!(state.doc.model().in_step(), "{}", say(&state, &did));
                 assert_eq!((ids(&state), facts(&state)), before);
                 did.push("save and reopen".into());
             }
         }
+        // Back to the start and forth again. An edit and the one that took it back leave a step
+        // between them that no script says until it is gone back to.
+        let (end, beyond) = ((ids(&state), facts(&state)), state.doc.model().redo_depth());
+        while state.doc.undo_depth() > start {
+            state.doc.undo().unwrap();
+            heard.settle(&mut state);
+        }
+        while state.doc.model().redo_depth() > beyond {
+            state.doc.redo().unwrap();
+            if dice.roll(2) == 0 {
+                heard.settle(&mut state);
+            }
+        }
+        heard.settle(&mut state);
+        assert_eq!(ids(&state), end.0, "seed {seed} round {round}: {did:#?}");
+        similar(&facts(&state), &end.1, &|| format!("there and back, seed {seed} round {round}: {did:#?}"));
     }
 }
 
@@ -1270,4 +2020,43 @@ fn random_edits_of_the_plate_drawn_by_hand_keep_part_and_script_the_same() {
     };
     // Measuring this plate with one more fillet takes minutes in a test build.
     random_edits(plate, 5, false);
+}
+
+const SHEET: &str = "part.start_over();
+part.sketch({ plane: 'top', shapes: [{ shape: 'rectangle', center: [0, 0, 0], width: 60, height: 40 }] });
+part.base_flange({ sketch: 'previous', thickness: 2, radius: 2 });
+part.edge_flange({ between: [part.face({ feature: 'Base-Flange1', side: 'top' }), part.face({ feature: 'Base-Flange1', side: 'right' })], length: 20 });
+part.sketch({ plane: 'top', offset: 2, shapes: [{ shape: 'circle', center: [-10, 0, 2], diameter: 8 }] });
+part.cut({ sketch: 'previous', depth: 10, flip: false, through_all: true });
+";
+
+const BODIES: &str = "const wide = size('wide', 40);
+part.start_over();
+part.sketch({ plane: 'top', shapes: [{ shape: 'rectangle', center: [0, 0], width: wide, height: 30 }] });
+part.extrude({ sketch: 'previous', depth: wide / 4, flip: false });
+part.sketch({ plane: 'top', shapes: [{ shape: 'rectangle', center: [wide * 2, 0], width: 20, height: 20 }] });
+part.extrude({ sketch: 'previous', depth: 15, flip: false, merge: false });
+part.set_value({ name: 'rim', expression: 'wide / 20' });
+part.fillet({ edges: part.edges({ feature: 'Boss-Extrude2', along: 'z' }), radius: 2 });
+part.drive({ feature: 'Fillet1', parameter: 'radius', expression: 'rim' });
+";
+
+#[test]
+fn random_edits_of_holes_that_follow_a_height_keep_part_and_script_the_same() {
+    random_edits(scripted(FOLLOW), 6, true);
+}
+
+#[test]
+fn random_edits_of_a_script_written_by_hand_keep_part_and_script_the_same() {
+    random_edits(scripted(HAND), 7, false);
+}
+
+#[test]
+fn random_edits_of_sheet_metal_keep_part_and_script_the_same() {
+    random_edits(scripted(SHEET), 8, false);
+}
+
+#[test]
+fn random_edits_of_two_bodies_with_values_keep_part_and_script_the_same() {
+    random_edits(scripted(BODIES), 9, true);
 }

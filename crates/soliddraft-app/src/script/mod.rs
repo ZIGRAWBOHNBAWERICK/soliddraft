@@ -62,6 +62,11 @@ impl Found {
     pub(crate) fn of(doc: &Document) -> Self {
         Self { part: doc.instance(), revision: doc.revision(), edits: doc.edits, active_body: doc.active_body }
     }
+
+    /// Whether the part is as it was. Which of its bodies is worked on is no change to it.
+    fn same_part(self, other: Self) -> bool {
+        self == Self { active_body: self.active_body, ..other }
+    }
 }
 
 /// What the app remembers about scripts.
@@ -84,6 +89,9 @@ pub struct State {
     pub panel: panel::Panel,
     /// How far the open part and its script are in step.
     pub(crate) sync: sync::Sync,
+    /// The least time writing an edit in the script takes. Tests make it long.
+    #[doc(hidden)]
+    pub write_takes: std::time::Duration,
 }
 
 /// How a script is run.
@@ -270,7 +278,7 @@ pub(crate) fn choose(state: &mut AppState) {
 
 /// Starts a script file that has been read, on the part it was asked for.
 pub(crate) fn run_file(state: &mut AppState, name: &str, bytes: &[u8]) {
-    if state.script.asked.take() != Some(Found::of(&state.doc)) {
+    if state.script.asked.take().is_none_or(|asked| !asked.same_part(Found::of(&state.doc))) {
         state.note("The part changed while the script was being chosen, so it did not run.", NoteKind::Error);
         return;
     }

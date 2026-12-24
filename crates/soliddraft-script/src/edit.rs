@@ -103,6 +103,28 @@ pub enum Item {
     New(Value),
 }
 
+/// What becomes of one place of a value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum What {
+    /// It is this now.
+    Is(Value),
+    /// The field is not given any more.
+    Gone,
+    /// Items of the list there go and come. The ones that stay are not touched, however they
+    /// are written.
+    List {
+        /// How many items it had.
+        count: usize,
+        /// What goes and comes, each with its place in the list as it was.
+        items: Vec<(usize, Item)>,
+        /// The list as it is now, for the place of a question that answers it.
+        whole: Value,
+    },
+}
+
+/// A place in a value, by its path, and what becomes of it.
+pub type Change = (Vec<Step>, What);
+
 /// The calls of a program and its comments.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outline {
@@ -399,72 +421,86 @@ impl<'s> Edits<'s> {
         Some(out)
     }
 
-    /// Changes the value at `path` inside `node` to `value`, or takes the field away for
-    /// none. On a refusal, the line of what the program works out.
-    pub fn set(&mut self, node: &Node, path: &[Step], value: Option<&Value>) -> Result<(), u32> {
-        let Some((step, rest)) = path.split_first() else {
-            return self.put(node, value.ok_or(node.line)?);
-        };
-        match (step, &node.kind) {
-            (Step::Item(index), Kind::List { items, open: false }) => {
-                self.set(items.get(*index).ok_or(node.line)?, rest, value)
+    /// Makes changes to what one argument is, all at once: fields and items that go and come
+    /// beside each other share their commas and lines. Places are those of the text as it is.
+    /// On a refusal, which change it was and the line of what the program works out.
+    pub fn change(&mut self, node: &Node, changes: &[Change]) -> Result<(), (usize, u32)> {
+        self.change_at(node, 0, &changes.iter().enumerate().collect::<Vec<_>>())
+    }
+
+    /// The changes to `node`, which is `depth` steps into the argument.
+    fn change_at(&mut self, node: &Node, depth: usize, changes: &[(usize, &Change)]) -> Result<(), (usize, u32)> {
+        // One that says what all of it is leaves nothing to say of what is in it.
+        let whole = changes.iter().find_map(|(at, (path, what))| match what {
+            What::Is(value) if path.len() == depth => Some((*at, value)),
+            What::List { whole, .. } if path.len() == depth && !matches!(node.kind, Kind::List { open: false, .. }) => {
+                Some((*at, whole))
             }
-            (Step::Field(name), Kind::Fields { fields, .. }) => {
-                let at = fields.iter().rposition(|field| field.name == *name);
+            _ => None,
+        });
+        if let Some((at, value)) = whole {
+            return self.put(node, value).map_err(|line| (at, line));
+        }
+        let Some((first, _)) = changes.first().copied() else { return Ok(()) };
+        let refused = |at: usize| Err((at, node.line));
+        let of = |step: &Step| -> Vec<(usize, &Change)> {
+            changes.iter().filter(|(_, (path, _))| path.get(depth) == Some(step)).copied().collect()
+        };
+        let mut steps: Vec<&Step> = Vec::new();
+        for (_, (path, _)) in changes {
+            if let Some(step) = path.get(depth).filter(|step| !steps.contains(step)) {
+                steps.push(step);
+            }
+        }
+        match &node.kind {
+            Kind::Fields { fields, .. } => {
                 let entries: Vec<Range> = fields.iter().map(|field| field.range.clone()).collect();
-                match (at, value) {
-                    (Some(at), value) if value.is_some() || !rest.is_empty() => {
-                        self.set(&fields[at].value, rest, value)
+                let indent = entries.first().map_or(0, |first| indent_at(self.source, first.start));
+                let (mut gone, mut new) = (BTreeSet::new(), Vec::new());
+                for step in steps {
+                    let own = of(step);
+                    let Step::Field(name) = step else { return refused(own[0].0) };
+                    let last = own[own.len() - 1];
+                    match (fields.iter().rposition(|field| field.name == *name), last.1) {
+                        (Some(at), (path, What::Gone)) if path.len() == depth + 1 => drop(gone.insert(at)),
+                        (Some(at), _) => self.change_at(&fields[at].value, depth + 1, &own)?,
+                        (None, (path, What::Is(value))) if path.len() == depth + 1 => {
+                            new.push((entries.len(), format!("{}: {}", key(name), written(value, indent))));
+                        }
+                        _ => return refused(last.0),
                     }
-                    (Some(at), _) => self.entries(node, &entries, &BTreeSet::from([at]), &[]),
-                    (None, Some(value)) if rest.is_empty() => {
-                        let indent = entries.first().map_or(0, |first| indent_at(self.source, first.start));
-                        let text = format!("{}: {}", key(name), written(value, indent));
-                        self.entries(node, &entries, &BTreeSet::new(), &[(entries.len(), text)])
-                    }
-                    _ => Err(node.line),
                 }
+                self.entries(node, &entries, &gone, &new).map_err(|line| (first, line))
             }
-            _ => Err(node.line),
-        }
-    }
-
-    /// The node at `path` inside `node`, or the line of what the program works out there.
-    fn at<'n>(&self, node: &'n Node, path: &[Step]) -> Result<&'n Node, u32> {
-        path.iter().try_fold(node, |node, step| match (step, &node.kind) {
-            (Step::Item(index), Kind::List { items, open: false }) => items.get(*index).ok_or(node.line),
-            (Step::Field(name), Kind::Fields { fields, .. }) => {
-                fields.iter().rev().find(|field| field.name == *name).map(|field| &field.value).ok_or(node.line)
+            Kind::List { items, open: false } => {
+                for step in steps {
+                    let own = of(step);
+                    let Step::Item(index) = step else { return refused(own[0].0) };
+                    let Some(item) = items.get(*index) else { return refused(own[0].0) };
+                    self.change_at(item, depth + 1, &own)?;
+                }
+                let entries: Vec<Range> = items.iter().map(|item| item.range.clone()).collect();
+                let indent = entries.first().map_or(0, |first| indent_at(self.source, first.start));
+                for (at, (path, what)) in changes {
+                    let What::List { count, items: changes, .. } = what else { continue };
+                    if path.len() > depth {
+                        continue;
+                    }
+                    if items.len() != *count {
+                        return refused(*at);
+                    }
+                    let gone = changes.iter().filter(|(_, item)| *item == Item::Gone).map(|(at, _)| *at).collect();
+                    let new = |(at, item): &(usize, Item)| match item {
+                        Item::New(value) => Some((*at, written(value, indent))),
+                        Item::Gone => None,
+                    };
+                    let new: Vec<(usize, String)> = changes.iter().filter_map(new).collect();
+                    self.entries(node, &entries, &gone, &new).map_err(|line| (*at, line))?;
+                }
+                Ok(())
             }
-            _ => Err(node.line),
-        })
-    }
-
-    /// Changes the list at `path` inside `node`, which has `count` items, item by item. The
-    /// items that stay are not touched, however they are written. Where a question answers the
-    /// list, `whole` takes the question's place.
-    pub fn change_list(
-        &mut self,
-        node: &Node,
-        path: &[Step],
-        count: usize,
-        changes: &[(usize, Item)],
-        whole: &Value,
-    ) -> Result<(), u32> {
-        let node = self.at(node, path)?;
-        let Kind::List { items, open: false } = &node.kind else { return self.put(node, whole) };
-        if items.len() != count {
-            return Err(node.line);
+            _ => refused(first),
         }
-        let entries: Vec<Range> = items.iter().map(|item| item.range.clone()).collect();
-        let indent = entries.first().map_or(0, |first| indent_at(self.source, first.start));
-        let gone = changes.iter().filter(|(_, item)| *item == Item::Gone).map(|(at, _)| *at).collect();
-        let new = |(at, item): &(usize, Item)| match item {
-            Item::New(value) => Some((*at, written(value, indent))),
-            Item::Gone => None,
-        };
-        let new: Vec<(usize, String)> = changes.iter().filter_map(new).collect();
-        self.entries(node, &entries, &gone, &new)
     }
 
     /// Writes a value in the place of one that is written out, or of a question's answer.
@@ -488,6 +524,9 @@ impl<'s> Edits<'s> {
         gone: &BTreeSet<usize>,
         new: &[(usize, String)],
     ) -> Result<(), u32> {
+        if gone.is_empty() && new.is_empty() {
+            return Ok(());
+        }
         let close = node.range.end - 1;
         let next = |i: usize| entries.get(i + 1).map_or(close, |next| next.start);
         let commas: Vec<Option<usize>> = (0..entries.len()).map(|i| self.comma(entries[i].end, next(i))).collect();
@@ -706,7 +745,11 @@ mod tests {
     }
 
     fn set(source: &str, name: &str, path: &[Step], value: Value) -> Result<String, u32> {
-        changed(source, name, |edits, node| edits.set(node, path, Some(&value)))
+        all(source, name, &[(path.to_vec(), What::Is(value))])
+    }
+
+    fn all(source: &str, name: &str, changes: &[Change]) -> Result<String, u32> {
+        changed(source, name, |edits, node| edits.change(node, changes).map_err(|(_, line)| line))
     }
 
     fn field(name: &str) -> Step {
@@ -728,9 +771,7 @@ mod tests {
 
     #[test]
     fn a_field_goes_and_comes_and_its_neighbours_stay() {
-        let without = |source: &str, name: &str| {
-            changed(source, "hole", |edits, node| edits.set(node, &[field(name)], None)).unwrap()
-        };
+        let without = |source: &str, name: &str| all(source, "hole", &[(vec![field(name)], What::Gone)]).unwrap();
         let line = "part.hole({ diameter: 5, depth: 3 }); // drilled\n";
         assert_eq!(without(line, "depth"), "part.hole({ diameter: 5 }); // drilled\n");
         assert_eq!(without(line, "diameter"), "part.hole({ depth: 3 }); // drilled\n");
@@ -743,10 +784,37 @@ mod tests {
     }
 
     #[test]
+    fn fields_of_one_call_change_together() {
+        let gone = |name: &str| (vec![field(name)], What::Gone);
+        let is = |name: &str, value: Value| (vec![field(name)], What::Is(value));
+        // One goes and another comes in its place, at the end of a call of many lines.
+        let hole = "part.hole({\n  diameter: 6,\n  depth: 12,\n  counterbore: { diameter: 11, depth: 4 },\n});\n";
+        let sink = [gone("counterbore"), is("countersink", json!({ "angle": 90 }))];
+        let sunk = hole.replace("counterbore: { diameter: 11, depth: 4 }", "countersink: { angle: 90 }");
+        assert_eq!(all(hole, "hole", &sink).unwrap(), sunk);
+        // Several last ones of one line.
+        let row = "part.row({ spacing: 20, count: 3, second: [0, 1], second_spacing: 20, second_count: 2 });";
+        let one = [gone("second"), gone("second_spacing"), gone("second_count")];
+        assert_eq!(all(row, "row", &one).unwrap(), "part.row({ spacing: 20, count: 3 });");
+        // Two that come after a last line with a comment, into nothing, and beside a change.
+        let two = [is("a", json!(1)), is("b", json!(2))];
+        let noted = "part.f({\n  x: 1 // one\n});";
+        assert_eq!(all(noted, "f", &two).unwrap(), "part.f({\n  x: 1, // one\n  a: 1,\n  b: 2\n});");
+        assert_eq!(all("part.f({});", "f", &two).unwrap(), "part.f({ a: 1, b: 2 });");
+        let beside = [is("x", json!(5)), gone("y"), is("a", json!(1))];
+        assert_eq!(all("part.f({ x: 1, y: 2 });", "f", &beside).unwrap(), "part.f({ x: 5, a: 1 });");
+        // An item changes while others of its list go and come.
+        let item = (vec![field("at"), Step::Item(1)], What::Is(json!(9)));
+        let items = vec![(0, Item::Gone), (2, Item::New(json!(3)))];
+        let list = (vec![field("at")], What::List { count: 2, items, whole: json!([9, 3]) });
+        assert_eq!(all("part.f({ at: [1, 2] });", "f", &[item, list]).unwrap(), "part.f({ at: [9, 3] });");
+    }
+
+    #[test]
     fn a_list_changes_item_by_item() {
         let list = |source: &str, count, changes: &[(usize, Item)]| {
             let whole = json!([{ PROGRAM: "whole" }]);
-            changed(source, "hole", |edits, node| edits.change_list(node, &[field("at")], count, changes, &whole))
+            all(source, "hole", &[(vec![field("at")], What::List { count, items: changes.to_vec(), whole })])
         };
         let new = |text: &str| Item::New(json!({ PROGRAM: text }));
         let line = "part.hole({ at: [f(1), 2, g] });";

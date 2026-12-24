@@ -778,7 +778,7 @@ impl Document {
     }
 
     /// Checks that the part has one set of sheet settings at most.
-    fn check_one_sheet(features: &[Feature]) -> Result<(), CommandError> {
+    pub(crate) fn check_one_sheet(features: &[Feature]) -> Result<(), CommandError> {
         if features.iter().filter(|f| matches!(f.kind, FeatureKind::BaseFlange(_))).count() > 1 {
             return Err(CommandError::Invalid(
                 "This part already has a base flange, which sets the sheet for the whole part. Add edge flanges to it."
@@ -1386,7 +1386,8 @@ impl Document {
                 self.set_material_assignment(None, material, default_appearance, scope)
             }
             Command::SetBodyMaterial { body, material, default_appearance, scope } => {
-                if material.is_some() && !self.live_bodies().iter().any(|(key, _)| *key == body) {
+                // A body that was there when it was said may be one that is still to be built.
+                if material.is_some() && !restoring_history && !self.live_bodies().iter().any(|(key, _)| *key == body) {
                     return Err(CommandError::Invalid(format!("Body {} is absent from this configuration", body + 1)));
                 }
                 self.set_material_assignment(Some(body), material, default_appearance, scope)
@@ -1397,6 +1398,7 @@ impl Document {
                 }
                 if let AppearanceTarget::Body { body } = &target
                     && appearance.is_some()
+                    && !restoring_history
                     && !self.live_bodies().iter().any(|(key, _)| key == body)
                 {
                     return Err(CommandError::Invalid(format!("Body {} is absent from this configuration", body + 1)));
@@ -1679,8 +1681,8 @@ impl Document {
             }
             "settle" => {
                 let depth = input["depth"].as_u64().ok_or("missing depth")? as usize;
-                let made = serde_json::from_value(parse("made")?).map_err(|e| e.to_string())?;
-                self.settle(depth, input["entry"] == true, made).map(|_| ()).map_err(|e| e.to_string())
+                let outcome = serde_json::from_value(parse("outcome")?).map_err(|e| e.to_string())?;
+                self.settle(depth, outcome).map(|_| ()).map_err(|e| e.to_string())
             }
             "abandon" => {
                 self.abandon(input["depth"].as_u64().ok_or("missing depth")? as usize).map_err(|e| e.to_string())

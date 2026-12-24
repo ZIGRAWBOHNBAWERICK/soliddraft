@@ -6,6 +6,7 @@
 
 use serde_json::{Map, Value, json};
 use soliddraft_model as model;
+use soliddraft_model::pairing::near;
 
 use crate::command_tools::{Run, face_by_name, face_ref_by_name, name_of_piece, sketch_plane};
 use crate::document::{Command, Document, FaceRef, FeatureId, app_id, model_id};
@@ -186,13 +187,6 @@ pub(super) fn plain(kind: &impl serde::Serialize) -> Value {
     let mut value = serde_json::to_value(kind).unwrap_or_default();
     strip(&mut value);
     value
-}
-
-/// How far apart two numbers may be and still be the same size: a solver's last digits.
-const NOISE: f64 = 1e-6;
-
-pub(super) fn near(a: f64, b: f64) -> bool {
-    (a - b).abs() <= NOISE
 }
 
 /// The numbers that differ between two values of one structure, or none when they differ in

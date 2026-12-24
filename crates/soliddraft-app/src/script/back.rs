@@ -19,11 +19,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Value, json};
+use soliddraft_model::pairing::{aligned, alike, near};
 use soliddraft_model::values::Input;
 use soliddraft_model::{self as model, Contents, FeatureId, PartScript, ScriptCall};
-use soliddraft_script::edit::{self, Call, Edits, Item, Kind, Node, Outline, Step, written};
+use soliddraft_script::edit::{self, Call, Change, Edits, Item, Kind, Node, Outline, Step, What};
 
-use super::definition::{add_input, draw_input, near, number_changes, plain, same};
+use super::definition::{add_input, draw_input, number_changes, plain, same};
 use super::write::{Asked, Writer, command_for, drive, line, material, shown_edges, statement, whole_for};
 use crate::command_tools::Run;
 use crate::document::{Document, FeatureKind, app_id};
@@ -32,7 +33,7 @@ const CONFIGURATIONS: &str =
     "This part is made by a script, which can't hold configurations yet. Remove the script to use them.";
 const MOVED: &str = "The script sets the order of the features. Move their lines in the script.";
 const STALE: &str = "The script does not say where this comes from. Change the script.";
-const UNSAID: &str = "This change can't be written in the script yet.";
+pub(super) const UNSAID: &str = "This change can't be written in the script yet.";
 /// What a search that somebody stopped answers.
 pub(super) const STOPPED: &str = "stopped";
 
@@ -86,6 +87,7 @@ pub(super) fn write_back(
         times,
         edits,
         end: Vec::new(),
+        changes: BTreeMap::new(),
         removed: BTreeSet::new(),
         inserted: Vec::new(),
         flows: false,
@@ -100,11 +102,10 @@ pub(super) fn write_back(
         return Err(MOVED.into());
     }
     let mut edited: BTreeSet<_> = now.features.iter().filter(|f| is_new(f)).map(|f| f.id).collect();
-    let driven = |contents: &Contents, id: FeatureId| -> Vec<(Input, String)> {
+    let drivers = |contents: &Contents, id: FeatureId| -> Vec<(Input, String)> {
         let own = contents.values.drivers().filter(|(input, _)| input.feature() == id);
         own.map(|(input, text)| (input.clone(), text.to_owned())).collect()
     };
-    text.values(was, &now)?;
     for (old, feature) in now.features.iter().filter_map(|f| Some((find(f.id)?, f))) {
         if old.body != feature.body {
             return Err(text.by_hand(feature.id, &format!("The body {} is in", feature.name)));
@@ -113,7 +114,7 @@ pub(super) fn write_back(
             number_changes(&plain(&old.kind), &plain(&feature.kind)).is_some_and(|changes| changes.is_empty())
         };
         // A size a formula lets go of is the command's own again, whatever it is now.
-        let released = driven(was, feature.id) != driven(&now, feature.id);
+        let released = drivers(was, feature.id) != drivers(&now, feature.id);
         if !alike(old) || released {
             // What formulas drive follows from the formulas, so it is no edit of its own.
             if released || !alike(&text.settled(old)) {
@@ -139,7 +140,7 @@ pub(super) fn write_back(
         }
         at += count.max(1);
     }
-    text.drivers(was, &now)?;
+    text.formulas(was, &now)?;
     text.materials(was, &now)?;
     let same_value =
         |(name, text): &(&str, &str)| was.values.globals().any(|(other, old)| (other, old) == (*name, *text));
@@ -147,97 +148,6 @@ pub(super) fn write_back(
     let (flows, plan) = (text.flows, text.plan());
     let source = text.done()?;
     Ok((source != script.source).then_some(Back { source, plan, edited, gone, values, flows }))
-}
-
-/// What becomes of one place of what a command is given.
-#[derive(Clone, Debug)]
-enum What {
-    /// It is this now.
-    Is(Value),
-    /// The field is not given any more.
-    Gone,
-    /// Items of the list there, which had `count`, go and come. `whole` is the list now.
-    List { count: usize, items: Vec<(usize, Item)>, whole: Value },
-}
-
-/// A place, by its path, and what becomes of it.
-type Change = (Vec<Step>, What);
-
-/// Whether two values say the same, but for the last digits of a number.
-fn alike(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Number(a), Value::Number(b)) => {
-            a == b || near(a.as_f64().unwrap_or(f64::NAN), b.as_f64().unwrap_or(f64::NAN))
-        }
-        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| alike(a, b)),
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len() && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| alike(a, b)))
-        }
-        _ => a == b,
-    }
-}
-
-/// What it costs to make one item of a list the other: less than taking one out and putting
-/// the other in when they are of one form, and less the more they have in common.
-fn distance(a: &Value, b: &Value) -> f64 {
-    fn count(a: &Value, b: &Value, all: &mut f64, other: &mut f64) -> bool {
-        match (a, b) {
-            (Value::Object(x), Value::Object(y)) => {
-                x.len() == y.len() && x.iter().all(|(key, x)| y.get(key).is_some_and(|y| count(x, y, all, other)))
-            }
-            (Value::Array(x), Value::Array(y)) => {
-                x.len() == y.len() && x.iter().zip(y).all(|(x, y)| count(x, y, all, other))
-            }
-            _ => {
-                *all += 1.0;
-                // Of two items that both differ, the one with the nearer number is the same one.
-                *other += match (a.as_f64(), b.as_f64()) {
-                    _ if alike(a, b) => 0.0,
-                    (Some(a), Some(b)) => 0.5 + 0.5 * ((a - b).abs() / (a.abs() + b.abs())).min(1.0),
-                    _ => 1.0,
-                };
-                std::mem::discriminant(a) == std::mem::discriminant(b)
-            }
-        }
-    }
-    let (mut all, mut other) = (0.0, 0.0);
-    if count(a, b, &mut all, &mut other) { 1.5 * other / f64::max(all, 1.0) } else { 2.0 }
-}
-
-/// Which items of a list stay, each with its place before and after, the rest having gone or
-/// come: the cheapest way from one list to the other.
-fn aligned(a: &[Value], b: &[Value]) -> Vec<(usize, usize)> {
-    let start = a.iter().zip(b).take_while(|(a, b)| alike(a, b)).count();
-    let (x, y) = (&a[start..], &b[start..]);
-    let end = x.iter().rev().zip(y.iter().rev()).take_while(|(a, b)| alike(a, b)).count();
-    let (x, y) = (&x[..x.len() - end], &y[..y.len() - end]);
-    let mut cost = vec![vec![0.0_f64; y.len() + 1]; x.len() + 1];
-    for i in (0..=x.len()).rev() {
-        for j in (0..=y.len()).rev() {
-            cost[i][j] = match (i < x.len(), j < y.len()) {
-                (true, true) => {
-                    let pair = cost[i + 1][j + 1] + distance(&x[i], &y[j]);
-                    pair.min(1.0 + cost[i + 1][j]).min(1.0 + cost[i][j + 1])
-                }
-                _ => (x.len() - i + y.len() - j) as f64,
-            };
-        }
-    }
-    let mut pairs: Vec<(usize, usize)> = (0..start).map(|i| (i, i)).collect();
-    let (mut i, mut j) = (0, 0);
-    while i < x.len() && j < y.len() {
-        let pair = distance(&x[i], &y[j]);
-        if pair < 2.0 && cost[i][j] >= cost[i + 1][j + 1] + pair {
-            pairs.push((start + i, start + j));
-            (i, j) = (i + 1, j + 1);
-        } else if cost[i][j] >= 1.0 + cost[i + 1][j] {
-            i += 1;
-        } else {
-            j += 1;
-        }
-    }
-    pairs.extend((0..end).rev().map(|k| (a.len() - 1 - k, b.len() - 1 - k)));
-    pairs
 }
 
 /// The places where two values differ and what becomes of each. Places are those of the old
@@ -421,12 +331,65 @@ struct Text<'d> {
     edits: Edits<'d>,
     /// New statements at the end.
     end: Vec<String>,
+    /// The changes to each argument, by the call and the argument's place in it. All that
+    /// changes in one is written at once.
+    changes: BTreeMap<(usize, usize), Vec<(String, Change)>>,
     /// The commands whose statements go.
     removed: BTreeSet<usize>,
     /// New features and the command they go before.
     inserted: Vec<(Option<usize>, Vec<FeatureId>)>,
     flows: bool,
     stopped: &'d dyn Fn() -> bool,
+}
+
+/// Something a formula reads: a named value, or a number of a feature.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Read {
+    Value(String),
+    Feature(FeatureId),
+}
+
+/// A line that sets a named value or lets a formula drive a size.
+struct Formula {
+    asked: Asked,
+    /// The value it sets.
+    sets: Option<Read>,
+    reads: BTreeSet<Read>,
+    /// The command that says it now. None for a new one.
+    command: Option<usize>,
+    /// Whether it says something else than that command.
+    changed: bool,
+    /// The feature whose size it drives.
+    feature: Option<FeatureId>,
+}
+
+/// Which size of its feature `input` is, as `drive` takes it: the number of a sketch's
+/// dimension or the name of a parameter.
+fn driven(contents: &Contents, input: &Input) -> Option<(Option<u64>, Option<String>)> {
+    Some(match input {
+        Input::Dimension { feature, constraint } => {
+            let feature = contents.features.iter().find(|f| f.id == *feature)?;
+            let model::FeatureKind::Sketch(sketch) = &feature.kind else { return None };
+            let mut sizes = sketch.sketch.constraints.iter().filter(|c| c.is_dimension());
+            (Some(sizes.position(|c| c.id == *constraint)? as u64 + 1), None)
+        }
+        Input::Depth { .. } => (None, Some("depth".into())),
+        Input::Parameter { parameter, .. } => (None, Some(parameter.key())),
+    })
+}
+
+/// Those of the new lines `ready`, in that order, that `reads` needs beyond what is known.
+fn needed(reads: &BTreeSet<Read>, known: &BTreeSet<Read>, lines: &[Formula], ready: &[usize]) -> Vec<usize> {
+    let mut wanted: BTreeSet<&Read> = reads.difference(known).collect();
+    let mut out: Vec<usize> = Vec::new();
+    for at in ready.iter().rev() {
+        if lines[*at].sets.as_ref().is_some_and(|sets| wanted.contains(sets)) {
+            wanted.extend(lines[*at].reads.difference(known));
+            out.push(*at);
+        }
+    }
+    out.reverse();
+    out
 }
 
 /// The commands that make a feature what it is, by their place in the script, each with what
@@ -477,24 +440,31 @@ impl Text<'_> {
     }
 
     /// Makes a change to what a command is given.
-    fn change(&mut self, command: usize, name: &str, (path, what): &Change) -> Result<(), String> {
-        let call = self.call(command, name)?.clone();
-        let part = match path.first() {
+    fn change(&mut self, command: usize, name: &str, change: Change) -> Result<(), String> {
+        self.call(command, name)?;
+        let index = self.script.calls[command].call.ok_or(STALE)? as usize;
+        let part = match change.0.first() {
             Some(Step::Field(field)) => format!("{name}'s {}", field.replace('_', " ")),
             _ => name.to_owned(),
         };
-        let node = call.arguments.first().ok_or_else(|| worked_out(&part, call.line))?;
-        let made = match what {
-            What::Is(value) => self.edits.set(node, path, Some(value)),
-            What::Gone => self.edits.set(node, path, None),
-            What::List { count, items, whole } => self.edits.change_list(node, path, *count, items, whole),
-        };
         self.flows = true;
-        made.map_err(|line| worked_out(&part, line))
+        self.changes.entry((index, 0)).or_default().push((part, change));
+        Ok(())
+    }
+
+    /// Writes the changes, each argument's all at once.
+    fn write_changes(&mut self) -> Result<(), String> {
+        for ((call, argument), changes) in std::mem::take(&mut self.changes) {
+            let call = &self.outline.calls[call];
+            let (names, changes): (Vec<String>, Vec<Change>) = changes.into_iter().unzip();
+            let node = call.arguments.get(argument).ok_or_else(|| worked_out(&names[0], call.line))?;
+            self.edits.change(node, &changes).map_err(|(at, line)| worked_out(&names[at], line))?;
+        }
+        Ok(())
     }
 
     fn set(&mut self, command: usize, name: &str, key: &str, value: Value) -> Result<(), String> {
-        self.change(command, name, &(field(key), What::Is(value)))
+        self.change(command, name, (field(key), What::Is(value)))
     }
 
     /// The last command of one kind that changed a feature.
@@ -585,10 +555,14 @@ impl Text<'_> {
         for (i, call) in self.outline.calls.iter().enumerate() {
             let asks = super::functions::finds(&call.name) && i as u32 > own_call;
             if later.contains(&(i as u32)) || asks {
-                call.arguments.iter().for_each(|node| collect(node, "", &mut texts));
+                for (at, node) in call.arguments.iter().enumerate() {
+                    let mut own = Vec::new();
+                    collect(node, "", &mut Vec::new(), &mut own);
+                    texts.extend(own.into_iter().map(|(key, path, text)| ((i, at), key, path, text)));
+                }
             }
         }
-        for (key, node, text) in texts {
+        for (place, key, path, text) in texts {
             let new = match text.strip_prefix(&faces) {
                 Some(face) => format!("{} · {face}", feature.name),
                 // Any field but those that give a name or say something else in words.
@@ -597,7 +571,8 @@ impl Text<'_> {
                 }
                 None => continue,
             };
-            self.edits.replace(node.range.clone(), written(&json!(new), 0));
+            let change = (path, What::Is(json!(new)));
+            self.changes.entry(place).or_default().push((feature.name.clone(), change));
         }
         Ok(())
     }
@@ -692,67 +667,225 @@ impl Text<'_> {
         Ok(())
     }
 
-    fn values(&mut self, was: &Contents, now: &Contents) -> Result<(), String> {
-        let old: BTreeMap<&str, &str> = was.values.globals().collect();
-        let new: Vec<(&str, &str)> = now.values.globals().collect();
-        for (name, expression) in &new {
-            if old.get(name) == Some(expression) {
+    /// Writes the part's named values and what they drive. A line that sets a value stands
+    /// after all that it reads and before all that reads it, whichever of them is new: a new
+    /// line goes before its first reader, and a line that comes to read what is set further
+    /// down goes after that.
+    fn formulas(&mut self, was: &Contents, now: &Contents) -> Result<(), String> {
+        let sizes: Vec<&Call> = self.outline.calls.iter().filter(|call| call.name == "size").collect();
+        let mut lines: Vec<Formula> = Vec::new();
+        // What each value reads of the others and of the features' own numbers.
+        let parameters = now.values.parameter_names(&now.features);
+        let reads = |text: &str| -> BTreeSet<Read> {
+            let same =
+                |name: &str, other: &str| name == other || text.starts_with('=') && name.eq_ignore_ascii_case(other);
+            let read = |name: String| {
+                let value = now.values.globals().find(|(other, _)| same(&name, other));
+                let value = value.map(|(value, _)| Read::Value(value.to_owned()));
+                let parameter = || parameters.iter().find(|p| same(&name, &p.name));
+                value.or_else(|| parameter().map(|p| Read::Feature(p.input.feature())))
+            };
+            soliddraft_model::expression_names(text).into_iter().filter_map(read).collect()
+        };
+        let old: Vec<(u32, &str, &str)> = was.values.numbered().collect();
+        let new: Vec<(u32, &str, &str)> = now.values.numbered().collect();
+        let mut known: BTreeSet<Read> = BTreeSet::new();
+        for (id, name, text) in &new {
+            // One that is only called something else is the same value.
+            let own = old.iter().find(|(other, ..)| other == id).or_else(|| old.iter().find(|(_, own, _)| own == name));
+            let line = |command| Formula {
+                asked: ("set_value", json!({ "name": name, "expression": text })),
+                sets: Some(Read::Value((*name).to_owned())),
+                reads: reads(text),
+                command,
+                changed: false,
+                feature: None,
+            };
+            let Some((_, own_name, own_text)) = own else {
+                lines.push(line(None));
+                continue;
+            };
+            if let Some(size) = sizes.iter().find(|size| is_text(size.arguments.first(), own_name)) {
+                self.size(size, (own_name, name), (own_text, text))?;
+                known.insert(Read::Value((*name).to_owned()));
                 continue;
             }
-            let outline = self.outline;
-            let size = outline.calls.iter().find(|call| call.name == "size" && is_text(call.arguments.first(), name));
-            if let Some(size) = size {
-                let number = expression.trim().parse::<f64>().ok().filter(|number| number.is_finite());
-                let (Some(number), Some(node)) = (number, size.arguments.get(1)) else {
-                    return Err(format!(
-                        "The script declares {name} as a plain number on line {}, so it can't be a formula.",
-                        size.line
-                    ));
-                };
-                self.flows = true;
-                self.edits.set(node, &[], Some(&json!(number))).map_err(|_| worked_out(name, size.line))?;
-                continue;
-            }
-            let is = |call: &ScriptCall| call.op == "set_value" && call.input["name"] == **name;
-            match self.script.calls.iter().rposition(is) {
-                Some(command) => self.set(command, name, "expression", json!(expression))?,
-                None => self.add("set_value", &json!({ "name": name, "expression": expression })),
-            }
+            let is = |call: &ScriptCall| call.op == "set_value" && call.input["name"] == **own_name;
+            let command = self.script.calls.iter().rposition(is).ok_or(STALE)?;
+            lines.push(Formula { changed: (own_name, own_text) != (name, text), ..line(Some(command)) });
         }
-        for name in old.keys().filter(|name| new.iter().all(|(new, _)| new != *name)) {
+        for (id, name, _) in &old {
+            if new.iter().any(|(other, own, _)| other == id || own == name) {
+                continue;
+            }
             let is = |call: &ScriptCall| call.op == "set_value" && call.input["name"] == **name;
             let command = self.script.calls.iter().rposition(is);
             if !command.is_some_and(|command| self.remove(command, is)) {
                 return Err(format!("The script declares {name}. Rename or remove it in the script."));
             }
         }
+
+        let old: Vec<(&Input, &str)> = was.values.drivers().collect();
+        let new: Vec<(&Input, &str)> = now.values.drivers().collect();
+        let stays = |id| was.features.iter().any(|f| f.id == id) && now.features.iter().any(|f| f.id == id);
+        let find = |input: &Input| {
+            let wanted = driven(was, input)?;
+            let is = |call: &ScriptCall| {
+                let given = (call.input["dimension"].as_u64(), call.input["parameter"].as_str());
+                call.op == "drive" && (given.0, given.1.map(str::to_owned)) == wanted
+            };
+            self.last(input.feature(), is)
+        };
+        let mut gone: Vec<usize> = Vec::new();
+        for (input, text) in &new {
+            let own = old.iter().find(|(other, _)| other == input);
+            let wanted = drive(self.doc, input, text).ok_or("This formula can't be written in the script yet.")?;
+            let command = if own.is_some() { Some(find(input).ok_or(STALE)?) } else { None };
+            lines.push(Formula {
+                asked: ("drive", wanted),
+                sets: None,
+                reads: reads(text),
+                command,
+                changed: own.is_some_and(|(_, own)| own != text) || driven(was, input) != driven(now, input),
+                feature: Some(input.feature()),
+            });
+        }
+        for (input, _) in old.iter().filter(|(input, _)| new.iter().all(|(other, _)| other != input)) {
+            if stays(input.feature()) {
+                gone.push(find(input).ok_or_else(|| worked_out("This formula", 1))?);
+            }
+        }
+        for command in gone {
+            if !self.remove(command, |call| call.op == "drive") {
+                return Err(worked_out("This formula", self.line(command)));
+            }
+        }
+        self.place(lines, known)
+    }
+
+    /// Changes the name or the number of a size the script declares.
+    fn size(&mut self, size: &Call, names: (&str, &str), texts: (&str, &str)) -> Result<(), String> {
+        let index = self.outline.calls.iter().position(|call| call == size).ok_or(STALE)?;
+        if names.0 != names.1 {
+            let change = (Vec::new(), What::Is(json!(names.1)));
+            self.changes.entry((index, 0)).or_default().push((names.0.to_owned(), change));
+        }
+        if texts.0 != texts.1 {
+            let number = texts.1.trim().parse::<f64>().ok().filter(|number| number.is_finite());
+            let (Some(number), Some(_)) = (number, size.arguments.get(1)) else {
+                return Err(format!(
+                    "The script declares {} as a plain number on line {}, so it can't be a formula.",
+                    names.0, size.line
+                ));
+            };
+            self.flows = true;
+            let change = (Vec::new(), What::Is(json!(number)));
+            self.changes.entry((index, 1)).or_default().push((names.0.to_owned(), change));
+        }
         Ok(())
     }
 
-    fn drivers(&mut self, was: &Contents, now: &Contents) -> Result<(), String> {
-        let old: Vec<(&Input, &str)> = was.values.drivers().collect();
-        let new: Vec<(&Input, &str)> = now.values.drivers().collect();
-        let known = |id| was.features.iter().any(|f| f.id == id) && now.features.iter().any(|f| f.id == id);
-        let asked = |call: &ScriptCall, wanted: &Value| {
-            call.op == "drive" && ["dimension", "parameter"].iter().all(|key| call.input[*key] == wanted[*key])
-        };
-        for (input, expression) in new.iter().filter(|driver| !old.contains(driver)) {
-            let wanted =
-                drive(self.doc, input, expression).ok_or("This formula can't be written in the script yet.")?;
-            match self.last(input.feature(), |call| asked(call, &wanted)) {
-                Some(command) => self.set(command, "The formula", "expression", json!(expression))?,
-                None => self.add("drive", &wanted),
+    /// Puts the lines that set and use values in an order in which each finds what it reads.
+    fn place(&mut self, lines: Vec<Formula>, mut known: BTreeSet<Read>) -> Result<(), String> {
+        let (mut waiting, mut there): (Vec<Formula>, Vec<Formula>) =
+            lines.into_iter().partition(|line| line.command.is_none());
+        let script = self.script;
+        for (command, call) in script.calls.iter().enumerate() {
+            known.extend(call.made.iter().map(|id| Read::Feature(*id)));
+            let Some(at) = there.iter().position(|line| line.command == Some(command)) else {
+                // A value that a later line sets again is there from here on.
+                if call.op == "set_value" {
+                    known.extend(call.input["name"].as_str().map(|name| Read::Value(name.to_owned())));
+                }
+                continue;
+            };
+            let line = there.swap_remove(at);
+            // What it reads and nobody has set yet goes before it.
+            let outer = call.call.and_then(|call| self.outline.calls.get(call as usize)).map(|call| call.outer.clone());
+            let mut found = known.clone();
+            let mut first: Vec<usize> = Vec::new();
+            loop {
+                let ready = |at: &usize| !first.contains(at) && waiting[*at].reads.is_subset(&found);
+                let Some(next) = (0..waiting.len()).find(|at| waiting[*at].command.is_none() && ready(at)) else {
+                    break;
+                };
+                found.extend(waiting[next].sets.clone());
+                first.push(next);
+            }
+            // A line the edit left alone finds what it always did, unless that has moved.
+            let moved = |read: &Read| line.changed || waiting.iter().any(|other| other.sets.as_ref() == Some(read));
+            if line.reads.iter().all(|read| found.contains(read) || !moved(read)) {
+                let needed = needed(&line.reads, &known, &waiting, &first);
+                if !needed.is_empty() {
+                    let texts: Vec<String> = needed.iter().map(|at| self.formula_text(&waiting[*at], None)).collect();
+                    known.extend(needed.iter().filter_map(|at| waiting[*at].sets.clone()));
+                    self.edits.insert(outer.ok_or(UNSAID)?.start, &texts.join("\n"));
+                    let mut at = 0..;
+                    waiting.retain(|_| !needed.contains(&at.next().unwrap_or_default()));
+                }
+                if line.changed {
+                    self.rewritten(command, &line)?;
+                }
+                known.extend(line.sets);
+                self.now_known(command, &mut waiting, &mut known)?;
+            } else {
+                if !self.remove(command, |call| call.op == line.asked.0) {
+                    let name = line.asked.1["name"].as_str().unwrap_or("This formula").to_owned();
+                    return Err(worked_out(&name, self.line(command)));
+                }
+                waiting.push(line);
             }
         }
-        for (input, _) in old.iter().filter(|(input, _)| new.iter().all(|(other, _)| other != input)) {
-            if !known(input.feature()) {
-                continue;
-            }
-            let wanted = drive(self.doc, input, "").unwrap_or_default();
-            let command = self.last(input.feature(), |call| asked(call, &wanted));
-            if !command.is_some_and(|command| self.remove(command, |call| asked(call, &wanted))) {
-                let line = command.map_or(1, |command| self.line(command));
-                return Err(worked_out("This formula", line));
+        // What is left goes to the end, each after what it reads.
+        while !waiting.is_empty() {
+            let next = waiting.iter().position(|line| line.reads.is_subset(&known) || line.asked.0 == "drive");
+            let value = waiting.iter().position(|line| line.reads.is_subset(&known) && line.sets.is_some());
+            let line = waiting.remove(value.or(next).unwrap_or(0));
+            self.end.push(self.formula_text(&line, None));
+            known.extend(line.sets);
+        }
+        Ok(())
+    }
+
+    /// Puts the lines that were moved down after the command that gave them the last they read.
+    fn now_known(
+        &mut self,
+        command: usize,
+        waiting: &mut Vec<Formula>,
+        known: &mut BTreeSet<Read>,
+    ) -> Result<(), String> {
+        let mut texts: Vec<String> = Vec::new();
+        while let Some(at) = waiting.iter().position(|line| line.command.is_some() && line.reads.is_subset(known)) {
+            let line = waiting.remove(at);
+            texts.push(self.formula_text(&line, Some(command)));
+            known.extend(line.sets);
+        }
+        if !texts.is_empty() {
+            let call = self.script.calls[command].call.and_then(|call| self.outline.calls.get(call as usize));
+            self.edits.insert_after(call.ok_or(UNSAID)?.outer.end, &texts.join("\n"));
+        }
+        Ok(())
+    }
+
+    /// A line's text, for a place after a command or at the end.
+    fn formula_text(&self, line: &Formula, after: Option<usize>) -> String {
+        let (op, mut input) = line.asked.clone();
+        if let Some(command) = after
+            && let Some(name) = line.feature.and_then(|id| self.names(Some(command + 1)).remove(&id))
+        {
+            let key = if input["sketch"].is_string() { "sketch" } else { "feature" };
+            input[key] = json!(name);
+        }
+        statement(self.doc, op, &input)
+    }
+
+    /// Changes a line that stays where it is.
+    fn rewritten(&mut self, command: usize, line: &Formula) -> Result<(), String> {
+        let name = line.asked.1["name"].as_str().unwrap_or("The formula").to_owned();
+        for key in ["name", "dimension", "expression"] {
+            let (old, new) = (&self.script.calls[command].input[key], &line.asked.1[key]);
+            if !new.is_null() && old != new {
+                self.set(command, &name, key, new.clone())?;
             }
         }
         Ok(())
@@ -767,7 +900,7 @@ impl Text<'_> {
                 continue;
             };
             for change in differences(&self.script.calls[command].input, &input) {
-                self.change(command, "The material", &change)?;
+                self.change(command, "The material", change)?;
             }
         }
         let bodies = |contents: &Contents| contents.material.iter().map(|m| m.body).collect::<Vec<_>>();
@@ -807,7 +940,7 @@ impl Text<'_> {
                 for (path, what) in differences(old, new_input) {
                     let picks = path.first() == Some(&Step::Field("edges".into()));
                     let what = if picks { self.questions(&made.before, what) } else { what };
-                    self.change(*command, &new.name, &(path, what))?;
+                    self.change(*command, &new.name, (path, what))?;
                 }
             }
             return Ok(());
@@ -999,7 +1132,8 @@ impl Text<'_> {
     }
 
     /// The text with the changes made.
-    fn done(self) -> Result<String, String> {
+    fn done(mut self) -> Result<String, String> {
+        self.write_changes()?;
         let mut source = self.edits.apply().ok_or(UNSAID)?;
         if !self.end.is_empty() {
             source.truncate(source.trim_end().len());
@@ -1055,12 +1189,21 @@ fn written_out(node: &Node) -> bool {
     }
 }
 
-/// Every text in an argument, with the field it is in.
-fn collect<'n>(node: &'n Node, key: &'n str, out: &mut Vec<(&'n str, &'n Node, &'n str)>) {
+/// Every text in an argument, with the field it is in and where it is.
+fn collect<'n>(node: &'n Node, key: &'n str, at: &mut Vec<Step>, out: &mut Vec<(&'n str, Vec<Step>, &'n str)>) {
+    let mut inside = |step: Step, node: &'n Node, key: &'n str| {
+        at.push(step);
+        collect(node, key, at, out);
+        at.pop();
+    };
     match &node.kind {
-        Kind::Plain(Value::String(text)) => out.push((key, node, text)),
-        Kind::List { items, .. } => items.iter().for_each(|item| collect(item, key, out)),
-        Kind::Fields { fields, .. } => fields.iter().for_each(|field| collect(&field.value, &field.name, out)),
+        Kind::Plain(Value::String(text)) => out.push((key, at.clone(), text)),
+        Kind::List { items, .. } => {
+            items.iter().enumerate().for_each(|(i, item)| inside(Step::Item(i), item, key));
+        }
+        Kind::Fields { fields, .. } => {
+            fields.iter().for_each(|field| inside(Step::Field(field.name.clone()), &field.value, &field.name));
+        }
         _ => {}
     }
 }

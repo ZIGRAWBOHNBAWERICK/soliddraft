@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use soliddraft_assistant::{Caller, ToolOutput};
+use soliddraft_document::DocumentId;
 #[cfg(target_arch = "wasm32")]
 use soliddraft_script::Place;
 use soliddraft_script::{CANCELLED, Failure};
@@ -27,6 +28,10 @@ use crate::state::{AppState, NoteKind};
 pub(super) const BUSY: &str = "Another script is still running. Wait for it to end, or cancel it.";
 const CHANGED: &str = "The part changed while the script ran, so nothing was applied. Run it again.";
 const OPENED: &str = "A sketch or feature was opened while the script ran, so nothing was applied. Run it again.";
+const ELSEWHERE: &str =
+    "Another part was opened before the script could run, so it did not run. Go back to its part and run it again.";
+const WAITED: &str = "The part changed before the script could run, so it did not run. Run it again.";
+const WRITTEN: &str = "The part's script has changed since: it now says your last change of the part, which the text you ran does not. Run it again to replace that change, or discard your text.";
 const LOST: &str = "The script was stopped because it asked for more than a script can use.";
 
 /// How long a script runs before the window says so.
@@ -70,7 +75,8 @@ fn perform(
 pub(crate) enum Whose {
     /// The user chose the file of this name: its commands change the part.
     File(String),
-    /// The assistant sent it with this tool input: it becomes a card.
+    /// The assistant sent it with this tool input, and it becomes a card, or an MCP client
+    /// did, whose script applies at once.
     Assistant { input: Value, caller: Caller },
     /// The user edited the part's own script in its panel.
     Panel,
@@ -81,12 +87,18 @@ pub(crate) enum Whose {
 }
 
 impl Whose {
+    /// Whether the app's own assistant sent it, so that it becomes a card.
+    fn is_assistant(&self) -> bool {
+        matches!(self, Self::Assistant { caller: Caller::Assistant { .. }, .. })
+    }
+
     /// What the user is told that runs, and what that means for the part.
     fn shown(&self) -> (&str, &str) {
         const CLEAN: &str = "The part changes only when the script ends without an error.";
         match self {
             Self::File(name) => (name, CLEAN),
-            Self::Assistant { .. } => ("The assistant's script", CLEAN),
+            Self::Assistant { .. } if self.is_assistant() => ("The assistant's script", CLEAN),
+            Self::Assistant { .. } => ("The script of a connected program", CLEAN),
             Self::Panel => ("The part's script", CLEAN),
             Self::Written => ("Saving the part as a script", CLEAN),
             Self::Follow(_) => ("Writing your change in the part's script", "Cancel takes the change back."),
@@ -136,37 +148,63 @@ impl Job {
     }
 }
 
-/// A script that waits until the last edits are in the part's script.
+/// A script that waits until the last edits are in the part's script. It was asked for on one
+/// part as it was then, and runs on no other.
 pub(crate) struct Next {
     task: Task,
     whose: Whose,
+    pub(super) found: Found,
+    /// The part's script when it was asked for.
+    source: String,
+}
+
+fn own_source(state: &AppState) -> String {
+    state.doc.model().script().map(|script| script.source.clone()).unwrap_or_default()
 }
 
 /// Whether a script that somebody asked for runs or waits. What the app does about an edit is
 /// not one.
-pub(super) fn busy(state: &AppState) -> bool {
+pub(crate) fn busy(state: &AppState) -> bool {
     state.script.next.is_some() || state.script.job.as_ref().is_some_and(|job| job.edit().is_none())
 }
 
-/// Starts the script that waits, once the part and its script are in step.
+/// Starts the script that waits, once the part and its script are in step. Whoever asked for it
+/// is told when it can't run any more.
 pub(super) fn start_next(state: &mut AppState) {
-    if state.script.job.is_some() || state.script.next.is_none() || !sync::settled_now(state) {
+    let now = Found::of(&state.doc);
+    let Some(next) = &state.script.next else { return };
+    let mut why = None;
+    if next.found.part != now.part {
+        why = Some(ELSEWHERE);
+    } else if !next.found.same_part(now) {
+        why = Some(WAITED);
+    } else if state.script.job.is_some() || !sync::settled_now(state) {
         return;
+    } else if matches!(next.whose, Whose::Panel) && next.source != own_source(state) {
+        why = Some(WRITTEN);
     }
-    if let Some(Next { task, whose }) = state.script.next.take()
-        && let Err(message) = start(state, task, whose)
-    {
+    let Some(Next { task, whose, found, .. }) = state.script.next.take() else { return };
+    if let Some(why) = why {
+        return ended(state, whose, &task, found.part, Err(Failure { message: why.into(), line: None }));
+    }
+    let copy = state.doc.scratch();
+    let sent = matches!(whose, Whose::Assistant { .. });
+    if let Err(message) = begin(state, task, whose, copy) {
+        if sent {
+            state.script.answer = Some(ToolOutput::error(message.clone()));
+        }
         state.note(message, NoteKind::Error);
     }
 }
 
 /// Starts a task on a copy of the open part, once its script says every edit.
-pub(super) fn start(state: &mut AppState, task: Task, whose: Whose) -> Result<(), String> {
+pub(crate) fn start(state: &mut AppState, task: Task, whose: Whose) -> Result<(), String> {
     if busy(state) {
         return Err(BUSY.into());
     }
     if state.script.job.is_some() || !sync::settled_now(state) {
-        state.script.next = Some(Next { task, whose });
+        let (found, source) = (Found::of(&state.doc), own_source(state));
+        state.script.next = Some(Next { task, whose, found, source });
         return Ok(());
     }
     let copy = state.doc.scratch();
@@ -179,7 +217,7 @@ pub(super) fn follow(state: &mut AppState, edit: sync::Edit, copy: Document) -> 
 }
 
 fn begin(state: &mut AppState, task: Task, whose: Whose, copy: Document) -> Result<(), String> {
-    let assistant = matches!(whose, Whose::Assistant { .. });
+    let assistant = whose.is_assistant();
     let (sender, answer) = channel();
     let ctx = state.script.ctx.clone();
     let (found, began, cancelled) = (Found::of(&state.doc), Instant::now(), false);
@@ -187,11 +225,15 @@ fn begin(state: &mut AppState, task: Task, whose: Whose, copy: Document) -> Resu
     let job = {
         let interrupt = soliddraft_kernel_api::Interrupt::new();
         let (stop, asked, mut doc) = (interrupt.clone(), task.clone(), copy);
+        let least = if task == Task::Follow { state.script.write_takes } else { Duration::ZERO };
         std::thread::Builder::new()
             .name("script".into())
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 let ran = stop.run(|| perform(&asked, &mut doc, assistant, &|| stop.stopped()));
+                while began.elapsed() < least && !stop.stopped() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 let _ = sender.send(ran);
                 ctx.request_repaint();
             })
@@ -231,7 +273,7 @@ fn heard(answer: Result<Value, String>) -> Result<Ran, Failure> {
     Ok(answer)
 }
 
-/// Starts the assistant's script. [`poll`] leaves its result in `answer`.
+/// Starts the script of the assistant or an MCP client. [`poll`] leaves its result in `answer`.
 pub(crate) fn start_for_assistant(state: &mut AppState, input: Value, caller: &Caller) -> Result<(), String> {
     let source = input["script"].as_str().unwrap_or_default().to_owned();
     state.script.answer = None;
@@ -240,9 +282,11 @@ pub(crate) fn start_for_assistant(state: &mut AppState, input: Value, caller: &C
 
 /// Stops the assistant's script when its answer is stopped.
 pub(crate) fn stop_for_assistant(state: &mut AppState) {
-    state.script.job.take_if(|job| matches!(job.whose, Whose::Assistant { .. }));
-    state.script.next.take_if(|next| matches!(next.whose, Whose::Assistant { .. }));
-    state.script.answer = None;
+    let ran = state.script.job.take_if(|job| job.whose.is_assistant()).is_some();
+    let waited = state.script.next.take_if(|next| next.whose.is_assistant()).is_some();
+    if ran || waited {
+        state.script.answer = None;
+    }
 }
 
 /// Takes the result of the script that runs, once it has one. The window asks each frame.
@@ -273,17 +317,22 @@ pub(crate) fn poll(state: &mut AppState) {
     let (cancelled, part) = (job.cancelled, job.found.part);
     // Its thread, its process and its worker go first.
     drop(job);
-    let ran = ran.and_then(|ran| on_the_page(state, ran, &task, matches!(whose, Whose::Assistant { .. })));
+    let ran = ran.and_then(|ran| on_the_page(state, ran, &task, whose.is_assistant()));
     let whose = match whose {
         Whose::Follow(_) if !same => return,
         Whose::Follow(edit) => return sync::settled(state, *edit, ran, cancelled),
         other => other,
     };
-    let mut tried = ran.and_then(|tried| tried.ok_or_else(|| Failure { message: EMPTY.into(), line: None }));
-    if !matches!(whose, Whose::Assistant { .. }) && (state.in_sketch() || state.editor.is_some()) {
+    let tried = ran.and_then(|tried| tried.ok_or_else(|| Failure { message: EMPTY.into(), line: None }));
+    ended(state, whose, &task, part, tried);
+}
+
+/// Gives what a script came to, on `part`, to whoever asked for it.
+fn ended(state: &mut AppState, whose: Whose, task: &Task, part: DocumentId, mut tried: Result<Tried, Failure>) {
+    if tried.is_ok() && !matches!(whose, Whose::Assistant { .. }) && (state.in_sketch() || state.editor.is_some()) {
         tried = Err(Failure { message: OPENED.into(), line: None });
     }
-    let source = if let Task::Run { source, .. } = task { source } else { String::new() };
+    let source = if let Task::Run { source, .. } = task { source.as_str() } else { "" };
     let refused = |message| Failure { message, line: None };
     match whose {
         Whose::File(name) => {
@@ -302,7 +351,7 @@ pub(crate) fn poll(state: &mut AppState) {
                 apply(&mut state.doc, &tried, &name, "Edit script", false).map_err(refused)?;
                 Ok(tried.report)
             });
-            super::panel::ended(state, part, &source, &ran);
+            super::panel::ended(state, part, source, &ran);
             told(state, "Script", ran);
         }
         Whose::Written => {
@@ -310,7 +359,7 @@ pub(crate) fn poll(state: &mut AppState) {
                 apply(&mut state.doc, &tried, "", super::SAVE, false).map_err(refused)?;
                 Ok(tried.report)
             });
-            super::panel::ended(state, part, &source, &ran);
+            super::panel::ended(state, part, source, &ran);
             told(state, "Script", ran);
         }
         Whose::Follow(_) => {}

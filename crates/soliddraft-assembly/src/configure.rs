@@ -175,7 +175,7 @@ impl AssemblyDocument {
             return Ok(());
         }
         let path = path.clone();
-        self.configure("Collision shape", false, move |a| {
+        self.configure("Collision shape", move |a| {
             a.collision.retain(|c| c.path != path);
             if let Some(shape) = shape {
                 a.collision.push(crate::schema::CollisionChoice { path, shape });

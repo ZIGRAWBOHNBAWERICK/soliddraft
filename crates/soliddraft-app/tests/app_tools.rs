@@ -150,6 +150,7 @@ fn assembly_drawing_uses_accepted_placements_while_exploded() {
     s.call("save", json!({ "path": part }));
     let inserted = s.call("make_assembly", json!({}));
     let mover = inserted["assembly"]["components"][0]["path"].as_str().unwrap();
+    s.call("assembly_set_fixed", json!({ "paths": [mover], "fixed": false }));
     s.call("assembly_explode_step", json!({ "paths": [mover], "direction": [1, 0, 0], "distance": 75 }));
     s.call("assembly_save", json!({ "path": assembly }));
     s.call("open", json!({ "path": assembly }));

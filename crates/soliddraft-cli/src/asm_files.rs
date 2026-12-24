@@ -146,6 +146,44 @@ pub(crate) fn collision(doc: &mut AssemblyDocument, rest: &[String]) -> Result<(
     Ok(())
 }
 
+/// `asm value <file.dwasm> <id> <name>=<number>...`: stores simulator values on a link or
+/// joint of robot export.
+pub(crate) fn value(doc: &mut AssemblyDocument, rest: &[String]) -> Result<(), String> {
+    let [id, changes @ ..] = rest else { return Err("value takes a link or joint id and name=number".into()) };
+    if changes.is_empty() {
+        return Err("value takes a link or joint id and name=number".into());
+    }
+    let changes = changes
+        .iter()
+        .map(|change| {
+            let (name, value) = change.split_once('=').ok_or_else(|| format!("{change} is not name=number"))?;
+            let value = match value {
+                "none" => None,
+                v => Some(v.parse::<f64>().map_err(|_| format!("{v} is not a number"))?),
+            };
+            Ok((name.parse()?, value))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let articulation = weigh(|w| soliddraft_scene::export::articulate(doc, w))?;
+    soliddraft_scene::export::set_values(doc, &articulation, id, &changes)
+}
+
+/// `asm read-values <file.dwasm> <robot file>`: the values and additions of an edited
+/// robot file, stored in the assembly.
+pub(crate) fn read_values(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), String> {
+    let [file] = rest else { return Err("read-values takes a .urdf or .xml file".into()) };
+    let read = weigh(|w| soliddraft_scene::export::read_values(doc, Path::new(file), w))?;
+    if a.json {
+        println!("{}", json!(read));
+    } else {
+        println!("{}", read.words());
+        for note in &read.notes {
+            println!("note: {note}");
+        }
+    }
+    Ok(())
+}
+
 /// `asm drawing <file.dwasm> <out.dwdrw> [--template ID] [--exploded]`:
 /// a drawing of the assembly with a BOM and balloons; an existing drawing of the same
 /// assembly is brought up to date instead, keeping its id and whatever was added to it.

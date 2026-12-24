@@ -591,7 +591,8 @@ mod tests {
             sha256: &sha256,
             options: &options,
             decisions: &[],
-            record: None,
+            route: None,
+            numbering: None,
         };
         let imported = kernel.import_step(&OpTag::new("disc"), &request).unwrap();
         kernel.approximate(imported.bodies[0].result.body).unwrap().unwrap()

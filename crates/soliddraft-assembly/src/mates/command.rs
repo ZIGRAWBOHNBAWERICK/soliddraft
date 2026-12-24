@@ -12,7 +12,7 @@ use soliddraft_document::{ContentHash, DocRef, DocumentId};
 use soliddraft_kernel_api::{Certainty, EnclosedSupport, ExactRadius, ExactRational, ExactSupport};
 use soliddraft_model::ValueTable;
 
-use crate::document::{AssemblyDocument, EditError, key_of};
+use crate::document::{AssemblyDocument, EditError, Edited, key_of};
 use crate::mates::bodies::{End, Gathered, Problem, Rule, Scope, Ties, same};
 use crate::mates::motion::{self, DistanceEntity, Mated, Relation};
 use crate::mates::reference::{Shape, ShapeKind};
@@ -25,7 +25,7 @@ use crate::mates::{
     RefusalCode, SlotConstraint, StoredSupport, StoredTurn, SupportProof, WidthConstraint,
 };
 use crate::occurrence::Flags;
-use crate::path::{ComponentId, OccurrencePath, Step};
+use crate::path::{ComponentId, OccurrencePath};
 use crate::placement::Placement;
 use crate::schema::Assembly;
 use crate::store::Freshness;
@@ -584,10 +584,6 @@ pub(crate) fn value_refusal(what: &str, message: String) -> MateRefusal {
     MateRefusal::new(code, format!("{what}: {message}"))
 }
 
-fn component_path(c: ComponentId) -> OccurrencePath {
-    OccurrencePath::root().child(Step::component(c))
-}
-
 fn mate_named<'a>(truth: &'a mut Assembly, name: &str) -> Result<&'a mut Mate, MateRefusal> {
     truth
         .mates
@@ -664,8 +660,7 @@ impl AssemblyDocument {
             let problem = self.gather(&Scope::new(&candidate, &self.table, &self.store))?;
             status = self.verify_problem(problem)?;
         }
-        if candidate != self.assembly {
-            self.publish(label, candidate);
+        if candidate != self.assembly && !self.publish(label, candidate)? {
             self.solver_status = Some(status);
         }
         Ok(out)
@@ -739,75 +734,14 @@ impl AssemblyDocument {
         })
     }
 
-    /// Makes `candidate`, which differs in mates, values, placements, which sub-assemblies
-    /// are flexible, and the overrides below the root's components only, the truth.
-    pub(crate) fn publish(&mut self, label: &str, candidate: Assembly) {
+    /// Makes `candidate`, solved on the shapes shown, the truth as one undo step: what
+    /// [`AssemblyDocument::take_poses`] takes. True when the cuts then changed a shape the
+    /// mates read and they were solved again.
+    pub(crate) fn publish(&mut self, label: &str, candidate: Assembly) -> Result<bool, MateRefusal> {
         self.cancel_drag();
-        let changed: Vec<&crate::schema::Component> = candidate
-            .components
-            .iter()
-            .filter(|c| {
-                let old = self.assembly.component(c.id);
-                old.is_none_or(|old| old.placement != c.placement || old.rigid != c.rigid || old.fixed != c.fixed)
-            })
-            .collect();
-        let ids: Vec<ComponentId> = changed.iter().map(|c| c.id).collect();
-        let mut overrides: Vec<OccurrencePath> = self
-            .assembly
-            .overrides
-            .iter()
-            .chain(&candidate.overrides)
-            .map(|o| o.path.clone())
-            .filter(|p| self.assembly.override_at(p) != candidate.override_at(p))
-            .collect();
-        overrides.sort();
-        overrides.dedup();
-        let rows: Vec<_> = ids
-            .iter()
-            .map(|c| component_path(*c))
-            .chain(overrides.iter().cloned())
-            .filter_map(|p| self.table.find(&p))
-            .collect();
-        let rows_before = rows.iter().map(|r| self.row_state(*r)).collect();
-        let mut before = self.image(&ids, &overrides);
-        before.design = Some(crate::document::Design::of(&self.assembly));
-        crate::document::Design::of(&candidate).restore(&mut self.assembly);
-        self.assembly.next_id = candidate.next_id;
-        for new in &changed {
-            if let Some(c) = self.assembly.component_mut(new.id) {
-                c.placement = new.placement;
-                c.rigid = new.rigid;
-                c.fixed = new.fixed;
-            }
-        }
-        for p in &overrides {
-            self.assembly.overrides.retain(|o| o.path != *p);
-            self.assembly.overrides.extend(candidate.override_at(p).cloned());
-        }
-        self.assembly.overrides.sort_by(|a, b| a.path.cmp(&b.path));
-        let mut placed: Vec<(OccurrencePath, Placement)> =
-            changed.iter().map(|c| (component_path(c.id), c.placement)).collect();
-        let scope = Scope::new(&self.assembly, &self.table, &self.store);
-        placed.extend(overrides.iter().filter_map(|p| Some((p.clone(), scope.local(p)?))));
-        for (path, placement) in &placed {
-            if let Some(row) = self.table.find(path) {
-                let shifted = self.table.set_local(row, *placement, &self.store);
-                self.bvh_moved.extend(shifted.iter().copied());
-                self.changes.moved.extend(shifted);
-            }
-        }
-        self.record(label, before, rows_before);
-        // A pattern's members follow their seed, and the part the pattern follows, and the
-        // table holds them as rows of their own.
-        let moved = |c: &ComponentId| ids.contains(c);
-        if self
-            .assembly
-            .patterns
-            .iter()
-            .any(|p| p.seeds.iter().any(moved) || p.rule.follows().as_ref().is_some_and(moved))
-        {
-            self.reflatten();
-        }
+        let mut edited = Edited::of(self.image(&[], &[]));
+        self.take_poses(candidate, &mut edited);
+        self.record(label, edited)
     }
 
     /// Proves every face `truth`'s mates name at the revisions it pins, and solves it.
@@ -818,18 +752,18 @@ impl AssemblyDocument {
         self.solve_problem(problem)
     }
 
-    /// Stores on each root mate endpoint that reads an axis or a point the one proved at
-    /// `candidate`'s revisions. Update proves the new support to solve on it, and the
-    /// status reads what is stored, so the stored one must be the new one too.
-    pub(crate) fn refresh_supports(&mut self, candidate: &mut AssemblyDocument) -> Result<(), MateRefusal> {
+    /// Stores on each root mate endpoint that reads an axis or a point the one proved on the
+    /// shapes shown. Update proves the new support to solve on it, and the status reads what
+    /// is stored, so the stored one must be the new one too.
+    pub(crate) fn refresh_supports(&mut self) -> Result<(), MateRefusal> {
         let mut ends = Vec::new();
         {
-            let scope = Scope::new(&candidate.assembly, &candidate.table, &candidate.store);
-            for (i, entry) in candidate.assembly.mates.iter().enumerate() {
+            let scope = Scope::new(&self.assembly, &self.table, &self.store);
+            for (i, entry) in self.assembly.mates.iter().enumerate() {
                 let MateEntry::Known(m) = entry else { continue };
                 // A mate that lost its face or edge, or is on a suppressed part, has
                 // nothing here to prove.
-                if candidate.assembly.unresolved_mates.contains(&m.id()) || scope.left_out(&OccurrencePath::root(), m) {
+                if self.assembly.unresolved_mates.contains(&m.id()) || scope.left_out(&OccurrencePath::root(), m) {
                     continue;
                 }
                 for (j, e) in m.faces().into_iter().enumerate() {
@@ -842,7 +776,7 @@ impl AssemblyDocument {
         for (i, j, end) in ends {
             let source = self.rebased(&end);
             let support = self.stored_end(&source, &end.entity, end.support.as_ref())?;
-            if let MateEntry::Known(m) = &mut candidate.assembly.mates[i] {
+            if let MateEntry::Known(m) = &mut self.assembly.mates[i] {
                 m.faces_mut()[j].support = support;
             }
         }
@@ -1033,7 +967,8 @@ impl AssemblyDocument {
     /// root's folder finds it.
     fn part_at(&self, truth: &Assembly, path: &OccurrencePath) -> Result<(DocRef, DocRef), MateRefusal> {
         if let ([_], Some(id)) = (path.steps(), super::holder(path)) {
-            let source = Self::part_source(truth, id)?;
+            let scope = Scope::new(truth, &self.table, &self.store);
+            let source = scope.shown(path, Self::part_source(truth, id)?);
             return Ok((source.clone(), source));
         }
         let scope = Scope::new(truth, &self.table, &self.store);

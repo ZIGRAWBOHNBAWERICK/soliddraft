@@ -9,7 +9,8 @@ use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, Documen
 use soliddraft_materials::Appearance;
 
 use crate::configuration::{ExplodeStep, Shows};
-use crate::document::{AssemblyDocument, Configured, EditError};
+use crate::cuts::files::FileChange;
+use crate::document::{AssemblyDocument, Configured, EditError, Edited};
 use crate::mates::MateId;
 use crate::mesh::SharedMesh;
 use crate::occurrence::{Flags, OccurrenceIndex, label_of};
@@ -145,7 +146,7 @@ impl AssemblyDocument {
         let mut before = self.image(&[], &[]);
         before.configured = Some(Configured::of(&self.assembly));
         self.assembly = next;
-        self.push_record(label, before);
+        self.record(label, Edited::of(before))?;
         if shown && !self.assembly.explode.is_empty() {
             self.show_explode();
         }
@@ -197,6 +198,56 @@ impl AssemblyDocument {
         })
     }
 
+    /// The simulator values that apply to the open assembly: its own first, then each
+    /// sub-assembly's with the path of the occurrence that has it, outer ones first.
+    pub fn simulations(&self) -> Vec<(OccurrencePath, &crate::simulation::Simulation)> {
+        let inner = (1..self.table.len() as u32).map(OccurrenceIndex).filter_map(|row| {
+            if self.table.flags(row).has(Flags::REMOVED) {
+                return None;
+            }
+            let held = self.store().get(self.table.definition(row)).assembly.as_deref()?;
+            (!held.simulation.is_empty()).then(|| (self.table.path(row), &held.simulation))
+        });
+        std::iter::once((OccurrencePath::root(), &self.assembly.simulation)).chain(inner).collect()
+    }
+
+    /// Replaces the simulator values. One undo step.
+    pub fn set_simulation(&mut self, mut simulation: crate::simulation::Simulation) -> Result<(), EditError> {
+        simulation.normalize();
+        if simulation == self.assembly.simulation {
+            return Ok(());
+        }
+        self.configure("Simulator values", |a| {
+            a.simulation = simulation;
+            Ok(())
+        })
+    }
+
+    /// Shows parts at the given places in the assembly's frame, as a simulator moves them.
+    /// Display only, like the exploded view: an edit or [`Self::end_pose`] shows the
+    /// assembled positions again.
+    pub fn show_pose(&mut self, worlds: &[(OccurrencePath, Placement)]) {
+        self.cancel_drag();
+        self.finish_loading();
+        self.collapse();
+        let mut moves = Vec::new();
+        for (path, world) in worlds {
+            let Some(row) = self.table.find(path) else { continue };
+            let parent = self.table.parent(row).map(|p| self.table.world(p)).unwrap_or_default();
+            self.explode_moved.push((row, self.table.local(row)));
+            moves.push((row, parent.inverse().compose(world)));
+        }
+        self.place_rows(&moves);
+        self.posed = true;
+    }
+
+    /// Puts what [`Self::show_pose`] moved back where the truth places it.
+    pub fn end_pose(&mut self) {
+        if self.posed {
+            self.collapse();
+        }
+    }
+
     /// Adds an inactive configuration called `name` holding the assembly's state now, and
     /// returns its id. The first one added also adds `Default`, active. One undo step.
     pub fn add_configuration(&mut self, name: &str) -> Result<u32, EditError> {
@@ -224,7 +275,18 @@ impl AssemblyDocument {
     /// parts now show is worked out again. Mates are matched to the faces there, patterns
     /// read what they follow, and the mates are solved. A configuration that cannot be
     /// shown, or mates that cannot all hold, refuse it and nothing changes.
-    pub(crate) fn reshow(&mut self, label: &str, mut truth: Assembly) -> Result<Reconfigured, EditError> {
+    pub(crate) fn reshow(&mut self, label: &str, truth: Assembly) -> Result<Reconfigured, EditError> {
+        self.reshow_with(label, truth, Vec::new())
+    }
+
+    /// [`AssemblyDocument::reshow`] for a change that saved part files, which its undo step
+    /// then puts back.
+    pub(crate) fn reshow_with(
+        &mut self,
+        label: &str,
+        mut truth: Assembly,
+        files: Vec<FileChange>,
+    ) -> Result<Reconfigured, EditError> {
         let shown = self.exploded;
         let mut done = Reconfigured::default();
         self.leave_gone_configurations(&mut truth, &mut done.notes);
@@ -268,7 +330,7 @@ impl AssemblyDocument {
         candidate.assembly.format = candidate.assembly.written_format().into();
         candidate.assembly.validate().map_err(|e| EditError::Invalid(e.0))?;
         self.solve_into(&mut candidate)?;
-        self.commit(label, candidate);
+        self.commit(label, candidate, files)?;
         if shown && !self.assembly.explode.is_empty() {
             self.show_explode();
         }
@@ -505,12 +567,21 @@ impl AssemblyDocument {
 
     /// Puts what the exploded view moved back where the truth places it.
     pub(crate) fn collapse(&mut self) {
-        if !self.exploded {
+        if !self.exploded && !self.posed {
             return;
         }
         self.exploded = false;
+        self.posed = false;
         let moved = std::mem::take(&mut self.explode_moved);
         self.place_rows(&moved);
+    }
+
+    /// Where `row` is placed under its parent. The table has where it is shown, which the
+    /// exploded view and [`Self::show_pose`] move; whatever reads a placement to keep it or
+    /// write it reads it here. A drag's preview counts, as it does in the table.
+    pub fn placed_local(&self, row: OccurrenceIndex) -> Placement {
+        let moved = self.explode_moved.iter().find(|(r, _)| *r == row);
+        moved.map_or_else(|| self.table.local(row), |(_, local)| *local)
     }
 
     /// World placements in occurrence-table order, including the root, without viewport previews.

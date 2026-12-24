@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use soliddraft_kernel_api::{
     Aabb, BodyId, BooleanOp, Draft, EdgeId, Extrude, ExtrudeLimit, FaceEdit, FaceId, FacePoint, FaceRole, FaceSupport,
-    Gyroid, HistoryRecord, Hole, HoleDepth, HoleHead, HolePlacement, HoleTip, ImportFormat, ImportOptions,
-    ImportStepRequest, ImportStepResult, KernelError, KernelResult, Lattice, Mirror, OpResult, OpTag, Origin,
-    PatternLayout, Plane, Point2, Profile, ShapeEdit, Vec3, drawing::Curve3,
+    Gyroid, HistoryRecord, Hole, HoleDepth, HoleHead, HolePlacement, HoleTip, ImportFormat, ImportOptions, ImportRoute,
+    ImportStepRequest, ImportStepResult, ImportedBody, KernelError, KernelResult, Lattice, Mirror, OpResult, OpTag,
+    Origin, PatternLayout, Plane, Point2, Profile, ShapeEdit, Vec3, drawing::Curve3, scan::ScanDeviation,
 };
 
 use crate::feature::{
@@ -16,6 +16,7 @@ use crate::feature::{
     LatticeFeature, MirrorFeature, PatternFeature, PatternSpec, PlaneRef, ProfileSource, PullRef, RevolveFeature,
     SketchFeature, SketchPlane,
 };
+use crate::import_record::{ImportNote, Imported, Measured, Reading};
 use crate::rebuild::BuildCache;
 use crate::reference::{self, Generator, NamedFace, ReferenceSlot, RepairNeeded, RepairReason, View};
 use soliddraft_sketch::{EntityId, Region};
@@ -99,7 +100,7 @@ pub(crate) struct Built {
     pub unfinished: bool,
     /// The formed sheet as a base or edge flange leaves it.
     pub sheet: Option<Arc<crate::sheet_metal::Sheet>>,
-    pub import_record: Option<soliddraft_kernel_api::RepairRecord>,
+    pub import_record: Option<Imported>,
 }
 
 impl Built {
@@ -183,13 +184,15 @@ impl Document {
             materials: self.materials.clone(),
             pmi: self.pmi.clone(),
             opposite_of: self.opposite_of.clone(),
+            stated_revision: self.stated_revision.clone(),
+            readings: self.readings.clone(),
             settings: self.settings.clone(),
             view: self.view.clone(),
             kernel: self.kernel.clone(),
             built: self.built.clone(),
             dirty: self.dirty,
             cache: self.cache.clone(),
-            linked_shapes: self.linked_shapes.clone(),
+            as_opened: self.as_opened,
             undo: Vec::new(),
             redo: Vec::new(),
             cleared_redo: None,
@@ -221,8 +224,12 @@ impl Document {
         if source.is_dirty() {
             return Err("the completed build still has unbuilt definitions".into());
         }
-        let definition = crate::exact::bytes(&(&self.features, self.rollback));
-        if definition.is_none() || definition != crate::exact::bytes(&(&source.features, source.rollback)) {
+        // The source wrote where its rebuild placed projected curves; this part has yet to.
+        let definition = |d: &Document| {
+            crate::exact::bytes(&(crate::sketch_links::without_positions(&d.features).as_ref(), d.rollback))
+        };
+        let mine = definition(self);
+        if mine.is_none() || mine != definition(source) {
             return Err("the completed build does not match the current feature definitions".into());
         }
         let versions = self.cache.import(&source.cache);
@@ -243,8 +250,9 @@ impl Document {
                     built
                 })
                 .collect();
-            self.linked_shapes.clone_from(&source.linked_shapes);
+            self.readings.adopt(&source.readings);
             self.dirty = self.built.len();
+            self.settle_links(Self::rebuild_inner);
             self.cache.trim(&self.built);
             self.refresh_tracked();
             Ok(())
@@ -286,6 +294,7 @@ impl Document {
         let journal = self.journal_command(|| serde_json::json!({"op":"rebuild"}));
         let _ = journal.finish({
             self.rebuild_inner();
+            self.settle_links(Self::rebuild_inner);
             self.refresh_tracked();
             Ok::<_, String>(())
         });
@@ -302,7 +311,7 @@ impl Document {
         for i in start..self.features.len() {
             let f = self.features[i].clone();
             let current = self.body_at(f.body, i);
-            let built = if i >= active {
+            let mut built = if i >= active {
                 Built::pass(FeatureStatus::RolledBack, current)
             } else if f.suppressed {
                 Built::pass(FeatureStatus::Suppressed, current)
@@ -312,17 +321,12 @@ impl Document {
                 self.build_or_keep(&f, current, &mut cache, None, source)
             }
             .in_body(&f);
+            self.settle_reading(&f, &mut built);
             self.built.push(built);
         }
         cache.trim(&self.built);
         self.cache = cache;
         self.dirty = self.built.len();
-        // Where each sketch's projected curves are now, for a rebuild that loses a source.
-        for (f, built) in self.features.iter().zip(&self.built) {
-            if let Some(linked) = built.sketch.as_ref().and_then(|s| s.linked.as_ref()) {
-                self.linked_shapes.insert(f.id, linked.clone());
-            }
-        }
     }
 
     /// Marks every feature from `index` down as stale.
@@ -376,7 +380,8 @@ impl Document {
         if let Some(kept) = kept {
             return kept.clone();
         }
-        let key = cache.key(f, current, std::mem::take(&mut reads.versions));
+        let versions = std::mem::take(&mut reads.versions);
+        let mut key = cache.key(f, current, versions.clone());
         if let Some(built) = cache.get(&key) {
             return built;
         }
@@ -384,7 +389,7 @@ impl Document {
         // dialog does, so an approximate part that opened once opens again.
         if let FeatureKind::ImportStep(import) = &f.kind
             && import.format == ImportFormat::Step
-            && import.record.as_ref().is_none_or(|record| record.tolerant.is_some())
+            && self.readings.reading(f.id, &f.kind).is_none_or(|saved| saved.route == ImportRoute::Tolerant)
         {
             // A file that cannot be read says so when the feature builds.
             let _ = self.kernel.source_solids(import.format, &import.source);
@@ -491,13 +496,11 @@ impl Document {
                 FeatureKind::Scan(scan) => {
                     if crate::sha256_hex(&scan.source.bytes) != scan.source.sha256 {
                         Built::failed(current, "The saved scan does not match its original file.")
-                    } else if let Some(fit) = &scan.fit {
+                    } else if let (Some(fit), Some(fingerprint)) = (&scan.fit, scan.fit_fingerprint()) {
                         if current.is_some() {
                             Built::failed(current, "A fitted scan must come before the part's solid features.")
                         } else {
-                            let fingerprint =
-                                crate::sha256_hex(&serde_json::to_vec(&fit.recipe).expect("recipe serializes"))
-                                    .into_boxed_str();
+                            let fingerprint = fingerprint.into_boxed_str();
                             self.finish(
                                 self.kernel.build_scan_fit(&OpTag::new(format!("{}.scan", f.id)), &scan.source, fit),
                                 current,
@@ -554,6 +557,19 @@ impl Document {
                 let _ = self.kernel.release(body);
             }
             built = Built::failed(current, refusal);
+        }
+        self.measure_import(f, &mut built);
+        // Where projected curves land is part of the definition from here on, so the build is
+        // kept under that definition: the next rebuild starts from it.
+        if let FeatureKind::Sketch(s) = &f.kind
+            && let Some(placed) = built.sketch.as_ref().and_then(|b| b.placed.as_ref())
+            && placed.entities != s.sketch.entities
+        {
+            let kind = FeatureKind::Sketch(SketchFeature { plane: s.plane.clone(), sketch: placed.clone() });
+            key = cache.key(&Feature { kind, ..f.clone() }, current, versions);
+            if let Some(built) = cache.get(&key) {
+                return built;
+            }
         }
         cache.insert(key, built.in_body(f), &self.kernel)
     }
@@ -683,10 +699,9 @@ impl Document {
             Err(built) => return *built,
         };
         // Curves projected from the part move to where the part is now.
-        let linked = (!s.sketch.links.is_empty()).then(|| {
-            let end = self.index_of(f.id).unwrap_or(self.built.len());
-            self.refresh_links(f.id, &s.sketch, plane, end)
-        });
+        let (placed, linked) = (!s.sketch.links.is_empty())
+            .then(|| self.place_links(&s.sketch, plane, self.index_of(f.id).unwrap_or(self.built.len())))
+            .unzip();
         let regions = linked.as_ref().unwrap_or(&s.sketch).regions().map_err(|e| e.to_string());
         Built {
             body_key: 0,
@@ -701,6 +716,7 @@ impl Document {
                 support,
                 regions,
                 linked,
+                placed,
             }),
             plane: None,
             version: 0,
@@ -937,8 +953,14 @@ impl Document {
             },
             ProfileSource::Shape { datum, shape } => {
                 let regions = shape.sketch().and_then(|s| s.regions().map_err(|e| e.to_string()));
-                shape_sketch =
-                    BuiltSketch { plane: datum.plane(), on_face: false, support: None, regions, linked: None };
+                shape_sketch = BuiltSketch {
+                    plane: datum.plane(),
+                    on_face: false,
+                    support: None,
+                    regions,
+                    linked: None,
+                    placed: None,
+                };
                 &shape_sketch
             }
         };
@@ -3091,7 +3113,70 @@ impl Document {
 
     /// The last rebuild's repair record, including a declined import with no body.
     pub fn import_record(&self, id: FeatureId) -> Option<&soliddraft_kernel_api::RepairRecord> {
+        Some(&self.imported(id)?.record)
+    }
+
+    pub(crate) fn imported(&self, id: FeatureId) -> Option<&Imported> {
         self.built.get(self.built_index(id)?)?.import_record.as_ref()
+    }
+
+    /// What to tell the user of the imports another reader made when the part was saved,
+    /// once each is built, in tree order.
+    pub fn import_notes(&self) -> Vec<(FeatureId, ImportNote)> {
+        let built = self.features.iter().filter(|f| self.imported(f.id).is_some());
+        built.filter_map(|f| Some((f.id, self.readings.note(f.id, &f.kind)?))).collect()
+    }
+
+    /// The first ordinal free for a face of import `id`: past every one a face of its file
+    /// has had, shown now or not.
+    pub fn next_import_face(&self, id: FeatureId) -> u32 {
+        self.feature(id).map_or(0, |f| self.readings.next_face(id, &f.kind))
+    }
+
+    /// How far the fitted scan `id` lies from its part, as the fit measured it.
+    pub fn scan_deviation(&self, id: FeatureId) -> Option<&ScanDeviation> {
+        self.readings.deviation(id, &self.feature(id)?.kind)
+    }
+
+    /// Keeps how far the fitted scan `id` lies from the part its feature now holds. Not an
+    /// undoable command: the distances describe the fit and change nothing in the part.
+    pub fn keep_scan_deviation(&mut self, id: FeatureId, deviation: ScanDeviation) -> Result<(), String> {
+        let journal =
+            self.journal_command(|| serde_json::json!({"op":"keep_scan_deviation", "id":id, "deviation":deviation}));
+        journal.finish((|| {
+            let kind = &self.features.iter().find(|f| f.id == id).ok_or("the scan is gone")?.kind;
+            let kept = self.readings.keep_deviation(id, kind, deviation);
+            kept.then_some(()).ok_or_else(|| "the scan has no fitted part".to_owned())
+        })())
+    }
+
+    /// Measures a newly built import, outside the work its build may do. The reader that
+    /// made the saved body makes the same one again, so its size still holds.
+    fn measure_import(&self, f: &Feature, built: &mut Built) {
+        let (Some(body), Some(imported)) = (built.owned, &mut built.import_record) else { return };
+        let Some(now) = &mut imported.reading else { return };
+        let saved = self.readings.reading(f.id, &f.kind);
+        now.measured = saved
+            .and_then(|saved| saved.size_for(now))
+            .or_else(|| Measured::of(self.kernel.as_ref(), body, imported.tolerance_mm));
+    }
+
+    /// Keeps what the build of a feature that reads a file says of it, and gives the faces
+    /// the names the part has for them.
+    fn settle_reading(&mut self, f: &Feature, built: &mut Built) {
+        let Some(body) = built.owned.filter(|_| crate::import_record::reads_files(std::slice::from_ref(f))) else {
+            return;
+        };
+        let mut readings = std::mem::take(&mut self.readings);
+        readings.settle(
+            f,
+            built.import_record.as_ref(),
+            &mut built.names,
+            &self.kernel.backend().version,
+            || self.kernel.topology(body).ok(),
+            || self.stored_face_refs().into_iter().map(|(_, r)| r).filter(|r| r.feature == f.id).collect(),
+        );
+        self.readings = readings;
     }
 
     fn build_import(&self, f: &Feature, i: &ImportStepFeature, current: Option<BodyId>) -> Built {
@@ -3112,7 +3197,8 @@ impl Document {
             sha256: &i.sha256,
             options: &ImportOptions::default(),
             decisions: &decisions,
-            record: i.record.as_ref(),
+            route: self.readings.reading(f.id, &f.kind).map(|saved| saved.route),
+            numbering: self.readings.numbering(f.id, &f.kind),
         };
         match self.kernel.import_source(i.format, &OpTag::new(format!("{}.import", f.id)), &request) {
             Ok(mut r) => {
@@ -3139,29 +3225,41 @@ impl Document {
                             "{names} not imported until the gap is resolved: a declined or unanswered repair leaves the solid open and unbuilt. The original file was never changed"
                         ),
                     );
-                    built.import_record = Some(r.record);
+                    built.import_record =
+                        Some(Imported { record: r.record, reading: None, earlier: Vec::new(), tolerance_mm: None });
                     return built;
                 }
                 if r.bodies.len() != 1 {
                     release(&r);
                     return Built::failed(current, "Choose one source solid for each imported body.");
                 }
-                let result = r.bodies.remove(0).result;
+                let ImportedBody { name, result, tolerance_mm, earlier_faces } = r.bodies.remove(0);
                 let body = result.body;
+                let reading = Reading {
+                    body: name,
+                    reader: Some(self.kernel.backend().version),
+                    route: r.record.route(),
+                    measured: None,
+                };
                 Built {
                     body_key: 0,
                     consumed_tool: None,
                     status: FeatureStatus::Ok,
                     output: Some(body),
                     owned: Some(body),
-                    names: imported_names(&result.record, i),
+                    names: imported_names(&result.record),
                     sketch: None,
                     plane: None,
                     version: 0,
                     work_used: None,
                     unfinished: false,
                     sheet: None,
-                    import_record: Some(r.record),
+                    import_record: Some(Imported {
+                        record: r.record,
+                        reading: Some(reading),
+                        earlier: earlier_faces,
+                        tolerance_mm,
+                    }),
                 }
             }
             Err(KernelError::Unsupported(_)) => Built::failed(current, "Coming soon"),
@@ -3369,50 +3467,31 @@ pub(crate) fn number(mut faces: Vec<(Origin, Generator, usize)>) -> Vec<NamedFac
         .collect()
 }
 
-/// The faces of an imported body, ranked by their entity names in the source file:
-/// `#17` before `#40` before `#102`. The saved source never changes, so neither do the
-/// ranks, and the faces read "Face 1", "Face 2" and so on. A face the import inherited a
-/// name for, from the file it replaced, keeps that name instead, and the others are
-/// numbered from the import's first new ordinal.
-fn imported_names(record: &HistoryRecord, import: &ImportStepFeature) -> Vec<NamedFace> {
+/// The faces of an imported body, in the order of their entity names in the source file:
+/// `#17` before `#40` before `#102`. The first reading of a file gives its faces their
+/// names in this order, so they read "Face 1", "Face 2" and so on; what the part keeps of
+/// the file holds those names from then on.
+fn imported_names(record: &HistoryRecord) -> Vec<NamedFace> {
     let mut faces: Vec<(u64, &str, &FaceRole)> = record
         .face_roles
         .iter()
         .filter_map(|o| match &o.role {
             FaceRole::Imported { key } => {
-                let number = key.strip_prefix('#').and_then(|n| n.parse().ok()).unwrap_or(u64::MAX);
-                Some((number, key.as_str(), &o.role))
+                // A file face read as several counts them on after its number: `#17/2`.
+                let number = key.strip_prefix('#').and_then(|n| n.split('/').next()?.parse().ok());
+                Some((number.unwrap_or(u64::MAX), key.as_str(), &o.role))
             }
             _ => None,
         })
         .collect();
     faces.sort();
     faces.dedup();
-    let mut next = import.new_ordinals_from;
-    faces
-        .into_iter()
-        .map(|(_, key, role)| {
-            let origin = Origin { tag: record.tag.clone(), role: role.clone() };
-            match import.face_names.get(key) {
-                Some(inherited) => {
-                    NamedFace { origin, generator: inherited.generator.clone(), ordinal: inherited.ordinal }
-                }
-                None => {
-                    let ordinal = next;
-                    next += 1;
-                    NamedFace {
-                        origin,
-                        generator: if import.source_bound_names {
-                            Generator::Imported { sha256: import.sha256.clone().into_boxed_str() }
-                        } else {
-                            Generator::Other
-                        },
-                        ordinal,
-                    }
-                }
-            }
-        })
-        .collect()
+    let named = |(rank, (_, _, role)): (usize, (u64, &str, &FaceRole))| NamedFace {
+        origin: Origin { tag: record.tag.clone(), role: role.clone() },
+        generator: Generator::Other,
+        ordinal: rank as u32,
+    };
+    faces.into_iter().enumerate().map(named).collect()
 }
 
 /// Why a shell's result is refused. A wall at least as thick as the part leaves no hollow:

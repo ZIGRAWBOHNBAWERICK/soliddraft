@@ -5,6 +5,23 @@ use crate::mates::tools::refused;
 use serde_json::{Value, json};
 use soliddraft_assembly::Step;
 
+/// The assembly's cuts and hole series, each with how its parts came out.
+fn cuts(doc: &soliddraft_assembly::AssemblyDocument) -> Vec<Value> {
+    let results = doc.cut_results();
+    doc.assembly()
+        .cuts
+        .iter()
+        .map(|cut| {
+            let parts: Vec<_> = results.iter().filter(|r| r.cut == cut.id).map(crate::assembly_cuts::spoken).collect();
+            json!({
+                "id": cut.id, "name": cut.name, "kind": cut.kind, "suppressed": cut.suppressed,
+                "start": cut.start, "parts": cut.parts, "results": parts,
+                "into_parts": cut.written.is_some(), "out_of_date": doc.cut_out_of_date(cut.id),
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
     refresh(state);
     let s = state.assembly.session.as_mut()?;
@@ -18,15 +35,9 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
         let table = s.doc.table();
         let def = s.doc.store().get(table.definition(row));
         let reference = s.doc.reference(table.definition(row));
-        // An exploded view moves only what is shown: the placement stays the truth's. A drag
-        // preview shows its pose here, as before.
-        let step = table.step(row);
-        let placement = match (s.doc.is_exploded(), step.member) {
-            (true, None) => {
-                s.doc.assembly().component(step.component).map(|c| c.placement).unwrap_or(table.local(row))
-            }
-            _ => table.local(row),
-        };
+        // An exploded view or a simulator's pose moves only what is shown. A drag preview
+        // shows its pose here.
+        let placement = s.doc.placed_local(row);
         let bounds = table.bounds(row);
         let (status, now) = freshness(def);
         json!({
@@ -47,7 +58,7 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
         "active": state.assembly.active, "name": s.doc.assembly().name, "path": s.doc.path(),
         "revision": s.doc.revision(), "geometry_hash": s.doc.assembly().geometry_hash(), "dirty": s.doc.is_dirty(), "undo": s.doc.undo_label(),
         "components": components, "occurrences": occurrences, "mates": mates, "values": values, "solver": solver,
-        "patterns": s.doc.assembly().patterns, "unresolved_mates": unresolved(&s.doc),
+        "patterns": s.doc.assembly().patterns, "cuts": cuts(&s.doc), "unresolved_mates": unresolved(&s.doc),
         "proof_rebuilds": s.doc.parts_rebuilt_for_proofs(),
         "configured": crate::configurations::tools::describe(&s.doc),
         "accepted_state": accepted_state(s),

@@ -47,6 +47,7 @@ pub mod bulk;
 pub mod bvh;
 pub mod configuration;
 mod configure;
+pub mod cuts;
 pub mod document;
 pub mod file;
 pub mod interference;
@@ -62,6 +63,7 @@ pub mod placement;
 pub mod reference_mesh;
 pub mod scene;
 pub mod schema;
+pub mod simulation;
 pub mod source;
 pub mod step;
 pub mod store;
@@ -72,6 +74,11 @@ pub use binary::BinaryError;
 pub use bom::{Bom, BomLine, BomView};
 pub use configuration::{ComponentState, ConfigState, Configuration, Configurations, ExplodeStep, MateState, Shows};
 pub use configure::{PlacedOccurrence, Reconfigured, component_path};
+pub use cuts::parts::{PartsWrite, SharedPart, SharedParts, WritePlan};
+pub use cuts::shape::{CutPartState, CutRole, Reached};
+pub use cuts::{
+    AssemblyCut, CutInto, CutKind, CutProfile, CutScope, CutStart, LastHole, NewCut, WrittenPart, hole_sizes,
+};
 pub use document::{
     AssemblyDocument, Changes, EditError, ExactInput, Opening, RebuildReport, RefChange, Selection, ShownConfiguration,
     SourceReport,
@@ -109,6 +116,7 @@ pub use schema::{
     PatternRule, Source, Units,
 };
 pub use schema::{CollisionChoice, CollisionShape};
+pub use simulation::{SimExtra, SimJoint, SimLink, SimRef, Simulation};
 pub use source::{DisplaySource, FileSource, KernelSource};
 pub use step::{BuiltPart, StepDocuments, StepImport, StepPlan, StepWritten, build_part, write_step};
 pub use store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, Freshness, LoadState};

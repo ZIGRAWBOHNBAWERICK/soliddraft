@@ -16,9 +16,9 @@ impl Approximate {
         };
         let (face_keys, edge_keys, vertex_keys): (Vec<_>, Vec<_>, Vec<_>) = match opened.body(index) {
             Some(BodyView::Certified { model, body }) => (
-                model.faces_of_body(body).into_iter().map(|face| checked_key(face.index())).collect(),
-                model.edges_of_body(body).into_iter().map(|edge| checked_key(edge.index())).collect(),
-                model.vertices_of_body(body).into_iter().map(|vertex| checked_key(vertex.index())).collect(),
+                face_keys(model, body).into_values().collect(),
+                model.edges_of_body(body).into_iter().map(|edge| entity_key(edge.index())).collect(),
+                model.vertices_of_body(body).into_iter().map(|vertex| entity_key(vertex.index())).collect(),
             ),
             Some(BodyView::Tolerant { import, body }) => {
                 let definition = import.bodies()[body].definition();
@@ -92,6 +92,7 @@ pub(super) fn sample(
         Some(BodyView::Certified { model, body }) => {
             // The checked model is the actual healed geometry, not a certificate against the source.
             let preview = catallax_mesh::preview_mesh_body(model, body, options, dec)?;
+            let keys = face_keys(model, body);
             let shown: BTreeSet<_> =
                 preview.faces.iter().filter(|face| !face.triangles.is_empty()).map(|face| face.face).collect();
             if model.faces_of_body(body).into_iter().any(|face| !shown.contains(&face)) {
@@ -104,14 +105,14 @@ pub(super) fn sample(
                     .into_iter()
                     .map(|triangle| catallax_mesh::Triangle {
                         vertices: triangle.vertices,
-                        face: checked_key(triangle.face.index()),
+                        face: keys[&triangle.face].clone(),
                     })
                     .collect(),
                 faces: preview
                     .faces
                     .into_iter()
                     .map(|face| catallax_mesh::PreviewFace {
-                        face: checked_key(face.face.index()),
+                        face: keys[&face.face].clone(),
                         triangles: face.triangles,
                     })
                     .collect(),
@@ -119,7 +120,7 @@ pub(super) fn sample(
                     .edges
                     .into_iter()
                     .map(|edge| catallax_mesh::PreviewEdge {
-                        edge: checked_key(edge.edge.index()),
+                        edge: entity_key(edge.edge.index()),
                         vertices: edge.vertices,
                     })
                     .collect(),
@@ -184,12 +185,13 @@ pub(super) fn healed(opened: &OpenedStep, index: usize) -> bool {
 }
 
 /// A healed body's model meshed to the chord asked for, with the bound Catallax proves
-/// against that model. `None` where the body is not healed or the mesher refuses it.
+/// against that model and its faces' keys. `None` where the body is not healed or the mesher
+/// refuses it.
 pub(super) fn healed_mesh(
     opened: &OpenedStep,
     index: usize,
     options: &catallax_mesh::MeshOptions,
-) -> Option<(catallax_mesh::Mesh, f64)> {
+) -> Option<(catallax_mesh::Mesh, BTreeMap<catallax_topology::FaceId, String>, f64)> {
     let Some(BodyView::Certified { model, body }) = opened.body(index) else { return None };
     let mesh = super::on_request_allowance(crate::RequestPolicy::Export, "tessellate", |dec| {
         catallax_numbers::refund_on_refusal(|| catallax_mesh::mesh_body(model, body, options, dec))
@@ -197,7 +199,7 @@ pub(super) fn healed_mesh(
     })
     .ok()?;
     let stray = mesh.faces.iter().map(|face| crate::step::f64_up(&face.max_chord_error)).fold(0.0, f64::max);
-    Some((mesh, stray))
+    Some((mesh, face_keys(model, body), stray))
 }
 
 /// The mass of a healed body whose model Catallax can measure. The model is not proof of the
@@ -351,8 +353,135 @@ pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usiz
     })
 }
 
-pub(super) fn checked_key(index: u32) -> String {
-    format!("checked:{index}")
+/// The key of an edge or vertex of a checked model. Nothing saved holds one: an edge is
+/// known by the faces it joins.
+fn entity_key(index: u32) -> String {
+    format!("entity:{index}")
+}
+
+/// The number the file gives each face of a checked model, such as `#17`. A file face read
+/// as several keeps its number on the first, and the others count on from it.
+pub(super) fn face_keys(
+    model: &catallax_topology::Model,
+    body: catallax_topology::BodyId,
+) -> BTreeMap<catallax_topology::FaceId, String> {
+    let mut pieces: BTreeMap<String, usize> = BTreeMap::new();
+    let number = |face| {
+        let numbers = model.face_origins(face).iter().find_map(|origin| match &origin.role {
+            catallax_recipe::Role::Imported { key } => Some(key.clone()),
+            _ => None,
+        });
+        numbers.unwrap_or_else(|| format!("unnumbered:{}", face.index()))
+    };
+    model
+        .faces_of_body(body)
+        .into_iter()
+        .map(|face| {
+            let number = number(face);
+            let piece = pieces.entry(number.clone()).or_default();
+            *piece += 1;
+            (face, if *piece == 1 { number } else { format!("{number}/{piece}") })
+        })
+        .collect()
+}
+
+/// The faces of an opened body by their numbers in the file, in the order the file lists them.
+fn listed_faces(opened: &OpenedStep, index: usize) -> Vec<String> {
+    match opened.body(index) {
+        Some(BodyView::Certified { model, body }) => {
+            let keys = face_keys(model, body);
+            model.faces_of_body(body).iter().map(|face| keys[face].clone()).collect()
+        }
+        Some(BodyView::Tolerant { import, body }) => {
+            let shells = import.bodies()[body].definition().shells();
+            shells.iter().flat_map(|shell| &shell.faces).map(|face| face.name.clone()).collect()
+        }
+        Some(BodyView::Numerical(body)) => body.definition().faces.iter().map(|face| face.key.clone()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The number in `#17`.
+fn entity_number(key: &str) -> u64 {
+    key.trim_start_matches('#').parse().unwrap_or(u64::MAX)
+}
+
+/// The faces of the exact checkpoint `written` of an opened body, by their numbers there, to
+/// their numbers in the file the user imported. The writer keeps the body's face order. When
+/// it writes a face in several pieces, which piece is whose is not known, so each keeps its
+/// number there, marked with the checkpoint's hash. It is then never taken for a number in
+/// the user's file, or for one in a checkpoint written otherwise.
+pub(crate) fn faces_from_checkpoint(opened: &OpenedStep, index: usize, written: &[u8]) -> BTreeMap<String, String> {
+    let text = String::from_utf8_lossy(written);
+    let mut there: Vec<&str> = statements(&text)
+        .filter_map(|statement| statement.split_once('='))
+        .filter(|(_, definition)| definition.trim_start().starts_with("ADVANCED_FACE("))
+        .map(|(entity, _)| entity.trim())
+        .collect();
+    there.sort_by_key(|key| entity_number(key));
+    let here = listed_faces(opened, index);
+    if there.len() != here.len() {
+        let checkpoint = catallax_import::sha256_hex(written);
+        return there.into_iter().map(|key| (key.to_owned(), format!("{key}/written/{checkpoint}"))).collect();
+    }
+    there.into_iter().map(str::to_owned).zip(here).collect()
+}
+
+/// An opened body's faces in the order a part saved with `numbering` gave them. Such a part
+/// kept only a face's place in that order, which is the file's own whatever read it.
+/// `checkpoint` maps the numbers a listed face had in the body's exact checkpoint.
+pub(crate) fn earlier_faces(
+    opened: &OpenedStep,
+    index: usize,
+    numbering: EarlierNumbering,
+    checkpoint: Option<&BTreeMap<String, String>>,
+) -> Vec<EarlierFace> {
+    let listed = listed_faces(opened, index).into_iter();
+    match (numbering, checkpoint) {
+        (EarlierNumbering::Listed, Some(faces)) => {
+            let mut faces: Vec<_> = faces.iter().collect();
+            faces.sort_by_key(|(there, _)| entity_number(there));
+            faces
+                .into_iter()
+                .map(|(there, here)| EarlierFace { key: Some(there.clone()), source: here.clone() })
+                .collect()
+        }
+        (EarlierNumbering::Listed, None) => listed.map(|source| EarlierFace { key: None, source }).collect(),
+        (EarlierNumbering::Text, _) => {
+            // Bodies read into one model counted their faces on from one another.
+            let first = match opened.body(index) {
+                Some(BodyView::Certified { model, body }) => {
+                    model.faces_of_body(body).iter().map(|face| face.index()).min().unwrap_or(0) as usize
+                }
+                _ => 0,
+            };
+            by_text(first, listed)
+        }
+    }
+}
+
+/// Faces listed from place `first` on, in the order of their places written as text.
+fn by_text(first: usize, listed: impl Iterator<Item = String>) -> Vec<EarlierFace> {
+    let mut faces: Vec<(String, String)> =
+        listed.enumerate().map(|(place, source)| (format!("checked:{}", first + place), source)).collect();
+    faces.sort();
+    faces.into_iter().map(|(key, source)| EarlierFace { key: Some(key), source }).collect()
+}
+
+/// The largest tolerance of an opened body, in millimetres.
+pub(crate) fn imported_tolerance(opened: &OpenedStep, index: usize) -> f64 {
+    let largest = match opened.body(index) {
+        Some(BodyView::Tolerant { import, body }) => {
+            import.bodies()[body].definition().maximum_tolerance_mm().to_f64_nearest()
+        }
+        Some(BodyView::Numerical(body)) => body.tolerances().largest_mm().to_f64_nearest(),
+        // A healed body is exact in itself, and as far from the file as healing moved it.
+        _ => opened.bodies()[index]
+            .healing()
+            .and_then(|healed| healed.bodies().first())
+            .map_or(0.0, |body| body.maximum_tolerance_mm().to_f64_nearest()),
+    };
+    largest.max(0.0)
 }
 
 fn checked_topology(
@@ -363,12 +492,13 @@ fn checked_topology(
     let options = catallax_mesh::MeshOptions::default();
     let chord = options.chord_tolerance.to_f64_nearest();
     let sample = this.sample(&options)?;
+    let keys = face_keys(model, body);
     let ranges: BTreeMap<_, _> = sample.faces.iter().map(|face| (face.face.as_str(), &face.triangles)).collect();
     let mut adjacency: BTreeMap<catallax_topology::EdgeId, Vec<FaceId>> = BTreeMap::new();
     let mut faces = Vec::new();
     for native in model.faces_of_body(body) {
-        let key = checked_key(native.index());
-        let id = this.faces[&key];
+        let key = &keys[&native];
+        let id = this.faces[key];
         let range = ranges.get(key.as_str()).ok_or_else(|| crate::gap("Display of an imported face"))?;
         let triangles: Vec<_> = sample.triangles[(*range).clone()]
             .iter()
@@ -384,7 +514,7 @@ fn checked_topology(
             if let catallax_topology::Loop::Coedges(coedges) = model.loop_(*boundary) {
                 for coedge in coedges {
                     let edge = model.coedge(*coedge).edge;
-                    let edge_id = this.edges[&checked_key(edge.index())];
+                    let edge_id = this.edges[&entity_key(edge.index())];
                     if !edges.contains(&edge_id) {
                         edges.push(edge_id);
                     }
@@ -414,7 +544,7 @@ fn checked_topology(
     let polylines: BTreeMap<_, _> = sample.edges.iter().map(|edge| (edge.edge.as_str(), edge)).collect();
     let mut edges = Vec::new();
     for native in model.edges_of_body(body) {
-        let key = checked_key(native.index());
+        let key = entity_key(native.index());
         let polyline = polylines.get(key.as_str()).ok_or_else(|| crate::gap("Display of a healed edge"))?;
         let points: Vec<_> = polyline.vertices.iter().map(|vertex| Vec3::from(sample.positions[*vertex])).collect();
         let length = points.windows(2).map(|points| points[0].distance(points[1])).sum();
@@ -437,7 +567,7 @@ fn checked_topology(
             vertices: [edge.start, edge.end]
                 .into_iter()
                 .flatten()
-                .map(|vertex| this.vertices[&checked_key(vertex.index())])
+                .map(|vertex| this.vertices[&entity_key(vertex.index())])
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect(),
@@ -447,7 +577,7 @@ fn checked_topology(
         .vertices_of_body(body)
         .into_iter()
         .map(|native| {
-            let id = this.vertices[&checked_key(native.index())];
+            let id = this.vertices[&entity_key(native.index())];
             VertexInfo {
                 id,
                 position: model.geom().approx_point(model.vertex(native).point).into(),
@@ -531,5 +661,22 @@ pub(super) fn error(error: catallax_import::tolerant::Error) -> Refusal {
         catallax_import::tolerant::Error::Source(_) => {
             Refusal::new("import.tolerant-export", "the admitted source body could not be written")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A part saved before every face took its number from the file ranked a healed solid's
+    /// faces by their places as text, so the eleventh face came third.
+    #[test]
+    fn earlier_faces_keep_the_order_their_places_had_as_text() {
+        let order = |first, count: usize| -> Vec<String> {
+            by_text(first, (0..count).map(|place| format!("#{}", 100 + place))).into_iter().map(|f| f.source).collect()
+        };
+        assert_eq!(order(0, 4), ["#100", "#101", "#102", "#103"]);
+        assert_eq!(order(0, 12)[..5], ["#100", "#101", "#110", "#111", "#102"]);
+        assert_eq!(order(9, 3), ["#101", "#102", "#100"]);
     }
 }

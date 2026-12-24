@@ -615,17 +615,19 @@ impl SolidDraftApp {
                 if std::mem::take(&mut self.state.drawing_after_open) {
                     self.state.push(AppAction::Drawing(crate::drawing::DrawingAction::MakeDrawing));
                 }
-                if problems == 0 {
-                    self.state.note(format!("Opened {} · {n} features rebuilt", self.state.doc.name), NoteKind::Ok);
+                let name = &self.state.doc.name;
+                let (said, kind) = if problems == 0 {
+                    (format!("Opened {name} · {n} features rebuilt"), NoteKind::Ok)
                 } else {
-                    self.state.note(
-                        format!(
-                            "Opened {} · {problems} feature{} need attention",
-                            self.state.doc.name,
-                            if problems == 1 { "" } else { "s" }
-                        ),
-                        NoteKind::Error,
-                    );
+                    let s = if problems == 1 { "" } else { "s" };
+                    (format!("Opened {name} · {problems} feature{s} need attention"), NoteKind::Error)
+                };
+                match crate::import::report::read_again(&self.state.doc) {
+                    Some((again, changed)) => {
+                        self.state
+                            .note_import(format!("{said}. {again}"), if changed { NoteKind::Error } else { kind });
+                    }
+                    None => self.state.note(said, kind),
                 }
             }
             Err(e) => {
@@ -1088,6 +1090,8 @@ impl eframe::App for SolidDraftApp {
         if self.state.service_mcp() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.state.service_live_link();
         self.focus_tool_document();
         // In the browser an opened file arrives as an upload, frames after the request.
         if let Some(uploaded) = crate::platform::take_upload() {
@@ -1096,6 +1100,11 @@ impl eframe::App for SolidDraftApp {
                 crate::platform::Purpose::Open => self.open_uploads(uploaded.files),
                 crate::platform::Purpose::Parameters => {
                     crate::values_tab::apply_upload(&mut self.state, uploaded.files)
+                }
+                crate::platform::Purpose::RobotValues => {
+                    for (name, bytes) in &uploaded.files {
+                        crate::assembly_files::robot::read_values(&mut self.state, name, bytes);
+                    }
                 }
                 crate::platform::Purpose::Script => {
                     for (name, bytes) in &uploaded.files {

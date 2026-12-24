@@ -23,7 +23,8 @@ paths = [
   "crates/soliddraft-assembly/src/bulk.rs",
   "crates/soliddraft-assembly/src/step/",
   "crates/soliddraft-assembly/src/bom.rs",
-  "crates/soliddraft-assembly/src/mass.rs"
+  "crates/soliddraft-assembly/src/mass.rs",
+  "crates/soliddraft-assembly/src/simulation.rs"
 ]
 module = []
 
@@ -54,3 +55,10 @@ owner = "core"
 crate = "soliddraft-assembly"
 paths = ["crates/soliddraft-assembly/src/part_ops/"]
 module = ["part_ops"]
+
+[[areas]]
+name = "assembly.cuts"
+owner = "core"
+crate = "soliddraft-assembly"
+paths = ["crates/soliddraft-assembly/src/cuts/"]
+module = ["cuts"]

@@ -153,6 +153,9 @@ pub struct ConfigState {
     /// The exploded view's steps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub explode: Vec<ExplodeStep>,
+    /// The cuts and hole series left out, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cuts_off: Vec<u32>,
     /// The distances and angles of the root's mates, by mate id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mates: Vec<MateState>,
@@ -317,6 +320,7 @@ impl ConfigState {
             overrides: assembly.overrides.clone(),
             values: assembly.values.clone(),
             explode: assembly.explode.clone(),
+            cuts_off: assembly.cuts_off(),
             mates: assembly.known_mates().filter_map(|m| Some(MateState { id: m.id(), value: m.value()? })).collect(),
             patterns: assembly
                 .patterns
@@ -390,23 +394,32 @@ impl ConfigState {
             })
             .collect();
         assembly.explode = explode;
+        for cut in &mut assembly.cuts {
+            cut.suppressed = self.cuts_off.contains(&cut.id);
+        }
         Ok(())
     }
 
-    /// Forgets the components in `gone`, and the overrides and explode steps under them.
-    pub(crate) fn forget(&mut self, gone: &HashSet<ComponentId>) {
-        self.components.retain(|c| !gone.contains(&c.id));
-        self.forget_occurrences(&|p| p.steps().first().is_some_and(|s| gone.contains(&s.component)));
-    }
-
-    /// Forgets the overrides and explode steps of every occurrence `gone` names.
-    pub(crate) fn forget_occurrences(&mut self, gone: &dyn Fn(&OccurrencePath) -> bool) {
-        self.overrides.retain(|o| !gone(&o.path));
+    /// Rewrites every occurrence path the state holds, as [`Assembly::map_occurrences`] does.
+    fn map_occurrences(&mut self, to: Remap) {
+        remap(&mut self.overrides, |o| &mut o.path, to);
         for s in &mut self.explode {
-            s.occurrences.retain(|p| !gone(p));
+            remap(&mut s.occurrences, |p| p, to);
         }
         self.explode.retain(|s| !s.occurrences.is_empty());
     }
+}
+
+/// Where an occurrence is now, by its path before a change; `None` for one that is gone.
+pub(crate) type Remap<'a> = &'a dyn Fn(&OccurrencePath) -> Option<OccurrencePath>;
+
+/// Rewrites the path of everything in `list` and drops what is gone.
+fn remap<T>(list: &mut Vec<T>, path: impl Fn(&mut T) -> &mut OccurrencePath, to: Remap) {
+    list.retain_mut(|item| {
+        let path = path(item);
+        let now = to(path);
+        now.map(|now| *path = now).is_some()
+    });
 }
 
 impl Assembly {
@@ -537,70 +550,78 @@ impl Assembly {
         Ok(())
     }
 
-    /// Forgets the components in `gone` in every configuration and in the exploded view.
-    pub(crate) fn forget_configured(&mut self, gone: &HashSet<ComponentId>) {
-        for c in &mut self.configurations {
-            if let Some(s) = &mut c.state {
-                s.forget(gone);
-            }
+    /// Forgets the components in `gone`, and everything the assembly says about them and
+    /// what is inside them.
+    pub(crate) fn forget_components(&mut self, gone: &HashSet<ComponentId>) {
+        for state in self.configurations.iter_mut().filter_map(|c| c.state.as_mut()) {
+            state.components.retain(|c| !gone.contains(&c.id));
         }
-        let mut now = ConfigState { explode: std::mem::take(&mut self.explode), ..Default::default() };
-        now.forget(gone);
-        self.explode = now.explode;
+        self.forget_occurrences(&|p| p.steps().first().is_some_and(|s| gone.contains(&s.component)));
     }
 
     /// Gives the members of pattern `id` the numbers `number` says, in everything the
     /// assembly says about them, and forgets what it says about those `number` has none for.
     pub(crate) fn renumber_members(&mut self, id: PatternId, number: &dyn Fn(u32) -> Option<u32>) {
-        let member = |p: &OccurrencePath| {
-            let (of, index) = p.steps().first()?.member?;
-            (of == id).then_some(index)
-        };
-        self.forget_occurrences(&|p| member(p).is_some_and(|i| number(i).is_none()));
-        let renumber = |p: &mut OccurrencePath| {
-            if let Some(new) = member(p).and_then(number)
-                && let Some(first) = p.0.first_mut()
+        self.map_occurrences(&|p| {
+            let mut now = p.clone();
+            if let Some(first) = now.0.first_mut()
+                && let Some((of, index)) = first.member
+                && of == id
             {
-                first.member = Some((id, new));
+                first.member = Some((id, number(index)?));
             }
-        };
-        for state in self.configurations.iter_mut().filter_map(|c| c.state.as_mut()) {
-            state.overrides.iter_mut().for_each(|o| renumber(&mut o.path));
-            state.explode.iter_mut().flat_map(|s| &mut s.occurrences).for_each(renumber);
-        }
-        self.overrides.iter_mut().for_each(|o| renumber(&mut o.path));
-        self.explode.iter_mut().flat_map(|s| &mut s.occurrences).for_each(renumber);
-        self.appearances.iter_mut().for_each(|c| renumber(&mut c.path));
-        self.collision.iter_mut().for_each(|c| renumber(&mut c.path));
-        for view in self.viewport_states.views_mut() {
-            view.hidden.retain(|(p, _)| member(p).is_none_or(|i| number(i).is_some()));
-            view.appearances.retain(|(p, _)| member(p).is_none_or(|i| number(i).is_some()));
-            view.hidden.iter_mut().for_each(|(p, _)| renumber(p));
-            view.appearances.iter_mut().for_each(|(p, _)| renumber(p));
-        }
-        self.normalize();
+            Some(now)
+        });
     }
 
-    /// Forgets everything the assembly says about the occurrences `gone` names: overrides,
-    /// colours, collision shapes, display states, exploded steps and what other
-    /// configurations hold.
+    /// Forgets everything the assembly says about the occurrences `gone` names.
     pub(crate) fn forget_occurrences(&mut self, gone: &dyn Fn(&OccurrencePath) -> bool) {
-        for c in &mut self.configurations {
-            if let Some(s) = &mut c.state {
-                s.forget_occurrences(gone);
-            }
+        self.map_occurrences(&|p| (!gone(p)).then(|| p.clone()));
+    }
+
+    /// Rewrites every occurrence path the assembly holds to what `to` says it is now, and
+    /// forgets what is said about an occurrence that is gone: overrides, colours, collision
+    /// shapes, display states and qualities, exploded steps, cuts, and what the other
+    /// configurations hold. Whatever renumbers or removes occurrences goes through here, so a
+    /// list of paths is followed once it is named here. A cut goes with the part it starts on
+    /// and with the last part it cuts. Mates are not here: a part they hold is not removed,
+    /// and they do not reach a pattern's copies.
+    pub(crate) fn map_occurrences(&mut self, to: Remap) {
+        for state in self.configurations.iter_mut().filter_map(|c| c.state.as_mut()) {
+            state.map_occurrences(to);
         }
         let mut now = ConfigState {
             overrides: std::mem::take(&mut self.overrides),
             explode: std::mem::take(&mut self.explode),
             ..Default::default()
         };
-        now.forget_occurrences(gone);
+        now.map_occurrences(to);
         (self.overrides, self.explode) = (now.overrides, now.explode);
-        self.collision.retain(|c| !gone(&c.path));
-        self.appearances.retain(|c| !gone(&c.path));
+        remap(&mut self.collision, |c| &mut c.path, to);
+        remap(&mut self.appearances, |c| &mut c.path, to);
+        self.simulation.map_occurrences(to);
         let used: Vec<_> = self.appearances.iter().map(|c| c.appearance.clone()).collect();
         self.snapshots.retain_used(std::iter::empty(), used.iter());
+        for view in self.viewport_states.views_mut() {
+            remap(&mut view.hidden, |(p, _)| p, to);
+            remap(&mut view.appearances, |(p, _)| p, to);
+        }
+        self.settings.overrides.retain_mut(|o| {
+            let Ok(path) = o.path.parse::<OccurrencePath>() else { return true };
+            let now = to(&path);
+            now.map(|now| o.path = now.to_string()).is_some()
+        });
+        self.cuts.retain_mut(|cut| {
+            let Some(start) = to(&cut.start.path) else { return false };
+            cut.start.path = start;
+            remap(&mut cut.parts, |p| p, to);
+            if let Some(written) = &mut cut.written {
+                remap(written, |w| &mut w.path, to);
+            }
+            !cut.parts.is_empty()
+        });
+        self.forget_gone_cuts();
+        self.normalize();
     }
 
     /// Checks the configurations and the exploded view.
@@ -741,7 +762,7 @@ mod tests {
         assert_eq!(a.component(c).unwrap().placement.translation.x, 5.0);
         let gone: HashSet<ComponentId> = [a.components[0].id].into();
         a.components.retain(|x| !gone.contains(&x.id));
-        a.forget_configured(&gone);
+        a.forget_components(&gone);
         a.validate().unwrap();
     }
 

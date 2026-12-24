@@ -4,7 +4,7 @@ use crate::document::{Command, Document, FeatureId, FeatureKind, Selection};
 use crate::state::{AppState, NoteKind};
 use egui::{Color32, Stroke};
 use glam::Vec3;
-use soliddraft_kernel_api::scan::{ScanFit, ScanMapPoint, ScanReference, ScanSource};
+use soliddraft_kernel_api::scan::{FittedScan, ScanDeviation, ScanMapPoint, ScanReference, ScanSource};
 use std::sync::{Arc, mpsc};
 
 pub struct Workspace {
@@ -41,12 +41,12 @@ struct Review {
 struct Pending {
     feature: FeatureId,
     version: (soliddraft_document::DocumentId, u64),
-    result: mpsc::Receiver<Result<ScanFit, String>>,
+    result: mpsc::Receiver<Result<FittedScan, String>>,
 }
 struct Fitted {
     feature: FeatureId,
     version: (soliddraft_document::DocumentId, u64),
-    fit: ScanFit,
+    fit: FittedScan,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -194,8 +194,11 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
             {
                 ui.label(format!("{} · {}", feature.name, scan.source.name));
                 ui.checkbox(&mut state.scan.show_reference, "Show scan reference");
-                if let Some(fit) = &scan.fit { report(ui, fit, &mut state.scan.direction); }
-                else {
+                if scan.fit.is_some() {
+                    if let Some(deviation) = state.doc.scan_deviation(id) {
+                        report(ui, deviation, &mut state.scan.direction);
+                    }
+                } else {
                     ui.label("Fits block stock, bosses, bores and convex stock-edge rounds. At least 100 points; up to 1,000,000 points.");
                     if cfg!(target_arch = "wasm32") { ui.label("Coming soon"); }
                     else { fit_now = ui.add_enabled(can_fit(state), egui::Button::new("Fit scan to part")).clicked(); }
@@ -203,7 +206,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
             }
             if state.scan.fitting.is_some() { ui.spinner(); ui.label("Fitting scan…"); }
             if let Some(fitted) = &state.scan.fitted {
-                report(ui, &fitted.fit, &mut state.scan.direction);
+                report(ui, &fitted.fit.deviation, &mut state.scan.direction);
                 accept_fit = ui.button("Accept fitted part").clicked();
                 cancel = ui.button("Discard fit").clicked();
             }
@@ -257,9 +260,8 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
         } else if let Some(feature) = state.doc.feature(fitted.feature)
             && let FeatureKind::Scan(scan) = &feature.kind
         {
-            let mut scan = scan.clone();
-            scan.fit = Some(fitted.fit);
-            match commit_fit(&mut state.doc, fitted.feature, scan) {
+            let source = scan.source.clone();
+            match commit_fit(&mut state.doc, fitted.feature, source, fitted.fit) {
                 Ok(_) => {
                     state.scan.show_reference = false;
                     state.viewport.camera.fit_framed(state.doc.bounds());
@@ -271,10 +273,11 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
     }
 }
 
-pub fn commit_fit(doc: &mut Document, id: FeatureId, scan: soliddraft_model::ScanFeature) -> Result<(), String> {
+pub fn commit_fit(doc: &mut Document, id: FeatureId, source: ScanSource, fitted: FittedScan) -> Result<(), String> {
     if !reference_has_empty_owner(doc, id) {
         return Err("Fit scan to part needs a scan reference whose body has no solid.".into());
     }
+    let scan = soliddraft_model::ScanFeature { source, fit: Some(fitted.fit) };
     let command = Command::EditFeature { id, kind: FeatureKind::Scan(scan) };
     let mut trial = doc.scratch();
     trial.apply(command.clone())?;
@@ -282,7 +285,8 @@ pub fn commit_fit(doc: &mut Document, id: FeatureId, scan: soliddraft_model::Sca
         return Err(format!("{} could not be rebuilt. The original part is retained.", feature.name));
     }
     doc.reuse_builds_from(trial.model());
-    doc.apply(command).map(|_| ())
+    doc.apply(command)?;
+    doc.keep_scan_deviation(id, fitted.deviation)
 }
 
 fn counts(ui: &mut egui::Ui, r: &ScanReference) {
@@ -298,7 +302,7 @@ fn counts(ui: &mut egui::Ui, r: &ScanReference) {
     ));
 }
 
-fn report(ui: &mut egui::Ui, fit: &ScanFit, direction: &mut Direction) {
+fn report(ui: &mut egui::Ui, fit: &ScanDeviation, direction: &mut Direction) {
     for (name, side) in [("Scan to part", &fit.scan_to_part), ("Part to scan", &fit.part_to_scan)] {
         ui.label(format!(
             "{name}: max {:.4} mm · RMS {:.4} mm · 95% {:.4} mm · {} samples",
@@ -386,8 +390,8 @@ pub fn paint(ui: &egui::Ui, state: &mut AppState) {
         .fitted
         .as_ref()
         .filter(|p| p.feature == id && p.version == version(&state.doc))
-        .map(|p| &p.fit)
-        .or(scan.fit.as_ref());
+        .map(|p| &p.fit.deviation)
+        .or_else(|| state.doc.scan_deviation(id));
     if !state.scan.show_reference
         && let Some(fit) = fitted
     {

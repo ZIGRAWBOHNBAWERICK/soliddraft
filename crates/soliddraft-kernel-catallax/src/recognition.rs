@@ -142,7 +142,8 @@ mod tests {
                     sha256: &catallax_import::sha256_hex(source),
                     options: &ImportOptions::default(),
                     decisions: &[],
-                    record: None,
+                    route: None,
+                    numbering: None,
                 },
             )
             .unwrap();

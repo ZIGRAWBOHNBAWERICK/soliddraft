@@ -215,8 +215,9 @@ impl AssemblyDocument {
         let status = self.verify_problem(self.gather(&Scope::new(&drag.candidate, &self.table, &self.store))?)?;
         if drag.candidate != self.assembly {
             let report = self.motion_report.take();
-            self.publish("Drag component", drag.candidate);
-            self.solver_status = Some(status);
+            if !self.publish("Drag component", drag.candidate)? {
+                self.solver_status = Some(status);
+            }
             self.motion_report = report;
         }
         Ok(())

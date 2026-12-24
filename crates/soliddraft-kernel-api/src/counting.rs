@@ -110,7 +110,7 @@ impl Kernel for Counting {
         self.inner.scan_reference(source)
     }
 
-    fn fit_scan(&self, source: &crate::scan::ScanSource) -> KernelResult<crate::scan::ScanFit> {
+    fn fit_scan(&self, source: &crate::scan::ScanSource) -> KernelResult<crate::scan::FittedScan> {
         self.inner.fit_scan(source)
     }
 

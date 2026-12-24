@@ -2050,6 +2050,12 @@ pub enum Command {
         part: soliddraft_document::DocumentId,
         edits: Vec<(FeatureId, model::FeatureKind, model::FeatureKind)>,
     },
+    /// Cuts in-context references: those of one sketch or of all, to one component, by its
+    /// assembly's id and its path there, or to all. The planes and curves stay where they are.
+    Delink {
+        sketch: Option<FeatureId>,
+        component: Option<(String, String)>,
+    },
     /// Replaces a hole's, pattern's, mirror's or draft's definition.
     EditFeature {
         id: FeatureId,
@@ -2118,6 +2124,7 @@ impl Command {
             Command::ImportBodies(_) => "Import bodies".into(),
             Command::ReplaceImportFile(_) => "Replace imported file".into(),
             Command::FollowContext { .. } => "Update in-context references".into(),
+            Command::Delink { .. } => "Delink".into(),
             Command::EditFeature { kind, .. } => format!("Edit {}", kind.noun()),
             Command::DeleteFeature(_) => "Delete feature".into(),
             Command::Rename { .. } => "Rename".into(),
@@ -3423,6 +3430,20 @@ impl Document {
         self.model
     }
 
+    /// How far the fitted scan `id` lies from its part, as the fit measured it.
+    pub fn scan_deviation(&self, id: FeatureId) -> Option<&soliddraft_kernel_api::scan::ScanDeviation> {
+        self.model.scan_deviation(model_id(id))
+    }
+
+    /// Keeps how far the fitted scan `id` lies from the part its feature now holds.
+    pub fn keep_scan_deviation(
+        &mut self,
+        id: FeatureId,
+        deviation: soliddraft_kernel_api::scan::ScanDeviation,
+    ) -> Result<(), String> {
+        self.model.keep_scan_deviation(model_id(id), deviation)
+    }
+
     pub(crate) fn reuse_builds_from(&mut self, source: &model::Document) {
         self.model.reuse_builds_from(source);
     }
@@ -4057,6 +4078,24 @@ impl Document {
                     out.push(model::Command::EditFeature { id: model_id(id), kind: after });
                 }
                 out
+            }
+            Command::Delink { sketch, component } => {
+                let of = |f: &&model::Feature| sketch.is_none_or(|id| model_id(id) == f.id);
+                let edits: Vec<model::Command> = self
+                    .model
+                    .features()
+                    .iter()
+                    .filter(of)
+                    .filter_map(|f| {
+                        let from = component.as_ref().map(|(assembly, path)| (assembly.as_str(), path.as_str()));
+                        let kind = model::context::delinked(&f.kind, from)?;
+                        Some(model::Command::EditFeature { id: f.id, kind })
+                    })
+                    .collect();
+                if edits.is_empty() {
+                    return Err("There is no in-context reference to delink.".into());
+                }
+                edits
             }
             Command::EditFeature { id, kind } => {
                 if let FeatureKind::ReferencePlane(source) = &kind {
@@ -6624,7 +6663,7 @@ impl Document {
                         details.push(("File".into(), s.source.name.clone()));
                         details.push(("SHA-256".into(), s.source.sha256.clone()));
                         details.push(("Reference".into(), "No volume; original samples retained".into()));
-                        if let Some(fit) = &s.fit {
+                        if let Some(fit) = self.scan_deviation(id) {
                             details.push((
                                 "Scan to part, sampled maximum".into(),
                                 format!("{:.4} mm", fit.scan_to_part.max_mm),

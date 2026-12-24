@@ -53,7 +53,7 @@ pub(super) fn reference(source: &api::ScanSource) -> KernelResult<api::ScanRefer
     })
 }
 
-pub(super) fn fit(source: &api::ScanSource) -> KernelResult<api::ScanFit> {
+pub(super) fn fit(source: &api::ScanSource) -> KernelResult<api::FittedScan> {
     use catallax_field::reconstruction::scan::{ScanFitOptions, fit_scan};
     let mut dec = Decider::default();
     let result =
@@ -67,8 +67,8 @@ pub(super) fn fit(source: &api::ScanSource) -> KernelResult<api::ScanFit> {
         p95_mm: s.p95_mm,
     };
     let d = part.deviation;
-    Ok(api::ScanFit {
-        recipe: serde_json::to_value(part.recipe).map_err(|e| KernelError::InvalidInput(e.to_string()))?,
+    let recipe = serde_json::to_value(part.recipe).map_err(|e| KernelError::InvalidInput(e.to_string()))?;
+    let deviation = api::ScanDeviation {
         scan_to_part: side(d.scan_to_part),
         part_to_scan: side(d.part_to_scan),
         chord_mm: d.chord_mm,
@@ -84,7 +84,8 @@ pub(super) fn fit(source: &api::ScanSource) -> KernelResult<api::ScanFit> {
             .map(|(point, distance_mm, _)| api::ScanMapPoint { point, distance_mm })
             .collect(),
         warnings: result.refusals.into_iter().map(|r| r.detail).collect(),
-    })
+    };
+    Ok(api::FittedScan { fit: api::ScanFit { recipe }, deviation })
 }
 
 pub(super) fn validate(source: &api::ScanSource, fit: &api::ScanFit) -> KernelResult<()> {

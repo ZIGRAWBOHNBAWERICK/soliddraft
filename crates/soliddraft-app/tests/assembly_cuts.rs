@@ -1,0 +1,176 @@
+//! A hole series through a three-plate stack made through the tools: what each plate gets,
+//! the bill, the mass and the drawing in each configuration, a section, a STEP file, and the
+//! assistant's card for a plain cut. The plate is 40 x 40 x 10.
+
+use std::f64::consts::PI;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use kurbo::{PathEl, Point};
+use serde_json::{Value, json};
+use soliddraft_app::app_tools::AppTools;
+use soliddraft_app::chat::ChatState;
+use soliddraft_app::state::AppState;
+use soliddraft_assistant::tools::call_checked;
+use soliddraft_assistant::{Caller, MockProvider, MockTurn};
+
+fn tool(state: &mut AppState, name: &str, input: Value) -> Value {
+    let caller = Caller::Mcp { client: "test".into() };
+    let out = call_checked(&mut AppTools { state }, name, input.clone(), &caller);
+    assert!(!out.is_error, "{name} {input}: {}", out.content);
+    serde_json::from_str(&out.content).unwrap()
+}
+
+fn volume(state: &mut AppState) -> f64 {
+    let report = tool(state, "assembly_mass_properties", json!({}))["mass_properties"].clone();
+    report["volume_mm3"].as_f64().expect("a volume")
+}
+
+fn bill(state: &mut AppState) -> Vec<(String, u64)> {
+    let lines = tool(state, "assembly_bom", json!({}))["lines"].clone();
+    let mut rows: Vec<_> = lines
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| (l["name"].as_str().unwrap().to_owned(), l["quantity"].as_u64().unwrap()))
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// Whether the top view of a new drawing of the saved assembly has a circle of each
+/// diameter about (10, 5) on the plate.
+fn drawn(state: &mut AppState, file: &Path, diameters: [f64; 2]) -> [bool; 2] {
+    tool(state, "assembly_make_drawing", json!({ "views": ["top"] }));
+    tool(state, "drawing_save", json!({ "path": file }));
+    let (drawing, _) = soliddraft_drawing::file::read(file).unwrap();
+    tool(state, "drawing_close", json!({}));
+    tool(state, "show_assembly", json!({}));
+    let curves = &drawing.sheets[0].views[0].geometry.curves;
+    let points: Vec<Vec<Point>> = curves
+        .iter()
+        .map(|c| {
+            let mut points = Vec::new();
+            kurbo::flatten(c.path.iter(), 1e-4, |el| {
+                if let PathEl::MoveTo(p) | PathEl::LineTo(p) = el {
+                    points.push(p);
+                }
+            });
+            points
+        })
+        .collect();
+    // The plates' outline is the widest thing in the view: it gives the scale and centre.
+    let all = points.iter().flatten();
+    let (low, high) = all.fold((Point::new(f64::MAX, f64::MAX), Point::new(f64::MIN, f64::MIN)), |(low, high), p| {
+        (Point::new(low.x.min(p.x), low.y.min(p.y)), Point::new(high.x.max(p.x), high.y.max(p.y)))
+    });
+    let scale = (high.x - low.x) / 40.0;
+    let centre = Point::new((low.x + high.x) / 2.0 + 10.0 * scale, (low.y + high.y) / 2.0 + 5.0 * scale);
+    diameters.map(|d| {
+        let on = |p: &Point| (p.distance(centre) / scale - d / 2.0).abs() < 0.05;
+        points.iter().any(|curve| curve.len() > 4 && curve.iter().all(on))
+    })
+}
+
+/// How far the straight upright lines of a section across the hole at (10, 5) are from the
+/// middle of the plates.
+fn sectioned(state: &mut AppState, file: &Path) -> Vec<f64> {
+    let made = tool(state, "assembly_make_drawing", json!({ "views": ["front"] }));
+    let front = made["drawing"]["sheets"][0]["views"][0]["id"].clone();
+    let across = json!({ "view": front, "through": [10, 5, 15], "direction": "vertical", "flip": false });
+    tool(state, "drawing_section", across);
+    tool(state, "drawing_save", json!({ "path": file }));
+    let (drawing, _) = soliddraft_drawing::file::read(file).unwrap();
+    tool(state, "drawing_close", json!({}));
+    tool(state, "show_assembly", json!({}));
+    let section = drawing.sheets[0].views.last().unwrap();
+    let mut upright = Vec::new();
+    for curve in &section.geometry.curves {
+        let mut points = Vec::new();
+        kurbo::flatten(curve.path.iter(), 1e-4, |el| {
+            if let PathEl::MoveTo(p) | PathEl::LineTo(p) = el {
+                points.push(p);
+            }
+        });
+        if points.len() > 1 && points.iter().all(|p| (p.x - points[0].x).abs() < 1e-6) {
+            upright.push(points[0].x);
+        }
+    }
+    let (low, high) = upright.iter().fold((f64::MAX, f64::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
+    let (middle, scale) = ((low + high) / 2.0, (high - low) / 40.0);
+    let mut out: Vec<f64> = upright.iter().map(|x| ((x - middle).abs() / scale * 10.0).round() / 10.0).collect();
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    out
+}
+
+#[test]
+fn a_hole_series_through_three_plates_shows_in_each_configuration_and_its_drawing() {
+    let dir: PathBuf = std::env::temp_dir().join(format!("soliddraft-app-cuts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let mut state = AppState::new(soliddraft_app::startup::new_document());
+    state.chat = ChatState::connected(provider.clone(), "mock provider");
+    let part = dir.join("plate.dwprt");
+    tool(&mut state, "new_part", json!({}));
+    let square = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 40, "height": 40 });
+    tool(&mut state, "sketch", json!({ "plane": "top", "shapes": [square] }));
+    tool(&mut state, "extrude", json!({ "sketch": "Sketch1", "depth": 10, "flip": false }));
+    tool(&mut state, "save", json!({ "path": part }));
+    tool(&mut state, "make_assembly", json!({}));
+    let mut top = String::new();
+    for z in [10, 20] {
+        let placement = json!({ "translation": [0, 0, z], "rotation": [0, 0, 0, 1] });
+        let placed = tool(&mut state, "insert_component", json!({ "paths": [part], "placement": placement }));
+        top = placed["inserted"].as_str().unwrap().to_owned();
+    }
+    let root = dir.join("stack.dwasm");
+    tool(&mut state, "assembly_add_configuration", json!({ "name": "Plain" }));
+
+    let series = json!({ "path": top, "point": [10, 5, 30], "size": "M6", "into": "assembly" });
+    let made = tool(&mut state, "assembly_hole_series", series);
+    let roles: Vec<&str> = made["parts"].as_array().unwrap().iter().filter_map(|p| p["role"].as_str()).collect();
+    assert_eq!(roles, ["clearance", "clearance", "tapped"], "{made}");
+    let cut = 3.0 * 16000.0 - PI / 4.0 * 10.0 * (2.0 * 6.6 * 6.6 + 25.0);
+    assert!((volume(&mut state) - cut).abs() < 0.5);
+    assert_eq!(bill(&mut state), [("plate (M6 clearance)".into(), 2), ("plate (M6 tapped)".into(), 1)]);
+    tool(&mut state, "assembly_save", json!({ "path": root }));
+    assert_eq!(drawn(&mut state, &dir.join("cut.dwdrw"), [6.6, 5.0]), [true, true]);
+
+    tool(&mut state, "assembly_activate_configuration", json!({ "name": "Plain" }));
+    tool(&mut state, "assembly_save", json!({ "path": root }));
+    assert!((volume(&mut state) - 3.0 * 16000.0).abs() < 0.5);
+    assert_eq!(bill(&mut state), [("plate".into(), 3)]);
+    assert_eq!(drawn(&mut state, &dir.join("plain.dwdrw"), [6.6, 5.0]), [false, false]);
+
+    // The assistant's cut waits on a card; applied, it is one undo step.
+    let cut = json!({ "action": "cut", "cut": { "path": top, "point": [0, 0, 30], "diameter": 8 } });
+    provider.push(vec![MockTurn::tools("", vec![("assembly_parts", cut)]), MockTurn::text("Done.")]);
+    state.chat.draft = "bore the middle of the stack".into();
+    state.send_chat();
+    state.wait_assistant();
+    let card = state.chat.book.proposals.last().expect("a card").clone();
+    assert_eq!(card.rows, [("Goes in".to_owned(), "This assembly".to_owned())]);
+    assert!((volume(&mut state) - 3.0 * 16000.0).abs() < 0.5, "nothing changes until it is applied");
+    state.apply_proposal(&card.id);
+    let bored = 3.0 * 16000.0 - 3.0 * PI / 4.0 * 64.0 * 10.0;
+    assert!((volume(&mut state) - bored).abs() < 0.5);
+    tool(&mut state, "undo", json!({}));
+    assert!((volume(&mut state) - 3.0 * 16000.0).abs() < 0.5);
+
+    // A section across the holes shows each plate's own, and a STEP file read back has them.
+    tool(&mut state, "assembly_activate_configuration", json!({ "name": "Default" }));
+    tool(&mut state, "assembly_save", json!({ "path": root }));
+    let lines = sectioned(&mut state, &dir.join("section.dwdrw"));
+    for edge in [1.7, 8.3, 2.5, 7.5, 20.0] {
+        assert!(lines.contains(&edge), "no line at {edge}: {lines:?}");
+    }
+    let step = tool(&mut state, "assembly_export_step", json!({ "path": dir.join("stack.step") }));
+    assert_eq!(step["problems"], json!([]), "{step}");
+    let back = json!({ "path": dir.join("stack.step"), "out": dir.join("back.dwasm") });
+    tool(&mut state, "import_step_assembly", back);
+    let cut = 3.0 * 16000.0 - PI / 4.0 * 10.0 * (2.0 * 6.6 * 6.6 + 25.0);
+    assert!((volume(&mut state) - cut).abs() < 0.5, "{}", volume(&mut state));
+    let _ = std::fs::remove_dir_all(dir);
+}

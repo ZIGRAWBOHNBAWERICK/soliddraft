@@ -67,6 +67,9 @@ pub struct BuiltSketch {
     /// The sketch with its curves projected from the part moved to where the part is
     /// now, when it has any; the regions are this sketch's.
     pub linked: Option<soliddraft_sketch::Sketch>,
+    /// The definition this build stands for: the sketch as saved, with its projected curves
+    /// where `linked` was solved from.
+    pub(crate) placed: Option<soliddraft_sketch::Sketch>,
 }
 
 /// What a refused fillet's message adds before the faces it would run into, named as
@@ -154,6 +157,12 @@ pub struct Document {
     pub(crate) pmi: crate::pmi::PartPmi,
     /// The part this one is the opposite hand of, if it was made as one.
     pub(crate) opposite_of: Option<crate::OppositeHand>,
+    /// The revision this version gave the part on opening and the one its file states,
+    /// when an earlier version counted something else in it.
+    pub(crate) stated_revision: Option<(soliddraft_document::ContentHash, soliddraft_document::ContentHash)>,
+    /// What the readers made of the files the part holds, and the names of those files'
+    /// faces: kept in the file's `readings.json`, outside the part's truth and hashes.
+    pub(crate) readings: crate::import_record::Readings,
     /// Viewport quality, export accuracy and whether to save display data: kept in the
     /// file's `settings.json`, outside the part's truth and hashes.
     pub(crate) settings: Settings,
@@ -166,9 +175,9 @@ pub struct Document {
     /// Feature builds by exact inputs; owns every body the builds made, shared with
     /// forks.
     pub(crate) cache: BuildCache,
-    /// Each sketch's projected curves as the last rebuild that found their sources placed
-    /// them, so a rebuild that loses a source leaves its curves there.
-    pub(crate) linked_shapes: std::collections::HashMap<FeatureId, soliddraft_sketch::Sketch>,
+    /// True from opening a file to the first command: the part is as the file has it, so its
+    /// revision is the file's (see [`crate::sketch_links`]).
+    pub(crate) as_opened: bool,
     pub(crate) undo: Vec<UndoEntry>,
     pub(crate) redo: Vec<UndoEntry>,
     /// The redo stack the last command that found one cleared, with the undo depth just
@@ -214,13 +223,15 @@ impl Document {
             materials: PartMaterials::default(),
             pmi: crate::pmi::PartPmi::default(),
             opposite_of: None,
+            stated_revision: None,
+            readings: Default::default(),
             settings: Settings::default(),
             view: PartView::default(),
             kernel,
             built: Vec::new(),
             dirty: 0,
             cache: BuildCache::default(),
-            linked_shapes: Default::default(),
+            as_opened: false,
             undo: Vec::new(),
             redo: Vec::new(),
             cleared_redo: None,

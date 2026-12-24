@@ -22,12 +22,20 @@
 //! carries them as UsdPreviewSurface materials; URDF, SDF and MJCF as colours, and URDF
 //! also as OBJ meshes with MTL files where there are textures or several materials.
 
+mod additions;
+mod carry;
 pub mod check;
 pub mod collision;
 mod mjcf;
+mod overlay;
+mod pose;
 mod sdf;
+#[cfg(test)]
+mod tests;
 mod urdf;
 mod usd;
+mod values;
+mod xml;
 
 pub(crate) use urdf::UNLIMITED;
 
@@ -39,8 +47,8 @@ use serde::Serialize;
 use soliddraft_assembly::mass::Measure;
 use soliddraft_assembly::mates::{Mechanism, SlideCoupling};
 use soliddraft_assembly::{
-    AssemblyDocument, DisplayMesh, KernelSource, Kinematics, Mate, Motion, OccurrencePath, Placement, Relative, Stop,
-    mate_axis,
+    AssemblyDocument, DisplayMesh, KernelSource, Kinematics, Mate, Motion, OccurrencePath, Placement, Relative,
+    SimExtra, Stop, mate_axis,
 };
 use soliddraft_document::DocKind;
 
@@ -50,11 +58,13 @@ use crate::{Image, JointKind, Material};
 pub use check::{Finding, Level};
 pub use collision::{Collision, Shape};
 pub use mjcf::mjcf_files;
+pub use pose::{Positions, freedoms};
 pub use sdf::sdf_files;
 pub use urdf::urdf_files;
 pub use usd::usda_text;
+pub use values::{JointValues, LinkValues, Quantity, ReadBack, read_values, read_values_from, set_values};
 
-/// The limits written where a format asks for them, until an assembly stores its own.
+/// The limits written where a format asks for one the assembly does not store.
 pub(crate) const EFFORT: f64 = 100.0;
 /// See [`EFFORT`]: radians or metres a second.
 pub(crate) const VELOCITY: f64 = 1.0;
@@ -73,6 +83,9 @@ pub struct Weigh<'a> {
 pub struct Articulation {
     /// The robot's name: the assembly's.
     pub name: String,
+    /// The assembly's id, which the ids of its links and joints mean something in.
+    #[serde(skip)]
+    pub document: String,
     /// The links, `base_link` first.
     pub links: Vec<Link>,
     /// The joints of the tree; each link but `base_link` is the child of exactly one.
@@ -95,13 +108,27 @@ pub struct Articulation {
     pub notes: Vec<String>,
     /// What is wrong with the model for a simulator, in words.
     pub checks: Vec<Finding>,
+    /// What edited robot files added beyond the links and joints, written back.
+    #[serde(skip)]
+    pub extras: Vec<SimExtra>,
 }
 
 /// One link.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Link {
+    /// What the link is known by across renamed parts: written into the files and used by
+    /// the live link.
+    pub id: String,
     /// A name unique in the file.
     pub name: String,
+    /// Its simulator values.
+    pub values: LinkValues,
+    /// What edited robot files added to it.
+    #[serde(skip)]
+    pub extras: Vec<SimExtra>,
+    /// The part its id names.
+    #[serde(skip)]
+    pub anchor: Option<OccurrencePath>,
     /// The parts that make it, none for `base_link`.
     pub parts: Vec<LinkPart>,
     /// Its mass, centre of mass and inertia, unset while a part's mass is unknown.
@@ -148,8 +175,15 @@ pub struct Inertial {
 /// One joint.
 #[derive(Clone, Debug, Serialize)]
 pub struct ExportJoint {
+    /// What the joint is known by: the two links it ties.
+    pub id: String,
     /// A name unique in the file.
     pub name: String,
+    /// Its simulator values.
+    pub values: JointValues,
+    /// What edited robot files added to it.
+    #[serde(skip)]
+    pub extras: Vec<SimExtra>,
     /// The nearest joint kind; [`Self::motion`] says exactly.
     pub kind: JointKind,
     /// How the child moves against the parent.
@@ -171,6 +205,28 @@ pub struct ExportJoint {
     pub mates: Vec<String>,
     /// The joint it follows and how: (leader, multiplier).
     pub mimic: Option<(String, f64)>,
+}
+
+impl ExportJoint {
+    /// A joint of `motion` from `parent` to `child`, without a name, place or limits.
+    fn tying(kind: JointKind, motion: JointMotion, parent: usize, child: usize) -> ExportJoint {
+        ExportJoint {
+            id: String::new(),
+            name: String::new(),
+            values: JointValues::default(),
+            extras: Vec::new(),
+            kind,
+            motion,
+            parent,
+            child,
+            frame: DMat4::IDENTITY,
+            axis: [1.0, 0.0, 0.0],
+            limits: None,
+            slide_limits: None,
+            mates: Vec::new(),
+            mimic: None,
+        }
+    }
 }
 
 /// How a joint moves, in its own frame, the axis along X.
@@ -323,7 +379,7 @@ struct Bodies {
 
 /// The names no link or joint may take: MuJoCo's world body, and the root link and the
 /// scopes the files make themselves.
-const RESERVED: [&str; 4] = ["base_link", "world", "joints", "Looks"];
+const RESERVED: [&str; 5] = ["base_link", "world", "joints", "Looks", "PhysicsMaterials"];
 
 /// Builds each link's parts, their meshes, collision shapes and mass.
 fn bodies(
@@ -346,7 +402,7 @@ fn bodies(
     let mut taken: HashSet<String> = RESERVED.map(str::to_owned).into();
     // Convex meshes are files and MJCF assets, apart from the link and joint names.
     let mut hull_names = HashSet::new();
-    let mut links = vec![Link { name: "base_link".into(), parts: Vec::new(), inertial: None, frame: DMat4::IDENTITY }];
+    let mut links = vec![Link { name: "base_link".into(), ..Link::default() }];
     let mut of = Vec::new();
     for group in &kinematics.links {
         let mut parts = Vec::new();
@@ -451,7 +507,7 @@ fn bodies(
             notes.push(format!("the mass, centre of mass and inertia of link {name} are estimates{within}"));
         }
         of.push(links.len());
-        links.push(Link { name, parts, inertial, frame });
+        links.push(Link { name, parts, inertial, frame, ..Link::default() });
     }
     if links.len() == 1 {
         return Err("the assembly has no parts to export".into());
@@ -513,17 +569,11 @@ fn joint(
         Motion::Other { freedoms } => (JointKind::Fixed, JointMotion::Unnamed { freedoms }, DVec3::X, child_frame),
     };
     let made = ExportJoint {
-        name: String::new(),
-        kind,
-        motion,
-        parent,
-        child,
-        frame: DMat4::IDENTITY,
         axis: axis.to_array(),
         limits: turn_limits,
         slide_limits,
         mates: relative.mates.clone(),
-        mimic: None,
+        ..ExportJoint::tying(kind, motion, parent, child)
     };
     (made, frame)
 }
@@ -597,19 +647,7 @@ fn tree(
         }
         name
     };
-    let fixed = |child: usize| ExportJoint {
-        name: String::new(),
-        kind: JointKind::Fixed,
-        motion: JointMotion::Fixed,
-        parent: 0,
-        child,
-        frame: DMat4::IDENTITY,
-        axis: [1.0, 0.0, 0.0],
-        limits: None,
-        slide_limits: None,
-        mates: Vec::new(),
-        mimic: None,
-    };
+    let fixed = |child: usize| ExportJoint::tying(JointKind::Fixed, JointMotion::Fixed, 0, child);
     for start in std::iter::once(0).chain(ground).chain(1..n) {
         let mut queue = VecDeque::new();
         if start == 0 {
@@ -874,6 +912,7 @@ pub fn articulate(doc: &mut AssemblyDocument, weigh: &Weigh) -> Result<Articulat
     }
     let mut a = Articulation {
         name: doc.assembly().name.clone(),
+        document: doc.id().to_string(),
         links,
         joints: made.joints,
         loops: made.loops,
@@ -883,8 +922,10 @@ pub fn articulate(doc: &mut AssemblyDocument, weigh: &Weigh) -> Result<Articulat
         images: looks.images,
         notes,
         checks,
+        extras: Vec::new(),
     };
     check::run(doc, &mut a);
+    values::attach(doc, &mut a);
     Ok(a)
 }
 
@@ -910,7 +951,8 @@ impl Articulation {
                 Some(i) => format!(", {:.6} kg", i.mass_kg),
                 None => String::new(),
             };
-            out.push(format!("link {}{mass}", link.name));
+            let friction = link.values.friction.first().map_or_else(String::new, |f| format!(", friction {f}"));
+            out.push(format!("link {}{mass}{friction} [{}]", link.name, link.id));
             for p in &link.parts {
                 let how = if p.collision.chosen.is_some() { "chosen" } else { "automatic" };
                 let shapes = match p.collision.shapes.len() {
@@ -938,7 +980,12 @@ impl Articulation {
             if !joint.mates.is_empty() {
                 line += &format!(", from {}", joint.mates.join(", "));
             }
-            out.push(line);
+            for which in Quantity::ALL {
+                if let Some(v) = joint.values.get(which) {
+                    line += &format!(", {} {v}", which.name());
+                }
+            }
+            out.push(format!("{line} [{}]", joint.id));
         }
         out.push(self.reach_words());
         out.extend(self.checks.iter().map(Finding::line));
@@ -977,6 +1024,16 @@ impl Format {
         }
     }
 
+    /// What its stored additions are filed under.
+    fn key(self) -> &'static str {
+        match self {
+            Format::Urdf => "urdf",
+            Format::Mjcf => "mjcf",
+            Format::Sdf => "sdf",
+            Format::Usd => "usd",
+        }
+    }
+
     /// What it is called.
     pub fn words(self) -> &'static str {
         match self {
@@ -999,12 +1056,26 @@ impl Format {
 
 /// What `format` cannot carry of `a`, or fills in for it.
 pub fn format_notes(a: &Articulation, format: Format) -> Vec<String> {
-    match format {
+    let mut notes = match format {
         Format::Urdf => urdf::notes(a),
         Format::Mjcf => mjcf::notes(a),
         Format::Sdf => sdf::notes(a),
         Format::Usd => usd::notes(a),
-    }
+    };
+    notes.extend(overlay::notes(a, format));
+    notes
+}
+
+/// The text of `a`'s own file in `format` at `path`, without its meshes.
+fn written(a: &Articulation, format: Format, path: &Path) -> String {
+    let files = match format {
+        Format::Urdf => urdf_files(a, path),
+        Format::Mjcf => mjcf_files(a, path),
+        Format::Sdf => sdf_files(a, path),
+        Format::Usd => usd::files(a, path),
+    };
+    let named = files.into_iter().last().map(|(_, bytes)| bytes).unwrap_or_default();
+    String::from_utf8(named).expect("robot files are text")
 }
 
 /// The files of `a` in `format` at `path`, the named file last, with the format's own notes

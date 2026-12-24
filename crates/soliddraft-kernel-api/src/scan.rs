@@ -54,11 +54,26 @@ pub struct ScanMapPoint {
     pub distance_mm: f64,
 }
 
-/// A fitted part, directed statistics, input-point map and part-sample map.
+/// A part fitted to a scan, and how far the two lie apart.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FittedScan {
+    /// The part.
+    pub fit: ScanFit,
+    /// The distances between the scan and the part, as the fit measured them.
+    pub deviation: ScanDeviation,
+}
+
+/// The definitions of a fitted part.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScanFit {
     /// Ordinary native recipe. Reopening rebuilds these definitions, not the fit.
     pub recipe: serde_json::Value,
+}
+
+/// Directed statistics, input-point map and part-sample map of a fitted part. They
+/// describe one measurement and define nothing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScanDeviation {
     /// Samples from the scan to the part.
     pub scan_to_part: ScanDeviationSide,
     /// Samples from the part to the scan.

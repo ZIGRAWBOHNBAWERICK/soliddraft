@@ -48,10 +48,12 @@ use soliddraft_tessellation::Settings;
 
 use crate::bom::ItemNumber;
 use crate::configuration::{Configurations, ExplodeStep};
+use crate::cuts::AssemblyCut;
 use crate::mates::{Mate, MateEntry, MateId};
 use crate::part_ops::MirrorAxis;
 use crate::path::{ComponentId, OccurrencePath, PatternId, SourceId, Step};
 use crate::placement::Placement;
+use crate::simulation::Simulation;
 
 /// The format tag this version writes.
 pub const FORMAT: &str = "soliddraft-assembly/1";
@@ -70,8 +72,17 @@ pub const COLLISION_FORMAT: &str = "soliddraft-assembly/6";
 /// Assembly truth with a component fixed in place, which earlier versions do not know. It
 /// holds anything the versions before it hold.
 pub const FIXED_FORMAT: &str = "soliddraft-assembly/7";
+/// Assembly truth with cuts and hole series, which earlier versions do not know. It holds
+/// anything the versions before it hold.
+pub const CUTS_FORMAT: &str = "soliddraft-assembly/8";
+/// Assembly truth with simulator values, which earlier versions do not know. It holds
+/// anything the versions before it hold.
+pub const SIMULATION_FORMAT: &str = "soliddraft-assembly/10";
 /// The newest assembly major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = 7;
+pub const NEWEST_FORMAT: u32 = 10;
+/// The number below it kept for what this version does not have: references between its
+/// parts in the assembly's own truth. It does not read it.
+pub const RESERVED_FORMAT: u32 = 9;
 
 /// The collision shape robot export gives a part, in place of the one it picks itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -167,6 +178,12 @@ pub struct Assembly {
     /// one that fits it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collision: Vec<CollisionChoice>,
+    /// Cuts and hole series made in the assembly, by id order ([`crate::cuts`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cuts: Vec<AssemblyCut>,
+    /// Simulator values of robot export's links and joints.
+    #[serde(default, skip_serializing_if = "Simulation::is_empty")]
+    pub simulation: Simulation,
     /// The next free id for a component, pattern, source, mate or value. Ids are never
     /// reused.
     pub next_id: u32,
@@ -696,6 +713,8 @@ impl Assembly {
             unresolved_mates: Vec::new(),
             opposite_of: None,
             collision: Vec::new(),
+            cuts: Vec::new(),
+            simulation: Simulation::default(),
             viewport_states: DisplayStates::default(),
             mates: Vec::new(),
             values: ValueTable::default(),
@@ -713,7 +732,11 @@ impl Assembly {
     }
 
     pub(crate) fn written_format(&self) -> &'static str {
-        if self.components.iter().any(|c| c.fixed) {
+        if !self.simulation.is_empty() {
+            SIMULATION_FORMAT
+        } else if !self.cuts.is_empty() {
+            CUTS_FORMAT
+        } else if self.components.iter().any(|c| c.fixed) {
             FIXED_FORMAT
         } else if !self.collision.is_empty() {
             COLLISION_FORMAT
@@ -839,8 +862,10 @@ impl Assembly {
         self.patterns.sort_by_key(|p| p.id);
         self.overrides.sort_by(|a, b| a.path.cmp(&b.path));
         self.collision.sort_by(|a, b| a.path.cmp(&b.path));
+        self.simulation.normalize();
         self.appearances.sort_by(|a, b| a.path.cmp(&b.path));
         self.mates.sort_by_key(MateEntry::order);
+        self.cuts.sort_by_key(|c| c.id);
         self.snapshots.normalise();
         self.normalize_configurations();
     }
@@ -870,14 +895,6 @@ impl Assembly {
         self.snapshots.appearance(id)
     }
 
-    /// Takes away every colour on an occurrence of the components `gone`, or below one,
-    /// and the appearance copies nothing uses any more.
-    pub(crate) fn forget_colours_under(&mut self, gone: &HashSet<ComponentId>) {
-        self.appearances.retain(|c| !c.path.steps().first().is_some_and(|s| gone.contains(&s.component)));
-        let used: Vec<AppearanceId> = self.appearances.iter().map(|c| c.appearance.clone()).collect();
-        self.snapshots.retain_used(std::iter::empty(), used.iter());
-    }
-
     /// Gives the occurrence at `path` a colour for every configuration, or takes its
     /// colour away. Keeps a copy of the appearance and drops copies nothing uses.
     pub fn set_colour(&mut self, path: &OccurrencePath, appearance: Option<Appearance>) {
@@ -900,6 +917,7 @@ impl Assembly {
     pub fn validate(&self) -> Result<(), Invalid> {
         let bad = |m: String| Err(Invalid(m));
         check_viewport_states(&self.viewport_states).map_err(Invalid)?;
+        self.simulation.check().map_err(Invalid)?;
         let mut ids = HashSet::new();
         let all = self
             .sources
@@ -908,7 +926,8 @@ impl Assembly {
             .chain(self.components.iter().map(|c| c.id.0))
             .chain(self.patterns.iter().map(|p| p.id.0))
             .chain(self.known_mates().map(|m| m.id().0))
-            .chain(self.values.ids());
+            .chain(self.values.ids())
+            .chain(self.cuts.iter().map(|c| c.id));
         for id in all {
             if !ids.insert(id) {
                 return bad(format!("id {id} is used twice"));
@@ -984,6 +1003,7 @@ impl Assembly {
         }
         self.validate_mates()?;
         self.validate_configurations()?;
+        self.validate_cuts()?;
         for o in &self.overrides {
             let Some(first) = o.path.steps().first() else {
                 return bad("an override has an empty path".into());

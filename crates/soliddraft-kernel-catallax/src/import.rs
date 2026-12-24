@@ -555,16 +555,7 @@ impl CatallaxKernel {
         })?;
         let imported = match imported {
             Some(imported) => imported,
-            None => match self.import_tolerant_body(tag, request) {
-                // The share only keeps room for the approximate body. With none to show,
-                // an import the user can cancel runs the exact route as far as it goes.
-                // Not the check of a saved part, which has to open it as it will open.
-                Err(refused) if soliddraft_kernel_api::Interrupt::current().is_some_and(|i| i.lifts_limits()) => {
-                    model = catallax_topology::Model::new();
-                    Ok(during_open(format, || apply(&mut model))?.map_err(|_| refused)?)
-                }
-                answer => return answer,
-            },
+            None => return self.import_tolerant_body(tag, request),
         };
         let imported = match imported {
             Ok(imported) => imported,

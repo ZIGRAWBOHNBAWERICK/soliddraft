@@ -141,12 +141,15 @@ pub(super) fn surfaces<'a>(
     let mut surfaces = cover::Surfaces::new();
     match opened.body(index) {
         Some(BodyView::Tolerant { import, body }) => {
+            // An opening leaves a body's surfaces unread until someone asks for them.
+            import.compile_carriers(body, dec).map_err(error)?;
             for face in import.bodies()[body].definition().shells().iter().flat_map(|shell| &shell.faces) {
                 let Some(entity) = face.name.strip_prefix('#').and_then(|name| name.parse().ok()) else { continue };
                 if let Ok(Source::Face { surface: Some(surface), .. }) = import.parsed_source().topology(entity, dec)
                     && let Some(surface) = import.native_surface(surface)
                 {
-                    let surface = cover::Surface::new(cover::Source::Held(surface), face.same_sense, dec)?;
+                    let along = face.same_sense != surface.faces_back();
+                    let surface = cover::Surface::new(cover::Source::Held(surface), along, dec)?;
                     surfaces.insert(face.name.clone(), surface);
                 }
             }
@@ -172,7 +175,8 @@ pub(super) fn written_surfaces(body: &NumericalBody, dec: &mut Decider) -> Resul
         if let Ok(Source::Face { surface: Some(surface), same_sense: Some(sense), .. }) = source.topology(entity, dec) {
             let surface =
                 NativeSurface::from_source(&source, surface, &millimetre, AngleUnit::Radians, dec).map_err(error)?;
-            let surface = cover::Surface::new(cover::Source::Read(Box::new(surface)), sense, dec)?;
+            let along = sense != surface.faces_back();
+            let surface = cover::Surface::new(cover::Source::Read(Box::new(surface)), along, dec)?;
             surfaces.insert((*key).to_owned(), surface);
         }
     }
@@ -264,16 +268,21 @@ pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usiz
                 edges.push(edge);
             }
         }
-        let surface = source_faces.get(face.name.as_str()).map_or(&face.surface, |face| &face.surface);
+        // A read surface can run against the written one, so its sense goes with it.
+        let (surface, same_sense) = source_faces
+            .get(face.name.as_str())
+            .map_or((&face.surface, face.same_sense), |face| (&face.surface, face.same_sense));
         let (surface, normal) = match surface {
             catallax_import::Surface::Plane(placement) => {
                 let normal = Vec3::from(placement.axis.each_ref().map(|value| value.to_f64_nearest())).normalized();
-                (SurfaceKind::Plane, normal.map(|normal| if face.same_sense { normal } else { -normal }))
+                (SurfaceKind::Plane, normal.map(|normal| if same_sense { normal } else { -normal }))
             }
             catallax_import::Surface::Cylinder(..) => (SurfaceKind::Cylinder, None),
             catallax_import::Surface::Cone(..) | catallax_import::Surface::Cone45(..) => (SurfaceKind::Cone, None),
             catallax_import::Surface::Sphere(..) => (SurfaceKind::Sphere, None),
-            catallax_import::Surface::Torus(..) => (SurfaceKind::Torus, None),
+            catallax_import::Surface::Torus(..) | catallax_import::Surface::TorusSheet(..) => {
+                (SurfaceKind::Torus, None)
+            }
             catallax_import::Surface::BSpline(..) => (SurfaceKind::Spline, None),
             catallax_import::Surface::Retained(..) => (SurfaceKind::Other, None),
         };
@@ -313,7 +322,7 @@ pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usiz
                 catallax_import::Curve::Circle(..) => CurveKind::Circle,
                 catallax_import::Curve::Ellipse(..) => CurveKind::Ellipse,
                 catallax_import::Curve::BSpline(..) => CurveKind::Spline,
-                catallax_import::Curve::Retained(..) => CurveKind::Other,
+                catallax_import::Curve::Hyperbola(..) | catallax_import::Curve::Retained(..) => CurveKind::Other,
             },
             length,
             midpoint: along(&points, length / 2.0),

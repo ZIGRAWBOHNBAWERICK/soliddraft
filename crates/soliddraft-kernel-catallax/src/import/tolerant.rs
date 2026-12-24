@@ -7,9 +7,11 @@ use super::*;
 
 const FORMAT: &str = "soliddraft-tolerant-import/1";
 
-/// The work a read may spend before the file is read again under Catallax's own limits.
-/// It is what an edit may do, so every file read within an edit reads as before.
-const READ_PROOF_WORK: u64 = crate::request::EDIT_STOPGAP_WORK;
+/// The work one read of a file may spend. Every body has its tolerant solid after a small
+/// part of it, whatever its shape. The rest goes to proofs, and one that runs out leaves
+/// that solid as the body. It is a count, so every machine reads a file alike.
+const READ_WORK: u64 =
+    if cfg!(target_arch = "wasm32") { crate::APP_REQUEST_WORK } else { crate::request::EDIT_STOPGAP_WORK };
 
 fn admission_error(error: catallax_import::tolerant::Error) -> KernelError {
     match error {
@@ -102,54 +104,30 @@ pub(super) fn has_refused_siblings(opened: &OpenedStep) -> bool {
     false
 }
 
-fn resource_limited(error: &catallax_import::tolerant::Error) -> bool {
-    match error {
-        catallax_import::tolerant::Error::Source(catallax_import::ImportRefusal::ResourceLimit) => true,
-        catallax_import::tolerant::Error::Numerical(error) => {
-            error.code.contains("budget") || error.code.contains("deadline") || error.code.contains("precision-limit")
-        }
-        _ => false,
-    }
-}
-
-fn resource_incomplete(opened: &OpenedStep) -> bool {
-    opened.bodies().iter().any(|body| {
-        body.refusal().is_some_and(resource_limited) || body.upgrade_refusal().is_some_and(resource_limited)
-    })
-}
-
 impl CatallaxKernel {
     pub(in crate::import) fn opened_step(&self, source: &[u8]) -> KernelResult<Arc<OpenedStep>> {
         let sha256 = catallax_import::sha256_hex(source);
         if let Some(opened) = self.state()?.tolerant_imports.get(&sha256) {
             return Ok(opened.clone());
         }
-        let read = || {
+        // Proofs take all they are given, so a read inside a caller's request leaves half of
+        // what that has left for drawing the body.
+        let inherited = crate::request::active();
+        let (read, _) = crate::RequestPolicy::Limited(READ_WORK).run(|| {
+            let left = catallax_numbers::operation_work_left().unwrap_or(READ_WORK);
+            let share = if inherited { READ_WORK.min(left / 2) } else { READ_WORK };
             let step = catallax_recipe::StepId::new("import_source").expect("constant step id");
-            let opened = opened::open_step(source, &sha256, &step, Default::default(), &mut Decider::default())
-                .map_err(admission_error)?;
-            if catallax_numbers::current_operation_work().exhausted {
+            let (opened, ran_out) = catallax_numbers::shared_attempt(share, || {
+                opened::open_step(source, &sha256, &step, Default::default(), &mut Decider::default())
+            });
+            // Out of work before every body had its solid, or stopped by the user.
+            if ran_out.is_some() || catallax_numbers::current_operation_work().exhausted {
                 return Err(KernelError::InvalidInput(TOO_COMPLEX.into()));
             }
-            let complete = !resource_incomplete(&opened);
-            Ok((Arc::new(opened), complete))
-        };
-        // The browser and a caller's own allowance keep their limit.
-        let (opened, complete) = if cfg!(target_arch = "wasm32") || crate::request::active() {
-            crate::RequestPolicy::Open.run(read).0?
-        } else {
-            let (first, work) = crate::RequestPolicy::Limited(READ_PROOF_WORK).run(read);
-            if work.request.exhausted && !Interrupt::current().is_some_and(|interrupt| interrupt.stopped()) {
-                // The read first tries to prove each body exact, which can take tens of
-                // billions of units on a plain block. With no allowance Catallax stops
-                // that proof after a small share of its own and samples the body. That
-                // is the file's answer, so it is kept.
-                (read()?.0, true)
-            } else {
-                first?
-            }
-        };
-        if complete {
+            Ok((Arc::new(opened.map_err(admission_error)?), share == READ_WORK))
+        });
+        let (opened, whole_share) = read?;
+        if whole_share {
             self.state()?.tolerant_imports.insert(sha256, opened.clone());
         }
         Ok(opened)
@@ -361,35 +339,23 @@ mod tests {
         assert_eq!(kernel.body_accuracy(replay.bodies[0].result.body).unwrap(), BodyAccuracy::Tolerant);
     }
 
+    /// A caller with little left still gets every body, as its tolerant solid. That answer is
+    /// not kept, so the next caller with a whole share gets the proofs too.
     #[test]
-    fn a_cold_open_is_charged_and_an_exhausted_open_can_retry_with_more_work() {
+    fn a_read_short_of_work_keeps_every_solid_and_a_whole_one_adds_the_proofs() {
         let source = mixed(CLOSED, TOLERANT);
         let fresh = CatallaxKernel::new();
         let measured = fresh.opened_step(&source).unwrap();
         assert!(measured.native_admission_work_used() > 0);
-        let limit = measured.read_work_used()
-            + measured.checked_upgrade_work_used()
-            + measured.native_admission_work_used()
-            + measured.bodies().len() as u64;
-        let sha256 = catallax_import::sha256_hex(&source);
-        let (partial, work) = crate::with_request_allowance(limit, || {
-            opened::open_step(
-                &source,
-                &sha256,
-                &catallax_recipe::StepId::new("import_source").unwrap(),
-                Default::default(),
-                &mut Decider::default(),
-            )
-        });
-        assert!(work.exhausted);
-        let partial = partial.unwrap();
-        assert!(resource_incomplete(&partial));
+        let solids = measured.read_work_used() + measured.native_admission_work_used() + 100;
         let kernel = CatallaxKernel::new();
-        let (limited, work) = crate::with_request_allowance(limit, || kernel.opened_step(&source));
-        assert!(work.exhausted);
-        assert!(matches!(limited, Err(KernelError::InvalidInput(reason)) if reason == TOO_COMPLEX));
+        let (refused, _) = crate::with_request_allowance(solids / 2, || kernel.opened_step(&source));
+        assert!(matches!(refused, Err(KernelError::InvalidInput(reason)) if reason == TOO_COMPLEX));
+        let (partial, work) = crate::with_request_allowance(2 * solids, || kernel.opened_step(&source));
+        assert!(!work.exhausted && work.used <= solids, "half is left for drawing: {work:?}");
+        let partial = partial.unwrap();
+        assert!((0..2).all(|index| matches!(partial.body(index), Some(BodyView::Tolerant { .. }))));
         let retried = kernel.opened_step(&source).unwrap();
-        assert!(!resource_incomplete(&retried));
         assert!(matches!(retried.body(0), Some(BodyView::Certified { .. })));
         assert!(matches!(retried.body(1), Some(BodyView::Tolerant { .. })));
         let options = Default::default();

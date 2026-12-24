@@ -520,6 +520,9 @@ fn check_carried(
         if truth.appearances.iter().any(|a| under(&a.path)) {
             return refuse(c, "has a colour of the assembly's");
         }
+        if truth.collision.iter().any(|a| under(&a.path)) {
+            return refuse(c, "has a collision shape of its own chosen");
+        }
         if truth.explode.iter().any(|s| s.occurrences.iter().any(under)) {
             return refuse(c, "is moved by the exploded view");
         }

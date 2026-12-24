@@ -22,6 +22,9 @@ meshopt-pure = "1.3.0"
 # OpenUSD 0.8 pulls in zip 8 for USDZ. Keep the schemas on the same OpenUSD release.
 openusd = "0.9.0"
 openusd-schemas = { version = "0.9.0", features = ["geom", "shade"] }
+# Convex hulls, convex sets and overlap tests for robot export's collision shapes: pure
+# Rust, so the browser builds it.
+parry3d = { version = "0.31.1", default-features = false, features = ["required-features", "std", "alloc"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -36,6 +39,7 @@ urdf-rs = "0.10.0"
 
 [dev-dependencies]
 image.workspace = true
+serde_json.workspace = true
 soliddraft-kernel-catallax.workspace = true
 soliddraft-model.workspace = true
 

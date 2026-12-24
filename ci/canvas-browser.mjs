@@ -198,8 +198,17 @@ export class CanvasBrowser {
         await v.settle(500);
         await enter();
       },
+      // Move, press and release sent together, waiting on no frame, so a slow renderer does
+      // not put off when the app hears the click.
+      async press([x, y]) {
+        await Promise.all([
+          call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }),
+          call('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 }),
+          call('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 }),
+        ]);
+      },
       // Runs `trigger`, which opens a file dialog, and answers the dialog with `files`.
-      async choose(files, trigger) {
+      async choose(files, trigger, chosen = () => v.settle(1500)) {
         await call('Page.setInterceptFileChooserDialog', { enabled: true });
         const from = events.length;
         await trigger();
@@ -208,7 +217,7 @@ export class CanvasBrowser {
           if (opened) {
             await call('DOM.setFileInputFiles', { files: [files].flat().map(f => path.resolve(f)), backendNodeId: opened.params.backendNodeId });
             await call('Page.setInterceptFileChooserDialog', { enabled: false });
-            await v.settle(1500);
+            await chosen();
             return;
           }
           await sleep(100);

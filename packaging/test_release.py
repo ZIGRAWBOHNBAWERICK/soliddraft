@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 spec = importlib.util.spec_from_file_location("release", Path(__file__).with_name("release.py"))
 release = importlib.util.module_from_spec(spec)
@@ -159,6 +160,21 @@ class ReleaseHistoryTests(unittest.TestCase):
             pulls.write_text("[[]]")
             self.assertIn("No merged pull requests", release.pull_request_notes(pulls, None))
 
+
+
+class ArchiveTests(unittest.TestCase):
+    def test_web_archive_names_each_file_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "web-dist").mkdir()
+            for name in ("LICENSE", "NOTICE", "THIRD-PARTY.md"):
+                (root / name).write_text(name)
+            # The web build serves its notices itself.
+            (root / "web-dist/NOTICE").write_text("NOTICE")
+            with patch.object(release, "ROOT", root), patch.object(release, "prefix", return_value="web"):
+                release.archive("web", root / "web-dist")
+            with zipfile.ZipFile(root / "dist/web.zip") as package:
+                self.assertEqual(sorted(package.namelist()), ["LICENSE", "NOTICE", "THIRD-PARTY.md"])
 
 
 class WindowsPackageTests(unittest.TestCase):

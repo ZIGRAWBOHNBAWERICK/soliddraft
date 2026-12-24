@@ -164,7 +164,7 @@ fn refusal(format: ImportFormat, error: catallax_import::ImportRefusal) -> Kerne
 
 /// Lets the open worker stop the source-certified reader without changing display limits.
 pub(super) fn during_open<T>(format: ImportFormat, run: impl FnOnce() -> T) -> KernelResult<T> {
-    if format != ImportFormat::Step || soliddraft_kernel_api::Interrupt::current().is_none() {
+    if format != ImportFormat::Step || !soliddraft_kernel_api::Interrupt::current().is_some_and(|i| i.lifts_limits()) {
         return Ok(run());
     }
     let (result, work) = crate::RequestPolicy::Open.run(run);

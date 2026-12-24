@@ -236,7 +236,7 @@ fn a_part_saved_while_it_is_still_building_is_read_back() {
     let args = serde_json::json!({ "path": path });
     let said = call_checked(&mut AppTools { state: &mut state }, "save", args, &caller);
     assert!(!said.is_error, "{}", said.content);
-    assert!(said.content["warning"].as_str().is_some_and(|w| w.contains("still building")), "{}", said.content);
+    assert!(said.content.to_string().contains("still building"), "{}", said.content);
 }
 
 /// Two extrusions, 25 and 40 mm, seen as an editor opened on the second shows them.

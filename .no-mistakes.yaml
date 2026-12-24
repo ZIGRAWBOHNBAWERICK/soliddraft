@@ -1,5 +1,11 @@
 review:
   max_fix_rounds: 6
+  path_instructions:
+    - path: "*"
+      instructions: |
+        For every fix, name the root cause and check that the change solves it in the method, not only where it showed.
+        Check that the fix is general: a sibling of the failing case, a little different, must not still fail.
+        Report a patch for one document, command, shape or count as a finding, even when every test passes.
 
 ci:
   instructions: |

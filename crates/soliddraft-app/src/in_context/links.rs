@@ -651,7 +651,8 @@ mod tests {
             };
             doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
             let path = self.0.join(name);
-            crate::file::save(&mut doc, &path).unwrap();
+            // Not through the window's file layer, whose recent list all tests share.
+            doc.model().save(&path).unwrap();
             (path, doc)
         }
 
@@ -765,12 +766,13 @@ mod tests {
         let ids = files.each_ref().map(|(_, doc)| doc.model().id().to_string());
         let (root, mut rig) = folder.assembly("rig.dwasm");
         for (from, to, assembly) in [(0, 1, rig.id().to_string()), (1, 2, "another assembly".to_owned())] {
-            let mut doc = crate::file::open(&files[from].0, crate::startup::kernel(), None).unwrap();
+            let part = soliddraft_model::Document::open(&files[from].0, crate::startup::kernel()).unwrap();
+            let mut doc = crate::document::Document::from_model(part);
             let mut face = ContextFace::new((assembly, "Rig"), "9", ("8", "part<8>"), ("{}", "End cap"), Plane::XY);
             face.document.clone_from(&ids[to]);
             let plane = SketchPlane::Context { context: Box::new(face), offset: 0.0 };
             doc.apply(Command::AddSketch { plane }).unwrap();
-            crate::file::save(&mut doc, &files[from].0).unwrap();
+            doc.model().save(&files[from].0).unwrap();
         }
         let placed = files.each_ref().map(|(path, _)| {
             let id = rig.insert(reference(&root, path), Placement::IDENTITY).unwrap();

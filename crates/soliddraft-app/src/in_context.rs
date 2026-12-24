@@ -1171,7 +1171,8 @@ mod tests {
         block.apply(Command::AddConfiguration { name: "Wide".into() }).unwrap();
         block.apply(Command::ActivateConfiguration { name: "Default".into() }).unwrap();
         let block_top_face = face_name(block.model(), 0, 1.0);
-        crate::file::save(&mut block, &block_path).unwrap();
+        // Not through the window's file layer, whose recent list all tests share.
+        block.model().save(&block_path).unwrap();
 
         // Part 2: plate edited in context.
         let plate_path = dir.join("plate.dwprt");
@@ -1183,7 +1184,7 @@ mod tests {
             ..Default::default()
         };
         plate.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
-        crate::file::save(&mut plate, &plate_path).unwrap();
+        plate.model().save(&plate_path).unwrap();
 
         let ref_to = |from: &Path, to: &Path| {
             let id = identify_file(to).unwrap();

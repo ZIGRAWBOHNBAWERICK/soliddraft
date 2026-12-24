@@ -13,6 +13,7 @@ use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::AssemblyAction;
 use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
 use soliddraft_app::document::{Command, Document, PlaneKind, Selection, SketchPlane};
+use soliddraft_app::panels::Pane;
 use soliddraft_app::sketch::{Constraint, ConstraintKind, DistanceKind, P2, PointRef, Sketch};
 use soliddraft_app::state::{AppAction, AppState, SketchSel};
 use soliddraft_assistant::{Caller, tools::call_checked};
@@ -130,6 +131,7 @@ fn tabbing_through_forms_and_panels_keeps_every_value() {
         app.state_mut().state.sketch.as_mut().expect("the sketch is open").selection =
             vec![SketchSel::Constraint(dimension)];
         app.run_steps(4);
+        ribbon::show_pane(app, Pane::Props);
         assert!(tab_through(app) >= 1);
         let held = app.state().state.sketch.as_ref().unwrap().sketch.constraint(dimension).and_then(Constraint::value);
         assert_eq!(held, Some(DIMENSION));

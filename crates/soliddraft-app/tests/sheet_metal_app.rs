@@ -202,8 +202,16 @@ fn press_in_form(app: &mut App, label: &str) {
     app.run_steps(8);
 }
 
+/// Unfolds a section of the form that starts folded.
+fn unfold(app: &mut App, section: &str) {
+    let header = format!("Unfold {section}");
+    app.get_by_label(&header).scroll_to_me();
+    app.run_steps(24);
+    app.get_by_label(&header).click();
+    app.run_steps(8);
+}
+
 fn tick(app: &mut App, label: &str) {
-    ribbon::open_form_sheet_for(app, label);
     app.get_by_label(label).scroll_to_me();
     app.run_steps(24);
     app.get_by_label(label).click();
@@ -345,6 +353,7 @@ fn setting_the_width_unchanged_cuts_no_slit() {
         case.run(&mut app, |app| {
             let before = pattern(app);
             edit_feature(app, "Edge-Flange1");
+            unfold(app, "Position");
             tick(app, "Set width");
             ok(app);
             assert_eq!(pattern(app), before, "{width} from {offset}");
@@ -360,7 +369,7 @@ fn setting_a_relief_size_adds_no_notch() {
     let mut app = ribbon::app(doc);
     case.run(&mut app, |app| {
         edit_feature(app, "Edge-Flange1");
-        ribbon::open_form_sheet_for(app, "Set relief size");
+        unfold(app, "Bend and relief");
         app.get_by_label("Set relief size").scroll_to_me();
         app.run_steps(24);
         assert!(disabled(app, "Set relief size"));
@@ -371,6 +380,7 @@ fn setting_a_relief_size_adds_no_notch() {
         case.run(&mut app, |app| {
             let before = pattern(app);
             edit_feature(app, "Edge-Flange1");
+            unfold(app, "Bend and relief");
             tick(app, "Set relief size");
             ok(app);
             assert_eq!(pattern(app), before, "{flange}");

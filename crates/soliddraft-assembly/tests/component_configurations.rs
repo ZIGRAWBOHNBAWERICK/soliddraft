@@ -181,6 +181,42 @@ fn each_placement_shows_the_part_configuration_it_names() {
     assert!((z_of(&back, twin) - 14.0).abs() < 1e-9);
 }
 
+/// B is fixed and A floats on mates to it: A's taller configuration is solved with B held
+/// where it is, and with both fixed the change back is refused and nothing moves.
+#[test]
+fn a_change_of_configuration_is_solved_with_the_fixed_parts_held() {
+    let dir = folder("fixed");
+    let (a_file, b_file, root) = (dir.join("a.dwprt"), dir.join("b.dwprt"), dir.join("rig.dwasm"));
+    new_block_a(&a_file);
+    block(20.0, 10.0, 6.0).save(&b_file).unwrap();
+    let mut doc = AssemblyDocument::new_with("Rig", options());
+    doc.save(Some(&root)).unwrap();
+    let a = doc.insert(reference(&root, &a_file), Placement::IDENTITY).unwrap();
+    doc.set_fixed(&[a], false).unwrap();
+    let b = doc.insert(reference(&root, &b_file), Placement::translation(DVec3::new(10.0, 10.0, 30.0))).unwrap();
+    doc.set_fixed(&[b], true).unwrap();
+    doc.finish_loading();
+    for (name, n) in [("X", [1.0, 0.0, 0.0]), ("Y", [0.0, 1.0, 0.0])] {
+        let side = GeneratorChoice::Side;
+        doc.mate_coincident(name, &face(a, side, Some(n)), &face(b, side, Some(n)), Alignment::Aligned, false).unwrap();
+    }
+    let (top, bottom) = (face(a, GeneratorChoice::EndCap, None), face(b, GeneratorChoice::StartCap, None));
+    doc.mate_distance("Z", &top, &bottom, "5 mm", Alignment::Opposed, false).unwrap();
+    let held = doc.assembly().component(b).unwrap().placement;
+
+    doc.set_configuration(a, Some("Tall")).unwrap();
+    doc.finish_loading();
+    assert!((z_of(&doc, a) + 3.0).abs() < 1e-9, "A's Tall top stays 5 mm under B: {}", z_of(&doc, a));
+    assert_eq!(doc.assembly().component(b).unwrap().placement, held);
+
+    doc.set_fixed(&[a], true).unwrap();
+    let (depth, revision) = (doc.undo_depth(), doc.assembly().semantic_hash());
+    let refused = doc.set_configuration(a, None).unwrap_err().to_string();
+    assert!(refused.contains('Z'), "{refused}");
+    assert_eq!((doc.undo_depth(), doc.assembly().semantic_hash()), (depth, revision));
+    assert_eq!(doc.solver().remaining_dof, 0);
+}
+
 #[test]
 fn a_sub_assembly_is_placed_in_the_configuration_the_assembly_above_names() {
     let dir = folder("sub");
@@ -191,6 +227,7 @@ fn a_sub_assembly_is_placed_in_the_configuration_the_assembly_above_names() {
     let mut sub = AssemblyDocument::new_with("Sub", options());
     sub.save(Some(&sub_file)).unwrap();
     let inner = sub.insert(reference(&sub_file, &b_file), Placement::IDENTITY).unwrap();
+    sub.set_fixed(&[inner], false).unwrap();
     sub.finish_loading();
     let raised = sub.add_configuration("Raised").unwrap();
     sub.activate_configuration(raised).unwrap();
@@ -281,6 +318,8 @@ fn rig_of(dir: &Path, part: &Path) -> (AssemblyDocument, PathBuf, ComponentId) {
     let mut doc = AssemblyDocument::new_with("Rig", options());
     doc.save(Some(&root)).unwrap();
     let c = doc.insert(reference(&root, part), Placement::IDENTITY).unwrap();
+    // The first component starts fixed, and these tests move it.
+    doc.set_fixed(&[c], false).unwrap();
     doc.finish_loading();
     (doc, root, c)
 }

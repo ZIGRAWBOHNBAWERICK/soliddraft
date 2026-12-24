@@ -72,9 +72,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             .undo(Undo::Step),
         row(
             "assembly_parts",
-            "Replace, mirror, pattern or configure",
+            "Replace, mirror, pattern, fix or configure",
             Icon::Cad("mirror"),
-            "Replace, mirror or pattern components, and choose configurations",
+            "Change the assembly's components and choose configurations",
         )
             .agents(
                 Agents::Tool,
@@ -83,7 +83,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                  symmetric) or a new opposite-hand file that follows its source on assembly_update. pattern repeats \
                  components in a line, round an axis, or after the holes, pattern or sketch points of another \
                  component's part, or changes pattern `pattern_id` keeping the places left out. delete_pattern \
-                 deletes pattern_id and its copies. component_configuration shows one component in a \
+                 deletes pattern_id and its copies. fix holds the components in paths where they are, so no \
+                 drag, mate or solve moves them; float lets them move. The first component of an assembly and \
+                 those of an opened STEP assembly start fixed. component_configuration shows one component in a \
                  configuration of its part or sub-assembly. add_configuration keeps the assembly's state now as \
                  a new assembly configuration; activate_configuration shows one. model_summary lists the patterns \
                  and configurations. One undo step.",

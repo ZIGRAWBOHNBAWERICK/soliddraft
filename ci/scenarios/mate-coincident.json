@@ -63,6 +63,21 @@
       ]
     },
     {
+      "tool": "assembly_set_fixed",
+      "arguments": {
+        "paths": [
+          "2"
+        ],
+        "fixed": false
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/components/0/floating",
+          "equals": true
+        }
+      ]
+    },
+    {
       "tool": "assembly_save",
       "arguments": {
         "path": "{bundle}/work/rig.dwasm"
@@ -314,7 +329,7 @@
         {
           "pointer": "/summary/assembly/accepted_state",
           "same_as": {
-            "step": 12,
+            "step": 13,
             "pointer": "/summary/assembly/accepted_state"
           }
         },
@@ -917,35 +932,35 @@
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
-            "step": 15,
+            "step": 16,
             "pointer": "/summary/assembly/accepted_state/truth"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/revision",
           "same_as": {
-            "step": 15,
+            "step": 16,
             "pointer": "/summary/assembly/accepted_state/revision"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/geometry",
           "same_as": {
-            "step": 15,
+            "step": 16,
             "pointer": "/summary/assembly/accepted_state/geometry"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/rows",
           "same_as": {
-            "step": 15,
+            "step": 16,
             "pointer": "/summary/assembly/accepted_state/rows"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/next_id",
           "same_as": {
-            "step": 15,
+            "step": 16,
             "pointer": "/summary/assembly/accepted_state/next_id"
           }
         },
@@ -1088,7 +1103,7 @@
         {
           "pointer": "/summary/assembly/accepted_state",
           "same_as": {
-            "step": 17,
+            "step": 18,
             "pointer": "/summary/assembly/accepted_state"
           }
         }
@@ -1102,35 +1117,35 @@
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
-            "step": 16,
+            "step": 17,
             "pointer": "/summary/assembly/accepted_state/truth"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/revision",
           "same_as": {
-            "step": 16,
+            "step": 17,
             "pointer": "/summary/assembly/accepted_state/revision"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/geometry",
           "same_as": {
-            "step": 16,
+            "step": 17,
             "pointer": "/summary/assembly/accepted_state/geometry"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/rows",
           "same_as": {
-            "step": 16,
+            "step": 17,
             "pointer": "/summary/assembly/accepted_state/rows"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/next_id",
           "same_as": {
-            "step": 16,
+            "step": 17,
             "pointer": "/summary/assembly/accepted_state/next_id"
           }
         },
@@ -1459,7 +1474,7 @@
         {
           "pointer": "/summary/assembly/accepted_state",
           "same_as": {
-            "step": 19,
+            "step": 20,
             "pointer": "/summary/assembly/accepted_state"
           }
         }
@@ -1481,7 +1496,7 @@
         {
           "pointer": "/summary/assembly/accepted_state",
           "same_as": {
-            "step": 20,
+            "step": 21,
             "pointer": "/summary/assembly/accepted_state"
           }
         }
@@ -1825,35 +1840,35 @@
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
-            "step": 22,
+            "step": 23,
             "pointer": "/summary/assembly/accepted_state/truth"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/revision",
           "same_as": {
-            "step": 22,
+            "step": 23,
             "pointer": "/summary/assembly/accepted_state/revision"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/geometry",
           "same_as": {
-            "step": 22,
+            "step": 23,
             "pointer": "/summary/assembly/accepted_state/geometry"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/rows",
           "same_as": {
-            "step": 22,
+            "step": 23,
             "pointer": "/summary/assembly/accepted_state/rows"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/next_id",
           "same_as": {
-            "step": 22,
+            "step": 23,
             "pointer": "/summary/assembly/accepted_state/next_id"
           }
         },
@@ -2229,35 +2244,35 @@
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
-            "step": 23,
+            "step": 24,
             "pointer": "/summary/assembly/accepted_state/truth"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/revision",
           "same_as": {
-            "step": 23,
+            "step": 24,
             "pointer": "/summary/assembly/accepted_state/revision"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/geometry",
           "same_as": {
-            "step": 23,
+            "step": 24,
             "pointer": "/summary/assembly/accepted_state/geometry"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/rows",
           "same_as": {
-            "step": 23,
+            "step": 24,
             "pointer": "/summary/assembly/accepted_state/rows"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/next_id",
           "same_as": {
-            "step": 23,
+            "step": 24,
             "pointer": "/summary/assembly/accepted_state/next_id"
           }
         },
@@ -2899,21 +2914,21 @@
         {
           "pointer": "/summary/assembly/components/0/pinned",
           "same_as": {
-            "step": 27,
+            "step": 28,
             "pointer": "/inspect/info/revision"
           }
         },
         {
           "pointer": "/summary/assembly/components/0/shown",
           "same_as": {
-            "step": 27,
+            "step": 28,
             "pointer": "/inspect/info/revision"
           }
         },
         {
           "pointer": "/summary/assembly/components/1/pinned",
           "same_as": {
-            "step": 9,
+            "step": 10,
             "pointer": "/inspect/info/revision"
           }
         },
@@ -2930,35 +2945,35 @@
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
-            "step": 28,
+            "step": 29,
             "pointer": "/summary/assembly/accepted_state/truth"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/revision",
           "same_as": {
-            "step": 28,
+            "step": 29,
             "pointer": "/summary/assembly/accepted_state/revision"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/geometry",
           "same_as": {
-            "step": 28,
+            "step": 29,
             "pointer": "/summary/assembly/accepted_state/geometry"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/rows",
           "same_as": {
-            "step": 28,
+            "step": 29,
             "pointer": "/summary/assembly/accepted_state/rows"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/next_id",
           "same_as": {
-            "step": 28,
+            "step": 29,
             "pointer": "/summary/assembly/accepted_state/next_id"
           }
         },
@@ -3284,35 +3299,35 @@
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
-            "step": 29,
+            "step": 30,
             "pointer": "/summary/assembly/accepted_state/truth"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/revision",
           "same_as": {
-            "step": 29,
+            "step": 30,
             "pointer": "/summary/assembly/accepted_state/revision"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/geometry",
           "same_as": {
-            "step": 29,
+            "step": 30,
             "pointer": "/summary/assembly/accepted_state/geometry"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/rows",
           "same_as": {
-            "step": 29,
+            "step": 30,
             "pointer": "/summary/assembly/accepted_state/rows"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/next_id",
           "same_as": {
-            "step": 29,
+            "step": 30,
             "pointer": "/summary/assembly/accepted_state/next_id"
           }
         },
@@ -3964,35 +3979,35 @@
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
-            "step": 32,
+            "step": 33,
             "pointer": "/summary/assembly/accepted_state/truth"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/revision",
           "same_as": {
-            "step": 32,
+            "step": 33,
             "pointer": "/summary/assembly/accepted_state/revision"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/geometry",
           "same_as": {
-            "step": 32,
+            "step": 33,
             "pointer": "/summary/assembly/accepted_state/geometry"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/rows",
           "same_as": {
-            "step": 32,
+            "step": 33,
             "pointer": "/summary/assembly/accepted_state/rows"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/next_id",
           "same_as": {
-            "step": 32,
+            "step": 33,
             "pointer": "/summary/assembly/accepted_state/next_id"
           }
         },
@@ -4551,35 +4566,35 @@
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
-            "step": 34,
+            "step": 35,
             "pointer": "/summary/assembly/accepted_state/truth"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/revision",
           "same_as": {
-            "step": 34,
+            "step": 35,
             "pointer": "/summary/assembly/accepted_state/revision"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/geometry",
           "same_as": {
-            "step": 34,
+            "step": 35,
             "pointer": "/summary/assembly/accepted_state/geometry"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/rows",
           "same_as": {
-            "step": 34,
+            "step": 35,
             "pointer": "/summary/assembly/accepted_state/rows"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/next_id",
           "same_as": {
-            "step": 34,
+            "step": 35,
             "pointer": "/summary/assembly/accepted_state/next_id"
           }
         },
@@ -4690,35 +4705,35 @@
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
-            "step": 33,
+            "step": 34,
             "pointer": "/summary/assembly/accepted_state/truth"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/revision",
           "same_as": {
-            "step": 33,
+            "step": 34,
             "pointer": "/summary/assembly/accepted_state/revision"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/geometry",
           "same_as": {
-            "step": 33,
+            "step": 34,
             "pointer": "/summary/assembly/accepted_state/geometry"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/rows",
           "same_as": {
-            "step": 33,
+            "step": 34,
             "pointer": "/summary/assembly/accepted_state/rows"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/next_id",
           "same_as": {
-            "step": 33,
+            "step": 34,
             "pointer": "/summary/assembly/accepted_state/next_id"
           }
         },
@@ -5044,35 +5059,35 @@
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
-            "step": 34,
+            "step": 35,
             "pointer": "/summary/assembly/accepted_state/truth"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/revision",
           "same_as": {
-            "step": 34,
+            "step": 35,
             "pointer": "/summary/assembly/accepted_state/revision"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/geometry",
           "same_as": {
-            "step": 34,
+            "step": 35,
             "pointer": "/summary/assembly/accepted_state/geometry"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/rows",
           "same_as": {
-            "step": 34,
+            "step": 35,
             "pointer": "/summary/assembly/accepted_state/rows"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/next_id",
           "same_as": {
-            "step": 34,
+            "step": 35,
             "pointer": "/summary/assembly/accepted_state/next_id"
           }
         },
@@ -5183,35 +5198,35 @@
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
-            "step": 35,
+            "step": 36,
             "pointer": "/summary/assembly/accepted_state/truth"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/revision",
           "same_as": {
-            "step": 35,
+            "step": 36,
             "pointer": "/summary/assembly/accepted_state/revision"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/geometry",
           "same_as": {
-            "step": 35,
+            "step": 36,
             "pointer": "/summary/assembly/accepted_state/geometry"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/rows",
           "same_as": {
-            "step": 35,
+            "step": 36,
             "pointer": "/summary/assembly/accepted_state/rows"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/next_id",
           "same_as": {
-            "step": 35,
+            "step": 36,
             "pointer": "/summary/assembly/accepted_state/next_id"
           }
         },
@@ -5441,35 +5456,35 @@
         {
           "pointer": "/summary/assembly/accepted_state/truth",
           "same_as": {
-            "step": 32,
+            "step": 33,
             "pointer": "/summary/assembly/accepted_state/truth"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/revision",
           "same_as": {
-            "step": 32,
+            "step": 33,
             "pointer": "/summary/assembly/accepted_state/revision"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/geometry",
           "same_as": {
-            "step": 32,
+            "step": 33,
             "pointer": "/summary/assembly/accepted_state/geometry"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/rows",
           "same_as": {
-            "step": 32,
+            "step": 33,
             "pointer": "/summary/assembly/accepted_state/rows"
           }
         },
         {
           "pointer": "/summary/assembly/accepted_state/next_id",
           "same_as": {
-            "step": 32,
+            "step": 33,
             "pointer": "/summary/assembly/accepted_state/next_id"
           }
         },

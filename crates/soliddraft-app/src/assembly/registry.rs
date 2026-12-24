@@ -3,7 +3,7 @@
 use super::*;
 use crate::assembly::AssemblyAction;
 use serde_json::json;
-use soliddraft_assistant::tools::schema::{array, non_empty_array, number, object, optional, string};
+use soliddraft_assistant::tools::schema::{array, boolean, non_empty_array, number, object, optional, string};
 
 const ASSEMBLY: &str = "It works on the assembly open in the window; soliddraft asm makes, places and saves assembly \
                         files without it";
@@ -25,6 +25,20 @@ fn delete_params() -> Vec<(&'static str, Value)> {
     vec![("paths", non_empty_array(string("A component's path, such as \"4\""), "The components to delete"))]
 }
 
+fn fixed_params() -> Vec<(&'static str, Value)> {
+    vec![
+        ("paths", non_empty_array(string("A component's path, such as \"4\""), "The assembly's own components")),
+        ("fixed", boolean("true fixes them where they are; false floats them")),
+    ]
+}
+
+/// Whether every picked component is fixed, so the command floats them.
+fn all_fixed(state: &AppState) -> bool {
+    let picked = crate::assembly::picked(state);
+    let session = state.assembly.session.as_ref();
+    !picked.is_empty() && picked.iter().all(|path| session.is_some_and(|s| s.doc.is_fixed(path)))
+}
+
 fn path_params() -> Vec<(&'static str, Value)> {
     vec![("path", string("An assembly file path ending in .dwasm"))]
 }
@@ -43,7 +57,7 @@ pub(super) fn registry() -> Vec<CommandSpec> {
         cmd("make_assembly", "Make assembly", Icon::Tree, "Start an assembly that places this saved part")
             .run(|_| AppAction::Assembly(AssemblyAction::FromPart))
             .when(has_body)
-            .agents(Agents::Mcp, "Places the saved, unmodified part at the origin, floating.", Vec::new)
+            .agents(Agents::Mcp, "Places the saved, unmodified part at the origin, fixed.", Vec::new)
             .undo(Undo::Step),
         cmd(
             "insert_component",
@@ -55,7 +69,11 @@ pub(super) fn registry() -> Vec<CommandSpec> {
         .on(Tab::Assembly, "Component", Large)
         .key(Scope::Assembly, ctrl, Key::I)
         .run(|_| AppAction::Assembly(AssemblyAction::Insert(None)))
-        .agents(Agents::Mcp, "Pinned at the file's revision now, floating, with no mates.", insert_params)
+        .agents(
+            Agents::Mcp,
+            "Pinned at the file's revision now, with no mates. The first component starts fixed, later ones floating.",
+            insert_params,
+        )
         .undo(Undo::Step),
         cmd(
             "assembly_save",
@@ -101,6 +119,22 @@ pub(super) fn registry() -> Vec<CommandSpec> {
             .run(|_| AppAction::Assembly(AssemblyAction::Delete(None)))
             .when(|s| s.assembly.session.as_ref().is_some_and(|s| s.selected.is_some()))
             .agents(Agents::Mcp, "Only the assembly's own components; delete their mates first.", delete_params)
+            .undo(Undo::Step),
+        cmd("assembly_set_fixed", "Fix", Icon::Origin, "Fix the selected components in place, or float them")
+            .assembly()
+            .label_now(|s| Some(crate::assembly::fix_label(all_fixed(s)).to_owned()))
+            .run(|s| AppAction::Assembly(AssemblyAction::SetFixed(None, !all_fixed(s))))
+            .when(|s| {
+                let picked = crate::assembly::picked(s);
+                !picked.is_empty() && picked.iter().all(crate::assembly::fixable)
+            })
+            .hint(|s| crate::assembly::picked(s).is_empty().then(|| "Select a component".to_owned()))
+            .agents(
+                Agents::Mcp,
+                "A fixed component does not move by drag, mates or the solver. The first component of an assembly \
+                 and every one of an opened STEP assembly start fixed. Nothing moves. One undo step.",
+                fixed_params,
+            )
             .undo(Undo::Step),
         cmd("assembly_update", "Update", Icon::Tree, "Accept the current revisions of every source together and solve the mates on them")
             .assembly()

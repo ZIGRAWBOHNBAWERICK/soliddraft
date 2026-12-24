@@ -444,6 +444,7 @@ impl DrawingDoc {
             exploded: false,
             breaks: Vec::new(),
             half: None,
+            placed: Default::default(),
         };
         let mut with_view = s.clone();
         with_view.views.push(view.clone());

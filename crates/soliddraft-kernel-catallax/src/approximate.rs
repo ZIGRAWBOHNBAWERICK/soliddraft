@@ -20,6 +20,8 @@ use crate::{RequestPolicy, convert};
 
 mod cover;
 mod imported;
+mod pairs;
+mod reading;
 
 enum Geometry {
     Sheet(Box<SplineSurfaceBody>),
@@ -34,6 +36,9 @@ pub(crate) type Sample = PreviewMesh<String, String>;
 /// A numerical body, its interface ids and what has been read from its sample.
 pub(crate) struct Approximate {
     geometry: Geometry,
+    /// Whether the body comes from a STEP file whose geometry is only read to a tolerance,
+    /// as it was read or after features. Its recipe cannot be built again from the file.
+    imported: bool,
     /// The rational fit a numerical body was admitted from, when the adapter built it,
     /// which measures it within Catallax's enclosures.
     fitted: Option<Arc<crate::sweep::Fitted>>,
@@ -58,10 +63,11 @@ pub(crate) fn feature_after() -> KernelError {
     KernelError::Unsupported(AFTER_APPROXIMATE_BODY.into())
 }
 
-/// What an approximate body cannot do yet: anything that needs its exact model.
+/// What an imported body that is not exact cannot do yet: whatever Catallax has no
+/// construction for on such a body.
 pub(crate) fn not_yet() -> KernelError {
     // The app shows such a message as Coming soon, and nothing more.
-    crate::gap("Exact work on an approximate body")
+    crate::gap("This command on this imported part")
 }
 
 fn entity_ids<'a, I: Copy>(
@@ -144,6 +150,7 @@ impl Approximate {
             .collect();
         Approximate {
             geometry: Geometry::Numerical(outcome),
+            imported: before.is_some_and(|b| b.imported),
             fitted,
             faces,
             edges,
@@ -166,6 +173,7 @@ impl Approximate {
             edges: entity_ids(definition.edges.iter().map(|e| &e.key), None, || EdgeId::from_raw(id())),
             vertices: entity_ids(definition.vertices.iter().map(|v| &v.key), None, || VertexId::from_raw(id())),
             geometry: Geometry::Sheet(Box::new(sheet)),
+            imported: false,
             fitted: None,
             face_origins: BTreeMap::new(),
             samples: crate::MeshCache::new(),
@@ -195,6 +203,8 @@ impl Approximate {
 
     pub(crate) fn accuracy(&self) -> BodyAccuracy {
         match &self.geometry {
+            // A feature leaves an imported part the tolerant part it was.
+            Geometry::Numerical(_) if self.imported => BodyAccuracy::Tolerant,
             Geometry::Numerical(outcome) => {
                 BodyAccuracy::Approximate { tolerance_mm: decimal(&outcome.body().options().tolerance_mm) }
             }
@@ -273,6 +283,7 @@ impl Approximate {
         });
         Self {
             geometry: Geometry::Direct(Arc::new(solid)),
+            imported: true,
             fitted: None,
             faces,
             edges,
@@ -284,11 +295,73 @@ impl Approximate {
         }
     }
 
+    /// Whether a feature built this body, so that its recipe builds it again.
     pub(crate) fn numerical(&self) -> bool {
-        matches!(self.geometry, Geometry::Numerical(_))
+        !self.imported && matches!(self.geometry, Geometry::Numerical(_))
     }
 
-    /// The support plane of a planar face of a numerical build, in exact numbers: its
+    /// Whether the body was read from a file to a tolerance, before or after features.
+    pub(crate) fn imported_solid(&self) -> bool {
+        self.imported
+    }
+
+    /// Drills `hole`, a Hole step of the body, as Catallax drills any body with tolerant
+    /// entities. The answer holds the body and the origins of its new walls.
+    pub(crate) fn drill(
+        &self,
+        hole: &catallax_recipe::Operation,
+        step: &catallax_recipe::StepId,
+        dec: &mut Decider,
+    ) -> Result<(NumericalBody, BTreeMap<String, Vec<catallax_recipe::Origin>>), Refusal> {
+        use catallax_features::hole::{HoleTool, through_tolerant};
+        use catallax_numbers::Sign;
+        use catallax_recipe::{HoleDepth, HolePart, Operation, Role};
+
+        let Operation::Hole { at, diameter, depth, tip, head, .. } = hole else {
+            unreachable!("a hole step");
+        };
+        if !matches!(depth, HoleDepth::Through) || head.is_some() {
+            return Err(Refusal::new("hole.numerical-tool", "only a plain through hole has a construction here"));
+        }
+        let mut body = self
+            .body()
+            .map_err(|_| Refusal::new("hole.numerical-tool", "the body has no numerical definition"))?
+            .clone();
+        // The tool only has to pass the whole body: a size no coordinate exceeds serves.
+        let far = body
+            .definition()
+            .vertices
+            .iter()
+            .flat_map(|vertex| &vertex.position)
+            .map(|value| value.to_f64_nearest().abs())
+            .fold(1.0, f64::max);
+        let far = Rational::from_f64_exact((far * 4.0).ceil())
+            .ok_or_else(|| Refusal::new("hole.numerical-tool", "the body has no finite size"))?;
+        let mut walls = BTreeMap::new();
+        for place in at {
+            let tool = HoleTool::new(place, diameter.value(), depth, tip, None, &far, dec)?;
+            let drilled = through_tolerant::through(&body, &format!("{step}/{}", place.id), &tool, dec)?;
+            if drilled.walls.is_empty() {
+                return Err(Refusal::new(MISSES, "the hole meets no material"));
+            }
+            for (wall, [low, high]) in drilled.walls {
+                // The placement point parts the tool's entry from its wall.
+                let parts = [
+                    (low.sign() == Sign::Negative).then_some(HolePart::Entry),
+                    (high.sign() == Sign::Positive).then_some(HolePart::Wall),
+                ];
+                let origin = |part| catallax_recipe::Origin {
+                    step: step.clone(),
+                    role: Role::Hole { at: place.id.clone(), part },
+                };
+                walls.insert(wall, parts.into_iter().flatten().map(origin).collect());
+            }
+            body = drilled.body;
+        }
+        Ok((body, walls))
+    }
+
+    /// The support plane of a planar face, in exact numbers: its
     /// normal, a point on it, and whether the face's material normal runs with it. A face
     /// on another surface, or one whose plane is not rational, has none.
     pub(crate) fn plane(&self, body: BodyId, face: FaceId) -> KernelResult<Option<FacePlane>> {
@@ -297,8 +370,11 @@ impl Approximate {
             .iter()
             .find_map(|(key, id)| (*id == face).then_some(key))
             .ok_or(KernelError::UnknownFace { body, face })?;
-        let Geometry::Numerical(outcome) = &self.geometry else { return Ok(None) };
-        let Some(face) = outcome.body().definition().faces.iter().find(|f| &f.key == key) else { return Ok(None) };
+        if matches!(self.geometry, Geometry::Sheet(_)) {
+            return Ok(None);
+        }
+        let Ok(definition) = self.body().map(NumericalBody::definition) else { return Ok(None) };
+        let Some(face) = definition.faces.iter().find(|f| &f.key == key) else { return Ok(None) };
         let catallax_shapes::Surface::Plane(plane) = &face.surface else { return Ok(None) };
         let exact = |x: &catallax_numbers::Real, y: &catallax_numbers::Real, z: &catallax_numbers::Real| {
             Some([x.as_rational()?, y.as_rational()?, z.as_rational()?])
@@ -369,11 +445,13 @@ impl Approximate {
             before.map(|b| &b.vertices),
         );
         if let Some(before) = before
-            && let (Geometry::Numerical(old), Geometry::Numerical(new)) = (&before.geometry, &self.geometry)
+            && (self.imported || matches!(before.geometry, Geometry::Numerical(_)))
+            && let Geometry::Numerical(new) = &self.geometry
+            && let Ok(old) = before.body()
         {
             // The through-hole adds an inner loop to each surviving end cap.
             let old_loops: BTreeMap<_, _> =
-                old.body().definition().faces.iter().map(|face| (&face.key, face.loops.len())).collect();
+                old.definition().faces.iter().map(|face| (&face.key, face.loops.len())).collect();
             faces.modified = new
                 .body()
                 .definition()
@@ -611,7 +689,7 @@ impl Approximate {
                 "A surface body encloses no volume, so it has no mass properties.".into(),
             ));
         }
-        if matches!(self.geometry, Geometry::Imported { .. } | Geometry::Direct(_)) {
+        if self.imported {
             return self.measure_faces();
         }
         let mass = match self.fitted_mass() {
@@ -710,7 +788,7 @@ impl Approximate {
     /// The area of one face: measured on the real face of an imported body, and otherwise
     /// estimated on the display sample.
     pub(crate) fn face_area(&self, face: FaceId) -> KernelResult<Measurement> {
-        if self.kind() == BodyKind::Solid && matches!(self.geometry, Geometry::Imported { .. } | Geometry::Direct(_)) {
+        if self.kind() == BodyKind::Solid && self.imported {
             let areas = &self.measured()?.areas;
             if let Some((key, _)) = self.faces.iter().find(|(_, id)| **id == face)
                 && let Some(area) = areas.get(key)
@@ -769,7 +847,7 @@ impl Approximate {
                 removed_faces: 0,
                 removed_edges: 0,
                 warnings: Vec::new(),
-                tolerant: false,
+                tolerant: self.imported,
                 approximate: Some(ApproximateStep {
                     tolerance_mm: body.options().tolerance_mm.to_f64_nearest(),
                     max_length_rounding_mm: crate::step::f64_up(rounding),
@@ -872,6 +950,9 @@ fn sample_through_step(body: &NumericalBody, options: &PreviewOptions, dec: &mut
             .collect::<Result<_, Refusal>>()?,
     })
 }
+
+/// The refusal of a hole whose tool passes the body by.
+pub(crate) const MISSES: &str = "hole.misses";
 
 /// The refusal of a display sample that leaves out a face of the body.
 const INCOMPLETE: &str = "approximate.display-incomplete";

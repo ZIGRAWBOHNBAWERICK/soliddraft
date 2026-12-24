@@ -1,0 +1,624 @@
+//! What an approximate body's own faces and edges say, and a copy of them for the feature
+//! finder.
+//!
+//! The finder's rules compare directions, axes and radii exactly. A file written in rounded
+//! decimals states them to its last digit, so the two halves of one bore can differ by
+//! 1e-16 mm. The copy gives carriers that agree within [`AGREE_MM`] one shared value. It is
+//! read and dropped: no feature, measurement or export takes geometry from it.
+
+use catallax_numbers::{MarkLog, Real};
+use catallax_shapes::{
+    Circle, Cone, Curve, Cylinder, Ellipse, Line, Plane, Point3, PointDef, Sphere, Surface, Vector3,
+};
+use catallax_topology::{Body, Coedge, Edge, Face, Loop, Lump, Model, Sense, Shell, Vertex};
+
+use super::*;
+
+type R3 = [Rational; 3];
+
+/// Carriers closer than this are the same carrier in the copy.
+const AGREE_MM: f64 = 1e-5;
+/// Directions closer than this, in radians, are the same direction in the copy.
+const AGREE_RAD: f64 = 1e-8;
+/// Coordinates are read to this many places before they are compared.
+const GRID: i64 = 1_000_000_000;
+
+/// A face's surface, as far as the finder and the measuring tools read one.
+#[derive(Clone)]
+pub(super) enum Carrier {
+    Plane { point: R3, normal: R3 },
+    Cylinder { point: R3, axis: R3, radius: Rational },
+    Cone { apex: R3, axis: R3, slope: Rational },
+    Other,
+}
+
+#[derive(Clone)]
+enum Path {
+    Line { point: R3, direction: R3 },
+    Circle { center: R3, normal: R3, radius: Rational },
+    Other,
+}
+
+pub(super) struct ReadEdge {
+    path: Path,
+    /// Whether the edge runs along its curve.
+    along: bool,
+    vertices: [usize; 2],
+}
+
+pub(super) struct ReadFace {
+    pub key: String,
+    pub carrier: Carrier,
+    /// Whether the material normal runs with the surface's.
+    pub same_sense: bool,
+    /// Each boundary's edges in order, and whether it runs along each.
+    loops: Vec<Vec<(usize, bool)>>,
+}
+
+/// A body's faces, edges and vertices by its own definition.
+#[derive(Default)]
+pub(super) struct Reading {
+    pub faces: Vec<ReadFace>,
+    edges: Vec<ReadEdge>,
+    vertices: Vec<R3>,
+}
+
+fn rational(value: &Real) -> Option<Rational> {
+    value.as_rational().or_else(|| Rational::from_f64_exact(value.to_f64()))
+}
+
+fn triple(x: &Real, y: &Real, z: &Real) -> Option<R3> {
+    Some([rational(x)?, rational(y)?, rational(z)?])
+}
+
+fn root(square: &Real) -> Option<Rational> {
+    let square = rational(square)?;
+    crate::native::sqrt(&square).or_else(|| Rational::from_f64_exact(square.to_f64_nearest().sqrt()))
+}
+
+fn carrier(surface: &Surface) -> Carrier {
+    let read = || {
+        Some(match surface {
+            Surface::Plane(p) => Carrier::Plane {
+                point: triple(&p.origin.x, &p.origin.y, &p.origin.z)?,
+                normal: triple(&p.normal.x, &p.normal.y, &p.normal.z)?,
+            },
+            Surface::Cylinder(c) => Carrier::Cylinder {
+                point: triple(&c.origin.x, &c.origin.y, &c.origin.z)?,
+                axis: triple(&c.axis.x, &c.axis.y, &c.axis.z)?,
+                radius: root(&c.radius_sq)?,
+            },
+            Surface::Cone(c) => Carrier::Cone {
+                apex: triple(&c.apex.x, &c.apex.y, &c.apex.z)?,
+                axis: triple(&c.axis.x, &c.axis.y, &c.axis.z)?,
+                slope: rational(&c.slope)?,
+            },
+            _ => return None,
+        })
+    };
+    read().unwrap_or(Carrier::Other)
+}
+
+fn path(curve: &Curve) -> Path {
+    let read = || {
+        Some(match curve {
+            Curve::Line(l) => Path::Line {
+                point: triple(&l.origin.x, &l.origin.y, &l.origin.z)?,
+                direction: triple(&l.dir.x, &l.dir.y, &l.dir.z)?,
+            },
+            Curve::Circle(c) => Path::Circle {
+                center: triple(&c.center.x, &c.center.y, &c.center.z)?,
+                normal: triple(&c.normal.x, &c.normal.y, &c.normal.z)?,
+                radius: root(&c.radius_sq)?,
+            },
+            _ => return None,
+        })
+    };
+    read().unwrap_or(Path::Other)
+}
+
+fn vec(p: &R3) -> Vec3 {
+    Vec3::from(p.each_ref().map(Rational::to_f64_nearest))
+}
+
+fn exact(v: Vec3) -> Option<R3> {
+    Some([Rational::from_f64_exact(v.x)?, Rational::from_f64_exact(v.y)?, Rational::from_f64_exact(v.z)?])
+}
+
+/// The cone of a STEP placement, whose radius there grows along the axis.
+fn placed_cone(at: &catallax_import::Placement, radius: &Rational, slope: f64) -> Option<Carrier> {
+    let axis = vec(&at.axis).normalized()?;
+    let apex = vec(&at.origin) - axis * (radius.to_f64_nearest() / slope);
+    Some(Carrier::Cone { apex: exact(apex)?, axis: at.axis.clone(), slope: Rational::from_f64_exact(slope)? })
+}
+
+fn source_carrier(surface: &catallax_import::Surface) -> Carrier {
+    use catallax_import::Surface as Source;
+    match surface {
+        Source::Plane(at) => Carrier::Plane { point: at.origin.clone(), normal: at.axis.clone() },
+        Source::Cylinder(at, radius) => {
+            Carrier::Cylinder { point: at.origin.clone(), axis: at.axis.clone(), radius: radius.clone() }
+        }
+        Source::Cone45(at, radius) => placed_cone(at, radius, 1.0).unwrap_or(Carrier::Other),
+        Source::Cone(at, radius, angle) => {
+            let value = angle.value.to_f64_nearest();
+            let slope = if angle.degrees { value.to_radians() } else { value }.tan();
+            placed_cone(at, radius, slope).unwrap_or(Carrier::Other)
+        }
+        _ => Carrier::Other,
+    }
+}
+
+impl Approximate {
+    /// The body's faces, edges and vertices by its own definition.
+    pub(super) fn reading(&self) -> KernelResult<Reading> {
+        if let Ok(body) = self.body() {
+            return Ok(Reading::of_definition(body.definition()));
+        }
+        let mut dec = Decider::default();
+        let solid = self.direct_input(&mut dec)?;
+        Ok(Reading::of_source(solid.faces()))
+    }
+
+    /// The copy the feature finder reads, and the interface id of each of its faces.
+    pub(crate) fn finder_copy(
+        &self,
+    ) -> KernelResult<(Model, catallax_topology::BodyId, BTreeMap<catallax_topology::FaceId, FaceId>)> {
+        let reading = self.reading()?;
+        let (model, body, faces) = reading.copy();
+        let ids = faces
+            .into_iter()
+            .zip(&reading.faces)
+            .map(|(native, face)| Some((native, *self.faces.get(&face.key)?)))
+            .collect::<Option<_>>()
+            .ok_or_else(|| KernelError::Unavailable("a face of the body has no interface id".into()))?;
+        Ok((model, body, ids))
+    }
+}
+
+impl Reading {
+    fn of_definition(definition: &catallax_topology::numerical::NumericalDefinition) -> Self {
+        Self {
+            faces: definition
+                .faces
+                .iter()
+                .map(|face| ReadFace {
+                    key: face.key.clone(),
+                    carrier: carrier(&face.surface),
+                    same_sense: face.sense == Sense::Same,
+                    loops: face
+                        .loops
+                        .iter()
+                        .map(|trims| trims.iter().map(|trim| (trim.edge, trim.sense == Sense::Same)).collect())
+                        .collect(),
+                })
+                .collect(),
+            edges: definition
+                .edges
+                .iter()
+                .map(|edge| ReadEdge {
+                    path: path(&edge.curve),
+                    along: edge.parameters[0] < edge.parameters[1],
+                    vertices: edge.vertices,
+                })
+                .collect(),
+            vertices: definition.vertices.iter().map(|vertex| vertex.position.clone()).collect(),
+        }
+    }
+
+    fn of_source(faces: &[catallax_import::Face]) -> Self {
+        use catallax_import::Curve as Source;
+        let mut reading = Self::default();
+        let mut vertices: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut edges: BTreeMap<&str, usize> = BTreeMap::new();
+        for face in faces {
+            let mut loops = Vec::new();
+            for bound in &face.loops {
+                let mut uses = Vec::new();
+                for used in &bound.edges {
+                    let index = match edges.get(used.edge.as_str()) {
+                        Some(index) => *index,
+                        None => {
+                            let ends = [&used.start, &used.end].map(|vertex| {
+                                *vertices.entry(&vertex.name).or_insert_with(|| {
+                                    reading.vertices.push(vertex.point.clone());
+                                    reading.vertices.len() - 1
+                                })
+                            });
+                            reading.edges.push(ReadEdge {
+                                path: match &used.curve {
+                                    Source::Line(point, direction) => {
+                                        Path::Line { point: point.clone(), direction: direction.clone() }
+                                    }
+                                    Source::Circle(at, radius) => Path::Circle {
+                                        center: at.origin.clone(),
+                                        normal: at.axis.clone(),
+                                        radius: radius.clone(),
+                                    },
+                                    _ => Path::Other,
+                                },
+                                along: used.curve_same_sense,
+                                vertices: ends,
+                            });
+                            edges.insert(&used.edge, reading.edges.len() - 1);
+                            reading.edges.len() - 1
+                        }
+                    };
+                    uses.push((index, used.forward == bound.orientation));
+                }
+                if !bound.orientation {
+                    uses.reverse();
+                }
+                loops.push(uses);
+            }
+            reading.faces.push(ReadFace {
+                key: face.name.clone(),
+                carrier: source_carrier(&face.surface),
+                same_sense: face.same_sense,
+                loops,
+            });
+        }
+        reading
+    }
+
+    /// The planar support of a face: a point on it and its unit outward normal.
+    pub(super) fn plane(&self, key: &str) -> Option<(Vec3, Vec3)> {
+        let face = self.faces.iter().find(|face| face.key == key)?;
+        let Carrier::Plane { point, normal } = &face.carrier else { return None };
+        let normal = vec(normal).normalized()?;
+        Some((vec(point), if face.same_sense { normal } else { -normal }))
+    }
+
+    /// The body as a model whose near-equal carriers are equal, and its faces in order.
+    fn copy(&self) -> (Model, catallax_topology::BodyId, Vec<catallax_topology::FaceId>) {
+        let mut shared = Shared::new();
+        let carriers: Vec<_> = self.faces.iter().map(|face| shared.carrier(&face.carrier)).collect();
+        let carriers: Vec<_> = carriers.into_iter().map(|carrier| shared.tangent(carrier)).collect();
+        let paths: Vec<_> = self.edges.iter().map(|edge| shared.path(&edge.path)).collect();
+        let mut points: Vec<R3> = self.vertices.iter().map(on_grid).collect();
+        let mut placed = vec![false; points.len()];
+        for (edge, path) in self.edges.iter().zip(&paths) {
+            let Path::Circle { center, normal, radius } = path else { continue };
+            for at in edge.vertices {
+                if !placed[at]
+                    && let Some(point) = on_circle(&points[at], center, normal, radius)
+                {
+                    points[at] = point;
+                    placed[at] = true;
+                }
+            }
+        }
+
+        let mut model = Model::new();
+        let vertices: Vec<_> = points
+            .iter()
+            .map(|p| {
+                let point = model.geom_mut().add_point(PointDef::Explicit(point3(p)));
+                model.add_vertex(Vertex { point, tolerance: None })
+            })
+            .collect();
+        let edges: Vec<_> = self
+            .edges
+            .iter()
+            .zip(&paths)
+            .map(|(edge, path)| {
+                let curve = model.geom_mut().add_curve(curve_of(path));
+                model.add_edge(Edge {
+                    curve,
+                    sense: sense(edge.along),
+                    start: Some(vertices[edge.vertices[0]]),
+                    end: Some(vertices[edge.vertices[1]]),
+                    tolerance: None,
+                })
+            })
+            .collect();
+        let faces: Vec<_> = self
+            .faces
+            .iter()
+            .zip(&carriers)
+            .map(|(face, carrier)| {
+                let surface = model.geom_mut().add_surface(surface_of(carrier));
+                let loops = face
+                    .loops
+                    .iter()
+                    .filter(|uses| !uses.is_empty())
+                    .map(|uses| {
+                        let coedges = uses
+                            .iter()
+                            .map(|(edge, along)| model.add_coedge(Coedge { edge: edges[*edge], sense: sense(*along) }))
+                            .collect();
+                        model.add_loop(Loop::Coedges(coedges))
+                    })
+                    .collect();
+                model.add_face(Face { surface, sense: sense(face.same_sense), loops, tolerance: None })
+            })
+            .collect();
+        let shell = model.add_shell(Shell { faces: faces.clone() });
+        let lump = model.add_lump(Lump { shells: vec![shell] });
+        let body = model.add_body(Body {
+            kind: catallax_topology::BodyKind::Solid,
+            lumps: vec![lump],
+            wires: Vec::new(),
+            marks: MarkLog::new(),
+        });
+        (model, body, faces)
+    }
+}
+
+fn sense(same: bool) -> Sense {
+    if same { Sense::Same } else { Sense::Reversed }
+}
+
+fn dot(a: &R3, b: &R3) -> Rational {
+    &(&(&a[0] * &b[0]) + &(&a[1] * &b[1])) + &(&a[2] * &b[2])
+}
+
+fn along(a: &R3, d: &R3, t: &Rational) -> R3 {
+    std::array::from_fn(|i| &a[i] + &(&d[i] * t))
+}
+
+fn less(a: &R3, b: &R3) -> R3 {
+    std::array::from_fn(|i| &a[i] - &b[i])
+}
+
+fn read_to_grid(value: &Rational) -> Rational {
+    let scaled = value.to_f64_nearest() * GRID as f64;
+    if scaled.abs() < 9.0e18 {
+        Rational::from_ratio(scaled.round() as i64, GRID).expect("a fixed grid")
+    } else {
+        value.clone()
+    }
+}
+
+fn on_grid(p: &R3) -> R3 {
+    p.each_ref().map(read_to_grid)
+}
+
+/// The axis an axis-aligned unit direction runs along.
+fn axis_index(direction: &R3) -> Option<usize> {
+    let across: Vec<usize> = (0..3).filter(|i| !direction[*i].is_zero()).collect();
+    let [axis] = across[..] else { return None };
+    (direction[axis].abs() == Rational::one()).then_some(axis)
+}
+
+/// A rational point of an axis-aligned circle next to `p`, at `p`'s own height.
+fn on_circle(p: &R3, center: &R3, normal: &R3, radius: &Rational) -> Option<R3> {
+    let axis = axis_index(normal)?;
+    let [i, j] = [(axis + 1) % 3, (axis + 2) % 3];
+    let offset = [i, j].map(|k| (&p[k] - &center[k]).to_f64_nearest());
+    if (offset[0].hypot(offset[1]) - radius.to_f64_nearest()).abs() > AGREE_MM {
+        return None;
+    }
+    // The half-angle form takes a rational to a rational point; the far half is its mirror.
+    let (flip, u, v) = if offset[0] < 0.0 { (-1, -offset[0], -offset[1]) } else { (1, offset[0], offset[1]) };
+    const PARTS: i64 = 1 << 30;
+    let t = Rational::from_ratio(((v.atan2(u) / 2.0).tan() * PARTS as f64).round() as i64, PARTS)?;
+    let square = &t * &t;
+    let scale = &(&Rational::from_i64(flip) * radius) / &(&Rational::one() + &square);
+    let mut point = p.clone();
+    point[i] = &center[i] + &(&scale * &(&Rational::one() - &square));
+    point[j] = &center[j] + &(&scale * &(&Rational::from_i64(2) * &t));
+    Some(point)
+}
+
+/// A direction across `d`.
+fn across(d: &R3) -> R3 {
+    let size = d.each_ref().map(|v| v.to_f64_nearest().abs());
+    let least = (0..3).min_by(|a, b| size[*a].total_cmp(&size[*b])).expect("three axes");
+    let [j, k] = [(least + 1) % 3, (least + 2) % 3];
+    let mut out = [Rational::zero(), Rational::zero(), Rational::zero()];
+    out[j] = -&d[k];
+    out[k] = d[j].clone();
+    out
+}
+
+fn point3(p: &R3) -> Point3 {
+    let [x, y, z] = p.clone();
+    Point3::new(x.into(), y.into(), z.into())
+}
+
+fn vector3(p: &R3) -> Vector3 {
+    let [x, y, z] = p.clone();
+    Vector3::new(x.into(), y.into(), z.into())
+}
+
+fn unit(axis: usize) -> R3 {
+    std::array::from_fn(|i| if i == axis { Rational::one() } else { Rational::zero() })
+}
+
+fn surface_of(carrier: &Carrier) -> Surface {
+    match carrier {
+        Carrier::Plane { point, normal } => {
+            Surface::Plane(Plane { origin: point3(point), normal: vector3(normal), ref_dir: vector3(&across(normal)) })
+        }
+        Carrier::Cylinder { point, axis, radius } => Surface::Cylinder(Cylinder {
+            origin: point3(point),
+            axis: vector3(axis),
+            radius_sq: (radius * radius).into(),
+            ref_dir: vector3(&across(axis)),
+        }),
+        Carrier::Cone { apex, axis, slope } => Surface::Cone(Cone {
+            apex: point3(apex),
+            axis: vector3(axis),
+            slope: slope.clone().into(),
+            ref_dir: vector3(&across(axis)),
+        }),
+        // No rule reads any other surface. A ball marks its place among its neighbours.
+        Carrier::Other => Surface::Sphere(Sphere {
+            center: point3(&[Rational::zero(), Rational::zero(), Rational::zero()]),
+            radius: Real::one(),
+            axis: vector3(&unit(2)),
+            ref_dir: vector3(&unit(0)),
+        }),
+    }
+}
+
+fn curve_of(path: &Path) -> Curve {
+    match path {
+        Path::Line { point, direction } => Curve::Line(Line { origin: point3(point), dir: vector3(direction) }),
+        Path::Circle { center, normal, radius } => Curve::Circle(Circle {
+            center: point3(center),
+            normal: vector3(normal),
+            radius_sq: (radius * radius).into(),
+            ref_dir: vector3(&across(normal)),
+        }),
+        // No rule reads any other curve either. An ellipse marks its place.
+        Path::Other => Curve::Ellipse(Ellipse {
+            center: point3(&[Rational::zero(), Rational::zero(), Rational::zero()]),
+            normal: vector3(&unit(2)),
+            major_dir: vector3(&unit(0)),
+            major_sq: Real::from_i64(4),
+            minor_sq: Real::one(),
+        }),
+    }
+}
+
+/// The directions, axes, radii, heights and slopes the copy has given out so far.
+struct Shared {
+    directions: Vec<R3>,
+    /// A line by its direction and a point, with the heights of the centres on it.
+    axes: Vec<(usize, R3, Vec<Rational>)>,
+    planes: Vec<(usize, R3)>,
+    radii: Vec<Rational>,
+    slopes: Vec<Rational>,
+    /// The cylinders, by axis and radius.
+    rounds: Vec<(usize, Rational)>,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            directions: (0..3).map(unit).collect(),
+            axes: Vec::new(),
+            planes: Vec::new(),
+            radii: Vec::new(),
+            slopes: Vec::new(),
+            rounds: Vec::new(),
+        }
+    }
+
+    /// The shared direction `d` runs along, and `d` on it.
+    fn direction(&mut self, d: &R3) -> Option<(usize, R3)> {
+        let wanted = vec(d).normalized()?;
+        for (index, known) in self.directions.iter().enumerate() {
+            let line = vec(known).normalized()?;
+            if wanted.cross(line).length() < AGREE_RAD {
+                let turned = wanted.dot(line) < 0.0;
+                return Some((index, if turned { known.each_ref().map(|v| -v) } else { known.clone() }));
+            }
+        }
+        self.directions.push(d.clone());
+        Some((self.directions.len() - 1, d.clone()))
+    }
+
+    fn axis(&mut self, direction: usize, point: &R3) -> usize {
+        let line = vec(&self.directions[direction]).normalized().expect("a direction");
+        let near = self
+            .axes
+            .iter()
+            .position(|(of, on, _)| *of == direction && (vec(point) - vec(on)).cross(line).length() < AGREE_MM);
+        near.unwrap_or_else(|| {
+            self.axes.push((direction, on_grid(point), Vec::new()));
+            self.axes.len() - 1
+        })
+    }
+
+    /// The point of an axis at `point`'s height, shared with the others at that height.
+    fn on_axis(&mut self, axis: usize, point: &R3) -> R3 {
+        let (direction, on, heights) = &mut self.axes[axis];
+        let direction = &self.directions[*direction];
+        let height = &dot(&less(&on_grid(point), on), direction) / &dot(direction, direction);
+        let length = vec(direction).length();
+        let near = heights.iter().find(|h| (*h - &height).to_f64_nearest().abs() * length < AGREE_MM).cloned();
+        let height = near.unwrap_or_else(|| {
+            heights.push(height.clone());
+            height
+        });
+        along(on, direction, &height)
+    }
+
+    fn number(known: &mut Vec<Rational>, value: &Rational, agree: f64) -> Rational {
+        if let Some(same) = known.iter().find(|k| (*k - value).to_f64_nearest().abs() < agree) {
+            return same.clone();
+        }
+        known.push(read_to_grid(value));
+        known.last().expect("a number was added").clone()
+    }
+
+    fn carrier(&mut self, carrier: &Carrier) -> Carrier {
+        let read = |shared: &mut Self| {
+            Some(match carrier {
+                Carrier::Plane { point, normal } => {
+                    let (direction, normal) = shared.direction(normal)?;
+                    let line = vec(&normal).normalized()?;
+                    let near = shared
+                        .planes
+                        .iter()
+                        .find(|(of, on)| *of == direction && (vec(point) - vec(on)).dot(line).abs() < AGREE_MM);
+                    let point = match near {
+                        Some((_, on)) => on.clone(),
+                        None => {
+                            let point = on_grid(point);
+                            shared.planes.push((direction, point.clone()));
+                            point
+                        }
+                    };
+                    Carrier::Plane { point, normal }
+                }
+                Carrier::Cylinder { point, axis, radius } => {
+                    let (direction, axis) = shared.direction(axis)?;
+                    let radius = Self::number(&mut shared.radii, radius, AGREE_MM);
+                    let line = shared.axis(direction, point);
+                    shared.rounds.push((line, radius.clone()));
+                    Carrier::Cylinder { point: shared.axes[line].1.clone(), axis, radius }
+                }
+                Carrier::Cone { apex, axis, slope } => {
+                    let (direction, axis) = shared.direction(axis)?;
+                    let line = shared.axis(direction, apex);
+                    let slope = Self::number(&mut shared.slopes, slope, AGREE_RAD);
+                    Carrier::Cone { apex: shared.on_axis(line, apex), axis, slope }
+                }
+                Carrier::Other => return None,
+            })
+        };
+        read(self).unwrap_or(Carrier::Other)
+    }
+
+    /// A plane that touches a cylinder within the copy's agreement, moved to touch it.
+    fn tangent(&self, carrier: Carrier) -> Carrier {
+        let Carrier::Plane { point, normal } = &carrier else { return carrier };
+        if dot(normal, normal) != Rational::one() {
+            return carrier;
+        }
+        for (axis, radius) in &self.rounds {
+            let (direction, on, _) = &self.axes[*axis];
+            if !dot(&self.directions[*direction], normal).is_zero() {
+                continue;
+            }
+            let height = dot(&less(point, on), normal);
+            if (height.to_f64_nearest().abs() - radius.to_f64_nearest()).abs() < AGREE_MM {
+                let reach = if height.sign() == catallax_numbers::Sign::Negative { -radius } else { radius.clone() };
+                return Carrier::Plane { point: along(on, normal, &reach), normal: normal.clone() };
+            }
+        }
+        carrier
+    }
+
+    fn path(&mut self, path: &Path) -> Path {
+        let read = |shared: &mut Self| {
+            Some(match path {
+                Path::Line { point, direction } => {
+                    Path::Line { point: on_grid(point), direction: shared.direction(direction)?.1 }
+                }
+                Path::Circle { center, normal, radius } => {
+                    let (direction, normal) = shared.direction(normal)?;
+                    let line = shared.axis(direction, center);
+                    let radius = Self::number(&mut shared.radii, radius, AGREE_MM);
+                    Path::Circle { center: shared.on_axis(line, center), normal, radius }
+                }
+                Path::Other => return None,
+            })
+        };
+        read(self).unwrap_or(Path::Other)
+    }
+}

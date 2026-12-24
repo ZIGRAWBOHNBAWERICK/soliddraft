@@ -100,6 +100,10 @@ pub struct MeshReport {
     /// The kernel's bound, in millimetres, on the distance between the mesh and the exact
     /// surface, after rounding to the file's 32-bit coordinates.
     pub chord_height: f64,
+    /// True for a part that is not exact: `chord_height` is then how closely its faces were
+    /// sampled, and no bound.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sampled: bool,
     /// True when every edge joins exactly two triangles that run it in opposite
     /// directions, so the mesh bounds a volume.
     pub closed: bool,
@@ -168,7 +172,11 @@ impl Report {
                 r.mass_bodies, r.label
             ),
             Report::Mesh(r) => {
-                let mut s = format!("{} triangles; within {} mm of the exact part", r.triangles, r.chord_height);
+                let mut s = if r.sampled {
+                    format!("{} triangles; approximate part, drawn to {} mm", r.triangles, r.chord_height)
+                } else {
+                    format!("{} triangles; within {} mm of the exact part", r.triangles, r.chord_height)
+                };
                 if let Some(check) = &r.print_check {
                     s = format!(
                         "{} triangles; within {} mm; {} print route",
@@ -345,6 +353,7 @@ pub fn export(
                 triangles: welded.triangles.len(),
                 vertices: if format == Format::Obj { mesh.positions.len() } else { welded.positions.len() },
                 chord_height: tolerance.chord_height,
+                sampled: mesh.unproved,
                 closed,
                 unavailable_controls: mesh.unavailable_controls,
                 print_check: qualified.map(|output| output.report),
@@ -425,6 +434,7 @@ mod tests {
                     triangles: 12,
                     vertices: 8,
                     chord_height: 0.1,
+                    sampled: false,
                     closed,
                     unavailable_controls: unavailable_controls.clone(),
                     print_check: None,

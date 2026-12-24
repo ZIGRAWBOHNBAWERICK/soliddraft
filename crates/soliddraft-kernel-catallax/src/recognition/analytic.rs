@@ -13,15 +13,13 @@ use soliddraft_kernel_api::recognition::{
 };
 use soliddraft_kernel_api::{FaceId as AppFace, Vec3};
 
-use crate::convert::Ids;
-
-pub(super) fn recognise(model: &Model, ids: &Ids, dec: &mut Decider) -> Recognised {
+pub(super) fn recognise(model: &Model, ids: &BTreeMap<FaceId, AppFace>, dec: &mut Decider) -> Recognised {
     let mut query = Query { model, ids, dec };
     let mut seen = BTreeSet::new();
     let mut rounds = Vec::new();
     let mut channels = Vec::new();
     let mut out = Recognised::default();
-    for &face in ids.faces.keys() {
+    for &face in ids.keys() {
         if !query.exact(face) {
             continue;
         }
@@ -104,7 +102,7 @@ struct EndWalk {
 
 struct Query<'a> {
     model: &'a Model,
-    ids: &'a Ids,
+    ids: &'a BTreeMap<FaceId, AppFace>,
     dec: &'a mut Decider,
 }
 
@@ -139,7 +137,7 @@ impl Query<'_> {
     }
 
     fn id(&self, face: FaceId) -> AppFace {
-        self.ids.faces[&face]
+        self.ids[&face]
     }
 
     fn exact(&self, face: FaceId) -> bool {
@@ -191,7 +189,7 @@ impl Query<'_> {
         } else {
             return None;
         };
-        (self.ids.faces.contains_key(&other) && self.exact(other)).then_some(other)
+        (self.ids.contains_key(&other) && self.exact(other)).then_some(other)
     }
 
     fn endpoints(&self, edge: EdgeId) -> Option<[Point3; 2]> {

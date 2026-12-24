@@ -1149,6 +1149,78 @@ Measured on 2026-10-15, RTX 2070 Max-Q (Vulkan), 12 threads with a load average 
 The interface pays for what it shows, not for the size of the assembly: edits touch
 only their own rows and instances, and drawing is bounded by what is on screen.
 
+### Measured speed
+
+Roadmap step 7.13 asked whether assemblies need a speed step of their own. They did: on the
+assemblies below a clash check took a minute, a cut minutes and a mate edit a quarter of a
+second. The causes are fixed, and every answer is the same as before.
+
+`crates/soliddraft-app/tests/assembly_speed.rs` works the real window through what people do
+with an assembly: the public 201-part one (`ci/scenarios/assembly-200.json`), one of 1,000 parts
+made of its parts (a floor, four lines each of ten patterned 20-part stations, 50 mated posts, a
+pattern of 145 washers, two configurations), and the public scenes `washer.usda` and
+`cubebox_a02.usd`. It writes the times and what each step answered.
+
+Release build, 24 December 2026, a shared 72-thread EPYC 9J14 with other builds running; the
+least of the repeats, before and after. Frames are the window's own work, with no drawing on a
+graphics card. Drawn on an RTX 2070 Max-Q and read back each time, on a busy machine, an orbit
+frame of the 1,000 parts went from 56 to 35 ms; a scene of a few parts takes 26 to 28 ms there,
+so most of that is the drawing and the reading back.
+
+| Step | 201 parts, before | after | 1,000 parts, before | after |
+|---|---|---|---|---|
+| Open, all of it shown | 15 ms | 8.7 ms | 56 ms | 16 ms |
+| Slowest frame while opening | 11 ms | 3.3 ms | 35 ms | 7.0 ms |
+| Frame while orbiting | 2.1 ms | 1.2 ms | 9.8 ms | 1.1 ms |
+| Select a part | 1.6 ms | 0.7 ms | 9.1 ms | 1.1 ms |
+| Change a mate: a crank's angle, a post's distance | 235 ms | 45 ms | 133 ms | 56 ms |
+| Undo that | 2.1 ms | 1.1 ms | 20 ms | 3.3 ms |
+| Drag a part on its mates, each move | 153 ms | 20 ms | 87 ms | 8.8 ms |
+| Change configuration |  |  | 289 ms | 74 ms |
+| Clash check of every pair | 15 s | 226 ms | 67 s | 1.1 s |
+| Parts list | 11 ms | 14 ms | 12 ms | 11 ms |
+| Mass properties | 9.1 ms | 9.4 ms | 11 ms | 14 ms |
+| Drawing, two views with hidden lines | 7.5 s | 4.0 s | 40 s | 18 s |
+| Save | 42 ms | 39 ms | 97 ms | 92 ms |
+| Reopen | 15 ms | 8.1 ms | 37 ms | 19 ms |
+| Cut through 15 parts, and aimed at 762 | 182 s | 1.1 s | 339 s | 3.3 s |
+| Undo the cut | 5.6 ms | 3.4 ms | 56 ms | 10 ms |
+
+- **Same answers.** Placements, freedoms, mates, clash reports, the bill, mass, what each cut
+  took and every line of the drawings match the build before, on all four assemblies.
+- **Memory** peaked at 273 MiB with the 201 parts open and 373 MiB with the 1,000, against 278
+  and 442. The large drawing peaked at 1,319 MiB against 892, because its views are worked out
+  side by side.
+- **The two scenes** open in under 10 ms, import in 0.1 to 0.2 s and take under 30 ms for
+  everything else. A mesh part has no exact body, so they make no drawing.
+- **First time.** The first mate edit after opening takes 0.4 s and the first mass report 0.4 s,
+  since each part is then built once. The first clash check takes 1.1 s and 2.3 s.
+
+What was slow, and why:
+
+| Step | Cause | Now |
+|---|---|---|
+| Clash check | the distance of every pair was measured in full, far ones too | asks only whether a pair comes within the limit, and stops at the first answer |
+| Mate edits and drags | the whole assembly was solved and proved again for each move | only the mechanism that changes, with what is known of the others kept |
+| Cuts | each placement read, built and meshed its part again and measured its volume twice | one build per part, shared by its cuts; the boundary shows whether a cut took anything |
+| Frames of a large assembly | the whole assembly was hashed every frame to see if it had changed | hashed once a change |
+| Opening | files were checked again on the window's thread, which also waited for the disk to keep the recent list | the loader's check stands, and the list is written without waiting |
+| Drawings | views were worked out one after another | side by side, one thread each |
+
+Still over the limits this was judged by (100 ms a click, 16 ms a frame, 2 s a rebuild):
+
+- a drawing of either assembly, and the large cut. What is left of both is the exact
+  hidden-line and cutting work itself ([gaps](needs-catallax.md));
+- a clash check, which is now the work of telling near pairs apart;
+- a move of the 201-part assembly's crank, 20 ms on that shared machine, spent solving its own
+  linkage.
+
+To measure again:
+
+```
+SPEED_OUT=out cargo test --release -p soliddraft-app --test assembly_speed -- --ignored --nocapture
+```
+
 ## Command line
 
 ```

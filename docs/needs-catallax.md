@@ -119,4 +119,4 @@ An imported STEP body that is not exact takes mesh exports, measuring, the featu
 - a measure of a tolerant or numerical body that integrates over each surface inside its trims, with volume, area, centroid, inertia and each face's own area;
 - a proven bound on the result, which needs a bound on the gap along each whole edge. `NativeTrim` holds samples only, and its residuals are not bounds.
 
-A measure over the trims would not need the display.
+A measure over the trims would not need the display. Until then SolidDraft searches each surface from the display's corners. `NativeSurface::project` without a place to start from cannot be relied on: on a half circle turned about an axis beside its centre it runs off to parameters near 5e12, millimetres from the surface's nearest point.

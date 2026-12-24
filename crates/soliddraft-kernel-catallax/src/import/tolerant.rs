@@ -8,10 +8,8 @@ use super::*;
 pub(super) const FORMAT: &str = "soliddraft-tolerant-import/1";
 
 /// The work a read may spend before the file is read again under Catallax's own limits.
-/// Proofs that finish late still find exact bodies in public assemblies, the slowest
-/// near 100 billion units, so this leaves them twice that and ends only the reads that
-/// would run for minutes.
-const READ_PROOF_WORK: u64 = 200 * crate::request::EDIT_STOPGAP_WORK;
+/// It is what an edit may do, so every file read within an edit reads as before.
+const READ_PROOF_WORK: u64 = crate::request::EDIT_STOPGAP_WORK;
 
 fn admission_error(error: catallax_import::tolerant::Error) -> KernelError {
     match error {

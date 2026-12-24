@@ -17,26 +17,21 @@ pub(super) const TOO_COMPLEX: &str = "This file is too complex to open yet.";
 
 /// The work an import may spend on the exact route before the approximate read answers
 /// instead. Half of what an edit may do: an exact import reads its file twice, so one
-/// that needs more could not finish inside the edit anyway.
+/// that needs more could not finish inside the edit, and a part that did could not be
+/// opened again. An import the user can cancel takes the same share, so the window and
+/// the command line give one answer.
 const EXACT_WORK: u64 = crate::request::EDIT_STOPGAP_WORK / 2;
 
-/// The same for an import the user can cancel, which has no work limit of its own. It
-/// keeps the slow exact imports such an import finishes today and ends the ones that
-/// would run for many minutes.
-const CANCELLABLE_EXACT_WORK: u64 = 200 * crate::request::EDIT_STOPGAP_WORK;
-
-/// Runs the exact route of a fresh STEP import under its share of the request, so the
-/// import cannot spend what reading and drawing the approximate body needs. `None` once
-/// it reaches that share. The share is counted in work units, so every machine stops at
-/// the same place.
+/// Runs the exact route of a fresh STEP import under [`EXACT_WORK`], so the import cannot
+/// spend what reading and drawing the approximate body needs. `None` once it reaches that
+/// share. The share is counted in work units, so every machine stops at the same place.
 fn within_exact_share<T>(run: impl FnOnce() -> T) -> Option<T> {
-    let share = if soliddraft_kernel_api::Interrupt::current().is_some() { CANCELLABLE_EXACT_WORK } else { EXACT_WORK };
     let attempt = catallax_numbers::capped_attempt(|| {
-        catallax_numbers::cap_attempt(share);
+        catallax_numbers::cap_attempt(EXACT_WORK);
         Ok(run())
     });
     // The stopped attempt did its work, so the request still pays for it.
-    attempt.map_err(|_| drop(catallax_numbers::OperationAllowance::reserve(share))).ok()
+    attempt.map_err(|_| drop(catallax_numbers::OperationAllowance::reserve(EXACT_WORK))).ok()
 }
 
 fn options(input: &ImportOptions) -> KernelResult<catallax_import::ImportOptions> {

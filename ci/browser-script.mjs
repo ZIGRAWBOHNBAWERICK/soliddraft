@@ -154,6 +154,20 @@ async function main() {
   step('load the site, new part');
   await v.load();
   check(await v.eval(`typeof window.wasmBindings.shown_script === 'function'`), 'the build has no script export');
+  // Before the first job starts the kernel worker: while `lateBy` is set, the page hears
+  // the worker that much later, all but its word that a program has started. The messages
+  // keep their order, as the browser keeps them.
+  await v.eval(`(() => {
+    const own = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage');
+    let due = 0;
+    Object.defineProperty(Worker.prototype, 'onmessage', { ...own, set(handler) {
+      own.set.call(this, event => {
+        const now = Date.now();
+        due = Math.max(due, now + (event.data.script_runs === true ? 0 : window.lateBy || 0));
+        if (due > now) setTimeout(handler, due - now, event); else handler(event);
+      });
+    } });
+  })()`);
   await v.click(NEW_PART);
   await v.settle(1500);
 
@@ -194,6 +208,12 @@ async function main() {
     same(report.line, line, `${name}: the line`);
     if (name === 'c5-fillet.ts') await v.shot('c5-fillet');
   }
+  // A slow machine: the worker's word that the engine stopped the loop reaches the page two
+  // seconds late. The page's backup timer waits for it, so the report still names the line.
+  await v.eval('window.lateBy = 2000');
+  const slow = await run(v, 'c5-loop.ts');
+  await v.eval('window.lateBy = 0');
+  same(slow.line, 3, `the late c5-loop.ts: ${JSON.stringify(slow)}: the line`);
   same((await run(v, 'measure.ts')).volume_mm3, 80360.28, 'the plate after five bad scripts');
 
   const failed = async (name, source, says, meanwhile, chosen) => {
@@ -235,7 +255,7 @@ async function main() {
     await v.frames();
     const gap = Math.round(await v.eval('window.longestGap'));
     step(`the longest wait for a frame was ${gap} ms`);
-    check(took < 20000, `${source}: stopped after ${took} ms`);
+    check(took < 25000, `${source}: stopped after ${took} ms`);
     check(gap < 4000, `${source}: the page drew nothing for ${gap} ms`);
   }
   // The message is its own: past its time the script would say that instead. Cancel is

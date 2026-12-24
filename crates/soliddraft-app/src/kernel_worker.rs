@@ -296,10 +296,8 @@ mod browser {
         static WATCH: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
     }
 
-    /// How often the page looks at a script's clock, and how far past its time a script
-    /// gets to be stopped by the engine, which knows the line it is on.
+    /// How often the page looks at a script's clock.
     const WATCH_EVERY_MS: i32 = 200;
-    const WATCH_GRACE_MS: f64 = 500.0;
 
     /// Whether the page still wants a job's builds: a cancelled or replaced job's answer
     /// still arrives, and its builds must not reach the kernel a later job reads.
@@ -325,7 +323,7 @@ mod browser {
         /// What runs when a job hands its rebuilt part over before its answer.
         early: HashMap<u64, Box<dyn FnMut()>>,
         /// The running script's own time so far in milliseconds, and since when it runs;
-        /// none while one of its commands does.
+        /// none while one of its commands does. Both are by the worker's clock.
         script: (f64, Option<f64>),
         /// The last panic the worker reported, the reason for the trap that follows it.
         panic: Option<String>,
@@ -473,10 +471,11 @@ mod browser {
             return;
         }
         if let Some(runs) = get(data, "script_runs").as_bool() {
+            // The worker's own stamp: a page busy drawing hears this late.
+            let at = get(data, "at").as_f64().unwrap_or_else(js_sys::Date::now);
             let (spent, since) = &mut shared.script;
-            let now = js_sys::Date::now();
-            *spent += since.take().map_or(0.0, |since| (now - since).max(0.0));
-            *since = runs.then_some(now);
+            *spent += since.take().map_or(0.0, |since| (at - since).max(0.0));
+            *since = runs.then_some(at);
             return;
         }
         let Some(id) = get(data, "id").as_f64().map(|id| id as u64) else {
@@ -672,7 +671,8 @@ mod browser {
             let Some(old) = client.as_ref() else { return };
             let mut shared = old.shared.borrow_mut();
             let (spent, Some(since)) = shared.script else { return };
-            if spent + js_sys::Date::now() - since < limits.time.as_secs_f64() * 1e3 + WATCH_GRACE_MS {
+            let backstop = soliddraft_script::engine::backstop(&limits).as_secs_f64() * 1e3;
+            if spent + js_sys::Date::now() - since < backstop {
                 return;
             }
             shared.script = (0.0, None);
@@ -690,6 +690,7 @@ mod browser {
     pub(crate) fn tell_script_clock(runs: bool) {
         let message = js_sys::Object::new();
         set(&message, "script_runs", &runs.into());
+        set(&message, "at", &js_sys::Date::now().into());
         if let Ok(scope) = js_sys::global().dyn_into::<web_sys::DedicatedWorkerGlobalScope>() {
             let _ = scope.post_message(&message);
         }

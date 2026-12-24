@@ -81,6 +81,15 @@ struct Clock {
     stopped: Cell<Option<&'static str>>,
 }
 
+/// How much of its own time a program has had when whoever can end it from outside does so.
+///
+/// The engine stops at the program's time and names its line. The outside stopper cannot
+/// know the line, so it is for a program the engine cannot stop, and leaves the engine as
+/// long again: a slow or busy machine can be seconds late to run the engine or to hear it.
+pub fn backstop(limits: &Limits) -> Duration {
+    limits.time * 2
+}
+
 /// What a program that ran past its own time is told.
 pub fn overtime(limits: &Limits) -> String {
     format!(

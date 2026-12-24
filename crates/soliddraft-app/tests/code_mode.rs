@@ -457,7 +457,7 @@ fn a_script_beside_the_window_applies_is_cancelled_or_finds_the_part_changed() {
     let began = std::time::Instant::now();
     let report = beside(&mut state, endless);
     assert!(report["failed"].as_str().unwrap().contains("ran for more than 5 seconds"), "{report}");
-    assert!(began.elapsed() < std::time::Duration::from_secs(12), "{:?}", began.elapsed());
+    assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
 
     script::start(&mut state, "test.ts", endless);
     assert!(script::poll(&mut state));

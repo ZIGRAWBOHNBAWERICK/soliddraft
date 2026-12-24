@@ -187,6 +187,10 @@ pub struct Document {
     /// The solver's verdict on the last sketch a command solved.
     pub(crate) last_solve: Option<SolveStatus>,
     pub(crate) journal: Option<soliddraft_document::journal::Identity>,
+    /// The script the part keeps, if it was made by one.
+    pub(crate) script: Option<crate::PartScript>,
+    /// Ids for the features a script makes, in a copy it runs on.
+    pub(crate) planned: Option<crate::script::PlannedIds>,
 }
 
 impl std::fmt::Debug for Document {
@@ -234,6 +238,8 @@ impl Document {
             log: Vec::new(),
             last_solve: None,
             journal: Some(Default::default()),
+            script: None,
+            planned: None,
         }
     }
 

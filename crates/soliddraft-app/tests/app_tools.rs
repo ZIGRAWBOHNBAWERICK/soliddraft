@@ -1080,6 +1080,8 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
         s.call("extrude", json!({"sketch":"Sketch1","depth":depth,"flip":false}));
         s.call(verb, edit);
     }
+    s.call("save_as_script", json!({}));
+    s.call("undo", json!({}));
     let target = s.state.doc.active_body;
     s.state.doc.new_body();
     let tool = s.state.doc.active_body;

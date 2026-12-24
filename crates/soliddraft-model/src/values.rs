@@ -317,6 +317,161 @@ impl Values {
             && self.comments.is_empty()
     }
 
+    /// Each global's name and expression text, in creation order.
+    pub fn globals(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.entries.iter().map(|value| (value.name.as_str(), value.expression.text()))
+    }
+
+    /// Each global's number, which it keeps when it is renamed, with its name and text.
+    pub fn numbered(&self) -> impl Iterator<Item = (u32, &str, &str)> {
+        self.entries.iter().map(|value| (value.id, value.name.as_str(), value.expression.text()))
+    }
+
+    /// Each driven input and its expression text.
+    pub fn drivers(&self) -> impl Iterator<Item = (&Input, &str)> {
+        self.bindings.iter().map(|binding| (&binding.input, binding.expression.text()))
+    }
+
+    /// Whether a script says the same of both: the named values, what they drive and how
+    /// formulas are read. Comments, given names and tracked measurements are not in a script.
+    pub(crate) fn says_the_same(&self, other: &Self) -> bool {
+        self.entries == other.entries
+            && self.bindings == other.bindings
+            && (self.degrees, self.excel_numbers) == (other.degrees, other.excel_numbers)
+    }
+
+    /// No values, read by the same rules.
+    pub(crate) fn without_values(&self) -> Self {
+        Self { degrees: self.degrees, excel_numbers: self.excel_numbers, ..Self::default() }
+    }
+
+    /// Takes over the comments, names and tracked measurements of `old` that still have
+    /// what they belong to.
+    pub(crate) fn keep_notes(&mut self, old: &Values, features: &[Feature]) {
+        let here = |input: &Input| params::read(features, input).is_some();
+        for pin in &old.names {
+            let free = self.names.iter().all(|p| p.input != pin.input && p.name != pin.name);
+            if free && !self.is_global(&pin.name) && here(&pin.input) {
+                self.names.push(pin.clone());
+            }
+        }
+        for (name, comment) in &old.comments {
+            if self.is_global(name) || self.names.iter().any(|p| p.name == *name) {
+                self.comments.entry(name.clone()).or_insert_with(|| comment.clone());
+            }
+        }
+        if self.tracked.is_empty() {
+            self.tracked.clone_from(&old.tracked);
+        }
+    }
+
+    /// These values with what made `edited` of `base`: values renamed, set, added and removed,
+    /// and what they drive. `features` are the ones they are for.
+    pub(crate) fn with_changes(&self, base: &Self, edited: &Self, features: &[Feature]) -> Result<Self, String> {
+        if base == edited {
+            return Ok(self.clone());
+        }
+        let mut next = self.clone();
+        let own = |values: &Self, id: u32| values.entries.iter().find(|v| v.id == id).cloned();
+        for new in &edited.entries {
+            if let Some(old) = own(base, new.id).filter(|old| old.name != new.name && next.is_global(&old.name)) {
+                next.rename(&old.name, &new.name, features, std::iter::empty())?;
+            }
+        }
+        for pin in &edited.names {
+            match base.pinned(&pin.input) {
+                Some(name) if name == pin.name => {}
+                Some(name) if next.pinned(&pin.input) == Some(name) => {
+                    next.rename(name, &pin.name, features, std::iter::empty())?;
+                }
+                _ => {
+                    next.names.retain(|p| p.input != pin.input);
+                    next.names.push(pin.clone());
+                }
+            }
+        }
+        let let_go = |input: &Input| {
+            let drives = |values: &Self| values.bindings.iter().any(|b| b.input == *input);
+            drives(base) && !drives(edited)
+        };
+        next.bindings.retain(|b| !let_go(&b.input));
+
+        // A value may read one that comes after it here, so each is tried until all are in.
+        enum Said<'v> {
+            Value(&'v str, &'v str),
+            Drive(&'v Input, &'v str),
+        }
+        let mut left: Vec<Said<'_>> = Vec::new();
+        for value in &edited.entries {
+            let text = value.expression.text.as_str();
+            if own(base, value.id).is_none_or(|old| old.expression.text != text)
+                && next.expression(&value.name) != Some(text)
+            {
+                left.push(Said::Value(&value.name, text));
+            }
+        }
+        for binding in &edited.bindings {
+            let text = binding.expression.text.as_str();
+            if base.driver(&binding.input) != Some(text) && next.driver(&binding.input) != Some(text) {
+                left.push(Said::Drive(&binding.input, text));
+            }
+        }
+        while !left.is_empty() {
+            let (count, mut why) = (left.len(), String::new());
+            left.retain(|said| {
+                let mut with = next.clone();
+                let done = match said {
+                    Said::Value(name, text) => with.set(name, text, features),
+                    Said::Drive(input, text) => with.drive((*input).clone(), text, features),
+                };
+                match done {
+                    Ok(()) => next = with,
+                    Err(error) => {
+                        why = error;
+                        return true;
+                    }
+                }
+                false
+            });
+            if left.len() == count {
+                return Err(why);
+            }
+        }
+        let mut gone: Vec<&NamedValue> =
+            base.entries.iter().filter(|old| own(edited, old.id).is_none() && next.is_global(&old.name)).collect();
+        while let Some(at) = gone.iter().position(|old| next.remove(&old.name).is_ok()) {
+            gone.remove(at);
+        }
+        if let Some(old) = gone.first() {
+            return next.remove(&old.name).map(|()| next);
+        }
+        for name in base.comments.keys().filter(|name| !edited.comments.contains_key(*name)) {
+            next.comments.remove(name);
+        }
+        for (name, comment) in &edited.comments {
+            if base.comments.get(name) != Some(comment) {
+                next.comments.insert(name.clone(), comment.clone());
+            }
+        }
+        if base.tracked != edited.tracked {
+            next.tracked.clone_from(&edited.tracked);
+        }
+        if base.degrees != edited.degrees {
+            next.degrees = edited.degrees;
+        }
+        if base.excel_numbers != edited.excel_numbers {
+            next.excel_numbers = edited.excel_numbers;
+        }
+        Ok(next)
+    }
+
+    /// Drops what belongs to a feature that is not in `features`.
+    pub(crate) fn keep_only(&mut self, features: &[Feature]) {
+        self.bindings.retain(|b| params::read(features, &b.input).is_some());
+        self.names.retain(|p| params::read(features, &p.input).is_some());
+        self.tracked.clear();
+    }
+
     fn pinned(&self, input: &Input) -> Option<&str> {
         self.names.iter().find(|p| p.input == *input).map(|p| p.name.as_str())
     }

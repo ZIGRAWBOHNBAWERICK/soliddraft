@@ -67,6 +67,8 @@ impl Document {
         let (document, revision) = (doc.id, doc.semantic_hash());
         doc.id = id.unwrap_or_default();
         doc.opposite_of = None;
+        // The script makes the source, not its opposite hand.
+        doc.script = None;
         doc.held_rollback = None;
         // What is below the rollback bar is not part of the shape the source shows.
         let below: Vec<FeatureId> = doc.features[doc.active_count()..].iter().map(|f| f.id).collect();

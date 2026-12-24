@@ -1,10 +1,15 @@
 //! Native drawing requests run on a part snapshot, with a bounded reply to the client.
+//!
+//! No call holds the window. One that changes a part made by a script is answered when the
+//! script says the change, which is written beside the window, and the next call starts only
+//! then. A script a client sends runs beside the window too.
 
 use crate::app_tools::AppTools;
 use crate::command_tools::{Surface, tool_specs};
 use crate::drawing::{DrawingSession, NewDrawing};
+use crate::script::{job, sync};
 use crate::state::AppState;
-use serde_json::Value;
+use serde_json::{Value, json};
 use soliddraft_assistant::mcp::{HttpCall, HttpServer, McpSession};
 use soliddraft_assistant::tools::{Caller, ToolHost, ToolOutput, ToolSpec, schema, validate};
 use soliddraft_document::DocumentId;
@@ -26,6 +31,74 @@ pub struct McpEndpoint {
     session: McpSession,
     waker: Option<Arc<dyn Fn() + Send + Sync>>,
     drawing: Option<DrawingJob>,
+    waiting: VecDeque<Waiting>,
+}
+
+/// A request whose next call can't start or be answered yet.
+struct Waiting {
+    request: Request,
+    call: Step,
+}
+
+/// How far a call is.
+enum Step {
+    /// It starts when the script says the edits before it.
+    Asked,
+    /// It has run on this part, and is answered when the script says what it changed.
+    Ran(ToolOutput, DocumentId),
+    /// The client's script runs.
+    Script,
+    /// The part is being written as a script.
+    Save,
+}
+
+impl Step {
+    /// Whether what it waits for is still going on.
+    fn waits(&self, state: &AppState) -> bool {
+        match self {
+            Self::Asked => sync::writes(state),
+            Self::Ran(_, part) => *part == state.doc.instance() && sync::writes(state),
+            Self::Script => state.script.answer.is_none(),
+            Self::Save => job::busy(state),
+        }
+    }
+}
+
+/// Runs one call and notes how far it got.
+struct Starting<'s> {
+    state: &'s mut AppState,
+    step: Option<Step>,
+}
+
+impl ToolHost for Starting<'_> {
+    fn tools(&self) -> Vec<ToolSpec> {
+        tool_specs(Surface::Mcp)
+    }
+
+    fn call(&mut self, name: &str, input: Value, caller: &Caller) -> ToolOutput {
+        let started = match name {
+            // An open sketch or form keeps an edit from being written. The tool says so.
+            "run_script" if crate::script::tools::runs(&input) && self.state.doc.model().in_step() => {
+                Some((job::start_for_assistant(self.state, input.clone(), caller), Step::Script))
+            }
+            "save_as_script" if self.state.doc.model().script().is_none() => {
+                Some((job::start(self.state, job::Task::Write, job::Whose::Written), Step::Save))
+            }
+            _ => None,
+        };
+        match started {
+            Some((Ok(()), step)) if !cfg!(target_arch = "wasm32") => {
+                self.step = Some(step);
+                ToolOutput::later()
+            }
+            Some((Err(why), _)) => ToolOutput::error(why),
+            _ => {
+                let out = AppTools { state: self.state }.run_tool(name, input, caller);
+                self.step = Some(Step::Ran(out.clone(), self.state.doc.instance()));
+                out
+            }
+        }
+    }
 }
 
 #[derive(PartialEq)]
@@ -94,15 +167,75 @@ impl McpEndpoint {
             session: McpSession::new("soliddraft", env!("CARGO_PKG_VERSION"), crate::command_tools::MCP_INSTRUCTIONS),
             waker,
             drawing: None,
+            waiting: VecDeque::new(),
         })
     }
 
     pub(super) fn service(&mut self, state: &mut AppState) -> bool {
         self.poll_drawing(state);
-        while let Ok(call) = self.calls.try_recv() {
+        self.poll_waiting(state);
+        while self.waiting.is_empty()
+            && let Ok(call) = self.calls.try_recv()
+        {
             self.drive(Request::new(call), state);
         }
-        self.drawing.as_ref().is_some_and(|job| job.request.is_some())
+        !self.waiting.is_empty() || self.drawing.as_ref().is_some_and(|job| job.request.is_some())
+    }
+
+    fn poll_waiting(&mut self, state: &mut AppState) {
+        while self.waiting.front().is_some_and(|waiting| !waiting.call.waits(state))
+            && let Some(Waiting { request, call }) = self.waiting.pop_front()
+        {
+            let output = match call {
+                Step::Asked => {
+                    self.drive(request, state);
+                    continue;
+                }
+                Step::Ran(out, part) => {
+                    let followed = if part != state.doc.instance() {
+                        Ok(Some("Another part was opened before the script said this change.".to_owned()))
+                    } else if state.doc.model().in_step() {
+                        sync::outcome(state)
+                    } else {
+                        Ok(Some("The script says this change once the open sketch or form is closed.".to_owned()))
+                    };
+                    AppTools { state }.followed(out, followed)
+                }
+                Step::Script => {
+                    let out =
+                        state.script.answer.take().unwrap_or_else(|| ToolOutput::error("The script was stopped."));
+                    self.ran(request, out, state);
+                    continue;
+                }
+                Step::Save => match state.doc.model().script() {
+                    Some(script) => ToolOutput::json(&json!({ "script": script.source })),
+                    None => {
+                        let last = state.script.last.as_ref().and_then(|last| last["failed"].as_str());
+                        ToolOutput::error(last.unwrap_or("The part can't be saved as a script yet."))
+                    }
+                },
+            };
+            self.answer(request, output, state);
+        }
+    }
+
+    /// Answers a call that has run, now or when the script says what it changed.
+    fn ran(&mut self, request: Request, out: ToolOutput, state: &mut AppState) {
+        if sync::writes(state) {
+            let call = Step::Ran(out, state.doc.instance());
+            self.waiting.push_back(Waiting { request, call });
+        } else {
+            let out = AppTools { state }.followed(out, Ok(None));
+            self.answer(request, out, state);
+        }
+    }
+
+    /// Answers a request's next call and goes on with the ones after it.
+    fn answer(&mut self, mut request: Request, output: ToolOutput, state: &mut AppState) {
+        let message = request.next().expect("the call is waiting").clone();
+        let reply = self.session.handle(&mut Answered(output), message);
+        request.answered(reply);
+        self.drive(request, state);
     }
 
     fn poll_drawing(&mut self, state: &mut AppState) {
@@ -135,26 +268,27 @@ impl McpEndpoint {
         }
     }
 
-    fn finish_drawing(&mut self, mut request: Request, result: Result<DrawingSession, String>, state: &mut AppState) {
+    fn finish_drawing(&mut self, request: Request, result: Result<DrawingSession, String>, state: &mut AppState) {
         let output = match result {
             Ok(session) => ToolOutput::json(&AppTools { state }.install_drawing(session)),
             Err(message) => ToolOutput::error(message),
         };
-        let message = request.next().expect("the drawing call is waiting").clone();
-        let reply = self.session.handle(&mut DrawingReply(output), message);
-        request.answered(reply);
-        self.drive(request, state);
+        self.answer(request, output, state);
     }
 
     fn drive(&mut self, mut request: Request, state: &mut AppState) {
         while let Some(message) = request.next().cloned() {
+            let calls = message.get("id").is_some() && message["method"] == "tools/call";
+            if calls && sync::writes(state) {
+                self.waiting.push_back(Waiting { request, call: Step::Asked });
+                return;
+            }
             let input = message["params"]
                 .get("arguments")
                 .filter(|v| !v.is_null())
                 .cloned()
                 .unwrap_or_else(|| serde_json::json!({}));
-            let make = message.get("id").is_some()
-                && message["method"] == "tools/call"
+            let make = calls
                 && message["params"]["name"] == "make_drawing"
                 && validate(&schema::object(&crate::app_tools::make_drawing_params()), &input).is_ok();
             let reply = if make {
@@ -174,12 +308,19 @@ impl McpEndpoint {
                         self.drawing = Some(job);
                         return;
                     }
-                    Err(message_text) => {
-                        self.session.handle(&mut DrawingReply(ToolOutput::error(message_text)), message)
-                    }
+                    Err(message_text) => self.session.handle(&mut Answered(ToolOutput::error(message_text)), message),
                 }
             } else {
-                self.session.handle(&mut AppTools { state }, message)
+                let mut host = Starting { state, step: None };
+                let reply = self.session.handle(&mut host, message);
+                match host.step {
+                    Some(Step::Ran(out, _)) => return self.ran(request, out, state),
+                    Some(call) => {
+                        self.waiting.push_back(Waiting { request, call });
+                        return;
+                    }
+                    None => reply,
+                }
             };
             request.answered(reply);
         }
@@ -187,9 +328,10 @@ impl McpEndpoint {
     }
 }
 
-struct DrawingReply(ToolOutput);
+/// Gives a call the answer it has already got.
+struct Answered(ToolOutput);
 
-impl ToolHost for DrawingReply {
+impl ToolHost for Answered {
     fn tools(&self) -> Vec<ToolSpec> {
         tool_specs(Surface::Mcp)
     }

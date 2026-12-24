@@ -11,10 +11,61 @@ use soliddraft_sketch::{P2, Sketch};
 use crate::context::ContextFace;
 use crate::reference::{EdgeRef, FaceRef, Generator, VertexRef};
 
-/// Id of a feature. It never changes and is never reused within a document.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+/// Id of a feature. It never changes and is never reused within a document. It is saved as a
+/// number, or by name inside [`with_feature_names`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FeatureId(pub u32);
+
+thread_local! {
+    static NAMES: std::cell::RefCell<Option<Vec<(FeatureId, String)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The one key of a feature written by name: `{"feature_named": "Sketch1"}`.
+const FEATURE_NAMED: &str = "feature_named";
+
+/// Runs `task` with every feature id written and read by its name, wherever a definition
+/// holds one. A definition then means the same in a part that numbers its features
+/// differently.
+pub fn with_feature_names<T>(names: Vec<(FeatureId, String)>, task: impl FnOnce() -> T) -> T {
+    struct Before(Option<Vec<(FeatureId, String)>>);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            NAMES.set(self.0.take());
+        }
+    }
+    let _before = Before(NAMES.replace(Some(names)));
+    task()
+}
+
+impl Serialize for FeatureId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let name = NAMES.with_borrow(|names| {
+            names.as_ref().and_then(|names| names.iter().find(|(id, _)| id == self).map(|(_, name)| name.clone()))
+        });
+        match name {
+            Some(name) => serializer.collect_map([(FEATURE_NAMED, name)]),
+            None => serializer.serialize_u32(self.0),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FeatureId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        if NAMES.with_borrow(Option::is_none) {
+            return u32::deserialize(deserializer).map(FeatureId);
+        }
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let Some(name) = value.get(FEATURE_NAMED).and_then(serde_json::Value::as_str) else {
+            let id = value.as_u64().and_then(|id| u32::try_from(id).ok());
+            return id.map(FeatureId).ok_or_else(|| D::Error::custom("a feature is given by name"));
+        };
+        let found = NAMES.with_borrow(|names| {
+            names.as_ref().and_then(|names| names.iter().find(|(_, other)| other == name).map(|(id, _)| *id))
+        });
+        found.ok_or_else(|| D::Error::custom(format!("no feature named `{name}`")))
+    }
+}
 
 impl fmt::Display for FeatureId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

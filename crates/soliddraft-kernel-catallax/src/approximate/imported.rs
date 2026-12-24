@@ -238,10 +238,8 @@ pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usiz
         }
         let mut edges = Vec::new();
         for usage in face.loops.iter().flat_map(|boundary| &boundary.edges) {
-            let adjacent = adjacency.entry(usage.edge).or_default();
-            if !adjacent.contains(&id) {
-                adjacent.push(id);
-            }
+            // A seam lies between a face and itself, and names that face twice.
+            adjacency.entry(usage.edge).or_default().push(id);
             let edge = this.edges[&definition.edges()[usage.edge].name];
             if !edges.contains(&edge) {
                 edges.push(edge);
@@ -373,10 +371,7 @@ fn checked_topology(
                     if !edges.contains(&edge_id) {
                         edges.push(edge_id);
                     }
-                    let adjacent = adjacency.entry(edge).or_default();
-                    if !adjacent.contains(&id) {
-                        adjacent.push(id);
-                    }
+                    adjacency.entry(edge).or_default().push(id);
                 }
             }
         }

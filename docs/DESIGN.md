@@ -203,7 +203,9 @@ open sketch, as SOLIDWORKS's tools of the same names do. Convert entities takes 
 picked edge, or every edge of a picked face; Silhouette edges takes the outline of a
 picked curved face, seen along the sketch's normal. The projections are ordinary
 profile geometry, held fixed and linked to their source by persistent name: every
-rebuild moves them to where the part is now. A projection whose source is gone keeps
+rebuild moves them to where the part is now. While a part is edited in an assembly both
+tools take the dimmed parts too ([assemblies.md](assemblies.md#editing-a-part-in-context)).
+A projection whose source is gone keeps
 its last shape, turns `LOST_LINK`, `#9a6a16`, and the sketch status names it. Unlink
 from part keeps a projection as free geometry. Use in a sketch, on a flat face's
 right-click menu, opens a sketch on the face with its edges projected.

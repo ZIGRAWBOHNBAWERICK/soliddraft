@@ -196,7 +196,7 @@ impl Reader {
                     continue;
                 }
             };
-            let local = doc.table().local(child);
+            let local = doc.placed_local(child);
             components.push(Placed {
                 name: label,
                 node,

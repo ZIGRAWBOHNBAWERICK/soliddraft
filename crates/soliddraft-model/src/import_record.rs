@@ -14,6 +14,10 @@
 //! configurations put definitions back, and each finds its own record again. None of it is
 //! in a definition, so no hash, comparison, undo step or rebuild key holds any.
 //!
+//! What a part last read from another part of an assembly is no such record. The part holds
+//! nothing to read it from again, and it decides the shape, so it is an input like a typed
+//! dimension and stays in the sketch that uses it (see [`crate::context`]).
+//!
 //! Parts saved before `soliddraft-part/17` kept everything the reader had measured inside
 //! the feature. That is read for which reader made the body and how it numbered the
 //! faces; the rest is ignored.

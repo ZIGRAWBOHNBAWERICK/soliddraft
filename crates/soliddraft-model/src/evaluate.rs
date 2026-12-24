@@ -184,7 +184,7 @@ impl Document {
             materials: self.materials.clone(),
             pmi: self.pmi.clone(),
             opposite_of: self.opposite_of.clone(),
-            opened_as: self.opened_as.clone(),
+            stated_revision: self.stated_revision.clone(),
             readings: self.readings.clone(),
             settings: self.settings.clone(),
             view: self.view.clone(),
@@ -192,7 +192,7 @@ impl Document {
             built: self.built.clone(),
             dirty: self.dirty,
             cache: self.cache.clone(),
-            linked_shapes: self.linked_shapes.clone(),
+            as_opened: self.as_opened,
             undo: Vec::new(),
             redo: Vec::new(),
             cleared_redo: None,
@@ -222,8 +222,12 @@ impl Document {
         if source.is_dirty() {
             return Err("the completed build still has unbuilt definitions".into());
         }
-        let definition = crate::exact::bytes(&(&self.features, self.rollback));
-        if definition.is_none() || definition != crate::exact::bytes(&(&source.features, source.rollback)) {
+        // The source wrote where its rebuild placed projected curves; this part has yet to.
+        let definition = |d: &Document| {
+            crate::exact::bytes(&(crate::sketch_links::without_positions(&d.features).as_ref(), d.rollback))
+        };
+        let mine = definition(self);
+        if mine.is_none() || mine != definition(source) {
             return Err("the completed build does not match the current feature definitions".into());
         }
         let versions = self.cache.import(&source.cache);
@@ -244,9 +248,9 @@ impl Document {
                     built
                 })
                 .collect();
-            self.linked_shapes.clone_from(&source.linked_shapes);
             self.readings.adopt(&source.readings);
             self.dirty = self.built.len();
+            self.settle_links(Self::rebuild_inner);
             self.cache.trim(&self.built);
             self.refresh_tracked();
             Ok(())
@@ -282,6 +286,7 @@ impl Document {
         let journal = self.journal_command(|| serde_json::json!({"op":"rebuild"}));
         let _ = journal.finish({
             self.rebuild_inner();
+            self.settle_links(Self::rebuild_inner);
             self.refresh_tracked();
             Ok::<_, String>(())
         });
@@ -314,12 +319,6 @@ impl Document {
         cache.trim(&self.built);
         self.cache = cache;
         self.dirty = self.built.len();
-        // Where each sketch's projected curves are now, for a rebuild that loses a source.
-        for (f, built) in self.features.iter().zip(&self.built) {
-            if let Some(linked) = built.sketch.as_ref().and_then(|s| s.linked.as_ref()) {
-                self.linked_shapes.insert(f.id, linked.clone());
-            }
-        }
     }
 
     /// Marks every feature from `index` down as stale.
@@ -373,7 +372,8 @@ impl Document {
         if let Some(kept) = kept {
             return kept.clone();
         }
-        let key = cache.key(f, current, std::mem::take(&mut reads.versions));
+        let versions = std::mem::take(&mut reads.versions);
+        let mut key = cache.key(f, current, versions.clone());
         if let Some(built) = cache.get(&key) {
             return built;
         }
@@ -551,6 +551,18 @@ impl Document {
             built = Built::failed(current, refusal);
         }
         self.measure_import(f, &mut built);
+        // Where projected curves land is part of the definition from here on, so the build is
+        // kept under that definition: the next rebuild starts from it.
+        if let FeatureKind::Sketch(s) = &f.kind
+            && let Some(placed) = built.sketch.as_ref().and_then(|b| b.placed.as_ref())
+            && placed.entities != s.sketch.entities
+        {
+            let kind = FeatureKind::Sketch(SketchFeature { plane: s.plane.clone(), sketch: placed.clone() });
+            key = cache.key(&Feature { kind, ..f.clone() }, current, versions);
+            if let Some(built) = cache.get(&key) {
+                return built;
+            }
+        }
         cache.insert(key, built.in_body(f), &self.kernel)
     }
 
@@ -679,10 +691,9 @@ impl Document {
             Err(built) => return *built,
         };
         // Curves projected from the part move to where the part is now.
-        let linked = (!s.sketch.links.is_empty()).then(|| {
-            let end = self.index_of(f.id).unwrap_or(self.built.len());
-            self.refresh_links(f.id, &s.sketch, plane, end)
-        });
+        let (placed, linked) = (!s.sketch.links.is_empty())
+            .then(|| self.place_links(&s.sketch, plane, self.index_of(f.id).unwrap_or(self.built.len())))
+            .unzip();
         let regions = linked.as_ref().unwrap_or(&s.sketch).regions().map_err(|e| e.to_string());
         Built {
             body_key: 0,
@@ -697,6 +708,7 @@ impl Document {
                 support,
                 regions,
                 linked,
+                placed,
             }),
             plane: None,
             version: 0,
@@ -933,8 +945,14 @@ impl Document {
             },
             ProfileSource::Shape { datum, shape } => {
                 let regions = shape.sketch().and_then(|s| s.regions().map_err(|e| e.to_string()));
-                shape_sketch =
-                    BuiltSketch { plane: datum.plane(), on_face: false, support: None, regions, linked: None };
+                shape_sketch = BuiltSketch {
+                    plane: datum.plane(),
+                    on_face: false,
+                    support: None,
+                    regions,
+                    linked: None,
+                    placed: None,
+                };
                 &shape_sketch
             }
         };

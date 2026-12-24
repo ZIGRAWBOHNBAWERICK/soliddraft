@@ -62,6 +62,7 @@ pub mod placement;
 pub mod reference_mesh;
 pub mod scene;
 pub mod schema;
+pub mod simulation;
 pub mod source;
 pub mod step;
 pub mod store;
@@ -109,6 +110,7 @@ pub use schema::{
     PatternRule, Source, Units,
 };
 pub use schema::{CollisionChoice, CollisionShape};
+pub use simulation::{SimExtra, SimJoint, SimLink, SimRef, Simulation};
 pub use source::{DisplaySource, FileSource, KernelSource};
 pub use step::{BuiltPart, StepDocuments, StepImport, StepPlan, StepWritten, build_part, write_step};
 pub use store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, Freshness, LoadState};

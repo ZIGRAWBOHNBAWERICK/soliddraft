@@ -52,6 +52,7 @@ use crate::mates::{Mate, MateEntry, MateId};
 use crate::part_ops::MirrorAxis;
 use crate::path::{ComponentId, OccurrencePath, PatternId, SourceId, Step};
 use crate::placement::Placement;
+use crate::simulation::Simulation;
 
 /// The format tag this version writes.
 pub const FORMAT: &str = "soliddraft-assembly/1";
@@ -70,8 +71,14 @@ pub const COLLISION_FORMAT: &str = "soliddraft-assembly/6";
 /// Assembly truth with a component fixed in place, which earlier versions do not know. It
 /// holds anything the versions before it hold.
 pub const FIXED_FORMAT: &str = "soliddraft-assembly/7";
+/// Assembly truth with simulator values, which earlier versions do not know. It holds
+/// anything the versions before it hold.
+pub const SIMULATION_FORMAT: &str = "soliddraft-assembly/10";
 /// The newest assembly major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = 7;
+pub const NEWEST_FORMAT: u32 = 10;
+/// Numbers below it kept for what this version does not have: cuts through the assembly,
+/// and references between its parts in the assembly's own truth. It reads neither.
+pub const RESERVED_FORMATS: [u32; 2] = [8, 9];
 
 /// The collision shape robot export gives a part, in place of the one it picks itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -167,6 +174,9 @@ pub struct Assembly {
     /// one that fits it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collision: Vec<CollisionChoice>,
+    /// Simulator values of robot export's links and joints.
+    #[serde(default, skip_serializing_if = "Simulation::is_empty")]
+    pub simulation: Simulation,
     /// The next free id for a component, pattern, source, mate or value. Ids are never
     /// reused.
     pub next_id: u32,
@@ -696,6 +706,7 @@ impl Assembly {
             unresolved_mates: Vec::new(),
             opposite_of: None,
             collision: Vec::new(),
+            simulation: Simulation::default(),
             viewport_states: DisplayStates::default(),
             mates: Vec::new(),
             values: ValueTable::default(),
@@ -713,7 +724,9 @@ impl Assembly {
     }
 
     pub(crate) fn written_format(&self) -> &'static str {
-        if self.components.iter().any(|c| c.fixed) {
+        if !self.simulation.is_empty() {
+            SIMULATION_FORMAT
+        } else if self.components.iter().any(|c| c.fixed) {
             FIXED_FORMAT
         } else if !self.collision.is_empty() {
             COLLISION_FORMAT
@@ -839,6 +852,7 @@ impl Assembly {
         self.patterns.sort_by_key(|p| p.id);
         self.overrides.sort_by(|a, b| a.path.cmp(&b.path));
         self.collision.sort_by(|a, b| a.path.cmp(&b.path));
+        self.simulation.normalize();
         self.appearances.sort_by(|a, b| a.path.cmp(&b.path));
         self.mates.sort_by_key(MateEntry::order);
         self.snapshots.normalise();
@@ -900,6 +914,7 @@ impl Assembly {
     pub fn validate(&self) -> Result<(), Invalid> {
         let bad = |m: String| Err(Invalid(m));
         check_viewport_states(&self.viewport_states).map_err(Invalid)?;
+        self.simulation.check().map_err(Invalid)?;
         let mut ids = HashSet::new();
         let all = self
             .sources

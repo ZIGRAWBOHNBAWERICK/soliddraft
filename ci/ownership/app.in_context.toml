@@ -2,5 +2,5 @@
 name = "app.in_context"
 owner = "core"
 crate = "soliddraft-app"
-paths = ["crates/soliddraft-app/src/in_context.rs"]
+paths = ["crates/soliddraft-app/src/in_context.rs", "crates/soliddraft-app/src/in_context/"]
 module = ["in_context"]

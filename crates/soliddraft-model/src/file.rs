@@ -12,8 +12,9 @@
 //!   appearance data, `/6` for extrusion options, `/7` for Hole Wizard features,
 //!   `/8` for graded wall thickness, `/9` for slots, stepped holes, grid patterns,
 //!   fillet setback fits and faces replaced onto a plane, `/10` for wraps and fills,
-//!   `/11` for offset paths, `/13` for sheet metal, or `/17` for bodies read from a file),
-//!   the part's name and units, every feature in tree order with its parameters, sketch and persistent
+//!   `/11` for offset paths, `/13` for sheet metal, `/16` for references to other parts of
+//!   an assembly, or `/17` for bodies read from a file), the part's name and units, every
+//!   feature in tree order with its parameters, sketch and persistent
 //!   references, the rollback bar and the next free feature id, and when it has them
 //!   the part's text properties and its material and appearance assignments with copies
 //!   of what they use (see [`materials`](crate::materials)). It never holds kernel ids or
@@ -121,19 +122,25 @@ const SHEET_METAL_VERSION: u32 = 13;
 /// They still open, and save as [`READINGS_FORMAT`].
 pub const SHARED_EVIDENCE_FORMAT: &str = "soliddraft-part/14";
 const SHARED_EVIDENCE_VERSION: u32 = 14;
-/// Parts with an imported body or a fitted scan require this version: what the reader made
-/// of the file is kept beside the features, with the names of the file's faces by their
-/// numbers in it.
+/// Parts whose sketches take curves from other parts of an assembly, or a plane kept with
+/// what finds it again, require this version, which also reads everything before it. An
+/// older reader would look for the other part's edges in this one.
+pub const IN_CONTEXT_FORMAT: &str = "soliddraft-part/16";
+const IN_CONTEXT_VERSION: u32 = 16;
+/// Parts with an imported body or a fitted scan require this version, which also reads
+/// everything before it: what the reader made of the file is kept beside the features, with
+/// the names of the file's faces by their numbers in it.
 pub const READINGS_FORMAT: &str = "soliddraft-part/17";
 const READINGS_VERSION: u32 = 17;
-/// Versions given to parts this reader does not know yet.
-const RESERVED_VERSIONS: [u32; 2] = [15, 16];
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
 const EARLY_OPTIONS_VERSION: u32 = 4;
 /// The newest part major version this reader accepts.
 pub const NEWEST_FORMAT: u32 = READINGS_VERSION;
+/// A version kept for work this one does not hold: scripts. Its files are refused like any
+/// newer file.
+const RESERVED_VERSIONS: [u32; 1] = [15];
 /// The format tag of part files from before the document envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-part/1";
 /// The file name extension parts are saved under.
@@ -160,7 +167,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {READINGS_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -250,7 +257,7 @@ pub struct Snapshot {
     settings: Settings,
     view: PartView,
     backend: BackendInfo,
-    opened_as: Option<(ContentHash, ContentHash)>,
+    stated_revision: Option<(ContentHash, ContentHash)>,
 }
 
 impl Snapshot {
@@ -259,7 +266,7 @@ impl Snapshot {
     pub fn encode(&self) -> Result<(Manifest, Vec<u8>), FileError> {
         let truth = serde_json::to_value(&self.recipe)?;
         let mut m = part_manifest(self.id, &self.backend, &truth, self.readings.is_some(), &self.settings, &self.view);
-        m.semantic_hash = as_opened(m.semantic_hash, &self.opened_as);
+        m.semantic_hash = as_stated(m.semantic_hash, &self.stated_revision);
         let mut entries = vec![Entry::new(PART, (serde_json::to_string_pretty(&self.recipe)? + "\n").into_bytes())];
         entries.extend(readings_entry(self.readings.as_ref())?);
         entries.extend(optional_entries(&self.settings, &self.view)?);
@@ -278,7 +285,7 @@ impl Document {
             settings: self.settings.clone(),
             view: self.view.clone(),
             backend: self.kernel.backend(),
-            opened_as: self.opened_as.clone(),
+            stated_revision: self.stated_revision.clone(),
         }
     }
 
@@ -287,6 +294,8 @@ impl Document {
             self.stored_face_refs().iter().any(|(_, r)| r.generator == crate::reference::Generator::Cut);
         let format = if reads_files(&self.features) {
             READINGS_FORMAT
+        } else if crate::context::needs_format(&self.features) {
+            IN_CONTEXT_FORMAT
         } else if uses_sheet_metal(&self.features) {
             SHEET_METAL_FORMAT
         } else if self.opposite_of.is_some() {
@@ -346,7 +355,7 @@ impl Document {
     /// The part's revision: BLAKE3 over its canonical truth, unsaved edits included.
     /// Equal while nothing about the part changed; a drawing or assembly pins it.
     pub fn semantic_hash(&self) -> ContentHash {
-        as_opened(revision_hash(self.truth()), &self.opened_as)
+        as_stated(revision_hash(self.truth()), &self.stated_revision)
     }
 
     /// The hash of what decides the part's shape: the truth without the part's and
@@ -366,7 +375,7 @@ impl Document {
     fn manifest_for(&self, extras: &Extras<'_>) -> Manifest {
         let readings = self.readings.to_value(&self.features).is_some();
         let mut m = part_manifest(self.id, &self.kernel.backend(), &self.truth(), readings, &self.settings, &self.view);
-        m.semantic_hash = as_opened(m.semantic_hash, &self.opened_as);
+        m.semantic_hash = as_stated(m.semantic_hash, &self.stated_revision);
         if self.saves_display_data(extras) {
             m.sections.push(Section::optional(display::FOLDER));
         }
@@ -569,7 +578,7 @@ impl Document {
             // The records of earlier parts counted in their revision. The part has not
             // changed, so what pins that revision still finds it.
             let now = revision_hash(doc.truth());
-            doc.opened_as = (now != m.semantic_hash).then_some((now, m.semantic_hash));
+            doc.stated_revision = (now != m.semantic_hash).then_some((now, m.semantic_hash));
         }
         if let Ok(Some(text)) = package.read_text(settings::ENTRY) {
             doc.settings = Settings::from_json(&text).unwrap_or_default();
@@ -693,6 +702,9 @@ impl Document {
         if version < SHEET_METAL_VERSION && uses_sheet_metal(&recipe.features) {
             return Err(FileError::Invalid(format!("sheet metal flanges require {SHEET_METAL_FORMAT} or later")));
         }
+        if version < IN_CONTEXT_VERSION && crate::context::needs_format(&recipe.features) {
+            return Err(FileError::Invalid(format!("in-context references require {IN_CONTEXT_FORMAT} or later")));
+        }
         if version < SHARED_EVIDENCE_VERSION && shared {
             return Err(FileError::Invalid(format!(
                 "shared import evidence requires {SHARED_EVIDENCE_FORMAT} or later"
@@ -736,6 +748,7 @@ impl Document {
         }
         doc.opposite_of = recipe.opposite_of;
         doc.rollback = recipe.rollback;
+        doc.as_opened = true;
         doc.next_id = recipe.next_feature;
         doc.next_body = recipe.next_body.max(doc.features.iter().map(|f| f.body.saturating_add(1)).max().unwrap_or(1));
         // An opposite hand made with an earlier record is as its source left it still.
@@ -820,10 +833,10 @@ impl OpenCheck {
     }
 }
 
-/// The revision `now`, as the file the part was opened from calls it: `opened_as` holds
+/// The revision `now`, as the file the part was opened from calls it: `stated_revision` holds
 /// the revision this version gave the part on opening and the one its file states.
-fn as_opened(now: ContentHash, opened_as: &Option<(ContentHash, ContentHash)>) -> ContentHash {
-    match opened_as {
+fn as_stated(now: ContentHash, stated_revision: &Option<(ContentHash, ContentHash)>) -> ContentHash {
+    match stated_revision {
         Some((opened, stated)) if *opened == now => stated.clone(),
         _ => now,
     }

@@ -520,7 +520,7 @@ impl TabViewer for Panels<'_> {
                 let events = st.viewport.show(ui, &st.doc, overlay, selection, hover_label.as_deref(), &st.navigation);
                 crate::scan::paint(ui, st);
                 st.after_viewport(ui, &events);
-                crate::in_context::after_viewport(ui, st, &events);
+                let linked = crate::in_context::after_viewport(ui, st, &events);
                 if let Some(response) = &events.context_response {
                     let picked = events
                         .secondary_clicked
@@ -603,7 +603,7 @@ impl TabViewer for Panels<'_> {
                 if let Some(id) = events.clicked_sketch.filter(|_| !st.viewport.section_active) {
                     st.push(AppAction::Select(Some(Selection::Feature(id))));
                 }
-                if let Some(picked) = events.clicked.filter(|_| !st.viewport.section_active) {
+                if let Some(picked) = events.clicked.filter(|_| !st.viewport.section_active && !linked) {
                     let reference = events.clicked_reference.map(Selection::Reference);
                     let sel = picked.and_then(|p| selection_of(&st.doc, p)).or(reference);
                     st.doc.target_selection(sel);

@@ -1090,6 +1090,8 @@ impl eframe::App for SolidDraftApp {
         if self.state.service_mcp() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.state.service_live_link();
         self.focus_tool_document();
         // In the browser an opened file arrives as an upload, frames after the request.
         if let Some(uploaded) = crate::platform::take_upload() {
@@ -1098,6 +1100,11 @@ impl eframe::App for SolidDraftApp {
                 crate::platform::Purpose::Open => self.open_uploads(uploaded.files),
                 crate::platform::Purpose::Parameters => {
                     crate::values_tab::apply_upload(&mut self.state, uploaded.files)
+                }
+                crate::platform::Purpose::RobotValues => {
+                    for (name, bytes) in &uploaded.files {
+                        crate::assembly_files::robot::read_values(&mut self.state, name, bytes);
+                    }
                 }
                 crate::platform::Purpose::Script => {
                     for (name, bytes) in &uploaded.files {

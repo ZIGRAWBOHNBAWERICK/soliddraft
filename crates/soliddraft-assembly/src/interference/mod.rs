@@ -15,6 +15,7 @@ pub(crate) mod geometry;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use glam::DVec3;
 use serde::Serialize;
@@ -423,14 +424,16 @@ impl AssemblyDocument {
         let (mut clear, mut interferes, mut touching, mut open) = (0, 0, 0, 0);
         let (mut below, mut met, mut undecided) = (0, 0, 0);
         let mut pairs = 0;
+        // A pair that is clear, and by the clearance asked for, is counted and not listed, so
+        // how far apart it is need not be measured.
+        let meshes: Vec<Option<&Solid>> = solids.iter().map(|(_, p)| p.mesh.as_ref().map(|(s, _)| s)).collect();
+        let settled = clear_pairs(&meshes, request.clearance, self.options.loads_here());
         for i in 0..solids.len() {
             for j in i + 1..solids.len() {
                 pairs += 1;
                 let (a, b) = (&solids[i], &solids[j]);
                 let mesh_pair = a.1.mesh.as_ref().zip(b.1.mesh.as_ref());
-                // A pair that is clear, and by the clearance asked for, is counted and not
-                // listed, so how far apart it is need not be measured.
-                if mesh_pair.is_some_and(|((a, _), (b, _))| clear_by(a, b, request.clearance)) {
+                if settled[i][j - i - 1] {
                     clear += 1;
                     met += usize::from(request.clearance.is_some());
                     continue;
@@ -853,6 +856,36 @@ fn undecided_pair(clearance: Option<f64>) -> PairResult {
         exact_refused: Vec::new(),
         why: String::new(),
     }
+}
+
+/// Which later solids each one is [`clear_by`] of. No pair bears on another, so they are
+/// settled on every core, unless `here` keeps them on this thread.
+fn clear_pairs(solids: &[Option<&Solid>], clearance: Option<f64>, here: bool) -> Vec<Vec<bool>> {
+    let row = |i: usize| -> Vec<bool> {
+        let pair = |b: &Option<&Solid>| solids[i].zip(*b).is_some_and(|(a, b)| clear_by(a, b, clearance));
+        solids[i + 1..].iter().map(pair).collect()
+    };
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 8);
+    if here || threads == 1 {
+        return (0..solids.len()).map(row).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= solids.len() {
+                return done;
+            }
+            done.push((i, row(i)));
+        }
+    };
+    let mut rows: Vec<(usize, Vec<bool>)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        workers.into_iter().flat_map(|w| w.join().expect("a pair check")).collect()
+    });
+    rows.sort_by_key(|(i, _)| *i);
+    rows.into_iter().map(|(_, row)| row).collect()
 }
 
 /// Whether two placed solids are proven clear of each other, and farther apart than the

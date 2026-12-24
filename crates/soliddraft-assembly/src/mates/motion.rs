@@ -1193,21 +1193,82 @@ pub(super) fn solve(
         numeric(b, own).map_err(|r| if mated.explain { explained(b, own, r) } else { r })
     })
 }
-/// A group of movers that share no mate with any other, and what was found of it.
+/// Movers whose mates bear on nothing else, and what was found of them.
 struct Found {
     bodies: BTreeMap<Body, Placement>,
     constraints: Vec<Constraint>,
     ties: Ties,
     frames: BTreeSet<Body>,
+    /// Whether the group they are in is solved in the bounded tier.
+    bounded: bool,
     freedoms: (usize, Vec<FreeMotion>),
     proofs: Option<Vec<BoundedProof>>,
 }
 
-/// What the last status found of each group, by the group's first mover. Nothing outside a
-/// group bears on its freedoms or its proofs, so one whose poses and mates are as they were
-/// has the answers it had: an edit pays for the mechanism it changes, not for the assembly.
+/// What the last status found, by the movers it was found of: those that share no mate with
+/// the others, and apart what hangs from two sides on a body held whole, as every machine on
+/// one bed does. Nothing outside bears on their freedoms or their proofs, so where the poses
+/// and mates are as they were the answers are too: an edit pays for the mechanism it changes,
+/// not for the assembly.
 #[derive(Default)]
-pub(crate) struct Groups(BTreeMap<Body, Found>);
+pub(crate) struct Groups(BTreeMap<Vec<Body>, Found>);
+
+/// The groups of `bodies`, each with its sides, whose freedoms `groups` then holds.
+fn counted(
+    bodies: &BTreeMap<Body, Placement>,
+    mated: &Mated,
+    groups: &mut Groups,
+) -> Result<Vec<Vec<Vec<Body>>>, MateRefusal> {
+    let mut order: Vec<Vec<Vec<Body>>> = Vec::new();
+    for (b, group) in parts(bodies, mated, false) {
+        let cs = chosen(mated.constraints, &group);
+        let own = mated.with(&cs);
+        let bounded = needs_motion(&b, &own);
+        let mut sides = Vec::new();
+        for (b, which) in parts(&b, &own, true) {
+            let constraints = chosen(&cs, &which);
+            let read: BTreeSet<&Body> = constraints.iter().flat_map(reads).collect();
+            let ties = mated.ties.0.iter().filter(|(part, _)| read.contains(part));
+            let ties = Ties(ties.map(|(part, tie)| (part.clone(), tie.clone())).collect());
+            let frames: BTreeSet<Body> = mated.frames.iter().filter(|f| b.contains_key(*f)).cloned().collect();
+            let name: Vec<Body> = b.keys().cloned().collect();
+            sides.push(name.clone());
+            let same = |f: &Found| {
+                f.bounded == bounded
+                    && f.bodies == b
+                    && f.constraints == constraints
+                    && f.ties == ties
+                    && f.frames == frames
+            };
+            if groups.0.get(&name).is_some_and(same) {
+                continue;
+            }
+            let own = Mated { constraints: &constraints, ties: &ties, frames: &frames, explain: mated.explain };
+            let freedoms =
+                if bounded { freedoms_bounded(&b, &own)? } else { solver::freedoms_exact(&b, &constraints, &frames)? };
+            groups.0.insert(name, Found { bodies: b, constraints, ties, frames, bounded, freedoms, proofs: None });
+        }
+        order.push(sides);
+    }
+    Ok(order)
+}
+
+/// The freedoms of `bodies` alone, how many and which.
+#[cfg(test)]
+pub(super) fn freedoms(
+    bodies: &BTreeMap<Body, Placement>,
+    mated: &Mated,
+) -> Result<(usize, Vec<FreeMotion>), MateRefusal> {
+    let mut groups = Groups::default();
+    let mut free = Vec::new();
+    let mut count = 0;
+    for name in counted(bodies, mated, &mut groups)?.iter().flatten() {
+        count += groups.0[name].freedoms.0;
+        free.extend(groups.0[name].freedoms.1.iter().cloned());
+    }
+    free.sort_by_cached_key(|f| f.path.clone().unwrap_or_else(|| f.component.into()));
+    Ok((count, free))
+}
 
 /// The freedoms of `bodies`, how many and which, and the bounded mates' proofs.
 pub(super) fn status(
@@ -1215,38 +1276,40 @@ pub(super) fn status(
     mated: &Mated,
     groups: &mut Groups,
 ) -> Result<(usize, Vec<FreeMotion>, Vec<BoundedProof>), MateRefusal> {
-    let mut order = Vec::new();
-    for (b, group) in parts(bodies, mated, false) {
-        let constraints = chosen(mated.constraints, &group);
-        let read: BTreeSet<&Body> = constraints.iter().flat_map(reads).collect();
-        let ties = mated.ties.0.iter().filter(|(part, _)| read.contains(part));
-        let ties = Ties(ties.map(|(part, tie)| (part.clone(), tie.clone())).collect());
-        let frames: BTreeSet<Body> = mated.frames.iter().filter(|f| b.contains_key(*f)).cloned().collect();
-        let first = b.keys().next().expect("a group has a mover").clone();
-        order.push(first.clone());
-        let same = |f: &Found| f.bodies == b && f.constraints == constraints && f.ties == ties && f.frames == frames;
-        if groups.0.get(&first).is_some_and(same) {
-            continue;
-        }
-        let own = Mated { constraints: &constraints, ties: &ties, frames: &frames, explain: mated.explain };
-        let freedoms = freedoms(&b, &own)?;
-        groups.0.insert(first, Found { bodies: b, constraints, ties, frames, freedoms, proofs: None });
-    }
+    let order = counted(bodies, mated, groups)?;
     let (mut count, mut free, mut proofs) = (0, Vec::new(), Vec::new());
-    for first in &order {
-        let f = groups.0.get_mut(first).expect("found above");
-        if f.proofs.is_none() {
-            let own = Mated { constraints: &f.constraints, ties: &f.ties, frames: &f.frames, explain: mated.explain };
-            f.proofs = Some(if needs_motion(&f.bodies, &own) { certify(&f.bodies, &own)? } else { Vec::new() });
+    for sides in &order {
+        // By mate over the whole group: the one that holds a body whole is on all its sides.
+        let mut proven: BTreeMap<String, BoundedProof> = BTreeMap::new();
+        for name in sides {
+            let f = groups.0.get_mut(name).expect("found above");
+            if f.bounded && f.proofs.is_none() {
+                let own =
+                    Mated { constraints: &f.constraints, ties: &f.ties, frames: &f.frames, explain: mated.explain };
+                f.proofs = Some(certify(&f.bodies, &own)?);
+            }
+            count += f.freedoms.0;
+            free.extend(f.freedoms.1.iter().cloned());
+            proven.extend(f.proofs.iter().flatten().map(|p| (p.mate.clone(), p.clone())));
         }
-        count += f.freedoms.0;
-        free.extend(f.freedoms.1.iter().cloned());
-        proofs.extend(f.proofs.iter().flatten().cloned());
+        proofs.extend(proven.into_values());
     }
-    let order: BTreeSet<Body> = order.into_iter().collect();
-    groups.0.retain(|first, _| order.contains(first));
+    let named: BTreeSet<&Vec<Body>> = order.iter().flatten().collect();
+    groups.0.retain(|name, _| named.contains(name));
     free.sort_by_cached_key(|f| f.path.clone().unwrap_or_else(|| f.component.into()));
     Ok((count, free, proofs))
+}
+
+/// The movers a wish for `body` can bear on, with the mates between them. Everything else is
+/// solved the same with the wish or without it.
+pub(super) fn around(
+    bodies: &BTreeMap<Body, Placement>,
+    mated: &Mated,
+    body: &Body,
+) -> (BTreeMap<Body, Placement>, Vec<Constraint>) {
+    let apart = !needs_motion(bodies, mated);
+    let part = parts(bodies, mated, apart).into_iter().find(|(b, _)| b.contains_key(body));
+    part.map(|(b, which)| (b, chosen(mated.constraints, &which))).unwrap_or_default()
 }
 fn rank(rows: &[sparse::Row], bodies: usize, threshold: f64) -> usize {
     let scaled: Vec<sparse::Row> = rows
@@ -1257,31 +1320,6 @@ fn rank(rows: &[sparse::Row], bodies: usize, threshold: f64) -> usize {
         })
         .collect();
     sparse::rank(&scaled, bodies, threshold)
-}
-pub(super) fn freedoms(
-    bodies: &BTreeMap<Body, Placement>,
-    mated: &Mated,
-) -> Result<(usize, Vec<FreeMotion>), MateRefusal> {
-    let mut count = 0;
-    let mut free = Vec::new();
-    for (b, group) in parts(bodies, mated, false) {
-        let cs = chosen(mated.constraints, &group);
-        let own = mated.with(&cs);
-        let bounded = needs_motion(&b, &own);
-        // A body its Origin mate holds whole has no freedom to share between its sides.
-        for (b, which) in parts(&b, &own, true) {
-            let cs = chosen(&cs, &which);
-            let (d, f) = if bounded {
-                freedoms_bounded(&b, &own.with(&cs))?
-            } else {
-                solver::freedoms_exact(&b, &cs, mated.frames)?
-            };
-            count += d;
-            free.extend(f);
-        }
-    }
-    free.sort_by_cached_key(|f| f.path.clone().unwrap_or_else(|| f.component.into()));
-    Ok((count, free))
 }
 fn freedoms_bounded(
     bodies: &BTreeMap<Body, Placement>,

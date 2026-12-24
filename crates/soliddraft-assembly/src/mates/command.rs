@@ -366,11 +366,13 @@ impl ProvenProblem {
         // Prove feasibility under the authored mates before trying the temporary wish.
         let mut placements = solve(&self.bodies, constraints)?;
         if let Some(at) = self.bodies.get(path) {
-            let mut wished = constraints.to_vec();
+            // A wish bears on what its part is mated to, and is solved with that alone.
+            let (near, mates) = motion::around(&self.bodies, &self.holding(constraints, false), path);
+            let mut wished = mates.clone();
             wished.push(Constraint::Origin { mate: "drag target".into(), body: path.clone(), axes: true, at: *at });
-            if let Ok(preferred) = solve(&self.bodies, &wished) {
-                placements = preferred;
-            } else if motion::needs_motion(&self.bodies, &self.holding(constraints, false)) {
+            if let Ok(preferred) = solve(&near, &wished) {
+                placements.extend(preferred);
+            } else if motion::needs_motion(&near, &self.holding(&mates, false)) {
                 let rotation = Constraint::Motion {
                     mate: "drag turn".into(),
                     relation: Box::new(Relation::Rotation { body: path.clone(), rotation: at.rotation }),
@@ -380,10 +382,10 @@ impl ProvenProblem {
                 let rotation_changed = 1.0 - previous.rotation.dot(at.rotation).abs() > 1e-15;
                 let wishes = if rotation_changed { [rotation, translation] } else { [translation, rotation] };
                 for wish in wishes {
-                    let mut wished = constraints.to_vec();
+                    let mut wished = mates.clone();
                     wished.push(wish);
-                    if let Ok(preferred) = solve(&self.bodies, &wished) {
-                        placements = preferred;
+                    if let Ok(preferred) = solve(&near, &wished) {
+                        placements.extend(preferred);
                         break;
                     }
                 }
@@ -399,20 +401,20 @@ impl ProvenProblem {
                         rotation: at.rotation,
                         translation: previous.translation.lerp(at.translation, fraction),
                     };
-                    let mut wished = constraints.to_vec();
+                    let mut wished = mates.clone();
                     wished.push(Constraint::Origin {
                         mate: "drag stop".into(),
                         body: path.clone(),
                         axes: true,
                         at: target,
                     });
-                    if let Ok(preferred) = solve(&self.bodies, &wished) {
-                        let preferred = solve(&preferred, constraints)?;
+                    if let Ok(preferred) = solve(&near, &wished) {
+                        let preferred = solve(&preferred, &mates)?;
                         low = fraction;
                         if preferred[path].translation.distance_squared(at.translation)
                             < placements[path].translation.distance_squared(at.translation)
                         {
-                            placements = preferred;
+                            placements.extend(preferred);
                         }
                     } else {
                         high = fraction;

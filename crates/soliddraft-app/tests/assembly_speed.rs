@@ -203,7 +203,7 @@ impl Speed {
 
     /// One tool, taken back with Undo each time.
     fn edit(&mut self, step: &str, repeats: usize, name: &str, input: impl Fn(usize) -> Value) {
-        self.time(step, repeats, |s, i| call(s.state(), name, input(i)).map(|_| Value::Null), |_| {});
+        self.time(step, repeats, |s, i| Ok(tool(s.state(), name, input(i))), |_| {});
         let accepted = self.accepted();
         self.answers.insert(format!("{}/{step}", self.assembly), accepted);
         for i in 0..repeats {

@@ -1116,11 +1116,11 @@ part.hole({ face: part.face({ feature: 'Boss-Extrude1', side: 'front' }), points
 ";
 
 fn hole(state: &AppState) -> soliddraft_model::HoleFeature {
-    let holes = state.doc.features.iter().filter_map(|f| match &f.kind {
+    let mut holes = state.doc.features.iter().filter_map(|f| match &f.kind {
         FeatureKind::Hole(hole) => Some(hole.clone()),
         _ => None,
     });
-    holes.last().expect("a hole")
+    holes.next_back().expect("a hole")
 }
 
 fn edit_hole(state: &mut AppState, change: impl FnOnce(&mut soliddraft_model::HoleFeature)) {
@@ -1569,8 +1569,10 @@ struct Wish {
     about: Vec<String>,
     /// The feature it is about, for what the app says of it.
     name: String,
-    holds: Box<dyn Fn(&AppState) -> bool>,
+    holds: Holds,
 }
+
+type Holds = Box<dyn Fn(&AppState) -> bool>;
 
 fn wish(about: impl Into<String>, name: &str, holds: impl Fn(&AppState) -> bool + 'static) -> Option<Wish> {
     Some(Wish { about: vec![about.into()], name: name.to_owned(), holds: Box::new(holds) })
@@ -1704,7 +1706,7 @@ fn random_edit(state: &mut AppState, dice: &mut Dice, step: usize, fillets: bool
             let name = numbered(state, id).unwrap().name;
             let at = dice.roll(kind.points.len());
             let near = move |a: P2, b: P2| same(a.u, b.u) && same(a.v, b.v);
-            let (what, holds): (&str, Box<dyn Fn(&AppState) -> bool>) = match dice.roll(5) {
+            let (what, holds): (&str, Holds) = match dice.roll(5) {
                 0 if kind.sketch.is_none() => {
                     let new = P2::new(kind.points[at].u + 1.5, kind.points[at].v);
                     kind.points.insert(at, new);

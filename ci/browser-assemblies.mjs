@@ -128,6 +128,8 @@ async function main() {
   shown = await v.assembly('inserted again', s => loaded(s) && s.components.length === 3);
   check(JSON.stringify(parts(shown)) === '["tray","collar","tray"]', `the components are ${parts(shown)}`);
   await v.shot('1-inserted');
+  // A rejected draw leaves assembly edges as stray spikes that take seconds to fill.
+  check(v.graphicsErrors().length === 0, `drawing the parts: ${v.graphicsErrors()[0]}`);
 
   // The later feature on top: a mate, picked in the viewport.
   step('mate the second tray onto the first one\'s floor');

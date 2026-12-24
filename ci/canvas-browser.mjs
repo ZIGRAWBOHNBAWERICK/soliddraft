@@ -128,6 +128,7 @@ export class CanvasBrowser {
     const call = (method, params) => this.send(method, params, sessionId);
     const events = this.events;
     await call('Page.enable');
+    await call('Log.enable');
     await call('Emulation.setDeviceMetricsOverride', { ...size, deviceScaleFactor: 1, mobile: false });
     // The app draws on animation frames, which a page in the background does not get.
     await call('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -237,6 +238,11 @@ export class CanvasBrowser {
         }
         await v.shot(`no-download-${label}`);
         throw new Error(`${label}: no download arrived`);
+      },
+      // The WebGL calls Chromium has rejected. The app keeps running over one, drawing
+      // from whatever buffer was bound before.
+      graphicsErrors() {
+        return events.filter(e => e.method === 'Log.entryAdded' && e.params.entry.text.startsWith('WebGL: INVALID')).map(e => e.params.entry.text);
       },
       // The page shows its status element again when it stops.
       async stopped(label) {

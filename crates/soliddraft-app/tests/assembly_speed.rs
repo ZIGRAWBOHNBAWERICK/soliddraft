@@ -9,7 +9,8 @@
 //!
 //! SPEED_OUT names a folder for the times (times.json), what each operation answered
 //! (answers.json, the same bytes from two builds that agree) and the assemblies themselves.
-//! SPEED_DRAW=1 also draws every frame on the GPU. docs/assemblies.md holds the results.
+//! SPEED_DRAW=1 also draws every frame on the GPU. SPEED_ONLY="clash,save" times only the steps
+//! whose names hold one of those words. docs/assemblies.md holds the results.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -77,6 +78,10 @@ impl Speed {
         mut run: impl FnMut(&mut Speed, usize) -> Result<Value, String>,
         mut back: impl FnMut(&mut Speed),
     ) {
+        let only = std::env::var("SPEED_ONLY").unwrap_or_default();
+        if !only.is_empty() && !only.split(',').any(|word| step.contains(word)) {
+            return;
+        }
         let (mut ms, mut frames, mut answer) = (Vec::new(), Vec::new(), Value::Null);
         let _ = std::fs::write("/proc/self/clear_refs", "5");
         for i in 0..repeats {

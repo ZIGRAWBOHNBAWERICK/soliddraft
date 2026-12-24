@@ -349,6 +349,8 @@ pub struct AssemblyDocument {
     pub(crate) cut_asked: CutAsked,
     /// Parts cut in memory while the cuts are being worked out.
     pub(crate) cut_trials: HashMap<ContentHash, crate::cuts::shape::Trial>,
+    /// The parts those are cut from, as their files have them.
+    pub(crate) uncut_parts: HashMap<DefinitionIndex, Arc<crate::cuts::shape::Uncut>>,
     /// The cut shapes the mates were last solved on, by part. Unset before a file's or an
     /// undone step's are shown: its poses were solved on them.
     pub(crate) solved_on: Option<Vec<(OccurrencePath, ContentHash)>>,
@@ -525,6 +527,7 @@ impl AssemblyDocument {
             cut_effects: CutEffects::default(),
             cut_asked: CutAsked::default(),
             cut_trials: HashMap::new(),
+            uncut_parts: HashMap::new(),
             solved_on: None,
             shown_configurations: HashMap::new(),
             drag: None,

@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
@@ -143,39 +143,47 @@ fn trial_mark(base: DefinitionIndex, without: &[FeatureId], features: &[Feature]
     Ok(ContentHash::of_bytes(&mark))
 }
 
-/// The part `input` gives with `without` left out and `features` cut from it.
-fn cut_from(
-    input: &ExactInput,
-    source: &KernelSource,
-    without: &[FeatureId],
-    features: &[Feature],
-) -> Result<Trial, String> {
-    let ExactInput::File { bytes, configuration, .. } = input else {
-        return Err("the part's file is needed to cut it".into());
-    };
-    let mut part = source.exact(bytes, configuration.as_ref())?;
-    for id in without.iter().rev().filter(|id| part.feature(**id).is_some()).copied().collect::<Vec<_>>() {
-        part.execute(Command::DeleteFeature { id }).map_err(|e| e.to_string())?;
+/// A part as its file has it, which every cut of it starts from. It is built for the first cut
+/// that asks and forked for each, so however many of its placements are cut, the part and all
+/// that is read of it (its box, its faces) is worked out once.
+pub(crate) struct Uncut {
+    input: ExactInput,
+    part: OnceLock<Result<Mutex<PartDocument>, String>>,
+}
+
+impl Uncut {
+    /// The part with `without` left out and `features` cut from it.
+    fn cut(&self, source: &KernelSource, without: &[FeatureId], features: &[Feature]) -> Result<Trial, String> {
+        let part = self.part.get_or_init(|| match &self.input {
+            ExactInput::File { bytes, configuration, .. } => {
+                source.exact(bytes, configuration.as_ref()).map(Mutex::new)
+            }
+            ExactInput::Built(_) => Err("the part's file is needed to cut it".into()),
+        });
+        let part = part.as_ref().map_err(Clone::clone)?.lock().map_err(|_| "the part is busy".to_owned())?;
+        let mut part = part.fork();
+        for id in without.iter().rev().filter(|id| part.feature(**id).is_some()).copied().collect::<Vec<_>>() {
+            part.execute(Command::DeleteFeature { id }).map_err(|e| e.to_string())?;
+        }
+        let effects = apply_features(&mut part, features);
+        Ok((Arc::new(Mutex::new(part)), effects))
     }
-    let effects = apply_features(&mut part, features);
-    Ok((Arc::new(Mutex::new(part)), effects))
 }
 
 /// One cut part to build, apart from the document, so any thread can.
 struct CutJob {
     /// The part, when working out the cuts built it already.
     trial: Option<Trial>,
-    input: Option<ExactInput>,
+    uncut: Arc<Uncut>,
     features: Arc<Vec<Feature>>,
     quality: Option<Quality>,
 }
 
 impl CutJob {
     fn build(&self, source: &KernelSource) -> Result<BuiltCut, String> {
-        let (exact, effects) = match (&self.trial, &self.input) {
-            (Some(trial), _) => trial.clone(),
-            (None, Some(input)) => cut_from(input, source, &[], &self.features)?,
-            (None, None) => return Err("the part's file is needed to cut it".into()),
+        let (exact, effects) = match &self.trial {
+            Some(trial) => trial.clone(),
+            None => self.uncut.cut(source, &[], &self.features)?,
         };
         let part = exact.lock().map_err(|_| "the part is busy".to_owned())?;
         let quality = self.quality.unwrap_or(part.settings().viewport);
@@ -868,7 +876,7 @@ impl AssemblyDocument {
         }
         let source = self.options.display.clone();
         let source = source.as_deref().and_then(|d| d.kernel_source()).ok_or("cuts cannot be shown in this view")?;
-        let trial = cut_from(&self.uncut_input(base)?, source, without, features)?;
+        let trial = self.uncut(base)?.cut(source, without, features)?;
         self.cut_trials.insert(mark, trial.clone());
         Ok(trial)
     }
@@ -1217,6 +1225,7 @@ impl AssemblyDocument {
         self.cuts_out_of_date = stale;
         self.cuts_wanted = wanted;
         self.cut_trials.clear();
+        self.uncut_parts.clear();
         if changed {
             self.table.refresh_bounds(&self.store);
             self.drop_bvh();
@@ -1354,12 +1363,21 @@ impl AssemblyDocument {
     }
 
     /// What builds the part of a derived definition.
-    fn cut_job(&self, made: DefinitionIndex) -> Result<CutJob, String> {
+    fn cut_job(&mut self, made: DefinitionIndex) -> Result<CutJob, String> {
         let shape = &self.cut_shapes[&made];
-        let (quality, features) = (self.store.get(made).quality, shape.features.clone());
-        let trial = self.cut_trials.get(&trial_mark(shape.base, &[], &features)?).cloned();
-        let input = if trial.is_none() { Some(self.uncut_input(shape.base)?) } else { None };
-        Ok(CutJob { trial, input, features, quality })
+        let (base, quality, features) = (shape.base, self.store.get(made).quality, shape.features.clone());
+        let trial = self.cut_trials.get(&trial_mark(base, &[], &features)?).cloned();
+        Ok(CutJob { trial, uncut: self.uncut(base)?, features, quality })
+    }
+
+    /// The part `base` shows, before any cut. Kept while the cuts are being worked out.
+    fn uncut(&mut self, base: DefinitionIndex) -> Result<Arc<Uncut>, String> {
+        if let Some(uncut) = self.uncut_parts.get(&base) {
+            return Ok(uncut.clone());
+        }
+        let uncut = Arc::new(Uncut { input: self.uncut_input(base)?, part: OnceLock::new() });
+        self.uncut_parts.insert(base, uncut.clone());
+        Ok(uncut)
     }
 
     /// The copy of a cut part's picture a file this document reads holds, with what was

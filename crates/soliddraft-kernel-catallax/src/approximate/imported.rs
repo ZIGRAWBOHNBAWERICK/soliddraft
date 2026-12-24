@@ -1,6 +1,7 @@
 //! Display and picking for the default STEP reader's separately admitted bodies.
 
-use catallax_import::geometry_source::{AngleUnit, ParsedStep, Topology as Source};
+use catallax_import::geometry_source::{AngleUnit, EntityId, ParsedStep, Topology as Source};
+use catallax_import::tolerant::admission::TolerantImport;
 use catallax_import::tolerant::native::NativeSurface;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep};
 use catallax_mesh::PreviewOptions;
@@ -124,11 +125,20 @@ pub(super) fn sample(
                         vertices: edge.vertices,
                     })
                     .collect(),
+                omitted: Vec::new(),
             })
         }
         Some(BodyView::Tolerant { import, body }) => catallax_mesh::preview_tolerant_body(import, body, options, dec),
-        Some(BodyView::Numerical(body)) => super::sample_through_step(body, options, dec),
+        Some(BodyView::Numerical(body)) => catallax_mesh::preview_numerical_body(body, options, dec),
         _ => Err(Refusal::new(INCOMPLETE, "the selected source body has no admitted display geometry")),
+    }
+}
+
+/// The file's number for the surface under the face it numbers `face`.
+fn written_surface(import: &TolerantImport, face: &str, dec: &mut Decider) -> Option<EntityId> {
+    match import.parsed_source().topology(face.strip_prefix('#')?.parse().ok()?, dec) {
+        Ok(Source::Face { surface, .. }) => surface,
+        _ => None,
     }
 }
 
@@ -144,8 +154,7 @@ pub(super) fn surfaces<'a>(
             // An opening leaves a body's surfaces unread until someone asks for them.
             import.compile_carriers(body, dec).map_err(error)?;
             for face in import.bodies()[body].definition().shells().iter().flat_map(|shell| &shell.faces) {
-                let Some(entity) = face.name.strip_prefix('#').and_then(|name| name.parse().ok()) else { continue };
-                if let Ok(Source::Face { surface: Some(surface), .. }) = import.parsed_source().topology(entity, dec)
+                if let Some(surface) = written_surface(import, &face.name, dec)
                     && let Some(surface) = import.native_surface(surface)
                 {
                     let along = face.same_sense != surface.faces_back();
@@ -237,11 +246,14 @@ pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usiz
     let options = catallax_mesh::MeshOptions::default();
     let chord = options.chord_tolerance.to_f64_nearest();
     let sample = this.sample(&options)?;
+    if sample.triangles.is_empty() {
+        return Err(KernelError::InvalidInput(
+            "None of the imported faces could be displayed. The file was not imported.".into(),
+        ));
+    }
     let mut dec = Decider::default();
-    let source = catallax_import::direct::DirectSolid::from_opened(opened.clone(), index, &mut dec)
-        .map_err(|failure| crate::query_error("topology", error(failure)))?;
-    let source_faces: BTreeMap<_, _> = source.faces().iter().map(|face| (face.name.as_str(), face)).collect();
     let point = |i: usize| Vec3::from(sample.positions[i]);
+    let polylines: BTreeMap<_, _> = sample.edges.iter().map(|edge| (edge.edge.as_str(), edge)).collect();
     let mut adjacency: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
     let mut faces = Vec::new();
     for face in definition.shells().iter().flat_map(|shell| &shell.faces) {
@@ -253,11 +265,15 @@ pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usiz
             .flat_map(|f| sample.triangles[f.triangles.clone()].iter())
             .map(|triangle| triangle.vertices.map(point))
             .collect();
-        let (area, centroid) = area_centroid(&triangles);
-        if area <= 0.0 {
-            return Err(KernelError::InvalidInput(
-                "One of the imported faces could not be displayed. The file was not imported.".into(),
-            ));
+        let (area, mut centroid) = area_centroid(&triangles);
+        let mut bbox = bounds(triangles.iter().flatten().copied(), chord);
+        if triangles.is_empty() {
+            // A face the display leaves out is placed by its boundary.
+            let uses = face.loops.iter().flat_map(|boundary| &boundary.edges);
+            let drawn = uses.filter_map(|usage| polylines.get(definition.edges()[usage.edge].name.as_str()));
+            let rim: Vec<Vec3> = drawn.flat_map(|edge| &edge.vertices).map(|vertex| point(*vertex)).collect();
+            centroid = box_middle(rim.iter().copied());
+            bbox = bounds(rim.into_iter(), chord);
         }
         let mut edges = Vec::new();
         for usage in face.loops.iter().flat_map(|boundary| &boundary.edges) {
@@ -268,23 +284,14 @@ pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usiz
                 edges.push(edge);
             }
         }
-        // A read surface can run against the written one, so its sense goes with it.
-        let (surface, same_sense) = source_faces
-            .get(face.name.as_str())
-            .map_or((&face.surface, face.same_sense), |face| (&face.surface, face.same_sense));
-        let (surface, normal) = match surface {
-            catallax_import::Surface::Plane(placement) => {
-                let normal = Vec3::from(placement.axis.each_ref().map(|value| value.to_f64_nearest())).normalized();
-                (SurfaceKind::Plane, normal.map(|normal| if same_sense { normal } else { -normal }))
+        let (surface, normal) = match written_surface(import, &face.name, &mut dec) {
+            Some(entity) => {
+                let (kind, normal) = written::surface(import.parsed_source(), entity, &mut dec);
+                // A trim can turn a surface over, and the face's sense is against the trimmed one.
+                let turned = import.native_surface(entity).is_some_and(|surface| surface.faces_back());
+                (kind, normal.map(|normal| if face.same_sense != turned { normal } else { -normal }))
             }
-            catallax_import::Surface::Cylinder(..) => (SurfaceKind::Cylinder, None),
-            catallax_import::Surface::Cone(..) | catallax_import::Surface::Cone45(..) => (SurfaceKind::Cone, None),
-            catallax_import::Surface::Sphere(..) => (SurfaceKind::Sphere, None),
-            catallax_import::Surface::Torus(..) | catallax_import::Surface::TorusSheet(..) => {
-                (SurfaceKind::Torus, None)
-            }
-            catallax_import::Surface::BSpline(..) => (SurfaceKind::Spline, None),
-            catallax_import::Surface::Retained(..) => (SurfaceKind::Other, None),
+            None => (SurfaceKind::Other, None),
         };
         faces.push(FaceInfo {
             id,
@@ -293,12 +300,11 @@ pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usiz
             accuracy: FaceAccuracy::Unknown,
             area,
             centroid,
-            bbox: bounds(triangles.iter().flatten().copied(), chord),
+            bbox,
             edges,
             origins: this.face_origins[&id].clone(),
         });
     }
-    let polylines: BTreeMap<_, _> = sample.edges.iter().map(|edge| (edge.edge.as_str(), edge)).collect();
     let mut edges = Vec::new();
     for (index, edge) in definition.edges().iter().enumerate() {
         if !this.edges.contains_key(&edge.name) {

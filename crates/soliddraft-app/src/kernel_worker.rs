@@ -116,7 +116,7 @@ impl Host {
             // The page only places the file, so it is offered none of the builds.
             let _ = self.take_hand_over();
             let built = built?;
-            return Ok(serde_json::json!({ "bytes": built.bytes, "whole": built.whole }));
+            return Ok(serde_json::json!({ "bytes": built.bytes, "whole": built.whole, "drawn": built.drawn }));
         }
         let doc = self.open(part)?;
         match job {

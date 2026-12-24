@@ -357,8 +357,8 @@ impl Net<'_, '_> {
 pub(super) fn fit(sample: &Sample, surfaces: &Surfaces<'_>, chord: f64, dec: &mut Decider) -> Result<Fitted, Refusal> {
     let positions: Vec<Vec3> = sample.positions.iter().copied().map(Vec3::from).collect();
     let corners: Vec<[usize; 3]> = sample.triangles.iter().map(|t| t.vertices).collect();
-    // A closed display may fold a sliver over its neighbour. An open one is written whole.
-    let (used, ids) = match closing(&positions, &corners, chord) {
+    // An open display is written whole.
+    let (used, ids) = match closing(&positions, &corners) {
         Ok(closed) => closed,
         Err(_) => {
             let mut welded: BTreeMap<[u64; 3], usize> = BTreeMap::new();

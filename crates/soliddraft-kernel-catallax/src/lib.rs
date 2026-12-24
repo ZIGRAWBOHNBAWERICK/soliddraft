@@ -61,7 +61,7 @@ pub use request::{
 };
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "06600cafd96c5fd6103342d5c4bbee10c8f6d7c4";
+pub const CATALLAX_REVISION: &str = "2f4533b4f48b8f51ad7e4cf97c4752e6754af6ec";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -1791,8 +1791,7 @@ fn display_mass(solid: &Solid) -> KernelResult<MassProperties> {
     };
     let positions: Vec<Vec3> = mesh.geometry.positions.iter().copied().map(Vec3::from).collect();
     let triangles: Vec<[usize; 3]> = mesh.geometry.triangles.iter().map(|t| t.vertices).collect();
-    let chord = MeshOptions::default().chord_tolerance.to_f64_nearest();
-    approximate::mass_of_closed(&positions, &triangles, chord).map_err(|why| KernelError::Unsupported(why.into()))
+    approximate::mass_of_closed(&positions, &triangles).map_err(|why| KernelError::Unsupported(why.into()))
 }
 
 /// Refuses a certified mesh whose chord bound the interface's f32 positions would break.
@@ -3420,6 +3419,10 @@ impl Kernel for CatallaxKernel {
     fn estimated_face(&self, body: BodyId, face: FaceId) -> KernelResult<Option<(f64, Vec3)>> {
         // Read on every frame a face is shown, so it keeps no diagnostics record.
         self.approximate(body)?.map(|approximate| approximate.face_numbers(face)).transpose()
+    }
+
+    fn undrawn_faces(&self, body: BodyId) -> KernelResult<Vec<UndrawnFace>> {
+        self.approximate(body)?.map_or(Ok(Vec::new()), |approximate| approximate.undrawn_faces())
     }
 
     fn face_area(&self, body: BodyId, face: FaceId) -> KernelResult<Measurement> {

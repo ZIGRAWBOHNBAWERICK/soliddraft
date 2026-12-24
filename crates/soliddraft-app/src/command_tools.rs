@@ -4655,6 +4655,9 @@ impl CommandTools<'_> {
                 if let Some(note) = import_note(doc, f.id) {
                     v["import_note"] = note;
                 }
+                if let Some(missing) = crate::import::report::undrawn(doc, f.id) {
+                    v["not_drawn"] = missing.into();
+                }
                 if f.via_assistant {
                     v["via_assistant"] = true.into();
                 }
@@ -4699,6 +4702,9 @@ impl CommandTools<'_> {
         }
         if let Some(note) = import_note(doc, id) {
             v["import_note"] = note;
+        }
+        if let Some(missing) = crate::import::report::undrawn(doc, id) {
+            v["not_drawn"] = missing.into();
         }
         let topology = doc.display_body().and_then(|b| doc.kernel().topology(b).ok());
         // A fillet's or chamfer's own edges are gone from the body it made; keep their names

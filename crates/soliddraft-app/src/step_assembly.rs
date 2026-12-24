@@ -328,9 +328,9 @@ impl Building {
 /// The part file in the worker's answer.
 #[cfg(target_arch = "wasm32")]
 fn built(mut answer: serde_json::Value) -> Result<soliddraft_assembly::BuiltPart, String> {
-    let whole = answer["whole"].as_bool().unwrap_or(false);
+    let [whole, drawn] = ["whole", "drawn"].map(|key| answer[key].as_bool().unwrap_or(false));
     let bytes = serde_json::from_value(answer["bytes"].take()).map_err(|e| e.to_string())?;
-    Ok(soliddraft_assembly::BuiltPart { bytes, whole })
+    Ok(soliddraft_assembly::BuiltPart { bytes, whole, drawn })
 }
 
 /// Draws the browser's progress window and opens the assembly once every part is built.

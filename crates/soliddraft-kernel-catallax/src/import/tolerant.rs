@@ -330,8 +330,9 @@ mod tests {
         assert_eq!(kernel.body_accuracy(replay.bodies[0].result.body).unwrap(), BodyAccuracy::Tolerant);
     }
 
-    /// A caller with little left still gets every body, as its tolerant solid. That answer is
-    /// not kept, so the next caller with a whole share gets the proofs too.
+    /// A caller with little left still gets every body, as a solid. One with less than the
+    /// solids take is told so. Neither answer is kept, so the next caller with a whole share
+    /// gets the proofs too.
     #[test]
     fn a_read_short_of_work_keeps_every_solid_and_a_whole_one_adds_the_proofs() {
         let source = mixed(CLOSED, TOLERANT);
@@ -340,12 +341,14 @@ mod tests {
         assert!(measured.native_admission_work_used() > 0);
         let solids = measured.read_work_used() + measured.native_admission_work_used() + 100;
         let kernel = CatallaxKernel::new();
-        let (refused, _) = crate::with_request_allowance(solids / 2, || kernel.opened_step(&source));
-        assert!(matches!(refused, Err(KernelError::InvalidInput(reason)) if reason == TOO_COMPLEX));
-        let (partial, work) = crate::with_request_allowance(2 * solids, || kernel.opened_step(&source));
+        let short = |work| crate::with_request_allowance(work, || kernel.opened_step(&source));
+        for work in [solids / 2, solids / 8] {
+            let refused = short(work).0.and_then(|opened| require_solids(&opened));
+            assert!(matches!(refused, Err(KernelError::InvalidInput(reason)) if reason == TOO_COMPLEX));
+        }
+        let (partial, work) = short(2 * solids);
         assert!(!work.exhausted && work.used <= solids, "half is left for drawing: {work:?}");
-        let partial = partial.unwrap();
-        assert!((0..2).all(|index| matches!(partial.body(index), Some(BodyView::Tolerant { .. }))));
+        assert!(partial.unwrap().bodies().iter().all(|body| body.tier() != Tier::SurfaceBody));
         let retried = kernel.opened_step(&source).unwrap();
         assert!(matches!(retried.body(0), Some(BodyView::Certified { .. })));
         assert!(matches!(retried.body(1), Some(BodyView::Tolerant { .. })));
@@ -371,5 +374,178 @@ mod tests {
             (imported, topology, mesh)
         };
         assert_eq!(import(&kernel), import(&fresh));
+    }
+
+    /// STEP text of boxes, one statement a line.
+    #[derive(Default)]
+    struct Text(Vec<String>);
+
+    impl Text {
+        fn add(&mut self, statement: String) -> usize {
+            self.0.push(statement);
+            self.0.len()
+        }
+
+        fn list(ids: &[usize]) -> String {
+            ids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",")
+        }
+
+        fn triple(&mut self, kind: &str, [x, y, z]: [f64; 3]) -> usize {
+            self.add(format!("{kind}('',({x:?},{y:?},{z:?}))"))
+        }
+
+        fn edge(&mut self, ends: [(usize, [f64; 3]); 2]) -> usize {
+            let [(start, a), (end, b)] = ends;
+            let run: [f64; 3] = std::array::from_fn(|k| b[k] - a[k]);
+            let (point, run) = (self.triple("CARTESIAN_POINT", a), self.triple("DIRECTION", run));
+            let vector = self.add(format!("VECTOR('',#{run},1.)"));
+            let line = self.add(format!("LINE('',#{point},#{vector})"));
+            self.add(format!("EDGE_CURVE('',#{start},#{end},#{line},.T.)"))
+        }
+
+        fn face(&mut self, at: [f64; 3], normal: [f64; 3], across: [f64; 3], edges: &[(usize, bool)]) -> usize {
+            let (at, normal) = (self.triple("CARTESIAN_POINT", at), self.triple("DIRECTION", normal));
+            let across = self.triple("DIRECTION", across);
+            let placed = self.add(format!("AXIS2_PLACEMENT_3D('',#{at},#{normal},#{across})"));
+            let plane = self.add(format!("PLANE('',#{placed})"));
+            let uses: Vec<usize> = edges
+                .iter()
+                .map(|(edge, along)| {
+                    self.add(format!("ORIENTED_EDGE('',*,*,#{edge},{})", if *along { ".T." } else { ".F." }))
+                })
+                .collect();
+            let around = self.add(format!("EDGE_LOOP('',({}))", Self::list(&uses)));
+            let bound = self.add(format!("FACE_OUTER_BOUND('',#{around},.T.)"));
+            self.add(format!("ADVANCED_FACE('',(#{bound}),#{plane},.T.)"))
+        }
+
+        /// The closed shell of a box. Its corners are written `off` to one side of its planes
+        /// and lines. With `sliver`, one edge is two, 1.5 um apart, and a face between them.
+        fn shell(&mut self, low: [f64; 3], high: [f64; 3], off: f64, sliver: bool) -> usize {
+            let corner =
+                |i: usize| -> [f64; 3] { std::array::from_fn(|k| if i >> k & 1 == 1 { high[k] } else { low[k] }) };
+            let vertices: Vec<usize> = (0..8)
+                .map(|i| {
+                    let point = self.triple("CARTESIAN_POINT", corner(i).map(|v| v + off));
+                    self.add(format!("VERTEX_POINT('',#{point})"))
+                })
+                .collect();
+            let mut edges = BTreeMap::new();
+            for a in 0..8usize {
+                for k in 0..3 {
+                    let b = a | 1 << k;
+                    if b != a {
+                        edges.insert((a, b), self.edge([(vertices[a], corner(a)), (vertices[b], corner(b))]));
+                    }
+                }
+            }
+            let mut faces = Vec::new();
+            let mut beside = None;
+            if sliver {
+                let shift = |p: [f64; 3]| [p[0], p[1] + 0.0015, p[2]];
+                let second = self.edge([(vertices[0], shift(corner(0))), (vertices[1], shift(corner(1)))]);
+                faces.push(self.face(low, [0., 0., -1.], [1., 0., 0.], &[(edges[&(0, 1)], false), (second, true)]));
+                beside = Some(second);
+            }
+            for k in 0..3 {
+                let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+                for side in [0usize, 1] {
+                    let base = side << k;
+                    let mut round = [base, base | 1 << u, base | 1 << u | 1 << v, base | 1 << v];
+                    if side == 0 {
+                        round.reverse();
+                    }
+                    let uses: Vec<(usize, bool)> = (0..4)
+                        .map(|i| {
+                            let (a, b) = (round[i], round[(i + 1) % 4]);
+                            let key = (a.min(b), a.max(b));
+                            let edge = match beside {
+                                Some(second) if k == 2 && key == (0, 1) => second,
+                                _ => edges[&key],
+                            };
+                            (edge, a < b)
+                        })
+                        .collect();
+                    let mut normal = [0.0; 3];
+                    normal[k] = if side == 1 { 1.0 } else { -1.0 };
+                    let mut across = [0.0; 3];
+                    across[u] = 1.0;
+                    faces.push(self.face(corner(base), normal, across, &uses));
+                }
+            }
+            self.add(format!("CLOSED_SHELL('',({}))", Self::list(&faces)))
+        }
+
+        fn file(mut self, solid: usize) -> Vec<u8> {
+            let length = self.add("( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )".into());
+            let angle = self.add("( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) )".into());
+            let context = self.add(format!(
+                "( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#{length},#{angle})) \
+                 REPRESENTATION_CONTEXT('','') )"
+            ));
+            self.add(format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',(#{solid}),#{context})"));
+            let data: String = self.0.iter().enumerate().map(|(i, text)| format!("#{}={text};\n", i + 1)).collect();
+            format!(
+                "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\n\
+                 FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n{data}ENDSEC;\nEND-ISO-10303-21;\n"
+            )
+            .into_bytes()
+        }
+    }
+
+    fn imported(kernel: &CatallaxKernel, source: &[u8]) -> BodyId {
+        let options = Default::default();
+        let sha256 = catallax_import::sha256_hex(source);
+        let request = ImportStepRequest {
+            source_solid: None,
+            name: "box.step",
+            source,
+            sha256: &sha256,
+            options: &options,
+            decisions: &[],
+            route: None,
+            numbering: None,
+        };
+        let body = kernel.import_step(&OpTag::new("box"), &request).unwrap().bodies[0].result.body;
+        assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
+        body
+    }
+
+    /// A body is open once it draws. What its faces are is read from the file, so a hollow
+    /// has flat faces to work on as the outside does, facing out of the material.
+    #[test]
+    fn a_tolerant_part_with_a_hollow_opens_with_every_face_known() {
+        let mut text = Text::default();
+        let outer = text.shell([0.; 3], [20., 16., 12.], 0.02, false);
+        let inner = text.shell([5.; 3], [9., 8., 7.], 0.0, false);
+        let turned = text.add(format!("ORIENTED_CLOSED_SHELL('',*,#{inner},.F.)"));
+        let solid = text.add(format!("BREP_WITH_VOIDS('',#{outer},(#{turned}))"));
+        let kernel = CatallaxKernel::new();
+        let body = imported(&kernel, &text.file(solid));
+        let topology = kernel.topology(body).unwrap();
+        assert_eq!(topology.faces.len(), 12);
+        assert!(topology.faces.iter().all(|face| face.surface == SurfaceKind::Plane && face.normal.is_some()));
+        assert!(kernel.undrawn_faces(body).unwrap().is_empty());
+        let volume = kernel.mass_properties(body).unwrap().volume;
+        assert!((volume - (3840.0 - 24.0)).abs() < 20.0, "{volume}");
+    }
+
+    /// Two edges closer than the file's own tolerance leave a face between them with nothing
+    /// to draw. The part opens, and the face is named instead of stopping it.
+    #[test]
+    fn a_face_with_nothing_to_draw_is_named_and_the_part_opens() {
+        let mut text = Text::default();
+        let shell = text.shell([0.; 3], [20., 16., 12.], 0.0, true);
+        let solid = text.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+        let kernel = CatallaxKernel::new();
+        let body = imported(&kernel, &text.file(solid));
+        let topology = kernel.topology(body).unwrap();
+        assert_eq!(topology.faces.len(), 7);
+        let undrawn = kernel.undrawn_faces(body).unwrap();
+        let [missing] = undrawn.as_slice() else { panic!("one face: {undrawn:?}") };
+        assert!(missing.empty);
+        let face = topology.face(missing.face).unwrap();
+        assert!(face.area == 0.0 && face.centroid.distance(soliddraft_kernel_api::Vec3::new(10., 0., 0.)) < 0.01);
+        assert!((kernel.mass_properties(body).unwrap().volume - 3840.0).abs() < 1.0);
     }
 }

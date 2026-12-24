@@ -239,10 +239,10 @@ struct Change<'a> {
 }
 
 impl<'a> Solid<'a> {
-    fn new(sample: &'a Sample, chord: f64) -> Result<Self, Gap> {
+    fn new(sample: &'a Sample) -> Result<Self, Gap> {
         let positions: Vec<Vec3> = sample.positions.iter().copied().map(Vec3::from).collect();
         let triangles: Vec<[usize; 3]> = sample.triangles.iter().map(|t| t.vertices).collect();
-        let (used, ids) = closing(&positions, &triangles, chord).map_err(Gap::Display)?;
+        let (used, ids) = closing(&positions, &triangles).map_err(Gap::Display)?;
         let mut solid = Self { sample, positions, triangles, used, ids, owner: HashMap::new() };
         let owner = solid
             .used
@@ -515,7 +515,7 @@ pub(crate) fn measure(
     walk_work: u64,
     dec: &mut Decider,
 ) -> Result<Measured, Gap> {
-    let solid = Solid::new(sample, chord)?;
+    let solid = Solid::new(sample)?;
     let mut flat = Moments::about(solid.middle_of_box());
     for &t in &solid.used {
         flat.add(solid.corners(t), 1.0);
@@ -670,7 +670,7 @@ mod tests {
     /// The same surface, each triangle cut into four at the middles of its sides, on the
     /// face or the edge they lie on.
     fn quartered(sample: &Sample, surfaces: &Surfaces<'_>, dec: &mut Decider) -> Sample {
-        let solid = Solid::new(sample, 0.01).unwrap();
+        let solid = Solid::new(sample).unwrap();
         let mut walk = Walk { surfaces, chord: 0.01, seeds: HashMap::new(), middles: HashMap::new() };
         let mut positions = sample.positions.clone();
         let mut made = HashMap::new();

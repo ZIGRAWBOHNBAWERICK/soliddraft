@@ -35,15 +35,9 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
         let table = s.doc.table();
         let def = s.doc.store().get(table.definition(row));
         let reference = s.doc.reference(table.definition(row));
-        // An exploded view moves only what is shown: the placement stays the truth's. A drag
-        // preview shows its pose here, as before.
-        let step = table.step(row);
-        let placement = match (s.doc.is_exploded(), step.member) {
-            (true, None) => {
-                s.doc.assembly().component(step.component).map(|c| c.placement).unwrap_or(table.local(row))
-            }
-            _ => table.local(row),
-        };
+        // An exploded view or a simulator's pose moves only what is shown. A drag preview
+        // shows its pose here.
+        let placement = s.doc.placed_local(row);
         let bounds = table.bounds(row);
         let (status, now) = freshness(def);
         json!({

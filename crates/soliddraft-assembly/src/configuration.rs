@@ -411,7 +411,7 @@ impl ConfigState {
 }
 
 /// Where an occurrence is now, by its path before a change; `None` for one that is gone.
-type Remap<'a> = &'a dyn Fn(&OccurrencePath) -> Option<OccurrencePath>;
+pub(crate) type Remap<'a> = &'a dyn Fn(&OccurrencePath) -> Option<OccurrencePath>;
 
 /// Rewrites the path of everything in `list` and drops what is gone.
 fn remap<T>(list: &mut Vec<T>, path: impl Fn(&mut T) -> &mut OccurrencePath, to: Remap) {
@@ -599,6 +599,7 @@ impl Assembly {
         (self.overrides, self.explode) = (now.overrides, now.explode);
         remap(&mut self.collision, |c| &mut c.path, to);
         remap(&mut self.appearances, |c| &mut c.path, to);
+        self.simulation.map_occurrences(to);
         let used: Vec<_> = self.appearances.iter().map(|c| c.appearance.clone()).collect();
         self.snapshots.retain_used(std::iter::empty(), used.iter());
         for view in self.viewport_states.views_mut() {

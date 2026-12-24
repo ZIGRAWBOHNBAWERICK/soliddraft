@@ -9,8 +9,8 @@ use std::path::Path;
 use glam::{DMat4, DVec3};
 
 use super::{
-    Articulation, EFFORT, ExportJoint, Files, JointMotion, Shape, VELOCITY, escape, list, mesh_folder, num, rpy, safe,
-    shade, stl, xml_comment,
+    Articulation, EFFORT, ExportJoint, Files, Format, JointMotion, Quantity, Shape, VELOCITY, carry, escape, list,
+    mesh_folder, num, overlay, rpy, safe, shade, stl, xml_comment,
 };
 
 fn pose(m: &DMat4) -> String {
@@ -20,7 +20,7 @@ fn pose(m: &DMat4) -> String {
 
 /// A joint that closes a loop and that SDFormat can only write as holding it: left out.
 fn open(j: &ExportJoint) -> bool {
-    matches!(j.motion, JointMotion::Planar | JointMotion::Unnamed { .. })
+    carry::places(Format::Sdf, j.motion, true).is_empty()
 }
 
 /// What SDFormat cannot say of a joint.
@@ -57,10 +57,8 @@ pub(super) fn notes(a: &Articulation) -> Vec<String> {
     if !massless.is_empty() {
         notes.push(format!("SDF readers give a link with no mass 1 kg: {}", massless.join(", ")));
     }
-    if a.joints.iter().any(|j| j.motion != JointMotion::Fixed) {
-        notes.push(format!(
-            "joint effort and speed limits are placeholders: {EFFORT} N or N·m, and {VELOCITY} m/s or rad/s"
-        ));
+    if carry::missing(a, Format::Sdf, &[Quantity::Effort, Quantity::Velocity]) {
+        notes.push(format!("joints with no stored effort or speed limit get placeholders: {EFFORT} N or N·m, and {VELOCITY} m/s or rad/s"));
     }
     notes
 }
@@ -151,7 +149,7 @@ pub fn sdf_files(a: &Articulation, path: &Path) -> Files {
     }
     let _ = writeln!(x, "  </model>");
     let _ = writeln!(x, "</sdf>");
-    files.push((path.to_path_buf(), x.into_bytes()));
+    files.push((path.to_path_buf(), overlay::apply(a, Format::Sdf, &x).into_bytes()));
     files
 }
 

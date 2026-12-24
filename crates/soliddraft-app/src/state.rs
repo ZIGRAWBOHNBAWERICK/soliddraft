@@ -1424,6 +1424,9 @@ pub struct AppState {
     pub(crate) material_dialog: Option<crate::material_dialog::Dialog>,
     /// The open robot export window.
     pub robot_export: Option<crate::assembly_files::robot::Dialog>,
+    /// The running live link, while the user has it on.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub live_link: Option<crate::assembly_files::live_link::LiveLink>,
     pub(crate) appearance_editor: Option<(soliddraft_document::DocumentId, soliddraft_model::AppearanceTarget)>,
     /// The selection's properties are drawing inside the options sheet, whose own X
     /// closes it: their Clear selection X would be a second close button.
@@ -1703,6 +1706,8 @@ impl AppState {
             options_details: false,
             material_dialog: None,
             robot_export: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            live_link: None,
             appearance_editor: None,
             properties_in_sheet: false,
             editor: None,

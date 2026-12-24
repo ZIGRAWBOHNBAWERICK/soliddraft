@@ -179,6 +179,7 @@ pub(crate) struct Configured {
     explode: Vec<crate::configuration::ExplodeStep>,
     collision: Vec<crate::schema::CollisionChoice>,
     cuts: Vec<crate::cuts::AssemblyCut>,
+    simulation: crate::simulation::Simulation,
     next_configured_id: u32,
 }
 
@@ -192,6 +193,7 @@ impl Configured {
             explode: truth.explode.clone(),
             collision: truth.collision.clone(),
             cuts: truth.cuts.clone(),
+            simulation: truth.simulation.clone(),
             next_configured_id: truth.next_configured_id,
         }
     }
@@ -204,6 +206,7 @@ impl Configured {
         truth.explode = self.explode.clone();
         truth.collision = self.collision.clone();
         truth.cuts = self.cuts.clone();
+        truth.simulation = self.simulation.clone();
         truth.next_configured_id = self.next_configured_id;
     }
 }
@@ -310,6 +313,8 @@ pub struct AssemblyDocument {
     pub(crate) drag: Option<crate::mates::drag::Drag>,
     /// True while the exploded view is shown.
     pub(crate) exploded: bool,
+    /// True while a simulator's pose is shown ([`AssemblyDocument::show_pose`]).
+    pub(crate) posed: bool,
     /// The accepted local placements of rows moved directly by the exploded view.
     pub(crate) explode_moved: Vec<(OccurrenceIndex, Placement)>,
     pub(crate) motion: Option<crate::interference::motion::Motion>,
@@ -481,6 +486,7 @@ impl AssemblyDocument {
             drag: None,
             exploded: false,
             explode_moved: Vec::new(),
+            posed: false,
             motion: None,
             motion_report: None,
             undo: Vec::new(),
@@ -1720,6 +1726,7 @@ impl AssemblyDocument {
             || !self.assembly.explode.is_empty()
             || !self.assembly.collision.is_empty()
             || !self.assembly.cuts.is_empty()
+            || !self.assembly.simulation.is_empty()
         {
             before.configured = Some(Configured::of(&self.assembly));
         }
@@ -1801,6 +1808,10 @@ impl AssemblyDocument {
         }
         self.start_loading(lookup);
         // The new rows sit where the truth puts them; show the exploded view again on them.
+        if self.posed {
+            self.posed = false;
+            self.explode_moved.clear();
+        }
         if self.exploded {
             self.exploded = false;
             self.explode_moved.clear();

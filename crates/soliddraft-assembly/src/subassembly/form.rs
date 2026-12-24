@@ -533,6 +533,9 @@ fn check_carried(
         if truth.cuts.iter().any(|cut| under(&cut.start.path) || cut.parts.iter().any(under)) {
             return refuse(c, "has a cut or hole series of the assembly's");
         }
+        if truth.simulation.paths().any(under) {
+            return refuse(c, "has simulator values of its own");
+        }
         if truth.explode.iter().any(|s| s.occurrences.iter().any(under)) {
             return refuse(c, "is moved by the exploded view");
         }

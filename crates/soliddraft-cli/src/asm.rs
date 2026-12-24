@@ -54,6 +54,8 @@ usage: soliddraft asm new <file.dwasm> [--name <name>]
        soliddraft asm export <file.dwasm> <out.step | out.urdf | out.xml | out.sdf | out.usda> [--json]
        soliddraft asm robot <file.dwasm> [--json]
        soliddraft asm collision <file.dwasm> <path>... (auto | box | cylinder | sphere | hull | hulls | none)
+       soliddraft asm value <file.dwasm> <link or joint id> (effort|velocity|damping|friction)=(<number> | none)...
+       soliddraft asm read-values <file.dwasm> <robot.urdf | robot.xml> [--json]
        soliddraft asm pack <file.dwasm> <folder | out.zip> [--prefix <text>] [--suffix <text>] [--flatten] [--drawings] [--json]
        soliddraft asm rebuild <file.dwasm> [--search <folder>]... [--json]
        soliddraft asm generate <folder> [--unique <n>] [--placements <n>] [--modules <n>] [--no-part-files] [--seed <n>]
@@ -170,6 +172,14 @@ export      Writes the assembly as STEP AP242 (.step, .stp): each distinct part
 robot       Prints what export would write and what its checks find: parts that
             overlap at the start, impossible inertia, unit slips, mates no joint
             can carry. Writes nothing.
+
+value       Stores simulator values on a link or joint, by the id `asm robot` lists.
+            A joint takes effort, velocity, damping and friction, in N or N·m, m/s or
+            rad/s; a link takes friction. Exports write them.
+
+read-values Reads an edited URDF or MJCF file back: the values of the links and joints
+            it names, and whatever else it adds, are stored in the assembly and written
+            into later exports.
 
 collision   Chooses the collision shape export gives parts, saved in the assembly.
             auto lets export pick a box, cylinder or sphere where one fits, else
@@ -342,6 +352,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         "export" => edit_if(&file, &a, |doc| crate::asm_files::export(doc, rest, &a)),
         "robot" => edit_if(&file, &a, |doc| crate::asm_files::robot(doc, rest, &a)),
         "collision" => edit(&file, &a, |doc| crate::asm_files::collision(doc, rest)),
+        "value" => edit(&file, &a, |doc| crate::asm_files::value(doc, rest)),
+        "read-values" => edit(&file, &a, |doc| crate::asm_files::read_values(doc, rest, &a)),
         "pack" => crate::asm_files::pack(&file, rest, &a, search_folders(&a.search)),
         "rebuild" => rebuild(&file, &a),
         "generate" => generate(&file, &a),

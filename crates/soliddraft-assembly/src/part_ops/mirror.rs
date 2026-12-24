@@ -261,7 +261,8 @@ impl AssemblyDocument {
     }
 
     fn middle_of(&mut self, row: OccurrenceIndex) -> Result<DVec3, EditError> {
-        let back = self.table.world(row).inverse();
+        let worlds = self.accepted_worlds().into_owned();
+        let back = worlds[row.0 as usize].inverse();
         let mut stack = vec![row];
         let mut all = Aabb::EMPTY;
         while let Some(r) = stack.pop() {
@@ -276,7 +277,7 @@ impl AssemblyDocument {
                     None => continue,
                 },
             };
-            all.add(&local.placed(&back.compose(&self.table.world(r))));
+            all.add(&local.placed(&back.compose(&worlds[r.0 as usize])));
         }
         if all.is_empty() {
             return Err(invalid("that component has no shape to mirror"));
@@ -520,7 +521,7 @@ impl AssemblyDocument {
             MirrorChoice::Opposite { file: None }
         }) {
             MirrorChoice::Same { flip } => {
-                let flip = flip.unwrap_or_else(|| MirrorAxis::facing(&self.table.local(row), DVec3::X));
+                let flip = flip.unwrap_or_else(|| MirrorAxis::facing(&self.placed_local(row), DVec3::X));
                 MirrorChoice::Same { flip: Some(flip) }
             }
             opposite => opposite,
@@ -722,7 +723,7 @@ impl AssemblyDocument {
             let step = self.table.step(child);
             let path = self.table.path(child);
             let flags = self.table.flags(child);
-            let local = self.table.local(child);
+            let local = self.placed_local(child);
             let flexible = flags.has(Flags::ASSEMBLY) && self.is_flexible(&path);
             let reference = self
                 .reference(self.table.definition(child))
@@ -842,7 +843,7 @@ impl AssemblyDocument {
         for step in cut.start.path.steps() {
             let child = self.live_children(parent).into_iter().find(|c| self.table.step(*c) == *step);
             let child = child.expect("it has a path there");
-            let local = self.table.local(child);
+            let local = self.placed_local(child);
             let placed = match self.inner_choice(child, inner) {
                 _ if same => local,
                 MirrorChoice::Same { flip } => {

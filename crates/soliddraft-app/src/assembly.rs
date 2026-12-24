@@ -401,7 +401,7 @@ impl AssemblySession {
             self.fit_pending = false;
         }
         // The fields follow the selection, and its placement after an undo or a move.
-        let local = selected.map(|r| (self.doc.table().path(r), self.doc.table().local(r)));
+        let local = selected.map(|r| (self.doc.table().path(r), self.doc.placed_local(r)));
         self.draft = match (local, self.draft.take()) {
             (Some((path, p)), Some(d)) if d.path == path && (d.source == p || self.doc.dragging()) => Some(d),
             (Some((path, p)), _) => Some(PlacementDraft::of(path, &p)),

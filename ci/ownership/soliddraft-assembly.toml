@@ -23,7 +23,8 @@ paths = [
   "crates/soliddraft-assembly/src/bulk.rs",
   "crates/soliddraft-assembly/src/step/",
   "crates/soliddraft-assembly/src/bom.rs",
-  "crates/soliddraft-assembly/src/mass.rs"
+  "crates/soliddraft-assembly/src/mass.rs",
+  "crates/soliddraft-assembly/src/simulation.rs"
 ]
 module = []
 

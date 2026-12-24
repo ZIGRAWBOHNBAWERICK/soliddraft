@@ -47,8 +47,7 @@ use crate::mates::MateEntry;
 use crate::mesh::{DISPLAY_MESH, DisplayMesh};
 use crate::path::ComponentId;
 use crate::schema::{
-    Assembly, AssemblyDisplay, Component, FIXED_FORMAT, Invalid, MODES_FORMAT, OccurrenceAppearance, Override, Pattern,
-    Source, Units,
+    Assembly, AssemblyDisplay, Component, Invalid, MODES_FORMAT, OccurrenceAppearance, Override, Pattern, Source, Units,
 };
 
 /// The truth entry.
@@ -79,7 +78,7 @@ pub enum FileError {
     #[error("{0}")]
     Invalid(#[from] Invalid),
     /// The format tag is not one this version reads.
-    #[error("the file {}, this version reads through {FIXED_FORMAT}", found_tag(.found))]
+    #[error("the file {}, this version reads soliddraft-assembly/1 through /8, and /10", found_tag(.found))]
     Format {
         /// The tag in the file.
         found: String,
@@ -199,6 +198,7 @@ impl Assembly {
             opposite_of: self.opposite_of.as_ref(),
             collision: &self.collision,
             cuts: &self.cuts,
+            simulation: &self.simulation,
             next_id: self.next_id,
             next_configured_id: self.next_configured_id,
         };
@@ -250,6 +250,7 @@ impl Assembly {
             map.remove("opposite_of");
             map.remove("item_numbers");
             map.remove("collision");
+            map.remove("simulation");
             for list in ["components", "patterns", "cuts"] {
                 if let Some(Value::Array(items)) = map.get_mut(list) {
                     for item in items.iter_mut().filter_map(Value::as_object_mut) {
@@ -394,7 +395,7 @@ impl Assembly {
 /// Whether this version reads a file of this format.
 fn readable(format: &str) -> bool {
     let major = format_major(format, "soliddraft-assembly");
-    major.is_some_and(|m| (1..=crate::schema::NEWEST_FORMAT).contains(&m))
+    major.is_some_and(|m| (1..=crate::schema::NEWEST_FORMAT).contains(&m) && m != crate::schema::RESERVED_FORMAT)
 }
 
 /// Whether a file of this format says which of its sub-assemblies are rigid.
@@ -462,6 +463,8 @@ struct TruthOut<'a> {
     collision: &'a [crate::schema::CollisionChoice],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     cuts: &'a [crate::cuts::AssemblyCut],
+    #[serde(skip_serializing_if = "crate::simulation::Simulation::is_empty")]
+    simulation: &'a crate::simulation::Simulation,
     next_id: u32,
     #[serde(skip_serializing_if = "is_first_id")]
     next_configured_id: u32,
@@ -758,10 +761,14 @@ mod tests {
         let untagged = Assembly::from_truth(br#"{"name": "x"}"#, None).unwrap_err();
         assert!(matches!(untagged, FileError::Format { .. }), "{untagged}");
         assert!(untagged.to_string().contains("the file has no format tag"), "{untagged}");
-        let tag = format!("soliddraft-assembly/{}", crate::schema::NEWEST_FORMAT + 1);
-        let truth = serde_json::json!({"format": tag});
-        let newer = Assembly::from_truth(truth.to_string().as_bytes(), None).unwrap_err();
-        assert!(newer.to_string().starts_with(&format!("the file is {tag}, this version reads")), "{newer}");
+        // A newer number, and one below the newest kept for a feature that is not here.
+        for number in [crate::schema::NEWEST_FORMAT + 1, crate::schema::RESERVED_FORMAT] {
+            let tag = format!("soliddraft-assembly/{number}");
+            let mut truth: Value = serde_json::from_slice(&Assembly::new("Rig").truth_entries().json).unwrap();
+            truth["format"] = tag.clone().into();
+            let refused = Assembly::from_truth(truth.to_string().as_bytes(), None).unwrap_err();
+            assert!(refused.to_string().starts_with(&format!("the file is {tag}, this version reads")), "{refused}");
+        }
     }
 
     #[test]

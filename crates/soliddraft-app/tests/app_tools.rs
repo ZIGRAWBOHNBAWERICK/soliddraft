@@ -1818,3 +1818,122 @@ fn a_plate_with_many_holes_opens_with_its_body() {
     assert!((volume - expected).abs() < 1e-6 * expected, "{volume}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A simulator on the live link turns a hinge by its id, reads the pose back and leaves
+/// the assembly as it was; a web page's request gets nothing.
+#[test]
+fn the_live_link_shows_a_simulators_pose_and_leaves_the_assembly_alone() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    let dir = std::env::temp_dir().join(format!("soliddraft-live-link-{}", DocumentId::new()));
+    let mut s = offset_session();
+    s.dir = dir.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    s.call("sketch", json!({ "plane": "top", "shapes": [{ "shape": "circle", "center": [5, 0, 0], "diameter": 8 }] }));
+    s.call("extrude", json!({ "sketch": "Sketch1", "depth": 30, "flip": false }));
+    let pin = s.path("pin.dwprt");
+    s.call("save", json!({ "path": pin }));
+    let made = s.call("make_assembly", json!({}));
+    let first: u64 = made["assembly"]["components"][0]["path"].as_str().unwrap().parse().unwrap();
+    s.call("assembly_mate_origin", json!({ "name": "Fixed", "component": first, "align_axes": true }));
+    let second = s.call("insert_component", json!({ "paths": [pin] }));
+    let second: u64 = second["inserted"].as_str().unwrap().parse().unwrap();
+    let shaft = |c: u64| json!({ "component": c, "feature": "Boss-Extrude1", "generator": "side" });
+    let cap = |c: u64, end: &str| json!({ "component": c, "feature": "Boss-Extrude1", "generator": end });
+    let hinge = json!({
+        "name": "H",
+        "axes": [shaft(first), shaft(second)],
+        "planes": [cap(first, "end_cap"), cap(second, "start_cap")],
+        "plane_alignment": "opposed",
+    });
+    s.call("assembly_mate_hinge", hinge);
+
+    // Where the viewport draws the parts, and where the assembly has them.
+    let places = |s: &Session| s.state.assembly.session.as_ref().unwrap().doc.table().worlds().to_vec();
+    let accepted = |s: &Session| s.state.assembly.session.as_ref().unwrap().doc.accepted_worlds().into_owned();
+    let (rest, before) = (places(&s), depths(&s.state));
+    // Where the tools say the parts are placed.
+    let written = |s: &mut Session| {
+        let listed = s.call("assembly_robot", json!({}))["assembly"]["components"].clone();
+        let of = |key: &str| listed.as_array().unwrap().iter().map(|c| c[key].clone()).collect::<Vec<_>>();
+        (of("translation"), of("rotation"))
+    };
+    let as_built = written(&mut s);
+    s.state.set_live_link(true, None).unwrap();
+    let address = s.state.live_link.as_ref().unwrap().address();
+    assert!(address.ip().is_loopback());
+
+    let (told, heard) = channel::<Value>();
+    let (go, gone) = channel::<()>();
+    let simulator = std::thread::spawn(move || {
+        let stream = TcpStream::connect(address).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let mut ask = |line: Value| {
+            writeln!(writer, "{line}").unwrap();
+            let mut answer = String::new();
+            reader.read_line(&mut answer).unwrap();
+            serde_json::from_str::<Value>(&answer).unwrap()
+        };
+        let robot = ask(json!({ "op": "robot" }));
+        let id = robot["joints"].as_array().unwrap().iter().find(|j| j["motion"] == "turning").unwrap()["id"].clone();
+        let id = id.as_str().unwrap().to_owned();
+        told.send(robot).unwrap();
+        told.send(ask(json!({ "op": "move", "joints": { "joint:99~100": 1.0 } }))).unwrap();
+        told.send(ask(json!({ "op": "move", "joints": { id: 1.0 } }))).unwrap();
+        gone.recv().unwrap();
+    });
+    let next = |s: &mut Session| loop {
+        s.state.service_live_link();
+        if let Ok(answer) = heard.recv_timeout(Duration::from_millis(5)) {
+            break answer;
+        }
+        assert!(!simulator.is_finished(), "the simulator stopped");
+    };
+    let robot = next(&mut s);
+    assert_eq!(robot["links"].as_array().unwrap().len(), 3, "{robot}");
+    let joint = robot["joints"].as_array().unwrap().iter().find(|j| j["motion"] == "turning").unwrap().clone();
+    assert_eq!(joint["position"], json!([0.0]), "{robot}");
+    let refused = next(&mut s);
+    assert!(refused["error"].as_str().unwrap().contains("no joint"), "{refused}");
+    assert_eq!(places(&s), rest);
+    let moved = next(&mut s);
+    // The link has turned one radian from where the assembly has it.
+    let child = joint["child"].as_str().unwrap();
+    let link = robot["links"].as_array().unwrap().iter().find(|l| l["id"] == child).unwrap();
+    let turned = (0..4).map(|i| {
+        link["pose"]["rotation"][i].as_f64().unwrap() * moved["links"][child]["rotation"][i].as_f64().unwrap()
+    });
+    let angle = 2.0 * turned.sum::<f64>().abs().min(1.0).acos();
+    assert!((angle - 1.0).abs() < 1e-6, "{angle} {robot} {moved}");
+    assert_ne!(places(&s), rest, "the pose is not shown");
+    assert_eq!((accepted(&s), depths(&s.state)), (rest.clone(), before));
+    assert_eq!(written(&mut s), as_built);
+    assert_ne!(places(&s), rest, "the pose is still shown");
+
+    go.send(()).unwrap();
+    simulator.join().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while places(&s) != rest {
+        s.state.service_live_link();
+        assert!(std::time::Instant::now() < deadline, "the assembled positions did not come back");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(depths(&s.state), before);
+
+    let mut page = TcpStream::connect(address).unwrap();
+    page.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    write!(page, "POST / HTTP/1.1\r\nHost: x\r\n\r\n{{\"op\":\"robot\"}}\n").unwrap();
+    let mut answer = Vec::new();
+    // Closed at once with nothing said: an end of the stream, or a reset.
+    if let Err(e) = page.read_to_end(&mut answer) {
+        assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset, "the connection stays open: {e}");
+    }
+    assert!(answer.is_empty(), "{answer:?}");
+    s.state.set_live_link(false, None).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}

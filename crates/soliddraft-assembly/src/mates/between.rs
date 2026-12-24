@@ -5,18 +5,25 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::document::AssemblyDocument;
 use crate::mates::Mate;
+use crate::mates::bodies::Scope;
 use crate::path::{ComponentId, OccurrencePath};
 use crate::schema::Assembly;
 
-/// What a mate ties: a component, or the assembly itself, which an Origin mate holds to.
+/// What a mate ties: a component that can move, or the assembly itself, which an Origin mate
+/// holds to and every fixed component is part of.
 type Node = Option<ComponentId>;
+
+fn node(assembly: &Assembly, component: ComponentId) -> Node {
+    Some(component).filter(|c| !assembly.component(*c).is_some_and(|c| c.fixed))
+}
 
 impl AssemblyDocument {
     /// The names of the mates that can move the part at `part` against the one at
     /// `source`, the root's own path for the assembly's planes and axes. In the assembly
     /// that holds both these are the mates on a chain from one to the other, or those on
     /// either when no chain joins them; in a sub-assembly that holds only one, the mates on
-    /// that one, named with the sub-assembly.
+    /// that one, named with the sub-assembly. A mate that ties only what is fixed moves
+    /// nothing and is not one of them.
     pub fn mates_between(&self, part: &OccurrencePath, source: &OccurrencePath) -> Vec<String> {
         let (a, b) = (part.steps(), source.steps());
         let shared = a.iter().zip(b).take_while(|(x, y)| x == y).count();
@@ -34,20 +41,34 @@ impl AssemblyDocument {
                 .collect()
         };
         if let Some(assembly) = self.assembly_at(&within) {
-            let to = b.get(shared).map(|s| s.component);
-            out.extend(names(chain(assembly, from.component, to), &within));
+            let to = b.get(shared).and_then(|s| node(assembly, s.component));
+            out.extend(names(chain(assembly, node(assembly, from.component), to), &within));
         }
         for steps in [a, b] {
             let mut holder = within.clone();
             for pair in steps[shared.min(steps.len())..].windows(2) {
                 holder = holder.child(pair[0]);
-                if let Some(assembly) = self.assembly_at(&holder) {
-                    let on = |m: &&Mate| m.components_here().contains(&Some(pair[1].component));
+                if let Some(assembly) = self.assembly_at(&holder)
+                    && let Some(part) = node(assembly, pair[1].component)
+                {
+                    let on = |m: &&Mate| m.components().contains(&part);
                     out.extend(names(solved(assembly).filter(on).collect(), &holder));
                 }
             }
         }
         out
+    }
+
+    /// Whether nothing moves the parts at `a` and `b` against each other until one is floated:
+    /// from the assembly that holds both down, each is fixed at every level it could move at.
+    /// The root's own path stands for the assembly's planes and axes.
+    pub fn held_together(&self, a: &OccurrencePath, b: &OccurrencePath) -> bool {
+        let scope = Scope::new(self.assembly(), self.table(), self.store());
+        let shared = a.steps().iter().zip(b.steps()).take_while(|(x, y)| x == y).count();
+        [a, b].into_iter().all(|path| {
+            let levels = shared + 1..=scope.mover(path).steps().len();
+            levels.into_iter().all(|k| scope.fixed(&OccurrencePath(path.steps()[..k].to_vec())))
+        })
     }
 
     /// The assembly placed at `path`, or the root's own.
@@ -67,25 +88,28 @@ fn solved(assembly: &Assembly) -> impl Iterator<Item = &Mate> {
 
 impl Mate {
     /// What the mate ties in its own assembly, each once.
-    fn components_here(&self) -> BTreeSet<Node> {
+    fn ties(&self, assembly: &Assembly) -> BTreeSet<Node> {
         let ground = matches!(self, Mate::Origin { .. }).then_some(None);
-        self.components().into_iter().map(Some).chain(ground).collect()
+        self.components().into_iter().map(|c| node(assembly, c)).chain(ground).collect()
     }
 }
 
 /// The mates on a chain between `a` and `b`, or the assembly itself for `None`; those on
-/// either of them when no chain joins the two.
+/// either of them when no chain joins the two; none when both are the assembly.
 ///
 /// A chain is a path that passes no component twice. Join `a` and `b` by one more edge:
 /// the mates on such paths are those in the biconnected block that holds it (R. Tarjan,
 /// Depth-first search and linear graph algorithms, 1972). However many mates tie a
 /// neighbour to one end, it is beyond a cut vertex and in another block.
-fn chain(assembly: &Assembly, a: ComponentId, b: Node) -> Vec<&Mate> {
-    let mates: Vec<(&Mate, BTreeSet<Node>)> = solved(assembly).map(|m| (m, m.components_here())).collect();
+fn chain(assembly: &Assembly, a: Node, b: Node) -> Vec<&Mate> {
+    if a == b {
+        return Vec::new();
+    }
+    let mates: Vec<(&Mate, BTreeSet<Node>)> = solved(assembly).map(|m| (m, m.ties(assembly))).collect();
     // The graph's vertices: the mates, then the components they tie. An edge joins a mate
     // to each of its components.
     let mut of: BTreeMap<Node, usize> = BTreeMap::new();
-    for node in [Some(a), b].into_iter().chain(mates.iter().flat_map(|(_, nodes)| nodes.iter().copied())) {
+    for node in [a, b].into_iter().chain(mates.iter().flat_map(|(_, nodes)| nodes.iter().copied())) {
         let next = mates.len() + of.len();
         of.entry(node).or_insert(next);
     }
@@ -96,13 +120,13 @@ fn chain(assembly: &Assembly, a: ComponentId, b: Node) -> Vec<&Mate> {
             beside[of[node]].push(m);
         }
     }
-    let block = block_of_edge(&beside, of[&Some(a)], of[&b]);
+    let block = block_of_edge(&beside, of[&a], of[&b]);
     let on_chain: Vec<&Mate> =
         mates.iter().enumerate().filter(|(m, _)| block.contains(m)).map(|(_, (mate, _))| *mate).collect();
     if !on_chain.is_empty() {
         return on_chain;
     }
-    let on_either = |nodes: &BTreeSet<Node>| [Some(a), b].iter().any(|end| end.is_some() && nodes.contains(end));
+    let on_either = |nodes: &BTreeSet<Node>| [a, b].iter().any(|end| end.is_some() && nodes.contains(end));
     mates.into_iter().filter(|(_, nodes)| on_either(nodes)).map(|(mate, _)| mate).collect()
 }
 

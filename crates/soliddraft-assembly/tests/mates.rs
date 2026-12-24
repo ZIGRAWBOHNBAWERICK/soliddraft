@@ -1120,6 +1120,18 @@ fn the_mates_that_place_one_part_against_another_are_named() {
     assert_eq!(r.doc.mates_between(&a, &b), ["X", "Y", "Z"]);
     assert_eq!(r.doc.mates_between(&b, &root), ["O", "X", "Y", "Z"], "the assembly's own planes");
     assert_eq!(r.doc.mates_between(&c.into(), &a), ["Side"]);
+
+    // A fixed part is part of the assembly: its own mates move nothing, and a chain may pass
+    // from one fixed part to another.
+    assert!(!r.doc.held_together(&a, &b));
+    r.doc.set_fixed(&[r.a], true).unwrap();
+    assert_eq!(r.doc.mates_between(&b, &a), ["X", "Y", "Z"]);
+    assert!(r.doc.mates_between(&a, &root).is_empty() && r.doc.held_together(&a, &root));
+    r.doc.set_fixed(&[r.b, c], true).unwrap();
+    assert!(r.doc.mates_between(&b, &a).is_empty() && r.doc.held_together(&a, &b));
+    r.doc.set_fixed(&[r.a], false).unwrap();
+    assert_eq!(r.doc.mates_between(&a, &b), ["O", "X", "Y", "Z", "Side"], "C is as still as B");
+    assert!(!r.doc.held_together(&a, &b));
 }
 
 #[test]

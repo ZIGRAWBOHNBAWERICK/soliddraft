@@ -601,6 +601,8 @@ pub struct Group {
     pub mates: Option<Vec<String>>,
     /// The assembly's mates leave some motion free, which can move it too.
     loose: bool,
+    /// Both parts are fixed, so neither mates nor a drag move it.
+    held: bool,
 }
 
 impl Group {
@@ -624,6 +626,7 @@ impl Group {
         match (&self.broken, &self.mates) {
             (Some(why), _) => format!("Lost: {why}. The sketch keeps the last shape."),
             (None, None) => format!("Follows it while {} is open.", self.assembly),
+            (None, Some(_)) if self.held => "Both are fixed, so nothing moves it until one is floated.".into(),
             (None, Some(mates)) if mates.is_empty() => "No mate holds the two parts, so moving either moves it.".into(),
             (None, Some(mates)) => {
                 let one = if mates.len() == 1 { "Mate that" } else { "Mates that" };
@@ -645,10 +648,11 @@ pub fn groups(state: &AppState, sketch: Option<crate::document::FeatureId>) -> V
         }
         let at = out.iter().position(|g| g.assembly_id == r.assembly && g.component == r.component);
         let at = at.unwrap_or_else(|| {
-            let mates = open.filter(|s| s.doc.id().to_string() == r.assembly).and_then(|s| {
+            let placing = open.filter(|s| s.doc.id().to_string() == r.assembly).and_then(|s| {
                 let (own, other) = (r.own.parse().ok()?, r.component.parse().ok()?);
-                Some(s.doc.mates_between(&own, &other))
+                Some((s.doc.mates_between(&own, &other), s.doc.held_together(&own, &other)))
             });
+            let held = placing.as_ref().is_some_and(|(_, held)| *held);
             out.push(Group {
                 assembly_id: r.assembly.to_owned(),
                 component: r.component.to_owned(),
@@ -657,7 +661,8 @@ pub fn groups(state: &AppState, sketch: Option<crate::document::FeatureId>) -> V
                 planes: 0,
                 curves: 0,
                 broken: None,
-                mates,
+                mates: placing.map(|(mates, _)| mates),
+                held,
                 loose: open.and_then(|s| s.doc.known_solver()).is_none_or(|s| s.state != SolverState::Solved),
             });
             out.len() - 1
@@ -913,7 +918,8 @@ mod tests {
         d.save(path).unwrap();
     }
 
-    /// An assembly of the part `own` at the origin and `there` at `place`.
+    /// An assembly of the part `own` at the origin, which starts fixed as the first part in, and
+    /// `there`, which floats.
     fn rig(
         folder: &Folder,
         name: &str,
@@ -1048,6 +1054,55 @@ mod tests {
         place(&mut state, there, Placement::IDENTITY);
         follow_now(&mut state).unwrap();
         assert!(groups(&state, Some(id))[0].broken.is_none() && line(&state) != last);
+    }
+
+    /// Fix and Float say what a drag may move, not what a reference reads: the hole is followed
+    /// when its fixed part is redrawn, when this part moves instead, and when it is floated and
+    /// moved.
+    #[test]
+    fn a_reference_follows_a_source_that_is_fixed_or_floated() {
+        let folder = Folder::new("fixed");
+        let base = folder.0.join("base.dwprt");
+        let (mut part, cut, mut holes) = drilled(&base);
+        let (plate, _) = folder.bar("plate.dwprt");
+        let (doc, placed) = rig(&folder, "rig.dwasm", &plate, (&base, Placement::IDENTITY));
+        let [own, there] = placed.each_ref().map(|p| p.path.clone());
+        assert!(doc.is_fixed(&own) && !doc.is_fixed(&there), "the first part inserted starts fixed");
+        let link = new_link(&doc, &placed, &part, edge_of(&part, |e| e.curve != CurveKind::Line));
+        let (mut state, id) = following(doc, &plate, link);
+        let fix = |state: &mut AppState, path: &OccurrencePath, fixed| {
+            let doc = &mut state.assembly.session.as_mut().unwrap().doc;
+            doc.set_fixed(&[path.steps()[0].component], fixed).unwrap();
+        };
+        // Reads the reference, which must have changed and not broken, and gives the hole's
+        // place in the saved sketch.
+        let followed = |state: &mut AppState| {
+            assert_eq!(follow_now(state).unwrap(), (1, Vec::new()));
+            let kind = &state.doc.model().feature(crate::document::model_id(id)).unwrap().kind;
+            let FeatureKind::Sketch(s) = kind else { panic!() };
+            let at = s.sketch.entity(s.sketch.links[0].entities[0]).unwrap().point(0).unwrap();
+            (at.u.round(), at.v.round())
+        };
+        let to = |x, y| Placement::translation(DVec3::new(x, y, 0.0));
+
+        fix(&mut state, &there, true);
+        assert!(groups(&state, Some(id))[0].outlook().starts_with("Both are fixed"));
+        assert_eq!(follow_now(&mut state).unwrap(), (0, Vec::new()), "fixing moves nothing");
+        let hole = holes.entities.iter_mut().find(|e| matches!(e.kind, EntityKind::Circle { .. })).unwrap();
+        hole.kind = EntityKind::Circle { center: P2::new(6.0, 3.0), radius: 4.0 };
+        redraw(&mut part, cut, &holes, &base);
+        let report = state.assembly.session.as_mut().unwrap().doc.rebuild();
+        assert!(report.refusal.is_none(), "{:?}", report.refusal);
+        assert_eq!(followed(&mut state), (6.0, 3.0), "redrawn while fixed");
+
+        fix(&mut state, &own, false);
+        assert!(!groups(&state, Some(id))[0].outlook().starts_with("Both are fixed"));
+        place(&mut state, &own, to(2.0, 0.0));
+        assert_eq!(followed(&mut state), (4.0, 3.0), "this part moved and the source is fixed");
+
+        fix(&mut state, &there, false);
+        place(&mut state, &there, to(0.0, 10.0));
+        assert_eq!(followed(&mut state), (4.0, 13.0), "the source floated and moved");
     }
 
     /// A pin seen from the side is two lines. Turned on its own axis it looks the same, and each

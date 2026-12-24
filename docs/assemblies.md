@@ -1108,8 +1108,10 @@ to be saved first, as Open part does.
 - **Mates that may break a reference.** The bar, the note after linking and the
   **In-context references** list in the property panel name the mates on every chain that
   joins the two parts (`AssemblyDocument::mates_between`), or those on either part when no
-  chain does. The list also says when the mates leave motion free, since a drag can then
-  move the source too. While the assembly is closed the list says which one to open.
+  chain does. A [fixed](#fix-and-float) part counts as part of the assembly, so a mate
+  between fixed parts is not named, and the list says when both parts are fixed. Fixing
+  stops moves only: a fixed source that is redrawn is still followed. The list also says
+  when the mates leave motion free, since a drag can then move the source too. While the assembly is closed the list says which one to open.
   Limit: mates are named, not checked for loops. When a mate places the source by geometry
   that the reference itself shapes, each save can move the source, and the source moves the
   sketch again at the next reading. Such a pair can drift with every save. Delink one side

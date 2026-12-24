@@ -3,7 +3,8 @@
 use crate::assembly::tools::summary;
 use crate::state::AppState;
 use serde_json::{Value, json};
-use soliddraft_assembly::PackRequest;
+use soliddraft_assembly::{OccurrencePath, PackRequest};
+use soliddraft_scene::export::{Format, collision};
 use std::path::PathBuf;
 
 fn text<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -69,13 +70,26 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
                 "assembly": summary(state),
             }))
         })(),
-        "assembly_export_urdf" | "assembly_export_usd" => (|| {
+        "assembly_robot" => (|| Ok(json!({ "robot": super::robot::model(state)?, "assembly": summary(state) })))(),
+        "assembly_set_collision" => (|| {
+            let part = text(input, "part")?.parse::<OccurrencePath>().map_err(|e| e.to_string())?;
+            let shape = collision::choice(text(input, "shape")?)?;
+            let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
+            s.doc.set_collision_shape(&part, shape).map_err(|e| e.to_string())?;
+            Ok(json!({ "assembly": summary(state) }))
+        })(),
+        "assembly_export_urdf" | "assembly_export_mjcf" | "assembly_export_sdf" | "assembly_export_usd" => (|| {
             let path = PathBuf::from(text(input, "path")?);
-            let want = if name == "assembly_export_urdf" { "urdf" } else { "usda" };
-            if path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() != Some(want) {
-                return Err(format!("the path must end in .{want}"));
+            let want = match name {
+                "assembly_export_urdf" => Format::Urdf,
+                "assembly_export_mjcf" => Format::Mjcf,
+                "assembly_export_sdf" => Format::Sdf,
+                _ => Format::Usd,
+            };
+            if Format::of_path(&path) != Some(want) {
+                return Err(format!("the path must end in .{}", want.extension()));
             }
-            let (articulation, files) = super::export(state, &path)?;
+            let (articulation, files) = super::robot::write(state, &path)?;
             Ok(json!({ "exported": articulation, "files": files, "assembly": summary(state) }))
         })(),
         _ => return None,

@@ -196,7 +196,8 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
             JointKind::Revolute => Some([joint.limit.lower.to_degrees(), joint.limit.upper.to_degrees()]),
             JointKind::Prismatic => {
                 let limits = [joint.limit.lower, joint.limit.upper];
-                (limits != [f64::NEG_INFINITY, f64::INFINITY]).then_some(limits)
+                let unlimited = |v: f64| v.abs() >= crate::export::UNLIMITED;
+                (!limits.iter().all(|&v| unlimited(v))).then_some(limits)
             }
             _ => None,
         };

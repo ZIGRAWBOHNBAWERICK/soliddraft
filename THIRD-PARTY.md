@@ -6,6 +6,7 @@ Libraries the packages ship whose licences ask for more than a name. Other Rust 
 |---|---|---|---|---|
 | meshopt-pure 1.3.0 | MIT | Arseny Kapoulkine and the meshopt-pure contributors | https://github.com/qbart/meshopt-pure | meshopt-compressed glTF |
 | draco-core 2.7.0 | Apache-2.0 | the draco-rust contributors | https://github.com/Filyus/draco-rust | Draco-compressed glTF |
+| parry3d 0.31.1 | Apache-2.0 | Dimforge and the parry contributors | https://github.com/dimforge/parry | Robot export's collision shapes; same licence text as draco-core |
 | QuickJS (quickjs-ng) | MIT | Fabrice Bellard, Charlie Gordon, Ben Noordhuis and Saúl Ibarra Corretgé | https://github.com/quickjs-ng/quickjs | runs scripts |
 | rquickjs 0.15.0 | MIT | Mees Delzenne and the rquickjs contributors | https://github.com/DelSkayn/rquickjs | calls QuickJS |
 | oxc 0.164.0 and oxc-browserslist 5.0.2 | MIT | VoidZero Inc., Boshen and Pig Fang | https://github.com/oxc-project/oxc | removes the types from scripts |

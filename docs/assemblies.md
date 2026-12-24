@@ -133,7 +133,8 @@ level of detail.
 A configuration is a named state of the assembly: which components are hidden or
 suppressed, where each sits, which configuration of its part or sub-assembly each shows,
 the overrides below them, its mates' distances, limits and angles, the values that drive
-them and its exploded view. The truth always holds the active configuration's state, so
+them, which of its mates need fixing, the places of its patterns that follow a part and its
+exploded view. The truth always holds the active configuration's state, so
 loading, mates, interference, mass, the bill of materials, drawings and every export read
 it as they read any assembly. Every other configuration keeps its own state in its row:
 
@@ -145,7 +146,9 @@ it as they read any assembly. Every other configuration keeps its own state in i
         { "id": 2, "shows": { "source": 1 } },
         { "id": 4, "placement": { "translation": [10.0, 10.0, 44.0] }, "shows": { "source": 6, "configuration": "cfg1" } } ],
       "values": [ ... ],
-      "mates": [ { "id": 7, "value": { "kind": "distance", "distance": { ... } } } ] } }
+      "mates": [ { "id": 7, "value": { "kind": "distance", "distance": { ... } } } ],
+      "patterns": [ { "id": 8, "places": [ ... ], "skipped": [2] } ],
+      "unresolved_mates": [] } }
 ]
 ```
 
@@ -153,15 +156,21 @@ it as they read any assembly. Every other configuration keeps its own state in i
   `Default`, active, for the state the assembly had; the new one starts as a copy of it.
 - Activating a configuration swaps: the truth's state goes into the row that was active
   and the chosen row's state into the truth, as one undo step. The structure is read
-  again, the mates on components whose configuration changed are matched to the faces now
-  there, patterns that follow them read their places again, and the mates are solved. A
-  mate that loses its face or edge is named and kept as
+  again, the mates on components whose configuration or suppression changed are matched to
+  the faces now there at both their ends, patterns that follow them read their places
+  again, and the mates are solved. A mate that loses its face or edge is named and kept as
   [needing fixing](#replace) until a configuration that has it is shown. Mates that cannot
   all hold refuse the change and name themselves. A component or mate added while another
   configuration was active keeps its state; a value is matched by id, and its expression
   keeps reading the values it read when saved, under their names now. A row saved before
-  configurations kept part configurations leaves what each component shows as it is.
-- A mate on a suppressed part holds nothing until the part is back.
+  configurations kept part configurations leaves what each component shows as it is. A
+  part or sub-assembly configuration that its file no longer has gives way to the one the
+  file was saved in, and the change says so.
+- What a configuration says about a pattern's copy (suppressed, left out, moved in the
+  exploded view) stays with it while another configuration's part has no place for that
+  copy.
+- A mate on a suppressed part holds nothing until the part is back. Unsuppressing matches
+  and solves it, and is refused when the mates cannot all hold.
 - Every other edit changes the active configuration. Deleting a component takes it out of
   every configuration, and Undo brings it back.
 - Names are unique. The active configuration cannot be deleted; with one row left the
@@ -193,7 +202,9 @@ Each component can also show one of its own document's configurations
   `assembly_component_configuration`, the assistant's `assembly_parts` and
   `soliddraft asm config <file> component <id> <name>`.
 - Replace keeps each component's configuration by name when the new file has it, in every
-  assembly configuration, and says when it does not.
+  assembly configuration, and says when it does not; that component then shows the one the
+  new file was saved in. When the old file cannot be read, a configuration is kept only if
+  the new file is the same document and still has it.
 - The bill of materials lists a part once per configuration placed, as `name (configuration)`.
 
 ## Exploded views

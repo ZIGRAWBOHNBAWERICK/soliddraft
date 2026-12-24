@@ -715,7 +715,7 @@ pub(crate) fn save(state: &mut AppState, path: &Path, thumbnail: Option<&[u8]>) 
             ));
         }
         let extras = crate::file::Extras { thumbnail, ..Default::default() };
-        warnings.extend(crate::file::save_with(&mut state.doc, path, &extras)?);
+        warnings.extend(state.save_part(path, &extras)?);
         state.remember_revision();
         state.recent = crate::file::recent();
         let said;
@@ -1251,14 +1251,18 @@ mod tests {
 
         // 2. Robot export reader: includes all 6 active leaves (including the hidden block)
         //    at their accepted world placements, ignoring the exploded viewport pose.
-        let articulation = soliddraft_scene::export::articulate(&mut doc).unwrap();
-        assert_eq!(articulation.links.len(), 7, "base_link + 6 active leaves including hidden part");
-        assert!(articulation.links.iter().any(|l| l.path.as_deref() == Some(hidden_path.to_string().as_str())));
-        let sub1_link = articulation
-            .links
-            .iter()
-            .position(|l| l.path.as_deref() == Some(sub1_block_path.to_string().as_str()))
-            .unwrap();
+        let source = soliddraft_assembly::KernelSource::new(crate::startup::kernel());
+        let weigh = soliddraft_scene::export::Weigh {
+            source: &source,
+            measure: &|k, b| k.mass_properties(b).map_err(|e| e.to_string()),
+        };
+        let articulation = soliddraft_scene::export::articulate(&mut doc, &weigh).unwrap();
+        let link_of =
+            |path: &OccurrencePath| articulation.links.iter().position(|l| l.parts.iter().any(|p| p.path == *path));
+        let parts: usize = articulation.links.iter().map(|l| l.parts.len()).sum();
+        assert_eq!(parts, 6, "6 active leaves including the hidden part");
+        assert!(link_of(&hidden_path).is_some());
+        let sub1_link = link_of(&sub1_block_path).unwrap();
         let sub1_joint = articulation.joints.iter().find(|j| j.child == sub1_link).unwrap();
         assert!(sub1_joint.frame.w_axis.z.abs() < 1e-9, "robot export uses accepted pose, not exploded");
 

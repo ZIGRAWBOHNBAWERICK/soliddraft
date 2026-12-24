@@ -76,6 +76,10 @@ impl AssemblyDocument {
         if !same_document {
             truth.forget_occurrences(&|p| p.steps().len() > 1 && gone.contains(&p.steps()[0].component));
         }
+        // A sub-assembly takes no collision shape of its own, on the component or its copies.
+        if assembly {
+            truth.collision.retain(|c| !matches!(c.path.steps(), [first] if gone.contains(&first.component)));
+        }
         for o in &mut truth.overrides {
             if o.path.steps().len() > 1 && gone.contains(&o.path.steps()[0].component) {
                 o.placement = None;

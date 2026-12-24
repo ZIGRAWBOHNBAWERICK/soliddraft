@@ -354,7 +354,7 @@ impl SolidDraftApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             AppAction::Assembly(crate::assembly::AssemblyAction::Files(
-                crate::assembly_files::FilesAction::Export("step"),
+                crate::assembly_files::FilesAction::ExportStep,
             )) => crate::step_assembly::export_in_window(ctx, &mut self.state),
             AppAction::Assembly(a) => crate::assembly::apply(&mut self.state, &mut self.dock, a),
             AppAction::OpenComponentPart(path) => {
@@ -363,7 +363,8 @@ impl SolidDraftApp {
                     Ok(ComponentPart::Current) => self.apply(ctx, AppAction::Assembly(AssemblyAction::ShowPart)),
                     #[cfg(not(target_arch = "wasm32"))]
                     Ok(ComponentPart::File(path)) => {
-                        let opened = file::open(&path, self.state.doc.kernel().clone(), Some(self.state.doc.model()));
+                        let opened =
+                            file::open_in_window(&path, self.state.doc.kernel().clone(), Some(self.state.doc.model()));
                         if opened.is_ok() {
                             self.apply(ctx, AppAction::Assembly(AssemblyAction::ShowPart));
                         }
@@ -1158,7 +1159,8 @@ impl SolidDraftApp {
                         self.apply(ctx, AppAction::ImportStep(Some(path)));
                     }
                     _ => {
-                        let opened = file::open(&path, self.state.doc.kernel().clone(), Some(self.state.doc.model()));
+                        let opened =
+                            file::open_in_window(&path, self.state.doc.kernel().clone(), Some(self.state.doc.model()));
                         if opened.is_ok() {
                             self.state.import_dialog = None;
                         }
@@ -1202,7 +1204,7 @@ impl SolidDraftApp {
                     crate::in_context::save(&mut self.state, &path, thumbnail.as_deref())
                 } else {
                     let extras = file::Extras { thumbnail: thumbnail.as_deref(), ..Default::default() };
-                    file::save_with(&mut self.state.doc, &path, &extras).map(|warning| {
+                    self.state.save_part(&path, &extras).map(|warning| {
                         self.state.remember_revision();
                         self.state.recent = file::recent();
                         match warning {

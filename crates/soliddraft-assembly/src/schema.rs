@@ -65,8 +65,38 @@ pub const ITEM_NUMBERS_FORMAT: &str = "soliddraft-assembly/4";
 /// left-out or followed pattern places, mates whose face a replaced part no longer has,
 /// and an opposite-hand sub-assembly's source.
 pub const PART_OPS_FORMAT: &str = "soliddraft-assembly/5";
+/// Assembly truth with chosen collision shapes, which earlier versions do not know.
+pub const COLLISION_FORMAT: &str = "soliddraft-assembly/6";
 /// The newest assembly major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = 5;
+pub const NEWEST_FORMAT: u32 = 6;
+
+/// The collision shape robot export gives a part, in place of the one it picks itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollisionShape {
+    /// The smallest box round the part.
+    Box,
+    /// The smallest cylinder round the part.
+    Cylinder,
+    /// The smallest sphere round the part.
+    Sphere,
+    /// One convex shape round the part.
+    Hull,
+    /// Several convex shapes that follow the part's hollows.
+    Hulls,
+    /// No collision shape.
+    None,
+}
+
+/// The collision shape chosen for one part occurrence.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollisionChoice {
+    /// The part, from this assembly.
+    pub path: OccurrencePath,
+    /// Its shape.
+    pub shape: CollisionShape,
+}
 
 /// An assembly's truth.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -130,6 +160,10 @@ pub struct Assembly {
     /// The sub-assembly this one is the opposite hand of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opposite_of: Option<OppositeAssembly>,
+    /// Collision shapes chosen for robot export, by path order. A part with none gets the
+    /// one that fits it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collision: Vec<CollisionChoice>,
     /// The next free id for a component, pattern, source, mate or value. Ids are never
     /// reused.
     pub next_id: u32,
@@ -633,6 +667,7 @@ impl Assembly {
             item_numbers: Vec::new(),
             unresolved_mates: Vec::new(),
             opposite_of: None,
+            collision: Vec::new(),
             viewport_states: DisplayStates::default(),
             mates: Vec::new(),
             values: ValueTable::default(),
@@ -650,7 +685,9 @@ impl Assembly {
     }
 
     pub(crate) fn written_format(&self) -> &'static str {
-        if !self.unresolved_mates.is_empty()
+        if !self.collision.is_empty() {
+            COLLISION_FORMAT
+        } else if !self.unresolved_mates.is_empty()
             || self.opposite_of.is_some()
             || self.patterns.iter().any(|p| !p.skipped.is_empty() || p.rule.follows().is_some())
         {
@@ -771,6 +808,7 @@ impl Assembly {
         self.components.sort_by_key(|c| c.id);
         self.patterns.sort_by_key(|p| p.id);
         self.overrides.sort_by(|a, b| a.path.cmp(&b.path));
+        self.collision.sort_by(|a, b| a.path.cmp(&b.path));
         self.appearances.sort_by(|a, b| a.path.cmp(&b.path));
         self.mates.sort_by_key(MateEntry::order);
         self.snapshots.normalise();

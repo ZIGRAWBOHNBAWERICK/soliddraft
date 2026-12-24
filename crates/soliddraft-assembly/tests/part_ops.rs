@@ -731,6 +731,7 @@ fn a_place_that_comes_back_keeps_what_was_said_about_it() {
     let rule = doc.follow_rule(p, "Hole1", &[s], None).unwrap();
     let id = doc.put_pattern(None, vec![s], rule, vec![3]).unwrap();
     let second: OccurrencePath = format!("{s}:{id}.2").parse().unwrap();
+    doc.set_collision_shape(&second, Some(soliddraft_assembly::CollisionShape::Box)).unwrap();
     doc.set_suppressed(std::slice::from_ref(&second), true).unwrap();
     let before = [("pin".to_owned(), 2), ("plate".to_owned(), 1)];
     assert_eq!(bill(&mut doc), before);
@@ -750,6 +751,7 @@ fn a_place_that_comes_back_keeps_what_was_said_about_it() {
     assert_eq!(bill(&mut doc), before);
     let row = doc.table().find(&second).unwrap();
     assert!(doc.table().flags(row).has(soliddraft_assembly::Flags::SUPPRESSED));
+    assert_eq!(doc.collision_shape(&second), Some(soliddraft_assembly::CollisionShape::Box), "chosen for robot export");
 }
 
 /// Review 10: Undo of deleting a followed plate brings its exploded step back too.

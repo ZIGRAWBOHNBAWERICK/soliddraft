@@ -7,8 +7,8 @@
 //! their `main`. The program runs there, and each command it calls is asked for over the
 //! pipe between the two and answered here, by the [`Host`], which stays in this process.
 //!
-//! The engine's process ends itself when the program is past its time or this process is
-//! gone, and is ended from here when the caller wants no answer any more. A program that
+//! The engine's process ends itself when the program is well past its time (see
+//! [`engine::backstop`]) or this process is gone, and is ended from here when the caller wants no answer any more. A program that
 //! brings the engine down ends that process and not the app.
 
 use std::ffi::OsStr;
@@ -29,10 +29,6 @@ const FLAG: &str = "--script-engine";
 
 /// The engine's stack. The limits on nesting and depth keep a program well inside it.
 const STACK: usize = 64 * 1024 * 1024;
-
-/// How far past its time a program gets to be stopped by the engine, which knows the line
-/// it is on, before the whole process ends.
-const GRACE: Duration = Duration::from_millis(500);
 
 /// How often either side looks at the clock.
 const TICK: Duration = Duration::from_millis(25);
@@ -149,7 +145,7 @@ fn serve() -> ! {
     loop {
         std::thread::sleep(TICK);
         let watch = watch.lock().unwrap_or_else(PoisonError::into_inner);
-        if watch.since.is_some_and(|since| watch.spent + since.elapsed() > limits.time + GRACE) {
+        if watch.since.is_some_and(|since| watch.spent + since.elapsed() > engine::backstop(&limits)) {
             let _ = send(&mut std::io::stdout(), &ending(&Err(Failure::new(overtime(&limits), watch.line))));
             // The lock is still held, so the program can't ask for another command.
             std::process::exit(0);

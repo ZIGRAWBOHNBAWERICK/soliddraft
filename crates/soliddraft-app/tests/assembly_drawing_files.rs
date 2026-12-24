@@ -448,8 +448,8 @@ fn dimensions_stay_on_their_own_edges_when_the_part_changes() {
     let left = anchor(0.0, 0.0, Attach::Mid);
     let free = Attach::Point { at: Vec3::new(40.0, 5.0, 100.0) };
     for (kind, value, anchors) in [
-        (level.clone(), 40.0, vec![left.clone(), anchor(40.0, 0.0, Attach::Mid)]),
-        (level.clone(), 40.0, vec![left, anchor(40.0, 0.0, free)]),
+        (level, 40.0, vec![left.clone(), anchor(40.0, 0.0, Attach::Mid)]),
+        (level, 40.0, vec![left, anchor(40.0, 0.0, free)]),
         (level, 20.0, vec![anchor(10.0, 1.0, Attach::Centre), anchor(30.0, 1.0, Attach::Centre)]),
         (DimensionKind::Diameter, 2.0, vec![anchor(30.0, 1.0, Attach::Centre)]),
     ] {
@@ -468,7 +468,8 @@ fn dimensions_stay_on_their_own_edges_when_the_part_changes() {
 
     // Each change of the part, and then what the width, the holes' distance and the
     // diameter read.
-    let changes: [(Option<(f64, [(f64, f64); 2])>, [f64; 3]); 3] = [
+    type Plate = (f64, [(f64, f64); 2]);
+    let changes: [(Option<Plate>, [f64; 3]); 3] = [
         (Some((200.0, [(34.0, 2.0), (30.0, 2.0)])), [200.0, 4.0, 2.0]),
         (Some((45.0, [(36.0, 2.0), (30.0, 6.0)])), [45.0, 6.0, 6.0]),
         (None, [120.0, 20.0, 2.0]),

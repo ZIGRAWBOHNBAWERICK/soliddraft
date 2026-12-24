@@ -1027,6 +1027,8 @@ fn collision_choices_follow_patterns_and_replacements() {
     let root = dir.join("rig.dwasm");
     let mut doc = assembly(&root);
     let s = doc.insert(reference(&root, &tile), Placement::IDENTITY).unwrap();
+    // The first component starts fixed, which a later format than the one under test holds.
+    doc.set_fixed(&[s], false).unwrap();
     let line = |count| PatternRule::Linear { direction: [1.0, 0.0, 0.0], spacing: 20.0, count, second: None };
     let id = doc.put_pattern(None, vec![s], line(4), vec![2]).unwrap();
     let copy = |n| OccurrencePath(vec![Step { component: s, member: Some((id, n)) }]);

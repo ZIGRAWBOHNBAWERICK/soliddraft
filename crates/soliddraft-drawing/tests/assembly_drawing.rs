@@ -759,8 +759,8 @@ fn an_assembly_drawings_dimension_follows_its_part_and_is_marked_when_its_edge_g
 
     // The post, which names none of its edges, grows by a millimetre: the edge now nearest
     // is found by place alone and is not read.
-    let body = k.add("f1", Vec3::ZERO, Vec3::new(21.0, 20.0, 60.0));
-    let place = Rigid { translation: Vec3::new(-31.0, 20.0, 10.0), ..Rigid::IDENTITY };
+    let body = k.add("f1", Vec3::new(-1.0, 0.0, 0.0), Vec3::new(21.0, 20.0, 60.0));
+    let place = Rigid { translation: Vec3::new(-30.0, 20.0, 10.0), ..Rigid::IDENTITY };
     let wider = PlacedPart::new(Arc::new(k.geometry(body)), place, "3", "Post");
     let widened = rebuild(&moved, &model(b"r8", vec![base(&k), (wider, 2)]));
     let (value, state) = width(&widened);

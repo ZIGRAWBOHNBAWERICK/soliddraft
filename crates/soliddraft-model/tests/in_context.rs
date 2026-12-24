@@ -7,14 +7,14 @@ use std::sync::Arc;
 use soliddraft_kernel_api::drawing::Curve3;
 use soliddraft_kernel_api::{Plane, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
-use soliddraft_model::file::IN_CONTEXT_FORMAT;
+use soliddraft_model::file::{IN_CONTEXT_FORMAT, READINGS_FORMAT};
 use soliddraft_model::query::{FaceQuery, Side};
 use soliddraft_model::sketch::{
     ConstraintKind, EntityId, EntityKind, LinkContext, ModelLink, ModelLinkKind, P2, Sketch, solve::solve,
 };
 use soliddraft_model::{
     Command, ContextFace, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureId, FeatureKind,
-    FeatureStatus, ProfileSource, SketchFeature, SketchPlane, context,
+    FeatureStatus, ImportStepFeature, LinkSource, ProfileSource, SketchFeature, SketchPlane, context,
 };
 
 fn doc() -> Document {
@@ -408,4 +408,96 @@ fn delink_leaves_a_curve_a_dimension_disagrees_with_where_it_is() {
     let EntityKind::Circle { radius, .. } = again.entity(circle).unwrap().kind else { panic!() };
     assert!((radius - shown.1).abs() < 1e-6, "the next solve moved it to {radius}");
     assert!(s.sketch.constraints.iter().all(|c| c.is_reference()), "{:?}", s.sketch.constraints);
+}
+
+/// An imported block, a sketch that follows one of its edges and one that follows another
+/// part, on a plane of that part, in a configuration added before the part was ever saved.
+/// What the reader made of the file is kept beside the features. What was last read from the
+/// other part stays in the sketch: this part holds nothing to read it from again, and it
+/// decides the shape, so the revision, undo and both copies of a configured sketch hold it.
+#[test]
+fn an_import_a_configuration_and_an_in_context_link_save_reopen_and_undo_together() {
+    let open = |bytes: &[u8]| Document::from_bytes(bytes, Arc::new(CatallaxKernel::new())).unwrap();
+    let mut d = doc();
+    let source = include_bytes!("../../../ci/fixtures/import/block-closed.step").to_vec();
+    let import = add(&mut d, FeatureKind::ImportStep(ImportStepFeature::new("block.step", source)));
+    let top = SketchPlane::Datum { datum: DatumPlane::Top, offset: 0.0 };
+    let own = add(&mut d, FeatureKind::Sketch(SketchFeature { plane: top, sketch: Sketch::new() }));
+    let edges = d.kernel().topology(d.body().unwrap()).unwrap().edges;
+    let (follows, kinds) = edges
+        .iter()
+        .find_map(|e| {
+            let follows = LinkSource::Edge(d.edge_ref(e.id).ok()?);
+            let kinds = d.link_curves(own, &follows).ok()?;
+            Some((follows, kinds))
+        })
+        .expect("an edge of the block shows on its Top plane");
+    let mut s = Sketch::new();
+    let entities = kinds.into_iter().map(|kind| s.add(kind, false)).collect();
+    s.links.push(follows.link(entities));
+    let kind = FeatureKind::Sketch(SketchFeature {
+        plane: SketchPlane::Datum { datum: DatumPlane::Top, offset: 0.0 },
+        sketch: s,
+    });
+    d.execute(Command::EditFeature { id: own, kind }).unwrap();
+    let (other, _) = linked_circle(&mut d);
+    let set = |d: &mut Document, plane: ContextFace, now: LinkContext| {
+        let mut kind = d.feature(other).unwrap().kind.clone();
+        let FeatureKind::Sketch(s) = &mut kind else { panic!() };
+        s.plane = SketchPlane::Context { context: plane, offset: 0.0 };
+        s.sketch.links[0].context = Some(Box::new(now));
+        d.execute(Command::EditFeature { id: other, kind }).unwrap();
+    };
+    set(&mut d, base_top(-20.0), rim(3.0, 5.0));
+    d.execute(Command::AddConfiguration { name: "Long".into() }).unwrap();
+    d.execute(Command::ActivateConfiguration { name: "Long".into() }).unwrap();
+
+    let whole = |d: &Document, at: (f64, f64), z: f64| {
+        assert!([import, own, other].iter().all(|id| d.status(*id) == Some(&FeatureStatus::Ok)));
+        assert_eq!((drawn(d, other), plane_z(d, other), d.configuration_names().len()), (at, z, 2));
+        let links = &d.built_sketch(own).unwrap().linked.as_ref().unwrap().links;
+        assert!(links[0].missing.is_none(), "the edge of the imported block is found: {links:?}");
+    };
+    // A saved part opens as it is, with the same revision, and saves the same again.
+    let kept = |d: &Document| {
+        let bytes = d.to_bytes().unwrap();
+        let back = open(&bytes);
+        assert_eq!((back.semantic_hash(), back.part_json()), (d.semantic_hash(), d.part_json()));
+        assert_eq!(back.to_bytes().unwrap(), bytes);
+        back
+    };
+    whole(&d, (3.0, 5.0), -20.0);
+    assert_eq!(d.truth()["format"], READINGS_FORMAT);
+    let first = d.semantic_hash();
+    let mut d = kept(&d);
+    whole(&d, (3.0, 5.0), -20.0);
+
+    // The other part moved and its hole grew. That is a change to this part, in every
+    // configuration, and one undo takes it back.
+    set(&mut d, base_top(-15.0), rim(8.0, 6.0));
+    whole(&d, (8.0, 6.0), -15.0);
+    assert_ne!(d.semantic_hash(), first);
+    whole(&kept(&d), (8.0, 6.0), -15.0);
+    d.execute(Command::ActivateConfiguration { name: "Default".into() }).unwrap();
+    whole(&d, (8.0, 6.0), -15.0);
+    whole(&kept(&d), (8.0, 6.0), -15.0);
+    d.undo().unwrap();
+    d.undo().unwrap();
+    whole(&d, (3.0, 5.0), -20.0);
+    assert_eq!(d.semantic_hash(), first);
+    whole(&kept(&d), (3.0, 5.0), -20.0);
+    d.redo().unwrap();
+    whole(&kept(&d), (8.0, 6.0), -15.0);
+
+    // A part of format 16 kept what the reader made of the file in one copy of the feature.
+    let mut earlier = d.truth();
+    earlier["format"] = IN_CONTEXT_FORMAT.into();
+    let FeatureKind::ImportStep(file) = &d.feature(import).unwrap().kind else { panic!() };
+    earlier["features"][0]["kind"]["record"] = serde_json::json!({
+        "format": soliddraft_kernel_api::REPAIR_FORMAT, "source": {"name": "block.step", "sha256": file.sha256},
+        "changes": [],
+    });
+    let earlier = Document::from_part_json(&earlier.to_string(), Arc::new(CatallaxKernel::new())).unwrap();
+    assert_eq!(earlier.part_json(), d.part_json());
+    whole(&kept(&earlier), (8.0, 6.0), -15.0);
 }

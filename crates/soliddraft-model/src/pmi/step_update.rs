@@ -115,7 +115,8 @@ impl Document {
             sha256: &import.sha256,
             options: &ImportOptions::default(),
             decisions: &[],
-            record: None,
+            route: None,
+            numbering: None,
         };
         let Ok(result) = self.kernel().import_source(import.format, &OpTag::new("step-update.body"), &request) else {
             return false;

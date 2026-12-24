@@ -702,8 +702,10 @@ A part file (`.dwprt`) is a zip archive with two required entries:
 - `part.json`: format tag, name, units, every feature with its
   parameters, sketch and references, the rollback bar and the next feature id. No
   kernel ids, no computed geometry: it rebuilds on Catallax.
+- `readings.json`, in a part with an imported body or a fitted scan: what the reader made
+  of the file the part holds (see [exchange.md](exchange.md#opening-a-saved-import)).
 
-Both entries carry the part format. A save uses the highest version required by the
+The manifest and `part.json` carry the part format. A save uses the highest version required by the
 part, including features that are suppressed or below the rollback bar.
 
 | Version | Data it adds |
@@ -721,8 +723,9 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/11` | Sweep, Split and Imprint paths with an offset. |
 | `soliddraft-part/12` | An opposite-hand part's record of its source ([assemblies](assemblies.md#mirror)). |
 | `soliddraft-part/13` | Sheet metal base and edge flanges, also in an opposite-hand part. |
-| `soliddraft-part/14` | One copy of a STEP file's import evidence for the bodies that share it, in `import_evidence`. |
+| `soliddraft-part/14` | One copy of a STEP file's import evidence for the bodies that share it, in `import_evidence`. Still opens; no longer written. |
 | `soliddraft-part/16` | Sketch planes and curves that follow other parts of an assembly ([assemblies](assemblies.md#editing-a-part-in-context)). A sketch on another part's face saved before format 16 still opens and keeps its older format until it is delinked or made again. |
+| `soliddraft-part/17` | Every part with an imported body or a fitted scan. What a reader made of the file, and the names of the file's faces by their numbers in it, are in `readings.json` and not in the feature ([opening a saved import](exchange.md#opening-a-saved-import)). |
 
 A sketch's projected curves are saved where the last build placed them, so a curve whose
 source is lost opens where it was last shown. Files from before that hold them where they

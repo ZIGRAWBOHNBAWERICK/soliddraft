@@ -4175,6 +4175,12 @@ fn record_json(record: &soliddraft_kernel_api::RepairRecord, evidence: bool) -> 
     json!(shown)
 }
 
+/// What the user should know of an import another version of the app saved.
+fn import_note(doc: &Document, id: FeatureId) -> Option<Value> {
+    let (_, note) = doc.model().import_notes().into_iter().find(|(import, _)| import.0 == id as u32)?;
+    Some(json!(note))
+}
+
 /// The tools for a surface, in the registry's order.
 pub fn tool_specs(surface: Surface) -> Vec<ToolSpec> {
     commands::for_agents()
@@ -4646,6 +4652,9 @@ impl CommandTools<'_> {
                 if let Some(record) = doc.model().import_record(soliddraft_model::FeatureId(f.id as u32)) {
                     v["record"] = record_json(record, false);
                 }
+                if let Some(note) = import_note(doc, f.id) {
+                    v["import_note"] = note;
+                }
                 if f.via_assistant {
                     v["via_assistant"] = true.into();
                 }
@@ -4687,6 +4696,9 @@ impl CommandTools<'_> {
         v["status"] = status_text(doc, id).into();
         if let Some(record) = doc.model().import_record(soliddraft_model::FeatureId(id as u32)) {
             v["record"] = record_json(record, evidence);
+        }
+        if let Some(note) = import_note(doc, id) {
+            v["import_note"] = note;
         }
         let topology = doc.display_body().and_then(|b| doc.kernel().topology(b).ok());
         // A fillet's or chamfer's own edges are gone from the body it made; keep their names

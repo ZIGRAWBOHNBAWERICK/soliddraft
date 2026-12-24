@@ -73,7 +73,7 @@ fn corpus_iges_review_cancel_accept_reopen_and_refusal_in_edit_suite() {
             let FeatureKind::ImportStep(import) = &doc.features[0].kind else { panic!("import feature") };
             assert_eq!(import.format, ImportFormat::Iges);
             assert_eq!(import.source, BOX);
-            assert_eq!(import.record.as_ref().unwrap().source.sha256, soliddraft_model::sha256_hex(BOX));
+            assert_eq!(import.sha256, soliddraft_model::sha256_hex(BOX));
             let revision = doc.revision();
             let undo = doc.undo_label().map(str::to_owned);
             app.state_mut().state.push(AppAction::ImportIges(Some(refused.clone())));

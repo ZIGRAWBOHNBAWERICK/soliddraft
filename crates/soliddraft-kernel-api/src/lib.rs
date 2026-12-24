@@ -69,10 +69,11 @@ pub use history::{EntityChanges, FaceOrigin, FaceRole, HistoryRecord, HolePart, 
 pub use ids::{BodyId, EdgeId, FaceId, OpTag, VertexId};
 pub use iges::{IgesExport, IgesOptions, IgesReport};
 pub use import::{
-    Approval, DecimalBounds, Decision, Disposition, FaceTolerance, FileReplacement, FileReplacementRequest,
-    ImportFormat, ImportOptions, ImportStepRequest, ImportStepResult, ImportedBody, LEGACY_REPAIR_FORMAT,
-    PROPOSALS_FORMAT, PlanarRepairMethod, Proposal, ProposalSet, REPAIR_FORMAT, RepairChange, RepairDerivative,
-    RepairRecord, RepairSource, ReplacedImport, SharedJson, SourceIncidence, question_id, question_index,
+    Approval, DecimalBounds, Decision, Disposition, EarlierFace, EarlierNumbering, FaceTolerance, FileReplacement,
+    FileReplacementRequest, ImportFormat, ImportOptions, ImportRoute, ImportStepRequest, ImportStepResult,
+    ImportedBody, PROPOSALS_FORMAT, PlanarRepairMethod, Proposal, ProposalSet, REPAIR_FORMAT, RepairChange,
+    RepairDerivative, RepairRecord, RepairSource, ReplacedImport, SharedJson, SourceIncidence, question_id,
+    question_index,
 };
 pub use interrupt::{Interrupt, Registration, Stopper};
 pub use profile::{BezierControls, Loop, PROFILE_JOIN_TOLERANCE, Profile, ProfileError, Segment};
@@ -1496,7 +1497,7 @@ pub trait Kernel: Send + Sync {
     }
 
     /// Fits supported analytic surfaces, retaining both sampled deviation maps.
-    fn fit_scan(&self, _source: &scan::ScanSource) -> KernelResult<scan::ScanFit> {
+    fn fit_scan(&self, _source: &scan::ScanSource) -> KernelResult<scan::FittedScan> {
         Err(KernelError::Unsupported("Coming soon".into()))
     }
 

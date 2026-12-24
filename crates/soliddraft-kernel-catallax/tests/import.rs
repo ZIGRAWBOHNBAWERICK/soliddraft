@@ -1,7 +1,8 @@
 //! Default imports and replay of saved certified repairs on the real adapter.
 
 use soliddraft_kernel_api::{
-    Approval, Decision, Disposition, ImportFormat, ImportOptions, ImportStepRequest, Kernel, OpTag, RepairRecord,
+    Approval, Decision, Disposition, ImportFormat, ImportOptions, ImportRoute, ImportStepRequest, Kernel, OpTag,
+    RepairRecord,
 };
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::ImportStepFeature;
@@ -26,7 +27,7 @@ fn certified_record(name: &str, source: &[u8]) -> RepairRecord {
 }
 
 #[test]
-fn source_incidence_certificates_round_trip_and_tampering_is_refused() {
+fn source_incidence_certificates_round_trip() {
     let source = include_bytes!("fixtures/planar-source-incidence.step");
     let feature = ImportStepFeature::new("incidence.step", source.to_vec());
     let certificate = certified_record(&feature.source_name, source);
@@ -39,7 +40,8 @@ fn source_incidence_certificates_round_trip_and_tampering_is_refused() {
         sha256: &feature.sha256,
         options: &options,
         decisions: &[],
-        record: Some(&certificate),
+        route: None,
+        numbering: None,
     };
     let imported = kernel.import_step(&OpTag::new("incidence"), &request).unwrap();
     assert_eq!(
@@ -48,16 +50,10 @@ fn source_incidence_certificates_round_trip_and_tampering_is_refused() {
     );
     assert_eq!(imported.record.format, catallax_import::INCIDENCE_REPAIR_FORMAT);
     assert_eq!(imported.record.source_incidence.len(), 1);
-    let saved: RepairRecord = serde_json::from_slice(&serde_json::to_vec(&imported.record).unwrap()).unwrap();
-    assert_eq!(saved, imported.record);
-    let reopened =
-        kernel.import_step(&OpTag::new("reopened"), &ImportStepRequest { record: Some(&saved), ..request }).unwrap();
-    assert_eq!(reopened.record, saved);
-    let mut forged = saved.clone();
-    forged.source_incidence[0].source_to_result_upper_mm = "0".into();
-    assert!(
-        kernel.import_step(&OpTag::new("forged"), &ImportStepRequest { record: Some(&forged), ..request }).is_err()
-    );
+    assert_eq!(imported.record, certificate);
+    let saved = ImportStepRequest { route: Some(imported.record.route()), ..request };
+    let reopened = kernel.import_step(&OpTag::new("reopened"), &saved).unwrap();
+    assert_eq!(reopened.record, imported.record);
 }
 
 #[test]
@@ -78,7 +74,8 @@ fn saved_certified_repairs_and_declined_answers_replay_without_downgrading() {
         sha256: &feature.sha256,
         options: &options,
         decisions: &decisions,
-        record: None,
+        route: None,
+        numbering: None,
     };
     let declined = kernel.import_step(&OpTag::new("declined"), &request).unwrap();
     assert_eq!(declined.left_open, ["#178"]);
@@ -86,9 +83,10 @@ fn saved_certified_repairs_and_declined_answers_replay_without_downgrading() {
     let accepted = kernel
         .import_step(
             &OpTag::new("imported"),
-            &ImportStepRequest { decisions: &[], record: Some(&certificate), ..request },
+            &ImportStepRequest { decisions: &[], route: Some(ImportRoute::Exact), ..request },
         )
         .unwrap();
+    assert_eq!(accepted.record, certificate);
     assert!(accepted.left_open.is_empty());
     assert_eq!(accepted.bodies.len(), 1);
     let body = accepted.bodies[0].result.body;
@@ -97,32 +95,11 @@ fn saved_certified_repairs_and_declined_answers_replay_without_downgrading() {
     assert_eq!(topology.faces.len(), 6);
     assert_eq!(topology.edges.len(), 12);
     assert!((kernel.mass_properties(body).unwrap().volume - 10004.0).abs() <= 1e-6);
-    let mut saved = accepted.record.clone();
-    kernel
-        .import_step(&OpTag::new("reopened"), &ImportStepRequest { decisions: &[], record: Some(&saved), ..request })
-        .unwrap();
-    assert_eq!(saved.format, soliddraft_kernel_api::REPAIR_FORMAT);
-
-    // A part saved before face tolerances: no such field, and the older format.
-    let mut older = serde_json::to_value(&saved).unwrap();
-    older["format"] = soliddraft_kernel_api::LEGACY_REPAIR_FORMAT.into();
-    older.as_object_mut().unwrap().remove("face_tolerances");
-    let mut older: soliddraft_kernel_api::RepairRecord = serde_json::from_value(older).unwrap();
-    let reopened = kernel
-        .import_step(&OpTag::new("older"), &ImportStepRequest { decisions: &[], record: Some(&older), ..request })
-        .unwrap();
-    assert_eq!(reopened.record, saved, "the import is redone and certified, not relabelled");
-    older.source.sha256 = "0".repeat(64);
-    let stale = kernel
-        .import_step(&OpTag::new("stale"), &ImportStepRequest { decisions: &[], record: Some(&older), ..request })
-        .unwrap_err();
-    assert!(stale.to_string().contains("does not match"), "{stale}");
-
-    saved.source.sha256 = "0".repeat(64);
-    let mismatch = kernel
-        .import_step(&OpTag::new("tampered"), &ImportStepRequest { decisions: &[], record: Some(&saved), ..request })
-        .unwrap_err();
-    assert!(mismatch.to_string().contains("does not match"), "{mismatch}");
+    assert_eq!(accepted.record.format, soliddraft_kernel_api::REPAIR_FORMAT);
+    // A declined repair leaves the solid open again when its part opens, whatever could read it.
+    let declined = ImportStepRequest { route: Some(ImportRoute::Exact), ..request };
+    let reopened = kernel.import_step(&OpTag::new("declined again"), &declined).unwrap();
+    assert_eq!((reopened.left_open.as_slice(), reopened.bodies.len()), (["#178".to_owned()].as_slice(), 0));
     kernel.release(body).unwrap();
     let two = ImportStepFeature::new("two-blocks-5um.step", TWO.to_vec());
     let refused = kernel
@@ -135,7 +112,8 @@ fn saved_certified_repairs_and_declined_answers_replay_without_downgrading() {
                 sha256: &two.sha256,
                 options: &options,
                 decisions: &[],
-                record: None,
+                route: None,
+                numbering: None,
             },
         )
         .unwrap_err();
@@ -161,7 +139,8 @@ fn an_approved_seam_saves_its_limit_and_approver_and_verifies_on_reopen() {
         sha256: &feature.sha256,
         options: &options,
         decisions: &decisions,
-        record: None,
+        route: None,
+        numbering: None,
     };
     let imported = kernel.import_step(&OpTag::new("approved"), &request).unwrap();
     let body = imported.bodies[0].result.body;
@@ -178,14 +157,9 @@ fn an_approved_seam_saves_its_limit_and_approver_and_verifies_on_reopen() {
         assert_eq!(face.approved_tolerance_mm, "0.03");
     }
 
-    let reopened =
-        kernel.import_step(&OpTag::new("reopened"), &ImportStepRequest { record: Some(&record), ..request }).unwrap();
+    let saved = ImportStepRequest { route: Some(record.route()), ..request };
+    let reopened = kernel.import_step(&OpTag::new("reopened"), &saved).unwrap();
     assert_eq!(reopened.record, record);
-    let mut forged = record.clone();
-    forged.face_tolerances[0].deviation_upper_mm = "0".into();
-    let refused =
-        kernel.import_step(&OpTag::new("forged"), &ImportStepRequest { record: Some(&forged), ..request }).unwrap_err();
-    assert!(refused.to_string().contains("does not match this file"), "{refused}");
 
     let below = unanswered.accepted(&proposal.question, "0.01", "Ana").kernel_decisions().unwrap();
     let refused =
@@ -236,7 +210,8 @@ fn round_trip_source(name: &str, source: &[u8], volume: f64, saved: Option<&Repa
         sha256: &feature.sha256,
         options: &options,
         decisions: &[],
-        record: saved,
+        route: saved.map(RepairRecord::route),
+        numbering: None,
     };
     let imported = kernel.import_step(&OpTag::new("wider"), &request).unwrap();
     assert_eq!(imported.bodies.len(), 1);
@@ -244,8 +219,8 @@ fn round_trip_source(name: &str, source: &[u8], volume: f64, saved: Option<&Repa
     assert!((kernel.mass_properties(body).unwrap().volume - volume).abs() < 1e-5, "{name}");
     assert!(!kernel.tessellate(body, &Default::default()).unwrap().indices.is_empty());
     let record = imported.record;
-    let reopened =
-        kernel.import_step(&OpTag::new("reopened"), &ImportStepRequest { record: Some(&record), ..request }).unwrap();
+    let saved = ImportStepRequest { route: Some(record.route()), ..request };
+    let reopened = kernel.import_step(&OpTag::new("reopened"), &saved).unwrap();
     assert_eq!(reopened.record, record);
     assert!((kernel.mass_properties(reopened.bodies[0].result.body).unwrap().volume - volume).abs() < 1e-5);
     record

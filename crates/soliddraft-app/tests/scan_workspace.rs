@@ -216,7 +216,9 @@ fn fit_scan_reviews_both_numbers_and_maps_then_reopens_an_editable_solid() {
     let volume = doc.kernel().mass_properties(body).unwrap().volume;
     assert!((volume - 120.0).abs() < 0.2, "{volume}");
     let FeatureKind::Scan(scan) = &doc.features[0].kind else { panic!("scan") };
-    let fit = scan.fit.as_ref().unwrap();
+    assert!(scan.fit.is_some());
+    let id = doc.features[0].id;
+    let fit = doc.scan_deviation(id).unwrap();
     assert_eq!(fit.scan_to_part.samples, 6000);
     assert_eq!(fit.scan_map.len(), 6000);
     assert_eq!(fit.part_map.len(), fit.part_to_scan.samples);
@@ -240,7 +242,8 @@ fn fit_scan_reviews_both_numbers_and_maps_then_reopens_an_editable_solid() {
     assert!(reopened.proof_report().features[0].work_used.is_some());
     let FeatureKind::Scan(scan) = &reopened.features[0].kind else { panic!("scan") };
     assert_eq!(scan.source.bytes, bytes);
-    assert_eq!(scan.fit.as_ref().unwrap().part_map.len(), part_sample_count);
+    assert_eq!(reopened.scan_deviation(id).unwrap().part_map.len(), part_sample_count);
+    assert!(!reopened.model().part_json().contains("part_map"), "the distances are kept beside the features");
     assert_eq!(reopened.faces.len(), 6);
     let face = reopened.face_ref(reopened.faces[0].id).expect("named fitted face");
     reopened
@@ -274,6 +277,7 @@ fn fit_scan_reviews_both_numbers_and_maps_then_reopens_an_editable_solid() {
     assert!(app.state().state.doc.display_body().is_none());
     app.state_mut().state.doc.redo().unwrap();
     assert!(app.state().state.doc.display_body().is_some());
+    assert_eq!(app.state().state.doc.scan_deviation(id).unwrap().part_map.len(), part_sample_count);
 }
 
 fn open_other_document(app: &mut ribbon::App, case: &ribbon::Case, assembly: bool) {
@@ -392,15 +396,15 @@ fn review_counting_preserves_scan_admission_fit_and_saved_replay() {
     let counting = Arc::new(Counting::new(raw.clone()));
     let reference = counting.scan_reference(&source).expect("Counting must forward scan admission");
     assert_eq!(reference.points, raw.scan_reference(&source).unwrap().points);
-    let fit = counting.fit_scan(&source).expect("Counting must forward fitting");
-    assert_eq!(fit.scan_map.len(), 6000);
-    assert_eq!(fit.scan_to_part.samples, 6003, "statistics also include triangle-interior probes");
-    assert_eq!(fit.part_map.len(), fit.part_to_scan.samples);
+    let fitted = counting.fit_scan(&source).expect("Counting must forward fitting");
+    assert_eq!(fitted.deviation.scan_map.len(), 6000);
+    assert_eq!(fitted.deviation.scan_to_part.samples, 6003, "statistics also include triangle-interior probes");
+    assert_eq!(fitted.deviation.part_map.len(), fitted.deviation.part_to_scan.samples);
     assert!(counting.take().is_empty(), "read and fit do not publish a body");
     let mut doc = Document::new("Counted fit", counting.clone());
     doc.apply(soliddraft_app::document::Command::AddFeature(FeatureKind::Scan(soliddraft_model::ScanFeature {
         source,
-        fit: Some(fit),
+        fit: Some(fitted.fit),
     })))
     .unwrap();
     assert_eq!(doc.features[0].status, FeatureStatus::Ok);

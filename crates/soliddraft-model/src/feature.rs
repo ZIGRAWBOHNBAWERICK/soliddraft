@@ -1162,9 +1162,6 @@ pub struct ImportStepFeature {
     /// `decline`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub decisions: BTreeMap<String, String>,
-    /// The saved import result, verified against the source when reopening.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub record: Option<soliddraft_kernel_api::RepairRecord>,
     /// Names this file's faces keep from the file it replaced, by face key in this file.
     /// A face listed here is the verified partner of a face of the earlier file and is
     /// known by that face's name, so every reference to it, in this part or in another
@@ -1203,7 +1200,6 @@ impl ImportStepFeature {
             sha256: sha256_hex(&source),
             source,
             decisions: BTreeMap::new(),
-            record: None,
             face_names: BTreeMap::new(),
             new_ordinals_from: 0,
         }
@@ -1219,7 +1215,6 @@ impl ImportStepFeature {
     pub fn accepted(&self, question: &str, tolerance_mm: &str, approver: &str) -> ImportStepFeature {
         let mut out = self.clone();
         out.decisions.insert(question.to_string(), format!("accept:{tolerance_mm}:{approver}"));
-        out.record = None;
         out
     }
 
@@ -1227,7 +1222,6 @@ impl ImportStepFeature {
     pub fn declined(&self, question: &str) -> ImportStepFeature {
         let mut out = self.clone();
         out.decisions.insert(question.to_string(), "decline".to_string());
-        out.record = None;
         out
     }
 
@@ -1235,7 +1229,6 @@ impl ImportStepFeature {
     pub fn unanswered(&self, question: &str) -> ImportStepFeature {
         let mut out = self.clone();
         out.decisions.remove(question);
-        out.record = None;
         out
     }
 
@@ -1304,7 +1297,16 @@ mod hex_bytes {
 pub struct ScanFeature {
     /// Unchanged source in millimetres.
     pub source: soliddraft_kernel_api::scan::ScanSource,
-    /// Saved native definitions and both sampled deviation maps.
+    /// The accepted native definitions. How far the scan lies from them is
+    /// [`Document::scan_deviation`](crate::Document::scan_deviation).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fit: Option<soliddraft_kernel_api::scan::ScanFit>,
+}
+
+impl ScanFeature {
+    /// The hash of the fitted definitions, which its faces are named by.
+    pub(crate) fn fit_fingerprint(&self) -> Option<String> {
+        let recipe = &self.fit.as_ref()?.recipe;
+        Some(sha256_hex(&serde_json::to_vec(recipe).expect("recipe serializes")))
+    }
 }

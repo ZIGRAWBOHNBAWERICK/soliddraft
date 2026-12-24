@@ -186,7 +186,7 @@ fn clean_block_and_cylinder_import_render_save_reopen_and_checked_export() {
         };
         assert_eq!(import.source, bytes);
         assert_eq!(import.sha256, hash);
-        assert_eq!(import.record.as_ref(), Some(&record));
+        assert_eq!(doc.model().import_record(soliddraft_model::FeatureId(doc.features[0].id as u32)), Some(&record));
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert!(doc.display_body().is_some(), "reopen must verify and rebuild the import");
         let exported = root.join(format!("{name}-reexport.step"));
@@ -280,7 +280,7 @@ fn approved_seam_repair_renders_saves_reopens_and_exports_with_its_record() {
     };
     assert_eq!(import.source, bytes, "the original file is kept as it was");
     assert_eq!(import.sha256, soliddraft_model::sha256_hex(&bytes));
-    assert_eq!(import.record.as_ref(), Some(&record));
+    assert_eq!(doc.model().import_record(id), Some(&record));
     assert_eq!(import.decisions.values().next().unwrap(), "accept:0.02:Ana Reviewer");
     assert!(doc.display_body().is_some(), "reopen verifies and rebuilds the repaired import");
 

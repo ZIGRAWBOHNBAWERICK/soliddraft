@@ -293,6 +293,7 @@ impl Reading {
                 vertices: edge.start.and_then(at).zip(edge.end.and_then(at)).map(|(a, b)| [a, b]),
             });
         }
+        let keys = imported::face_keys(model, body);
         for id in model.faces_of_body(body) {
             let face = model.face(id);
             let loops = face
@@ -312,7 +313,7 @@ impl Reading {
                 })
                 .collect();
             reading.faces.push(ReadFace {
-                key: imported::checked_key(id.index()),
+                key: keys[&id].clone(),
                 carrier: carrier(model.geom().surface(face.surface)),
                 same_sense: face.sense == Sense::Same,
                 loops,

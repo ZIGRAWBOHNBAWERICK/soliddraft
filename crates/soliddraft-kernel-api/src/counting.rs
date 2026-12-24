@@ -5,7 +5,7 @@
 //! Enabled by the `counting` feature. The counting lives in the tests and bundle writers
 //! that use it; the code that builds a part has none.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::{
     BackendInfo, BodyId, BooleanOp, Draft, EdgeId, EdgePolyline, EnclosedSupport, ExactAxisPlane, ExactSupport,
@@ -48,12 +48,19 @@ pub struct Counting {
     inner: Arc<dyn Kernel>,
     work: Mutex<Vec<(std::thread::ThreadId, Work)>>,
     routes: Mutex<Vec<(std::thread::ThreadId, BodyId, MeshRoute)>>,
+    hold: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Counting {
     /// Wraps `inner`.
     pub fn new(inner: Arc<dyn Kernel>) -> Counting {
-        Counting { inner, work: Mutex::default(), routes: Mutex::default() }
+        Counting { inner, work: Mutex::default(), routes: Mutex::default(), hold: OnceLock::new() }
+    }
+
+    /// Calls `hold` as each operation is asked for, before it is handed on, on the asking
+    /// thread: a test can keep one thread there until another arrives. Set once.
+    pub fn hold_operations(&self, hold: impl Fn() + Send + Sync + 'static) {
+        assert!(self.hold.set(Box::new(hold)).is_ok(), "operations are held once");
     }
 
     /// The mesh routes asked for since the last call, oldest first, with their bodies.
@@ -102,6 +109,9 @@ impl Counting {
 
     fn op(&self, tag: &OpTag) {
         self.note(Work::Operation(tag.as_str().to_owned()));
+        if let Some(hold) = self.hold.get() {
+            hold();
+        }
     }
 }
 

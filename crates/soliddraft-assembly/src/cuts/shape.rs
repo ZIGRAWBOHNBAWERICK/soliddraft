@@ -160,8 +160,9 @@ impl Uncut {
             }
             ExactInput::Built(_) => Err("the part's file is needed to cut it".into()),
         });
-        let part = part.as_ref().map_err(Clone::clone)?.lock().map_err(|_| "the part is busy".to_owned())?;
-        let mut part = part.fork();
+        let part = part.as_ref().map_err(Clone::clone)?;
+        // The lock ends with this line: copies of one part are cut side by side.
+        let mut part = part.lock().map_err(|_| "the part is busy".to_owned())?.fork();
         for id in without.iter().rev().filter(|id| part.feature(**id).is_some()).copied().collect::<Vec<_>>() {
             part.execute(Command::DeleteFeature { id }).map_err(|e| e.to_string())?;
         }
@@ -1414,5 +1415,70 @@ impl AssemblyDocument {
     /// and the number that keeps its bill row apart.
     pub(crate) fn cut_name(&self, definition: DefinitionIndex) -> Option<(&str, u32)> {
         self.cut_shapes.get(&definition).map(|s| (s.label.as_str(), s.built.variant))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Condvar;
+    use std::time::Duration;
+
+    use soliddraft_kernel_api::counting::Counting;
+    use soliddraft_kernel_catallax::CatallaxKernel;
+    use soliddraft_model::sketch::{P2, Sketch, solve::solve};
+    use soliddraft_model::{DatumPlane, Document, ExtrudeFeature, ExtrudeOp, ProfileSource, SketchPlane};
+
+    use super::*;
+
+    /// A square `side` wide on the Top plane, extruded 10 as `operation`.
+    fn extrude(part: &mut Document, side: f64, operation: ExtrudeOp) {
+        let mut sketch = Sketch::new();
+        sketch.rectangle(P2::new(0.0, 0.0), side, side).unwrap();
+        solve(&mut sketch, None, true);
+        let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset: 0.0 };
+        let mut add = |kind| {
+            let command = Command::AddFeature { kind, name: None, position: None, via_assistant: false };
+            part.execute(command).unwrap().created.unwrap()
+        };
+        let feature = add(FeatureKind::Sketch(SketchFeature { plane, sketch }));
+        add(FeatureKind::Extrude(ExtrudeFeature {
+            profile: ProfileSource::Sketch { feature },
+            operation,
+            end: EndCondition::Blind { depth: 10.0 },
+            reverse: false,
+            options: Default::default(),
+        }));
+    }
+
+    #[test]
+    fn copies_of_one_part_are_cut_at_the_same_time() {
+        let kernel = Arc::new(Counting::new(Arc::new(CatallaxKernel::new())));
+        let mut part = Document::new("Plate", kernel.clone());
+        extrude(&mut part, 40.0, ExtrudeOp::Boss);
+        let bytes = part.to_bytes().unwrap();
+        extrude(&mut part, 6.0, ExtrudeOp::Cut);
+        let cut = part.features()[2..].to_vec();
+        let input = ExactInput::File { bytes, configuration: None, cuts: Arc::default() };
+        let uncut = Uncut { input, part: OnceLock::new() };
+        let source = KernelSource::new(kernel.clone());
+        uncut.cut(&source, &[], &[]).unwrap();
+
+        // The first cut to reach the kernel stays there until the other one does.
+        let (arrived, both) = (Mutex::new(0), Condvar::new());
+        kernel.hold_operations(move || {
+            let mut arrived = arrived.lock().unwrap();
+            *arrived += 1;
+            both.notify_all();
+            let wait = Duration::from_secs(30);
+            let (_arrived, waited) = both.wait_timeout_while(arrived, wait, |arrived| *arrived < 2).unwrap();
+            assert!(!waited.timed_out(), "one cut waits for the other to end");
+        });
+        std::thread::scope(|scope| {
+            let one = || uncut.cut(&source, &[], &cut).map(|(_, effects)| effects);
+            let cuts = [scope.spawn(one), scope.spawn(one)];
+            for effects in cuts.map(|c| c.join().expect("a cut").unwrap()) {
+                assert!(matches!(effects[..], [(_, Effect::Removed)]), "{} effects", effects.len());
+            }
+        });
     }
 }

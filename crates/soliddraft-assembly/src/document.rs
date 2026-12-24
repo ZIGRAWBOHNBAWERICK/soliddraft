@@ -146,6 +146,7 @@ pub(crate) struct Configured {
     values: ValueTable,
     configurations: crate::configuration::Configurations,
     explode: Vec<crate::configuration::ExplodeStep>,
+    collision: Vec<crate::schema::CollisionChoice>,
     next_configured_id: u32,
 }
 
@@ -157,6 +158,7 @@ impl Configured {
             values: truth.values.clone(),
             configurations: truth.configurations.clone(),
             explode: truth.explode.clone(),
+            collision: truth.collision.clone(),
             next_configured_id: truth.next_configured_id,
         }
     }
@@ -167,6 +169,7 @@ impl Configured {
         truth.values = self.values.clone();
         truth.configurations = self.configurations.clone();
         truth.explode = self.explode.clone();
+        truth.collision = self.collision.clone();
         truth.next_configured_id = self.next_configured_id;
     }
 }
@@ -290,6 +293,31 @@ impl Opening {
         match self.state.into_inner().expect("the opening lock") {
             OpeningState::Thread(rx) => rx.recv().expect("the open thread sends its result"),
             OpeningState::Here(open) => open.expect("an opening is taken once")(),
+        }
+    }
+}
+
+/// What a definition's exact part is rebuilt from ([`AssemblyDocument::exact_input`]).
+pub enum ExactInput {
+    /// The part, rebuilt already.
+    Built(Arc<Mutex<PartDocument>>),
+    /// The pinned revision's file and the configuration it shows.
+    File {
+        /// The part file.
+        bytes: Vec<u8>,
+        /// The configuration, or `None` for the one the file was saved in.
+        configuration: Option<ConfigurationId>,
+    },
+}
+
+impl ExactInput {
+    /// The part, rebuilt on `source`'s kernel where it is not built yet.
+    pub fn build(&self, source: &KernelSource) -> Result<Arc<Mutex<PartDocument>>, String> {
+        match self {
+            ExactInput::Built(part) => Ok(part.clone()),
+            ExactInput::File { bytes, configuration } => {
+                Ok(Arc::new(Mutex::new(source.exact(bytes, configuration.as_ref())?)))
+            }
         }
     }
 }
@@ -1413,9 +1441,13 @@ impl AssemblyDocument {
             // Undo then restores the whole truth, so it is kept before anything goes.
             before.whole = Some(Box::new(self.assembly.clone()));
         }
-        if !self.assembly.configurations.is_empty() || !self.assembly.explode.is_empty() {
+        if !self.assembly.configurations.is_empty()
+            || !self.assembly.explode.is_empty()
+            || !self.assembly.collision.is_empty()
+        {
             before.configured = Some(Configured::of(&self.assembly));
             self.assembly.forget_configured(&gone);
+            self.assembly.collision.retain(|c| !c.path.steps().first().is_some_and(|s| gone.contains(&s.component)));
         }
         let overrides: Vec<OccurrencePath> = self
             .assembly
@@ -1823,8 +1855,17 @@ impl AssemblyDocument {
     /// pinned revision's file too, so what is shown and saved is the revision the
     /// exact body is. If that display cannot be made, the definition stays stale.
     pub fn exact(&mut self, def: DefinitionIndex, source: &KernelSource) -> Result<Arc<Mutex<PartDocument>>, String> {
+        let input = self.exact_input(def)?;
+        let part = input.build(source)?;
+        self.keep_exact(def, part.clone(), source);
+        Ok(part)
+    }
+
+    /// What [`AssemblyDocument::exact`] rebuilds a definition's part from, so that the
+    /// rebuild itself can run on another thread.
+    pub fn exact_input(&self, def: DefinitionIndex) -> Result<ExactInput, String> {
         if let Some(e) = self.exact.get(&def) {
-            return Ok(e.clone());
+            return Ok(ExactInput::Built(e.clone()));
         }
         let d = self.store.get(def);
         if d.kind == DocKind::Mesh {
@@ -1833,11 +1874,20 @@ impl AssemblyDocument {
         if d.kind != DocKind::Part {
             return Err("only parts have an exact body".into());
         }
-        let r = self.refs.get(&def).ok_or("the definition has no reference")?.clone();
-        let bytes = self.revision_bytes(&r)?;
-        let part = Arc::new(Mutex::new(source.exact(&bytes, r.configuration.as_ref())?));
-        self.exact.insert(def, part.clone());
+        let r = self.refs.get(&def).ok_or("the definition has no reference")?;
+        Ok(ExactInput::File { bytes: self.revision_bytes(r)?, configuration: r.configuration.clone() })
+    }
+
+    /// Takes the part built from this document's [`ExactInput`] for `def` as its exact
+    /// one, unless it has one already. The document must not have changed since.
+    pub fn keep_exact(&mut self, def: DefinitionIndex, part: Arc<Mutex<PartDocument>>, source: &KernelSource) {
+        if self.exact.contains_key(&def) {
+            return;
+        }
+        self.exact.insert(def, part);
         if self.store.get(def).state == LoadState::Stale
+            && let Some(r) = self.refs.get(&def).cloned()
+            && let Ok(bytes) = self.revision_bytes(&r)
             && let Ok(shown) = source.configured(&bytes, r.configuration.as_ref())
         {
             self.display_at_pin(def, &shown, source);
@@ -1847,7 +1897,6 @@ impl AssemblyDocument {
         if d.state != LoadState::Stale {
             d.state = LoadState::ExactReady;
         }
-        Ok(part)
     }
 
     /// Replaces a stale definition's display with one made from `bytes`, its pinned

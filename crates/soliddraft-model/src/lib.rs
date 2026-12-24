@@ -44,6 +44,7 @@ pub mod materials;
 mod opposite;
 pub mod params;
 pub mod pmi;
+pub mod query;
 pub mod rebuild;
 pub mod reference;
 pub mod repeats;

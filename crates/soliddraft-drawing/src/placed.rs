@@ -2,22 +2,26 @@
 //!
 //! [`PlacedBodies`] implements [`DrawingGeometry`] for an assembly's placed parts, so an
 //! assembly drawing is made, rebuilt and exported by the same code as a part drawing and
-//! keeps its refusal rules. Each drawing query is asked of each part's geometry in the
-//! part's own frame, and the answers are placed in the assembly's frame: a part's line
-//! work is its own hidden-line view, and a part that refuses refuses the view, named.
+//! keeps its refusal rules. A view of the parts is the kernel's one view of their exact
+//! solids, where they hide each other ([`soliddraft_kernel_api::Kernel::assembly_view`]).
+//! Other drawing queries are asked of each part's geometry in the part's own frame, and
+//! the answers are placed in the assembly's frame; a part that refuses refuses the view,
+//! named.
 //!
-//! No single-part query sees two parts at once, so where one part hides another the
-//! visibility is measured against the other parts' meshes: certified meshes for an
-//! exported view, the screen's meshes for a preview. A view where that measurement
-//! decided a curve carries the code [`PART_VISIBILITY`] and is labelled approximate, as
-//! a view is whose cuts or visibility the kernel measured.
+//! A part with no exact solid, such as an approximate body, is drawn by its own view, and
+//! so are all parts when the kernel cannot view them together; a section cuts each part
+//! alone. Where such a part hides another or is hidden, the visibility is measured
+//! against the parts' meshes: certified meshes for an exported view, the screen's meshes
+//! for a preview. A view where that measurement decided a curve carries the code
+//! [`PART_VISIBILITY`] and is labelled approximate, as a view is whose cuts or
+//! visibility the kernel measured.
 //!
 //! Entities get ids of their own. The parts' history comes back with each tag prefixed
 //! by its component, so a name in the drawing says which component an entity is on:
 //! `c2/f3` is the operation tagged `f3` in component `c2`.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use soliddraft_kernel_api::drawing::mesh_hlr::MeshOccluder;
 use soliddraft_kernel_api::drawing::{
@@ -25,8 +29,8 @@ use soliddraft_kernel_api::drawing::{
 };
 use soliddraft_kernel_api::{
     Aabb, BodyId, BodyKind, EdgeId, EdgeInfo, EdgePolyline, EntityChanges, FaceAxis, FaceCarrier, FaceId, FaceInfo,
-    HistoryRecord, Kernel, KernelError, KernelResult, Mesh, OpTag, Origin, TessellationParams, Topology, Vec3,
-    VertexId, VertexInfo,
+    HistoryRecord, Interrupt, Kernel, KernelError, KernelResult, Mesh, OpTag, Origin, PlacedSolid, TessellationParams,
+    Topology, Vec3, VertexId, VertexInfo,
 };
 
 use crate::geometry::{DrawingGeometry, KernelBody};
@@ -156,8 +160,42 @@ impl<'k> PlacedPart<'k> {
     }
 }
 
+/// The views of the parts already worked out, so that one drawing operation works out
+/// each view once, and the parts a view could not finish. Clones share both.
+#[derive(Clone, Default)]
+pub struct ViewCache(Arc<Mutex<Cached>>);
+
+#[derive(Default)]
+struct Cached {
+    views: Vec<(Vec<Rigid>, ViewSpec, ViewCurves)>,
+    incomplete: BTreeSet<String>,
+}
+
+impl ViewCache {
+    fn lock(&self) -> MutexGuard<'_, Cached> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The names of the parts whose lines a view could not all work out.
+    pub fn incomplete(&self) -> Vec<String> {
+        self.lock().incomplete.iter().cloned().collect()
+    }
+}
+
+/// The parts of one view that the kernel viewed together, and what it showed of each.
+struct Together {
+    /// For each part, whether it was one of them, so the others' lines are already hidden
+    /// where it hides them.
+    member: Vec<bool>,
+    /// For each part, its curves in the assembly's frame, sourced by the part's own ids.
+    curves: Vec<Option<Vec<ViewCurve>>>,
+    approximate: Vec<String>,
+    incomplete: Vec<usize>,
+}
+
 /// An assembly's parts as a read-only [`DrawingGeometry`]. See the module documentation.
 pub struct PlacedBodies<'k> {
+    views: ViewCache,
     parts: Vec<PlacedPart<'k>>,
     faces: Vec<(usize, FaceId)>,
     edges: Vec<(usize, EdgeId)>,
@@ -177,6 +215,7 @@ impl<'k> PlacedBodies<'k> {
             return Err(KernelError::InvalidInput("the assembly places no part to draw".into()));
         }
         let mut out = PlacedBodies {
+            views: ViewCache::default(),
             parts: Vec::new(),
             faces: Vec::new(),
             edges: Vec::new(),
@@ -285,6 +324,12 @@ impl<'k> PlacedBodies<'k> {
         Ok(out)
     }
 
+    /// Keeps the views in `views`, shared with other geometry of the same parts.
+    pub fn cached_in(mut self, views: ViewCache) -> PlacedBodies<'k> {
+        self.views = views;
+        self
+    }
+
     /// The parts, in order.
     pub fn parts(&self) -> &[PlacedPart<'k>] {
         &self.parts
@@ -352,8 +397,9 @@ impl<'k> PlacedBodies<'k> {
 
     /// Splits each part's visible curves where another part hides them. `limit` is the
     /// depth of a section's cutting plane: nothing nearer the eye than it hides anything.
-    /// Parts marked in `gone` hide nothing. Returns the curves, whether a mesh decided
-    /// any, and whether a mesh used was unproved.
+    /// Parts marked in `gone` hide nothing. `known(j, i)` says part `i`'s curves already
+    /// account for part `j`. Returns the curves, whether a mesh decided any, and whether a
+    /// mesh used was unproved.
     fn occlude(
         &self,
         frame: &ViewFrame,
@@ -361,6 +407,7 @@ impl<'k> PlacedBodies<'k> {
         curves: Vec<Vec<ViewCurve>>,
         limit: Option<f64>,
         gone: &[bool],
+        known: impl Fn(usize, usize) -> bool,
     ) -> KernelResult<(Vec<ViewCurve>, bool, bool)> {
         let n = self.parts.len();
         let boxes: Vec<Option<[f64; 4]>> =
@@ -372,7 +419,7 @@ impl<'k> PlacedBodies<'k> {
             a[0] <= b[2] + margin && b[0] <= a[2] + margin && a[1] <= b[3] + margin && b[1] <= a[3] + margin
         };
         let hides = |j: usize, i: usize| {
-            if j == i || gone[j] {
+            if j == i || gone[j] || known(j, i) {
                 return false;
             }
             let (Some(a), Some(b)) = (&boxes[i], &boxes[j]) else { return false };
@@ -454,29 +501,96 @@ impl<'k> PlacedBodies<'k> {
         Ok((out, measured, unproved))
     }
 
+    /// The kernel's one view of the parts that have an exact solid. `None` when there is
+    /// no such part or the kernel cannot view them together: each part then has a view of
+    /// its own. A cancel is an error.
+    fn together(&self, spec: &ViewSpec) -> KernelResult<Option<Together>> {
+        let n = self.parts.len();
+        let (mut kernel, mut solids, mut members) = (None, Vec::new(), Vec::new());
+        for (i, part) in self.parts.iter().enumerate() {
+            let Some((of, solid)) = part.geometry.view_solid().map_err(|e| named(&part.label, e))? else { continue };
+            kernel.get_or_insert(of);
+            let at = part.placement;
+            let translation = [at.translation.x, at.translation.y, at.translation.z];
+            solids.push(PlacedSolid { solid, translation, rotation: at.rotation });
+            members.push(i);
+        }
+        let Some(kernel) = kernel else { return Ok(None) };
+        let view = match kernel.assembly_view(&solids, spec) {
+            Ok(view) => view,
+            Err(e) if Interrupt::current().is_some_and(|i| i.stopped()) => return Err(e),
+            Err(_) => return Ok(None),
+        };
+        let mut out = Together {
+            member: vec![false; n],
+            curves: vec![None; n],
+            approximate: view.approximate,
+            incomplete: Vec::new(),
+        };
+        for (i, instance) in members.into_iter().zip(view.instances) {
+            out.member[i] = true;
+            out.curves[i] = instance.curves;
+            if instance.incomplete {
+                out.incomplete.push(i);
+            }
+        }
+        Ok(Some(out))
+    }
+
     fn view(&self, spec: &ViewSpec) -> KernelResult<ViewCurves> {
         let frame =
             spec.frame().ok_or_else(|| KernelError::InvalidInput("view direction is zero or parallel to up".into()))?;
-        let mut curves = Vec::with_capacity(self.parts.len());
-        let (mut unproved, mut catallax, mut codes) = (false, true, Vec::new());
+        let placements: Vec<Rigid> = self.parts.iter().map(|p| p.placement).collect();
+        let kept =
+            self.views.lock().views.iter().find(|(at, s, _)| s == spec && *at == placements).map(|v| v.2.clone());
+        if let Some(view) = kept {
+            return Ok(view);
+        }
+        let n = self.parts.len();
+        let together = if spec.preview { None } else { self.together(spec)? };
+        let (member, mut exact, mut codes, mut incomplete) = match together {
+            Some(t) => (t.member, t.curves, t.approximate, t.incomplete),
+            None => (vec![false; n], vec![None; n], Vec::new(), Vec::new()),
+        };
+        let drawn: Vec<bool> = exact.iter().map(Option::is_some).collect();
+        let mut curves = Vec::with_capacity(n);
+        let (mut unproved, mut catallax) = (false, true);
         for (i, part) in self.parts.iter().enumerate() {
+            // The kernel's view is in the assembly's frame already; a part's own is not.
+            if let Some(exact) = exact[i].take() {
+                curves.push(exact.into_iter().map(|c| ViewCurve { source: self.source(i, c.source), ..c }).collect());
+                continue;
+            }
             let view = part.geometry.view_curves(&self.local_spec(i, spec)).map_err(|e| named(&part.label, e))?;
             unproved |= view.unproved;
             catallax &= view.catallax;
             merge_codes(&mut codes, view.approximate);
-            curves.push(view.curves.into_iter().map(|c| self.place(i, c)).collect());
+            // A view of its own that left lines undecided shows the part see-through, so
+            // the part is named as well. A named part is marked approximate, as the note
+            // about it says.
+            if view.curves.iter().any(|c| c.uncertain) {
+                incomplete.push(i);
+            }
+            let short = incomplete.contains(&i);
+            let placed = view.curves.into_iter().map(|c| self.place(i, c));
+            curves.push(placed.map(|c| ViewCurve { approximate: c.approximate || short, ..c }).collect());
         }
-        let gone = vec![false; self.parts.len()];
-        let (curves, measured, mesh_unproved) = self.occlude(&frame, spec, curves, None, &gone)?;
+        let gone = vec![false; n];
+        let known = |j: usize, i: usize| drawn[i] && member[j];
+        let (curves, measured, mesh_unproved) = self.occlude(&frame, spec, curves, None, &gone, known)?;
         if measured {
             merge_codes(&mut codes, vec![PART_VISIBILITY.to_owned()]);
         }
-        Ok(ViewCurves {
+        let view = ViewCurves {
             unproved: unproved || mesh_unproved,
             catallax,
             approximate: codes,
             ..ViewCurves::new(curves, &frame)
-        })
+        };
+        let mut cached = self.views.lock();
+        cached.incomplete.extend(incomplete.into_iter().map(|i| self.parts[i].label.clone()));
+        cached.views.push((placements, *spec, view.clone()));
+        Ok(view)
     }
 
     fn section(&self, spec: &SectionSpec) -> KernelResult<SectionView> {
@@ -524,7 +638,8 @@ impl<'k> PlacedBodies<'k> {
         if gone.iter().all(|g| *g) {
             return Err(KernelError::InvalidInput("the cutting plane leaves no part behind it".into()));
         }
-        let (curves, measured, mesh_unproved) = self.occlude(&frame, &spec.view, curves, Some(cut), &gone)?;
+        let (curves, measured, mesh_unproved) =
+            self.occlude(&frame, &spec.view, curves, Some(cut), &gone, |_, _| false)?;
         if measured {
             merge_codes(&mut codes, vec![PART_VISIBILITY.to_owned()]);
         }

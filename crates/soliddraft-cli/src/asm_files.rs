@@ -4,9 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::json;
-use soliddraft_assembly::{KernelSource, PackRequest, StepImport, pack_and_go, pack_zip};
+use soliddraft_assembly::{AssemblyDocument, KernelSource, PackRequest, StepImport, pack_and_go, pack_zip};
 use soliddraft_document::DocRef;
+use soliddraft_kernel_api::Kernel;
 use soliddraft_kernel_catallax::CatallaxKernel;
+use soliddraft_scene::export::Weigh;
 
 use super::asm::Args;
 
@@ -69,7 +71,7 @@ pub(crate) fn import(file: &Path, rest: &[String], a: &Args) -> Result<bool, Str
 }
 
 /// `asm export` to STEP: each distinct part once, each occurrence placed.
-fn export_step(doc: &mut soliddraft_assembly::AssemblyDocument, out: &str, a: &Args) -> Result<bool, String> {
+fn export_step(doc: &mut AssemblyDocument, out: &str, a: &Args) -> Result<bool, String> {
     let source = KernelSource::new(Arc::new(CatallaxKernel::new()));
     let written = soliddraft_assembly::write_step(doc, &source)?;
     soliddraft_document::save_atomic(Path::new(out), &written.bytes).map_err(|e| format!("cannot write {out}: {e}"))?;
@@ -89,43 +91,65 @@ fn export_step(doc: &mut soliddraft_assembly::AssemblyDocument, out: &str, a: &A
     Ok(false)
 }
 
-/// `asm export <file.dwasm> <out.step | out.urdf | out.usda>`: the assembly as STEP, or
-/// links and joints for robotics tools.
-pub(crate) fn export(
-    doc: &mut soliddraft_assembly::AssemblyDocument,
-    rest: &[String],
-    a: &Args,
-) -> Result<bool, String> {
-    let [out] = rest else { return Err("export takes the assembly and a .step, .urdf or .usda file".into()) };
+/// What measures the parts for robot export.
+fn weigh<R>(f: impl FnOnce(&Weigh) -> R) -> R {
+    let source = KernelSource::new(super::asm::kernel());
+    let measure = |k: &dyn Kernel, body| k.mass_properties(body).map_err(|e| e.to_string());
+    f(&Weigh { source: &source, measure: &measure })
+}
+
+/// `asm export <file.dwasm> <out.step | .urdf | .xml | .sdf | .usda>`: the assembly as
+/// STEP, or for robotics and simulation tools.
+pub(crate) fn export(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<bool, String> {
+    let [out] = rest else {
+        return Err("export takes the assembly and a .step, .urdf, .xml, .sdf or .usda file".into());
+    };
     let extension = Path::new(out).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     if matches!(extension.as_deref(), Some("step" | "stp")) {
         return export_step(doc, out, a);
     }
-    let (articulation, files) = soliddraft_scene::export::export(doc, Path::new(out))?;
+    let (articulation, files) = weigh(|w| soliddraft_scene::export::export(doc, Path::new(out), w))?;
     if a.json {
         println!("{}", json!({ "articulation": articulation, "files": files }));
     } else {
-        for j in &articulation.joints {
-            let kind = format!("{:?}", j.kind).to_lowercase();
-            let from = if j.mates.is_empty() { String::new() } else { format!(" from {}", j.mates.join(", ")) };
-            println!("{} {kind}{from}", j.name);
-        }
-        for n in &articulation.notes {
-            println!("note: {n}");
+        for line in articulation.report() {
+            println!("{line}");
         }
         println!("wrote {} files; {}", files.len(), out);
     }
     Ok(false)
 }
 
+/// `asm robot <file.dwasm>`: the links, joints, collision shapes and checks an export
+/// would write, without writing.
+pub(crate) fn robot(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<bool, String> {
+    let [] = rest else { return Err("robot takes the assembly only".into()) };
+    let articulation = weigh(|w| soliddraft_scene::export::articulate(doc, w))?;
+    if a.json {
+        println!("{}", json!(articulation));
+    } else {
+        for line in articulation.report() {
+            println!("{line}");
+        }
+    }
+    Ok(false)
+}
+
+/// `asm collision <file.dwasm> <path>... <shape>`: the collision shape robot export gives
+/// each part.
+pub(crate) fn collision(doc: &mut AssemblyDocument, rest: &[String]) -> Result<(), String> {
+    let Some((shape, paths)) = rest.split_last() else { return Err("collision takes part paths and a shape".into()) };
+    let shape = soliddraft_scene::export::collision::choice(shape)?;
+    for path in super::asm::paths(paths)? {
+        doc.set_collision_shape(&path, shape).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// `asm drawing <file.dwasm> <out.dwdrw> [--template ID] [--exploded]`:
 /// a drawing of the assembly with a BOM and balloons; an existing drawing of the same
 /// assembly is brought up to date instead, keeping its id and whatever was added to it.
-pub(crate) fn drawing(
-    doc: &mut soliddraft_assembly::AssemblyDocument,
-    rest: &[String],
-    a: &Args,
-) -> Result<bool, String> {
+pub(crate) fn drawing(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<bool, String> {
     use soliddraft_drawing::assembly::{NewAssemblyDrawing, make_assembly_drawing, update_assembly_drawing};
     use soliddraft_drawing::file::{self, FileMeta};
     use soliddraft_kernel_api::drawing::StandardView;
@@ -178,14 +202,21 @@ pub(crate) fn drawing(
         .flat_map(|s| &s.annotations)
         .filter(|x| matches!(x.body, soliddraft_drawing::AnnotationKind::Balloon { .. }))
         .count();
+    let incomplete = model.views.incomplete();
     if a.json {
         let bom: Vec<_> = drawing.sheets.iter().flat_map(|s| &s.tables).flat_map(|t| t.bom.clone()).collect();
+        let views = drawing.sheets[0].views.len();
         println!(
             "{}",
-            json!({ "drawing": out, "bom": bom, "balloons": balloons, "views": drawing.sheets[0].views.len() })
+            json!({ "drawing": out, "bom": bom, "balloons": balloons, "views": views, "incomplete": incomplete })
         );
     } else {
-        println!("{verb} {} · {} BOM rows · {balloons} balloons", out.display(), model.bom.len());
+        println!(
+            "{verb} {} · {} BOM rows · {balloons} balloons{}",
+            out.display(),
+            model.bom.len(),
+            soliddraft_app::assembly_files::drawing::incomplete_note(&incomplete)
+        );
     }
     Ok(false)
 }

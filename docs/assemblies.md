@@ -126,6 +126,9 @@ level of detail.
   that holds them is written as `soliddraft-assembly/4`, which SolidDraft 0.11.x does not
   open. A file with left-out or followed pattern members, unresolved mates or an opposite
   hand is written as `soliddraft-assembly/5`, which earlier versions do not open.
+- **Collision shapes** chosen for [robot export](#robotics-export), in `collision`. Outside
+  the geometry hash. A file that holds any is written as `soliddraft-assembly/6`, which
+  earlier versions do not open; it also holds anything `/5` holds.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Configurations
@@ -280,20 +283,33 @@ bodies enclose no volume and add nothing.
 ## Drawings of assemblies
 
 A drawing's model can be an assembly (`crates/soliddraft-drawing/src/assembly.rs`). Each
-shown part is rebuilt on the kernel at the revision the assembly pins, and its line work is
-Catallax's own view of that part, placed where the assembly puts it
-(`crates/soliddraft-drawing/src/placed.rs`). A part the kernel refuses refuses the view by
-name, as in a part drawing, and so does a part with no exact body, such as a mesh reference.
-No kernel query sees two parts at once, so where one part hides another the hiding is
-measured against the other parts' meshes; a curve that measurement decided is labelled
-approximate, and the view carries the code `assembly.part-visibility`. Each curve keeps the
-occurrence it belongs to. A view can show the exploded view. PDF, SVG and DXF exports
-work as for a part drawing.
+shown part is rebuilt on the kernel at the revision the assembly pins. A view of the
+assembly is one Catallax view of all the placed solids (`assembly_view`), so parts hide
+each other by the same rules a part hides itself, and each part's own view is worked out
+once however often it is placed (`crates/soliddraft-drawing/src/placed.rs`). Hidden lines
+are dashed or left out by the view's setting. A line that could not be decided is drawn
+and labelled approximate. A part whose lines could not all be worked out is named in the
+status line, and `asm drawing` prints it (`incomplete` with `--json`). Each placed part is
+allowed the work its own part view gets; a part the view still runs short for is drawn by
+its own view and named the same way, as is any part whose own view left lines undecided.
+
+A body built within a tolerance has no exact solid: it is drawn by its own view, and
+where it hides or is hidden by another part that is measured on meshes; the view then
+carries the code `assembly.part-visibility`. The same measurement stands in if the kernel
+cannot view the parts together. A part the kernel refuses refuses the view by name, as in
+a part drawing, and so does a part with no body to draw, such as a mesh reference. Each
+curve keeps the occurrence it belongs to. A view can show the exploded view. PDF, SVG and
+DXF exports work as for a part drawing.
+
+From the window, Make drawing and Rebuild rebuild the parts and work the views out off the
+interface thread, with a Cancel button; in the browser the window waits. The command line
+and the MCP tools wait for the same views.
 
 Projected, section and detail views come off an assembly drawing's views as off a part
 drawing's (`drawing_projected`, `drawing_section` and `drawing_detail` over MCP). A section
 cuts every part with its own kernel, so its hatch regions are the kernel's, and a cutting
-line that meets no part is refused.
+line that meets no part is refused. Where one part of a section hides another, that is
+still measured on meshes.
 
 The drawing's table lists the [bill of materials](#bill-of-materials) in the view the
 drawing was made with (parts only unless another was chosen), and Rebuild keeps that view.
@@ -310,47 +326,91 @@ work at its scale, the BOM's rows, each balloon moved onto its occurrence and re
 from its row, a balloon for every new row, and the new pin. A balloon whose occurrence is
 gone, or shows no edge in the view, is marked as needing attention and shows `?`: its old
 number may be another row's now, so it numbers no row, and a row it numbered gets a new
-balloon. Rebuild recomputes the projected, section and detail views too, and moves each
+balloon. A balloon stays on its point while that is still on a visible edge at least half
+as long as the longest of its occurrence, and otherwise moves to the middle of the
+longest. Rebuild recomputes the projected, section and detail views too, and moves each
 cutting line and detail circle with the model point it went through. A view excluded from
 updates keeps its line work and its balloons.
 
 ## Robotics export
 
-`soliddraft_scene::export` writes an assembly as URDF, with its meshes as binary STL in
-millimetres in a folder beside it, or as OpenUSD text with UsdPhysics joints. Every part
-occurrence that is not suppressed is a link with its display mesh as visual and collision
-geometry. A link shows the materials its mesh reference keeps, textures included, unless it
-has been given another colour since the import. OpenUSD carries colours and materials as
+`soliddraft_scene::export` builds one description of the assembly as a robot and writes it
+as URDF, as MuJoCo's MJCF, as SDFormat 1.11, or as OpenUSD text for the SimReady
+Robot-Body-Neutral 1.1.0 profile. All four write from the same description, so they agree.
+It is reached by **Robot export** on the Assembly tab, `soliddraft asm export` and
+`soliddraft asm robot`, and the `assembly_robot`, `assembly_set_collision` and
+`assembly_export_*` tools.
+
+**Links.** Parts the mates let nothing move apart are one link, whether they are held by a
+Lock, by enough face mates or by a rigid sub-assembly. Every part occurrence that is not
+suppressed is in a link. `base_link` sits at the assembly's origin; the parts held to it
+hang from it, as does each group no mate holds.
+
+**Names.** A link takes its first part's name and a joint its child link's. Both are made
+safe and unique in one way for all four formats, and `world`, `joints`, `base_link` and
+`Looks` are kept for the files themselves. The report lists every name that changed.
+
+**Joints** are what the mates between two links leave free, read from the solver's own
+constraint rows at the saved pose (`AssemblyDocument::kinematics`), so any combination of
+mates gives the joint it amounts to:
+
+| Freedom left | URDF | MJCF | SDF | OpenUSD |
+|---|---|---|---|---|
+| none | fixed | welded body | fixed | fixed |
+| one turn | revolute, or continuous without stops | hinge | revolute or continuous | revolute |
+| one slide | prismatic | slide | prismatic | prismatic |
+| turn and slide on one line | revolute or continuous, slide left out | slide and hinge | revolute or continuous, slide left out | generic joint |
+| screw | revolute or continuous, advance left out | hinge and coupled slide | screw | revolute, advance left out |
+| two slides and a turn | planar | two slides and a hinge | held fixed | generic joint |
+| two turns | held fixed | two hinges | universal | generic joint |
+| three turns about a point | held fixed | ball | ball | spherical |
+| anything else | held fixed | held fixed | held fixed | held fixed |
+
+A Screw mate on a Concentric joint makes its turn and slide one screw joint. Hinge stops,
+Limit Angle and Limit Distance become limits, measured from the saved pose; a stop on a
+screw's advance limits its turn. A stop that no joint can carry, such as a Width with
+play, a tilted face's Limit Angle or a limit between parts that share no joint, is named in
+a check, as is a stop a format cannot write. A Gear between two joints that turn, and a
+Linear Coupler between slides, make one joint follow another (URDF and SDF `mimic`, an
+MJCF equality, `newton:mimicJoint` in OpenUSD). Couplings that share a joint all follow one
+leader. A Linear Coupler may measure from a part further up the slides, as on a telescoping
+stage. OpenUSD cannot couple the turn alone of a joint that also slides and says so. Other
+mechanisms are named as left out. Joint effort, velocity and drive force
+are placeholders (100 N or N·m, 1 m/s or rad/s) and the report says so; an assembly does
+not store them yet.
+
+**Closed loops.** The joints form a tree from `base_link`; the tree takes slides first and
+turns after them, so a loop is cut at a turn. Planar motion and motion no joint names come
+last, so a redundant mate does not take the place of a joint. The joint left over is a
+joint in SDF, two `connect` constraints in MJCF, and a joint outside the articulation in
+OpenUSD. URDF is a tree: it leaves the joint out and names it. A format that cannot close
+a loop with that motion leaves it out and names it too.
+
+**Mass.** Each link's mass, centre of mass and inertia come from the assembly's mass
+report ([Mass properties](#mass-properties)), moved into the link's frame. A link with a
+part of unknown mass or inertia has none in the file, and a check names the part.
+
+**Collision shapes** are separate from the meshes shown. Each part gets a box, cylinder or
+sphere where it fills one, else one convex shape where that is close, else a convex set.
+The window, `asm collision` and `assembly_set_collision` choose another shape, or none; the
+choice is saved in the assembly (which is then written as `soliddraft-assembly/6`), and a
+sub-assembly's own choices come with it. Deleting a component drops its choices, a
+sub-assembly takes none of its own, and Form Subassembly refuses a part that has one. The
+report states the largest distance a part reaches outside its collision shapes.
+
+**Checks** run before anything is written and are listed with the result: parts of
+different links that overlap at the start, or whose overlap cannot be decided, mass or inertia that no body can have, sizes and
+densities that look like a unit slip, collision shapes of unjointed links that start inside
+each other, a part with no material, and mates that no joint can carry.
+
+A link shows the materials its mesh reference keeps, textures included, unless it has been
+given another colour since the import. OpenUSD carries colours and materials as
 UsdPreviewSurface materials, with the images in a `<name>_textures` folder. URDF carries
 them as `<material>` colours, or writes a mesh with textures or several materials as an OBJ
-with its MTL file and images. URDF has no ambient occlusion maps, and its MTL files cannot mirror a texture past its edge, so a mirrored wrap repeats; the report says both. The part with an Origin mate, else the first component, hangs from `base_link`
-at the assembly's origin. Mates become joints:
-
-| Mates between two parts | Joint |
-|---|---|
-| Hinge with angle limits | revolute, with limits measured from the accepted pose |
-| Hinge without limits | continuous |
-| Concentric between axes, without Lock rotation | continuous about the axis |
-| Concentric between axes, with Lock rotation | prismatic along the axis |
-| Coincident or Distance between two planes | planar, with the plane normal as its axis |
-| Coincident or Concentric between two points | spherical, with the common point as its pivot |
-| anything else | fixed, at the pose the assembly holds |
-
-Prismatic, planar and spherical mappings require a single mate between the two
-parts. Additional mates can restrict motion further. A Lock mate keeps its pair fixed,
-including a pair with a Hinge. URDF writes
-an unlimited slide with infinite limits. It uses the `spherical` joint type read
-by SolidDraft's importer. ROS urdfdom supports its own list of joint types, which
-excludes `spherical`.
-
-A Gear between two of those joints makes the second follow the first (URDF `mimic`,
-`newton:mimicJoint` in OpenUSD). Each connected group of parts attaches to `base_link` by
-a fixed joint. It keeps its internal joints, including the mates of flexible sub-assemblies.
-The parts of a rigid sub-assembly are one body, each fixed to the first of them.
-An Origin mate picks the attachment part when the group has one. A mate that would close
-a loop is left out and named in the export report. Each joint frame
-puts the joint's axis along its X. URDF lengths are metres; the OpenUSD layer is in
-millimetres with Z up.
+with its MTL file and images; SDF and MJCF carry flat colours. URDF has no ambient
+occlusion maps, and its MTL files cannot mirror a texture past its edge, so a mirrored wrap
+repeats; the report says both. Meshes are binary STL in millimetres in a `<name>_meshes`
+folder beside the file. URDF, MJCF, SDF and OpenUSD lengths are metres, Z up.
 
 ## Occurrence paths
 
@@ -786,8 +846,14 @@ new structure starts a new build. Hidden and suppressed parts keep their leaves,
 suppressing and their Undo need no rebuild: the queries leave out what is suppressed or
 deleted by its flags at the time they run.
 
-Edges are not drawn for assemblies yet; the viewport's kernel-sampled wide edges will
-draw them from the display copies' edge polylines.
+In **Shaded with edges** and **Wireframe** each definition's edge polylines from its
+display copy are drawn at every instance, by the part viewport's shader and so with its
+width and colour; Shaded with edges adds the outlines of curved faces
+(`crates/soliddraft-app/src/viewport/assembly_lines.rs`). A definition's lines are
+uploaded once. Hiding, moving and suppressing change only the instances. Seams are left
+out of the display data, as the part view leaves them out; a copy saved earlier keeps
+them until its part is saved again. An assembly opens drawn with edges, as a part does,
+unless it has more than 10,000 instances, which opens shaded.
 
 ## Scale
 
@@ -858,7 +924,9 @@ soliddraft asm config <file.dwasm> (list [--json] | add <name> | activate <name>
 soliddraft asm explode <file.dwasm> (list [--json] | add <path>... --direction x,y,z --distance <mm> | edit <step> ... | delete <step> | auto [--distance <mm>])
 soliddraft asm drawing <file.dwasm> <out.dwdrw> [--template <id>] [--exploded] [--json]
 soliddraft asm import <file.dwasm> <file.step> [--replace] [--json]
-soliddraft asm export <file.dwasm> <out.step | out.urdf | out.usda> [--json]
+soliddraft asm export <file.dwasm> <out.step | out.urdf | out.xml | out.sdf | out.usda> [--json]
+soliddraft asm robot <file.dwasm> [--json]
+soliddraft asm collision <file.dwasm> <path>... (auto | box | cylinder | sphere | hull | hulls | none)
 soliddraft asm pack <file.dwasm> <folder | out.zip> [--prefix <text>] [--suffix <text>] [--flatten] [--drawings] [--json]
 soliddraft asm rebuild <file.dwasm> [--search <folder>]... [--json]
 soliddraft asm generate <folder> [--unique <n>] [--placements <n>] [--modules <n>] [--no-part-files] [--seed <n>]
@@ -911,7 +979,10 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   [bill of materials](#bill-of-materials) and balloons and opens it; Rebuild in the drawing, and its BOM and Balloon tiles, bring it to the assembly.
 - **Pack and Go** asks for an empty folder and packs the saved assembly, its parts and the
   drawings beside it there; **Pack and Go to zip** (File menu) asks for a zip file
-  instead. **Export URDF** and **Export USD** ask where to write.
+  instead.
+- **Robot export** opens a window with the [checks](#robotics-export), each part's collision
+  shape to choose, the joints and the format. **Export URDF**, **Export MJCF**, **Export
+  SDF** and **Export USD** in the command search ask where to write without the window.
 - **Open** or **Import STEP** on a STEP file that holds an assembly makes one, and
   **Export STEP** writes it back; see [exchange.md](exchange.md#step-assemblies).
 - **Save assembly** (Ctrl+S) and **Save assembly as** (Ctrl+Shift+S) write the `.dwasm`

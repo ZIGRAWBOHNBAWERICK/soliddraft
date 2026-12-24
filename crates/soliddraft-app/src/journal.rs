@@ -96,7 +96,8 @@ pub fn open_part(
 }
 
 /// Serializes normally, but replays the recorded filesystem outcome without a write.
-pub fn save_part(doc: &Document, path: &Path) -> Result<(), String> {
+/// Returns the bytes saved.
+pub fn save_part(doc: &Document, path: &Path) -> Result<Vec<u8>, String> {
     let bytes = doc.model().to_bytes().map_err(|e| format!("cannot save {}: {e}", path.display()))?;
     let result = match file_input("write_part", path) {
         Some(input) => input.map(|_| ()),
@@ -106,7 +107,7 @@ pub fn save_part(doc: &Document, path: &Path) -> Result<(), String> {
             result
         }
     };
-    result.map_err(|e| format!("cannot save {}: {e}", path.display()))
+    result.map(|()| bytes).map_err(|e| format!("cannot save {}: {e}", path.display()))
 }
 
 /// Replayed documents, retained even when the final command panics.

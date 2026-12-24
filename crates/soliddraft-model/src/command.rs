@@ -411,6 +411,10 @@ pub(crate) struct UndoEntry {
     pub label: String,
     pub undo: Command,
     pub redo: Command,
+    /// The next body identity before the command, for a command that is abandoned: what
+    /// runs in its place names its bodies as if it had never been.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_body: Option<u32>,
 }
 
 /// What applying a command did.
@@ -469,10 +473,12 @@ impl Document {
     pub fn execute_deferred(&mut self, command: Command) -> Result<Executed, CommandError> {
         let journal = self.journal_command(|| serde_json::json!({"op":"execute_deferred", "command":command}));
         journal.finish((|| {
+            let next_body = Some(self.next_body);
             let applied = self.apply(command, false)?;
             self.log.push(applied.label.clone());
             let depth = self.undo.len();
-            self.undo.push(UndoEntry { label: applied.label.clone(), undo: applied.inverse, redo: applied.redo });
+            let (label, undo, redo) = (applied.label.clone(), applied.inverse, applied.redo);
+            self.undo.push(UndoEntry { label, undo, redo, next_body });
             if !self.redo.is_empty() {
                 self.cleared_redo = Some((depth, std::mem::take(&mut self.redo)));
             }
@@ -585,12 +591,13 @@ impl Document {
             }
             self.cleared_redo = None;
             let entries = self.undo.split_off(depth);
+            let next_body = entries.first().and_then(|entry| entry.next_body);
             let undo = Command::Batch {
                 label: label.clone(),
                 commands: entries.iter().rev().map(|e| e.undo.clone()).collect(),
             };
             let redo = Command::Batch { label: label.clone(), commands: entries.into_iter().map(|e| e.redo).collect() };
-            self.undo.push(UndoEntry { label, undo, redo });
+            self.undo.push(UndoEntry { label, undo, redo, next_body });
             Ok(())
         })());
     }
@@ -626,6 +633,7 @@ impl Document {
         while self.undo.len() > depth {
             let entry = self.undo.pop().expect("the stack is deeper than depth");
             self.apply(entry.undo, true)?;
+            self.next_body = entry.next_body.unwrap_or(self.next_body);
             self.log.push(format!("abandon {}", entry.label));
         }
         self.rebuild();
@@ -1614,6 +1622,10 @@ impl Document {
             }
             "release_rollback" => {
                 self.release_rollback();
+                Ok(())
+            }
+            "restart_bodies" => {
+                self.restart_bodies();
                 Ok(())
             }
             "settings" => self.set_settings(serde_json::from_value(parse("settings")?).map_err(|e| e.to_string())?),

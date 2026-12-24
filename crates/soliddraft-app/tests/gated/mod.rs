@@ -26,6 +26,10 @@ pub struct Rules {
     pub spin: Option<f64>,
     /// How each spinning extrusion ended: true when its interrupt stopped it.
     pub spun: Vec<bool>,
+    /// Extrusions this deep run out of work unless they build where they can be stopped.
+    pub long: Option<f64>,
+    /// The build under way ran out of work.
+    pub ran_out: bool,
     /// Fillets with these radii fail.
     pub refuse_fillet_radii: Vec<f64>,
     /// No body can be meshed for display.
@@ -79,12 +83,15 @@ impl Gated {
             let stopped = stopped.clone();
             interrupt.register(Box::new(move || stopped.store(true, Ordering::SeqCst)))
         });
+        self.rules.lock().unwrap().holding = Some(distance);
+        self.changed.notify_all();
         let give_up = Instant::now() + Duration::from_secs(60);
         while !stopped.load(Ordering::SeqCst) && Instant::now() < give_up {
             std::thread::sleep(Duration::from_millis(5));
         }
         drop(registration);
         let stopped = stopped.load(Ordering::SeqCst);
+        self.rules.lock().unwrap().holding = None;
         self.rules.lock().unwrap().spun.push(stopped);
         self.changed.notify_all();
         if stopped {
@@ -98,6 +105,13 @@ impl Gated {
     }
 
     fn check_extrude(&self, distance: f64) -> KernelResult<()> {
+        {
+            let mut rules = self.rules.lock().unwrap();
+            if rules.long == Some(distance) && !Interrupt::current().is_some_and(|i| i.lifts_limits()) {
+                rules.ran_out = true;
+                return Err(KernelError::Unavailable("the scenario gives this extrusion too little work".into()));
+            }
+        }
         if self.rules.lock().unwrap().spin == Some(distance) {
             self.spin(distance)?;
         }
@@ -138,6 +152,13 @@ impl Gated {
     }
 }
 impl Kernel for Gated {
+    fn measure_work(&self, run: &mut dyn FnMut()) -> KernelResult<Option<u64>> {
+        run();
+        match std::mem::take(&mut self.rules.lock().unwrap().ran_out) {
+            true => Err(KernelError::Unavailable("the scenario gives this extrusion too little work".into())),
+            false => Ok(None),
+        }
+    }
     fn field_grade(&self, field: GradedField, kind: GradeKind) -> KernelResult<()> {
         self.inner.field_grade(field, kind)
     }

@@ -72,7 +72,9 @@ pub use binary::BinaryError;
 pub use bom::{Bom, BomLine, BomView};
 pub use configuration::{ComponentState, ConfigState, Configuration, Configurations, ExplodeStep};
 pub use configure::{PlacedOccurrence, component_path};
-pub use document::{AssemblyDocument, Changes, EditError, Opening, RebuildReport, RefChange, Selection, SourceReport};
+pub use document::{
+    AssemblyDocument, Changes, EditError, ExactInput, Opening, RebuildReport, RefChange, Selection, SourceReport,
+};
 pub use file::{AssemblyPackage, CopyReader, FileError, RefCopy, TruthEntries};
 pub use interference::{
     CheckCode, CheckRefusal, CheckReport, CheckRequest, CheckScope, CheckedPart, ClearanceOutcome, Contact,
@@ -80,7 +82,7 @@ pub use interference::{
     PairResult, SkippedPart,
 };
 pub use load::{LoadError, LoadEvent, OpenOptions};
-pub use mass::{MassReport, NamedPart};
+pub use mass::{MassReport, NamedPart, PartMass};
 pub use mates::{
     Alignment, BoundedProof, ControllerPosition, EndView, EndpointSelector, Entity, FaceEndpoint, FaceSelector,
     FreeMotion, GeneratorChoice, Mate, MateController, MateEdit, MateEntry, MateId, MateRefusal, PartEndpoint,
@@ -88,6 +90,7 @@ pub use mates::{
     SolverState, SolverStatus, Steer, StoredPiece, StoredSpline, StoredSupport, StoredTurn, SupportProof,
     WidthConstraint, WidthInput, controller_values,
 };
+pub use mates::{Kinematics, Motion, Relative, SlideCoupling, Stop, mate_axis};
 pub use mesh::{DisplayMesh, MeshBounds, MeshFace, SharedMesh};
 pub use occurrence::{Counts, Flags, OccurrenceIndex, OccurrenceTable};
 pub use pack::{
@@ -104,6 +107,7 @@ pub use schema::{
     Assembly, AssemblyDisplay, Component, Direction, OccurrenceAppearance, OppositeAssembly, Override, Pattern,
     PatternRule, Source, Units,
 };
+pub use schema::{CollisionChoice, CollisionShape};
 pub use source::{DisplaySource, FileSource, KernelSource};
 pub use step::{BuiltPart, StepDocuments, StepImport, StepPlan, StepWritten, build_part, write_step};
 pub use store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, Freshness, LoadState};

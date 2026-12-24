@@ -1,4 +1,11 @@
 [[areas]]
+name = "kernel_catallax.assembly_views"
+owner = "core"
+crate = "soliddraft-kernel-catallax"
+paths = ["crates/soliddraft-kernel-catallax/src/assembly_views.rs"]
+module = ["assembly_views"]
+
+[[areas]]
 name = "kernel.field_preview"
 owner = "core"
 crate = "soliddraft-kernel-catallax"

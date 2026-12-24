@@ -64,6 +64,7 @@ mod material;
 mod quality;
 mod run;
 mod screenshot;
+mod script;
 mod view;
 
 use std::process::ExitCode;
@@ -85,6 +86,7 @@ usage: soliddraft replay [--json] [--steps] <recipe.json>...
        soliddraft journal replay <journal.jsonl> [--out <report.json>]
        soliddraft journal export <journal.jsonl> <report.jsonl>
        soliddraft run [--demo | --open <file>] <command> [<arguments>] | --script <file>
+       soliddraft script run <script.ts> [--open <part.dwprt>] [--save <part.dwprt>] | types
        soliddraft key set|delete openrouter|anthropic
        soliddraft key status
        soliddraft draw <part.dwprt | recipe.json> [--template iso-a3] [--out <file>]...
@@ -119,6 +121,9 @@ commands
 run     Runs commands of the registry without a window, one or a script of them, as
         the MCP server's tools. `soliddraft run --help` describes it.
 
+script  Builds or edits a part with one TypeScript program, and writes the declarations
+        of what a script can call. `soliddraft script --help` describes it.
+
 key     The assistant's API keys in the OS keychain, one per provider: OpenRouter or
         Anthropic. `set` reads the named provider's key from standard input;
         `delete` removes its keychain entry; `status` says where each key comes
@@ -146,6 +151,7 @@ asm     `soliddraft asm --help` describes the assembly commands.
 ";
 
 fn main() -> ExitCode {
+    soliddraft_app::script::serve_when_asked();
     let args: Vec<String> = std::env::args().skip(1).collect();
     dispatch(&args)
 }
@@ -176,6 +182,11 @@ fn dispatch(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("run") => run::run(&args[1..]),
+        Some("script") if args[1..].iter().any(|a| a == "-h" || a == "--help") => {
+            print!("{}", script::USAGE);
+            ExitCode::SUCCESS
+        }
+        Some("script") => script::run(&args[1..]),
         Some("key") => key(&args[1..]),
         Some("draw") if args[1..].iter().any(|a| a == "-h" || a == "--help") => {
             print!("{}", draw::USAGE);

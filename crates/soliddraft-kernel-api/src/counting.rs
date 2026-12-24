@@ -747,6 +747,18 @@ impl Kernel for Counting {
         self.inner.view_curves(body, spec)
     }
 
+    fn view_solid(&self, body: BodyId) -> KernelResult<Option<crate::ViewSolid>> {
+        self.inner.view_solid(body)
+    }
+
+    fn assembly_view(
+        &self,
+        parts: &[crate::PlacedSolid],
+        spec: &drawing::ViewSpec,
+    ) -> KernelResult<crate::AssemblyViewCurves> {
+        self.inner.assembly_view(parts, spec)
+    }
+
     fn silhouette_curves(&self, body: BodyId, direction: Vec3) -> KernelResult<Vec<drawing::ViewCurve>> {
         self.inner.silhouette_curves(body, direction)
     }

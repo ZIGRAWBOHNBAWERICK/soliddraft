@@ -35,6 +35,8 @@ use glam::{DMat4, DVec3};
 use soliddraft_assembly::{DefinitionIndex, DefinitionKey, DisplayMesh, Instance, MeshBounds, Scene, SharedMesh};
 use soliddraft_tessellation::{DeviceBudget, Level, Usage};
 
+use super::assembly_lines::{Lines, PartLines};
+
 /// How much detail to draw, in pixels of radius on screen: the "light mode" knob.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Detail {
@@ -111,7 +113,6 @@ struct Vertex {
 struct Globals {
     view_proj: [[f32; 4]; 4],
     eye: [f32; 4],
-    edge_color: [f32; 4],
     selection_color: [f32; 4],
 }
 
@@ -285,8 +286,8 @@ struct Cull {
 /// Draws assemblies into the viewport's targets.
 pub struct AssemblyRenderer {
     color: wgpu::RenderPipeline,
-    edge: wgpu::RenderPipeline,
     id: wgpu::RenderPipeline,
+    lines: Lines,
     culled_color: Option<[wgpu::RenderPipeline; 4]>,
     cull_pipeline: Option<wgpu::ComputePipeline>,
     pub(super) part_cull_pipeline: Option<wgpu::ComputePipeline>,
@@ -303,8 +304,8 @@ pub struct AssemblyRenderer {
     deviations: Vec<Option<[f32; 3]>>,
     /// Each definition's standard mesh, whose face numbers every level's ids use.
     standard: Vec<Option<SharedMesh>>,
-    edge_geometry: Vec<Option<(wgpu::Buffer, u32)>>,
-    edge_draws: Vec<soliddraft_assembly::Draw>,
+    /// Each definition's edges and contours.
+    part_lines: Vec<PartLines>,
     /// What each index of `meshes`, `deviations`, `standard`, `wanted` and the
     /// deferred uploads names, and the scene generation those indices belong to.
     keys: Vec<DefinitionKey>,
@@ -359,8 +360,11 @@ struct Readback {
 
 impl AssemblyRenderer {
     /// Pipelines for the viewport's colour target (`samples` samples) and its id target.
-    pub fn new(
+    /// Edges and contours are drawn by the scene's shader with its globals.
+    pub(super) fn new(
         device: &wgpu::Device,
+        scene: &wgpu::ShaderModule,
+        scene_globals: &wgpu::BindGroupLayout,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
         samples: u32,
@@ -396,14 +400,6 @@ impl AssemblyRenderer {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Uint32x4],
         };
-        let edge_buffers = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: 12,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-            }),
-            Some(instance_layout.clone()),
-        ];
         let direct_buffers = [Some(vertex_layout.clone()), Some(instance_layout)];
         let culled_buffers = [Some(vertex_layout)];
         let pipeline = |label: &str,
@@ -422,11 +418,7 @@ impl AssemblyRenderer {
                     compilation_options: Default::default(),
                     buffers,
                 },
-                primitive: if fs == "fs_edge" {
-                    wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, ..Default::default() }
-                } else {
-                    wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() }
-                },
+                primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: depth_format,
                     depth_write_enabled: Some(true),
@@ -452,8 +444,6 @@ impl AssemblyRenderer {
         };
         let color =
             pipeline("assembly faces", &pipeline_layout, &direct_buffers, "vs_main", "fs_main", color_format, samples);
-        let edge =
-            pipeline("assembly edges", &pipeline_layout, &edge_buffers, "vs_edge", "fs_edge", color_format, samples);
         let id = pipeline("assembly ids", &pipeline_layout, &direct_buffers, "vs_id", "fs_id", id_format, 1);
 
         let multi_draw = device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE);
@@ -567,8 +557,8 @@ impl AssemblyRenderer {
         });
         AssemblyRenderer {
             color,
-            edge,
             id,
+            lines: Lines::new(device, scene, scene_globals, color_format, depth_format, samples),
             culled_color,
             cull_pipeline,
             cull_layout,
@@ -581,8 +571,7 @@ impl AssemblyRenderer {
             meshes: Vec::new(),
             deviations: Vec::new(),
             standard: Vec::new(),
-            edge_geometry: Vec::new(),
-            edge_draws: Vec::new(),
+            part_lines: Vec::new(),
             keys: Vec::new(),
             keyed: 0,
             triangles: 0,
@@ -617,8 +606,8 @@ impl AssemblyRenderer {
         self.meshes.clear();
         self.deviations.clear();
         self.standard.clear();
-        self.edge_geometry.clear();
-        self.edge_draws.clear();
+        self.part_lines.clear();
+        self.lines.draws.clear();
         self.keys.clear();
         self.keyed = 0;
         self.triangles = 0;
@@ -710,8 +699,8 @@ impl AssemblyRenderer {
             if self.standard.len() <= i {
                 self.standard.resize(i + 1, None);
             }
-            if let Some(edges) = self.edge_geometry.get_mut(i) {
-                *edges = None;
+            if let Some(lines) = self.part_lines.get_mut(i) {
+                *lines = PartLines::default();
             }
             // Coarse and fine levels number their faces like the standard mesh they came
             // with: a new standard mesh leaves them wrong, and they are asked for again.
@@ -867,34 +856,13 @@ impl AssemblyRenderer {
             }
         }
         if frame.display != super::render::DisplayMode::Shaded {
-            use wgpu::util::DeviceExt;
-            self.edge_geometry.resize(self.standard.len(), None);
-            self.edge_draws = scene.draws(|d| {
-                self.standard.get(d.0 as usize).and_then(Option::as_ref).is_some_and(|mesh| !mesh.edges.is_empty())
-            });
-            for draw in &self.edge_draws {
-                let i = draw.definition.0 as usize;
-                if self.edge_geometry[i].is_none() {
-                    let mesh = self.standard[i].as_ref().expect("the loaded standard mesh");
-                    let points: Vec<[f32; 3]> = mesh
-                        .edges
-                        .iter()
-                        .flat_map(|line| line.windows(2).flat_map(|pair| [pair[0], pair[1]]))
-                        .collect();
-                    if !points.is_empty() {
-                        let data = bytemuck::cast_slice(&points);
-                        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("assembly definition edges"),
-                            contents: data,
-                            usage: wgpu::BufferUsages::VERTEX,
-                        });
-                        uploaded += data.len() as u64;
-                        self.edge_geometry[i] = Some((buffer, points.len() as u32));
-                    }
-                }
-            }
+            self.part_lines.resize_with(self.standard.len(), PartLines::default);
+            let draws = scene.draws(|d| self.standard.get(d.0 as usize).is_some_and(Option::is_some));
+            let contours = frame.display == super::render::DisplayMode::ShadedWithEdges;
+            uploaded += self.lines.prepare(device, &mut self.part_lines, &self.standard, draws, contours);
+            self.lines.set_camera(queue, input.view.as_dmat4(), frame.eye, origin);
         } else {
-            self.edge_draws.clear();
+            self.lines.draws.clear();
         }
         drop(scene);
         let relative = frame.view_proj * DMat4::from_translation(origin);
@@ -906,7 +874,6 @@ impl AssemblyRenderer {
             bytemuck::bytes_of(&Globals {
                 view_proj: vp.to_cols_array_2d(),
                 eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
-                edge_color: super::render::Controls::color_uniform(input.controls.edge_color),
                 selection_color: super::render::Controls::color_uniform(input.controls.selection_color),
             }),
         );
@@ -961,7 +928,7 @@ impl AssemblyRenderer {
         }
         let gpu_bytes = self.vertices.buffer.size()
             + self.indices.buffer.size()
-            + self.edge_geometry.iter().flatten().map(|(buffer, _)| buffer.size()).sum::<u64>()
+            + self.lines.bytes(&self.part_lines)
             + self.instances.as_ref().map_or(0, |b| b.size())
             + self.indirect.as_ref().map_or(0, |b| b.size())
             + self.cull.as_ref().map_or(0, |c| {
@@ -1243,7 +1210,7 @@ impl AssemblyRenderer {
         self.meshes = moved(&self.meshes, keys.len(), [None; LEVELS], to);
         self.deviations = moved(&self.deviations, keys.len(), None, to);
         self.standard = moved(&self.standard, keys.len(), None, to);
-        self.edge_geometry = moved(&self.edge_geometry, keys.len(), None, to);
+        self.part_lines = moved(&self.part_lines, keys.len(), PartLines::default(), to);
         self.deferred = std::mem::take(&mut self.deferred).into_iter().filter_map(|(d, m)| Some((to(d)?, m))).collect();
         self.deferred_levels = std::mem::take(&mut self.deferred_levels)
             .into_iter()
@@ -1309,20 +1276,12 @@ impl AssemblyRenderer {
         self.submit(pass, false);
     }
 
-    /// Draws the part boundaries through their assembly instance transforms.
-    pub fn draw_edges(&self, pass: &mut wgpu::RenderPass<'_>) {
+    /// Draws part edges and apparent contours through their assembly instance
+    /// transforms, with the scene's `globals` bound.
+    pub(super) fn draw_edges(&self, pass: &mut wgpu::RenderPass<'_>, globals: &wgpu::BindGroup) {
         let (true, Some(instances)) = (self.active, &self.instances) else { return };
-        if self.edge_draws.is_empty() {
-            return;
-        }
-        pass.set_pipeline(&self.edge);
-        pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(1, instances.slice(..));
-        for draw in &self.edge_draws {
-            if let Some((buffer, count)) = &self.edge_geometry[draw.definition.0 as usize] {
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..*count, draw.first_instance..draw.first_instance + draw.count);
-            }
+        if !self.lines.draws.is_empty() {
+            self.lines.draw(pass, globals, &self.part_lines, instances);
         }
     }
 

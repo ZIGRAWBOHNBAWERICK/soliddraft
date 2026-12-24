@@ -2446,6 +2446,11 @@ pub struct Document {
     bounded_answers: HashMap<ContentHash, HashMap<FeatureId, FeatureBounds>>,
     last_proved: Option<ProvedRevision>,
     worker: Option<crate::drag::Worker>,
+    /// The file the last save wrote, until [`crate::file::SavedChecks::watch`] takes it.
+    saved_file: Option<(std::path::PathBuf, Vec<u8>)>,
+    /// A part opened with features left to the background build, as it was before they
+    /// were: where Cancel returns while no revision has been proved.
+    as_opened: Option<Arc<model::Document>>,
     /// Woken when a background answer arrives; see [`Document::set_repaint`].
     repaint: Option<egui::Context>,
     pending: Option<PendingBuild>,
@@ -2477,6 +2482,21 @@ fn kv(v: soliddraft_kernel_api::Vec3) -> Vec3 {
 impl Document {
     pub fn new(name: &str, kernel: Arc<dyn Kernel>) -> Self {
         Self::from_model(model::Document::new(name, kernel))
+    }
+
+    /// A part the window opened. A feature too long to build while the window waits goes
+    /// to the background build, where it has no limit and the window stays usable. Cancel
+    /// leaves the part as it opened, with that feature failed. The browser's worker has
+    /// the same limit as its page, so there the feature stays failed.
+    pub(crate) fn opened_in_window(mut model: model::Document) -> Self {
+        if cfg!(target_arch = "wasm32") || model.unfinished_feature().is_none() {
+            return Self::from_model(model);
+        }
+        let as_opened = model.fork();
+        model.defer_unfinished();
+        let mut doc = Self::from_model(model);
+        doc.as_opened = Some(Arc::new(as_opened));
+        doc
     }
 
     /// A document over a part the model already holds, such as one opened from a file.
@@ -2515,6 +2535,8 @@ impl Document {
             bounded_answers: HashMap::new(),
             last_proved: None,
             worker: None,
+            saved_file: None,
+            as_opened: None,
             repaint: None,
             pending: None,
             provisional: None,
@@ -2576,6 +2598,8 @@ impl Document {
                 model: proved.model.clone(),
             }),
             worker: None,
+            saved_file: None,
+            as_opened: self.as_opened.clone(),
             repaint: self.repaint.clone(),
             pending: None,
             provisional: None,
@@ -2736,6 +2760,15 @@ impl Document {
         self.record_answer_within_bound(id, answer)
     }
 
+    pub(crate) fn note_saved_file(&mut self, path: &std::path::Path, bytes: Vec<u8>) {
+        self.saved_file = Some((path.to_path_buf(), bytes));
+    }
+
+    /// The file the last save wrote, once, and what to wake when it has been read back.
+    pub(crate) fn take_saved_file(&mut self) -> Option<(std::path::PathBuf, Vec<u8>, Option<egui::Context>)> {
+        self.saved_file.take().map(|(path, bytes)| (path, bytes, self.repaint.clone()))
+    }
+
     pub fn proof_state(&self) -> ProofState {
         let (model_bound, display_bound) = self.bounded_state();
         ProofState {
@@ -2809,6 +2842,7 @@ impl Document {
             depth: self.model.undo_depth(),
             model: Arc::new(self.model.fork()),
         });
+        self.as_opened = None;
     }
 
     /// Returns a part still building to its last accepted revision, and drops the
@@ -2822,15 +2856,20 @@ impl Document {
         if !self.proof_pending() {
             return Ok(());
         }
-        let accepted = self.last_proved.as_ref().ok_or("There is no earlier part to return to")?;
-        let (depth, model) = (accepted.depth, accepted.model.clone());
+        let proved = self.last_proved.as_ref().map(|proved| (proved.depth, proved.model.clone()));
+        let (depth, model) = proved
+            .or_else(|| self.as_opened.clone().map(|model| (model.undo_depth(), model)))
+            .ok_or("There is no earlier part to return to")?;
         let wanted = model.geometry_hash();
+        // Cancelling the build an open started changes nothing the file holds.
+        let opening =
+            self.last_proved.is_none() && self.model.undo_depth() == depth && self.model.geometry_hash() == wanted;
         if self.walk_history(depth, &wanted)? || self.restore_definitions(&model, &wanted)? {
             // The restored definitions are the ones already proved, so their builds are
             // taken from that proof rather than proved again: the part is usable at once.
             // If they cannot be (another kernel, retained inputs gone), the part is proved
             // as before.
-            match self.model.rebuild_reusing(&model) {
+            let reused = match self.model.rebuild_reusing(&model) {
                 Ok(()) => {
                     // Nothing is proved for the restored part, so the cancelled build is
                     // no longer wanted: its answer is dropped and its job can be stopped.
@@ -2840,10 +2879,23 @@ impl Document {
                     }
                     self.pending = None;
                     self.edit_request = None;
+                    true
                 }
-                Err(why) => log::debug!("cancel proves the restored part again: {why}"),
+                Err(why) => {
+                    log::debug!("cancel proves the restored part again: {why}");
+                    false
+                }
+            };
+            if opening && reused {
+                self.provisional = None;
+                self.revision += 1;
+                self.shown_revision = self.revision;
+                self.mesh_version += 1;
+                self.sync();
+                self.refresh_display();
+            } else {
+                self.after_history_change();
             }
-            self.after_history_change();
             // The cancelled build stops now instead of running to its end, so the restored
             // part does not wait behind it.
             if let Some(worker) = self.worker.as_mut() {
@@ -3151,6 +3203,8 @@ impl Document {
     }
 
     fn adopt_proof(&mut self, result: Result<crate::drag::ProvedBuild, String>) -> Result<(), String> {
+        // The build an open started has ended, so there is no longer one to cancel.
+        self.as_opened = None;
         let proof = result?;
         self.model.rebuild_reusing(&proof.model)?;
         let selected = self.provisional_selection();
@@ -4735,6 +4789,28 @@ impl Document {
         self.publish_ready(ready, || fallback.unwrap_or(Ok(None)));
     }
 
+    /// Removes every feature and every material, and counts bodies from the first again,
+    /// so what is built next is named as it would be in a new part.
+    pub(crate) fn start_over(&mut self) -> Result<(), String> {
+        self.void_appearance_gesture();
+        for assigned in self.model.materials().material.clone() {
+            let (material, default_appearance, scope) = (None, None, assigned.scope);
+            let command = match assigned.body {
+                Some(body) => model::Command::SetBodyMaterial { body, material, default_appearance, scope },
+                None => model::Command::SetMaterial { material, default_appearance, scope },
+            };
+            self.model.execute(command).map_err(|e| refused(&self.model, e))?;
+            self.touch();
+        }
+        // Last first, so nothing is left without what it is built on.
+        while let Some(id) = self.features.last().map(|f| f.id) {
+            self.apply(Command::DeleteFeature(id))?;
+        }
+        self.model.restart_bodies();
+        self.active_body = 0;
+        Ok(())
+    }
+
     /// Starts the next additive feature in a separate body.
     pub fn new_body(&mut self) {
         self.active_body = if self.model.features().is_empty() { 0 } else { self.model.next_body() };
@@ -4750,9 +4826,11 @@ impl Document {
     /// as a STEP surface model imported as it is, is named a surface body, and one built
     /// within a stated tolerance an approximate body.
     pub fn body_name(&self, key: u32) -> String {
-        if let Some(name) = self.model.visibility().body_name(key) {
-            return name.to_owned();
-        }
+        self.model.visibility().body_name(key).map_or_else(|| self.plain_body_name(key), str::to_owned)
+    }
+
+    /// The label body `key` has while the user gives it no other.
+    pub(crate) fn plain_body_name(&self, key: u32) -> String {
         if self
             .model
             .live_bodies()

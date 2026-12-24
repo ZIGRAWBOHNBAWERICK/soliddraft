@@ -6,6 +6,7 @@
 
 mod approximate;
 mod assembly_measure;
+mod assembly_views;
 mod body_relation;
 mod checks;
 mod construction;
@@ -1743,6 +1744,12 @@ fn numerical<T>(
     result
 }
 
+/// Whether a certified display spent the whole allowance it was given for itself. One that
+/// ran out inside a caller's allowance is the caller's refusal, and carries another code.
+fn out_of_display_work(error: &KernelError) -> bool {
+    matches!(error, KernelError::QueryFailed { message, .. } if message.starts_with(Error::ResourceLimit.code()))
+}
+
 /// A rational lower bound of pi, so a requested angle in degrees becomes a bound in
 /// radians that is never looser than asked.
 const PI_BELOW: (i64, i64) = (314_159_265, 100_000_000);
@@ -3242,11 +3249,28 @@ impl Kernel for CatallaxKernel {
                     .topology
                     .get_or_init(|| {
                         let areas = reuse.then(|| self.recent_areas.query(&solid));
-                        convert::rendering_topology(&solid.app, &solid.ids, mesh, areas.as_ref())
+                        convert::rendering_topology(&solid.app, &solid.ids, &mesh.geometry, areas.as_ref())
                     })
                     .clone();
             }
-            let mesh = solid.display(&MeshOptions::default(), "topology")?;
+            let mesh = match solid.display(&MeshOptions::default(), "topology") {
+                Ok(mesh) => mesh,
+                // Certifying the mesh of a body with hundreds of faces can take more than a
+                // display may spend. All this view reads off the mesh is estimates, so the
+                // mesh the screen draws serves, and the body still opens.
+                Err(refused) if out_of_display_work(&refused) => {
+                    let preview = solid.preview(&MeshOptions::default(), "topology")?;
+                    let Some(mesh) = preview.as_ref() else { return Err(refused) };
+                    return solid
+                        .topology
+                        .get_or_init(|| {
+                            let areas = reuse.then(|| self.recent_areas.query(&solid));
+                            convert::rendering_topology(&solid.app, &solid.ids, mesh, areas.as_ref())
+                        })
+                        .clone();
+                }
+                Err(refused) => return Err(refused),
+            };
             solid
                 .topology
                 .get_or_init(|| {
@@ -3397,6 +3421,17 @@ impl Kernel for CatallaxKernel {
 
     fn view_curves(&self, body: BodyId, spec: &drawing::ViewSpec) -> KernelResult<drawing::ViewCurves> {
         self.observe("view_curves", || drawing_queries::view_curves(self, body, spec))
+    }
+    fn view_solid(&self, body: BodyId) -> KernelResult<Option<ViewSolid>> {
+        if self.approximate(body)?.is_some() {
+            return Ok(None);
+        }
+        // A lattice, a gyroid or a sheet has no exact solid; its own view says why.
+        let solid = drawing_queries::drawing_solid(self, body, "view_solid").ok();
+        Ok(solid.map(|solid| ViewSolid(solid)))
+    }
+    fn assembly_view(&self, parts: &[PlacedSolid], spec: &drawing::ViewSpec) -> KernelResult<AssemblyViewCurves> {
+        self.observe("assembly_view", || assembly_views::view(parts, spec))
     }
     /// A section for the screen is cut from the preview mesh, with no boolean; a
     /// certified one subtracts a half-space, as every backend's default does. Either is
@@ -3676,7 +3711,7 @@ mod tests {
             catallax_numbers::OperationResult::Bounded(answer) => answer.value(),
             catallax_numbers::OperationResult::Refused(refusal) => panic!("{refusal}"),
         };
-        convert::rendering_topology(&solid.app, &solid.ids, mesh, None).unwrap()
+        convert::rendering_topology(&solid.app, &solid.ids, &mesh.geometry, None).unwrap()
     }
 
     #[test]

@@ -1,0 +1,6 @@
+[[areas]]
+name = "model.query"
+owner = "core"
+crate = "soliddraft-model"
+paths = ["crates/soliddraft-model/src/query.rs"]
+module = ["query"]

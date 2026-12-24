@@ -18,7 +18,8 @@ use std::sync::{Arc, Mutex};
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use soliddraft_document::{ContentHash, DocKind, DocumentId};
-use soliddraft_kernel_api::{Plane, Vec3};
+use soliddraft_kernel_api::drawing::Curve3;
+use soliddraft_kernel_api::{BodyId, CurveKind, FaceCarrier, Plane, Vec3};
 use soliddraft_model::hole_wizard::{HoleEndCondition, HoleStandard, HoleType, HoleWizardSpec};
 use soliddraft_model::sketch::{P2, Sketch, solve::solve};
 use soliddraft_model::{
@@ -370,16 +371,84 @@ fn extrusion(
     Ok(vec![drawn, cut_out])
 }
 
-/// The volume of a part's body `key`; nothing once a cut has taken the whole body.
-pub(super) fn volume(part: &PartDocument, key: u32) -> Result<f64, String> {
-    let Some((_, body)) = part.live_bodies().into_iter().find(|(k, _)| *k == key) else { return Ok(0.0) };
-    part.kernel().mass_properties(body).map(|m| m.volume).map_err(|e| e.to_string())
+/// A length in whole nanometres, and a direction's component in parts in ten to the ninth: far
+/// finer than two shapes differ, far coarser than two ways of working out one shape.
+fn length(v: f64) -> i64 {
+    (v * 1e6).round() as i64
+}
+fn axis(d: DVec3) -> [i64; 3] {
+    d.to_array().map(|v| (v * 1e9).round() as i64)
+}
+fn place(p: DVec3) -> [i64; 3] {
+    p.to_array().map(length)
 }
 
-/// Whether a body's volume went down. Less than a part in ten to the eleventh is the
-/// measure's own noise.
-pub(super) fn less(after: f64, before: f64) -> bool {
-    before - after > before * 1e-11
+/// A direction, or its opposite: whichever points up its first axis.
+fn either_way(d: DVec3) -> DVec3 {
+    let first = d.to_array().into_iter().find(|v| v.abs() > 1e-9).unwrap_or_default();
+    if first < 0.0 { -d } else { d }
+}
+
+fn vec(v: Vec3) -> DVec3 {
+    DVec3::new(v.x, v.y, v.z)
+}
+
+/// The surface each face of a body lies on, in one order whatever made the body.
+fn surfaces(part: &PartDocument, body: BodyId) -> Result<Vec<String>, String> {
+    let kernel = part.kernel();
+    let mut out: Vec<String> = match kernel.face_carriers(body) {
+        Ok(faces) => {
+            let name = |f: &FaceCarrier| match (f.normal, f.on_plane, &f.axis) {
+                (Some(n), Some(p), _) => format!("plane {:?} {}", axis(vec(n)), length(vec(n).dot(vec(p)))),
+                (_, _, Some(c)) => {
+                    let d = either_way(vec(c.direction));
+                    let foot = vec(c.point) - d * vec(c.point).dot(d);
+                    format!("cylinder {:?} {:?} {}", axis(d), place(foot), length(c.radius))
+                }
+                _ => format!("{:?}", f.surface),
+            };
+            faces.iter().map(name).collect()
+        }
+        // A backend without them answers with the topology.
+        Err(_) => {
+            let faces = kernel.topology(body).map_err(|e| e.to_string())?.faces;
+            faces.iter().map(|f| format!("{:?} {:?}", f.surface, f.normal.map(|n| axis(vec(n))))).collect()
+        }
+    };
+    out.sort();
+    Ok(out)
+}
+
+/// The corners and round edges of a body, and how many edges it has.
+fn corners(part: &PartDocument, body: BodyId) -> Result<Vec<String>, String> {
+    let kernel = part.kernel();
+    let topology = kernel.topology(body).map_err(|e| e.to_string())?;
+    let mut out = vec![format!("{} edges", topology.edges.len())];
+    out.extend(topology.vertices.iter().map(|v| format!("corner {:?}", place(vec(v.position)))));
+    for edge in topology.edges.iter().filter(|e| e.curve == CurveKind::Circle) {
+        if let Ok(Curve3::Circle { center, normal, radius } | Curve3::Arc { center, normal, radius, .. }) =
+            kernel.edge_curve(body, edge.id)
+        {
+            let normal = axis(either_way(vec(normal)));
+            out.push(format!("round {:?} {normal:?} {}", place(vec(center)), length(radius)));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Whether the feature `id` took material from its body. What is left of a solid is bounded by
+/// what bounded it and by the walls of the cut, so a cut that takes something moves the
+/// boundary, and one that takes nothing leaves it as it was. No volume is measured: that would
+/// integrate over the whole part, to a precision that has to tell the smallest cut from noise.
+pub(super) fn takes(part: &PartDocument, id: FeatureId) -> Result<bool, String> {
+    let key = part.feature(id).ok_or("the cut is not in the part")?.body;
+    let Some((_, after)) = part.live_bodies().into_iter().find(|(k, _)| *k == key) else { return Ok(true) };
+    let before = part.body_before(id).ok_or("the part has no body before the cut")?;
+    if surfaces(part, before)? != surfaces(part, after)? {
+        return Ok(true);
+    }
+    Ok(corners(part, before)? != corners(part, after)?)
 }
 
 /// The bodies of a part a feature of a cut applies to, each by its number and key with the
@@ -400,19 +469,15 @@ pub(super) fn drilled(part: &PartDocument, group: &[Feature]) -> Vec<(usize, u32
 
 /// Adds one feature to one body and keeps it only when it takes material away.
 fn take(part: &mut PartDocument, feature: Feature) -> Effect {
-    let (id, body) = (feature.id, feature.body);
-    let before = match volume(part, body) {
-        Ok(v) => v,
-        Err(why) => return Effect::Failed(why),
-    };
+    let id = feature.id;
     let position = part.active_count();
     if let Err(e) = part.execute(Command::InsertFeature { feature, position }) {
         return Effect::Failed(e.to_string());
     }
     let effect = match part.status(id) {
-        Some(FeatureStatus::Ok) => match volume(part, body) {
-            Ok(after) if less(after, before) => Effect::Removed,
-            Ok(_) => Effect::Nothing,
+        Some(FeatureStatus::Ok) => match takes(part, id) {
+            Ok(true) => Effect::Removed,
+            Ok(false) => Effect::Nothing,
             Err(why) => Effect::Failed(why),
         },
         Some(FeatureStatus::Failed(why)) => Effect::Failed(why.clone()),
@@ -456,21 +521,12 @@ pub(crate) fn apply_features(part: &mut PartDocument, features: &[Feature]) -> V
 }
 
 /// A number for the solid a part's bodies make: two parts of one file cut to the same
-/// shape get the same one, however their cuts were placed.
+/// shape get the same one, however their cuts were placed. Cuts leave planes, cylinders and
+/// drill points, so the surfaces with their corners and round edges say what the shape is.
 fn shape_number(part: &PartDocument) -> Result<u32, String> {
     let mut bodies = Vec::new();
     for (_, body) in part.live_bodies() {
-        let m = part.kernel().mass_properties(body).map_err(|e| e.to_string())?;
-        let near = |v: f64, to: f64| (v / to).round() as i64;
-        // Volume and area to nine figures of themselves, lengths to a tenth of a micron.
-        let size = m.volume.abs().cbrt().max(1.0);
-        let at = [m.centroid.x, m.centroid.y, m.centroid.z].map(|v| near(v, 1e-4));
-        let spread = m.inertia.map(|i| i.map(|row| row.map(|v| near(v, size.powi(5) * 1e-8))));
-        bodies.push(format!(
-            "{} {} {at:?} {spread:?}",
-            near(m.volume, size.powi(3) * 1e-9),
-            near(m.area, size.powi(2) * 1e-8)
-        ));
+        bodies.push([surfaces(part, body)?, corners(part, body)?].concat().join(","));
     }
     bodies.sort();
     let hash = ContentHash::of_bytes(bodies.join(";").as_bytes());

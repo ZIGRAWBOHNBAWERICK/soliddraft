@@ -341,7 +341,7 @@ pub struct AssemblyDocument {
     /// The mates' status, until the truth changes. Derived.
     pub(crate) solver_status: Option<SolverStatus>,
     /// What that status rests on, by group of mated parts. Derived.
-    pub(crate) groups: crate::mates::motion::Groups,
+    pub(crate) groups: crate::mates::Groups,
 }
 
 /// An opened document with its scene, or why it could not be opened.

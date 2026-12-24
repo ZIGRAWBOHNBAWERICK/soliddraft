@@ -1355,7 +1355,7 @@ mod tests {
     use crate::mates::solver::{freedoms, solve};
     use crate::path::{ComponentId, Step};
     fn certificates(at: &BTreeMap<Body, Placement>, cs: &[Constraint]) -> Result<Vec<BoundedProof>, MateRefusal> {
-        super::certificates(at, &Mated::free(cs))
+        super::status(at, &Mated::free(cs), &mut Groups::default()).map(|(_, _, proofs)| proofs)
     }
     fn body(i: u32) -> Body {
         crate::path::OccurrencePath(vec![Step::component(ComponentId(i))])
@@ -1624,7 +1624,7 @@ mod family_tests {
     use crate::mates::solver::{freedoms, solve};
     use crate::path::{ComponentId, OccurrencePath, Step};
     fn certificates(at: &BTreeMap<Body, Placement>, cs: &[Constraint]) -> Result<Vec<BoundedProof>, MateRefusal> {
-        super::certificates(at, &Mated::free(cs))
+        super::status(at, &Mated::free(cs), &mut Groups::default()).map(|(_, _, proofs)| proofs)
     }
     use num_rational::BigRational;
     fn body(i: u32) -> Body {

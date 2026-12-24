@@ -392,6 +392,15 @@ impl AppTools<'_> {
         json!({ "drawing": drawing_json(self.state) })
     }
 
+    /// A derived view of an assembly drawing, naming any part it could not finish.
+    fn derived_said(&self, (label, id, incomplete): crate::assembly_files::drawing::Placed) -> Value {
+        let mut said = json!({ "placed": label, "id": id, "drawing": drawing_json(self.state) });
+        if !incomplete.is_empty() {
+            said["incomplete"] = json!(incomplete);
+        }
+        said
+    }
+
     fn drawing_said(&self, said: String) -> Value {
         json!({ "done": said, "drawing": drawing_json(self.state) })
     }
@@ -698,7 +707,7 @@ impl AppTools<'_> {
         if crate::assembly_files::drawing::drawing_is_of_assembly(self.state) {
             let placed =
                 crate::assembly_files::drawing::section(self.state, parent, Vec3::new(x, y, z), horizontal, flip)?;
-            return Ok(json!({ "placed": placed.0, "id": placed.1, "drawing": drawing_json(self.state) }));
+            return Ok(self.derived_said(placed));
         }
         if !drawing::part_is_model(self.state) {
             return Err("The open part is not the one this drawing shows".into());
@@ -739,7 +748,7 @@ impl AppTools<'_> {
             .map_err(|_| format!("the direction is one of {}, not `{said}`", FOLDS.join(", ")))?;
         if crate::assembly_files::drawing::drawing_is_of_assembly(self.state) {
             let placed = crate::assembly_files::drawing::projected(self.state, parent, direction)?;
-            return Ok(json!({ "placed": placed.0, "id": placed.1, "drawing": drawing_json(self.state) }));
+            return Ok(self.derived_said(placed));
         }
         self.place_part_view(parent, "Projected", |drawing, part, index, sheet| {
             derived::new_projected(drawing, part, index, sheet, parent, direction)
@@ -763,7 +772,7 @@ impl AppTools<'_> {
         let center = Vec3::new(x, y, z);
         if crate::assembly_files::drawing::drawing_is_of_assembly(self.state) {
             let placed = crate::assembly_files::drawing::detail(self.state, parent, center, radius, factor)?;
-            return Ok(json!({ "placed": placed.0, "id": placed.1, "drawing": drawing_json(self.state) }));
+            return Ok(self.derived_said(placed));
         }
         self.place_part_view(parent, "Detail", |drawing, part, index, sheet| {
             let at = derived::context(drawing, part, index, parent)?.xf.point(center);

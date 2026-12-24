@@ -468,7 +468,7 @@ fn a_part_file_put_back_shows_its_configurations_after_update() {
     doc.save(None).unwrap();
     drop(doc);
     std::fs::rename(&part, &aside).unwrap();
-    let mut back = AssemblyDocument::open(&root, options()).unwrap();
+    let mut back = AssemblyDocument::open(&root, OpenOptions { revisions: None, ..options() }).unwrap();
     let names = |doc: &mut AssemblyDocument| {
         doc.finish_loading();
         let row = doc.table().find(&component_path(c)).unwrap();

@@ -4695,7 +4695,13 @@ impl ToolHost for CommandTools<'_> {
                 self.doc.dirty = false;
                 let mut said = json!({ "saved": path });
                 let model = self.doc.model();
-                if model.may_be_slow_to_open()
+                // A part still building is one in a running window, which must not wait here
+                // for a second build of it.
+                if model.is_dirty() {
+                    said["warning"] =
+                        "the part was still building. Save again once it is built to learn whether the file opens the same"
+                            .into();
+                } else if model.may_be_slow_to_open()
                     && let Some(problem) = model.open_check().problem(&bytes, crate::startup::kernel())
                 {
                     said["warning"] = problem.into();

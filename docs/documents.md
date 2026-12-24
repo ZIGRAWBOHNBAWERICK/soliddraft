@@ -296,7 +296,8 @@ shown are reported. The features and the faces and edges of the bodies are compa
 when the session shows the whole saved part. The app does this in the background and says
 in the status bar what the file loses, also after the part is closed or replaced. A newer
 save of the same file stops the older check, and closing the window while one runs waits
-for it once. The MCP `save` tool waits and returns the loss as `warning`.
+for it once. The MCP `save` tool waits and returns the loss as `warning`. For a part still
+building it does not wait, and its `warning` says to save again once the part is built.
 
 The browser does not open the file again: it only warns when the part holds a feature it
 could not finish itself. The parts a STEP assembly import writes are not checked.

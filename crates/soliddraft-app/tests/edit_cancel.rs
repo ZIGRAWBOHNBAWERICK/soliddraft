@@ -10,8 +10,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui_kittest::kittest::Queryable;
+use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::document::{Command, Document, ExtrudeParams, FeatureId, FeatureStatus};
 use soliddraft_app::state::{AppAction, AppState, NoteKind};
+use soliddraft_assistant::Caller;
+use soliddraft_assistant::tools::call_checked;
 
 struct Release(Arc<gated::Gated>);
 
@@ -227,6 +230,13 @@ fn a_part_saved_while_it_is_still_building_is_read_back() {
     state.save_part(&path, &Default::default()).unwrap();
     let found = lost(&mut state);
     assert!(found.len() == 1 && found[0].contains("Boss-Extrude1 takes very long"), "{found:?}");
+
+    // MCP in the running window cannot wait for the build, and says the file is unread.
+    let caller = Caller::Mcp { client: "test".into() };
+    let args = serde_json::json!({ "path": path });
+    let said = call_checked(&mut AppTools { state: &mut state }, "save", args, &caller);
+    assert!(!said.is_error, "{}", said.content);
+    assert!(said.content["warning"].as_str().is_some_and(|w| w.contains("still building")), "{}", said.content);
 }
 
 /// Two extrusions, 25 and 40 mm, seen as an editor opened on the second shows them.

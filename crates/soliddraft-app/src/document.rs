@@ -3201,6 +3201,8 @@ impl Document {
     }
 
     fn adopt_proof(&mut self, result: Result<crate::drag::ProvedBuild, String>) -> Result<(), String> {
+        // The build an open started has ended, so there is no longer one to cancel.
+        self.as_opened = None;
         let proof = result?;
         self.model.rebuild_reusing(&proof.model)?;
         let selected = self.provisional_selection();

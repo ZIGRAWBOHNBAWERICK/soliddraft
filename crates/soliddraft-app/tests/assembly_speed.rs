@@ -389,7 +389,7 @@ fn assembly_speed() {
     speed.select("5/4");
     speed.edit("drive a crank", REPEATS, "assembly_edit_mate", |i| json!({ "mate": "Drive", "degrees": 70 + 7 * i }));
     drag(&mut speed, "drag a crank", "9/4", |i| {
-        Placement::new(DVec3::new(0.0, 0.0, 11.0), DQuat::from_rotation_z((60.0 + 6.0 * (i + 1) as f64).to_radians()))
+        Placement::new(DQuat::from_rotation_z((60.0 + 6.0 * (i + 1) as f64).to_radians()), DVec3::new(0.0, 0.0, 11.0))
     });
     let disc = json!({ "path": "2", "point": [0, 0, 0], "diameter": 500 });
     speed.edit("cut through many parts", 1, "assembly_cut", |_| disc.clone());

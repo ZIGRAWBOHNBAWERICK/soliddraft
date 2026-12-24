@@ -25,7 +25,7 @@ use soliddraft_model::{
     Command, ContextFace, Document as PartDocument, EndCondition, ExtrudeFeature, ExtrudeOp, ExtrudeOptions, FaceRef,
     Feature, FeatureId, FeatureKind, FeatureStatus, HoleFeature, ProfileSource, SketchFeature, SketchPlane,
 };
-use soliddraft_tessellation::{DisplayMesh, Level};
+use soliddraft_tessellation::{DisplayMesh, Level, MeshFace};
 
 use super::entry::{HEAD_RADIUS, Line, enter, faces_along, holding, named, onto, round, vector};
 use super::parts::mark;
@@ -677,8 +677,7 @@ impl AssemblyDocument {
             let before = given.get(&part.row).map(|g| g.features.clone()).unwrap_or_default();
             return self.effect(part.row, &[], &before, group);
         };
-        let shown = &self.store.get(self.table.definition(part.row)).key.configuration;
-        let there = written.iter().find(|w| w.path == part.path && w.configuration == *shown).map(|w| &w.made);
+        let there = written.iter().find(|w| w.path == part.path && self.shows_written(w)).map(|w| &w.made);
         let holds = |role| there == Some(&mark(&holes(&scoped.cut, role, part)));
         if holds(role) || (role == CutRole::Clearance && holds(CutRole::Tapped)) {
             return Effect::Removed;
@@ -1045,11 +1044,16 @@ impl AssemblyDocument {
     }
 
     /// Whether the part a series wrote `written` for is there and shows the configuration
-    /// that has the hole.
+    /// that has the hole, and the hole in it: it can be deleted or suppressed in the part.
     fn shows_written(&self, written: &super::WrittenPart) -> bool {
         let Some(Ok(row)) = self.cut_row(&written.path) else { return false };
         let key = &self.store().get(self.table().definition(row)).key;
-        key.document == written.document && key.configuration == written.configuration
+        let made = |face: &MeshFace| {
+            serde_json::from_str::<FaceRef>(&face.name).is_ok_and(|face| written.features.contains(&face.feature))
+        };
+        key.document == written.document
+            && key.configuration == written.configuration
+            && self.base_mesh(row).is_ok_and(|mesh| mesh.faces.iter().any(made))
     }
 
     /// Shows every part as the active cuts leave it. Cheap when nothing changed: a part's

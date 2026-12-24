@@ -613,6 +613,16 @@ fn written_holes_go_when_they_are_suppressed_dropped_or_off_the_line() {
     assert_holes(&mut doc, &[all[0], all[2]]);
     assert!(doc.undo());
     assert_holes(&mut doc, &all);
+    // Taken out in the part itself: the series says so, and puts them back when asked.
+    let mut part = Document::open(dir.join("plate.dwprt"), kernel()).unwrap();
+    let hole = part.features().iter().find(|f| matches!(f.kind, FeatureKind::Hole(_))).unwrap().id;
+    part.execute(Command::DeleteFeature { id: hole }).unwrap();
+    part.save(dir.join("plate.dwprt")).unwrap();
+    assert!(doc.rebuild().refusal.is_none());
+    doc.finish_loading();
+    assert!(holes(&mut doc).len() < 3 && doc.cut_out_of_date(cut));
+    into_parts(&mut doc, cut);
+    assert_holes(&mut doc, &all);
     // Off the line.
     doc.move_to(&[(middle.into(), at(100.0, 10.0))]).unwrap();
     into_parts(&mut doc, cut);

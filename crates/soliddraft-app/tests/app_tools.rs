@@ -163,6 +163,23 @@ fn a_robot_finding_keeps_the_part_name_it_is_about() {
 }
 
 #[test]
+fn a_fixed_part_no_mate_reads_lists_no_free_motion() {
+    let dir = std::env::temp_dir().join(format!("soliddraft-fixed-motions-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session { state: AppState::new(board_bracket()), ran: BTreeSet::new(), dir: dir.clone() };
+    s.call("save", json!({ "path": s.path("bracket.dwprt") }));
+    let made = s.call("make_assembly", json!({}));
+    let path = made["assembly"]["components"][0]["path"].as_str().unwrap().to_owned();
+    // The first component starts fixed, so it is floated first.
+    for (fixed, motions) in [(false, 6), (true, 0)] {
+        let answer = s.call("assembly_set_fixed", json!({ "paths": [path], "fixed": fixed }));
+        let free = &answer["assembly"]["occurrences"][path.as_str()]["free"];
+        assert_eq!(free.as_array().map(Vec::len), Some(motions), "fixed {fixed}: {free}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn assembly_drawing_uses_accepted_placements_while_exploded() {
     let dir = std::env::temp_dir().join(format!("soliddraft-drawing-accepted-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

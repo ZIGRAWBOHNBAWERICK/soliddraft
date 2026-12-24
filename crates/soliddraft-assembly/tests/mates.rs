@@ -1163,6 +1163,21 @@ fn a_fixed_part_is_held_against_drags_moves_and_mates() {
 }
 
 #[test]
+fn fixed_parts_stay_out_of_the_freedom_count_after_fix_float_and_reopen() {
+    let mut r = rig("fixed-count", 8.0);
+    let (a, b) = (r.a, r.b);
+    r.doc.set_fixed(&[a], true).unwrap();
+    r.doc.mate_lock("L", a, b, false).unwrap();
+    assert_eq!(r.doc.solver().remaining_dof, 0);
+    for fixed in [true, false, true] {
+        r.doc.set_fixed(&[b], fixed).unwrap();
+        assert_eq!(r.doc.solver().remaining_dof, 0, "b fixed: {fixed}");
+    }
+    reopen(&mut r);
+    assert_eq!(r.doc.solver().remaining_dof, 0, "after reopen");
+}
+
+#[test]
 fn a_fixed_subassembly_holds_its_frame_and_its_parts_follow_its_mode() {
     let dir = folder("fixed-sub");
     let (block, sub, root) = (dir.join("a.dwprt"), dir.join("sub.dwasm"), dir.join("root.dwasm"));

@@ -304,8 +304,8 @@ fn stand(state: &mut AppState, name: &str, a: u64, b: &Value, [x, y, gap]: [f64;
 }
 
 /// 1,000 parts: a floor, four lines of ten 20-part stations made by a pattern in a
-/// subassembly, 50 mated posts and a pattern of 145 washers.
-fn thousand(state: &mut AppState, dir: &Path) -> PathBuf {
+/// subassembly, 50 mated posts and a pattern of 145 washers. Its file, and the first line.
+fn thousand(state: &mut AppState, dir: &Path) -> (PathBuf, String) {
     let work = dir.join("work");
     let block = |state: &mut AppState, name: &str, w: f64, h: f64| {
         tool(state, "new_part", json!({}));
@@ -329,9 +329,11 @@ fn thousand(state: &mut AppState, dir: &Path) -> PathBuf {
     let root = work.join("thousand.dwasm");
     tool(state, "assembly_save", json!({ "path": root }));
     tool(state, "assembly_mate_origin", json!({ "name": "Floor", "component": 2, "align_axes": true }));
+    let mut lines = Vec::new();
     for n in 0..4 {
         let x = -900.0 + 400.0 * f64::from(n);
         let placed = insert(state, &line, x, 0.0, 21.0);
+        lines.push(placed.to_string());
         stand(state, &format!("Line {n}"), 2, &json!({ "component": format!("{placed}/2") }), [x, 0.0, 1.0]);
     }
     for n in 0..50 {
@@ -351,7 +353,7 @@ fn thousand(state: &mut AppState, dir: &Path) -> PathBuf {
     tool(state, "assembly_set_value", json!({ "name": "gap", "expression": "40 mm" }));
     tool(state, "assembly_activate_configuration", json!({ "name": "Default" }));
     tool(state, "assembly_save", json!({ "path": root }));
-    root
+    (root, lines.remove(0))
 }
 
 /// Drags `part` through ten places, as the pointer does, and lets go.
@@ -396,7 +398,7 @@ fn assembly_speed() {
     two_hundred(speed.state(), &out);
     eprintln!("made the 201-part assembly in {:.1} s", t.elapsed().as_secs_f64());
     let t = Instant::now();
-    let thousand = thousand(speed.state(), &out);
+    let (thousand, line) = thousand(speed.state(), &out);
     eprintln!("made the 1,000-part assembly in {:.1} s", t.elapsed().as_secs_f64());
     speed.h.set_render_every_step(std::env::var_os("SPEED_DRAW").is_some());
 
@@ -416,14 +418,14 @@ fn assembly_speed() {
     speed.assembly = "1000".into();
     speed.open("open", &thousand);
     speed.frames();
-    speed.select("4");
+    speed.select(&line);
     speed.edit(
         "change a distance",
         REPEATS,
         "assembly_edit_mate",
         |i| json!({ "mate": "Post 7 up", "distance": format!("{} mm", 2 + i) }),
     );
-    drag(&mut speed, "drag a line", "4", |i| Placement::translation(DVec3::new(-900.0, 0.0, 22.0 + i as f64)));
+    drag(&mut speed, "drag a line", &line, |i| Placement::translation(DVec3::new(-900.0, 0.0, 22.0 + i as f64)));
     speed.edit(
         "change configuration",
         4,

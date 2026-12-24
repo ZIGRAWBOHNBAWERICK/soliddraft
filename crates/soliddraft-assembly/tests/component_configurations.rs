@@ -318,6 +318,8 @@ fn rig_of(dir: &Path, part: &Path) -> (AssemblyDocument, PathBuf, ComponentId) {
     let mut doc = AssemblyDocument::new_with("Rig", options());
     doc.save(Some(&root)).unwrap();
     let c = doc.insert(reference(&root, part), Placement::IDENTITY).unwrap();
+    // The first component starts fixed, and these tests move it.
+    doc.set_fixed(&[c], false).unwrap();
     doc.finish_loading();
     (doc, root, c)
 }

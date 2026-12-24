@@ -504,9 +504,8 @@ impl CatallaxKernel {
         // A declined repair leaves its solid open, which only the exact reader knows how to do.
         let declined = request.decisions.iter().any(|decision| matches!(decision, Decision::Decline { .. }));
         let saved = request.route.filter(|_| format == ImportFormat::Step && !declined);
-        // The saved part had this body. A reader that gives none has not opened it, whether
-        // it refuses the file or asks about a gap it did not ask about then, so the reader
-        // that made the body is asked first and the other one after it.
+        // The saved part had this body, so a reader that gives none has not opened it, however
+        // it says so. The reader that made the body is asked first, then the other one.
         let made = |answer: &KernelResult<ImportStepResult>| answer.as_ref().is_ok_and(|read| !read.bodies.is_empty());
         let first = match saved {
             Some(ImportRoute::Exact) => exact(),
@@ -517,8 +516,7 @@ impl CatallaxKernel {
             return first;
         }
         let second = if saved == Some(ImportRoute::Exact) { tolerant() } else { exact() };
-        // When neither made it, a question comes before a refusal: the user can answer it.
-        if second.is_ok() { second } else { first }
+        if made(&second) { second } else { first }
     }
 
     /// The exact reader. A new STEP import it cannot finish within its share, or refuses,

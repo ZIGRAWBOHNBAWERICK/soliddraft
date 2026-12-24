@@ -292,10 +292,9 @@ fn bodies_are_listed_without_reading_them_under_the_same_keys() {
     }
 }
 
-/// A reader that asks about a gap has not opened a saved body, though it refuses nothing.
-/// This file stands for one the exact reader used to close by itself: a part that has the
-/// body opens it through the other reader. A new import, and an answer that leaves the
-/// solid open, still give none.
+/// This file stands for one the exact reader used to close by itself and now asks about: a
+/// part that has the body opens it through the other reader. A new import, and an answer
+/// that leaves the solid open, still give none.
 #[test]
 fn a_saved_body_opens_when_its_reader_asks_a_new_question() {
     let kernel = CatallaxKernel::new();
@@ -311,8 +310,7 @@ fn a_saved_body_opens_when_its_reader_asks_a_new_question() {
         route: None,
         numbering: None,
     };
-    let asked = kernel.import_step(&OpTag::new("new"), &new).unwrap();
-    assert_eq!((asked.bodies.len(), asked.left_open.len()), (0, 1));
+    assert!(kernel.import_step(&OpTag::new("new"), &new).is_err(), "the gap needs an answer");
     for route in [ImportRoute::Exact, ImportRoute::Tolerant] {
         let saved = ImportStepRequest { route: Some(route), ..new };
         let opened = kernel.import_step(&OpTag::new("saved"), &saved).unwrap();

@@ -1,10 +1,11 @@
 //! Work policy at the bridge's numerical request boundaries.
 
 use std::cell::Cell;
+use std::convert::Infallible;
 
 use catallax_numbers::{
     OperationAllowance, OperationTask, OperationWork, RecordedWork, Refusal, current_operation_work,
-    operation_budget_active, with_operation_budget,
+    operation_budget_active, operation_work_left, shared_attempt, with_operation_budget,
 };
 use soliddraft_kernel_api::Interrupt;
 
@@ -166,6 +167,25 @@ impl ReservedWork {
     pub(crate) fn run<T>(self, run: impl FnOnce() -> T) -> (T, OperationWork) {
         with_reported_limit(self.request_limit, || self.allowance.run(|| stoppable(run)))
     }
+}
+
+/// Runs work that has a fallback under a share of its own: `units`, or half of what a
+/// caller's request has left if that is less, so the fallback has work too. The share is a
+/// count, so every machine and every caller stops at the same place. `None` when it ran out
+/// or was stopped. Also returns the share given. What was spent is charged either way.
+pub(crate) fn within_share<T>(units: u64, run: impl FnOnce() -> T) -> (Option<T>, u64) {
+    let inherited = active();
+    let (answer, _) = RequestPolicy::Limited(units).run(|| {
+        let left = operation_work_left().unwrap_or(units);
+        let share = if inherited { units.min(left / 2) } else { units };
+        let (answer, ran_out) = shared_attempt(share, || Ok::<_, Infallible>(run()));
+        if let Some(spent) = ran_out {
+            drop(OperationAllowance::reserve(spent));
+            return (None, share);
+        }
+        (answer.ok().filter(|_| !current_operation_work().exhausted), share)
+    });
+    answer
 }
 
 /// Runs a request that owns its allowance so that the thread's [`Interrupt`] can stop it

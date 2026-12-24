@@ -110,24 +110,15 @@ impl CatallaxKernel {
         if let Some(opened) = self.state()?.tolerant_imports.get(&sha256) {
             return Ok(opened.clone());
         }
-        // Proofs take all they are given, so a read inside a caller's request leaves half of
-        // what that has left for drawing the body.
-        let inherited = crate::request::active();
-        let (read, _) = crate::RequestPolicy::Limited(READ_WORK).run(|| {
-            let left = catallax_numbers::operation_work_left().unwrap_or(READ_WORK);
-            let share = if inherited { READ_WORK.min(left / 2) } else { READ_WORK };
+        // Proofs take all they are given, so the read has a share and drawing the body the rest.
+        let (opened, share) = crate::request::within_share(READ_WORK, || {
             let step = catallax_recipe::StepId::new("import_source").expect("constant step id");
-            let (opened, ran_out) = catallax_numbers::shared_attempt(share, || {
-                opened::open_step(source, &sha256, &step, Default::default(), &mut Decider::default())
-            });
-            // Out of work before every body had its solid, or stopped by the user.
-            if ran_out.is_some() || catallax_numbers::current_operation_work().exhausted {
-                return Err(KernelError::InvalidInput(TOO_COMPLEX.into()));
-            }
-            Ok((Arc::new(opened.map_err(admission_error)?), share == READ_WORK))
+            opened::open_step(source, &sha256, &step, Default::default(), &mut Decider::default())
         });
-        let (opened, whole_share) = read?;
-        if whole_share {
+        // Out of work before every body had its solid, or stopped by the user.
+        let opened = opened.ok_or_else(|| KernelError::InvalidInput(TOO_COMPLEX.into()))?;
+        let opened = Arc::new(opened.map_err(admission_error)?);
+        if share == READ_WORK {
             self.state()?.tolerant_imports.insert(sha256, opened.clone());
         }
         Ok(opened)

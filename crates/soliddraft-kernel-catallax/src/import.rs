@@ -23,18 +23,6 @@ pub(super) const TOO_COMPLEX: &str = "This file is too complex to open yet.";
 /// command line give one answer.
 const EXACT_WORK: u64 = crate::request::EDIT_STOPGAP_WORK / 2;
 
-/// Runs the exact route of a STEP import under [`EXACT_WORK`], so the import cannot spend
-/// what reading and drawing the approximate body needs. `None` once it reaches that share.
-/// The share is counted in work units, so every machine stops at the same place.
-fn within_exact_share<T>(run: impl FnOnce() -> T) -> Option<T> {
-    let attempt = catallax_numbers::capped_attempt(|| {
-        catallax_numbers::cap_attempt(EXACT_WORK);
-        Ok(run())
-    });
-    // The stopped attempt did its work, so the request still pays for it.
-    attempt.map_err(|_| drop(catallax_numbers::OperationAllowance::reserve(EXACT_WORK))).ok()
-}
-
 fn options(input: &ImportOptions) -> KernelResult<catallax_import::ImportOptions> {
     Ok(catallax_import::ImportOptions {
         search_radius_mm: Rational::parse(&input.search_radius_mm)
@@ -178,7 +166,14 @@ pub(super) fn propose(
         return Ok(ProposalSet { source_sha256: catallax_import::sha256_hex(source), proposals: Vec::new() });
     }
     let options = options(input)?;
-    let proposals = during_open(format, || catallax_import::propose_source(source_format(format), source, &options))?;
+    let read = || catallax_import::propose_source(source_format(format), source, &options);
+    // Only the exact route asks for repairs. A STEP file it cannot finish in its share opens
+    // without one, as the import itself will.
+    let proposals = if format == ImportFormat::Step {
+        crate::request::within_share(EXACT_WORK, read).0.unwrap_or(Err(catallax_import::ImportRefusal::ResourceLimit))
+    } else {
+        read()
+    };
     let proposals = match proposals {
         Ok(proposals) => proposals,
         Err(_) if format == ImportFormat::Step => {
@@ -550,12 +545,13 @@ impl CatallaxKernel {
         };
         // For a new import with no repair answer, the approximate read can answer instead.
         let shared = format == ImportFormat::Step && request.route.is_none() && decisions.is_empty();
-        let imported = during_open(format, || {
-            if shared { within_exact_share(|| apply(&mut model)) } else { Some(apply(&mut model)) }
-        })?;
-        let imported = match imported {
-            Some(imported) => imported,
-            None => return self.import_tolerant_body(tag, request),
+        let imported = if shared {
+            match crate::request::within_share(EXACT_WORK, || apply(&mut model)).0 {
+                Some(imported) => imported,
+                None => return self.import_tolerant_body(tag, request),
+            }
+        } else {
+            during_open(format, || apply(&mut model))?
         };
         let imported = match imported {
             Ok(imported) => imported,

@@ -22,7 +22,26 @@ impl AssemblyDocument {
 
     /// Starts one component drag. Targets passed to `preview_drag` use its parent's frame as
     /// it was at the start. A part inside a rigid sub-assembly takes the sub-assembly along.
+    /// What is fixed cannot be dragged.
     pub fn begin_drag(&mut self, path: OccurrencePath) -> Result<(), EditError> {
+        self.check_free(&path)?;
+        self.start_preview(path)
+    }
+
+    /// Refuses moving `path` by hand when it, or the rigid sub-assembly it moves with, is
+    /// fixed.
+    pub(crate) fn check_free(&self, path: &OccurrencePath) -> Result<(), EditError> {
+        let scope = Scope::new(&self.assembly, &self.table, &self.store);
+        let mover = scope.mover(path);
+        if scope.fixed(&mover) {
+            let name = scope.name_of(&mover);
+            return Err(EditError::Invalid(format!("{name} is fixed. Float it to move it.")));
+        }
+        Ok(())
+    }
+
+    /// The state a drag keeps, for a drag or a preview of driven mates.
+    pub(crate) fn start_preview(&mut self, path: OccurrencePath) -> Result<(), EditError> {
         self.collapse();
         self.finish_loading();
         if self.drag.is_some() {
@@ -114,7 +133,7 @@ impl AssemblyDocument {
         let target = if start == now { target } else { now.inverse().compose(&wish) };
         let shift = wish.translation - previous.translation;
         for id in carried {
-            if let Some(c) = candidate.component_mut(*id) {
+            if let Some(c) = candidate.component_mut(*id).filter(|c| !c.fixed) {
                 c.placement = Placement::new(c.placement.rotation, c.placement.translation + shift);
             }
         }

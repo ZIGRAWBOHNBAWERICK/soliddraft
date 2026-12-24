@@ -837,6 +837,7 @@ fn update_turns_parts_when_only_a_turn_lets_a_cross_assembly_distance_hold() {
     let mut doc = AssemblyDocument::new_with("Root", options());
     doc.save(Some(&root)).unwrap();
     let a = doc.insert(reference(&root, &pin), Placement::IDENTITY).unwrap();
+    doc.set_fixed(&[a], false).unwrap();
     let at = Placement::translation(DVec3::new(10.0, 0.0, 0.0));
     let b = doc.insert(reference(&root, &pin), at).unwrap();
     let c = doc.insert(reference(&root, &pin), at).unwrap();
@@ -909,6 +910,7 @@ fn update_turns_a_locked_pair_when_only_a_turn_places_it() {
     doc.save(Some(&root)).unwrap();
     let at = |x: f64, y: f64| Placement::translation(DVec3::new(x, y, 0.0));
     let a = doc.insert(reference(&root, &pin), Placement::IDENTITY).unwrap();
+    doc.set_fixed(&[a], false).unwrap();
     let b = doc.insert(reference(&root, &pin), at(10.0, 0.0)).unwrap();
     // C gives the sub-assembly its frame, and holds it there.
     let c = doc.insert(reference(&root, &pin), at(0.0, 10.0)).unwrap();
@@ -965,6 +967,7 @@ fn a_mate_on_a_leaning_part_moves_a_rigid_sub_assembly_whole_and_a_flexible_one_
     let mut child = AssemblyDocument::new_with("Pack", options());
     child.save(Some(&pack)).unwrap();
     let foot = child.insert(reference(&pack, &pin), Placement::IDENTITY).unwrap();
+    child.set_fixed(&[foot], false).unwrap();
     let lean = Placement::new(DQuat::from_rotation_x(30_f64.to_radians()), DVec3::new(0.0, 0.0, 40.0));
     let leaning = child.insert(reference(&pack, &pin), lean).unwrap();
     child.finish_loading();
@@ -1053,6 +1056,7 @@ fn packed(name: &str, at: Placement, patterned: bool) -> Packed {
     let mut child = AssemblyDocument::new_with("Pack", options());
     child.save(Some(&pack)).unwrap();
     let foot = child.insert(reference(&pack, &pin), Placement::IDENTITY).unwrap();
+    child.set_fixed(&[foot], false).unwrap();
     let arm = child.insert(reference(&pack, &pin), Placement::translation(DVec3::Z * 40.0)).unwrap();
     child.finish_loading();
     child.mate_origin("Foot", foot, true, false).unwrap();

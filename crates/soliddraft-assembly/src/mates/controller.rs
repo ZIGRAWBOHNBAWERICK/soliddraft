@@ -299,7 +299,7 @@ impl AssemblyDocument {
         if !self.dragging() {
             let first = self.assembly().components.first().map(|c| c.id);
             let first = first.ok_or_else(|| MateRefusal::invalid("the assembly has no components"))?;
-            self.begin_drag(OccurrencePath::root().child(Step::component(first)))
+            self.start_preview(OccurrencePath::root().child(Step::component(first)))
                 .map_err(|e| MateRefusal::invalid(e.to_string()))?;
         }
         let base = self.drag.as_ref().expect("a preview").candidate.clone();

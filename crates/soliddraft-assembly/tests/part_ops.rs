@@ -173,6 +173,7 @@ fn replace_keeps_the_mates_that_find_their_face_and_lists_the_rest() {
     let root = dir.join("rig.dwasm");
     let mut doc = assembly(&root);
     let a = doc.insert(reference(&root, &base), Placement::IDENTITY).unwrap();
+    doc.set_fixed(&[a], false).unwrap();
     let b = doc.insert(reference(&root, &tile), at(10.0, 10.0, 30.0)).unwrap();
     let c = doc.insert(reference(&root, &tile), at(-20.0, 0.0, 30.0)).unwrap();
     doc.mate_coincident(
@@ -784,6 +785,7 @@ fn pair_of_cubes(dir: &Path) -> (PathBuf, ComponentId, ComponentId) {
     let mut pair = assembly(&file);
     let first = pair.insert(reference(&file, &cube), Placement::IDENTITY).unwrap();
     let second = pair.insert(reference(&file, &cube), at(20.0, 0.0, 0.0)).unwrap();
+    pair.set_fixed(&[first], false).unwrap();
     pair.finish_loading();
     pair.save(None).unwrap();
     (file, first, second)
@@ -799,6 +801,7 @@ fn each_pose_has_its_own_opposite_hand_and_keeps_it_on_update() {
     let mut doc = assembly(&root);
     let mut raised = |y, z| {
         let s = doc.insert(reference(&root, &pair), at(100.0, y, 0.0)).unwrap();
+        doc.set_fixed(&[s], false).unwrap();
         doc.finish_loading();
         doc.set_flexible(&path(s), true).unwrap();
         doc.move_to(&[(format!("{s}/{second}").parse().unwrap(), at(20.0, 0.0, z))]).unwrap();
@@ -1023,6 +1026,7 @@ fn patterns_repeat_along_a_line_round_an_axis_and_after_a_parts_holes() {
     let root = dir.join("rig.dwasm");
     let mut doc = assembly(&root);
     let p = doc.insert(reference(&root, &plate), at(100.0, 0.0, 0.0)).unwrap();
+    doc.set_fixed(&[p], false).unwrap();
     // The seed stands in the hole at (110, 30).
     let s = doc.insert(reference(&root, &pin), at(110.0, 30.0, 0.0)).unwrap();
     let found = doc.follow_sources(p).unwrap();
@@ -1114,6 +1118,8 @@ fn collision_choices_follow_patterns_and_replacements() {
     let root = dir.join("rig.dwasm");
     let mut doc = assembly(&root);
     let s = doc.insert(reference(&root, &tile), Placement::IDENTITY).unwrap();
+    // The first component starts fixed, which a later format than the one under test holds.
+    doc.set_fixed(&[s], false).unwrap();
     let line = |count| PatternRule::Linear { direction: [1.0, 0.0, 0.0], spacing: 20.0, count, second: None };
     let id = doc.put_pattern(None, vec![s], line(4), vec![2]).unwrap();
     let copy = |n| OccurrencePath(vec![Step { component: s, member: Some((id, n)) }]);

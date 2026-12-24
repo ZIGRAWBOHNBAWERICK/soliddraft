@@ -447,6 +447,7 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
                         via_assistant: item.via_assistant,
                         suppressed: item.suppressed,
                         under_defined: item.under_defined,
+                        fixed: false,
                         badge: true,
                         drop_above: dragging.is_some_and(|d| d != item.id)
                             && pointer_pos.is_some_and(|p| {
@@ -798,6 +799,8 @@ pub(crate) struct RowSpec<'a> {
     pub(crate) suppressed: bool,
     /// A sketch that is not fully defined: its name reads `(-) Name`, as in SolidWorks.
     pub(crate) under_defined: bool,
+    /// A component fixed in place: its name reads `(f) Name`.
+    pub(crate) fixed: bool,
     /// Keeps room before the eye for the feature's status mark (see [`status_mark`]).
     pub(crate) badge: bool,
     pub(crate) drop_above: bool,
@@ -820,6 +823,7 @@ impl RowSpec<'static> {
             via_assistant: false,
             suppressed: false,
             under_defined: false,
+            fixed: false,
             badge: false,
             drop_above: false,
         }
@@ -835,6 +839,9 @@ pub(crate) fn row(ui: &mut egui::Ui, spec: RowSpec<'_>) -> egui::Response {
         ui.ctx().accesskit_node_builder(resp.id, |node| {
             node.set_state_description(if shown { "Shown" } else { "Hidden" });
         });
+    }
+    if spec.fixed {
+        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_state_description("Fixed"));
     }
     let hidden = spec.shown == Some(false);
     let dim = spec.dim || hidden;
@@ -888,7 +895,11 @@ pub(crate) fn row(ui: &mut egui::Ui, spec: RowSpec<'_>) -> egui::Response {
         icon_color,
     );
     let font = if dim { theme::font(12.0) } else { theme::font(12.5) };
-    let caption = if spec.under_defined { format!("(-) {}", spec.name) } else { spec.name.to_owned() };
+    let caption = match (spec.fixed, spec.under_defined) {
+        (true, _) => format!("(f) {}", spec.name),
+        (false, true) => format!("(-) {}", spec.name),
+        (false, false) => spec.name.to_owned(),
+    };
     let name_rect = painter.text(pos2(x0 + 35.0, rect.center().y), Align2::LEFT_CENTER, caption, font, ink);
     let mut after = name_rect.right() + 6.0;
     if spec.suppressed {

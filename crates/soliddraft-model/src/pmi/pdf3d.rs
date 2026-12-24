@@ -179,7 +179,16 @@ impl Document {
                 "The part has only a preview mesh, with no stated accuracy, so there is no 3D PDF of it.".into()
             );
         }
-        let triangles: Vec<[u32; 3]> = mesh.indices.as_chunks::<3>().0.to_vec();
+        let mut triangles: Vec<[u32; 3]> = mesh.indices.as_chunks::<3>().0.to_vec();
+        if approximate {
+            // A sampled mesh can hold a sliver whose corners meet once written as f32.
+            let at = |index: u32| mesh.positions[index as usize].map(f64::from);
+            triangles.retain(|t| {
+                let [a, b, c] = t.map(at);
+                let across = cross(sub(b, a), sub(c, a));
+                dot(across, across) > 0.0
+            });
+        }
         let mut bounds = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for position in &mesh.positions {
             for (i, at) in position.iter().enumerate() {

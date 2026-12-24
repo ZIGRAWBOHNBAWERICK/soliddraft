@@ -105,6 +105,95 @@ fn a_part_whose_exact_proof_runs_long_still_opens_draws_and_reopens() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// A 20 x 16 x 6 mm block with a 6 mm bore and one corner 0.003 mm high, imported.
+fn bored_block(source: &str) -> Document {
+    let mut doc = Document::new("Bored", soliddraft_app::startup::kernel());
+    let preview = Preview::from_bytes(&doc, "bored-block.step", source.as_bytes().to_vec()).unwrap();
+    commit(&mut doc, &preview, &Review::default()).unwrap();
+    assert_eq!(doc.kernel().body_accuracy(doc.display_body().unwrap()).unwrap(), BodyAccuracy::Tolerant);
+    doc
+}
+
+fn tool(doc: &mut Document, name: &str, input: Value) -> Result<Value, String> {
+    let mut book = ProposalBook::default();
+    let mut tools = CommandTools { doc, book: &mut book, surface: Surface::Mcp, drawing: None };
+    let out = tools.call(name, input, &Caller::Mcp { client: "tolerant".into() });
+    if out.is_error { Err(out.content) } else { Ok(serde_json::from_str(&out.content).unwrap()) }
+}
+
+/// An imported part that is not exact is measured, read for features and written as a mesh
+/// from its own faces. Both arcs of its split rim have a name.
+#[test]
+fn a_tolerant_part_is_measured_read_and_written_as_a_mesh() {
+    let root = std::env::temp_dir().join(format!("soliddraft-tolerant-work-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    for source in [include_str!("data/bored-block.step"), include_str!("data/bored-block-split-rim.step")] {
+        let mut doc = bored_block(source);
+        let doc = &mut doc;
+        let found = tool(doc, "pmi_recognise", json!({})).unwrap();
+        let [hole] = found["features"].as_array().unwrap().as_slice() else { panic!("one hole: {found}") };
+        assert_eq!((&hole["kind"], &hole["through"]), (&json!("hole"), &json!(true)), "{found}");
+        assert_eq!(hole["sizes_mm"]["diameter"], 6.0, "{found}");
+
+        let summary = tool(doc, "feature", json!({ "name": "Import1" })).unwrap();
+        let faces = summary["faces"].as_array().unwrap();
+        let facing = |z: f64| {
+            let face = faces.iter().find(|f| f["normal"] == json!([0.0, 0.0, z])).unwrap();
+            face["name"].as_str().unwrap().to_owned()
+        };
+        let (top, bottom) = (facing(1.0), facing(-1.0));
+        let thickness = tool(doc, "measure", json!({ "a": top, "b": bottom })).unwrap();
+        assert_eq!(thickness["certainty"], "approximate", "{thickness}");
+        assert!((thickness["distance_mm"].as_f64().unwrap() - 6.0).abs() < 1e-9, "{thickness}");
+        let side = faces.iter().find(|f| f["normal"] == json!([1.0, 0.0, 0.0])).unwrap()["name"].clone();
+        let refused = tool(doc, "measure", json!({ "a": top, "b": side })).unwrap_err();
+        assert!(!refused.contains("coming soon"), "two faces at an angle have no gap: {refused}");
+        for edge in summary["edges"].as_array().unwrap() {
+            tool(doc, "measure_entity", json!({ "entity": edge["name"] })).unwrap();
+        }
+
+        let report = tool(doc, "export_stl", json!({ "path": root.join("block.stl") })).unwrap();
+        assert!(report.to_string().contains("\"sampled\":true"), "{report}");
+        assert!(report.to_string().contains("\"closed\":true"), "{report}");
+        let report = tool(doc, "export_3d_pdf", json!({ "path": root.join("block.pdf") })).unwrap();
+        assert_eq!(report["accuracy"], "approximate");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A through hole in a tolerant part takes out a cylinder, leaves the part tolerant with its
+/// other faces, and comes back the same from the saved part.
+#[test]
+fn a_hole_in_a_tolerant_part_keeps_its_label_and_reopens() {
+    let mut doc = bored_block(include_str!("data/bored-block.step"));
+    let facts = |doc: &Document| {
+        let body = doc.display_body().unwrap();
+        let kernel = doc.kernel();
+        assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
+        assert!(kernel.validate(body).unwrap().valid);
+        let topology = kernel.topology(body).unwrap();
+        (kernel.mass_properties(body).unwrap().volume, topology.faces.len(), topology.edges.len())
+    };
+    let before = facts(&doc);
+    let summary = tool(&mut doc, "feature", json!({ "name": "Import1" })).unwrap();
+    let top = summary["faces"].as_array().unwrap().iter().find(|f| f["normal"] == json!([0.0, 0.0, 1.0])).unwrap();
+    let hole = |diameter: f64| json!({ "face": top["name"], "points": [[7.0, 5.0, 6.0]], "diameter": diameter });
+    tool(&mut doc, "hole", hole(2.0)).unwrap();
+    let drilled = facts(&doc);
+    let removed = before.0 - drilled.0;
+    assert!((removed - 6.0 * std::f64::consts::PI).abs() < 1e-3, "removed {removed} mm3");
+    let found = tool(&mut doc, "pmi_recognise", json!({})).unwrap();
+    assert_eq!(found["features"].as_array().unwrap().len(), 2, "{found}");
+    let step = doc.kernel().export_step(doc.display_body().unwrap(), &StepOptions::default()).unwrap();
+    assert!(step.report.tolerant);
+
+    let path = std::env::temp_dir().join(format!("soliddraft-tolerant-hole-{}.dwprt", std::process::id()));
+    soliddraft_app::file::save(&mut doc, &path).unwrap();
+    let reopened = soliddraft_app::file::open(&path, soliddraft_app::startup::kernel(), None).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(facts(&reopened), drilled);
+}
+
 #[test]
 fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() {
     let kept = std::env::var_os("SOLIDDRAFT_TOLERANT_IMPORT_PROOF_DIR").map(std::path::PathBuf::from);

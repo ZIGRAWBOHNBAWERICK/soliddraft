@@ -121,6 +121,13 @@ fn the_panel_adds_activates_explodes_and_collapses() {
         tool(st, "assembly_save", json!({ "path": dir.join("rig.dwasm") }));
         tool(st, "new_part", json!({}));
         part(st, &b, 10.0, 10.0, 6.0);
+        // The block has a second configuration, 24 mm tall.
+        tool(st, "add_configuration", json!({ "name": "Tall" }));
+        let table = st.doc.model().values_table();
+        let mut names = table.groups.iter().flat_map(|g| &g.rows).map(|r| r.name.clone());
+        let depth = names.find(|n| n.ends_with(".Depth")).expect("the extrusion's depth");
+        tool(st, "set_configuration_value", json!({ "configuration": "Tall", "name": depth, "expression": "24 mm" }));
+        tool(st, "save", json!({ "path": b }));
         tool(st, "show_assembly", json!({}));
         let placement = json!({ "translation": [0, 0, 10], "rotation": [0, 0, 0, 1] });
         tool(st, "insert_component", json!({ "paths": [b], "placement": placement }));
@@ -160,5 +167,24 @@ fn the_panel_adds_activates_explodes_and_collapses() {
     assert!(!session(&h).doc.is_exploded());
     assert_eq!(shown_and_placed(&h), assembled);
     snapshot(&mut h, "2-collapsed");
+
+    // The block's row names its configuration, and the property panel changes it.
+    h.state_mut().state.run_command(soliddraft_app::commands::get("assembly_configurations").unwrap());
+    let block = session(&h).components()[1];
+    let path = session(&h).doc.table().path(block);
+    h.state_mut().state.push(AppAction::Assembly(AssemblyAction::Select(Some(path))));
+    settle(&mut h);
+    assert!(texts(&h).iter().any(|t| t.contains("(Default)")), "{:?}", texts(&h));
+    h.get_all_by_label("Props").next().expect("the Props tab").click();
+    settle(&mut h);
+    h.get_by_label("Component configuration").click();
+    h.run_steps(6);
+    h.get_all_by_label("Tall").last().expect("Tall in the list").click();
+    settle(&mut h);
+    assert!(texts(&h).iter().any(|t| t.contains("(Tall)")), "{:?}", texts(&h));
+    let block = session(&h).components()[1];
+    let bounds = session(&h).doc.table().bounds(block);
+    assert!((bounds.max.z - bounds.min.z - 24.0).abs() < 1e-6, "{bounds:?}");
+    snapshot(&mut h, "3-tall");
     let _ = std::fs::remove_dir_all(dir);
 }

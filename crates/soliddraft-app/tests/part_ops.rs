@@ -256,6 +256,16 @@ fn the_assistants_change_waits_on_a_card_and_is_one_step() {
     assert!(matches!(applied.status, ProposalStatus::Applied { .. }), "{:?}", applied.status);
     assert_eq!(applied.applied_text(), "Done. Undo in the assembly takes it back.");
 
+    // A configuration waits on a card too.
+    ask(&mut state, &provider, "assembly_parts", json!({ "action": "add_configuration", "configuration": "Four" }));
+    let card = state.chat.book.proposals.last().expect("a card").clone();
+    assert!(card.pending(), "nothing changes until it is applied");
+    assert_eq!(card.summary, "Add configuration Four");
+    state.apply_proposal(&card.id);
+    let configured = tool(&mut state, "model_summary", json!({}))["assembly"]["configured"].clone();
+    assert_eq!(configured["active_configuration"], "Default");
+    assert_eq!(configured["configurations"][1]["name"], "Four");
+
     // Under auto-apply the change runs at once; a count alone keeps the circle spread.
     state.chat.book.auto_apply = true;
     let id = tool(&mut state, "model_summary", json!({}))["assembly"]["patterns"][0]["id"].clone();

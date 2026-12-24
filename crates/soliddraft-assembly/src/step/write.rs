@@ -154,12 +154,14 @@ struct Reader {
 /// The occurrences directly under `row` that the assembly shows.
 fn placed(doc: &AssemblyDocument, row: OccurrenceIndex) -> Vec<OccurrenceIndex> {
     let table = doc.table();
-    table.children(row).filter(|&c| !table.flags(c).has(Flags::REMOVED | Flags::SUPPRESSED)).collect()
+    let left_out = |f: Flags| f.has(Flags::REMOVED) || f.has(Flags::SUPPRESSED);
+    table.children(row).filter(|&c| !left_out(table.flags(c))).collect()
 }
 
+/// One part of the file: two placements of one shape are one, however they name it.
 fn key(doc: &AssemblyDocument, def: DefinitionIndex) -> PartKey {
     let k = &doc.store().get(def).key;
-    (k.document, k.configuration.clone(), k.revision.clone())
+    (k.document, doc.other_configuration(def), k.revision.clone())
 }
 
 impl Reader {

@@ -360,7 +360,7 @@ flange starts from a sketch, and its form holds the sheet settings and the bend 
 flange folds from the edge you click, also offered in that edge's right-click menu. Edit
 feature opens either form again. A setting the flange works out for itself, such as its
 relief, has a box: ticking it starts from the value in use. A flange with a setback of 0
-that is narrower than its edge has no relief notch, so its relief box is off. Ticking "Use
+that is narrower than its edge has no notch beside it, so its relief box is off. Ticking "Use
 a bend table" starts with a row for each bend the part has, holding what the K factor
 gives, so the flat size stays as it was until you type your own numbers. Switching the
 table between Deduction and Allowance converts each row, so the flat size stays; a switch

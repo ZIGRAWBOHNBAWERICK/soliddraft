@@ -327,7 +327,7 @@ fn next_row(table: &BendTable, sheet: &SheetSettings, bends: &[(f64, f64)]) -> O
 fn relief(ui: &mut egui::Ui, flange: &mut EdgeFlangeForm, in_use: Option<Relief>) {
     let mut on = flange.relief.is_some();
     let can = on || in_use.is_some();
-    let why = if flange.edge.is_none() { NO_EDGE } else { "A setback above 0 gives this flange a relief" };
+    let why = if flange.edge.is_none() { NO_EDGE } else { "A setback above 0 lets you size the relief" };
     let tick = egui::Checkbox::new(&mut on, "Set relief size");
     if ui.add_enabled(can, tick).on_disabled_hover_text(why).changed() {
         flange.relief = in_use.filter(|_| on);
@@ -338,7 +338,7 @@ fn relief(ui: &mut egui::Ui, flange: &mut EdgeFlangeForm, in_use: Option<Relief>
             length(ui, "Relief depth", &mut relief.depth);
         }
         None => {
-            let text = if in_use.is_some() { "Sized from the thickness" } else { "No relief to size" };
+            let text = if in_use.is_some() { "Sized from the thickness" } else { "Automatic while the setback is 0" };
             ui.label(egui::RichText::new(text).size(11.0).color(crate::theme::muted()));
         }
     }

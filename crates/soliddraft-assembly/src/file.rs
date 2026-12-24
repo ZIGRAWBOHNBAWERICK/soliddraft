@@ -47,8 +47,7 @@ use crate::mates::MateEntry;
 use crate::mesh::{DISPLAY_MESH, DisplayMesh};
 use crate::path::ComponentId;
 use crate::schema::{
-    Assembly, AssemblyDisplay, Component, Invalid, MODES_FORMAT, OccurrenceAppearance, Override, Pattern,
-    SIMULATION_FORMAT, Source, Units,
+    Assembly, AssemblyDisplay, Component, Invalid, MODES_FORMAT, OccurrenceAppearance, Override, Pattern, Source, Units,
 };
 
 /// The truth entry.
@@ -79,7 +78,7 @@ pub enum FileError {
     #[error("{0}")]
     Invalid(#[from] Invalid),
     /// The format tag is not one this version reads.
-    #[error("the file {}, this version reads through {SIMULATION_FORMAT}", found_tag(.found))]
+    #[error("the file {}, this version reads soliddraft-assembly/1 through /7, and /10", found_tag(.found))]
     Format {
         /// The tag in the file.
         found: String,
@@ -395,7 +394,9 @@ impl Assembly {
 /// Whether this version reads a file of this format.
 fn readable(format: &str) -> bool {
     let major = format_major(format, "soliddraft-assembly");
-    major.is_some_and(|m| (1..=crate::schema::NEWEST_FORMAT).contains(&m))
+    major.is_some_and(|m| {
+        (1..=crate::schema::NEWEST_FORMAT).contains(&m) && !crate::schema::RESERVED_FORMATS.contains(&m)
+    })
 }
 
 /// Whether a file of this format says which of its sub-assemblies are rigid.
@@ -759,10 +760,15 @@ mod tests {
         let untagged = Assembly::from_truth(br#"{"name": "x"}"#, None).unwrap_err();
         assert!(matches!(untagged, FileError::Format { .. }), "{untagged}");
         assert!(untagged.to_string().contains("the file has no format tag"), "{untagged}");
-        let tag = format!("soliddraft-assembly/{}", crate::schema::NEWEST_FORMAT + 1);
-        let truth = serde_json::json!({"format": tag});
-        let newer = Assembly::from_truth(truth.to_string().as_bytes(), None).unwrap_err();
-        assert!(newer.to_string().starts_with(&format!("the file is {tag}, this version reads")), "{newer}");
+        // A newer number, and one below the newest kept for a feature that is not here.
+        let [cuts, references] = crate::schema::RESERVED_FORMATS;
+        for number in [crate::schema::NEWEST_FORMAT + 1, cuts, references] {
+            let tag = format!("soliddraft-assembly/{number}");
+            let mut truth: Value = serde_json::from_slice(&Assembly::new("Rig").truth_entries().json).unwrap();
+            truth["format"] = tag.clone().into();
+            let refused = Assembly::from_truth(truth.to_string().as_bytes(), None).unwrap_err();
+            assert!(refused.to_string().starts_with(&format!("the file is {tag}, this version reads")), "{refused}");
+        }
     }
 
     #[test]

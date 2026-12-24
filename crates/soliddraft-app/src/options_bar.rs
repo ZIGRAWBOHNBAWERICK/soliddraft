@@ -319,6 +319,9 @@ fn selection_options(ui: &mut egui::Ui, state: &mut AppState, selection: Selecti
         for id in ["fillet", "chamfer"] {
             command(ui, state, id);
         }
+        if matches!(selection, Selection::Feature(_)) && crate::in_context::links::selected_sketch(state).is_some() {
+            command(ui, state, "delink");
+        }
         ui.separator();
     }
     ui.label(egui::RichText::new(info.title).color(theme::muted()));

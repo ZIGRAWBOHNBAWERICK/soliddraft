@@ -72,10 +72,13 @@ pub const COLLISION_FORMAT: &str = "soliddraft-assembly/6";
 /// holds anything the versions before it hold.
 pub const FIXED_FORMAT: &str = "soliddraft-assembly/7";
 /// Assembly truth with simulator values, which earlier versions do not know. It holds
-/// anything the versions before it hold; 8 and 9 are other features' numbers.
+/// anything the versions before it hold.
 pub const SIMULATION_FORMAT: &str = "soliddraft-assembly/10";
 /// The newest assembly major version this reader accepts.
 pub const NEWEST_FORMAT: u32 = 10;
+/// Numbers below it kept for what this version does not have: cuts through the assembly,
+/// and references between its parts in the assembly's own truth. It reads neither.
+pub const RESERVED_FORMATS: [u32; 2] = [8, 9];
 
 /// The collision shape robot export gives a part, in place of the one it picks itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

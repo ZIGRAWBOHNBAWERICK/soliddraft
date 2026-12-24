@@ -33,7 +33,7 @@ mod tests;
 mod tools_tests;
 
 pub use dimension::ReferenceDimension;
-pub use links::{ModelLink, ModelLinkKind};
+pub use links::{LinkContext, ModelLink, ModelLinkKind};
 pub use profile::{ProfileError, Region, RegionLoop};
 pub use shapes::{Shape, SketchError};
 

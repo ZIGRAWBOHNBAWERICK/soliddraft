@@ -12,8 +12,8 @@
 //!   appearance data, `/6` for extrusion options, `/7` for Hole Wizard features,
 //!   `/8` for graded wall thickness, `/9` for slots, stepped holes, grid patterns,
 //!   fillet setback fits and faces replaced onto a plane, `/10` for wraps and fills,
-//!   `/11` for offset paths, `/13` for sheet metal, or `/14` for import evidence several
-//!   bodies share), the part's name and
+//!   `/11` for offset paths, `/13` for sheet metal, `/14` for import evidence several
+//!   bodies share, or `/16` for references to other parts of an assembly), the part's name and
 //!   units, every feature in tree order with its parameters, sketch and persistent
 //!   references, the rollback bar and the next free feature id, and when it has them
 //!   the part's text properties and its material and appearance assignments with copies
@@ -116,12 +116,20 @@ const SHEET_METAL_VERSION: u32 = 13;
 /// require this version.
 pub const SHARED_EVIDENCE_FORMAT: &str = "soliddraft-part/14";
 const SHARED_EVIDENCE_VERSION: u32 = 14;
+/// Parts whose sketches take curves from other parts of an assembly, or a plane kept with
+/// what finds it again, require this version, which also reads everything before it. An
+/// older reader would look for the other part's edges in this one.
+pub const IN_CONTEXT_FORMAT: &str = "soliddraft-part/16";
+const IN_CONTEXT_VERSION: u32 = 16;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
 const EARLY_OPTIONS_VERSION: u32 = 4;
 /// The newest part major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = SHARED_EVIDENCE_VERSION;
+pub const NEWEST_FORMAT: u32 = IN_CONTEXT_VERSION;
+/// A version kept for work this one does not hold: scripts. Its files are refused like any
+/// newer file.
+const RESERVED_VERSIONS: [u32; 1] = [15];
 /// The format tag of part files from before the document envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-part/1";
 /// The file name extension parts are saved under.
@@ -146,7 +154,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {IN_CONTEXT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -280,7 +288,9 @@ impl Document {
             })
             .collect();
         let import_evidence = share_evidence(&mut features);
-        let format = if !import_evidence.is_empty() {
+        let format = if crate::context::needs_format(&self.features) {
+            IN_CONTEXT_FORMAT
+        } else if !import_evidence.is_empty() {
             SHARED_EVIDENCE_FORMAT
         } else if uses_sheet_metal(&self.features) {
             SHEET_METAL_FORMAT
@@ -588,7 +598,7 @@ impl Document {
     ) -> Result<Document, FileError> {
         let probe: Value = serde_json::from_str(text)?;
         let found = probe.get("format").and_then(|f| f.as_str()).unwrap_or_default().to_string();
-        let known = |m: &u32| (1..=newest).contains(m);
+        let known = |m: &u32| (1..=newest).contains(m) && !RESERVED_VERSIONS.contains(m);
         let Some(version) = format_major(&found, "soliddraft-part").filter(known) else {
             return Err(FileError::Format { found });
         };
@@ -671,6 +681,9 @@ impl Document {
         if version < SHEET_METAL_VERSION && uses_sheet_metal(&recipe.features) {
             return Err(FileError::Invalid(format!("sheet metal flanges require {SHEET_METAL_FORMAT} or later")));
         }
+        if version < IN_CONTEXT_VERSION && crate::context::needs_format(&recipe.features) {
+            return Err(FileError::Invalid(format!("in-context references require {IN_CONTEXT_FORMAT} or later")));
+        }
         if version < SHARED_EVIDENCE_VERSION && !recipe.import_evidence.is_empty() {
             return Err(FileError::Invalid(format!(
                 "shared import evidence requires {SHARED_EVIDENCE_FORMAT} or later"
@@ -713,6 +726,7 @@ impl Document {
         doc.features = recipe.features;
         doc.opposite_of = recipe.opposite_of;
         doc.rollback = recipe.rollback;
+        doc.as_opened = true;
         doc.next_id = recipe.next_feature;
         doc.next_body = recipe.next_body.max(doc.features.iter().map(|f| f.body.saturating_add(1)).max().unwrap_or(1));
         Ok(doc)

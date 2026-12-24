@@ -21,8 +21,8 @@ use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_materials::{Catalog, MaterialId};
 use soliddraft_model::sketch::{P2, Sketch, solve::solve};
 use soliddraft_model::{
-    Command, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureKind, ProfileSource, SketchFeature,
-    SketchPlane,
+    Command, ContextFace, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureKind, ProfileSource,
+    SketchFeature, SketchPlane,
 };
 use soliddraft_scene::JointKind;
 use soliddraft_scene::export::{self, Articulation, Format, JointMotion, Level, Weigh};
@@ -1181,4 +1181,82 @@ fn a_step_file_written_while_a_pose_shows_has_the_assembled_places() {
     b.doc.auto_explode(30.0).unwrap();
     b.doc.set_exploded(true).unwrap();
     assert_eq!(step(&mut b.doc), assembled);
+}
+
+/// One file with all an assembly can hold: a part held by Fix, a part shaped on another's
+/// face, a chosen collision shape and simulator values. It is written with the newest
+/// number, reopens with all of it, and exports with the parts where they are.
+#[test]
+fn a_fixed_part_and_one_shaped_in_context_save_with_simulator_values_and_export() {
+    use soliddraft_kernel_api::{Plane, Vec3};
+    let mut b = bench("in-context");
+    let base = b.bar("base", 0.0, &[0.0, 60.0]);
+    assert!(b.doc.is_fixed(&occurrence(base)), "the first part starts fixed");
+
+    // A peg sketched on the base's top face, 10 mm up, as Edit part in context makes one.
+    let mut peg = Document::new("Peg", kernel());
+    let mut face = ContextFace::new(
+        (b.doc.id().to_string(), "Bench"),
+        "4",
+        (base.to_string(), "base"),
+        ("extrude1-end-cap", "Extrude1 · End cap"),
+        Plane { origin: Vec3::new(0.0, 0.0, 10.0), normal: Vec3::Z, x_dir: Vec3::X },
+    );
+    face.document = identify_file(&b.path("base")).unwrap().id.to_string();
+    let mut sketch = Sketch::new();
+    sketch.circle_at(P2::new(30.0, 0.0), 10.0).map(drop).unwrap();
+    solve(&mut sketch, None, true);
+    let mut add = |kind| {
+        let command = Command::AddFeature { kind, name: None, position: None, via_assistant: false };
+        peg.execute(command).unwrap().created.unwrap()
+    };
+    let plane = SketchPlane::Context { context: face, offset: 0.0 };
+    let feature = add(FeatureKind::Sketch(SketchFeature { plane, sketch }));
+    add(FeatureKind::Extrude(ExtrudeFeature {
+        profile: ProfileSource::Sketch { feature },
+        operation: ExtrudeOp::Boss,
+        end: EndCondition::Blind { depth: 20.0 },
+        reverse: false,
+        options: Default::default(),
+    }));
+    let catalog = Catalog::built_in();
+    let (_, aluminium) = catalog.material(&MaterialId("aluminium-6061-t6".into())).unwrap();
+    let material = Some(aluminium.clone());
+    peg.execute(Command::SetMaterial { material, default_appearance: None, scope: Default::default() }).unwrap();
+    peg.save(b.path("peg")).unwrap();
+    assert!(peg.part_json().contains(soliddraft_model::file::IN_CONTEXT_FORMAT));
+    let peg = b.insert("peg", "peg", [0.0, 0.0]);
+    let lever = b.bar("lever", 40.0, &[0.0]);
+    b.hinge("Turn", (base, 1), (lever, 1));
+
+    b.doc.set_collision_shape(&occurrence(peg), export::collision::choice("box").unwrap()).unwrap();
+    let (a, hinge) = joint_id(&mut b.doc, "lever");
+    export::set_values(&mut b.doc, &a, &hinge, &[(export::Quantity::Effort, Some(12.0))]).unwrap();
+    let on_peg = link(&a, "peg").1.id.clone();
+    export::set_values(&mut b.doc, &a, &on_peg, &[(export::Quantity::Friction, Some(0.7))]).unwrap();
+    b.doc.save(None).unwrap();
+    let saved = b.doc.assembly().clone();
+    assert_eq!(saved.format, "soliddraft-assembly/10");
+
+    b.doc = AssemblyDocument::open(&b.file, options()).unwrap();
+    b.doc.finish_loading();
+    assert_eq!(*b.doc.assembly(), saved);
+    assert!(b.doc.is_fixed(&occurrence(base)) && !b.doc.is_fixed(&occurrence(peg)));
+    assert_eq!((saved.collision.len(), saved.simulation.links.len(), saved.simulation.joints.len()), (1, 1, 1));
+
+    // The base is the ground; the peg stands on its top face, whole.
+    let a = b.articulate();
+    let ground = moving(&a, "base");
+    assert_eq!((ground.motion, ground.parent), (JointMotion::Fixed, 0), "{}", said(&a));
+    assert_eq!((moving(&a, "lever").motion, moving(&a, "lever").values.effort), (JointMotion::Revolute, Some(12.0)));
+    let held = link(&a, "peg").1;
+    let mass = held.inertial.unwrap();
+    let expected = std::f64::consts::PI * 25.0 * 20.0 * DENSITY;
+    assert!((mass.mass_kg - expected).abs() < 1e-9, "{} {expected}", mass.mass_kg);
+    near(held.frame.transform_point3(DVec3::from_array(mass.centre_mm)), [30.0, 0.0, 20.0], "the peg's centre");
+    assert_eq!(held.values.friction, [0.7]);
+    for format in Format::ALL {
+        let (text, notes) = b.write("fixed_in_context", format);
+        assert!(text.contains("peg") && !notes.iter().any(|n| n.contains("left out")), "{format:?}: {notes:?}");
+    }
 }

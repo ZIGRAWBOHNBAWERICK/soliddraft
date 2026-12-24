@@ -60,7 +60,7 @@ pub mod values;
 pub mod view;
 
 pub use command::{Command, CommandError, Executed};
-pub use context::ContextFace;
+pub use context::{AssemblyDatum, ContextFace};
 pub use document::{
     AT_LIMIT_FACE, AT_START_FACE, BuiltSketch, Document, FITS_BETWEEN, FaceLabel, FeatureStatus, RUNS_INTO,
     feature_of_tag,
@@ -84,7 +84,7 @@ pub use reference::{
     Candidate, EdgeFingerprint, EdgePiece, EdgeRef, FaceFingerprint, FaceRef, Generator, NamedFace, NamingError,
     ReferenceSlot, RepairNeeded, RepairReason, VertexRef, face_refs,
 };
-pub use sketch_links::{LinkSource, project_curve};
+pub use sketch_links::{LinkSource, place_link, project_context, project_curve};
 pub use value_expr::{Expression, FORMULA_FUNCTIONS, ValueTable, formula_error_code};
 
 /// The sketch types features are built from.

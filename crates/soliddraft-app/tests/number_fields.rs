@@ -11,6 +11,7 @@ use ribbon::App;
 use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::AssemblyAction;
+use soliddraft_app::assembly_cuts::CutAction;
 use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
 use soliddraft_app::document::{Command, Document, PlaneKind, Selection, SketchPlane};
 use soliddraft_app::panels::Pane;
@@ -24,6 +25,10 @@ const BORE: f64 = 6.123_456_789;
 const DENSITY: f64 = 2_710.123_456;
 const DIMENSION: f64 = 25.123_456_789;
 const PLACED: f64 = 60.123_456_789;
+const WIDE: f64 = 8.123_456_789;
+const HIGH: f64 = 6.987_654_321;
+const CUT: f64 = 5.123_456_789;
+const MOVED: f64 = 1.234_567_89;
 
 fn call(doc: &mut Document, tool: &str, input: Value) {
     let mut tools = CommandTools { doc, book: &mut ProposalBook::default(), surface: Surface::Mcp, drawing: None };
@@ -135,6 +140,55 @@ fn tabbing_through_forms_and_panels_keeps_every_value() {
         assert!(tab_through(app) >= 1);
         let held = app.state().state.sketch.as_ref().unwrap().sketch.constraint(dimension).and_then(Constraint::value);
         assert_eq!(held, Some(DIMENSION));
+    });
+}
+
+#[test]
+fn tabbing_through_the_assembly_cut_panel_keeps_the_cut() {
+    let case = ribbon::case("number-fields-cut");
+    let (part, assembly) = (case.path("plate.dwprt"), case.path("cut.dwasm"));
+    let mut app = ribbon::app(ribbon::blank());
+    case.run(&mut app, |app| {
+        let state = &mut app.state_mut().state;
+        let shape = json!({"shape":"rectangle","center":[0,0,0],"width":40,"height":40});
+        tool(state, "sketch", json!({"plane":"top","shapes":[shape]}));
+        tool(state, "extrude", json!({"sketch":"Sketch1","depth":10,"flip":false}));
+        tool(state, "save", json!({"path":part}));
+        tool(state, "make_assembly", json!({}));
+        tool(state, "assembly_save", json!({"path":assembly}));
+        let session = state.assembly.session.as_ref().unwrap();
+        let first = session.doc.table().path(*session.components().last().unwrap()).to_string();
+        let cut = json!({"path":first,"point":[0,0,10],"width":WIDE,"height":HIGH,"depth":CUT});
+        tool(state, "assembly_cut", cut);
+        state.push(AppAction::Assembly(AssemblyAction::Show));
+        ribbon::until(app, "the parts load", |app| {
+            app.state().state.assembly.session.as_ref().is_some_and(|s| !s.doc.is_loading())
+        });
+        let cut = |app: &App| {
+            let session = app.state().state.assembly.session.as_ref().unwrap();
+            session.doc.assembly().cuts.first().expect("the cut").clone()
+        };
+        let made = cut(app);
+        app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Cuts(CutAction::Edit(made.id))));
+        app.run_steps(8);
+
+        // The two Move fields, then the width, height and depth.
+        assert_eq!(app.query_all_by_role(Role::SpinButton).count(), 5, "the panel's fields show");
+        app.query_all_by_role(Role::SpinButton).next().unwrap().focus();
+        app.run_steps(3);
+        app.event(egui::Event::Text(MOVED.to_string()));
+        app.run_steps(3);
+        app.key_press(egui::Key::Tab);
+        app.run_steps(3);
+        tab_through(app);
+        ribbon::click(app, "Apply");
+        app.run_steps(8);
+
+        let kept = cut(app);
+        assert_eq!(kept.kind, made.kind);
+        let moved = |i: usize| kept.start.point[i] - made.start.point[i];
+        let moved = (0..3).map(|i| moved(i) * moved(i)).sum::<f64>().sqrt();
+        assert!((moved - MOVED).abs() < 1e-12, "{moved}");
     });
 }
 

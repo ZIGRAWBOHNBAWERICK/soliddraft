@@ -15,6 +15,7 @@ use soliddraft_document::{DocKind, DocRef};
 pub use mirror::{MirrorAxis, MirrorChoice, MirrorPlane, Mirrored, PlannedCopy, mirrored_placement};
 pub use pattern::FollowSource;
 pub(crate) use pattern::same_places;
+pub(crate) use replace::Recheck;
 pub use replace::Replaced;
 
 use crate::document::{AssemblyDocument, EditError};
@@ -146,22 +147,24 @@ impl AssemblyDocument {
         Ok(())
     }
 
-    fn read_candidate(&self, truth: Assembly) -> Result<AssemblyDocument, EditError> {
+    pub(crate) fn read_candidate(&self, truth: Assembly) -> Result<AssemblyDocument, EditError> {
         self.candidate(self.path().map(Path::to_path_buf), self.id(), truth, Vec::new()).map_err(|e| match e {
             crate::load::LoadError::Flatten(crate::occurrence::FlattenError::Cycle(at)) => EditError::Cycle(at),
             e => invalid(e.to_string()),
         })
     }
 
-    fn solve_into(&mut self, candidate: &mut AssemblyDocument) -> Result<(), EditError> {
-        if candidate.assembly.known_mates().any(|m| !candidate.assembly.unresolved_mates.contains(&m.id())) {
+    pub(crate) fn solve_into(&mut self, candidate: &mut AssemblyDocument) -> Result<(), EditError> {
+        // The mates of a flexible sub-assembly are solved here as the root's own are.
+        let holds = |(_, a): &(_, &Assembly)| a.known_mates().any(|m| !a.unresolved_mates.contains(&m.id()));
+        if candidate.mate_holders().iter().any(holds) {
             self.solve_candidate(candidate).map_err(|refusal| invalid(refusal.to_string()))?;
         }
         Ok(())
     }
 
     /// Makes a read and solved candidate the document, as one undo step.
-    fn commit(&mut self, label: &str, mut candidate: AssemblyDocument) {
+    pub(crate) fn commit(&mut self, label: &str, mut candidate: AssemblyDocument) {
         self.cancel_drag();
         // Rows that stay keep their item numbers.
         let numbered = self.item_numbering();

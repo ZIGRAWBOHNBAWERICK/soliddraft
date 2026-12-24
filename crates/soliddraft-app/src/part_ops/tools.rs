@@ -78,18 +78,20 @@ pub(crate) fn pattern_params() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// The one tool the assistant has for all four, which keeps it within the number of tools a
-/// request may carry.
-const ACTIONS: [&str; 7] = [
+const ACTIONS: [&str; 9] = [
     "replace",
     "mirror",
     "pattern",
     "delete_pattern",
+    "fix",
+    "float",
     "component_configuration",
     "add_configuration",
     "activate_configuration",
 ];
 
+/// The one tool the assistant has for these, which keeps it within the number of tools a
+/// request may carry.
 pub(crate) fn parts_params() -> Vec<(&'static str, Value)> {
     let actions = ACTIONS;
     let mut params = vec![
@@ -397,6 +399,11 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
         return done;
     }
     let mut answer = match name.as_str() {
+        "assembly_fix" | "assembly_float" => {
+            let fixed = name == "assembly_fix";
+            crate::assembly::set_fixed(state, &fixed_paths(input)?, fixed)?;
+            json!({ "fixed": fixed })
+        }
         "assembly_delete_pattern" => {
             let id = input["pattern_id"].as_u64().and_then(|n| u32::try_from(n).ok());
             let id = id.ok_or("pattern_id names the pattern")?;
@@ -427,6 +434,18 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
     NAMES.contains(&name).then(|| execute(state, name, input))
 }
 
+/// The components a fix or float names.
+fn fixed_paths(input: &Value) -> Result<Vec<OccurrencePath>, String> {
+    let paths = input["paths"].as_array().filter(|paths| !paths.is_empty());
+    let paths = paths.ok_or("fix and float take the components in paths")?;
+    paths.iter().map(|p| path(p.as_str().unwrap_or_default())).collect()
+}
+
+fn label_of(state: &AppState, path: &OccurrencePath) -> String {
+    let s = state.assembly.session.as_ref();
+    s.and_then(|s| s.doc.table().find(path).map(|row| s.doc.label(row))).unwrap_or_else(|| path.to_string())
+}
+
 /// What the card says an assistant's call will do, after checking that it can.
 fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<(String, String)>), String> {
     if state.assembly.session.is_none() {
@@ -441,6 +460,11 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
     let (name, input) = unfolded(name, input)?;
     let input = &input;
     match name.as_str() {
+        "assembly_fix" | "assembly_float" => {
+            let ids = fixed_paths(input)?.iter().map(|p| label_of(state, p)).collect::<Vec<_>>().join(", ");
+            let verb = if name == "assembly_fix" { "Fix" } else { "Float" };
+            Ok((format!("{verb} {ids}"), Vec::new()))
+        }
         "assembly_add_configuration" | "assembly_activate_configuration" => {
             let what = if name == "assembly_add_configuration" { "Add" } else { "Activate" };
             let named = input["name"].as_str().unwrap_or_default();

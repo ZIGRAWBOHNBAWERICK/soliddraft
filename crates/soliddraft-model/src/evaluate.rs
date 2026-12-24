@@ -822,7 +822,7 @@ impl Document {
                         soliddraft_kernel_api::KernelError::InvalidInput(message) => message,
                         soliddraft_kernel_api::KernelError::Profile(error) => error.to_string(),
                         soliddraft_kernel_api::KernelError::Unsupported(message)
-                            if message.ends_with(" is coming soon.") =>
+                            if message == "Coming soon" || message.ends_with(" is coming soon.") =>
                         {
                             message
                         }

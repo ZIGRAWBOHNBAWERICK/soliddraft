@@ -1602,6 +1602,8 @@ pub enum FeatureStatus {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NamedFace {
     pub id: FaceId,
+    /// The body it is on.
+    pub body: BodyId,
     pub feature: FeatureId,
     pub label: String,
     pub surface: SurfaceKind,
@@ -5828,7 +5830,9 @@ impl Document {
         let failure = |error: soliddraft_kernel_api::KernelError| match error {
             soliddraft_kernel_api::KernelError::InvalidInput(message) => message,
             soliddraft_kernel_api::KernelError::Profile(error) => error.to_string(),
-            soliddraft_kernel_api::KernelError::Unsupported(message) if message.ends_with(" is coming soon.") => {
+            soliddraft_kernel_api::KernelError::Unsupported(message)
+                if message == "Coming soon" || message.ends_with(" is coming soon.") =>
+            {
                 "Coming soon".into()
             }
             _ => "This sweep could not finish. Try a simpler profile or path".into(),
@@ -6153,11 +6157,25 @@ impl Document {
     }
 
     pub fn mass_properties(&self, id: FeatureId) -> Option<soliddraft_kernel_api::MassProperties> {
-        if !self.current_exact_display() {
-            return None;
+        self.measure_mass(id).ok()
+    }
+
+    /// The mass properties after a feature, or why there are none.
+    pub fn measure_mass(&self, id: FeatureId) -> Result<soliddraft_kernel_api::MassProperties, String> {
+        let body = self.feature(id).filter(|_| self.current_exact_display()).and_then(|f| f.body);
+        let body = body.ok_or("no measurable body")?;
+        self.kernel().mass_properties(body).map_err(|error| crate::measure::mass::refusal(&error.to_string()))
+    }
+
+    /// A face's area and area centroid, and whether they are estimates, judged by the face's
+    /// own body. Why there are none, on a part that is refused.
+    pub fn face_numbers(&self, face: FaceId) -> Result<(f64, Vec3, bool), String> {
+        let face = self.named_face(face).ok_or("no such face")?;
+        match self.kernel().estimated_face(face.body, face.id) {
+            Ok(Some((area, centroid))) => Ok((area, kv(centroid), true)),
+            Ok(None) => Ok((face.area, face.centroid, false)),
+            Err(error) => Err(crate::measure::mass::refusal(&error.to_string())),
         }
-        let body = self.feature(id)?.body?;
-        self.kernel().mass_properties(body).ok()
     }
 
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
@@ -6498,20 +6516,22 @@ impl Document {
                     && let Some(body) = f.body
                     && let Some(mp) = crate::measure::mass::cached(self, body)
                 {
-                    details.push(("Volume".to_owned(), format!("{:.0} mm³", mp.volume)));
-                    details.push(("Surface area".to_owned(), format!("{:.0} mm²", mp.area)));
+                    let within = crate::measure::mass::estimate_within(mp.estimate);
+                    let estimate = crate::measure::mass::estimate(mp.estimate);
+                    details.push(("Volume".to_owned(), format!("{:.0} mm³{within}", mp.volume)));
+                    details.push(("Surface area".to_owned(), format!("{:.0} mm²{estimate}", mp.area)));
                     let material = self.material();
                     let mass = soliddraft_materials::mass::of_body(&mp, material);
                     details.push((
                         "Mass".into(),
                         match mass {
-                            Ok(mass) => format!("{:.6} kg", mass.mass_kg),
+                            Ok(mass) => format!("{:.6} kg{within}", mass.mass_kg),
                             Err(why) => why.to_string(),
                         },
                     ));
                     details.push((
                         "Centre of mass".into(),
-                        format!("{:.3}, {:.3}, {:.3} mm", mp.centroid.x, mp.centroid.y, mp.centroid.z),
+                        format!("{:.3}, {:.3}, {:.3} mm{estimate}", mp.centroid.x, mp.centroid.y, mp.centroid.z),
                     ));
                 }
                 let made = self.faces.iter().filter(|nf| nf.feature == id).count();
@@ -6548,7 +6568,6 @@ impl Document {
                     SurfaceKind::Spline => "Spline",
                     SurfaceKind::Other => "Other",
                 };
-                let c = nf.centroid;
                 let name = f.map(|f| f.name.clone()).unwrap_or("Body".into());
                 let details = vec![
                     ("Feature".to_owned(), name.clone()),
@@ -6566,10 +6585,16 @@ impl Document {
                             }
                         },
                     ),
-                    ("Area".to_owned(), format!("{:.1} mm²", nf.area)),
-                    ("Centroid".to_owned(), format!("{:.2}, {:.2}, {:.2}", c.x, c.y, c.z)),
                 ];
                 let mut details = details;
+                match self.face_numbers(fid) {
+                    Ok((area, c, estimate)) => {
+                        let mark = if estimate { " (estimate)" } else { "" };
+                        details.push(("Area".into(), format!("{area:.1} mm²{mark}")));
+                        details.push(("Centroid".into(), format!("{:.2}, {:.2}, {:.2}{mark}", c.x, c.y, c.z)));
+                    }
+                    Err(why) => details.push(("Area".into(), why)),
+                }
                 if let Some(tolerance) = self.import_face_tolerance(fid) {
                     details.push((
                         "Import deviation".into(),
@@ -6621,6 +6646,7 @@ fn named_entities(model: &model::Document, body: BodyId, topology: &Topology) ->
             };
             NamedFace {
                 id: face.id,
+                body,
                 feature,
                 label,
                 surface: face.surface,

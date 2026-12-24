@@ -119,6 +119,8 @@ interface Part {
   measure_part(): {
     /** Each separate body */
     bodies: Array<{
+      /** Set when the volume and mass are estimates of an approximate shape */
+      estimate?: string;
       /** Its mass */
       mass_g: number | null;
       /** Its material */
@@ -135,6 +137,8 @@ interface Part {
       /** How much space they share */
       volume_mm3: number;
     }>;
+    /** Set when the volume and mass are estimates of an approximate shape */
+    estimate?: string;
     /** The mass of every body together; null until each has a material with a density */
     mass_g: number | null;
     /** Pairs whose shared space can't be worked out */

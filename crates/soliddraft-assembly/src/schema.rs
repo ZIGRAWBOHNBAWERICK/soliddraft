@@ -67,8 +67,11 @@ pub const ITEM_NUMBERS_FORMAT: &str = "soliddraft-assembly/4";
 pub const PART_OPS_FORMAT: &str = "soliddraft-assembly/5";
 /// Assembly truth with chosen collision shapes, which earlier versions do not know.
 pub const COLLISION_FORMAT: &str = "soliddraft-assembly/6";
+/// Assembly truth with a component fixed in place, which earlier versions do not know. It
+/// holds anything the versions before it hold.
+pub const FIXED_FORMAT: &str = "soliddraft-assembly/7";
 /// The newest assembly major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = 6;
+pub const NEWEST_FORMAT: u32 = 7;
 
 /// The collision shape robot export gives a part, in place of the one it picks itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -295,13 +298,17 @@ pub struct Component {
     /// so: its own mates take part in this assembly's solve, and its parts move.
     #[serde(default, skip_serializing_if = "is_false")]
     pub rigid: bool,
+    /// Fixed in place in the assembly that holds it: no drag, mate or solve moves it. A
+    /// pattern's copies are as their seed. Off in every file written before files said so.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fixed: bool,
 }
 
 impl Component {
     /// A visible, unsuppressed, unnamed component of a part. A sub-assembly's is made
     /// `rigid` too ([`Assembly::add_component`] sees to it).
     pub fn new(id: ComponentId, source: SourceId, placement: Placement) -> Component {
-        Component { id, name: None, source, placement, hidden: false, suppressed: false, rigid: false }
+        Component { id, name: None, source, placement, hidden: false, suppressed: false, rigid: false, fixed: false }
     }
 }
 
@@ -706,7 +713,9 @@ impl Assembly {
     }
 
     pub(crate) fn written_format(&self) -> &'static str {
-        if !self.collision.is_empty() {
+        if self.components.iter().any(|c| c.fixed) {
+            FIXED_FORMAT
+        } else if !self.collision.is_empty() {
             COLLISION_FORMAT
         } else if !self.unresolved_mates.is_empty()
             || self.opposite_of.is_some()

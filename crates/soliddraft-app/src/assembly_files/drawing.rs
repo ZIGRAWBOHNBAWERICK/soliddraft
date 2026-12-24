@@ -10,12 +10,15 @@ use soliddraft_assembly::{
 use soliddraft_document::{DocKind, DocRef};
 use soliddraft_drawing::assembly::{self, AssemblyModel, BomRow, NewAssemblyDrawing};
 use soliddraft_drawing::placed::{PlacedPart, Rigid};
-use soliddraft_drawing::{Command, Drawing, DrawingError, DrawingMeta, FoldDirection, View, ViewId, library, project};
+use soliddraft_drawing::{
+    Command, Drawing, DrawingError, DrawingMeta, Entity, EntityKind, EntityRef, FoldDirection, ModelEntity, Namer,
+    Resolution, View, ViewId, library, project,
+};
 use soliddraft_kernel_api::drawing::StandardView;
-use soliddraft_kernel_api::{BodyId, Kernel, Vec3};
+use soliddraft_kernel_api::{BodyId, EdgeId, FaceId, Kernel, Topology, Vec3};
 use soliddraft_model::Document as PartDocument;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// One shown part occurrence.
 #[derive(Clone)]
@@ -47,6 +50,54 @@ struct ExactPart {
     shown: ShownPart,
 }
 
+/// A rebuilt part's persistent names for its edges and faces, as parts' own drawings use
+/// them: a note on the assembly's drawing stays on its edge while the part changes.
+struct PartNames {
+    document: Arc<Mutex<PartDocument>>,
+    body: BodyId,
+    topology: Topology,
+}
+
+impl PartNames {
+    fn document(&self) -> MutexGuard<'_, PartDocument> {
+        self.document.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Namer for PartNames {
+    fn edge_ref(&self, id: EdgeId) -> Option<EntityRef> {
+        let edge = self.topology.edges.iter().find(|e| e.id == id)?;
+        let document = self.document();
+        let name = document.edge_ref(id).ok()?;
+        let feature = name.faces[0].feature;
+        let role = format!("{} · Edge", document.feature(feature)?.name);
+        let tag = format!("f{}", feature.0);
+        let mut r = EntityRef::new(EntityKind::Edge, &tag, &role, 0, edge.midpoint, edge.length);
+        r.model = Some(ModelEntity::Edge(name));
+        Some(r)
+    }
+
+    fn face_ref(&self, id: FaceId) -> Option<EntityRef> {
+        let face = self.topology.faces.iter().find(|f| f.id == id)?;
+        let document = self.document();
+        let name = document.face_ref(id).ok()?;
+        let role = format!("{} · {}", document.feature(name.feature)?.name, name.generator);
+        let tag = format!("f{}", name.feature.0);
+        let mut r = EntityRef::new(EntityKind::Face, &tag, &role, name.ordinal, face.centroid, face.area);
+        r.model = Some(ModelEntity::Face(name));
+        Some(r)
+    }
+
+    fn resolve(&self, r: &EntityRef) -> Option<Resolution> {
+        let document = self.document();
+        let found = match r.model.as_ref()? {
+            ModelEntity::Edge(e) => document.resolve_edge(e, self.body).map(Entity::Edge),
+            ModelEntity::Face(f) => document.resolve_face(f, self.body).map(Entity::Face),
+        };
+        Some(found.map_or_else(|repair| Resolution::Lost(repair.message), Resolution::Found))
+    }
+}
+
 /// The open assembly's shown parts rebuilt on the kernel, as a drawing reads them: kept
 /// alive while [`ExactParts::model`] lends them out.
 pub struct ExactParts {
@@ -62,6 +113,17 @@ pub struct ExactParts {
 impl ExactParts {
     /// The assembly as `soliddraft-drawing` reads it.
     pub fn model(&self) -> AssemblyModel<'_> {
+        // Copies of one part share its names.
+        let names: HashMap<DefinitionIndex, Arc<PartNames>> = self
+            .documents
+            .iter()
+            .filter_map(|(definition, document)| {
+                let part = self.parts.iter().find(|p| p.shown.definition == *definition)?;
+                let topology = part.kernel.topology(part.body).ok()?;
+                let names = PartNames { document: document.clone(), body: part.body, topology };
+                Some((*definition, Arc::new(names)))
+            })
+            .collect();
         AssemblyModel {
             reference: Some(self.reference.clone()),
             parts: self
@@ -70,7 +132,11 @@ impl ExactParts {
                 .map(|p| {
                     let s = &p.shown;
                     let (path, label) = (s.path.clone(), s.label.clone());
-                    PlacedPart::from_kernel(p.kernel.as_ref(), p.body, s.placement, path, label)
+                    let part = PlacedPart::from_kernel(p.kernel.as_ref(), p.body, s.placement, path, label);
+                    match names.get(&s.definition) {
+                        Some(names) => part.named_by(names.clone()),
+                        None => part,
+                    }
                 })
                 .collect(),
             items: self.parts.iter().map(|p| p.shown.item).collect(),
@@ -415,7 +481,7 @@ fn show_update(state: &mut AppState, made: Made) -> Result<String, String> {
     d.doc.apply(Command::UpdateFromAssembly { drawing: Box::new(next) }, None)?;
     d.doc.seen_digest = d.doc.drawing.model.pinned.clone();
     Ok(format!(
-        "Updated from the assembly · {rows} BOM rows · {dangling} balloon{} to check{}",
+        "Updated from the assembly · {rows} BOM rows · {dangling} annotation{} to check{}",
         if dangling == 1 { "" } else { "s" },
         incomplete_note(&incomplete)
     ))

@@ -370,6 +370,10 @@ impl AssemblyDocument {
         let origins: Vec<DVec3> = movers.values().map(|p| p.translation).collect();
         let motionless = BTreeSet::new();
         let mut joined = Joined((0..nodes).collect());
+        // A fixed part is rigid with the assembly's frame, whether or not a mate names it.
+        for path in leaves.iter().filter(|path| self.is_grounded(path)) {
+            joined.join(0, node(path).expect("every leaf's mover has a node"));
+        }
         // Join what cannot move apart, until no pair left is rigid.
         let pairs = loop {
             let mut pairs: BTreeMap<[usize; 2], Vec<&Constraint>> = BTreeMap::new();

@@ -313,6 +313,7 @@ pub fn make_drawing(part: &Part, new: &NewDrawing) -> Result<MadeDrawing, Drawin
             exploded: false,
             breaks: Vec::new(),
             half: None,
+            placed: Default::default(),
         });
     }
 

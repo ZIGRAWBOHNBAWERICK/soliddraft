@@ -559,14 +559,18 @@ pub(crate) fn run(doc: &mut Document, name: &str, input: &Value) -> Option<Resul
             // The file is made whole before anything is written, so a refusal leaves none.
             let out = doc.model().pdf3d()?;
             crate::platform::write_file(&path, &out.bytes)?;
-            Ok(json!({
+            let mut report = json!({
                 "exported": path,
                 "units": "mm",
                 "triangles": out.triangles,
                 "chord_height_mm": out.chord_height_mm,
                 "bounds_mm": { "low": out.bounds_mm.0, "high": out.bounds_mm.1 },
                 "views": out.views,
-            }))
+            });
+            if out.approximate {
+                report["accuracy"] = "approximate".into();
+            }
+            Ok(report)
         })(),
         "export_qif" => (|| {
             let path = std::path::PathBuf::from(text(input, "path").ok_or("path is required")?);

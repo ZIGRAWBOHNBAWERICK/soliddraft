@@ -56,7 +56,9 @@ use serde_json::{Value, json};
 use soliddraft_kernel_api::*;
 
 use request::RequestPolicy;
-pub use request::{APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, RequestWork, with_request_allowance};
+pub use request::{
+    APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, MASS_WORK, RequestWork, with_request_allowance,
+};
 
 /// The pinned Catallax application entry revision.
 pub const CATALLAX_REVISION: &str = "9ff0df269d3b6c688812884f011e41517a416460";
@@ -1012,6 +1014,70 @@ impl CatallaxKernel {
         self.operation_reading(state, tag, op, inputs, &[], selected_edges, step)
     }
 
+    /// Drills a hole in an imported body that is not exact. Its recipe cannot be built from
+    /// the file, so the hole goes into the body as it stands.
+    fn drill_import(
+        &self,
+        mut state: MutexGuard<'_, State>,
+        tag: &OpTag,
+        body: BodyId,
+        source: &approximate::Approximate,
+        params: &Hole,
+    ) -> KernelResult<OpResult> {
+        let unfinished = approximate::not_yet;
+        // A stage of a stepped hole starts on a face of an earlier body.
+        if params.placements.iter().any(|p| p.on_face.is_some_and(|on| on.of.is_some_and(|of| of != body))) {
+            return Err(unfinished());
+        }
+        let drilled = native::Drilled::Approximate(source);
+        let native = native::hole(state.step(body)?, drilled, &BTreeMap::new(), body, params)?;
+        let stored = state.get(body)?;
+        let (base, mut steps, mut history) = (stored.result.clone(), stored.steps.clone(), stored.history.clone());
+        let seq = state.id();
+        self.advance_rebuild_source(seq);
+        let result = format!("op_{seq}");
+        let step = StepId::new(result.clone()).expect("generated step ids are valid");
+        steps.insert(seq, json!({"id":result,"op":"native","base":base,"native":native}));
+        drop(state);
+
+        let input = json!({"format":"soliddraft-recipe/1", "name":"SolidDraft",
+            "steps":steps.values().collect::<Vec<_>>(), "result":result});
+        let recipe = converted_recipe(&input, OpKind::Hole)?.recipe;
+        let (drilled, work) = RequestPolicy::Edit
+            .run(|| numerical("hole", |dec| source.drill(&native, &step, dec).map(catallax_numbers::Answer::exact)));
+        if work.exhausted_here() && work.request.limit == request::EDIT_STOPGAP_WORK {
+            return Err(KernelError::Failed {
+                op: OpKind::Hole,
+                code: 0,
+                message: request::EDIT_STOPGAP_REFUSAL.into(),
+            });
+        }
+        let (drilled, walls) = drilled
+            .map_err(|refusal| match refusal.code {
+                approximate::MISSES => KernelError::InvalidInput("The hole does not meet the part. Move it".into()),
+                "hole.numerical-tool"
+                | "hole.numerical-frame"
+                | "hole.numerical-not-clear"
+                | "hole.numerical-oblique-face"
+                | "hole.numerical-crossings" => unfinished(),
+                _ => {
+                    let refused = catallax_features::BuildError::Geometry { step: step.clone(), refusal };
+                    build_error(OpKind::Hole, Error::Build(refused))
+                }
+            })?
+            .value;
+        let mut state = self.state()?;
+        state.fresh += 1;
+        let outcome = Arc::new(NumericalApplicationBody::new(drilled, Arc::new(recipe), walls));
+        let tags = BTreeMap::from([(result.clone(), tag.clone())]);
+        let made = approximate::Approximate::new(outcome, None, &[], Some(source), &tags, &[], &mut state.next);
+        let record = made.record(seq, tag, OpKind::Hole, &[], Some(source));
+        history.push(record.clone());
+        let id = BodyId::from_raw(state.id());
+        state.bodies.insert(id, Stored { steps, result, history, solid: None, approximate: Some(Arc::new(made)) });
+        Ok(OpResult { body: id, record })
+    }
+
     fn state(&self) -> KernelResult<MutexGuard<'_, State>> {
         self.state.lock().map_err(|_| KernelError::Unavailable("Catallax body arena lock poisoned".into()))
     }
@@ -1059,6 +1125,12 @@ impl CatallaxKernel {
     /// The numerical body stored as `body`, if it is one.
     fn approximate(&self, body: BodyId) -> KernelResult<Option<Arc<approximate::Approximate>>> {
         Ok(self.state()?.get(body)?.approximate.clone())
+    }
+
+    /// The same for a body read from a file to a tolerance, which is measured, read and
+    /// written as a mesh where one built within a tolerance here is not.
+    fn imported_approximate(&self, body: BodyId) -> KernelResult<Option<Arc<approximate::Approximate>>> {
+        Ok(self.approximate(body)?.filter(|approximate| approximate.imported_solid()))
     }
 }
 
@@ -2570,6 +2642,11 @@ impl Kernel for CatallaxKernel {
     fn hole(&self, tag: &OpTag, body: BodyId, params: &Hole) -> KernelResult<OpResult> {
         self.observe("hole", || {
             let state = self.state()?;
+            if let Some(source) = state.bodies.get(&body).and_then(|stored| stored.approximate.clone())
+                && source.imported_solid()
+            {
+                return self.drill_import(state, tag, body, &source, params);
+            }
             // A field body is refused by `solid` as a terminal field.
             let approximate = if state.fields.contains_key(&body) {
                 None
@@ -2794,7 +2871,21 @@ impl Kernel for CatallaxKernel {
     }
 
     fn print_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<PrintMesh>> {
-        self.observe_export("print_mesh", || self.qualified_print(body, params).map(Some))
+        self.observe_export("print_mesh", || {
+            // Catallax's print check needs an exact model. An imported body without one is
+            // written from `sampled_mesh`.
+            if self.imported_approximate(body)?.is_some() {
+                return Ok(None);
+            }
+            self.qualified_print(body, params).map(Some)
+        })
+    }
+
+    fn sampled_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<SampledMesh>> {
+        self.observe("tessellate", || match self.imported_approximate(body)? {
+            Some(approximate) => approximate.export_mesh(&options(params)?, params.chord_height).map(Some),
+            None => Ok(None),
+        })
     }
 
     fn export_field_stl_at(&self, body: BodyId, accuracy_mm: f64) -> KernelResult<FieldExport> {
@@ -3164,7 +3255,8 @@ impl Kernel for CatallaxKernel {
                                     | "numbers.geometric-gap-unproven"
                             ) && solid.has_splines() =>
                         {
-                            return display_mass(&solid);
+                            // An exact part reads as it did before estimates were marked.
+                            return display_mass(&solid).map(|mass| MassProperties { estimate: None, ..mass });
                         }
                         Err(refusal) => return Err(query_error("mass_properties", refusal)),
                     };
@@ -3190,6 +3282,7 @@ impl Kernel for CatallaxKernel {
                         )?,
                         inertia: mass.inertia.map(|i| i.map(|row| row.each_ref().map(convert::midpoint))),
                         inertia_enclosure,
+                        estimate: None,
                     })
                 })
                 .clone()
@@ -3282,6 +3375,11 @@ impl Kernel for CatallaxKernel {
 
     fn face_carriers(&self, body: BodyId) -> KernelResult<Vec<FaceCarrier>> {
         self.observe("face_carriers", || {
+            if let Some(approximate) = self.approximate(body)?
+                && approximate.imported_solid()
+            {
+                return approximate.face_carriers();
+            }
             let solid = self.solid(body)?;
             convert::face_carriers(&solid.app, &solid.ids)
         })
@@ -3316,6 +3414,11 @@ impl Kernel for CatallaxKernel {
         })
     }
 
+    fn estimated_face(&self, body: BodyId, face: FaceId) -> KernelResult<Option<(f64, Vec3)>> {
+        // Read on every frame a face is shown, so it keeps no diagnostics record.
+        self.approximate(body)?.map(|approximate| approximate.face_numbers(face)).transpose()
+    }
+
     fn face_area(&self, body: BodyId, face: FaceId) -> KernelResult<Measurement> {
         self.observe("face_area", || match self.approximate(body)? {
             Some(approximate) => approximate.face_area(face),
@@ -3324,7 +3427,10 @@ impl Kernel for CatallaxKernel {
     }
 
     fn edge_midpoint(&self, body: BodyId, edge: EdgeId) -> KernelResult<PointProof> {
-        self.observe("edge_midpoint", || measure::edge_midpoint(self, body, edge))
+        self.observe("edge_midpoint", || match self.imported_approximate(body)? {
+            Some(approximate) => approximate.edge_midpoint(body, edge),
+            None => measure::edge_midpoint(self, body, edge),
+        })
     }
 
     fn measure_pair(
@@ -3334,7 +3440,10 @@ impl Kernel for CatallaxKernel {
         b: PairEndpoint,
         quantity: PairQuantity,
     ) -> KernelResult<Measurement> {
-        self.observe("measure_pair", || measure::measure_pair(self, body, a, b, quantity))
+        self.observe("measure_pair", || match self.imported_approximate(body)? {
+            Some(approximate) => approximate.measure_pair(body, a, b, quantity),
+            None => measure::measure_pair(self, body, a, b, quantity),
+        })
     }
 
     fn face_support_plane(&self, body: BodyId, face: FaceId) -> KernelResult<ExactAxisPlane> {
@@ -3519,7 +3628,14 @@ impl Kernel for CatallaxKernel {
     }
 
     fn recognise(&self, body: BodyId) -> KernelResult<soliddraft_kernel_api::recognition::Recognised> {
-        self.observe("recognise", || recognition::recognise(&*self.solid(body)?))
+        self.observe("recognise", || {
+            if let Some(approximate) = self.imported_approximate(body)? {
+                return approximate.recognise();
+            }
+            let solid = self.solid(body)?;
+            let built = solid.app.checkpoint.built();
+            recognition::recognise(&built.model, built.result, &solid.ids.faces)
+        })
     }
 
     fn pmi_nominals(&self, body: BodyId, pmi: &soliddraft_kernel_api::pmi::Pmi<FaceId>) -> KernelResult<Vec<Vec<f64>>> {

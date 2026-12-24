@@ -1319,12 +1319,13 @@ fn material_panel(ui: &mut egui::Ui, state: &mut AppState) {
                 if let Some(words) = state.doc.kernel_body_accuracy_words(body) {
                     hint(ui, &words);
                 }
-                ui.label(format!("Volume: {:.3} mm³", properties.volume));
+                let within = crate::measure::mass::estimate_within(properties.estimate);
+                ui.label(format!("Volume: {:.3} mm³{within}", properties.volume));
                 let material =
                     state.doc.model().body_material(state.doc.active_body, state.doc.model().active_configuration());
                 match soliddraft_materials::mass::of_body(&properties, material) {
                     Ok(mass) => {
-                        ui.label(format!("Mass: {:.6} kg", mass.mass_kg));
+                        ui.label(format!("Mass: {:.6} kg{within}", mass.mass_kg));
                     }
                     Err(why) => {
                         ui.label(format!("Mass: {why}"));
@@ -1332,7 +1333,7 @@ fn material_panel(ui: &mut egui::Ui, state: &mut AppState) {
                 }
             }
             if let Some(message) = state.mass.message(&state.doc, id) {
-                hint(ui, &crate::geometry_message::for_user(message));
+                hint(ui, &crate::measure::mass::refusal(message));
             }
         }
     });

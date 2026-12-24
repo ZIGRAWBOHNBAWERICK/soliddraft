@@ -2,30 +2,32 @@
 
 mod analytic;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_measure::recognition as cx;
 use soliddraft_kernel_api::recognition::{Boss, Hole, Recognised, Slot};
 use soliddraft_kernel_api::{FaceId, KernelError, KernelResult};
 
-use crate::{Solid, numerical};
+use crate::numerical;
 
-/// The holes, hole patterns, bosses and slots of a solid.
-pub(super) fn recognise(solid: &Solid) -> KernelResult<Recognised> {
-    let built = solid.app.checkpoint.built();
+/// The holes, hole patterns, bosses and slots of a body of `model`, whose faces have `ids`.
+pub(super) fn recognise(
+    model: &catallax_topology::Model,
+    body: catallax_topology::BodyId,
+    ids: &BTreeMap<catallax_topology::FaceId, FaceId>,
+) -> KernelResult<Recognised> {
     let (found, mut out) = numerical("recognise", |dec| {
-        let basic = cx::recognise(&built.model, built.result, dec)?;
-        let analytic = analytic::recognise(&built.model, &solid.ids, dec);
+        let basic = cx::recognise(model, body, dec)?;
+        let analytic = analytic::recognise(model, ids, dec);
         Ok(catallax_numbers::Answer::exact((basic, analytic)))
     })
     .map_err(|refusal| crate::query_error("recognise", refusal))?
     .value;
-    let face =
-        |cat: &catallax_topology::FaceId| -> KernelResult<FaceId> {
-            solid.ids.faces.get(cat).copied().ok_or_else(|| {
-                KernelError::Unavailable("a recognised feature is on a face the body does not list".into())
-            })
-        };
+    let face = |cat: &catallax_topology::FaceId| -> KernelResult<FaceId> {
+        ids.get(cat)
+            .copied()
+            .ok_or_else(|| KernelError::Unavailable("a recognised feature is on a face the body does not list".into()))
+    };
     let faces = |cats: &[catallax_topology::FaceId]| cats.iter().map(face).collect::<KernelResult<Vec<FaceId>>>();
     let mut compound_walls: BTreeSet<_> =
         out.compound_holes.iter().flat_map(|hole| hole.pilot_faces.iter().chain(&hole.head_faces).copied()).collect();

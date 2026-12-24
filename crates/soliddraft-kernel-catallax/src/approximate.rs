@@ -24,7 +24,10 @@ mod pairs;
 mod reading;
 mod written;
 
-pub(crate) use imported::{earlier_faces, faces_from_checkpoint, imported_tolerance};
+pub(crate) use cover::{WALK_WORK, measure as measure_on_faces};
+pub(crate) use imported::{earlier_faces, faces_from_checkpoint, imported_tolerance, model_surfaces};
+pub(crate) use pairs::measure_import_pair;
+pub(crate) use reading::recognise_import;
 
 enum Geometry {
     Sheet(Box<SplineSurfaceBody>),
@@ -725,18 +728,22 @@ impl Approximate {
                 "A surface body encloses no volume, so it has no mass properties.".into(),
             ));
         }
-        if self.imported_solid() {
-            return self.measure_faces();
+        let shown = |mass| cover::Measured { mass, faces: cover::Faces::Display, sampled: false };
+        if !self.imported_solid()
+            && let Some(mass) = self.fitted_mass()
+        {
+            return Ok(shown(mass));
         }
-        let mass = match self.fitted_mass() {
-            Some(mass) => mass,
-            None => self.display_mass()?,
-        };
-        Ok(cover::Measured { mass, faces: cover::Faces::Display, sampled: false })
+        match self.measure_faces() {
+            // A body a feature built always has its display's numbers, which stray from its
+            // faces by no more than the display does.
+            Err(_) if !self.imported_solid() && !stopped() => self.display_mass().map(shown),
+            measured => measured,
+        }
     }
 
-    /// An imported body measured on its real faces. The display only divides them up, and
-    /// one that strays from them gets no numbers.
+    /// A body measured on its real faces. The display only divides them up, and one that
+    /// strays from them gives no numbers.
     fn measure_faces(&self) -> KernelResult<cover::Measured> {
         let shown = |mass| cover::Measured { mass, faces: cover::Faces::Display, sampled: false };
         if let Geometry::Imported { opened, index } = &self.geometry {
@@ -992,25 +999,36 @@ fn entity_labels(step: &[u8], types: &[&str]) -> BTreeMap<String, String> {
     labels
 }
 
-/// The statements of STEP text: split at each `;` outside a string literal. A literal
-/// writes its own quote doubled, so a doubled quote neither opens nor closes one.
+/// The statements of STEP text: split at each `;` outside a string literal and a comment,
+/// which is no part of a statement. A literal writes its own quote doubled, so a doubled
+/// quote neither opens nor closes one.
 fn statements(text: &str) -> impl Iterator<Item = &str> {
     let mut quoted = false;
     let mut start = 0;
-    let mut ends = Vec::new();
-    for (i, c) in text.char_indices() {
-        match c {
+    let mut spans = Vec::new();
+    let mut at = 0;
+    while let Some(next) = text[at..].find(['\'', ';', '/']) {
+        let i = at + next;
+        at = i + 1;
+        match text.as_bytes()[i] {
             // A doubled quote toggles twice, which leaves the state as it was.
-            '\'' => quoted = !quoted,
-            ';' if !quoted => {
-                ends.push((start, i));
-                start = i + 1;
+            b'\'' => quoted = !quoted,
+            b';' if !quoted => {
+                spans.push((start, i));
+                start = at;
+            }
+            b'/' if !quoted && text[at..].starts_with('*') => {
+                at = text[at..].find("*/").map_or(text.len(), |end| at + end + 2);
+                // Writers put comments between statements.
+                if text[start..i].trim().is_empty() {
+                    start = at;
+                }
             }
             _ => {}
         }
     }
-    ends.push((start, text.len()));
-    ends.into_iter().map(move |(from, to)| &text[from..to])
+    spans.push((start, text.len()));
+    spans.into_iter().map(move |(from, to)| &text[from..to])
 }
 
 /// A STEP string literal at the start of `text`, quotes and escapes included.
@@ -1438,5 +1456,9 @@ mod tests {
         let labels = entity_labels(text, &["ADVANCED_FACE", "EDGE_CURVE"]);
         assert_eq!(labels["#42"], step_string("cap;top"));
         assert_eq!(labels["#43"], step_string("a';b"));
+        // A comment is no statement, whatever it says. Neither does a stroke open one.
+        let text = b"ENDSEC;\n/* a surface's; report */\n/* more */\n#7=ADVANCED_FACE('a/*b',(#4),#5,.T.);";
+        let labels = entity_labels(text, &["ADVANCED_FACE"]);
+        assert_eq!(labels["#7"], step_string("a/*b"));
     }
 }

@@ -15,10 +15,16 @@ mod tolerant;
 
 pub(super) const TOO_COMPLEX: &str = "This file is too complex to open yet.";
 
-/// The work a file's exact route may spend, and the read that answers where it does not
-/// finish: what Catallax gives an opening of its own. On 412 public files 25 times as much
-/// made three more bodies exact and took half as long again.
-const OPENING_WORK: u64 = catallax_topology::numerical::DEFAULT_WORK;
+/// The work a file's exact route may spend before the read answers instead: what Catallax
+/// gives an opening of its own. On 412 public files 25 times as much made three more bodies
+/// exact.
+const EXACT_WORK: u64 = catallax_topology::numerical::DEFAULT_WORK;
+
+/// The work that read may spend. A solid of every body takes a small part of it, whatever its
+/// shape. The rest goes to proofs, which a hole in a body that is not exact needs: on public
+/// parts up to 200,000,000 units. Saved parts are read with the same, so theirs stay too.
+const READ_WORK: u64 =
+    if cfg!(target_arch = "wasm32") { crate::APP_REQUEST_WORK } else { crate::request::EDIT_STOPGAP_WORK };
 
 /// The work the exact route may spend on a body the part was saved with. It was exact, so its
 /// features may need it to be, and an earlier version may have spent this much to find out.
@@ -162,7 +168,7 @@ pub(super) fn propose(
     // Only the exact route asks for repairs. A STEP file it cannot finish in its share opens
     // without one, as the import itself will.
     let proposals = if format == ImportFormat::Step {
-        crate::request::within_share(OPENING_WORK, read).0.unwrap_or(Err(catallax_import::ImportRefusal::ResourceLimit))
+        crate::request::within_share(EXACT_WORK, read).0.unwrap_or(Err(catallax_import::ImportRefusal::ResourceLimit))
     } else {
         read()
     };
@@ -538,7 +544,7 @@ impl CatallaxKernel {
         // For a new import with no repair answer, the approximate read can answer instead.
         let shared = format == ImportFormat::Step && request.route.is_none() && decisions.is_empty();
         let imported = if shared {
-            match crate::request::within_share(OPENING_WORK, || apply(&mut model)).0 {
+            match crate::request::within_share(EXACT_WORK, || apply(&mut model)).0 {
                 Some(imported) => imported,
                 None => return self.import_tolerant_body(tag, request),
             }
@@ -699,6 +705,9 @@ impl CatallaxKernel {
                     topology: OnceLock::new(),
                     measured: OnceLock::new(),
                     mass: OnceLock::new(),
+                    // Most files open as solids weighed on their faces, and one that opens
+                    // exact should not take minutes to say the same.
+                    mass_proof: EXACT_WORK,
                 })),
                 approximate: None,
             },

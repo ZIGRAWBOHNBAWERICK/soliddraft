@@ -192,6 +192,40 @@ pub(super) fn written_surfaces(body: &NumericalBody, dec: &mut Decider) -> Resul
     Ok(surfaces)
 }
 
+/// Every face's surface of a checked model, as its STEP file holds it, by `key`. The writer
+/// keeps the body's face order. Where it writes a face in several pieces there is no telling
+/// whose each is, and there are no surfaces.
+pub(crate) fn model_surfaces(
+    model: &catallax_topology::Model,
+    body: catallax_topology::BodyId,
+    key: impl Fn(catallax_topology::FaceId) -> String,
+    dec: &mut Decider,
+) -> Result<cover::Surfaces<'static>, Refusal> {
+    let unread = || Refusal::new("approximate.surfaces", "the written body could not be read back");
+    let mut bytes = Vec::new();
+    catallax_step::write_step(model, &[body], &Default::default(), dec, &mut bytes)?;
+    let source = ParsedStep::read(&bytes, dec).map_err(|_| unread())?;
+    let mut written = Vec::new();
+    for entity in source.entities() {
+        if let Ok(Source::Face { surface: Some(surface), same_sense: Some(sense), .. }) = source.topology(entity, dec) {
+            written.push((surface, sense));
+        }
+    }
+    let faces = model.faces_of_body(body);
+    if faces.len() != written.len() {
+        return Err(unread());
+    }
+    let millimetre = Rational::from_ratio(1, 1).expect("one");
+    let mut surfaces = cover::Surfaces::new();
+    for (face, (surface, sense)) in faces.into_iter().zip(written) {
+        let surface =
+            NativeSurface::from_source(&source, surface, &millimetre, AngleUnit::Radians, dec).map_err(error)?;
+        let along = sense != surface.faces_back();
+        surfaces.insert(key(face), cover::Surface::new(cover::Source::Read(Box::new(surface)), along, dec)?);
+    }
+    Ok(surfaces)
+}
+
 /// Whether the body is a checked model of healed geometry.
 pub(super) fn healed(opened: &OpenedStep, index: usize) -> bool {
     matches!(opened.body(index), Some(BodyView::Certified { .. }))

@@ -106,14 +106,14 @@ impl CatallaxKernel {
         }
         // Every body has its solid after a small part of the work, whatever its shape. Proofs
         // take what is left, and one that runs out leaves that solid as the body.
-        let (opened, share) = crate::request::within_share(OPENING_WORK, || {
+        let (opened, share) = crate::request::within_share(READ_WORK, || {
             let step = catallax_recipe::StepId::new("import_source").expect("constant step id");
             opened::open_step(source, &sha256, &step, Default::default(), &mut Decider::default())
         });
         // Out of work before every body had its solid, or stopped by the user.
         let opened = opened.ok_or_else(|| KernelError::InvalidInput(TOO_COMPLEX.into()))?;
         let opened = Arc::new(opened.map_err(admission_error)?);
-        if share == OPENING_WORK {
+        if share == READ_WORK {
             self.state()?.tolerant_imports.insert(sha256, opened.clone());
         }
         Ok(opened)

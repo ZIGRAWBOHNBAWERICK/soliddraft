@@ -61,7 +61,7 @@ pub use request::{
 };
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "2f4533b4f48b8f51ad7e4cf97c4752e6754af6ec";
+pub const CATALLAX_REVISION: &str = "1e8bacf0ce4f175588ea5a124d8037de6c5687f3";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -203,6 +203,8 @@ struct Solid {
     topology: OnceLock<KernelResult<Topology>>,
     measured: OnceLock<KernelResult<Topology>>,
     mass: OnceLock<KernelResult<MassProperties>>,
+    /// The work proving them may take before they are measured on the faces instead.
+    mass_proof: u64,
 }
 
 /// A display key as text, which a hand-over carries between kernels.
@@ -844,6 +846,7 @@ impl CatallaxKernel {
             topology,
             measured: OnceLock::new(),
             mass: OnceLock::new(),
+            mass_proof: MASS_WORK,
         });
         // A build kept for a hand-over takes what adopting it unread needs, while the
         // body that made it is at hand: later features may release it.
@@ -1134,6 +1137,11 @@ impl CatallaxKernel {
     /// written as a mesh where one built within a tolerance here is not.
     fn imported_approximate(&self, body: BodyId) -> KernelResult<Option<Arc<approximate::Approximate>>> {
         Ok(self.approximate(body)?.filter(|approximate| approximate.imported_solid()))
+    }
+
+    /// Whether a body, exact or not, was read from a STEP file, before or after features.
+    fn read_from_file(&self, body: BodyId) -> KernelResult<bool> {
+        Ok(self.state()?.get(body)?.steps.values().any(|step| step["op"] == OpKind::ImportStep.name()))
     }
 }
 
@@ -1842,11 +1850,10 @@ fn proven_mass(solid: &Solid) -> KernelResult<MassProperties> {
     })
 }
 
-/// An exact body's mass properties from its display, for when proving them takes more work
-/// than a request may do. The display's measured distance from the curved faces, over their
-/// area, bounds how much volume it can miss.
+/// An exact body's mass properties without a proof, for when that takes more work than a
+/// request may do: measured on its faces as an approximate body's are, or from its display
+/// alone where its faces cannot be read one by one.
 fn estimated_mass(solid: &Solid) -> KernelResult<MassProperties> {
-    let mass = display_mass(solid)?;
     let answer = solid.rendering()?;
     let display = match answer.as_ref() {
         catallax_numbers::OperationResult::Proven(answer) => &answer.value,
@@ -1855,7 +1862,28 @@ fn estimated_mass(solid: &Solid) -> KernelResult<MassProperties> {
             return Err(query_error("mass_properties", refusal.clone()));
         }
     };
-    let model = &solid.app.checkpoint.built().model;
+    let built = solid.app.checkpoint.built();
+    let model = &built.model;
+    let key = |face: catallax_topology::FaceId| face.index().to_string();
+    let sample = approximate::Sample {
+        positions: display.geometry.positions.clone(),
+        triangles: (display.geometry.triangles.iter())
+            .map(|triangle| catallax_mesh::Triangle { vertices: triangle.vertices, face: key(triangle.face) })
+            .collect(),
+        ..Default::default()
+    };
+    let chord = MeshOptions::default().chord_tolerance.to_f64_nearest();
+    let (measured, _) = RequestPolicy::Mass.run(|| {
+        let mut dec = catallax_numbers::Decider::default();
+        let surfaces = approximate::model_surfaces(model, built.result, key, &mut dec).ok()?;
+        approximate::measure_on_faces(&sample, &surfaces, chord, approximate::WALK_WORK, &mut dec).ok()
+    });
+    if let Some(measured) = measured {
+        return Ok(measured.mass);
+    }
+    // The display's measured distance from the curved faces, over their area, bounds how
+    // much volume it can miss.
+    let mass = display_mass(solid)?;
     let curved = |face| !matches!(model.geom().surface(model.face(face).surface), catallax_shapes::Surface::Plane(_));
     let corner = |vertex: usize| Vec3::from(display.geometry.positions[vertex]);
     let area: f64 = display
@@ -3314,7 +3342,8 @@ impl Kernel for CatallaxKernel {
                 return mass.clone();
             }
             // The weight is known whether or not its proof fits the work a request may do.
-            let (proven, share) = request::within_share(MASS_WORK, || proven_mass(&solid));
+            let work = solid.mass_proof;
+            let (proven, share) = request::within_share(work, || proven_mass(&solid));
             let mass = match proven {
                 Some(mass) => mass,
                 None if Interrupt::current().is_some_and(|interrupt| interrupt.stopped()) => {
@@ -3323,7 +3352,7 @@ impl Kernel for CatallaxKernel {
                 None => estimated_mass(&solid),
             };
             // One with less to spend may have ended early, so the next is asked again.
-            if share == MASS_WORK { solid.mass.get_or_init(|| mass).clone() } else { mass }
+            if share == work { solid.mass.get_or_init(|| mass).clone() } else { mass }
         })
     }
 
@@ -3484,7 +3513,17 @@ impl Kernel for CatallaxKernel {
     ) -> KernelResult<Measurement> {
         self.observe("measure_pair", || match self.imported_approximate(body)? {
             Some(approximate) => approximate.measure_pair(body, a, b, quantity),
-            None => measure::measure_pair(self, body, a, b, quantity),
+            None => match measure::measure_pair(self, body, a, b, quantity) {
+                Err(KernelError::QueryFailed { message, .. })
+                    if ["measure.nonparallel-faces", "measure.angle-domain"]
+                        .iter()
+                        .any(|code| message.starts_with(code))
+                        && self.read_from_file(body)? =>
+                {
+                    approximate::measure_import_pair(self, body, a, b, quantity)
+                }
+                answer => answer,
+            },
         })
     }
 
@@ -3676,6 +3715,9 @@ impl Kernel for CatallaxKernel {
             }
             let solid = self.solid(body)?;
             let built = solid.app.checkpoint.built();
+            if self.read_from_file(body)? {
+                return approximate::recognise_import(&built.model, built.result, &solid.ids.faces);
+            }
             recognition::recognise(&built.model, built.result, &solid.ids.faces)
         })
     }

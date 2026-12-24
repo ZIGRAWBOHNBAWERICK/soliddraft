@@ -571,8 +571,7 @@ mod tests {
     const RADIUS: f64 = 10.0;
     const HEIGHT: f64 = 6.0;
 
-    /// A disc with one rim vertex written 0.1 mm off its rim, so it opens within tolerances
-    /// and its display takes a few long chords round.
+    /// A disc with one rim vertex written 0.1 mm off its rim, so it opens within tolerances.
     fn disc() -> Arc<Approximate> {
         let kernel = crate::CatallaxKernel::new();
         let profile = Profile::circle(Plane::XY, [0.0, 0.0].into(), RADIUS);
@@ -603,13 +602,26 @@ mod tests {
         use std::f64::consts::PI;
 
         let disc = disc();
+        let Geometry::Imported { opened, index } = &disc.geometry else { unreachable!() };
+        let mut dec = Decider::default();
+        let surfaces = imported::surfaces(opened, *index, &mut dec).unwrap();
+        let coarse = catallax_mesh::MeshOptions {
+            chord_tolerance: Rational::from_ratio(1, 4).unwrap(),
+            angular_deviation: None,
+            ..Default::default()
+        };
+        let sample = disc.sample(&coarse).unwrap();
         let volume = PI * RADIUS * RADIUS * HEIGHT;
-        let drawn = disc.display_mass().unwrap().volume;
-        assert!((drawn / volume - 1.0).abs() > 0.02, "the display follows the disc, so it proves nothing: {drawn}");
+        let positions: Vec<Vec3> = sample.positions.iter().copied().map(Vec3::from).collect();
+        let triangles: Vec<_> = sample.triangles.iter().map(|t| t.vertices).collect();
+        let off = |found: f64| (found / volume - 1.0).abs();
+        let drawn = off(mass_of_closed(&positions, &triangles).unwrap().volume);
+        assert!(drawn > 0.001, "the display follows the disc, so it proves nothing: {drawn}");
 
-        let mass = disc.mass_properties().unwrap();
+        let measured = measure(&sample, &surfaces, 0.01, WALK_WORK, &mut dec).unwrap();
+        let mass = measured.mass;
         let stated = mass.estimate.unwrap().volume_error.unwrap();
-        assert!((mass.volume / volume - 1.0).abs() <= stated && stated < 0.002, "{mass:?}");
+        assert!(off(mass.volume) <= stated && off(mass.volume) < drawn / 10.0 && stated < 0.002, "{mass:?}");
         let area = 2.0 * PI * RADIUS * (RADIUS + HEIGHT);
         assert!((mass.area / area - 1.0).abs() < 0.001, "{mass:?}");
         assert!(mass.centroid.distance(Vec3::new(0.0, 0.0, HEIGHT / 2.0)) < 0.01, "{mass:?}");

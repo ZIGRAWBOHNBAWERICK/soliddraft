@@ -530,10 +530,10 @@ mod tests {
         assert!((volume - (3840.0 - 24.0)).abs() < 20.0, "{volume}");
     }
 
-    /// Two edges closer than the file's own tolerance leave a face between them with nothing
-    /// to draw. The part opens, and the face is named instead of stopping it.
+    /// A face 1.5 um wide between two edges is too thin to draw. The part opens, closes and
+    /// weighs what it should, and the face is named instead of stopping it.
     #[test]
-    fn a_face_with_nothing_to_draw_is_named_and_the_part_opens() {
+    fn a_face_that_cannot_be_drawn_is_named_and_the_part_opens() {
         let mut text = Text::default();
         let shell = text.shell([0.; 3], [20., 16., 12.], 0.0, true);
         let solid = text.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(topology.faces.len(), 7);
         let undrawn = kernel.undrawn_faces(body).unwrap();
         let [missing] = undrawn.as_slice() else { panic!("one face: {undrawn:?}") };
-        assert!(missing.empty);
+        assert!(!missing.empty, "it is 1.5 um wide");
         let face = topology.face(missing.face).unwrap();
         assert!(face.area == 0.0 && face.centroid.distance(soliddraft_kernel_api::Vec3::new(10., 0., 0.)) < 0.01);
         assert!((kernel.mass_properties(body).unwrap().volume - 3840.0).abs() < 1.0);

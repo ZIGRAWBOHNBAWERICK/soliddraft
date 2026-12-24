@@ -124,7 +124,7 @@ pub fn undrawn(doc: &Document, id: FeatureId) -> Option<String> {
     missing_words(&named(false), &named(true))
 }
 
-/// Faces with a gap in the picture and faces with nothing to draw, in words.
+/// Faces missing from the picture and faces with nothing to draw, in words.
 fn missing_words(gaps: &[String], empty: &[String]) -> Option<String> {
     let listed = |names: &[String]| match names {
         [one] => one.clone(),
@@ -133,7 +133,8 @@ fn missing_words(gaps: &[String], empty: &[String]) -> Option<String> {
     };
     let mut said = Vec::new();
     if !gaps.is_empty() {
-        said.push(format!("{} could not be drawn, so the picture has a gap there.", listed(gaps)));
+        let is = if gaps.len() == 1 { "is" } else { "are" };
+        said.push(format!("{} could not be drawn and {is} missing from the picture.", listed(gaps)));
     }
     if !empty.is_empty() {
         let has = if empty.len() == 1 { "has" } else { "have" };
@@ -143,7 +144,7 @@ fn missing_words(gaps: &[String], empty: &[String]) -> Option<String> {
 }
 
 /// What to say of a part's imports once it is open: which another version of the app saved,
-/// and whose picture has a gap. Also whether that is a warning. The report lists every one.
+/// and whose picture misses a face. Also whether that is a warning. The report lists every one.
 pub fn read_again(doc: &Document) -> Option<(String, bool)> {
     let gap = doc.features.iter().filter(|f| matches!(f.kind, FeatureKind::ImportStep(_))).find_map(|f| {
         let missing = doc.kernel().undrawn_faces(f.body?).ok()?;
@@ -382,11 +383,11 @@ mod tests {
         assert_eq!(missing_words(&[], &[]), None);
         assert_eq!(
             missing_words(&faces(8..9), &[]).unwrap(),
-            "Face 8 could not be drawn, so the picture has a gap there."
+            "Face 8 could not be drawn and is missing from the picture."
         );
         assert_eq!(
             missing_words(&faces(1..4), &faces(5..6)).unwrap(),
-            "Face 1, Face 2 and Face 3 could not be drawn, so the picture has a gap there. \
+            "Face 1, Face 2 and Face 3 could not be drawn and are missing from the picture. \
              Face 5 has no area, so there is nothing to draw."
         );
         assert!(missing_words(&faces(1..41), &[]).unwrap().starts_with("40 faces could not be drawn"));

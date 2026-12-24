@@ -26,19 +26,48 @@ pub struct ToolOutput {
     pub content: String,
     /// Whether the call failed.
     pub is_error: bool,
+    /// A PNG that goes with the text, in base64.
+    pub image: Option<String>,
+    /// The tool still works, and [`ToolHost::finished`] gives its result. Only the app's own
+    /// conversation waits for one.
+    pub later: bool,
 }
 
 impl ToolOutput {
     /// A successful result holding a JSON value.
     pub fn json(v: &Value) -> Self {
-        Self { content: serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()), is_error: false }
+        Self {
+            content: serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()),
+            is_error: false,
+            image: None,
+            later: false,
+        }
     }
 
     /// A failed call with a reason the model or client can act on. A reason longer than
     /// [`MAX_ERROR_BYTES`] is cut: see [`clip_error`].
     pub fn error(msg: impl Into<String>) -> Self {
-        Self { content: clip_error(msg.into()), is_error: true }
+        Self { content: clip_error(msg.into()), is_error: true, image: None, later: false }
     }
+
+    /// The tool has begun and [`ToolHost::finished`] will give its result.
+    pub fn later() -> Self {
+        Self { later: true, ..Self::json(&Value::Null) }
+    }
+}
+
+/// `bytes` in base64, for a picture in a [`ToolOutput`].
+pub fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let bits = three.iter().fold(0u32, |bits, b| bits << 8 | u32::from(*b)) << (8 * (3 - three.len()));
+        for i in 0..4 {
+            let letter = LETTERS[(bits >> (18 - 6 * i)) as usize & 63] as char;
+            out.push(if i <= three.len() { letter } else { '=' });
+        }
+    }
+    out
 }
 
 /// The longest error text a tool or the protocol returns before it is cut.
@@ -85,6 +114,12 @@ pub trait ToolHost {
 
     /// Runs a tool. The input already passed [`validate`] against the tool's schema.
     fn call(&mut self, name: &str, input: Value, caller: &Caller) -> ToolOutput;
+
+    /// The result of the call that answered [`ToolOutput::later`], once there is one. A
+    /// conversation asks each time it is polled and makes no other call before.
+    fn finished(&mut self) -> Option<ToolOutput> {
+        None
+    }
 }
 
 /// Checks the input against the named tool's schema, then runs it.
@@ -337,6 +372,12 @@ mod tests {
         assert!(out.is_error && out.content.len() < MAX_ERROR_BYTES + 64, "{}", out.content.len());
         assert!(out.content.starts_with("no feature named `éé") && out.content.ends_with("(the message was cut here)"));
         assert_eq!(ToolOutput::error("short").content, "short");
+    }
+
+    #[test]
+    fn pictures_encode_as_base64() {
+        let encoded: Vec<String> = [&b"M"[..], b"Ma", b"Man", b"\xff\x00\x10\x80"].map(base64).into();
+        assert_eq!(encoded, ["TQ==", "TWE=", "TWFu", "/wAQgA=="]);
     }
 
     #[test]

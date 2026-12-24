@@ -1080,6 +1080,11 @@ impl eframe::App for SolidDraftApp {
                 crate::platform::Purpose::Parameters => {
                     crate::values_tab::apply_upload(&mut self.state, uploaded.files)
                 }
+                crate::platform::Purpose::Script => {
+                    for (name, bytes) in &uploaded.files {
+                        crate::script::run_file(&mut self.state, name, bytes);
+                    }
+                }
                 crate::platform::Purpose::Theme(_) | crate::platform::Purpose::ViewportPicture(_) => {
                     if let Some(preferences) = &mut self.preferences {
                         preferences.appearance_upload(uploaded);
@@ -1106,6 +1111,7 @@ impl eframe::App for SolidDraftApp {
             self.state.note(error, NoteKind::Error);
         }
         self.state.part_proof.poll(&self.state.doc, ctx);
+        crate::script::poll(&mut self.state);
         // Hover info is derived from the viewport's last pick so every panel sees the same name.
         let viewport = &self.state.viewport;
         self.state.hover_info = viewport
@@ -1126,6 +1132,7 @@ impl eframe::App for SolidDraftApp {
         // After the frame's controls are cleared, so the browser check finds its buttons.
         crate::assembly::show_choice(ctx, &mut self.state);
         crate::import::report::notice(ctx, &self.state);
+        crate::script::job::window(ctx, &mut self.state);
         self.building(ctx);
         crate::preferences::window(ctx, &mut self.preferences, &mut self.state);
         self.apply_actions(ctx);

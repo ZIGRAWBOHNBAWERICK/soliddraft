@@ -967,6 +967,7 @@ impl SolidDraftApp {
             AppAction::ShowProviderSettings => {
                 self.state.provider_dialog = Some(crate::chat::ProviderDialog::new(&crate::settings::assistant()))
             }
+            AppAction::RunScript => crate::script::choose(&mut self.state),
             AppAction::NewPart => {
                 self.state.start = None;
                 self.state.drawing_after_open = false;

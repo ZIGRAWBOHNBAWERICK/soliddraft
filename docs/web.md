@@ -2,7 +2,7 @@
 
 The browser runs the same egui interface and wgpu viewport as the desktop app. The page's WebAssembly module includes Catallax for geometry operations on the interface thread. Catallax's current operation limits apply on both platforms.
 
-The page has one thread, so long kernel work moves to a Web Worker with its own memory and Catallax kernel. The first job starts the worker and downloads its WebAssembly module. Jobs wait until the worker has initialized and verified that its application revision matches the page's. A job sends the part's saved bytes. The worker rebuilds them, reuses builds from the previous job, and answers with plain data. Mass properties run there. The interface accepts an answer only for the document revision that asked, and a newer job of the same kind replaces one that has yet to start. A worker that fails answers with its reason. The part on screen stays as it was and the next job starts a new worker.
+The page has one thread, so long kernel work moves to a Web Worker with its own memory and Catallax kernel. The first job starts the worker and downloads its WebAssembly module. Jobs wait until the worker has initialized and verified that its application revision matches the page's. A job sends the part's saved bytes. The worker rebuilds them, reuses builds from the previous job, and answers with plain data. Mass properties and scripts run there. The interface accepts an answer only for the document revision that asked, and a newer job of the same kind replaces one that has yet to start. A worker that fails answers with its reason. The part on screen stays as it was and the next job starts a new worker.
 
 A small Rust server serves the web build and relays assistant requests. The assistant's API key stays on the server. Tools execute in the browser against the part there. Files open by upload and save by download; the server stores no parts.
 
@@ -48,7 +48,7 @@ Anyone who can reach the server can use the assistant and spend the configured k
 
 ## Building and running locally
 
-You need Rust 1.95 or later, trunk and the Rust WebAssembly target. No Emscripten or C++ compiler is needed for the kernel.
+You need Rust 1.98 or later, trunk, the Rust WebAssembly target, and clang with llvm-ar. The kernel is Rust; clang compiles the script engine, which is C, to WebAssembly. No Emscripten and no WebAssembly SDK is needed.
 
 ```sh
 rustup target add wasm32-unknown-unknown

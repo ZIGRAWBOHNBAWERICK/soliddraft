@@ -2444,6 +2444,8 @@ pub struct Document {
     bounded_answers: HashMap<ContentHash, HashMap<FeatureId, FeatureBounds>>,
     last_proved: Option<ProvedRevision>,
     worker: Option<crate::drag::Worker>,
+    /// What the background check of the last saved file found; see [`Document::check_saved`].
+    saved_check: Option<std::sync::mpsc::Receiver<String>>,
     /// Woken when a background answer arrives; see [`Document::set_repaint`].
     repaint: Option<egui::Context>,
     pending: Option<PendingBuild>,
@@ -2513,6 +2515,7 @@ impl Document {
             bounded_answers: HashMap::new(),
             last_proved: None,
             worker: None,
+            saved_check: None,
             repaint: None,
             pending: None,
             provisional: None,
@@ -2574,6 +2577,7 @@ impl Document {
                 model: proved.model.clone(),
             }),
             worker: None,
+            saved_check: None,
             repaint: self.repaint.clone(),
             pending: None,
             provisional: None,
@@ -2732,6 +2736,37 @@ impl Document {
             .map(|feature| app_id(feature.id))
             .ok_or("The display has no current feature")?;
         self.record_answer_within_bound(id, answer)
+    }
+
+    /// Opens the file just saved on a thread and a kernel of its own, when the part may
+    /// cost more to open than it did here, and keeps what the file loses for
+    /// [`Document::saved_problem`]. The browser has no such thread, and one limit for both.
+    pub(crate) fn check_saved(&mut self, path: &std::path::Path, bytes: Vec<u8>) {
+        self.saved_check = None;
+        if cfg!(target_arch = "wasm32") || !self.model.may_be_slow_to_open() {
+            return;
+        }
+        let Some(check) = self.model.open_check() else { return };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (path, repaint) = (path.to_path_buf(), self.repaint.clone());
+        let spawned = std::thread::Builder::new().name("saved-check".into()).spawn(move || {
+            if let Some(problem) = check.problem(&bytes, crate::startup::kernel()) {
+                let _ = sender.send(format!("Saved {}, but {problem}", path.display()));
+                if let Some(ctx) = repaint {
+                    ctx.request_repaint();
+                }
+            }
+        });
+        self.saved_check = spawned.is_ok().then_some(receiver);
+    }
+
+    /// What the last saved file would lose when opened, once, when the check has found it.
+    pub fn saved_problem(&mut self) -> Option<String> {
+        let found = self.saved_check.as_ref()?.try_recv();
+        if !matches!(found, Err(std::sync::mpsc::TryRecvError::Empty)) {
+            self.saved_check = None;
+        }
+        found.ok()
     }
 
     pub fn proof_state(&self) -> ProofState {

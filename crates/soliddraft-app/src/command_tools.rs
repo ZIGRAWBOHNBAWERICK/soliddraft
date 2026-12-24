@@ -4722,10 +4722,18 @@ impl ToolHost for CommandTools<'_> {
             "save" if mcp => (|| {
                 let path = part_path(&input)?;
                 // The part file alone: no backups or recent-file list, which belong to the user's session.
-                crate::journal::save_part(self.doc, &path)?;
+                let bytes = crate::journal::save_part(self.doc, &path)?;
                 self.doc.path = Some(path.clone());
                 self.doc.dirty = false;
-                Ok(json!({ "saved": path }))
+                let mut said = json!({ "saved": path });
+                let model = self.doc.model();
+                if model.may_be_slow_to_open()
+                    && let Some(problem) =
+                        model.open_check().and_then(|check| check.problem(&bytes, crate::startup::kernel()))
+                {
+                    said["warning"] = problem.into();
+                }
+                Ok(said)
             })(),
             "open" if mcp => (|| {
                 let path = part_path(&input)?;

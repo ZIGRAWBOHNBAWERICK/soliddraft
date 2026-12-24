@@ -108,6 +108,12 @@ impl Configurations {
         self.rows.iter().find(|r| r.id == *id).map(|r| (r.name.as_str(), &r.properties))
     }
 
+    /// Default, whose id is `Default`, then each row, by stable id and name.
+    pub(crate) fn names(&self) -> Vec<(ConfigurationId, String)> {
+        let rows = self.rows.iter().map(|r| (r.id.clone(), r.name.clone()));
+        std::iter::once((ConfigurationId(DEFAULT_ROW.to_owned()), DEFAULT_ROW.to_owned())).chain(rows).collect()
+    }
+
     /// Whether the document has only its implicit Default row.
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
@@ -443,8 +449,7 @@ impl Document {
     /// The configurations a placement can name, by stable id and name: Default, whose id
     /// is `Default`, then each row in creation order.
     pub fn configuration_names(&self) -> Vec<(ConfigurationId, String)> {
-        let rows = self.configurations.rows.iter().map(|r| (r.id.clone(), r.name.clone()));
-        std::iter::once((ConfigurationId(DEFAULT_ROW.to_owned()), DEFAULT_ROW.to_owned())).chain(rows).collect()
+        self.configurations.names()
     }
 
     /// Shows the configuration with stable id `id` (`Default` for Default), as

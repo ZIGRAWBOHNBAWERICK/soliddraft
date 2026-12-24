@@ -6,6 +6,8 @@
 //! derived from the source and the user's decisions; it is never written over the source.
 //! Numbers are decimal strings in millimetres.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::OpResult;
@@ -263,7 +265,37 @@ pub struct RepairRecord {
     /// Kernel admission controls and evidence for a tolerant STEP import.
     /// Reopening verifies this against the unchanged source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tolerant: Option<serde_json::Value>,
+    pub tolerant: Option<SharedJson>,
+}
+
+/// A JSON value several records hold at once. A file's tolerant import evidence is the
+/// same for each of its bodies and can be many megabytes, so they share one copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedJson(pub Arc<serde_json::Value>);
+
+impl From<serde_json::Value> for SharedJson {
+    fn from(value: serde_json::Value) -> Self {
+        Self(Arc::new(value))
+    }
+}
+
+impl std::ops::Deref for SharedJson {
+    type Target = serde_json::Value;
+    fn deref(&self) -> &serde_json::Value {
+        &self.0
+    }
+}
+
+impl Serialize for SharedJson {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SharedJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        serde_json::Value::deserialize(deserializer).map(Self::from)
+    }
 }
 
 /// How far from a feature the importer looks for another that might close a gap.

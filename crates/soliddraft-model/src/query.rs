@@ -6,7 +6,8 @@
 //! merged with another feature's, still belongs to the feature that made it, and the
 //! same query finds the same entities after an earlier feature changes.
 
-use soliddraft_kernel_api::{Aabb, CurveKind, EdgeId, FaceId, SurfaceKind, Vec3};
+use serde::{Deserialize, Serialize};
+use soliddraft_kernel_api::{Aabb, BodyId, CurveKind, EdgeId, FaceId, SurfaceKind, Topology, Vec3};
 
 use crate::document::Document;
 use crate::feature::FeatureId;
@@ -16,7 +17,8 @@ use crate::reference::{self, View};
 const FLAT: f64 = 1e-4;
 
 /// A side of the part, as the standard views name it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Side {
     /// +Z.
     Top,
@@ -33,6 +35,9 @@ pub enum Side {
 }
 
 impl Side {
+    /// Every side.
+    pub const ALL: [Side; 6] = [Side::Top, Side::Bottom, Side::Front, Side::Back, Side::Left, Side::Right];
+
     /// The way the side faces.
     pub fn direction(self) -> Vec3 {
         match self {
@@ -53,13 +58,16 @@ impl Side {
 }
 
 /// Which faces to find. Every part that is set must hold.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FaceQuery {
     /// Faces this feature made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feature: Option<FeatureId>,
     /// Flat faces that face this way, and of those the outermost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side: Option<Side>,
     /// The surface's type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<SurfaceKind>,
 }
 
@@ -152,5 +160,45 @@ impl Document {
             }
         }
         outermost(found)
+    }
+
+    /// The query that finds `face` and nothing else by what it is: the feature that made
+    /// it with the side it faces, its surface, or both. `None` when none tells it apart.
+    pub fn query_of_face(&self, face: FaceId) -> Option<FaceQuery> {
+        let feature = Some(self.face_label(face)?.feature);
+        let body = self.body_holding(|t| t.face(face).is_some())?;
+        let topology = self.view_of(body).ok()?;
+        let info = topology.face(face)?;
+        let surface = Some(info.surface);
+        let side = Side::ALL.into_iter().find(|s| info.normal.is_some_and(|n| n.dot(s.direction()) > 1.0 - 1e-9));
+        [side.map(|_| FaceQuery { feature, side, surface: None }), Some(FaceQuery { feature, side: None, surface })]
+            .into_iter()
+            .flatten()
+            .find(|query| self.find_faces(query) == [face])
+    }
+
+    /// What `edge` is: the queries of the two faces it separates, as its name is made of
+    /// the names of both. `None` when a face is not told apart or the two share more edges.
+    pub fn query_of_edge(&self, edge: EdgeId) -> Option<[FaceQuery; 2]> {
+        let body = self.body_holding(|t| t.edge(edge).is_some())?;
+        let topology = self.view_of(body).ok()?;
+        let [a, b] = topology.edge(edge)?.faces[..] else { return None };
+        let query = [self.query_of_face(a)?, self.query_of_face(b)?];
+        (self.find_edge_between(&query) == Some(edge)).then_some(query)
+    }
+
+    /// The one edge between the one face each query finds.
+    pub fn find_edge_between(&self, faces: &[FaceQuery; 2]) -> Option<EdgeId> {
+        let [a, b] = faces.each_ref().map(|query| self.find_faces(query));
+        let ([a], [b]) = (&a[..], &b[..]) else { return None };
+        let around = |face: &FaceId| self.find_edges(&EdgeQuery { face: Some(*face), ..EdgeQuery::default() });
+        let other = around(b);
+        let shared: Vec<EdgeId> = around(a).into_iter().filter(|edge| other.contains(edge)).collect();
+        if let [edge] = shared[..] { Some(edge) } else { None }
+    }
+
+    /// The live body whose topology `has` something.
+    fn body_holding(&self, has: impl Fn(&Topology) -> bool) -> Option<BodyId> {
+        self.live_bodies().into_iter().map(|(_, body)| body).find(|b| self.view_of(*b).is_ok_and(|t| has(&t)))
     }
 }

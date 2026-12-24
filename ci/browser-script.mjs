@@ -127,6 +127,8 @@ async function main() {
   const failed = async (name, source, says, meanwhile) => {
     // A failure is told apart from the one before it by its text, so clear that first.
     await run(v, 'measure.ts');
+    // Counted from before the script is chosen, so a page it holds is seen.
+    await v.eval('window.longestGap = 0');
     const began = Date.now();
     const report = await runText(v, name, source, meanwhile);
     check(report.failed?.includes(says), `${name}: ${JSON.stringify(report)}`);
@@ -144,18 +146,25 @@ async function main() {
     check(!/asked for more|nested too deeply/.test(report.failed ?? ''), `${open}: ${JSON.stringify(report)}`);
   }
   await failed('rejected.ts', 'for (;;) Promise.reject(1);', '64 MB of memory');
+  // A software renderer draws a part about twice a second, so a frame count says nothing.
+  // A script that held the page would leave a gap as long as its 5 s limit.
+  await v.eval(`(() => {
+    let last = performance.now();
+    const tick = now => { window.longestGap = Math.max(window.longestGap, now - last); last = now; requestAnimationFrame(tick); };
+    window.longestGap = 0;
+    requestAnimationFrame(tick);
+  })()`);
   for (const source of [
     'for (;;) { new Promise(() => { for (;;) {} }); }',
     'new Array(4294967295).sort();',
     "let n = 0;\nfor (let i = 0; i < 2000; i++) { n += 'a'.repeat(20000000).indexOf('b'); }",
   ]) {
-    let frames = 0;
-    const took = await failed('endless.ts', source, 'ran for more than 5 seconds', async () => {
-      const from = Date.now();
-      while (Date.now() - from < 2000) { await v.frames(3); frames += 3; }
-    });
+    const took = await failed('endless.ts', source, 'ran for more than 5 seconds');
+    await v.frames();
+    const gap = Math.round(await v.eval('window.longestGap'));
+    step(`the longest wait for a frame was ${gap} ms`);
     check(took < 20000, `${source}: stopped after ${took} ms`);
-    check(frames > 20, `${source}: the page drew ${frames} frames in 2 s`);
+    check(gap < 4000, `${source}: the page drew nothing for ${gap} ms`);
   }
   // The message is its own: past its time the script would say that instead.
   await failed('cancelled.ts', 'new Array(4294967295).sort();', 'was cancelled', async () => {

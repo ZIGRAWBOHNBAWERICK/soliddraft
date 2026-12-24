@@ -152,9 +152,10 @@ fn a_tolerant_part_is_measured_read_and_written_as_a_mesh() {
             tool(doc, "measure_entity", json!({ "entity": edge["name"] })).unwrap();
         }
 
-        let report = tool(doc, "export_stl", json!({ "path": root.join("block.stl") })).unwrap();
-        assert!(report.to_string().contains("\"sampled\":true"), "{report}");
-        assert!(report.to_string().contains("\"closed\":true"), "{report}");
+        let stl = doc.model().export_at(soliddraft_exchange::Format::Stl, None).unwrap();
+        let soliddraft_exchange::Report::Mesh(report) = &stl.report else { panic!("a mesh report") };
+        assert!(report.sampled && report.closed && report.triangles > 0, "{report:?}");
+        assert!(stl.report.summary().contains("approximate part"), "{}", stl.report.summary());
         let report = tool(doc, "export_3d_pdf", json!({ "path": root.join("block.pdf") })).unwrap();
         assert_eq!(report["accuracy"], "approximate");
     }

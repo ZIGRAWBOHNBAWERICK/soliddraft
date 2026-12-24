@@ -100,6 +100,15 @@ The owner pocket-rim R2 fillet's STEP reopens as a tolerant body with all 19 fac
 See [exact body queries](interference.md#exact-body-queries) for relation proofs,
 clearance limits and refusals.
 
+## Features on tolerant imports
+
+An imported STEP body that is not exact takes mesh exports, measuring, the feature finder and drawings. The adapter drills a plain through hole in one that Catallax reads as a `NumericalBody`, by calling `hole::through_tolerant::through` on it directly. The finder reads a copy of the faces in which carriers that agree within 1e-5 mm are equal, and nothing else uses that copy. Everything else needs Catallax:
+
+- A recipe has to go on from an `ImportStep` that does not open exact. `boolean_tolerant`, the numerical fillet and the numerical chamfer take a body with tolerant entities, but only one an earlier step of the recipe fitted.
+- A sampled import (`BodyView::Tolerant`) needs a numerical body, or constructions that read a `TolerantSolid`. Writing one rim of a bore as two arcs is enough to lose the numerical body (`numerical.invalid-trim`): compare [bored-block.step](../crates/soliddraft-app/tests/data/bored-block.step) with [bored-block-split-rim.step](../crates/soliddraft-app/tests/data/bored-block-split-rim.step).
+- The bore refuses a tilted face, whose unit normal is not rational (`hole.numerical-frame`), an exit at an angle (`hole.numerical-oblique-face`), an edge or curved face on its way (`hole.numerical-not-clear`), and any hole that is blind or has a head (`hole.numerical-tool`).
+- Mirror, pattern, split, shell and draft have no construction on a body with tolerant entities, and `write_iges_styled` has no entry for one.
+
 ## Measuring approximate solids
 
 `catallax-measure` takes only a checked `Model`. It has no volume, area, centroid or inertia for a `TolerantSolid` or an imported `NumericalBody`. The adapter samples the faces instead, through `NativeSurface::project` and `DisplaySurface::sampled_normal`, and states a likely error. Catallax would need:

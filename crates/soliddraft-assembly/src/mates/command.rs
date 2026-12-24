@@ -14,7 +14,7 @@ use soliddraft_model::ValueTable;
 
 use crate::document::{AssemblyDocument, EditError, Edited, key_of};
 use crate::mates::bodies::{End, Gathered, Problem, Rule, Scope, Ties, same};
-use crate::mates::motion::{self, DistanceEntity, Mated, Relation};
+use crate::mates::motion::{self, DistanceEntity, Groups, Mated, Relation};
 use crate::mates::reference::{Shape, ShapeKind};
 use crate::mates::solver::{
     self, Along, Body, Constraint, FreeMotion, LocalAxis, LocalPlane, LocalPoint, LocalSlot, Mirrored, Slide,
@@ -424,11 +424,11 @@ impl ProvenProblem {
     }
 
     /// The status at `placed`.
-    fn status(&self, placed: &BTreeMap<Body, Placement>) -> Result<SolverStatus, MateRefusal> {
-        let (dof, free) = motion::freedoms(placed, &self.mated(true))?;
+    fn status(&self, placed: &BTreeMap<Body, Placement>, groups: &mut Groups) -> Result<SolverStatus, MateRefusal> {
+        let (dof, free, proofs) = motion::status(placed, &self.mated(true), groups)?;
         let mated = self.bodies.keys().filter(|b| !self.frames.contains(*b)).count();
         let mut status = status_of(dof + 6 * self.movers.saturating_sub(mated), free);
-        status.bounded = motion::certificates(placed, &self.mated(true))?;
+        status.bounded = proofs;
         status.bounded.retain(|proof| !self.holds.contains(&proof.mate));
         Ok(status)
     }
@@ -786,23 +786,15 @@ impl AssemblyDocument {
     /// Proves the faces `problem` reads and solves it.
     pub(super) fn prove_problem(&mut self, problem: Problem) -> Result<ProvenProblem, MateRefusal> {
         let mut dangling: Vec<(String, String)> = Vec::new();
-        let proven = ProvenProblem::of(problem, |mate, end| {
-            let source = self.rebased(end);
-            match self.read_end(mate, &source, end) {
-                Ok(read) => Ok(Some(read)),
-                Err(r) if r.code == RefusalCode::DanglingReference => {
-                    let at = format!(
-                        "{}: occurrence {}, {}: {}",
-                        end.source.path,
-                        end.body,
-                        end.entity.describe(),
-                        r.message
-                    );
-                    dangling.push((mate.to_owned(), at));
-                    Ok(None)
-                }
-                Err(r) => Err(MateRefusal { mates: vec![mate.to_owned()], ..r }),
+        let proven = ProvenProblem::of(problem, |mate, end| match self.read_end(mate, end) {
+            Ok(read) => Ok(Some(read)),
+            Err(r) if r.code == RefusalCode::DanglingReference => {
+                let at =
+                    format!("{}: occurrence {}, {}: {}", end.source.path, end.body, end.entity.describe(), r.message);
+                dangling.push((mate.to_owned(), at));
+                Ok(None)
             }
+            Err(r) => Err(MateRefusal { mates: vec![mate.to_owned()], ..r }),
         })?;
         if !dangling.is_empty() {
             let mut mates: Vec<String> = dangling.iter().map(|(m, _)| m.clone()).collect();
@@ -816,7 +808,7 @@ impl AssemblyDocument {
 
     pub(crate) fn verify_problem(&mut self, problem: Problem) -> Result<SolverStatus, MateRefusal> {
         let p = self.prove_problem(problem)?;
-        p.status(&p.bodies).map_err(|r| p.unheld(r))
+        p.status(&p.bodies, &mut self.groups).map_err(|r| p.unheld(r))
     }
 
     /// Solves `after`, which differs from the accepted `before` in its mates' values: a closed
@@ -843,7 +835,7 @@ impl AssemblyDocument {
             }
         };
         let placements = p.settled(&p.bodies, None, solve, |_| true).map_err(|r| p.unheld(r))?;
-        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
+        let status = p.status(&placements, &mut self.groups).map_err(|r| p.unheld(r))?;
         Ok(Solved { placements, status })
     }
 
@@ -854,7 +846,7 @@ impl AssemblyDocument {
             motion::solve(&p.bodies, &p.holding(&constraints, explain))
         };
         let placements = p.settled(&p.bodies, None, solve, |_| true).map_err(|r| p.unheld(r))?;
-        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
+        let status = p.status(&placements, &mut self.groups).map_err(|r| p.unheld(r))?;
         Ok(Solved { placements, status })
     }
 
@@ -889,7 +881,7 @@ impl AssemblyDocument {
             None => p.settled(&held, Some(path), solve, gives).map_err(|r| p.unheld(r))?,
         };
         let placements = motion::solve(&placements, &p.mated(true)).map_err(|r| p.unheld(r))?;
-        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
+        let status = p.status(&placements, &mut self.groups).map_err(|r| p.unheld(r))?;
         Ok(Solved { placements, status })
     }
 
@@ -931,13 +923,17 @@ impl AssemblyDocument {
         if motion::needs_motion(&p.bodies, &p.mated(false)) {
             return Ok(None);
         }
-        p.status(&p.bodies).map(Some).map_err(|r| r.to_string())
+        p.status(&p.bodies, &mut Groups::default()).map(Some).map_err(|r| r.to_string())
     }
 
     /// What `end` reads at `source`: its profile or slot when it stored one, else its
     /// plane, axis or point.
-    fn read_end(&mut self, mate: &str, source: &DocRef, end: &End) -> Result<Read, MateRefusal> {
-        match end.support.as_ref().and_then(StoredSupport::shape) {
+    fn read_end(&mut self, mate: &str, end: &End) -> Result<Read, MateRefusal> {
+        let shape = end.support.as_ref().and_then(StoredSupport::shape);
+        // A proof is of a revision, whatever file holds it, so only a new one looks for that.
+        let known = self.is_proved(&end.source, &end.entity, shape);
+        let source = &if known { end.source.clone() } else { self.rebased(end) };
+        match shape {
             Some(kind) => {
                 Ok(read_shape(end.body.clone(), self.prove_shape(source, &end.entity, kind, end.support.as_ref())?))
             }

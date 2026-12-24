@@ -412,6 +412,49 @@ pub(crate) fn near(a: &Solid, b: &Solid, cutoff: f64) -> Near {
     out
 }
 
+/// Whether the meshes of `a` and `b` are proven more than `reach` apart. Asking only that needs
+/// no nearest pair: whatever lies in boxes farther apart than `reach` is settled by them, and
+/// the first pair of triangles not proven that far apart ends the search. An empty mesh proves
+/// nothing.
+pub(crate) fn apart(a: &Solid, b: &Solid, reach: f64) -> bool {
+    if a.nodes.is_empty() || b.nodes.is_empty() {
+        return false;
+    }
+    let tight = a.tight().min(b.tight());
+    let boxes = |s: &Solid, node: &Node| -> Vec<(u32, Bounds)> {
+        s.leaf(node).iter().map(|&t| (t, Bounds::of(&s.tris[t as usize]))).collect()
+    };
+    let mut stack = vec![(0u32, 0u32)];
+    while let Some((i, j)) = stack.pop() {
+        let (na, nb) = (&a.nodes[i as usize], &b.nodes[j as usize]);
+        if na.bounds.distance(&nb.bounds) > reach {
+            continue;
+        }
+        match (na.count == 0, nb.count == 0) {
+            (true, true) => {
+                stack.extend([(na.left, nb.left), (na.left, nb.right), (na.right, nb.left), (na.right, nb.right)])
+            }
+            (true, false) => stack.extend([(na.left, j), (na.right, j)]),
+            (false, true) => stack.extend([(i, nb.left), (i, nb.right)]),
+            (false, false) => {
+                let others = boxes(b, nb);
+                for (ta, box_a) in boxes(a, na) {
+                    for (tb, box_b) in &others {
+                        if box_a.distance(box_b) > reach {
+                            continue;
+                        }
+                        let (x, y) = (&a.tris[ta as usize], &b.tris[*tb as usize]);
+                        if certified::triangles(x, y, tight, reach.next_up()).lo <= reach {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
 /// A point proven inside both solids, searched from the given near pairs and from each
 /// solid's own triangles. `None` proves nothing.
 pub(crate) fn witness(a: &Solid, b: &Solid, pairs: &[(u32, u32, Span)]) -> Option<DVec3> {

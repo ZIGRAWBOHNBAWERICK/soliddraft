@@ -340,6 +340,8 @@ pub struct AssemblyDocument {
     pub(crate) certified: crate::interference::Certified,
     /// The mates' status, until the truth changes. Derived.
     pub(crate) solver_status: Option<SolverStatus>,
+    /// What that status rests on, by group of mated parts. Derived.
+    pub(crate) groups: crate::mates::motion::Groups,
 }
 
 /// An opened document with its scene, or why it could not be opened.
@@ -501,6 +503,7 @@ impl AssemblyDocument {
             proofs: Proofs::default(),
             certified: Default::default(),
             solver_status: None,
+            groups: Default::default(),
         }
     }
 

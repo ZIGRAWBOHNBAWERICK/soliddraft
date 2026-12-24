@@ -308,6 +308,7 @@ enum Proved {
 }
 
 type PlaneKey = (DocumentId, ContentHash, Option<ConfigurationId>, Proved);
+type ShapeKey = (DocumentId, ContentHash, Option<ConfigurationId>, ShapeKind, String);
 
 /// Proofs and the rebuilt parts behind them. All of it is derived: dropping it changes
 /// nothing but how soon the next proof comes.
@@ -315,7 +316,7 @@ type PlaneKey = (DocumentId, ContentHash, Option<ConfigurationId>, Proved);
 pub(crate) struct Proofs {
     parts: HashMap<(DocumentId, ContentHash, Option<ConfigurationId>), Arc<Mutex<PartDocument>>>,
     supports: HashMap<PlaneKey, SupportProof>,
-    shapes: HashMap<(DocumentId, ContentHash, Option<ConfigurationId>, ShapeKind, String), Shape>,
+    shapes: HashMap<ShapeKey, Shape>,
     /// How many parts were rebuilt for proofs.
     pub built: usize,
 }
@@ -324,7 +325,31 @@ fn unavailable(message: String) -> MateRefusal {
     MateRefusal::new(RefusalCode::ProofUnavailable, message)
 }
 
+fn support_key(id: DocumentId, r: &DocRef, entity: &Entity) -> PlaneKey {
+    let what = match entity {
+        Entity::Face(face) => Proved::Face(face.feature, face.generator.clone(), face.ordinal),
+        Entity::Plane(PartPlane::Datum { datum }) => Proved::Datum(*datum),
+        Entity::Plane(PartPlane::Feature { feature, .. }) => Proved::Plane(*feature),
+        Entity::Edge(edge) => Proved::Named(serde_json::to_string(edge).unwrap_or_default()),
+        Entity::Vertex(vertex) => Proved::Named(serde_json::to_string(vertex).unwrap_or_default()),
+    };
+    (id, r.pinned.clone(), r.configuration.clone(), what)
+}
+
+fn shape_key(id: DocumentId, r: &DocRef, entity: &Entity, kind: ShapeKind) -> ShapeKey {
+    (id, r.pinned.clone(), r.configuration.clone(), kind, format!("{entity:?}"))
+}
+
 impl AssemblyDocument {
+    /// Whether `entity` at the revision `r` pins was proved before, as the profile or slot
+    /// `kind` when one is given.
+    pub(crate) fn is_proved(&self, r: &DocRef, entity: &Entity, kind: Option<ShapeKind>) -> bool {
+        r.id.is_some_and(|id| match kind {
+            Some(kind) => self.proofs.shapes.contains_key(&shape_key(id, r, entity, kind)),
+            None => self.proofs.supports.contains_key(&support_key(id, r, entity)),
+        })
+    }
+
     pub(crate) fn proof_part(&mut self, r: &DocRef) -> Result<Arc<Mutex<PartDocument>>, MateRefusal> {
         let id = r.id.ok_or_else(|| unavailable("the reference has no document id".into()))?;
         let key = (id, r.pinned.clone(), r.configuration.clone());
@@ -392,14 +417,7 @@ impl AssemblyDocument {
         stored: Option<&StoredSupport>,
     ) -> Result<SupportProof, MateRefusal> {
         let id = r.id.ok_or_else(|| unavailable("the reference has no document id".into()))?;
-        let what = match entity {
-            Entity::Face(face) => Proved::Face(face.feature, face.generator.clone(), face.ordinal),
-            Entity::Plane(PartPlane::Datum { datum }) => Proved::Datum(*datum),
-            Entity::Plane(PartPlane::Feature { feature, .. }) => Proved::Plane(*feature),
-            Entity::Edge(edge) => Proved::Named(serde_json::to_string(edge).unwrap_or_default()),
-            Entity::Vertex(vertex) => Proved::Named(serde_json::to_string(vertex).unwrap_or_default()),
-        };
-        let key = (id, r.pinned.clone(), r.configuration.clone(), what);
+        let key = support_key(id, r, entity);
         let proof = match self.proofs.supports.get(&key) {
             Some(proof) => proof.clone(),
             None => {
@@ -471,7 +489,7 @@ impl AssemblyDocument {
         stored: Option<&StoredSupport>,
     ) -> Result<Shape, MateRefusal> {
         let id = r.id.ok_or_else(|| unavailable("the reference has no document id".into()))?;
-        let key = (id, r.pinned.clone(), r.configuration.clone(), kind, format!("{entity:?}"));
+        let key = shape_key(id, r, entity, kind);
         let shape = match self.proofs.shapes.get(&key) {
             Some(shape) => shape.clone(),
             None => {

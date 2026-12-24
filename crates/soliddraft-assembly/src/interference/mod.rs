@@ -428,6 +428,13 @@ impl AssemblyDocument {
                 pairs += 1;
                 let (a, b) = (&solids[i], &solids[j]);
                 let mesh_pair = a.1.mesh.as_ref().zip(b.1.mesh.as_ref());
+                // A pair that is clear, and by the clearance asked for, is counted and not
+                // listed, so how far apart it is need not be measured.
+                if mesh_pair.is_some_and(|((a, _), (b, _))| clear_by(a, b, request.clearance)) {
+                    clear += 1;
+                    met += usize::from(request.clearance.is_some());
+                    continue;
+                }
                 let (mut result, near) = mesh_pair.map_or_else(
                     || (undecided_pair(request.clearance), Vec::new()),
                     |((a, _), (b, _))| compare(a, b, request.clearance),
@@ -848,6 +855,20 @@ fn undecided_pair(clearance: Option<f64>) -> PairResult {
     }
 }
 
+/// Whether two placed solids are proven clear of each other, and farther apart than the
+/// clearance when one is given: what [`compare`] says of them, without measuring how far.
+fn clear_by(a: &Solid, b: &Solid, clearance: Option<f64>) -> bool {
+    let margin = certified::add_up(a.slack(), b.slack());
+    let reach = certified::add_up(margin, clearance.unwrap_or(0.0));
+    if a.bounds.distance(&b.bounds) > reach {
+        return true;
+    }
+    // Surfaces that do not meet leave each piece wholly inside the other part or outside it.
+    let outside =
+        |s: &Solid, other: &Solid| s.pieces().iter().all(|t| other.contains(s.triangle(*t)[0]) == Some(false));
+    geometry::apart(a, b, reach) && outside(a, b) && outside(b, a)
+}
+
 /// What two placed solids are proven to be, and the triangle pairs within the clearance
 /// and margin, nearest first, for naming faces. The paths and labels are the caller's.
 fn compare(a: &Solid, b: &Solid, clearance: Option<f64>) -> (PairResult, Vec<(u32, u32)>) {
@@ -945,8 +966,12 @@ mod tests {
     use super::*;
     use geometry::tests_support::block;
 
+    /// The full comparison, which the quick one must agree with.
     fn compare(a: &Solid, b: &Solid, clearance: Option<f64>) -> PairResult {
-        super::compare(a, b, clearance).0
+        let full = super::compare(a, b, clearance).0;
+        let clear = full.outcome == Outcome::Clear && full.clearance.is_none_or(|c| c == ClearanceOutcome::Met);
+        assert_eq!(clear_by(a, b, clearance), clear, "{full:#?}");
+        full
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 pub mod arcs;
 pub mod dxf;
+pub mod flat;
 pub mod pdf;
 pub mod svg;
 pub mod thumbnail;

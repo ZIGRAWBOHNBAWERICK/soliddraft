@@ -1603,16 +1603,24 @@ fn palette(
                         }
                         match &mut edited.tolerance {
                             Tolerance::Symmetric { value } => {
-                                let r = ui
-                                    .add(egui::DragValue::new(value).speed(0.01).range(0.001..=10.0).fixed_decimals(2));
+                                let r = ui.add(
+                                    crate::number_field::NumberField::new(value)
+                                        .speed(0.01)
+                                        .range(0.001..=10.0)
+                                        .fixed_decimals(2),
+                                );
                                 r.widget_info(|| {
                                     egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Tolerance value")
                                 });
                                 changed |= r.changed();
                             }
                             Tolerance::Deviation { upper, lower } => {
-                                changed |= ui.add(egui::DragValue::new(upper).speed(0.01).fixed_decimals(2)).changed();
-                                changed |= ui.add(egui::DragValue::new(lower).speed(0.01).fixed_decimals(2)).changed();
+                                changed |= ui
+                                    .add(crate::number_field::NumberField::new(upper).speed(0.01).fixed_decimals(2))
+                                    .changed();
+                                changed |= ui
+                                    .add(crate::number_field::NumberField::new(lower).speed(0.01).fixed_decimals(2))
+                                    .changed();
                             }
                             _ => {}
                         }

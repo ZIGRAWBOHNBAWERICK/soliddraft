@@ -103,7 +103,7 @@ const ITS_BODY: Group = group(
             &[
                 &["rename_body", "isolate", "show_dimensions"],
                 &["mass_properties", "body_material", "body_appearance"],
-                &["export_step"],
+                &["export_step", "export_flat_dxf"],
             ],
         ),
     ],
@@ -154,7 +154,14 @@ pub static MENUS: [(Target, MenuSpec); 9] = [
             groups: &[
                 group(
                     Target::Edge,
-                    &[C("chamfer"), C("measure"), C("convert_entities"), C("select_tangent_chain"), C("select_loop")],
+                    &[
+                        C("chamfer"),
+                        C("edge_flange"),
+                        C("measure"),
+                        C("convert_entities"),
+                        C("select_tangent_chain"),
+                        C("select_loop"),
+                    ],
                 ),
                 ITS_FEATURE,
                 ITS_BODY,
@@ -227,7 +234,7 @@ pub static MENUS: [(Target, MenuSpec); 9] = [
             groups: &[
                 group(Target::Body, &[C("hide_body"), C("isolate"), C("show_dimensions"), C("rename_body")]),
                 group(Target::Body, &[C("mass_properties"), C("body_material"), C("body_appearance")]),
-                group(Target::Body, &[C("export_step")]),
+                group(Target::Body, &[C("export_step"), C("export_flat_dxf")]),
             ],
             quick: [
                 q(Target::Body, "hide_body", ""),
@@ -498,6 +505,8 @@ fn applies(state: &AppState, id: &str) -> bool {
         "show_or_hide" => (plane || sketch()) && built(),
         "edit_feature" | "rename" | "suppress" | "rollback_here" | "delete_feature" => feature.is_some(),
         "show_all_bodies" => crate::tree_visibility::any_body_hidden(doc),
+        // Sheet metal commands mean something on a sheet metal part only.
+        "edge_flange" | "export_flat_dxf" => crate::sheet_metal::tools::is_sheet_metal(doc),
         "sketch_horizontal" | "sketch_vertical" | "sketch_fix" => {
             let name = match id {
                 "sketch_horizontal" => "Horizontal",
@@ -521,6 +530,7 @@ fn label(state: &AppState, command: &CommandSpec) -> String {
         "zoom_fit" => "Zoom to fit".into(),
         "reference_plane" => "Offset plane…".into(),
         "export_step" => "Export STEP…".into(),
+        "export_flat_dxf" => "Export flat DXF…".into(),
         "mass_properties" => "Mass properties".into(),
         "smart_dimension" => "Smart Dimension".into(),
         "edit_feature" if plane => "Edit plane".into(),
@@ -567,7 +577,7 @@ fn icon(state: &AppState, command: &CommandSpec) -> Mark {
         "reference_plane" => Icon::OffsetPlane,
         "fillet" => Icon::Fillet,
         "chamfer" => Icon::Chamfer,
-        "export_step" => Icon::Save,
+        "export_step" | "export_flat_dxf" => Icon::Save,
         "mass_properties" => Icon::Mass,
         "appearance" | "body_appearance" => Icon::Display,
         _ => command.icon,

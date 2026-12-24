@@ -381,12 +381,33 @@ pub(crate) fn params_json(kind: &FeatureKind, sketch: &str) -> Value {
     }
 }
 
+/// Whether the part has a sheet to fold and unfold now: a base flange above the rollback
+/// bar that is not suppressed.
+pub(crate) fn is_sheet_metal(doc: &Document) -> bool {
+    doc.model().base_flange().is_some()
+}
+
+const NOTHING_TO_UNFOLD: &str =
+    "This part has no base flange, so there is nothing to unfold. Start one with base_flange.";
+
+/// The flat pattern of the part as a full-size DXF, with its size across and up in mm.
+pub(crate) fn flat_dxf(state: &crate::state::AppState) -> Result<(Vec<u8>, [f64; 2]), String> {
+    state.export_ready()?;
+    let pattern = state.doc.model().flat_pattern().ok_or(NOTHING_TO_UNFOLD)??;
+    let bytes = soliddraft_drawing::export::flat::flat_dxf(&pattern).map_err(|e| e.to_string())?;
+    Ok((bytes, pattern.size))
+}
+
+/// The flat size as a person reads it.
+pub(crate) fn size_text([across, up]: [f64; 2]) -> String {
+    // Three decimals, as the flat sizes of a bend are quoted.
+    let mm = |v: f64| format!("{v:.3}").trim_end_matches('0').trim_end_matches('.').to_owned();
+    format!("flat {} × {} mm", mm(across), mm(up))
+}
+
 /// The flat pattern of the part as it is now.
 pub(crate) fn flat_pattern(doc: &Document) -> Result<Value, String> {
-    let pattern = doc
-        .model()
-        .flat_pattern()
-        .ok_or("This part has no base flange, so there is nothing to unfold. Start one with base_flange.")??;
+    let pattern = doc.model().flat_pattern().ok_or(NOTHING_TO_UNFOLD)??;
     let mm = |v: f64| {
         let v = (v * 1e6).round() / 1e6;
         if v == 0.0 { 0.0 } else { v }

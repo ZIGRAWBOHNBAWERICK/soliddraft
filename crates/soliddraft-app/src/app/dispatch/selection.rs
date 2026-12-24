@@ -316,6 +316,13 @@ impl SolidDraftApp {
                     }
                     return;
                 }
+                (EditorParams::EdgeFlange(flange), Some(Selection::Edge(edge))) => {
+                    match self.state.doc.edge_ref(edge) {
+                        Some(edge) => flange.edge = Some(edge),
+                        None => e.error = Some("This edge cannot be referenced".into()),
+                    }
+                    return;
+                }
                 (EditorParams::Shell(s), Some(Selection::Face(f))) => {
                     if let soliddraft_model::ShellOpenings::Faces(faces) = &mut s.open_faces
                         && let Some(reference) = self.state.doc.any_face_ref(f)

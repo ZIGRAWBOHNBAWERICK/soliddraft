@@ -454,7 +454,9 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                 let mut angle = params.wizard.as_ref().map(|w| w.slot_angle_deg).unwrap_or(0.0);
                 ui.horizontal(|ui| {
                     ui.label("Slot length");
-                    let r = ui.add(egui::DragValue::new(&mut length).speed(0.5).range(0.1..=1000.0).suffix(" mm"));
+                    let r = ui.add(
+                        crate::number_field::NumberField::new(&mut length).speed(0.5).range(0.1..=1000.0).suffix(" mm"),
+                    );
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Slot length"));
                     if r.changed() {
                         params.ensure_wizard().slot_length = Some(length);
@@ -463,7 +465,9 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                 });
                 ui.horizontal(|ui| {
                     ui.label("Slot angle");
-                    let r = ui.add(egui::DragValue::new(&mut angle).speed(1.0).range(-360.0..=360.0).suffix("°"));
+                    let r = ui.add(
+                        crate::number_field::NumberField::new(&mut angle).speed(1.0).range(-360.0..=360.0).suffix("°"),
+                    );
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Slot angle"));
                     if r.changed() {
                         params.ensure_wizard().slot_angle_deg = angle;
@@ -480,7 +484,7 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                 ui.horizontal(|ui| {
                     ui.label(dia_label);
                     let r = ui.add(
-                        egui::DragValue::new(&mut params.diameter)
+                        crate::number_field::NumberField::new(&mut params.diameter)
                             .speed(0.1)
                             .range(0.1..=500.0)
                             .fixed_decimals(3)
@@ -501,7 +505,7 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                         ui.horizontal(|ui| {
                             ui.label("CBore dia");
                             let r = ui.add(
-                                egui::DragValue::new(diameter)
+                                crate::number_field::NumberField::new(diameter)
                                     .speed(0.1)
                                     .range(0.2..=600.0)
                                     .fixed_decimals(3)
@@ -522,7 +526,7 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                         ui.horizontal(|ui| {
                             ui.label("CBore depth");
                             let r = ui.add(
-                                egui::DragValue::new(depth)
+                                crate::number_field::NumberField::new(depth)
                                     .speed(0.1)
                                     .range(0.1..=500.0)
                                     .fixed_decimals(3)
@@ -541,7 +545,7 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                         ui.horizontal(|ui| {
                             ui.label("CSink dia");
                             let r = ui.add(
-                                egui::DragValue::new(diameter)
+                                crate::number_field::NumberField::new(diameter)
                                     .speed(0.1)
                                     .range(0.2..=600.0)
                                     .fixed_decimals(3)
@@ -561,7 +565,12 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                         });
                         ui.horizontal(|ui| {
                             ui.label("CSink angle");
-                            let r = ui.add(egui::DragValue::new(angle_deg).speed(1.0).range(10.0..=175.0).suffix("°"));
+                            let r = ui.add(
+                                crate::number_field::NumberField::new(angle_deg)
+                                    .speed(1.0)
+                                    .range(10.0..=175.0)
+                                    .suffix("°"),
+                            );
                             r.widget_info(|| {
                                 egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Wizard countersink angle")
                             });
@@ -584,7 +593,12 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                     if let HoleTip::Cone { angle_deg } = &mut params.tip {
                         ui.horizontal(|ui| {
                             ui.label("Tip angle");
-                            let r = ui.add(egui::DragValue::new(angle_deg).speed(1.0).range(30.0..=179.0).suffix("°"));
+                            let r = ui.add(
+                                crate::number_field::NumberField::new(angle_deg)
+                                    .speed(1.0)
+                                    .range(30.0..=179.0)
+                                    .suffix("°"),
+                            );
                             if r.changed() {
                                 mark_custom = true;
                                 changed = true;
@@ -710,7 +724,9 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                 if let UnresolvedEnd::OffsetFromSurface { offset, reverse_offset } = end {
                     ui.horizontal(|ui| {
                         ui.label("Offset");
-                        ui.add(egui::DragValue::new(offset).speed(0.5).range(0.0..=5000.0).suffix(" mm"));
+                        ui.add(
+                            crate::number_field::NumberField::new(offset).speed(0.5).range(0.0..=5000.0).suffix(" mm"),
+                        );
                     });
                     ui.checkbox(reverse_offset, "Reverse offset");
                 }
@@ -720,7 +736,12 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                     HoleEndCondition::Blind { depth } => {
                         ui.horizontal(|ui| {
                             ui.label("Depth");
-                            let r = ui.add(egui::DragValue::new(depth).speed(0.5).range(0.1..=5000.0).suffix(" mm"));
+                            let r = ui.add(
+                                crate::number_field::NumberField::new(depth)
+                                    .speed(0.5)
+                                    .range(0.1..=5000.0)
+                                    .suffix(" mm"),
+                            );
                             r.widget_info(|| {
                                 egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Wizard Blind Depth")
                             });
@@ -762,7 +783,12 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                         ui.horizontal(|ui| {
                             ui.label("Offset");
                             if ui
-                                .add(egui::DragValue::new(offset).speed(0.5).range(0.0..=5000.0).suffix(" mm"))
+                                .add(
+                                    crate::number_field::NumberField::new(offset)
+                                        .speed(0.5)
+                                        .range(0.0..=5000.0)
+                                        .suffix(" mm"),
+                                )
                                 .changed()
                             {
                                 changed = true;
@@ -805,7 +831,10 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                 {
                     ui.horizontal(|ui| {
                         ui.label("Clearance");
-                        if ui.add(egui::DragValue::new(hc).speed(0.1).range(0.0..=100.0).suffix(" mm")).changed() {
+                        if ui
+                            .add(crate::number_field::NumberField::new(hc).speed(0.1).range(0.0..=100.0).suffix(" mm"))
+                            .changed()
+                        {
                             changed = true;
                         }
                     });
@@ -886,7 +915,9 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                     if let Some(len) = &mut thread.length {
                         ui.horizontal(|ui| {
                             ui.label("Thread depth");
-                            let r = ui.add(egui::DragValue::new(len).speed(0.5).range(0.5..=500.0).suffix(" mm"));
+                            let r = ui.add(
+                                crate::number_field::NumberField::new(len).speed(0.5).range(0.5..=500.0).suffix(" mm"),
+                            );
                             r.widget_info(|| {
                                 egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Wizard Thread Depth")
                             });
@@ -979,16 +1010,25 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                 ToleranceMode::Bilateral { upper, lower } | ToleranceMode::Limit { upper, lower } => {
                     ui.horizontal(|ui| {
                         ui.label("Upper");
-                        entry_changed |= ui.add(egui::DragValue::new(upper).speed(0.01).fixed_decimals(3)).changed();
+                        entry_changed |= ui
+                            .add(crate::number_field::NumberField::new(upper).speed(0.01).fixed_decimals(3))
+                            .changed();
                         ui.label("Lower");
-                        entry_changed |= ui.add(egui::DragValue::new(lower).speed(0.01).fixed_decimals(3)).changed();
+                        entry_changed |= ui
+                            .add(crate::number_field::NumberField::new(lower).speed(0.01).fixed_decimals(3))
+                            .changed();
                     });
                 }
                 ToleranceMode::Symmetric { plus_minus } => {
                     ui.horizontal(|ui| {
                         ui.label("±");
                         entry_changed |= ui
-                            .add(egui::DragValue::new(plus_minus).speed(0.01).range(0.0..=50.0).fixed_decimals(3))
+                            .add(
+                                crate::number_field::NumberField::new(plus_minus)
+                                    .speed(0.01)
+                                    .range(0.0..=50.0)
+                                    .fixed_decimals(3),
+                            )
                             .changed();
                     });
                 }
@@ -1002,7 +1042,8 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
 
             ui.horizontal(|ui| {
                 ui.label("Decimals");
-                entry_changed |= ui.add(egui::DragValue::new(&mut entry.precision).range(0..=4)).changed();
+                entry_changed |=
+                    ui.add(crate::number_field::NumberField::new(&mut entry.precision).range(0..=4)).changed();
             });
 
             if entry_changed {
@@ -1078,24 +1119,44 @@ fn stage_rows(ui: &mut egui::Ui, params: &mut HoleParams) -> bool {
                     match &mut stage.shape {
                         StageShape::Bore { diameter, depth } | StageShape::Spotface { diameter, depth } => {
                             ui.label("Ø");
-                            let r = ui.add(egui::DragValue::new(diameter).speed(0.1).range(0.2..=600.0).suffix(" mm"));
+                            let r = ui.add(
+                                crate::number_field::NumberField::new(diameter)
+                                    .speed(0.1)
+                                    .range(0.2..=600.0)
+                                    .suffix(" mm"),
+                            );
                             let label = name("diameter");
                             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, &label));
                             changed |= r.changed();
                             ui.label("↧");
-                            let r = ui.add(egui::DragValue::new(depth).speed(0.1).range(0.01..=500.0).suffix(" mm"));
+                            let r = ui.add(
+                                crate::number_field::NumberField::new(depth)
+                                    .speed(0.1)
+                                    .range(0.01..=500.0)
+                                    .suffix(" mm"),
+                            );
                             let label = name("depth");
                             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, &label));
                             changed |= r.changed();
                         }
                         StageShape::Cone { diameter, angle_deg } => {
                             ui.label("Ø");
-                            let r = ui.add(egui::DragValue::new(diameter).speed(0.1).range(0.2..=600.0).suffix(" mm"));
+                            let r = ui.add(
+                                crate::number_field::NumberField::new(diameter)
+                                    .speed(0.1)
+                                    .range(0.2..=600.0)
+                                    .suffix(" mm"),
+                            );
                             let label = name("diameter");
                             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, &label));
                             changed |= r.changed();
                             ui.label("∠");
-                            let r = ui.add(egui::DragValue::new(angle_deg).speed(1.0).range(10.0..=175.0).suffix("°"));
+                            let r = ui.add(
+                                crate::number_field::NumberField::new(angle_deg)
+                                    .speed(1.0)
+                                    .range(10.0..=175.0)
+                                    .suffix("°"),
+                            );
                             let label = name("angle");
                             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, &label));
                             changed |= r.changed();
@@ -1140,11 +1201,23 @@ fn csk_fields(ui: &mut egui::Ui, salt: &str, csk: &mut CountersinkOption) -> boo
     ui.push_id(salt, |ui| {
         ui.horizontal(|ui| {
             ui.label("Ø");
-            changed |=
-                ui.add(egui::DragValue::new(&mut csk.diameter).speed(0.1).range(0.2..=600.0).suffix(" mm")).changed();
+            changed |= ui
+                .add(
+                    crate::number_field::NumberField::new(&mut csk.diameter)
+                        .speed(0.1)
+                        .range(0.2..=600.0)
+                        .suffix(" mm"),
+                )
+                .changed();
             ui.label("∠");
-            changed |=
-                ui.add(egui::DragValue::new(&mut csk.angle_deg).speed(1.0).range(10.0..=175.0).suffix("°")).changed();
+            changed |= ui
+                .add(
+                    crate::number_field::NumberField::new(&mut csk.angle_deg)
+                        .speed(1.0)
+                        .range(10.0..=175.0)
+                        .suffix("°"),
+                )
+                .changed();
         });
     });
     changed
@@ -1250,15 +1323,15 @@ fn show_positions_tab(
             ui.label(RichText::new("Linear pattern (from last point)").size(11.0).color(theme::muted()));
             ui.horizontal(|ui| {
                 ui.label("X");
-                ui.add(egui::DragValue::new(&mut params.lin_pat.count_x).range(1..=50));
+                ui.add(crate::number_field::NumberField::new(&mut params.lin_pat.count_x).range(1..=50));
                 ui.label("×");
-                ui.add(egui::DragValue::new(&mut params.lin_pat.spacing_x).speed(1.0).suffix(" mm"));
+                ui.add(crate::number_field::NumberField::new(&mut params.lin_pat.spacing_x).speed(1.0).suffix(" mm"));
             });
             ui.horizontal(|ui| {
                 ui.label("Y");
-                ui.add(egui::DragValue::new(&mut params.lin_pat.count_y).range(1..=50));
+                ui.add(crate::number_field::NumberField::new(&mut params.lin_pat.count_y).range(1..=50));
                 ui.label("×");
-                ui.add(egui::DragValue::new(&mut params.lin_pat.spacing_y).speed(1.0).suffix(" mm"));
+                ui.add(crate::number_field::NumberField::new(&mut params.lin_pat.spacing_y).speed(1.0).suffix(" mm"));
             });
             let lin_btn = ui.button("Apply linear pattern");
             lin_btn
@@ -1277,15 +1350,20 @@ fn show_positions_tab(
             ui.label(RichText::new("Circular bolt circle").size(11.0).color(theme::muted()));
             ui.horizontal(|ui| {
                 ui.label("Center U");
-                ui.add(egui::DragValue::new(&mut params.circ_pat.center_u).speed(1.0).suffix(" mm"));
+                ui.add(crate::number_field::NumberField::new(&mut params.circ_pat.center_u).speed(1.0).suffix(" mm"));
                 ui.label("V");
-                ui.add(egui::DragValue::new(&mut params.circ_pat.center_v).speed(1.0).suffix(" mm"));
+                ui.add(crate::number_field::NumberField::new(&mut params.circ_pat.center_v).speed(1.0).suffix(" mm"));
             });
             ui.horizontal(|ui| {
                 ui.label("R");
-                ui.add(egui::DragValue::new(&mut params.circ_pat.radius).speed(0.5).range(0.5..=2000.0).suffix(" mm"));
+                ui.add(
+                    crate::number_field::NumberField::new(&mut params.circ_pat.radius)
+                        .speed(0.5)
+                        .range(0.5..=2000.0)
+                        .suffix(" mm"),
+                );
                 ui.label("N");
-                ui.add(egui::DragValue::new(&mut params.circ_pat.count).range(2..=100));
+                ui.add(crate::number_field::NumberField::new(&mut params.circ_pat.count).range(2..=100));
             });
             let circ_btn = ui.button("Apply circular pattern");
             circ_btn.widget_info(|| {
@@ -1318,8 +1396,8 @@ fn show_positions_tab(
             let mut v = pt.v;
             ui.horizontal(|ui| {
                 ui.label(format!("#{}", i + 1));
-                let ru = ui.add(egui::DragValue::new(&mut u).speed(0.5).prefix("u ").suffix(" mm"));
-                let rv = ui.add(egui::DragValue::new(&mut v).speed(0.5).prefix("v ").suffix(" mm"));
+                let ru = ui.add(crate::number_field::NumberField::new(&mut u).speed(0.5).prefix("u ").suffix(" mm"));
+                let rv = ui.add(crate::number_field::NumberField::new(&mut v).speed(0.5).prefix("v ").suffix(" mm"));
                 if ru.changed() || rv.changed() {
                     edits.push((i, crate::sketch::P2::new(u, v)));
                 }

@@ -322,7 +322,10 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new("Material density").size(11.0).color(theme::muted()));
                     let dv = ui.add(
-                        egui::DragValue::new(&mut phys.density).range(0.0001..=100_000.0).speed(10.0).max_decimals(4),
+                        crate::number_field::NumberField::new(&mut phys.density)
+                            .range(0.0001..=100_000.0)
+                            .speed(10.0)
+                            .max_decimals(4),
                     );
                     if dv.changed() {
                         phys.user_overrode_density = true;

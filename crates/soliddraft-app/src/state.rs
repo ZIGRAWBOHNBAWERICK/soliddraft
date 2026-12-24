@@ -177,6 +177,10 @@ pub enum AppAction {
         format: soliddraft_exchange::Format,
         path: Option<PathBuf>,
     },
+    /// Exports a sheet metal part's flat pattern as DXF. `None` asks with a file dialog.
+    ExportFlatDxf {
+        path: Option<PathBuf>,
+    },
     ClearRecent,
     ResetLayout,
     /// Show or hide the side area.
@@ -333,6 +337,7 @@ pub enum ProfileFeature {
     Revolve,
     Sweep,
     Wrap,
+    BaseFlange,
 }
 
 impl ProfileFeature {
@@ -344,6 +349,7 @@ impl ProfileFeature {
             ProfileFeature::Revolve => "Revolve",
             ProfileFeature::Sweep => "Sweep",
             ProfileFeature::Wrap => "Wrap",
+            ProfileFeature::BaseFlange => "Base flange",
         }
     }
 
@@ -355,6 +361,7 @@ impl ProfileFeature {
             ProfileFeature::Revolve => AppAction::Profile(crate::app::ProfileAction::Revolve),
             ProfileFeature::Sweep => AppAction::Profile(crate::app::ProfileAction::Sweep),
             ProfileFeature::Wrap => AppAction::Profile(crate::app::ProfileAction::Wrap),
+            ProfileFeature::BaseFlange => AppAction::Profile(crate::app::ProfileAction::BaseFlange),
         }
     }
 }
@@ -381,6 +388,8 @@ pub enum EditorParams {
     Offset(soliddraft_model::OffsetFeature),
     Thicken(soliddraft_model::ThickenFeature),
     Wrap(soliddraft_model::WrapFeature),
+    BaseFlange(soliddraft_model::sheet_metal::BaseFlangeFeature),
+    EdgeFlange(crate::sheet_metal::form::EdgeFlangeForm),
     Lattice(soliddraft_model::LatticeFeature),
     Gyroid(soliddraft_model::GyroidFeature),
     /// Picking a plane or planar face for a new sketch.
@@ -469,6 +478,8 @@ impl FeatureEditor {
             EditorParams::Offset(_) => format!("{edit}Offset"),
             EditorParams::Thicken(_) => format!("{edit}Thicken"),
             EditorParams::Wrap(_) => format!("{edit}Wrap"),
+            EditorParams::BaseFlange(_) => format!("{edit}Base flange"),
+            EditorParams::EdgeFlange(_) => format!("{edit}Edge flange"),
             EditorParams::Lattice(_) => format!("{edit}Lattice"),
             EditorParams::Gyroid(_) => format!("{edit}Gyroid"),
             EditorParams::PickPlane => "Sketch".to_owned(),
@@ -498,6 +509,7 @@ impl FeatureEditor {
         match &self.params {
             EditorParams::Fillet(f) => &f.edges,
             EditorParams::Chamfer(c) => &c.edges,
+            EditorParams::EdgeFlange(f) => f.edge.as_slice(),
             _ => &[],
         }
     }
@@ -584,6 +596,11 @@ impl FeatureEditor {
                 EditorParams::Offset(s) => doc.preview_offset(s, before),
                 EditorParams::Thicken(s) => doc.preview_thicken(s, before),
                 EditorParams::Wrap(w) if w.face.is_some() => built(FeatureKind::Wrap(w.clone())),
+                EditorParams::BaseFlange(b) => built(FeatureKind::BaseFlange(b.clone())),
+                // A flange previews once its edge is picked.
+                EditorParams::EdgeFlange(e) => {
+                    e.feature().map_or_else(|| Ok(Preview::default()), |f| built(FeatureKind::EdgeFlange(f)))
+                }
                 // These preview as built, in a fork of the part.
                 EditorParams::Draft(d) if !d.faces.is_empty() => built(FeatureKind::Draft(d.to_model())),
                 EditorParams::DirectFace(d)

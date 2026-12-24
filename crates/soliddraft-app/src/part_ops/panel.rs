@@ -503,14 +503,14 @@ fn choice_row(
 
 fn number(ui: &mut egui::Ui, label: &str, value: &mut f64, unit: &str) {
     ui.label(label);
-    let response = ui.add(egui::DragValue::new(value).speed(1.0).max_decimals(4).suffix(unit));
+    let response = ui.add(crate::number_field::NumberField::new(value).speed(1.0).max_decimals(4).suffix(unit));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, label));
     ui.end_row();
 }
 
 fn count(ui: &mut egui::Ui, label: &str, value: &mut u32) {
     ui.label(label);
-    let response = ui.add(egui::DragValue::new(value).speed(0.1).range(1..=10_000));
+    let response = ui.add(crate::number_field::NumberField::new(value).speed(0.1).range(1..=10_000));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, label));
     ui.end_row();
 }

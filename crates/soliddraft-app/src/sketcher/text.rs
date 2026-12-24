@@ -40,20 +40,24 @@ fn fields(ui: &mut egui::Ui, text: &mut SketchText) {
     });
     ui.horizontal(|ui| {
         let label = ui.label("Height");
-        ui.add(egui::DragValue::new(&mut text.height).speed(0.1).suffix(" mm"))
+        ui.add(crate::number_field::NumberField::new(&mut text.height).speed(0.1).suffix(" mm"))
             .labelled_by(label.id)
             .on_hover_text("Capital letter height in millimetres");
     });
     ui.horizontal(|ui| {
         let label = ui.label("Baseline X");
-        ui.add(egui::DragValue::new(&mut text.position.u).speed(0.1)).labelled_by(label.id);
+        ui.add(crate::number_field::NumberField::new(&mut text.position.u).speed(0.1)).labelled_by(label.id);
         let label = ui.label("Y");
-        ui.add(egui::DragValue::new(&mut text.position.v).speed(0.1)).labelled_by(label.id);
+        ui.add(crate::number_field::NumberField::new(&mut text.position.v).speed(0.1)).labelled_by(label.id);
     });
     ui.horizontal(|ui| {
         let label = ui.label("Angle");
         let mut degrees = text.angle.to_degrees();
-        if ui.add(egui::DragValue::new(&mut degrees).speed(1.0).suffix("°")).labelled_by(label.id).changed() {
+        if ui
+            .add(crate::number_field::NumberField::new(&mut degrees).speed(1.0).suffix("°"))
+            .labelled_by(label.id)
+            .changed()
+        {
             text.angle = degrees.to_radians();
         }
     });

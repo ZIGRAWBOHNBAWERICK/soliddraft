@@ -14,6 +14,8 @@ pub enum ProfileAction {
     Cut,
     /// Lays a sketch onto a face of the body.
     Wrap,
+    /// Starts a sheet metal part from a closed outline or an open chain of lines.
+    BaseFlange,
 }
 
 impl SolidDraftApp {
@@ -101,6 +103,15 @@ impl SolidDraftApp {
                 if let Some(id) = self.sketch_for(ProfileFeature::Cut) {
                     self.open_editor(None, EditorParams::Cut(CutParams::new(id)));
                     self.show_depth_of(id);
+                }
+            }
+            ProfileAction::BaseFlange => {
+                if self.state.in_sketch() {
+                    return;
+                }
+                if let Some(id) = self.sketch_for(ProfileFeature::BaseFlange) {
+                    let flange = crate::sheet_metal::form::new_base_flange(&self.state.doc, id);
+                    self.open_editor(None, EditorParams::BaseFlange(flange));
                 }
             }
             ProfileAction::Wrap => {

@@ -12,6 +12,9 @@ use soliddraft_assistant::Caller;
 use soliddraft_assistant::tools::call_checked;
 use soliddraft_kernel_api::{Grade, GradeFaces, GradeKind};
 
+#[path = "support/ui.rs"]
+mod ribbon;
+
 type App = Harness<'static, SolidDraftApp>;
 
 const NEW_GRADES: [GradeKind; 3] = [GradeKind::Distance, GradeKind::Radial, GradeKind::Point];
@@ -37,6 +40,8 @@ fn modelling_guide_names_the_grades_the_pinned_editors_offer() {
 }
 
 fn button(app: &mut App, label: &str) {
+    // With no room for a tool's card, the strip lists it in its group's More menu.
+    ribbon::open_more_menu(app, label);
     app.get_all_by_role_and_label(egui::accesskit::Role::Button, label)
         .next()
         .unwrap_or_else(|| panic!("missing button {label}"))

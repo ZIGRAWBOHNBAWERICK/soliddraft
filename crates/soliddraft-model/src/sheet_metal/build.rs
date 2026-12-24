@@ -9,13 +9,22 @@ use soliddraft_kernel_api::{
 use soliddraft_sketch::{EntityId, EntityKind, P2, Sketch};
 
 use super::{
-    BaseFlangeFeature, Bend, EdgeFlangeFeature, FlangeLength, Panel, Relief, SAME, Sheet, SheetPart, SheetSettings,
-    beyond_bend, half_tangent, mm, outside_setback, settled, sin_cos, tidy, tidy3,
+    BaseFlangeFeature, Bend, EdgeFlangeFeature, FlangeInUse, FlangeLength, FlangeSettings, Panel, Relief, SAME, Sheet,
+    SheetPart, SheetSettings, automatic_relief, beyond_bend, half_tangent, mm, outside_setback, settled, sin_cos, tidy,
+    tidy3,
 };
 use crate::document::{Document, FeatureStatus};
 use crate::evaluate::{Built, feature_error, number};
 use crate::feature::{Feature, FeatureId, FeatureKind};
-use crate::reference::{Generator, NamedFace, ReferenceSlot, RepairNeeded};
+use crate::reference::{EdgeRef, Generator, NamedFace, ReferenceSlot, RepairNeeded};
+
+/// Why a base flange cannot follow another solid in its body.
+const NOT_FIRST: &str = "The base flange must be the first solid feature of its body. Move it up, or start a new body.";
+
+/// The length of the straight edge from `a` to `b` that a flange folds from.
+fn rim_length(a: Vec3, b: Vec3) -> f64 {
+    tidy(a.distance(b))
+}
 
 /// What an edge flange needs picked.
 const PICK_AN_EDGE: &str = "Pick a straight outside edge of the sheet to fold the flange from.";
@@ -174,6 +183,12 @@ fn open_chain(sketch: &Sketch) -> Result<(Vec<EntityId>, Vec<P2>), String> {
     Ok((chain.into_iter().map(|(id, _)| id).collect(), corners))
 }
 
+/// How far a strip turns between two directions, in degrees.
+fn turned(from: P2, to: P2) -> f64 {
+    let across = from.dot(to);
+    if across.abs() < 1e-12 { 90.0 } else { tidy(from.cross(to).abs().atan2(across).to_degrees()) }
+}
+
 /// The section of a strip whose sheet lies on the left of the drawn lines, or on the
 /// right when `flip` is set.
 fn strip(lines: &[EntityId], corners: &[P2], sheet: &SheetSettings, flip: bool) -> Result<Strip, String> {
@@ -186,8 +201,7 @@ fn strip(lines: &[EntityId], corners: &[P2], sheet: &SheetSettings, flip: bool) 
     let mut setbacks = vec![0.0];
     for pair in directions.windows(2) {
         let turn = pair[0].cross(pair[1]);
-        let across = pair[0].dot(pair[1]);
-        let angle = if across.abs() < 1e-12 { 90.0 } else { tidy(turn.abs().atan2(across).to_degrees()) };
+        let angle = turned(pair[0], pair[1]);
         if angle < 0.1 {
             return Err("Two lines of the base flange run straight on. Draw them as one line.".into());
         }
@@ -449,10 +463,7 @@ impl Document {
 
     pub(crate) fn build_base_flange(&self, f: &Feature, b: &BaseFlangeFeature, current: Option<BodyId>) -> Built {
         if current.is_some() {
-            return Built::failed(
-                current,
-                "The base flange must be the first solid feature of its body. Move it up, or start a new body.",
-            );
+            return Built::failed(current, NOT_FIRST);
         }
         if let Some(problem) = b.problem() {
             return Built::failed(current, problem);
@@ -473,17 +484,11 @@ impl Document {
                     self.flat_base(f, b, &regions[0], sk.plane)
                 }
             }
-            _ => {
-                let sketch = sk.linked.as_ref().or_else(|| match self.feature(b.sketch).map(|s| &s.kind) {
-                    Some(FeatureKind::Sketch(s)) => Some(&s.sketch),
-                    _ => None,
-                });
-                match (sketch, b.width) {
-                    (None, _) => Err("The base flange's sketch is missing.".into()),
-                    (_, None) => Err("An open base flange needs a width.".into()),
-                    (Some(sketch), Some(width)) => self.bent_base(f, b, sketch, sk.plane, width),
-                }
-            }
+            _ => match (self.chain_sketch(b.sketch), b.width) {
+                (None, _) => Err("The base flange's sketch is missing.".into()),
+                (_, None) => Err("An open base flange needs a width.".into()),
+                (Some(sketch), Some(width)) => self.bent_base(f, b, sketch, sk.plane, width),
+            },
         };
         match made {
             Ok((result, names, sheet)) => {
@@ -606,6 +611,77 @@ impl Document {
         Ok((result, number(names), sheet))
     }
 
+    /// Why body `key` takes no base flange now, or `None` while it has no solid.
+    pub fn base_flange_refusal(&self, key: u32) -> Option<&'static str> {
+        self.live_bodies().iter().any(|(body, _)| *body == key).then_some(NOT_FIRST)
+    }
+
+    /// The values an edge flange with `settings` on `edge` is built with: the flange
+    /// `editing`, or a new one in body `body` after every feature. `None` while that body
+    /// has no base flange.
+    pub fn flange_in_use(
+        &self,
+        settings: &FlangeSettings,
+        edge: Option<&EdgeRef>,
+        editing: Option<FeatureId>,
+        body: u32,
+    ) -> Option<FlangeInUse> {
+        let body = editing.and_then(|id| self.feature(id)).map_or(body, |f| f.body);
+        let end = editing.and_then(|id| self.index_of(id)).unwrap_or(self.built.len()).min(self.built.len());
+        let sheet = self.features.iter().find_map(|f| match &f.kind {
+            FeatureKind::BaseFlange(b) if f.body == body && !f.suppressed => Some(&b.sheet),
+            _ => None,
+        })?;
+        let length = edge.zip(self.body_at(body, end)).and_then(|(edge, before)| {
+            let edge = self.resolve_edge(edge, before).ok()?;
+            match self.kernel.edge_curve(before, edge).ok()? {
+                Curve3::Line { a, b } => Some(rim_length(a, b)),
+                _ => None,
+            }
+        });
+        Some(settings.in_use(sheet.thickness, sheet.radius, length))
+    }
+
+    /// Whether a base flange from sketch `sketch` is a strip bent along an open chain of
+    /// lines, which needs a width, and not a flat plate from a closed outline.
+    /// `None` while the sketch is not built.
+    pub fn makes_strip(&self, sketch: FeatureId) -> Option<bool> {
+        self.built_sketch(sketch).map(|sk| !matches!(&sk.regions, Ok(regions) if !regions.is_empty()))
+    }
+
+    /// The angle and inside radius of every bend the part's flanges make, with `base` as
+    /// the base flange, each shape once. Flanges below the rollback bar count too.
+    pub fn bend_shapes(&self, base: &BaseFlangeFeature) -> Vec<(f64, f64)> {
+        let radius = base.sheet.radius;
+        let mut bends = Vec::new();
+        if self.makes_strip(base.sketch) == Some(true)
+            && let Some(sketch) = self.chain_sketch(base.sketch)
+            && let Ok((_, corners)) = open_chain(sketch)
+        {
+            let along: Vec<P2> = corners.windows(2).map(|w| (w[1] - w[0]).normalized()).collect();
+            bends.extend(along.windows(2).map(|pair| (turned(pair[0], pair[1]), radius)));
+        }
+        bends.extend(self.features().iter().filter(|f| !f.suppressed).filter_map(|f| match &f.kind {
+            FeatureKind::EdgeFlange(e) => Some((e.angle_deg, e.radius.unwrap_or(radius))),
+            _ => None,
+        }));
+        let mut shapes: Vec<(f64, f64)> = Vec::new();
+        for (angle, radius) in bends {
+            if !shapes.iter().any(|(a, r)| (a - angle).abs() <= SAME && (r - radius).abs() <= SAME) {
+                shapes.push((angle, radius));
+            }
+        }
+        shapes
+    }
+
+    /// The lines an open base flange follows, as drawn or as its links place them.
+    fn chain_sketch(&self, sketch: FeatureId) -> Option<&Sketch> {
+        self.built_sketch(sketch)?.linked.as_ref().or_else(|| match self.feature(sketch).map(|s| &s.kind) {
+            Some(FeatureKind::Sketch(s)) => Some(&s.sketch),
+            _ => None,
+        })
+    }
+
     pub(crate) fn build_edge_flange(&self, f: &Feature, e: &EdgeFlangeFeature, current: Option<BodyId>) -> Built {
         let settings = self.features.iter().find_map(|g| match &g.kind {
             FeatureKind::BaseFlange(b) if g.body == f.body && !g.suppressed => Some(&b.sheet),
@@ -624,8 +700,7 @@ impl Document {
                 return Built::pass(FeatureStatus::RepairNeeded(vec![repair]), current);
             }
         };
-        let radius = e.radius.unwrap_or(settings.radius);
-        match self.fold_flange(f, e, body, edge, &sheet, radius) {
+        match self.fold_flange(f, e, body, edge, &sheet, settings.radius) {
             Ok((result, names, sheet)) => {
                 let mut built = self.finish(Ok(result), current, |_| names);
                 built.sheet = Some(Arc::new(sheet));
@@ -642,7 +717,7 @@ impl Document {
         body: BodyId,
         edge: soliddraft_kernel_api::EdgeId,
         sheet: &Sheet,
-        radius: f64,
+        sheet_radius: f64,
     ) -> Result<(OpResult, Vec<NamedFace>, Sheet), String> {
         let topology = self.view_of(body).map_err(plain)?;
         let faces = &topology.edge(edge).ok_or(PICK_AN_EDGE)?.faces;
@@ -687,16 +762,17 @@ impl Document {
         if (right - left).dot(along) < 0.0 {
             std::mem::swap(&mut left, &mut right);
         }
-        let edge_length = tidy(left.dist(right));
+        let edge_length = rim_length(a, b);
+        let FlangeInUse { radius, setback, relief, .. } = e.settings().in_use(t, sheet_radius, Some(edge_length));
 
         let from = e.offset;
         let to = tidy(e.width.map_or(edge_length, |width| from + width));
         if from >= edge_length - SAME || to > edge_length + SAME {
             return Err(format!("The flange reaches past the end of its edge, which is {} mm long.", mm(edge_length)));
         }
-        let to = to.min(edge_length);
+        // A flange that ends within rounding of the edge's end ends there.
+        let to = if edge_length - to <= SAME { edge_length } else { to };
         let outside = outside_setback(e.angle_deg, radius, t);
-        let setback = tidy(e.setback.unwrap_or(outside));
         let flat = match e.length_from {
             FlangeLength::Outside => e.length - outside,
             FlangeLength::Flat => e.length,
@@ -707,14 +783,9 @@ impl Document {
                 mm(outside)
             ));
         }
-        let relief = match e.relief {
-            Some(relief) if relief.depth <= setback + SAME => {
-                return Err(format!("The relief must be deeper than {} mm, where the bend starts.", mm(setback)));
-            }
-            Some(relief) => Some(relief),
-            None if setback <= SAME => None,
-            None => Some(Relief { width: t, depth: tidy(setback + t) }),
-        };
+        if e.relief.is_some_and(|relief| relief.depth <= setback + SAME) {
+            return Err(format!("The relief must be deeper than {} mm, where the bend starts.", mm(setback)));
+        }
 
         // A bend that ends where this one starts would be welded to it.
         let beside = |end: P2| {
@@ -776,7 +847,7 @@ impl Document {
             *welded = at_end && beside_sheet(body, step, x).map_err(plain)?;
         }
         let past = reach(e.angle_deg, radius, t, flat, setback);
-        let spare = relief.unwrap_or(Relief { width: t, depth: tidy(setback + t) });
+        let spare = relief.unwrap_or_else(|| automatic_relief(setback, t));
         let left_notch = if welded[0] {
             Some(Notch { end: tidy(from - spare.width), depth: spare.depth, out: past })
         } else {

@@ -91,7 +91,7 @@ fn exports(state: &mut AppState, dir: &Path, label: &str, mesh_accuracy_mm: Opti
                 assert!(r.closed && r.triangles > 0, "{r:?}");
                 let requested = accuracy.unwrap_or(settings.export.chord_height);
                 let proof = r.print_check.as_ref().expect("native print certificate");
-                assert_eq!(r.chord_height, requested);
+                assert_eq!(r.chord_height, Some(requested));
                 assert_eq!(proof.requested_accuracy_mm, requested);
                 assert!(proof.certified_accuracy_mm.is_finite());
                 assert!(0.0 <= proof.certified_accuracy_mm && proof.certified_accuracy_mm <= requested);

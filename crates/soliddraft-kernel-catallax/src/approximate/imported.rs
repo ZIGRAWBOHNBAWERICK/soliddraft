@@ -70,6 +70,7 @@ impl Approximate {
         Ok(Self {
             geometry: Geometry::Imported { opened, index },
             imported: true,
+            stated: false,
             fitted: None,
             faces,
             edges,
@@ -181,6 +182,23 @@ pub(super) fn written_surfaces(body: &NumericalBody, dec: &mut Decider) -> Resul
 /// Whether the body is a checked model of healed geometry.
 pub(super) fn healed(opened: &OpenedStep, index: usize) -> bool {
     matches!(opened.body(index), Some(BodyView::Certified { .. }))
+}
+
+/// A healed body's model meshed to the chord asked for, with the bound Catallax proves
+/// against that model. `None` where the body is not healed or the mesher refuses it.
+pub(super) fn healed_mesh(
+    opened: &OpenedStep,
+    index: usize,
+    options: &catallax_mesh::MeshOptions,
+) -> Option<(catallax_mesh::Mesh, f64)> {
+    let Some(BodyView::Certified { model, body }) = opened.body(index) else { return None };
+    let mesh = super::on_request_allowance(crate::RequestPolicy::Export, "tessellate", |dec| {
+        catallax_numbers::refund_on_refusal(|| catallax_mesh::mesh_body(model, body, options, dec))
+            .map(|answer| answer.value)
+    })
+    .ok()?;
+    let stray = mesh.faces.iter().map(|face| crate::step::f64_up(&face.max_chord_error)).fold(0.0, f64::max);
+    Some((mesh, stray))
 }
 
 /// The mass of a healed body whose model Catallax can measure. The model is not proof of the
@@ -334,7 +352,7 @@ pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usiz
     })
 }
 
-fn checked_key(index: u32) -> String {
+pub(super) fn checked_key(index: u32) -> String {
     format!("checked:{index}")
 }
 

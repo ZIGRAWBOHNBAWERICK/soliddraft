@@ -43,7 +43,8 @@ pub(super) struct ReadEdge {
     path: Path,
     /// Whether the edge runs along its curve.
     along: bool,
-    vertices: [usize; 2],
+    /// The corners at its ends. A closed edge of a model may have none.
+    vertices: Option<[usize; 2]>,
 }
 
 pub(super) struct ReadFace {
@@ -152,6 +153,12 @@ fn source_carrier(surface: &catallax_import::Surface) -> Carrier {
 impl Approximate {
     /// The body's faces, edges and vertices by its own definition.
     pub(super) fn reading(&self) -> KernelResult<Reading> {
+        // A healed body is its checked model, whose entities the interface ids are keyed by.
+        if let Geometry::Imported { opened, index } = &self.geometry
+            && let Some(catallax_import::tolerant::opened::BodyView::Certified { model, body }) = opened.body(*index)
+        {
+            return Ok(Reading::of_model(model, body));
+        }
         if let Ok(body) = self.body() {
             return Ok(Reading::of_definition(body.definition()));
         }
@@ -233,11 +240,61 @@ impl Reading {
                 .map(|edge| ReadEdge {
                     path: path(&edge.curve),
                     along: edge.parameters[0] < edge.parameters[1],
-                    vertices: edge.vertices,
+                    vertices: Some(edge.vertices),
                 })
                 .collect(),
             vertices: definition.vertices.iter().map(|vertex| vertex.position.clone()).collect(),
         }
+    }
+
+    fn of_model(model: &Model, body: catallax_topology::BodyId) -> Self {
+        let mut reading = Self::default();
+        let mut vertices = BTreeMap::new();
+        for vertex in model.vertices_of_body(body) {
+            let point = model.geom().position(model.vertex(vertex).point);
+            let approximate = model.geom().approx_point(model.vertex(vertex).point);
+            let read = triple(&point.x, &point.y, &point.z).or_else(|| exact(Vec3::from(approximate)));
+            let Some(point) = read else { continue };
+            vertices.insert(vertex, reading.vertices.len());
+            reading.vertices.push(point);
+        }
+        let mut edges = BTreeMap::new();
+        for id in model.edges_of_body(body) {
+            let edge = model.edge(id);
+            let at = |vertex| vertices.get(&vertex).copied();
+            edges.insert(id, reading.edges.len());
+            reading.edges.push(ReadEdge {
+                path: path(model.geom().curve(edge.curve)),
+                along: edge.sense == Sense::Same,
+                vertices: edge.start.and_then(at).zip(edge.end.and_then(at)).map(|(a, b)| [a, b]),
+            });
+        }
+        for id in model.faces_of_body(body) {
+            let face = model.face(id);
+            let loops = face
+                .loops
+                .iter()
+                .filter_map(|boundary| match model.loop_(*boundary) {
+                    Loop::Coedges(coedges) => Some(
+                        coedges
+                            .iter()
+                            .filter_map(|coedge| {
+                                let coedge = model.coedge(*coedge);
+                                Some((*edges.get(&coedge.edge)?, coedge.sense == Sense::Same))
+                            })
+                            .collect(),
+                    ),
+                    _ => None,
+                })
+                .collect();
+            reading.faces.push(ReadFace {
+                key: imported::checked_key(id.index()),
+                carrier: carrier(model.geom().surface(face.surface)),
+                same_sense: face.sense == Sense::Same,
+                loops,
+            });
+        }
+        reading
     }
 
     fn of_source(faces: &[catallax_import::Face]) -> Self {
@@ -272,7 +329,7 @@ impl Reading {
                                     _ => Path::Other,
                                 },
                                 along: used.curve_same_sense,
-                                vertices: ends,
+                                vertices: Some(ends),
                             });
                             edges.insert(&used.edge, reading.edges.len() - 1);
                             reading.edges.len() - 1
@@ -313,7 +370,7 @@ impl Reading {
         let mut placed = vec![false; points.len()];
         for (edge, path) in self.edges.iter().zip(&paths) {
             let Path::Circle { center, normal, radius } = path else { continue };
-            for at in edge.vertices {
+            for at in edge.vertices.into_iter().flatten() {
                 if !placed[at]
                     && let Some(point) = on_circle(&points[at], center, normal, radius)
                 {
@@ -321,6 +378,12 @@ impl Reading {
                     placed[at] = true;
                 }
             }
+        }
+
+        // The finder asks exactly whether a corner lies beyond a cylinder. A tilted axis has
+        // no rational circle to put a rim on, and a rim need not be stored as a circle.
+        for point in &mut points {
+            shared.within(point);
         }
 
         let mut model = Model::new();
@@ -340,8 +403,8 @@ impl Reading {
                 model.add_edge(Edge {
                     curve,
                     sense: sense(edge.along),
-                    start: Some(vertices[edge.vertices[0]]),
-                    end: Some(vertices[edge.vertices[1]]),
+                    start: edge.vertices.map(|[start, _]| vertices[start]),
+                    end: edge.vertices.map(|[_, end]| vertices[end]),
                     tolerance: None,
                 })
             })
@@ -616,6 +679,31 @@ impl Shared {
             })
         };
         read(self).unwrap_or(Carrier::Other)
+    }
+
+    /// Draws a corner that lies beyond a cylinder by less than the copy's agreement just
+    /// inside it.
+    fn within(&self, point: &mut R3) {
+        for (axis, radius) in &self.rounds {
+            let (direction, on, _) = &self.axes[*axis];
+            let direction = &self.directions[*direction];
+            let height = &dot(&less(point, on), direction) / &dot(direction, direction);
+            let foot = along(on, direction, &height);
+            let out = less(point, &foot);
+            if dot(&out, &out) <= radius * radius {
+                continue;
+            }
+            let reach = vec(&out).length();
+            let radius = radius.to_f64_nearest();
+            if reach - radius >= AGREE_MM {
+                continue;
+            }
+            // Far under the agreement, and far over the rounding of these two numbers.
+            let inside = radius - (radius * 1e-12).max(1e-9);
+            if let Some(share) = Rational::from_f64_exact(inside / reach) {
+                *point = along(&foot, &out, &share);
+            }
+        }
     }
 
     /// A plane that touches a cylinder within the copy's agreement, moved to touch it.

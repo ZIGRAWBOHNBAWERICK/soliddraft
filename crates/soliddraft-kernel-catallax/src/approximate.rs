@@ -20,6 +20,7 @@ use crate::{RequestPolicy, convert};
 
 mod cover;
 mod imported;
+mod mesh;
 mod pairs;
 mod reading;
 
@@ -39,6 +40,9 @@ pub(crate) struct Approximate {
     /// Whether the body comes from a STEP file whose geometry is only read to a tolerance,
     /// as it was read or after features. Its recipe cannot be built again from the file.
     imported: bool,
+    /// Whether an imported body is stated to a tolerance, as a face edit leaves it,
+    /// which later features keep.
+    stated: bool,
     /// The rational fit a numerical body was admitted from, when the adapter built it,
     /// which measures it within Catallax's enclosures.
     fitted: Option<Arc<crate::sweep::Fitted>>,
@@ -150,6 +154,7 @@ impl Approximate {
         Approximate {
             geometry: Geometry::Numerical(outcome),
             imported: before.is_some_and(|b| b.imported),
+            stated: before.is_some_and(|b| b.stated),
             fitted,
             faces,
             edges,
@@ -173,6 +178,7 @@ impl Approximate {
             vertices: entity_ids(definition.vertices.iter().map(|v| &v.key), None, || VertexId::from_raw(id())),
             geometry: Geometry::Sheet(Box::new(sheet)),
             imported: false,
+            stated: false,
             fitted: None,
             face_origins: BTreeMap::new(),
             samples: crate::MeshCache::new(),
@@ -203,7 +209,7 @@ impl Approximate {
     pub(crate) fn accuracy(&self) -> BodyAccuracy {
         match &self.geometry {
             // A feature leaves an imported part the tolerant part it was.
-            Geometry::Numerical(_) if self.imported => BodyAccuracy::Tolerant,
+            Geometry::Numerical(_) if self.imported && !self.stated => BodyAccuracy::Tolerant,
             Geometry::Numerical(outcome) => {
                 BodyAccuracy::Approximate { tolerance_mm: decimal(&outcome.body().options().tolerance_mm) }
             }
@@ -240,6 +246,8 @@ impl Approximate {
             Geometry::Imported { opened, index } => DirectSolid::from_opened(Arc::clone(opened), *index, dec)
                 .map(Arc::new)
                 .map_err(|_| crate::gap("Editing this imported solid")),
+            // Faces of a drilled import are still imported faces; editing them waits.
+            Geometry::Numerical(_) if self.imported => Err(not_yet()),
             Geometry::Sheet(_) | Geometry::Numerical(_) => {
                 Err(KernelError::InvalidInput("Pick a face on an imported STEP body".into()))
             }
@@ -283,6 +291,7 @@ impl Approximate {
         Self {
             geometry: Geometry::Direct(Arc::new(solid)),
             imported: true,
+            stated: true,
             fitted: None,
             faces,
             edges,
@@ -537,6 +546,49 @@ impl Approximate {
         }
         let triangles = sample.triangles.iter().map(|t| (t.vertices, self.faces[&t.face]));
         Ok(Mesh { unproved: true, ..convert::triangles(&sample.positions, triangles) })
+    }
+
+    /// The mesh to write an imported body with, as close to its faces as `chord` asks
+    /// where they allow, with how far it was found to stray.
+    pub(crate) fn export_mesh(&self, options: &catallax_mesh::MeshOptions, chord: f64) -> KernelResult<SampledMesh> {
+        let mut asked = options.clone();
+        asked.chord_tolerance = Rational::from_f64_exact(chord)
+            .filter(|chord| chord.sign() == catallax_numbers::Sign::Positive)
+            .ok_or_else(|| KernelError::InvalidInput("the chord height must be a positive number".into()))?;
+        // A healed body has a checked model, which Catallax meshes to the chord itself.
+        if let Geometry::Imported { opened, index } = &self.geometry
+            && let Some((mesh, stray)) = imported::healed_mesh(opened, *index, &asked)
+        {
+            let positions = mesh.positions;
+            let triangles =
+                mesh.triangles.into_iter().map(|t| (t.vertices, self.faces[&imported::checked_key(t.face.index())]));
+            let mesh = Mesh { unproved: true, ..convert::triangles(&positions, triangles) };
+            return Ok(SampledMesh { mesh, stray_mm: Some(stray) });
+        }
+        let sample = self.sample(options)?;
+        let fitted = on_request_allowance(RequestPolicy::Export, "tessellate", |dec| {
+            let surfaces = match &self.geometry {
+                Geometry::Imported { opened, index } => imported::surfaces(opened, *index, dec)?,
+                _ => imported::written_surfaces(
+                    self.body().map_err(|_| Refusal::new("approximate.surfaces", "the body has no surfaces"))?,
+                    dec,
+                )?,
+            };
+            mesh::fit(&sample, &surfaces, chord, dec)
+        });
+        // A body that cannot be measured is still written, and says so.
+        let Ok(fitted) = fitted else {
+            return Ok(SampledMesh { mesh: self.mesh(options)?, stray_mm: None });
+        };
+        if fitted.positions.iter().flatten().any(|v| !(*v as f32).is_finite()) {
+            return Err(KernelError::Unsupported("The display coordinates cannot be represented on screen".into()));
+        }
+        // The file holds 32-bit numbers, which move a point by up to half their spacing.
+        let far = fitted.positions.iter().flatten().fold(0.0_f64, |far, v| far.max(v.abs()));
+        let written = far * f64::from(f32::EPSILON);
+        let triangles = fitted.triangles.iter().map(|(corners, key)| (*corners, self.faces[key]));
+        let mesh = Mesh { unproved: true, ..convert::triangles(&fitted.positions, triangles) };
+        Ok(SampledMesh { mesh, stray_mm: fitted.stray.map(|stray| stray + written) })
     }
 
     pub(crate) fn edges(&self, options: &catallax_mesh::MeshOptions) -> KernelResult<Vec<EdgePolyline>> {

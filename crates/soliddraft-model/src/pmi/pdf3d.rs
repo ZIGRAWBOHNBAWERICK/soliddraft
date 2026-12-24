@@ -2,8 +2,8 @@
 //! callouts of the items the view shows.
 //!
 //! The body is tessellated at the document's export accuracy. A preview mesh is never
-//! written for an exact body. A body that is not exact has only its sampled mesh, and the
-//! export says so. Each saved view becomes a named camera.
+//! written for an exact body. An imported body that is not exact is written from the mesh
+//! its exports use, and the export says so. Each saved view becomes a named camera.
 //! Each item a view shows is drawn as framed text on a sheet in front of the part as
 //! that view sees it, with a leader that ends on the item's own face: a flat face in
 //! its middle, a round face where it comes nearest the eye. A view of the PDF shows its
@@ -40,8 +40,9 @@ pub struct Pdf3dExport {
     /// How many triangles the body has.
     pub triangles: usize,
     /// The greatest distance between the triangles and the part, in millimetres. For an
-    /// approximate part it is how closely the faces were sampled.
-    pub chord_height_mm: f64,
+    /// approximate part it is the greatest found, and no bound; `None` where that could
+    /// not be measured.
+    pub chord_height_mm: Option<f64>,
     /// True for a part that is not exact.
     pub approximate: bool,
     /// The low and high corners of the body's bounds, in millimetres.
@@ -169,11 +170,15 @@ impl Document {
         let body = self.built_body()?;
         let tolerance = self.settings.export;
         tolerance.check()?;
-        let mesh = self.kernel().tessellate(body, &tolerance.params()).map_err(|error| error.to_string())?;
-        let approximate = self
-            .kernel()
-            .body_accuracy(body)
-            .is_ok_and(|accuracy| accuracy != soliddraft_kernel_api::BodyAccuracy::Exact);
+        let sampled = self.kernel().sampled_mesh(body, &tolerance.params()).map_err(|error| error.to_string())?;
+        let approximate = sampled.is_some();
+        let (mesh, chord_height_mm) = match sampled {
+            Some(sampled) => (sampled.mesh, sampled.stray_mm),
+            None => (
+                self.kernel().tessellate(body, &tolerance.params()).map_err(|error| error.to_string())?,
+                Some(tolerance.chord_height),
+            ),
+        };
         if (mesh.unproved && !approximate) || mesh.triangle_faces.len() != mesh.triangle_count() {
             return Err(
                 "The part has only a preview mesh, with no stated accuracy, so there is no 3D PDF of it.".into()
@@ -310,7 +315,7 @@ impl Document {
         Ok(Pdf3dExport {
             bytes,
             triangles: triangles.len(),
-            chord_height_mm: tolerance.chord_height,
+            chord_height_mm,
             approximate,
             bounds_mm: bounds,
             views: reports,

@@ -125,6 +125,23 @@ fn replay_cannot_turn_a_numerical_body_exact_with_an_edge_edit() {
     assert!(matches!(k.topology(body), Err(KernelError::UnknownBody(_))));
 }
 
+/// Only an imported body is written as a mesh and read: one built within a tolerance here
+/// refuses as before.
+#[test]
+fn a_numerical_body_has_no_mesh_export_or_feature_reading() {
+    let k = CatallaxKernel::with_numerical_stand_in(&[OpKind::Extrude]);
+    let body = numerical_block(&k).body;
+    let topology = k.topology(body).unwrap();
+    let params = TessellationParams::default();
+    assert!(k.print_mesh(body, &params).is_err());
+    assert_eq!(k.sampled_mesh(body, &params), Ok(None));
+    assert!(k.recognise(body).is_err());
+    assert!(k.edge_midpoint(body, topology.edges[0].id).is_err());
+    let face = |z: Vec3| PairEndpoint::Face(topology.faces.iter().find(|f| f.normal == Some(z)).unwrap().id);
+    let (top, bottom) = (face(Vec3::Z), face(-Vec3::Z));
+    assert!(k.measure_pair(body, top, bottom, PairQuantity::MinimumDistance).is_err());
+}
+
 /// A hole is drilled in a numerical build by rebuilding its recipe, where Catallax has a
 /// construction for bodies with tolerant entities. A stand-in body's recipe rebuilds
 /// exactly, so the hole is refused rather than passed off as exact.

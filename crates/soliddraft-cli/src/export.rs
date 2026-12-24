@@ -327,8 +327,9 @@ mod tests {
             report: Report::Mesh(soliddraft_exchange::MeshReport {
                 triangles: 12,
                 vertices: 8,
-                chord_height: 0.01,
+                chord_height: Some(0.01),
                 sampled: false,
+                missed_mm: None,
                 print_check: None,
                 closed: true,
                 unavailable_controls: Vec::new(),

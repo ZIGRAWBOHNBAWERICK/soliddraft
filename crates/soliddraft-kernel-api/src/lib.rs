@@ -879,6 +879,17 @@ impl DisplayBound {
     }
 }
 
+/// The mesh to write for a body that is not exact.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SampledMesh {
+    /// The triangles.
+    pub mesh: Mesh,
+    /// The greatest distance found between the mesh and the body's faces and edges, in
+    /// millimetres, at points of every triangle. No bound is proven. `None` where some
+    /// face could not be measured.
+    pub stray_mm: Option<f64>,
+}
+
 /// A triangle mesh of a body, with each triangle labelled by the face it came from.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Mesh {
@@ -1364,6 +1375,11 @@ pub struct OpResult {
 pub const AFTER_APPROXIMATE_BODY: &str = "This body is approximate: an earlier feature built it within a tolerance, \
      and only a through hole can follow that feature so far. Add this feature before it in the history.";
 
+/// Unfinished work reads as that and no more, in every place that shows an error.
+fn unsupported(why: &str) -> String {
+    if why == "Coming soon" { why.to_owned() } else { format!("unsupported: {why}") }
+}
+
 /// Why a kernel call failed. A failed call never changes an existing body.
 #[derive(Clone, Debug, PartialEq, thiserror::Error, Serialize, Deserialize)]
 #[serde(tag = "error", content = "detail", rename_all = "snake_case")]
@@ -1448,7 +1464,7 @@ pub enum KernelError {
         message: String,
     },
     /// The backend does not implement this operation or input.
-    #[error("unsupported: {0}")]
+    #[error("{}", unsupported(.0))]
     Unsupported(String),
     /// The backend cannot run, for example because its kernel thread stopped.
     #[error("kernel unavailable: {0}")]
@@ -1824,6 +1840,13 @@ pub trait Kernel: Send + Sync {
 
     /// Qualified print geometry and its certificate, when the backend supports it.
     fn print_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<PrintMesh>> {
+        let _ = (body, params);
+        Ok(None)
+    }
+
+    /// The mesh to write for an imported body that is not exact, made as close to its faces
+    /// as `params.chord_height` asks where they allow. `None` for every other body.
+    fn sampled_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<SampledMesh>> {
         let _ = (body, params);
         Ok(None)
     }

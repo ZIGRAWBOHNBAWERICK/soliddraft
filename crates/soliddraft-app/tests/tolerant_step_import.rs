@@ -15,7 +15,10 @@ use soliddraft_app::{
     state::AppAction,
 };
 use soliddraft_assistant::{Caller, ToolHost};
-use soliddraft_kernel_api::{BodyAccuracy, StepOptions};
+use soliddraft_kernel_api::{
+    BodyAccuracy, Hole, HoleDepth, HolePlacement, HoleTip, OpTag, PairEndpoint, PairQuantity, StepOptions, Vec3,
+};
+use soliddraft_model::{DirectFaceFeature, DirectFaceOperation};
 
 #[path = "support/import_open.rs"]
 mod import_open;
@@ -360,4 +363,183 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
     if kept.is_none() {
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+fn open(name: &str, source: &str) -> Document {
+    let mut doc = Document::new(name, soliddraft_app::startup::kernel());
+    let preview = Preview::from_bytes(&doc, "part.step", source.as_bytes().to_vec()).unwrap();
+    commit(&mut doc, &preview, &Review::default()).unwrap();
+    doc
+}
+
+/// The STL's triangles and the figure its report states for an asked chord height.
+fn stl(doc: &Document, asked: f64) -> (Vec<[Vec3; 3]>, f64) {
+    let out = doc.model().export_at(soliddraft_exchange::Format::Stl, Some(asked)).unwrap();
+    let soliddraft_exchange::Report::Mesh(report) = &out.report else { panic!("a mesh report") };
+    assert!(report.sampled && report.closed, "{report:?}");
+    let triangles = out.bytes[84..].chunks(50).map(|record| {
+        let at = |i: usize| f64::from(f32::from_le_bytes(record[i..i + 4].try_into().unwrap()));
+        std::array::from_fn(|v| Vec3::new(at(12 + v * 12), at(16 + v * 12), at(20 + v * 12)))
+    });
+    (triangles.collect(), report.chord_height.expect("a measured figure"))
+}
+
+/// The farthest a corner, side middle or centre of a triangle lies from a surface.
+fn stray(triangles: &[[Vec3; 3]], off: impl Fn(Vec3) -> f64) -> f64 {
+    let points = triangles
+        .iter()
+        .flat_map(|&[a, b, c]| [a, b, c, (a + b) * 0.5, (b + c) * 0.5, (c + a) * 0.5, (a + b + c) * (1.0 / 3.0)]);
+    points.map(off).fold(0.0, f64::max)
+}
+
+/// The figure a mesh export states holds for the file, whatever chord was asked: round a
+/// bore the display draws coarsely, and round a rim with one corner written off it.
+#[test]
+fn a_mesh_of_a_tolerant_part_stays_within_the_figure_it_states() {
+    let block = open("Block", include_str!("data/bored-block.step"));
+    // A 20 x 16 x 6 block with a 3 mm bore along z.
+    let off = |p: Vec3| {
+        [p.z, p.z - 6.0, p.x.abs() - 10.0, p.y.abs() - 8.0, p.x.hypot(p.y) - 3.0]
+            .map(f64::abs)
+            .into_iter()
+            .fold(f64::INFINITY, f64::min)
+    };
+    for asked in [0.01, 0.001] {
+        let (triangles, stated) = stl(&block, asked);
+        let found = stray(&triangles, off);
+        assert!(stated <= asked && found <= stated + 1e-5, "asked {asked}, stated {stated}, found {found}");
+    }
+
+    let kernel = soliddraft_app::startup::kernel();
+    let circle = soliddraft_kernel_api::Profile::circle(soliddraft_kernel_api::Plane::XY, [0.0, 0.0].into(), 10.0);
+    let circle = kernel.create_body_from_profile(&OpTag::new("p"), &circle).unwrap().body;
+    let extrude = soliddraft_kernel_api::Extrude { distance: 6.0, direction: None };
+    let exact = kernel.extrude(&OpTag::new("e"), circle, &extrude).unwrap().body;
+    let step = kernel.export_step(exact, &StepOptions::default()).unwrap().text;
+    let moved = step.replacen("=CARTESIAN_POINT('',(10.,0.,6.))", "=CARTESIAN_POINT('',(10.05,0.,6.))", 1);
+    assert_ne!(moved, step);
+    let (triangles, stated) = stl(&open("Disc", &moved), 0.01);
+    let off = |p: Vec3| {
+        let round = p.x.hypot(p.y);
+        let side = (round - 10.0).abs().max((-p.z).max(p.z - 6.0));
+        let cap = p.z.abs().min((p.z - 6.0).abs()).max(round - 10.0);
+        side.min(cap)
+    };
+    let found = stray(&triangles, off);
+    assert!(stated <= 0.01 && found <= stated + 1e-5, "stated {stated}, found {found}");
+}
+
+/// Turns every point and direction of a STEP text about Y, then about X.
+fn turned(step: &str, about_y: f64, about_x: f64) -> String {
+    let (sy, cy) = about_y.to_radians().sin_cos();
+    let (sx, cx) = about_x.to_radians().sin_cos();
+    let turn = |line: &str| {
+        let start = line.find("CARTESIAN_POINT('',(").or_else(|| line.find("DIRECTION('',("))?;
+        let open = start + line[start..].find(",(")? + 2;
+        let close = open + line[open..].find("))")?;
+        let v: Vec<f64> = line[open..close].split(',').map(|x| x.trim().parse().unwrap()).collect();
+        let [x, y, z] = <[f64; 3]>::try_from(v).ok()?;
+        let [x, z] = [cy * x + sy * z, -sy * x + cy * z];
+        let out =
+            [x, cx * y - sx * z, sx * y + cx * z].map(|a| format!("{:.15}", if a.abs() < 1e-12 { 0.0 } else { a }));
+        Some(format!("{}{}{}", &line[..open], out.join(","), &line[close..]))
+    };
+    step.lines().map(|line| turn(line).unwrap_or_else(|| line.to_owned())).collect::<Vec<_>>().join("\n")
+}
+
+/// A drill point closes a blind hole however the part is turned.
+#[test]
+fn a_blind_hole_with_a_drill_point_reads_blind_in_a_turned_part() {
+    let mut source = Document::new("Source", soliddraft_app::startup::kernel());
+    let profile = ProfileKind::Rectangle { width: 40.0, height: 40.0 };
+    let params = ExtrudeParams { profile, depth: 20.0, ..Default::default() };
+    source.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+    let hole = Hole {
+        placements: vec![HolePlacement {
+            point: Vec3::new(1.3, -2.7, 20.0),
+            direction: Vec3::new(0.0, 0.0, -1.0),
+            on_face: None,
+        }],
+        diameter: 6.0,
+        depth: HoleDepth::Blind { depth: 8.0 },
+        tip: HoleTip::Cone { angle_deg: 118.0 },
+        head: None,
+    };
+    let block = source.display_body().unwrap();
+    let holed = source.kernel().hole(&OpTag::new("h"), block, &hole).unwrap().body;
+    let step = source.kernel().export_step(holed, &StepOptions::default()).unwrap().text;
+    for (about_y, about_x) in [(37.0, 0.0), (53.0, 11.0), (29.0, -41.0)] {
+        let doc = open("Turned", &turned(&step, about_y, about_x));
+        let body = doc.display_body().unwrap();
+        assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
+        let holes = doc.kernel().recognise(body).unwrap().holes;
+        let read: Vec<_> = holes.iter().map(|h| (h.through, h.bottoms.len(), h.opens_onto.len())).collect();
+        assert_eq!(read, [(false, 1, 1)], "turned {about_y}, {about_x}");
+    }
+}
+
+/// A healed body is read from its healed faces, under the ids the window picks them by.
+#[test]
+fn a_healed_import_is_measured_and_read() {
+    let doc = open("Healed", include_str!("../../../ci/fixtures/import/healed-and-tolerant.step"));
+    for (_, body) in doc.model().live_bodies() {
+        let kernel = doc.kernel();
+        let topology = kernel.topology(body).unwrap();
+        let face = |x: f64| topology.faces.iter().find(|f| f.normal == Some(Vec3::new(x, 0.0, 0.0))).unwrap().id;
+        let (a, b) = (PairEndpoint::Face(face(1.0)), PairEndpoint::Face(face(-1.0)));
+        let gap = kernel.measure_pair(body, a, b, PairQuantity::MinimumDistance).unwrap().value;
+        assert!((gap - 10.0).abs() < 0.01, "{gap}");
+        kernel.recognise(body).unwrap();
+        let carriers = kernel.face_carriers(body).unwrap();
+        assert!(carriers.iter().all(|c| c.on_plane.is_some() && c.normal.is_some()), "{carriers:?}");
+    }
+}
+
+/// Moves the side facing +x out by 1 mm.
+fn offset_side(doc: &mut Document) -> Result<(), String> {
+    let body = doc.display_body().unwrap();
+    let faces = doc.kernel().topology(body).unwrap().faces;
+    let side = faces.iter().find(|f| f.normal == Some(Vec3::new(1.0, 0.0, 0.0))).unwrap();
+    let face = doc.any_face_ref(side.id);
+    let edit = DirectFaceOperation::Offset { distance: 1.0 };
+    let command =
+        Command::AddFeature(soliddraft_app::document::FeatureKind::DirectFace(DirectFaceFeature { face, edit }));
+    doc.apply_form(command).map(|_| ()).map_err(|error| soliddraft_app::geometry_message::for_user(&error))
+}
+
+fn drill(doc: &mut Document) {
+    let summary = tool(doc, "feature", json!({ "name": "Import1" })).unwrap();
+    let top = summary["faces"].as_array().unwrap().iter().find(|f| f["normal"] == json!([0.0, 0.0, 1.0])).unwrap();
+    tool(doc, "hole", json!({ "face": top["name"], "points": [[7.0, 5.0, 6.0]], "diameter": 2.0 })).unwrap();
+}
+
+/// A face edit after a hole waits, and says only that.
+#[test]
+fn a_face_edit_after_a_hole_says_coming_soon() {
+    let mut doc = bored_block(include_str!("data/bored-block.step"));
+    drill(&mut doc);
+    let features = doc.features.len();
+    assert_eq!(offset_side(&mut doc), Err("Coming soon".to_owned()));
+    assert_eq!(doc.features.len(), features);
+}
+
+/// The tolerance a face edit states stays with the part through a hole.
+#[test]
+fn a_hole_keeps_the_tolerance_of_a_face_edited_import() {
+    let mut doc = bored_block(include_str!("data/bored-block.step"));
+    offset_side(&mut doc).unwrap();
+    let accuracy = |doc: &Document| doc.kernel().body_accuracy(doc.display_body().unwrap()).unwrap();
+    let stated = BodyAccuracy::Approximate { tolerance_mm: "0.01".into() };
+    assert_eq!(accuracy(&doc), stated);
+    drill(&mut doc);
+    assert_eq!(accuracy(&doc), stated);
+}
+
+#[test]
+fn a_tool_refusal_of_unfinished_work_says_only_coming_soon() {
+    let mut state = soliddraft_app::state::AppState::new(bored_block(include_str!("data/bored-block.step")));
+    let path = std::env::temp_dir().join(format!("soliddraft-tolerant-{}.igs", std::process::id()));
+    let mut tools = soliddraft_app::app_tools::AppTools { state: &mut state };
+    let out = tools.call("export_iges", json!({ "path": path }), &Caller::Mcp { client: "iges".into() });
+    assert_eq!((out.is_error, out.content.as_str()), (true, "Coming soon"));
 }

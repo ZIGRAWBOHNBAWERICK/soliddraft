@@ -1124,6 +1124,12 @@ impl CatallaxKernel {
     fn approximate(&self, body: BodyId) -> KernelResult<Option<Arc<approximate::Approximate>>> {
         Ok(self.state()?.get(body)?.approximate.clone())
     }
+
+    /// The same for a body read from a file to a tolerance, which is measured, read and
+    /// written as a mesh where one built within a tolerance here is not.
+    fn imported_approximate(&self, body: BodyId) -> KernelResult<Option<Arc<approximate::Approximate>>> {
+        Ok(self.approximate(body)?.filter(|approximate| approximate.imported_solid()))
+    }
 }
 
 /// What another kernel needs to adopt `solid` without reading its bytes: its names and
@@ -2864,12 +2870,19 @@ impl Kernel for CatallaxKernel {
 
     fn print_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<PrintMesh>> {
         self.observe_export("print_mesh", || {
-            // Catallax's print check needs an exact model. Any other body is written from the
-            // mesh `tessellate` gives, which says it is a sample.
-            if self.approximate(body)?.is_some() {
+            // Catallax's print check needs an exact model. An imported body without one is
+            // written from `sampled_mesh`.
+            if self.imported_approximate(body)?.is_some() {
                 return Ok(None);
             }
             self.qualified_print(body, params).map(Some)
+        })
+    }
+
+    fn sampled_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<SampledMesh>> {
+        self.observe("tessellate", || match self.imported_approximate(body)? {
+            Some(approximate) => approximate.export_mesh(&options(params)?, params.chord_height).map(Some),
+            None => Ok(None),
         })
     }
 
@@ -3407,7 +3420,7 @@ impl Kernel for CatallaxKernel {
     }
 
     fn edge_midpoint(&self, body: BodyId, edge: EdgeId) -> KernelResult<PointProof> {
-        self.observe("edge_midpoint", || match self.approximate(body)? {
+        self.observe("edge_midpoint", || match self.imported_approximate(body)? {
             Some(approximate) => approximate.edge_midpoint(body, edge),
             None => measure::edge_midpoint(self, body, edge),
         })
@@ -3420,7 +3433,7 @@ impl Kernel for CatallaxKernel {
         b: PairEndpoint,
         quantity: PairQuantity,
     ) -> KernelResult<Measurement> {
-        self.observe("measure_pair", || match self.approximate(body)? {
+        self.observe("measure_pair", || match self.imported_approximate(body)? {
             Some(approximate) => approximate.measure_pair(body, a, b, quantity),
             None => measure::measure_pair(self, body, a, b, quantity),
         })
@@ -3609,7 +3622,7 @@ impl Kernel for CatallaxKernel {
 
     fn recognise(&self, body: BodyId) -> KernelResult<soliddraft_kernel_api::recognition::Recognised> {
         self.observe("recognise", || {
-            if let Some(approximate) = self.approximate(body)? {
+            if let Some(approximate) = self.imported_approximate(body)? {
                 let (model, native, faces) = approximate.finder_copy()?;
                 return recognition::recognise(&model, native, &faces);
             }

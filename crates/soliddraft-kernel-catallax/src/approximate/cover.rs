@@ -42,7 +42,7 @@ impl<'a> Surface<'a> {
 
     /// The point nearest `point`, sought from `seed` first. One no further than `reach` is
     /// taken without searching the whole surface.
-    fn foot(
+    pub(super) fn foot(
         &self,
         point: Vec3,
         seed: Option<NativeLocation>,
@@ -115,9 +115,9 @@ pub(crate) struct Measured {
 }
 
 #[derive(Clone, Copy)]
-struct Foot {
-    point: Vec3,
-    at: NativeLocation,
+pub(super) struct Foot {
+    pub(super) point: Vec3,
+    pub(super) at: NativeLocation,
 }
 
 /// Feet found on one face, to start the next search from.

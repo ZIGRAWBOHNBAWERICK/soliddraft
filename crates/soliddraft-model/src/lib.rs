@@ -27,6 +27,7 @@
 //!
 //! Units are millimetres and degrees.
 
+mod carry;
 mod command;
 pub mod configs;
 pub mod context;
@@ -43,12 +44,14 @@ mod inputs;
 pub mod interview;
 pub mod materials;
 mod opposite;
+pub mod pairing;
 pub mod params;
 pub mod pmi;
 pub mod query;
 pub mod rebuild;
 pub mod reference;
 pub mod repeats;
+mod script;
 pub mod sheet_metal;
 mod sketch_links;
 pub mod slot;
@@ -67,6 +70,7 @@ pub use document::{
     feature_of_tag,
 };
 pub use evaluate::{plane_on_face, shell_refusal};
+pub use feature::with_feature_names;
 pub use feature::{
     BlendFeature, BuiltinShape, Contour, DatumAxis, DatumPlane, DirectFaceFeature, DirectFaceOperation, DraftFeature,
     EndCondition, ExtrudeFeature, ExtrudeOp, ExtrudeOptions, ExtrudeStart, Feature, FeatureId, FeatureKind, FieldGrade,
@@ -85,8 +89,9 @@ pub use reference::{
     Candidate, EdgeFingerprint, EdgePiece, EdgeRef, FaceFingerprint, FaceRef, Generator, NamedFace, NamingError,
     ReferenceSlot, RepairNeeded, RepairReason, VertexRef, face_refs,
 };
+pub use script::{Contents, Due, Outcome, PartScript, ScriptCall, Settled, WholePart};
 pub use sketch_links::{LinkSource, place_link, project_context, project_curve};
-pub use value_expr::{Expression, FORMULA_FUNCTIONS, ValueTable, formula_error_code};
+pub use value_expr::{Expression, FORMULA_FUNCTIONS, ValueTable, formula_error_code, names as expression_names};
 
 /// The sketch types features are built from.
 pub use soliddraft_sketch as sketch;

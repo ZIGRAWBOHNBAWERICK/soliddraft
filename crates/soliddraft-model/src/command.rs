@@ -315,6 +315,20 @@ pub enum Command {
         /// The state.
         state: Box<crate::pmi::PartPmi>,
     },
+    /// Replaces the script the part keeps, or drops it. The features stay as they are.
+    SetScript {
+        /// The script.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        script: Option<crate::PartScript>,
+    },
+    /// Replaces what a script describes of the part by what a run of it made; see
+    /// [`Document::take`].
+    SetContents {
+        /// The features, values, materials and script.
+        part: Box<crate::script::WholePart>,
+        /// What the undo menu says.
+        label: String,
+    },
     /// Several commands as one undo entry, such as an assistant proposal.
     Batch {
         /// What the batch does, for the undo menu.
@@ -764,7 +778,7 @@ impl Document {
     }
 
     /// Checks that the part has one set of sheet settings at most.
-    fn check_one_sheet(features: &[Feature]) -> Result<(), CommandError> {
+    pub(crate) fn check_one_sheet(features: &[Feature]) -> Result<(), CommandError> {
         if features.iter().filter(|f| matches!(f.kind, FeatureKind::BaseFlange(_))).count() > 1 {
             return Err(CommandError::Invalid(
                 "This part already has a base flange, which sets the sheet for the whole part. Add edge flanges to it."
@@ -1053,14 +1067,15 @@ impl Document {
         Ok(Applied { inverse: old, redo: command, created: None, label })
     }
 
-    fn apply(&mut self, command: Command, restoring_history: bool) -> Result<Applied, CommandError> {
+    pub(crate) fn apply(&mut self, command: Command, restoring_history: bool) -> Result<Applied, CommandError> {
         if matches!(command, Command::SetAnnotationPlacement { .. }) {
             return self.apply_inner(command, restoring_history);
         }
         if crate::configs::handles(&command, !self.configurations.is_empty()) {
             return self.apply_configuration(command);
         }
-        let capture = !self.configurations.is_empty() && !matches!(command, Command::Batch { .. });
+        let whole = matches!(command, Command::Batch { .. } | Command::SetContents { .. } | Command::SetScript { .. });
+        let capture = !self.configurations.is_empty() && !whole;
         let before =
             capture.then(|| (Box::new(self.configurations.clone()), self.values.clone(), self.features.clone()));
         let properties = self.properties.clone();
@@ -1149,6 +1164,7 @@ impl Document {
             | Command::EditParameters { .. }
             | Command::SetConfigurationGrid { .. }
             | Command::RestoreConfigurations { .. }) => self.apply_configuration(command),
+            command @ (Command::SetScript { .. } | Command::SetContents { .. }) => self.apply_script(command),
             command @ (Command::Track { .. }
             | Command::SetValue { .. }
             | Command::Drive { .. }
@@ -1161,8 +1177,7 @@ impl Document {
                 self.check_inputs(&kind)?;
                 let position = position.unwrap_or_else(|| self.active_count());
                 let name = name.unwrap_or_else(|| self.fresh_name(kind.base_name()));
-                let feature =
-                    Feature { body: 0, id: FeatureId(self.next_id), name, kind, suppressed: false, via_assistant };
+                let feature = Feature { body: 0, id: self.give_id(), name, kind, suppressed: false, via_assistant };
                 let id = feature.id;
                 let label = format!("add {}", feature.name);
                 self.insert(feature.clone(), position)?;
@@ -1179,7 +1194,7 @@ impl Document {
                 let position = position.unwrap_or_else(|| self.active_count());
                 let feature = Feature {
                     body,
-                    id: FeatureId(self.next_id),
+                    id: self.give_id(),
                     name: self.fresh_name(kind.base_name()),
                     kind,
                     suppressed: false,
@@ -1371,7 +1386,8 @@ impl Document {
                 self.set_material_assignment(None, material, default_appearance, scope)
             }
             Command::SetBodyMaterial { body, material, default_appearance, scope } => {
-                if material.is_some() && !self.live_bodies().iter().any(|(key, _)| *key == body) {
+                // A body that was there when it was said may be one that is still to be built.
+                if material.is_some() && !restoring_history && !self.live_bodies().iter().any(|(key, _)| *key == body) {
                     return Err(CommandError::Invalid(format!("Body {} is absent from this configuration", body + 1)));
                 }
                 self.set_material_assignment(Some(body), material, default_appearance, scope)
@@ -1382,6 +1398,7 @@ impl Document {
                 }
                 if let AppearanceTarget::Body { body } = &target
                     && appearance.is_some()
+                    && !restoring_history
                     && !self.live_bodies().iter().any(|(key, _)| key == body)
                 {
                     return Err(CommandError::Invalid(format!("Body {} is absent from this configuration", body + 1)));
@@ -1661,6 +1678,11 @@ impl Document {
                     input["label"].as_str().ok_or("missing label")?,
                 );
                 Ok(())
+            }
+            "settle" => {
+                let depth = input["depth"].as_u64().ok_or("missing depth")? as usize;
+                let outcome = serde_json::from_value(parse("outcome")?).map_err(|e| e.to_string())?;
+                self.settle(depth, outcome).map(|_| ()).map_err(|e| e.to_string())
             }
             "abandon" => {
                 self.abandon(input["depth"].as_u64().ok_or("missing depth")? as usize).map_err(|e| e.to_string())

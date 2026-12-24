@@ -12,9 +12,10 @@
 //!   appearance data, `/6` for extrusion options, `/7` for Hole Wizard features,
 //!   `/8` for graded wall thickness, `/9` for slots, stepped holes, grid patterns,
 //!   fillet setback fits and faces replaced onto a plane, `/10` for wraps and fills,
-//!   `/11` for offset paths, `/13` for sheet metal, `/16` for references to other parts of
-//!   an assembly, or `/17` for bodies read from a file), the part's name and units, every
-//!   feature in tree order with its parameters, sketch and persistent
+//!   `/11` for offset paths, `/13` for sheet metal, `/15` for a part that keeps its script,
+//!   `/16` for references to other parts of an assembly, or `/17` for bodies read from a
+//!   file), the part's name and units, every feature in tree order with its parameters, sketch
+//!   and persistent
 //!   references, the rollback bar and the next free feature id, and when it has them
 //!   the part's text properties and its material and appearance assignments with copies
 //!   of what they use (see [`materials`](crate::materials)). It never holds kernel ids or
@@ -122,6 +123,10 @@ const SHEET_METAL_VERSION: u32 = 13;
 /// They still open, and save as [`READINGS_FORMAT`].
 pub const SHARED_EVIDENCE_FORMAT: &str = "soliddraft-part/14";
 const SHARED_EVIDENCE_VERSION: u32 = 14;
+/// Parts that keep the script that made them require this version. An older reader would
+/// change the part and leave its script behind.
+pub const SCRIPT_FORMAT: &str = "soliddraft-part/15";
+const SCRIPT_VERSION: u32 = 15;
 /// Parts whose sketches take curves from other parts of an assembly, or a plane kept with
 /// what finds it again, require this version, which also reads everything before it. An
 /// older reader would look for the other part's edges in this one.
@@ -138,9 +143,6 @@ const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
 const EARLY_OPTIONS_VERSION: u32 = 4;
 /// The newest part major version this reader accepts.
 pub const NEWEST_FORMAT: u32 = READINGS_VERSION;
-/// A version kept for work this one does not hold: scripts. Its files are refused like any
-/// newer file.
-const RESERVED_VERSIONS: [u32; 1] = [15];
 /// The format tag of part files from before the document envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-part/1";
 /// The file name extension parts are saved under.
@@ -167,7 +169,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -239,6 +241,11 @@ struct Recipe {
     display_states: soliddraft_document::display_state::DisplayStates<crate::materials::PartDisplay>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     opposite_of: Option<crate::OppositeHand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    script: Option<crate::PartScript>,
+    /// The edits that script does not say yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsaid_edits: Vec<crate::script::UnsaidEdit>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -292,10 +299,16 @@ impl Document {
     fn recipe(&self) -> Recipe {
         let cut_faces_named =
             self.stored_face_refs().iter().any(|(_, r)| r.generator == crate::reference::Generator::Cut);
-        let format = if reads_files(&self.features) {
+        let unsaid_edits = self.unsaid();
+        let holds = |needs: fn(&[Feature]) -> bool| {
+            needs(&self.features) || unsaid_edits.iter().any(|edit| needs(&edit.before.features))
+        };
+        let format = if holds(reads_files) {
             READINGS_FORMAT
-        } else if crate::context::needs_format(&self.features) {
+        } else if holds(crate::context::needs_format) {
             IN_CONTEXT_FORMAT
+        } else if self.script.is_some() {
+            SCRIPT_FORMAT
         } else if uses_sheet_metal(&self.features) {
             SHEET_METAL_FORMAT
         } else if self.opposite_of.is_some() {
@@ -339,6 +352,8 @@ impl Document {
             pmi: self.pmi.clone(),
             display_states: self.materials.display_states.clone(),
             opposite_of: self.opposite_of.clone(),
+            script: self.filed_script(),
+            unsaid_edits,
         }
     }
 
@@ -618,7 +633,7 @@ impl Document {
     ) -> Result<Document, FileError> {
         let probe: Value = serde_json::from_str(text)?;
         let found = probe.get("format").and_then(|f| f.as_str()).unwrap_or_default().to_string();
-        let known = |m: &u32| (1..=newest).contains(m) && !RESERVED_VERSIONS.contains(m);
+        let known = |m: &u32| (1..=newest).contains(m);
         let Some(version) = format_major(&found, "soliddraft-part").filter(known) else {
             return Err(FileError::Format { found });
         };
@@ -710,6 +725,9 @@ impl Document {
                 "shared import evidence requires {SHARED_EVIDENCE_FORMAT} or later"
             )));
         }
+        if version < SCRIPT_VERSION && recipe.script.is_some() {
+            return Err(FileError::Invalid(format!("a part's script requires {SCRIPT_FORMAT} or later")));
+        }
         materials.snapshots.normalise();
         materials.check().map_err(FileError::Invalid)?;
         let mut doc = Document::new(recipe.name, kernel);
@@ -758,6 +776,8 @@ impl Document {
             let generated = unrecorded_hash(doc.truth());
             doc.opposite_of.iter_mut().for_each(|of| of.generated = generated.clone());
         }
+        // Without edits it does not say, the script describes this part.
+        doc.read_script(recipe.script, recipe.unsaid_edits).map_err(FileError::Invalid)?;
         Ok(doc)
     }
 
@@ -1157,6 +1177,8 @@ fn shape_hash(truth: &Value) -> ContentHash {
             "next_body",
             "display_states",
             "opposite_of",
+            "script",
+            "unsaid_edits",
         ] {
             map.remove(key);
         }

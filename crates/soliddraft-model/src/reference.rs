@@ -219,7 +219,8 @@ impl FaceFingerprint {
     }
 
     fn changed(&self, surface: SurfaceKind, normal: Option<Vec3>) -> Option<String> {
-        if surface != self.surface {
+        // `Other` is a surface no reader had a name for, so naming it later changes nothing.
+        if surface != self.surface && self.surface != SurfaceKind::Other {
             return Some(format!("the face became {:?} instead of {:?}", surface, self.surface));
         }
         match (self.normal, normal) {

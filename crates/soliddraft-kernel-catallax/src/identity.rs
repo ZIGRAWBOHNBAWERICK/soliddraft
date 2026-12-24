@@ -20,7 +20,8 @@ use std::fmt::Debug;
 use crate::AppBody;
 use catallax_numbers::Real;
 use catallax_shapes::{
-    Circle, Cone, Curve, Cylinder, Ellipse, EllipticCylinder, Line, Plane, Point3, Sphere, Surface, Torus, Vector3,
+    Circle, Cone, Curve, Cylinder, Ellipse, EllipticCylinder, Line, Plane, Point3, Sphere, Surface, Torus, TorusSheet,
+    Vector3,
 };
 use catallax_topology::{Model, Sense};
 
@@ -252,6 +253,9 @@ fn surface(s: &Surface) -> Option<Vec<&Real>> {
         Surface::Cone(Cone { apex, axis, slope, ref_dir }) => reals(&[apex], &[axis, ref_dir], &[slope]),
         Surface::Sphere(Sphere { center, radius, axis, ref_dir }) => reals(&[center], &[axis, ref_dir], &[radius]),
         Surface::Torus(Torus { center, axis, major, minor, ref_dir }) => {
+            reals(&[center], &[axis, ref_dir], &[major, minor])
+        }
+        Surface::TorusSheet(TorusSheet { center, axis, major, minor, ref_dir }) => {
             reals(&[center], &[axis, ref_dir], &[major, minor])
         }
         Surface::EllipticCylinder(EllipticCylinder { origin, axis, major_dir, major_sq, minor_sq }) => {

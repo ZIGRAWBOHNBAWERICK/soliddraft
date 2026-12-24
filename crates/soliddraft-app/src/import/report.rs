@@ -103,12 +103,56 @@ pub fn row(doc: &Document, id: FeatureId, file: String, format: ImportFormat) ->
     if let Some((_, note)) = doc.model().import_notes().into_iter().find(|(import, _)| *import == model_id(id)) {
         why = format!("{why} {}", note.message);
     }
+    if let Some(missing) = undrawn(doc, id) {
+        why = format!("{} {missing}", sentence(&why));
+    }
     Row { file, format, tier, why, feature: Some(id) }
 }
 
-/// What to say of the imports of a part another version of the app saved, once it is open,
-/// and whether one of them came out different. The report lists every one.
+fn sentence(text: &str) -> String {
+    if text.ends_with('.') { text.to_owned() } else { format!("{text}.") }
+}
+
+/// The faces of import feature `id` that its picture leaves out, in words.
+pub fn undrawn(doc: &Document, id: FeatureId) -> Option<String> {
+    let body = doc.feature(id)?.body?;
+    let missing = doc.kernel().undrawn_faces(body).ok()?;
+    let named = |empty: bool| -> Vec<String> {
+        let faces = missing.iter().filter(|face| face.empty == empty);
+        faces.filter_map(|face| Some(doc.named_face(face.face)?.label.to_string())).collect()
+    };
+    missing_words(&named(false), &named(true))
+}
+
+/// Faces missing from the picture and faces with nothing to draw, in words.
+fn missing_words(gaps: &[String], empty: &[String]) -> Option<String> {
+    let listed = |names: &[String]| match names {
+        [one] => one.clone(),
+        [some @ .., last] if names.len() <= 6 => format!("{} and {last}", some.join(", ")),
+        _ => format!("{} faces", names.len()),
+    };
+    let mut said = Vec::new();
+    if !gaps.is_empty() {
+        let is = if gaps.len() == 1 { "is" } else { "are" };
+        said.push(format!("{} could not be drawn and {is} missing from the picture.", listed(gaps)));
+    }
+    if !empty.is_empty() {
+        let has = if empty.len() == 1 { "has" } else { "have" };
+        said.push(format!("{} {has} no area, so there is nothing to draw.", listed(empty)));
+    }
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// What to say of a part's imports once it is open: which another version of the app saved,
+/// and whose picture misses a face. Also whether that is a warning. The report lists every one.
 pub fn read_again(doc: &Document) -> Option<(String, bool)> {
+    let gap = doc.features.iter().filter(|f| matches!(f.kind, FeatureKind::ImportStep(_))).find_map(|f| {
+        let missing = doc.kernel().undrawn_faces(f.body?).ok()?;
+        missing.iter().any(|face| !face.empty).then(|| undrawn(doc, f.id))?
+    });
+    if let Some(gap) = gap {
+        return Some((gap, true));
+    }
     let mut notes: Vec<_> = doc.model().import_notes().into_iter().map(|(_, note)| note).collect();
     // The bodies of one file say the same when they all match.
     notes.sort_by_key(|note| !note.changed);
@@ -327,4 +371,25 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
         None => {}
     }
     state.import_report = open;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_faces_are_said_in_plain_words() {
+        let faces = |numbers: std::ops::Range<u32>| numbers.map(|n| format!("Face {n}")).collect::<Vec<_>>();
+        assert_eq!(missing_words(&[], &[]), None);
+        assert_eq!(
+            missing_words(&faces(8..9), &[]).unwrap(),
+            "Face 8 could not be drawn and is missing from the picture."
+        );
+        assert_eq!(
+            missing_words(&faces(1..4), &faces(5..6)).unwrap(),
+            "Face 1, Face 2 and Face 3 could not be drawn and are missing from the picture. \
+             Face 5 has no area, so there is nothing to draw."
+        );
+        assert!(missing_words(&faces(1..41), &[]).unwrap().starts_with("40 faces could not be drawn"));
+    }
 }

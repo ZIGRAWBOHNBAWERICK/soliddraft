@@ -205,10 +205,29 @@ impl Approximate {
         Ok(topology.faces.iter().map(carrier).collect())
     }
 
+    /// The features the finder reads on the body's own definition.
+    pub(crate) fn recognise(&self) -> KernelResult<recognition::Recognised> {
+        self.reading()?.recognise(&self.faces)
+    }
+}
+
+/// The features of an exact body read from a file, which states its planes and axes to its
+/// last digit whether or not it is exact.
+pub(crate) fn recognise_import(
+    model: &Model,
+    body: catallax_topology::BodyId,
+    ids: &BTreeMap<catallax_topology::FaceId, FaceId>,
+) -> KernelResult<recognition::Recognised> {
+    let keys = imported::face_keys(model, body);
+    let faces = keys.into_iter().filter_map(|(face, key)| Some((key, *ids.get(&face)?))).collect();
+    Reading::of_model(model, body).recognise(&faces)
+}
+
+impl Reading {
     /// The features the finder reads on a copy of the body set in its own frame, with
     /// their points and directions turned back into the part's.
-    pub(crate) fn recognise(&self) -> KernelResult<recognition::Recognised> {
-        let mut reading = self.reading()?;
+    fn recognise(mut self, ids: &BTreeMap<String, FaceId>) -> KernelResult<recognition::Recognised> {
+        let reading = &mut self;
         let frame = reading.frame();
         if let Some(axes) = &frame {
             reading.turn(axes);
@@ -217,7 +236,7 @@ impl Approximate {
         let ids = faces
             .into_iter()
             .zip(&reading.faces)
-            .map(|(native, face)| Some((native, *self.faces.get(&face.key)?)))
+            .map(|(native, face)| Some((native, *ids.get(&face.key)?)))
             .collect::<Option<_>>()
             .ok_or_else(|| KernelError::Unavailable("a face of the body has no interface id".into()))?;
         let mut found = crate::recognition::recognise(&model, body, &ids)?;

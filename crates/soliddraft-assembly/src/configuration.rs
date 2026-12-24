@@ -153,6 +153,9 @@ pub struct ConfigState {
     /// The exploded view's steps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub explode: Vec<ExplodeStep>,
+    /// The cuts and hole series left out, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cuts_off: Vec<u32>,
     /// The distances and angles of the root's mates, by mate id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mates: Vec<MateState>,
@@ -317,6 +320,7 @@ impl ConfigState {
             overrides: assembly.overrides.clone(),
             values: assembly.values.clone(),
             explode: assembly.explode.clone(),
+            cuts_off: assembly.cuts_off(),
             mates: assembly.known_mates().filter_map(|m| Some(MateState { id: m.id(), value: m.value()? })).collect(),
             patterns: assembly
                 .patterns
@@ -390,6 +394,9 @@ impl ConfigState {
             })
             .collect();
         assembly.explode = explode;
+        for cut in &mut assembly.cuts {
+            cut.suppressed = self.cuts_off.contains(&cut.id);
+        }
         Ok(())
     }
 

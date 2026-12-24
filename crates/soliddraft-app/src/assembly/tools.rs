@@ -5,6 +5,23 @@ use crate::mates::tools::refused;
 use serde_json::{Value, json};
 use soliddraft_assembly::Step;
 
+/// The assembly's cuts and hole series, each with how its parts came out.
+fn cuts(doc: &soliddraft_assembly::AssemblyDocument) -> Vec<Value> {
+    let results = doc.cut_results();
+    doc.assembly()
+        .cuts
+        .iter()
+        .map(|cut| {
+            let parts: Vec<_> = results.iter().filter(|r| r.cut == cut.id).map(crate::assembly_cuts::spoken).collect();
+            json!({
+                "id": cut.id, "name": cut.name, "kind": cut.kind, "suppressed": cut.suppressed,
+                "start": cut.start, "parts": cut.parts, "results": parts,
+                "into_parts": cut.written.is_some(), "out_of_date": doc.cut_out_of_date(cut.id),
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
     refresh(state);
     let s = state.assembly.session.as_mut()?;
@@ -46,7 +63,7 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
         "active": state.assembly.active, "name": s.doc.assembly().name, "path": s.doc.path(),
         "revision": s.doc.revision(), "geometry_hash": s.doc.assembly().geometry_hash(), "dirty": s.doc.is_dirty(), "undo": s.doc.undo_label(),
         "components": components, "occurrences": occurrences, "mates": mates, "values": values, "solver": solver,
-        "patterns": s.doc.assembly().patterns, "unresolved_mates": unresolved(&s.doc),
+        "patterns": s.doc.assembly().patterns, "cuts": cuts(&s.doc), "unresolved_mates": unresolved(&s.doc),
         "proof_rebuilds": s.doc.parts_rebuilt_for_proofs(),
         "configured": crate::configurations::tools::describe(&s.doc),
         "accepted_state": accepted_state(s),

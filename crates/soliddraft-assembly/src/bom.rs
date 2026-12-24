@@ -147,8 +147,9 @@ pub struct Bom {
     pub notes: Vec<String>,
 }
 
-/// What tells two rows of one list apart, before variants are counted.
-type Key = (DocumentId, Option<ConfigurationId>);
+/// What tells two rows of one list apart, before variants are counted. The last is a part
+/// cut in the assembly ([`crate::cuts`]), 0 for one that is not.
+type Key = (DocumentId, Option<ConfigurationId>, u32);
 
 /// A sub-assembly's contents: each row's key, quantity and contents, sorted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -386,7 +387,7 @@ impl AssemblyDocument {
             group.quantity += 1;
             if group.contents.is_none() {
                 group.contents = contents;
-                group.variant = inside.variant();
+                group.variant = if flags.has(Flags::ASSEMBLY) { inside.variant() } else { group.key.2 };
                 group.inside = inside;
                 group.definition = definition;
                 group.children = under;
@@ -440,6 +441,9 @@ impl AssemblyDocument {
         if let Some(shown) = &group.named {
             name = format!("{name} ({shown})");
         }
+        if let Some((cut, _)) = self.cut_name(group.definition) {
+            name = format!("{name} ({cut})");
+        }
         lines.push(BomLine {
             row: lines.len() as u32 + 1,
             item,
@@ -457,14 +461,15 @@ impl AssemblyDocument {
     /// names one. A placement that names the configuration its part was saved in shares
     /// the row of one that names none.
     fn row_key(&mut self, definition: DefinitionIndex, ids: &mut Identities) -> (Key, Option<String>) {
+        let cut = self.cut_name(definition).map_or(0, |(_, variant)| variant);
         let key = &self.store().get(definition).key;
         let (document, configuration) = (key.document, key.configuration.clone());
-        let Some(configuration) = configuration else { return ((document, None), None) };
+        let Some(configuration) = configuration else { return ((document, None, cut), None) };
         match self.part_identity(definition, ids) {
             Some(identity) => {
                 let named = identity.configuration_name(&configuration).to_owned();
                 let own = identity.saved_configuration() == configuration;
-                ((document, (!own).then_some(configuration)), Some(named))
+                ((document, (!own).then_some(configuration), cut), Some(named))
             }
             None => {
                 // A sub-assembly's configuration, or a part's that cannot be read.
@@ -472,7 +477,7 @@ impl AssemblyDocument {
                 let own = file.as_ref().is_some_and(|f| f.saved.as_ref() == Some(&configuration));
                 let named = file.and_then(|f| f.choices.into_iter().find(|(id, _)| *id == configuration));
                 let named = named.map_or_else(|| configuration.0.clone(), |(_, name)| name);
-                ((document, (!own).then_some(configuration)), Some(named))
+                ((document, (!own).then_some(configuration), cut), Some(named))
             }
         }
     }
@@ -505,9 +510,10 @@ impl AssemblyDocument {
 
 impl Group {
     fn new(key: Key, definition: DefinitionIndex) -> Group {
+        let variant = key.2;
         Group {
             key,
-            variant: 0,
+            variant,
             definition,
             contents: None,
             inside: Suppressed::default(),

@@ -22,15 +22,17 @@ use soliddraft_document::resolve::{Resolution, Resolver, repin};
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId, OpenDocument};
 use soliddraft_materials::{Appearance, Snapshots};
 use soliddraft_model::file::PartIdentity;
-use soliddraft_model::{Document as PartDocument, ValueTable};
+use soliddraft_model::{Document as PartDocument, Feature, ValueTable};
 use soliddraft_tessellation::{Level, Quality, Settings};
 
 use crate::bom::ItemNumber;
 use crate::configure::Reconfigured;
+use crate::cuts::shape::{Built, CutPartState, CutRevisions, CutShape, apply_features};
 use crate::file::{AssemblyPackage, FileError, RefCopy, display_entry, level_entry};
 use crate::load::{self, LevelJob, LevelWorker, LoadError, LoadEvent, LoadHandle, Lookup, OpenOptions, Structure};
 use crate::mates::bodies::{self, Scope};
 use crate::mates::{MateEntry, MateRefusal, Proofs, SolverStatus};
+use crate::mesh::{DisplayMesh, SharedMesh};
 use crate::occurrence::{Flags, OccurrenceIndex, OccurrenceTable, label_of};
 use crate::part_ops::Recheck;
 use crate::path::{ComponentId, OccurrencePath, PatternId, SourceId, Step};
@@ -150,6 +152,7 @@ pub(crate) struct Configured {
     configurations: crate::configuration::Configurations,
     explode: Vec<crate::configuration::ExplodeStep>,
     collision: Vec<crate::schema::CollisionChoice>,
+    cuts: Vec<crate::cuts::AssemblyCut>,
     next_configured_id: u32,
 }
 
@@ -162,6 +165,7 @@ impl Configured {
             configurations: truth.configurations.clone(),
             explode: truth.explode.clone(),
             collision: truth.collision.clone(),
+            cuts: truth.cuts.clone(),
             next_configured_id: truth.next_configured_id,
         }
     }
@@ -173,6 +177,7 @@ impl Configured {
         truth.configurations = self.configurations.clone();
         truth.explode = self.explode.clone();
         truth.collision = self.collision.clone();
+        truth.cuts = self.cuts.clone();
         truth.next_configured_id = self.next_configured_id;
     }
 }
@@ -253,6 +258,16 @@ pub struct AssemblyDocument {
     /// Loads coarse and fine meshes on request, for the current generation.
     levels: Option<LevelWorker>,
     exact: HashMap<DefinitionIndex, Arc<Mutex<PartDocument>>>,
+    /// The definitions that show parts as assembly cuts leave them ([`crate::cuts`]).
+    pub(crate) cut_shapes: HashMap<DefinitionIndex, CutShape>,
+    /// The revisions references name cut parts by.
+    pub(crate) cut_revisions: CutRevisions,
+    /// Their pictures from before the structure was last read, by key.
+    pub(crate) cut_meshes: HashMap<DefinitionKey, (SharedMesh, Built)>,
+    /// How each part of each active cut came out.
+    pub(crate) cut_states: Vec<CutPartState>,
+    /// The hole series whose written holes no longer lie where the parts are.
+    pub(crate) cuts_out_of_date: HashSet<u32>,
     pub(crate) drag: Option<crate::mates::drag::Drag>,
     /// True while the exploded view is shown.
     pub(crate) exploded: bool,
@@ -343,6 +358,8 @@ pub enum ExactInput {
         bytes: Vec<u8>,
         /// The configuration, or `None` for the one the file was saved in.
         configuration: Option<ConfigurationId>,
+        /// What assembly cuts add to it.
+        cuts: Arc<Vec<Feature>>,
     },
 }
 
@@ -351,8 +368,10 @@ impl ExactInput {
     pub fn build(&self, source: &KernelSource) -> Result<Arc<Mutex<PartDocument>>, String> {
         match self {
             ExactInput::Built(part) => Ok(part.clone()),
-            ExactInput::File { bytes, configuration } => {
-                Ok(Arc::new(Mutex::new(source.exact(bytes, configuration.as_ref())?)))
+            ExactInput::File { bytes, configuration, cuts } => {
+                let mut part = source.exact(bytes, configuration.as_ref())?;
+                apply_features(&mut part, cuts);
+                Ok(Arc::new(Mutex::new(part)))
             }
         }
     }
@@ -409,6 +428,11 @@ impl AssemblyDocument {
             loading: None,
             levels: None,
             exact: HashMap::new(),
+            cut_shapes: HashMap::new(),
+            cut_revisions: CutRevisions::default(),
+            cut_meshes: HashMap::new(),
+            cut_states: Vec::new(),
+            cuts_out_of_date: HashSet::new(),
             shown_configurations: HashMap::new(),
             drag: None,
             exploded: false,
@@ -496,6 +520,12 @@ impl AssemblyDocument {
                 let _ = i;
             }
         }
+        // The indices of cut parts go with the old store; their pictures are kept.
+        for (i, shape) in self.cut_shapes.drain() {
+            if let Some(mesh) = &old.get(i).mesh {
+                self.cut_meshes.insert(old.get(i).key.clone(), (mesh.clone(), shape.built));
+            }
+        }
         self.store = store;
         self.table = s.table;
         self.table.refresh_bounds(&self.store);
@@ -552,6 +582,7 @@ impl AssemblyDocument {
         let done = self.loading.as_ref().is_some_and(LoadHandle::is_done);
         if done {
             self.loading = None;
+            self.sync_cuts();
             if self.bvh.is_none() && self.bvh_job.is_none() {
                 self.start_bvh();
             }
@@ -563,12 +594,16 @@ impl AssemblyDocument {
     /// freshness took, when they ran.
     pub fn finish_loading(&mut self) -> Option<(std::time::Duration, std::time::Duration)> {
         let mut times = None;
+        let was_loading = self.loading.is_some();
         while let Some(handle) = self.loading.as_mut() {
             match handle.next_event() {
                 Some(LoadEvent::Finished { display, freshness }) => times = Some((display, freshness)),
                 Some(e) => self.apply_event(e),
                 None => self.loading = None,
             }
+        }
+        if was_loading {
+            self.sync_cuts();
         }
         times
     }
@@ -588,7 +623,8 @@ impl AssemblyDocument {
         }
         let worker = self.levels.as_mut().expect("made above");
         for &(def, level) in wanted {
-            if def.0 as usize >= self.store.len() || level == Level::Standard {
+            // A cut part has only its standard picture.
+            if def.0 as usize >= self.store.len() || level == Level::Standard || self.cut_shapes.contains_key(&def) {
                 continue;
             }
             let d = self.store.get(def);
@@ -908,6 +944,7 @@ impl AssemblyDocument {
             removed: Vec::new(),
         });
         self.redo.clear();
+        self.sync_cuts();
     }
 
     /// Takes the truth now as the undo step `label` from `before`, with no rows to restore.
@@ -924,6 +961,7 @@ impl AssemblyDocument {
             removed: Vec::new(),
         });
         self.redo.clear();
+        self.sync_cuts();
     }
 
     /// The records `like` holds, as an edit leaves them. The format says what the truth uses
@@ -1673,6 +1711,11 @@ impl AssemblyDocument {
     }
 
     fn apply_record(&mut self, r: &Record, undo: bool) {
+        self.restore_record(r, undo);
+        self.sync_cuts();
+    }
+
+    fn restore_record(&mut self, r: &Record, undo: bool) {
         let (image, rows) = if undo { (&r.before, &r.rows_before) } else { (&r.after, &r.rows_after) };
         if let Some(whole) = &image.whole {
             self.assembly = (**whole).clone();
@@ -1795,6 +1838,8 @@ impl AssemblyDocument {
                 used.insert(self.table.definitions()[row]);
             }
         }
+        // The uncut part's picture too: it is what a cut's place is found on.
+        used.extend(used.clone().iter().filter_map(|d| Some(self.cut_shapes.get(d)?.base)));
         let mut readers: Vec<_> = self.packages.iter().map(AssemblyPackage::reader).collect();
         let mut sorted: Vec<DefinitionIndex> = used.into_iter().collect();
         sorted.sort();
@@ -1820,18 +1865,27 @@ impl AssemblyDocument {
                 }
                 continue;
             }
-            let name = display_entry(d.quality.as_ref(), d.key.configuration.as_ref());
-            let bytes: Option<Arc<[u8]>> = readers
-                .iter_mut()
-                .find_map(|r| r.entry(id, rev, &name).ok().flatten())
-                .map(Into::into)
-                .or_else(|| d.mesh.as_ref().map(|m| m.encode("soliddraft").into()));
+            let name = if d.key.cut.is_some() {
+                self.cut_entry(i)
+            } else {
+                display_entry(d.quality.as_ref(), d.key.configuration.as_ref())
+            };
+            let bytes: Option<Arc<[u8]>> =
+                readers.iter_mut().find_map(|r| r.entry(id, rev, &name).ok().flatten()).map(Into::into).or_else(|| {
+                    // A cut part's copy also says what its cuts did.
+                    let note = self.cut_shapes.get(&i).map(|s| serde_json::to_string(&s.built));
+                    let note = note.transpose().ok()?.unwrap_or_else(|| "soliddraft".into());
+                    d.mesh.as_ref().map(|m| m.encode(&note).into())
+                });
             let Some(bytes) = bytes else { continue };
             let slot = *at.entry((id, rev.clone())).or_insert_with(|| {
                 out.push(RefCopy { document: id, revision: rev.clone(), entries: Vec::new() });
                 out.len() - 1
             });
             out[slot].entries.push((name, bytes));
+            if d.key.cut.is_some() {
+                continue;
+            }
             // The coarse level too, when it was loaded or the file already has it, so a
             // reopened assembly can show far parts coarse without asking for them.
             let coarse = level_entry(d.quality.as_ref(), d.key.configuration.as_ref(), Level::Coarse);
@@ -1964,7 +2018,8 @@ impl AssemblyDocument {
             return Err("only parts have an exact body".into());
         }
         let r = self.refs.get(&def).ok_or("the definition has no reference")?;
-        Ok(ExactInput::File { bytes: self.revision_bytes(r)?, configuration: r.configuration.clone() })
+        let cuts = self.cut_shapes.get(&def).map(|s| s.features.clone()).unwrap_or_default();
+        Ok(ExactInput::File { bytes: self.revision_bytes(r)?, configuration: r.configuration.clone(), cuts })
     }
 
     /// Takes the part built from this document's [`ExactInput`] for `def` as its exact
@@ -2050,6 +2105,40 @@ impl AssemblyDocument {
                 d.state = if d.mesh.is_some() { LoadState::DisplayReady } else { LoadState::MetadataOnly };
             }
         }
+    }
+
+    /// Gives a definition of the same part the reference `base` is reached by.
+    pub(crate) fn share_reference(&mut self, base: DefinitionIndex, made: DefinitionIndex) {
+        if let Some(r) = self.refs.get(&base).cloned() {
+            self.refs.insert(made, r);
+        }
+        if let Some(parent) = self.parents.get(&base).copied() {
+            self.parents.insert(made, parent);
+        }
+    }
+
+    /// Rows changed what they show: the hierarchy is built again when next asked.
+    pub(crate) fn drop_bvh(&mut self) {
+        self.bvh = None;
+        self.bvh_job = None;
+    }
+
+    /// The part a definition shows as its file holds it, with no cuts and freshly read.
+    pub(crate) fn uncut_input(&self, def: DefinitionIndex) -> Result<ExactInput, String> {
+        let r = self.refs.get(&def).ok_or("the definition has no reference")?;
+        let configuration = r.configuration.clone();
+        Ok(ExactInput::File { bytes: self.revision_bytes(r)?, configuration, cuts: Arc::default() })
+    }
+
+    /// The copy of a cut part's picture a file this document reads holds, and the note
+    /// saved with it.
+    pub(crate) fn saved_cut_mesh(&self, def: DefinitionIndex) -> Option<(DisplayMesh, String)> {
+        let key = &self.store.get(def).key;
+        let name = self.cut_entry(def);
+        self.packages.iter().find_map(|p| {
+            let bytes = p.reader().entry(key.document, &key.revision, &name).ok().flatten()?;
+            DisplayMesh::decode(&bytes).ok()
+        })
     }
 
     // ----- references -----
@@ -2150,6 +2239,8 @@ impl AssemblyDocument {
         doc.refs = self.refs.clone();
         doc.parents = self.parents.clone();
         doc.certified = self.certified.clone();
+        doc.cut_shapes = self.cut_shapes.clone();
+        doc.cut_revisions = self.cut_revisions.clone();
         doc.drag = self.drag.clone();
         doc
     }
@@ -2169,6 +2260,9 @@ impl AssemblyDocument {
         let mut candidate = AssemblyDocument::from_parts(path, id, truth, packages.clone(), self.options.clone());
         // Meshes already loaded are kept for the definitions the candidate still shows.
         candidate.store = self.store.clone();
+        candidate.cut_shapes = self.cut_shapes.clone();
+        candidate.cut_revisions = self.cut_revisions.clone();
+        candidate.cut_meshes = self.cut_meshes.clone();
         let mut lookup = Lookup::with_packages(packages, candidate.path.as_deref(), &self.options);
         candidate.restructure(&mut lookup)?;
         candidate.start_loading(lookup);
@@ -2207,6 +2301,10 @@ impl AssemblyDocument {
         self.packages = candidate.packages;
         self.levels = None;
         self.exact.clear();
+        self.cut_shapes = candidate.cut_shapes;
+        self.cut_meshes = candidate.cut_meshes;
+        self.cut_states = candidate.cut_states;
+        self.cuts_out_of_date = candidate.cuts_out_of_date;
         self.bvh = None;
         self.bvh_job = None;
         self.bvh_moved.clear();
@@ -2223,6 +2321,7 @@ impl AssemblyDocument {
             removed: Vec::new(),
         });
         self.redo.clear();
+        self.sync_cuts();
     }
 
     /// True when moving the occurrence at `path` moves a part a mate reads: it is one, or
@@ -2365,6 +2464,7 @@ impl AssemblyDocument {
                 self.options.clone(),
             );
             candidate.store = self.store.clone();
+            candidate.cut_revisions = self.cut_revisions.clone();
             let mut lookup = Lookup::with_packages(self.packages.clone(), self.path.as_deref(), &self.options);
             match candidate.restructure(&mut lookup) {
                 Err(error) => problems.push(format!(

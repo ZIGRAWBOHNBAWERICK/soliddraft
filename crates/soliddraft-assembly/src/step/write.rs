@@ -11,9 +11,11 @@ use std::sync::Arc;
 use serde_json::Value;
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocumentId};
 use soliddraft_kernel_api::{ImportFormat, Kernel, StepComponent, StepContent, StepDefinition, StepStructure};
+use soliddraft_model::Feature;
 use soliddraft_model::{Document as PartDocument, StepHead};
 
 use super::{RECORD_FORMAT, file_stem, said};
+use crate::cuts::shape::apply_features;
 use crate::document::AssemblyDocument;
 use crate::file::AssemblyPackage;
 use crate::occurrence::{Flags, OccurrenceIndex};
@@ -35,7 +37,8 @@ pub struct StepWritten {
 }
 
 /// One part, however often it is placed.
-type PartKey = (DocumentId, Option<ConfigurationId>, ContentHash);
+/// The last is the shape a cut leaves, so parts cut alike are one product.
+type PartKey = (DocumentId, Option<ConfigurationId>, ContentHash, Option<u32>);
 
 /// Writes the open assembly, as its active configuration shows it, as STEP. Suppressed
 /// occurrences are left out; hidden ones are written. Parts are rebuilt on `source`'s
@@ -57,12 +60,15 @@ enum Node {
     Assembly { name: String, part_number: String, components: Vec<Placed> },
 }
 
+/// A part's file, the configuration shown and what assembly cuts add to it.
+type PartFile = (Vec<u8>, Option<ConfigurationId>, Arc<Vec<Feature>>);
+
 /// A distinct part still to be written.
 struct PartJob {
     /// Its file name's stem.
     stem: String,
     /// Its file and the configuration placed.
-    file: Result<(Vec<u8>, Option<ConfigurationId>), String>,
+    file: Result<PartFile, String>,
     /// The assembly colours its occurrences show; `None` for its own colour.
     colours: BTreeSet<Option<[u8; 3]>>,
 }
@@ -161,7 +167,7 @@ fn placed(doc: &AssemblyDocument, row: OccurrenceIndex) -> Vec<OccurrenceIndex> 
 /// One part of the file: two placements of one shape are one, however they name it.
 fn key(doc: &AssemblyDocument, def: DefinitionIndex) -> PartKey {
     let k = &doc.store().get(def).key;
-    (k.document, doc.other_configuration(def), k.revision.clone())
+    (k.document, doc.other_configuration(def), k.revision.clone(), doc.cut_name(def).map(|(_, shape)| shape))
 }
 
 impl Reader {
@@ -214,9 +220,10 @@ impl Reader {
             return node;
         }
         let stem = doc.store().get(def).label.clone();
+        let cuts = doc.cut_shapes.get(&def).map(|s| s.features.clone()).unwrap_or_default();
         let file = doc.reference(def).cloned().ok_or_else(|| "its file is not known".to_owned()).and_then(|r| {
             let bytes = doc.revision_bytes(&r)?;
-            Ok((bytes, r.configuration))
+            Ok((bytes, r.configuration, cuts))
         });
         let colours = self.colours.get(&key).cloned().unwrap_or_default();
         let node = self.add(Node::Part(PartJob { stem, file, colours }));
@@ -286,7 +293,7 @@ impl Writer<'_> {
 
     fn part_definition(&mut self, job: PartJob) -> Result<StepDefinition, String> {
         let PartJob { stem, file, colours } = job;
-        let (bytes, configuration) = file?;
+        let (bytes, configuration, cuts) = file?;
         let configuration = configuration.as_ref();
         let head =
             PartDocument::read_step_head(&bytes, configuration, self.kernel.clone()).map_err(|e| e.to_string())?;
@@ -301,10 +308,12 @@ impl Writer<'_> {
             self.notes.push((name.clone(), kept.into()));
         }
         let colour = assembly_colour.or(head.colour);
-        let step = match self.own_file(&head, colour) {
+        // A part cut in the assembly is no longer the file it was imported from.
+        let step = match self.own_file(&head, colour).filter(|_| cuts.is_empty()) {
             Some(file) => file,
             None => {
-                let part = self.source.exact(&bytes, configuration)?;
+                let mut part = self.source.exact(&bytes, configuration)?;
+                apply_features(&mut part, &cuts);
                 let out = part.export(soliddraft_exchange::Format::Step)?;
                 if let soliddraft_exchange::Report::Step(report) = &out.report
                     && (report.tolerant || report.approximate.is_some() || !report.within_tolerance)

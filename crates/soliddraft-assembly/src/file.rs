@@ -198,6 +198,7 @@ impl Assembly {
             unresolved_mates: &self.unresolved_mates,
             opposite_of: self.opposite_of.as_ref(),
             collision: &self.collision,
+            cuts: &self.cuts,
             next_id: self.next_id,
             next_configured_id: self.next_configured_id,
         };
@@ -249,7 +250,7 @@ impl Assembly {
             map.remove("opposite_of");
             map.remove("item_numbers");
             map.remove("collision");
-            for list in ["components", "patterns"] {
+            for list in ["components", "patterns", "cuts"] {
                 if let Some(Value::Array(items)) = map.get_mut(list) {
                     for item in items.iter_mut().filter_map(Value::as_object_mut) {
                         item.remove("name");
@@ -458,6 +459,8 @@ struct TruthOut<'a> {
     opposite_of: Option<&'a crate::schema::OppositeAssembly>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     collision: &'a [crate::schema::CollisionChoice],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    cuts: &'a [crate::cuts::AssemblyCut],
     next_id: u32,
     #[serde(skip_serializing_if = "is_first_id")]
     next_configured_id: u32,

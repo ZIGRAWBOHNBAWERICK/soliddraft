@@ -48,6 +48,7 @@ use soliddraft_tessellation::Settings;
 
 use crate::bom::ItemNumber;
 use crate::configuration::{Configurations, ExplodeStep};
+use crate::cuts::AssemblyCut;
 use crate::mates::{Mate, MateEntry, MateId};
 use crate::part_ops::MirrorAxis;
 use crate::path::{ComponentId, OccurrencePath, PatternId, SourceId, Step};
@@ -67,8 +68,10 @@ pub const ITEM_NUMBERS_FORMAT: &str = "soliddraft-assembly/4";
 pub const PART_OPS_FORMAT: &str = "soliddraft-assembly/5";
 /// Assembly truth with chosen collision shapes, which earlier versions do not know.
 pub const COLLISION_FORMAT: &str = "soliddraft-assembly/6";
+/// Assembly truth with cuts and hole series, which earlier versions do not know.
+pub const CUTS_FORMAT: &str = "soliddraft-assembly/8";
 /// The newest assembly major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = 6;
+pub const NEWEST_FORMAT: u32 = 8;
 
 /// The collision shape robot export gives a part, in place of the one it picks itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -164,6 +167,9 @@ pub struct Assembly {
     /// one that fits it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collision: Vec<CollisionChoice>,
+    /// Cuts and hole series made in the assembly, by id order ([`crate::cuts`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cuts: Vec<AssemblyCut>,
     /// The next free id for a component, pattern, source, mate or value. Ids are never
     /// reused.
     pub next_id: u32,
@@ -689,6 +695,7 @@ impl Assembly {
             unresolved_mates: Vec::new(),
             opposite_of: None,
             collision: Vec::new(),
+            cuts: Vec::new(),
             viewport_states: DisplayStates::default(),
             mates: Vec::new(),
             values: ValueTable::default(),
@@ -706,7 +713,9 @@ impl Assembly {
     }
 
     pub(crate) fn written_format(&self) -> &'static str {
-        if !self.collision.is_empty() {
+        if !self.cuts.is_empty() {
+            CUTS_FORMAT
+        } else if !self.collision.is_empty() {
             COLLISION_FORMAT
         } else if !self.unresolved_mates.is_empty()
             || self.opposite_of.is_some()
@@ -832,6 +841,7 @@ impl Assembly {
         self.collision.sort_by(|a, b| a.path.cmp(&b.path));
         self.appearances.sort_by(|a, b| a.path.cmp(&b.path));
         self.mates.sort_by_key(MateEntry::order);
+        self.cuts.sort_by_key(|c| c.id);
         self.snapshots.normalise();
         self.normalize_configurations();
     }
@@ -899,7 +909,8 @@ impl Assembly {
             .chain(self.components.iter().map(|c| c.id.0))
             .chain(self.patterns.iter().map(|p| p.id.0))
             .chain(self.known_mates().map(|m| m.id().0))
-            .chain(self.values.ids());
+            .chain(self.values.ids())
+            .chain(self.cuts.iter().map(|c| c.id));
         for id in all {
             if !ids.insert(id) {
                 return bad(format!("id {id} is used twice"));
@@ -975,6 +986,7 @@ impl Assembly {
         }
         self.validate_mates()?;
         self.validate_configurations()?;
+        self.validate_cuts()?;
         for o in &self.overrides {
             let Some(first) = o.path.steps().first() else {
                 return bad("an override has an empty path".into());

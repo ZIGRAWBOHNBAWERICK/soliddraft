@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.assembly_cuts"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/assembly_cuts/"]
+module = ["assembly_cuts"]

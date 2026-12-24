@@ -289,7 +289,8 @@ impl AssemblyDocument {
     fn exact_box(&mut self, row: OccurrenceIndex) -> Option<Aabb> {
         let path = self.table.path(row);
         let scope = Scope::new(&self.assembly, &self.table, &self.store);
-        let source = scope.part_source(&path).ok()?;
+        // The file's own box: a copy places the file, not this occurrence's cuts.
+        let source = scope.part_file(&path).ok()?;
         let source = self.rebased_source(&source, &scope.chain(&path));
         let part = self.proof_part(&source).ok()?;
         let part = part.lock().ok()?;

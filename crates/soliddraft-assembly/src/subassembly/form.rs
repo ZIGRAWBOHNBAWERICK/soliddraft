@@ -523,6 +523,9 @@ fn check_carried(
         if truth.collision.iter().any(|a| under(&a.path)) {
             return refuse(c, "has a collision shape of its own chosen");
         }
+        if truth.cuts.iter().any(|cut| under(&cut.start.path) || cut.parts.iter().any(under)) {
+            return refuse(c, "has a cut or hole series of the assembly's");
+        }
         if truth.explode.iter().any(|s| s.occurrences.iter().any(under)) {
             return refuse(c, "is moved by the exploded view");
         }

@@ -1014,7 +1014,8 @@ impl AssemblyDocument {
     /// root's folder finds it.
     fn part_at(&self, truth: &Assembly, path: &OccurrencePath) -> Result<(DocRef, DocRef), MateRefusal> {
         if let ([_], Some(id)) = (path.steps(), super::holder(path)) {
-            let source = Self::part_source(truth, id)?;
+            let scope = Scope::new(truth, &self.table, &self.store);
+            let source = scope.shown(path, Self::part_source(truth, id)?);
             return Ok((source.clone(), source));
         }
         let scope = Scope::new(truth, &self.table, &self.store);

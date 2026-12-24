@@ -405,8 +405,15 @@ impl<'a> Scope<'a> {
             .collect()
     }
 
-    /// The reference of the part placed at `path`, as the assembly holding it has it.
+    /// The reference of the part placed at `path` as the occurrence shows it, its cuts
+    /// included: what reads the occurrence's geometry builds from.
     pub fn part_source(&self, path: &OccurrencePath) -> Result<DocRef, MateRefusal> {
+        Ok(self.shown(path, self.part_file(path)?))
+    }
+
+    /// The reference of the part placed at `path`, as the assembly holding it has it: the
+    /// file, for what is decided about the part rather than this occurrence of it.
+    pub(crate) fn part_file(&self, path: &OccurrencePath) -> Result<DocRef, MateRefusal> {
         let steps = path.steps();
         let Some(last) = steps.last().filter(|_| steps.iter().all(|s| s.member.is_none())) else {
             return Err(invalid(format!("mates reach components, not pattern members: {path}")));
@@ -420,6 +427,17 @@ impl<'a> Scope<'a> {
             return Err(invalid(format!("{path} is a subassembly; name one of the parts inside it by its path")));
         }
         Ok(source.document.clone())
+    }
+
+    /// `reference` as the occurrence at `path` shows its part. A part the assembly cuts
+    /// is a revision of its own, so that everything which builds the part from a
+    /// reference builds it cut ([`crate::cuts`]).
+    pub(crate) fn shown(&self, path: &OccurrencePath, mut reference: DocRef) -> DocRef {
+        let cut = self.table.find(path).and_then(|row| self.store.get(self.table.definition(row)).key.cut.as_ref());
+        if let Some(cut) = cut {
+            reference.pinned = crate::cuts::shape::shown_revision(&reference.pinned, cut);
+        }
+        reference
     }
 
     /// Every assembly whose mates the root solves: the root, then each flexible

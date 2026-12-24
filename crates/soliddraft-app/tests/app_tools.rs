@@ -917,6 +917,31 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let back = s.call("import_step_assembly", json!({ "path": s.path("rig.step"), "out": s.path("back.dwasm") }));
     assert_eq!(back["occurrences"], step["occurrences"], "{back}");
 
+    // Cuts and hole series on two stacked plates, each change one step.
+    s.call("assembly_show_part", json!({}));
+    s.call("new_part", json!({}));
+    let square = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 40, "height": 40 });
+    s.call("sketch", json!({ "plane": "top", "shapes": [square] }));
+    s.call("extrude", json!({ "sketch": "Sketch1", "depth": 10, "flip": false }));
+    let slab = s.path("slab.dwprt");
+    s.call("save", json!({ "path": slab }));
+    let made = s.call("make_assembly", json!({}));
+    let upper = made["assembly"]["components"][0]["path"].clone();
+    let below = json!({ "translation": [0, 0, -10], "rotation": [0, 0, 0, 1] });
+    s.call("insert_component", json!({ "paths": [slab], "placement": below }));
+    s.call("assembly_save", json!({ "path": s.path("stack.dwasm") }));
+    let series = json!({ "path": upper, "point": [10, 5, 10], "size": "M6", "into": "assembly" });
+    let series = s.call("assembly_hole_series", series)["cut_id"].clone();
+    let cut = s.call("assembly_cut", json!({ "path": upper, "point": [-10, 0, 10], "diameter": 6 }))["cut_id"].clone();
+    s.call("assembly_suppress_cut", json!({ "cut_id": cut, "suppressed": true }));
+    s.call("assembly_delete_cut", json!({ "cut_id": cut }));
+    // The holes go into the part files only with the part closed in its tab.
+    s.call("assembly_show_part", json!({}));
+    s.call("new_part", json!({}));
+    s.call("show_assembly", json!({}));
+    let written = s.call("assembly_write_holes", json!({ "cut_id": series }));
+    assert_eq!(written["files"], json!([slab]), "{written}");
+
     s.call("assembly_show_part", json!({}));
     s.call("new_part", json!({}));
     std::fs::write(s.dir.join("source.step"), include_bytes!("../../../ci/fixtures/import/block-seam-4um.step"))

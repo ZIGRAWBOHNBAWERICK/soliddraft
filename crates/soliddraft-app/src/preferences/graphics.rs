@@ -250,7 +250,9 @@ pub(crate) fn current_view_controls(
     row(ui, highlight, "fov", |ui| {
         ui.add_enabled(
             camera_editable && view.perspective,
-            egui::Slider::new(&mut view.field_of_view, 15.0..=90.0).suffix("°").text("Field of view"),
+            crate::number_field::NumberSlider::new(&mut view.field_of_view, 15.0..=90.0)
+                .suffix("°")
+                .text("Field of view"),
         )
         .on_disabled_hover_text("Turn on Perspective to change the field of view.");
     });

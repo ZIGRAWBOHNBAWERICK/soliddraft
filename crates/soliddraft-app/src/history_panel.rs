@@ -244,8 +244,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 6, bottom: 8 }).show(ui, |ui| {
         let mut step = current;
         ui.spacing_mut().slider_width = (ui.available_width() - 4.0).max(40.0);
-        let slider =
-            ui.add_enabled(can_edit && total > 0, egui::Slider::new(&mut step, 0..=total.max(1)).show_value(false));
+        let slider = ui.add_enabled(
+            can_edit && total > 0,
+            crate::number_field::NumberSlider::new(&mut step, 0..=total.max(1)).show_value(false),
+        );
         slider.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Slider, can_edit && total > 0, "History rollback scrubber")
         });

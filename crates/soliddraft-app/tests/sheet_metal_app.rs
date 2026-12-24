@@ -1,10 +1,12 @@
 //! Sheet metal in the app (ROADMAP 8.3): agreed part S1 built and edited through the
 //! ribbon, its forms and a viewport pick, S5 sized by a bend table typed into the form,
-//! and each flat pattern exported as DXF.
+//! and each flat pattern exported as DXF. Then what the forms must not do to a part: change
+//! it when a box is ticked or a field tabbed through, or offer what the part cannot take.
 
 #[path = "support/ui.rs"]
 mod ribbon;
 
+use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use ribbon::App;
 use serde_json::{Value, json};
@@ -12,6 +14,7 @@ use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
 use soliddraft_app::document::{Document, Selection};
 use soliddraft_app::state::{AppAction, EditorParams};
 use soliddraft_assistant::{Caller, tools::call_checked};
+use soliddraft_model::sheet_metal::{BendMeasure, SheetSettings};
 
 fn call(doc: &mut Document, tool: &str, input: Value) {
     let mut tools = CommandTools { doc, book: &mut ProposalBook::default(), surface: Surface::Mcp, drawing: None };
@@ -188,5 +191,223 @@ fn a_channel_is_sized_by_a_bend_table_typed_into_the_form() {
 
         let dxf = export(app, &case, "s5.dxf");
         assert!(dxf.contains("OUTLINE") && dxf.contains("BEND_UP"));
+    });
+}
+
+/// Clicks a box or a button of the form, scrolling the panel to it first.
+fn press_in_form(app: &mut App, label: &str) {
+    app.get_by_role_and_label(Role::Button, label).scroll_to_me();
+    app.run_steps(24);
+    app.get_by_role_and_label(Role::Button, label).click();
+    app.run_steps(8);
+}
+
+fn tick(app: &mut App, label: &str) {
+    app.get_by_label(label).scroll_to_me();
+    app.run_steps(24);
+    app.get_by_label(label).click();
+    app.run_steps(8);
+}
+
+fn disabled(app: &App, label: &str) -> bool {
+    app.get_by_label(label).accesskit_node().is_disabled()
+}
+
+fn edit_feature(app: &mut App, name: &str) {
+    select_feature(app, name);
+    ribbon::run_command(app, "edit_feature");
+}
+
+/// The form's sheet, for a base flange.
+fn form_sheet(app: &App) -> SheetSettings {
+    match app.state().state.editor.as_ref().map(|e| &e.params) {
+        Some(EditorParams::BaseFlange(flange)) => flange.sheet.clone(),
+        other => panic!("not the base flange's form: {other:?}"),
+    }
+}
+
+/// The flat pattern, every line and number of it.
+fn pattern(app: &App) -> String {
+    format!("{:?}", app.state().state.doc.model().flat_pattern().expect("a base flange").expect("it unfolds"))
+}
+
+/// The name of the edge with its middle at `middle`.
+fn edge(doc: &Document, middle: [f32; 3]) -> String {
+    let near = |e: &&soliddraft_app::document::NamedEdge| e.midpoint.distance(middle.into()) < 0.01;
+    let edge = doc.edges.iter().find(near).expect("an edge there");
+    format!("{} · {}", doc.feature(edge.feature).unwrap().name, edge.label)
+}
+
+/// A rectangle from the origin as a base flange 2 mm thick with a 2 mm radius, and a
+/// flange 20 mm long from the middle of the upper edge along its near side.
+fn flanged_plate(width: f64, height: f64, flange: Value) -> Document {
+    let mut doc = ribbon::blank();
+    let shape = json!({"shape":"rectangle","center":[width / 2.0, height / 2.0, 0.0],"width":width,"height":height});
+    call(&mut doc, "sketch", json!({"plane":"top","shapes":[shape]}));
+    call(&mut doc, "base_flange", json!({"sketch":"Sketch1","thickness":2,"radius":2}));
+    let mut line = json!({"edge":edge(&doc, [(width / 2.0) as f32, 0.0, 2.0]),"length":20});
+    line.as_object_mut().unwrap().extend(flange.as_object().unwrap().clone());
+    call(&mut doc, "edge_flange", line);
+    doc
+}
+
+/// A channel: 40, 60 and 40 mm lines bent into a strip 150 wide, 3 thick, radius 3.
+fn channel(table: Value) -> Document {
+    let mut doc = ribbon::blank();
+    let at = |p: [f64; 2]| json!({"u":p[0],"v":p[1]});
+    let lines: Vec<Value> = [[[0.0, 40.0], [0.0, 0.0]], [[0.0, 0.0], [60.0, 0.0]], [[60.0, 0.0], [60.0, 40.0]]]
+        .iter()
+        .map(|[a, b]| json!({"tool":"add","kind":{"type":"line","a":at(*a),"b":at(*b)},"construction":false}))
+        .collect();
+    call(&mut doc, "sketch_geometry", json!({"plane":"front","operations":lines}));
+    let sheet = json!({"sketch":"Sketch1","thickness":3,"radius":3,"width":150,"bend_table":table});
+    call(&mut doc, "base_flange", sheet);
+    doc
+}
+
+#[test]
+fn tabbing_through_the_bend_table_and_the_sheet_s_fields_keeps_the_flat_size() {
+    let case = ribbon::case("sheet-metal-tab");
+    let mut doc = ribbon::blank();
+    let at = |p: [f64; 2]| json!({"u":p[0],"v":p[1]});
+    let lines: Vec<Value> = [[[0.0, 0.0], [40.0, 0.0]], [[40.0, 0.0], [90.0, 40.0]]]
+        .iter()
+        .map(|[a, b]| json!({"tool":"add","kind":{"type":"line","a":at(*a),"b":at(*b)},"construction":false}))
+        .collect();
+    call(&mut doc, "sketch_geometry", json!({"plane":"front","operations":lines}));
+    // A radius beyond what the table's field once took, beside the bend's own row.
+    let angle = 40.0_f64.atan2(50.0).to_degrees();
+    let angle = (angle * 1e9).round() / 1e9;
+    let rows = json!([
+        {"thickness":1.5189,"radius":1.5189,"angle":angle,"value":1.234567},
+        {"thickness":1.5189,"radius":1500,"angle":90,"value":2}
+    ]);
+    let sheet = json!({"sketch":"Sketch1","thickness":1.5189,"radius":1.5189,"width":50.12345,
+        "bend_table":{"rows":rows}});
+    call(&mut doc, "base_flange", sheet);
+    let mut app = ribbon::app(doc);
+    case.run(&mut app, |app| {
+        let before = pattern(app);
+        edit_feature(app, "Base-Flange1");
+        let held = app.state().state.editor.as_ref().unwrap().params.clone();
+        let count = app.query_all_by_role(Role::SpinButton).count();
+        assert!(count >= 12, "thickness, radius, K factor, width and two rows: {count}");
+        for index in 0..count {
+            app.query_all_by_role(Role::SpinButton).nth(index).unwrap().scroll_to_me();
+            app.run_steps(24);
+            app.query_all_by_role(Role::SpinButton).nth(index).unwrap().focus();
+            app.run_steps(3);
+            app.key_press(egui::Key::Tab);
+            app.run_steps(3);
+        }
+        assert_eq!(app.state().state.editor.as_ref().unwrap().params, held);
+        ok(app);
+        assert_eq!(pattern(app), before);
+    });
+}
+
+#[test]
+fn switching_what_a_bend_table_measures_converts_its_rows() {
+    let case = ribbon::case("sheet-metal-measure");
+    let row = json!({"thickness":3,"radius":3,"angle":90,"value":5.214});
+    let doc = channel(json!({"measure":"deduction","rows":[row]}));
+    let mut app = ribbon::app(doc);
+    case.run(&mut app, |app| {
+        flat_is(app, 129.572, 150.0);
+        let before = flat_size(app);
+        edit_feature(app, "Base-Flange1");
+        press_in_form(app, "Allowance");
+        let table = form_sheet(app).table.unwrap();
+        assert_eq!(table.measure, BendMeasure::Allowance);
+        assert!((table.rows[0].value - 6.786).abs() < 1e-9, "{table:?}");
+        ok(app);
+        assert_eq!(flat_size(app), before);
+        edit_feature(app, "Base-Flange1");
+        press_in_form(app, "Deduction");
+        assert!((form_sheet(app).table.unwrap().rows[0].value - 5.214).abs() < 1e-9);
+
+        // Past square this allowance has no deduction, so the table keeps its allowances.
+        press_in_form(app, "Allowance");
+        set(app, "Bend 1 angle value", "135");
+        set(app, "Bend 1 allowance value", "20");
+        assert!(app.get_by_role_and_label(Role::Button, "Deduction").accesskit_node().is_disabled());
+    });
+}
+
+#[test]
+fn setting_the_width_unchanged_cuts_no_slit() {
+    let case = ribbon::case("sheet-metal-width");
+    // Lengths whose drawn edge, in single precision, comes out a hair short.
+    for (width, offset) in [(2000.1, 0.0), (40.0005, 0.0), (1023.7, 3.3)] {
+        let doc = flanged_plate(width, 30.0, json!({"offset":offset}));
+        let mut app = ribbon::app(doc);
+        case.run(&mut app, |app| {
+            let before = pattern(app);
+            edit_feature(app, "Edge-Flange1");
+            tick(app, "Set width");
+            ok(app);
+            assert_eq!(pattern(app), before, "{width} from {offset}");
+        });
+    }
+}
+
+#[test]
+fn setting_a_relief_size_adds_no_notch() {
+    let case = ribbon::case("sheet-metal-relief");
+    // On the edge and narrower than it: no relief, so no size to set.
+    let doc = flanged_plate(60.0, 40.0, json!({"setback":0,"offset":10,"width":20}));
+    let mut app = ribbon::app(doc);
+    case.run(&mut app, |app| {
+        edit_feature(app, "Edge-Flange1");
+        app.get_by_label("Set relief size").scroll_to_me();
+        app.run_steps(24);
+        assert!(disabled(app, "Set relief size"));
+    });
+    // Whole edge on the edge, and narrower with the usual setback: the size in use.
+    for flange in [json!({"setback":0}), json!({"offset":10,"width":20})] {
+        let mut app = ribbon::app(flanged_plate(60.0, 40.0, flange.clone()));
+        case.run(&mut app, |app| {
+            let before = pattern(app);
+            edit_feature(app, "Edge-Flange1");
+            tick(app, "Set relief size");
+            ok(app);
+            assert_eq!(pattern(app), before, "{flange}");
+        });
+    }
+}
+
+#[test]
+fn add_row_never_repeats_a_bend_the_table_lists() {
+    let case = ribbon::case("sheet-metal-add-row");
+    // A typing slip: a deduction longer than the bend, so the row gives no flat length.
+    let row = json!({"thickness":3,"radius":3,"angle":90,"value":50});
+    let mut app = ribbon::app(channel(json!({"rows":[row]})));
+    case.run(&mut app, |app| {
+        edit_feature(app, "Base-Flange1");
+        for _ in 0..11 {
+            press_in_form(app, "Add row");
+        }
+        let table = form_sheet(app).table.unwrap();
+        let mut angles: Vec<f64> = table.rows.iter().map(|r| r.angle_deg).collect();
+        let listed = angles.len();
+        angles.sort_by(f64::total_cmp);
+        angles.dedup();
+        assert_eq!(angles.len(), listed, "{table:?}");
+        assert_eq!(form_sheet(app).problem(), None);
+    });
+}
+
+#[test]
+fn base_flange_is_off_for_a_body_with_a_solid() {
+    let case = ribbon::case("sheet-metal-second-solid");
+    let mut doc = ribbon::plate();
+    let shape = json!({"shape":"rectangle","center":[0,0,0],"width":20,"height":10});
+    call(&mut doc, "sketch", json!({"plane":"front","shapes":[shape]}));
+    let mut app = ribbon::app(doc);
+    case.run(&mut app, |app| {
+        let tile = ribbon::reveal_command(app, "base_flange");
+        assert!(!tile.enabled);
+        let hint = ribbon::tooltip(app, tile.rect);
+        assert!(hint.contains("first solid feature of its body"), "{hint}");
     });
 }

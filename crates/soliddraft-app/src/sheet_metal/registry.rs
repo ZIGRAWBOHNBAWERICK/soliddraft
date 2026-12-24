@@ -136,9 +136,13 @@ fn has_flange(s: &AppState) -> bool {
     is_sheet_metal(&s.doc)
 }
 
-/// A part takes one base flange, a suppressed or rolled back one included.
-fn has_base_flange_feature(s: &AppState) -> bool {
-    s.doc.features.iter().any(|f| matches!(f.kind, FeatureKind::BaseFlange(_)))
+/// Why no base flange can be started: a part takes one, a suppressed or rolled back one
+/// included, and it is the first solid of its body.
+fn base_flange_refusal(s: &AppState) -> Option<&'static str> {
+    if s.doc.features.iter().any(|f| matches!(f.kind, FeatureKind::BaseFlange(_))) {
+        return Some("This part already has a base flange");
+    }
+    s.doc.model().base_flange_refusal(s.doc.active_body)
 }
 
 /// Why a command that works on a sheet metal part is off.
@@ -154,16 +158,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         tile("base_flange", "Base flange", Icon::BaseFlange, "Start a sheet metal part from a sketch")
             .run(|_| AppAction::Profile(ProfileAction::BaseFlange))
-            .when(|s| field_open(s) && !has_base_flange_feature(s))
+            .when(|s| field_open(s) && base_flange_refusal(s).is_none())
             .lit(|s| {
                 editing(s, |p| {
                     matches!(p, EditorParams::BaseFlange(_) | EditorParams::PickSketch(ProfileFeature::BaseFlange))
                 })
             })
-            .hint(|s| {
-                after_field(s)
-                    .or_else(|| has_base_flange_feature(s).then(|| "This part already has a base flange".into()))
-            })
+            .hint(|s| after_field(s).or_else(|| base_flange_refusal(s).map(Into::into)))
             .agents(
                 Agents::Verb,
                 "A closed outline makes a flat plate. An open chain of lines makes a strip with a bend at each corner \

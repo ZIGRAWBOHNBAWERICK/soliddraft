@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.number_field"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/number_field.rs"]
+module = ["number_field"]

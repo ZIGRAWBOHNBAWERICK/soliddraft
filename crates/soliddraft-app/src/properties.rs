@@ -132,7 +132,7 @@ fn unit_value(
         ui,
         label,
         unit,
-        egui::DragValue::new(value)
+        crate::number_field::NumberField::new(value)
             .speed(0.5)
             .range(0.01..=100_000.0)
             .fixed_decimals(2)
@@ -270,7 +270,7 @@ pub(crate) fn coord(ui: &mut egui::Ui, id: &str, label: &str, value: &mut f64) {
     ui.label(egui::RichText::new(label).size(11.0).color(theme::muted()));
     let r = ui.add_sized(
         vec2(64.0, 22.0),
-        egui::DragValue::new(value).speed(0.5).range(-100_000.0..=100_000.0).fixed_decimals(2),
+        crate::number_field::NumberField::new(value).speed(0.5).range(-100_000.0..=100_000.0).fixed_decimals(2),
     );
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, format!("{id} value")));
 }
@@ -422,7 +422,7 @@ pub(crate) fn grade_options(
     }
     let value = |ui: &mut egui::Ui, name: &str, v: &mut f64, unit: &str| {
         let response = row(ui, name, |ui, cell| {
-            value_cell(ui, cell, unit, |ui, inner| ui.put(inner, egui::DragValue::new(v).speed(speed)))
+            value_cell(ui, cell, unit, |ui, inner| ui.put(inner, crate::number_field::NumberField::new(v).speed(speed)))
         });
         let info = if name.is_empty() { format!("{label} value") } else { format!("{label} {name} value") };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, info.clone()));
@@ -747,7 +747,7 @@ fn sketch_panel(ui: &mut egui::Ui, state: &mut AppState) {
                                         let mut v = con.value().unwrap_or(0.0);
                                         let unit =
                                             if matches!(con.kind, ConstraintKind::Angle { .. }) { "°" } else { "mm" };
-                                        let mut field = egui::DragValue::new(&mut v)
+                                        let mut field = crate::number_field::NumberField::new(&mut v)
                                             .speed(0.5)
                                             .fixed_decimals(2)
                                             .suffix(format!(" {unit}"));
@@ -1453,7 +1453,7 @@ fn appearance_panel(ui: &mut egui::Ui, state: &mut AppState, target: AppearanceT
         if transparent {
             let mut percent = ((1.0 - shown.opacity) * 100.0).round();
             let slider = ui.add(
-                egui::Slider::new(&mut percent, 10.0..=MOST_TRANSPARENCY * 100.0)
+                crate::number_field::NumberSlider::new(&mut percent, 10.0..=MOST_TRANSPARENCY * 100.0)
                     .step_by(1.0)
                     .fixed_decimals(0)
                     .suffix("%")

@@ -2132,7 +2132,7 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
             ui.checkbox(collision_drag, "Collision detection");
             ui.checkbox(dynamic_clearance, "Dynamic clearance");
             if *dynamic_clearance {
-                ui.add(egui::DragValue::new(clearance_mm).range(0.0..=1e9).suffix(" mm"));
+                ui.add(crate::number_field::NumberField::new(clearance_mm).range(0.0..=1e9).suffix(" mm"));
             }
             ui.checkbox(physical_dynamics, "Physical Dynamics: push what it meets");
         });
@@ -2184,7 +2184,10 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
                 let turns = ["Rotate X", "Rotate Y", "Rotate Z"].into_iter().zip(draft.rotation.iter_mut());
                 for (label, value, unit) in rows.chain(turns.map(|(a, v)| (a, v, "°"))) {
                     ui.label(label);
-                    let field = egui::DragValue::new(value).speed(1.0).max_decimals(4).suffix(format!(" {unit}"));
+                    let field = crate::number_field::NumberField::new(value)
+                        .speed(1.0)
+                        .max_decimals(4)
+                        .suffix(format!(" {unit}"));
                     let resp = ui.add(field);
                     resp.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::DragValue, !held, format!("Placement {label}"))

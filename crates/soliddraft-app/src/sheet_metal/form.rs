@@ -5,7 +5,8 @@ use crate::feature_forms::{Key, number, readout};
 use crate::form_bar::Field;
 use crate::state::EditorParams;
 use soliddraft_model::sheet_metal::{
-    BaseFlangeFeature, BendMeasure, BendTable, EdgeFlangeFeature, FlangeLength, Relief, SheetSettings,
+    BaseFlangeFeature, BendMeasure, BendRow, BendTable, EdgeFlangeFeature, FlangeInUse, FlangeLength, FlangeSettings,
+    Relief, SheetSettings,
 };
 
 /// The thickness and inside radius a new base flange starts with, mm.
@@ -64,6 +65,18 @@ impl EdgeFlangeForm {
         }
     }
 
+    /// The settings that decide the values left out.
+    fn settings(&self) -> FlangeSettings {
+        FlangeSettings {
+            angle_deg: self.angle_deg,
+            radius: self.radius,
+            offset: self.offset,
+            width: self.width,
+            setback: self.setback,
+            relief: self.relief,
+        }
+    }
+
     /// The flange the form makes, once its edge is picked.
     pub fn feature(&self) -> Option<EdgeFlangeFeature> {
         Some(EdgeFlangeFeature {
@@ -109,26 +122,23 @@ pub(crate) struct Facts {
     sheet: Option<SheetSettings>,
     /// The angle and inside radius of each bend the form is about.
     bends: Vec<(f64, f64)>,
-    /// The picked edge's length, mm.
-    edge_length: Option<f64>,
+    /// The values the edge flange of the form is built with.
+    in_use: Option<FlangeInUse>,
 }
 
-/// Reads [`Facts`] for the open form. `marks` is the picked edge as the viewport draws it.
-pub(crate) fn facts(doc: &Document, params: &EditorParams, marks: &[Vec<glam::Vec3>]) -> Facts {
+/// Reads [`Facts`] for the open form, which edits the feature `target` or makes a new one.
+pub(crate) fn facts(doc: &Document, params: &EditorParams, target: Option<FeatureId>) -> Facts {
     match params {
         EditorParams::BaseFlange(flange) => {
-            Facts { sheet: Some(flange.sheet.clone()), bends: doc.model().bend_shapes(flange), edge_length: None }
+            Facts { sheet: Some(flange.sheet.clone()), bends: doc.model().bend_shapes(flange), in_use: None }
         }
         EditorParams::EdgeFlange(flange) => {
-            let sheet = doc.model().base_flange().map(|(_, base)| base.sheet.clone());
-            let radius = flange.radius.or_else(|| sheet.as_ref().map(|s| s.radius));
+            let editing = target.map(|id| soliddraft_model::FeatureId(id as u32));
+            let in_use = doc.model().flange_in_use(&flange.settings(), flange.edge.as_ref(), editing, doc.active_body);
             Facts {
-                bends: radius.map(|radius| (flange.angle_deg, radius)).into_iter().collect(),
-                sheet,
-                edge_length: marks
-                    .first()
-                    .filter(|_| flange.edge.is_some())
-                    .map(|path| path.windows(2).map(|w| f64::from(w[0].distance(w[1]))).sum()),
+                sheet: doc.model().base_flange().map(|(_, base)| base.sheet.clone()),
+                bends: in_use.map(|used| (flange.angle_deg, used.radius)).into_iter().collect(),
+                in_use,
             }
         }
         _ => Facts::default(),
@@ -208,21 +218,24 @@ pub(crate) fn fields(params: &EditorParams) -> Vec<Field<Key>> {
 
 fn value(ui: &mut egui::Ui, label: &str, unit: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>) {
     let speed = if range.end() <= &1.0 { 0.01 } else { 0.1 };
-    number(ui, label, unit, egui::DragValue::new(value).speed(speed).range(range).max_decimals(3));
+    number(ui, label, unit, crate::number_field::NumberField::new(value).speed(speed).range(range).max_decimals(3));
 }
 
 fn length(ui: &mut egui::Ui, label: &str, held: &mut f64) {
     value(ui, label, "mm", held, 0.01..=100_000.0);
 }
 
+/// Why a box cannot be ticked while the flange's edge is not picked.
+const NO_EDGE: &str = "Click an edge first";
+
 /// A setting the flange works out for itself until its box is ticked. Ticking it starts
-/// from `automatic_value`, what the flange uses now, and it is off while that is unknown.
-fn own(ui: &mut egui::Ui, label: &str, automatic: &str, held: &mut Option<f64>, automatic_value: Option<f64>) {
+/// from `in_use`, what the flange is built with now, and it is off while that is unknown.
+fn own(ui: &mut egui::Ui, label: &str, automatic: &str, held: &mut Option<f64>, in_use: Option<f64>) {
     let mut on = held.is_some();
-    let can = on || automatic_value.is_some();
+    let can = on || in_use.is_some();
     let tick = egui::Checkbox::new(&mut on, format!("Set {}", label.to_lowercase()));
-    if ui.add_enabled(can, tick).on_disabled_hover_text("Click an edge first").changed() {
-        *held = automatic_value.filter(|_| on);
+    if ui.add_enabled(can, tick).on_disabled_hover_text(NO_EDGE).changed() {
+        *held = in_use.filter(|_| on);
     }
     match held {
         Some(held) => value(ui, label, "mm", held, 0.0..=100_000.0),
@@ -235,7 +248,16 @@ fn own(ui: &mut egui::Ui, label: &str, automatic: &str, held: &mut Option<f64>, 
 fn bend_table(ui: &mut egui::Ui, table: &mut BendTable, facts: &Facts) {
     ui.horizontal(|ui| {
         for (measure, label) in [(BendMeasure::Deduction, "Deduction"), (BendMeasure::Allowance, "Allowance")] {
-            ui.selectable_value(&mut table.measure, measure, label);
+            // The rows' numbers change with what they measure, so the flat size stays.
+            let chosen = table.measure == measure;
+            let converted = (!chosen).then(|| table.in_measure(measure));
+            let refusal = converted.as_ref().and_then(|c| c.as_ref().err()).cloned().unwrap_or_default();
+            let tab = ui.add_enabled(refusal.is_empty(), egui::Button::selectable(chosen, label));
+            if tab.on_disabled_hover_text(refusal).clicked()
+                && let Some(Ok(converted)) = converted
+            {
+                *table = converted;
+            }
         }
     });
     let measure = match table.measure {
@@ -254,12 +276,12 @@ fn bend_table(ui: &mut egui::Ui, table: &mut BendTable, facts: &Facts) {
         for (index, row) in table.rows.iter_mut().enumerate() {
             let number = index + 1;
             for (name, held, range) in [
-                ("thickness", &mut row.thickness, 0.01..=1000.0),
-                ("radius", &mut row.radius, 0.01..=1000.0),
+                ("thickness", &mut row.thickness, 0.01..=100_000.0),
+                ("radius", &mut row.radius, 0.01..=100_000.0),
                 ("angle", &mut row.angle_deg, 0.1..=179.0),
-                (&measure.to_lowercase(), &mut row.value, 0.0..=10_000.0),
+                (&measure.to_lowercase(), &mut row.value, 0.0..=100_000.0),
             ] {
-                let widget = egui::DragValue::new(held).speed(0.1).range(range).max_decimals(3);
+                let widget = crate::number_field::NumberField::new(held).speed(0.1).range(range).max_decimals(3);
                 let response = ui.add_sized([cell, 22.0], widget);
                 let label = format!("Bend {number} {name} value");
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, &label));
@@ -276,26 +298,50 @@ fn bend_table(ui: &mut egui::Ui, table: &mut BendTable, facts: &Facts) {
     if let Some(index) = removed {
         table.rows.remove(index);
     }
-    if ui.button("Add row").clicked()
-        && let Some(sheet) = &facts.sheet
+    let next = facts.sheet.as_ref().and_then(|sheet| next_row(table, sheet, &facts.bends));
+    let refusal = next.as_ref().and_then(|row| row.as_ref().err()).cloned().unwrap_or_default();
+    let add = ui.add_enabled(matches!(next, Some(Ok(_))), egui::Button::new("Add row"));
+    if add.on_disabled_hover_text(refusal).clicked()
+        && let Some(Ok(row)) = next
     {
-        add_row(table, sheet, &facts.bends);
+        table.rows.push(row);
     }
 }
 
-/// Adds the row for the first bend of the part that has none. With every bend listed, it
-/// adds one for an angle the table does not have yet.
-fn add_row(table: &mut BendTable, sheet: &SheetSettings, bends: &[(f64, f64)]) {
-    let listed = |table: &BendTable, angle: f64, radius: f64| {
-        let held = SheetSettings { table: Some(table.clone()), ..sheet.clone() };
-        held.allowance(angle, radius).is_ok()
-    };
-    let (angle, radius) = bends.iter().copied().find(|&(a, r)| !listed(table, a, r)).unwrap_or_else(|| {
-        let angle = (0..).map(|i| 45.0 + 15.0 * f64::from(i % 9)).take(9);
-        let angle = angle.into_iter().find(|&a| !listed(table, a, sheet.radius)).unwrap_or(135.0);
-        (angle, sheet.radius)
-    });
-    table.rows.push(sheet.table_row(table.measure, angle, radius));
+/// The row "Add row" adds: for the first bend of the part that has none. With every bend
+/// listed, it is for an angle the table does not have yet, the usual ones first. `None`
+/// when the table has a row for every whole degree.
+fn next_row(table: &BendTable, sheet: &SheetSettings, bends: &[(f64, f64)]) -> Option<Result<BendRow, String>> {
+    let usual = (3..=11).map(|i| (f64::from(i) * 15.0, sheet.radius));
+    let whole = (1..=179).map(|degrees| (f64::from(degrees), sheet.radius));
+    let (angle, radius) = bends
+        .iter()
+        .copied()
+        .chain(usual)
+        .chain(whole)
+        .find(|&(angle, radius)| !table.has_row(sheet.thickness, radius, angle))?;
+    Some(sheet.table_row(table.measure, angle, radius))
+}
+
+/// The relief notch, as [`own`] does a setting of one number.
+fn relief(ui: &mut egui::Ui, flange: &mut EdgeFlangeForm, in_use: Option<Relief>) {
+    let mut on = flange.relief.is_some();
+    let can = on || in_use.is_some();
+    let why = if flange.edge.is_none() { NO_EDGE } else { "A setback above 0 gives this flange a relief" };
+    let tick = egui::Checkbox::new(&mut on, "Set relief size");
+    if ui.add_enabled(can, tick).on_disabled_hover_text(why).changed() {
+        flange.relief = in_use.filter(|_| on);
+    }
+    match &mut flange.relief {
+        Some(relief) => {
+            length(ui, "Relief width", &mut relief.width);
+            length(ui, "Relief depth", &mut relief.depth);
+        }
+        None => {
+            let text = if in_use.is_some() { "Sized from the thickness" } else { "No relief to size" };
+            ui.label(egui::RichText::new(text).size(11.0).color(crate::theme::muted()));
+        }
+    }
 }
 
 /// Draws field `key` of the open sheet metal form. `sketch_name` names its sketch.
@@ -361,14 +407,7 @@ fn base(
 
 fn edge(ui: &mut egui::Ui, key: SheetKey, flange: &mut EdgeFlangeForm, facts: &Facts) {
     // What the flange takes for a setting that is left out.
-    let sheet = facts.sheet.as_ref();
-    let radius = flange.radius.or_else(|| sheet.map(|s| s.radius));
-    let setback =
-        sheet.zip(radius).map(|(s, r)| EdgeFlangeFeature::automatic_setback(flange.angle_deg, r, s.thickness));
-    let rest = facts.edge_length.map(|length| {
-        // Down to the thousandth, so the flange never reaches past the edge.
-        ((length - flange.offset) * 1000.0 + 0.01).floor() / 1000.0
-    });
+    let used = facts.in_use;
     match key {
         SheetKey::Edge => match &flange.edge {
             Some(edge) => readout(ui, edge.label.clone()),
@@ -391,30 +430,16 @@ fn edge(ui: &mut egui::Ui, key: SheetKey, flange: &mut EdgeFlangeForm, facts: &F
             ui.checkbox(&mut flange.flip, "Fold the other way");
         }
         SheetKey::Offset => value(ui, "Offset", "mm", &mut flange.offset, 0.0..=100_000.0),
-        SheetKey::OwnWidth => own(ui, "Width", "The rest of the edge", &mut flange.width, rest),
-        SheetKey::OwnSetback => own(ui, "Setback", "Keeps the outside at the edge", &mut flange.setback, setback),
+        SheetKey::OwnWidth => {
+            own(ui, "Width", "The rest of the edge", &mut flange.width, used.and_then(|u| u.width));
+        }
+        SheetKey::OwnSetback => {
+            own(ui, "Setback", "Keeps the outside at the edge", &mut flange.setback, used.map(|u| u.setback));
+        }
         SheetKey::OwnRadius => {
-            own(ui, "Radius", "The sheet's inside radius", &mut flange.radius, sheet.map(|s| s.radius));
+            own(ui, "Radius", "The sheet's inside radius", &mut flange.radius, used.map(|u| u.radius));
         }
-        SheetKey::OwnRelief => {
-            let mut on = flange.relief.is_some();
-            let automatic = sheet
-                .zip(flange.setback.or(setback))
-                .map(|(s, setback)| EdgeFlangeFeature::automatic_relief(setback, s.thickness));
-            let can = on || automatic.is_some();
-            if ui.add_enabled(can, egui::Checkbox::new(&mut on, "Set relief size")).changed() {
-                flange.relief = automatic.filter(|_| on);
-            }
-            match &mut flange.relief {
-                Some(relief) => {
-                    length(ui, "Relief width", &mut relief.width);
-                    length(ui, "Relief depth", &mut relief.depth);
-                }
-                None => {
-                    ui.label(egui::RichText::new("Sized from the thickness").size(11.0).color(crate::theme::muted()));
-                }
-            }
-        }
+        SheetKey::OwnRelief => relief(ui, flange, used.and_then(|u| u.relief)),
         _ => {}
     }
 }

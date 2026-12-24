@@ -2048,11 +2048,11 @@ pub enum Command {
         part: soliddraft_document::DocumentId,
         edits: Vec<(FeatureId, model::FeatureKind, model::FeatureKind)>,
     },
-    /// Cuts in-context references: those of one sketch or of all, to one component or to
-    /// all. The planes and curves stay where they are.
+    /// Cuts in-context references: those of one sketch or of all, to one component, by its
+    /// assembly's id and its path there, or to all. The planes and curves stay where they are.
     Delink {
         sketch: Option<FeatureId>,
-        component: Option<String>,
+        component: Option<(String, String)>,
     },
     /// Replaces a hole's, pattern's, mirror's or draft's definition.
     EditFeature {
@@ -4050,8 +4050,8 @@ impl Document {
                     .iter()
                     .filter(of)
                     .filter_map(|f| {
-                        let built = self.model.built_sketch(f.id).and_then(|b| b.linked.as_ref());
-                        let kind = model::context::delinked(&f.kind, built, component.as_deref())?;
+                        let from = component.as_ref().map(|(assembly, path)| (assembly.as_str(), path.as_str()));
+                        let kind = model::context::delinked(&f.kind, from)?;
                         Some(model::Command::EditFeature { id: f.id, kind })
                     })
                     .collect();

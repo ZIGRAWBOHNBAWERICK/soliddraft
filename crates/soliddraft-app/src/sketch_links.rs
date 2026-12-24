@@ -86,10 +86,8 @@ pub(crate) fn unlink(state: &mut AppState) -> Option<AppAction> {
         s.say("Select a projected curve to unlink");
         return None;
     }
-    for id in ids {
-        s.sketch.unlink(id);
-    }
-    solve::solve(&mut s.sketch, None, true);
+    let shown = s.sketch.clone();
+    s.sketch.release(&shown, |sketch| ids.into_iter().for_each(|id| sketch.unlink(id)));
     Some(AppAction::Command(Command::EditSketch { id: s.feature, sketch: s.sketch.clone() }))
 }
 

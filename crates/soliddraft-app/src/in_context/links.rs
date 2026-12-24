@@ -27,59 +27,117 @@ fn rigid(p: &soliddraft_assembly::Placement) -> Rigid {
 }
 
 /// An edge or an outline of another part to link to, or an axis of the assembly.
-struct Source {
+struct Pick {
     kind: ModelLinkKind,
     /// Its persistent name; empty when it has only a query.
     name: String,
-    /// The query that finds it by what it is.
+    /// The query that finds it by what it is, for an edge without a name.
     find: Option<serde_json::Value>,
     label: String,
 }
 
-/// Refuses a reference from the part at `own` to `other` when `other` already depends on
-/// that part, through its own in-context references or those of the parts they name, and
-/// says which parts form the loop.
+/// A way one part follows another. Every way there is belongs in [`follows`], which the loop
+/// check walks.
+#[derive(Clone, Copy, PartialEq)]
+enum Follows {
+    /// A sketch takes its geometry in an assembly.
+    InContext,
+    /// It is the other's opposite hand, made again when the other changes.
+    OppositeHand,
+}
+
+/// A part another one follows, and how.
+struct Followed {
+    how: Follows,
+    document: String,
+    /// Its definition in the open assembly, when that holds the part.
+    definition: Option<DefinitionIndex>,
+    name: String,
+}
+
+/// Every part that `part` follows.
+fn follows(doc: &AssemblyDocument, part: &soliddraft_model::Document) -> Vec<Followed> {
+    let placed: Vec<PlacedOccurrence> = doc.placed_occurrences().into_iter().filter(|o| !o.is_assembly()).collect();
+    let at = |how, found: Option<&PlacedOccurrence>, document: &str, name: &str| match found {
+        Some(o) => Some(Followed {
+            how,
+            document: o.document().to_string(),
+            definition: Some(o.definition),
+            name: o.definition_label.clone(),
+        }),
+        None if document.is_empty() => None,
+        None => Some(Followed { how, document: document.to_owned(), definition: None, name: name.to_owned() }),
+    };
+    let assembly = doc.id().to_string();
+    let references = soliddraft_model::context::all(part.features());
+    let in_context = references.iter().filter_map(|(_, r)| {
+        let found = placed.iter().find(|o| match r.document {
+            "" => r.assembly == assembly && o.path.to_string() == r.component,
+            document => o.document().to_string() == document,
+        });
+        at(Follows::InContext, found, r.document, r.component_name)
+    });
+    // With edits of its own an opposite hand is never made again, so it follows nothing.
+    let source = part.opposite_of().filter(|_| !part.edited_since_made()).and_then(|of| {
+        let document = of.document.to_string();
+        let found = placed.iter().find(|o| o.document() == of.document);
+        let name = Path::new(&of.path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        at(Follows::OppositeHand, found, &document, &name)
+    });
+    in_context.chain(source).collect()
+}
+
+/// Refuses a reference from the part at `own` to `other` when `other` already follows that
+/// part, itself or through the parts it follows, and says which parts form the loop. A part
+/// on the way that cannot be read refuses a `new` reference, for nobody can tell whether it
+/// closes a loop; one the user already has stays.
 pub(super) fn refuse_loop(
     doc: &mut AssemblyDocument,
     kernel: &Arc<dyn Kernel>,
     own: &PlacedOccurrence,
     other: &PlacedOccurrence,
+    new: bool,
 ) -> Result<(), String> {
     let me = own.document().to_string();
     let part = &own.definition_label;
     let mut seen: Vec<String> = Vec::new();
-    let mut open = vec![(other.document().to_string(), Some(other.definition), vec![other.definition_label.clone()])];
+    // Each chain starts at `other`; every part on it follows the next one the way that says.
+    let start = (
+        other.document().to_string(),
+        Some(other.definition),
+        vec![(Follows::InContext, other.definition_label.clone())],
+    );
+    let mut open = vec![start];
     while let Some((id, definition, chain)) = open.pop() {
         if id == me {
-            let ring = format!("{part} → {}", chain.join(" → "));
-            let way_out = match &chain[..] {
-                [.., last, _] => format!("Delink {part} in {last}, or follow a different part."),
-                _ => "It is another copy of this part; follow a different one.".to_owned(),
+            let names: Vec<&str> = chain.iter().map(|(_, name)| name.as_str()).collect();
+            let hops: Vec<_> = chain.windows(2).map(|w| (w[0].1.as_str(), w[1].0, w[1].1.as_str())).collect();
+            let way_out = match (hops.iter().rev().find(|(_, how, _)| *how == Follows::InContext), hops.last()) {
+                (Some((from, _, to)), _) => format!("Delink {to} in {from}, or follow a different part."),
+                (None, Some((from, _, to))) => {
+                    format!("{from} is the opposite hand of {to} and is made from it; follow a different part.")
+                }
+                (None, None) => "It is another copy of this part; follow a different one.".to_owned(),
             };
-            return Err(format!("{part} would depend on itself: {ring}. {way_out}"));
+            return Err(format!("{part} would depend on itself: {part} → {}. {way_out}", names.join(" → ")));
         }
         // A part this assembly does not hold cannot be read from here.
         let Some(definition) = definition.filter(|_| !seen.contains(&id)) else { continue };
         seen.push(id);
-        let name = chain.last().cloned().unwrap_or_default();
+        let name = chain.last().map(|(_, name)| name.clone()).unwrap_or_default();
         let read = doc.exact(definition, &KernelSource::new(kernel.clone()));
-        let read = read.map_err(|why| format!("{name} could not be read: {why}"))?;
-        let read = read.lock().map_err(|_| format!("{name} is busy"))?;
-        for (_, r) in soliddraft_model::context::all(read.features()) {
-            let here = r.assembly == doc.id().to_string();
-            let named = doc.placed_occurrences().into_iter().filter(|o| !o.is_assembly()).find(|o| {
-                if r.document.is_empty() {
-                    here && o.path.to_string() == r.component
-                } else {
-                    o.document().to_string() == r.document
-                }
-            });
-            let (id, definition, name) = match named {
-                Some(o) => (o.document().to_string(), Some(o.definition), o.definition_label),
-                None if r.document.is_empty() => continue,
-                None => (r.document.to_owned(), None, r.component_name.to_owned()),
-            };
-            open.push((id, definition, chain.iter().cloned().chain([name]).collect()));
+        let read = read.map_err(|why| format!("{name} could not be read: {why}"));
+        let next = read.and_then(|part| match part.lock() {
+            Ok(part) => Ok(follows(doc, &part)),
+            Err(_) => Err(format!("{name} is busy")),
+        });
+        match next {
+            Ok(next) => open.extend(
+                next.into_iter()
+                    .map(|f| (f.document, f.definition, chain.iter().cloned().chain([(f.how, f.name)]).collect())),
+            ),
+            Err(why) if new => return Err(why),
+            Err(_) => {}
         }
     }
     Ok(())
@@ -90,11 +148,12 @@ pub(super) fn refuse_loop(
 pub(super) fn read(
     doc: &mut AssemblyDocument,
     kernel: &Arc<dyn Kernel>,
+    reader: Reader,
     link: &ModelLink,
     normal: Option<Vec3>,
 ) -> Result<ModelLink, String> {
     let c = link.context.as_deref().ok_or("it is not an in-context reference")?;
-    let (own, other) = ends(doc, kernel, &c.own, (&c.component, &c.component_name), &c.document)?;
+    let (own, other) = ends(doc, kernel, reader, &c.own, (&c.component, &c.component_name), &c.document)?;
     let name = link.reference.as_str().unwrap_or_default();
     let assembly_name = doc.assembly().name.clone();
     let mut now = c.clone();
@@ -114,7 +173,7 @@ pub(super) fn read(
     let into_own = other.placement_in(&own.placement);
     let part = doc.exact(other.definition, &KernelSource::new(kernel.clone()))?;
     let part = part.lock().map_err(|_| format!("{} is busy", other.label))?;
-    let (curves, name, label) = match link.kind {
+    let Source { curves, name, label, find } = match link.kind {
         ModelLinkKind::Edge => edge_curves(&part, name, c.find.as_ref())?,
         ModelLinkKind::Silhouette => {
             let n = normal.ok_or("the sketch has no plane")?;
@@ -126,27 +185,39 @@ pub(super) fn read(
     let place = rigid(&into_own);
     now.curves = curves.iter().map(|c| place.curve(c)).collect();
     now.component_name.clone_from(&other.label);
+    now.find = find;
     out.reference = name.into();
     out.label = format!("{} · {label}", other.label);
     out.context = Some(Box::new(now));
     Ok(out)
 }
 
-/// A source's curves in its part's frame, with its name and label now.
-type Curves = (Vec<Curve3>, String, String);
+/// An edge or an outline as its part has it now.
+struct Source {
+    /// Its curves in the part's frame.
+    curves: Vec<Curve3>,
+    name: String,
+    label: String,
+    /// What tells it apart now, for when its name is gone. Asked for at every reading: the
+    /// query of an earlier one may by now fit something else.
+    find: Option<serde_json::Value>,
+}
 
 /// The edge named `name` or found by `find`.
 fn edge_curves(
     part: &soliddraft_model::Document,
     name: &str,
     find: Option<&serde_json::Value>,
-) -> Result<Curves, String> {
+) -> Result<Source, String> {
     let mut why = "the edge is gone".to_owned();
     let read = |body, edge| part.kernel().edge_curve(body, edge).map_err(|_| "the edge could not be read".to_owned());
     if let Ok(r) = serde_json::from_str::<EdgeRef>(name) {
         for (_, body) in part.live_bodies() {
             match part.resolve_edge(&r, body) {
-                Ok(edge) => return Ok((vec![read(body, edge)?], name.to_owned(), r.label.to_string())),
+                Ok(edge) => {
+                    let (curves, find) = (vec![read(body, edge)?], edge_query(part, edge));
+                    return Ok(Source { curves, name: name.to_owned(), label: r.label.to_string(), find });
+                }
                 Err(e) => why = e.message,
             }
         }
@@ -158,7 +229,7 @@ fn edge_curves(
         let named = part.edge_ref(edge).ok();
         let label = named.as_ref().map_or_else(|| "Edge".to_owned(), |r| r.label.to_string());
         let name = named.and_then(|r| serde_json::to_string(&r).ok()).unwrap_or_default();
-        return Ok((vec![read(body, edge)?], name, label));
+        return Ok(Source { curves: vec![read(body, edge)?], name, label, find: edge_query(part, edge) });
     }
     Err(why)
 }
@@ -169,7 +240,7 @@ fn outline(
     name: &str,
     find: Option<&serde_json::Value>,
     normal: Vec3,
-) -> Result<Curves, String> {
+) -> Result<Source, String> {
     let find = find.and_then(|f| serde_json::from_value::<FaceQuery>(f.clone()).ok());
     let (body, faces, renamed) = find_face(part, name, find.as_ref(), PIECES)?;
     let seen = part.kernel().silhouette_curves(body, normal);
@@ -183,7 +254,13 @@ fn outline(
         return Err("the face has no outline seen along the sketch's normal".into());
     }
     let (name, label) = renamed.unwrap_or_else(|| (name.to_owned(), face_label(name)));
-    Ok((curves, name, label))
+    let find = faces.first().and_then(|f| part.query_of_face(*f)).and_then(|q| serde_json::to_value(q).ok());
+    Ok(Source { curves, name, label, find })
+}
+
+/// What tells `edge` apart from every other edge of `part`, if anything does.
+fn edge_query(part: &soliddraft_model::Document, edge: soliddraft_kernel_api::EdgeId) -> Option<serde_json::Value> {
+    part.query_of_edge(edge).and_then(|q| serde_json::to_value(q).ok())
 }
 
 /// `link` marked broken for `why`, its curves kept.
@@ -203,6 +280,7 @@ pub(super) fn same(a: &ModelLink, b: &ModelLink) -> bool {
         && p.broken == q.broken
         && p.assembly_name == q.assembly_name
         && p.component_name == q.component_name
+        && p.find == q.find
         && matches!(
             (serde_json::to_value((&p.curves, &p.points)), serde_json::to_value((&q.curves, &q.points))),
             (Ok(a), Ok(b)) if close(&a, &b)
@@ -295,22 +373,22 @@ fn other_part(state: &mut AppState, path: &OccurrencePath) -> Result<Other, Stri
 
 /// An edge of a part as a source to link to. `None` when neither a name nor a query tells
 /// it apart.
-fn named_edge(part: &soliddraft_model::Document, edge: soliddraft_kernel_api::EdgeId) -> Option<Source> {
+fn named_edge(part: &soliddraft_model::Document, edge: soliddraft_kernel_api::EdgeId) -> Option<Pick> {
     let named = part.edge_ref(edge).ok();
-    let find = part.query_of_edge(edge).and_then(|q| serde_json::to_value(q).ok());
+    let find = edge_query(part, edge);
     if named.is_none() && find.is_none() {
         return None;
     }
     let label = named.as_ref().map_or_else(|| "Edge".to_owned(), |r| r.label.to_string());
     let name = named.and_then(|r| serde_json::to_string(&r).ok()).unwrap_or_default();
-    Some(Source { kind: ModelLinkKind::Edge, name, find, label })
+    Some(Pick { kind: ModelLinkKind::Edge, name, find, label })
 }
 
 const UNNAMED: &str = "That has no lasting name to follow";
 
 /// The exact edge of the component at `path` that the point `at`, in the part's frame, was
 /// drawn for: the one that passes nearest it.
-fn edge_source(state: &mut AppState, path: &OccurrencePath, at: glam::Vec3) -> Result<Source, String> {
+fn edge_source(state: &mut AppState, path: &OccurrencePath, at: glam::Vec3) -> Result<Pick, String> {
     let (part, into_own) = other_part(state, path)?;
     let part = part.lock().map_err(|_| "The component is busy".to_owned())?;
     let at = into_own.inverse().apply(at.as_dvec3());
@@ -347,7 +425,7 @@ fn to_segment(p: Vec3, a: Vec3, b: Vec3) -> f64 {
 
 /// What a click on the face `met` stands for: its outline with Silhouette edges, else the
 /// edges around it.
-fn face_sources(state: &mut AppState, met: &ContextPick, tool: Option<Tool>) -> Result<Vec<Source>, String> {
+fn face_sources(state: &mut AppState, met: &ContextPick, tool: Option<Tool>) -> Result<Vec<Pick>, String> {
     let (part, _) = other_part(state, &met.path)?;
     let part = part.lock().map_err(|_| format!("{} is busy", met.component))?;
     let (body, faces, _) = find_face(&part, &met.face, None, PIECES)?;
@@ -356,13 +434,12 @@ fn face_sources(state: &mut AppState, met: &ContextPick, tool: Option<Tool>) -> 
         if faces.iter().any(|f| topology.face(*f).is_some_and(|f| f.normal.is_some())) {
             return Err("A flat face has no outline of its own; Convert entities projects its edges".into());
         }
-        let find = faces.first().and_then(|f| part.query_of_face(*f)).and_then(|q| serde_json::to_value(q).ok());
-        let label = met.face_label.clone();
-        return Ok(vec![Source { kind: ModelLinkKind::Silhouette, name: met.face.clone(), find, label }]);
+        let (name, label) = (met.face.clone(), met.face_label.clone());
+        return Ok(vec![Pick { kind: ModelLinkKind::Silhouette, name, find: None, label }]);
     }
     let around: std::collections::BTreeSet<_> =
         faces.iter().filter_map(|f| topology.face(*f)).flat_map(|f| f.edges.iter().copied()).collect();
-    let found: Vec<Source> = around
+    let found: Vec<Pick> = around
         .into_iter()
         .filter(|e| !crate::fillet_collect::smooth(part.kernel().as_ref(), body, &topology, *e))
         .filter_map(|edge| named_edge(&part, edge))
@@ -372,8 +449,9 @@ fn face_sources(state: &mut AppState, met: &ContextPick, tool: Option<Tool>) -> 
 
 /// Projects `found` of the component at `path`, or of the assembly for the root's path,
 /// onto the open sketch and links each to its source. The sketch edit is queued.
-fn link(state: &mut AppState, path: &OccurrencePath, found: Vec<Source>) -> Result<(), String> {
+fn link(state: &mut AppState, path: &OccurrencePath, found: Vec<Pick>) -> Result<(), String> {
     let kernel = state.doc.kernel().clone();
+    let reader = Reader { part: state.doc.model().id(), new: true };
     let ic = state.assembly.in_context.as_ref().ok_or("No part is edited in context.")?;
     let s = state.assembly.session.as_mut().ok_or("Open an assembly first.")?;
     let sketch = state.sketch.as_mut().ok_or("Open a sketch first.")?;
@@ -408,7 +486,7 @@ fn link(state: &mut AppState, path: &OccurrencePath, found: Vec<Source>) -> Resu
             context: Some(Box::new(context)),
             missing: None,
         };
-        let mut new = match read(&mut s.doc, &kernel, &new, Some(sketch.plane.normal)) {
+        let mut new = match read(&mut s.doc, &kernel, reader, &new, Some(sketch.plane.normal)) {
             Ok(new) => new,
             Err(why) => {
                 refused = Some(why);
@@ -498,7 +576,7 @@ pub(super) fn use_datum(state: &mut AppState, datum: AssemblyDatum) {
         }
         return;
     }
-    let source = Source { kind: ModelLinkKind::Datum, name: datum.name(), find: None, label: datum.label().to_owned() };
+    let source = Pick { kind: ModelLinkKind::Datum, name: datum.name(), find: None, label: datum.label().to_owned() };
     if let (Err(why), Some(sketch)) = (link(state, &OccurrencePath::root(), vec![source]), state.sketch.as_mut()) {
         sketch.say(why);
     }
@@ -506,6 +584,8 @@ pub(super) fn use_datum(state: &mut AppState, datum: AssemblyDatum) {
 
 /// The references of a part, or of one of its sketches, to one component.
 pub struct Group {
+    /// The assembly's document id: a component's path means something only in its assembly.
+    pub assembly_id: String,
     /// The component's path; empty for the assembly itself.
     pub component: String,
     /// Its name.
@@ -558,18 +638,19 @@ impl Group {
 pub fn groups(state: &AppState, sketch: Option<crate::document::FeatureId>) -> Vec<Group> {
     let sketch = sketch.map(crate::document::model_id);
     let open = state.assembly.session.as_ref();
-    let mut out: Vec<(String, Group)> = Vec::new();
+    let mut out: Vec<Group> = Vec::new();
     for (feature, r) in soliddraft_model::context::all(state.doc.model().features()) {
         if sketch.is_some_and(|id| id != feature) {
             continue;
         }
-        let at = out.iter().position(|(assembly, g)| assembly == r.assembly && g.component == r.component);
+        let at = out.iter().position(|g| g.assembly_id == r.assembly && g.component == r.component);
         let at = at.unwrap_or_else(|| {
             let mates = open.filter(|s| s.doc.id().to_string() == r.assembly).and_then(|s| {
                 let (own, other) = (r.own.parse().ok()?, r.component.parse().ok()?);
                 Some(s.doc.mates_between(&own, &other))
             });
-            let group = Group {
+            out.push(Group {
+                assembly_id: r.assembly.to_owned(),
                 component: r.component.to_owned(),
                 name: r.component_name.to_owned(),
                 assembly: r.assembly_name.to_owned(),
@@ -578,17 +659,16 @@ pub fn groups(state: &AppState, sketch: Option<crate::document::FeatureId>) -> V
                 broken: None,
                 mates,
                 loose: open.and_then(|s| s.doc.known_solver()).is_none_or(|s| s.state != SolverState::Solved),
-            };
-            out.push((r.assembly.to_owned(), group));
+            });
             out.len() - 1
         });
-        let group = &mut out[at].1;
+        let group = &mut out[at];
         *(if r.curve { &mut group.curves } else { &mut group.planes }) += 1;
         if group.broken.is_none() {
             group.broken = r.broken.map(str::to_owned);
         }
     }
-    out.into_iter().map(|(_, group)| group).collect()
+    out
 }
 
 /// The sketch whose in-context references the selection stands for: the selected sketch, or
@@ -613,7 +693,8 @@ pub(crate) fn section(ui: &mut egui::Ui, state: &mut AppState, sketch: Option<cr
                 g.name
             ));
             if button.clicked() {
-                state.push(AppAction::Command(Command::Delink { sketch, component: Some(g.component.clone()) }));
+                let component = Some((g.assembly_id.clone(), g.component.clone()));
+                state.push(AppAction::Command(Command::Delink { sketch, component }));
             }
         });
         let color = if g.broken.is_some() { theme::warn() } else { theme::muted() };
@@ -736,15 +817,16 @@ mod tests {
         let rim = link(ModelLinkKind::Edge, serde_json::to_string(&model.edge_ref(rim).unwrap()).unwrap());
         let wall = link(ModelLinkKind::Silhouette, serde_json::to_string(&model.face_ref(wall).unwrap()).unwrap());
         let kernel = crate::startup::kernel();
+        let reader = Reader { part: doc.placed_occurrence(&own).unwrap().document(), new: false };
 
-        let read_rim = read(&mut doc, &kernel, &rim, Some(Vec3::Z)).unwrap().context.unwrap();
+        let read_rim = read(&mut doc, &kernel, reader, &rim, Some(Vec3::Z)).unwrap().context.unwrap();
         let on_rim: Vec<Vec3> = read_rim.curves.iter().flat_map(|c| [0.0, 0.3, 0.7].map(|t| c.point_at(t))).collect();
         for p in on_rim {
             // The far end is at x = 12 in the rig, 11 in the plate; its axis at y = 3, z = 4.
             assert!((p.x - 11.0).abs() < 1e-9 && ((p.y - 3.0).hypot(p.z - 4.0) - 4.0).abs() < 1e-9, "{p:?}");
         }
         // From above the bar is two lines along X, 4 mm either side of its axis.
-        let outline = read(&mut doc, &kernel, &wall, Some(Vec3::Z)).unwrap().context.unwrap();
+        let outline = read(&mut doc, &kernel, reader, &wall, Some(Vec3::Z)).unwrap().context.unwrap();
         let mut sides: Vec<f64> = outline.curves.iter().map(|c| c.start().y).collect();
         sides.sort_by(f64::total_cmp);
         assert!(sides.len() == 2 && (sides[0] + 1.0).abs() < 1e-9 && (sides[1] - 7.0).abs() < 1e-9, "{sides:?}");
@@ -753,7 +835,7 @@ mod tests {
         // The assembly's X axis passes the plate at (-1, -2, -3).
         let mut axis = link(ModelLinkKind::Datum, AssemblyDatum::Axis(DatumAxis::X).name());
         axis.context.as_mut().unwrap().component = String::new();
-        let axis = read(&mut doc, &kernel, &axis, None).unwrap().context.unwrap();
+        let axis = read(&mut doc, &kernel, reader, &axis, None).unwrap().context.unwrap();
         near(axis.curves[0].point_at(0.5), [-1.0, -2.0, -3.0]);
         assert!(same(&rim, &rim) && !same(&rim, &wall));
     }
@@ -781,9 +863,389 @@ mod tests {
         rig.finish_loading();
         let kernel = crate::startup::kernel();
         let [a, b, c] = placed.map(|p| rig.placed_occurrence(&p).unwrap());
-        let refused = refuse_loop(&mut rig, &kernel, &c, &a).unwrap_err();
+        let refused = refuse_loop(&mut rig, &kernel, &c, &a, true).unwrap_err();
         assert!(refused.starts_with("c would depend on itself: c → a → b → c. Delink c in b"), "{refused}");
-        assert!(refuse_loop(&mut rig, &kernel, &c, &c).unwrap_err().contains("c → c. It is another copy"));
-        assert!(refuse_loop(&mut rig, &kernel, &a, &c).is_ok() && refuse_loop(&mut rig, &kernel, &a, &b).is_ok());
+        assert!(refuse_loop(&mut rig, &kernel, &c, &c, true).unwrap_err().contains("c → c. It is another copy"));
+        assert!([&c, &b].iter().all(|to| refuse_loop(&mut rig, &kernel, &a, to, true).is_ok()));
+    }
+
+    use soliddraft_kernel_api::{CurveKind, EdgeId};
+    use soliddraft_model::sketch::{EntityKind, ORIGIN, P2, Sketch, solve::solve};
+    use soliddraft_model::{Command as Do, Document as Part, FeatureId, FeatureKind};
+
+    /// A block 60 by 40 by 10 with a through hole for each circle of the cut's sketch: the
+    /// part, that sketch's feature and the sketch, which has one hole at (-10, 0).
+    fn drilled(path: &Path) -> (Part, FeatureId, Sketch) {
+        use soliddraft_model::{EndCondition, ExtrudeFeature, ExtrudeOp, ProfileSource, SketchFeature};
+        let mut d = Part::new("Block", crate::startup::kernel());
+        let mut add = |kind| {
+            let add = Do::AddFeature { kind, name: None, position: None, via_assistant: false };
+            d.execute(add).unwrap().created.unwrap()
+        };
+        let top = |offset| soliddraft_model::SketchPlane::Datum { datum: DatumPlane::Top, offset };
+        let pull = |feature, operation, reverse| {
+            FeatureKind::Extrude(ExtrudeFeature {
+                profile: ProfileSource::Sketch { feature },
+                operation,
+                end: EndCondition::Blind { depth: 10.0 },
+                reverse,
+                options: Default::default(),
+            })
+        };
+        let mut outline = Sketch::new();
+        outline.rectangle(P2::ZERO, 60.0, 40.0).unwrap();
+        solve(&mut outline, None, true);
+        let outline = add(FeatureKind::Sketch(SketchFeature { plane: top(0.0), sketch: outline }));
+        add(pull(outline, ExtrudeOp::Boss, false));
+        let mut holes = Sketch::new();
+        holes.add(EntityKind::Circle { center: P2::new(-10.0, 0.0), radius: 4.0 }, false);
+        let cut = add(FeatureKind::Sketch(SketchFeature { plane: top(10.0), sketch: holes.clone() }));
+        add(pull(cut, ExtrudeOp::Cut, true));
+        d.save(path).unwrap();
+        (d, cut, holes)
+    }
+
+    fn redraw(d: &mut Part, sketch: FeatureId, now: &Sketch, path: &Path) {
+        let mut kind = d.feature(sketch).unwrap().kind.clone();
+        let FeatureKind::Sketch(f) = &mut kind else { panic!() };
+        f.sketch = now.clone();
+        d.execute(Do::EditFeature { id: sketch, kind }).unwrap();
+        d.save(path).unwrap();
+    }
+
+    /// An assembly of the part `own` at the origin and `there` at `place`.
+    fn rig(
+        folder: &Folder,
+        name: &str,
+        own: &Path,
+        there: (&Path, Placement),
+    ) -> (AssemblyDocument, [PlacedOccurrence; 2]) {
+        let (root, mut doc) = folder.assembly(name);
+        let own = component_path(doc.insert(reference(&root, own), Placement::IDENTITY).unwrap());
+        let there = component_path(doc.insert(reference(&root, there.0), there.1).unwrap());
+        doc.finish_loading();
+        let placed = [&own, &there].map(|p| doc.placed_occurrence(p).unwrap());
+        (doc, placed)
+    }
+
+    /// A new link from `own` to `edge` of `part`, placed at `there`.
+    fn new_link(doc: &AssemblyDocument, [own, there]: &[PlacedOccurrence; 2], part: &Part, edge: EdgeId) -> ModelLink {
+        let pick = named_edge(part, edge).expect("a named edge");
+        ModelLink {
+            entities: Vec::new(),
+            kind: ModelLinkKind::Edge,
+            reference: pick.name.into(),
+            label: pick.label,
+            context: Some(Box::new(LinkContext {
+                assembly: doc.id().to_string(),
+                assembly_name: String::new(),
+                own: own.path.to_string(),
+                component: there.path.to_string(),
+                component_name: String::new(),
+                document: part.id().to_string(),
+                find: pick.find,
+                curves: Vec::new(),
+                points: Vec::new(),
+                broken: None,
+            })),
+            missing: None,
+        }
+    }
+
+    fn edge_of(part: &Part, which: impl Fn(&soliddraft_kernel_api::EdgeInfo) -> bool) -> EdgeId {
+        let topology = part.kernel().topology(part.body().unwrap()).unwrap();
+        topology.edges.iter().find(|e| which(e)).unwrap().id
+    }
+
+    /// The base's hole is linked while it is the only one. A second one is drawn and the link
+    /// read; then the first goes. "The cylinder of the cut" now fits the second, which nobody
+    /// picked.
+    #[test]
+    fn a_deleted_hole_is_lost_and_never_another_hole() {
+        let folder = Folder::new("another-hole");
+        let base = folder.0.join("base.dwprt");
+        let (mut part, cut, mut holes) = drilled(&base);
+        let (plate, _) = folder.bar("plate.dwprt");
+        let kernel = crate::startup::kernel();
+        let there = (base.as_path(), Placement::IDENTITY);
+        let (mut doc, placed) = rig(&folder, "one.dwasm", &plate, there);
+        let reader = Reader { part: placed[0].document(), new: false };
+        let rim = edge_of(&part, |e| e.curve != CurveKind::Line && (e.bbox.min.z - 10.0).abs() < 0.02);
+        let link = new_link(&doc, &placed, &part, rim);
+        let first = read(&mut doc, &kernel, reader, &link, None).unwrap();
+        assert!(first.context.as_ref().unwrap().find.is_some());
+
+        let hole = holes.entities.iter().find(|e| !e.construction && e.id != ORIGIN).unwrap().id;
+        holes.add(EntityKind::Circle { center: P2::new(12.0, 0.0), radius: 4.0 }, false);
+        redraw(&mut part, cut, &holes, &base);
+        let (mut doc, _) = rig(&folder, "two.dwasm", &plate, there);
+        let second = read(&mut doc, &kernel, reader, &first, None).unwrap();
+        assert!(!same(&first, &second), "what finds it changed, which is kept");
+        assert_eq!(second.context.as_ref().unwrap().find, None, "two holes fit now");
+
+        holes.remove_entity(hole);
+        redraw(&mut part, cut, &holes, &base);
+        let (mut doc, _) = rig(&folder, "three.dwasm", &plate, there);
+        assert!(read(&mut doc, &kernel, reader, &second, None).is_err(), "moved to the other hole");
+    }
+
+    /// A part whose sketch on the Top plane holds `link`, open beside the assembly `doc`.
+    fn following(doc: AssemblyDocument, own: &Path, link: ModelLink) -> (AppState, crate::document::FeatureId) {
+        let part = Part::open(own, crate::startup::kernel()).unwrap();
+        let mut open = crate::document::Document::from_model(part);
+        let plane = SketchPlane::Reference { plane: crate::document::PlaneKind::Top, offset: 0.0 };
+        open.apply(Command::AddSketch { plane }).unwrap();
+        let id = open.features.last().unwrap().id;
+        let kernel = open.kernel().clone();
+        let mut state = AppState::new(open);
+        let mut doc = doc;
+        let reader = Reader { part: state.doc.model().id(), new: true };
+        let mut link = read(&mut doc, &kernel, reader, &link, Some(Vec3::Z)).unwrap();
+        let mut sketch = Sketch::new();
+        let kinds = soliddraft_model::project_context(link.context.as_ref().unwrap(), &Plane::XY);
+        link.entities = kinds.into_iter().map(|kind| sketch.add(kind, false)).collect();
+        sketch.links.push(link);
+        state.doc.apply(Command::EditSketch { id, sketch }).unwrap();
+        let scene = soliddraft_assembly::Scene::new(&mut doc);
+        state.assembly.session = Some(AssemblySession::new(doc, scene));
+        (state, id)
+    }
+
+    fn place(state: &mut AppState, path: &OccurrencePath, to: Placement) {
+        let doc = &mut state.assembly.session.as_mut().unwrap().doc;
+        doc.begin_drag(path.clone()).unwrap();
+        doc.preview_drag(to).unwrap();
+        doc.commit_drag().unwrap();
+    }
+
+    /// The base is turned so the linked edge runs along the sketch's normal, and back.
+    #[test]
+    fn an_edge_that_projects_to_nothing_is_lost_and_found_when_it_comes_back() {
+        let folder = Folder::new("turned-edge");
+        let base = folder.0.join("base.dwprt");
+        let (part, ..) = drilled(&base);
+        let (plate, _) = folder.bar("plate.dwprt");
+        let (doc, placed) = rig(&folder, "rig.dwasm", &plate, (&base, Placement::IDENTITY));
+        let along_x = edge_of(&part, |e| e.curve == CurveKind::Line && e.bbox.max.x - e.bbox.min.x > 50.0);
+        let link = new_link(&doc, &placed, &part, along_x);
+        let (mut state, id) = following(doc, &plate, link);
+        let line = |state: &AppState| {
+            let FeatureKind::Sketch(s) = &state.doc.model().feature(crate::document::model_id(id)).unwrap().kind else {
+                panic!()
+            };
+            s.sketch.entity(s.sketch.links[0].entities[0]).unwrap().kind.clone()
+        };
+        let there = &placed[1].path;
+        place(&mut state, there, Placement::translation(DVec3::new(5.0, 0.0, 0.0)));
+        assert_eq!(follow_now(&mut state).unwrap(), (1, Vec::new()));
+        let last = line(&state);
+        let upright = Placement::new(glam::DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2), DVec3::ZERO);
+        place(&mut state, there, upright);
+        let (_, broken) = follow_now(&mut state).unwrap();
+        assert!(broken[0].contains("projects to nothing"), "{broken:?}");
+        assert_eq!(line(&state), last);
+        assert!(groups(&state, Some(id))[0].broken.is_some());
+        place(&mut state, there, Placement::IDENTITY);
+        follow_now(&mut state).unwrap();
+        assert!(groups(&state, Some(id))[0].broken.is_none() && line(&state) != last);
+    }
+
+    /// A pin seen from the side is two lines. Turned on its own axis it looks the same, and each
+    /// line stays; turned half round under the sketch, both go with it.
+    #[test]
+    fn the_outline_of_a_turned_pin_is_followed_and_not_lost() {
+        let folder = Folder::new("pin");
+        let (pin, source) = folder.bar("pin.dwprt");
+        let (plate, _) = folder.bar("plate.dwprt");
+        let lying = |deg: f64| {
+            let down = glam::DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+            Placement::new(down * glam::DQuat::from_rotation_z(deg.to_radians()), DVec3::new(0.0, 20.0, 0.0))
+        };
+        let (doc, placed) = rig(&folder, "rig.dwasm", &plate, (&pin, lying(0.0)));
+        let model = source.model();
+        let mut link = new_link(&doc, &placed, model, edge_of(model, |e| e.curve != CurveKind::Line));
+        let topology = model.kernel().topology(model.body().unwrap()).unwrap();
+        let wall = topology.faces.iter().find(|f| f.normal.is_none()).unwrap().id;
+        link.kind = ModelLinkKind::Silhouette;
+        link.reference = serde_json::to_string(&model.face_ref(wall).unwrap()).unwrap().into();
+        link.context.as_mut().unwrap().find = None;
+        let (mut state, id) = following(doc, &plate, link);
+        let sides = |state: &AppState| {
+            let built = state.doc.model().built_sketch(crate::document::model_id(id)).unwrap();
+            let s = built.linked.as_ref().unwrap();
+            assert_eq!(s.missing_links().count(), 0);
+            s.links[0].entities.iter().map(|e| s.entity(*e).unwrap().point(0).unwrap().v).collect::<Vec<f64>>()
+        };
+        let first = sides(&state);
+        assert_eq!(first.len(), 2);
+        for deg in [40.0, 100.0, 170.0, 200.0, 290.0, 350.0] {
+            place(&mut state, &placed[1].path, lying(deg));
+            assert_eq!(follow_now(&mut state).unwrap().1, Vec::<String>::new());
+            let now = sides(&state);
+            assert!(now.iter().zip(&first).all(|(a, b)| (a - b).abs() < 1e-6), "{deg}: {now:?} against {first:?}");
+        }
+        let round = Placement::new(
+            glam::DQuat::from_rotation_z(std::f64::consts::PI) * lying(0.0).rotation,
+            lying(0.0).translation,
+        );
+        place(&mut state, &placed[1].path, round);
+        assert_eq!(follow_now(&mut state).unwrap().1, Vec::<String>::new());
+        let now = sides(&state);
+        assert!((now[0] - first[1]).abs() < 1e-6 && (now[1] - first[0]).abs() < 1e-6, "{now:?} against {first:?}");
+    }
+
+    /// A suppressed sketch has no plane to read its curves on. Its links are left alone and
+    /// read once it is built again.
+    #[test]
+    fn a_suppressed_sketch_is_not_marked_lost_and_catches_up_when_it_is_built() {
+        let folder = Folder::new("suppressed");
+        let base = folder.0.join("base.dwprt");
+        let (part, ..) = drilled(&base);
+        let (plate, _) = folder.bar("plate.dwprt");
+        let (doc, placed) = rig(&folder, "rig.dwasm", &plate, (&base, Placement::IDENTITY));
+        let rim = edge_of(&part, |e| e.curve != CurveKind::Line);
+        let link = new_link(&doc, &placed, &part, rim);
+        let (mut state, id) = following(doc, &plate, link);
+        state.doc.apply(Command::Suppress { id, suppressed: true }).unwrap();
+        place(&mut state, &placed[1].path, Placement::translation(DVec3::new(5.0, 0.0, 0.0)));
+        assert_eq!(follow_now(&mut state).unwrap(), (0, Vec::new()));
+        assert!(groups(&state, Some(id))[0].broken.is_none() && !waited(&state));
+        state.doc.apply(Command::Suppress { id, suppressed: false }).unwrap();
+        assert!(waited(&state));
+        assert_eq!(follow_now(&mut state).unwrap(), (1, Vec::new()));
+        assert!(!waited(&state));
+    }
+
+    /// A part and its opposite hand: the one the other is made from may not follow it, itself
+    /// or through a third part.
+    #[test]
+    fn a_loop_through_an_opposite_hand_is_named() {
+        let folder = Folder::new("opposite");
+        let (a, source) = folder.bar("a.dwprt");
+        let b = folder.0.join("b.dwprt");
+        let made = Part::opposite_hand(&std::fs::read(&a).unwrap(), crate::startup::kernel(), "a.dwprt", None).unwrap();
+        made.save(&b).unwrap();
+        let kernel = crate::startup::kernel();
+        let (mut doc, [at_a, at_b]) = rig(&folder, "rig.dwasm", &a, (&b, Placement::IDENTITY));
+        let refused = refuse_loop(&mut doc, &kernel, &at_a, &at_b, true).unwrap_err();
+        assert_eq!(
+            refused,
+            "a would depend on itself: a → b → a. b is the opposite hand of a and is made from it; follow a different part."
+        );
+        assert!(refuse_loop(&mut doc, &kernel, &at_b, &at_a, true).is_ok(), "b is made from a and may follow it");
+
+        // c follows b, so a may not follow c; cutting c's reference is the way out.
+        let (c, mut third) = folder.bar("c.dwprt");
+        let mut face =
+            ContextFace::new((doc.id().to_string(), "Rig"), "9", ("8", "b<1>"), ("{}", "End cap"), Plane::XY);
+        face.document = made.id().to_string();
+        let plane = SketchPlane::Context { context: Box::new(face), offset: 0.0 };
+        third.apply(Command::AddSketch { plane }).unwrap();
+        third.model().save(&c).unwrap();
+        let root = folder.0.join("rig.dwasm");
+        let at_c = component_path(doc.insert(reference(&root, &c), Placement::IDENTITY).unwrap());
+        doc.finish_loading();
+        let at_c = doc.placed_occurrence(&at_c).unwrap();
+        let refused = refuse_loop(&mut doc, &kernel, &at_a, &at_c, true).unwrap_err();
+        assert!(refused.contains("a → c → b → a. Delink b in c"), "{refused}");
+
+        // Edited since, b is never made again, so it follows a no more.
+        let mut own = crate::document::Document::from_model(made);
+        let params = crate::document::ExtrudeParams {
+            profile: crate::document::ProfileKind::Circle { diameter: 4.0 },
+            plane: crate::document::PlaneKind::Top,
+            depth: 20.0,
+            ..Default::default()
+        };
+        own.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+        own.model().save(&b).unwrap();
+        let (mut doc, [at_a, at_b]) = rig(&folder, "again.dwasm", &a, (&b, Placement::IDENTITY));
+        assert!(refuse_loop(&mut doc, &kernel, &at_a, &at_b, true).is_ok());
+        drop(source);
+    }
+
+    /// a follows b and b follows c, whose file is gone. a's reference reads as before; only a
+    /// new one is refused, for c might follow a.
+    #[test]
+    fn a_missing_third_part_blocks_new_references_and_keeps_old_ones() {
+        let folder = Folder::new("missing-third");
+        let base = folder.0.join("b.dwprt");
+        let (mut part, ..) = drilled(&base);
+        let (a, _) = folder.bar("a.dwprt");
+        let (c, third) = folder.bar("c.dwprt");
+        let mut face = ContextFace::new(("elsewhere", "Rig"), "9", ("8", "c<1>"), ("{}", "End cap"), Plane::XY);
+        face.document = third.model().id().to_string();
+        let plane = soliddraft_model::SketchPlane::Context { context: face, offset: 0.0 };
+        let sketch = soliddraft_model::SketchFeature { plane, sketch: Sketch::new() };
+        let add =
+            Do::AddFeature { kind: FeatureKind::Sketch(sketch), name: None, position: None, via_assistant: false };
+        part.execute(add).unwrap();
+        part.save(&base).unwrap();
+        let (root, mut doc) = folder.assembly("rig.dwasm");
+        let placed =
+            [&a, &base, &c].map(|p| component_path(doc.insert(reference(&root, p), Placement::IDENTITY).unwrap()));
+        doc.finish_loading();
+        doc.save(None).unwrap();
+        std::fs::remove_file(&c).unwrap();
+        let options = OpenOptions {
+            display: Some(Arc::new(KernelSource::new(crate::startup::kernel()))),
+            revisions: Some(Arc::new(CacheOnlyStore::new())),
+            ..OpenOptions::default()
+        };
+        let mut doc = AssemblyDocument::open(&root, options).unwrap();
+        doc.finish_loading();
+        let placed = [&placed[0], &placed[1]].map(|p| doc.placed_occurrence(p).unwrap());
+        let link = new_link(&doc, &placed, &part, edge_of(&part, |e| e.curve != CurveKind::Line));
+        let kernel = crate::startup::kernel();
+        let me = placed[0].document();
+        let why = read(&mut doc, &kernel, Reader { part: me, new: true }, &link, None).unwrap_err();
+        assert!(why.contains("c could not be read"), "{why}");
+        assert!(read(&mut doc, &kernel, Reader { part: me, new: false }, &link, None).is_ok());
+    }
+
+    /// Save As keeps the part's identity, so a copy placed elsewhere reads its references where
+    /// the original stands and has the original's shape. A part of another identity found at
+    /// that place gives no reading at all.
+    #[test]
+    fn a_reference_is_read_only_from_where_this_part_stands() {
+        let folder = Folder::new("save-as");
+        let base = folder.0.join("base.dwprt");
+        let (part, ..) = drilled(&base);
+        let (plate, original) = folder.bar("plate.dwprt");
+        let (mut doc, placed) = rig(&folder, "rig.dwasm", &plate, (&base, Placement::IDENTITY));
+        let copy = folder.0.join("copy.dwprt");
+        original.model().save(&copy).unwrap();
+        let root = folder.0.join("rig.dwasm");
+        let aside = Placement::translation(DVec3::new(0.0, 90.0, 0.0));
+        doc.insert(reference(&root, &copy), aside).unwrap();
+        doc.finish_loading();
+        let link = new_link(&doc, &placed, &part, edge_of(&part, |e| e.curve != CurveKind::Line));
+        let kernel = crate::startup::kernel();
+        let copied = Part::open(&copy, kernel.clone()).unwrap();
+        assert_eq!(copied.id(), original.model().id());
+        let first = read(&mut doc, &kernel, Reader { part: original.model().id(), new: false }, &link, None).unwrap();
+        let again = read(&mut doc, &kernel, Reader { part: copied.id(), new: false }, &first, None).unwrap();
+        assert!(same(&first, &again), "the copy keeps the original's shape");
+        let stranger = Reader { part: part.id(), new: false };
+        let why = read(&mut doc, &kernel, stranger, &first, None).unwrap_err();
+        assert!(why.contains("no longer placed where the reference was made"), "{why}");
+    }
+
+    /// Two assemblies each have a component at the same path. Delink beside one cuts only that.
+    #[test]
+    fn delink_cuts_one_assemblys_component_and_not_its_namesake() {
+        let mut doc = crate::startup::new_document();
+        for assembly in ["rig-a", "rig-b"] {
+            let face = ContextFace::new((assembly, assembly), "2", ("1", "base<1>"), ("{}", "End cap"), Plane::XY);
+            doc.apply(Command::AddSketch { plane: SketchPlane::Context { context: Box::new(face), offset: 0.0 } })
+                .unwrap();
+        }
+        let mut state = AppState::new(doc);
+        let found = groups(&state, None);
+        assert_eq!(found.len(), 2);
+        let component = Some((found[0].assembly_id.clone(), found[0].component.clone()));
+        state.doc.apply(Command::Delink { sketch: None, component }).unwrap();
+        let left: Vec<String> = groups(&state, None).into_iter().map(|g| g.assembly_id).collect();
+        assert_eq!(left, ["rig-b"]);
     }
 }

@@ -12,7 +12,9 @@
 //! the exploded view or a drag being previewed. Whenever the assembly reaches a revision
 //! the open part has not been read against, the references are read afresh and, where a
 //! face moved, updated as one undoable step; a face that cannot be found any more marks
-//! its reference broken and leaves its plane as it was. Reading against the same
+//! its reference broken and leaves its plane as it was, and so does one that now gives
+//! another number or order of curves. Curves are read only for a sketch that is built: one that is
+//! suppressed or rolled back is read when it is built again. Reading against the same
 //! revision again is not done, so an undone update stays undone. Saving reads them once
 //! more before the part is written. A part opened on its own keeps the planes it last
 //! read.
@@ -29,7 +31,7 @@ use std::sync::Arc;
 
 use egui::{Align2, Stroke, pos2};
 use glam::DVec3;
-use soliddraft_assembly::{AssemblyDocument, Flags, KernelSource, OccurrencePath, PlacedOccurrence};
+use soliddraft_assembly::{AssemblyDocument, DefinitionIndex, Flags, KernelSource, OccurrencePath, PlacedOccurrence};
 use soliddraft_kernel_api::{Kernel, Plane, Vec3};
 use soliddraft_model::query::FaceQuery;
 use soliddraft_model::{AssemblyDatum, ContextFace, DatumPlane};
@@ -410,18 +412,18 @@ fn holding(
     bodies.into_iter().find(|b| part.kernel().topology(*b).is_ok_and(|t| has(&t)))
 }
 
-/// The unit normal and a point of the planar face named `face`.
+/// The unit normal and a point of the planar face named `face`, and what tells it apart now.
 fn face_in_part(
     part: &soliddraft_model::Document,
     face: &str,
     find: Option<&FaceQuery>,
-) -> Result<(DVec3, DVec3, Renamed), String> {
+) -> Result<(DVec3, DVec3, Renamed, Option<FaceQuery>), String> {
     let (body, faces, renamed) = find_face(part, face, find, PLANE)?;
     let topology = part.kernel().topology(body).map_err(|e| e.to_string())?;
     let info = faces.first().and_then(|id| topology.face(*id)).ok_or("the face is not on its body")?;
     let normal = info.normal.ok_or("the face is not flat")?;
     let point = DVec3::new(info.centroid.x, info.centroid.y, info.centroid.z);
-    Ok((DVec3::new(normal.x, normal.y, normal.z), point, renamed))
+    Ok((DVec3::new(normal.x, normal.y, normal.z), point, renamed, part.query_of_face(info.id)))
 }
 
 /// A plane of the assembly in the frame of `own`.
@@ -436,19 +438,31 @@ fn datum_plane(own: &PlacedOccurrence, datum: DatumPlane) -> Plane {
     Plane { origin: Vec3::new(at.x, at.y, at.z), normal: turned(plane.normal), x_dir: turned(plane.x_dir) }
 }
 
+/// Who reads a reference.
+#[derive(Clone, Copy)]
+struct Reader {
+    /// The document id of the part that holds it.
+    part: soliddraft_document::DocumentId,
+    /// Whether the user is making it now.
+    new: bool,
+}
+
 /// The part's own occurrence and the other component a reference names, in the open
 /// assembly. The other is `None` for the assembly's own geometry. Every reading of a
 /// reference, new or kept, starts here, so none is read from a component that now shows
-/// another document, or that depends on this part itself.
+/// another document, or that depends on this part itself, and none is measured from a place
+/// that now holds another part than this one.
 fn ends(
     doc: &mut AssemblyDocument,
     kernel: &Arc<dyn Kernel>,
+    reader: Reader,
     own: &str,
     (component, name): (&str, &str),
     document: &str,
 ) -> Result<(PlacedOccurrence, Option<PlacedOccurrence>), String> {
     let at = |path: &str| OccurrencePath::from_str(path).ok().and_then(|p| doc.placed_occurrence(&p));
-    let own = at(own).ok_or("the part is no longer placed where the reference was made")?;
+    let own = at(own).filter(|own| own.document() == reader.part);
+    let own = own.ok_or("the part is no longer placed where the reference was made")?;
     if component.is_empty() {
         return Ok((own, None));
     }
@@ -456,7 +470,7 @@ fn ends(
     if !document.is_empty() && document != other.document().to_string() {
         return Err(format!("{name} was replaced by {}", other.label));
     }
-    links::refuse_loop(doc, kernel, &own, &other)?;
+    links::refuse_loop(doc, kernel, &own, &other, reader.new)?;
     Ok((own, Some(other)))
 }
 
@@ -469,15 +483,15 @@ fn face_plane(
     other: &PlacedOccurrence,
     face: &str,
     find: Option<&FaceQuery>,
-) -> Result<(Plane, Renamed), String> {
+) -> Result<(Plane, Renamed, Option<FaceQuery>), String> {
     let into_own = other.placement_in(&own.placement);
     let part = doc.exact(other.definition, &KernelSource::new(kernel.clone()))?;
     let part = part.lock().map_err(|_| format!("{} is busy", other.label))?;
-    let (normal, point, renamed) =
+    let (normal, point, renamed, find) =
         face_in_part(&part, face, find).map_err(|why| format!("{} of {}: {why}", face_label(face), other.label))?;
     let n = into_own.rotate(normal).normalize();
     let p = into_own.apply(point);
-    Ok((soliddraft_model::plane_on_face(Vec3::new(n.x, n.y, n.z), Vec3::new(p.x, p.y, p.z)), renamed))
+    Ok((soliddraft_model::plane_on_face(Vec3::new(n.x, n.y, n.z), Vec3::new(p.x, p.y, p.z)), renamed, find))
 }
 
 /// The sketch plane on the picked face of another component, taking the pick. `None`
@@ -496,6 +510,7 @@ fn context_plane(
     face: (String, String),
 ) -> Result<SketchPlane, String> {
     let kernel = state.doc.kernel().clone();
+    let reader = Reader { part: state.doc.model().id(), new: true };
     let ic = state.assembly.in_context.as_ref().ok_or("No part is edited in context.")?;
     let s = state.assembly.session.as_mut().ok_or("Open an assembly first.")?;
     let mut new = ContextFace::new(
@@ -507,19 +522,18 @@ fn context_plane(
     );
     let other = s.doc.placed_occurrence(&component.0).filter(|_| !component.0.is_root());
     new.document = other.as_ref().map(|o| o.document().to_string()).unwrap_or_default();
-    let mut context = read(&mut s.doc, &kernel, &new)?;
-    if let Some(other) = other {
-        let part = s.doc.exact(other.definition, &KernelSource::new(kernel))?;
-        let part = part.lock().map_err(|_| format!("{} is busy", other.label))?;
-        let (_, faces, _) = find_face(&part, &context.face, None, PLANE)?;
-        context.find = faces.first().and_then(|id| part.query_of_face(*id));
-    }
+    let context = read(&mut s.doc, &kernel, reader, &new)?;
     Ok(SketchPlane::Context { context: Box::new(context), offset: 0.0 })
 }
 
 /// `c` read afresh from the open assembly.
-fn read(doc: &mut AssemblyDocument, kernel: &Arc<dyn Kernel>, c: &ContextFace) -> Result<ContextFace, String> {
-    let (own, other) = ends(doc, kernel, &c.own, (&c.component, &c.component_name), &c.document)?;
+fn read(
+    doc: &mut AssemblyDocument,
+    kernel: &Arc<dyn Kernel>,
+    reader: Reader,
+    c: &ContextFace,
+) -> Result<ContextFace, String> {
+    let (own, other) = ends(doc, kernel, reader, &c.own, (&c.component, &c.component_name), &c.document)?;
     let name = doc.assembly().name.clone();
     let Some(other) = other else {
         let Some(AssemblyDatum::Plane(datum)) = AssemblyDatum::read(&c.face) else {
@@ -527,8 +541,14 @@ fn read(doc: &mut AssemblyDocument, kernel: &Arc<dyn Kernel>, c: &ContextFace) -
         };
         return Ok(c.followed(&name, &name, datum_plane(&own, datum)));
     };
-    let (plane, renamed) = face_plane(doc, kernel, &own, &other, &c.face, c.find.as_ref())?;
+    let (plane, renamed, find) = face_plane(doc, kernel, &own, &other, &c.face, c.find.as_ref())?;
     let mut now = c.followed(&name, &other.label, plane);
+    // What tells the face apart is asked for afresh at every reading: the query of an earlier
+    // one may by now fit something else. A reference saved before queries were kept has no
+    // document id either, and keeps its format.
+    if !c.document.is_empty() {
+        now.find = find;
+    }
     if let Some((face, label)) = renamed {
         (now.face, now.face_label) = (face, label);
     }
@@ -542,6 +562,7 @@ fn same(a: &ContextFace, b: &ContextFace) -> bool {
     let close = |x: &[f64; 3], y: &[f64; 3]| x.iter().zip(y).all(|(p, q)| (p - q).abs() <= SAME_PLANE);
     a.broken == b.broken
         && a.face == b.face
+        && a.find == b.find
         && a.assembly_name == b.assembly_name
         && a.component_name == b.component_name
         && close(&a.origin, &b.origin)
@@ -569,22 +590,37 @@ struct Reading {
     /// Those found by what they are after their name was gone, as they were and now are.
     refound: Vec<String>,
     broken: Vec<String>,
+    /// The sketches whose curves were not read, for they are not built.
+    waiting: Vec<soliddraft_model::FeatureId>,
 }
 
 fn reading(state: &mut AppState) -> Reading {
     let kernel = state.doc.kernel().clone();
-    let mut out = Reading { edits: Vec::new(), changed: 0, from: Vec::new(), refound: Vec::new(), broken: Vec::new() };
+    let mut out = Reading {
+        edits: Vec::new(),
+        changed: 0,
+        from: Vec::new(),
+        refound: Vec::new(),
+        broken: Vec::new(),
+        waiting: Vec::new(),
+    };
     let Some(s) = state.assembly.session.as_mut() else { return out };
     let id = s.doc.id().to_string();
     let model = state.doc.model();
+    // An opposite hand takes its source's references with the rest of its source's shape. An
+    // edit here would end that.
+    if model.opposite_of().is_some() && !model.edited_since_made() {
+        return out;
+    }
+    let reader = Reader { part: model.id(), new: false };
     for f in model.features() {
         let mut kind = f.kind.clone();
         let before = out.changed;
-        // Outlines are seen along the sketch's normal, the one its plane has now.
-        let mut normal = model.built_sketch(f.id).map(|b| b.plane.normal);
+        // Curves are seen along the normal of the sketch, on the plane it has now.
+        let mut plane = model.built_sketch(f.id).map(|b| b.plane);
         if let Some(c) = soliddraft_model::context::of_feature(&f.kind).filter(|c| c.assembly == id) {
-            let now = read(&mut s.doc, &kernel, c).unwrap_or_else(|why| c.broken(why));
-            normal = now.plane().map(|p| p.normal).ok().or(normal);
+            let now = read(&mut s.doc, &kernel, reader, c).unwrap_or_else(|why| c.broken(why));
+            plane = plane.map(|built| now.plane().unwrap_or(built));
             if !same(&now, c) {
                 if let Some(why) = &now.broken {
                     out.broken.push(format!("{}: {why}", c.label()));
@@ -598,9 +634,25 @@ fn reading(state: &mut AppState) -> Reading {
             }
         }
         if let soliddraft_model::FeatureKind::Sketch(sketch) = &mut kind {
-            for link in &mut sketch.sketch.links {
+            for i in 0..sketch.sketch.links.len() {
+                let link = &sketch.sketch.links[i];
                 let Some(c) = link.context.as_deref().filter(|c| c.assembly == id) else { continue };
-                let now = links::read(&mut s.doc, &kernel, link, normal).unwrap_or_else(|why| links::broken(link, why));
+                let Some(plane) = plane else {
+                    out.waiting.push(f.id);
+                    break;
+                };
+                let now = links::read(&mut s.doc, &kernel, reader, link, Some(plane.normal));
+                // Taken only when it still gives the sketch its curves, which move with it.
+                let now = now.and_then(|now| {
+                    let kinds = now.context.as_deref().map(|c| soliddraft_model::project_context(c, &plane));
+                    let mut placed = sketch.sketch.clone();
+                    soliddraft_model::place_link(&mut placed, i, kinds.unwrap_or_default())?;
+                    Ok((now, placed))
+                });
+                let (now, placed) = match now {
+                    Ok((now, placed)) => (now, Some(placed)),
+                    Err(why) => (links::broken(link, why), None),
+                };
                 if links::same(&now, link) {
                     continue;
                 }
@@ -612,7 +664,10 @@ fn reading(state: &mut AppState) -> Reading {
                 }
                 out.changed += 1;
                 out.from.push(c.component.clone());
-                *link = now;
+                if let Some(placed) = placed {
+                    sketch.sketch = placed;
+                }
+                sketch.sketch.links[i] = now;
             }
         }
         if out.changed > before {
@@ -624,6 +679,11 @@ fn reading(state: &mut AppState) -> Reading {
     out.from.sort();
     out.from.dedup();
     out
+}
+
+/// Whether a sketch whose curves could not be read for want of a build is built now.
+pub(crate) fn waited(state: &AppState) -> bool {
+    state.assembly.context_waiting.iter().any(|id| state.doc.model().built_sketch(*id).is_some())
 }
 
 /// Reads the open part's references to the open assembly afresh, once for each revision
@@ -641,11 +701,12 @@ pub(crate) fn follow(state: &mut AppState) {
         return;
     }
     let key = seen(state);
-    if state.assembly.context_seen == key {
+    if state.assembly.context_seen == key && !waited(state) {
         return;
     }
     state.assembly.context_seen = key;
-    let Reading { edits, changed: n, from, refound, broken } = reading(state);
+    let Reading { edits, changed: n, from, refound, broken, waiting } = reading(state);
+    state.assembly.context_waiting = waiting;
     if edits.is_empty() {
         return;
     }
@@ -672,8 +733,9 @@ fn follow_now(state: &mut AppState) -> Result<(usize, Vec<String>), String> {
     if let Some(s) = state.assembly.session.as_mut() {
         s.doc.finish_loading();
     }
-    let Reading { edits, changed: n, broken, .. } = reading(state);
+    let Reading { edits, changed: n, broken, waiting, .. } = reading(state);
     state.assembly.context_seen = seen(state);
+    state.assembly.context_waiting = waiting;
     if n > 0 {
         let part = state.doc.model().id();
         state.doc.apply(Command::FollowContext { part, edits })?;
@@ -1038,7 +1100,7 @@ mod tests {
     #[test]
     fn a_face_on_a_second_solid_body_gives_its_plane() {
         let blocks = two_blocks();
-        let (normal, point, _) = face_in_part(&blocks, &face_name(&blocks, 1, -1.0), None).unwrap();
+        let (normal, point, ..) = face_in_part(&blocks, &face_name(&blocks, 1, -1.0), None).unwrap();
         assert!((normal - DVec3::NEG_Z).length() < 1e-12, "{normal}");
         assert!((point.z - 50.0).abs() < 1e-9, "{point}");
     }
@@ -1075,7 +1137,7 @@ mod tests {
         block((10.0, 80.0), 10.0, ExtrudeOp::Cut, 4.0, &mut d);
         let (_, pieces, renamed) = find_face(&d, &top, None, PIECES).unwrap();
         assert!(pieces.len() == 2 && renamed.is_none(), "{pieces:?}");
-        let (normal, point, _) = face_in_part(&d, &top, None).unwrap();
+        let (normal, point, ..) = face_in_part(&d, &top, None).unwrap();
         assert!((normal - DVec3::Z).length() < 1e-12 && (point.z - 10.0).abs() < 1e-9, "{normal} {point}");
     }
 
@@ -1278,7 +1340,7 @@ mod tests {
         assert!(!owner_paths.contains(&hidden_path));
         let own_occ = doc.placed_occurrence(&plate_occ_path).unwrap();
         let target_occ = doc.placed_occurrence(&sub1_block_path).unwrap();
-        let (plane, _) = face_plane(&mut doc, &kernel, &own_occ, &target_occ, &block_top_face, None).unwrap();
+        let (plane, ..) = face_plane(&mut doc, &kernel, &own_occ, &target_occ, &block_top_face, None).unwrap();
         assert!((plane.origin.z - (-20.0)).abs() < 1e-9, "in-context face uses accepted pose: {plane:?}");
 
         let _ = std::fs::remove_dir_all(dir);

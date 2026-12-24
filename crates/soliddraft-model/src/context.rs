@@ -266,28 +266,28 @@ pub fn all(features: &[Feature]) -> Vec<(FeatureId, Reference<'_>)> {
         .collect()
 }
 
-/// `kind` with its references to `component`, or to every component, cut: the plane stays
-/// where it is and the curves become ordinary geometry where they lie. `built` is the
-/// sketch as the last rebuild left it. `None` when there is nothing to cut.
-pub fn delinked(kind: &FeatureKind, built: Option<&Sketch>, component: Option<&str>) -> Option<FeatureKind> {
+/// `kind` with its references to `source`, an assembly's id and a component's path in it, or
+/// to every component, cut: the plane stays where it is and the curves become ordinary
+/// geometry where they are shown (see [`Sketch::release`]). The saved sketch says where that
+/// is, so it holds for a suppressed or rolled back sketch too. `None` when there is nothing
+/// to cut.
+pub fn delinked(kind: &FeatureKind, source: Option<(&str, &str)>) -> Option<FeatureKind> {
     let FeatureKind::Sketch(s) = kind else { return None };
-    let chosen = |path: &str| component.is_none_or(|c| c == path);
+    let chosen = |assembly: &str, path: &str| source.is_none_or(|of| of == (assembly, path));
     let mut out = s.clone();
     let mut cut = false;
     if let SketchPlane::Context { context, .. } = &mut out.plane
         && !context.delinked
-        && chosen(&context.component)
+        && chosen(&context.assembly, &context.component)
     {
         (context.delinked, context.broken) = (true, None);
         cut = true;
     }
-    let goes = |l: &ModelLink| l.context.as_deref().is_some_and(|c: &LinkContext| chosen(&c.component));
+    let goes = |l: &ModelLink| l.context.as_deref().is_some_and(|c: &LinkContext| chosen(&c.assembly, &c.component));
     if out.sketch.links.iter().any(goes) {
-        if let Some(built) = built {
-            out.sketch = built.clone();
-        }
-        out.sketch.links.retain(|l| !goes(l));
-        soliddraft_sketch::solve::solve(&mut out.sketch, None, true);
+        let mut shown = out.sketch.clone();
+        soliddraft_sketch::solve::solve(&mut shown, None, true);
+        out.sketch.release(&shown, |sketch| sketch.links.retain(|l| !goes(l)));
         cut = true;
     }
     cut.then_some(FeatureKind::Sketch(out))

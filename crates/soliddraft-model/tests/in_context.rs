@@ -9,7 +9,9 @@ use soliddraft_kernel_api::{Plane, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::file::IN_CONTEXT_FORMAT;
 use soliddraft_model::query::{FaceQuery, Side};
-use soliddraft_model::sketch::{EntityKind, LinkContext, ModelLink, ModelLinkKind, P2, Sketch, solve::solve};
+use soliddraft_model::sketch::{
+    ConstraintKind, EntityId, EntityKind, LinkContext, ModelLink, ModelLinkKind, P2, Sketch, solve::solve,
+};
 use soliddraft_model::{
     Command, ContextFace, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureId, FeatureKind,
     FeatureStatus, ProfileSource, SketchFeature, SketchPlane, context,
@@ -252,11 +254,12 @@ fn a_curve_of_another_part_is_kept_followed_lost_and_delinked() {
     assert_eq!(lost.links[0].missing.as_deref(), Some(gone));
     assert_eq!(context::all(d2.features())[0].1.broken, Some(gone));
 
-    // Delinked, the circle is the sketch's own, where it last was.
+    // Delinked, the circle is the sketch's own, where it last was. The same path in another
+    // assembly is another component.
     let feature = d.feature(sketch).unwrap();
-    let built = d.built_sketch(sketch).and_then(|b| b.linked.as_ref());
-    assert!(context::delinked(&feature.kind, built, Some("another component")).is_none());
-    let kind = context::delinked(&feature.kind, built, Some("1")).unwrap();
+    assert!(context::delinked(&feature.kind, Some(("assembly-id", "another component"))).is_none());
+    assert!(context::delinked(&feature.kind, Some(("another assembly", "1"))).is_none());
+    let kind = context::delinked(&feature.kind, Some(("assembly-id", "1"))).unwrap();
     d.execute(Command::EditFeature { id: sketch, kind }).unwrap();
     let FeatureKind::Sketch(s) = &d.feature(sketch).unwrap().kind else { panic!() };
     assert!(s.sketch.links.is_empty() && context::all(d.features()).is_empty());
@@ -268,7 +271,7 @@ fn a_curve_of_another_part_is_kept_followed_lost_and_delinked() {
 #[test]
 fn a_delinked_plane_stays_and_follows_nothing() {
     let (mut d, sketch, peg) = pegged();
-    let kind = context::delinked(&d.feature(sketch).unwrap().kind, None, None).unwrap();
+    let kind = context::delinked(&d.feature(sketch).unwrap().kind, None).unwrap();
     d.execute(Command::EditFeature { id: sketch, kind }).unwrap();
     assert!(context::references(d.features()).is_empty() && context::all(d.features()).is_empty());
     assert_eq!((plane_z(&d, sketch), d.status(peg)), (-20.0, Some(&FeatureStatus::Ok)));
@@ -313,4 +316,96 @@ fn a_query_finds_a_face_and_an_edge_again_when_their_names_are_gone() {
     let moved = topology.face(d.find_faces(&right)[0]).unwrap().centroid.x;
     assert!((moved - 25.0).abs() < 1e-9, "{moved}");
     assert_eq!(d.find_edge_between(&query), Some(on_top(&topology, 25.0)));
+}
+
+/// A sketch whose one circle follows a rim read at (3, 0) with radius 5.
+fn linked_circle(d: &mut Document) -> (FeatureId, EntityId) {
+    let mut s = Sketch::new();
+    let circle = s.add(EntityKind::Circle { center: P2::new(3.0, 0.0), radius: 5.0 }, false);
+    s.links.push(ModelLink {
+        entities: vec![circle],
+        kind: ModelLinkKind::Edge,
+        reference: "the rim".into(),
+        label: "base<1> · Rim".into(),
+        context: Some(Box::new(rim(3.0, 5.0))),
+        missing: None,
+    });
+    let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset: 0.0 };
+    (add(d, FeatureKind::Sketch(SketchFeature { plane, sketch: s })), circle)
+}
+
+fn read_as(d: &mut Document, sketch: FeatureId, now: LinkContext) {
+    let mut kind = d.feature(sketch).unwrap().kind.clone();
+    let FeatureKind::Sketch(s) = &mut kind else { panic!() };
+    s.sketch.links[0].context = Some(Box::new(now));
+    d.execute(Command::EditFeature { id: sketch, kind }).unwrap();
+}
+
+/// The circle as the saved sketch has it.
+fn saved(d: &Document, sketch: FeatureId, circle: EntityId) -> (f64, f64) {
+    let FeatureKind::Sketch(s) = &d.feature(sketch).unwrap().kind else { panic!() };
+    let EntityKind::Circle { center, radius } = s.sketch.entity(circle).unwrap().kind else { panic!() };
+    (center.u, radius)
+}
+
+fn delink(d: &mut Document, sketch: FeatureId) {
+    let kind = context::delinked(&d.feature(sketch).unwrap().kind, None).unwrap();
+    d.execute(Command::EditFeature { id: sketch, kind }).unwrap();
+}
+
+#[test]
+fn a_reading_with_another_number_of_curves_is_lost_and_the_last_shape_is_the_saved_one() {
+    let mut d = doc();
+    let (sketch, circle) = linked_circle(&mut d);
+    let peg = add(&mut d, boss(sketch, 25.0));
+    read_as(&mut d, sketch, rim(8.0, 6.0));
+    assert_eq!(saved(&d, sketch, circle), (8.0, 6.0), "the sketch holds what was read");
+    let mut two = rim(9.0, 7.0);
+    two.curves.push(two.curves[0].clone());
+    read_as(&mut d, sketch, two);
+    let back = Document::from_bytes(&d.to_bytes().unwrap(), Arc::new(CatallaxKernel::new())).unwrap();
+    for d in [&d, &back] {
+        let why = d.built_sketch(sketch).unwrap().linked.as_ref().unwrap().links[0].missing.clone();
+        assert_eq!(why.as_deref(), Some("it now gives 2 curves, not 1"));
+        assert_eq!((drawn(d, sketch), d.status(peg)), ((8.0, 6.0), Some(&FeatureStatus::Ok)));
+    }
+}
+
+#[test]
+fn delink_keeps_the_last_shape_of_a_sketch_that_is_not_built() {
+    for hide in [(|id| Command::SetSuppressed { id, suppressed: true }) as fn(FeatureId) -> Command, |id| {
+        Command::RollTo { before: Some(id) }
+    }] {
+        let mut d = doc();
+        let (sketch, circle) = linked_circle(&mut d);
+        read_as(&mut d, sketch, rim(8.0, 6.0));
+        d.execute(hide(sketch)).unwrap();
+        assert!(d.built_sketch(sketch).is_none());
+        delink(&mut d, sketch);
+        assert_eq!(saved(&d, sketch, circle), (8.0, 6.0));
+    }
+}
+
+/// The source outgrew a dimension on the linked curve. Delink leaves the curve as it is shown,
+/// now and after the next solve, and the dimension measures it.
+#[test]
+fn delink_leaves_a_curve_a_dimension_disagrees_with_where_it_is() {
+    let mut d = doc();
+    let (sketch, circle) = linked_circle(&mut d);
+    let mut kind = d.feature(sketch).unwrap().kind.clone();
+    let FeatureKind::Sketch(s) = &mut kind else { panic!() };
+    let radius = ConstraintKind::Radius { entity: circle, value: 5.0, diameter: false, label: Default::default() };
+    s.sketch.constrain(radius);
+    d.execute(Command::EditFeature { id: sketch, kind }).unwrap();
+    read_as(&mut d, sketch, rim(3.0, 6.0));
+    let shown = drawn(&d, sketch);
+    assert!(shown.1 > 5.9, "{shown:?}");
+    delink(&mut d, sketch);
+    assert_eq!(saved(&d, sketch, circle), shown);
+    let FeatureKind::Sketch(s) = &d.feature(sketch).unwrap().kind else { panic!() };
+    let mut again = s.sketch.clone();
+    solve(&mut again, None, true);
+    let EntityKind::Circle { radius, .. } = again.entity(circle).unwrap().kind else { panic!() };
+    assert!((radius - shown.1).abs() < 1e-6, "the next solve moved it to {radius}");
+    assert!(s.sketch.constraints.iter().all(|c| c.is_reference()), "{:?}", s.sketch.constraints);
 }

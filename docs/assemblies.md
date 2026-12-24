@@ -1045,36 +1045,60 @@ to be saved first, as Open part does.
   **Assembly axes** on the bar projects an axis or the origin of the assembly. Each curve
   is linked (`soliddraft_model::sketch::LinkContext` on the sketch's link): it keeps the
   names above and the curve as last read, in the part's frame, and every rebuild projects
-  that copy onto the sketch. Relations and dimensions to it follow it.
+  that copy onto the sketch and writes where it lands into the saved sketch. So the file,
+  a suppressed sketch and Delink all have the shape last shown. Relations and dimensions
+  to the curve follow it. A reading counts only when it still gives the sketch the same
+  number of curves in the same order.
 - **Finding the source again.** A name says where a face came from: the feature and the
   sketch curve that made it. When a neighbour's outline is drawn afresh, nothing comes from
   there any more. So a reference also keeps what its source is, as a face query such as
   "the right side of Boss-Extrude1" (`FaceQuery`), and for an edge the queries of the two
-  faces it separates. The query is kept only when it finds that face alone, and is asked
-  only when the name finds nothing. The update's note says what was found again.
+  faces it separates. The query is asked only when the name finds nothing. It is worked out
+  afresh at every reading and kept only when it finds that face alone, so a reference to a
+  deleted hole is lost once a reading has seen a second hole that fits it as well. The
+  update's note says what was found again. Limit: a neighbour changed several times between
+  two readings is compared with the earlier one only. When its one hole was deleted and
+  another drawn by the same feature in the meantime, the reference takes the new hole, and
+  the note names it.
 - **Mates that may break a reference.** The bar, the note after linking and the
   **In-context references** list in the property panel name the mates on every chain that
   joins the two parts (`AssemblyDocument::mates_between`), or those on either part when no
   chain does. The list also says when the mates leave motion free, since a drag can then
   move the source too. While the assembly is closed the list says which one to open.
+  Limit: mates are named, not checked for loops. When a mate places the source by geometry
+  that the reference itself shapes, each save can move the source, and the source moves the
+  sketch again at the next reading. Such a pair can drift with every save. Delink one side
+  or mate the source to something else.
 - **Delinking.** References are linked until **Delink** cuts them: on the options bar and
-  the right-click menu for the selected sketch, and beside each component in the list. The
-  plane stays where it is and the curves become ordinary sketch geometry, as one undo step.
+  the right-click menu for the selected sketch, and beside each component in the list,
+  where it cuts only that assembly's component. The plane stays where it is and the curves
+  become ordinary sketch geometry where they are shown, as one undo step. A dimension that
+  disagreed with a linked curve would now pull it away, so it becomes a reference dimension
+  that measures the curve; a relation that disagreed is removed.
 - **No loops.** A reference that would make the part depend on itself is refused, and the
   message names the parts in order, such as "base would depend on itself: base → plate →
-  base". The check follows the references of each part the assembly holds and runs at every
-  reading. A loop that comes about later, through a replaced component or another assembly,
-  marks the reference broken. A part this assembly does not hold is recognised by its id,
-  but its own references cannot be read from here.
+  base". The check follows every way one part is made from another, for each part the
+  assembly holds: its in-context references, and the source of an opposite hand that still
+  follows it. It runs at every reading. A loop that comes about later, through a replaced
+  component or another assembly, marks the reference broken. A part this assembly does not
+  hold is recognised by its id, but what it follows cannot be read from here. A part whose
+  file cannot be read blocks new references through it and leaves the ones you have.
 - **Following the assembly.** While the assembly is open, each new revision of it, and
   opening another part, reads the part's references to it afresh from the other parts'
   exact bodies, where the assembly's design places them: the exploded view and a drag
   being previewed move only what is shown. A moved face updates the references as one
   undo step, **Update in-context references**; undoing it keeps the old plane until the
   assembly changes again, whatever the user selects or leaves and enters meanwhile. The
-  update is queued for that part only. A face or edge that cannot be found any more, or
-  whose component is gone or now shows another document, marks its reference broken: the
-  plane or curve stays as it was, and the tree and the sketch name what was lost.
+  update is queued for that part only. A face or edge that cannot be found any more, that
+  now gives another number or order of curves, or whose component is gone or now shows another
+  document, marks its reference broken: the plane or curve stays as it was, and the tree
+  and the sketch name what was lost. The curves of a suppressed or rolled back sketch are
+  read when it is built again.
+- **Copies.** A reference is read from the place in the assembly where it was made. A copy
+  made with Save As keeps the part's identity, so wherever it is placed it reads what the
+  original reads and has the same shape. When that place holds a part of another identity,
+  the reference is marked broken. An opposite hand takes its source's references with the
+  rest of its shape and reads none itself.
 - **Saving.** Save (Ctrl+S) reads the references afresh, writes the part, then brings the
   new revision up the assembly: a sub-assembly holding the part takes it and is saved,
   then the next one up, then the open assembly. Each takes only the revision of the

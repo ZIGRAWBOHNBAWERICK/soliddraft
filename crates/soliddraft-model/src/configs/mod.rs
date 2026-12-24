@@ -139,6 +139,29 @@ impl Configurations {
         if self.is_empty() { features } else { &self.base }
     }
 
+    /// The definitions the rows share; empty without rows.
+    pub(crate) fn shared(&self) -> &[Feature] {
+        &self.base
+    }
+
+    /// Moves the projected curves of the shared sketches to where `features` has them.
+    pub(crate) fn place_links(&mut self, features: &[Feature]) {
+        for (shared, f) in self.base.iter_mut().zip(features) {
+            if let (crate::FeatureKind::Sketch(to), crate::FeatureKind::Sketch(from)) = (&mut shared.kind, &f.kind) {
+                crate::sketch_links::copy_linked(&from.sketch, &mut to.sketch);
+            }
+        }
+    }
+
+    /// Puts shared sketches back as undo kept them.
+    pub(crate) fn restore_links(&mut self, sketches: Vec<(FeatureId, crate::FeatureKind)>) {
+        for (id, kind) in sketches {
+            if let Some(f) = self.base.iter_mut().find(|f| f.id == id) {
+                f.kind = kind;
+            }
+        }
+    }
+
     fn row(&self, name: &str) -> Result<usize, String> {
         self.rows.iter().position(|r| r.name == name).ok_or_else(|| format!("unknown configuration {name}"))
     }

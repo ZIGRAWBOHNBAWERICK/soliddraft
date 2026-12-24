@@ -5,16 +5,26 @@
 //! A link names an edge, or a curved face whose outline it follows, by its persistent
 //! name. Every rebuild of the sketch finds the source again in the body as it stands
 //! before the sketch, projects it along the sketch's normal and moves the linked entities
-//! there. A source that is gone, or that now projects to a different number of curves,
-//! leaves its entities where they were and marks the link missing: the sketch still
-//! builds, and the sketch says which curve lost its source.
+//! there. Where they land is written into the saved sketch, so what a file holds, what a
+//! suppressed or rolled back sketch holds and what Delink keeps is the shape last shown. A
+//! source that is gone, or that now projects to another number or order of curves, leaves its
+//! entities where they were and marks the link missing: the sketch still builds, and says
+//! which curve lost its source.
+//!
+//! Only the projected entities are written. What hangs on them is solved from them at every
+//! build, from where the user drew it, so the same source always gives the same shape.
+//! Opening a file writes nothing: the first command does, and undoing that command puts the
+//! file's own sketch back.
 
+use std::borrow::Cow;
+
+use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::drawing::{Curve3, CurveSource};
 use soliddraft_kernel_api::{Plane, Vec3};
-use soliddraft_sketch::{EntityId, EntityKind, LinkContext, ModelLink, ModelLinkKind, P2, Sketch, SplineMode};
+use soliddraft_sketch::{Entity, EntityId, EntityKind, LinkContext, ModelLink, ModelLinkKind, P2, Sketch, SplineMode};
 
 use crate::document::Document;
-use crate::feature::FeatureId;
+use crate::feature::{Feature, FeatureId, FeatureKind};
 use crate::reference::{self, EdgeRef, FaceRef, View};
 
 /// The chord tolerance, in millimetres, of a projection that is neither a line, an arc nor
@@ -91,45 +101,125 @@ impl Document {
         self.project_source(source, plane, end)
     }
 
-    /// The sketch feature `id`'s `sketch` with each linked entity moved to where its source
-    /// projects now, in the body as it stands before feature `end`, and solved again so
-    /// geometry joined to the linked entities follows. A link whose source is gone keeps its
-    /// entities where the last rebuild that found it put them, and says why.
-    pub(crate) fn refresh_links(&self, id: FeatureId, sketch: &Sketch, plane: Plane, end: usize) -> Sketch {
-        let mut out = sketch.clone();
-        let last = self.linked_shapes.get(&id);
-        for i in 0..out.links.len() {
+    /// `sketch` with each linked entity moved to where its source projects now, in the body as
+    /// it stands before feature `end`; and the same sketch as it is shown: solved again, so
+    /// geometry joined to the linked entities follows, and saying why a link lost its source.
+    /// The entities of a lost link stay where they are.
+    pub(crate) fn place_links(&self, sketch: &Sketch, plane: Plane, end: usize) -> (Sketch, Sketch) {
+        let mut placed = sketch.clone();
+        let mut missing = Vec::with_capacity(placed.links.len());
+        for i in 0..placed.links.len() {
             // Another component's curves come from the copy the part keeps, also when the
             // component is lost.
-            let context = out.links[i].context.as_deref();
+            let context = placed.links[i].context.as_deref();
+            let broken = context.and_then(|c| c.broken.clone());
             let projected = match context {
                 Some(context) => Ok(project_context(context, &plane)),
-                None => LinkSource::read(&out.links[i]).and_then(|s| self.project_source(&s, plane, end)),
+                None => LinkSource::read(&placed.links[i]).and_then(|s| self.project_source(&s, plane, end)),
             };
-            let entities = out.links[i].entities.clone();
-            let (kinds, missing) = match projected {
-                Ok(kinds) if kinds.len() == entities.len() => (kinds, context.and_then(|c| c.broken.clone())),
-                Ok(kinds) => (Vec::new(), Some(format!("it now gives {} curves, not {}", kinds.len(), entities.len()))),
-                Err(why) => (Vec::new(), Some(why)),
-            };
-            let kinds = if missing.is_some() && kinds.is_empty() {
-                // The curves stay where the last rebuild that found the source put them; in
-                // a part opened since, where the sketch was saved.
-                entities.iter().filter_map(|e| last.and_then(|s| s.entity(*e)).map(|e| e.kind.clone())).collect()
-            } else {
-                kinds
-            };
-            if kinds.len() == entities.len() {
-                for (entity, kind) in entities.into_iter().zip(kinds) {
-                    if let Some(e) = out.entity_mut(entity) {
-                        e.kind = kind;
-                    }
-                }
-            }
-            out.links[i].missing = missing;
+            let lost = projected.and_then(|kinds| place_link(&mut placed, i, kinds)).err();
+            missing.push(broken.or(lost));
         }
-        soliddraft_sketch::solve::solve(&mut out, None, true);
-        out
+        let mut shown = placed.clone();
+        for (link, missing) in shown.links.iter_mut().zip(missing) {
+            link.missing = missing;
+        }
+        soliddraft_sketch::solve::solve(&mut shown, None, true);
+        (placed, shown)
+    }
+
+    /// Writes where the builds placed the projected curves into the sketches that hold them,
+    /// and into the definitions the configurations share. Returns true when a configured sketch
+    /// came out otherwise than it was built, and is to be built again.
+    fn keep_placed(&mut self) -> bool {
+        if self.as_opened {
+            return false;
+        }
+        let mut moved = false;
+        for (f, built) in self.features.iter_mut().zip(&self.built).take(self.dirty) {
+            if let FeatureKind::Sketch(s) = &mut f.kind
+                && let Some(placed) = built.sketch.as_ref().and_then(|b| b.placed.as_ref())
+            {
+                moved |= copy_linked(placed, &mut s.sketch);
+            }
+        }
+        if !moved || self.configurations.is_empty() {
+            return false;
+        }
+        // A file opens only while the tree is what its shared definitions resolve to.
+        self.configurations.place_links(&self.features);
+        let Ok(resolved) = self.configurations.clone().validate(&mut self.values.clone(), &self.features) else {
+            return false;
+        };
+        let mut again = false;
+        for (i, now) in resolved.into_iter().enumerate() {
+            let FeatureKind::Sketch(s) = &self.features[i].kind else { continue };
+            if s.sketch.links.is_empty() || same_definition(&self.features[i].kind, &now.kind) {
+                continue;
+            }
+            let free = |kind: &FeatureKind| match kind {
+                FeatureKind::Sketch(s) => {
+                    s.sketch.entities.iter().filter(|e| !s.sketch.is_linked(e.id)).cloned().collect::<Vec<Entity>>()
+                }
+                _ => Vec::new(),
+            };
+            let rebuild = free(&self.features[i].kind) != free(&now.kind);
+            self.features[i].kind = now.kind;
+            if rebuild {
+                self.touch(i);
+                again = true;
+            }
+        }
+        again
+    }
+
+    /// Keeps the projected curves where the last rebuild placed them.
+    pub(crate) fn settle_links(&mut self, rebuild: impl Fn(&mut Document)) {
+        if self.keep_placed() {
+            rebuild(self);
+            self.keep_placed();
+        }
+    }
+
+    /// The linked sketches as they stand, for undo.
+    pub(crate) fn linked_state(&self) -> LinkedState {
+        LinkedState {
+            as_opened: self.as_opened,
+            sketches: linked_sketches(&self.features),
+            shared: linked_sketches(self.configurations.shared()),
+        }
+    }
+
+    /// Puts the linked sketches back as `state` has them, to be built again.
+    pub(crate) fn restore_links(&mut self, state: LinkedState) {
+        if let Some(first) = self.put_links(state) {
+            self.touch(first);
+        }
+    }
+
+    /// Puts the linked sketches back as `state` has them, and returns the first that differed.
+    /// After a refused command their builds still stand.
+    pub(crate) fn put_links(&mut self, state: LinkedState) -> Option<usize> {
+        let mut first = None;
+        for (id, kind) in state.sketches {
+            if let Some(i) = self.index_of(id)
+                && !same_definition(&self.features[i].kind, &kind)
+            {
+                self.features[i].kind = kind;
+                first = Some(first.map_or(i, |f: usize| f.min(i)));
+            }
+        }
+        self.configurations.restore_links(state.shared);
+        self.as_opened = state.as_opened;
+        first
+    }
+
+    /// The first command on an opened part: from here on the part is the user's work, and its
+    /// sketches hold their projected curves where they are shown.
+    pub(crate) fn leave_opened(&mut self) {
+        if std::mem::take(&mut self.as_opened) {
+            self.keep_placed();
+        }
     }
 
     fn project_source(&self, source: &LinkSource, plane: Plane, end: usize) -> Result<Vec<EntityKind>, String> {
@@ -165,6 +255,126 @@ impl Document {
         }
         Ok(kinds)
     }
+}
+
+/// The sketches with projected curves, as they stood before a command: undo puts them back
+/// exactly, with the curves of a lost source where they then were.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct LinkedState {
+    /// Whether the part was still as its file has it.
+    as_opened: bool,
+    sketches: Vec<(FeatureId, FeatureKind)>,
+    /// The same sketches in the definitions the configurations share.
+    shared: Vec<(FeatureId, FeatureKind)>,
+}
+
+impl LinkedState {
+    /// Whether there was no sketch to put back.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.sketches.is_empty() && self.shared.is_empty()
+    }
+}
+
+fn linked_sketches(features: &[Feature]) -> Vec<(FeatureId, FeatureKind)> {
+    let linked = |f: &&Feature| matches!(&f.kind, FeatureKind::Sketch(s) if !s.sketch.links.is_empty());
+    features.iter().filter(linked).map(|f| (f.id, f.kind.clone())).collect()
+}
+
+/// Whether two definitions say the same, whatever the solver last said of them.
+fn same_definition(a: &FeatureKind, b: &FeatureKind) -> bool {
+    let (a, b) = (crate::exact::bytes(a), crate::exact::bytes(b));
+    a.is_some() && a == b
+}
+
+/// Moves the projected curves of `to` to where `from` has them. Returns true when one moved.
+pub(crate) fn copy_linked(from: &Sketch, to: &mut Sketch) -> bool {
+    let linked: Vec<EntityId> = to.links.iter().flat_map(|l| l.entities.iter().copied()).collect();
+    let mut moved = false;
+    for id in linked {
+        if let (Some(at), Some(e)) = (from.entity(id), to.entity_mut(id))
+            && e.kind != at.kind
+        {
+            e.kind = at.kind.clone();
+            moved = true;
+        }
+    }
+    moved
+}
+
+/// The features without the positions of their projected curves, which a rebuild works out:
+/// two parts that agree on this are the same part.
+pub(crate) fn without_positions(features: &[Feature]) -> Cow<'_, [Feature]> {
+    if linked_sketches(features).is_empty() {
+        return Cow::Borrowed(features);
+    }
+    let mut out = features.to_vec();
+    for f in &mut out {
+        let FeatureKind::Sketch(s) = &mut f.kind else { continue };
+        for id in s.sketch.links.iter().flat_map(|l| l.entities.clone()).collect::<Vec<_>>() {
+            if let Some(e) = s.sketch.entity_mut(id) {
+                e.kind = EntityKind::Point { p: P2::ZERO };
+            }
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Moves the entities of `sketch`'s link number `link` to `kinds`, what its source projects to
+/// now. Refused, with nothing moved, when the source now gives another number of curves or lists
+/// them in another order: the link is lost and keeps its last shape.
+pub fn place_link(sketch: &mut Sketch, link: usize, kinds: Vec<EntityKind>) -> Result<(), String> {
+    let entities = sketch.links[link].entities.clone();
+    if kinds.is_empty() {
+        return Err("it now projects to nothing on the sketch".into());
+    }
+    if kinds.len() != entities.len() {
+        let s = if kinds.len() == 1 { "" } else { "s" };
+        return Err(format!("it now gives {} curve{s}, not {}", kinds.len(), entities.len()));
+    }
+    let was: Vec<EntityKind> = entities.iter().filter_map(|e| sketch.entity(*e)).map(|e| e.kind.clone()).collect();
+    if reordered(&was, &kinds) {
+        return Err("it now gives its curves in another order".into());
+    }
+    for (entity, kind) in entities.into_iter().zip(kinds) {
+        if let Some(e) = sketch.entity_mut(entity) {
+            e.kind = kind;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `now` lists the curves of `was` in another order: the same kinds, or the same kinds
+/// and sizes, dealt out differently. Taking it would trade the curves, and all that is drawn
+/// from them, for one another. Curves alike in both cannot be told apart, and are taken as
+/// their source lists them.
+fn reordered(was: &[EntityKind], now: &[EntityKind]) -> bool {
+    let kinds = |of: &[EntityKind]| of.iter().map(std::mem::discriminant).collect::<Vec<_>>();
+    let size = |kind: &EntityKind| marks(kind).windows(2).map(|w| w[0].dist(w[1])).sum::<f64>();
+    let alike = |a: &EntityKind, b: &EntityKind| {
+        std::mem::discriminant(a) == std::mem::discriminant(b) && (size(a) - size(b)).abs() <= LENGTH
+    };
+    let dealt = |same: &dyn Fn(usize, usize) -> bool| {
+        let mut left: Vec<usize> = (0..now.len()).collect();
+        let all = (0..was.len()).all(|i| left.iter().position(|j| same(i, *j)).map(|at| left.remove(at)).is_some());
+        all && !(0..was.len()).all(|i| same(i, i))
+    };
+    let (a, b) = (kinds(was), kinds(now));
+    was.len() == now.len() && (dealt(&|i, j| a[i] == b[j]) || dealt(&|i, j| alike(&was[i], &now[j])))
+}
+
+/// Points along a curve that tell how large it is.
+fn marks(kind: &EntityKind) -> Vec<P2> {
+    let e = Entity { id: 0, kind: kind.clone(), construction: false };
+    let last = e.point_count().saturating_sub(1);
+    let at: Vec<usize> = match kind {
+        EntityKind::Spline { .. } => vec![0, last / 2, last],
+        _ => (0..=last).collect(),
+    };
+    let mut out: Vec<P2> = at.into_iter().filter_map(|i| e.point(i)).collect();
+    if let EntityKind::Circle { center, radius } = kind {
+        out.push(*center + P2::new(*radius, 0.0));
+    }
+    out
 }
 
 /// What the geometry a part keeps from another component projects to on `plane`, in the
@@ -304,6 +514,37 @@ mod tests {
         let edge_on = Plane { origin: Vec3::ZERO, normal: -Vec3::Y, x_dir: Vec3::X };
         let Some(EntityKind::Line { a, b }) = project_curve(&circle, &edge_on) else { panic!() };
         assert!((a.dist(b) - 20.0).abs() < 1e-6, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn a_reading_that_lists_the_curves_in_another_order_is_refused() {
+        let line = |x: f64, y: f64| EntityKind::Line { a: P2::new(x, y), b: P2::new(x + 12.0, y) };
+        let round = |x: f64, radius: f64| EntityKind::Circle { center: P2::new(x, 0.0), radius };
+        // The two rounds of a ring, and a side with its rim, moved and then listed otherwise.
+        for (was, moved) in [
+            ([round(0.0, 4.0), round(0.0, 9.0)], [round(7.0, 4.0), round(7.0, 9.0)]),
+            ([line(0.0, 4.0), round(0.0, 9.0)], [line(5.0, 6.0), round(5.0, 11.0)]),
+        ] {
+            let mut sketch = Sketch::new();
+            let entities: Vec<EntityId> = was.into_iter().map(|kind| sketch.add(kind, false)).collect();
+            sketch.links.push(ModelLink {
+                entities: entities.clone(),
+                kind: ModelLinkKind::Silhouette,
+                reference: serde_json::Value::Null,
+                label: String::new(),
+                context: None,
+                missing: None,
+            });
+            place_link(&mut sketch, 0, moved.to_vec()).unwrap();
+            let before = sketch.entities.clone();
+            let turned: Vec<EntityKind> = moved.iter().rev().cloned().collect();
+            assert!(place_link(&mut sketch, 0, turned).unwrap_err().contains("another order"));
+            assert!(place_link(&mut sketch, 0, moved[..1].to_vec()).unwrap_err().contains("1 curve, not 2"));
+            assert!(place_link(&mut sketch, 0, Vec::new()).unwrap_err().contains("nothing"));
+            assert_eq!(sketch.entities, before, "a refused reading moves nothing");
+            // Growing is no change of order.
+            place_link(&mut sketch, 0, vec![moved[0].clone(), round(7.0, 20.0)]).unwrap();
+        }
     }
 
     #[test]

@@ -726,6 +726,7 @@ impl Document {
         doc.features = recipe.features;
         doc.opposite_of = recipe.opposite_of;
         doc.rollback = recipe.rollback;
+        doc.as_opened = true;
         doc.next_id = recipe.next_feature;
         doc.next_body = recipe.next_body.max(doc.features.iter().map(|f| f.body.saturating_add(1)).max().unwrap_or(1));
         Ok(doc)

@@ -140,7 +140,7 @@ impl AssemblyDocument {
                     Ok((worker, report)) => {
                         if let (Some(live), Some(done)) = (&self.drag, &worker.drag)
                             && live.base == self.assembly
-                            && worker.assembly == self.assembly
+                            && *worker.assembly == *self.assembly
                         {
                             self.show_drag_candidate(done.candidate.clone());
                             self.certified = worker.certified;

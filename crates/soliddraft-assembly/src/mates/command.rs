@@ -2378,7 +2378,7 @@ impl AssemblyDocument {
             Ok(())
         })
         .map_err(|r| EditError::Invalid(r.to_string()))?;
-        if self.assembly == before {
+        if *self.assembly == before {
             return Err(EditError::Invalid("the mates hold this component where it is".into()));
         }
         Ok(())

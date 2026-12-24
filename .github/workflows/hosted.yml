@@ -1180,7 +1180,7 @@ jobs:
           path: ${{ runner.temp }}/browser-feature-panel
           if-no-files-found: ignore
       - name: Build and edit parts with scripts, and refuse bad ones, in Chromium
-        timeout-minutes: 15
+        timeout-minutes: 20
         env:
           CHROME_ARGS: --no-sandbox --enable-unsafe-swiftshader --use-angle=swiftshader
         run: |

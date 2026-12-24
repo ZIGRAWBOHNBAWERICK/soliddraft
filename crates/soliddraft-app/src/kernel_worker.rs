@@ -50,9 +50,10 @@ pub enum Job {
     },
     /// Estimate or run a whole-edge proof in a worker isolated from viewport jobs.
     PartProof { estimate: bool },
-    /// Run a script on a copy of the part and answer with the commands it ran. The page
-    /// times the program and replaces the worker when it is past its time.
-    Script { source: String, assistant: bool, active_body: u32 },
+    /// Run a script on a copy of the part, or write the part or its last edit as one, and
+    /// answer with what that made. The page times the program and replaces the worker when it
+    /// is past its time.
+    Script { task: crate::script::job::Task, assistant: bool, active_body: u32 },
     /// Build the part file of one part of a STEP assembly. The bytes sent are the part's
     /// own STEP file rather than a saved part.
     StepPart { name: String, part_number: String, colour: Option<[f64; 3]> },
@@ -199,8 +200,8 @@ impl Host {
                 }
                 Ok(serde_json::Value::Null)
             }
-            Job::Script { source, assistant, active_body } => {
-                Ok(crate::script::job::in_worker(doc, source, *assistant, *active_body))
+            Job::Script { task, assistant, active_body } => {
+                Ok(crate::script::job::in_worker(doc, task, *assistant, *active_body))
             }
             Job::PartProof { estimate: true } => {
                 let estimate = crate::measure::part_proof::estimate(doc)?;

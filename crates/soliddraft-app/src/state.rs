@@ -141,6 +141,10 @@ pub enum AppAction {
     NewPart,
     /// Asks for a script file and runs it on the part.
     RunScript,
+    /// Shows the script the part keeps, or hides it.
+    PartScript,
+    /// Writes the part as a script and keeps it.
+    SaveAsScript,
     /// Makes a drawing of the open part, or asks for a part file first when the part has
     /// no body.
     NewDrawing,

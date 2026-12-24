@@ -2,5 +2,5 @@
 name = "app.script"
 owner = "core"
 crate = "soliddraft-app"
-paths = ["crates/soliddraft-app/src/script/", "crates/soliddraft-app/tests/code_mode.rs", "crates/soliddraft-app/tests/scripts/"]
+paths = ["crates/soliddraft-app/src/script/", "crates/soliddraft-app/tests/code_mode.rs", "crates/soliddraft-app/tests/script_sync.rs", "crates/soliddraft-app/tests/scripts/"]
 module = ["script"]

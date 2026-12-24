@@ -187,15 +187,18 @@ export class CanvasBrowser {
         await call('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
         await v.settle(600);
       },
-      // Ctrl+Shift+P, the command's name, Enter.
-      async command(name, enter = () => v.key('Enter', 'Enter', 13, 0, '\r')) {
-        await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1000, y: 450 });
-        await v.key('P', 'KeyP', 80, 2 | 8, 'P');
-        for (const ch of name) {
+      async type(text) {
+        for (const ch of text) {
           await call('Input.dispatchKeyEvent', { type: 'char', text: ch });
           await sleep(30);
         }
         await v.settle(500);
+      },
+      // Ctrl+Shift+P, the command's name, Enter.
+      async command(name, enter = () => v.key('Enter', 'Enter', 13, 0, '\r')) {
+        await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1000, y: 450 });
+        await v.key('P', 'KeyP', 80, 2 | 8, 'P');
+        await v.type(name);
         await enter();
       },
       // Move, press and release sent together, waiting on no frame, so a slow renderer does

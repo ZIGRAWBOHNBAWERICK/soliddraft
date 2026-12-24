@@ -1064,6 +1064,12 @@ fn the_browsers_worker_writes_an_edit_from_the_saved_part() {
     let made = &answer["made"]["contents"]["features"];
     assert_eq!((made[1]["name"].clone(), made[1]["id"].clone()), (json!("Shoulder"), json!(2)));
     assert_eq!(answer["calls"].as_array().unwrap().len(), answer["called"].as_array().unwrap().len());
+
+    // The page sends a copy with the first edit and none after it. A copy has no history.
+    set_depth(&mut state, "Journal", 45.0);
+    let bytes = state.doc.model().due().unwrap().part.to_bytes().unwrap();
+    let answer = worker.run(&bytes, &job).unwrap();
+    assert_eq!(answer["source"], json!(SHAFT.replace("depth: 50", "depth: 48")), "{answer}");
 }
 
 /// A definition with the names of what it refers to, so that two parts compare.

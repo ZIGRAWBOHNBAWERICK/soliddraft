@@ -292,22 +292,26 @@ impl Document {
             return Vec::new();
         };
         let (mut edits, mut part, mut after) = (Vec::new(), self.fork(), self.contents());
+        let mut first =
+            UnsaidEdit { label: "edit".into(), before: described.clone(), snapshots: self.materials.snapshots.clone() };
         for entry in self.undo.iter().rev() {
             if part.step_back(entry).is_err() {
                 break;
             }
-            let first = part.in_step();
-            let before = if first { described.clone() } else { part.contents() };
+            first.label.clone_from(&entry.label);
+            first.snapshots.clone_from(&part.materials.snapshots);
+            if part.in_step() {
+                break;
+            }
+            let before = part.contents();
             // Not one that a script says nothing of, such as a colour.
             if before != after {
-                let snapshots = part.materials.snapshots.clone();
-                edits.push(UnsaidEdit { label: entry.label.clone(), before: before.clone(), snapshots });
-            }
-            if first {
-                break;
+                edits.push(UnsaidEdit { before: before.clone(), ..first.clone() });
             }
             after = before;
         }
+        // A copy has no history. It says all the same that it is not what its script describes.
+        edits.push(first);
         edits.reverse();
         edits
     }

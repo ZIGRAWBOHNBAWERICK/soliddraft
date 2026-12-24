@@ -166,6 +166,8 @@ fn settle(
                 Err(why) => why,
             }
         }
+        // Nothing to write is an answer only when the script makes the part with the edit.
+        Ok(None) if edit.script.described().is_none_or(|was| !same_part(was, &edit.wanted)) => back::UNSAID.to_owned(),
         Ok(None) => match doc.settle(edit.depth, Outcome::Said, None, wait) {
             Ok(_) => return Ok(None),
             Err(why) => why,

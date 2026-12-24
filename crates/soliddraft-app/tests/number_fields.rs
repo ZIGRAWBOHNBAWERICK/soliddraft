@@ -84,7 +84,7 @@ fn tabbing_through_forms_and_panels_keeps_every_value() {
     call(&mut doc, "extrude", json!({"sketch":"Sketch1","depth":DEPTH,"flip":false}));
     let face = doc.faces.iter().find(|f| doc.face_plane(f.id).is_some_and(|p| p.normal.z > 0.9)).expect("a top face");
     let face = format!("{} · {}", doc.feature(face.feature).unwrap().name, face.label);
-    call(&mut doc, "hole", json!({"face":face,"position":[0,0],"diameter":BORE,"depth":5}));
+    call(&mut doc, "hole", json!({"face":face,"points":[[0.0, 0.0, DEPTH]],"diameter":BORE,"depth":5}));
     let custom = Material { density_kg_m3: Some(DENSITY), ..Material::new("test-alloy", "Test alloy") };
     doc.set_material(Some(custom), None).unwrap();
     // A sketch with one dimension, apart from the solid.
@@ -160,6 +160,11 @@ fn tabbing_through_a_component_s_placement_moves_nothing() {
         let path = session.doc.table().path(last);
         app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Select(Some(path.clone()))));
         app.run_steps(8);
+        // The placement fields are in the options' details.
+        if app.query_by_label("Placement X").is_none() {
+            app.get_by_label("Assembly options").click();
+            app.run_steps(8);
+        }
         let revision = |app: &App| app.state().state.assembly.session.as_ref().unwrap().doc.revision();
         let before = revision(app);
         assert!(app.query_by_label("Placement X").is_some(), "the placement fields show");

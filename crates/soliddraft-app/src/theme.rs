@@ -889,7 +889,7 @@ mod tests {
         ctx.set_fonts(fonts());
         // The fonts load with the first frame.
         ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
-        let signs = "·…°×Ø³²±∩→≤−µ∠⁵•›—–↑↓●○✓└ⓂⓁ↧";
+        let signs = "·…°×Ø³²±∩→≤−µ∠⁵•›\u{2014}\u{2013}↑↓●○✓└ⓂⓁ↧";
         let font = egui::FontId::proportional(12.0);
         let missing: String = signs.chars().filter(|c| !ctx.fonts_mut(|f| f.has_glyph(&font, *c))).collect();
         assert_eq!(missing, "", "no font draws these");

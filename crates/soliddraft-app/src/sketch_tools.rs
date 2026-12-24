@@ -18,8 +18,8 @@ use serde_json::Value;
 fn point(ui: &mut egui::Ui, label: &str, value: &mut P2) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(label).size(11.5));
-        ui.add(egui::DragValue::new(&mut value.u).speed(0.5).prefix("u "));
-        ui.add(egui::DragValue::new(&mut value.v).speed(0.5).prefix("v "));
+        ui.add(crate::number_field::NumberField::new(&mut value.u).speed(0.5).prefix("u "));
+        ui.add(crate::number_field::NumberField::new(&mut value.v).speed(0.5).prefix("v "));
     });
 }
 
@@ -29,7 +29,7 @@ fn hint(ui: &mut egui::Ui, text: &str) {
 
 /// The Polygon tool's sides and circle, for the options bar while the tool is active.
 pub fn polygon_options(ui: &mut egui::Ui, s: &mut SketchSession) {
-    let sides = ui.add(egui::DragValue::new(&mut s.modify.sides).range(3..=1000).prefix("Sides "));
+    let sides = ui.add(crate::number_field::NumberField::new(&mut s.modify.sides).range(3..=1000).prefix("Sides "));
     sides.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Polygon sides"));
     polygon_mode(ui, &mut s.modify.polygon_mode);
 }
@@ -74,8 +74,8 @@ pub fn polygon_inspector(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut
     }
     let edit = s.modify.polygon_edit.as_mut().unwrap();
     theme::section_label(ui, "Regular polygon");
-    ui.add(egui::DragValue::new(&mut edit.sides).range(3..=1000).prefix("Sides "));
-    ui.add(egui::DragValue::new(&mut edit.radius).speed(0.5).prefix("Radius ").suffix(" mm"));
+    ui.add(crate::number_field::NumberField::new(&mut edit.sides).range(3..=1000).prefix("Sides "));
+    ui.add(crate::number_field::NumberField::new(&mut edit.radius).speed(0.5).prefix("Radius ").suffix(" mm"));
     polygon_mode(ui, &mut edit.mode);
     hint(ui, "Radius sizes the construction circle. External edge relations must be released before a parameter edit.");
     let changed = (edit.sides, edit.radius, edit.mode) != edit.original;
@@ -401,7 +401,12 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
         }
         Tool::Fillet => {
             hint(ui, "Pick each line or arc on the portion to keep. The preview inserts a tangent radius.");
-            ui.add(egui::DragValue::new(&mut s.modify.fillet_radius).speed(0.25).prefix("Radius ").suffix(" mm"));
+            ui.add(
+                crate::number_field::NumberField::new(&mut s.modify.fillet_radius)
+                    .speed(0.25)
+                    .prefix("Radius ")
+                    .suffix(" mm"),
+            );
         }
         Tool::Chamfer => {
             hint(ui, "Pick each line on the portion to keep. Setbacks are measured from their corner.");
@@ -418,12 +423,29 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
             }
             match &mut s.modify.chamfer {
                 ChamferSize::Distances { first, second } => {
-                    ui.add(egui::DragValue::new(first).speed(0.25).prefix("First setback ").suffix(" mm"));
-                    ui.add(egui::DragValue::new(second).speed(0.25).prefix("Second setback ").suffix(" mm"));
+                    ui.add(
+                        crate::number_field::NumberField::new(first).speed(0.25).prefix("First setback ").suffix(" mm"),
+                    );
+                    ui.add(
+                        crate::number_field::NumberField::new(second)
+                            .speed(0.25)
+                            .prefix("Second setback ")
+                            .suffix(" mm"),
+                    );
                 }
                 ChamferSize::DistanceAngle { distance, angle_degrees } => {
-                    ui.add(egui::DragValue::new(distance).speed(0.25).prefix("First setback ").suffix(" mm"));
-                    ui.add(egui::DragValue::new(angle_degrees).speed(1.0).prefix("Angle ").suffix(" degrees"));
+                    ui.add(
+                        crate::number_field::NumberField::new(distance)
+                            .speed(0.25)
+                            .prefix("First setback ")
+                            .suffix(" mm"),
+                    );
+                    ui.add(
+                        crate::number_field::NumberField::new(angle_degrees)
+                            .speed(1.0)
+                            .prefix("Angle ")
+                            .suffix(" degrees"),
+                    );
                 }
             }
         }
@@ -447,7 +469,12 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
                 },
             );
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut s.modify.distance).speed(0.25).prefix("Distance ").suffix(" mm"));
+                ui.add(
+                    crate::number_field::NumberField::new(&mut s.modify.distance)
+                        .speed(0.25)
+                        .prefix("Distance ")
+                        .suffix(" mm"),
+                );
                 if ui.button("Reverse").clicked() {
                     s.modify.distance = -s.modify.distance;
                 }
@@ -520,7 +547,7 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
                 "Select points in the order the spline passes them, or curves along one chain. The spline takes the curves' place in profiles; they stay as construction.",
             );
             ui.add(
-                egui::DragValue::new(&mut s.modify.fit_tolerance)
+                crate::number_field::NumberField::new(&mut s.modify.fit_tolerance)
                     .speed(0.001)
                     .range(0.000_001..=10.0)
                     .max_decimals(6)
@@ -540,13 +567,13 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
         Tool::Rotate => {
             hint(ui, "Select entities, click the centre, then enter the rotation angle and Apply.");
             point(ui, "Centre", &mut s.modify.center);
-            ui.add(egui::DragValue::new(&mut s.modify.angle).speed(1.0).suffix(" degrees"));
+            ui.add(crate::number_field::NumberField::new(&mut s.modify.angle).speed(1.0).suffix(" degrees"));
             ui.checkbox(&mut s.modify.copy, "Copy entities");
         }
         Tool::Scale => {
             hint(ui, "Select entities, click the base point, then enter a positive scale factor and Apply.");
             point(ui, "Base", &mut s.modify.base);
-            ui.add(egui::DragValue::new(&mut s.modify.factor).speed(0.05).prefix("Factor "));
+            ui.add(crate::number_field::NumberField::new(&mut s.modify.factor).speed(0.05).prefix("Factor "));
         }
         _ => {}
     }

@@ -1192,7 +1192,7 @@ fn format_panel(ui: &mut egui::Ui, s: &mut DrawingSession, actions: &mut Vec<Dra
                     egui::Label::new(egui::RichText::new(&field.label).size(12.0).color(theme::muted())).truncate(),
                 );
                 for (i, part) in ["x", "y", "width", "height"].into_iter().enumerate() {
-                    let r = ui.add(egui::DragValue::new(&mut cell[i]).speed(0.5).range(0.0..=2000.0).max_decimals(1).update_while_editing(true));
+                    let r = ui.add(crate::number_field::NumberField::new(&mut cell[i]).speed(0.5).range(0.0..=2000.0).max_decimals(1).update_while_editing(true));
                     r.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, format!("{} {part}", field.label))
                     });

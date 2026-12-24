@@ -59,6 +59,7 @@ pub mod measure;
 mod menu;
 mod multibody;
 pub mod navigation;
+pub mod number_field;
 pub mod opened_files;
 pub mod options_bar;
 pub mod palette;

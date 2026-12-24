@@ -251,6 +251,8 @@ fn harness(doc: Document) -> App {
 }
 
 fn button(app: &mut App, label: &str) {
+    // With no room for a tool's card, the strip lists it in its group's More menu.
+    ribbon::open_more_menu(app, label);
     app.get_all_by_role_and_label(egui::accesskit::Role::Button, label)
         .next()
         .unwrap_or_else(|| panic!("missing button {label}"))

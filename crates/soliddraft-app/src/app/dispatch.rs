@@ -90,6 +90,7 @@ impl SolidDraftApp {
         match action {
             AppAction::CheckPart
             | AppAction::Export { .. }
+            | AppAction::ExportFlatDxf { .. }
             | AppAction::ManufacturingPackage
             | AppAction::ToggleSection
             | AppAction::MeasureEntity
@@ -1235,6 +1236,25 @@ impl SolidDraftApp {
                 }
             }
             AppAction::CheckPart => crate::part_check::start(&mut self.state, ctx),
+            AppAction::ExportFlatDxf { path } => {
+                let path = path.or_else(|| {
+                    let name = format!("{}-flat.dxf", self.state.doc.name);
+                    crate::platform::save_path("Export flat DXF", "DXF", "dxf", &name)
+                });
+                let Some(path) = path else { return };
+                let written = crate::sheet_metal::tools::flat_dxf(&self.state).and_then(|(bytes, size)| {
+                    crate::platform::write_export(&path, vec![(path.clone(), bytes)]).map(|()| size)
+                });
+                match written {
+                    Ok(size) => {
+                        let text = crate::sheet_metal::tools::size_text(size);
+                        self.state.note(format!("Exported {} · {text}", path.display()), NoteKind::Ok);
+                    }
+                    Err(e) => {
+                        self.state.note(format!("Export: {}", crate::geometry_message::for_user(&e)), NoteKind::Error)
+                    }
+                }
+            }
             AppAction::Export { format, path } => {
                 let path = path.or_else(|| {
                     let name = format!("{}.{}", self.state.doc.name, format.extension());

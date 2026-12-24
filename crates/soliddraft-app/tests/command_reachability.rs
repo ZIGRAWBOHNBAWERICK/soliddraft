@@ -187,6 +187,13 @@ fn part_contexts(pending: &mut BTreeSet<&str>) {
     edit.sketch.links.push(projected.link(vec![line]));
     edit.selection = vec![SketchSel::Entity(line)];
     find_and_dispatch(&mut state, pending);
+
+    // A sheet metal part, which Edge flange and Flat DXF work on.
+    let mut state = AppState::new(soliddraft_app::startup::new_document());
+    let plate = json!({"shape":"rectangle","center":[0,0,0],"width":20,"height":20});
+    tool(&mut state, "sketch", json!({"plane":"top","shapes":[plate]}));
+    tool(&mut state, "base_flange", json!({"sketch":"Sketch1","thickness":1,"radius":1}));
+    find_and_dispatch(&mut state, pending);
 }
 
 fn file_contexts(dir: &std::path::Path, pending: &mut BTreeSet<&str>) {

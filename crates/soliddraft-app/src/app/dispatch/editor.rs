@@ -2,6 +2,7 @@
 
 use super::SolidDraftApp;
 use crate::document::{Command, DraftParams, FeatureId, FeatureKind, FeatureStatus, HoleParams, Selection};
+use crate::sheet_metal::form::{EdgeFlangeForm, PICK_AN_EDGE, fit_to_sketch};
 use crate::state::{AppAction, EditorParams, NoteKind};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,8 +60,12 @@ impl SolidDraftApp {
                     FeatureKind::DirectFace(d) => EditorParams::DirectFace(d.clone()),
                     // An import has no editor; its repair questions have their own dialog.
                     FeatureKind::ImportStep(_) => return,
-                    // The sheet metal forms are not built yet; commands edit these.
-                    FeatureKind::BaseFlange(_) | FeatureKind::EdgeFlange(_) => return,
+                    FeatureKind::BaseFlange(b) => {
+                        let mut flange = b.clone();
+                        fit_to_sketch(&self.state.doc, &mut flange);
+                        EditorParams::BaseFlange(flange)
+                    }
+                    FeatureKind::EdgeFlange(e) => EditorParams::EdgeFlange(EdgeFlangeForm::of(e)),
                     FeatureKind::Scan(_) => {
                         if !crate::scan::part_active(&self.state) {
                             return;
@@ -222,6 +227,21 @@ impl SolidDraftApp {
                         Some(id) => Command::EditFeature { id, kind: FeatureKind::Thicken(s) },
                         None => Command::AddFeature(FeatureKind::Thicken(s)),
                     },
+                    (target, EditorParams::BaseFlange(b)) => match target {
+                        Some(id) => Command::EditFeature { id, kind: FeatureKind::BaseFlange(b) },
+                        None => Command::AddFeature(FeatureKind::BaseFlange(b)),
+                    },
+                    (target, EditorParams::EdgeFlange(e)) => {
+                        let Some(flange) = e.feature() else {
+                            self.refuse(reopen, PICK_AN_EDGE.into());
+                            return;
+                        };
+                        let kind = FeatureKind::EdgeFlange(flange);
+                        match target {
+                            Some(id) => Command::EditFeature { id, kind },
+                            None => Command::AddFeature(kind),
+                        }
+                    }
                     (target, EditorParams::Shell(s)) => match target {
                         Some(id) => Command::EditFeature { id, kind: FeatureKind::Shell(s) },
                         None => Command::AddFeature(FeatureKind::Shell(s)),

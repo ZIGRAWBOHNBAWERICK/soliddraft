@@ -142,6 +142,9 @@
     "ci/test_workflows.py": [
       "lint"
     ],
+    "ci/test_number_fields.py": [
+      "lint"
+    ],
     "ci/test_user_text.py": [
       "lint"
     ],

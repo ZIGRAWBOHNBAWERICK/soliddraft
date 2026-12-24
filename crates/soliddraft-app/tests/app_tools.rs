@@ -1128,6 +1128,9 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     s.call("edit_base_flange", json!({"feature":"Base-Flange1","k_factor":0.5}));
     let flat = s.call("flat_pattern", json!({}));
     assert_eq!(flat["size"], json!([86.712389, 40.0]), "{flat}");
+    let exported = s.call("export_flat_dxf", json!({"path":s.path("flat.dxf")}));
+    assert!((exported["size"][0].as_f64().unwrap() - 86.712389).abs() < 1e-6, "{exported}");
+    assert!(std::fs::read_to_string(dir.join("flat.dxf")).unwrap().contains("BEND_UP"));
 
     let tools: BTreeSet<String> = tool_specs(Surface::Mcp).into_iter().map(|t| t.name).collect();
     let missed: Vec<_> = tools.difference(&s.ran).collect();

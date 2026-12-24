@@ -987,6 +987,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
             ),
             ("Pattern", &["linear_pattern", "circular_pattern", "mirror"]),
             ("Reference", &["reference_plane", "reference_axis", "reference_point"]),
+            ("Sheet metal", &["base_flange", "edge_flange", "export_flat_dxf"]),
         ],
     );
     holds(

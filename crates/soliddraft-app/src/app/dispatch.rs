@@ -354,7 +354,7 @@ impl SolidDraftApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             AppAction::Assembly(crate::assembly::AssemblyAction::Files(
-                crate::assembly_files::FilesAction::Export("step"),
+                crate::assembly_files::FilesAction::ExportStep,
             )) => crate::step_assembly::export_in_window(ctx, &mut self.state),
             AppAction::Assembly(a) => crate::assembly::apply(&mut self.state, &mut self.dock, a),
             AppAction::OpenComponentPart(path) => {
@@ -967,6 +967,7 @@ impl SolidDraftApp {
             AppAction::ShowProviderSettings => {
                 self.state.provider_dialog = Some(crate::chat::ProviderDialog::new(&crate::settings::assistant()))
             }
+            AppAction::RunScript => crate::script::choose(&mut self.state),
             AppAction::NewPart => {
                 self.state.start = None;
                 self.state.drawing_after_open = false;

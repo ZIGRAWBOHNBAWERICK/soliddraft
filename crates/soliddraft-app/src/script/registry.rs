@@ -1,0 +1,33 @@
+//! The script commands' registry rows.
+
+use super::functions;
+use crate::commands::{Agents, CommandSpec, Undo};
+use crate::icons::Icon;
+use crate::state::AppAction;
+
+pub fn commands() -> Vec<CommandSpec> {
+    vec![
+        CommandSpec::new("run_script", "Run script", Icon::Tree, "Build or edit the part with a TypeScript program")
+            .run(|_| AppAction::RunScript)
+            .when(|s| !s.in_sketch() && s.editor.is_none())
+            .hint(|s| (s.in_sketch() || s.editor.is_some()).then(|| "Finish the open sketch or feature first".into()))
+            .agents(
+                Agents::Tool,
+                "One program in place of many calls: use it for repeated or calculated features, and for picking \
+                 faces and edges by what they are, such as part.edges({ feature: \"Bore\" }). It calls the functions \
+                 of `part`; ask for their types first, with functions in place of script. It runs on a copy of the part first and has no \
+                 network and no files. When it ends without an error the part changes as one undo step; otherwise \
+                 the part is unchanged and the answer gives the reason and the script's line. Answers the volume, \
+                 the mass, bodies that share space, what it printed and a picture.",
+                functions::run_params,
+            )
+            .undo(Undo::Step),
+        CommandSpec::new("set_material", "Set material", Icon::Material, "Give the part or one body a material")
+            .agents(
+                Agents::Verb,
+                "The material comes from the material library and gives the mass its density.",
+                crate::command_tools::set_material_params,
+            )
+            .undo(Undo::Step),
+    ]
+}

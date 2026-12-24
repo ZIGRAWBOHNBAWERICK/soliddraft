@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use glam::{DQuat, DVec3};
 use soliddraft_assembly::{
-    Alignment, AssemblyDocument, BomView, ComponentId, Direction, DiskFiles, EndpointSelector, FaceSelector,
-    GeneratorChoice, KernelSource, MirrorChoice, MirrorPlane, OccurrenceIndex, OccurrencePath, OpenOptions,
-    PatternRule, Placement, Publish,
+    Alignment, AssemblyDocument, BomView, CollisionShape, ComponentId, Direction, DiskFiles, EndpointSelector,
+    FaceSelector, GeneratorChoice, KernelSource, MirrorChoice, MirrorPlane, OccurrenceIndex, OccurrencePath,
+    OpenOptions, PatternRule, Placement, Publish, Step,
 };
 use soliddraft_document::resolve::OpenDocument;
 use soliddraft_document::{CacheOnlyStore, DocRef, RevisionStore, identify_file};
@@ -1012,4 +1012,45 @@ fn patterns_repeat_along_a_line_round_an_axis_and_after_a_parts_holes() {
     add(&mut part, FeatureKind::Pattern(PatternFeature { layout, source: Some(holes), skipped: Vec::new() }));
     let names: Vec<_> = part.repeats().into_iter().map(|r| (r.name, r.places.len())).collect();
     assert_eq!(names, [("Hole1".to_owned(), 4), ("Sketch2".to_owned(), 2), ("LPattern1".to_owned(), 2)]);
+}
+
+/// Collision shapes chosen for robot export follow the part operations, and a file that
+/// holds them beside what those record is `/6` and reads both.
+#[test]
+fn collision_choices_follow_patterns_and_replacements() {
+    let dir = folder("collision");
+    let (tile, sub) = (dir.join("tile.dwprt"), dir.join("sub.dwasm"));
+    block(&tile, 10.0, 10.0, 5.0);
+    let mut inner = assembly(&sub);
+    inner.insert(reference(&sub, &tile), Placement::IDENTITY).unwrap();
+    inner.save(None).unwrap();
+    let root = dir.join("rig.dwasm");
+    let mut doc = assembly(&root);
+    let s = doc.insert(reference(&root, &tile), Placement::IDENTITY).unwrap();
+    let line = |count| PatternRule::Linear { direction: [1.0, 0.0, 0.0], spacing: 20.0, count, second: None };
+    let id = doc.put_pattern(None, vec![s], line(4), vec![2]).unwrap();
+    let copy = |n| OccurrencePath(vec![Step { component: s, member: Some((id, n)) }]);
+    for p in [path(s), copy(1), copy(3)] {
+        doc.set_collision_shape(&p, Some(CollisionShape::Sphere)).unwrap();
+    }
+    doc.save(None).unwrap();
+    let mut back = AssemblyDocument::open(&root, options()).unwrap();
+    back.finish_loading();
+    assert_eq!(back.assembly().format, "soliddraft-assembly/6");
+    assert_eq!(back.assembly().patterns[0].skipped, [2]);
+    assert_eq!(back.assembly().collision.len(), 3);
+
+    // Fewer members: the choice on the member that goes, goes with it.
+    doc.put_pattern(Some(id), vec![s], line(3), Vec::new()).unwrap();
+    assert_eq!(doc.assembly().collision.len(), 2);
+    doc.delete_pattern(id).unwrap();
+    assert_eq!(doc.assembly().collision.len(), 1);
+    doc.save(None).unwrap();
+    assert!(doc.undo());
+    assert_eq!(doc.collision_shape(&copy(1)), Some(CollisionShape::Sphere));
+
+    // A sub-assembly takes no choice of its own.
+    doc.replace(s, reference(&root, &sub), true).unwrap();
+    assert_eq!(doc.collision_shape(&path(s)), None);
+    assert_eq!(doc.collision_shape(&copy(1)), None);
 }

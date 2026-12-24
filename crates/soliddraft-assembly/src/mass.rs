@@ -42,6 +42,23 @@ pub struct NamedPart {
     pub why: String,
 }
 
+/// One part occurrence weighed where the assembly places it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartMass {
+    /// Which occurrence.
+    pub path: OccurrencePath,
+    /// Its name in the tree.
+    pub name: String,
+    /// Its volume, mm³; zero when it could not be measured.
+    pub volume_mm3: f64,
+    /// Mass, centre of mass and inertia in the assembly's frame, or why they are unknown.
+    pub mass: Result<Mass, String>,
+    /// Whether it was built within a tolerance, so its numbers are estimates.
+    pub approximate: bool,
+    /// Whether it could be measured at all.
+    pub measured: bool,
+}
+
 /// The mass properties of an assembly.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct MassReport {
@@ -73,9 +90,8 @@ impl AssemblyDocument {
     /// The assembly's mass properties, each part rebuilt on `source`'s kernel at the
     /// revision the assembly pins and measured by `measure`.
     pub fn mass_report(&mut self, source: &KernelSource, measure: &Measure<'_>) -> MassReport {
-        self.finish_loading();
+        let parts = self.part_masses(source, measure);
         let mut report = MassReport::default();
-        let mut measured: HashMap<DefinitionIndex, Result<Measured, String>> = HashMap::new();
         let mut placed = Vec::new();
         for occurrence in self.unread_sub_assemblies() {
             report.left_out.push(NamedPart {
@@ -84,28 +100,14 @@ impl AssemblyDocument {
                 why: "the sub-assembly could not be read, so its parts are not counted".into(),
             });
         }
-        let leaves: Vec<PlacedOccurrence> =
-            self.placed_occurrences().into_iter().filter(PlacedOccurrence::is_active_leaf).collect();
-        for occurrence in leaves {
-            let named = |why: String| NamedPart { path: occurrence.path.clone(), name: occurrence.label.clone(), why };
-            if occurrence.kind != DocKind::Part {
-                report.left_out.push(named("a mesh reference with no exact solid".into()));
+        for part in parts {
+            let named = |why: String| NamedPart { path: part.path.clone(), name: part.name.clone(), why };
+            if !part.measured {
+                report.left_out.push(named(part.mass.err().unwrap_or_default()));
                 continue;
             }
-            let part = measured.entry(occurrence.definition).or_insert_with(|| {
-                let part = self.exact(occurrence.definition, source)?;
-                let part = part.lock().map_err(|_| "the part is unavailable".to_owned())?;
-                measure_part(&part, measure)
-            });
-            let part = match part {
-                Ok(part) => part,
-                Err(why) => {
-                    report.left_out.push(named(why.clone()));
-                    continue;
-                }
-            };
             report.parts += 1;
-            report.volume_mm3 += part.volume;
+            report.volume_mm3 += part.volume_mm3;
             if part.approximate {
                 report.approximate.push(named("built within a tolerance, so its numbers are estimates".into()));
             }
@@ -114,15 +116,57 @@ impl AssemblyDocument {
                     if mass.inertia_kg_mm2.is_none() {
                         report.no_inertia.push(named("its inertia is unavailable".into()));
                     }
-                    placed.push(place(*mass, occurrence.placement));
+                    placed.push(*mass);
                 }
-                Err(why) => report.unknown_mass.push(named(why.to_string())),
+                Err(why) => report.unknown_mass.push(named(why.clone())),
             }
         }
         if report.unknown_mass.is_empty() && !placed.is_empty() {
-            report.mass = mass::combine(placed.into_iter().map(Ok)).ok();
+            report.mass = Some(mass::combine_in_place(placed));
         }
         report
+    }
+
+    /// Every active part occurrence weighed where the assembly places it, as
+    /// [`Self::mass_report`] sums them.
+    pub fn part_masses(&mut self, source: &KernelSource, measure: &Measure<'_>) -> Vec<PartMass> {
+        self.finish_loading();
+        let mut measured: HashMap<DefinitionIndex, Result<Measured, String>> = HashMap::new();
+        let leaves: Vec<PlacedOccurrence> =
+            self.placed_occurrences().into_iter().filter(PlacedOccurrence::is_active_leaf).collect();
+        leaves
+            .into_iter()
+            .map(|occurrence| {
+                let out = |mass, volume_mm3, approximate, measured| PartMass {
+                    path: occurrence.path.clone(),
+                    name: occurrence.label.clone(),
+                    volume_mm3,
+                    mass,
+                    approximate,
+                    measured,
+                };
+                if occurrence.kind != DocKind::Part {
+                    return out(Err("a mesh reference with no exact solid".into()), 0.0, false, false);
+                }
+                let part = measured.entry(occurrence.definition).or_insert_with(|| {
+                    let part = self.exact(occurrence.definition, source)?;
+                    let part = part.lock().map_err(|_| "the part is unavailable".to_owned())?;
+                    measure_part(&part, measure)
+                });
+                match part {
+                    Ok(part) => {
+                        let mass = match &part.mass {
+                            Ok(mass) => {
+                                mass::combine([Ok(place(*mass, occurrence.placement))]).map_err(|why| why.to_string())
+                            }
+                            Err(why) => Err(why.to_string()),
+                        };
+                        out(mass, part.volume, part.approximate, true)
+                    }
+                    Err(why) => out(Err(why.clone()), 0.0, false, false),
+                }
+            })
+            .collect()
     }
 
     /// The unsuppressed sub-assemblies whose contents could not be read, so the tree has

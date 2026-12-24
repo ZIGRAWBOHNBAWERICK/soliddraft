@@ -146,6 +146,7 @@ pub(crate) struct Configured {
     values: ValueTable,
     configurations: crate::configuration::Configurations,
     explode: Vec<crate::configuration::ExplodeStep>,
+    collision: Vec<crate::schema::CollisionChoice>,
     next_configured_id: u32,
 }
 
@@ -157,6 +158,7 @@ impl Configured {
             values: truth.values.clone(),
             configurations: truth.configurations.clone(),
             explode: truth.explode.clone(),
+            collision: truth.collision.clone(),
             next_configured_id: truth.next_configured_id,
         }
     }
@@ -167,6 +169,7 @@ impl Configured {
         truth.values = self.values.clone();
         truth.configurations = self.configurations.clone();
         truth.explode = self.explode.clone();
+        truth.collision = self.collision.clone();
         truth.next_configured_id = self.next_configured_id;
     }
 }
@@ -1460,9 +1463,13 @@ impl AssemblyDocument {
             // Undo then restores the whole truth, so it is kept before anything goes.
             before.whole = Some(Box::new(self.assembly.clone()));
         }
-        if !self.assembly.configurations.is_empty() || !self.assembly.explode.is_empty() {
+        if !self.assembly.configurations.is_empty()
+            || !self.assembly.explode.is_empty()
+            || !self.assembly.collision.is_empty()
+        {
             before.configured = Some(Configured::of(&self.assembly));
             self.assembly.forget_configured(&gone);
+            self.assembly.collision.retain(|c| !c.path.steps().first().is_some_and(|s| gone.contains(&s.component)));
         }
         let overrides: Vec<OccurrencePath> = self
             .assembly

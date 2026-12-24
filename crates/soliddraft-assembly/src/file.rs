@@ -47,8 +47,8 @@ use crate::mates::MateEntry;
 use crate::mesh::{DISPLAY_MESH, DisplayMesh};
 use crate::path::ComponentId;
 use crate::schema::{
-    Assembly, AssemblyDisplay, Component, ITEM_NUMBERS_FORMAT, Invalid, MODES_FORMAT, OccurrenceAppearance, Override,
-    Pattern, Source, Units,
+    Assembly, AssemblyDisplay, Component, FIXED_FORMAT, Invalid, MODES_FORMAT, OccurrenceAppearance, Override, Pattern,
+    Source, Units,
 };
 
 /// The truth entry.
@@ -79,7 +79,7 @@ pub enum FileError {
     #[error("{0}")]
     Invalid(#[from] Invalid),
     /// The format tag is not one this version reads.
-    #[error("the file {}, this version reads through {ITEM_NUMBERS_FORMAT}", found_tag(.found))]
+    #[error("the file {}, this version reads through {FIXED_FORMAT}", found_tag(.found))]
     Format {
         /// The tag in the file.
         found: String,
@@ -197,6 +197,7 @@ impl Assembly {
             item_numbers: &self.item_numbers,
             unresolved_mates: &self.unresolved_mates,
             opposite_of: self.opposite_of.as_ref(),
+            collision: &self.collision,
             next_id: self.next_id,
             next_configured_id: self.next_configured_id,
         };
@@ -247,6 +248,7 @@ impl Assembly {
             map.remove("unresolved_mates");
             map.remove("opposite_of");
             map.remove("item_numbers");
+            map.remove("collision");
             for list in ["components", "patterns"] {
                 if let Some(Value::Array(items)) = map.get_mut(list) {
                     for item in items.iter_mut().filter_map(Value::as_object_mut) {
@@ -388,10 +390,10 @@ impl Assembly {
     }
 }
 
-/// Whether this version reads assembly truth with this format tag.
+/// Whether this version reads a file of this format.
 fn readable(format: &str) -> bool {
     let major = format_major(format, "soliddraft-assembly");
-    major.is_some_and(|m| (1..=crate::schema::NEWEST_FORMAT).contains(&m) && m != crate::schema::RESERVED_FORMAT)
+    major.is_some_and(|m| (1..=crate::schema::NEWEST_FORMAT).contains(&m))
 }
 
 /// Whether a file of this format says which of its sub-assemblies are rigid.
@@ -455,6 +457,8 @@ struct TruthOut<'a> {
     unresolved_mates: &'a [crate::mates::MateId],
     #[serde(skip_serializing_if = "Option::is_none")]
     opposite_of: Option<&'a crate::schema::OppositeAssembly>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    collision: &'a [crate::schema::CollisionChoice],
     next_id: u32,
     #[serde(skip_serializing_if = "is_first_id")]
     next_configured_id: u32,

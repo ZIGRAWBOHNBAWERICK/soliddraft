@@ -16,6 +16,17 @@ meshoptimizer, Copyright (c) 2016-2026 Arseny Kapoulkine and Copyright (c) 2026
 meshopt-pure contributors, and with draco-core 2.7.0 (Apache License 2.0), from
 https://github.com/Filyus/draco-rust. Their licence texts are in THIRD-PARTY.md.
 
+Robot export fits its collision shapes with parry3d 0.31.1 (Apache License 2.0),
+from https://github.com/dimforge/parry, by Dimforge and the parry contributors.
+The licence text is in THIRD-PARTY.md.
+
+Scripts run in QuickJS, Copyright (c) 2017-2026 Fabrice Bellard, (c) 2017-2024 Charlie
+Gordon, (c) 2023-2026 Ben Noordhuis and (c) 2023-2026 Saúl Ibarra Corretgé (MIT), through
+rquickjs 0.15.0, Copyright (c) 2020 Mees Delzenne and (c) 2025 Rquickjs Contributors (MIT).
+oxc 0.164.0, Copyright (c) 2024-present VoidZero Inc. & Contributors and (c) 2023 Boshen
+(MIT), removes their types. The browser build also holds parts of wasi-libc and musl (MIT).
+Their licence texts are in THIRD-PARTY.md.
+
 The Phase 6 IGES tests use unmodified exchange inputs from SolidCraft's import
 kernel cases at fa961941203541412a870b17e5c72b2e594794ad, via Catallax.
 Copyright (c) 2026 SolidCraft contributors. MIT; see

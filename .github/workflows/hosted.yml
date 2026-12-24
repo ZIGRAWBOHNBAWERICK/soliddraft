@@ -1179,6 +1179,21 @@ jobs:
           name: browser-feature-panel
           path: ${{ runner.temp }}/browser-feature-panel
           if-no-files-found: ignore
+      - name: Build and edit parts with scripts, and refuse bad ones, in Chromium
+        timeout-minutes: 15
+        env:
+          CHROME_ARGS: --no-sandbox --enable-unsafe-swiftshader --use-angle=swiftshader
+        run: |
+          python3 -m http.server 8786 --bind 127.0.0.1 --directory target/web-dist > "$RUNNER_TEMP/script-server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          node ci/browser-script.mjs /usr/bin/google-chrome http://127.0.0.1:8786/ "$RUNNER_TEMP/browser-script"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-script
+          path: ${{ runner.temp }}/browser-script
+          if-no-files-found: ignore
       - name: Place a tapped Hole Wizard pattern by clicks, save and reopen it in Chromium
         timeout-minutes: 15
         env:

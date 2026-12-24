@@ -365,6 +365,7 @@ pub fn take_upload() -> Option<crate::platform::Uploaded> {
 }
 
 thread_local! {
+    static SHOWN_SCRIPT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_DETAILS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_FEATURE_PANEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_PART_CHECK: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -688,6 +689,18 @@ pub(crate) fn show_feature_panel(shown: serde_json::Value) {
 #[wasm_bindgen]
 pub fn shown_feature_panel() -> String {
     SHOWN_FEATURE_PANEL.with_borrow(|panel| panel.clone())
+}
+
+/// Notes how the last script ended, for [`shown_script`].
+pub(crate) fn show_script(report: &serde_json::Value) {
+    SHOWN_SCRIPT.with_borrow_mut(|script| *script = report.to_string());
+}
+
+/// How the last script ended, as JSON: the report the app read its note from, or
+/// `{"failed", "line"}`. Empty before the first one. Read only, for browser checks.
+#[wasm_bindgen]
+pub fn shown_script() -> String {
+    SHOWN_SCRIPT.with_borrow(|script| script.clone())
 }
 
 /// Notes the rows the Details panel is drawing, for [`shown_details`].

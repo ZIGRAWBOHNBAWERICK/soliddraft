@@ -140,6 +140,29 @@ fn assembly_drawing_bom_shares_only_the_part_filename() {
 }
 
 #[test]
+fn a_robot_finding_keeps_the_part_name_it_is_about() {
+    let dir = std::env::temp_dir().join(format!("soliddraft-robot-words-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session { state: AppState::new(board_bracket()), ran: BTreeSet::new(), dir: dir.clone() };
+    // A name that holds a word the app keeps from the user in messages of its own.
+    let part = dir.join("waterproof cover.dwprt");
+    s.call("save", json!({ "path": part }));
+    let id = soliddraft_document::identify_file(&part).unwrap();
+    let root = dir.join("rig.dwasm");
+    soliddraft_assembly::AssemblyDocument::new("Rig").save(Some(&root)).unwrap();
+    let mut rig = soliddraft_assembly::AssemblyDocument::open(&root, Default::default()).unwrap();
+    let reference = soliddraft_document::DocRef::new(id.id, id.kind, part.to_str().unwrap(), id.revision);
+    rig.insert(reference, soliddraft_assembly::Placement::IDENTITY).unwrap();
+    rig.save(None).unwrap();
+    s.call("open", json!({ "path": root }));
+
+    let robot = s.call("assembly_robot", json!({}));
+    let checks = robot["robot"]["checks"].to_string();
+    assert!(checks.contains("waterproof"), "{checks}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn assembly_drawing_uses_accepted_placements_while_exploded() {
     let dir = std::env::temp_dir().join(format!("soliddraft-drawing-accepted-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -299,6 +322,13 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     s.call("edit_cut", json!({ "feature": "Cut-Extrude2", "through_all": true, "depth": 1, "flip": false }));
     s.call("suppress", json!({ "feature": "Boss-Extrude4", "suppressed": true }));
     s.call("delete_feature", json!({ "feature": "Boss-Extrude4" }));
+    s.call("set_material", json!({ "material": "steel-generic" }));
+    s.call("undo", json!({}));
+    soliddraft_app::script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
+    let script = "part.set_material({ material: 'steel-generic' }); print(part.edges({ side: 'top' }).length > 0);";
+    let report = s.call("run_script", json!({ "script": script }));
+    assert_eq!((&report["status"], &report["printed"]), (&json!("applied"), &json!(["true"])), "{report}");
+    s.call("undo", json!({}));
     s.call("rename", json!({ "feature": "Cut-Extrude2", "name": "Hole" }));
     s.call("rename_plane", json!({ "plane": "right", "name": "Side" }));
     // The boss, not the plate: the plate's rectangle is centred, so a new size moves its edges
@@ -840,6 +870,16 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     s.call("assembly_export_usd", json!({ "path": s.path("robot/rig.usda") }));
     let step = s.call("assembly_export_step", json!({ "path": s.path("rig.step") }));
     assert_eq!(step["problems"], json!([]), "{step}");
+    // The same model in the other two formats, and the collision shape chosen for a part.
+    let robot = s.call("assembly_robot", json!({}));
+    let part = robot["robot"]["links"][1]["parts"][0].clone();
+    assert_eq!(part["collision"]["chosen"], serde_json::Value::Null, "{part}");
+    s.call("assembly_set_collision", json!({ "part": part["path"], "shape": "sphere" }));
+    let robot = s.call("assembly_robot", json!({}));
+    assert_eq!(robot["robot"]["links"][1]["parts"][0]["collision"]["used"], "sphere");
+    s.call("undo", json!({}));
+    s.call("assembly_export_mjcf", json!({ "path": s.path("robot/rig.xml") }));
+    s.call("assembly_export_sdf", json!({ "path": s.path("robot/rig.sdf") }));
     let at = s.call("model_summary", json!({}))["assembly"]["components"][1]["translation"].clone();
     let drawn = s.call("assembly_make_drawing", json!({}));
     assert!(!drawn["drawing"]["sheets"][0]["tables"][0]["bom"].as_array().unwrap().is_empty());

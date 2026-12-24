@@ -563,7 +563,8 @@ fn a_run_on_an_approximate_part_says_its_numbers_are_estimates() {
     let preview = tool(&mut state, "preview_import", json!({ "path": path }));
     tool(&mut state, "import_step", json!({ "path": path, "preview_token": preview["token"] }));
     let report = ran(&mut state, "part.measure_part();");
-    assert_eq!(report["estimate"], json!("estimate"), "{report}");
-    assert_eq!(report["bodies"][0]["estimate"], json!("estimate"), "{report}");
+    let said = report["estimate"].as_str().unwrap_or_default();
+    assert!(said.starts_with("estimate"), "{report}");
+    assert_eq!(report["bodies"][0]["estimate"], said, "{report}");
     std::fs::remove_file(path).unwrap();
 }

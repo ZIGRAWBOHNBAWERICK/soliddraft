@@ -11,6 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::configuration::Remap;
 use crate::path::OccurrencePath;
 
 /// The simulator values of an assembly.
@@ -175,20 +176,13 @@ impl Simulation {
         records.chain(self.refs().flat_map(SimRef::lists)).flatten()
     }
 
-    /// Changes every part path.
-    pub(crate) fn renumber(&mut self, renumber: impl Fn(&mut OccurrencePath)) {
-        let ends = self.joints.iter_mut().flat_map(|j| &mut j.ends);
-        self.links.iter_mut().map(|l| &mut l.parts).chain(ends).flatten().for_each(&renumber);
-        self.refs_mut().flat_map(SimRef::lists_mut).flatten().for_each(&renumber);
-    }
-
-    /// Drops the parts that are `gone`, the records of links that lose all of theirs, and
-    /// what additions name by them.
-    pub(crate) fn forget(&mut self, gone: &dyn Fn(&OccurrencePath) -> bool) {
+    /// Rewrites every part path as `to` says, and drops the parts it has none for, the records
+    /// of links that lose all of theirs, and what additions name by them.
+    pub(crate) fn map_occurrences(&mut self, to: Remap) {
         // A link with no part is the base link, which nothing takes away.
         let kept = |parts: &mut Vec<OccurrencePath>| {
             let had = !parts.is_empty();
-            parts.retain(|p| !gone(p));
+            *parts = parts.iter().filter_map(to).collect();
             !had || !parts.is_empty()
         };
         self.links.retain_mut(|l| kept(&mut l.parts));

@@ -134,7 +134,7 @@ impl AssemblyDocument {
         candidate.assembly.format = candidate.assembly.written_format().into();
         candidate.assembly.validate().map_err(|e| invalid(e.0))?;
         self.solve_into(&mut candidate)?;
-        self.commit("Replace", candidate);
+        self.commit("Replace", candidate, Vec::new())?;
         Ok(done)
     }
 

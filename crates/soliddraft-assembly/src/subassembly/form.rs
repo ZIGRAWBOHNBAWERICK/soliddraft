@@ -7,7 +7,7 @@ use serde::Serialize;
 use soliddraft_document::resolve::{Location, Resolution};
 use soliddraft_document::{ContentHash, DocKind, DocRef, DocumentId};
 
-use crate::document::AssemblyDocument;
+use crate::document::{AssemblyDocument, Edited};
 use crate::file::AssemblyPackage;
 use crate::load::LoadError;
 use crate::mates::bodies::{Scope, locals};
@@ -401,7 +401,10 @@ impl AssemblyDocument {
             Fault::None | Fault::Staging => {}
         }
         let before = self.structural_image(&plan.components, &plan.changed_sources);
-        self.adopt("Form subassembly", plan.candidate, before);
+        if let Err(refusal) = self.adopt("Form subassembly", plan.candidate, Edited::of(before)) {
+            withdraw(&plan.destination, &plan.child_bytes);
+            return Err(unsupported(refusal.to_string()));
+        }
         let open = self.options.open.clone();
         self.refresh_references(open);
         Ok(Formed { path: plan.destination, migration: plan.migration, status: plan.status })
@@ -526,6 +529,9 @@ fn check_carried(
         }
         if truth.collision.iter().any(|a| under(&a.path)) {
             return refuse(c, "has a collision shape of its own chosen");
+        }
+        if truth.cuts.iter().any(|cut| under(&cut.start.path) || cut.parts.iter().any(under)) {
+            return refuse(c, "has a cut or hole series of the assembly's");
         }
         if truth.simulation.paths().any(under) {
             return refuse(c, "has simulator values of its own");

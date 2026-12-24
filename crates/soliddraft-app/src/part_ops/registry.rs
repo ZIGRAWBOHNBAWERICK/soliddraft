@@ -72,9 +72,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             .undo(Undo::Step),
         row(
             "assembly_parts",
-            "Replace, mirror, pattern, fix or configure",
+            "Replace, mirror, pattern, cut, fix or configure",
             Icon::Cad("mirror"),
-            "Change the assembly's components and choose configurations",
+            "Change the assembly's components, cut through them and choose configurations",
         )
             .agents(
                 Agents::Tool,
@@ -84,11 +84,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                  components in a line, round an axis, or after the holes, pattern or sketch points of another \
                  component's part, or changes pattern `pattern_id` keeping the places left out. delete_pattern \
                  deletes pattern_id and its copies. fix holds the components in paths where they are, so no \
-                 drag, mate or solve moves them; float lets them move. The first component of an assembly and \
-                 those of an opened STEP assembly start fixed. component_configuration shows one component in a \
-                 configuration of its part or sub-assembly. add_configuration keeps the assembly's state now as \
-                 a new assembly configuration; activate_configuration shows one. model_summary lists the patterns \
-                 and configurations. One undo step.",
+                  drag, mate or solve moves them; float lets them move. The first component of an assembly and \
+                  those of an opened STEP assembly start fixed. component_configuration shows one component in a \
+                  configuration of its part or sub-assembly. add_configuration keeps the assembly's state now as \
+                  a new assembly configuration; activate_configuration shows one. hole_series drills one line \
+                  through parts (clearance, tapped or clearance in the last), cut removes a circle or rectangle from \
+                  them, delete_cut, suppress_cut and write_holes act on cut_id; give their fields in cut. A new hole \
+                  series needs into: assembly leaves part files as they are, parts writes and saves them, so ask the \
+                  user which. model_summary lists the patterns, cuts and configurations. One undo step.",
                 super::tools::parts_params,
             )
             .undo(Undo::Step),

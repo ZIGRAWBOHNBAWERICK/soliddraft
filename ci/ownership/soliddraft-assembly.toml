@@ -55,3 +55,10 @@ owner = "core"
 crate = "soliddraft-assembly"
 paths = ["crates/soliddraft-assembly/src/part_ops/"]
 module = ["part_ops"]
+
+[[areas]]
+name = "assembly.cuts"
+owner = "core"
+crate = "soliddraft-assembly"
+paths = ["crates/soliddraft-assembly/src/cuts/"]
+module = ["cuts"]

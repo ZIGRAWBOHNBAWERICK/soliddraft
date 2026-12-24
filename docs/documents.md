@@ -10,7 +10,7 @@ crates write their files through it.
 | Kind | Saved as | Also opens | Truth entry | Format |
 |---|---|---|---|---|
 | Part | `.dwprt` | `.dwpart` | `part.json` | [`soliddraft-part/2` through `/8`](modelling.md#native-files) |
-| Assembly | `.dwasm` | | `assembly.json` | [`soliddraft-assembly/1` through `/7`, and `/10`](assemblies.md#assemblyjson) |
+| Assembly | `.dwasm` | | `assembly.json` | [`soliddraft-assembly/1` through `/8`, and `/10`](assemblies.md#assemblyjson) |
 | Drawing | `.dwdrw` | `.dwdrawing` | `drawing.json` | `soliddraft-drawing/3` |
 | Mesh reference | `.dwmsh` | | `mesh.json` | `soliddraft-mesh/1` |
 

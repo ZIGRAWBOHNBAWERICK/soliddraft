@@ -568,6 +568,12 @@ impl OccurrenceTable {
         out
     }
 
+    /// Makes `row` show `def`. Bounds are refreshed by the caller.
+    pub(crate) fn set_definition(&mut self, row: OccurrenceIndex, def: DefinitionIndex) {
+        self.definition[row.0 as usize] = def;
+        self.rows_of = None;
+    }
+
     /// Recomputes every row's bounds from its definition's bounds: parts from their
     /// meshes, assemblies from their children.
     pub fn refresh_bounds(&mut self, store: &DefinitionStore) {

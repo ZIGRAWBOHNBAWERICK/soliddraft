@@ -307,6 +307,11 @@ fn every_assembly_tool_uses_the_selected_configurations() {
     assert_eq!(s.clashes(), [format!("{b}-{probe}")], "only the Tall block reaches the pin above it");
     s.call("assembly_check_clearance", json!({ "clearance": "0.5 mm" }));
 
+    // The suppressed pin's mate holds nothing: its block can lose the pocket unhindered.
+    let tall = json!({ "component": a, "configuration": "Tall" });
+    assert_eq!(s.call("assembly_component_configuration", tall)["broken_mates"], json!([]));
+    s.call("assembly_component_configuration", json!({ "component": a, "configuration": "Default" }));
+
     // Drawing, rebuilt.
     s.call("assembly_save", json!({ "path": s.path("rig.dwasm") }));
     s.call("drawing_rebuild", json!({}));

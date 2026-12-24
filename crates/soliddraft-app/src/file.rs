@@ -348,7 +348,10 @@ fn keep_recent(file: PathBuf, list: Vec<PathBuf>) {
 }
 
 fn write_recent(file: &Path) {
-    while let Some(list) = recent_waiting().get(file).cloned() {
+    loop {
+        // Taken on its own line: the lock is let go before the disk is touched.
+        let newest = recent_waiting().get(file).cloned();
+        let Some(list) = newest else { return };
         if let Ok(text) = serde_json::to_string_pretty(&list) {
             // Whole or not at all: a reader never finds a half-written list and drops it.
             let _ = soliddraft_document::save_atomic(file, text.as_bytes());

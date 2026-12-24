@@ -34,7 +34,9 @@ use soliddraft_kernel_api::{
     Topology, Vec3, VertexId, VertexInfo,
 };
 
+use crate::entity::EntityRef;
 use crate::geometry::{DrawingGeometry, KernelBody};
+use crate::part::{Entity, Namer, Resolution};
 
 /// The code a view carries when visibility between parts was measured on meshes.
 pub const PART_VISIBILITY: &str = "assembly.part-visibility";
@@ -136,6 +138,8 @@ pub struct PlacedPart<'k> {
     pub component: String,
     /// The name the interface shows, such as "Bracket<1>". Refusals name the part with it.
     pub label: String,
+    /// The part document's own names for its entities, in its own frame, when it has them.
+    pub namer: Option<Arc<dyn Namer + 'k>>,
 }
 
 impl<'k> PlacedPart<'k> {
@@ -146,7 +150,15 @@ impl<'k> PlacedPart<'k> {
         component: impl Into<String>,
         label: impl Into<String>,
     ) -> PlacedPart<'k> {
-        PlacedPart { geometry, placement, component: component.into(), label: label.into() }
+        PlacedPart { geometry, placement, component: component.into(), label: label.into(), namer: None }
+    }
+
+    /// The part with its own persistent names, which keep a note on its edge or face while
+    /// the part changes.
+    #[must_use]
+    pub fn named_by(mut self, namer: Arc<dyn Namer + 'k>) -> PlacedPart<'k> {
+        self.namer = Some(namer);
+        self
     }
 
     /// A placed part backed by a body in a kernel session.
@@ -355,6 +367,14 @@ impl<'k> PlacedBodies<'k> {
             CurveSource::Section(f) => face(f).map_or(CurveSource::Unknown, CurveSource::Section),
             CurveSource::Unknown => CurveSource::Unknown,
         }
+    }
+
+    /// A name part `i` gives, as the assembly carries it: the feature behind the occurrence
+    /// path and the point where the part stands. The persistent name stays the part's.
+    fn placed_ref(&self, i: usize, mut r: EntityRef) -> EntityRef {
+        r.feature = format!("{}/{}", self.parts[i].component, r.feature);
+        r.fingerprint.point = self.parts[i].placement.apply(r.fingerprint.point);
+        r
     }
 
     fn place(&self, i: usize, mut c: ViewCurve) -> ViewCurve {
@@ -750,6 +770,31 @@ fn place_box(at: &Rigid, b: &Aabb) -> Aabb {
         out.max = max3(out.max, p);
     }
     out
+}
+
+/// Each part's own persistent names. An entity of a part that gives none is named by the
+/// drawing from its place.
+impl Namer for PlacedBodies<'_> {
+    fn edge_ref(&self, edge: EdgeId) -> Option<EntityRef> {
+        let (i, own) = self.edge_of(edge)?;
+        Some(self.placed_ref(i, self.parts[i].namer.as_deref()?.edge_ref(own)?))
+    }
+
+    fn face_ref(&self, face: FaceId) -> Option<EntityRef> {
+        let (i, own) = self.face_of(face)?;
+        Some(self.placed_ref(i, self.parts[i].namer.as_deref()?.face_ref(own)?))
+    }
+
+    fn resolve(&self, r: &EntityRef) -> Option<Resolution> {
+        let (component, feature) = r.feature.rsplit_once('/')?;
+        let i = self.parts.iter().position(|p| p.component == component)?;
+        let own = EntityRef { feature: feature.to_owned(), ..r.clone() };
+        Some(match self.parts[i].namer.as_deref()?.resolve(&own)? {
+            Resolution::Found(Entity::Edge(e)) => Resolution::Found(Entity::Edge(*self.edge_ids[i].get(&e)?)),
+            Resolution::Found(Entity::Face(f)) => Resolution::Found(Entity::Face(*self.face_ids[i].get(&f)?)),
+            lost => lost,
+        })
+    }
 }
 
 impl DrawingGeometry for PlacedBodies<'_> {

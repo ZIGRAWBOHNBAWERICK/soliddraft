@@ -973,7 +973,8 @@ impl AssemblyDocument {
         let mut constraints = Vec::new();
         let moved =
             Moved { bodies: problem.bodies, ties: problem.ties, frames: problem.frames, movers: problem.movers };
-        for mate in problem.mates {
+        let holds = (problem.holds.iter()).map(|hold| hold.name().to_owned()).collect();
+        for mate in problem.mates.into_iter().chain(problem.holds) {
             constraints.push(match mate {
                 Gathered::Origin { mate, body, axes, at, frame } => origin(mate, body, axes, at, frame),
                 Gathered::Lock { mate, a, b, relative } => Constraint::Lock { mate, a, b, relative },
@@ -984,7 +985,7 @@ impl AssemblyDocument {
                 }
             });
         }
-        let p = ProvenProblem::new(moved, constraints);
+        let p = ProvenProblem { holds, ..ProvenProblem::new(moved, constraints) };
         if motion::needs_motion(&p.bodies, &p.mated(false)) {
             return Ok(None);
         }

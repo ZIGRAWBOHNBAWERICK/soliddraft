@@ -367,7 +367,7 @@ fn kernel_body_and_placed_bodies_adapters_match_on_catallax_view_section_and_reb
     assert!(balloons.iter().all(|b| b.state == AnnotationState::Ok));
 }
 
-/// A 40 x 20 x 100 block centred on the origin, `w` wide: made at `path`, or the block already
+/// A `w` x 20 x 100 block with a corner on the origin: made at `path`, or the block already
 /// there given that width, its sketch entities and features kept.
 fn save_block(path: &std::path::Path, w: f64) {
     use soliddraft_model::sketch::{P2, Sketch, solve::solve};
@@ -377,7 +377,7 @@ fn save_block(path: &std::path::Path, w: f64) {
     };
     let kernel = std::sync::Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new());
     let mut sketch = Sketch::new();
-    sketch.rectangle(P2::new(0.0, 0.0), w, 20.0).unwrap();
+    sketch.rectangle(P2::new(w / 2.0, 10.0), w, 20.0).unwrap();
     solve(&mut sketch, None, true);
     let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset: 0.0 };
     let drawn = FeatureKind::Sketch(SketchFeature { plane, sketch });
@@ -428,7 +428,7 @@ fn a_dimension_stays_on_its_edges_when_its_part_is_resized() {
     for free in [false, true] {
         let view = &doc.drawing.sheets[0].views[0];
         let anchor = |x: f64, at: Option<Vec3>| {
-            let middle = Vec3::new(x, 0.0, 100.0);
+            let middle = Vec3::new(x, 10.0, 100.0);
             let curve = view.geometry.curves.iter().find(|c| c.source.fingerprint.point.distance(middle) < 1e-6);
             let entity = curve.unwrap_or_else(|| panic!("no edge at {middle:?}")).source.clone();
             let attach = at.map_or(Attach::Mid, |at| Attach::Point { at });
@@ -439,7 +439,7 @@ fn a_dimension_stays_on_its_edges_when_its_part_is_resized() {
             id: doc.drawing.next_annotation_id(),
             view: view.id,
             body: AnnotationKind::Dimension(Dimension::measured(kind, 40.0, 2)),
-            anchors: vec![anchor(-20.0, None), anchor(20.0, free.then(|| Vec3::new(20.0, 5.0, 100.0)))],
+            anchors: vec![anchor(0.0, None), anchor(40.0, free.then(|| Vec3::new(40.0, 5.0, 100.0)))],
             placement: Default::default(),
             style: Default::default(),
             state: AnnotationState::Ok,

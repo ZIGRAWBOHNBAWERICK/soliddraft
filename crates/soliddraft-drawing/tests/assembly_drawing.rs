@@ -757,6 +757,15 @@ fn an_assembly_drawings_dimension_follows_its_part_and_is_marked_when_its_edge_g
     let AnnotationState::Dangling { cause, .. } = width(&replaced).1 else { panic!("{:?}", width(&replaced)) };
     assert_eq!(cause, "Other no longer has the edge this was on");
 
+    // The post, which names none of its edges, grows by a millimetre: the edge now nearest
+    // is found by place alone and is not read.
+    let body = k.add("f1", Vec3::ZERO, Vec3::new(21.0, 20.0, 60.0));
+    let place = Rigid { translation: Vec3::new(-31.0, 20.0, 10.0), ..Rigid::IDENTITY };
+    let wider = PlacedPart::new(Arc::new(k.geometry(body)), place, "3", "Post");
+    let widened = rebuild(&moved, &model(b"r8", vec![base(&k), (wider, 2)]));
+    let (value, state) = width(&widened);
+    assert!(value == 30.0 && matches!(state, AnnotationState::Dangling { .. }), "{value} {state:?}");
+
     // A drawing made before views said where their parts stood takes only what has not
     // moved.
     for view in &mut drawing.sheets[0].views {

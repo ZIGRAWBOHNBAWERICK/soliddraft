@@ -12,7 +12,9 @@
 //! other (see [`crate::placed`]).
 //!
 //! Each curve's source names its occurrence: its feature is the part's own tag behind the
-//! occurrence path, such as `4/f2` ([`component_of`]). A balloon attaches to it.
+//! occurrence path, such as `4/f2` ([`component_of`]). A balloon attaches to it. An edge or
+//! face of a part that names its entities also carries the part's persistent name, which a
+//! dimension on it is found by after the part changes.
 //!
 //! The BOM's rows are the caller's: `soliddraft_assembly::bom` makes them, parts only,
 //! top level or all levels. A balloon carries its row's item number, and points at a
@@ -29,7 +31,7 @@ use crate::annotation::{Anchor, Annotation, AnnotationKind, AnnotationState, Att
 use crate::entity::{EntityKind, EntityRef};
 use crate::ids::{AnnotationId, ViewId};
 use crate::library::Symbols;
-use crate::part::{Part, PartIndex, PartSource, Requirements, Resolution, round};
+use crate::part::{Entity, Part, PartIndex, PartSource, Requirements, Resolution, round};
 use crate::placed::{PlacedBodies, PlacedPart, Rigid, ViewCache, component_of};
 use crate::project::{self, Contexts, ViewContext, ViewTransform};
 use crate::sheet::{Scale, Table, TableKind};
@@ -218,7 +220,7 @@ pub fn as_part<'a>(model: &AssemblyModel<'_>, bodies: &'a PlacedBodies<'_>) -> P
         geometry: Box::new(bodies),
         digest: model.digest(),
         dimensions: Vec::new(),
-        namer: None,
+        namer: Some(bodies),
         preview: false,
         source: PartSource::default(),
         requirements: Requirements::default(),
@@ -473,14 +475,16 @@ fn attach_point(
         let Some((_, first)) = shown.iter().find(|(length, _)| *length >= longest * (1.0 - LEVEL_LENGTHS)) else {
             continue;
         };
-        let on = |curve: &Curve3, p: Vec3| {
-            project::parameter_near(curve, p, None).is_some_and(|t| curve.point_at(t).distance(p) <= ON_EDGE)
-        };
-        let kept = held.filter(|&p| shown.iter().any(|(length, c)| *length >= longest / 2.0 && on(c, p)));
+        let kept = held.filter(|&p| shown.iter().any(|(length, c)| *length >= longest / 2.0 && on_curve(c, p)));
         let at = kept.unwrap_or_else(|| first.point_at(0.5));
         return Some((path.to_owned(), at, ctx.xf.point(at)));
     }
     None
+}
+
+/// Whether `p` is on `curve`.
+fn on_curve(curve: &Curve3, p: Vec3) -> bool {
+    project::parameter_near(curve, p, None).is_some_and(|t| curve.point_at(t).distance(p) <= ON_EDGE)
 }
 
 /// Puts a balloon for every BOM row that no balloon on `view` points at, outside the
@@ -591,10 +595,23 @@ fn follow(
                 causes.push(format!("{name} no longer has the {what} this was on"));
             }
             Resolution::Found(found) => {
-                let still = index
-                    .entity_ref(found)
-                    .is_some_and(|e| e.fingerprint.point.distance(anchor.entity.fingerprint.point) <= UNMOVED);
-                if (marked || moved.is_none()) && !still {
+                let fresh = index.entity_ref(found).map(|e| e.fingerprint);
+                let (at, size) = (anchor.entity.fingerprint.point, anchor.entity.fingerprint.size);
+                let still = fresh.is_some_and(|f| f.point.distance(at) <= UNMOVED);
+                // What its part gives no name was found by place alone, which another edge
+                // can take: it is read only where and as it was.
+                let unnamed = anchor.entity.model.is_none();
+                let as_was = still && (!unnamed || fresh.is_some_and(|f| (f.size - size).abs() <= UNMOVED));
+                // A point picked along an edge or face stays where it was put: it is read
+                // only while its edge still passes through it, or its face has not moved.
+                let off = match (anchor.attach, found) {
+                    (Attach::Point { at }, Entity::Edge(edge)) => {
+                        !index.edge_curve(edge).is_some_and(|c| on_curve(c, at))
+                    }
+                    (Attach::Point { .. }, Entity::Face(_)) => !still,
+                    _ => false,
+                };
+                if off || ((marked || moved.is_none() || unnamed) && !as_was) {
                     lost.push(i);
                     causes.push(format!("{name} has moved or changed since this was placed; place it again"));
                 }

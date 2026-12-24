@@ -362,10 +362,13 @@ cutting line and detail circle with the model point it went through. A view excl
 updates keeps its line work, its balloons and its notes.
 
 Dimensions, and other notes on edges and faces, move with their parts on Rebuild and are
-read again; a dimension whose value changed is marked as changed. One whose edge or face is
-gone, or whose part is no longer in the assembly, is kept and marked. Each view records
-where it shows each part (`placed`). A drawing saved before views did keeps only the notes
-whose edges have not moved, and marks the others to be placed again.
+read again; a dimension whose value changed is marked as changed. An edge or face is found
+by its part's own name for it, as on a part drawing, so a note stays on it while the part
+changes size. One whose edge or face is gone, or whose part is no longer in the assembly,
+is kept and marked. So is one taken from a free point that its edge no longer passes
+through, and one on an edge or face with no such name that is not where and as it was.
+Each view records where it shows each part (`placed`). A drawing saved before views did
+keeps only the notes whose edges have not moved, and marks the others to be placed again.
 
 ## Robotics export
 

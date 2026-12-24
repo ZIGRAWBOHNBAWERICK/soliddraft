@@ -130,9 +130,10 @@ fn occurrences(s: &mut AssemblySession) -> Value {
             "part"
         };
         let flexible = flags.has(Flags::ASSEMBLY) && s.doc.is_flexible(&path);
-        // What no mate reads keeps all six: a part, or a rigid subassembly as one body, but
-        // not the parts in it. A pattern member follows its seed.
+        // What no mate reads and nothing fixes keeps all six: a part, or a rigid subassembly
+        // as one body, but not the parts in it. A pattern member follows its seed.
         let alone = mates.is_empty()
+            && !s.doc.is_fixed(&path)
             && !flexible
             && !flags.has(Flags::SUPPRESSED)
             && s.doc.mover(&path) == path

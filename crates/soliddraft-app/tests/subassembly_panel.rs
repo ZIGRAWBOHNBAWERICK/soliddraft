@@ -294,6 +294,11 @@ fn form_pick_and_move_the_floating_child_in_the_window() {
     h.run_steps(4);
     button(&mut h, "Fix");
     assert!(fixed(&h), "the panel fixes it");
+    // The options sheet the button opened goes again, as after Apply.
+    if let Some(close) = h.query_by_label("Close options") {
+        close.click();
+        h.run_steps(8);
+    }
 
     // Choose B, C and F in the tree, in that order, and form them from the context menu.
     tree_row(&h, "pin<4>").click();

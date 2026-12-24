@@ -153,8 +153,9 @@ impl From<Refusal> for Gap {
 pub(crate) struct Measured {
     pub mass: MassProperties,
     pub faces: Faces,
-    /// Whether the walk took a sample of the triangles.
-    pub sampled: bool,
+    /// Whether more to spend would give the same numbers: they are not from a sample of the
+    /// triangles, nor in place of a measurement that ended early.
+    pub settled: bool,
 }
 
 /// Where each face's own area and centroid come from.
@@ -210,13 +211,13 @@ impl Known {
         far.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((f64::INFINITY, None))
     }
 
-    /// Finds a corner of the display on the face: its foot, and how far that is.
+    /// Finds a corner of the display on the face: how far its foot is, and the foot.
     pub(super) fn find(
         &mut self,
         surface: &Surface<'_>,
         corner: Vec3,
         dec: &mut Decider,
-    ) -> Result<(f64, Option<NativeLocation>), Refusal> {
+    ) -> Result<(f64, Option<Foot>), Refusal> {
         let near = self.near(corner).1;
         let mut best = (f64::INFINITY, None);
         // While no corner is known, a search from nowhere may end on the wrong sheet.
@@ -225,17 +226,17 @@ impl Known {
             if let Some(foot) = surface.foot(corner, seed, ON_FACE, dec)? {
                 let off = foot.point.distance(corner);
                 if off < best.0 {
-                    best = (off, Some(foot.at));
+                    best = (off, Some(foot));
                 }
             }
             if best.0 <= ON_FACE {
                 break;
             }
         }
-        if let (off, Some(at)) = best
+        if let (off, Some(foot)) = best
             && off <= ON_FACE
         {
-            self.learn(corner, at);
+            self.learn(corner, foot.at);
         }
         Ok(best)
     }
@@ -261,9 +262,9 @@ impl Known {
 
 /// Where a corner of the display lies on a face's surface.
 struct Corner {
-    /// How far it is from the surface.
+    /// How far it is from the surface, and the nearest point there.
     off: f64,
-    at: Option<NativeLocation>,
+    foot: Option<Foot>,
     /// How far the known place was that the search started from.
     from: f64,
 }
@@ -283,8 +284,8 @@ impl Places {
         if self.corners.get(&id).is_some_and(|old| old.off <= ON_FACE || from >= old.from * 0.5) {
             return Ok(());
         }
-        let (off, at) = self.known.find(surface, point, dec)?;
-        self.corners.insert(id, Corner { off, at, from });
+        let (off, foot) = self.known.find(surface, point, dec)?;
+        self.corners.insert(id, Corner { off, foot, from });
         Ok(())
     }
 
@@ -299,8 +300,8 @@ impl Places {
     ) -> Result<Option<Foot>, Refusal> {
         let mut best: Option<Foot> = None;
         for corner in corners {
-            let Some(at) = self.corners.get(corner).and_then(|corner| corner.at) else { continue };
-            let Some(foot) = surface.foot(point, Some(at), reach, dec)? else { continue };
+            let Some(at) = self.corners.get(corner).and_then(|corner| corner.foot) else { continue };
+            let Some(foot) = surface.foot(point, Some(at.at), reach, dec)? else { continue };
             if best.is_none_or(|old| foot.point.distance(point) < old.point.distance(point)) {
                 best = Some(foot);
             }
@@ -388,7 +389,7 @@ struct Patch {
     centroid: Vec3,
     /// The volume its centre shows the quarters still miss.
     missed: f64,
-    /// The volume in doubt because the display's corners are off the face.
+    /// The most volume the display's corners add by being off the face.
     loose: f64,
 }
 
@@ -454,13 +455,17 @@ impl<'a> Walk<'a, '_> {
         }
         let places = self.places.entry(key).or_default();
         let outward = shared.map(|side| surface.outward(*places.middles.get(&side)?, dec));
-        // How far the corners are off the face: the face's own triangle is as far away.
-        let off: f64 =
-            solid.triangles[t].iter().filter_map(|v| places.corners.get(&solid.ids[*v])).map(|corner| corner.off).sum();
+        // How far each corner is off the face.
+        let off = solid.triangles[t].map(|v| places.corners.get(&solid.ids[v]).map_or(0.0, |corner| corner.off));
         let [a, b, c] = corner;
         let [ab, bc, ca] = middle;
-        // The centre of the curved triangle through the corners and the three middles.
-        let centre = (ab + bc + ca) * (4.0 / 9.0) - (a + b + c) * (1.0 / 9.0);
+        // The centre of the curved triangle through the three middles and the corners' feet: a
+        // corner off the face says nothing of how the face curves.
+        let feet = [0, 1, 2].map(|i| {
+            let foot = places.corners.get(&solid.ids[solid.triangles[t][i]]).and_then(|corner| corner.foot);
+            foot.map_or(corner[i], |foot| foot.point)
+        });
+        let centre = (ab + bc + ca) * (4.0 / 9.0) - (feet[0] + feet[1] + feet[2]) * (1.0 / 9.0);
         let near = shared.iter().find_map(|side| places.middles.get(side)).copied();
         let area = solid.area(t);
         let on = surface.foot(centre, near, self.chord.max(0.2 * area.sqrt()), dec)?.ok_or(Gap::Uncovered)?;
@@ -475,7 +480,8 @@ impl<'a> Walk<'a, '_> {
         }
         let quarters = [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]];
         let middle_of = |[p, q, r]: [Vec3; 3]| (p + q + r) * (1.0 / 3.0);
-        let area_of = |[p, q, r]: [Vec3; 3]| (q - p).cross(r - p).length() * 0.5;
+        let across = |[p, q, r]: [Vec3; 3]| (q - p).cross(r - p) * 0.5;
+        let area_of = |of: [Vec3; 3]| across(of).length();
         let mut change = Moments::about(middle_of(corner));
         let (mut fine_area, mut fine_moment) = (0.0, Vec3::ZERO);
         for quarter in quarters {
@@ -494,9 +500,27 @@ impl<'a> Walk<'a, '_> {
             covers,
             centroid: fine_centroid + (fine_centroid - flat_centroid) * (1.0 / 3.0),
             missed: area * on.point.distance(centre),
-            loose: if off > ON_FACE { area * off / 3.0 } else { 0.0 },
+            loose: loose(off, across(corner), [across(quarters[0]), across(quarters[1]), across(quarters[2])], corner),
         })
     }
+}
+
+/// The most volume that corners `off` their face add to a triangle, by the areas of the
+/// triangle and of the quarter at each corner, with their directions.
+///
+/// Moving a corner by `d` changes a flat triangle's volume by a third of `d` along its area.
+/// The volume is four thirds of the quarters' less a third of the triangle's, so a corner
+/// counts by how far four times its quarter is from the triangle. On a flat face they are
+/// equal and the corner counts for nothing: the middles of the sides, which are on the
+/// face, carry it all. What is left is the square of the distance along the longest side.
+fn loose(off: [f64; 3], whole: Vec3, quarters: [Vec3; 3], [a, b, c]: [Vec3; 3]) -> f64 {
+    // A corner that was not found may be anywhere.
+    if off.iter().any(|off| !off.is_finite()) {
+        return f64::INFINITY;
+    }
+    let first: f64 = off.iter().zip(quarters).map(|(off, quarter)| off * (quarter * 4.0 - whole).length()).sum();
+    let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
+    first / 9.0 + off.iter().sum::<f64>().powi(2) * longest / 54.0
 }
 
 impl<'a> Change<'a> {
@@ -589,6 +613,22 @@ impl Part<'_> {
     fn new(origin: Vec3) -> Self {
         Self { area: 0.0, of: Vec::new(), change: Change::new(origin), stood: 0.0, shares: Vec::new() }
     }
+
+    /// How far in volume the picks may be off all of the face's triangles, which are drawn
+    /// within `chord` of it: the variance of what they add, and where fewer than two were
+    /// measured, which says nothing of how the others differ, the most there can be.
+    fn doubt(&self, chord: f64) -> (f64, f64) {
+        let n = self.shares.len() as f64;
+        match self.shares.len() {
+            all if all >= self.of.len() => (0.0, 0.0),
+            0 | 1 => (0.0, self.area * chord),
+            _ => {
+                let mean = self.shares.iter().sum::<f64>() / n;
+                let spread = self.shares.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0);
+                (self.area * self.area * spread / n, 0.0)
+            }
+        }
+    }
 }
 
 /// What the walk of every triangle adds, or where that takes more than `walk_work`, a
@@ -642,19 +682,16 @@ fn walk_or_sample<'a>(
         }
     }
     let mut change = Change::new(origin);
-    let (mut unmeasured, mut variance) = (0.0, 0.0);
+    let (mut unmeasured, mut variance, mut unknown) = (0.0, 0.0, 0.0);
     for face in faces.values() {
+        let (varies, most) = face.doubt(walk.chord);
+        variance += varies;
+        unknown += most;
         if face.stood <= 0.0 {
             unmeasured += face.area;
             continue;
         }
         change.add_face(&face.change, face.area / face.stood);
-        let n = face.shares.len() as f64;
-        if face.shares.len() > 1 && face.shares.len() < face.of.len() {
-            let mean = face.shares.iter().sum::<f64>() / n;
-            let spread = face.shares.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0);
-            variance += face.area * face.area * spread / n;
-        }
     }
     if change.missed > most {
         return Err(Gap::Uncovered);
@@ -674,7 +711,7 @@ fn walk_or_sample<'a>(
             return Ok((answer?, None));
         }
     }
-    Ok((change, Some(3.0 * variance.sqrt())))
+    Ok((change, Some(3.0 * variance.sqrt() + unknown)))
 }
 
 /// Measures the solid the display closes, on `surfaces`: every triangle where that takes no
@@ -700,8 +737,9 @@ pub(crate) fn measure(
     whole.add_moved(&change.moments, 4.0 / 3.0);
     whole.area = (flat.area + change.faces.values().map(|(area, _)| area).sum::<f64>()).abs();
     // What the centres show the quarters still miss, a twentieth of all the faces changed,
-    // and three times how far a sample of them usually lies from all.
-    let coarse = change.missed + (whole.volume - flat.volume).abs() / 20.0;
+    // what corners off their faces add, and three times how far a sample of the triangles
+    // usually lies from all.
+    let coarse = change.missed + (whole.volume - flat.volume).abs() / 20.0 + change.loose;
     if coarse > most {
         return Err(Gap::Uncovered);
     }
@@ -710,9 +748,9 @@ pub(crate) fn measure(
         return Err(Gap::Costly);
     }
     let mut mass = whole.properties().map_err(Gap::Display)?;
-    mass.estimate = Some(MassEstimate { volume_error: Some((error + change.loose) / mass.volume) });
+    mass.estimate = Some(MassEstimate { volume_error: Some(error / mass.volume) });
     let faces = Faces::Measured(face_numbers(&solid, &change));
-    Ok(Measured { mass, faces, sampled: spread.is_some() })
+    Ok(Measured { mass, faces, settled: spread.is_none() })
 }
 
 /// The area and centroid of each walked face, its flat triangles and what the walk added.
@@ -914,6 +952,51 @@ mod tests {
         Sample { positions, triangles, ..sample.clone() }
     }
 
+    /// A face whose picks were too costly is still in doubt by as far as its display may stray.
+    #[test]
+    fn a_face_the_sample_missed_adds_to_the_stated_error() {
+        let part = |shares: &[f64]| Part {
+            area: 50.0,
+            of: vec![0, 1, 2, 3],
+            shares: shares.to_vec(),
+            ..Part::new(Vec3::ZERO)
+        };
+        assert_eq!(part(&[]).doubt(0.01), (0.0, 0.5));
+        assert_eq!(part(&[0.002]).doubt(0.01), (0.0, 0.5));
+        assert_eq!(part(&[0.002, 0.002]).doubt(0.01), (0.0, 0.0));
+        let (variance, most) = part(&[0.001, 0.003]).doubt(0.01);
+        assert!((variance - 2500.0 * 2e-6 / 2.0).abs() < 1e-12 && most == 0.0, "{variance} {most}");
+        assert_eq!(part(&[0.002; 4]).doubt(0.01), (0.0, 0.0), "every triangle was measured");
+    }
+
+    /// Corners off a flat face move nothing, since the middles of the sides carry it. On a
+    /// curved one they count by how far it turns within the triangle.
+    #[test]
+    fn a_corner_off_its_face_counts_only_as_far_as_the_face_curves() {
+        let at = |x: f64, y: f64, bend: f64| Vec3::new(x, y, -bend * x * x);
+        let doubt = |bend: f64, off: f64| {
+            let [a, b, c] = [at(0.0, 0.0, bend), at(2.0, 0.0, bend), at(0.0, 2.0, bend)];
+            let [ab, bc, ca] = [at(1.0, 0.0, bend), at(1.0, 1.0, bend), at(0.0, 1.0, bend)];
+            let across = |[p, q, r]: [Vec3; 3]| (q - p).cross(r - p) * 0.5;
+            let quarters = [[a, ab, ca], [ab, b, bc], [ca, bc, c]];
+            // What lifting each corner by `off` does to the volume measured under the triangle.
+            let volume = |lift: f64| {
+                let up = Vec3::new(0.0, 0.0, lift);
+                let [a, b, c] = [a + up, b + up, c + up];
+                let under = |of: [Vec3; 3]| (of[0].z + of[1].z + of[2].z) / 3.0 * across(of).z;
+                let fine: f64 = [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]].into_iter().map(under).sum();
+                fine * (4.0 / 3.0) - under([a, b, c]) / 3.0
+            };
+            (loose([off; 3], across([a, b, c]), quarters.map(across), [a, b, c]), (volume(off) - volume(0.0)).abs())
+        };
+        let (flat, moved) = doubt(0.0, 0.02);
+        assert!(moved < 1e-12 && flat < 0.0003, "{flat} {moved}");
+        let (curved, moved) = doubt(0.1, 0.02);
+        assert!(moved <= curved, "{curved} {moved}");
+        assert!(curved > flat && curved < 2.0 * 0.02 / 3.0, "less than the whole triangle by the distance: {curved}");
+        assert_eq!(loose([f64::INFINITY, 0.0, 0.0], Vec3::Z, [Vec3::Z * 0.25; 3], [Vec3::ZERO; 3]), f64::INFINITY);
+    }
+
     #[test]
     fn a_walk_too_long_for_its_share_is_measured_from_a_sample() {
         use std::f64::consts::PI;
@@ -930,7 +1013,7 @@ mod tests {
             measure(&sample, &surfaces, 0.01, 1, &mut dec)
         });
         let measured = measured.unwrap();
-        assert!(measured.sampled);
+        assert!(!measured.settled);
         let stated = measured.mass.estimate.unwrap().volume_error.unwrap();
         let volume = PI * RADIUS * RADIUS * HEIGHT;
         assert!((measured.mass.volume / volume - 1.0).abs() <= stated && stated < 0.005, "{:?}", measured.mass);

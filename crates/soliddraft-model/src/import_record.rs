@@ -31,7 +31,7 @@ use serde_json::Value;
 use soliddraft_kernel_api::scan::ScanDeviation;
 use soliddraft_kernel_api::{
     Approval, BodyId, BodyKind, EarlierFace, EarlierNumbering, FaceInfo, FaceRole, ImportRoute, Kernel, RepairRecord,
-    TessellationParams, Topology,
+    SurfaceKind, TessellationParams, Topology,
 };
 
 use crate::feature::{Feature, FeatureId, FeatureKind, ImportStepFeature, InheritedName};
@@ -120,6 +120,11 @@ pub struct FaceNames {
     /// used, so none takes the number of a face a reference may still mean.
     #[serde(default)]
     next: u32,
+    /// Whether a part saved with these names was then read by another reader. A reference
+    /// may be older than that, and hold no kind for a face whose surface that reader had no
+    /// name for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reread: bool,
     /// How an earlier part numbered the faces, until its names are worked out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     earlier: Option<EarlierNames>,
@@ -334,10 +339,24 @@ impl Readings {
         if let FeatureKind::ImportStep(import) = &feature.kind
             && let Some(reading) = imported.and_then(|imported| imported.reading.clone())
         {
+            // A file that replaced another keeps the references to the faces they share.
+            let replaced = || self.0.iter().any(|((id, _), record)| *id == feature.id && record.faces.reread);
+            record.faces.reread |=
+                record.opened.as_ref().is_some_and(|opened| !opened.reading.same_reader(&reading)) || replaced();
             record.now = Some(Answered { answers: import.decisions.clone(), reading });
         }
+        let reread = record.faces.reread;
+        let topology = (reread || record.faces.earlier.is_some()).then(topology).flatten();
+        if let Some(topology) = topology.as_ref().filter(|_| reread) {
+            let faces = topology.faces.iter().filter(|face| face.surface != SurfaceKind::Other);
+            let stated: BTreeMap<&str, SurfaceKind> =
+                faces.filter_map(|face| Some((source_number(face)?, face.surface))).collect();
+            for name in names.iter_mut() {
+                name.stated = imported_key(&name.origin.role).and_then(|key| stated.get(key)).copied();
+            }
+        }
         if let Some(earlier) = &record.faces.earlier {
-            let Some(topology) = topology() else { return };
+            let Some(topology) = topology else { return };
             let tolerance = imported.and_then(|imported| imported.tolerance_mm).unwrap_or(0.0);
             let route = imported.and_then(|imported| Some(imported.reading.as_ref()?.route));
             let order: Vec<EarlierFace> = match earlier.order {
@@ -353,7 +372,8 @@ impl Readings {
                 && earlier.reader.as_deref() == Some(reader)
                 && earlier.route == route;
             let within = 2.0 * (tolerance + MEASURED_WITHIN);
-            record.faces = keep_names(&file, &order, &refs(), &topology, (!certain).then_some(within));
+            let kept = keep_names(&file, &order, &refs(), &topology, (!certain).then_some(within));
+            record.faces = FaceNames { reread, ..kept };
         }
         record.faces.give(&file, names);
         self.0.insert(key, Arc::new(record));
@@ -663,7 +683,7 @@ fn keep_names(
     let used = refs.iter().map(|r| r.ordinal + 1);
     let used = used.chain(file.kept.into_iter().flat_map(BTreeMap::values).map(|name| name.ordinal + 1));
     let next = used.fold(ordinal.max(file.from + topology.faces.len() as u32), u32::max);
-    FaceNames { names, next, earlier: None }
+    FaceNames { names, next, earlier: None, ..FaceNames::default() }
 }
 
 /// How much the area of `face` may change when its surface and its boundary move by
@@ -780,7 +800,7 @@ fn earlier_record(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soliddraft_kernel_api::{Aabb, FaceAccuracy, FaceId, OpTag, Origin, SurfaceKind, Vec3};
+    use soliddraft_kernel_api::{Aabb, FaceAccuracy, FaceId, OpTag, Origin, Vec3};
 
     fn measured(volume_mm3: f64, reach: f64, tolerance_mm: f64) -> Measured {
         let bounds_mm = [[0.0; 3], [reach, 10.0, 10.0]];
@@ -904,10 +924,57 @@ mod tests {
         let mut names: Vec<NamedFace> = topology
             .faces
             .iter()
-            .map(|face| NamedFace { origin: face.origins[0].clone(), generator: Generator::Other, ordinal: 0 })
+            .map(|face| NamedFace {
+                origin: face.origins[0].clone(),
+                generator: Generator::Other,
+                ordinal: 0,
+                stated: None,
+            })
             .collect();
         readings.settle(&feature(), None, &mut names, "two", || Some(topology), || refs.to_vec());
         names.iter().map(|name| name.ordinal).collect()
+    }
+
+    /// What a file states of its faces goes with their names only once another reader than the
+    /// saved part's has read it, and from then on: the references may be as old as that part.
+    #[test]
+    fn a_reread_file_says_what_its_faces_are() {
+        let record = || RepairRecord {
+            format: "t/1".into(),
+            source: soliddraft_kernel_api::RepairSource { name: "a.step".into(), sha256: String::new() },
+            derivative: None,
+            changes: Vec::new(),
+            face_tolerances: Vec::new(),
+            source_incidence: Vec::new(),
+            tolerant: None,
+        };
+        let stated = |readings: &mut Readings, reader: &str| {
+            let mut topology = stack(&["#10", "#20"]);
+            topology.faces[0].surface = SurfaceKind::Cylinder;
+            // An elliptic wall, which has no name of its own.
+            topology.faces[1].surface = SurfaceKind::Other;
+            let name = |face: &FaceInfo| NamedFace {
+                origin: face.origins[0].clone(),
+                generator: Generator::Other,
+                ordinal: 0,
+                stated: None,
+            };
+            let mut names: Vec<NamedFace> = topology.faces.iter().map(name).collect();
+            let reading = Some(read(reader, measured(1000.0, 10.0, 0.01)));
+            let imported = Imported { record: record(), reading, earlier: Vec::new(), tolerance_mm: None };
+            readings.settle(&feature(), Some(&imported), &mut names, reader, || Some(topology), Vec::new);
+            names.iter().map(|name| name.stated).collect::<Vec<_>>()
+        };
+        let reopened =
+            |readings: &Readings| Readings::from_value(readings.to_value(&[feature()]).unwrap(), &[feature()]).unwrap();
+        let mut readings = Readings::default();
+        assert_eq!(stated(&mut readings, "one"), [None, None], "a new import");
+        let mut readings = reopened(&readings);
+        assert_eq!(stated(&mut readings, "one"), [None, None], "the reader that saved it");
+        let mut readings = reopened(&readings);
+        assert_eq!(stated(&mut readings, "two"), [Some(SurfaceKind::Cylinder), None]);
+        let mut readings = reopened(&readings);
+        assert_eq!(stated(&mut readings, "two"), [Some(SurfaceKind::Cylinder), None], "saved again");
     }
 
     #[test]
@@ -936,7 +1003,7 @@ mod tests {
         // which its reference confirms, is kept.
         assert_eq!(kept(order, &[named(0, 0.0), named(1, 10.0)]), (vec![own("#7", 0)], 3));
         let none = keep_names(&file, &[], &[named(4, 0.0)], &topology, Some(0.02));
-        assert_eq!(none, FaceNames { names: BTreeMap::new(), next: 5, earlier: None });
+        assert_eq!(none, FaceNames { next: 5, ..FaceNames::default() });
     }
 
     /// The names of the first reading hold for every later one: a face read in two pieces,

@@ -15,9 +15,10 @@
 //!
 //! The result is checked against a geometric fingerprint taken when the reference was
 //! made: the surface or curve type must not change, and a planar face must still face
-//! the same way. Shared generator edges also require the edge and both support faces
-//! to retain their recorded fingerprints. Other references use position and size only
-//! to rank the candidates offered when a reference breaks.
+//! the same way. A face that had no named type then, in an import that another reader has
+//! read since, may have the type its file states. Shared generator edges also require the
+//! edge and both support faces to retain their recorded fingerprints. Other references use
+//! position and size only to rank the candidates offered when a reference breaks.
 //!
 //! A reference that resolves to no entity, to several, or to one that fails the check
 //! does not guess. The feature stops with a [`RepairNeeded`] that says which reference
@@ -191,6 +192,9 @@ pub struct NamedFace {
     pub generator: Generator,
     /// Its rank among the feature's faces with the same generator.
     pub ordinal: u32,
+    /// The kind of surface the face's file states, for a face of an import that another
+    /// reader read when the part was saved. That reader may have had no name for it.
+    pub stated: Option<SurfaceKind>,
 }
 
 /// What must stay true of a referenced face.
@@ -213,14 +217,11 @@ impl FaceFingerprint {
         FaceFingerprint { surface: face.surface, normal: face.normal, centroid: face.centroid, area: face.area }
     }
 
-    /// Why `face` is not the face this fingerprint describes, if it is not.
-    fn mismatch(&self, face: &FaceInfo) -> Option<String> {
-        self.changed(face.surface, face.normal)
-    }
-
-    fn changed(&self, surface: SurfaceKind, normal: Option<Vec3>) -> Option<String> {
-        // `Other` is a surface no reader had a name for, so naming it later changes nothing.
-        if surface != self.surface && self.surface != SurfaceKind::Other {
+    /// Why a face of this kind and facing is not the one this fingerprint describes, if it is
+    /// not. `stated` is [`NamedFace::stated`]: a fingerprint without a kind also fits that one.
+    fn changed(&self, surface: SurfaceKind, normal: Option<Vec3>, stated: Option<SurfaceKind>) -> Option<String> {
+        let named_since = self.surface == SurfaceKind::Other && stated == Some(surface);
+        if surface != self.surface && !named_since {
             return Some(format!("the face became {:?} instead of {:?}", surface, self.surface));
         }
         match (self.normal, normal) {
@@ -234,13 +235,14 @@ impl FaceFingerprint {
     /// Which of `faces` this fingerprint was taken from, going by place and size: the one of
     /// the same kind and facing whose centroid is no further than `within` and whose area
     /// differs by no more than its slack, the closest when several are. Each face comes with
-    /// its name and that slack. `None` when there is none, as when a later feature had
-    /// changed the face by then.
+    /// its name and that slack. The fingerprint is another reader's and the faces are as their
+    /// file states them. `None` when there is none, as when a later feature had changed the
+    /// face by then.
     pub(crate) fn taken_from<'a>(&self, faces: &[(&'a str, &FaceInfo, f64)], within: f64) -> Option<&'a str> {
         faces
             .iter()
             .filter(|(_, face, slack)| {
-                self.mismatch(face).is_none()
+                self.changed(face.surface, face.normal, Some(face.surface)).is_none()
                     && face.centroid.distance(self.centroid) <= within
                     && (face.area - self.area).abs() <= *slack
             })
@@ -495,10 +497,10 @@ fn face_set(r: &FaceRef, view: &View, names: &NameMap) -> Result<Vec<FaceId>, Un
         message,
         candidates: ranked_faces(&r.fingerprint, view.topology.faces.iter().map(|f| f.id), view),
     };
-    let Some(made) = names.get(&r.feature) else {
+    if !names.contains_key(&r.feature) {
         return Err(missing(format!("{} is not built before this feature", r.feature)));
-    };
-    let Some(seed) = made.iter().find(|n| n.generator == r.generator && n.ordinal == r.ordinal) else {
+    }
+    let Some(seed) = seed(r, names) else {
         return Err(missing(format!("{} no longer makes its {} #{}", r.feature, r.generator, r.ordinal + 1)));
     };
     let present: Vec<FaceId> = carriers(&seed.origin, view).collect();
@@ -506,6 +508,16 @@ fn face_set(r: &FaceRef, view: &View, names: &NameMap) -> Result<Vec<FaceId>, Un
         return Err(missing(format!("the {} of {} is gone", r.generator, r.feature)));
     }
     Ok(present)
+}
+
+/// The name `r` holds, as its feature defined it in this rebuild.
+fn seed<'a>(r: &FaceRef, names: &NameMap<'a>) -> Option<&'a NamedFace> {
+    names.get(&r.feature)?.iter().find(|n| n.generator == r.generator && n.ordinal == r.ordinal)
+}
+
+/// Why `face` is not the one `r` was made on, if it is not.
+fn mismatch(r: &FaceRef, face: &FaceInfo, names: &NameMap) -> Option<String> {
+    r.fingerprint.changed(face.surface, face.normal, seed(r, names).and_then(|name| name.stated))
 }
 
 /// The one face a reference names.
@@ -519,7 +531,7 @@ pub(crate) fn resolve_face(r: &FaceRef, view: &View, names: &NameMap) -> Result<
         });
     }
     let face = view.topology.face(set[0]).expect("face_set returns faces of the topology");
-    if let Some(detail) = r.fingerprint.mismatch(face) {
+    if let Some(detail) = mismatch(r, face, names) {
         return Err(Unresolved {
             reason: RepairReason::Mismatch { detail: detail.clone() },
             message: format!("the {} of {}: {detail}", r.generator, r.feature),
@@ -536,7 +548,7 @@ pub(crate) fn resolve_plane(r: &FaceRef, view: &View, names: &NameMap) -> Result
     let set = face_set(r, view, names)?;
     let face = |id: FaceId| view.topology.face(id).expect("face_set returns faces of the topology");
     let first = face(set[0]);
-    let mismatch = set.iter().find_map(|id| r.fingerprint.mismatch(face(*id)));
+    let mismatch = set.iter().find_map(|id| mismatch(r, face(*id), names));
     let coplanar = first.normal.is_some_and(|n| {
         set.iter().all(|id| {
             let f = face(*id);
@@ -570,13 +582,13 @@ pub(crate) fn resolve_plane(r: &FaceRef, view: &View, names: &NameMap) -> Result
 /// There the topology's snap of that centroid onto the plane cancels exactly, and a
 /// tilted plane keeps its round-off, or a plane through the origin its sign of zero.
 pub(crate) fn carrier_plane(r: &FaceRef, carriers: &[FaceCarrier], names: &NameMap) -> Option<(FaceId, Vec3, Vec3)> {
-    let seed = names.get(&r.feature)?.iter().find(|n| n.generator == r.generator && n.ordinal == r.ordinal)?;
+    let seed = seed(r, names)?;
     let mut pieces = carriers.iter().filter(|f| f.origins.contains(&seed.origin));
     let first = pieces.next()?;
     let (normal, on_plane) = (first.normal?, first.on_plane?);
     let offset = on_plane.dot(normal);
     let axis_aligned = [normal.x, normal.y, normal.z].iter().filter(|v| **v == 0.0).count() == 2;
-    let unchanged = |f: &FaceCarrier| r.fingerprint.changed(f.surface, f.normal).is_none();
+    let unchanged = |f: &FaceCarrier| r.fingerprint.changed(f.surface, f.normal, seed.stated).is_none();
     let same_plane = |f: &FaceCarrier| f.normal == Some(normal) && f.on_plane.is_some_and(|p| p.dot(normal) == offset);
     let clean = axis_aligned && offset.abs() > SAME_PLANE && unchanged(first);
     (clean && pieces.all(|f| unchanged(f) && same_plane(f))).then_some((first.id, normal, on_plane))
@@ -588,9 +600,9 @@ pub(crate) fn carrier_plane(r: &FaceRef, carriers: &[FaceCarrier], names: &NameM
 pub(crate) fn resolve_faces(r: &FaceRef, view: &View, names: &NameMap) -> Result<Vec<FaceId>, Unresolved> {
     let set = face_set(r, view, names)?;
     let face = |id: &FaceId| view.topology.face(*id).expect("face_set returns faces of the topology");
-    let fits: Vec<FaceId> = set.iter().copied().filter(|id| r.fingerprint.mismatch(face(id)).is_none()).collect();
+    let fits: Vec<FaceId> = set.iter().copied().filter(|id| mismatch(r, face(id), names).is_none()).collect();
     if fits.is_empty() {
-        let detail = r.fingerprint.mismatch(face(&set[0])).unwrap_or_default();
+        let detail = mismatch(r, face(&set[0]), names).unwrap_or_default();
         return Err(Unresolved {
             reason: RepairReason::Mismatch { detail: detail.clone() },
             message: format!("the {} of {}: {detail}", r.generator, r.feature),
@@ -632,13 +644,10 @@ fn edges_between<'a>(
             message: format!("its face: {}", u.message),
             ..u
         })?;
-        let fits: Vec<FaceId> = set
-            .iter()
-            .copied()
-            .filter(|id| fr.fingerprint.mismatch(view.topology.face(*id).unwrap()).is_none())
-            .collect();
+        let fits: Vec<FaceId> =
+            set.iter().copied().filter(|id| mismatch(fr, view.topology.face(*id).unwrap(), names).is_none()).collect();
         if fits.is_empty() {
-            let detail = fr.fingerprint.mismatch(view.topology.face(set[0]).unwrap()).unwrap_or_default();
+            let detail = mismatch(fr, view.topology.face(set[0]).unwrap(), names).unwrap_or_default();
             return Err(Unresolved {
                 reason: RepairReason::Mismatch { detail: detail.clone() },
                 message: format!("its face, the {} of {}: {detail}", fr.generator, fr.feature),
@@ -1085,7 +1094,7 @@ mod tests {
     #[test]
     fn carriers_answer_only_clean_planes_and_leave_the_rest_to_the_topology() {
         let cap = origin("F2.r0.sweep", FaceRole::EndCap);
-        let named = [NamedFace { origin: cap.clone(), generator: Generator::EndCap, ordinal: 0 }];
+        let named = [NamedFace { origin: cap.clone(), generator: Generator::EndCap, ordinal: 0, stated: None }];
         let names: NameMap = [(FeatureId(2), &named[..])].into();
         let r = FaceRef {
             feature: FeatureId(2),
@@ -1116,12 +1125,49 @@ mod tests {
         }
     }
 
+    /// A reader may have had no name for a face's surface. A reference from then fits the kind
+    /// the file states and no other, and one to a face of any other origin fits none: an
+    /// elliptic wall is `Other` for good, so it has changed when it is a plane.
+    #[test]
+    fn only_a_reread_import_brings_the_kind_of_a_reference_up_to_date() {
+        let made = origin("F2.import", FaceRole::Imported { key: "#7".into() });
+        let wall = |surface| {
+            let normal = (surface == SurfaceKind::Plane).then_some(Vec3::Z);
+            FaceInfo { surface, normal, ..face(1, 10.0, vec![made.clone()]) }
+        };
+        let resolved = |stated: Option<SurfaceKind>, now: SurfaceKind| {
+            let named = [NamedFace { origin: made.clone(), generator: Generator::Other, ordinal: 0, stated }];
+            let names: NameMap = [(FeatureId(2), &named[..])].into();
+            let r = FaceRef {
+                feature: FeatureId(2),
+                generator: Generator::Other,
+                ordinal: 0,
+                fingerprint: FaceFingerprint::of(&wall(SurfaceKind::Other)),
+                label: String::new(),
+            };
+            let body = topology(vec![wall(now)]);
+            let view = View { topology: &body };
+            let found = resolve_face(&r, &view, &names).map_err(|broken| broken.message);
+            assert_eq!(found.is_ok(), resolve_faces(&r, &view, &names).is_ok());
+            assert_eq!(found.is_ok(), resolve_plane(&r, &view, &names).is_ok());
+            found
+        };
+        // The elliptic wall of an extrusion, or of an import whose file states no more.
+        let broken = resolved(None, SurfaceKind::Plane).unwrap_err();
+        assert!(broken.ends_with("the face became Plane instead of Other"), "{broken}");
+        assert!(resolved(None, SurfaceKind::Other).is_ok());
+        // The file states a cylinder. What a later feature makes of it is another matter.
+        assert!(resolved(Some(SurfaceKind::Cylinder), SurfaceKind::Cylinder).is_ok());
+        assert!(resolved(Some(SurfaceKind::Cylinder), SurfaceKind::Other).is_ok());
+        assert!(resolved(Some(SurfaceKind::Cylinder), SurfaceKind::Plane).is_err());
+    }
+
     #[test]
     fn names_resolve_by_origin_through_splits_and_merges() {
         let plate = origin("F2.r0.sweep", FaceRole::EndCap);
         let tab = origin("F4.r0.sweep", FaceRole::EndCap);
-        let named = [NamedFace { origin: plate.clone(), generator: Generator::EndCap, ordinal: 0 }];
-        let tab_named = [NamedFace { origin: tab.clone(), generator: Generator::EndCap, ordinal: 0 }];
+        let named = [NamedFace { origin: plate.clone(), generator: Generator::EndCap, ordinal: 0, stated: None }];
+        let tab_named = [NamedFace { origin: tab.clone(), generator: Generator::EndCap, ordinal: 0, stated: None }];
         let names: NameMap = [(FeatureId(2), &named[..]), (FeatureId(4), &tab_named[..])].into();
         // The plate's top merged with the tab's: one face with both origins.
         let merged = topology(vec![face(1, 10.0, vec![plate.clone(), tab.clone()]), face(2, 0.0, vec![])]);
@@ -1150,8 +1196,8 @@ mod tests {
         for curve in [CurveKind::Line, CurveKind::Circle, CurveKind::Spline, CurveKind::Other] {
             let a = origin("F2", FaceRole::Other);
             let b = origin("F4", FaceRole::Other);
-            let a_names = [NamedFace { origin: a.clone(), generator: Generator::Other, ordinal: 0 }];
-            let b_names = [NamedFace { origin: b.clone(), generator: Generator::Other, ordinal: 0 }];
+            let a_names = [NamedFace { origin: a.clone(), generator: Generator::Other, ordinal: 0, stated: None }];
+            let b_names = [NamedFace { origin: b.clone(), generator: Generator::Other, ordinal: 0, stated: None }];
             let names: NameMap = [(FeatureId(2), &a_names[..]), (FeatureId(4), &b_names[..])].into();
             let mut sides = vec![face(1, 6.0, vec![a]), face(2, 6.0, vec![b])];
             sides[0].surface = SurfaceKind::Cylinder;

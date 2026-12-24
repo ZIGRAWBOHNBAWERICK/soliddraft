@@ -166,15 +166,19 @@ impl ReservedWork {
     }
 }
 
-/// Runs work that has a fallback under a share of its own: `units`, or half of what a
-/// caller's request has left if that is less, so the fallback has work too. The share is a
-/// count, so every machine and every caller stops at the same place. `None` when it ran out
-/// or was stopped. Also returns the share given. What was spent is charged either way.
+/// What [`within_share`] would give now: `units`, or half of what a caller's request has left
+/// if that is less, so what comes after has work too.
+pub(crate) fn share_of(units: u64) -> u64 {
+    operation_work_left().map_or(units, |left| units.min(left / 2))
+}
+
+/// Runs work that has a fallback under a share of its own, [`share_of`] these units. The
+/// share is a count, so every machine and every caller stops at the same place. `None` when
+/// it ran out or was stopped. Also returns the share given. What was spent is charged either
+/// way.
 pub(crate) fn within_share<T>(units: u64, run: impl FnOnce() -> T) -> (Option<T>, u64) {
-    let inherited = active();
+    let share = share_of(units);
     let (answer, _) = RequestPolicy::Limited(units).run(|| {
-        let left = operation_work_left().unwrap_or(units);
-        let share = if inherited { units.min(left / 2) } else { units };
         let (answer, ran_out) = shared_attempt(share, || Ok::<_, Infallible>(run()));
         if let Some(spent) = ran_out {
             drop(OperationAllowance::reserve(spent));

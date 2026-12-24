@@ -116,7 +116,7 @@ impl Net<'_, '_> {
         let found = match made {
             Some(made) => Some(made),
             None => match self.known.entry(face).or_default().find(surface, point, dec)? {
-                (off, Some(at)) => Some((off, at)),
+                (off, Some(foot)) => Some((off, foot.at)),
                 _ => None,
             },
         };

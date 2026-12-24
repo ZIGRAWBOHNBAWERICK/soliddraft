@@ -6,6 +6,7 @@
 //! open, it lists what that scene import left out.
 
 use soliddraft_kernel_api::{Approval, BodyKind, ImportFormat};
+use soliddraft_model::import_record::ImportNote;
 
 use crate::document::{Document, FeatureId, FeatureKind, FeatureStatus, Selection, model_id};
 use crate::state::{AppAction, AppState, NoteKind};
@@ -146,24 +147,32 @@ fn missing_words(gaps: &[String], empty: &[String]) -> Option<String> {
 /// What to say of a part's imports once it is open: which another version of the app saved,
 /// and whose picture misses a face. Also whether that is a warning. The report lists every one.
 pub fn read_again(doc: &Document) -> Option<(String, bool)> {
-    let gap = doc.features.iter().filter(|f| matches!(f.kind, FeatureKind::ImportStep(_))).find_map(|f| {
+    let imports = doc.features.iter().filter(|f| matches!(f.kind, FeatureKind::ImportStep(_)));
+    let gaps = imports.filter_map(|f| {
         let missing = doc.kernel().undrawn_faces(f.body?).ok()?;
         missing.iter().any(|face| !face.empty).then(|| undrawn(doc, f.id))?
     });
-    if let Some(gap) = gap {
-        return Some((gap, true));
-    }
-    let mut notes: Vec<_> = doc.model().import_notes().into_iter().map(|(_, note)| note).collect();
+    opening_words(gaps.collect(), doc.model().import_notes().into_iter().map(|(_, note)| note).collect())
+}
+
+/// The first missing face and the first body that came out different, since neither says
+/// anything of the other, then how much more the report has. A body that came out the same
+/// is told of only when there is no warning.
+fn opening_words(gaps: Vec<String>, mut notes: Vec<ImportNote>) -> Option<(String, bool)> {
     // The bodies of one file say the same when they all match.
     notes.sort_by_key(|note| !note.changed);
     notes.dedup();
-    let first = notes.first()?;
-    let more = match notes.len() - 1 {
+    let note = notes.first().filter(|note| note.changed || gaps.is_empty());
+    let mut said: Vec<&str> = gaps.first().map(String::as_str).into_iter().collect();
+    said.extend(note.map(|note| note.message.as_str()));
+    let warns = !gaps.is_empty() || note.is_some_and(|note| note.changed);
+    let more = match gaps.len() + notes.len() - said.len() {
+        _ if said.is_empty() => return None,
         0 => String::new(),
         1 => " The import report has one more.".to_owned(),
         more => format!(" The import report has {more} more."),
     };
-    Some((format!("{}{more}", first.message), first.changed))
+    Some((format!("{}{more}", said.join(" ")), warns))
 }
 
 /// What import feature `id` opened as, and why.
@@ -391,5 +400,30 @@ mod tests {
              Face 5 has no area, so there is nothing to draw."
         );
         assert!(missing_words(&faces(1..41), &[]).unwrap().starts_with("40 faces could not be drawn"));
+    }
+
+    /// A part with two imports, one short of a face and one that came out different, says
+    /// both when it opens.
+    #[test]
+    fn a_missing_face_does_not_hide_a_body_that_came_out_different() {
+        let note = |message: &str, changed| ImportNote { message: message.into(), changed };
+        let words = |gaps: &[&str], notes: &[&ImportNote]| {
+            opening_words(
+                gaps.iter().map(|gap| (*gap).to_owned()).collect(),
+                notes.iter().map(|note| (*note).clone()).collect(),
+            )
+        };
+        let (same, other) = (note("Same.", false), note("Different.", true));
+        let said = |text: &str, warns| Some((text.to_owned(), warns));
+        assert_eq!(words(&[], &[]), None);
+        assert_eq!(words(&["Gap."], &[]), said("Gap.", true));
+        assert_eq!(words(&[], &[&same, &same]), said("Same.", false));
+        assert_eq!(words(&["Gap."], &[&other]), said("Gap. Different.", true));
+        assert_eq!(
+            words(&["Gap.", "Another."], &[&same, &other]),
+            said("Gap. Different. The import report has 2 more.", true)
+        );
+        assert_eq!(words(&["Gap."], &[&same]), said("Gap. The import report has one more.", true));
+        assert_eq!(words(&[], &[&same, &other]), said("Different. The import report has one more.", true));
     }
 }

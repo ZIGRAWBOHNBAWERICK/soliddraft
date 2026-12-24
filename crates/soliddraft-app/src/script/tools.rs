@@ -46,8 +46,8 @@ pub(crate) fn run(tools: &mut CommandTools<'_>, input: &Value, caller: &Caller) 
     if cfg!(target_arch = "wasm32") {
         return Err("a script runs from Run script or from the assistant here".into());
     }
-    let how = How { assistant: matches!(caller, Caller::Assistant { .. }), fresh: false };
-    let tried = super::attempt(tools.doc, source, how, &|| false).map_err(|f| said(&f))?;
+    let how = How { assistant: matches!(caller, Caller::Assistant { .. }), ..How::default() };
+    let tried = super::attempt(tools.doc, source, how, &super::alike(tools.doc), &|| false).map_err(|f| said(&f))?;
     tools.proposed_script(input, tried, caller)
 }
 
@@ -57,7 +57,7 @@ impl CommandTools<'_> {
         let summary = input["summary"].as_str().map(str::trim).unwrap_or_default();
         let mut report = tried.report.take();
         let snapshot = tried.snapshot.take();
-        if tried.lines.is_empty() {
+        if tried.called.is_empty() {
             report["status"] = json!("ran");
             report["note"] = json!("The script ran and changed nothing.");
             return Ok((report, snapshot));

@@ -8,9 +8,10 @@
 use serde_json::{Map, Value, json};
 use soliddraft_kernel_api::{FaceId, HoleDepth, HoleHead, HoleTip};
 use soliddraft_model::values::Input;
-use soliddraft_model::{self as model, PatternSpec, PlaneRef, PullRef, ScriptCall};
+use soliddraft_model::{self as model, PatternSpec, PlaneRef, PullRef};
 use soliddraft_script::edit::{PROGRAM, written};
 
+use super::back::STOPPED;
 use super::definition::{add_input, draw_input, face_name, plane_name, same};
 use super::host::{edges, plainly};
 use crate::command_tools::{Line, Run, broken, edge_by_name, name_of_edge, name_of_face};
@@ -26,8 +27,6 @@ pub(super) struct Writer {
     run: Run,
     /// The statements, in order.
     pub statements: Vec<String>,
-    /// The commands they run, each the first call of its statement.
-    pub calls: Vec<ScriptCall>,
 }
 
 /// An edge as a saved reference knows it: by the two faces it lies between and, where they
@@ -45,15 +44,20 @@ fn edge_question(doc: &Document, name: &str) -> Option<Value> {
     alone(&question).then(|| json!({ PROGRAM: format!("part.edge({})", written(&question, 0)) }))
 }
 
+/// Picked edges, one or a list of them, as the questions that find them.
+pub(super) fn shown_edges(doc: &Document, picks: &Value) -> Value {
+    match picks {
+        Value::Array(picks) => picks.iter().map(|pick| shown_edges(doc, pick)).collect(),
+        Value::String(name) => edge_question(doc, name).unwrap_or_else(|| picks.clone()),
+        other => other.clone(),
+    }
+}
+
 /// A command as a statement.
 pub(super) fn statement(doc: &Document, op: &str, input: &Value) -> String {
     let mut shown = input.clone();
-    if let Some(Value::Array(picks)) = shown.get_mut("edges") {
-        for pick in picks {
-            if let Some(question) = pick.as_str().and_then(|name| edge_question(doc, name)) {
-                *pick = question;
-            }
-        }
+    if let Some(picks) = shown.get_mut("edges") {
+        *picks = shown_edges(doc, picks);
     }
     let empty = shown.as_object().is_none_or(Map::is_empty);
     format!("part.{op}({});", if empty { String::new() } else { written(&shown, 0) })
@@ -341,7 +345,7 @@ pub(super) fn drive(doc: &Document, input: &Input, expression: &str) -> Option<V
 impl Writer {
     /// Writes on from `doc`, a copy of the part.
     pub fn new(doc: Document) -> Self {
-        Self { run: Run::after(&doc), doc, statements: Vec::new(), calls: Vec::new() }
+        Self { run: Run::after(&doc), doc, statements: Vec::new() }
     }
 
     /// Runs a command and writes it. The copy stays as it was when it fails or when `keep`
@@ -349,31 +353,25 @@ impl Writer {
     pub fn call(
         &mut self,
         op: &str,
-        input: Value,
+        input: &Value,
         keep: impl Fn(&Document, &[FeatureId]) -> bool,
     ) -> Result<(), String> {
-        let text = statement(&self.doc, op, &input);
-        let command = line(op, &input)?;
-        let changed = ["feature", "sketch"].iter().find_map(|key| input[*key].as_str());
-        let changed = changed.and_then(|name| self.doc.features.iter().find(|f| f.name == name)).map(|f| f.id);
+        let text = statement(&self.doc, op, input);
+        let command = line(op, input)?;
         let (run, depth, ids) = (self.run.clone(), self.doc.undo_depth(), self.doc.model().ids_given());
         let ran = command.run(&mut self.doc, &mut self.run);
-        let made = self.run.made[run.made.len()..].to_vec();
-        if ran.is_err() || !keep(&self.doc, &made) {
+        if ran.is_err() || !keep(&self.doc, &self.run.made[run.made.len()..]) {
             self.run = run;
             self.doc.abandon(depth)?;
             self.doc.rewind_ids(ids);
             return Err(ran.err().unwrap_or_else(|| "the command makes something else".into()));
         }
         self.statements.push(text);
-        let changed = changed.filter(|_| made.is_empty()).map(model_id);
-        let made = made.into_iter().map(model_id).collect();
-        self.calls.push(ScriptCall { op: op.to_owned(), input, call: None, made, changed });
         Ok(())
     }
 
     /// A command that must work.
-    pub fn plainly(&mut self, op: &str, input: Value) -> Result<(), String> {
+    pub fn plainly(&mut self, op: &str, input: &Value) -> Result<(), String> {
         self.call(op, input, |_, _| true).map_err(|error| plainly(&error))
     }
 
@@ -405,7 +403,7 @@ impl Writer {
         let mut why = String::new();
         let wrote = ways.into_iter().flatten().any(|(op, input)| {
             self.doc.plan_ids(vec![model_id(id)]);
-            self.call(op, input, is_it).map_err(|error| why = error).is_ok()
+            self.call(op, &input, is_it).map_err(|error| why = error).is_ok()
         });
         if !wrote {
             log::info!("{name} can't be written: {why}");
@@ -413,10 +411,10 @@ impl Writer {
         }
         let made = self.doc.feature(id).map(|f| f.name.clone()).unwrap_or_default();
         if made != *name {
-            self.plainly("rename", json!({ "feature": made, "name": name }))?;
+            self.plainly("rename", &json!({ "feature": made, "name": name }))?;
         }
         if feature.suppressed {
-            self.plainly("suppress", json!({ "feature": name, "suppressed": true }))?;
+            self.plainly("suppress", &json!({ "feature": name, "suppressed": true }))?;
         }
         Ok(())
     }
@@ -424,7 +422,7 @@ impl Writer {
 
 /// The whole part as a script. Running it makes the same features with the same names and
 /// values.
-pub(super) fn part(doc: &Document) -> Result<String, String> {
+pub(super) fn part(doc: &Document, stopped: &dyn Fn() -> bool) -> Result<String, String> {
     let saved = doc.model();
     if doc.features.is_empty() {
         return Err("The part has no features to save as a script.".into());
@@ -440,16 +438,19 @@ pub(super) fn part(doc: &Document) -> Result<String, String> {
     for (name, expression) in saved.values().globals() {
         match expression.trim().parse::<f64>() {
             Ok(number) if number.is_finite() => {
-                writer.plainly("set_value", json!({ "name": name, "expression": expression }))?;
+                writer.plainly("set_value", &json!({ "name": name, "expression": expression }))?;
                 sizes += &format!("size({}, {});\n", json!(name), soliddraft_script::edit::number(number));
             }
             _ => waiting.push((name, expression)),
         }
     }
-    (writer.statements, writer.calls) = Default::default();
+    writer.statements.clear();
     let mut drivers: Vec<(&Input, &str)> = saved.values().drivers().collect();
     let ids: Vec<Option<FeatureId>> = std::iter::once(None).chain(doc.features.iter().map(|f| Some(f.id))).collect();
     for id in ids {
+        if stopped() {
+            return Err(STOPPED.into());
+        }
         if let Some(id) = id {
             writer.feature(doc, id)?;
         }
@@ -457,10 +458,10 @@ pub(super) fn part(doc: &Document) -> Result<String, String> {
         loop {
             let before = waiting.len() + drivers.len();
             waiting.retain(|(name, expression)| {
-                writer.call("set_value", json!({ "name": name, "expression": expression }), |_, _| true).is_err()
+                writer.call("set_value", &json!({ "name": name, "expression": expression }), |_, _| true).is_err()
             });
             drivers.retain(|(input, expression)| match drive(&writer.doc, input, expression) {
-                Some(asked) => writer.call("drive", asked, |_, _| true).is_err(),
+                Some(asked) => writer.call("drive", &asked, |_, _| true).is_err(),
                 None => true,
             });
             if waiting.len() + drivers.len() == before {
@@ -475,7 +476,7 @@ pub(super) fn part(doc: &Document) -> Result<String, String> {
         return Err("A formula of this part can't be written in a script yet.".into());
     }
     for assigned in &saved.materials().material {
-        writer.plainly("set_material", material(doc, assigned))?;
+        writer.plainly("set_material", &material(doc, assigned))?;
     }
     let lines = writer.statements.join("\n");
     Ok(format!("version(1);\n{sizes}\npart.start_over();\n{lines}\n"))

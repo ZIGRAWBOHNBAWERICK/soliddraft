@@ -79,7 +79,8 @@ fn faces_resolved(doc: &Document, value: Value) -> Result<Value, String> {
 /// What `part.add` takes for a definition.
 pub(super) fn add_input(doc: &Document, kind: &model::FeatureKind, body: u32) -> Result<Value, String> {
     let mut input = json!({ "definition": named(doc, kind)? });
-    if body > 0 {
+    // Without it the feature goes in the body worked on last.
+    if body > 0 || doc.active_body != 0 {
         input["body"] = json!(body + 1);
     }
     Ok(input)

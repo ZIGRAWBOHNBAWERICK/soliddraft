@@ -2473,6 +2473,9 @@ pub struct Document {
     headless: bool,
     /// The undo depth when the part and its script were last in step.
     step_depth: usize,
+    /// A copy that only shows what commands make of a feature's definition: it builds
+    /// sketches, whose planes later commands read, and no body.
+    unbuilt: bool,
 }
 
 fn kv(v: soliddraft_kernel_api::Vec3) -> Vec3 {
@@ -2549,6 +2552,7 @@ impl Document {
             assistant_mark: false,
             headless: false,
             step_depth: 0,
+            unbuilt: false,
         };
         doc.sync();
         doc.retain_proved_revision();
@@ -2613,7 +2617,8 @@ impl Document {
             quality: self.quality.fork(self.kernel().clone()),
             assistant_mark: self.assistant_mark,
             headless: self.headless,
-            step_depth: 0,
+            step_depth: self.step_depth,
+            unbuilt: self.unbuilt,
         }
     }
 
@@ -3333,7 +3338,9 @@ impl Document {
 
     pub fn undo_interactive(&mut self) -> Result<String, String> {
         if self.model.annotation_history(false) {
-            return self.model.undo_deferred().map_err(|error| error.to_string());
+            let label = self.model.undo_deferred().map_err(|error| error.to_string());
+            self.note_step();
+            return label;
         }
         let label = self.model.undo_deferred().map_err(|error| error.to_string())?;
         self.touch();
@@ -3350,7 +3357,9 @@ impl Document {
 
     pub fn redo_interactive(&mut self) -> Result<String, String> {
         if self.model.annotation_history(true) {
-            return self.model.redo_deferred().map_err(|error| error.to_string());
+            let label = self.model.redo_deferred().map_err(|error| error.to_string());
+            self.note_step();
+            return label;
         }
         let label = self.model.redo_deferred().map_err(|error| error.to_string())?;
         self.touch();
@@ -3556,6 +3565,8 @@ impl Document {
     /// called `label`, so the commands of an assistant proposal undo together.
     pub fn group_undo(&mut self, depth: usize, label: String) {
         self.model.group_undo(depth, label);
+        self.step_depth = self.step_depth.min(depth);
+        self.note_step();
     }
 
     /// Puts the part back as it was when the undo stack was `depth` deep and forgets
@@ -3680,7 +3691,9 @@ impl Document {
         // the part back to where it began.
         self.void_appearance_gesture();
         if self.model.annotation_history(false) {
-            return self.model.undo_deferred().map_err(|error| error.to_string());
+            let label = self.model.undo_deferred().map_err(|error| error.to_string());
+            self.note_step();
+            return label;
         }
         let journal = self.model.journal_command(|| serde_json::json!({"op":"app_undo"}));
         journal.finish((|| {
@@ -3697,7 +3710,9 @@ impl Document {
     pub fn redo(&mut self) -> Result<String, String> {
         self.void_appearance_gesture();
         if self.model.annotation_history(true) {
-            return self.model.redo_deferred().map_err(|error| error.to_string());
+            let label = self.model.redo_deferred().map_err(|error| error.to_string());
+            self.note_step();
+            return label;
         }
         let journal = self.model.journal_command(|| serde_json::json!({"op":"app_redo"}));
         journal.finish((|| {
@@ -3747,6 +3762,7 @@ impl Document {
                 "op":"app_command", "command":command, "assistant_mark":self.assistant_mark
             })
         });
+        self.note_step();
         journal.finish((|| {
             let label = command.label();
             let rounding = matches!(command, Command::AddFillet { .. } | Command::AddChamfer { .. });
@@ -3760,7 +3776,7 @@ impl Document {
             let edited = form.flatten();
             // A form's feature, and a fillet or chamfer, is built in a fork first. A refused
             // one then leaves the part and its history as they were, redo included.
-            let staged = if !deferred && (rounding || form.is_some()) {
+            let staged = if !deferred && !self.unbuilt && (rounding || form.is_some()) {
                 let mut fork = self.model.fork();
                 let done = fork.execute(batch.clone()).map_err(|e| refused(&fork, e))?;
                 let made = done.created.into_iter().chain(edited.map(model_id));
@@ -3772,6 +3788,7 @@ impl Document {
                 None
             };
             let done = self.model.execute_deferred(batch).map_err(|e| refused(&self.model, e))?;
+            let deferred = deferred || self.unbuilt && self.model.owes_a_body();
             if !deferred && self.model.geometry_hash() != self.geometry {
                 // The fork built exactly these definitions; anything else builds again.
                 if staged.is_none_or(|fork| self.model.rebuild_reusing(&fork).is_err()) {
@@ -4392,6 +4409,7 @@ impl Document {
 
     /// Copies the model's tree into the panels' shape.
     fn sync(&mut self) {
+        self.note_step();
         self.geometry = self.model.geometry_hash();
         let m = &self.model;
         let bounded = self.bounded_answers.get(&self.geometry);
@@ -4800,46 +4818,90 @@ impl Document {
     ) -> Result<(), String> {
         self.void_appearance_gesture();
         self.model.reuse_builds_from(made);
-        let command = self.model.take_contents_of(made, script, label);
+        let command = self.model.take(made.whole(), script, label);
         self.model.execute(command).map_err(|e| refused(&self.model, e))?;
         self.touch();
         self.after_change();
         Ok(())
     }
 
-    /// Replaces the script the part keeps, as an undo step of its own.
-    pub(crate) fn keep_script(&mut self, script: Option<model::PartScript>) -> Result<(), String> {
-        self.model.execute_deferred(model::Command::SetScript { script }).map_err(|e| e.to_string())?;
+    /// Makes a copy what a script made, without building it.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn become_whole(&mut self, made: model::WholePart) -> Result<(), String> {
+        let command = self.model.take(made, None, "");
+        self.model.execute_deferred(command).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// Lets go of the script the part keeps, as an undo step of its own.
+    pub(crate) fn drop_script(&mut self) -> Result<(), String> {
+        self.model.execute_deferred(model::Command::SetScript { script: None }).map_err(|e| e.to_string())?;
         self.touch();
+        self.note_step();
         Ok(())
     }
 
-    /// The undo depth when the part and its script were last in step.
-    pub(crate) fn step_depth(&self) -> usize {
-        self.step_depth
+    /// Notes how deep the undo stack is while the part and its script are in step.
+    fn note_step(&mut self) {
+        if self.model.in_step() {
+            self.step_depth = self.model.undo_depth();
+        }
     }
 
-    /// Notes that the part and its script are in step now.
-    pub(crate) fn note_step(&mut self) {
-        self.step_depth = self.undo_depth();
+    /// The first edit the part's script does not say yet, with a copy of the part that has
+    /// that edit and none of the later ones.
+    pub(crate) fn due(&self) -> Option<(usize, bool, Self)> {
+        let model::Due { depth, entry, part } = self.model.due(self.step_depth)?;
+        let mut copy = self.scratch();
+        copy.model = part;
+        copy.rollback = None;
+        copy.step_depth = 0;
+        Some((depth, entry, copy))
     }
 
-    /// Takes the part for the one its script describes; see [`model::Document::mark_in_step`].
-    pub(crate) fn mark_in_step(&mut self) {
-        self.model.mark_in_step(true);
+    /// Takes the part for the one its script describes, after an edit that changed nothing a
+    /// script says.
+    pub(crate) fn take_as_said(&mut self, contents: model::Contents, depth: usize) {
+        self.model.describe(contents);
+        self.step_depth = depth.min(self.model.undo_depth());
+        self.note_step();
     }
 
-    /// Notes that a run of the script made the part, with these commands.
-    pub(crate) fn script_checked(&mut self, calls: Vec<model::ScriptCall>) {
-        self.model.script_checked(calls);
-    }
-
-    /// Takes back the steps since the undo stack was `depth` deep, leaving the history as
-    /// it was then.
-    pub(crate) fn take_back(&mut self, depth: usize) -> Result<(), String> {
-        self.withdraw(depth, None, None)?;
+    /// Settles the edit [`Self::due`] gave: with what a run of its new script made, or by
+    /// taking it back. See [`model::Document::settle`]. With `wait` the part is built when this
+    /// returns. Without, what is left to build is built beside the window.
+    pub(crate) fn settle(
+        &mut self,
+        (depth, entry): (usize, bool),
+        made: Option<(&model::Document, model::PartScript)>,
+        wait: bool,
+    ) -> Result<Vec<String>, String> {
+        self.void_appearance_gesture();
+        let stays = made.is_some();
+        let made = made.map(|(part, script)| {
+            self.model.reuse_builds_from(part);
+            (part.whole(), script)
+        });
+        let lost = self.model.settle(depth, entry, made).map_err(|e| e.to_string())?;
+        self.step_depth = depth + usize::from(entry && stays);
+        if entry
+            && !stays
+            && let Some(proved) = self.last_proved.as_mut().filter(|proved| proved.depth > depth)
+        {
+            proved.depth -= 1;
+        }
         self.touch();
-        Ok(())
+        if wait {
+            self.model.rebuild();
+            self.after_change();
+        } else if self.model.geometry_hash() == self.geometry {
+            self.after_metadata_change();
+        } else {
+            self.after_deferred_change();
+            if let Err(message) = self.schedule_proof() {
+                self.fail_proof(message);
+            }
+        }
+        Ok(lost)
     }
 
     /// Empties a copy for a script that builds the part from nothing.
@@ -4849,13 +4911,20 @@ impl Document {
         self.after_change();
     }
 
-    /// A copy of the part as its first `count` features leave it.
-    pub(crate) fn first(&self, count: usize) -> Self {
+    /// A copy of the part as its first `count` features leave it, by the names in `names`. What
+    /// is added next goes in the body worked on last.
+    pub(crate) fn first(&self, count: usize, names: &HashMap<model::FeatureId, String>) -> Self {
         let mut copy = self.scratch();
-        copy.model.keep_first(count);
+        copy.model.keep_first(count, names);
         copy.rollback = None;
+        copy.active_body = copy.model.features().last().map_or(0, |f| f.body);
         copy.after_change();
         copy
+    }
+
+    /// Makes a copy one that builds no body; see `unbuilt`.
+    pub(crate) fn build_no_bodies(&mut self) {
+        self.unbuilt = true;
     }
 
     /// Gives the features a copy makes next these ids.
@@ -4873,9 +4942,14 @@ impl Document {
         let body = body.unwrap_or(self.active_body);
         let via_assistant = self.assistant_mark;
         let command = model::Command::AddFeatureInBody { body, via_assistant, kind, position: None };
-        let made = self.model.execute(command).map_err(|e| refused(&self.model, e))?;
+        let made = self.model.execute_deferred(command).map_err(|e| refused(&self.model, e))?;
         self.touch();
-        self.after_change();
+        if self.unbuilt && self.model.owes_a_body() {
+            self.after_deferred_change();
+        } else {
+            self.model.rebuild();
+            self.after_change();
+        }
         self.active_body = body;
         made.created.map(app_id).ok_or_else(|| "the feature was not made".to_owned())
     }

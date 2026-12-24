@@ -174,7 +174,7 @@ const twice = (b: N) => part.add({ a: part.add({ a, b }).sum, b: 12 });
 ";
     let (ran, host) = try_run(source);
     ran.unwrap();
-    let calls = edit::outline(source).unwrap();
+    let calls = edit::outline(source).unwrap().calls;
     let written = |b: &str| {
         let at = calls.iter().rposition(|call| call.name == "add" && source[call.range.clone()].contains(b)).unwrap();
         Some(at as u32)

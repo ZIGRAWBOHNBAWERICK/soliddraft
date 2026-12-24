@@ -274,6 +274,12 @@ impl Document {
         self.dirty < self.features.len() || self.built.len() != self.features.len()
     }
 
+    /// Whether a feature still to build is one that makes or changes a body.
+    pub fn owes_a_body(&self) -> bool {
+        let flat = |f: &Feature| matches!(f.kind, FeatureKind::Sketch(_) | FeatureKind::ReferencePlane(_));
+        self.is_dirty() && !self.features[self.dirty.min(self.features.len())..].iter().all(flat)
+    }
+
     /// Rebuilds from the first stale feature to the end of the tree, reusing every
     /// feature build whose exact inputs the cache holds.
     pub fn rebuild(&mut self) {

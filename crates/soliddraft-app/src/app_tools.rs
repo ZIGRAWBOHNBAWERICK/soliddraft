@@ -980,11 +980,19 @@ impl ToolHost for AppTools<'_> {
         // mesh replaces a GPU preview, and the drawing follows its part.
         // The browser runs scripts beside the page, so there the frames do it.
         let followed =
-            if cfg!(target_arch = "wasm32") { Ok(()) } else { crate::script::sync::follow_now(&mut self.state.doc) };
-        let out = match followed {
-            Err(why) if !out.is_error => ToolOutput::error(why),
-            _ => out,
-        };
+            if cfg!(target_arch = "wasm32") { Ok(None) } else { crate::script::sync::follow_now(&mut self.state.doc) };
+        let mut out = out;
+        match followed {
+            Err(why) if !out.is_error => out = ToolOutput::error(why),
+            // What the script works out from the changed size changed as well.
+            Ok(Some(told)) if !out.is_error => {
+                if let Ok(Value::Object(mut answer)) = serde_json::from_str(&out.content) {
+                    answer.insert("script_note".into(), json!(told));
+                    out.content = Value::Object(answer).to_string();
+                }
+            }
+            _ => {}
+        }
         self.state.doc.finish_display();
         drawing::follow_part(self.state);
         out

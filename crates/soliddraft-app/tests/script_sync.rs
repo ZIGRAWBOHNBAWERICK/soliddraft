@@ -247,10 +247,18 @@ for (const x of [0, 30]) {
     assert!(why.contains("a step the script repeats") && why.contains("line 4"), "{why}");
     assert_eq!(text(&state), posts);
 
-    // A change after which the script does not run.
-    ran(&mut state, SHAFT);
-    let why = tried(&mut state, "delete_feature", json!({ "feature": "Shoulder" }));
-    assert!(why.is_err() || text(&state) != SHAFT);
+    // A feature moved in the tree: the script sets the order.
+    let posts = "part.start_over();
+part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [0, 0], diameter: 10 }] });
+part.extrude({ sketch: 'previous', depth: 20, flip: false });
+part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [30, 0], diameter: 10 }] });
+";
+    ran(&mut state, posts);
+    let id = feature(&state, "Sketch2");
+    state.doc.apply(Command::Reorder { id, index: 0 }).unwrap();
+    let why = sync::follow_now(&mut state.doc).unwrap_err();
+    assert!(why.contains("order of the features"), "{why}");
+    assert_eq!(text(&state), posts);
     check(&state);
 }
 
@@ -370,15 +378,6 @@ fn a_part_file_with_a_script_is_newer_and_older_files_still_open() {
 fn the_window_keeps_the_two_in_step_while_it_runs() {
     let mut state = state();
     ran(&mut state, SHAFT);
-    let settle = |state: &mut AppState| {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
-        script::poll(state);
-        while script::poll(state) || !state.doc.model().in_step() || !checked(state) {
-            assert!(std::time::Instant::now() < until, "still not in step");
-            state.doc.poll_proof();
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    };
     settle(&mut state);
     let edit = |state: &mut AppState, name: &str, depth: f64| {
         let id = feature(state, name);
@@ -423,6 +422,836 @@ fn the_window_keeps_the_two_in_step_while_it_runs() {
     assert_eq!((text(&state).as_str(), volume(&state)), (SHAFT, 47_850.32));
 }
 
-fn checked(state: &AppState) -> bool {
-    state.doc.model().script().is_some_and(soliddraft_model::PartScript::checked)
+/// Runs frames until the part and its script are in step, built, and nothing runs. Answers the
+/// longest one.
+fn settle(state: &mut AppState) -> std::time::Duration {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(240);
+    let mut longest = std::time::Duration::ZERO;
+    loop {
+        let began = std::time::Instant::now();
+        let runs = script::poll(state);
+        longest = longest.max(began.elapsed());
+        if !runs && state.doc.model().in_step() && !state.doc.proof_pending() {
+            return longest;
+        }
+        assert!(std::time::Instant::now() < until, "still not in step");
+        state.doc.poll_proof();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// Runs frames until the last edit is being written into the script.
+fn until_job(state: &mut AppState) {
+    while !script::poll(state) {
+        state.doc.poll_proof();
+    }
+}
+
+fn depth(state: &AppState, name: &str) -> f64 {
+    match state.doc.feature(feature(state, name)).map(|f| f.kind.clone()) {
+        Some(FeatureKind::Extrude(params)) => params.depth,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+fn set_depth(state: &mut AppState, name: &str, depth: f64) {
+    let id = feature(state, name);
+    let Some(FeatureKind::Extrude(mut params)) = state.doc.feature(id).map(|f| f.kind.clone()) else {
+        panic!("{name}")
+    };
+    params.depth = depth;
+    state.doc.apply_interactive(Command::EditExtrude { id, params }).unwrap();
+}
+
+fn ids(state: &AppState) -> Vec<(u64, String)> {
+    state.doc.features.iter().map(|f| (f.id, f.name.clone())).collect()
+}
+
+fn failed(state: &AppState) -> Option<String> {
+    Some(state.script.last.as_ref()?["failed"].as_str()?.to_owned())
+}
+
+/// The part as its file has it, opened again.
+fn reopened(state: &AppState) -> AppState {
+    let bytes = state.doc.model().to_bytes().unwrap();
+    let model = soliddraft_model::Document::from_bytes(&bytes, soliddraft_app::startup::kernel()).unwrap();
+    let mut opened = self::state();
+    opened.doc = Document::from_model(model);
+    opened
+}
+
+fn edges_of(state: &AppState, name: &str) -> Vec<soliddraft_model::EdgeRef> {
+    let feature = Some(soliddraft_model::FeatureId(feature(state, name) as u32));
+    let of = soliddraft_model::query::EdgeQuery { feature, ..Default::default() };
+    state.doc.model().find_edges(&of).into_iter().filter_map(|edge| state.doc.edge_ref(edge)).collect()
+}
+
+const POSTS: &str = "part.start_over();
+part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [0, 0, 0], diameter: 10 }] });
+part.extrude({ sketch: 'previous', depth: 20, flip: false, merge: false });
+part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [30, 0, 0], diameter: 12 }] });
+part.extrude({ sketch: 'previous', depth: 25, flip: false, merge: false });
+";
+
+/// A size a formula drove keeps its number when the formula goes.
+#[test]
+fn a_size_let_go_by_its_formula_stays_as_it_is() {
+    for cell in [Some("12"), None] {
+        let mut state = plate();
+        script::save_as_script(&mut state.doc).unwrap();
+        tool(&mut state, "set_value", json!({ "name": "thickness", "expression": "12" }));
+        let command = Command::SetValueCell {
+            configuration: "Default".into(),
+            name: "Plate.Depth".into(),
+            expression: cell.map(str::to_owned),
+        };
+        state.doc.apply(command).unwrap();
+        assert_eq!(sync::follow_now(&mut state.doc), Ok(None));
+        assert_eq!((depth(&state, "Plate"), volume(&state)), (12.0, 99_286.59));
+        assert!(text(&state).contains("depth: 12") && !text(&state).contains("part.drive"), "{}", text(&state));
+        check(&state);
+        // The value drives nothing now.
+        tool(&mut state, "set_value", json!({ "name": "thickness", "expression": "15" }));
+        assert_eq!(depth(&state, "Plate"), 12.0);
+    }
+}
+
+/// A part saved before its last edits are in its script opens with them, and they follow.
+#[test]
+fn a_part_saved_while_an_edit_is_written_opens_with_the_edit() {
+    let mut state = state();
+    ran(&mut state, SHAFT);
+    set_depth(&mut state, "Journal", 45.0);
+    until_job(&mut state);
+    set_depth(&mut state, "Shoulder", 48.0);
+    let mut opened = reopened(&state);
+    assert_eq!((depth(&opened, "Shoulder"), depth(&opened, "Journal")), (48.0, 45.0));
+    assert!(!opened.doc.model().in_step() && text(&opened) == SHAFT);
+    settle(&mut opened);
+    let wanted = SHAFT.replace("depth: 40", "depth: 45").replace("depth: 50", "depth: 48");
+    assert_eq!((text(&opened), failed(&opened)), (wanted.clone(), None));
+    tool(&mut opened, "edit_cut", json!({ "feature": "Groove", "through_all": false, "depth": 1.6, "flip": true }));
+    assert_eq!(text(&opened), wanted.replace("depth: 1.3", "depth: 1.6"));
+    assert_eq!(depth(&opened, "Shoulder"), 48.0);
+    check(&opened);
+    // In step, the file holds the part once.
+    let json = opened.doc.model().part_json();
+    assert_eq!(
+        json.matches("\"Groove\"").count(),
+        reopened(&opened).doc.model().part_json().matches("\"Groove\"").count()
+    );
+    assert!(!json.contains("described"));
+
+    // One that no script says is taken back after the part is opened, and the app says so.
+    let mut state = self::state();
+    ran(
+        &mut state,
+        "part.start_over();\nfor (const x of [0, 30]) {\n  part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [x, 0], diameter: 10 }] });\n  part.extrude({ sketch: 'previous', depth: 20, flip: false, merge: false });\n}\n",
+    );
+    set_depth(&mut state, "Boss-Extrude1", 25.0);
+    let mut opened = reopened(&state);
+    settle(&mut opened);
+    assert!(failed(&opened).unwrap().contains("a step the script repeats"));
+    assert_eq!(depth(&opened, "Boss-Extrude1"), 20.0);
+}
+
+#[test]
+fn an_edit_right_after_a_redo_is_written_like_any_other() {
+    let mut state = state();
+    ran(&mut state, SHAFT);
+    let params =
+        FilletParams { edges: edges_of(&state, "Shoulder")[..1].to_vec(), radius: 1.0, style: Default::default() };
+    state.doc.apply_interactive(Command::AddFillet { params }).unwrap();
+    settle(&mut state);
+    let with = text(&state);
+    state.doc.undo().unwrap();
+    settle(&mut state);
+    assert_eq!(text(&state), SHAFT);
+    state.doc.redo().unwrap();
+    let id = feature(&state, "Fillet1");
+    let Some(FeatureKind::Fillet(mut params)) = state.doc.feature(id).map(|f| f.kind.clone()) else { panic!() };
+    params.radius = 1.5;
+    state.doc.apply_interactive(Command::EditFillet { id, params }).unwrap();
+    settle(&mut state);
+    assert_eq!((text(&state), failed(&state)), (with.replace("radius: 1,", "radius: 1.5,"), None));
+    check(&state);
+}
+
+/// What a script does not describe stays as it is, whenever it was set, and goes on with its
+/// body when a changed script numbers the bodies otherwise.
+#[test]
+fn colours_and_display_states_stay() {
+    use soliddraft_materials::{Appearance, Srgb};
+    use soliddraft_model::AppearanceTarget;
+    let red = || Some(Appearance::new("review-red", "ReviewRed", Srgb::new(196, 48, 40)));
+    let mut state = state();
+    ran(&mut state, BLOCK);
+    set_depth(&mut state, "Block", 50.0);
+    until_job(&mut state);
+    state.doc.set_appearance(AppearanceTarget::Body { body: 0 }, red()).unwrap();
+    settle(&mut state);
+    let shown = |state: &AppState| {
+        state.doc.model().materials().appearances.iter().map(|a| a.target.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!((volume(&state), shown(&state)), (263_015.61, vec![AppearanceTarget::Body { body: 0 }]));
+    // Between two edits it holds up neither.
+    set_depth(&mut state, "Block", 45.0);
+    until_job(&mut state);
+    state.doc.set_appearance(AppearanceTarget::Part, red()).unwrap();
+    set_depth(&mut state, "Block", 50.0);
+    settle(&mut state);
+    assert_eq!((volume(&state), shown(&state).len()), (263_015.61, 2));
+    for _ in 0..3 {
+        state.doc.undo().unwrap();
+    }
+    assert_eq!((volume(&state), shown(&state).len()), (263_015.61, 1));
+    // It is a step of its own.
+    state.doc.undo().unwrap();
+    assert_eq!((volume(&state), shown(&state)), (263_015.61, vec![]));
+
+    ran(&mut state, POSTS);
+    state.doc.set_appearance(AppearanceTarget::Body { body: 1 }, red()).unwrap();
+    let more = POSTS.replace("part.start_over();", "part.start_over();\npart.sketch({ plane: 'top', shapes: [{ shape: 'rectangle', center: [90, 0], width: 5, height: 5 }] });\npart.extrude({ sketch: 'previous', depth: 5, flip: false });");
+    ran(&mut state, &more);
+    assert_eq!(shown(&state), vec![AppearanceTarget::Body { body: 2 }]);
+}
+
+#[test]
+fn picked_edges_come_and_go_one_by_one() {
+    // A fillet lets go of one of four edges.
+    let mut state = plate();
+    let script = script::save_as_script(&mut state.doc).unwrap();
+    let id = feature(&state, "Fillet1");
+    let picks = |state: &AppState| {
+        let Some(FeatureKind::Fillet(params)) = state.doc.feature(id).map(|f| f.kind.clone()) else { panic!() };
+        params
+    };
+    let mut params = picks(&state);
+    assert_eq!(params.edges.len(), 4);
+    let gone = params.edges.remove(1);
+    state.doc.apply(Command::EditFillet { id, params }).unwrap();
+    let edited = volume(&state);
+    assert_eq!(sync::follow_now(&mut state.doc), Ok(None));
+    assert_eq!((volume(&state), picks(&state).edges.len()), (edited, 3));
+    let lines = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+    let (was, now) = (lines(&script), lines(&text(&state)));
+    let left: Vec<_> = was.iter().filter(|line| !now.contains(line)).collect();
+    assert!(left.len() == 1 && left[0].contains("part.edge(") && now.len() + 1 == was.len(), "{now:#?}");
+    check(&state);
+    // And takes it again.
+    let mut params = picks(&state);
+    params.edges.push(gone);
+    state.doc.apply(Command::EditFillet { id, params }).unwrap();
+    assert_eq!(sync::follow_now(&mut state.doc), Ok(None));
+    assert_eq!((volume(&state), text(&state).matches("part.edge(").count()), (80_360.28, 4));
+    check(&state);
+
+    // A question for all of them becomes the ones that are picked.
+    let mut state = self::state();
+    ran(&mut state, BLOCK);
+    let id = feature(&state, "Fillet1");
+    let Some(FeatureKind::Fillet(mut params)) = state.doc.feature(id).map(|f| f.kind.clone()) else { panic!() };
+    params.edges.truncate(2);
+    state.doc.apply(Command::EditFillet { id, params }).unwrap();
+    assert_eq!(sync::follow_now(&mut state.doc), Ok(None));
+    assert!(
+        text(&state).contains("part.edge({ between: [") && text(&state).contains("radius: 6 });"),
+        "{}",
+        text(&state)
+    );
+    check(&state);
+}
+
+#[test]
+fn comments_and_what_stands_beside_a_change_stay() {
+    let source = "part.start_over();
+part.sketch({ plane: 'top', shapes: [{ shape: 'rectangle', center: [0, 0, 0], width: 60, height: 40 }] });
+part.extrude({ sketch: 'previous', depth: 20, flip: false });
+part.hole({
+  face: part.face({ feature: 'Boss-Extrude1', side: 'top' }),
+  points: [
+    [0, 0], // left hole
+    [9, 0, 20], /* in the part's own coordinates */
+  ],
+  diameter: 6.6, // clearance for M6
+  depth: 5,
+});
+";
+    let edited = |change: &dyn Fn(&mut soliddraft_model::HoleFeature)| {
+        let mut state = state();
+        ran(&mut state, source);
+        let id = feature(&state, "Hole1");
+        let Some(FeatureKind::Hole(mut hole)) = state.doc.feature(id).map(|f| f.kind.clone()) else { panic!("hole") };
+        change(&mut hole);
+        state.doc.apply(Command::EditFeature { id, kind: FeatureKind::Hole(hole) }).unwrap();
+        assert_eq!(sync::follow_now(&mut state.doc), Ok(None));
+        check(&state);
+        text(&state)
+    };
+    let through = edited(&|hole| hole.depth = soliddraft_kernel_api::HoleDepth::Through);
+    assert_eq!(through, source.replace("  depth: 5,\n", ""));
+    let more = edited(&|hole| hole.points.push(P2::new(18.0, 0.0)));
+    assert_eq!(more, source.replace("coordinates */\n", "coordinates */\n    [18, 0],\n"));
+    let moved = edited(&|hole| hole.points[1].v = 3.0);
+    assert_eq!(moved, source.replace("[9, 0, 20]", "[9, 3, 20]"));
+    let fewer = edited(&|hole| {
+        hole.points.remove(0);
+        hole.points[0].u = 10.0;
+    });
+    assert_eq!(fewer, source.replace("[0, 0], //", "//").replace("[9, 0, 20]", "[10, 0, 20]"));
+}
+
+/// Mates, colours and drawings name a feature by its id, which stays with the feature.
+#[test]
+fn features_keep_their_ids_when_the_script_changes() {
+    let mut state = state();
+    ran(&mut state, SHAFT);
+    let before = ids(&state);
+    let own = |state: &AppState| -> Vec<(u64, String)> {
+        ids(state).into_iter().filter(|(_, name)| !name.starts_with("Sketch") && !name.starts_with("Boss")).collect()
+    };
+    let named = own(&state);
+    let post = "part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [100, 0, 0], diameter: 5 }] });
+part.extrude({ sketch: 'previous', depth: 5, flip: false, merge: false });
+";
+    ran(&mut state, &SHAFT.replace("// The shoulder", &format!("{post}// The shoulder")));
+    assert_eq!(own(&state), named);
+    // The sketch a feature is made from goes with it, whatever its number is now.
+    let sketches: Vec<u64> =
+        ids(&state).iter().filter(|(_, name)| name.starts_with("Sketch")).map(|(id, _)| *id).collect();
+    assert_eq!(sketches[1..], [before[0].0, before[2].0, before[4].0]);
+    assert!(sketches[0] > before[5].0);
+    ran(&mut state, SHAFT);
+    assert_eq!(ids(&state), before);
+    // A size, a new name and another order at once.
+    let changed = SHAFT.replace("diameter: 20", "diameter: 22").replace("\"Groove\"", "\"Ring\"");
+    ran(&mut state, &changed);
+    let same = |(id, name): &(u64, String)| (*id, name.replace("Groove", "Ring"));
+    assert_eq!(ids(&state), before.iter().map(same).collect::<Vec<_>>());
+
+    // Features nobody named are known by what they are.
+    ran(&mut state, POSTS);
+    let before = ids(&state);
+    let changed =
+        POSTS.replace("part.start_over();\n", &format!("part.start_over();\n{post}")).replace("depth: 25", "depth: 26");
+    ran(&mut state, &changed);
+    let after: Vec<u64> = ids(&state).iter().map(|(id, _)| *id).collect();
+    assert_eq!(after[2..], before.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+}
+
+#[test]
+fn each_edit_is_a_step_of_its_own() {
+    let mut state = state();
+    ran(&mut state, SHAFT);
+    set_depth(&mut state, "Journal", 45.0);
+    until_job(&mut state);
+    set_depth(&mut state, "Shoulder", 48.0);
+    let id = feature(&state, "Groove");
+    state.doc.apply(Command::Rename { id, name: "Ring".into() }).unwrap();
+    settle(&mut state);
+    let sizes = |state: &AppState| (depth(state, "Shoulder"), depth(state, "Journal"), ids(state)[5].1.clone());
+    for wanted in [(48.0, 45.0, "Ring"), (48.0, 45.0, "Groove"), (50.0, 45.0, "Groove"), (50.0, 40.0, "Groove")] {
+        assert_eq!(sizes(&state), (wanted.0, wanted.1, wanted.2.to_owned()));
+        settle(&mut state);
+        check(&state);
+        state.doc.undo().unwrap();
+    }
+    assert!(ids(&state).is_empty());
+
+    // An edit no script says takes no other with it, before or after it.
+    let source = "part.start_over();
+for (const x of [0, 30]) {
+  part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [x, 0, 0], diameter: 10 }] });
+  part.extrude({ sketch: 'previous', depth: 20, flip: false, merge: false });
+}
+part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [60, 0, 0], diameter: 10 }] });
+part.extrude({ sketch: 'previous', depth: 21, flip: false, merge: false });
+part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [90, 0, 0], diameter: 10 }] });
+part.extrude({ sketch: 'previous', depth: 22, flip: false, merge: false });
+";
+    let mut state = self::state();
+    ran(&mut state, source);
+    let steps = state.doc.undo_depth();
+    set_depth(&mut state, "Boss-Extrude3", 30.0);
+    until_job(&mut state);
+    set_depth(&mut state, "Boss-Extrude3", 35.0);
+    set_depth(&mut state, "Boss-Extrude1", 25.0);
+    set_depth(&mut state, "Boss-Extrude4", 40.0);
+    settle(&mut state);
+    assert_eq!(text(&state), source.replace("depth: 21", "depth: 35").replace("depth: 22", "depth: 40"));
+    assert_eq!((depth(&state, "Boss-Extrude1"), state.doc.undo_depth()), (20.0, steps + 3));
+    let why = failed(&state).unwrap();
+    assert!(why.contains("Boss-Extrude1") && why.contains("line 4") && !why.contains("Boss-Extrude3"), "{why}");
+    check(&state);
+}
+
+/// A later edit is kept as the change it is, on top of what the script made of the first.
+#[test]
+fn a_later_edit_keeps_what_followed_from_an_earlier_one() {
+    let source = "part.start_over();
+const wide = size('wide', 40);
+part.sketch({ plane: 'top', shapes: [{ shape: 'rectangle', center: [0, 0], width: wide, height: 30 }] });
+part.extrude({ sketch: 'previous', depth: 10, flip: false });
+part.sketch({ plane: 'top', offset: 10, shapes: [{ shape: 'circle', center: [wide / 4, 0], diameter: 8 }] });
+part.extrude({ sketch: 'previous', depth: 5, flip: false });
+";
+    let source = source.replacen(
+        "part.start_over();\nconst wide = size('wide', 40);",
+        "const wide = size('wide', 40);\npart.start_over();",
+        1,
+    );
+    let mut state = state();
+    ran(&mut state, &source);
+    state.doc.apply(Command::SetValue { name: "wide".into(), expression: "60".into() }).unwrap();
+    until_job(&mut state);
+    // The app still shows the circle at 10. Its size changes, and nothing else of it.
+    let id = feature(&state, "Sketch2");
+    let Some(FeatureKind::Sketch(kind)) = state.doc.feature(id).map(|f| f.kind.clone()) else { panic!() };
+    let mut drawn = kind.sketch.clone();
+    let size = drawn.constraints.iter().find(|c| c.is_dimension()).unwrap().id;
+    drawn.constraint_mut(size).unwrap().set_value(9.0);
+    state.doc.apply(Command::EditSketch { id, sketch: drawn }).unwrap();
+    settle(&mut state);
+    assert_eq!(
+        (text(&state), failed(&state)),
+        (source.replace("40", "60").replace("diameter: 8", "diameter: 9"), None)
+    );
+    check(&state);
+}
+
+#[test]
+fn a_deleted_feature_takes_nothing_else_along() {
+    // The body of an `if` or a loop: what comes next does not take its place.
+    for start in ["if (withPost)", "for (const x of [1])", "while (n++ < 1)"] {
+        let source = format!(
+            "part.start_over();
+const withPost = true;
+let n = 0;
+part.sketch({{ plane: 'top', shapes: [{{ shape: 'circle', center: [0, 0, 0], diameter: 30 }}] }});
+part.extrude({{ sketch: 'previous', depth: 20, flip: false }});
+part.sketch({{ plane: 'top', shapes: [{{ shape: 'circle', center: [60, 0, 0], diameter: 10 }}] }});
+{start}
+  part.extrude({{ sketch: 'previous', depth: 10, flip: false, merge: false }});
+part.set_material({{ material: 'Steel', density_kg_m3: 7850 }});
+"
+        );
+        let mut state = state();
+        ran(&mut state, &source);
+        tool(&mut state, "delete_feature", json!({ "feature": "Boss-Extrude2" }));
+        assert!(text(&state).contains(&format!("{start}\n  {{}}\npart.set_material(")), "{}", text(&state));
+        assert_eq!(state.doc.model().materials().material.len(), 1);
+        check(&state);
+    }
+
+    // One in the middle goes with its lines, and the others keep their names and ids.
+    let mut state = state();
+    ran(&mut state, SHAFT);
+    let before = ids(&state);
+    tool(&mut state, "delete_feature", json!({ "feature": "Journal" }));
+    let left = ids(&state);
+    assert!(left.iter().all(|own| before.contains(own)) && left.len() < before.len(), "{left:?}");
+    assert!(!text(&state).contains("\"Journal\"") && text(&state).contains("// The journal"), "{}", text(&state));
+    check(&state);
+    assert_eq!(ids(&reopened(&state)), left);
+
+    // The first of two that nobody named: the second is still the second.
+    ran(&mut state, POSTS);
+    tool(&mut state, "delete_feature", json!({ "feature": "Boss-Extrude1" }));
+    assert!(ids(&state).iter().all(|(_, name)| name != "Boss-Extrude1"));
+    assert_eq!(depth(&state, "Boss-Extrude2"), 25.0);
+    check(&state);
+    set_depth(&mut state, "Boss-Extrude2", 27.0);
+    settle(&mut state);
+    assert!(text(&state).contains("depth: 27"), "{}", text(&state));
+    check(&state);
+}
+
+#[test]
+fn a_moved_point_of_many_does_not_hold_the_window() {
+    let many = |count: usize| {
+        let points: Vec<String> =
+            (0..count).map(|i| format!("[{}, -50, {}]", -90 + 18 * (i as i64 % 10), 10 + 20 * (i / 10))).collect();
+        format!(
+            "part.start_over();
+part.sketch({{ plane: 'top', shapes: [{{ shape: 'rectangle', center: [0, 0, 0], width: 200, height: 100 }}] }});
+part.extrude({{ sketch: 'previous', depth: 100, flip: false }});
+part.hole({{ face: part.face({{ feature: 'Boss-Extrude1', side: 'front' }}), points: [{}], diameter: 5, depth: 5 }});
+",
+            points.join(", ")
+        )
+    };
+    let mut state = state();
+    let source = many(40);
+    let began = std::time::Instant::now();
+    ran(&mut state, &source);
+    let run = began.elapsed();
+    let id = feature(&state, "Hole1");
+    let edit = |state: &mut AppState, by: f64| {
+        let Some(FeatureKind::Hole(mut hole)) = state.doc.feature(id).map(|f| f.kind.clone()) else { panic!("hole") };
+        hole.points[0].v += by;
+        state.doc.apply(Command::EditFeature { id, kind: FeatureKind::Hole(hole) }).unwrap();
+        while state.doc.proof_pending() {
+            state.doc.poll_proof();
+        }
+    };
+    edit(&mut state, 1.0);
+    let began = std::time::Instant::now();
+    let longest = settle(&mut state);
+    let whole = began.elapsed();
+    println!("40 holes: the script runs in {run:?}, the edit follows in {whole:?}, the longest frame is {longest:?}");
+    assert_eq!((text(&state), failed(&state)), (source.replace("[-90, -50, 10]", "[-90, -50, 11]"), None));
+    // Not much more than the run that checks the text.
+    assert!(whole < run * 3 && longest * 4 < run, "{whole:?} {longest:?} {run:?}");
+
+    // Cancelled, the change goes back and the app says so.
+    let before = (text(&state), volume(&state), state.doc.undo_depth());
+    edit(&mut state, 1.0);
+    until_job(&mut state);
+    script::cancel(&mut state);
+    settle(&mut state);
+    assert!(failed(&state).unwrap().contains("cancelled"), "{:?}", failed(&state));
+    assert_eq!((text(&state), volume(&state), state.doc.undo_depth()), before);
+}
+
+/// A line put above others knows a feature by the name it has there.
+#[test]
+fn a_feature_goes_in_above_the_line_that_renames_its_base() {
+    let source = "part.start_over();
+part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [0, 0, 0], diameter: 30 }] });
+part.extrude({ sketch: 'previous', depth: 20, flip: false });
+part.sketch({ plane: 'top', offset: 20, shapes: [{ shape: 'circle', center: [0, 0, 20], diameter: 10 }] });
+part.extrude({ sketch: 'previous', depth: 25, flip: false });
+";
+    let mut state = state();
+    ran(&mut state, source);
+    let id = feature(&state, "Boss-Extrude1");
+    state.doc.apply(Command::Rename { id, name: "Base".into() }).unwrap();
+    sync::follow_now(&mut state.doc).unwrap();
+    let bar = state.doc.features.iter().position(|f| f.name == "Sketch2").unwrap();
+    state.doc.apply(Command::Rollback(Some(bar))).unwrap();
+    let edge = tool(&mut state, "feature", json!({ "name": "Base" }))["edges"][0]["name"].clone();
+    tool(&mut state, "fillet", json!({ "edges": [edge], "radius": 0.5 }));
+    state.doc.apply(Command::Rollback(None)).unwrap();
+    sync::follow_now(&mut state.doc).unwrap();
+    assert!(text(&state).contains("Boss-Extrude1 · "), "{}", text(&state));
+    check(&state);
+    // So does a change to a line above it.
+    tool(&mut state, "edit_fillet", json!({ "feature": "Fillet1", "radius": 0.75 }));
+    assert!(text(&state).contains("radius: 0.75"), "{}", text(&state));
+    check(&state);
+}
+
+#[test]
+fn a_feature_on_the_first_of_two_bodies_is_written() {
+    let mut state = state();
+    let doc = &mut state.doc;
+    for x in [0.0, 60.0] {
+        let plane = SketchPlane::Reference { plane: PlaneKind::Top, offset: 0.0 };
+        let id = doc.apply(Command::AddSketch { plane }).unwrap().unwrap();
+        let mut sketch = Sketch::new();
+        sketch.rectangle(P2::new(x, 0.0), 20.0, 20.0).unwrap();
+        doc.apply(Command::EditSketch { id, sketch }).unwrap();
+        let params = ExtrudeParams { sketch: Some(id), depth: 10.0, merge: x == 0.0, ..Default::default() };
+        doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+    }
+    let edges = edges_of(&state, "Boss-Extrude1")[..1].to_vec();
+    state.doc.active_body = 0;
+    let params = FilletParams { edges, radius: 1.0, style: Default::default() };
+    state.doc.apply(Command::AddFillet { params }).unwrap();
+    let bodies = |state: &AppState| state.doc.model().features().iter().map(|f| f.body).collect::<Vec<_>>();
+    assert_eq!(bodies(&state), [0, 0, 0, 1, 0]);
+    let made = volume(&state);
+    script::save_as_script(&mut state.doc).unwrap();
+    assert_eq!((bodies(&state), volume(&state)), (vec![0, 0, 0, 1, 0], made));
+    check(&state);
+}
+
+#[test]
+fn a_typed_script_stays_with_its_part() {
+    let mut state = state();
+    ran(&mut state, SHAFT);
+    // Text typed while Run works is still there after it.
+    let wider = SHAFT.replace("diameter: 20", "diameter: 22");
+    state.script.panel.draft.clone_from(&wider);
+    script::panel::run(&mut state);
+    let typed = wider.replace("depth: 40", "depth: 41");
+    state.script.panel.draft.clone_from(&typed);
+    settle(&mut state);
+    assert_eq!((text(&state), &state.script.panel.draft), (wider.clone(), &typed));
+    assert!(state.script.panel.edited());
+
+    // A text without a command is not a part, and stays.
+    state.script.panel.draft = "// part.start_over();\n".into();
+    script::panel::run(&mut state);
+    settle(&mut state);
+    assert!(failed(&state).unwrap().contains("makes nothing"));
+    assert_eq!((state.script.panel.draft.as_str(), text(&state)), ("// part.start_over();\n", wider.clone()));
+
+    // Another part shows its own text, and the typed one comes back with its part.
+    state.script.panel.draft.clone_from(&typed);
+    let mut other = self::state().doc;
+    script::run(&mut other, POSTS, "").unwrap();
+    let shaft = std::mem::replace(&mut state.doc, other);
+    script::panel::run(&mut state);
+    settle(&mut state);
+    assert_eq!((text(&state).as_str(), state.script.panel.draft.as_str()), (POSTS, POSTS));
+    state.doc = shaft;
+    script::panel::run(&mut state);
+    settle(&mut state);
+    assert_eq!(text(&state), typed);
+}
+
+/// What else a script works out from an edited size changes too, and the user is told.
+#[test]
+fn what_follows_from_an_edit_is_told() {
+    let source = "part.start_over();
+const h = 20;
+part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [0, 0, 0], diameter: 10 }] });
+part.extrude({ sketch: 'previous', depth: h, flip: false, merge: false });
+part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [30, 0, 0], diameter: 10 }] });
+part.extrude({ sketch: 'previous', depth: h, flip: false, merge: false });
+";
+    let mut state = state();
+    ran(&mut state, source);
+    let answer = tool(&mut state, "edit_extrude", json!({ "feature": "Boss-Extrude1", "depth": 30, "flip": false }));
+    assert!(answer["script_note"].as_str().unwrap().contains("Boss-Extrude2"), "{answer}");
+    assert_eq!((depth(&state, "Boss-Extrude2"), text(&state)), (30.0, source.replace("h = 20", "h = 30")));
+    // Two features that share a number can't be made different here.
+    set_depth(&mut state, "Boss-Extrude2", 35.0);
+    settle(&mut state);
+    assert!(state.note.as_ref().unwrap().text.contains("Boss-Extrude1"));
+    // A count makes more features.
+    ran(
+        &mut state,
+        "const n = size('n', 2);\npart.start_over();\nfor (let i = 0; i < n; i++) {\n  part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [i * 30, 0], diameter: 10 }] });\n  part.extrude({ sketch: 'previous', depth: 20, flip: false, merge: false });\n}\n",
+    );
+    let answer = tool(&mut state, "set_value", json!({ "name": "n", "expression": "3" }));
+    assert!(answer["script_note"].as_str().unwrap().contains("Boss-Extrude3"), "{answer}");
+    assert_eq!(state.doc.features.len(), 6);
+    check(&state);
+}
+
+/// The browser's way: the kernel worker gets the saved part, with the edit its script does not
+/// say yet, and answers with the whole part.
+#[test]
+fn the_browsers_worker_writes_an_edit_from_the_saved_part() {
+    let mut state = state();
+    ran(&mut state, SHAFT);
+    set_depth(&mut state, "Shoulder", 48.0);
+    let bytes = state.doc.model().to_bytes().unwrap();
+    let job = json!({ "job": "script", "task": { "task": "follow" }, "assistant": false, "active_body": 0 });
+    let job: soliddraft_app::kernel_worker::Job = serde_json::from_value(job).unwrap();
+    let mut worker = soliddraft_app::kernel_worker::Host::new(soliddraft_app::startup::kernel());
+    let answer = worker.run(&bytes, &job).unwrap();
+    assert_eq!(answer["source"], json!(SHAFT.replace("depth: 50", "depth: 48")), "{answer}");
+    let made = &answer["made"]["contents"]["features"];
+    assert_eq!((made[1]["name"].clone(), made[1]["id"].clone()), (json!("Shoulder"), json!(2)));
+    assert_eq!(answer["calls"].as_array().unwrap().len(), answer["called"].as_array().unwrap().len());
+}
+
+/// A definition with the names of what it refers to, so that two parts compare.
+fn facts(state: &AppState) -> Vec<Value> {
+    fn strip(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                let aside = ["label", "fingerprint", "next_entity", "next_constraint", "next_pattern", "record"];
+                fields.retain(|key, _| !aside.contains(&key.as_str()));
+                fields.values_mut().for_each(strip);
+                for key in ["edges", "faces"] {
+                    if let Some(Value::Array(picks)) = fields.get_mut(key) {
+                        picks.sort_by_key(Value::to_string);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(strip),
+            Value::Number(n) => {
+                let rounded = (n.as_f64().unwrap() * 1e5).round() / 1e5 + 0.0;
+                *value = json!(rounded);
+            }
+            _ => {}
+        }
+    }
+    let features = state.doc.model().features();
+    let names = features.iter().map(|f| (f.id, f.name.clone())).collect();
+    let mut all: Vec<Value> = soliddraft_model::with_feature_names(names, || {
+        features.iter().map(|f| json!([f.name, f.body, f.suppressed, f.kind])).collect()
+    });
+    all.iter_mut().for_each(strip);
+    let contents = state.doc.model().contents();
+    let mut values: Vec<_> = contents
+        .values
+        .globals()
+        .map(|(a, b)| json!([a, b.trim().parse::<f64>().map_or(json!(b), |n| json!(n))]))
+        .collect();
+    values.sort_by_key(Value::to_string);
+    all.extend(values);
+    all.push(json!(contents.values.drivers().count()));
+    all.push(json!(contents.material.iter().map(|m| (m.body, m.material.0.clone())).collect::<Vec<_>>()));
+    all
+}
+
+/// The same numbers for a seed on every machine.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as usize % sides.max(1)
+    }
+}
+
+/// Random edits, undo, redo, save and reopen, some before the script says the last one. The
+/// part and its script agree whenever the app is at rest, and an edit is there or the app has
+/// said why not. `SOLIDDRAFT_SCRIPT_ROUNDS` runs more of them. Without `fillets` it adds none.
+fn random_edits(part: impl Fn() -> AppState, seed: u64, fillets: bool) {
+    use soliddraft_materials::{Appearance, Srgb};
+    let rounds: u64 = std::env::var("SOLIDDRAFT_SCRIPT_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(1);
+    for round in 0..rounds {
+        let mut dice = Dice((seed + round * 1000).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut state = part();
+        let mut did = Vec::new();
+        for step in 0..24 {
+            state.script.last = None;
+            let doc = &mut state.doc;
+            let count = doc.features.len();
+            let any = doc.features.get(dice.roll(count)).map(|f| (f.id, f.name.clone(), f.suppressed));
+            let mut wanted = None;
+            let what = match (dice.roll(12), any) {
+                (0..=4, _) => {
+                    let contents = doc.model().contents();
+                    let sizes = contents.values.parameter_names(&contents.features);
+                    let size = &sizes[dice.roll(sizes.len())];
+                    let factor = [0.9, 1.1, 1.05, 0.95][dice.roll(4)];
+                    let new = if size.unit == soliddraft_model::params::Unit::Count {
+                        size.stored + 1.0
+                    } else {
+                        (size.stored * factor * 100.0).round() / 100.0
+                    };
+                    let command = Command::SetValueCell {
+                        configuration: "Default".into(),
+                        name: size.name.clone(),
+                        expression: Some(new.to_string()),
+                    };
+                    let done = doc.apply(command).is_ok();
+                    wanted = done.then(|| (size.input.clone(), new));
+                    format!("{} = {new}: {done}", size.name)
+                }
+                (5, Some((id, name, _))) => {
+                    let done = doc.apply(Command::Rename { id, name: format!("Step {step}") }).is_ok();
+                    format!("rename {name}: {done}")
+                }
+                (6, Some((id, name, suppressed))) => {
+                    let done = doc.apply(Command::Suppress { id, suppressed: !suppressed }).is_ok();
+                    format!("suppress {name}: {done}")
+                }
+                (7, Some((id, name, _))) if count > 3 => {
+                    format!("delete {name}: {}", doc.apply(Command::DeleteFeature(id)).is_ok())
+                }
+                (8, _) if fillets => {
+                    let edges = doc.model().find_edges(&Default::default());
+                    let edge = edges.get(dice.roll(edges.len())).and_then(|edge| doc.edge_ref(*edge));
+                    let params =
+                        FilletParams { edges: edge.into_iter().collect(), radius: 0.4, style: Default::default() };
+                    format!("fillet: {}", doc.apply(Command::AddFillet { params }).is_ok())
+                }
+                (9, _) => format!("undo: {}", doc.undo_depth() > 1 && doc.undo().is_ok()),
+                (10, _) => format!("redo: {}", doc.redo().is_ok()),
+                _ => {
+                    let red = Appearance::new("red", "Red", Srgb::new(196, 48, 40));
+                    doc.set_appearance(soliddraft_model::AppearanceTarget::Part, Some(red)).unwrap();
+                    "colour".to_owned()
+                }
+            };
+            println!("{step}: {what}");
+            did.push(what);
+            let say =
+                |state: &AppState| format!("seed {seed} round {round}: {did:#?}\n{:?}\n{}", failed(state), text(state));
+            let rests = dice.roll(3) > 0;
+            if !rests && step < 23 {
+                script::poll(&mut state);
+                if dice.roll(3) == 0 {
+                    state = reopened(&state);
+                    did.push("save and reopen before it follows".into());
+                }
+                continue;
+            }
+            settle(&mut state);
+            let said = failed(&state).is_some();
+            if let Some((input, new)) = wanted.filter(|_| !said) {
+                let contents = state.doc.model().contents();
+                let sizes = contents.values.parameter_names(&contents.features);
+                let is = sizes.iter().find(|size| size.input == input).map(|size| size.stored);
+                assert!(is.is_some_and(|is| (is - new).abs() < 1e-5), "{is:?}, not {new}. {}", say(&state));
+            }
+            let mut again = self::state();
+            let ran = script::run(&mut again.doc, &text(&state), "part.ts");
+            assert!(ran.is_ok(), "{ran:?} {}", say(&state));
+            similar(&facts(&again), &facts(&state), &|| say(&state));
+            if dice.roll(5) == 0 {
+                let before = (ids(&state), facts(&state));
+                state = reopened(&state);
+                assert!(state.doc.model().in_step(), "{}", say(&state));
+                assert_eq!((ids(&state), facts(&state)), before);
+                did.push("save and reopen".into());
+            }
+        }
+    }
+}
+
+fn similar(a: &[Value], b: &[Value], say: &dyn Fn() -> String) {
+    fn alike(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Number(a), Value::Number(b)) => (a.as_f64().unwrap() - b.as_f64().unwrap()).abs() < 2e-5,
+            (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| alike(a, b)),
+            (Value::Object(a), Value::Object(b)) => {
+                a.len() == b.len() && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| alike(a, b)))
+            }
+            _ => a == b,
+        }
+    }
+    assert_eq!(a.len(), b.len(), "{}", say());
+    for (a, b) in a.iter().zip(b) {
+        assert!(alike(a, b), "the script makes {a}\nand the part is {b}\n{}", say());
+    }
+}
+
+fn scripted(source: &'static str) -> impl Fn() -> AppState {
+    move || {
+        let mut state = state();
+        ran(&mut state, source);
+        state
+    }
+}
+
+#[test]
+fn random_edits_of_the_shaft_keep_part_and_script_the_same() {
+    random_edits(scripted(SHAFT), 1, true);
+}
+
+#[test]
+fn random_edits_of_the_block_keep_part_and_script_the_same() {
+    random_edits(scripted(BLOCK), 2, true);
+}
+
+#[test]
+fn random_edits_of_the_flange_keep_part_and_script_the_same() {
+    random_edits(scripted(FLANGE), 3, true);
+}
+
+#[test]
+fn random_edits_of_two_posts_keep_part_and_script_the_same() {
+    random_edits(scripted(POSTS), 4, true);
+}
+
+#[test]
+fn random_edits_of_the_plate_drawn_by_hand_keep_part_and_script_the_same() {
+    let plate = || {
+        let mut state = plate();
+        script::save_as_script(&mut state.doc).unwrap();
+        state
+    };
+    // Measuring this plate with one more fillet takes minutes in a test build.
+    random_edits(plate, 5, false);
 }

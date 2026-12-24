@@ -333,7 +333,7 @@ impl Document {
             pmi: self.pmi.clone(),
             display_states: self.materials.display_states.clone(),
             opposite_of: self.opposite_of.clone(),
-            script: self.script.clone(),
+            script: self.saved_script(),
         }
     }
 
@@ -724,12 +724,11 @@ impl Document {
         unshare_evidence(&mut recipe.features, recipe.import_evidence)?;
         doc.features = recipe.features;
         doc.opposite_of = recipe.opposite_of;
-        doc.script = recipe.script;
         doc.rollback = recipe.rollback;
         doc.next_id = recipe.next_feature;
         doc.next_body = recipe.next_body.max(doc.features.iter().map(|f| f.body.saturating_add(1)).max().unwrap_or(1));
-        // The app saves the two in step.
-        doc.mark_in_step(true);
+        // Without the part it describes beside it, the script describes this one.
+        doc.put_script(recipe.script);
         Ok(doc)
     }
 

@@ -327,6 +327,14 @@ impl Values {
         self.bindings.iter().map(|binding| (&binding.input, binding.expression.text()))
     }
 
+    /// Whether a script says the same of both: the named values, what they drive and how
+    /// formulas are read. Comments, given names and tracked measurements are not in a script.
+    pub(crate) fn says_the_same(&self, other: &Self) -> bool {
+        self.entries == other.entries
+            && self.bindings == other.bindings
+            && (self.degrees, self.excel_numbers) == (other.degrees, other.excel_numbers)
+    }
+
     /// No values, read by the same rules.
     pub(crate) fn without_values(&self) -> Self {
         Self { degrees: self.degrees, excel_numbers: self.excel_numbers, ..Self::default() }

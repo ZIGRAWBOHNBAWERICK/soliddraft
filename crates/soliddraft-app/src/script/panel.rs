@@ -1,14 +1,18 @@
 //! The script panel: the text of the script the open part keeps, to read, edit and run.
 
+use std::collections::HashMap;
+
 use egui::text::LayoutJob;
 use egui::{Button, FontId, RichText, ScrollArea, TextEdit, Ui};
 use serde_json::Value;
+use soliddraft_document::DocumentId;
 use soliddraft_script::Failure;
 
-use super::{job, write};
+use super::job::{self, Task, Whose};
 use crate::state::{AppState, NoteKind};
 
-/// What the panel holds between frames.
+/// What the panel holds between frames. A text the user has changed and not run belongs to
+/// its part: another part shows its own, and the text is there again with its part.
 #[derive(Default)]
 pub struct Panel {
     /// Whether it is on screen.
@@ -19,6 +23,10 @@ pub struct Panel {
     from: String,
     /// Why the last run of the draft failed, with its line.
     failed: Option<(String, Option<u32>)>,
+    /// The part the draft is of. None before the panel has shown one.
+    part: Option<DocumentId>,
+    /// The changed texts of other parts, each with the part's own when it began.
+    others: HashMap<DocumentId, (String, String)>,
 }
 
 impl Panel {
@@ -33,13 +41,40 @@ impl Panel {
         self.from = own.to_owned();
         self.failed = None;
     }
+
+    /// Turns to a part and its own text.
+    fn turn_to(&mut self, part: DocumentId, own: &str) {
+        if self.part.is_some_and(|shown| shown != part) {
+            if self.edited()
+                && let Some(shown) = self.part
+            {
+                self.others.insert(shown, (std::mem::take(&mut self.draft), std::mem::take(&mut self.from)));
+            }
+            self.discard(own);
+            if let Some((draft, from)) = self.others.remove(&part) {
+                (self.draft, self.from) = (draft, from);
+            }
+        }
+        self.part = Some(part);
+        if !self.edited() && self.from != own {
+            self.discard(own);
+        }
+    }
+}
+
+/// The open part's own text.
+fn own_text(state: &AppState) -> String {
+    state.doc.model().script().map(|script| script.source.clone()).unwrap_or_default()
 }
 
 /// Runs the draft: the part becomes what it makes.
 pub fn run(state: &mut AppState) {
-    let draft = state.script.panel.draft.clone();
-    state.script.panel.failed = None;
-    if let Err(why) = job::start(state, &draft, job::Whose::Panel, true) {
+    let (part, own) = (state.doc.instance(), own_text(state));
+    let panel = &mut state.script.panel;
+    panel.turn_to(part, &own);
+    panel.failed = None;
+    let source = panel.draft.clone();
+    if let Err(why) = job::start(state, Task::Run { source, fresh: true }, Whose::Panel) {
         state.note(why, NoteKind::Error);
     }
 }
@@ -50,19 +85,25 @@ pub fn save_as_script(state: &mut AppState) {
     if state.doc.model().script().is_some() {
         return;
     }
-    let started = write::part(&state.doc).and_then(|text| job::start(state, &text, job::Whose::Written, true));
-    if let Err(why) = started {
+    if let Err(why) = job::start(state, Task::Write, Whose::Written) {
         state.script.panel.failed = Some((why.clone(), None));
         state.note(why, NoteKind::Error);
     }
 }
 
-/// Notes what a run that the panel started came to.
-pub(super) fn ended(state: &mut AppState, ran: &Result<Value, Failure>) {
-    let own = state.doc.model().script().map(|script| script.source.clone()).unwrap_or_default();
+/// Notes what a run that the panel started on `part` came to. `source` is the text that ran:
+/// what the user has typed since stays.
+pub(super) fn ended(state: &mut AppState, part: DocumentId, source: &str, ran: &Result<Value, Failure>) {
+    let own = own_text(state);
+    let open = state.doc.instance();
+    let panel = &mut state.script.panel;
+    if part != open || panel.part.is_some_and(|shown| shown != open) {
+        return;
+    }
     match ran {
-        Ok(_) => state.script.panel.discard(&own),
-        Err(failure) => state.script.panel.failed = Some((failure.message.clone(), failure.line)),
+        Ok(_) if panel.draft == source || !panel.edited() => panel.discard(&own),
+        Ok(_) => (panel.from, panel.failed) = (own, None),
+        Err(failure) => panel.failed = Some((failure.message.clone(), failure.line)),
     }
 }
 
@@ -72,11 +113,8 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
         return;
     }
     let script = state.doc.model().script().map(|script| (script.name.clone(), script.source.clone()));
-    let own = script.as_ref().map(|(_, source)| source.clone()).unwrap_or_default();
-    let panel = &mut state.script.panel;
-    if !panel.edited() && panel.from != own {
-        panel.discard(&own);
-    }
+    let own = own_text(state);
+    state.script.panel.turn_to(state.doc.instance(), &own);
     let (mut open, mut asked) = (true, None);
     let busy = job::busy(state);
     let some = !state.doc.features.is_empty();
@@ -125,7 +163,7 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
         Some(Asked::Copy) => save_copy(state, &own),
         Some(Asked::Save) => save_as_script(state),
         Some(Asked::Remove) => {
-            if let Err(why) = state.doc.keep_script(None) {
+            if let Err(why) = state.doc.drop_script() {
                 state.note(why, NoteKind::Error);
             } else {
                 state.script.panel.discard("");

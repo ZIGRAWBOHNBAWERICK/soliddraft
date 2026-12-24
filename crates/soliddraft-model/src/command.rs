@@ -321,7 +321,7 @@ pub enum Command {
         script: Option<crate::PartScript>,
     },
     /// Replaces what a script describes of the part by what a run of it made; see
-    /// [`Document::take_contents_of`].
+    /// [`Document::take`].
     SetContents {
         /// The features, values, materials and script.
         part: Box<crate::script::WholePart>,
@@ -1045,7 +1045,7 @@ impl Document {
         Ok(Applied { inverse: old, redo: command, created: None, label })
     }
 
-    fn apply(&mut self, command: Command, restoring_history: bool) -> Result<Applied, CommandError> {
+    pub(crate) fn apply(&mut self, command: Command, restoring_history: bool) -> Result<Applied, CommandError> {
         if matches!(command, Command::SetAnnotationPlacement { .. }) {
             return self.apply_inner(command, restoring_history);
         }
@@ -1650,6 +1650,11 @@ impl Document {
                     input["label"].as_str().ok_or("missing label")?,
                 );
                 Ok(())
+            }
+            "settle" => {
+                let depth = input["depth"].as_u64().ok_or("missing depth")? as usize;
+                let made = serde_json::from_value(parse("made")?).map_err(|e| e.to_string())?;
+                self.settle(depth, input["entry"] == true, made).map(|_| ()).map_err(|e| e.to_string())
             }
             "abandon" => {
                 self.abandon(input["depth"].as_u64().ok_or("missing depth")? as usize).map_err(|e| e.to_string())

@@ -2,9 +2,11 @@
 //!
 //! [`outline`] lists the calls of a program with the text of each argument. A number the app
 //! changed is put in the place of the one written there, so comments, spacing and every
-//! other line stay. [`Edits`] collects such changes and [`Edits::apply`] makes them.
+//! other line stay. A field or a list item is added or taken out by itself, and what stands
+//! beside it is not written again. [`Edits`] collects such changes and [`Edits::apply`] makes
+//! them. No change takes a comment away.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
@@ -34,6 +36,9 @@ pub struct Call {
     pub range: Range,
     /// The statement it is in, when that statement keeps no result.
     pub statement: Option<Range>,
+    /// Whether that statement is all there is after an `if`, an `else` or a loop, so that
+    /// something has to stay in its place.
+    pub bare: bool,
     /// The outermost statement of the program it is in.
     pub outer: Range,
     /// Its arguments.
@@ -56,12 +61,17 @@ pub struct Node {
 pub enum Kind {
     /// A plain number, text, true, false or null.
     Plain(Value),
-    /// A list.
-    List(Vec<Node>),
+    /// A list. `open` when it also takes items from somewhere else.
+    List {
+        /// The items written out.
+        items: Vec<Node>,
+        /// Whether it has more than these.
+        open: bool,
+    },
     /// An object's fields. `open` when it also takes fields from somewhere else.
     Fields {
-        /// Each field by name.
-        fields: Vec<(String, Node)>,
+        /// Each field.
+        fields: Vec<Field>,
         /// Whether it has more than these.
         open: bool,
     },
@@ -73,25 +83,50 @@ pub enum Kind {
     Worked,
 }
 
+/// One field of an object as written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    /// Its name.
+    pub name: String,
+    /// All of it, name and value.
+    pub range: Range,
+    /// Its value.
+    pub value: Node,
+}
+
+/// What becomes of one place in a list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    /// The item there goes.
+    Gone,
+    /// A new item goes in before the one there, or at the end.
+    New(Value),
+}
+
+/// The calls of a program and its comments.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Outline {
+    /// Every call, an outer one before those inside it.
+    pub calls: Vec<Call>,
+    /// Every comment.
+    pub comments: Vec<Range>,
+}
+
 impl Node {
     /// The value, when all of it is written out.
     pub fn plain(&self) -> Option<Value> {
         match &self.kind {
             Kind::Plain(value) => Some(value.clone()),
-            Kind::List(items) => items.iter().map(Node::plain).collect::<Option<Vec<_>>>().map(Value::from),
+            Kind::List { items, open: false } => {
+                items.iter().map(Node::plain).collect::<Option<Vec<_>>>().map(Value::from)
+            }
             Kind::Fields { fields, open: false } => fields
                 .iter()
-                .map(|(name, node)| node.plain().map(|value| (name.clone(), value)))
+                .map(|field| field.value.plain().map(|value| (field.name.clone(), value)))
                 .collect::<Option<Map<_, _>>>()
                 .map(Value::Object),
             _ => None,
         }
-    }
-
-    /// The field `name` of an object.
-    pub fn field(&self, name: &str) -> Option<&Node> {
-        let Kind::Fields { fields, .. } = &self.kind else { return None };
-        fields.iter().rev().find(|(field, _)| field == name).map(|(_, node)| node)
     }
 }
 
@@ -105,8 +140,8 @@ pub enum Step {
 }
 
 /// Lists every call of the program, an outer one before those inside it. The engine counts
-/// calls the same way, so [`crate::Place::call`] is an index into this list.
-pub fn outline(source: &str) -> Result<Vec<Call>, Failure> {
+/// calls the same way, so [`crate::Place::call`] is an index into the list.
+pub fn outline(source: &str) -> Result<Outline, Failure> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::ts()).parse();
     if parsed.diagnostics.errors().next().is_some() {
@@ -114,23 +149,28 @@ pub fn outline(source: &str) -> Result<Vec<Call>, Failure> {
     }
     let program: Program<'_> = parsed.program;
     let built = SemanticBuilder::new().with_build_nodes(true).build(&program);
-    let mut reader = Reader { source, semantic: &built.semantic, statements: Vec::new(), calls: Vec::new() };
+    let mut reader =
+        Reader { source, semantic: &built.semantic, statements: Vec::new(), bodies: Vec::new(), calls: Vec::new() };
     reader.visit_program(&program);
-    let Reader { statements, mut calls, .. } = reader;
+    let Reader { statements, bodies, mut calls, .. } = reader;
+    let comments = program.comments.iter().map(|comment| range(comment.span)).collect();
     let outer: Vec<Range> = program.body.iter().map(|statement| range(statement.span())).collect();
     for call in &mut calls {
         let around = |statement: &&Range| statement.start <= call.range.start && call.range.end <= statement.end;
         // The outermost one: a call in a function the statement runs goes with it.
         call.statement = statements.iter().find(around).cloned();
+        call.bare = call.statement.as_ref().is_some_and(|statement| bodies.contains(statement));
         call.outer = outer.iter().find(around).cloned().unwrap_or_else(|| call.range.clone());
     }
-    Ok(calls)
+    Ok(Outline { calls, comments })
 }
 
 struct Reader<'s, 'a> {
     source: &'s str,
     semantic: &'s Semantic<'a>,
     statements: Vec<Range>,
+    /// What an `if`, an `else` or a loop runs.
+    bodies: Vec<Range>,
     calls: Vec<Call>,
 }
 
@@ -142,6 +182,16 @@ impl<'a> Visit<'a> for Reader<'_, 'a> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
         match kind {
             AstKind::ExpressionStatement(statement) => self.statements.push(range(statement.span)),
+            AstKind::IfStatement(choice) => {
+                self.bodies.push(range(choice.consequent.span()));
+                self.bodies.extend(choice.alternate.iter().map(|other| range(other.span())));
+            }
+            AstKind::ForStatement(repeat) => self.bodies.push(range(repeat.body.span())),
+            AstKind::ForInStatement(repeat) => self.bodies.push(range(repeat.body.span())),
+            AstKind::ForOfStatement(repeat) => self.bodies.push(range(repeat.body.span())),
+            AstKind::WhileStatement(repeat) => self.bodies.push(range(repeat.body.span())),
+            AstKind::DoWhileStatement(repeat) => self.bodies.push(range(repeat.body.span())),
+            AstKind::LabeledStatement(named) => self.bodies.push(range(named.body.span())),
             AstKind::CallExpression(call) => {
                 let Some((name, span)) = callee(call) else { return };
                 let arguments = call.arguments.iter().map(|argument| self.argument(argument)).collect();
@@ -151,6 +201,7 @@ impl<'a> Visit<'a> for Reader<'_, 'a> {
                     callee: range(span),
                     range: range(call.span),
                     statement: None,
+                    bare: false,
                     outer: 0..0,
                     arguments,
                 });
@@ -196,11 +247,9 @@ impl<'a> Reader<'_, 'a> {
             Expression::BooleanLiteral(word) => Kind::Plain(word.value.into()),
             Expression::NullLiteral(_) => Kind::Plain(Value::Null),
             Expression::ArrayExpression(list) => {
-                let items = list.elements.iter().map(|item| match item.as_expression() {
-                    Some(item) => self.node(item),
-                    None => self.at(item.span(), Kind::Worked),
-                });
-                Kind::List(items.collect())
+                let items: Vec<Node> =
+                    list.elements.iter().filter_map(|item| item.as_expression()).map(|item| self.node(item)).collect();
+                Kind::List { open: items.len() < list.elements.len(), items }
             }
             Expression::ObjectExpression(object) => {
                 let (mut fields, mut open) = (Vec::new(), false);
@@ -224,7 +273,7 @@ impl<'a> Reader<'_, 'a> {
                     if property.shorthand && !matches!(value.kind, Kind::Named(_)) {
                         value.kind = Kind::Worked;
                     }
-                    fields.push((name, value));
+                    fields.push(Field { name, range: range(property.span), value });
                 }
                 Kind::Fields { fields, open }
             }
@@ -263,13 +312,19 @@ impl<'a> Reader<'_, 'a> {
 }
 
 /// Changes to make to one text.
-#[derive(Clone, Debug, Default)]
-pub struct Edits(Vec<(Range, String)>);
+#[derive(Clone, Debug)]
+pub struct Edits<'s> {
+    source: &'s str,
+    comments: &'s [Range],
+    /// Which functions only find something. What such a call answers can be written again.
+    finds: fn(&str) -> bool,
+    changes: Vec<(Range, String)>,
+}
 
-impl Edits {
-    /// Whether there is nothing to change.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+impl<'s> Edits<'s> {
+    /// No changes yet to `source`, whose comments [`outline`] listed.
+    pub fn new(source: &'s str, outline: &'s Outline, finds: fn(&str) -> bool) -> Self {
+        Self { source, comments: &outline.comments, finds, changes: Vec::new() }
     }
 
     /// Puts `text` in the place of `range`. False when an earlier change already puts
@@ -278,91 +333,269 @@ impl Edits {
         let clash = |(other, said): &&(Range, String)| {
             other.start < range.end && range.start < other.end && !(*other == range && *said == text)
         };
-        if self.0.iter().any(|change| clash(&change)) {
+        if self.changes.iter().any(|change| clash(&change)) {
             return false;
         }
-        if !self.0.contains(&(range.clone(), text.clone())) {
-            self.0.push((range, text));
+        if range.is_empty() || !self.changes.contains(&(range.clone(), text.clone())) {
+            self.changes.push((range, text));
         }
         true
     }
 
+    /// Puts `text` in the place of a whole call or value. The comments in it go on lines of
+    /// their own above.
+    pub fn rewrite(&mut self, range: Range, text: String) -> bool {
+        let start = self.line_start(range.start);
+        let indent = " ".repeat(indent_at(self.source, range.start));
+        let inside = self.comments.iter().filter(|c| range.start <= c.start && c.end <= range.end);
+        let kept: String = inside.map(|c| format!("{indent}{}\n", &self.source[c.clone()])).collect();
+        self.replace(range, text) && (kept.is_empty() || self.replace(start..start, kept))
+    }
+
     /// Puts `text` on lines of its own before the statement that begins at `at`.
-    pub fn insert(&mut self, source: &str, at: usize, text: &str) {
-        let start = source[..at].rfind('\n').map_or(0, |end| end + 1);
-        let start = if source[start..at].trim().is_empty() { start } else { at };
-        self.0.push((start..start, format!("{text}\n")));
+    pub fn insert(&mut self, at: usize, text: &str) {
+        let start = self.line_start(at);
+        let own = self.source[start..at].trim().is_empty();
+        let text = indented(text, indent_at(self.source, at));
+        self.changes.push(if own {
+            (start..start, format!("{}{text}\n", " ".repeat(at - start)))
+        } else {
+            (at..at, format!("{text}\n"))
+        });
     }
 
-    /// Takes a statement out, with its line when nothing else is on it.
-    pub fn remove(&mut self, source: &str, statement: Range) -> bool {
-        let start = source[..statement.start].rfind('\n').map_or(0, |at| at + 1);
-        let end = source[statement.end..].find('\n').map_or(source.len(), |at| statement.end + at + 1);
-        let alone = source[start..statement.start].trim().is_empty() && source[statement.end..end].trim().is_empty();
-        self.replace(if alone { start..end } else { statement }, String::new())
+    /// Puts `text` on lines of its own after the statement that ends at `at`, and after what
+    /// is said beside it.
+    pub fn insert_after(&mut self, at: usize, text: &str) {
+        let indent = indent_at(self.source, at);
+        let end = self.line_end(at);
+        let at = if self.only_comments(at, end) { end } else { at };
+        self.changes.push((at..at, format!("\n{}{}", " ".repeat(indent), indented(text, indent))));
     }
 
-    /// The text with the changes made.
-    pub fn apply(mut self, source: &str) -> String {
-        self.0.sort_by_key(|(range, _)| (range.start, range.end));
-        let (mut out, mut at) = (String::with_capacity(source.len()), 0);
-        for (range, text) in self.0 {
-            out.push_str(&source[at..range.start]);
+    /// Takes a statement out, with its line when nothing else is on it. A `bare` one leaves
+    /// an empty block, so that what comes next does not take its place.
+    pub fn remove(&mut self, statement: Range, bare: bool) -> bool {
+        if bare {
+            return self.replace(statement, "{}".to_owned());
+        }
+        let start = self.line_start(statement.start);
+        let end = self.line_end(statement.end);
+        let blank = |range: Range| self.source[range].trim().is_empty();
+        let alone = blank(start..statement.start) && blank(statement.end..end);
+        self.replace(if alone { start..(end + 1).min(self.source.len()) } else { statement }, String::new())
+    }
+
+    /// The text with the changes made. None when two of them meet.
+    pub fn apply(mut self) -> Option<String> {
+        self.changes.sort_by_key(|(range, _)| (range.start, range.end));
+        let (mut out, mut at) = (String::with_capacity(self.source.len()), 0);
+        for (range, text) in self.changes {
+            out.push_str(self.source.get(at..range.start)?);
             out.push_str(&text);
             at = range.end;
         }
-        out.push_str(&source[at..]);
-        out
+        out.push_str(&self.source[at..]);
+        Some(out)
     }
 
     /// Changes the value at `path` inside `node` to `value`, or takes the field away for
     /// none. On a refusal, the line of what the program works out.
-    pub fn set(&mut self, source: &str, node: &Node, path: &[Step], value: Option<&Value>) -> Result<(), u32> {
+    pub fn set(&mut self, node: &Node, path: &[Step], value: Option<&Value>) -> Result<(), u32> {
         let Some((step, rest)) = path.split_first() else {
-            let Some(value) = value else { return Err(node.line) };
-            let place = match &node.kind {
-                Kind::Named(number) if value.is_number() => number,
-                _ if node.plain().is_some() => node,
-                _ => return Err(node.line),
-            };
-            let indent = indent_at(source, place.range.start);
-            return if self.replace(place.range.clone(), written(value, indent)) { Ok(()) } else { Err(node.line) };
+            return self.put(node, value.ok_or(node.line)?);
         };
         match (step, &node.kind) {
-            (Step::Item(index), Kind::List(items)) => {
-                self.set(source, items.get(*index).ok_or(node.line)?, rest, value)
+            (Step::Item(index), Kind::List { items, open: false }) => {
+                self.set(items.get(*index).ok_or(node.line)?, rest, value)
             }
-            (Step::Field(name), Kind::Fields { fields, open }) => {
-                if let Some(at) = fields.iter().rposition(|(field, _)| field == name) {
-                    if value.is_some() || !rest.is_empty() {
-                        return self.set(source, &fields[at].1, rest, value);
+            (Step::Field(name), Kind::Fields { fields, .. }) => {
+                let at = fields.iter().rposition(|field| field.name == *name);
+                let entries: Vec<Range> = fields.iter().map(|field| field.range.clone()).collect();
+                match (at, value) {
+                    (Some(at), value) if value.is_some() || !rest.is_empty() => {
+                        self.set(&fields[at].value, rest, value)
                     }
-                    // With the comma after it, or the one before the last field.
-                    let own = &fields[at].1.range;
-                    let from = if at == 0 { node.range.start + 1 } else { fields[at - 1].1.range.end };
-                    let to = if at == 0 { fields.get(1).map_or(own.end, |_| comma(source, own.end)) } else { own.end };
-                    return if self.replace(from..to, String::new()) { Ok(()) } else { Err(node.line) };
+                    (Some(at), _) => self.entries(node, &entries, &BTreeSet::from([at]), &[]),
+                    (None, Some(value)) if rest.is_empty() => {
+                        let indent = entries.first().map_or(0, |first| indent_at(self.source, first.start));
+                        let text = format!("{}: {}", key(name), written(value, indent));
+                        self.entries(node, &entries, &BTreeSet::new(), &[(entries.len(), text)])
+                    }
+                    _ => Err(node.line),
                 }
-                let Some(value) = value.filter(|_| !*open && rest.is_empty()) else { return Err(node.line) };
-                let after = fields.last().map_or(node.range.start + 1, |(_, last)| last.range.end);
-                let first = fields.first().map_or(node.range.start + 1, |(_, first)| first.range.start);
-                let own_lines = source[node.range.start..first].contains('\n');
-                let indent = indent_at(source, first);
-                let gap = if own_lines { format!("\n{}", " ".repeat(indent)) } else { " ".to_owned() };
-                let comma = if fields.is_empty() { "" } else { "," };
-                let text = format!("{comma}{gap}{}: {}", key(name), written(value, indent));
-                // An empty range at one place may be used by several new fields.
-                self.0.push((after..after, text));
-                Ok(())
             }
             _ => Err(node.line),
         }
     }
+
+    /// The node at `path` inside `node`, or the line of what the program works out there.
+    fn at<'n>(&self, node: &'n Node, path: &[Step]) -> Result<&'n Node, u32> {
+        path.iter().try_fold(node, |node, step| match (step, &node.kind) {
+            (Step::Item(index), Kind::List { items, open: false }) => items.get(*index).ok_or(node.line),
+            (Step::Field(name), Kind::Fields { fields, .. }) => {
+                fields.iter().rev().find(|field| field.name == *name).map(|field| &field.value).ok_or(node.line)
+            }
+            _ => Err(node.line),
+        })
+    }
+
+    /// Changes the list at `path` inside `node`, which has `count` items, item by item. The
+    /// items that stay are not touched, however they are written. Where a question answers the
+    /// list, `whole` takes the question's place.
+    pub fn change_list(
+        &mut self,
+        node: &Node,
+        path: &[Step],
+        count: usize,
+        changes: &[(usize, Item)],
+        whole: &Value,
+    ) -> Result<(), u32> {
+        let node = self.at(node, path)?;
+        let Kind::List { items, open: false } = &node.kind else { return self.put(node, whole) };
+        if items.len() != count {
+            return Err(node.line);
+        }
+        let entries: Vec<Range> = items.iter().map(|item| item.range.clone()).collect();
+        let indent = entries.first().map_or(0, |first| indent_at(self.source, first.start));
+        let gone = changes.iter().filter(|(_, item)| *item == Item::Gone).map(|(at, _)| *at).collect();
+        let new = |(at, item): &(usize, Item)| match item {
+            Item::New(value) => Some((*at, written(value, indent))),
+            Item::Gone => None,
+        };
+        let new: Vec<(usize, String)> = changes.iter().filter_map(new).collect();
+        self.entries(node, &entries, &gone, &new)
+    }
+
+    /// Writes a value in the place of one that is written out, or of a question's answer.
+    fn put(&mut self, node: &Node, value: &Value) -> Result<(), u32> {
+        let place = match &node.kind {
+            Kind::Named(number) if value.is_number() => number,
+            Kind::Asked(name, _) if (self.finds)(name) => node,
+            _ if node.plain().is_some() => node,
+            _ => return Err(node.line),
+        };
+        let text = written(value, indent_at(self.source, place.range.start));
+        if self.rewrite(place.range.clone(), text) { Ok(()) } else { Err(node.line) }
+    }
+
+    /// Takes entries out of an object or a list and puts new ones in, each before the entry
+    /// that has its place, or at the end.
+    fn entries(
+        &mut self,
+        node: &Node,
+        entries: &[Range],
+        gone: &BTreeSet<usize>,
+        new: &[(usize, String)],
+    ) -> Result<(), u32> {
+        let close = node.range.end - 1;
+        let next = |i: usize| entries.get(i + 1).map_or(close, |next| next.start);
+        let commas: Vec<Option<usize>> = (0..entries.len()).map(|i| self.comma(entries[i].end, next(i))).collect();
+        let own_line = |i: usize| {
+            let start = self.line_start(entries[i].start);
+            start > node.range.start && self.source[start..entries[i].start].trim().is_empty()
+        };
+        let last = (0..entries.len()).rev().find(|i| !gone.contains(i));
+        let mut changes: Vec<(Range, String)> = Vec::new();
+        for &i in gone {
+            let own = entries.get(i).ok_or(node.line)?.clone();
+            // With its comma, when nothing is said between them.
+            let mut end = own.end;
+            match commas[i] {
+                Some(comma) if self.source[own.end..comma].trim().is_empty() => end = comma + 1,
+                Some(comma) => changes.push((comma..comma + 1, String::new())),
+                None => {}
+            }
+            let line_end = self.line_end(end);
+            let alone = own_line(i) && line_end < close && self.source[end..line_end].trim().is_empty();
+            let spaces = self.source[end..].len() - self.source[end..].trim_start_matches(' ').len();
+            let before = self.source[..own.start].trim_end_matches(' ').len();
+            changes.push(if alone {
+                (self.line_start(own.start)..line_end + 1, String::new())
+            } else if last.is_some_and(|last| last < i) && !own_line(i) {
+                (before..end, String::new())
+            } else {
+                (own.start..end + spaces, String::new())
+            });
+        }
+        // The one that is last now needs no comma, when the one that was last had none.
+        let dropped = last.filter(|last| last + 1 < entries.len() && commas[entries.len() - 1].is_none());
+        let dropped = dropped.and_then(|last| commas[last]);
+        changes.extend(dropped.map(|comma| (comma..comma + 1, String::new())));
+
+        let places: BTreeSet<usize> = new.iter().map(|(at, _)| *at).collect();
+        for place in places {
+            let texts: Vec<&str> = new.iter().filter(|(at, _)| *at == place).map(|(_, text)| text.as_str()).collect();
+            // Before the next one that stays.
+            if let Some(i) = (place..entries.len()).find(|i| !gone.contains(i)) {
+                let at = entries[i].start;
+                let gap =
+                    if own_line(i) { format!("\n{}", " ".repeat(indent_at(self.source, at))) } else { " ".into() };
+                changes.push((at..at, texts.iter().map(|text| format!("{text},{gap}")).collect()));
+                continue;
+            }
+            let Some(last) = last else {
+                let lines = !entries.is_empty() && own_line(0);
+                let pad = if matches!(node.kind, Kind::Fields { .. }) && !lines { " " } else { "" };
+                let text = if lines {
+                    let gap = " ".repeat(indent_at(self.source, entries[0].start));
+                    texts.iter().map(|text| format!("\n{gap}{text},")).collect()
+                } else {
+                    format!("{pad}{}{pad}", texts.join(", "))
+                };
+                changes.push((node.range.start + 1..node.range.start + 1, text));
+                continue;
+            };
+            let end = entries[last].end;
+            let comma = commas[last].filter(|comma| Some(*comma) != dropped);
+            let line_end = self.line_end(comma.map_or(end, |comma| comma + 1));
+            if own_line(last) && line_end < close {
+                // After what is said beside the last one.
+                if comma.is_none() {
+                    changes.push((end..end, ",".into()));
+                }
+                let gap = " ".repeat(indent_at(self.source, entries[last].start));
+                let mut text: String = texts.iter().map(|text| format!("\n{gap}{text},")).collect();
+                if commas[entries.len() - 1].is_none() {
+                    text.pop();
+                }
+                changes.push((line_end..line_end, text));
+            } else {
+                changes.push((end..end, texts.iter().map(|text| format!(", {text}")).collect()));
+            }
+        }
+        if changes.into_iter().all(|(range, text)| self.replace(range, text)) { Ok(()) } else { Err(node.line) }
+    }
+
+    /// The comma between two places that is not in a comment.
+    fn comma(&self, from: usize, to: usize) -> Option<usize> {
+        let said = |at: usize| self.comments.iter().any(|comment| comment.contains(&at));
+        (from..to).find(|at| self.source.as_bytes()[*at] == b',' && !said(*at))
+    }
+
+    fn line_start(&self, at: usize) -> usize {
+        self.source[..at].rfind('\n').map_or(0, |end| end + 1)
+    }
+
+    /// Where the line of a place ends, and after a comment that goes over it.
+    fn line_end(&self, at: usize) -> usize {
+        let end = self.source[at..].find('\n').map_or(self.source.len(), |end| at + end);
+        match self.comments.iter().find(|comment| comment.start < end && end < comment.end) {
+            Some(comment) => self.line_end(comment.end),
+            None => end,
+        }
+    }
+
+    /// Whether nothing but comments stands between two places.
+    fn only_comments(&self, from: usize, to: usize) -> bool {
+        let said = |at: usize| self.comments.iter().any(|comment| comment.contains(&at));
+        self.source[from..to].char_indices().all(|(i, c)| c.is_whitespace() || said(from + i))
+    }
 }
 
-/// The place after the comma that follows `from`.
-fn comma(source: &str, from: usize) -> usize {
-    source[from..].find(',').map_or(from, |at| from + at + 1)
+/// Text whose further lines are indented as far as its first.
+fn indented(text: &str, indent: usize) -> String {
+    text.replace('\n', &format!("\n{}", " ".repeat(indent)))
 }
 
 /// How far the line at a place is indented.
@@ -458,12 +691,22 @@ mod tests {
 
     use super::*;
 
+    fn changed(
+        source: &str,
+        name: &str,
+        change: impl Fn(&mut Edits<'_>, &Node) -> Result<(), u32>,
+    ) -> Result<String, u32> {
+        let outline = outline(source).unwrap();
+        let call = outline.calls.iter().find(|call| call.name == name).unwrap();
+        let mut edits = Edits::new(source, &outline, |name| name == "edge");
+        change(&mut edits, &call.arguments[0])?;
+        let text = edits.apply().unwrap();
+        super::outline(&text).unwrap_or_else(|_| panic!("{text}"));
+        Ok(text)
+    }
+
     fn set(source: &str, name: &str, path: &[Step], value: Value) -> Result<String, u32> {
-        let calls = outline(source).unwrap();
-        let call = calls.iter().find(|call| call.name == name).unwrap();
-        let mut edits = Edits::default();
-        edits.set(source, &call.arguments[0], path, Some(&value))?;
-        Ok(edits.apply(source))
+        changed(source, name, |edits, node| edits.set(node, path, Some(&value)))
     }
 
     fn field(name: &str) -> Step {
@@ -484,19 +727,85 @@ mod tests {
     }
 
     #[test]
-    fn a_field_and_a_statement_go_without_a_trace() {
-        let source =
-            "part.hole({ diameter: 5, depth: 3 }); // drilled\npart.fillet({ radius: 1 });\nconst a = part.hole({});\n";
-        let calls = outline(source).unwrap();
-        for (name, left) in [("depth", "{ diameter: 5 }"), ("diameter", "{ depth: 3 }")] {
-            let mut edits = Edits::default();
-            edits.set(source, &calls[0].arguments[0], &[field(name)], None).unwrap();
-            assert!(edits.apply(source).contains(left));
+    fn a_field_goes_and_comes_and_its_neighbours_stay() {
+        let without = |source: &str, name: &str| {
+            changed(source, "hole", |edits, node| edits.set(node, &[field(name)], None)).unwrap()
+        };
+        let line = "part.hole({ diameter: 5, depth: 3 }); // drilled\n";
+        assert_eq!(without(line, "depth"), "part.hole({ diameter: 5 }); // drilled\n");
+        assert_eq!(without(line, "diameter"), "part.hole({ depth: 3 }); // drilled\n");
+        let lines = "part.hole({\n  diameter: 6.6, // clearance, for M6\n  depth: 5, // blind\n  tip: 1\n});\n";
+        assert_eq!(without(lines, "tip"), lines.replace("  tip: 1\n", "").replace("5,", "5"));
+        assert_eq!(without(lines, "depth"), lines.replace("depth: 5, ", ""));
+        let added = set(lines, "hole", &[field("flip")], json!(true)).unwrap();
+        assert_eq!(added, lines.replace("tip: 1\n", "tip: 1,\n  flip: true\n"));
+        assert_eq!(set("part.hole({});", "hole", &[field("a")], json!(1)).unwrap(), "part.hole({ a: 1 });");
+    }
+
+    #[test]
+    fn a_list_changes_item_by_item() {
+        let list = |source: &str, count, changes: &[(usize, Item)]| {
+            let whole = json!([{ PROGRAM: "whole" }]);
+            changed(source, "hole", |edits, node| edits.change_list(node, &[field("at")], count, changes, &whole))
+        };
+        let new = |text: &str| Item::New(json!({ PROGRAM: text }));
+        let line = "part.hole({ at: [f(1), 2, g] });";
+        for (changes, wanted) in [
+            (vec![(0, Item::Gone)], "[2, g]"),
+            (vec![(1, Item::Gone)], "[f(1), g]"),
+            (vec![(2, Item::Gone)], "[f(1), 2]"),
+            (vec![(1, Item::Gone), (2, Item::Gone)], "[f(1)]"),
+            (vec![(0, Item::Gone), (1, Item::Gone), (2, Item::Gone)], "[]"),
+            (vec![(3, new("x")), (3, new("y"))], "[f(1), 2, g, x, y]"),
+            (vec![(0, new("x"))], "[x, f(1), 2, g]"),
+            (vec![(2, Item::Gone), (3, new("x"))], "[f(1), 2, x]"),
+            (vec![(0, Item::Gone), (0, new("x"))], "[x, 2, g]"),
+            (vec![(0, Item::Gone), (1, Item::Gone), (2, Item::Gone), (3, new("x"))], "[x]"),
+        ] {
+            assert_eq!(list(line, 3, &changes).unwrap(), format!("part.hole({{ at: {wanted} }});"));
         }
-        let mut edits = Edits::default();
-        assert!(edits.remove(source, calls[1].statement.clone().unwrap()));
-        assert_eq!(edits.apply(source), source.replace("part.fillet({ radius: 1 });\n", ""));
-        assert_eq!(calls[2].statement, None);
+        let lines = "part.hole({\n  at: [\n    [0, 0], // left, first\n    [9, 0] /* right */, // second\n  ],\n});\n";
+        let more = list(lines, 2, &[(2, new("x"))]).unwrap();
+        assert_eq!(more, lines.replace("// second\n", "// second\n    x,\n"));
+        assert_eq!(list(lines, 2, &[(0, Item::Gone)]).unwrap(), lines.replace("[0, 0], //", "//"));
+        assert_eq!(list(lines, 2, &[(1, new("x"))]).unwrap(), lines.replace("    [9", "    x,\n    [9"));
+        let bare = lines.replace(" /* right */, // second", "");
+        assert_eq!(list(&bare, 2, &[(2, new("x"))]).unwrap(), bare.replace("[9, 0]\n", "[9, 0],\n    x\n"));
+        // Items from elsewhere can't be counted, and a question's answer is written out.
+        assert_eq!(list("\npart.hole({ at: [...a, 2] });", 3, &[(0, Item::Gone)]), Err(2));
+        assert_eq!(list("part.hole({ at: edge(1) });", 3, &[(0, Item::Gone)]).unwrap(), "part.hole({ at: [whole] });");
+    }
+
+    #[test]
+    fn a_statement_goes_and_what_follows_does_not_take_its_place() {
+        let gone = |source: &str| {
+            let outline = outline(source).unwrap();
+            let call = outline.calls.iter().find(|call| call.name == "fillet").unwrap();
+            let mut edits = Edits::new(source, &outline, |_| false);
+            call.statement
+                .clone()
+                .is_some_and(|statement| edits.remove(statement, call.bare))
+                .then(|| edits.apply().unwrap())
+        };
+        assert_eq!(gone("a();\npart.fillet({});\nb();\n").unwrap(), "a();\nb();\n");
+        for start in ["if (x)", "if (x) a(); else", "for (;;)", "while (x)", "for (const a of b)", "for (const a in b)"]
+        {
+            let source = format!("{start}\n  part.fillet({{}});\nb();\n");
+            assert_eq!(gone(&source).unwrap(), format!("{start}\n  {{}}\nb();\n"));
+        }
+        // Something reads what these answer.
+        assert_eq!(gone("const a = part.fillet({});\n"), None);
+        assert_eq!(gone("const a = () => part.fillet({});\n"), None);
+    }
+
+    #[test]
+    fn a_call_written_again_keeps_its_comments() {
+        let source = "{\n  part.hole({\n    diameter: 6, // clearance\n  });\n}\n";
+        let outline = outline(source).unwrap();
+        let mut edits = Edits::new(source, &outline, |_| false);
+        assert!(edits.rewrite(outline.calls[0].range.clone(), "part.add({})".into()));
+        edits.insert_after(outline.calls[0].statement.as_ref().unwrap().end, "f({\n  a: 1,\n});");
+        assert_eq!(edits.apply().unwrap(), "{\n  // clearance\n  part.add({});\n  f({\n    a: 1,\n  });\n}\n");
     }
 
     #[test]

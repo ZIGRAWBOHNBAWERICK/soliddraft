@@ -35,6 +35,8 @@ pub(super) struct PartHost {
     faults: BTreeMap<FeatureId, Fault>,
     /// The sizes the script declared, for the report.
     sizes: Vec<Value>,
+    /// The ids the features it makes get, in order, when it builds the part from nothing.
+    plan: Vec<soliddraft_model::FeatureId>,
 }
 
 /// One command of a script as it was called: its name, its input as JSON text and which call
@@ -76,8 +78,9 @@ pub(super) fn plainly(error: &str) -> String {
 }
 
 impl PartHost {
-    /// `fresh` empties the copy first, for a script that describes the whole part.
-    pub(super) fn new(doc: &Document, assistant: bool, fresh: bool) -> Self {
+    /// `fresh` empties the copy first, for a script that describes the whole part. What such
+    /// a script makes gets the ids in `plan`, in order, and new ones after that.
+    pub(super) fn new(doc: &Document, assistant: bool, fresh: bool, plan: Vec<soliddraft_model::FeatureId>) -> Self {
         let mut doc = doc.scratch();
         let bare = |contents: soliddraft_model::Contents| {
             contents.features.is_empty()
@@ -87,8 +90,7 @@ impl PartHost {
         };
         let whole = fresh || (doc.features.is_empty() && bare(doc.model().contents()));
         if whole {
-            let ids = doc.model().script().map(soliddraft_model::PartScript::ids).unwrap_or_default();
-            doc.start_fresh(ids);
+            doc.start_fresh(plan.clone());
         }
         // An edit can still be building beside the window. The script reads the edited part.
         if doc.model().is_dirty() {
@@ -97,13 +99,12 @@ impl PartHost {
         doc.set_assistant_mark(assistant);
         let before = doc.features.iter().filter(|f| broken(f)).map(|f| f.id).collect();
         let (run, called, calls, lines, sizes) = Default::default();
-        Self { doc, run, called, calls, lines, whole, before, faults: BTreeMap::new(), sizes }
+        Self { doc, run, called, calls, lines, whole, before, faults: BTreeMap::new(), sizes, plan }
     }
 
     /// Empties the copy where the script says so. The sizes it has declared stay.
     fn start_over(&mut self, called: Called) -> Result<Value, String> {
-        let ids = self.doc.model().script().map(soliddraft_model::PartScript::ids).unwrap_or_default();
-        self.doc.start_fresh(ids);
+        self.doc.start_fresh(self.plan.clone());
         self.whole = true;
         self.run = Run::default();
         self.faults.clear();
@@ -123,6 +124,7 @@ impl PartHost {
             call: called.2,
             made: Vec::new(),
             changed: None,
+            named: Vec::new(),
         });
         self.called.push(called);
         Ok(json!({ "feature": null, "made": [] }))
@@ -169,7 +171,7 @@ impl PartHost {
         let command = line_of(&called).map_err(|e| plainly(&e))?;
         let (depth, active, ids) = (self.doc.undo_depth(), self.doc.active_body, self.doc.model().ids_given());
         let saved = self.run.clone();
-        let had: Vec<FeatureId> = self.doc.features.iter().map(|f| f.id).collect();
+        let had: Vec<(FeatureId, String)> = self.doc.features.iter().map(|f| (f.id, f.name.clone())).collect();
         let edited = edited.and_then(|name| feature_by_name(&self.doc, &name).ok());
         let ran = command.run(&mut self.doc, &mut self.run).map_err(|e| plainly(&e)).and_then(|()| {
             let own = self.run.made[saved.made.len()..].iter().copied().chain(edited);
@@ -196,12 +198,18 @@ impl PartHost {
         let doc = &self.doc;
         self.faults.retain(|id, _| doc.feature(*id).is_some_and(broken));
         self.lines.push(command);
+        let new = |id: &FeatureId| had.iter().all(|(had, _)| had != id);
+        let named = self.doc.features.iter().filter(|f| !had.iter().any(|(id, name)| (*id, name) == (f.id, &f.name)));
+        let gone = had.iter().filter(|(id, _)| self.doc.feature(*id).is_none());
+        let named = named.map(|f| (model_id(f.id), f.name.clone()));
+        let named = named.chain(gone.map(|(id, _)| (model_id(*id), String::new()))).collect();
         self.calls.push(ScriptCall {
             op: called.0.clone(),
             input: input.clone(),
             call: called.2,
-            made: self.doc.features.iter().map(|f| f.id).filter(|id| !had.contains(id)).map(model_id).collect(),
+            made: self.doc.features.iter().map(|f| f.id).filter(|id| new(id)).map(model_id).collect(),
             changed: edited.filter(|_| self.run.made.len() == saved.made.len()).map(model_id),
+            named,
         });
         self.called.push(called);
         let name = |id: FeatureId| self.doc.feature(id).map(|f| f.name.clone());

@@ -2392,20 +2392,14 @@ impl AssemblyDocument {
     /// found keeps the status it had.
     pub fn refresh_references(&mut self, open: Vec<OpenDocument>) {
         self.options.open = open;
+        // Every reference is answered here, so what a load still finds is left out.
+        if let Some(loading) = &mut self.loading {
+            loading.supersede_freshness();
+        }
         let resolver_from = |holder: Option<&Path>| {
             Resolver::new(holder)
                 .with_search_folders(self.options.search.iter())
                 .with_open(self.options.open.iter().cloned())
-        };
-        let found = |resolution: Resolution| match resolution {
-            Resolution::Found(t) => {
-                let file = match &t.location {
-                    soliddraft_document::resolve::Location::File(p) => Some(p.clone()),
-                    soliddraft_document::resolve::Location::Open(d) => d.path.clone(),
-                };
-                (Some(t.revision().cloned()), file)
-            }
-            Resolution::Missing(_) => (None, None),
         };
         // The file each assembly definition is held in, outermost first.
         let mut files: HashMap<DefinitionIndex, Option<PathBuf>> = HashMap::from([(self.root, self.path.clone())]);
@@ -2426,20 +2420,20 @@ impl AssemblyDocument {
                 freshness.push((i, crate::Freshness::Unchecked));
                 continue;
             }
-            let Some(holder) = files.get(&parent).cloned() else { continue };
-            if holder.is_none() && !held_by_root {
+            let holder = files.get(&parent).cloned().flatten();
+            // Without the holding file, a reference keeps the status it had; one with none
+            // yet is looked for as opening does.
+            if holder.is_none()
+                && !held_by_root
+                && (self.path.is_none() || self.store.get(i).freshness != crate::Freshness::Unchecked)
+            {
                 continue;
             }
             let resolver = resolvers.entry(holder.clone()).or_insert_with(|| resolver_from(holder.as_deref()));
-            let (now, file) = found(resolver.resolve(r));
+            let (state, file) = load::freshness_of(resolver.resolve(r), r);
             if self.store.get(i).kind == DocKind::Assembly {
                 files.insert(i, file);
             }
-            let state = match now {
-                None => crate::Freshness::Missing,
-                Some(Some(now)) if now != r.pinned => crate::Freshness::NewerAvailable { now },
-                Some(_) => crate::Freshness::Current,
-            };
             freshness.push((i, state));
         }
         for (i, state) in freshness {

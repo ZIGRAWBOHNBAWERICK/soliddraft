@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use web_time::Instant;
 
-use soliddraft_document::resolve::{Location, Resolution, Resolver};
+use soliddraft_document::resolve::{Location, RefStatus, Resolution, Resolver};
 use soliddraft_document::{ContentHash, DocKind, DocRef, OpenDocument, RevisionStore, identify_file};
 
 use crate::file::{AssemblyPackage, FileError};
@@ -607,6 +607,9 @@ pub struct LoadHandle {
     /// Part definitions to load.
     pub total: usize,
     done: bool,
+    /// The documents open were given to the assembly again since this load started, so its
+    /// statuses, looked up among the ones before, are no longer handed out.
+    superseded: bool,
 }
 
 /// Where a load's events come from.
@@ -625,8 +628,7 @@ impl LoadHandle {
             Events::Threads(events) => events.try_recv().ok()?,
             Events::Here(steps) => steps.next()?,
         };
-        self.done |= matches!(e, LoadEvent::Finished { .. });
-        Some(e)
+        Some(self.hand_out(e))
     }
 
     /// Every event that has arrived, without waiting. Loading here, this runs every
@@ -644,8 +646,22 @@ impl LoadHandle {
             Events::Threads(events) => events.recv().ok()?,
             Events::Here(steps) => steps.next()?,
         };
+        Some(self.hand_out(e))
+    }
+
+    fn hand_out(&mut self, mut e: LoadEvent) -> LoadEvent {
         self.done |= matches!(e, LoadEvent::Finished { .. });
-        Some(e)
+        if self.superseded
+            && let LoadEvent::Freshness(batch) = &mut e
+        {
+            batch.clear();
+        }
+        e
+    }
+
+    /// Voids the statuses still to come: whoever calls this has checked every reference.
+    pub(crate) fn supersede_freshness(&mut self) {
+        self.superseded = true;
     }
 
     /// True once every event has been handed out.
@@ -671,14 +687,15 @@ pub(crate) fn spawn(
 ) -> LoadHandle {
     let total = parts.len();
     if lookup.here {
-        return LoadHandle { events: Events::Here(Box::new(Steps::new(lookup, parts, freshness))), total, done: false };
+        let events = Events::Here(Box::new(Steps::new(lookup, parts, freshness)));
+        return LoadHandle { events, total, done: false, superseded: false };
     }
     let (tx, rx) = channel();
     std::thread::Builder::new()
         .name("assembly loader".into())
         .spawn(move || run(lookup, parts, freshness, threads, tx))
         .expect("the loader thread starts");
-    LoadHandle { events: Events::Threads(rx), total, done: false }
+    LoadHandle { events: Events::Threads(rx), total, done: false, superseded: false }
 }
 
 /// The references whose freshness to check: each definition with its reference and the
@@ -712,12 +729,16 @@ impl Freshen {
     }
 }
 
-fn freshness_of(found: &Option<(PathBuf, Option<ContentHash>)>, r: &DocRef) -> Freshness {
-    match found {
-        None => Freshness::Missing,
-        Some((_, Some(now))) if *now != r.pinned => Freshness::NewerAvailable { now: now.clone() },
-        Some(_) => Freshness::Current,
-    }
+/// How what a reference resolves to compares with its pin, and the file that is in. An open
+/// document counts as it is now, unsaved edits included. Opening and
+/// [`crate::AssemblyDocument::refresh_references`] both answer by this.
+pub(crate) fn freshness_of(resolution: Resolution, r: &DocRef) -> (Freshness, Option<PathBuf>) {
+    let Resolution::Found(target) = resolution else { return (Freshness::Missing, None) };
+    let freshness = match target.status(r) {
+        RefStatus::NewerAvailable { now } => Freshness::NewerAvailable { now },
+        RefStatus::Current | RefStatus::Unverified => Freshness::Current,
+    };
+    (freshness, target.path().map(Path::to_path_buf))
 }
 
 /// The sub-assemblies' freshness, each resolved from the file that holds it, in order;
@@ -733,11 +754,11 @@ fn assembly_freshness(
         let referencing = path_of.get(parent).cloned();
         let resolver =
             resolvers.entry(referencing.clone()).or_insert_with(|| lookup.resolver_for(referencing.as_deref()));
-        let hit = lookup.found(resolver.resolve(r));
-        if let Some((p, _)) = &hit {
-            path_of.insert(*i, p.clone());
+        let (freshness, file) = freshness_of(resolver.resolve(r), r);
+        if let Some(file) = file {
+            path_of.insert(*i, file);
         }
-        batch.push((*i, freshness_of(&hit, r)));
+        batch.push((*i, freshness));
     }
     batch
 }
@@ -748,7 +769,7 @@ type PartReference = (DefinitionIndex, soliddraft_document::DocumentId, DocKind,
 #[derive(Default)]
 struct PartFreshness {
     resolvers: HashMap<Option<PathBuf>, Resolver>,
-    seen: HashMap<PartReference, Option<(PathBuf, Option<ContentHash>)>>,
+    seen: HashMap<PartReference, Freshness>,
 }
 
 impl PartFreshness {
@@ -762,15 +783,15 @@ impl PartFreshness {
         for (i, r, parent) in parts {
             let Some(id) = r.id else { continue };
             let key = (*parent, id, r.kind, r.path.clone(), r.pinned.clone());
-            let hit = self.seen.entry(key).or_insert_with(|| {
+            let freshness = self.seen.entry(key).or_insert_with(|| {
                 let referencing = path_of.get(parent).cloned();
                 let resolver = self
                     .resolvers
                     .entry(referencing.clone())
                     .or_insert_with(|| lookup.resolver_for(referencing.as_deref()));
-                lookup.found(resolver.resolve(r))
+                freshness_of(resolver.resolve(r), r).0
             });
-            batch.push((*i, freshness_of(hit, r)));
+            batch.push((*i, freshness.clone()));
         }
         batch
     }

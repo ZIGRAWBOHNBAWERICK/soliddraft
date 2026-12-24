@@ -15,7 +15,6 @@ use soliddraft_app::{
     state::AppAction,
 };
 use soliddraft_assistant::{Caller, ToolHost};
-use soliddraft_document::{DocKind, manifest::semantic_hash};
 use soliddraft_kernel_api::{
     BodyAccuracy, Hole, HoleDepth, HolePlacement, HoleTip, OpTag, PairEndpoint, PairQuantity, StepOptions, Vec3,
 };
@@ -40,9 +39,8 @@ fn box_step() -> String {
     doc.kernel().export_step(doc.display_body().unwrap(), &StepOptions::default()).unwrap().text
 }
 
-/// Two bodies of one file share one copy of its evidence, in memory and in the part. A
-/// part saved with a copy in each record still opens, and a reply leaves the evidence out
-/// unless asked.
+/// Two bodies of one file share one copy of its evidence in memory, and the part holds
+/// none of it. A reply leaves the evidence out unless asked.
 fn holds_the_evidence_once(doc: &Document) {
     let recorded: Vec<_> = doc
         .features
@@ -51,24 +49,10 @@ fn holds_the_evidence_once(doc: &Document) {
         .collect();
     assert!(Arc::ptr_eq(&recorded[0].0, &recorded[1].0));
     let saved = doc.model().part_json();
-    assert_eq!(saved.matches("\"native\"").count(), 1);
-    assert!(saved.contains("soliddraft-part/14"));
+    assert!(saved.contains("soliddraft-part/17"));
+    assert!(!saved.contains("\"native\"") && !saved.contains("import_evidence"), "the part keeps no evidence");
 
-    let mut inline: Value = serde_json::from_str(&saved).unwrap();
-    let table = inline.as_object_mut().unwrap().remove("import_evidence").unwrap();
-    inline["format"] = "soliddraft-part/3".into();
-    for feature in inline["features"].as_array_mut().unwrap() {
-        let record = &mut feature["kind"]["record"];
-        let sha256 = record["source"]["sha256"].as_str().unwrap().to_owned();
-        record["tolerant"] = table[&sha256].clone();
-    }
-    let kernel = soliddraft_app::startup::kernel();
-    let before = soliddraft_model::Document::from_part_json(&inline.to_string(), kernel.clone()).unwrap();
-    assert_eq!(before.part_json(), saved);
-    // Hashed as it was with a copy in each record, so a part saved then keeps its revision.
-    assert_eq!(before.semantic_hash(), semantic_hash(DocKind::Part, &inline));
-
-    let mut doc = Document::new("Replies", kernel);
+    let mut doc = Document::new("Replies", soliddraft_app::startup::kernel());
     let path = std::env::temp_dir().join(format!("soliddraft-evidence-{}.step", std::process::id()));
     std::fs::write(&path, include_str!("../../../ci/fixtures/import/healed-and-tolerant.step")).unwrap();
     let mut book = ProposalBook::default();
@@ -606,4 +590,96 @@ fn a_tool_refusal_of_unfinished_work_says_only_coming_soon() {
     let mut tools = soliddraft_app::app_tools::AppTools { state: &mut state };
     let out = tools.call("export_iges", json!({ "path": path }), &Caller::Mcp { client: "iges".into() });
     assert_eq!((out.is_error, out.content.as_str()), (true, "Coming soon"));
+}
+
+/// SolidDraft 0.11.2 saved this part: a box beside a stepped block read from a closed shell,
+/// with a sketch on five of the block's twelve faces. That version ranked those faces by
+/// their places as text (1, 10, 11, 12, 2, ...), and the file lists them out of number order.
+#[test]
+fn a_part_the_released_app_saved_keeps_its_references_on_the_same_faces() {
+    let saved = include_bytes!("data/healed-shell-0.11.2.dwprt");
+    let revision = soliddraft_document::manifest::Package::from_bytes(saved).unwrap();
+    let revision = revision.manifest().unwrap().semantic_hash.clone();
+    let folder = std::env::temp_dir().join(format!("soliddraft-saved-import-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("stepped.dwprt");
+    std::fs::write(&path, saved).unwrap();
+    let on_their_faces = |doc: &Document| {
+        assert!(doc.features.iter().all(|f| f.status == soliddraft_app::document::FeatureStatus::Ok));
+        let refs = doc.model().stored_face_refs();
+        assert_eq!(refs.len(), 5);
+        for (owner, face) in refs {
+            let named = doc.faces.iter().find(|named| {
+                soliddraft_model::FeatureId(named.feature as u32) == face.feature
+                    && face.label == format!("Import2 · {}", named.label)
+            });
+            let named = named.expect("the face has its name");
+            let (now, was) = (named.centroid, face.fingerprint.centroid);
+            let apart = [now.x as f64 - was.x, now.y as f64 - was.y, now.z as f64 - was.z];
+            let apart = apart.iter().map(|d| d * d).sum::<f64>().sqrt();
+            assert!(apart < 0.02 && (named.area - face.fingerprint.area).abs() < 0.1, "{owner}: {} moved", face.label);
+        }
+        assert_eq!(doc.model().semantic_hash(), revision, "nothing about the part changed");
+    };
+
+    let mut app = Harness::builder().build_eframe(|cc| {
+        SolidDraftApp::new(cc, Document::new("Empty", soliddraft_app::startup::kernel()), Automation::default())
+    });
+    app.state_mut().state.push(AppAction::Open(Some(path.clone())));
+    app.run_steps(4);
+    let state = &mut app.state_mut().state;
+    on_their_faces(&state.doc);
+    let note = state.note.as_ref().unwrap();
+    assert!(note.report && note.text.contains("was saved by another version of SolidDraft"), "{}", note.text);
+    assert!(report::rows(&state.doc, &[]).iter().all(|row| row.why.contains("another version of SolidDraft")));
+
+    // Saved again, the part holds the short record and has nothing left to say.
+    soliddraft_app::file::save(&mut state.doc, &path).unwrap();
+    let again = soliddraft_app::file::open(&path, soliddraft_app::startup::kernel(), None).unwrap();
+    on_their_faces(&again);
+    assert!(again.model().import_notes().is_empty());
+    assert!(!again.model().part_json().contains("checked:"));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// SolidDraft 0.11.2 saved this part and could not open it again: two imported bodies, with
+/// planes on eight of their faces, and a configuration added before the part was first
+/// reopened. That version kept what it read of the file in one copy of the features only.
+#[test]
+fn a_configured_part_the_released_app_could_not_reopen_opens_whole() {
+    let saved = include_bytes!("data/configured-import-0.11.2.dwprt");
+    let open = |bytes: &[u8]| {
+        soliddraft_app::file::open_bytes("two.dwprt", bytes, soliddraft_app::startup::kernel(), None).unwrap()
+    };
+    let whole = |doc: &Document| {
+        assert!(doc.features.iter().all(|f| f.status == soliddraft_app::document::FeatureStatus::Ok));
+        assert_eq!((doc.features.len(), doc.model().live_bodies().len()), (10, 2));
+        let refs = doc.model().stored_face_refs();
+        assert_eq!(refs.len(), 8);
+        for (owner, face) in refs {
+            let named = doc.faces.iter().find(|named| {
+                soliddraft_model::FeatureId(named.feature as u32) == face.feature
+                    && face.label.ends_with(&format!(" · {}", named.label))
+            });
+            let (now, was) = (named.expect("the face has its name").centroid, face.fingerprint.centroid);
+            let apart = Vec3::new(now.x.into(), now.y.into(), now.z.into()).distance(was);
+            assert!(apart < 0.02, "{owner}: {} moved {apart} mm", face.label);
+        }
+    };
+    let configuration = |doc: &Document| doc.model().active_configuration().cloned();
+    let mut doc = open(saved);
+    whole(&doc);
+    assert!(configuration(&doc).is_some(), "the part opens in the configuration it was saved in");
+    assert_eq!(doc.model().configuration_names().len(), 2);
+    assert_eq!(doc.model().import_notes().len(), 2);
+
+    // It saves and opens in either configuration, and has nothing left to say.
+    doc = open(&doc.model().to_bytes().unwrap());
+    whole(&doc);
+    assert!(doc.model().import_notes().is_empty());
+    doc.apply(Command::ActivateConfiguration { name: "Default".into() }).unwrap();
+    whole(&doc);
+    doc = open(&doc.model().to_bytes().unwrap());
+    whole(&doc);
+    assert_eq!((configuration(&doc), doc.model().configuration_names().len()), (None, 2));
 }

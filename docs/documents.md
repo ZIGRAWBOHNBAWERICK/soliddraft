@@ -72,6 +72,12 @@ outside both hashes, so changing a setting never gives the part a new revision. 
 that cannot read it opens the part with the default settings. With "save display data"
 on (the default), it also has `cache/mesh/coarse.bin` and `cache/mesh/standard.bin`
 (optional): its meshes at two display levels. See [tessellation.md](tessellation.md).
+A part file that reads a body from a file it holds, an imported body or a fitted scan, has
+`readings.json` (required): by feature id, what the reader made of the file and the name
+the part gives each of the file's faces. It is outside both hashes, outside undo and
+outside configurations, since it changes with the reader and not with the part. It is
+required because references need the names. See
+[exchange.md](exchange.md#opening-a-saved-import).
 A part file has `view.json` (optional) when the user showed or hid a feature, reference
 plane or origin axis from the tree: those choices by feature id and datum, outside both
 hashes and outside undo, so hiding never gives the part a new revision. A reader that
@@ -105,6 +111,11 @@ painting a face changes the semantic hash and not the geometry hash. The `values
 table is also excluded: bound inputs are stored as resolved feature parameters, and
 renaming their expressions changes no shape. Readers check that those parameters
 agree with their drivers before accepting the file.
+
+Neither hash counts `readings.json`, which says what a reader made of a file and changes
+with the reader. Parts saved before `soliddraft-part/17` kept that inside the feature and
+counted it, so such a part has another hash now. An unchanged part keeps the revision its manifest
+states, through opening and saving, so what pins it still finds it.
 
 Neither hash depends on Rust `Debug` output.
 

@@ -25,17 +25,11 @@ use soliddraft_kernel_api::{BodyId, Kernel};
 use crate::evaluate::Built;
 use crate::feature::{Feature, FeatureId, FeatureKind, ImportStepFeature};
 
-/// An import as a key holds it. Its file and a saved import's evidence run to megabytes
-/// and are the same for every body of the file, so the file's sha256 stands for it, and a
-/// digest for the evidence. `None` for any other feature.
+/// An import as a key holds it. Its file runs to megabytes and is the same for every body
+/// of the file, so the file's sha256 stands for it. `None` for any other feature.
 fn short_import(kind: &FeatureKind) -> Option<FeatureKind> {
     let FeatureKind::ImportStep(import) = kind else { return None };
-    let mut import = ImportStepFeature { source: Vec::new(), ..import.clone() };
-    if let Some(evidence) = import.record.as_mut().and_then(|record| record.tolerant.as_mut()) {
-        let text = serde_json::to_vec(evidence).expect("JSON serialises");
-        *evidence = serde_json::Value::from(crate::sha256_hex(&text)).into();
-    }
-    Some(FeatureKind::ImportStep(import))
+    Some(FeatureKind::ImportStep(ImportStepFeature { source: Vec::new(), ..import.clone() }))
 }
 
 /// The default budget for kept builds, in bytes.

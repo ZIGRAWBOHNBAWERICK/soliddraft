@@ -44,10 +44,6 @@ impl ImportFormat {
 /// The format tag of a change record.
 pub const REPAIR_FORMAT: &str = "catallax-import-repair/2";
 
-/// The format tag of a change record saved before records carried face tolerances. Such a
-/// record is never relabelled: its import is redone and certified again on opening.
-pub const LEGACY_REPAIR_FORMAT: &str = "catallax-import-repair/1";
-
 /// The format tag of a proposal set.
 pub const PROPOSALS_FORMAT: &str = "catallax-import-proposals/1";
 
@@ -256,16 +252,63 @@ pub struct RepairRecord {
     pub derivative: Option<RepairDerivative>,
     /// Every change, in order.
     pub changes: Vec<RepairChange>,
-    /// The repaired faces' deviations from the source. A [`LEGACY_REPAIR_FORMAT`] file has none.
+    /// The repaired faces' deviations from the source.
     #[serde(default)]
     pub face_tolerances: Vec<FaceTolerance>,
     /// Whole-face bounds for repairs of inconsistent source definitions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_incidence: Vec<SourceIncidence>,
-    /// Kernel admission controls and evidence for a tolerant STEP import.
-    /// Reopening verifies this against the unchanged source.
+    /// Kernel admission controls and evidence for a tolerant STEP import. It describes
+    /// this reading of the file and is never saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tolerant: Option<SharedJson>,
+}
+
+impl RepairRecord {
+    /// The reader that made the body.
+    pub fn route(&self) -> ImportRoute {
+        if self.tolerant.is_some() { ImportRoute::Tolerant } else { ImportRoute::Exact }
+    }
+
+    /// The largest distance, in millimetres, the repairs may have moved the body. `None`
+    /// without a repair that moved it.
+    pub fn largest_movement_mm(&self) -> Option<f64> {
+        let changes = self.changes.iter().filter(|c| c.approval != Approval::Declined).map(|c| &c.max_movement_mm);
+        let faces = self.face_tolerances.iter().map(|f| &f.deviation_upper_mm);
+        let sources = self.source_incidence.iter().map(|s| &s.source_to_result_upper_mm);
+        changes.chain(faces).chain(sources).filter_map(|mm| mm.parse().ok()).filter(|mm| *mm > 0.0).reduce(f64::max)
+    }
+}
+
+/// The reader that makes an imported body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportRoute {
+    /// The whole file, exactly, with its repairs.
+    #[default]
+    Exact,
+    /// Each body on its own, within a tolerance where it is not exact.
+    Tolerant,
+}
+
+/// How a part from before `soliddraft-part/17` numbered a tolerant import's faces, where
+/// it did not take their numbers from the file. Both follow the order the file lists them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EarlierNumbering {
+    /// In the file's order.
+    Listed,
+    /// By place in the file's order, sorted as text: 10 comes before 2.
+    Text,
+}
+
+/// A face as an earlier part numbered it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EarlierFace {
+    /// The key the earlier part knew it by, when that can still be told.
+    pub key: Option<String>,
+    /// The face's number in the file.
+    pub source: String,
 }
 
 /// A JSON value several records hold at once. A file's tolerant import evidence is the
@@ -327,8 +370,11 @@ pub struct ImportStepRequest<'a> {
     pub options: &'a ImportOptions,
     /// The answers saved so far.
     pub decisions: &'a [Decision],
-    /// The saved record to verify when reopening an import.
-    pub record: Option<&'a RepairRecord>,
+    /// The reader that made this body when its part was saved, which is asked first.
+    /// `None` for a new import.
+    pub route: Option<ImportRoute>,
+    /// How the saved part numbered the body's faces, when not by their numbers in the file.
+    pub numbering: Option<EarlierNumbering>,
 }
 
 /// One solid of the file, built.
@@ -338,6 +384,12 @@ pub struct ImportedBody {
     pub name: String,
     /// The built body.
     pub result: OpResult,
+    /// The largest tolerance of the body, or the furthest its repairs moved it, in
+    /// millimetres. `None` for an exact body.
+    pub tolerance_mm: Option<f64>,
+    /// The faces in the order the request's `numbering` gave them. Empty when the request
+    /// has none, or when that order cannot be told.
+    pub earlier_faces: Vec<EarlierFace>,
 }
 
 /// What an import gives back.

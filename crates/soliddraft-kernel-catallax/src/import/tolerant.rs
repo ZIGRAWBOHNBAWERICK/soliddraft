@@ -5,7 +5,7 @@ use catallax_import::tolerant::opened::{self, BodyView, OpenedStep, Tier};
 
 use super::*;
 
-pub(super) const FORMAT: &str = "soliddraft-tolerant-import/1";
+const FORMAT: &str = "soliddraft-tolerant-import/1";
 
 /// The work a read may spend before the file is read again under Catallax's own limits.
 /// It is what an edit may do, so every file read within an edit reads as before.
@@ -215,6 +215,13 @@ impl CatallaxKernel {
             None
         };
         let derivative_sha256 = certified_source.as_deref().map(catallax_import::sha256_hex);
+        let name = opened.source().bodies()[index].name();
+        // The checkpoint is a file of its own, whose faces have other numbers.
+        let faces =
+            certified_source.as_ref().map(|written| crate::approximate::faces_from_checkpoint(&opened, index, written));
+        let earlier_faces = request.numbering.map_or_else(Vec::new, |numbering| {
+            crate::approximate::earlier_faces(&opened, index, numbering, faces.as_ref())
+        });
         let evidence = self.evidence(request.sha256, &opened)?;
         let record = RepairRecord {
             format: FORMAT.into(),
@@ -225,20 +232,23 @@ impl CatallaxKernel {
             source_incidence: Vec::new(),
             tolerant: Some(evidence),
         };
-        if request.record.is_some_and(|saved| saved != &record) {
-            return Err(KernelError::InvalidInput(
-                "The saved tolerant import record does not match the original file.".into(),
-            ));
-        }
         if let (Some(source), Some(sha256)) = (&certified_source, &derivative_sha256) {
-            self.state()?.files.entry(request.sha256.to_owned()).or_insert_with(|| request.source.into());
-            return self.build_imported_body(
+            let mut state = self.state()?;
+            state.files.entry(request.sha256.to_owned()).or_insert_with(|| request.source.into());
+            state.checkpoints.insert(sha256.clone(), (request.sha256.to_owned(), name.to_owned()));
+            drop(state);
+            let mut built = self.build_imported_body(
                 OpKind::ImportStep,
                 tag,
-                &ImportStepRequest { source_solid: None, source, sha256, record: None, ..*request },
+                &ImportStepRequest { source_solid: None, source, sha256, ..*request },
                 record,
-                opened.source().bodies()[index].name(),
-            );
+                name,
+                faces.as_ref(),
+            )?;
+            for body in &mut built.bodies {
+                body.earlier_faces.clone_from(&earlier_faces);
+            }
+            return Ok(built);
         }
         let mut state = self.state()?;
         let seq = state.id();
@@ -275,8 +285,10 @@ impl CatallaxKernel {
         );
         Ok(ImportStepResult {
             bodies: vec![ImportedBody {
-                name: opened.source().bodies()[index].name().to_owned(),
+                name: name.to_owned(),
                 result: OpResult { body, record: history },
+                tolerance_mm: Some(crate::approximate::imported_tolerance(&opened, index)),
+                earlier_faces,
             }],
             left_open: Vec::new(),
             record,
@@ -327,7 +339,8 @@ mod tests {
             sha256: &sha256,
             options: &options,
             decisions: &[],
-            record: None,
+            route: None,
+            numbering: None,
         };
         let imported = kernel.import_step(&OpTag::new("healed"), &request).unwrap();
         let body = imported.bodies[0].result.body;
@@ -340,7 +353,10 @@ mod tests {
         assert!(exported.report.tolerant);
         assert!(!exported.report.within_tolerance);
         let replay = kernel
-            .import_step(&OpTag::new("healed_replay"), &ImportStepRequest { record: Some(&imported.record), ..request })
+            .import_step(
+                &OpTag::new("healed_replay"),
+                &ImportStepRequest { route: Some(imported.record.route()), ..request },
+            )
             .unwrap();
         assert_eq!(kernel.body_accuracy(replay.bodies[0].result.body).unwrap(), BodyAccuracy::Tolerant);
     }
@@ -385,7 +401,8 @@ mod tests {
             sha256: &sha256,
             options: &options,
             decisions: &[],
-            record: None,
+            route: None,
+            numbering: None,
         };
         let import = |kernel: &CatallaxKernel| {
             let imported = kernel.import_step(&OpTag::new("mixed"), &request).unwrap();

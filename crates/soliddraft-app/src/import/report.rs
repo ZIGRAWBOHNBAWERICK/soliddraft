@@ -99,8 +99,27 @@ pub fn rows(doc: &Document, refused: &[Refusal]) -> Vec<Row> {
 
 /// The row of import feature `id`.
 pub fn row(doc: &Document, id: FeatureId, file: String, format: ImportFormat) -> Row {
-    let (tier, why) = opened_as(doc, id);
+    let (tier, mut why) = opened_as(doc, id);
+    if let Some((_, note)) = doc.model().import_notes().into_iter().find(|(import, _)| *import == model_id(id)) {
+        why = format!("{why} {}", note.message);
+    }
     Row { file, format, tier, why, feature: Some(id) }
+}
+
+/// What to say of the imports of a part another version of the app saved, once it is open,
+/// and whether one of them came out different. The report lists every one.
+pub fn read_again(doc: &Document) -> Option<(String, bool)> {
+    let mut notes: Vec<_> = doc.model().import_notes().into_iter().map(|(_, note)| note).collect();
+    // The bodies of one file say the same when they all match.
+    notes.sort_by_key(|note| !note.changed);
+    notes.dedup();
+    let first = notes.first()?;
+    let more = match notes.len() - 1 {
+        0 => String::new(),
+        1 => " The import report has one more.".to_owned(),
+        more => format!(" The import report has {more} more."),
+    };
+    Some((format!("{}{more}", first.message), first.changed))
 }
 
 /// What import feature `id` opened as, and why.

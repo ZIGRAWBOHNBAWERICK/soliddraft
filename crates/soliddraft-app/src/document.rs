@@ -3417,6 +3417,20 @@ impl Document {
         self.model
     }
 
+    /// How far the fitted scan `id` lies from its part, as the fit measured it.
+    pub fn scan_deviation(&self, id: FeatureId) -> Option<&soliddraft_kernel_api::scan::ScanDeviation> {
+        self.model.scan_deviation(model_id(id))
+    }
+
+    /// Keeps how far the fitted scan `id` lies from the part its feature now holds.
+    pub fn keep_scan_deviation(
+        &mut self,
+        id: FeatureId,
+        deviation: soliddraft_kernel_api::scan::ScanDeviation,
+    ) -> Result<(), String> {
+        self.model.keep_scan_deviation(model_id(id), deviation)
+    }
+
     pub(crate) fn reuse_builds_from(&mut self, source: &model::Document) {
         self.model.reuse_builds_from(source);
     }
@@ -6482,7 +6496,7 @@ impl Document {
                         details.push(("File".into(), s.source.name.clone()));
                         details.push(("SHA-256".into(), s.source.sha256.clone()));
                         details.push(("Reference".into(), "No volume; original samples retained".into()));
-                        if let Some(fit) = &s.fit {
+                        if let Some(fit) = self.scan_deviation(id) {
                             details.push((
                                 "Scan to part, sampled maximum".into(),
                                 format!("{:.4} mm", fit.scan_to_part.max_mm),

@@ -307,6 +307,7 @@ enum Proved {
     Named(String),
 }
 
+type PartKey = (DocumentId, ContentHash, Option<ConfigurationId>);
 type PlaneKey = (DocumentId, ContentHash, Option<ConfigurationId>, Proved);
 type ShapeKey = (DocumentId, ContentHash, Option<ConfigurationId>, ShapeKind, String);
 
@@ -314,7 +315,7 @@ type ShapeKey = (DocumentId, ContentHash, Option<ConfigurationId>, ShapeKind, St
 /// nothing but how soon the next proof comes.
 #[derive(Default)]
 pub(crate) struct Proofs {
-    parts: HashMap<(DocumentId, ContentHash, Option<ConfigurationId>), Arc<Mutex<PartDocument>>>,
+    parts: HashMap<PartKey, Arc<Mutex<PartDocument>>>,
     supports: HashMap<PlaneKey, SupportProof>,
     shapes: HashMap<ShapeKey, Shape>,
     /// How many parts were rebuilt for proofs.
@@ -356,6 +357,11 @@ impl AssemblyDocument {
         if let Some(part) = self.proofs.parts.get(&key) {
             return Ok(part.clone());
         }
+        // The part may be rebuilt already, to show it or to cut it.
+        if let Some(part) = self.shown_exact(id, r) {
+            self.keep_proof_part(key, part.clone());
+            return Ok(part);
+        }
         // A revision the assembly's cuts made is the pinned file with their features added.
         let (mut file, mut cuts) = (r.clone(), None);
         if let Some(cut) = self.cut_revisions.lock().expect("the revisions lock").get(&r.pinned) {
@@ -380,12 +386,16 @@ impl AssemblyDocument {
             apply_features(&mut part, &features);
         }
         let part = Arc::new(Mutex::new(part));
+        self.keep_proof_part(key, part.clone());
+        self.proofs.built += 1;
+        Ok(part)
+    }
+
+    fn keep_proof_part(&mut self, key: PartKey, part: Arc<Mutex<PartDocument>>) {
         if self.proofs.parts.len() == PARTS_KEPT {
             self.proofs.parts.clear();
         }
-        self.proofs.parts.insert(key, part.clone());
-        self.proofs.built += 1;
-        Ok(part)
+        self.proofs.parts.insert(key, part);
     }
 
     /// The proof of the plane `entity` lies on, at the revision `r` pins. An axis or a point

@@ -631,7 +631,7 @@ pub(super) fn jacobian(
     for c in mated.constraints {
         let bodies = reads(c);
         let moves: BTreeSet<&Body> = bodies.iter().map(|b| mated.ties.mover(b)).collect();
-        let near: BTreeMap<Body, Placement> =
+        let mut near: BTreeMap<Body, Placement> =
             bodies.iter().copied().chain(moves.iter().copied()).map(|b| (b.clone(), poses[b])).collect();
         let values = |at: &BTreeMap<Body, Placement>| -> Vec<f64> {
             residual::<f64>(c, at, rank).iter().map(|r| r.value).collect()
@@ -644,19 +644,18 @@ pub(super) fn jacobian(
                     false if k < 3 => 1e-4,
                     false => 1e-5,
                 };
-                let side = |h: f64| {
-                    let mut at = near.clone();
+                let mut side = |h: f64| {
                     let moved = perturbed(&poses[body], k, h);
-                    for (b, p) in &mut at {
+                    for (b, p) in &mut near {
                         match mated.ties.0.get(b) {
                             Some((mover, relative)) if mover == body => *p = moved.compose(relative),
                             None if b == body => *p = moved,
                             _ => {}
                         }
                     }
-                    values(&at)
+                    values(&near)
                 };
-                let slope = |h: f64| -> Vec<f64> {
+                let mut slope = |h: f64| -> Vec<f64> {
                     side(h).into_iter().zip(side(-h)).map(|(p, m)| (p - m) / (2.0 * h)).collect()
                 };
                 let mut rates = slope(h);
@@ -670,6 +669,9 @@ pub(super) fn jacobian(
                         r.push((movers[body] * 6 + k, rate));
                     }
                 }
+            }
+            for (b, p) in &mut near {
+                *p = poses[b];
             }
         }
         rows.extend(own);

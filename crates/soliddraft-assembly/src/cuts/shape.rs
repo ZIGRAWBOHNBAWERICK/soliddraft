@@ -13,6 +13,7 @@
 //! is. So a part shows the same faces whether that assembly is open or placed in another.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use glam::DVec3;
@@ -26,17 +27,18 @@ use soliddraft_model::{
     Command, ContextFace, Document as PartDocument, EndCondition, ExtrudeFeature, ExtrudeOp, ExtrudeOptions, FaceRef,
     Feature, FeatureId, FeatureKind, FeatureStatus, HoleFeature, ProfileSource, SketchFeature, SketchPlane,
 };
-use soliddraft_tessellation::{DisplayMesh, Level, MeshFace};
+use soliddraft_tessellation::{DisplayMesh, Level, MeshFace, Quality};
 
 use super::entry::{HEAD_RADIUS, Line, enter, faces_along, holding, named, onto, round, vector};
 use super::parts::mark;
 use super::{AssemblyCut, CutKind, CutProfile, CutStart, DEFAULT_CLASS, LastHole};
-use crate::document::{AssemblyDocument, EditError, Edited};
+use crate::document::{AssemblyDocument, EditError, Edited, ExactInput};
 use crate::file::display_entry;
 use crate::mates::bodies::Scope;
 use crate::occurrence::{Flags, OccurrenceIndex};
 use crate::path::OccurrencePath;
 use crate::placement::Placement;
+use crate::source::KernelSource;
 use crate::store::{DefinitionIndex, LoadState};
 
 /// The first feature id a cut uses in a part, far above any the part makes itself.
@@ -131,6 +133,63 @@ pub(crate) type CutAsked = BTreeMap<(DocumentId, ContentHash), BTreeMap<ContentH
 
 /// A part cut in memory while the cuts are worked out, and what each feature did.
 pub(crate) type Trial = (Arc<Mutex<PartDocument>>, Vec<(FeatureId, Effect)>);
+
+/// The part, its picture and what was found of it.
+type BuiltCut = (Arc<Mutex<PartDocument>>, Arc<DisplayMesh>, Built);
+
+/// What a trial is kept under: the part, the features left out of it and those cut from it.
+fn trial_mark(base: DefinitionIndex, without: &[FeatureId], features: &[Feature]) -> Result<ContentHash, String> {
+    let mark = serde_json::to_vec(&(base.0, without, features)).map_err(|e| e.to_string())?;
+    Ok(ContentHash::of_bytes(&mark))
+}
+
+/// The part `input` gives with `without` left out and `features` cut from it.
+fn cut_from(
+    input: &ExactInput,
+    source: &KernelSource,
+    without: &[FeatureId],
+    features: &[Feature],
+) -> Result<Trial, String> {
+    let ExactInput::File { bytes, configuration, .. } = input else {
+        return Err("the part's file is needed to cut it".into());
+    };
+    let mut part = source.exact(bytes, configuration.as_ref())?;
+    for id in without.iter().rev().filter(|id| part.feature(**id).is_some()).copied().collect::<Vec<_>>() {
+        part.execute(Command::DeleteFeature { id }).map_err(|e| e.to_string())?;
+    }
+    let effects = apply_features(&mut part, features);
+    Ok((Arc::new(Mutex::new(part)), effects))
+}
+
+/// One cut part to build, apart from the document, so any thread can.
+struct CutJob {
+    /// The part, when working out the cuts built it already.
+    trial: Option<Trial>,
+    input: Option<ExactInput>,
+    features: Arc<Vec<Feature>>,
+    quality: Option<Quality>,
+}
+
+impl CutJob {
+    fn build(&self, source: &KernelSource) -> Result<BuiltCut, String> {
+        let (exact, effects) = match (&self.trial, &self.input) {
+            (Some(trial), _) => trial.clone(),
+            (None, Some(input)) => cut_from(input, source, &[], &self.features)?,
+            (None, None) => return Err("the part's file is needed to cut it".into()),
+        };
+        let part = exact.lock().map_err(|_| "the part is busy".to_owned())?;
+        let quality = self.quality.unwrap_or(part.settings().viewport);
+        let mut data = part
+            .display_data(&quality, &[Level::Standard])
+            .ok_or("the cut leaves nothing of the part")?
+            .map_err(|e| e.to_string())?;
+        let mesh = data.pop().ok_or("no picture of the cut part could be made")?.mesh;
+        let removed = effects.iter().any(|(_, e)| *e == Effect::Removed);
+        let variant = if removed { shape_number(&part)? } else { 0 };
+        drop(part);
+        Ok((exact, Arc::new(mesh), Built { effects, variant }))
+    }
+}
 
 /// The features a derived definition adds to its part.
 #[derive(Clone)]
@@ -803,22 +862,13 @@ impl AssemblyDocument {
         without: &[FeatureId],
         features: &[Feature],
     ) -> Result<Trial, String> {
-        let mark = serde_json::to_vec(&(base.0, without, features)).map_err(|e| e.to_string())?;
-        let mark = ContentHash::of_bytes(&mark);
+        let mark = trial_mark(base, without, features)?;
         if let Some(trial) = self.cut_trials.get(&mark) {
             return Ok(trial.clone());
         }
         let source = self.options.display.clone();
         let source = source.as_deref().and_then(|d| d.kernel_source()).ok_or("cuts cannot be shown in this view")?;
-        let crate::document::ExactInput::File { bytes, configuration, .. } = self.uncut_input(base)? else {
-            return Err("the part's file is needed to cut it".into());
-        };
-        let mut part = source.exact(&bytes, configuration.as_ref())?;
-        for id in without.iter().rev().filter(|id| part.feature(**id).is_some()).copied().collect::<Vec<_>>() {
-            part.execute(Command::DeleteFeature { id }).map_err(|e| e.to_string())?;
-        }
-        let effects = apply_features(&mut part, features);
-        let trial = (Arc::new(Mutex::new(part)), effects);
+        let trial = cut_from(&self.uncut_input(base)?, source, without, features)?;
         self.cut_trials.insert(mark, trial.clone());
         Ok(trial)
     }
@@ -1128,13 +1178,29 @@ impl AssemblyDocument {
                 !flags.has(Flags::REMOVED) && !flags.has(Flags::ASSEMBLY)
             })
             .collect();
+        // Every part's definition first, so that those to build are built together.
+        let mut made = HashMap::new();
+        let mut missing = Vec::new();
+        for (row, part) in rows.iter().filter_map(|row| Some((*row, given.get(row)?))) {
+            let definition = self.cut_definition(self.base_of(row), part.features.clone());
+            if let Ok((d, true)) = &definition
+                && !missing.contains(d)
+            {
+                missing.push(*d);
+            }
+            made.insert(row, definition.map(|(d, _)| d));
+        }
+        let failed = self.build_cuts(&missing);
         let mut changed = false;
         let mut used = HashSet::new();
         for row in rows {
             let base = self.base_of(row);
-            let want = match given.remove(&row) {
-                None => base,
-                Some(part) => self.cut_part(base, self.table().path(row), part, &mut states),
+            let want = match (given.remove(&row), made.remove(&row)) {
+                (Some(part), Some(made)) => {
+                    let made = made.and_then(|d| failed.get(&d).map_or(Ok(d), |why| Err(why.clone())));
+                    self.cut_part(base, self.table().path(row), part, made, &mut states)
+                }
+                _ => base,
             };
             used.insert(want);
             if self.table().definition(row) != want {
@@ -1158,13 +1224,14 @@ impl AssemblyDocument {
         }
     }
 
-    /// The definition the part at `path` shows with what it is given, noting in `states`
-    /// what could not be done.
+    /// The definition the part at `path` shows with what it is given: `made`, unless nothing
+    /// was taken from it. Notes in `states` what could not be done.
     fn cut_part(
         &mut self,
         base: DefinitionIndex,
         path: OccurrencePath,
         given: Given,
+        made: Result<DefinitionIndex, String>,
         states: &mut [CutPartState],
     ) -> DefinitionIndex {
         let mut refuse = |gift: &Gift, why: String| {
@@ -1174,7 +1241,7 @@ impl AssemblyDocument {
                 state.problem = Some(why.clone());
             }
         };
-        let made = match self.cut_definition(base, given.features) {
+        let made = match made {
             Ok(made) => made,
             Err(why) => {
                 given.gifts.iter().for_each(|g| refuse(g, why.clone()));
@@ -1199,8 +1266,12 @@ impl AssemblyDocument {
         made
     }
 
-    /// The definition of `base` with `features` added, built on first use.
-    fn cut_definition(&mut self, base: DefinitionIndex, features: Vec<Feature>) -> Result<DefinitionIndex, String> {
+    /// The definition of `base` with `features` added, and whether it is still to be built.
+    fn cut_definition(
+        &mut self,
+        base: DefinitionIndex,
+        features: Vec<Feature>,
+    ) -> Result<(DefinitionIndex, bool), String> {
         let mark = ContentHash::of_bytes(&serde_json::to_vec(&features).map_err(|e| e.to_string())?);
         let d = self.store().get(base);
         let (mut key, kind, name, quality) = (d.key.clone(), d.kind, d.label.clone(), d.quality);
@@ -1209,7 +1280,7 @@ impl AssemblyDocument {
             && self.store().get(found).mesh.is_some()
             && self.cut_shapes.contains_key(&found)
         {
-            return Ok(found);
+            return Ok((found, false));
         }
         let made = self.store.intern(key.clone(), kind, name);
         self.store.get_mut(made).quality = quality;
@@ -1221,45 +1292,74 @@ impl AssemblyDocument {
         self.cut_shapes.insert(made, shape);
         self.share_reference(base, made);
         // A picture made before the structure was read again, or saved in the file.
-        let (mesh, built) = match self.cut_meshes.get(&key).cloned().or_else(|| self.saved_cut(made)) {
-            Some(kept) => kept,
-            None => {
-                let built = self.build_cut(made)?;
-                self.store.get_mut(made).state = LoadState::ExactReady;
-                built
-            }
-        };
-        self.cut_shapes.get_mut(&made).expect("just inserted").built = built;
-        let state = self.store.get(made).state;
-        self.store.set_mesh(made, mesh, None);
-        if state == LoadState::ExactReady {
-            self.store.get_mut(made).state = state;
+        let kept = self.cut_meshes.get(&key).cloned().or_else(|| self.saved_cut(made));
+        let missing = kept.is_none();
+        if let Some((mesh, built)) = kept {
+            self.show_cut(made, mesh, built);
         }
-        self.changes.meshes.push(made);
-        Ok(made)
+        Ok((made, missing))
     }
 
-    /// Builds a derived definition's part, pictures it and notes what each cut did.
-    fn build_cut(&mut self, made: DefinitionIndex) -> Result<(Arc<DisplayMesh>, Built), String> {
+    /// Gives a derived definition its picture and what was found when it was built.
+    fn show_cut(&mut self, made: DefinitionIndex, mesh: Arc<DisplayMesh>, built: Built) {
+        self.cut_shapes.get_mut(&made).expect("a derived definition").built = built;
+        self.store.set_mesh(made, mesh, None);
+        self.changes.meshes.push(made);
+    }
+
+    /// Builds the parts of the derived definitions `missing`, pictures them and notes what each
+    /// cut did. No part depends on another, so they are built on every core, as opening does.
+    /// Returns why each that could not be built was not.
+    fn build_cuts(&mut self, missing: &[DefinitionIndex]) -> HashMap<DefinitionIndex, String> {
         let source = self.options.display.clone();
-        let source = source.as_deref().and_then(|d| d.kernel_source()).ok_or("cuts cannot be shown in this view")?;
+        let Some(source) = source.as_deref().and_then(|d| d.kernel_source()) else {
+            return missing.iter().map(|d| (*d, "cuts cannot be shown in this view".to_owned())).collect();
+        };
+        let jobs: Vec<Result<CutJob, String>> = missing.iter().map(|d| self.cut_job(*d)).collect();
+        let build = |job: &Result<CutJob, String>| job.as_ref().map_err(Clone::clone)?.build(source);
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 8).min(jobs.len());
+        let built: Vec<Result<BuiltCut, String>> = if threads <= 1 || self.options.loads_here() {
+            jobs.iter().map(build).collect()
+        } else {
+            let next = AtomicUsize::new(0);
+            let mut done: Vec<(usize, Result<BuiltCut, String>)> = std::thread::scope(|scope| {
+                let work = || {
+                    let mut done = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(job) = jobs.get(i) else { return done };
+                        done.push((i, build(job)));
+                    }
+                };
+                let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+                workers.into_iter().flat_map(|w| w.join().expect("a cut builder")).collect()
+            });
+            done.sort_by_key(|(i, _)| *i);
+            done.into_iter().map(|(_, built)| built).collect()
+        };
+        let mut failed = HashMap::new();
+        for (&made, built) in missing.iter().zip(built) {
+            match built {
+                Ok((part, mesh, built)) => {
+                    self.keep_exact(made, part, source);
+                    self.show_cut(made, mesh, built);
+                    self.store.get_mut(made).state = LoadState::ExactReady;
+                }
+                Err(why) => {
+                    failed.insert(made, why);
+                }
+            }
+        }
+        failed
+    }
+
+    /// What builds the part of a derived definition.
+    fn cut_job(&self, made: DefinitionIndex) -> Result<CutJob, String> {
         let shape = &self.cut_shapes[&made];
-        let (base, features) = (shape.base, shape.features.clone());
-        // The part on its own, then the features one by one, to measure what each takes.
-        let (part, effects) = self.cut_exact(base, &[], &features)?;
-        let exact = part.clone();
-        let part = part.lock().map_err(|_| "the part is busy".to_owned())?;
-        let quality = self.store.get(made).quality.unwrap_or(part.settings().viewport);
-        let mut data = part
-            .display_data(&quality, &[Level::Standard])
-            .ok_or("the cut leaves nothing of the part")?
-            .map_err(|e| e.to_string())?;
-        let mesh = data.pop().ok_or("no picture of the cut part could be made")?.mesh;
-        let removed = effects.iter().any(|(_, e)| *e == Effect::Removed);
-        let variant = if removed { shape_number(&part)? } else { 0 };
-        drop(part);
-        self.keep_exact(made, exact, source);
-        Ok((Arc::new(mesh), Built { effects, variant }))
+        let (quality, features) = (self.store.get(made).quality, shape.features.clone());
+        let trial = self.cut_trials.get(&trial_mark(shape.base, &[], &features)?).cloned();
+        let input = if trial.is_none() { Some(self.uncut_input(shape.base)?) } else { None };
+        Ok(CutJob { trial, input, features, quality })
     }
 
     /// The copy of a cut part's picture a file this document reads holds, with what was

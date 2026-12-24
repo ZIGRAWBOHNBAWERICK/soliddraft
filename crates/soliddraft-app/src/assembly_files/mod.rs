@@ -117,9 +117,8 @@ pub fn apply(state: &mut AppState, action: FilesAction) {
             // The drawing lists the bill the panel is set to.
             let bom = state.assembly.report.view;
             let request = drawing::AssemblyDrawingRequest { bom, ..Default::default() };
-            match drawing::make_drawing(state, &request) {
-                Ok(said) => state.note(said, NoteKind::Ok),
-                Err(e) => state.note(e, NoteKind::Error),
+            if let Err(e) = drawing::start_drawing(state, &request) {
+                state.note(e, NoteKind::Error);
             }
         }
         // The browser has no folder to pick: it downloads the zip.

@@ -72,7 +72,9 @@ pub use binary::BinaryError;
 pub use bom::{Bom, BomLine, BomView};
 pub use configuration::{ComponentState, ConfigState, Configuration, Configurations, ExplodeStep};
 pub use configure::{PlacedOccurrence, component_path};
-pub use document::{AssemblyDocument, Changes, EditError, Opening, RebuildReport, RefChange, Selection, SourceReport};
+pub use document::{
+    AssemblyDocument, Changes, EditError, ExactInput, Opening, RebuildReport, RefChange, Selection, SourceReport,
+};
 pub use file::{AssemblyPackage, CopyReader, FileError, RefCopy, TruthEntries};
 pub use interference::{
     CheckCode, CheckRefusal, CheckReport, CheckRequest, CheckScope, CheckedPart, ClearanceOutcome, Contact,

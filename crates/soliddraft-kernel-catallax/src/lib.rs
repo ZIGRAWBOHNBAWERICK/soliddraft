@@ -6,6 +6,7 @@
 
 mod approximate;
 mod assembly_measure;
+mod assembly_views;
 mod body_relation;
 mod checks;
 mod construction;
@@ -3388,6 +3389,17 @@ impl Kernel for CatallaxKernel {
 
     fn view_curves(&self, body: BodyId, spec: &drawing::ViewSpec) -> KernelResult<drawing::ViewCurves> {
         self.observe("view_curves", || drawing_queries::view_curves(self, body, spec))
+    }
+    fn view_solid(&self, body: BodyId) -> KernelResult<Option<ViewSolid>> {
+        if self.approximate(body)?.is_some() {
+            return Ok(None);
+        }
+        // A lattice, a gyroid or a sheet has no exact solid; its own view says why.
+        let solid = drawing_queries::drawing_solid(self, body, "view_solid").ok();
+        Ok(solid.map(|solid| ViewSolid(solid)))
+    }
+    fn assembly_view(&self, parts: &[PlacedSolid], spec: &drawing::ViewSpec) -> KernelResult<AssemblyViewCurves> {
+        self.observe("assembly_view", || assembly_views::view(parts, spec))
     }
     /// A section for the screen is cut from the preview mesh, with no boolean; a
     /// certified one subtracts a half-space, as every backend's default does. Either is

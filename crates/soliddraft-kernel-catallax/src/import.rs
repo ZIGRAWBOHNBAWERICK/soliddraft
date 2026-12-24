@@ -22,16 +22,21 @@ pub(super) const TOO_COMPLEX: &str = "This file is too complex to open yet.";
 /// the command line give one answer.
 const EXACT_WORK: u64 = crate::request::EDIT_STOPGAP_WORK / 2;
 
-/// Runs the exact route of a fresh STEP import under [`EXACT_WORK`], so the import cannot
-/// spend what reading and drawing the approximate body needs. `None` once it reaches that
-/// share. The share is counted in work units, so every machine stops at the same place.
-fn within_exact_share<T>(run: impl FnOnce() -> T) -> Option<T> {
+/// What the exact route may spend when the approximate read could not open the body and
+/// the import can be cancelled: some bodies only the exact route can draw.
+const LAST_RESORT_WORK: u64 = 200 * crate::request::EDIT_STOPGAP_WORK;
+
+/// Runs the exact route of a STEP import under a share of the request, so the import
+/// cannot spend what reading and drawing the approximate body needs. `None` once it
+/// reaches that share. The share is counted in work units, so every machine stops at the
+/// same place.
+fn within_share<T>(share: u64, run: impl FnOnce() -> T) -> Option<T> {
     let attempt = catallax_numbers::capped_attempt(|| {
-        catallax_numbers::cap_attempt(EXACT_WORK);
+        catallax_numbers::cap_attempt(share);
         Ok(run())
     });
     // The stopped attempt did its work, so the request still pays for it.
-    attempt.map_err(|_| drop(catallax_numbers::OperationAllowance::reserve(EXACT_WORK))).ok()
+    attempt.map_err(|_| drop(catallax_numbers::OperationAllowance::reserve(share))).ok()
 }
 
 fn options(input: &ImportOptions) -> KernelResult<catallax_import::ImportOptions> {
@@ -501,9 +506,9 @@ impl CatallaxKernel {
         let decisions: Vec<catallax_import::Decision> = wire(request.decisions)?;
         let mut model = catallax_topology::Model::new();
         let options = options(request.options)?;
-        let mut apply = || {
+        let apply = |model: &mut catallax_topology::Model| {
             catallax_import::apply_source(
-                &mut model,
+                model,
                 source_format(format),
                 request.source,
                 request.name,
@@ -514,9 +519,21 @@ impl CatallaxKernel {
         };
         // With no saved record and no repair answer, the approximate read can answer instead.
         let shared = format == ImportFormat::Step && request.record.is_none() && decisions.is_empty();
-        let imported = during_open(format, || if shared { within_exact_share(apply) } else { Some(apply()) })?;
-        let Some(imported) = imported else {
-            return self.import_tolerant_body(tag, request);
+        let imported = during_open(format, || {
+            if shared { within_share(EXACT_WORK, || apply(&mut model)) } else { Some(apply(&mut model)) }
+        })?;
+        let imported = match imported {
+            Some(imported) => imported,
+            None => match self.import_tolerant_body(tag, request) {
+                Err(refused) if soliddraft_kernel_api::Interrupt::current().is_some() => {
+                    model = catallax_topology::Model::new();
+                    match during_open(format, || within_share(LAST_RESORT_WORK, || apply(&mut model)))? {
+                        Some(Ok(imported)) => Ok(imported),
+                        _ => return Err(refused),
+                    }
+                }
+                answer => return answer,
+            },
         };
         let imported = match imported {
             Ok(imported) => imported,

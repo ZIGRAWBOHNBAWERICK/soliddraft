@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 use soliddraft_document::DocKind;
-use soliddraft_kernel_api::{BodyAccuracy, BodyId, BodyKind, Kernel, MassProperties};
+use soliddraft_kernel_api::{BodyAccuracy, BodyId, BodyKind, Kernel, MassEstimate, MassProperties};
 use soliddraft_materials::mass::{self, Mass, Placed, Unknown};
 use soliddraft_model::{Document as PartDocument, FeatureStatus};
 
@@ -53,8 +53,8 @@ pub struct PartMass {
     pub volume_mm3: f64,
     /// Mass, centre of mass and inertia in the assembly's frame, or why they are unknown.
     pub mass: Result<Mass, String>,
-    /// Whether it was built within a tolerance, so its numbers are estimates.
-    pub approximate: bool,
+    /// Set when its shape is approximate, so its numbers are estimates.
+    pub estimate: Option<MassEstimate>,
     /// Whether it could be measured at all.
     pub measured: bool,
 }
@@ -64,6 +64,9 @@ pub struct PartMass {
 pub struct MassReport {
     /// The volume of the parts counted, mm³.
     pub volume_mm3: f64,
+    /// Set when that volume holds an estimated part.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<MassEstimate>,
     /// Mass, centre of mass and inertia in the assembly's frame; unset while a part's
     /// mass is unknown or nothing was measured.
     pub mass: Option<Mass>,
@@ -83,7 +86,7 @@ pub struct MassReport {
 struct Measured {
     volume: f64,
     mass: Result<Mass, Unknown>,
-    approximate: bool,
+    estimate: Option<MassEstimate>,
 }
 
 impl AssemblyDocument {
@@ -93,6 +96,7 @@ impl AssemblyDocument {
         let parts = self.part_masses(source, measure);
         let mut report = MassReport::default();
         let mut placed = Vec::new();
+        let mut volumes = Vec::new();
         for occurrence in self.unread_sub_assemblies() {
             report.left_out.push(NamedPart {
                 path: occurrence.path,
@@ -108,8 +112,14 @@ impl AssemblyDocument {
             }
             report.parts += 1;
             report.volume_mm3 += part.volume_mm3;
-            if part.approximate {
-                report.approximate.push(named("built within a tolerance, so its numbers are estimates".into()));
+            volumes.push((part.volume_mm3, part.estimate));
+            if let Some(estimate) = part.estimate {
+                // "estimate, within about 0.2%" reads on from "estimates".
+                let words = estimate.words();
+                let within = words.trim_start_matches("estimate");
+                report
+                    .approximate
+                    .push(named(format!("its shape is approximate, so its numbers are estimates{within}")));
             }
             match &part.mass {
                 Ok(mass) => {
@@ -121,6 +131,7 @@ impl AssemblyDocument {
                 Err(why) => report.unknown_mass.push(named(why.clone())),
             }
         }
+        report.estimate = MassEstimate::total(volumes);
         if report.unknown_mass.is_empty() && !placed.is_empty() {
             report.mass = Some(mass::combine_in_place(placed));
         }
@@ -137,16 +148,16 @@ impl AssemblyDocument {
         leaves
             .into_iter()
             .map(|occurrence| {
-                let out = |mass, volume_mm3, approximate, measured| PartMass {
+                let out = |mass, volume_mm3, estimate, measured| PartMass {
                     path: occurrence.path.clone(),
                     name: occurrence.label.clone(),
                     volume_mm3,
                     mass,
-                    approximate,
+                    estimate,
                     measured,
                 };
                 if occurrence.kind != DocKind::Part {
-                    return out(Err("a mesh reference with no exact solid".into()), 0.0, false, false);
+                    return out(Err("a mesh reference with no exact solid".into()), 0.0, None, false);
                 }
                 let part = measured.entry(occurrence.definition).or_insert_with(|| {
                     let part = self.exact(occurrence.definition, source)?;
@@ -161,9 +172,9 @@ impl AssemblyDocument {
                             }
                             Err(why) => Err(why.to_string()),
                         };
-                        out(mass, part.volume, part.approximate, true)
+                        out(mass, part.volume, part.estimate, true)
                     }
-                    Err(why) => out(Err(why.clone()), 0.0, false, false),
+                    Err(why) => out(Err(why.clone()), 0.0, None, false),
                 }
             })
             .collect()
@@ -202,7 +213,7 @@ fn measure_part(part: &PartDocument, measure: &Measure<'_>) -> Result<Measured, 
     let mut volume = 0.0;
     let mut masses = Vec::new();
     let mut unknown = None;
-    let mut approximate = false;
+    let mut estimates = Vec::new();
     for (key, body) in part.live_bodies() {
         if kernel.body_kind(body).is_ok_and(|kind| kind == BodyKind::Sheet) {
             continue;
@@ -212,7 +223,8 @@ fn measure_part(part: &PartDocument, measure: &Measure<'_>) -> Result<Measured, 
             return Err("its body encloses no volume".into());
         }
         volume += properties.volume;
-        approximate |= kernel.body_accuracy(body).is_ok_and(|a| a != BodyAccuracy::Exact);
+        let approximate = kernel.body_accuracy(body).is_ok_and(|a| a != BodyAccuracy::Exact);
+        estimates.push((properties.volume, properties.estimate.or(approximate.then(MassEstimate::default))));
         match mass::of_body(&properties, part.body_material(key, part.active_configuration())) {
             Ok(mass) => masses.push(mass),
             Err(why) => unknown = Some(why),
@@ -225,5 +237,5 @@ fn measure_part(part: &PartDocument, measure: &Measure<'_>) -> Result<Measured, 
         Some(why) => Err(why),
         None => Ok(mass::combine_in_place(masses)),
     };
-    Ok(Measured { volume, mass, approximate })
+    Ok(Measured { volume, mass, estimate: MassEstimate::total(estimates) })
 }

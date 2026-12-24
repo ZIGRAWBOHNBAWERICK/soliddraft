@@ -71,7 +71,7 @@ fn a_numerical_body_displays_and_its_faces_and_edges_pick_and_measure() {
     let top = doc.faces.iter().find(|face| (face.centroid.z - 6.0).abs() < 1e-6).unwrap();
     let face = details(&doc, Selection::Face(top.id));
     assert_eq!(row(&face, "Carrier accuracy"), Some("Approximate, built within 0.01 mm"));
-    assert_eq!(row(&face, "Area"), Some("80.0 mm²"));
+    assert_eq!(row(&face, "Area"), Some("80.0 mm² (estimate)"));
 
     let measured = soliddraft_app::measure::measure(&doc, Selection::Face(top.id)).unwrap();
     assert_eq!(measured["certainty"], "approximate");
@@ -90,7 +90,7 @@ fn a_numerical_body_has_mass_properties_marked_approximate() {
     assert!(mass.centroid.distance(Vec3::new(0.0, 0.0, 3.0)) < 1e-6);
     let feature = details(&doc, Selection::Feature(extrude));
     assert_eq!(row(&feature, "Accuracy"), Some(WORDS));
-    assert_eq!(row(&feature, "Volume"), Some("480 mm³"));
+    assert_eq!(row(&feature, "Volume"), Some("480 mm³ (estimate)"));
 }
 
 #[test]

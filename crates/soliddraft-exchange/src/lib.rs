@@ -98,8 +98,17 @@ pub struct MeshReport {
     /// Vertices in the indexed mesh, shared across faces except where OBJ keeps normals separate.
     pub vertices: usize,
     /// The kernel's bound, in millimetres, on the distance between the mesh and the exact
-    /// surface, after rounding to the file's 32-bit coordinates.
-    pub chord_height: f64,
+    /// surface, after rounding to the file's 32-bit coordinates. For a part that is not
+    /// exact it is the greatest distance found, and no bound. `None` where that could not
+    /// be measured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chord_height: Option<f64>,
+    /// True for a part that is not exact.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sampled: bool,
+    /// The chord height asked for, where the mesh of a part that is not exact misses it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missed_mm: Option<f64>,
     /// True when every edge joins exactly two triangles that run it in opposite
     /// directions, so the mesh bounds a volume.
     pub closed: bool,
@@ -168,7 +177,21 @@ impl Report {
                 r.mass_bodies, r.label
             ),
             Report::Mesh(r) => {
-                let mut s = format!("{} triangles; within {} mm of the exact part", r.triangles, r.chord_height);
+                let mut s = match (r.sampled, r.chord_height) {
+                    (false, Some(chord)) => format!("{} triangles; within {chord} mm of the exact part", r.triangles),
+                    (true, Some(stray)) => {
+                        let mut s =
+                            format!("{} triangles; approximate part, within {} mm", r.triangles, bound_mm(stray));
+                        if let Some(asked) = r.missed_mm {
+                            s += &format!(", over the {asked} mm asked for");
+                        }
+                        s
+                    }
+                    (_, None) => format!(
+                        "{} triangles; approximate part; how far the mesh lies from it is not known",
+                        r.triangles
+                    ),
+                };
                 if let Some(check) = &r.print_check {
                     s = format!(
                         "{} triangles; within {} mm; {} print route",
@@ -326,14 +349,25 @@ pub fn export(
         Format::Stl | Format::ThreeMf | Format::Obj => {
             tolerance.check().map_err(ExportError::Invalid)?;
             let qualified = kernel.print_mesh(body, &tolerance.params())?;
-            let mesh = match &qualified {
-                Some(output) => output.mesh.clone(),
-                None => kernel.tessellate(body, &tolerance.params())?,
+            // An imported part that is not exact states what its own mesh was found to be, never
+            // the chord that was asked for.
+            let asked = tolerance.chord_height;
+            let (mesh, chord_height) = match &qualified {
+                Some(output) => (output.mesh.clone(), Some(asked)),
+                None => match kernel.sampled_mesh(body, &tolerance.params())? {
+                    Some(sampled) => (sampled.mesh, sampled.stray_mm),
+                    None => {
+                        let mesh = kernel.tessellate(body, &tolerance.params())?;
+                        let stated = (!mesh.unproved).then_some(asked);
+                        (mesh, stated)
+                    }
+                },
             };
+            let missed_mm = chord_height.filter(|found| mesh.unproved && *found > asked).map(|_| asked);
             let welded = mesh::weld(&mesh);
             let closed = welded.is_closed();
             let bytes = match format {
-                Format::Obj => obj::write(&mesh, name, tolerance.chord_height),
+                Format::Obj => obj::write(&mesh, name, chord_height),
                 Format::Stl => {
                     qualified.as_ref().map_or_else(|| stl::write(&welded, name), |output| output.stl.clone())
                 }
@@ -344,7 +378,9 @@ pub fn export(
             let report = MeshReport {
                 triangles: welded.triangles.len(),
                 vertices: if format == Format::Obj { mesh.positions.len() } else { welded.positions.len() },
-                chord_height: tolerance.chord_height,
+                chord_height,
+                sampled: mesh.unproved,
+                missed_mm,
                 closed,
                 unavailable_controls: mesh.unavailable_controls,
                 print_check: qualified.map(|output| output.report),
@@ -424,7 +460,9 @@ mod tests {
                 let report = Report::Mesh(MeshReport {
                     triangles: 12,
                     vertices: 8,
-                    chord_height: 0.1,
+                    chord_height: Some(0.1),
+                    sampled: false,
+                    missed_mm: None,
                     closed,
                     unavailable_controls: unavailable_controls.clone(),
                     print_check: None,

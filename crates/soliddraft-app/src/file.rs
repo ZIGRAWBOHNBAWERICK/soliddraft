@@ -6,8 +6,9 @@
 
 use crate::document::Document;
 use soliddraft_kernel_api::{Interrupt, Kernel};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use soliddraft_document::DocKind;
 pub use soliddraft_model::file::{EXTENSION, Extras, FORMAT, LEGACY_EXTENSION};
@@ -298,11 +299,22 @@ fn recent_file() -> Option<PathBuf> {
     config_dir().map(|d| d.join("recent.json"))
 }
 
+/// The recent-files lists not on disk yet, by the file each goes in. The window's thread hands
+/// a list over and goes on: on a busy disk even making a file can hold it for many frames.
+static RECENT: Mutex<BTreeMap<PathBuf, Vec<PathBuf>>> = Mutex::new(BTreeMap::new());
+static RECENT_KEPT: Condvar = Condvar::new();
+
+fn recent_waiting() -> MutexGuard<'static, BTreeMap<PathBuf, Vec<PathBuf>>> {
+    RECENT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The most recently used part and drawing files, newest first, existing files only.
 pub fn recent() -> Vec<PathBuf> {
-    let Some(file) = config_read_file("recent.json") else { return Vec::new() };
-    let Ok(text) = std::fs::read_to_string(file) else { return Vec::new() };
-    let list: Vec<PathBuf> = serde_json::from_str(&text).unwrap_or_default();
+    let waiting = recent_file().and_then(|file| recent_waiting().get(&file).cloned());
+    let list = waiting.unwrap_or_else(|| {
+        let text = config_read_file("recent.json").and_then(|file| std::fs::read_to_string(file).ok());
+        text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    });
     list.into_iter().filter(|p| p.exists()).collect()
 }
 
@@ -313,26 +325,67 @@ pub fn remember(path: &Path) {
     list.retain(|p| *p != path);
     list.insert(0, path);
     list.truncate(RECENT_LIMIT);
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Ok(text) = serde_json::to_string_pretty(&list) {
-        // Whole or not at all: a reader never finds a half-written list and drops it. The
-        // window waits for this on every open, so it does not wait for the disk.
-        let _ = soliddraft_document::replace_soon(&file, text.as_bytes());
-    }
+    keep_recent(file, list);
 }
 
 pub fn forget_all() {
     if let Some(file) = recent_file() {
-        let _ = soliddraft_document::save_atomic(&file, b"[]");
+        keep_recent(file, Vec::new());
     }
+}
+
+/// Writes a list on a thread of its own. One thread writes a file at a time and writes the
+/// newest list last.
+fn keep_recent(file: PathBuf, list: Vec<PathBuf>) {
+    let writing = recent_waiting().insert(file.clone(), list).is_some();
+    if !writing {
+        let name = "recent files".to_owned();
+        let to = file.clone();
+        if std::thread::Builder::new().name(name).spawn(move || write_recent(&to)).is_err() {
+            write_recent(&file);
+        }
+    }
+}
+
+fn write_recent(file: &Path) {
+    while let Some(list) = recent_waiting().get(file).cloned() {
+        if let Ok(text) = serde_json::to_string_pretty(&list) {
+            // Whole or not at all: a reader never finds a half-written list and drops it.
+            let _ = soliddraft_document::save_atomic(file, text.as_bytes());
+        }
+        let mut waiting = recent_waiting();
+        if waiting.get(file) == Some(&list) {
+            waiting.remove(file);
+            RECENT_KEPT.notify_all();
+        }
+    }
+}
+
+/// Waits until the recent-files lists are on disk, for a moment at most: the app does before
+/// it closes.
+pub fn finish_recent() {
+    let wait = std::time::Duration::from_secs(5);
+    let _ = RECENT_KEPT.wait_timeout_while(recent_waiting(), wait, |waiting| !waiting.is_empty());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::document::{Command, ExtrudeParams, FeatureKind};
+
+    #[test]
+    fn the_newest_recent_list_is_the_one_left_on_disk() {
+        let dir = std::env::temp_dir().join(format!("soliddraft-recent-{}", std::process::id()));
+        let file = dir.join("recent.json");
+        let list = |i: usize| vec![PathBuf::from(format!("part-{i}.dwprt"))];
+        for i in 0..50 {
+            keep_recent(file.clone(), list(i));
+        }
+        finish_recent();
+        let kept: Vec<PathBuf> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(kept, list(49));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn config_falls_back_per_file_and_preserves_current_values() {

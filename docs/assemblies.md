@@ -1204,7 +1204,7 @@ What was slow, and why:
 | Mate edits and drags | the whole assembly was solved and proved again for each move | only the mechanism that changes, with what is known of the others kept |
 | Cuts | each placement read, built and meshed its part again and measured its volume twice | one build per part, shared by its cuts; the boundary shows whether a cut took anything |
 | Frames of a large assembly | the whole assembly was hashed every frame to see if it had changed | hashed once a change |
-| Opening | files were checked again on the window's thread, which also waited for the disk to keep the recent list | the loader's check stands, and the list is written without waiting |
+| Opening | files were checked again on the window's thread, which also wrote the recent list to disk | the loader's check stands, and another thread writes the list |
 | Drawings | views were worked out one after another | side by side, one thread each |
 
 Still over the limits this was judged by (100 ms a click, 16 ms a frame, 2 s a rebuild):

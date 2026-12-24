@@ -13,18 +13,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Replaces `path` with `bytes` whole or not at all, without waiting for the disk: a reader
-/// never finds half a file, but a power cut may lose the change. For what the app keeps for
-/// convenience and writes while the user waits; documents take [`save_atomic`].
-pub fn replace_soon(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = temporary_name(path);
-    let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
-}
-
 /// Writes `bytes` to `path` atomically, making its folder first.
 pub fn save_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = stage(path, bytes)?;

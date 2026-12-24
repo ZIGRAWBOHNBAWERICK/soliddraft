@@ -969,6 +969,8 @@ impl SolidDraftApp {
                 self.state.provider_dialog = Some(crate::chat::ProviderDialog::new(&crate::settings::assistant()))
             }
             AppAction::RunScript => crate::script::choose(&mut self.state),
+            AppAction::PartScript => self.state.script.panel.open = !self.state.script.panel.open,
+            AppAction::SaveAsScript => crate::script::panel::save_as_script(&mut self.state),
             AppAction::NewPart => {
                 self.state.start = None;
                 self.state.drawing_after_open = false;

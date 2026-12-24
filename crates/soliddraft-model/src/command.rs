@@ -314,6 +314,20 @@ pub enum Command {
         /// The state.
         state: Box<crate::pmi::PartPmi>,
     },
+    /// Replaces the script the part keeps, or drops it. The features stay as they are.
+    SetScript {
+        /// The script.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        script: Option<crate::PartScript>,
+    },
+    /// Replaces what a script describes of the part by what a run of it made; see
+    /// [`Document::take_contents_of`].
+    SetContents {
+        /// The features, values, materials and script.
+        part: Box<crate::script::WholePart>,
+        /// What the undo menu says.
+        label: String,
+    },
     /// Several commands as one undo entry, such as an assistant proposal.
     Batch {
         /// What the batch does, for the undo menu.
@@ -1038,7 +1052,8 @@ impl Document {
         if crate::configs::handles(&command, !self.configurations.is_empty()) {
             return self.apply_configuration(command);
         }
-        let capture = !self.configurations.is_empty() && !matches!(command, Command::Batch { .. });
+        let whole = matches!(command, Command::Batch { .. } | Command::SetContents { .. } | Command::SetScript { .. });
+        let capture = !self.configurations.is_empty() && !whole;
         let before =
             capture.then(|| (Box::new(self.configurations.clone()), self.values.clone(), self.features.clone()));
         let properties = self.properties.clone();
@@ -1127,6 +1142,7 @@ impl Document {
             | Command::EditParameters { .. }
             | Command::SetConfigurationGrid { .. }
             | Command::RestoreConfigurations { .. }) => self.apply_configuration(command),
+            command @ (Command::SetScript { .. } | Command::SetContents { .. }) => self.apply_script(command),
             command @ (Command::Track { .. }
             | Command::SetValue { .. }
             | Command::Drive { .. }
@@ -1139,8 +1155,7 @@ impl Document {
                 self.check_inputs(&kind)?;
                 let position = position.unwrap_or_else(|| self.active_count());
                 let name = name.unwrap_or_else(|| self.fresh_name(kind.base_name()));
-                let feature =
-                    Feature { body: 0, id: FeatureId(self.next_id), name, kind, suppressed: false, via_assistant };
+                let feature = Feature { body: 0, id: self.give_id(), name, kind, suppressed: false, via_assistant };
                 let id = feature.id;
                 let label = format!("add {}", feature.name);
                 self.insert(feature.clone(), position)?;
@@ -1157,7 +1172,7 @@ impl Document {
                 let position = position.unwrap_or_else(|| self.active_count());
                 let feature = Feature {
                     body,
-                    id: FeatureId(self.next_id),
+                    id: self.give_id(),
                     name: self.fresh_name(kind.base_name()),
                     kind,
                     suppressed: false,

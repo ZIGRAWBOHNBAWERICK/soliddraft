@@ -9,6 +9,11 @@
 // and its saved file as they were. Then come programs that would hold or break the page: the
 // kernel worker runs them, so the page draws on, stops them at their time, and Cancel works.
 //
+// The part and its script in step: C3 the stepped shaft, whose seat the visitor makes 22 in
+// the values table and whose script the visitor replaces in its panel, and C4 the plate drawn
+// by hand, which becomes a script and is made 12 thick. The text of the part's script comes
+// from the read-only `shown_part_script` export.
+//
 // The report of the last run comes from the read-only `shown_script` export.
 
 import fs from 'node:fs';
@@ -25,6 +30,7 @@ const downloads = path.join(path.resolve(out), 'downloads');
 fs.rmSync(downloads, { recursive: true, force: true });
 fs.mkdirSync(downloads, { recursive: true });
 const NEW_PART = [124, 143];
+const OPEN = [663, 147];
 const SCRIPTS = fileURLToPath(new URL('../crates/soliddraft-app/tests/scripts/', import.meta.url));
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -77,6 +83,69 @@ async function runText(v, name, source, meanwhile = async () => {}, chosen) {
   throw new Error(`${name}: no report`);
 }
 
+// Waits until the part's script passes `is`, and answers it.
+async function script(v, what, is) {
+  let text = '';
+  for (let t = 0; t < 600; t++) {
+    await v.stopped(what);
+    text = await v.eval('window.wasmBindings.shown_part_script()');
+    if (is(text)) return text;
+    await sleep(100);
+  }
+  await v.shot('script-not-changed');
+  throw new Error(`${what}: ${JSON.stringify(text)}, ${await v.eval('window.wasmBindings.shown_script()')}`);
+}
+
+// Types a new value into a cell of the values table.
+async function size(v, name, value) {
+  await v.click(await v.control(`Default ${name}`));
+  await v.key('a', 'KeyA', 65, 2);
+  await v.type(value);
+  await v.key('Enter', 'Enter', 13, 0, '\r');
+}
+
+async function inStep(v) {
+  const shaft = fs.readFileSync(path.join(SCRIPTS, 'c3-shaft.ts'), 'utf8');
+  same((await run(v, 'c3-shaft.ts')).volume_mm3, 47850.32, 'C3 with a 20 mm seat');
+  await v.command('Parameters');
+  await v.click(await v.control('Expand'));
+  await size(v, 'Sketch2.D1', '22');
+  const said = await script(v, 'C3 made 22 in the app', text => text.includes('diameter: 22 /* bearing seat */'));
+  same(said.startsWith(shaft.replace('diameter: 20', 'diameter: 22')), true, 'the rest of the script is as it was');
+  await v.click(await v.control('Back to dock'));
+  same((await run(v, 'measure.ts')).volume_mm3, 50403.5, 'C3 with a 22 mm seat');
+
+  await v.command('Part script');
+  await v.click(await v.control('Script text'));
+  await v.shot('c3-script');
+  await v.key('a', 'KeyA', 65, 2);
+  const rod = d => `part.start_over(); part.sketch({ plane: "top", shapes: [{ shape: "circle", center: [0, 0], diameter: ${d} }] }); part.extrude({ sketch: "previous", depth: 10, flip: false });`;
+  await v.type(rod(10));
+  await v.click(await v.control('Script Run'));
+  await script(v, 'the script edited in its panel', text => text === rod(10));
+  same((await run(v, 'measure.ts')).volume_mm3, 785.4, 'the part its edited script makes');
+  await v.shot('c3-edited-script');
+
+  await v.load();
+  await v.choose(path.join(SCRIPTS, 'c4-plate-by-hand.dwprt'), () => v.click(OPEN));
+  await v.settle(3000);
+  same(await v.eval('window.wasmBindings.shown_part_script()'), '', 'the plate drawn by hand has no script');
+  await v.command('Save part as script');
+  await script(v, 'C4 saved as a script', text => text.includes('size("thickness", 10);'));
+  same((await run(v, 'measure.ts')).volume_mm3, 80360.28, 'C4 from its script');
+  await v.shot('c4-script');
+  await v.command('Parameters');
+  await v.click(await v.control('Expand'));
+  await size(v, 'thickness', '12');
+  await script(v, 'C4 made 12 thick', text => text.includes('size("thickness", 12);'));
+  await v.click(await v.control('Back to dock'));
+  same((await run(v, 'measure.ts')).volume_mm3, 99286.59, 'C4 12 thick');
+  await v.shot('c4-12');
+  await v.load();
+  await v.click(NEW_PART);
+  await v.settle(1500);
+}
+
 async function main() {
   browser = await new CanvasBrowser({
     chrome, profile, size: { width: 1400, height: 813 }, url, out, downloads, extra,
@@ -107,6 +176,8 @@ async function main() {
   const pin = await run(v, 'c2-pin.ts');
   same(pin.clashes, [{ bodies: ['Body 1', 'Body 2'], volume_mm3: 360.28 }], 'C2 with the pin');
   await v.shot('c2-pin');
+
+  await inStep(v);
 
   same((await run(v, 'c4-plate.ts')).volume_mm3, 80360.28, 'the plate');
   const save = label => v.download(label, () => v.key('s', 'KeyS', 83, 2, 's'));
@@ -176,7 +247,7 @@ async function main() {
   await v.shot('after-cancel');
   same((await run(v, 'measure.ts')).volume_mm3, 80360.28, 'the plate after the endless scripts');
   check(fs.readFileSync(await save('the plate again')).equals(saved), 'the saved plate changed');
-  console.log(`Code mode in the browser: C1, C2, C5 and the endless scripts pass in ${runs} script runs with the desktop's volumes and mass.`);
+  console.log(`Code mode in the browser: C1 to C5 and the endless scripts pass in ${runs} script runs with the desktop's volumes and mass.`);
 }
 
 try {

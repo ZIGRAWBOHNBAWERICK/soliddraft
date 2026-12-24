@@ -196,6 +196,8 @@ impl Document {
             log: Vec::new(),
             last_solve: None,
             journal: None,
+            script: self.script.clone(),
+            planned: self.planned.clone(),
         }
     }
 

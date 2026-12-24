@@ -325,6 +325,10 @@ impl AppTools<'_> {
         let assembly_active = self.state.assembly.is_active();
         Some(match name {
             "model_summary" => Ok(self.summary()),
+            "save_as_script" if cfg!(target_arch = "wasm32") => Err("save it from the Script panel here".into()),
+            "save_as_script" => {
+                crate::script::save_as_script(&mut self.state.doc).map(|script| json!({ "script": script }))
+            }
             "undo" if assembly_active => crate::assembly::tools::step(self.state, true),
             "redo" if assembly_active => crate::assembly::tools::step(self.state, false),
             "undo" if drawing_active => self.step_drawing(true),
@@ -972,8 +976,15 @@ impl ToolHost for AppTools<'_> {
                 crate::app::Tab::Viewport
             });
         }
-        // What the window's frames do after a change: the checked mesh replaces a GPU
-        // preview, and the drawing follows its part.
+        // What the window's frames do after a change: the part's script follows it, the checked
+        // mesh replaces a GPU preview, and the drawing follows its part.
+        // The browser runs scripts beside the page, so there the frames do it.
+        let followed =
+            if cfg!(target_arch = "wasm32") { Ok(()) } else { crate::script::sync::follow_now(&mut self.state.doc) };
+        let out = match followed {
+            Err(why) if !out.is_error => ToolOutput::error(why),
+            _ => out,
+        };
         self.state.doc.finish_display();
         drawing::follow_part(self.state);
         out

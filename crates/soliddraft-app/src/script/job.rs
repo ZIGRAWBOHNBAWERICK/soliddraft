@@ -11,11 +11,13 @@ use std::time::Duration;
 
 use serde_json::Value;
 use soliddraft_assistant::{Caller, ToolOutput};
+#[cfg(target_arch = "wasm32")]
+use soliddraft_script::Place;
 use soliddraft_script::{CANCELLED, Failure};
 use web_time::Instant;
 
-use super::{Found, Tried, apply, label, told, tools};
-use crate::state::AppState;
+use super::{Found, How, Tried, apply, label, sync, told, tools};
+use crate::state::{AppState, NoteKind};
 
 /// Why a second script does not start.
 pub(super) const BUSY: &str = "Another script is still running. Wait for it to end, or cancel it.";
@@ -32,6 +34,25 @@ pub(crate) enum Whose {
     File(String),
     /// The assistant sent it with this tool input: it becomes a card.
     Assistant { input: Value, caller: Caller },
+    /// The user edited the part's own script in its panel.
+    Panel,
+    /// The part was written as a script, which must make the same part before it stays.
+    Written,
+    /// An edit in the app changed the part's script: the script must make the edited part.
+    Follow(sync::Following),
+}
+
+impl Whose {
+    /// What the user is told that runs, or none for what the app does by itself.
+    fn shown(&self) -> Option<&str> {
+        match self {
+            Self::File(name) => Some(name),
+            Self::Assistant { .. } => Some("The assistant's script"),
+            Self::Panel => Some("The part's script"),
+            Self::Written => Some("Saving the part as a script"),
+            Self::Follow(_) => None,
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -40,9 +61,17 @@ type Ran = Tried;
 #[cfg(target_arch = "wasm32")]
 type Ran = (Vec<super::host::Called>, Value);
 
+/// How the script that runs was started. The page runs its commands again the same way.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+struct Asked {
+    source: String,
+    how: How,
+}
+
 /// The script that runs now. Dropping it stops it.
 pub(crate) struct Job {
     whose: Whose,
+    asked: Asked,
     found: Found,
     began: Instant,
     cancelled: bool,
@@ -65,12 +94,43 @@ impl Drop for Job {
     }
 }
 
-/// Starts `source` on a copy of the open part.
-pub(super) fn start(state: &mut AppState, source: &str, whose: Whose) -> Result<(), String> {
-    if state.script.job.is_some() {
+/// A script that waits for the app's own check of an edit.
+pub(crate) struct Next {
+    source: String,
+    whose: Whose,
+    fresh: bool,
+}
+
+/// Whether a script that somebody asked for runs or waits. The app's own check of an edit is
+/// not one.
+pub(super) fn busy(state: &AppState) -> bool {
+    let asked = |job: &Job| !matches!(job.whose, Whose::Follow(_));
+    state.script.next.is_some() || state.script.job.as_ref().is_some_and(asked)
+}
+
+/// Starts the script that waits, once the part and its script are in step.
+pub(super) fn start_next(state: &mut AppState) {
+    if state.script.job.is_some() || state.script.next.is_none() || !sync::settled_now(state) {
+        return;
+    }
+    if let Some(Next { source, whose, fresh }) = state.script.next.take()
+        && let Err(message) = start(state, &source, whose, fresh)
+    {
+        state.note(message, NoteKind::Error);
+    }
+}
+
+/// Starts `source` on a copy of the open part, or on an empty one when it is `fresh`.
+pub(super) fn start(state: &mut AppState, source: &str, whose: Whose, fresh: bool) -> Result<(), String> {
+    if busy(state) {
         return Err(BUSY.into());
     }
-    let assistant = matches!(whose, Whose::Assistant { .. });
+    if state.script.job.is_some() {
+        state.script.next = Some(Next { source: source.to_owned(), whose, fresh });
+        return Ok(());
+    }
+    let how = How { assistant: matches!(whose, Whose::Assistant { .. }), fresh };
+    let asked = Asked { source: source.to_owned(), how };
     let (sender, answer) = channel();
     let ctx = state.script.ctx.clone();
     let (found, began, cancelled) = (Found::of(&state.doc), Instant::now(), false);
@@ -82,12 +142,12 @@ pub(super) fn start(state: &mut AppState, source: &str, whose: Whose) -> Result<
             .name("script".into())
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
-                let ran = stop.run(|| super::attempt(&doc, &source, assistant, &|| stop.stopped()));
+                let ran = stop.run(|| super::attempt(&doc, &source, how, &|| stop.stopped()));
                 let _ = sender.send(ran);
                 ctx.request_repaint();
             })
             .map_err(|error| format!("The script could not start: {error}."))?;
-        Job { whose, found, began, cancelled, answer, interrupt }
+        Job { whose, asked, found, began, cancelled, answer, interrupt }
     };
     #[cfg(target_arch = "wasm32")]
     let job = {
@@ -96,7 +156,8 @@ pub(super) fn start(state: &mut AppState, source: &str, whose: Whose) -> Result<
         let (_, part) = state.doc.model().snapshot().encode().map_err(|error| error.to_string())?;
         let job = crate::kernel_worker::Job::Script {
             source: source.to_owned(),
-            assistant,
+            assistant: how.assistant,
+            fresh,
             active_body: state.doc.active_body,
         };
         let answered = move |answer: Result<Value, String>| {
@@ -105,7 +166,7 @@ pub(super) fn start(state: &mut AppState, source: &str, whose: Whose) -> Result<
         let kernel = state.doc.kernel().clone();
         crate::kernel_worker::submit(part.to_vec(), &job, kernel, &ctx, move || wanted.get(), answered)
             .map_err(|_| "The script could not start. Reload the page and try again.".to_owned())?;
-        Job { whose, found, began, cancelled, answer, live }
+        Job { whose, asked, found, began, cancelled, answer, live }
     };
     state.script.job = Some(job);
     Ok(())
@@ -129,21 +190,27 @@ fn heard(answer: Result<Value, String>) -> Result<Ran, Failure> {
 pub(crate) fn start_for_assistant(state: &mut AppState, input: Value, caller: &Caller) -> Result<(), String> {
     let source = input["script"].as_str().unwrap_or_default().to_owned();
     state.script.answer = None;
-    start(state, &source, Whose::Assistant { input, caller: caller.clone() })
+    start(state, &source, Whose::Assistant { input, caller: caller.clone() }, false)
 }
 
 /// Stops the assistant's script when its answer is stopped.
 pub(crate) fn stop_for_assistant(state: &mut AppState) {
     state.script.job.take_if(|job| matches!(job.whose, Whose::Assistant { .. }));
+    state.script.next.take_if(|next| matches!(next.whose, Whose::Assistant { .. }));
     state.script.answer = None;
 }
 
 /// Takes the result of the script that runs, once it has one. The window asks each frame.
 pub(crate) fn poll(state: &mut AppState) {
     let Some(job) = &state.script.job else { return };
+    // An edit's check goes on while the user makes the next one.
+    let same = match job.whose {
+        Whose::Follow(_) => job.found.part == state.doc.instance(),
+        _ => job.found == Found::of(&state.doc),
+    };
     let ran = if job.cancelled {
         Err(Failure { message: CANCELLED.into(), line: None })
-    } else if job.found != Found::of(&state.doc) {
+    } else if !same {
         Err(Failure { message: CHANGED.into(), line: None })
     } else {
         match job.answer.try_recv() {
@@ -153,23 +220,44 @@ pub(crate) fn poll(state: &mut AppState) {
         }
     };
     let mut job = state.script.job.take().expect("a script runs");
-    let whose = std::mem::replace(&mut job.whose, Whose::File(String::new()));
+    let whose = std::mem::replace(&mut job.whose, Whose::Panel);
+    let asked = std::mem::replace(&mut job.asked, Asked { source: String::new(), how: How::default() });
     // Its thread, its process and its worker go first.
     drop(job);
-    let assistant = matches!(whose, Whose::Assistant { .. });
-    let tried = ran.and_then(|ran| on_the_page(state, ran, assistant));
+    if matches!(whose, Whose::Follow(_)) && !same {
+        return;
+    }
+    let mut tried = ran.and_then(|ran| on_the_page(state, ran, &asked));
+    if !matches!(whose, Whose::Assistant { .. } | Whose::Follow(_)) && (state.in_sketch() || state.editor.is_some()) {
+        tried = Err(Failure { message: OPENED.into(), line: None });
+    }
+    let refused = |message| Failure { message, line: None };
     match whose {
         Whose::File(name) => {
             let ran = tried.and_then(|tried| {
-                if state.in_sketch() || state.editor.is_some() {
-                    return Err(Failure { message: OPENED.into(), line: None });
-                }
-                apply(&mut state.doc, &tried, &label(&name), false)
-                    .map_err(|message| Failure { message, line: None })?;
+                apply(&mut state.doc, &tried, &name, &label(&name), false).map_err(refused)?;
                 Ok(tried.report)
             });
             told(state, &name, ran);
         }
+        Whose::Panel => {
+            let ran = tried.and_then(|tried| {
+                let name = state.doc.model().script().map(|script| script.name.clone()).unwrap_or_default();
+                apply(&mut state.doc, &tried, &name, "Edit script", false).map_err(refused)?;
+                Ok(tried.report)
+            });
+            super::panel::ended(state, &ran);
+            told(state, "Script", ran);
+        }
+        Whose::Written => {
+            let ran = tried.map_err(|failure| refused(sync::not_the_same(&failure.message))).and_then(|tried| {
+                sync::keep_written(&mut state.doc, &tried).map_err(refused)?;
+                Ok(tried.report)
+            });
+            super::panel::ended(state, &ran);
+            told(state, "Script", ran);
+        }
+        Whose::Follow(following) => sync::settled(state, &following, tried),
         Whose::Assistant { input, caller } => {
             state.script.answer = Some(match tried {
                 Ok(tried) => tools::output(state.assistant_tools().proposed_script(&input, tried, &caller)),
@@ -180,33 +268,26 @@ pub(crate) fn poll(state: &mut AppState) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn on_the_page(_: &AppState, ran: Ran, _: bool) -> Result<Tried, Failure> {
+fn on_the_page(_: &AppState, ran: Ran, _: &Asked) -> Result<Tried, Failure> {
     Ok(ran)
 }
 
 /// Runs the commands the worker ran on a copy of the page's part.
 #[cfg(target_arch = "wasm32")]
-fn on_the_page(state: &AppState, (called, report): Ran, assistant: bool) -> Result<Tried, Failure> {
+fn on_the_page(state: &AppState, (called, report): Ran, asked: &Asked) -> Result<Tried, Failure> {
     let refused = |error: String| Failure { message: super::host::plainly(&error), line: None };
-    let lines = called.iter().map(super::host::line_of).collect::<Result<Vec<_>, _>>().map_err(refused)?;
-    let mut scratch = state.doc.scratch();
-    if scratch.model().is_dirty() {
-        let _ = scratch.rebuild();
-    }
-    scratch.set_assistant_mark(assistant);
-    let mut run = crate::command_tools::Run::default();
-    let ran = lines.iter().try_for_each(|line| line.run(&mut scratch, &mut run));
-    scratch.set_assistant_mark(false);
-    ran.map_err(refused)?;
-    let snapshot = if assistant { super::picture::snapshot(&mut scratch) } else { None };
-    Ok(Tried { called, lines, report, snapshot, scratch })
+    let mut host = super::host::PartHost::new(&state.doc, asked.how.assistant, asked.how.fresh);
+    host.again(called).map_err(refused)?;
+    let super::host::Left { doc: mut scratch, whole, called, calls, lines, .. } = host.finish()?;
+    let snapshot = if asked.how.assistant { super::picture::snapshot(&mut scratch) } else { None };
+    Ok(Tried { source: asked.source.clone(), whole, called, calls, lines, report, snapshot, scratch })
 }
 
 /// Runs a script in the browser's kernel worker, on the part it was sent.
-pub(crate) fn in_worker(part: &soliddraft_model::Document, source: &str, assistant: bool, active_body: u32) -> Value {
+pub(crate) fn in_worker(part: &soliddraft_model::Document, source: &str, how: How, active_body: u32) -> Value {
     let mut doc = crate::document::Document::from_model(part.fork());
     doc.active_body = active_body;
-    match super::attempt(&doc, source, assistant, &|| false) {
+    match super::attempt(&doc, source, how, &|| false) {
         Ok(tried) => serde_json::json!({ "called": tried.called, "report": tried.report }),
         Err(failure) => serde_json::json!({ "failed": failure.message, "line": failure.line }),
     }
@@ -219,9 +300,9 @@ pub(super) struct Told<H>(pub H);
 
 #[cfg(target_arch = "wasm32")]
 impl<H: soliddraft_script::Host> soliddraft_script::Host for Told<H> {
-    fn call(&mut self, name: &str, input: &str, line: Option<u32>) -> Result<String, String> {
+    fn call(&mut self, name: &str, input: &str, place: Place) -> Result<String, String> {
         crate::kernel_worker::tell_script_clock(false);
-        let answer = self.0.call(name, input, line);
+        let answer = self.0.call(name, input, place);
         crate::kernel_worker::tell_script_clock(true);
         answer
     }
@@ -235,10 +316,7 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
         ctx.request_repaint_after(wait);
         return;
     }
-    let what = match &job.whose {
-        Whose::File(name) => name.as_str(),
-        Whose::Assistant { .. } => "The assistant's script",
-    };
+    let Some(what) = job.whose.shown() else { return };
     let mut open = true;
     let window = egui::Window::new("Running script").collapsible(false).resizable(false).open(&mut open);
     // Below the ribbon, clear of the tree and the window's own bar.

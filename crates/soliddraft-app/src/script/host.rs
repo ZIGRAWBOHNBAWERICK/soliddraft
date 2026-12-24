@@ -4,16 +4,17 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use soliddraft_assistant::{Caller, ToolHost};
-use soliddraft_kernel_api::{CurveKind, SurfaceKind};
+use soliddraft_kernel_api::{CurveKind, FaceId, SurfaceKind};
+use soliddraft_model::ScriptCall;
 use soliddraft_model::query::{EdgeQuery, FaceQuery, Side};
-use soliddraft_script::{Failure, Host};
+use soliddraft_script::{Failure, Host, Place};
 
 use super::functions::{self, Kind};
 use crate::command_tools::{
-    CommandTools, Line, ProposalBook, Run, Surface, broken, face_by_name, feature_by_name, name_of_edge, name_of_piece,
-    status_text,
+    CommandTools, Line, ProposalBook, Run, Surface, broken, face_by_name, faces_by_name, feature_by_name, name_of_edge,
+    name_of_piece, status_text,
 };
-use crate::document::{Document, FeatureId};
+use crate::document::{Document, FeatureId, model_id};
 
 /// A feature that stopped building during the run: where, and why.
 struct Fault {
@@ -25,7 +26,10 @@ pub(super) struct PartHost {
     doc: Document,
     run: Run,
     called: Vec<Called>,
+    calls: Vec<ScriptCall>,
     lines: Vec<Line>,
+    /// The script builds the part from nothing, so it describes all of it.
+    whole: bool,
     /// Features that did not build before the run began. The script is not to blame.
     before: Vec<FeatureId>,
     faults: BTreeMap<FeatureId, Fault>,
@@ -33,12 +37,13 @@ pub(super) struct PartHost {
     sizes: Vec<Value>,
 }
 
-/// One command of a script as it was called: its name and its input as JSON text. The text
-/// makes the same [`Line`] wherever it is read, to the last digit.
-pub(super) type Called = (String, String);
+/// One command of a script as it was called: its name, its input as JSON text and which call
+/// of the program it is. The text makes the same [`Line`] wherever it is read, to the last
+/// digit.
+pub(super) type Called = (String, String, Option<u32>);
 
 /// The recipe line a call stands for.
-pub(super) fn line_of((name, input): &Called) -> Result<Line, String> {
+pub(super) fn line_of((name, input, _): &Called) -> Result<Line, String> {
     let mut input: Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
     input["op"] = json!(name);
     serde_json::from_value(input).map_err(|e| e.to_string())
@@ -47,7 +52,9 @@ pub(super) fn line_of((name, input): &Called) -> Result<Line, String> {
 /// What a script left: the part, the commands that got it there, and its sizes.
 pub(super) struct Left {
     pub doc: Document,
+    pub whole: bool,
     pub called: Vec<Called>,
+    pub calls: Vec<ScriptCall>,
     pub lines: Vec<Line>,
     pub sizes: Vec<Value>,
 }
@@ -69,16 +76,65 @@ pub(super) fn plainly(error: &str) -> String {
 }
 
 impl PartHost {
-    pub(super) fn new(doc: &Document, assistant: bool) -> Self {
+    /// `fresh` empties the copy first, for a script that describes the whole part.
+    pub(super) fn new(doc: &Document, assistant: bool, fresh: bool) -> Self {
         let mut doc = doc.scratch();
+        let bare = |contents: soliddraft_model::Contents| {
+            contents.features.is_empty()
+                && contents.values.is_empty()
+                && contents.configurations.is_empty()
+                && contents.material.is_empty()
+        };
+        let whole = fresh || (doc.features.is_empty() && bare(doc.model().contents()));
+        if whole {
+            let ids = doc.model().script().map(soliddraft_model::PartScript::ids).unwrap_or_default();
+            doc.start_fresh(ids);
+        }
         // An edit can still be building beside the window. The script reads the edited part.
         if doc.model().is_dirty() {
             let _ = doc.rebuild();
         }
         doc.set_assistant_mark(assistant);
         let before = doc.features.iter().filter(|f| broken(f)).map(|f| f.id).collect();
-        let (run, called, lines, sizes) = Default::default();
-        Self { doc, run, called, lines, before, faults: BTreeMap::new(), sizes }
+        let (run, called, calls, lines, sizes) = Default::default();
+        Self { doc, run, called, calls, lines, whole, before, faults: BTreeMap::new(), sizes }
+    }
+
+    /// Empties the copy where the script says so. The sizes it has declared stay.
+    fn start_over(&mut self, called: Called) -> Result<Value, String> {
+        let ids = self.doc.model().script().map(soliddraft_model::PartScript::ids).unwrap_or_default();
+        self.doc.start_fresh(ids);
+        self.whole = true;
+        self.run = Run::default();
+        self.faults.clear();
+        self.before.clear();
+        self.lines.clear();
+        self.calls.clear();
+        for size in std::mem::take(&mut self.called) {
+            if size.0 == "set_value" {
+                let input = serde_json::from_str(&size.1).map_err(|e| e.to_string())?;
+                self.command(size, &input, None)?;
+            }
+        }
+        self.lines.push(Line::StartOver);
+        self.calls.push(ScriptCall {
+            op: called.0.clone(),
+            input: json!({}),
+            call: called.2,
+            made: Vec::new(),
+            changed: None,
+        });
+        self.called.push(called);
+        Ok(json!({ "feature": null, "made": [] }))
+    }
+
+    /// Runs what a script ran, in another copy.
+    pub(super) fn again(&mut self, called: Vec<Called>) -> Result<(), String> {
+        for called in called {
+            let input = serde_json::from_str(&called.1).map_err(|e| e.to_string())?;
+            self.command(called, &input, None)?;
+        }
+        Ok(())
     }
 
     /// What the script left, or the first feature it left broken.
@@ -87,7 +143,14 @@ impl PartHost {
         let left = self.doc.features.iter().filter(|f| broken(f)).find_map(|f| self.faults.remove(&f.id));
         match left {
             Some(fault) => Err(Failure { message: fault.message, line: fault.line }),
-            None => Ok(Left { doc: self.doc, called: self.called, lines: self.lines, sizes: self.sizes }),
+            None => Ok(Left {
+                doc: self.doc,
+                whole: self.whole,
+                called: self.called,
+                calls: self.calls,
+                lines: self.lines,
+                sizes: self.sizes,
+            }),
         }
     }
 
@@ -99,10 +162,14 @@ impl PartHost {
     /// the copy as it was, so a script can catch the error and try something else. One that
     /// breaks another feature stands for now: a later command may repair it.
     fn command(&mut self, called: Called, input: &Value, line: Option<u32>) -> Result<Value, String> {
+        if called.0 == "start_over" {
+            return self.start_over(called);
+        }
         let edited = input["feature"].as_str().or(input["sketch"].as_str()).map(str::to_owned);
         let command = line_of(&called).map_err(|e| plainly(&e))?;
-        let (depth, active) = (self.doc.undo_depth(), self.doc.active_body);
+        let (depth, active, ids) = (self.doc.undo_depth(), self.doc.active_body, self.doc.model().ids_given());
         let saved = self.run.clone();
+        let had: Vec<FeatureId> = self.doc.features.iter().map(|f| f.id).collect();
         let edited = edited.and_then(|name| feature_by_name(&self.doc, &name).ok());
         let ran = command.run(&mut self.doc, &mut self.run).map_err(|e| plainly(&e)).and_then(|()| {
             let own = self.run.made[saved.made.len()..].iter().copied().chain(edited);
@@ -114,6 +181,7 @@ impl PartHost {
         if let Err(error) = ran {
             self.run = saved;
             self.doc.abandon(depth)?;
+            self.doc.rewind_ids(ids);
             self.doc.active_body = active;
             return Err(error);
         }
@@ -128,6 +196,13 @@ impl PartHost {
         let doc = &self.doc;
         self.faults.retain(|id, _| doc.feature(*id).is_some_and(broken));
         self.lines.push(command);
+        self.calls.push(ScriptCall {
+            op: called.0.clone(),
+            input: input.clone(),
+            call: called.2,
+            made: self.doc.features.iter().map(|f| f.id).filter(|id| !had.contains(id)).map(model_id).collect(),
+            changed: edited.filter(|_| self.run.made.len() == saved.made.len()).map(model_id),
+        });
         self.called.push(called);
         let name = |id: FeatureId| self.doc.feature(id).map(|f| f.name.clone());
         let made: Vec<String> = self.run.made[saved.made.len()..].iter().filter_map(|id| name(*id)).collect();
@@ -135,7 +210,8 @@ impl PartHost {
     }
 
     /// Declares a size: a named value of the part, within its limits.
-    fn size(&mut self, input: Value, line: Option<u32>) -> Result<Value, String> {
+    fn size(&mut self, input: Value, place: Place) -> Result<Value, String> {
+        let line = place.line;
         let name = input["name"].as_str().unwrap_or_default().trim().to_owned();
         if !self.lines.iter().all(|line| matches!(line, Line::SetValue { .. } | Line::StartOver)) {
             return Err(format!("Declare the size {name} at the top of the script, before the first command."));
@@ -160,7 +236,7 @@ impl PartHost {
             "name": name, "value": input["value"], "min": input["min"], "max": input["max"], "label": input["label"], "line": line,
         });
         let set = json!({ "name": name, "expression": value.to_string() });
-        self.command(("set_value".into(), set.to_string()), &set, line)?;
+        self.command(("set_value".into(), set.to_string(), place.call), &set, line)?;
         self.sizes.push(size);
         Ok(json!(value))
     }
@@ -182,37 +258,64 @@ impl PartHost {
         Ok(found.into_iter().filter_map(|id| name_of_piece(&self.doc, id)).collect())
     }
 
-    fn edges(&self, query: &Value) -> Result<Vec<String>, String> {
-        let face = match query["face"].as_str() {
-            Some(name) => Some(face_by_name(&self.doc, name).ok_or_else(|| format!("There is no face `{name}`."))?),
-            None => None,
-        };
-        let found = self.doc.model().find_edges(&EdgeQuery {
-            feature: self.feature(query)?,
-            face,
-            side: side(&query["side"]),
-            curve: match query["curve"].as_str() {
-                Some("line") => Some(CurveKind::Line),
-                Some("circle") => Some(CurveKind::Circle),
-                Some("ellipse") => Some(CurveKind::Ellipse),
-                Some(_) => Some(CurveKind::Spline),
-                None => None,
-            },
-            along: match query["along"].as_str() {
-                Some("x") => Some(Side::Right),
-                Some("y") => Some(Side::Back),
-                Some(_) => Some(Side::Top),
-                None => None,
-            },
-        });
-        Ok(found.into_iter().filter_map(|id| name_of_edge(&self.doc, id)).collect())
-    }
-
     fn feature(&self, query: &Value) -> Result<Option<soliddraft_model::FeatureId>, String> {
-        let Some(name) = query["feature"].as_str() else { return Ok(None) };
-        let id = feature_by_name(&self.doc, name).map_err(|e| plainly(&e))?;
-        Ok(Some(crate::document::model_id(id)))
+        feature_asked(&self.doc, query)
     }
+}
+
+fn feature_asked(doc: &Document, query: &Value) -> Result<Option<soliddraft_model::FeatureId>, String> {
+    let Some(name) = query["feature"].as_str() else { return Ok(None) };
+    let id = feature_by_name(doc, name).map_err(|e| plainly(&e))?;
+    Ok(Some(model_id(id)))
+}
+
+/// The names of the edges a question finds.
+pub(super) fn edges(doc: &Document, query: &Value) -> Result<Vec<String>, String> {
+    let named = |name: &str| match faces_by_name(doc, name) {
+        faces if faces.is_empty() => Err(format!("There is no face `{name}`.")),
+        faces => Ok(faces),
+    };
+    let list = |key: &str| -> Result<Vec<Vec<FaceId>>, String> {
+        query[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(named).collect()
+    };
+    let face = match query["face"].as_str() {
+        Some(name) => Some(face_by_name(doc, name).ok_or_else(|| format!("There is no face `{name}`."))?),
+        None => None,
+    };
+    let (between, ends) = (list("between")?, list("ends_at")?);
+    if !matches!(between.len(), 0 | 2) {
+        return Err("Give the two faces the edge lies between.".into());
+    }
+    let mut found = doc.model().find_edges(&EdgeQuery {
+        feature: feature_asked(doc, query)?,
+        face,
+        side: side(&query["side"]),
+        curve: match query["curve"].as_str() {
+            Some("line") => Some(CurveKind::Line),
+            Some("circle") => Some(CurveKind::Circle),
+            Some("ellipse") => Some(CurveKind::Ellipse),
+            Some(_) => Some(CurveKind::Spline),
+            None => None,
+        },
+        along: match query["along"].as_str() {
+            Some("x") => Some(Side::Right),
+            Some("y") => Some(Side::Back),
+            Some(_) => Some(Side::Top),
+            None => None,
+        },
+    });
+    if !between.is_empty() || !ends.is_empty() {
+        found.retain(|edge| {
+            let Some((own, others)) = doc.model().edge_faces(*edge) else { return false };
+            let separates = match (between.as_slice(), own.as_slice()) {
+                ([], _) => true,
+                ([a, b], [x, y]) => (a.contains(x) && b.contains(y)) || (a.contains(y) && b.contains(x)),
+                _ => false,
+            };
+            separates && ends.iter().all(|end| end.iter().any(|face| others.contains(face)))
+        });
+    }
+    Ok(found.into_iter().filter_map(|id| name_of_edge(doc, id)).collect())
 }
 
 fn side(value: &Value) -> Option<Side> {
@@ -235,14 +338,14 @@ fn only(what: &str, mut names: Vec<String>) -> Result<Value, String> {
 }
 
 impl Host for PartHost {
-    fn call(&mut self, name: &str, text: &str, line: Option<u32>) -> Result<String, String> {
+    fn call(&mut self, name: &str, text: &str, place: Place) -> Result<String, String> {
         let function = functions::all().iter().find(|f| f.name == name).ok_or("There is no such function.")?;
         let input: Value = serde_json::from_str(text).map_err(|e| format!("The input can't be read: {e}."))?;
         soliddraft_assistant::tools::validate(&function.input, &input).map_err(|e| {
             format!("part.{name} was given the wrong input: {}.", e.replace("$.", "").replace("$: ", ""))
         })?;
         let answer = match function.kind {
-            Kind::Command => self.command((name.into(), text.into()), &input, line),
+            Kind::Command => self.command((name.into(), text.into(), place.call), &input, place.line),
             Kind::Read => {
                 let mut book = ProposalBook::default();
                 let mut tools =
@@ -254,11 +357,11 @@ impl Host for PartHost {
                 serde_json::from_str(&answer.content).map_err(|e| e.to_string())
             }
             Kind::Script => match name {
-                functions::SIZE => self.size(input, line),
+                functions::SIZE => self.size(input, place),
                 "faces" => self.faces(&input).map(|names| json!(names)),
-                "edges" => self.edges(&input).map(|names| json!(names)),
+                "edges" => edges(&self.doc, &input).map(|names| json!(names)),
                 "face" => only("face", self.faces(&input)?),
-                "edge" => only("edge", self.edges(&input)?),
+                "edge" => only("edge", edges(&self.doc, &input)?),
                 _ => Ok(super::report::measured(&self.doc)),
             },
         };

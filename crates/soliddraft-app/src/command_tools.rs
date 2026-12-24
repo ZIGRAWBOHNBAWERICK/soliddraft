@@ -35,14 +35,46 @@ use soliddraft_model::{DatumPlane, PatternSpec, PlaneRef, ShellOpenings};
 /// A world point in a recipe line, in millimetres.
 pub type Point = [f64; 3];
 
-/// A closed shape in a sketch line. Points are world coordinates on the sketch plane.
+/// A point on a sketch plane or a face, in millimetres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum OnPlane {
+    /// World coordinates.
+    World(Point),
+    /// The plane's own coordinates, which stay with it when it moves.
+    Own([f64; 2]),
+}
+
+impl OnPlane {
+    /// The distance to a point given in the same coordinates.
+    fn distance(self, other: Self) -> Option<f64> {
+        match (self, other) {
+            (Self::World(a), Self::World(b)) => Some(glam::DVec3::from(a).distance(b.into())),
+            (Self::Own(a), Self::Own(b)) => Some(glam::DVec2::from(a).distance(b.into())),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for OnPlane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let numbers: &[f64] = match self {
+            Self::World(p) => p,
+            Self::Own(p) => p,
+        };
+        let numbers: Vec<String> = numbers.iter().map(|n| fmt_mm(*n)).collect();
+        write!(f, "({})", numbers.join(", "))
+    }
+}
+
+/// A closed shape in a sketch line. Points lie on the sketch plane.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "shape", rename_all = "snake_case")]
 pub enum Shape {
     /// A rectangle: `width` along the plane's u direction, `height` along v.
     Rectangle {
         /// Centre.
-        center: Point,
+        center: OnPlane,
         /// Along u, mm.
         width: f64,
         /// Along v, mm.
@@ -51,16 +83,16 @@ pub enum Shape {
     /// A circle.
     Circle {
         /// Centre.
-        center: Point,
+        center: OnPlane,
         /// Diameter, mm.
         diameter: f64,
     },
     /// A straight slot: two arc centres and the slot's width.
     Slot {
         /// First arc centre.
-        start: Point,
+        start: OnPlane,
         /// Second arc centre.
-        end: Point,
+        end: OnPlane,
         /// Width across the slot, mm.
         width: f64,
     },
@@ -561,8 +593,8 @@ pub enum Line {
     Hole {
         /// The planar face's name.
         face: String,
-        /// Hole centres: world points on the face.
-        points: Vec<Point>,
+        /// Hole centres on the face.
+        points: Vec<OnPlane>,
         /// Diameter, mm; absent with a thread drills the thread's tap drill.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         diameter: Option<f64>,
@@ -938,6 +970,26 @@ pub enum Line {
     },
     /// Removes every feature, for a script that builds the part from nothing.
     StartOver,
+    /// A sketch from all of its geometry, relations and dimensions, as a script writes one
+    /// that was drawn by hand.
+    Draw {
+        /// As `sketch` takes it.
+        plane: String,
+        /// Signed distance along the plane or face normal, mm.
+        #[serde(default)]
+        offset: f64,
+        /// The sketch as saved, with names for the faces it refers to.
+        #[serde(flatten)]
+        drawn: serde_json::Map<String, Value>,
+    },
+    /// A feature from its whole definition, as a script writes one no other line can make.
+    Add {
+        /// The saved definition, with names for what it refers to.
+        definition: Value,
+        /// The body it goes in, from 1; none is the body worked on last.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<u32>,
+    },
 }
 
 /// A counterbore in a hole line.
@@ -1004,7 +1056,12 @@ fn is_false(b: &bool) -> bool {
 }
 
 fn point(what: &str) -> Value {
-    array(number("mm"), &format!("{what}: [x, y, z] in world coordinates, mm, on the sketch plane"))
+    array(
+        number("mm"),
+        &format!(
+            "{what}: [x, y, z] in world coordinates, mm, on the sketch plane; or [u, v] in the plane's own, which stay with it when it moves"
+        ),
+    )
 }
 
 fn shape_schema() -> Value {
@@ -1836,7 +1893,12 @@ pub fn drive_params() -> Vec<(&'static str, Value)> {
         ("sketch", optional(string("Sketch name"))),
         ("dimension", optional(integer("Dimension number from 1"))),
         ("feature", optional(string("Extrude name"))),
-        ("parameter", optional(string("depth"))),
+        (
+            "parameter",
+            optional(string(
+                "The size to drive: depth, or another size of the feature, such as radius, diameter or spacing",
+            )),
+        ),
         ("expression", string("Driver expression")),
     ]
 }
@@ -1978,7 +2040,15 @@ pub(crate) fn face_by_name(doc: &Document, name: &str) -> Option<FaceId> {
     })
 }
 
-fn edge_by_name(doc: &Document, name: &str) -> Option<soliddraft_kernel_api::EdgeId> {
+/// Every face a name stands for: all the pieces of a face that is divided, or the piece whose
+/// number the name gives.
+pub(crate) fn faces_by_name(doc: &Document, name: &str) -> Vec<FaceId> {
+    let of = split_name(name).and_then(|(feature, label)| Some((feature_by_name(doc, feature).ok()?, label)));
+    let all: Vec<FaceId> = of.map(|(id, label)| pieces(doc, id, label).collect()).unwrap_or_default();
+    if all.is_empty() { face_by_name(doc, name).into_iter().collect() } else { all }
+}
+
+pub(crate) fn edge_by_name(doc: &Document, name: &str) -> Option<soliddraft_kernel_api::EdgeId> {
     let (feature, label) = split_name(name)?;
     let id = doc.features.iter().find(|f| f.name == feature)?.id;
     doc.edges.iter().find(|e| e.feature == id && e.label.eq_ignore_ascii_case(label)).map(|e| e.id)
@@ -2026,7 +2096,7 @@ fn datum_by_name(doc: &Document, name: &str) -> Option<PlaneKind> {
     })
 }
 
-fn sketch_plane(doc: &Document, plane: &str, offset: f64) -> Result<SketchPlane, String> {
+pub(crate) fn sketch_plane(doc: &Document, plane: &str, offset: f64) -> Result<SketchPlane, String> {
     if !offset.is_finite() || offset.abs() > MAX_LENGTH_MM {
         return Err(format!("plane offset must be finite and within {MAX_LENGTH_MM} mm of zero"));
     }
@@ -2044,7 +2114,7 @@ fn sketch_plane(doc: &Document, plane: &str, offset: f64) -> Result<SketchPlane,
 }
 
 /// Any face by name, as a persistent reference.
-fn face_ref_by_name(doc: &Document, name: &str) -> Result<crate::document::FaceRef, String> {
+pub(crate) fn face_ref_by_name(doc: &Document, name: &str) -> Result<crate::document::FaceRef, String> {
     let face = face_by_name(doc, name)
         .ok_or_else(|| format!("no face named `{name}`; `feature` lists each feature's faces"))?;
     doc.any_face_ref(face).ok_or_else(|| format!("`{name}` cannot be referenced"))
@@ -2121,7 +2191,17 @@ fn vec3_of(p: Point, what: &str) -> Result<soliddraft_kernel_api::Vec3, String> 
 
 /// Projects a world point into the plane's (u, v) frame. Points more than half a
 /// millimetre off the plane are refused: they mean the plane or the point is wrong.
-fn to_plane(plane: &Plane, p: Point, what: &str) -> Result<P2, String> {
+fn to_plane(plane: &Plane, p: OnPlane, what: &str) -> Result<P2, String> {
+    let p = match p {
+        OnPlane::World(p) => p,
+        OnPlane::Own([u, v]) if !(u.is_finite() && v.is_finite()) => {
+            return Err(format!("{what} is not a finite point"));
+        }
+        OnPlane::Own([u, v]) if u.abs().max(v.abs()) > MAX_LENGTH_MM => {
+            return Err(format!("{what} must lie within {MAX_LENGTH_MM} mm of the plane's origin"));
+        }
+        OnPlane::Own([u, v]) => return Ok(P2::new(u, v)),
+    };
     let w = soliddraft_kernel_api::Vec3::new(p[0], p[1], p[2]);
     if !w.is_finite() {
         return Err(format!("{what} is not a finite point"));
@@ -2212,13 +2292,19 @@ fn draw(sketch: &mut Sketch, plane: &Plane, shape: &Shape, n: usize) -> Result<(
 }
 
 /// What a run of lines has made so far.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Run {
     last_sketch: Option<FeatureId>,
     pub(crate) made: Vec<FeatureId>,
 }
 
 impl Run {
+    /// A run that goes on from the part as it is: `previous` is its last sketch.
+    pub(crate) fn after(doc: &Document) -> Self {
+        let last_sketch = doc.features.iter().rev().find(|f| f.is_sketch()).map(|f| f.id);
+        Self { last_sketch, made: Vec::new() }
+    }
+
     fn sketch(&self, doc: &Document, name: &str) -> Result<FeatureId, String> {
         let id = if name.trim().eq_ignore_ascii_case("previous") {
             self.last_sketch
@@ -2233,7 +2319,7 @@ impl Run {
         }
     }
 
-    fn apply(&mut self, doc: &mut Document, cmd: Command) -> Result<Option<FeatureId>, String> {
+    pub(crate) fn apply(&mut self, doc: &mut Document, cmd: Command) -> Result<Option<FeatureId>, String> {
         let made = doc.apply(cmd)?;
         if let Some(id) = made {
             self.made.push(id);
@@ -2280,12 +2366,22 @@ fn value_command(doc: &Document, name: &str, input: &Value) -> Result<Command, S
                     return Err("choose a sketch or feature input".into());
                 }
                 let feature = input["feature"].as_str().ok_or("missing feature")?;
-                if input["parameter"].as_str() != Some("depth") {
-                    return Err("parameter must be depth".into());
-                }
-                soliddraft_model::values::Input::Depth {
-                    feature: soliddraft_model::FeatureId(feature_by_name(doc, feature)? as u32),
-                }
+                let id = soliddraft_model::FeatureId(feature_by_name(doc, feature)? as u32);
+                let wanted = input["parameter"].as_str().ok_or("missing parameter")?;
+                let sizes = doc.model().feature(id).map(soliddraft_model::params::parameters).unwrap_or_default();
+                let key = |size: &soliddraft_model::params::Param| match size.input {
+                    soliddraft_model::values::Input::Parameter { parameter, .. } => Some(parameter.key()),
+                    soliddraft_model::values::Input::Depth { .. } => Some("depth".to_owned()),
+                    soliddraft_model::values::Input::Dimension { .. } => None,
+                };
+                let found = sizes.iter().find(|size| key(size).as_deref() == Some(wanted));
+                found.map(|size| size.input.clone()).ok_or_else(|| {
+                    let keys: Vec<String> = sizes.iter().filter_map(key).collect();
+                    match keys.as_slice() {
+                        [] => format!("{feature} has no size to drive"),
+                        keys => format!("{feature} has no `{wanted}`; it has {}", keys.join(", ")),
+                    }
+                })?
             };
             Ok(Command::Drive { input: target, expression })
         }
@@ -3131,6 +3227,17 @@ impl Line {
                 doc.start_over()?;
                 run.last_sketch = None;
             }
+            Line::Draw { plane, offset, drawn } => {
+                let id = crate::script::definition::draw(doc, run, plane, *offset, drawn)?;
+                run.last_sketch = Some(id);
+            }
+            Line::Add { definition, body } => {
+                let id = crate::script::definition::add(doc, definition, *body)?;
+                run.made.push(id);
+                if doc.feature(id).is_some_and(crate::document::Feature::is_sketch) {
+                    run.last_sketch = Some(id);
+                }
+            }
         }
         Ok(())
     }
@@ -3143,6 +3250,8 @@ impl Line {
             Line::ReferencePlane { .. }
                 | Line::Sketch { .. }
                 | Line::SketchGeometry { .. }
+                | Line::Draw { .. }
+                | Line::Add { .. }
                 | Line::Extrude { .. }
                 | Line::Revolve { .. }
                 | Line::Loft { .. }
@@ -3239,6 +3348,8 @@ impl Line {
             Line::EditDimension { .. } => "edit_dimension",
             Line::SetMaterial { .. } => "set_material",
             Line::StartOver => "start_over",
+            Line::Draw { .. } => "draw",
+            Line::Add { .. } => "add",
         }
     }
 
@@ -3272,18 +3383,15 @@ impl Line {
                     .iter()
                     .map(|s| match s {
                         Shape::Rectangle { center, width, height } => {
-                            format!("rectangle {} × {} at {}", fmt_mm(*width), fmt_mm(*height), pt(center))
+                            format!("rectangle {} × {} at {}", fmt_mm(*width), fmt_mm(*height), center)
                         }
-                        Shape::Circle { center, diameter } => format!("Ø{} at {}", fmt_mm(*diameter), pt(center)),
+                        Shape::Circle { center, diameter } => format!("Ø{} at {center}", fmt_mm(*diameter)),
                         Shape::Slot { start, end, width } => {
-                            let (a, b) = (glam::DVec3::from(*start), glam::DVec3::from(*end));
-                            format!(
-                                "slot {} × {} from {} to {}",
-                                fmt_mm(a.distance(b) + width),
-                                fmt_mm(*width),
-                                pt(start),
-                                pt(end)
-                            )
+                            let long = match start.distance(*end) {
+                                Some(apart) => format!("{} × ", fmt_mm(apart + width)),
+                                None => String::new(),
+                            };
+                            format!("slot {long}{} from {start} to {end}", fmt_mm(*width))
                         }
                     })
                     .collect();
@@ -3529,6 +3637,10 @@ impl Line {
             }
             Line::SetMaterial { material, body, .. } => (body.clone().unwrap_or("Material".into()), material.clone()),
             Line::StartOver => ("Start over".into(), "remove every feature".into()),
+            Line::Draw { plane, .. } => ("Sketch".into(), format!("drawn on {plane}")),
+            Line::Add { definition, .. } => {
+                ("Add".into(), definition["type"].as_str().unwrap_or("feature").replace('_', " "))
+            }
         }
     }
 }
@@ -3714,6 +3826,8 @@ pub struct Proposal {
     /// The part as a script found it. The script's questions about the part are answered
     /// already in its lines, so they fit that part and no other.
     found: Option<crate::script::Found>,
+    /// The script, when it describes the whole part: applying the card keeps it.
+    script: Option<soliddraft_model::PartScript>,
     /// The open part it was made for, and that part's name then. It applies only there.
     part: soliddraft_document::DocumentId,
     part_name: String,
@@ -3822,6 +3936,7 @@ impl ProposalBook {
             status: ProposalStatus::Pending,
             builds: None,
             found: None,
+            script: None,
             part: doc.instance(),
             part_name: doc.name.clone(),
         });
@@ -3850,6 +3965,7 @@ impl ProposalBook {
             status: ProposalStatus::Pending,
             builds: None,
             found: None,
+            script: None,
             part: doc.instance(),
             part_name: doc.name.clone(),
         });
@@ -3969,6 +4085,7 @@ impl ProposalBook {
         report: &Value,
         origin: Caller,
     ) -> String {
+        let script = tried.whole.then(|| tried.script(""));
         let scratch = tried.scratch;
         let list = |key: &str| {
             let names: Vec<&str> = report[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -4000,6 +4117,7 @@ impl ProposalBook {
             status: ProposalStatus::Pending,
             builds: Some(PreparedBuilds(std::sync::Arc::new(scratch.into_model()))),
             found: Some(crate::script::Found::of(doc)),
+            script,
             part: doc.instance(),
             part_name: doc.name.clone(),
         });
@@ -4030,6 +4148,7 @@ impl ProposalBook {
             preview: run.preview,
             builds: Some(run.builds),
             found: None,
+            script: None,
             status: ProposalStatus::Pending,
             part: doc.instance(),
             part_name: doc.name.clone(),
@@ -4058,14 +4177,20 @@ impl ProposalBook {
         }
         let depth = doc.undo_depth();
         let lines = p.lines.clone();
-        let made = match run_marked(doc, &lines) {
+        let label = format!("Apply {}: {}", p.id, p.summary);
+        let ran = match (&p.script, &p.builds) {
+            (Some(script), Some(builds)) => doc
+                .adopt(&builds.0, Some(script.clone()), &label)
+                .map(|()| script.ids().into_iter().map(crate::document::app_id).collect()),
+            _ => run_marked(doc, &lines),
+        };
+        let made: Vec<FeatureId> = match ran {
             Ok(made) => made,
             Err(e) => {
                 doc.abandon(depth).ok();
                 return Err(e);
             }
         };
-        let label = format!("Apply {}: {}", p.id, p.summary);
         doc.group_undo(depth, label.clone());
         doc.log_note(format!("apply {} \"{}\" ({})", p.id, p.summary, p.origin_text()));
         for line in &lines {
@@ -4645,6 +4770,10 @@ impl CommandTools<'_> {
             "auto_apply": self.book.auto_apply,
             "undo": doc.undo_label(),
         });
+        if let Some(script) = doc.model().script() {
+            // The features come from it: an edit changes its text too.
+            summary["script"] = json!({ "name": script.name, "lines": script.source.lines().count() });
+        }
         if body_context {
             summary["bodies"] =
                 doc.model().live_bodies().iter().map(|(key, _)| json!({"id":key,"name":doc.body_name(*key)})).collect();
@@ -5032,8 +5161,9 @@ impl ToolHost for CommandTools<'_> {
 /// assistant.
 pub fn board_bracket() -> Document {
     let mut doc = Document::new("Part1", crate::startup::kernel());
-    let rect = |center: Point, width: f64, height: f64| Shape::Rectangle { center, width, height };
-    let circle = |center: Point, diameter: f64| Shape::Circle { center, diameter };
+    let rect =
+        |center: Point, width: f64, height: f64| Shape::Rectangle { center: OnPlane::World(center), width, height };
+    let circle = |center: Point, diameter: f64| Shape::Circle { center: OnPlane::World(center), diameter };
     let steps = [
         vec![
             Line::Sketch { plane: "top".into(), offset: 0.0, shapes: vec![rect([60.0, 45.0, 0.0], 120.0, 90.0)] },

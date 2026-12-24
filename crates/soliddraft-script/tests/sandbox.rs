@@ -3,16 +3,17 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use soliddraft_script::{CANCELLED, Failure, Finished, Host, Limits, engine, process};
+use soliddraft_script::{CANCELLED, Failure, Finished, Host, Limits, Place, edit, engine, process};
 
 /// Adds numbers, and keeps the calls it got with their lines.
 #[derive(Default)]
-struct Adder(Vec<(Value, Option<u32>)>);
+struct Adder(Vec<(Value, Option<u32>)>, Vec<Option<u32>>);
 
 impl Host for Adder {
-    fn call(&mut self, name: &str, input: &str, line: Option<u32>) -> Result<String, String> {
+    fn call(&mut self, name: &str, input: &str, place: Place) -> Result<String, String> {
         let input: Value = serde_json::from_str(input).unwrap();
-        self.0.push((input.clone(), line));
+        self.0.push((input.clone(), place.line));
+        self.1.push(place.call);
         match (name, input["a"].as_f64(), input["b"].as_f64()) {
             ("add", Some(a), Some(b)) => Ok(json!({ "sum": a + b }).to_string()),
             _ => Err("add needs two numbers".into()),
@@ -166,10 +167,34 @@ fn a_run_is_cancelled_wherever_it_is() {
 }
 
 #[test]
+fn each_command_knows_which_call_of_the_program_it_is() {
+    let source = "type N = number; /* é */ const a: N = 1; part.add({ a, b: 10 }); part.add({ a, b: 11 });
+const twice = (b: N) => part.add({ a: part.add({ a, b }).sum, b: 12 });
+[20, 21].forEach((b) => twice(b));
+";
+    let (ran, host) = try_run(source);
+    ran.unwrap();
+    let calls = edit::outline(source).unwrap();
+    let written = |b: &str| {
+        let at = calls.iter().rposition(|call| call.name == "add" && source[call.range.clone()].contains(b)).unwrap();
+        Some(at as u32)
+    };
+    let (outer, inner) = (written("b: 12"), written("{ a, b }"));
+    assert_eq!(host.1, [written("b: 10"), written("b: 11"), inner, outer, inner, outer]);
+    // A function handed on says no place, and takes nothing it is given for one.
+    let (ran, host) = try_run("[{ a: 1, b: 2 }].forEach(part.add);");
+    ran.unwrap();
+    assert_eq!(host.1, [None]);
+    let (ran, host) = try_run("for (const b of [1, 2]) { part.add({ a: 1, b }); }\npart.add({ a: 1, b: 3 });");
+    ran.unwrap();
+    assert_eq!(host.1, [Some(0), Some(0), Some(1)]);
+}
+
+#[test]
 fn the_commands_own_time_does_not_count() {
     struct Slow;
     impl Host for Slow {
-        fn call(&mut self, _: &str, _: &str, _: Option<u32>) -> Result<String, String> {
+        fn call(&mut self, _: &str, _: &str, _: Place) -> Result<String, String> {
             std::thread::sleep(Duration::from_millis(900));
             Ok("null".into())
         }

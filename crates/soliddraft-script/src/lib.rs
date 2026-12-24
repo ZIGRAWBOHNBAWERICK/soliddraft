@@ -4,19 +4,20 @@
 //! and `print`. Nothing else is there: no network, no files, no timers and no other
 //! program to load. [`Limits`] bounds its time, memory, call depth and commands.
 //!
-//! [`strip`] removes the types, [`engine`] runs what is left in QuickJS, [`process`] keeps
+//! [`strip`] removes the types, [`edit`] changes a program's text and leaves the rest as written, [`engine`] runs what is left in QuickJS, [`process`] keeps
 //! the engine where it can be stopped at any point, and [`declarations`] writes the `.d.ts` text of a host's functions from their JSON schemas.
 //! A failure names the line of the program as it was written.
 
 pub mod declarations;
 mod depth;
+pub mod edit;
 pub mod engine;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod process;
 pub mod strip;
 
 pub use declarations::{Function, declarations};
-pub use engine::{Finished, Host, Limits};
+pub use engine::{Finished, Host, Limits, Place};
 
 /// What a program that its user stopped is told.
 pub const CANCELLED: &str = "The script was cancelled.";

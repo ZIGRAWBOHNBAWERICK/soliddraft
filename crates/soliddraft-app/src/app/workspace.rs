@@ -1151,6 +1151,7 @@ impl eframe::App for SolidDraftApp {
         crate::assembly::show_choice(ctx, &mut self.state);
         crate::import::report::notice(ctx, &self.state);
         crate::script::job::window(ctx, &mut self.state);
+        crate::script::panel::window(ctx, &mut self.state);
         self.building(ctx);
         crate::preferences::window(ctx, &mut self.preferences, &mut self.state);
         self.apply_actions(ctx);

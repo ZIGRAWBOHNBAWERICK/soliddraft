@@ -52,7 +52,7 @@ pub enum Job {
     PartProof { estimate: bool },
     /// Run a script on a copy of the part and answer with the commands it ran. The page
     /// times the program and replaces the worker when it is past its time.
-    Script { source: String, assistant: bool, active_body: u32 },
+    Script { source: String, assistant: bool, fresh: bool, active_body: u32 },
     /// Build the part file of one part of a STEP assembly. The bytes sent are the part's
     /// own STEP file rather than a saved part.
     StepPart { name: String, part_number: String, colour: Option<[f64; 3]> },
@@ -199,8 +199,9 @@ impl Host {
                 }
                 Ok(serde_json::Value::Null)
             }
-            Job::Script { source, assistant, active_body } => {
-                Ok(crate::script::job::in_worker(doc, source, *assistant, *active_body))
+            Job::Script { source, assistant, fresh, active_body } => {
+                let how = crate::script::How { assistant: *assistant, fresh: *fresh };
+                Ok(crate::script::job::in_worker(doc, source, how, *active_body))
             }
             Job::PartProof { estimate: true } => {
                 let estimate = crate::measure::part_proof::estimate(doc)?;

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use soliddraft_assistant::tools::base64;
 use soliddraft_assistant::{Caller, ToolOutput};
 
-use super::{Failure, Tried, functions};
+use super::{Failure, How, Tried, functions};
 use crate::command_tools::CommandTools;
 
 /// A report and the picture that goes with it.
@@ -36,14 +36,18 @@ pub(crate) fn run(tools: &mut CommandTools<'_>, input: &Value, caller: &Caller) 
             return Err("give a script to run or functions to declare, one of them at a time".into());
         }
         let names: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
+        if names == [functions::OWN] {
+            let script = tools.doc.model().script().ok_or("the part keeps no script")?;
+            return Ok((json!({ "name": script.name, "script": script.source }), None));
+        }
         return Ok((json!({ "functions": functions::describe(&names)? }), None));
     }
     let source = input["script"].as_str().ok_or("give a script to run, or functions to declare")?;
     if cfg!(target_arch = "wasm32") {
         return Err("a script runs from Run script or from the assistant here".into());
     }
-    let assistant = matches!(caller, Caller::Assistant { .. });
-    let tried = super::attempt(tools.doc, source, assistant, &|| false).map_err(|f| said(&f))?;
+    let how = How { assistant: matches!(caller, Caller::Assistant { .. }), fresh: false };
+    let tried = super::attempt(tools.doc, source, how, &|| false).map_err(|f| said(&f))?;
     tools.proposed_script(input, tried, caller)
 }
 
@@ -60,7 +64,7 @@ impl CommandTools<'_> {
         }
         if !matches!(caller, Caller::Assistant { .. }) {
             let label = if summary.is_empty() { "Run script".to_owned() } else { format!("Run script: {summary}") };
-            super::apply(self.doc, &tried, &label, false)?;
+            super::apply(self.doc, &tried, "", &label, false)?;
             report["status"] = json!("applied");
             return Ok((report, snapshot));
         }

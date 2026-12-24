@@ -106,6 +106,15 @@ impl Document {
         outermost(found)
     }
 
+    /// The faces an edge separates, and the others that meet its ends.
+    pub fn edge_faces(&self, edge: EdgeId) -> Option<(Vec<FaceId>, Vec<FaceId>)> {
+        self.live_bodies().into_iter().find_map(|(_, body)| {
+            let topology = self.view_of(body).ok()?;
+            let info = topology.edge(edge)?;
+            Some((info.faces.to_vec(), reference::end_faces(info, &View { topology: &topology })))
+        })
+    }
+
     /// The edges a query finds, body by body in topology order.
     pub fn find_edges(&self, query: &EdgeQuery) -> Vec<EdgeId> {
         let names = self.name_map();

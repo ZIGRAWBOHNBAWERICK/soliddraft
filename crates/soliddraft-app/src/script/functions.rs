@@ -9,7 +9,7 @@
 use std::sync::LazyLock;
 
 use serde_json::{Value, json};
-use soliddraft_assistant::tools::schema::{array, number, object, one_of, optional, string};
+use soliddraft_assistant::tools::schema::{array, integer, number, object, one_of, optional, string};
 use soliddraft_script::Function;
 use soliddraft_script::declarations::GLOBALS;
 
@@ -39,10 +39,21 @@ pub struct PartFunction {
 /// The commands that change the part as a verb does, and are none or not all of them ones.
 const COMMANDS: [&str; 5] = ["rename", "edit_dimension", "delete_feature", "suppress", "grade_field"];
 
+/// Named alone in `functions`, it asks for the script the part keeps.
+pub(super) const OWN: &str = "script";
+
 /// The function behind `size`, which a script calls without `part`.
 pub(super) const SIZE: &str = "size";
 
 const SIDES: [&str; 6] = ["top", "bottom", "front", "back", "left", "right"];
+
+/// The functions that find faces and edges by what they are.
+const FINDS: [&str; 4] = ["face", "faces", "edge", "edges"];
+
+/// Whether a function only finds faces or edges.
+pub(super) fn finds(name: &str) -> bool {
+    FINDS.contains(&name)
+}
 
 /// Every function, in the order the declarations list them.
 pub fn all() -> &'static [PartFunction] {
@@ -290,6 +301,14 @@ fn script_functions() -> Vec<PartFunction> {
     let edge = [
         feature(),
         ("face", optional(string("Only edges around this face, by its name"))),
+        (
+            "between",
+            optional(array(
+                string("A face's name"),
+                "Only the edge where these two faces meet. It stays that edge when others come or go",
+            )),
+        ),
+        ("ends_at", optional(array(string("A face's name"), "Only edges with an end on each of these faces"))),
         side("Only edges that lie flat on the outermost level this way"),
         ("curve", optional(one_of(&["line", "circle", "ellipse", "spline"], "Only edges of this type"))),
         ("along", optional(one_of(&["x", "y", "z"], "Only straight edges along this axis"))),
@@ -300,8 +319,49 @@ fn script_functions() -> Vec<PartFunction> {
             kind: Kind::Command,
             ..script(
                 "start_over",
-                "Removes every feature, so the script builds the part from nothing. Put it before the first command of a script that describes the whole part. It takes the part's material away too.",
+                "Removes every feature, so the script builds the part from nothing. Put it before the first command of a script that describes the whole part. It takes the part's materials, named values and configurations away too. The part keeps a script that starts over, and the two stay in step.",
                 &[],
+                made(),
+            )
+        },
+        PartFunction {
+            kind: Kind::Command,
+            ..script(
+                "draw",
+                "Adds a sketch from all of its geometry, relations and dimensions, in the plane's own coordinates. Save as script writes a sketch drawn by hand this way. part.sketch is shorter for circles, rectangles and slots.",
+                &[
+                    ("plane", string("top, front, right, a reference plane or a flat face, by name")),
+                    ("offset", optional(number("Distance from it, mm"))),
+                    (
+                        "entities",
+                        array(
+                            open_object(&[("id", number("Its number, from 1"))]),
+                            "Lines, arcs, circles and other curves",
+                        ),
+                    ),
+                    (
+                        "constraints",
+                        optional(array(
+                            open_object(&[("id", number("Its number, from 1"))]),
+                            "Relations and dimensions between the entities. Change a dimension's value to change the sketch",
+                        )),
+                    ),
+                    ("patterns", optional(array(open_object(&[]), "Linked patterns"))),
+                    ("polygons", optional(array(open_object(&[]), "Linked polygons"))),
+                    ("links", optional(array(open_object(&[]), "Curves that follow the part"))),
+                ],
+                made(),
+            )
+        },
+        PartFunction {
+            kind: Kind::Command,
+            ..script(
+                "add",
+                "Adds a feature from its whole definition. Save as script writes a feature this way when no other command says all of it. Use the other commands in a script of your own.",
+                &[
+                    ("definition", open_object(&[("type", string("What the feature is, such as extrude"))])),
+                    ("body", optional(integer("The body it goes in, from 1"))),
+                ],
                 made(),
             )
         },
@@ -358,7 +418,7 @@ pub fn run_params() -> Vec<(&'static str, Value)> {
             "functions",
             optional(array(
                 string("A function's name, such as extrude"),
-                "In place of a script: answers the TypeScript declarations of these functions, and runs nothing. An empty list names every function with one line each",
+                "In place of a script: answers the TypeScript declarations of these functions, and runs nothing. An empty list names every function with one line each. [\"script\"] answers the script the part keeps: change that one and run all of it to edit a part made by a script",
             )),
         ),
     ]

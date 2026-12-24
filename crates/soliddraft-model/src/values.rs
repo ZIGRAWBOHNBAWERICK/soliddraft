@@ -317,6 +317,48 @@ impl Values {
             && self.comments.is_empty()
     }
 
+    /// Each global's name and expression text, in creation order.
+    pub fn globals(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.entries.iter().map(|value| (value.name.as_str(), value.expression.text()))
+    }
+
+    /// Each driven input and its expression text.
+    pub fn drivers(&self) -> impl Iterator<Item = (&Input, &str)> {
+        self.bindings.iter().map(|binding| (&binding.input, binding.expression.text()))
+    }
+
+    /// No values, read by the same rules.
+    pub(crate) fn without_values(&self) -> Self {
+        Self { degrees: self.degrees, excel_numbers: self.excel_numbers, ..Self::default() }
+    }
+
+    /// Takes over the comments, names and tracked measurements of `old` that still have
+    /// what they belong to.
+    pub(crate) fn keep_notes(&mut self, old: &Values, features: &[Feature]) {
+        let here = |input: &Input| params::read(features, input).is_some();
+        for pin in &old.names {
+            let free = self.names.iter().all(|p| p.input != pin.input && p.name != pin.name);
+            if free && !self.is_global(&pin.name) && here(&pin.input) {
+                self.names.push(pin.clone());
+            }
+        }
+        for (name, comment) in &old.comments {
+            if self.is_global(name) || self.names.iter().any(|p| p.name == *name) {
+                self.comments.entry(name.clone()).or_insert_with(|| comment.clone());
+            }
+        }
+        if self.tracked.is_empty() {
+            self.tracked.clone_from(&old.tracked);
+        }
+    }
+
+    /// Drops what belongs to a feature that is not in `features`.
+    pub(crate) fn keep_only(&mut self, features: &[Feature]) {
+        self.bindings.retain(|b| params::read(features, &b.input).is_some());
+        self.names.retain(|p| params::read(features, &p.input).is_some());
+        self.tracked.clear();
+    }
+
     fn pinned(&self, input: &Input) -> Option<&str> {
         self.names.iter().find(|p| p.input == *input).map(|p| p.name.as_str())
     }

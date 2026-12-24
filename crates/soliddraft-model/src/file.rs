@@ -12,8 +12,8 @@
 //!   appearance data, `/6` for extrusion options, `/7` for Hole Wizard features,
 //!   `/8` for graded wall thickness, `/9` for slots, stepped holes, grid patterns,
 //!   fillet setback fits and faces replaced onto a plane, `/10` for wraps and fills,
-//!   `/11` for offset paths, `/13` for sheet metal, or `/14` for import evidence several
-//!   bodies share), the part's name and
+//!   `/11` for offset paths, `/13` for sheet metal, `/14` for import evidence several
+//!   bodies share, or `/15` for a part that keeps its script), the part's name and
 //!   units, every feature in tree order with its parameters, sketch and persistent
 //!   references, the rollback bar and the next free feature id, and when it has them
 //!   the part's text properties and its material and appearance assignments with copies
@@ -116,12 +116,16 @@ const SHEET_METAL_VERSION: u32 = 13;
 /// require this version.
 pub const SHARED_EVIDENCE_FORMAT: &str = "soliddraft-part/14";
 const SHARED_EVIDENCE_VERSION: u32 = 14;
+/// Parts that keep the script that made them require this version. An older reader would
+/// change the part and leave its script behind.
+pub const SCRIPT_FORMAT: &str = "soliddraft-part/15";
+const SCRIPT_VERSION: u32 = 15;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
 const EARLY_OPTIONS_VERSION: u32 = 4;
 /// The newest part major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = SHARED_EVIDENCE_VERSION;
+pub const NEWEST_FORMAT: u32 = SCRIPT_VERSION;
 /// The format tag of part files from before the document envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-part/1";
 /// The file name extension parts are saved under.
@@ -146,7 +150,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -219,6 +223,8 @@ struct Recipe {
     display_states: soliddraft_document::display_state::DisplayStates<crate::materials::PartDisplay>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     opposite_of: Option<crate::OppositeHand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    script: Option<crate::PartScript>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -280,7 +286,9 @@ impl Document {
             })
             .collect();
         let import_evidence = share_evidence(&mut features);
-        let format = if !import_evidence.is_empty() {
+        let format = if self.script.is_some() {
+            SCRIPT_FORMAT
+        } else if !import_evidence.is_empty() {
             SHARED_EVIDENCE_FORMAT
         } else if uses_sheet_metal(&self.features) {
             SHEET_METAL_FORMAT
@@ -325,6 +333,7 @@ impl Document {
             pmi: self.pmi.clone(),
             display_states: self.materials.display_states.clone(),
             opposite_of: self.opposite_of.clone(),
+            script: self.script.clone(),
         }
     }
 
@@ -676,6 +685,9 @@ impl Document {
                 "shared import evidence requires {SHARED_EVIDENCE_FORMAT} or later"
             )));
         }
+        if version < SCRIPT_VERSION && recipe.script.is_some() {
+            return Err(FileError::Invalid(format!("a part's script requires {SCRIPT_FORMAT} or later")));
+        }
         materials.snapshots.normalise();
         materials.check().map_err(FileError::Invalid)?;
         let mut doc = Document::new(recipe.name, kernel);
@@ -712,9 +724,12 @@ impl Document {
         unshare_evidence(&mut recipe.features, recipe.import_evidence)?;
         doc.features = recipe.features;
         doc.opposite_of = recipe.opposite_of;
+        doc.script = recipe.script;
         doc.rollback = recipe.rollback;
         doc.next_id = recipe.next_feature;
         doc.next_body = recipe.next_body.max(doc.features.iter().map(|f| f.body.saturating_add(1)).max().unwrap_or(1));
+        // The app saves the two in step.
+        doc.mark_in_step(true);
         Ok(doc)
     }
 
@@ -1148,6 +1163,7 @@ fn shape_hash(truth: &Value) -> ContentHash {
             "next_body",
             "display_states",
             "opposite_of",
+            "script",
         ] {
             map.remove(key);
         }

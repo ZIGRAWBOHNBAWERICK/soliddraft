@@ -1318,7 +1318,7 @@ impl FeatureKind {
         }
     }
 
-    fn from_model(kind: &model::FeatureKind) -> Self {
+    pub(crate) fn from_model(kind: &model::FeatureKind) -> Self {
         match kind {
             model::FeatureKind::ReferencePlane(p) => FeatureKind::ReferencePlane(p.clone()),
             model::FeatureKind::Sketch(s) => {
@@ -2471,6 +2471,8 @@ pub struct Document {
     assistant_mark: bool,
     /// Names faces and edges but makes no display meshes; see [`Document::scratch`].
     headless: bool,
+    /// The undo depth when the part and its script were last in step.
+    step_depth: usize,
 }
 
 fn kv(v: soliddraft_kernel_api::Vec3) -> Vec3 {
@@ -2546,6 +2548,7 @@ impl Document {
             shown_revision: 0,
             assistant_mark: false,
             headless: false,
+            step_depth: 0,
         };
         doc.sync();
         doc.retain_proved_revision();
@@ -2610,6 +2613,7 @@ impl Document {
             quality: self.quality.fork(self.kernel().clone()),
             assistant_mark: self.assistant_mark,
             headless: self.headless,
+            step_depth: 0,
         }
     }
 
@@ -4785,6 +4789,95 @@ impl Document {
         let model = &self.model;
         let fallback = ready.is_err().then(|| ready_fallback(model, level, curved));
         self.publish_ready(ready, || fallback.unwrap_or(Ok(None)));
+    }
+
+    /// Makes the part what a script made of a copy of it, as one undo step.
+    pub(crate) fn adopt(
+        &mut self,
+        made: &model::Document,
+        script: Option<model::PartScript>,
+        label: &str,
+    ) -> Result<(), String> {
+        self.void_appearance_gesture();
+        self.model.reuse_builds_from(made);
+        let command = self.model.take_contents_of(made, script, label);
+        self.model.execute(command).map_err(|e| refused(&self.model, e))?;
+        self.touch();
+        self.after_change();
+        Ok(())
+    }
+
+    /// Replaces the script the part keeps, as an undo step of its own.
+    pub(crate) fn keep_script(&mut self, script: Option<model::PartScript>) -> Result<(), String> {
+        self.model.execute_deferred(model::Command::SetScript { script }).map_err(|e| e.to_string())?;
+        self.touch();
+        Ok(())
+    }
+
+    /// The undo depth when the part and its script were last in step.
+    pub(crate) fn step_depth(&self) -> usize {
+        self.step_depth
+    }
+
+    /// Notes that the part and its script are in step now.
+    pub(crate) fn note_step(&mut self) {
+        self.step_depth = self.undo_depth();
+    }
+
+    /// Takes the part for the one its script describes; see [`model::Document::mark_in_step`].
+    pub(crate) fn mark_in_step(&mut self) {
+        self.model.mark_in_step(true);
+    }
+
+    /// Notes that a run of the script made the part, with these commands.
+    pub(crate) fn script_checked(&mut self, calls: Vec<model::ScriptCall>) {
+        self.model.script_checked(calls);
+    }
+
+    /// Takes back the steps since the undo stack was `depth` deep, leaving the history as
+    /// it was then.
+    pub(crate) fn take_back(&mut self, depth: usize) -> Result<(), String> {
+        self.withdraw(depth, None, None)?;
+        self.touch();
+        Ok(())
+    }
+
+    /// Empties a copy for a script that builds the part from nothing.
+    pub(crate) fn start_fresh(&mut self, ids: Vec<model::FeatureId>) {
+        self.model.start_fresh(ids);
+        (self.rollback, self.active_body) = (None, 0);
+        self.after_change();
+    }
+
+    /// A copy of the part as its first `count` features leave it.
+    pub(crate) fn first(&self, count: usize) -> Self {
+        let mut copy = self.scratch();
+        copy.model.keep_first(count);
+        copy.rollback = None;
+        copy.after_change();
+        copy
+    }
+
+    /// Gives the features a copy makes next these ids.
+    pub(crate) fn plan_ids(&mut self, ids: Vec<model::FeatureId>) {
+        self.model.plan_ids(ids);
+    }
+
+    /// Takes back ids given to what has been abandoned.
+    pub(crate) fn rewind_ids(&mut self, ids: (usize, u32)) {
+        self.model.rewind_ids(ids);
+    }
+
+    /// Adds a feature from its whole definition, to one body.
+    pub(crate) fn add_definition(&mut self, kind: model::FeatureKind, body: Option<u32>) -> Result<FeatureId, String> {
+        let body = body.unwrap_or(self.active_body);
+        let via_assistant = self.assistant_mark;
+        let command = model::Command::AddFeatureInBody { body, via_assistant, kind, position: None };
+        let made = self.model.execute(command).map_err(|e| refused(&self.model, e))?;
+        self.touch();
+        self.after_change();
+        self.active_body = body;
+        made.created.map(app_id).ok_or_else(|| "the feature was not made".to_owned())
     }
 
     /// Removes every feature and every material, and counts bodies from the first again,

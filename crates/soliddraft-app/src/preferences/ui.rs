@@ -574,7 +574,8 @@ fn slider(
     value: impl Fn(&mut crate::navigation::NavigationSettings) -> &mut f32,
 ) {
     let mut v = *value(&mut p.draft.clone());
-    let response = control(lit(p, id), ui, |ui| ui.add(egui::Slider::new(&mut v, range).text(label)));
+    let response =
+        control(lit(p, id), ui, |ui| ui.add(crate::number_field::NumberSlider::new(&mut v, range).text(label)));
     if response.changed() {
         *value(&mut p.draft) = v;
     }
@@ -661,7 +662,12 @@ fn grid_style(p: &mut Preferences, ui: &mut egui::Ui) {
         let mut percent = g.strength * 100.0;
         let range = GridStyle::STRENGTH.start() * 100.0..=GridStyle::STRENGTH.end() * 100.0;
         let strength = control(lit(p, "grid_strength"), ui, |ui| {
-            ui.add(egui::Slider::new(&mut percent, range).suffix("%").fixed_decimals(0).text("Strength"))
+            ui.add(
+                crate::number_field::NumberSlider::new(&mut percent, range)
+                    .suffix("%")
+                    .fixed_decimals(0)
+                    .text("Strength"),
+            )
         });
         if strength.changed() {
             g.strength = (percent / 100.0).clamp(*GridStyle::STRENGTH.start(), *GridStyle::STRENGTH.end());
@@ -674,7 +680,7 @@ fn grid_style(p: &mut Preferences, ui: &mut egui::Ui) {
             });
             if g.follow_zoom {
                 ui.add(
-                    egui::Slider::new(&mut g.gap, GridStyle::GAP)
+                    crate::number_field::NumberSlider::new(&mut g.gap, GridStyle::GAP)
                         .suffix(" px")
                         .fixed_decimals(0)
                         .text("Smallest gap between lines"),
@@ -683,7 +689,7 @@ fn grid_style(p: &mut Preferences, ui: &mut egui::Ui) {
                 ui.horizontal(|ui| {
                     ui.label("Lines every");
                     ui.add(
-                        egui::DragValue::new(&mut g.fixed_mm)
+                        crate::number_field::NumberField::new(&mut g.fixed_mm)
                             .range(GridStyle::FIXED_MM)
                             .speed(0.1)
                             .max_decimals(2)
@@ -695,7 +701,11 @@ fn grid_style(p: &mut Preferences, ui: &mut egui::Ui) {
         control(lit(p, "grid_major"), ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Major line every");
-                ui.add(egui::DragValue::new(&mut g.major_every).range(GridStyle::MAJOR_EVERY).suffix(" lines"));
+                ui.add(
+                    crate::number_field::NumberField::new(&mut g.major_every)
+                        .range(GridStyle::MAJOR_EVERY)
+                        .suffix(" lines"),
+                );
             });
         });
         control(lit(p, "grid_color"), ui, |ui| {
@@ -741,10 +751,8 @@ fn autosave_page(p: &mut Preferences, ui: &mut egui::Ui) {
                     ui.label("Copy every");
                     let mut minutes = a.interval_seconds as f64 / 60.0;
                     let response = ui.add(
-                        egui::DragValue::new(&mut minutes)
+                        crate::number_field::NumberField::new(&mut minutes)
                             .range(0.5..=60.0)
-                            // A value set in the settings file stays until the user edits it.
-                            .clamp_existing_to_range(false)
                             .speed(0.1)
                             .max_decimals(1)
                             .suffix(" min"),
@@ -766,10 +774,7 @@ fn autosave_page(p: &mut Preferences, ui: &mut egui::Ui) {
                     }
                     let response = ui.add_enabled(
                         sooner,
-                        egui::DragValue::new(&mut a.edits)
-                            .range(1..=500)
-                            .clamp_existing_to_range(false)
-                            .suffix(" edits"),
+                        crate::number_field::NumberField::new(&mut a.edits).range(1..=500).suffix(" edits"),
                     );
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::DragValue, sooner, "Edits before a recovery copy")

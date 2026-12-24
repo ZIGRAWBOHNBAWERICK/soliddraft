@@ -50,6 +50,10 @@ pub enum Icon {
     Fillet,
     Chamfer,
     Shell,
+    /// A flat sheet, for the sheet metal Base flange.
+    BaseFlange,
+    /// A sheet bent up at one end, for the Edge flange.
+    EdgeFlange,
     Draft,
     Import,
     LinearPattern,
@@ -387,6 +391,26 @@ fn paint_drawn(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
         Icon::Shell => {
             g.line(p, &[(2.5, 3.0), (2.5, 13.5), (13.5, 13.5), (13.5, 3.0)]);
             g.line(p, &[(5.5, 3.0), (5.5, 10.5), (10.5, 10.5), (10.5, 3.0)]);
+        }
+        Icon::BaseFlange => {
+            g.closed(p, &[(5.0, 4.0), (13.5, 4.0), (11.0, 10.0), (2.5, 10.0)]);
+            g.line(p, &[(2.5, 10.0), (2.5, 12.0), (11.0, 12.0), (13.5, 6.0), (13.5, 4.0)]);
+            g.line(p, &[(11.0, 10.0), (11.0, 12.0)]);
+        }
+        Icon::EdgeFlange => {
+            g.closed(
+                p,
+                &[
+                    (2.5, 2.5),
+                    (5.5, 2.5),
+                    (5.5, 9.0),
+                    (7.0, 10.5),
+                    (13.5, 10.5),
+                    (13.5, 13.5),
+                    (6.0, 13.5),
+                    (2.5, 10.0),
+                ],
+            );
         }
         Icon::Draft => {
             g.closed(p, &[(5.0, 3.0), (11.0, 3.0), (13.5, 13.0), (2.5, 13.0)]);

@@ -652,7 +652,12 @@ fn fonts() -> egui::FontDefinitions {
         Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-SemiBold.ttf"))),
     );
     // Keep egui's bundled fonts as fallbacks for glyphs Inter lacks (symbols, emoji).
-    let fallbacks = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    // Its monospace font has mathematical signs the proportional ones leave out, such as
+    // the intersection that edge names join their faces with.
+    let mut fallbacks = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    fallbacks.extend(fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default());
+    let mut seen = std::collections::BTreeSet::new();
+    fallbacks.retain(|font| seen.insert(font.clone()));
     let with = |first: &str| {
         let mut v = vec![first.to_owned()];
         v.extend(fallbacks.iter().cloned());
@@ -873,5 +878,20 @@ mod tests {
         }
         assert_eq!(Mode::parse("sepia"), None);
         assert_eq!(serde_json::to_string(&Mode::Dark).unwrap(), "\"dark\"");
+    }
+
+    /// The signs the app, model and sketch write in labels, edge names among them. The
+    /// drafting signs ⌀ ⊥ ⌴ ⌵ and the cross ✕ are not here: none of the shipped fonts
+    /// has them.
+    #[test]
+    fn the_fonts_have_the_signs_labels_use() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        // The fonts load with the first frame.
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        let signs = "·…°×Ø³²±∩→≤−µ∠⁵•›\u{2014}\u{2013}↑↓●○✓└ⓂⓁ↧";
+        let font = egui::FontId::proportional(12.0);
+        let missing: String = signs.chars().filter(|c| !ctx.fonts_mut(|f| f.has_glyph(&font, *c))).collect();
+        assert_eq!(missing, "", "no font draws these");
     }
 }

@@ -94,6 +94,38 @@ pub struct BendTable {
     pub rows: Vec<BendRow>,
 }
 
+impl BendTable {
+    /// Whether the table has a row for this bend, whatever number it holds.
+    pub fn has_row(&self, thickness: f64, radius: f64, angle_deg: f64) -> bool {
+        let bend = BendRow { thickness, radius, angle_deg, value: 0.0 };
+        self.rows.iter().any(|row| same_bend(row, &bend))
+    }
+
+    /// The same measured bends as `measure`: each row's allowance from its deduction or
+    /// the other way round, the two adding up to twice the outside setback. A table holds
+    /// no number below zero, so a row that would need one refuses the change.
+    pub fn in_measure(&self, measure: BendMeasure) -> Result<BendTable, String> {
+        if measure == self.measure {
+            return Ok(self.clone());
+        }
+        let (new, old) = match measure {
+            BendMeasure::Deduction => ("deduction", "allowances"),
+            BendMeasure::Allowance => ("allowance", "deductions"),
+        };
+        let convert = |row: &BendRow| {
+            let value = tidy(2.0 * outside_setback(row.angle_deg, row.radius, row.thickness) - row.value);
+            if value < 0.0 {
+                return Err(format!(
+                    "The {}° bend's {new} would be below zero, so the table keeps its {old}.",
+                    mm(row.angle_deg)
+                ));
+            }
+            Ok(BendRow { value, ..*row })
+        };
+        Ok(BendTable { measure, rows: self.rows.iter().map(convert).collect::<Result<_, _>>()? })
+    }
+}
+
 /// The sheet a part is made from. Every flange of the part uses the same settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -147,6 +179,46 @@ impl SheetSettings {
         }
         let twice = table.rows.iter().enumerate().any(|(i, a)| table.rows[..i].iter().any(|b| same_bend(a, b)));
         twice.then(|| "The bend table has two rows for the same thickness, radius and angle.".into())
+    }
+
+    /// The row a measured table would hold for this bend if it were made exactly as the
+    /// K factor says: the deduction, or for a bend past square where the flat sheet is
+    /// longer than the outside lengths, the allowance.
+    fn k_factor_value(&self, measure: BendMeasure, angle_deg: f64, radius: f64) -> f64 {
+        let allowance = angle_deg.to_radians() * (radius + self.k_factor * self.thickness);
+        match measure {
+            BendMeasure::Allowance => tidy(allowance),
+            BendMeasure::Deduction => tidy(2.0 * outside_setback(angle_deg, radius, self.thickness) - allowance),
+        }
+    }
+
+    /// A row for one bend of this sheet, holding what the K factor gives it. A bend past
+    /// square where the flat sheet is longer than the outside lengths has no deduction,
+    /// so it is refused in a table of deductions.
+    pub fn table_row(&self, measure: BendMeasure, angle_deg: f64, radius: f64) -> Result<BendRow, String> {
+        let value = self.k_factor_value(measure, angle_deg, radius);
+        if value < 0.0 {
+            return Err(format!(
+                "A {}° bend's deduction would be below zero. Switch the table to Allowance to add it.",
+                mm(angle_deg)
+            ));
+        }
+        Ok(BendRow { thickness: self.thickness, radius, angle_deg, value })
+    }
+
+    /// A bend table that gives each of `bends`, an angle and an inside radius, the flat
+    /// length the K factor gives it, so the part keeps its flat size when the table takes
+    /// over. It holds deductions, or allowances when a bend's deduction would be below
+    /// zero, which a table cannot hold.
+    pub fn table_from_k_factor(&self, bends: &[(f64, f64)]) -> BendTable {
+        let negative =
+            bends.iter().any(|&(angle, radius)| self.k_factor_value(BendMeasure::Deduction, angle, radius) < 0.0);
+        let measure = if negative { BendMeasure::Allowance } else { BendMeasure::Deduction };
+        let row = |&(angle_deg, radius): &(f64, f64)| {
+            let value = self.k_factor_value(measure, angle_deg, radius);
+            BendRow { thickness: self.thickness, radius, angle_deg, value }
+        };
+        BendTable { measure, rows: bends.iter().map(row).collect() }
     }
 
     /// The length of flat sheet a bend takes up, mm.
@@ -301,7 +373,74 @@ pub struct EdgeFlangeFeature {
     pub flip: bool,
 }
 
+/// The settings of an edge flange that decide what it takes for those left out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlangeSettings {
+    /// How far the sheet is bent, in degrees.
+    pub angle_deg: f64,
+    /// The flange's own inside radius, mm.
+    pub radius: Option<f64>,
+    /// Where the flange starts along the edge, mm.
+    pub offset: f64,
+    /// Its own width, mm.
+    pub width: Option<f64>,
+    /// Its own setback, mm.
+    pub setback: Option<f64>,
+    /// Its own relief notch.
+    pub relief: Option<Relief>,
+}
+
+/// What an edge flange is built with: each setting as given, or what it takes when the
+/// setting is left out. Giving a setting the value here leaves the flange as it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlangeInUse {
+    /// Inside radius, mm.
+    pub radius: f64,
+    /// How far in from the edge the bend starts, mm.
+    pub setback: f64,
+    /// How wide the flange is, mm; unknown without its edge, or with an offset past the
+    /// edge's end.
+    pub width: Option<f64>,
+    /// The relief notch. None when the flange has no notch size: its bend starts on the
+    /// edge and it stops short of an end of it, where a size would cut a new notch.
+    pub relief: Option<Relief>,
+}
+
+impl FlangeSettings {
+    /// The values in use on a sheet `thickness` thick with the inside radius
+    /// `sheet_radius`, along an edge `edge_length` long when that is known.
+    fn in_use(&self, thickness: f64, sheet_radius: f64, edge_length: Option<f64>) -> FlangeInUse {
+        let radius = self.radius.unwrap_or(sheet_radius);
+        let setback = self.setback.map_or_else(|| tidy(outside_setback(self.angle_deg, radius, thickness)), tidy);
+        let width = self.width.or_else(|| edge_length.map(|l| tidy(l - self.offset)).filter(|w| *w > SAME));
+        // A given width on an unknown edge may stop short of it.
+        let short_of_an_end = self.offset > SAME
+            || self.width.is_some_and(|width| edge_length.is_none_or(|l| l - (self.offset + width) > SAME));
+        let relief =
+            self.relief.or_else(|| (setback > SAME || !short_of_an_end).then(|| automatic_relief(setback, thickness)));
+        FlangeInUse { radius, setback, width, relief }
+    }
+}
+
+/// The relief notch of a flange that is given none: one thickness wide and one thickness
+/// past where the bend starts.
+fn automatic_relief(setback: f64, thickness: f64) -> Relief {
+    Relief { width: thickness, depth: tidy(setback + thickness) }
+}
+
 impl EdgeFlangeFeature {
+    /// The settings that decide the values left out.
+    pub fn settings(&self) -> FlangeSettings {
+        FlangeSettings {
+            angle_deg: self.angle_deg,
+            radius: self.radius,
+            offset: self.offset,
+            width: self.width,
+            setback: self.setback,
+            relief: self.relief,
+        }
+    }
+
     /// A square flange along the whole of `edge`, `length` long outside.
     pub fn new(edge: EdgeRef, length: f64) -> Self {
         EdgeFlangeFeature {

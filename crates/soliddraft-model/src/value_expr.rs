@@ -614,7 +614,7 @@ impl Expression {
 }
 
 /// The names an expression's text uses, once each, in the order written.
-pub(crate) fn names(text: &str) -> Vec<String> {
+pub fn names(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let tokens = tokenize(text).unwrap_or_default();
     let formula = text.starts_with('=');

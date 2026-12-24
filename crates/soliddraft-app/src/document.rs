@@ -1318,7 +1318,7 @@ impl FeatureKind {
         }
     }
 
-    fn from_model(kind: &model::FeatureKind) -> Self {
+    pub(crate) fn from_model(kind: &model::FeatureKind) -> Self {
         match kind {
             model::FeatureKind::ReferencePlane(p) => FeatureKind::ReferencePlane(p.clone()),
             model::FeatureKind::Sketch(s) => {
@@ -2457,7 +2457,7 @@ pub struct Document {
     saved_file: Option<(std::path::PathBuf, Vec<u8>)>,
     /// A part opened with features left to the background build, as it was before they
     /// were: where Cancel returns while no revision has been proved.
-    as_opened: Option<Arc<model::Document>>,
+    as_opened: Option<(usize, Arc<model::Document>)>,
     /// Woken when a background answer arrives; see [`Document::set_repaint`].
     repaint: Option<egui::Context>,
     pending: Option<PendingBuild>,
@@ -2480,6 +2480,9 @@ pub struct Document {
     assistant_mark: bool,
     /// Names faces and edges but makes no display meshes; see [`Document::scratch`].
     headless: bool,
+    /// A copy that only shows what commands make of a feature's definition: it builds
+    /// sketches, whose planes later commands read, and no body.
+    unbuilt: bool,
 }
 
 fn kv(v: soliddraft_kernel_api::Vec3) -> Vec3 {
@@ -2499,10 +2502,10 @@ impl Document {
         if cfg!(target_arch = "wasm32") || model.unfinished_feature().is_none() {
             return Self::from_model(model);
         }
-        let as_opened = model.fork();
+        let as_opened = (model.undo_depth(), Arc::new(model.fork()));
         model.defer_unfinished();
         let mut doc = Self::from_model(model);
-        doc.as_opened = Some(Arc::new(as_opened));
+        doc.as_opened = Some(as_opened);
         doc
     }
 
@@ -2555,6 +2558,7 @@ impl Document {
             shown_revision: 0,
             assistant_mark: false,
             headless: false,
+            unbuilt: false,
         };
         doc.sync();
         doc.retain_proved_revision();
@@ -2619,6 +2623,7 @@ impl Document {
             quality: self.quality.fork(self.kernel().clone()),
             assistant_mark: self.assistant_mark,
             headless: self.headless,
+            unbuilt: self.unbuilt,
         }
     }
 
@@ -2864,9 +2869,8 @@ impl Document {
             return Ok(());
         }
         let proved = self.last_proved.as_ref().map(|proved| (proved.depth, proved.model.clone()));
-        let (depth, model) = proved
-            .or_else(|| self.as_opened.clone().map(|model| (model.undo_depth(), model)))
-            .ok_or("There is no earlier part to return to")?;
+        let (depth, model) =
+            proved.or_else(|| self.as_opened.clone()).ok_or("There is no earlier part to return to")?;
         let wanted = model.geometry_hash();
         // Cancelling the build an open started changes nothing the file holds.
         let opening =
@@ -3779,7 +3783,7 @@ impl Document {
             let edited = form.flatten();
             // A form's feature, and a fillet or chamfer, is built in a fork first. A refused
             // one then leaves the part and its history as they were, redo included.
-            let staged = if !deferred && (rounding || form.is_some()) {
+            let staged = if !deferred && !self.unbuilt && (rounding || form.is_some()) {
                 let mut fork = self.model.fork();
                 let done = fork.execute(batch.clone()).map_err(|e| refused(&fork, e))?;
                 let made = done.created.into_iter().chain(edited.map(model_id));
@@ -3791,6 +3795,7 @@ impl Document {
                 None
             };
             let done = self.model.execute_deferred(batch).map_err(|e| refused(&self.model, e))?;
+            let deferred = deferred || self.unbuilt && self.model.owes_a_body();
             if !deferred && self.model.geometry_hash() != self.geometry {
                 // The fork built exactly these definitions; anything else builds again.
                 if staged.is_none_or(|fork| self.model.rebuild_reusing(&fork).is_err()) {
@@ -4826,6 +4831,129 @@ impl Document {
         let model = &self.model;
         let fallback = ready.is_err().then(|| ready_fallback(model, level, curved));
         self.publish_ready(ready, || fallback.unwrap_or(Ok(None)));
+    }
+
+    /// Makes the part what a script made of a copy of it, as one undo step.
+    pub(crate) fn adopt(
+        &mut self,
+        made: &model::Document,
+        script: Option<model::PartScript>,
+        label: &str,
+    ) -> Result<(), String> {
+        self.void_appearance_gesture();
+        self.model.reuse_builds_from(made);
+        let command = self.model.take(made.whole(), script, label);
+        self.model.execute(command).map_err(|e| refused(&self.model, e))?;
+        self.touch();
+        self.after_change();
+        Ok(())
+    }
+
+    /// Makes a copy what a script made, without building it.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn become_whole(&mut self, made: model::WholePart) -> Result<(), String> {
+        let command = self.model.take(made, None, "");
+        self.model.execute_deferred(command).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// Lets go of the script the part keeps, as an undo step of its own.
+    pub(crate) fn drop_script(&mut self) -> Result<(), String> {
+        self.model.execute_deferred(model::Command::SetScript { script: None }).map_err(|e| e.to_string())?;
+        self.touch();
+        Ok(())
+    }
+
+    /// The first edit the part's script does not say yet: how deep the undo stack was before
+    /// it, and a copy of the part that has that edit and none of the later ones.
+    pub(crate) fn due(&self) -> Option<(usize, Self)> {
+        let model::Due { depth, part } = self.model.due()?;
+        let mut copy = self.scratch();
+        copy.model = part;
+        copy.rollback = None;
+        Some((depth, copy))
+    }
+
+    /// Settles the edit [`Self::due`] gave; see [`model::Document::settle`]. `made` is the copy
+    /// a new script made. With `wait` the part is built when this returns. Without, what is left
+    /// to build is built beside the window. Answers the labels of later edits that went too.
+    pub(crate) fn settle(
+        &mut self,
+        depth: usize,
+        outcome: model::Outcome,
+        made: Option<&model::Document>,
+        wait: bool,
+    ) -> Result<Vec<String>, String> {
+        self.void_appearance_gesture();
+        if let Some(made) = made {
+            self.model.reuse_builds_from(made);
+        }
+        let model::Settled { lost, depths } = self.model.settle(depth, outcome).map_err(|e| e.to_string())?;
+        if let Some(proved) = self.last_proved.as_mut().filter(|proved| proved.depth > depth) {
+            proved.depth = depths.get(proved.depth - depth - 1).copied().unwrap_or(proved.depth);
+        }
+        self.touch();
+        if wait {
+            self.model.rebuild();
+            self.after_change();
+        } else if self.model.geometry_hash() == self.geometry {
+            self.after_metadata_change();
+        } else {
+            self.after_deferred_change();
+            if let Err(message) = self.schedule_proof() {
+                self.fail_proof(message);
+            }
+        }
+        Ok(lost)
+    }
+
+    /// Empties a copy for a script that builds the part from nothing.
+    pub(crate) fn start_fresh(&mut self, ids: Vec<model::FeatureId>) {
+        self.model.start_fresh(ids);
+        (self.rollback, self.active_body) = (None, 0);
+        self.after_change();
+    }
+
+    /// A copy of the part as its first `count` features leave it, by the names in `names`. What
+    /// is added next goes in the body worked on last.
+    pub(crate) fn first(&self, count: usize, names: &HashMap<model::FeatureId, String>) -> Self {
+        let mut copy = self.scratch();
+        copy.model.keep_first(count, names);
+        copy.rollback = None;
+        copy.active_body = copy.model.features().last().map_or(0, |f| f.body);
+        copy.after_change();
+        copy
+    }
+
+    /// Makes a copy one that builds no body; see `unbuilt`.
+    pub(crate) fn build_no_bodies(&mut self) {
+        self.unbuilt = true;
+    }
+
+    /// Gives the features a copy makes next these ids.
+    pub(crate) fn plan_ids(&mut self, ids: Vec<model::FeatureId>) {
+        self.model.plan_ids(ids);
+    }
+
+    /// Takes back ids given to what has been abandoned.
+    pub(crate) fn rewind_ids(&mut self, ids: (usize, u32)) {
+        self.model.rewind_ids(ids);
+    }
+
+    /// Adds a feature from its whole definition, to one body.
+    pub(crate) fn add_definition(&mut self, kind: model::FeatureKind, body: Option<u32>) -> Result<FeatureId, String> {
+        let body = body.unwrap_or(self.active_body);
+        let via_assistant = self.assistant_mark;
+        let command = model::Command::AddFeatureInBody { body, via_assistant, kind, position: None };
+        let made = self.model.execute_deferred(command).map_err(|e| refused(&self.model, e))?;
+        self.touch();
+        if self.unbuilt && self.model.owes_a_body() {
+            self.after_deferred_change();
+        } else {
+            self.model.rebuild();
+            self.after_change();
+        }
+        self.active_body = body;
+        made.created.map(app_id).ok_or_else(|| "the feature was not made".to_owned())
     }
 
     /// Removes every feature and every material, and counts bodies from the first again,

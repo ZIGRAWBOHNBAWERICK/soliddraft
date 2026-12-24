@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
 
-use crate::engine::{self, Finished, Host, Limits, overtime};
+use crate::engine::{self, Finished, Host, Limits, Place, overtime};
 use crate::{CANCELLED, Failure};
 
 /// The argument that makes a program the engine.
@@ -84,12 +84,15 @@ impl Asking {
 }
 
 impl Host for Asking {
-    fn call(&mut self, name: &str, input: &str, line: Option<u32>) -> Result<String, String> {
+    fn call(&mut self, name: &str, input: &str, place: Place) -> Result<String, String> {
         self.watched(|watch| {
             watch.spent += watch.since.take().map_or(Duration::ZERO, |since| since.elapsed());
-            watch.line = line.or(watch.line);
+            watch.line = place.line.or(watch.line);
         });
-        let asked = send(&mut std::io::stdout(), &json!({ "call": name, "input": input, "line": line }));
+        let asked = send(
+            &mut std::io::stdout(),
+            &json!({ "call": name, "input": input, "line": place.line, "place": place.call }),
+        );
         let answer = asked.ok().and_then(|()| self.answers.recv().ok());
         self.watched(|watch| watch.since = Some(Instant::now()));
         let mut answer = answer.unwrap_or_else(|| std::process::exit(0));
@@ -231,7 +234,8 @@ fn drive(
         };
         let line = message["line"].as_u64().map(|line| line as u32);
         if let (Some(name), Some(input)) = (message["call"].as_str(), message["input"].as_str()) {
-            let answer = match host.call(name, input, line) {
+            let place = Place { line, call: message["place"].as_u64().map(|call| call as u32) };
+            let answer = match host.call(name, input, place) {
                 Ok(answer) => json!({ "answer": answer }),
                 Err(why) => json!({ "refused": why }),
             };

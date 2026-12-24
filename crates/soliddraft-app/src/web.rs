@@ -366,6 +366,7 @@ pub fn take_upload() -> Option<crate::platform::Uploaded> {
 
 thread_local! {
     static SHOWN_SCRIPT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static SHOWN_PART_SCRIPT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_DETAILS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_FEATURE_PANEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_PART_CHECK: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -701,6 +702,22 @@ pub(crate) fn show_script(report: &serde_json::Value) {
 #[wasm_bindgen]
 pub fn shown_script() -> String {
     SHOWN_SCRIPT.with_borrow(|script| script.clone())
+}
+
+/// Notes the script the open part keeps, for [`shown_part_script`].
+pub(crate) fn show_part_script(source: &str) {
+    SHOWN_PART_SCRIPT.with_borrow_mut(|script| {
+        if script != source {
+            source.clone_into(script);
+        }
+    });
+}
+
+/// The text of the script the open part keeps, or an empty string when it keeps none. Read
+/// only, for browser checks.
+#[wasm_bindgen]
+pub fn shown_part_script() -> String {
+    SHOWN_PART_SCRIPT.with_borrow(|script| script.clone())
 }
 
 /// Notes the rows the Details panel is drawing, for [`shown_details`].

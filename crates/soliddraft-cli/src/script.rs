@@ -13,6 +13,7 @@ use soliddraft_assistant::tools::call_checked;
 
 pub const USAGE: &str = "\
 usage: soliddraft script run <script.ts> [--open <part.dwprt>] [--save <part.dwprt>] [--snapshot <out.png>]
+       soliddraft script save <part.dwprt> [<out.ts>]
        soliddraft script types [<out.d.ts>]
 
 run     Builds or edits a part with one TypeScript program. The part starts empty, or is
@@ -20,9 +21,14 @@ run     Builds or edits a part with one TypeScript program. The part starts empt
         error its commands become one undo step on the part, and the report prints as
         JSON: the volume, the mass, bodies that share space and what the script printed.
         When it fails nothing is written, and the reason prints with the script's line.
+        A part built from nothing by a script keeps that script in its file.
           --open      start from a part file
           --save      write the part here afterwards; without it nothing is saved
           --snapshot  write a picture of the result here, as a PNG
+
+save    Writes a part as a script, to a file or to standard output: the script the part
+        keeps, or for a part built by hand one that makes the same features, names and
+        sizes. The part file is only read.
 
 types   Writes the TypeScript declarations of everything a script can call, to a file or
         to standard output.
@@ -69,6 +75,18 @@ pub fn run(args: &[String]) -> ExitCode {
             Ok(options) => run_script(&options).map(|report| println!("{report}")),
             Err(error) => return usage(error),
         },
+        Some((verb, [part, out @ ..])) if verb == "save" && out.len() < 2 => {
+            let mut state = AppState::new(Document::new("Part1", soliddraft_app::startup::kernel()));
+            call_part(&mut state, "open", Path::new(part))
+                .and_then(|()| soliddraft_app::script::save_as_script(&mut state.doc))
+                .and_then(|text| match out.first() {
+                    Some(path) => write(Path::new(path), text.as_bytes()),
+                    None => {
+                        print!("{text}");
+                        Ok(())
+                    }
+                })
+        }
         Some((verb, rest)) if verb == "types" && rest.len() < 2 => {
             let text = soliddraft_app::script::functions::declarations();
             match rest.first() {
@@ -79,7 +97,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
             }
         }
-        _ => return usage("say run or types".into()),
+        _ => return usage("say run, save or types".into()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -103,12 +121,13 @@ fn call_part(state: &mut AppState, command: &str, path: &Path) -> Result<(), Str
 
 fn run_script(options: &Options) -> Result<Value, String> {
     let name = options.script.display();
+    let file_name = options.script.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let source = std::fs::read_to_string(&options.script).map_err(|e| format!("cannot read {name}: {e}"))?;
     let mut state = AppState::new(Document::new("Part1", soliddraft_app::startup::kernel()));
     if let Some(path) = &options.open {
         call_part(&mut state, "open", path)?;
     }
-    let (report, snapshot) = soliddraft_app::script::run(&mut state.doc, &source, "").map_err(|failure| {
+    let (report, snapshot) = soliddraft_app::script::run(&mut state.doc, &source, &file_name).map_err(|failure| {
         let at = failure.line.map(|line| format!(", line {line}")).unwrap_or_default();
         format!("{name}{at}: {}", failure.message)
     })?;

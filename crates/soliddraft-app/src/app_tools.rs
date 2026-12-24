@@ -328,6 +328,10 @@ impl AppTools<'_> {
         let assembly_active = self.state.assembly.is_active();
         Some(match name {
             "model_summary" => Ok(self.summary()),
+            "save_as_script" if cfg!(target_arch = "wasm32") => Err("save it from the Script panel here".into()),
+            "save_as_script" => {
+                crate::script::save_as_script(&mut self.state.doc).map(|script| json!({ "script": script }))
+            }
             "undo" if assembly_active => crate::assembly::tools::step(self.state, true),
             "redo" if assembly_active => crate::assembly::tools::step(self.state, false),
             "undo" if drawing_active => self.step_drawing(true),
@@ -944,6 +948,18 @@ impl ToolHost for AppTools<'_> {
     }
 
     fn call(&mut self, name: &str, input: Value, caller: &Caller) -> ToolOutput {
+        let out = self.run_tool(name, input, caller);
+        // What the window's frames do after a change. The browser runs scripts beside the page,
+        // so there the frames do this too.
+        let followed =
+            if cfg!(target_arch = "wasm32") { Ok(None) } else { crate::script::sync::follow_now(&mut self.state.doc) };
+        self.followed(out, followed)
+    }
+}
+
+impl AppTools<'_> {
+    /// Runs a tool and leaves the part's script as it is.
+    pub(crate) fn run_tool(&mut self, name: &str, input: Value, caller: &Caller) -> ToolOutput {
         let opening_part = name == "open"
             && DocKind::of_path(std::path::Path::new(input["path"].as_str().unwrap_or_default()))
                 == Some(DocKind::Part);
@@ -987,8 +1003,24 @@ impl ToolHost for AppTools<'_> {
                 crate::app::Tab::Viewport
             });
         }
-        // What the window's frames do after a change: the checked mesh replaces a GPU
-        // preview, and the drawing follows its part.
+        out
+    }
+
+    /// The answer of a tool once the part's script has followed it: `followed` is what the user
+    /// is told of that, or why the change was taken back. The checked mesh replaces a GPU
+    /// preview, and the drawing follows its part.
+    pub(crate) fn followed(&mut self, mut out: ToolOutput, followed: Result<Option<String>, String>) -> ToolOutput {
+        match followed {
+            Err(why) if !out.is_error => out = ToolOutput::error(why),
+            // What the script works out from the changed size changed as well.
+            Ok(Some(told)) if !out.is_error => {
+                if let Ok(Value::Object(mut answer)) = serde_json::from_str(&out.content) {
+                    answer.insert("script_note".into(), json!(told));
+                    out.content = Value::Object(answer).to_string();
+                }
+            }
+            _ => {}
+        }
         self.state.doc.finish_display();
         drawing::follow_part(self.state);
         out

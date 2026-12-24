@@ -4,16 +4,18 @@ use std::path::{Path, PathBuf};
 
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
-use oxc_ast::ast::{Argument, Expression};
-use oxc_ast_visit::Visit;
+use oxc_ast::ast::{Argument, CallExpression, Expression, IdentifierReference, Str};
+use oxc_ast::builder::AstBuilder;
+use oxc_ast_visit::{Visit, VisitMut, walk_mut};
 use oxc_codegen::{Codegen, CodegenOptions};
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_parser::Parser;
-use oxc_semantic::SemanticBuilder;
-use oxc_span::{GetSpan, SourceType};
+use oxc_semantic::{Scoping, SemanticBuilder};
+use oxc_span::{GetSpan, SPAN, SourceType};
 use oxc_transformer::{TransformOptions, Transformer};
 
 use crate::Failure;
+use crate::engine::Place;
 
 /// The name the program goes by in the engine's stack traces.
 pub(crate) const FILE: &str = "script.ts";
@@ -45,6 +47,9 @@ pub fn version(source: &str) -> Option<u64> {
 #[derive(Clone, Debug)]
 struct Call {
     name: String,
+    /// All of it, in bytes.
+    from: u32,
+    to: u32,
     first: u32,
     last: u32,
     /// Where its function's name starts, in bytes.
@@ -78,19 +83,22 @@ impl Stripped {
         Some(piece.1 + 1)
     }
 
-    fn call(&self, name: &str, inside: u32) -> Option<&Call> {
-        self.calls.iter().rev().find(|call| call.name == name && (call.first..=call.last).contains(&inside))
+    /// Where a call of `name` stands that came with `tag`, or without one from `line`.
+    pub fn place(&self, name: &str, tag: Option<&str>, line: Option<u32>) -> Place {
+        let tagged = tag.and_then(|tag| tag.strip_prefix(TAG)?.parse::<u32>().ok());
+        if let Some((call, at)) = tagged.and_then(|call| Some((call, self.calls.get(call as usize)?))) {
+            return Place { line: Some(at.first), call: Some(call) };
+        }
+        let around = |line: &u32| {
+            self.calls.iter().rev().find(|call| call.name == name && (call.first..=call.last).contains(line))
+        };
+        Place { line: line.map(|line| around(&line).map_or(line, |call| call.first)), call: None }
     }
 
-    /// The line a call of `name` begins on, from a line inside it.
-    pub fn call_line(&self, name: &str, inside: u32) -> u32 {
-        self.call(name, inside).map_or(inside, |call| call.first)
-    }
-
-    /// Whether a call of `name` around that line gives a plain text and a plain number first,
-    /// so the app can find and rewrite the number. A call by another name is not one.
-    pub fn is_rewritable(&self, name: &str, inside: u32) -> bool {
-        self.calls.iter().any(|call| call.plain && call.name == name && (call.first..=call.last).contains(&inside))
+    /// Whether a call gives a plain text and a plain number first, so the app can find and
+    /// rewrite the number.
+    pub fn is_rewritable(&self, place: Place) -> bool {
+        place.call.and_then(|call| self.calls.get(call as usize)).is_some_and(|call| call.plain)
     }
 
     /// The line a stopped program was on. The engine only knows the last call it made in
@@ -103,9 +111,54 @@ impl Stripped {
     }
 }
 
-fn line_at(source: &str, offset: u32) -> u32 {
+pub(crate) fn line_at(source: &str, offset: u32) -> u32 {
     let end = (offset as usize).min(source.len());
     1 + source.as_bytes()[..end].iter().filter(|b| **b == b'\n').count() as u32
+}
+
+/// What a call's own number begins with. It goes to the engine as text, so nothing a program
+/// passes by chance, such as the place `map` gives, is taken for one.
+const TAG: &str = "call ";
+
+/// Gives each call of the app's functions its number as one more argument. The engine then
+/// says which call it is, however calls are nested, repeated or laid out.
+struct Tagger<'t, 'a> {
+    calls: &'t [Call],
+    scoping: &'t Scoping,
+    builder: &'t AstBuilder<'a>,
+}
+
+impl Tagger<'_, '_> {
+    /// How many arguments the function called takes, when it is one of the app's.
+    fn takes(&self, call: &CallExpression<'_>) -> Option<usize> {
+        let own = |name: &IdentifierReference<'_>| {
+            let reference = name.reference_id.get().map(|id| self.scoping.get_reference(id));
+            reference.is_some_and(|reference| reference.symbol_id().is_none())
+        };
+        match &call.callee {
+            Expression::StaticMemberExpression(member) => match &member.object {
+                Expression::Identifier(object) if object.name == "part" && own(object) => Some(1),
+                _ => None,
+            },
+            Expression::Identifier(name) if name.name == "size" && own(name) => Some(3),
+            _ => None,
+        }
+    }
+}
+
+impl<'a> VisitMut<'a> for Tagger<'_, 'a> {
+    fn visit_call_expression(&mut self, call: &mut CallExpression<'a>) {
+        walk_mut::walk_call_expression(self, call);
+        let Some(takes) = self.takes(call) else { return };
+        let spread = call.arguments.iter().any(Argument::is_spread);
+        let at = self.calls.iter().position(|own| (own.from, own.to) == (call.span.start, call.span.end));
+        let Some(at) = at.filter(|_| !spread && call.arguments.len() <= takes) else { return };
+        while call.arguments.len() < takes {
+            call.arguments.push(Argument::from(Expression::new_void_0(SPAN, self.builder)));
+        }
+        let tag = Str::from_str_in(&format!("{TAG}{at}"), self.builder);
+        call.arguments.push(Argument::new_string_literal(SPAN, tag, None, self.builder));
+    }
 }
 
 /// What the program loads and where it repeats.
@@ -138,6 +191,8 @@ impl<'a> Visit<'a> for Places<'_> {
                 };
                 self.calls.push(Call {
                     name: name.to_owned(),
+                    from: call.span.start,
+                    to: call.span.end,
                     start,
                     first: line_at(self.source, start),
                     last: line_at(self.source, call.span.end),
@@ -211,6 +266,8 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
         }
     }
     let scoping = semantic.semantic.into_scoping();
+    let builder = AstBuilder::from_program(&allocator, &program);
+    Tagger { calls: &calls, scoping: &scoping, builder: &builder }.visit_program(&mut program);
     let transformed = Transformer::new(&allocator, Path::new(FILE), &TransformOptions::default())
         .build_with_scoping(scoping, &mut program);
     if let Some(first) = transformed.diagnostics.errors().next() {

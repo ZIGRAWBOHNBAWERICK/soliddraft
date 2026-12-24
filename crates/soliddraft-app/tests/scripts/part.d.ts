@@ -45,9 +45,68 @@ declare const console: { log(...values: unknown[]): void };
 interface Part {
   /**
    * Removes every feature, so the script builds the part from nothing. Put it before the first
-   * command of a script that describes the whole part. It takes the part's material away too.
+   * command of a script that describes the whole part. It takes the part's materials, named values
+   * and configurations away too. The part keeps a script that starts over, and the two stay in
+   * step.
    */
   start_over(): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Adds a sketch from all of its geometry, relations and dimensions, in the plane's own
+   * coordinates. Save as script writes a sketch drawn by hand this way. part.sketch is shorter for
+   * circles, rectangles and slots.
+   */
+  draw(input: {
+    /**
+     * Relations and dimensions between the entities. Change a dimension's value to change the
+     * sketch
+     */
+    constraints?: Array<{
+      /** Its number, from 1 */
+      id: number;
+      [more: string]: any;
+    }>;
+    /** Lines, arcs, circles and other curves */
+    entities: Array<{
+      /** Its number, from 1 */
+      id: number;
+      [more: string]: any;
+    }>;
+    /** Curves that follow the part */
+    links?: Record<string, any>[];
+    /** Distance from it, mm */
+    offset?: number;
+    /** Linked patterns */
+    patterns?: Record<string, any>[];
+    /** top, front, right, a reference plane or a flat face, by name */
+    plane: string;
+    /** Linked polygons */
+    polygons?: Record<string, any>[];
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Adds a feature from its whole definition. Save as script writes a feature this way when no
+   * other command says all of it. Use the other commands in a script of your own.
+   */
+  add(input: {
+    /** The body it goes in, from 1 */
+    body?: number;
+    definition: {
+      /** What the feature is, such as extrude */
+      type: string;
+      [more: string]: any;
+    };
+  }): {
     /** The feature it made or changed; null when it was neither */
     feature: string | null;
     /** Every feature it made */
@@ -85,8 +144,12 @@ interface Part {
   edge(input?: {
     /** Only straight edges along this axis */
     along?: "x" | "y" | "z";
+    /** Only the edge where these two faces meet. It stays that edge when others come or go */
+    between?: string[];
     /** Only edges of this type */
     curve?: "line" | "circle" | "ellipse" | "spline";
+    /** Only edges with an end on each of these faces */
+    ends_at?: string[];
     /** Only edges around this face, by its name */
     face?: string;
     /** Only what this feature made, by its name in the tree */
@@ -102,8 +165,12 @@ interface Part {
   edges(input?: {
     /** Only straight edges along this axis */
     along?: "x" | "y" | "z";
+    /** Only the edge where these two faces meet. It stays that edge when others come or go */
+    between?: string[];
     /** Only edges of this type */
     curve?: "line" | "circle" | "ellipse" | "spline";
+    /** Only edges with an end on each of these faces */
+    ends_at?: string[];
     /** Only edges around this face, by its name */
     face?: string;
     /** Only what this feature made, by its name in the tree */
@@ -162,7 +229,10 @@ interface Part {
     plane: string;
     /** The closed shapes */
     shapes: Array<{
-      /** Centre: [x, y, z] in world coordinates, mm, on the sketch plane */
+      /**
+       * Centre: [x, y, z] in world coordinates, mm, on the sketch plane; or [u, v] in the plane's
+       * own, which stay with it when it moves
+       */
       center: number[];
       /** Size along the plane's v direction, mm, greater than 0 */
       height: number;
@@ -170,16 +240,25 @@ interface Part {
       /** Size along the plane's u direction, mm, greater than 0 */
       width: number;
     } | {
-      /** Centre: [x, y, z] in world coordinates, mm, on the sketch plane */
+      /**
+       * Centre: [x, y, z] in world coordinates, mm, on the sketch plane; or [u, v] in the plane's
+       * own, which stay with it when it moves
+       */
       center: number[];
       /** Diameter, mm, greater than 0 */
       diameter: number;
       shape: "circle";
     } | {
-      /** Second arc centre: [x, y, z] in world coordinates, mm, on the sketch plane */
+      /**
+       * Second arc centre: [x, y, z] in world coordinates, mm, on the sketch plane; or [u, v] in
+       * the plane's own, which stay with it when it moves
+       */
       end: number[];
       shape: "slot";
-      /** First arc centre: [x, y, z] in world coordinates, mm, on the sketch plane */
+      /**
+       * First arc centre: [x, y, z] in world coordinates, mm, on the sketch plane; or [u, v] in
+       * the plane's own, which stay with it when it moves
+       */
       start: number[];
       /** Width across the slot, mm; the slot's overall length is the centre distance plus the width */
       width: number;
@@ -1977,7 +2056,10 @@ interface Part {
     angle: number;
     /** Axis direction [x, y, z] */
     axis_direction: number[];
-    /** A point on the axis: [x, y, z] in world coordinates, mm, on the sketch plane */
+    /**
+     * A point on the axis: [x, y, z] in world coordinates, mm, on the sketch plane; or [u, v] in
+     * the plane's own, which stay with it when it moves
+     */
     axis_origin: number[];
     /** Copies including the original, at least 2 */
     count: number;
@@ -2058,7 +2140,10 @@ interface Part {
     expression: string;
     /** Extrude name */
     feature?: string;
-    /** depth */
+    /**
+     * The size to drive: depth, or another size of the feature, such as radius, diameter or
+     * spacing
+     */
     parameter?: string;
     /** Sketch name */
     sketch?: string;

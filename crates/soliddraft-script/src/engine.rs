@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use rquickjs::allocator::RustAllocator;
 use rquickjs::context::EvalOptions;
+use rquickjs::function::Opt;
 use rquickjs::promise::PromiseState;
 use rquickjs::{
     CatchResultExt, CaughtError, Coerced, Context, Ctx, Error, Function, Persistent, Promise, Runtime, Value,
@@ -16,13 +17,22 @@ use web_time::Instant;
 use crate::Failure;
 use crate::strip::{FILE, PLAIN_SIZE, Stripped, strip};
 
+/// Where in the program a call stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Place {
+    /// The line it begins on, from 1.
+    pub line: Option<u32>,
+    /// Which call it is, counted as [`crate::edit::outline`] counts them.
+    pub call: Option<u32>,
+}
+
 /// What answers the program's calls. A run owns its host, so the host works on a copy
 /// of whatever it changes and the caller decides what to keep.
 pub trait Host {
-    /// Runs `part.<name>(input)`, called on `line` of the program. The input and the answer
+    /// Runs `part.<name>(input)`, called at `place` in the program. The input and the answer
     /// are JSON text, so a number passes through as it was written. An error is thrown at
     /// that call, where the program may catch it.
-    fn call(&mut self, name: &str, input: &str, line: Option<u32>) -> Result<String, String>;
+    fn call(&mut self, name: &str, input: &str, place: Place) -> Result<String, String>;
 }
 
 /// What stops a program that does too much.
@@ -138,9 +148,10 @@ const PRELUDE: &str = r#"((call, show, names, stated) => {
   const finite = Number.isFinite;
   const functions = Object.create(null);
   for (const name of parse(names)) {
-    functions[name] = (input) => {
+    functions[name] = (input, tag) => {
       const at = new Fail().stack;
-      const answer = parse(call(name, stringify(input === undefined ? {} : input) ?? "null", at));
+      const given = stringify(input === undefined ? {} : input) ?? "null";
+      const answer = parse(typeof tag === "string" ? call(name, given, at, tag) : call(name, given, at));
       if (answer[0] === null) return answer[1];
       const error = new Fail(answer[0]);
       define(error, "scriptLine", { value: answer[1] });
@@ -167,14 +178,14 @@ const PRELUDE: &str = r#"((call, show, names, stated) => {
     if (versions-- > 0 && number === stated) return;
     throw new Fail("Put version(1) on the script's first line, by itself.");
   };
-  const bounded = (name, value, limits) => {
+  const bounded = (name, value, limits, tag) => {
     for (const end of ["min", "max"]) {
       // Written out as JSON, these would be no limit at all.
       if (typeof limits?.[end] === "number" && !finite(limits[end])) {
         throw new Fail("The " + end + " of a size must be a number. Leave it out for no limit.");
       }
     }
-    return size({ ...limits, name, value });
+    return size({ ...limits, name, value }, tag);
   };
   if (size) fixed("size", bounded);
   fixed("version", version);
@@ -379,8 +390,9 @@ fn prepare<'js, H: Host + 'static>(
 ) -> rquickjs::Result<()> {
     let call = {
         let (program, calls, clock) = (program.clone(), calls.clone(), clock.clone());
-        move |name: String, input: String, stack: String| -> String {
-            let line = line_in(&stack, &program).map(|line| program.call_line(&name, line));
+        move |name: String, input: String, stack: String, tag: Opt<String>| -> String {
+            let place = program.place(&name, tag.0.as_deref(), line_in(&stack, &program));
+            let line = place.line;
             let mut calls = calls.borrow_mut();
             calls.last = line.or(calls.last);
             calls.commands += 1;
@@ -392,11 +404,11 @@ fn prepare<'js, H: Host + 'static>(
             if clock.stopped.get().is_some() {
                 return json!(["The script was stopped."]).to_string();
             }
-            if name == "size" && line.is_none_or(|line| !program.is_rewritable(&name, line)) {
+            if name == "size" && !program.is_rewritable(place) {
                 return json!([PLAIN_SIZE, line]).to_string();
             }
             let began = Instant::now();
-            let answer = calls.host.call(&name, &input, line);
+            let answer = calls.host.call(&name, &input, place);
             clock.hosted.set(clock.hosted.get() + began.elapsed());
             match answer {
                 Ok(answer) => format!("[null,{answer}]"),

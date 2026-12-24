@@ -181,7 +181,9 @@ fn tabbing_through_the_assembly_cut_panel_keeps_the_cut() {
         app.key_press(egui::Key::Tab);
         app.run_steps(3);
         tab_through(app);
-        ribbon::click(app, "Apply");
+        app.get_by_label("Apply").scroll_to_me();
+        app.run_steps(24);
+        app.get_by_label("Apply").click();
         app.run_steps(8);
 
         let kept = cut(app);

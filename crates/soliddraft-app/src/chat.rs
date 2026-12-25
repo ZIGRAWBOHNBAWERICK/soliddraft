@@ -73,6 +73,9 @@ pub struct ChatState {
     /// The proposal being previewed, with the part as it would be after it.
     pub preview: Option<(String, Preview)>,
     pub book: ProposalBook,
+    /// How cards that take a while ended since the last message, for the assistant to read with
+    /// the next one.
+    pub ended_cards: Vec<String>,
     pub link: Link,
     /// One line on the connection, for the session's header.
     pub status: String,
@@ -230,6 +233,13 @@ impl ToolHost for AssistantTools<'_> {
     fn call(&mut self, name: &str, input: Value, caller: &Caller) -> ToolOutput {
         let assistant = matches!(caller, Caller::Assistant { .. });
         let id = input["proposal_id"].as_str().unwrap_or_default().to_owned();
+        // A conversion runs beside the window, where the user can stop it.
+        if let Some(started) = crate::part_ops::tools::start_for_assistant(self.state, name, &input, caller) {
+            return match started {
+                Ok(()) => ToolOutput::later(),
+                Err(e) => ToolOutput::error(e),
+            };
+        }
         if name == "apply" && crate::pmi::assistant::is_package(self.state, &id) {
             if assistant && !self.state.chat.book.auto_apply {
                 return ToolOutput::error(
@@ -247,7 +257,7 @@ impl ToolHost for AssistantTools<'_> {
                 );
             }
             return match crate::part_ops::tools::apply_proposal(self.state, &id) {
-                Ok(v) => ToolOutput::json(&v),
+                Ok(v) => ToolOutput::json(&v.unwrap_or_default()),
                 Err(e) => ToolOutput::error(e),
             };
         }
@@ -298,7 +308,8 @@ impl ToolHost for AssistantTools<'_> {
 
     fn finished(&mut self) -> Option<ToolOutput> {
         crate::script::job::poll(self.state);
-        self.state.script.answer.take()
+        crate::to_solid::poll(self.state);
+        self.state.script.answer.take().or_else(|| self.state.assembly.solids.answer.take())
     }
 }
 
@@ -361,6 +372,7 @@ impl ChatState {
             draft: String::new(),
             preview: None,
             book: ProposalBook::default(),
+            ended_cards: Vec::new(),
             link,
             status,
             mcp: None,
@@ -463,10 +475,14 @@ impl AppState {
         } else {
             "part"
         });
+        if !self.chat.ended_cards.is_empty() {
+            summary["proposals_ended"] = serde_json::json!(self.chat.ended_cards);
+        }
         let context = format!("<model_summary>\n{summary}\n</model_summary>");
         let Link::Connected(conversation) = &mut self.chat.link else { return };
         match conversation.send(&text, Some(&context)) {
             Ok(()) => {
+                self.chat.ended_cards.clear();
                 self.chat.draft.clear();
                 self.chat.messages.push(ChatMessage::new(Role::User, text));
                 self.chat.end_stream();
@@ -482,6 +498,7 @@ impl AppState {
             && c.cancel()
         {
             crate::script::job::stop_for_assistant(self);
+            crate::to_solid::stop_for_assistant(self);
             self.chat.end_stream();
             self.chat.messages.push(ChatMessage::new(Role::System, "Stopped."));
         }
@@ -595,7 +612,9 @@ impl AppState {
         }
         if crate::part_ops::tools::is_proposal(self, id) {
             match crate::part_ops::tools::apply_proposal(self, id) {
-                Ok(_) => self.note(format!("{id} applied from the assistant"), NoteKind::Ok),
+                Ok(Some(_)) => self.note(format!("{id} applied from the assistant"), NoteKind::Ok),
+                // The window shows how far it is, and says how it ended.
+                Ok(None) => {}
                 Err(e) => self.note(e, NoteKind::Error),
             }
             return;

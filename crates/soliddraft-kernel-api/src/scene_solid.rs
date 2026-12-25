@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ImportFormat;
+use crate::{ImportFormat, ImportPose};
 
 /// A triangle mesh in millimetres, in its part's own frame.
 #[derive(Clone, Copy, Debug)]
@@ -48,6 +48,20 @@ pub struct SolidSource {
     pub format: ImportFormat,
     /// Its bytes.
     pub bytes: Vec<u8>,
+    /// The mesh triangles each of its faces replaced. Empty for a file whose faces have no
+    /// names.
+    pub faces: Vec<ReplacedTriangles>,
+}
+
+/// The triangles one face of a solid replaced.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplacedTriangles {
+    /// The face's name in the file, which its import gives as [`FaceRole::Imported`].
+    ///
+    /// [`FaceRole::Imported`]: crate::FaceRole::Imported
+    pub key: String,
+    /// Indices into the triangles of the mesh.
+    pub triangles: Vec<u32>,
 }
 
 /// What a mesh became.
@@ -56,8 +70,10 @@ pub struct MeshSolid {
     /// The solid's files. A mesh of separate pieces that stays flat has one each; every other
     /// solid is one file.
     pub files: Vec<SolidSource>,
-    /// Where the solid goes in the mesh's frame, in millimetres. A part turned in its file is
-    /// fitted square to its own faces.
+    /// What the import of each file applies to put the solid where the mesh is. A part turned
+    /// in its file is fitted square to its own faces. `None` when it is in place already.
+    pub pose: Option<ImportPose>,
+    /// The same place in numbers, for a solid whose import cannot be turned.
     pub translation_mm: [f64; 3],
     /// Its turn there, as a unit quaternion `[x, y, z, w]`.
     pub rotation: [f64; 4],

@@ -2373,12 +2373,21 @@ impl Kernel for CatallaxKernel {
             let origin = solid.app.names.faces[&face]
                 .first()
                 .ok_or_else(|| KernelError::InvalidInput("the supporting face has no origin".into()))?;
+            // Exact axes on the face keep every number of the sweep rational.
+            let x_direction = match solid.face_plane(support.body, support.face)? {
+                Some(plane) => native::sketch_axis(&plane, profile.plane.x_dir)?,
+                None => None,
+            };
+            let x_direction = match x_direction {
+                Some(exact) => exact,
+                None => native::vector(profile.plane.x_dir, "sketch X direction")?,
+            };
             let native = catallax_recipe::Operation::ExtrudeOnFace {
                 profile: state.step(sheet.body)?,
                 body: state.step(support.body)?,
                 face: native::pattern(origin),
                 normal_direction: native::vector(profile.plane.normal, "sketch normal direction")?,
-                x_direction: native::vector(profile.plane.x_dir, "sketch X direction")?,
+                x_direction,
                 offset: native::number(support.offset, "sketch offset")?,
                 distance: native::number(distance, "extrusion distance")?,
                 placement: catallax_recipe::Pose::identity(),

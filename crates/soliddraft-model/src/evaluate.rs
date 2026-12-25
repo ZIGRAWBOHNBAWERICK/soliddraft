@@ -3208,6 +3208,7 @@ impl Document {
             decisions: &decisions,
             route: self.readings.reading(f.id, &f.kind).map(|saved| saved.route),
             numbering: self.readings.numbering(f.id, &f.kind),
+            pose: i.pose.as_ref(),
         };
         match self.kernel.import_source(i.format, &OpTag::new(format!("{}.import", f.id)), &request) {
             Ok(mut r) => {

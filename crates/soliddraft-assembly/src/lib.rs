@@ -123,8 +123,8 @@ pub use schema::{
 pub use schema::{CollisionChoice, CollisionShape};
 pub use simulation::{SimExtra, SimJoint, SimLink, SimRef, Simulation};
 pub use solids::{
-    PlacedSolids, SolidJob, SolidLook, SolidPart, SolidPlan, SolidReport, SolidsWanted, fitting_distance, millimetres,
-    solid_from_step, solids_from_mesh,
+    PlacedSolids, SolidJob, SolidLook, SolidPart, SolidPlan, SolidReport, SolidsWanted, StepSolid, fitting_distance,
+    millimetres, solid_from_step, solids_from_mesh,
 };
 pub use source::{DisplaySource, FileSource, KernelSource};
 pub use step::{BuiltPart, StepDocuments, StepImport, StepPlan, StepWritten, build_part, part_copy, write_step};

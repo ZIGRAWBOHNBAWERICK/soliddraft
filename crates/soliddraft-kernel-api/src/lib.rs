@@ -71,14 +71,16 @@ pub use ids::{BodyId, EdgeId, FaceId, OpTag, VertexId};
 pub use iges::{IgesExport, IgesOptions, IgesReport};
 pub use import::{
     Approval, DecimalBounds, Decision, Disposition, EarlierFace, EarlierNumbering, FaceTolerance, FileReplacement,
-    FileReplacementRequest, ImportFormat, ImportOptions, ImportRoute, ImportStepRequest, ImportStepResult,
+    FileReplacementRequest, ImportFormat, ImportOptions, ImportPose, ImportRoute, ImportStepRequest, ImportStepResult,
     ImportedBody, PROPOSALS_FORMAT, PlanarRepairMethod, Proposal, ProposalSet, REPAIR_FORMAT, RepairChange,
     RepairDerivative, RepairRecord, RepairSource, ReplacedImport, SharedJson, SourceIncidence, question_id,
     question_index,
 };
 pub use interrupt::{Interrupt, Registration, Stopper};
 pub use profile::{BezierControls, Loop, PROFILE_JOIN_TOLERANCE, Profile, ProfileError, Segment};
-pub use scene_solid::{BrepSolid, BrepValues, FittedFaces, MeshSolid, SceneBrep, SceneMesh, SolidSource, StayedFlat};
+pub use scene_solid::{
+    BrepSolid, BrepValues, FittedFaces, MeshSolid, ReplacedTriangles, SceneBrep, SceneMesh, SolidSource, StayedFlat,
+};
 pub use step_structure::{StepComponent, StepContent, StepDefinition, StepProblem, StepStructure};
 pub use sweep::{ArcTurn, PathOffset, PathSegment, Sweep, SweepOrientation};
 

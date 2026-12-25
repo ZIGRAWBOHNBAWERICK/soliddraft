@@ -582,10 +582,13 @@ impl SolidDraftApp {
         }
     }
 
-    /// Shows a part that was just opened, or why it could not be.
     /// Opens the standard part that was made, in a tab of its own unless the open part is an
-    /// empty new one. It is not saved yet.
+    /// empty new one. It is not saved yet. It waits for an open sketch or form, which it would
+    /// close.
     fn open_standard_part(&mut self) {
+        if self.state.in_sketch() || self.state.editor.is_some() {
+            return;
+        }
         let Some(part) = self.state.generators.made.take() else { return };
         let open = &self.state.doc;
         self.state.open_in_new_tab = !open.features.is_empty() || open.dirty || open.path.is_some();
@@ -595,6 +598,7 @@ impl SolidDraftApp {
         self.state.note(said, NoteKind::Ok);
     }
 
+    /// Shows a part that was just opened, or why it could not be.
     pub(super) fn opened(&mut self, opened: Result<Document, String>) {
         self.opened_from(opened, None);
     }

@@ -775,12 +775,9 @@ fn before_shape_options(id: &str, current: &mut Value) {
                 }
             }
             "revolve" => {
-                for added in ["cut", "merge"] {
-                    assert_eq!(
-                        properties.remove(added),
-                        Some(json!({"type":"boolean"})),
-                        "{added} is one optional flag"
-                    );
+                let added = ["cut", "merge"].map(|added| (added, properties.remove(added)));
+                for (added, flag) in added {
+                    assert_eq!(flag, Some(json!({"type":"boolean"})), "{added} is one optional flag");
                     assert!(!schema["required"].as_array().unwrap().contains(&json!(added)), "{added} stays optional");
                 }
             }

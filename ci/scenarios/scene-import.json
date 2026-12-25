@@ -1315,6 +1315,309 @@
           "equals": "display"
         }
       ]
+    },
+    {
+      "tool": "assembly_parts",
+      "label": "every mesh of the washer becomes a part in its place, at any depth",
+      "arguments": {
+        "action": "to_solid",
+        "paths": [
+          "2",
+          "4",
+          "6",
+          "8",
+          "10"
+        ]
+      },
+      "checks": [
+        {
+          "pointer": "/result/converted",
+          "length": 7
+        },
+        {
+          "pointer": "/result/stayed_meshes",
+          "length": 0
+        },
+        {
+          "pointer": "/result/unresolved_mates",
+          "length": 0
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/name",
+          "equals": "cabinet"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/kind",
+          "equals": "part"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/status",
+          "equals": "current"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/4~12/name",
+          "equals": "dial"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/4~12/kind",
+          "equals": "part"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/4~12/status",
+          "equals": "current"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~12/name",
+          "equals": "glass"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~12/kind",
+          "equals": "part"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~12/status",
+          "equals": "current"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~14/name",
+          "equals": "handle"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~14/kind",
+          "equals": "part"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~14/status",
+          "equals": "current"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~16/name",
+          "equals": "ring"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~16/kind",
+          "equals": "part"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~16/status",
+          "equals": "current"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/8~12/name",
+          "equals": "drawer"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/8~12/kind",
+          "equals": "part"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/8~12/status",
+          "equals": "current"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/10~12/name",
+          "equals": "drum"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/10~12/kind",
+          "equals": "part"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/10~12/status",
+          "equals": "current"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/bounds/min/0",
+          "approx": -300,
+          "tolerance": 0.01
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/bounds/max/0",
+          "approx": 300,
+          "tolerance": 0.01
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/bounds/min/1",
+          "approx": -300,
+          "tolerance": 0.01
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/bounds/max/1",
+          "approx": 300,
+          "tolerance": 0.01
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/bounds/min/2",
+          "approx": 0,
+          "tolerance": 0.01
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/bounds/max/2",
+          "approx": 850,
+          "tolerance": 0.01
+        }
+      ]
+    },
+    {
+      "tool": "assembly_save",
+      "label": "save the washer of parts",
+      "arguments": {
+        "path": "{bundle}/work/washer-parts.dwasm"
+      },
+      "files": [
+        "{bundle}/work/washer-parts.dwasm"
+      ],
+      "checks": [
+        {
+          "pointer": "/summary/assembly/dirty",
+          "equals": false
+        }
+      ]
+    },
+    {
+      "tool": "open",
+      "label": "reopen the washer of parts in a fresh process",
+      "fresh_process": true,
+      "arguments": {
+        "path": "{bundle}/work/washer-parts.dwasm"
+      },
+      "checks": [
+        {
+          "pointer": "/summary/assembly/occurrences/2/name",
+          "equals": "cabinet"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/kind",
+          "equals": "part"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/status",
+          "equals": "current"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/4~12/name",
+          "equals": "dial"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/4~12/kind",
+          "equals": "part"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/4~12/status",
+          "equals": "current"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~12/name",
+          "equals": "glass"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~12/kind",
+          "equals": "part"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~12/status",
+          "equals": "current"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~14/name",
+          "equals": "handle"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~14/kind",
+          "equals": "part"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~14/status",
+          "equals": "current"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~16/name",
+          "equals": "ring"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~16/kind",
+          "equals": "part"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/6~16/status",
+          "equals": "current"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/8~12/name",
+          "equals": "drawer"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/8~12/kind",
+          "equals": "part"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/8~12/status",
+          "equals": "current"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/10~12/name",
+          "equals": "drum"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/10~12/kind",
+          "equals": "part"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/10~12/status",
+          "equals": "current"
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/bounds/min/0",
+          "approx": -300,
+          "tolerance": 0.01
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/bounds/max/0",
+          "approx": 300,
+          "tolerance": 0.01
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/bounds/min/1",
+          "approx": -300,
+          "tolerance": 0.01
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/bounds/max/1",
+          "approx": 300,
+          "tolerance": 0.01
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/bounds/min/2",
+          "approx": 0,
+          "tolerance": 0.01
+        },
+        {
+          "pointer": "/summary/assembly/occurrences/2/bounds/max/2",
+          "approx": 850,
+          "tolerance": 0.01
+        },
+        {
+          "pointer": "/summary/assembly/import/joints",
+          "equals": [
+            "dial_turn",
+            "door_hinge",
+            "drawer_slide",
+            "drum_spin"
+          ]
+        }
+      ]
+    },
+    {
+      "tool": "assembly_mass_properties",
+      "label": "the parts weigh what the seven meshes enclose, 242,819,983 mm³, within the height of their facets",
+      "arguments": {},
+      "checks": [
+        {
+          "pointer": "/result/mass_properties/volume_mm3",
+          "approx": 242819983,
+          "tolerance": 500000
+        }
+      ]
     }
   ]
 }

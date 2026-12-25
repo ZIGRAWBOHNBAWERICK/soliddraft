@@ -5,7 +5,8 @@
 //! [`read`] returns the scene in SolidDraft's frame: millimetres, Z up. Each format's own
 //! units and up axis are applied once, in [`Scene::normalise`], and the scene says where
 //! they came from (the file, the format's rules, a header comment, a default or the
-//! caller). Meshes stay meshes: nothing here makes a solid.
+//! caller). Meshes stay meshes. A USD `BrepArray` prim is an exact solid, and
+//! [`Scene::make_solids`] makes parts of those.
 //!
 //! What a format carries and this reads:
 //!
@@ -29,6 +30,7 @@ mod gltf_read;
 mod obj;
 mod shapes;
 mod shown;
+mod solids;
 mod stl;
 mod urdf;
 mod usd;
@@ -37,10 +39,13 @@ mod usd_look;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use glam::{DMat3, DMat4, DVec3};
 use serde::{Deserialize, Serialize};
 pub use soliddraft_assembly::surface::{Channel, Image, Slot, SurfaceMaterial as Material, Texture, Wrap};
+pub use soliddraft_kernel_api::BrepValues;
+use soliddraft_kernel_api::Kernel;
 
 /// The file extensions [`read`] opens, without the dot.
 pub const EXTENSIONS: &[&str] = &["usd", "usda", "usdc", "usdz", "glb", "gltf", "urdf", "obj", "stl"];
@@ -157,8 +162,10 @@ pub struct Scene {
     pub materials: Vec<Material>,
     /// The images the materials' textures show.
     pub images: Vec<Image>,
-    /// The file's B-rep prims, read but not yet made into solids.
+    /// The file's B-rep prims, until [`Scene::make_solids`] makes parts of them.
     pub breps: Vec<BrepArray>,
+    /// The parts made of them.
+    pub parts: Vec<ScenePart>,
     /// The joints between nodes.
     pub joints: Vec<Joint>,
     /// What the file had that the import left out, in words.
@@ -214,9 +221,26 @@ pub struct Mesh {
     pub face_materials: Option<Vec<Option<usize>>>,
 }
 
+/// A solid of the file as a part.
+#[derive(Clone, Debug)]
+pub struct ScenePart {
+    /// The node it belongs to.
+    pub node: usize,
+    /// Its name.
+    pub name: String,
+    /// The `.dwprt` file.
+    pub bytes: Vec<u8>,
+    /// Its place in the root's frame, rigid.
+    pub to_root: DMat4,
+    /// Index into [`Scene::materials`], for a part of one material.
+    pub material: Option<usize>,
+}
+
 /// A USD B-rep prim as plain arrays, named as its schema names them.
 #[derive(Clone, Debug)]
 pub struct BrepArray {
+    /// The node the prim became.
+    pub node: usize,
     /// Its name in the file.
     pub name: String,
     /// Its prim path.
@@ -228,23 +252,10 @@ pub struct BrepArray {
     pub schemas: Vec<String>,
     /// Every authored array of the B-rep, by attribute name.
     pub arrays: BTreeMap<String, BrepValues>,
-}
-
-/// The values of one B-rep attribute.
-#[derive(Clone, Debug, PartialEq)]
-pub enum BrepValues {
-    /// Counts and indices.
-    Integers(Vec<i64>),
-    /// Scalars.
-    Reals(Vec<f64>),
-    /// Parameter pairs.
-    Pairs(Vec<[f64; 2]>),
-    /// Points and vectors.
-    Triples(Vec<[f64; 3]>),
-    /// Vertex pairs.
-    IntegerPairs(Vec<[i64; 2]>),
-    /// Type names.
-    Tokens(Vec<String>),
+    /// Its material, as an index into [`Scene::materials`].
+    pub material: Option<usize>,
+    /// The materials of single faces, by the face's index in the arrays.
+    pub face_materials: BTreeMap<u32, usize>,
 }
 
 /// How a joint lets its child move.
@@ -328,14 +339,7 @@ pub fn read(path: &Path, options: &Options) -> Result<Scene, ImportError> {
         scene.up_from = Origin::Option;
     }
     scene.prune();
-    if !scene.nodes.iter().any(|n| n.body.is_some()) {
-        let mut why = format!("{} has no mesh bodies to import", path.display());
-        for note in &scene.notes {
-            why.push_str(". ");
-            why.push_str(note);
-        }
-        return Err(ImportError::new(why));
-    }
+    scene.require_bodies(path)?;
     let unshown: Vec<String> = scene
         .images
         .iter()
@@ -380,6 +384,7 @@ impl Scene {
             materials: Vec::new(),
             images: Vec::new(),
             breps: Vec::new(),
+            parts: Vec::new(),
             joints: Vec::new(),
             notes: Vec::new(),
             normalised: false,
@@ -528,12 +533,39 @@ impl Scene {
         lo.is_finite().then_some([lo, hi])
     }
 
+    /// Makes the file's B-rep prims into parts on `kernel`, and names those that are no solid.
+    /// `go` hears how many are done, how many there are and the next one's name, and stops the
+    /// work by answering false. A scene with no B-rep prims is left as it is.
+    pub fn make_solids(
+        &mut self,
+        kernel: &Arc<dyn Kernel>,
+        go: &dyn Fn(usize, usize, &str) -> bool,
+    ) -> Result<(), ImportError> {
+        solids::make(self, kernel, go)
+    }
+
+    /// Refuses a scene with nothing to place, saying what was left out.
+    fn require_bodies(&self, path: &Path) -> Result<(), ImportError> {
+        if self.nodes.iter().any(|n| n.body.is_some()) || !self.breps.is_empty() || !self.parts.is_empty() {
+            return Ok(());
+        }
+        let mut why = format!("{} has no mesh bodies or solids to import", path.display());
+        for note in &self.notes {
+            why.push_str(". ");
+            why.push_str(note);
+        }
+        Err(ImportError::new(why))
+    }
+
     /// Drops every node with no body below it, the root kept, and the joints and
     /// meshes that lose their nodes.
     fn prune(&mut self) {
         let n = self.nodes.len();
         let mut keep = vec![false; n];
         keep[0] = true;
+        for solid in self.breps.iter().map(|b| b.node).chain(self.parts.iter().map(|p| p.node)) {
+            keep[solid] = true;
+        }
         for i in (0..n).rev() {
             if self.nodes[i].body.is_some() || self.nodes[i].children.iter().any(|c| keep[*c]) {
                 keep[i] = true;
@@ -555,6 +587,12 @@ impl Scene {
         for i in 1..nodes.len() {
             let p = nodes[i].parent.expect("only the root has no parent");
             nodes[p].children.push(i);
+        }
+        for brep in &mut self.breps {
+            brep.node = map[brep.node];
+        }
+        for part in &mut self.parts {
+            part.node = map[part.node];
         }
         let dropped = self.joints.len();
         self.joints.retain_mut(|j| {

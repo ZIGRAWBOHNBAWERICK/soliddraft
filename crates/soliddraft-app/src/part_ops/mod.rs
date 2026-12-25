@@ -28,6 +28,8 @@ pub enum Operation {
     /// A new pattern.
     Pattern,
     EditPattern(PatternId),
+    /// Meshes made into parts with real faces ([`crate::to_solid`]).
+    ToSolid,
 }
 
 /// What the panel, the ribbon and the menus ask for.
@@ -35,6 +37,8 @@ pub enum Operation {
 pub enum PartOpsAction {
     /// Opens the panel, or closes it when it shows the same operation.
     Open(Operation),
+    /// Opens Convert to solid for this occurrence, wherever it is.
+    ToSolid(OccurrencePath),
     Close,
     /// Replaces the chosen component with this file, asking for one when `None`.
     Replace(Option<PathBuf>),
@@ -52,6 +56,11 @@ pub enum PartOpsAction {
 pub fn apply(state: &mut AppState, action: PartOpsAction) {
     match action {
         PartOpsAction::Open(operation) => open(state, operation),
+        PartOpsAction::ToSolid(path) => {
+            state.assembly.part_ops.open = None;
+            open(state, Operation::ToSolid);
+            crate::to_solid::opened(state, Some(path));
+        }
         PartOpsAction::Close => close(state),
         PartOpsAction::Replace(file) => {
             let file = file.or_else(|| {
@@ -92,11 +101,14 @@ fn open(state: &mut AppState, operation: Operation) {
     state.assembly.configure.open = false;
     state.assembly.form.open = false;
     state.assembly.report.open = None;
+    if operation == Operation::ToSolid {
+        crate::to_solid::opened(state, None);
+    }
     // Where the property area is a sheet, as in the browser, the panel opens it.
     state.options_details = true;
 }
 
-fn close(state: &mut AppState) {
+pub(crate) fn close(state: &mut AppState) {
     state.assembly.part_ops = Default::default();
     state.options_details = false;
 }

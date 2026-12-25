@@ -173,6 +173,10 @@ impl Kernel for Counting {
         self.inner.source_solid_names(format, source)
     }
 
+    fn read_import(&self, format: crate::ImportFormat, request: &crate::ImportStepRequest<'_>) -> KernelResult<()> {
+        self.inner.read_import(format, request)
+    }
+
     fn replace_import_file(&self, request: &crate::FileReplacementRequest<'_>) -> KernelResult<crate::FileReplacement> {
         self.inner.replace_import_file(request)
     }

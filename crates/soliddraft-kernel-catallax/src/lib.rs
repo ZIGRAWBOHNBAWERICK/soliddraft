@@ -2268,6 +2268,10 @@ impl Kernel for CatallaxKernel {
         self.observe("source_solids", || import::source_solids(self, format, source))
     }
 
+    fn read_import(&self, format: ImportFormat, request: &ImportStepRequest<'_>) -> KernelResult<()> {
+        self.observe("source_solids", || import::read_ahead(self, format, request))
+    }
+
     fn source_solid_names(&self, format: ImportFormat, source: &[u8]) -> KernelResult<Vec<String>> {
         self.observe("source_solid_names", || import::source_solid_names(self, format, source))
     }

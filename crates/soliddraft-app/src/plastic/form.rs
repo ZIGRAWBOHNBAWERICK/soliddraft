@@ -368,7 +368,7 @@ pub(crate) fn render(ui: &mut egui::Ui, key: PlasticKey, form: &mut PlasticForm,
                 }
             }
             PlasticKey::Places => {
-                rows(ui, "Boss", &mut boss.points, P2::ZERO, |ui, name, p| place(ui, name, p));
+                rows(ui, "Boss", &mut boss.points, P2::ZERO, place);
             }
             _ => {}
         },

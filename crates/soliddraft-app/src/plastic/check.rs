@@ -59,10 +59,8 @@ impl Panel {
     /// The part's meshes in the check's colours, with a version of their own. None while the
     /// window is closed or has no answer for the part as it is.
     pub(crate) fn colour(&mut self, doc: &Document) -> Option<ColouredMeshes> {
-        let asked = self
-            .asked
-            .clone()
-            .filter(|(id, revision, _)| self.open && *id == doc.instance() && *revision == doc.revision())?;
+        let asked =
+            self.asked.filter(|(id, revision, _)| self.open && *id == doc.instance() && *revision == doc.revision())?;
         let Some(Ok(check)) = &self.answer else { return None };
         let from = (doc.mesh_version, asked);
         if self.coloured.as_ref().is_none_or(|kept| kept.from != from) {

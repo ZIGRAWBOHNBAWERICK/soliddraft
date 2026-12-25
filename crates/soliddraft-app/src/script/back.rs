@@ -1170,10 +1170,10 @@ fn made_by(before: &Document, commands: &[(&str, &Value)], nth: usize) -> Option
     let mut own: Option<(u64, String)> = None;
     for (op, input) in commands {
         let mut input = (*input).clone();
-        if let Some((_, name)) = &own {
-            if let Some(key) = ["feature", "sketch"].into_iter().find(|key| input[*key].is_string()) {
-                input[key] = json!(name);
-            }
+        if let Some((_, name)) = &own
+            && let Some(key) = ["feature", "sketch"].into_iter().find(|key| input[*key].is_string())
+        {
+            input[key] = json!(name);
         }
         line(op, &input).ok()?.run(&mut copy, &mut run).ok()?;
         if own.is_none() {

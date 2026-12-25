@@ -282,7 +282,7 @@ impl Document {
             let (mut start, mut end) = (0.0, length);
             if rib.ends == RibEnds::IntoWalls {
                 let line = RibLine { from, along, length, foot, height: rib.height };
-                (start, end) = self.into_walls(site, work.body, &line)?;
+                (start, end) = self.reach_to_walls(site, work.body, &line)?;
             }
             let outline = turned_rectangle(from, along, (start, end), (-foot / 2.0, foot / 2.0));
             let made = work.taper(site, outline, Vec::new(), (0.0, rib.height), "rib")?;
@@ -412,7 +412,7 @@ impl Document {
     /// The rib's tool may end anywhere inside the wall, since the join swallows its end. So
     /// the wall is looked for on the display, and the end goes midway between where the whole
     /// end face is in and where any of it comes out again.
-    fn into_walls(&self, site: &Site, body: BodyId, line: &RibLine) -> KernelResult<(f64, f64)> {
+    fn reach_to_walls(&self, site: &Site, body: BodyId, line: &RibLine) -> KernelResult<(f64, f64)> {
         let mesh = self.kernel.rendering(body, &TessellationParams::default())?;
         let corner = |i: u32| {
             let [x, y, z] = mesh.positions[i as usize].map(f64::from);

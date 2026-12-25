@@ -45,7 +45,7 @@ fn lean(surface: &Surface, sense: Sense, pull: Vec3) -> Result<Lean, catallax_nu
         Surface::Plane(_) => {
             let normal = outward_plane(surface, sense)?.1;
             // The sense is in the normal already.
-            return Ok(normal.map_or(Lean::Display, |n| Lean::Even(n.dot(pull))));
+            Ok(normal.map_or(Lean::Display, |n| Lean::Even(n.dot(pull))))
         }
         Surface::Cylinder(c) => {
             let (Some(axis), origin) = (direction(&c.axis)?, place(&c.origin)?) else { return Ok(Lean::Display) };

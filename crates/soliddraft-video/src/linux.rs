@@ -40,6 +40,10 @@ impl Encoder {
             .intra_frame_period(IntraFramePeriod::from_num_frames(settings.fps * 2))
             // Every picture of the motion is kept.
             .skip_frames(false)
+            // Both are for camera video: they leave be what looks like unchanging background,
+            // which on flat drawn pictures keeps specks of an edge that has moved away.
+            .background_detection(false)
+            .adaptive_quantization(false)
             .vui(VuiConfig::bt709());
         let h264 = H264::with_api_config(api, config).map_err(failed)?;
         Ok(Encoder { settings: *settings, h264, sets: Default::default(), samples: Vec::new() })

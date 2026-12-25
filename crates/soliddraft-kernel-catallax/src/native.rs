@@ -15,6 +15,7 @@ use catallax_recipe::{
 use soliddraft_kernel_api::*;
 
 use crate::Solid;
+use crate::approximate::FacePlane;
 
 pub(super) fn number(value: f64, what: &str) -> KernelResult<Number> {
     if !value.is_finite() {
@@ -241,20 +242,22 @@ struct FaceFrame {
     normal: Exact,
 }
 
-impl FaceFrame {
-    fn of(solid: &Solid, body: BodyId, face: FaceId) -> KernelResult<Option<Self>> {
-        let id = solid.cat_face(face, body)?;
+impl Solid {
+    /// A planar face's normal, of any length, a point of it and whether it looks along that
+    /// normal, where those numbers are rational.
+    fn face_plane(&self, body: BodyId, face: FaceId) -> KernelResult<Option<FacePlane>> {
+        let id = self.cat_face(face, body)?;
         // A body adopted unread brought its planes with it.
-        if let Some(handed) = solid.app.unread() {
+        if let Some(handed) = self.app.unread() {
             let Some(plane) = handed.planes.iter().find(|plane| plane.face == id.index()) else { return Ok(None) };
             let exact = |values: &[String; 3]| -> Option<Exact> {
                 let [x, y, z] = values.each_ref().map(|value| value.parse::<Rational>().ok());
                 Some([x?, y?, z?])
             };
             let (Some(normal), Some(origin)) = (exact(&plane.normal), exact(&plane.origin)) else { return Ok(None) };
-            return Ok(Self::on(&normal, &origin, plane.same_sense));
+            return Ok(Some((normal, origin, plane.same_sense)));
         }
-        let model = &solid.app.checkpoint.built().model;
+        let model = &self.app.checkpoint.built().model;
         let native = model.face(id);
         let catallax_shapes::Surface::Plane(plane) = model.geom().surface(native.surface) else { return Ok(None) };
         let exact = |x, y, z| -> Option<Exact> {
@@ -264,9 +267,11 @@ impl FaceFrame {
         let normal = exact(&plane.normal.x, &plane.normal.y, &plane.normal.z);
         let origin = exact(&plane.origin.x, &plane.origin.y, &plane.origin.z);
         let (Some(normal), Some(origin)) = (normal, origin) else { return Ok(None) };
-        Ok(Self::on(&normal, &origin, native.sense == catallax_topology::Sense::Same))
+        Ok(Some((normal, origin, native.sense == catallax_topology::Sense::Same)))
     }
+}
 
+impl FaceFrame {
     fn on(normal: &Exact, point: &Exact, same_sense: bool) -> Option<Self> {
         let sign = Rational::from_i64(if same_sense { 1 } else { -1 });
         let normal = times(&unit(normal)?, &sign);
@@ -289,7 +294,9 @@ impl FaceFrame {
 }
 
 /// A hole's centre and direction. One authored on a face is built from the local point and
-/// the face's exact frame, so literal inputs stay exact and the centre lies on the plane.
+/// the face's exact frame, so literal inputs stay exact and the centre lies on the plane. A face
+/// at any other angle has no exact axes to measure along, but its normal is exact still: the
+/// centre is put on the plane under the rounded point, and the hole is square to the face.
 /// A stage of a stepped hole starts its depth below that point, on the same exact axis.
 fn hole_axis(
     drilled: &Drilled<'_>,
@@ -297,21 +304,33 @@ fn hole_axis(
     body: BodyId,
     p: &crate::HolePlacement,
 ) -> KernelResult<(Point3, Vector3)> {
-    let frame = match p.on_face {
+    let plane = match p.on_face {
         Some(on) => {
             let of = on.of.unwrap_or(body);
             let source = if of == body { Some(drilled) } else { others.get(&of) };
             match source {
-                Some(source) => source.frame(of, on.face)?.map(|frame| (on, frame)),
+                Some(source) => source.plane(of, on.face)?.map(|plane| (on, plane)),
                 None => None,
             }
         }
         None => None,
     };
-    let Some((on, frame)) = frame else {
+    let Some((on, (normal, origin, same_sense))) = plane else {
         return Ok((point(p.point, "hole point")?, vector(p.direction, "hole direction")?));
     };
     let numbers = |v: Exact| v.map(Number::new);
+    let Some(frame) = FaceFrame::on(&normal, &origin, same_sense) else {
+        let into = if same_sense { times(&normal, &Rational::from_i64(-1)) } else { normal };
+        let square = dot(&into, &into);
+        let near = point(p.point, "hole point")?.0.map(|v| v.value().clone());
+        // The plane is where `into` measures the same as at its own point.
+        let off = dot(&plus(&origin, &times(&near, &Rational::from_i64(-1))), &into);
+        // A stage's depth is a length, so only it needs the normal's.
+        let deep = on.depth / square.to_f64_nearest().sqrt();
+        let along = &off / &square + number(deep, "hole stage depth")?.value();
+        let centre = plus(&near, &times(&into, &along));
+        return Ok((Point3(numbers(centre)), Vector3(numbers(into))));
+    };
     let centre = frame.point(number(on.u, "hole position")?.value(), number(on.v, "hole position")?.value());
     let into = times(&frame.normal, &Rational::from_i64(-1));
     let centre = plus(&centre, &times(&into, number(on.depth, "hole stage depth")?.value()));
@@ -327,12 +346,10 @@ pub(super) enum Drilled<'a> {
 }
 
 impl Drilled<'_> {
-    fn frame(&self, body: BodyId, face: FaceId) -> KernelResult<Option<FaceFrame>> {
+    fn plane(&self, body: BodyId, face: FaceId) -> KernelResult<Option<FacePlane>> {
         match self {
-            Drilled::Exact(solid) => FaceFrame::of(solid, body, face),
-            Drilled::Approximate(approximate) => Ok(approximate
-                .plane(body, face)?
-                .and_then(|(normal, origin, same_sense)| FaceFrame::on(&normal, &origin, same_sense))),
+            Drilled::Exact(solid) => solid.face_plane(body, face),
+            Drilled::Approximate(approximate) => approximate.plane(body, face),
         }
     }
 }

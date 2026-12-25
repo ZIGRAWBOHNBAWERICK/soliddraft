@@ -166,8 +166,13 @@ fn placed(state: &AppState) -> BTreeMap<String, (soliddraft_document::DocKind, [
             at = up;
         }
         names.reverse();
-        let b = table.bounds(row);
-        out.insert(names.join("/"), (kind, [b.min, b.max]));
+        // From the corners drawn: the box of a turned component is only the turned box of its part.
+        let world = table.world(row);
+        let mesh = doc.store().get(table.definition(row)).mesh.clone().expect("a drawn part");
+        let corners = mesh.positions.iter().map(|p| world.apply(DVec3::from_array(p.map(f64::from))));
+        let [mut low, mut high] = [DVec3::INFINITY, DVec3::NEG_INFINITY];
+        corners.for_each(|p| (low, high) = (low.min(p), high.max(p)));
+        out.insert(names.join("/"), (kind, [low, high]));
     }
     out
 }

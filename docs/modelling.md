@@ -760,6 +760,7 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/15` | The script a part keeps ([code mode](code-mode.md#a-part-and-its-script)). |
 | `soliddraft-part/16` | Sketch planes and curves that follow other parts of an assembly ([assemblies](assemblies.md#editing-a-part-in-context)). A sketch on another part's face saved before format 16 still opens and keeps its older format until it is delinked or made again. |
 | `soliddraft-part/17` | Every part with an imported body or a fitted scan. What a reader made of the file, and the names of the file's faces by their numbers in it, are in `readings.json` and not in the feature ([opening a saved import](exchange.md#opening-a-saved-import)). |
+| `soliddraft-part/18` | An import that puts its solid somewhere other than where its file has it, by an exact turn and move (`pose`), as [Convert to solid](assemblies.md#convert-to-solid) makes of a mesh turned in its file. |
 
 A sketch's projected curves are saved where the last build placed them, so a curve whose
 source is lost opens where it was last shown. Files from before that hold them where they

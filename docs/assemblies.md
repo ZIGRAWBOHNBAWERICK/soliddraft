@@ -841,7 +841,7 @@ The code is `crates/soliddraft-assembly/src/solids/` and `crates/soliddraft-app/
 |---|---|
 | Fit | `Kernel::solid_from_mesh` replaces triangles by planes, cylinders, cones, spheres and tori within a distance. An area none of them fits keeps flat facets. |
 | Part file | The part imports the file that gives, as File > Import does, so its readings are kept with it ([documents.md](documents.md)) and it reopens whatever a later version makes of the file. A solid that is not exact opens within a tolerance like any STEP body. Separate solids in one mesh are bodies of one part. |
-| Colours | A mesh of one colour gives its part that colour. In a mesh of several, each face takes the colour that covers most of the triangles it lies on; a face that crosses a change of colour is counted in the report. Images stay with the mesh. |
+| Colours | A mesh of one colour gives its part that colour. In a mesh of several, the kernel says which triangles each face replaced, and the face takes the colour that covers most of their area. The report counts the faces that had more than one. The faces of a part with flat faces only have no lasting names yet, so they take neither colours nor a sketch, a hole or a fillet; the report says so. Images stay with the mesh. |
 | Place | Each component keeps its id, name, flags and colour, and places the part where the mesh was. |
 
 **Distance.** Without `within` the distance is read from the mesh: at least 0.05 mm, and as
@@ -851,10 +851,14 @@ that turn by 31° or less into others on two sides count, so the two sides of a 
 not; in a mesh that shades some edges smooth, only those edges do. The report says the largest
 distance found.
 
-**Frames.** A part that is turned in its file is made square to its own faces, so its planes lie
-along them and its frame differs from the mesh's. The component's placement takes the turn in
-every configuration and override, and so does a Lock's relative place. An Origin mate, and a
-coupler or gear that measures from the part, mean the old frame: they are marked to be fixed.
+**Frames.** The part has the mesh's frame, so every record of its place holds as it is, also in
+an assembly that is not open. The kernel fits a part that is turned in its file square to its own
+faces; the part's import feature turns it back, exactly, by its `pose` (`soliddraft-part/18`).
+An import that opens within a tolerance cannot turn its solid yet. Such a part stays square to its
+faces, and the turn goes into the component's placement in every configuration and override, and
+into a Lock's relative place. An Origin mate, and a coupler or gear that measures from the part,
+mean the old frame: they are marked to be fixed. Records in assemblies that are not open cannot be
+reached, so the answer says to check them.
 
 **Files.** The part files go beside the mesh files, which stay. A mesh inside a sub-assembly is
 replaced in that sub-assembly's file, so every placement of it shows the part, and each assembly
@@ -865,8 +869,10 @@ has no folder: the new files stay with the open assembly, and Pack and Go saves 
 A mesh that encloses no volume stays a mesh, and the answer says why: open edges, triangles that
 face the wrong way, or a surface that crosses itself. In the window the work runs on a thread of
 its own, or on the browser's kernel worker, behind a window with Cancel; nothing changes until
-every part is made. A tool call answers when it is done; the assistant's card starts the same
-window. The tests are `crates/soliddraft-app/tests/scene_solids.rs`.
+every part is made. A tool call answers when it is done. The assistant's card starts the same
+window and reads as applied once the parts are in place; after a cancel or a failure it can be
+applied again. The assistant hears how it ended with the user's next message, or as the answer of
+its call when it may apply its own proposals. The tests are `crates/soliddraft-app/tests/scene_solids.rs`.
 
 ## Replace, mirror and pattern
 

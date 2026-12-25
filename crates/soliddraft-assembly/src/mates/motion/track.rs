@@ -12,6 +12,7 @@
 //! short to hide a turn count them, so a coupled part may turn any number of times in one
 //! change.
 
+use super::super::Mechanism;
 use super::super::bodies::Rule;
 use super::*;
 
@@ -57,11 +58,14 @@ fn counted(c: &mut Constraint) -> Option<&mut [f64; 2]> {
     if let Rule::Mechanical { angles, .. } = rule.as_mut() { Some(angles) } else { None }
 }
 
-/// Whether a joint's turns are coupled to anything.
+/// Whether a joint's turns are counted by anything: a gear, a screw or a rack. A Universal
+/// Joint is not among them, since a whole turn brings it back to itself.
 fn coupled(mated: &Mated) -> bool {
+    let counts =
+        |rule: &Rule| matches!(rule, Rule::Mechanical { mechanism, .. } if *mechanism != Mechanism::UniversalJoint);
     mated.constraints.iter().any(|c| match c {
         Constraint::Motion { relation, .. } => {
-            matches!(relation.as_ref(), Relation::Native { rule, .. } if matches!(rule.as_ref(), Rule::Mechanical { .. }))
+            matches!(relation.as_ref(), Relation::Native { rule, .. } if counts(rule))
         }
         _ => false,
     })

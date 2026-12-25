@@ -49,6 +49,9 @@
 // mate, its value saved as position low, raised 12 mm through the controller's value field
 // and saved as high, animated back to low, saved, opened again with both positions, and
 // high applied.
+// Then the Motion panel on the same assembly: the floor mate is driven from the value it has to
+// one 12 mm higher two seconds later, solved by the page's worker, played to its end and saved
+// with nothing moved. The trays' clashes are looked for in the panel's list.
 // Last, Pack and Go and the robot exports, which download: the rig packs into one zip,
 // whose files open again as the rig with every part found beside it and take a shaft
 // inserted on top; Export URDF downloads the URDF and its meshes as one zip, Export USD a
@@ -197,10 +200,11 @@ async function main() {
   const guarded = await guardedDrag(v);
   const configured = await configuredExplode(v, trayAssembly, [tray, collar], mated);
   const controller = await mateController(v, trayAssembly, [tray, collar], mated);
+  const motion = await motionPanel(v, trayAssembly, [tray, collar], mated);
   const packAndGo = await packAndExport(v);
 
-  fs.writeFileSync(path.join(out, 'assemblies.json'), JSON.stringify({ mated, reopened, alone, saved: path.basename(saved), joint, choice, bearing: bearingDrag, guarded, configured, controller, packAndGo }, null, 1));
-  console.log(`Assemblies in the browser: three components from two uploads, a mate picked in the viewport putting the second tray ${FLOOR} mm up on the first one's floor, saved as ${path.basename(saved)}, reopened with its parts at the same placements with the mate kept, and opened alone from the copies it keeps. A Universal Joint picked between two shafts meeting at ${BEND} degrees drove the output ${joint.follows.toFixed(6)} degrees for a ${TURN} degree input turn, and reopened with its parts. A parent and its child assembly uploaded child first opened the parent the visitor chose, with ${choice.chosen.held.length} files held for it, and took a tray inserted on top. Turning the joint's free output block to set the shafts at right angles was refused by name with nothing changed, and a 60 degree turn after it was taken and undone. A tray sent through another with collision detection on stopped ${guarded.gap.toFixed(4)} mm short of it. A configuration added and activated in the panel took an auto exploded view that moved ${configured.moved} parts on screen and no placement, saved, reopened in that configuration, and showed no exploded view in Default. The floor mate, driven from the Mate Controller, saved low and 12 mm higher positions, animated back to low, and reopened with both, high applying again. Pack and Go downloaded the rig and its two parts as one zip, which opened again with every part found beside it and took the shaft inserted again; Export URDF downloaded the URDF with ${packAndGo.urdf.entries - 1} meshes as one zip, and Export USD a .usda file.`);
+  fs.writeFileSync(path.join(out, 'assemblies.json'), JSON.stringify({ mated, reopened, alone, saved: path.basename(saved), joint, choice, bearing: bearingDrag, guarded, configured, controller, motion, packAndGo }, null, 1));
+  console.log(`Assemblies in the browser: three components from two uploads, a mate picked in the viewport putting the second tray ${FLOOR} mm up on the first one's floor, saved as ${path.basename(saved)}, reopened with its parts at the same placements with the mate kept, and opened alone from the copies it keeps. A Universal Joint picked between two shafts meeting at ${BEND} degrees drove the output ${joint.follows.toFixed(6)} degrees for a ${TURN} degree input turn, and reopened with its parts. A parent and its child assembly uploaded child first opened the parent the visitor chose, with ${choice.chosen.held.length} files held for it, and took a tray inserted on top. Turning the joint's free output block to set the shafts at right angles was refused by name with nothing changed, and a 60 degree turn after it was taken and undone. A tray sent through another with collision detection on stopped ${guarded.gap.toFixed(4)} mm short of it. A configuration added and activated in the panel took an auto exploded view that moved ${configured.moved} parts on screen and no placement, saved, reopened in that configuration, and showed no exploded view in Default. The floor mate, driven from the Mate Controller, saved low and 12 mm higher positions, animated back to low, and reopened with both, high applying again. The floor mate was driven over two seconds in the Motion panel, solved beside the page, and played to its end with the second tray 12 mm higher and no placement changed. Pack and Go downloaded the rig and its two parts as one zip, which opened again with every part found beside it and took the shaft inserted again; Export URDF downloaded the URDF with ${packAndGo.urdf.entries - 1} meshes as one zip, and Export USD a .usda file.`);
 }
 
 // The rig's shafts: the input (component 4) on a hinge at (10, 5, 0) along Z, the output
@@ -631,6 +635,50 @@ async function configuredExplode(v, saved, files, mated) {
 
 // The Mate Controller on the saved tray assembly: the floor mate driven between two named
 // positions, an animation back to the first, saved and opened again with both positions.
+async function motionPanel(v, saved, files, mated) {
+  step('open the saved tray assembly and drive its floor mate in the Motion panel');
+  await v.load();
+  await v.choose([saved, ...files], () => v.click(OPEN));
+  let shown = await v.assembly('motion opened', s => loaded(s) && s.components.length === 3 && s.components.every(c => c.freshness !== 'unchecked'));
+  const floor = mated.mate_names[0];
+  const height = s => { const [a, , b] = s.components.map(c => c.translation); return b[2] - a[2]; };
+  const [start, depth] = [height(shown), shown.undo.depth];
+  await v.command('Motion');
+  await v.assembly('motion panel', s => s.timeline.open);
+  await v.click(await v.control('Motion: Drive a mate'));
+  await v.click(await v.control(`Motion: Drive ${floor}`));
+  await v.assembly('first key', s => s.timeline.keys === 1);
+  const fill = async (name, text) => {
+    await v.click(await v.control(`Motion: ${name}`));
+    await v.key('a', 'KeyA', 65, 2, 'a');
+    await type(v, text);
+    await v.key('Enter', 'Enter', 13, 0, '\r');
+  };
+  await fill('Time', '2');
+  await v.assembly('time at 2 s', s => s.timeline.time === 2);
+  await fill(`${floor} now`, '12');
+  shown = await v.assembly('solved beside the page', s => s.timeline.keys === 2 && s.timeline.whole && s.timeline.shown === 2);
+  check(Math.abs(height(shown) - start - 12) < 1e-9, `at 2 s the tray stands ${height(shown)} mm up, not ${start + 12}`);
+  check(shown.undo.depth === depth + 2 && !shown.timeline.error, `two keys took ${shown.undo.depth - depth} steps: ${shown.timeline.error}`);
+
+  step('play it, and look for clashes');
+  await v.click(await v.control('Motion: Go to the start'));
+  await v.assembly('at the start', s => s.timeline.shown === 0);
+  await v.click(await v.control('Motion: Play'));
+  await v.assembly('playing', s => s.timeline.shown > 0);
+  shown = await v.assembly('played', s => !s.timeline.playing && s.timeline.time === 2);
+  check(Math.abs(height(shown) - start - 12) < 1e-9, `played, the tray stands ${height(shown)} mm up`);
+  await v.click(await v.control('Motion: Find clashes'));
+  shown = await v.assembly('clashes found', s => s.timeline.clashes !== null || s.timeline.error);
+  check(!shown.timeline.error, `the clashes were refused: ${shown.timeline.error}`);
+  await v.shot('19-motion');
+  await v.click(await v.control('Motion: Close Motion'));
+  shown = await v.assembly('motion closed', s => !s.timeline.open);
+  check(Math.abs(height(shown) - start) < 1e-9, `closed, the tray stands ${height(shown)} mm up, not ${start}`);
+  await v.stopped('motion at the end');
+  return { floor, clashes: shown.timeline.clashes };
+}
+
 async function mateController(v, saved, files, mated) {
   step('open the saved tray assembly and drive its floor mate from the Mate Controller');
   await v.load();

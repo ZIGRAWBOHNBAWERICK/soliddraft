@@ -624,7 +624,8 @@ fn a_motion_is_solved_beside_the_window() {
     r.doc.edit_timeline(&TimelineEdit { camera: views, ..TimelineEdit::default() }).unwrap();
     r.doc.set_hidden(&[r.ids[4].into()], true).unwrap();
     assert!(r.doc.motion_solved() == whole && r.doc.moves_as(&basis));
-    assert!((r.at(&r.doc.place_at(1.5).unwrap(), 2).translation.z - 20.0).abs() < 1e-9);
+    let lifted = r.doc.place_at(1.5).unwrap();
+    assert!((r.at(&lifted, 2).translation.z - 20.0).abs() < 1e-9);
     r.doc.set_motion_keys("Drive", &[(0.0, 180.0), (3.0, 540.0)]).unwrap();
     assert!(r.doc.motion_solved().until.is_none() && !r.doc.moves_as(&basis));
     for _ in 0..4 {

@@ -511,9 +511,16 @@ fn drive_a_mate(ui: &mut Ui, doc: &AssemblyDocument, asks: &mut Vec<Ask>) {
         egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
             for mate in free {
                 let now = format!("{}{}", (mate.value * 1e3).round() / 1e3, mate.unit);
+                #[cfg(target_arch = "wasm32")]
+                let top = ui.cursor();
                 if Row::new(Icon::AddKey, &mate.name).shortcut(now).show(ui) {
                     asks.push(Ask::AddKey(mate.id));
                 }
+                #[cfg(target_arch = "wasm32")]
+                crate::web::show_control(
+                    format!("Motion: Drive {}", mate.name),
+                    Rect::from_min_max(top.min, pos2(top.min.x + 120.0, ui.cursor().min.y)),
+                );
             }
         });
     });

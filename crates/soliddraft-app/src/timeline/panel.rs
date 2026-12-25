@@ -222,10 +222,16 @@ fn line(ui: &Ui, text: &str, font: FontId, ink: Color32, width: f32) -> std::syn
     ui.painter().layout_job(job)
 }
 
+/// How many decimals `value` has, up to three.
+fn decimals(value: f64) -> usize {
+    (0..3).find(|n| ((value * 10f64.powi(*n)).round() / 10f64.powi(*n) - value).abs() < 5e-4).map_or(3, |n| n as usize)
+}
+
 /// A number typed, not dragged: each change is an undo step. The new one, when there is one.
 fn number(ui: &mut Ui, name: &str, value: f64, unit: &str) -> Option<f64> {
     let mut typed = value;
-    let field = NumberField::new(&mut typed).speed(0.0).max_decimals(3).suffix(unit).update_while_editing(false);
+    let field =
+        NumberField::new(&mut typed).speed(0.0).max_decimals(decimals(value)).suffix(unit).update_while_editing(false);
     let response = ui.add_sized(vec2(72.0, 22.0), field);
     named(&response, WidgetType::DragValue, name);
     (response.changed() && typed != value).then_some(typed)
@@ -904,5 +910,6 @@ mod tests {
         assert_eq!(scale.ticks(), (1.0, 0.1));
         assert_eq!([scale.snapped(0.3049), scale.snapped(-1.0), scale.snapped(1e9)], [0.3, 0.0, LONGEST]);
         assert!((scale.time(scale.x(4.2)) - 4.2).abs() < 1e-5);
+        assert_eq!([12.0, 1.5, 84.8528, -0.25].map(decimals), [0, 1, 3, 2]);
     }
 }

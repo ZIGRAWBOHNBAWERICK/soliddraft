@@ -252,10 +252,10 @@ fn a_press_is_driven_played_and_taken_apart_in_the_panel() {
     let mut app = ribbon::app_at(ribbon::blank(), vec2(1280.0, 800.0), 1.0);
     case.run(&mut app, |app| {
         app.state_mut().state.push(AppAction::Open(Some(file)));
-        ribbon::until(app, "the press", |app| {
+        // The parts' meshes go to the renderer with the frames it draws.
+        ribbon::until_rendered(app, "the press", |app| {
             app.state().state.assembly.session.as_ref().is_some_and(|s| !s.doc.is_loading())
         });
-        // The parts' meshes go to the renderer with the frames it draws.
         ribbon::render_steps::rendered(app, |app| app.run_steps(30));
         ribbon::run_command(app, "assembly_motion");
         app.run_steps(4);
@@ -278,7 +278,7 @@ fn a_press_is_driven_played_and_taken_apart_in_the_panel() {
         // It plays from picture to picture, and changes nothing.
         click(app, "Go to the start");
         click(app, "Play");
-        let mut last = 0.0;
+        let mut last = panel(app).shown_at().unwrap();
         while panel(app).time < 1.0 {
             app.step();
             let shown = panel(app).shown_at().unwrap();

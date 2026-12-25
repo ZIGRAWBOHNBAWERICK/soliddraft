@@ -520,7 +520,9 @@ fn draw_ruler(
     }
     let ruler = ui.interact(rect, ui.id().with("motion_ruler"), Sense::click_and_drag());
     named(&ruler, WidgetType::Slider, "Timeline");
-    if (ruler.clicked() || ruler.dragged())
+    // From the press on: a drag is only told from a click after a while.
+    let gripped = ruler.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+    if (gripped || ruler.clicked())
         && let Some(at) = ruler.interact_pointer_pos()
     {
         // The room right of the last second is still that second; beyond the ruler it goes on.
@@ -534,7 +536,7 @@ fn draw_ruler(
     if ruler.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
     }
-    ruler.is_pointer_button_down_on()
+    gripped
 }
 
 fn popup(response: &Response, add: impl FnOnce(&mut Ui)) {

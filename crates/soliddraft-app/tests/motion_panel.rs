@@ -174,7 +174,7 @@ fn press(dir: &Path, reach: bool) -> PathBuf {
     let ends = [p.plane(0, "Right plane"), p.plane(1, "Right plane"), p.plane(0, "Top plane")];
     p.doc.mate_angle("Drive", &ends[0], &ends[1], &ends[2], 180.0, false).unwrap();
     if reach {
-        p.doc.edit_mates(&[("Drive".into(), MateEdit::Degrees(270.0))]).unwrap();
+        p.doc.edit_mates(&[("Drive".into(), MateEdit::Degrees(-90.0))]).unwrap();
         p.doc.delete_mate("Drive").unwrap();
         let away = format!("{} mm", (ROD * ROD - CRANK * CRANK).sqrt());
         let ends = [p.plane(0, "Right plane"), p.plane(3, "Right plane")];
@@ -572,6 +572,7 @@ fn nothing_of_the_panel_outlives_what_it_names() {
         assert!(session(app).selected.is_none(), "a component and a key are both selected");
 
         // A refusal stays until something else is done, or undone.
+        solved(app);
         let refused = |app: &App| app.query_by_label_contains("There is a key at").is_some();
         for by_hand in [true, false] {
             click(app, key);

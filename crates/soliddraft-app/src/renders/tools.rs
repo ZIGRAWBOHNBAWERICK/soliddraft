@@ -40,13 +40,13 @@ fn export(state: &mut AppState, input: &Value) -> Result<Value, String> {
 }
 
 fn shot(input: &Value) -> Result<Shot, String> {
-    let mut shot = Shot::default();
-    shot.kind = match input["kind"].as_str() {
+    let kind = match input["kind"].as_str() {
         None | Some("picture") => Kind::Picture,
         Some("turntable") => Kind::Turntable,
         Some("clip") => Kind::Clip,
         Some(other) => return Err(format!("kind is picture, turntable or clip, not `{other}`")),
     };
+    let mut shot = Shot { kind, ..Shot::default() };
     for (side, key) in shot.size.iter_mut().zip(["width", "height"]) {
         if !input[key].is_null() {
             *side = input[key].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or(format!("{key} is in pixels"))?;

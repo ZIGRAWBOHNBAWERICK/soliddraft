@@ -16,11 +16,11 @@
 //! [`AssemblyDocument::place_at`] is the one answer to where everything is at a time, the
 //! viewer included: a part is where its mates have it, moved on by the explode steps as far as
 //! they have come. It solves the mates from one frame to the next, thirty a second from the
-//! start. A frame holds
-//! the way its mechanisms were going as well as where they are, so a loop goes on the way
-//! round it is through a dead centre and a joint keeps count of its turns: an angle may be
-//! driven past half a turn and through any number of turns. What it finds depends on the time
-//! alone, not on what was asked before, and changes neither the assembly nor its undo.
+//! start. A frame holds the way its mechanisms were going as well as where they are, so a loop
+//! goes on the way round it is through a dead centre and a joint keeps count of its turns: an
+//! angle may be driven past half a turn and through any number of turns. What it finds depends
+//! on the time alone, not on what was asked before, and changes neither the assembly nor its
+//! undo.
 //!
 //! A long motion is worked out on a thread of its own under a
 //! [`soliddraft_kernel_api::Interrupt`]: stopping that ends the call at the next solve, and the
@@ -426,9 +426,9 @@ impl AssemblyDocument {
     }
 
     /// Where every part and the viewer are at `time` on the timeline, in seconds: what the
-    /// window, exports and pictures all show. A time before the start or past the end is that end's. Refused, with
-    /// the time, where the mates let the motion go no further, and when the
-    /// [`Interrupt`] it runs under is stopped.
+    /// window, exports and pictures all show. A time before the start or past the end is that
+    /// end's. Refused, with the time, where the mates let the motion go no further, and when
+    /// the [`Interrupt`] it runs under is stopped.
     pub fn place_at(&mut self, time: f64) -> Result<Moment, MateRefusal> {
         let timeline = self.timeline().clone();
         let keys = timeline.motion_keys();

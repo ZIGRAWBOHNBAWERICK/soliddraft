@@ -634,12 +634,11 @@ mod tests {
         let table = session.doc.table();
         let inside = (1..table.len() as u32).map(soliddraft_assembly::OccurrenceIndex);
         let mesh = inside.map(|row| table.path(row)).find(|path| path.steps().len() > 1).unwrap();
-        let group = OccurrencePath::root().child(mesh.steps()[0].clone());
+        let group = OccurrencePath::root().child(mesh.steps()[0]);
         let tops: Vec<OccurrencePath> = session.components().iter().map(|row| session.doc.table().path(*row)).collect();
         session.chosen = vec![group];
         opened(&mut state, Some(mesh.clone()));
-        let mut app =
-            Harness::builder().with_size(egui::vec2(400.0, 600.0)).build_ui_state(|ui, state| panel(ui, state), state);
+        let mut app = Harness::builder().with_size(egui::vec2(400.0, 600.0)).build_ui_state(panel, state);
         app.run_steps(2);
         // A second look would put the real count back.
         let found = app.state_mut().assembly.solids.found.as_mut().unwrap().1.as_mut().unwrap();
@@ -667,8 +666,8 @@ mod tests {
         let (dir, mut state) = washer("card", "washer.usda");
         let session = state.assembly.session.as_ref().unwrap();
         let table = session.doc.table();
-        let ring = (1..table.len() as u32).map(soliddraft_assembly::OccurrenceIndex);
-        let ring = ring.filter(|row| session.doc.label(*row) == "ring").map(|row| table.path(row)).last().unwrap();
+        let mut rows = (1..table.len() as u32).map(soliddraft_assembly::OccurrenceIndex);
+        let ring = table.path(rows.find(|row| session.doc.label(*row) == "ring").unwrap());
         let input = serde_json::json!({ "action": "to_solid", "paths": [ring.to_string()] });
         let caller = soliddraft_assistant::Caller::Assistant { prompt: "p".into(), model: "m".into() };
         let card = propose(&mut state, "assembly_parts", &input, &caller).unwrap().unwrap();

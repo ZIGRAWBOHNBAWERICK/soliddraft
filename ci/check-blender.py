@@ -4,49 +4,31 @@
 check-blender.py TOOLS PROOF
 
 PROOF holds <name>.glb files, each with the <name>.json that says what Blender has to show
-(see crates/soliddraft-scene/tests/animation.rs). The pinned validator and Blender are
-downloaded into TOOLS once, checked against their sha256, and kept there.
+(see crates/soliddraft-scene/tests/animation.rs). The validator and Blender are the pinned
+files of ci/downloads.json, taken through ci/fetch.py and unpacked into TOOLS.
 """
-import hashlib
 import json
 import pathlib
 import subprocess
 import sys
 import tarfile
-import urllib.request
 
-BLENDER = '5.2.6'
+import fetch
+
+# Each tool's set in ci/downloads.json and its program in the unpacked archive.
 TOOLS = {
-    'blender': (
-        f'https://download.blender.org/release/Blender5.2/blender-{BLENDER}-linux-x64.tar.xz',
-        'cb46b4a3f2cb033e4a1813d024ca5b184bd8738194e5aca8e6d313cd8a4cde4e',
-        f'blender-{BLENDER}-linux-x64/blender',
-    ),
-    'validator': (
-        'https://github.com/KhronosGroup/glTF-Validator/releases/download/2.0.0-dev.3.10/'
-        'gltf_validator-2.0.0-dev.3.10-linux64.tar.xz',
-        '168eba887964125abe17ae97899b38d0b3cfd73c266c78424c194929ddcbc522',
-        'gltf_validator',
-    ),
+    'blender': ('blender-5.2', 'blender-5.2.6-linux-x64/blender'),
+    'validator': ('gltf-validator', 'gltf_validator'),
 }
 
 
 def install(folder, name):
-    url, sha256, program = TOOLS[name]
+    pinned, program = TOOLS[name]
     home = folder / name
-    if (home / program).is_file():
-        return home / program
-    home.mkdir(parents=True, exist_ok=True)
-    archive = home / 'download.tar.xz'
-    request = urllib.request.Request(url, headers={'User-Agent': 'soliddraft-ci-tools'})
-    with urllib.request.urlopen(request, timeout=600) as response:
-        archive.write_bytes(response.read())
-    found = hashlib.sha256(archive.read_bytes()).hexdigest()
-    if found != sha256:
-        sys.exit(f'{name} checksum mismatch: {found}')
-    with tarfile.open(archive) as opened:
-        opened.extractall(home, filter='data')
-    archive.unlink()
+    if not (home / program).is_file():
+        archive, = fetch.get(pinned)
+        with tarfile.open(archive) as opened:
+            opened.extractall(home, filter='data')
     return home / program
 
 

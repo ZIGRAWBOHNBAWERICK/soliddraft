@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use soliddraft_assembly::AssemblyDocument;
 use soliddraft_assistant::ToolOutput;
-use soliddraft_scene::animation::{Export, Glb};
+use soliddraft_scene::animation::{Export, Glb, Lens};
 
 use crate::geometry_message::for_user;
 use crate::state::{AppState, NoteKind};
@@ -84,23 +84,31 @@ impl Work {
     }
 }
 
-/// The page has one thread: it solves for this long each frame.
+/// The page has one thread. Each frame it solves for about as long as the frame takes for the
+/// rest, so the window keeps half its pace and the export has half the time, within these.
 #[cfg(target_arch = "wasm32")]
-const SLICE: std::time::Duration = std::time::Duration::from_millis(30);
+const SLICE: (std::time::Duration, std::time::Duration) =
+    (std::time::Duration::from_millis(30), std::time::Duration::from_millis(200));
 
 #[cfg(target_arch = "wasm32")]
-struct Work(Option<Box<(AssemblyDocument, Export)>>);
+struct Work {
+    job: Option<Box<(AssemblyDocument, Export)>>,
+    /// When the last slice ended.
+    left: Option<web_time::Instant>,
+}
 
 #[cfg(target_arch = "wasm32")]
 impl Work {
     fn start(_: &egui::Context, doc: AssemblyDocument, export: Export) -> Result<Work, String> {
-        Ok(Work(Some(Box::new((doc, export)))))
+        Ok(Work { job: Some(Box::new((doc, export))), left: None })
     }
 
     fn advance(&mut self, done: &mut f64) -> Option<Result<Glb, String>> {
-        let (mut doc, mut export) = *self.0.take()?;
+        let (mut doc, mut export) = *self.job.take()?;
         let began = web_time::Instant::now();
-        while began.elapsed() < SLICE {
+        let elsewhere = self.left.map_or(SLICE.0, |left| began - left);
+        let slice = elsewhere.clamp(SLICE.0, SLICE.1);
+        while began.elapsed() < slice {
             match export.step(&mut doc) {
                 Ok(true) => {}
                 Ok(false) => return Some(export.finish()),
@@ -108,7 +116,8 @@ impl Work {
             }
         }
         *done = export.done();
-        self.0 = Some(Box::new((doc, export)));
+        self.job = Some(Box::new((doc, export)));
+        self.left = Some(web_time::Instant::now());
         None
     }
 }
@@ -126,6 +135,14 @@ fn check(path: &Path) -> Result<(), String> {
     }
 }
 
+/// The field of view and projection the window plays the timeline's camera with.
+fn lens(state: &AppState) -> Lens {
+    state.assembly.session.as_ref().map_or_else(Lens::default, |s| {
+        let camera = &s.viewport.camera;
+        Lens { fov_y: f64::from(camera.fov_y), orthographic: camera.orthographic }
+    })
+}
+
 /// Writes the file that was made and says what it holds.
 fn deliver(path: &Path, mut made: Glb) -> Result<(Glb, String), String> {
     for note in &mut made.notes {
@@ -140,8 +157,9 @@ fn deliver(path: &Path, mut made: Glb) -> Result<(Glb, String), String> {
 /// answers what it holds with what to say about it. In the browser the file downloads.
 pub(crate) fn export(state: &mut AppState, path: &Path) -> Result<(Glb, String), String> {
     check(path)?;
+    let lens = lens(state);
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-    let made = soliddraft_scene::animation::glb(&mut s.doc).map_err(|e| for_user(&e))?;
+    let made = soliddraft_scene::animation::glb(&mut s.doc, lens).map_err(|e| for_user(&e))?;
     deliver(path, made)
 }
 
@@ -166,9 +184,10 @@ pub(crate) fn begin(state: &mut AppState, path: PathBuf, asked: AskedBy) -> Resu
         return Err("wait for the file being exported for Blender, or cancel it".into());
     }
     let ctx = state.script.ctx.clone();
+    let lens = lens(state);
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     let mut copy = s.doc.playing_copy();
-    let export = Export::new(&mut copy).map_err(|e| for_user(&e))?;
+    let export = Export::new(&mut copy, lens).map_err(|e| for_user(&e))?;
     let work = Work::start(&ctx, copy, export)?;
     state.assembly.blender = Blender { job: Some(Job { asked, path, done: 0.0, work }), answer: None };
     ctx.request_repaint();

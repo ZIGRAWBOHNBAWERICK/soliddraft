@@ -73,12 +73,32 @@ def main():
                     far = max(far, miss)
         if camera is not None:
             world = camera.matrix_world
-            far = max(far, (world.translation * 1000 - Vector(moment['camera']['eye'])).length)
+            wanted, lens = moment['camera'], expected['lens']
             forward = (world.to_3x3() @ Vector((0, 0, -1))).normalized()
             # A turn of the camera counts as far as what it looks at, here a metre.
-            far = max(far, (forward - Vector(moment['camera']['forward'])).length * 1000)
-            if abs(math.degrees(camera.data.angle_y) - 38) > 0.01:
-                wrong.append(f'the camera sees {math.degrees(camera.data.angle_y)} degrees high')
+            far = max(far, (forward - Vector(wanted['forward'])).length * 1000)
+            stands = (world.translation * 1000 - Vector(wanted['eye'])).length
+            if camera.data.type == 'ORTHO':
+                # Blender takes the wider side, which the file gives for a 16:9 picture.
+                seen = camera.data.ortho_scale * 9 / 16 / 2
+                far = max(far, stands, abs(seen * 1000 - wanted['half_height']))
+                if not lens['orthographic']:
+                    wrong.append('the camera has no perspective')
+            elif lens['orthographic']:
+                # A long lens standing in: what matters is how much it shows of what it looks
+                # at, and that it looks there.
+                to = Vector(wanted['target']) - world.translation * 1000
+                half = to.dot(forward) * math.tan(camera.data.angle_y / 2)
+                # The file's places are 32-bit floats: a lens metres off stands to their step.
+                step = world.translation.length * 1000 * 2 ** -23
+                far = max(far, abs(half - wanted['half_height']) - 2 * step * math.tan(camera.data.angle_y / 2),
+                          (to - forward * to.dot(forward)).length - 2 * step)
+                if math.degrees(camera.data.angle_y) > 2.01:
+                    wrong.append(f'the camera sees {math.degrees(camera.data.angle_y)} degrees high')
+            else:
+                far = max(far, stands)
+                if abs(math.degrees(camera.data.angle_y) - lens['fov']) > 0.01:
+                    wrong.append(f'the camera sees {math.degrees(camera.data.angle_y)} degrees high')
         worst[moment['time']] = far
         if far > moment['within']:
             wrong.append(f"at {moment['time']} s: {far} mm off, more than {moment['within']}")

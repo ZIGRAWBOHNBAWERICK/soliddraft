@@ -15,7 +15,9 @@
 //!   [`BETWEEN_MM`], as the samples themselves show. Each time is asked for once. A key that the
 //!   ones kept around it reproduce within [`STILL_MM`] is left out, and a part that never leaves
 //!   its first place by more than that has no keys at all.
-//! - **Camera.** A perspective camera where the timeline's camera track has the viewer.
+//! - **Camera.** A camera where the timeline's camera track has the viewer, with the window's
+//!   field of view and projection ([`Lens`]). A view without perspective whose zoom changes is
+//!   taken with a long lens from far off.
 //!
 //! Sub-assembly nodes stay where the assembly has them; each part's own keys carry its motion.
 
@@ -27,7 +29,11 @@ use serde_json::{Value, json};
 use soliddraft_assembly::mates::MateId;
 use soliddraft_assembly::store::DefinitionIndex;
 use soliddraft_assembly::timeline::FRAMES_PER_SECOND;
-use soliddraft_assembly::{AssemblyDocument, OccurrencePath, PlacedOccurrence, Placement, SharedMesh, Timeline};
+use soliddraft_assembly::{
+    AssemblyDocument, CameraKey, OccurrencePath, PlacedOccurrence, Placement, SharedMesh, Timeline,
+};
+use soliddraft_document::DocKind;
+use soliddraft_document::manifest::Package;
 
 use crate::shown::linear;
 
@@ -37,19 +43,77 @@ pub const STILL_MM: f64 = 0.0005;
 /// Between two keys, no point of a part is further than this from where the timeline has it,
 /// in millimetres, as far as the samples around show how it moves.
 pub const BETWEEN_MM: f64 = 0.05;
-/// The viewer's vertical field of view, in degrees.
-pub const FIELD_OF_VIEW: f64 = 38.0;
+/// The shape of the picture a camera's width is given for, wide to high: what Blender renders
+/// unless told otherwise.
+const ASPECT: f64 = 16.0 / 9.0;
+/// How far a camera without perspective sees, against how far it stands.
+const DEEP: f64 = 100.0;
+/// The field of view of the long lens that stands in for a view without perspective whose
+/// zoom changes, in radians: 2°.
+const LONG_LENS: f64 = std::f64::consts::PI / 90.0;
 
 /// Samples closer than this are not split.
 const CLOSEST: f64 = 0.002;
+/// Two corners closer than this are one.
+const APART: f64 = 1e-4;
 /// The most samples held back while looking for the next key to keep.
 const WINDOW: usize = 64;
 /// The longest name Blender keeps, in bytes.
 const NAME: usize = 63;
+/// The bytes left for the path in front of a long name of a part.
+const PATH: usize = 8;
 /// What the viewer draws a face in that has no colour: sRGB, metallic and roughness.
 const PLAIN: ([u8; 3], f64, f64) = ([199, 204, 212], 0.0, 0.45);
 /// Millimetres in a metre.
 const METRE: f64 = 1000.0;
+
+/// The file's camera.
+enum View {
+    /// Its vertical field of view in radians and how near it sees, in metres.
+    Perspective { fov_y: f64, near: f64 },
+    /// Half of what it sees from bottom to top and how far it sees, in millimetres.
+    Orthographic { half: f64, far: f64 },
+}
+
+impl View {
+    /// The camera that shows what the window's lens shows along the timeline's camera, and how
+    /// many times as far from what it looks at it stands than the window's viewer.
+    ///
+    /// A camera without perspective sees the same at any distance, so a change of zoom is a
+    /// change of its size, which an animation can only reach through an extension that
+    /// Blender 5.2 reads at half. Such a view is taken with a long lens standing far off,
+    /// which shows the same height at what it looks at.
+    fn of(lens: Lens, keys: &[CameraKey]) -> (View, f64) {
+        let tan = (lens.fov_y / 2.0).tan();
+        let first = keys.first().map_or(1.0, |k| k.distance);
+        if !lens.orthographic {
+            return (View::Perspective { fov_y: lens.fov_y, near: 0.001 }, 1.0);
+        }
+        if keys.iter().all(|k| k.distance == first) {
+            return (View::Orthographic { half: first * tan, far: first * DEEP }, 1.0);
+        }
+        let farther = tan / (LONG_LENS / 2.0).tan();
+        let nearest = keys.iter().map(|k| k.distance).fold(first, f64::min);
+        (View::Perspective { fov_y: LONG_LENS, near: nearest * farther / 10.0 / METRE }, farther)
+    }
+}
+
+/// How the window looks through the camera, which the file's camera takes with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lens {
+    /// The vertical field of view, in radians.
+    pub fov_y: f64,
+    /// Without perspective: the camera then sees, at any depth, what the field of view would
+    /// cover at what it looks at.
+    pub orthographic: bool,
+}
+
+impl Default for Lens {
+    /// The viewer's own to begin with.
+    fn default() -> Lens {
+        Lens { fov_y: f64::from(38.0_f32.to_radians()), orthographic: false }
+    }
+}
 
 /// The file and what it holds.
 #[derive(Clone, Debug)]
@@ -70,8 +134,8 @@ pub struct Glb {
 
 /// Writes the open assembly and its timeline. Refused where the mates let the motion go no
 /// further, with the time it stops.
-pub fn glb(doc: &mut AssemblyDocument) -> Result<Glb, String> {
-    let mut export = Export::new(doc)?;
+pub fn glb(doc: &mut AssemblyDocument, lens: Lens) -> Result<Glb, String> {
+    let mut export = Export::new(doc, lens)?;
     while export.step(doc)? {}
     export.finish()
 }
@@ -86,12 +150,13 @@ pub struct Export {
     sampler: Sampler,
     name: String,
     notes: Vec<String>,
+    view: View,
 }
 
 impl Export {
     /// Reads what is shown of the open assembly and its timeline. Every later step has to be
     /// given the same document, unchanged.
-    pub fn new(doc: &mut AssemblyDocument) -> Result<Export, String> {
+    pub fn new(doc: &mut AssemblyDocument, lens: Lens) -> Result<Export, String> {
         doc.finish_loading();
         let timeline = doc.timeline().clone();
         let mut notes = Vec::new();
@@ -102,9 +167,11 @@ impl Export {
         }
         let mut file = File::default();
         let mut nodes = tree.nodes(&mut file);
-        let tracks = tree.tracks(&timeline, &mut nodes);
-        let sampler = Sampler::new(&timeline);
-        Ok(Export { tree, file, nodes, tracks, sampler, name, notes })
+        let (view, farther) = View::of(lens, &timeline.camera);
+        let tracks = tree.tracks(&timeline, &mut nodes, farther);
+        let sampler = Sampler::new(&timeline, farther);
+        left_out(doc, &tree, &mut notes);
+        Ok(Export { tree, file, nodes, tracks, sampler, name, notes, view })
     }
 
     /// Asks the timeline for one more time and takes in what that settles. False when every
@@ -123,6 +190,9 @@ impl Export {
 
     /// The file, once [`Self::step`] has answered false.
     pub fn finish(mut self) -> Result<Glb, String> {
+        if self.tree.camera.is_some() {
+            self.file.camera(&self.view);
+        }
         let length = self.file.animate(&mut self.nodes, self.tracks, self.sampler.length);
         let tree = self.tree;
         let parts = tree.parts.iter().map(|p| tree.names[p.node].clone()).collect();
@@ -130,6 +200,53 @@ impl Export {
         let bytes = self.file.finish(self.name, self.nodes)?;
         Ok(Glb { bytes, parts, length, camera, samples: self.sampler.samples, notes: self.notes })
     }
+}
+
+/// Says which parts are see-through, or carry textures, in their own files: the file takes
+/// the colours the window shows, which are solid and plain. A colour the assembly gives an
+/// occurrence replaces the part's own, its opacity included.
+fn left_out(doc: &AssemblyDocument, tree: &Tree, notes: &mut Vec<String>) {
+    let mut found: HashMap<DefinitionIndex, (bool, bool)> = HashMap::new();
+    let (mut clear, mut textured) = (Vec::new(), Vec::new());
+    for part in tree.parts.iter().filter(|p| p.occurrence.colour.is_none()) {
+        let o = &part.occurrence;
+        let &mut (see_through, textures) =
+            found.entry(o.definition).or_insert_with(|| own_looks(doc, o.definition, o.kind));
+        let name = tree.names[part.node].clone();
+        if textures {
+            textured.push(name.clone());
+        }
+        if see_through {
+            clear.push(name);
+        }
+    }
+    if !clear.is_empty() {
+        notes.push(format!("See-through in their own files and written solid: {}", clear.join(", ")));
+    }
+    if !textured.is_empty() {
+        notes.push(format!("Textures of these are not written: {}", textured.join(", ")));
+    }
+}
+
+/// Whether the file a definition shows has anything see-through, and any texture. A file that
+/// cannot be read says neither: the window draws the part from the copy the assembly keeps.
+fn own_looks(doc: &AssemblyDocument, definition: DefinitionIndex, kind: DocKind) -> (bool, bool) {
+    if kind == DocKind::Mesh {
+        let surface = doc.mesh_reference(definition).ok().and_then(|m| m.surface);
+        let materials = surface.map(|s| s.materials).unwrap_or_default();
+        let clear = materials.iter().any(|m| m.base_color[3] < 1.0);
+        return (clear, materials.iter().any(|m| !m.textures.is_empty()));
+    }
+    let part = || -> Option<Value> {
+        let bytes = doc.definition_file(definition).ok()?;
+        let text = Package::from_bytes(&bytes).ok()?.read_text("part.json").ok()??;
+        serde_json::from_str(&text).ok()
+    };
+    let clear = part().is_some_and(|part| {
+        let looks = part["snapshots"]["appearances"].as_array();
+        looks.into_iter().flatten().any(|a| a["opacity"].as_f64().is_some_and(|v| v < 1.0))
+    });
+    (clear, false)
 }
 
 /// A part that is shown.
@@ -222,8 +339,8 @@ impl Tree {
         alike: &HashMap<&str, usize>,
     ) -> usize {
         let parent = o.path.parent().and_then(|p| groups.get(&p).copied()).unwrap_or(0);
-        let inside = format!("{}/{}", self.names[parent], o.label);
         let apart = parent != 0 && alike.get(o.label.as_str()).is_some_and(|&n| n > 1);
+        let inside = inside(&self.names[parent], &o.label);
         let candidates: [&str; 2] = if apart { [&inside, &o.label] } else { [&o.label, &inside] };
         self.names.push(unique(taken, &candidates));
         self.parents.push(parent);
@@ -269,7 +386,7 @@ impl Tree {
     }
 
     /// One track for each part and one for the camera, in that order.
-    fn tracks(&self, timeline: &Timeline, nodes: &mut [Value]) -> Vec<Track> {
+    fn tracks(&self, timeline: &Timeline, nodes: &mut [Value], farther: f64) -> Vec<Track> {
         let reach = |mesh: &SharedMesh| {
             let far = mesh.positions.iter().map(|p| glam::Vec3::from_array(*p).length_squared());
             f64::from(far.fold(0.0_f32, f32::max).sqrt())
@@ -277,28 +394,44 @@ impl Tree {
         let mut tracks: Vec<Track> = self.parts.iter().map(|p| Track::new(p.node, reach(&p.mesh))).collect();
         if let Some(camera) = self.camera {
             // A turn of the camera counts as far as what it looks at.
-            let far = timeline.camera.iter().map(|k| k.distance).fold(0.0, f64::max);
+            let far = timeline.camera.iter().map(|k| k.distance).fold(0.0, f64::max) * farther;
             tracks.push(Track::new(camera, far));
             if let Some(key) = timeline.camera_at(0.0) {
-                place(&mut nodes[camera], &looking(&key));
+                place(&mut nodes[camera], &looking(&key, farther));
             }
         }
         tracks
     }
 }
 
-/// The first of `candidates`, cut to what Blender keeps, that `taken` does not have, else the
-/// first with a number after it.
+/// `name` in at most `room` bytes. It gives way before its last instance number, such as
+/// "<2>", and what follows, which are what tell names alike apart.
+fn shorten(name: &str, room: usize) -> String {
+    if name.len() <= room {
+        return name.to_owned();
+    }
+    let number = name.rfind('<').filter(|&at| name.len() - at <= room).unwrap_or(name.len());
+    let tail = &name[number..];
+    let mut end = room - tail.len();
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{tail}", &name[..end])
+}
+
+/// `label` with the name of what holds it in front: the path gives way first, so the part's
+/// own name stays whole.
+fn inside(holder: &str, label: &str) -> String {
+    let label = shorten(label, NAME - PATH);
+    let holder = shorten(holder, NAME - label.len() - 1);
+    format!("{holder}/{label}")
+}
+
+/// The first of `candidates`, shortened to what Blender keeps, that `taken` does not have,
+/// else the first with a number after it.
 fn unique(taken: &mut HashSet<String>, candidates: &[&str]) -> String {
-    let cut = |name: &str, room: usize| {
-        let mut end = name.len().min(room);
-        while !name.is_char_boundary(end) {
-            end -= 1;
-        }
-        name[..end].to_owned()
-    };
     for name in candidates {
-        let name = cut(name, NAME);
+        let name = shorten(name, NAME);
         if !name.is_empty() && taken.insert(name.clone()) {
             return name;
         }
@@ -307,19 +440,21 @@ fn unique(taken: &mut HashSet<String>, candidates: &[&str]) -> String {
     (2..)
         .find_map(|n: usize| {
             let number = format!(" {n}");
-            let name = cut(first, NAME - number.len()) + &number;
+            let name = shorten(first, NAME - number.len()) + &number;
             taken.insert(name.clone()).then_some(name)
         })
         .expect("a number not taken")
 }
 
-/// The camera where `key` has the viewer: glTF's camera looks along its -Z with +Y up.
-fn looking(key: &soliddraft_assembly::CameraKey) -> Placement {
+/// The camera where `key` has the viewer, `farther` times as far from what it looks at: glTF's
+/// camera looks along its -Z with +Y up.
+fn looking(key: &CameraKey, farther: f64) -> Placement {
     let ((sy, cy), (sp, cp)) = (key.yaw.to_radians().sin_cos(), key.pitch.to_radians().sin_cos());
     let right = DVec3::new(-sy, cy, 0.0);
     let up = DVec3::new(-sp * cy, -sp * sy, cp);
     let back = DVec3::new(cp * cy, cp * sy, sp);
-    Placement { rotation: DQuat::from_mat3(&DMat3::from_cols(right, up, back)).normalize(), translation: key.eye() }
+    let stood = CameraKey { distance: key.distance * farther, ..*key };
+    Placement { rotation: DQuat::from_mat3(&DMat3::from_cols(right, up, back)).normalize(), translation: stood.eye() }
 }
 
 fn place(node: &mut Value, at: &Placement) {
@@ -352,25 +487,34 @@ struct Sampler {
     earlier: Option<Sample>,
     /// The row each part's track reads from a moment, found once.
     rows: Vec<usize>,
+    /// See [`View::of`].
+    farther: f64,
     samples: usize,
 }
 
 impl Sampler {
-    fn new(timeline: &Timeline) -> Sampler {
+    fn new(timeline: &Timeline, farther: f64) -> Sampler {
         let still = timeline.motion_keys().is_empty() && timeline.explode.is_empty() && timeline.camera.is_empty();
         let length = if still { 0.0 } else { timeline.length() };
         let spans = timeline.explode.iter().flat_map(|s| [s.start, s.start + s.length]);
+        // A track's corners and the end are times of their own, the later of two that the
+        // file's numbers could not tell apart. A regular time beside one gives way to it: a
+        // corner taken a moment early would be a part left short of where it goes.
         let mut corners: Vec<f64> = (timeline.motion_keys().iter().map(|k| k.time))
             .chain(spans)
             .chain(timeline.camera.iter().map(|k| k.time))
+            .chain((!still).then_some(length))
             .collect();
-        corners.sort_by(f64::total_cmp);
+        corners.sort_by(|a, b| b.total_cmp(a));
+        corners.dedup_by(|earlier, kept| *kept - *earlier < APART || *earlier as f32 >= *kept as f32);
+        corners.reverse();
         let mut times = Vec::new();
         if !still {
             let frames = (length * FRAMES_PER_SECOND).floor() as usize;
-            times = (0..=frames).map(|k| k as f64 / FRAMES_PER_SECOND).chain(corners.clone()).chain([length]).collect();
+            let clear = |t: &f64| corners.iter().all(|c| (c - t).abs() >= CLOSEST / 2.0);
+            times = (0..=frames).map(|k| k as f64 / FRAMES_PER_SECOND).filter(clear).collect();
+            times.extend(&corners);
             times.sort_by(f64::total_cmp);
-            times.dedup_by(|b, a| *b - *a < CLOSEST / 2.0);
         }
         Sampler {
             length,
@@ -381,6 +525,7 @@ impl Sampler {
             before: None,
             earlier: None,
             rows: Vec::new(),
+            farther,
             samples: 0,
         }
     }
@@ -402,7 +547,8 @@ impl Sampler {
                 tree.local(part.node, &world)
             })
             .collect();
-        places.extend(moment.camera.as_ref().filter(|_| tree.camera.is_some()).map(looking));
+        let camera = moment.camera.as_ref().filter(|_| tree.camera.is_some());
+        places.extend(camera.map(|key| looking(key, self.farther)));
         Ok(Sample { time, places, turns: moment.turns })
     }
 
@@ -563,6 +709,7 @@ struct File {
     accessors: Vec<Value>,
     meshes: Vec<Value>,
     materials: Vec<Value>,
+    cameras: Vec<Value>,
     samplers: Vec<Value>,
     channels: Vec<Value>,
     /// Each definition's points and normals, and its mesh under each colour.
@@ -756,16 +903,7 @@ impl File {
             if !track.moves && !track.turns {
                 continue;
             }
-            let seconds: Vec<f32> = track.keys.iter().map(|(t, _)| *t as f32).collect();
-            let shared: Vec<u8> = seconds.iter().flat_map(|v| v.to_le_bytes()).collect();
-            let input = match self.times.get(&shared) {
-                Some(&made) => made,
-                None => {
-                    let made = self.floats(&seconds, "SCALAR", 1, None, true);
-                    self.times.insert(shared, made);
-                    made
-                }
-            };
+            let input = self.seconds(track.keys.iter().map(|(t, _)| *t));
             if track.moves {
                 let values: Vec<f32> =
                     track.keys.iter().flat_map(|(_, p)| (p.translation / METRE).to_array()).map(|v| v as f32).collect();
@@ -782,14 +920,40 @@ impl File {
         if self.channels.is_empty() { 0.0 } else { length }
     }
 
+    /// The camera of the window's lens, as [`View`] has it.
+    fn camera(&mut self, view: &View) {
+        let (kind, lens) = match *view {
+            View::Perspective { fov_y, near } => ("perspective", json!({ "yfov": fov_y, "znear": near })),
+            View::Orthographic { half, far } => {
+                let half = half / METRE;
+                let lens = json!({ "xmag": half * ASPECT, "ymag": half, "znear": 0.001, "zfar": far / METRE });
+                ("orthographic", lens)
+            }
+        };
+        let mut camera = json!({ "name": "Camera", "type": kind });
+        camera[kind] = lens;
+        self.cameras.push(camera);
+    }
+
     fn channel(&mut self, node: usize, path: &str, input: usize, output: usize) {
         self.channels.push(json!({ "sampler": self.samplers.len(), "target": { "node": node, "path": path } }));
         self.samplers.push(json!({ "input": input, "output": output, "interpolation": "LINEAR" }));
     }
 
+    /// The accessor of these times, written once for all that share them.
+    fn seconds(&mut self, times: impl Iterator<Item = f64>) -> usize {
+        let seconds: Vec<f32> = times.map(|t| t as f32).collect();
+        let shared: Vec<u8> = seconds.iter().flat_map(|v| v.to_le_bytes()).collect();
+        if let Some(&made) = self.times.get(&shared) {
+            return made;
+        }
+        let made = self.floats(&seconds, "SCALAR", 1, None, true);
+        self.times.insert(shared, made);
+        made
+    }
+
     /// The `.glb` file: a header, the JSON chunk and the binary chunk.
     fn finish(self, name: String, nodes: Vec<Value>) -> Result<Vec<u8>, String> {
-        let camera = nodes.iter().any(|n| n.get("camera").is_some());
         let mut json = json!({
             "asset": { "version": "2.0", "generator": "SolidDraft" },
             "scene": 0,
@@ -799,6 +963,7 @@ impl File {
         for (key, list) in [
             ("meshes", self.meshes),
             ("materials", self.materials),
+            ("cameras", self.cameras),
             ("accessors", self.accessors),
             ("bufferViews", self.views),
         ] {
@@ -811,10 +976,6 @@ impl File {
         }
         if !self.channels.is_empty() {
             json["animations"] = json!([{ "name": "Timeline", "channels": self.channels, "samplers": self.samplers }]);
-        }
-        if camera {
-            let lens = json!({ "yfov": FIELD_OF_VIEW.to_radians(), "znear": 0.001 });
-            json["cameras"] = json!([{ "name": "Camera", "type": "perspective", "perspective": lens }]);
         }
         let mut text = serde_json::to_vec(&json).map_err(|e| e.to_string())?;
         text.resize(text.len().next_multiple_of(4), b' ');
@@ -834,5 +995,32 @@ impl File {
             out.extend(self.data);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Long names keep what tells them apart: the part's own name whole where it fits, and the
+    /// instance numbers of the part and of what holds it.
+    #[test]
+    fn long_names_stay_apart() {
+        let holder = "Gearbox housing sub-assembly with output bearings and seals";
+        let screw = "ISO 4762 - M6 x 20 - Hexagon socket head cap screw";
+        let mut taken = HashSet::new();
+        let mut name = |holder: &str, label: &str| unique(&mut taken, &[&inside(holder, label), label]);
+        for of in ["<1>", "<2>"] {
+            let holder = shorten(&format!("{holder}{of}"), NAME);
+            assert!(holder.len() <= NAME && holder.ends_with(of), "{holder}");
+            for label in ["Pin<1>", "Pin<2>", "Washer", &format!("{screw}<1>"), &format!("{screw}<2>")] {
+                let found = name(&holder, label);
+                assert!(found.len() <= NAME, "{found}");
+                assert!(found.ends_with(&format!("/{label}")) && found.contains(of), "{found}");
+            }
+        }
+        let long = format!("{holder} and {screw}<12>");
+        let found = name("Top<3>", &long);
+        assert!(found.len() <= NAME && found.ends_with("<12>") && found.contains("<3>/"), "{found}");
     }
 }

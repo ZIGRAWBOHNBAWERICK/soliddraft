@@ -426,6 +426,12 @@ jobs:
       # The files an assembly exports for Blender are opened in the Khronos glTF validator and
       # in Blender without a window, both pinned by ci/check-blender.py. Blender has to show
       # every part where place_at has it, by its name and in its colour, with the camera.
+      - uses: ./.github/actions/download
+        with:
+          set: blender-5.2
+      - uses: ./.github/actions/download
+        with:
+          set: gltf-validator
       - name: Export assemblies for Blender and open them in the Khronos validator and Blender
         run: |
           out="$RUNNER_TEMP/bracket-export/blender"

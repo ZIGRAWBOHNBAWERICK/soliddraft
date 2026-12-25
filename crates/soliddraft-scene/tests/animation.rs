@@ -24,7 +24,7 @@ use soliddraft_model::{
     AppearanceTarget, Command, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureKind,
     ProfileSource, SketchFeature, SketchPlane,
 };
-use soliddraft_scene::animation::{BETWEEN_MM, Glb, glb};
+use soliddraft_scene::animation::{BETWEEN_MM, Glb, Lens, glb};
 use soliddraft_scene::{Options, read};
 
 /// How near Blender has to be to the timeline at a key, in millimetres.
@@ -248,9 +248,9 @@ fn stacks() -> (PathBuf, AssemblyDocument) {
 
 /// A crank driven two turns in a second and a wheel geared to it seven to one: 14 turns a
 /// second, so the wheel turns 168° from one thirtieth of a second to the next.
-fn gears() -> Bars {
+fn gears(name: &str) -> Bars {
     let mut r = bars(
-        "Gears",
+        name,
         &[
             ("Bed", &[-60.0, 0.0], None, Placement::IDENTITY),
             ("Arm", &[0.0, 30.0], None, Placement::IDENTITY),
@@ -279,7 +279,12 @@ fn seen(at: &Placement, mesh: &[[f32; 3]]) -> Value {
 
 /// The file of `doc` and what Blender has to show for it at the `times`, each with how near.
 fn expect(name: &str, doc: &mut AssemblyDocument, times: &[(f64, f64)]) -> (Glb, Value) {
-    let made = glb(doc).unwrap();
+    expect_through(name, doc, Lens::default(), times)
+}
+
+/// [`expect`] for a window whose camera has `lens`.
+fn expect_through(name: &str, doc: &mut AssemblyDocument, lens: Lens, times: &[(f64, f64)]) -> (Glb, Value) {
+    let made = glb(doc, lens).unwrap();
     let shown: Vec<_> = doc.placed_occurrences().into_iter().filter(|o| o.is_active_leaf() && !o.is_hidden()).collect();
     assert_eq!(made.parts.len(), shown.len());
     let mut colours = BTreeMap::new();
@@ -303,13 +308,16 @@ fn expect(name: &str, doc: &mut AssemblyDocument, times: &[(f64, f64)]) -> (Glb,
         }
         let camera = moment.camera.map(|c| {
             let forward = (DVec3::from_array(c.target) - c.eye()).normalize();
-            json!({ "eye": c.eye().to_array(), "forward": forward.to_array() })
+            // What it sees at what it looks at, from the middle to the top, in millimetres.
+            let half = c.distance * (lens.fov_y / 2.0).tan();
+            json!({ "eye": c.eye().to_array(), "target": c.target, "forward": forward.to_array(), "half_height": half })
         });
         moments.push(json!({ "time": time, "within": within, "parts": parts, "camera": camera }));
     }
     let expected = json!({
         "length": made.length,
         "camera": made.camera,
+        "lens": { "fov": lens.fov_y.to_degrees(), "orthographic": lens.orthographic },
         "parts": made.parts,
         "colours": colours,
         "moments": moments,
@@ -351,6 +359,10 @@ fn names(list: &[&str]) -> BTreeSet<String> {
 #[test]
 fn a_press_is_written_with_its_motion_steps_camera_names_and_colours() {
     let mut r = press();
+    // The same press in a window without perspective, its camera going round at one distance.
+    let flat = Lens { orthographic: true, ..Lens::default() };
+    let (round, _) = expect_through("flat", &mut r.doc, flat, &keys(&[1.0, 4.5]));
+    assert_eq!(chunk(&round.bytes)["cameras"][0]["type"], "orthographic");
     let (made, expected) = expect("press", &mut r.doc, &keys(&[0.0, 1.0, 2.0, 3.5, 4.5, 7.0]));
     let all = ["Bed", "Crank", "Rod", "Slider", "Wheel", "Cover", "Screw"];
     assert_eq!(made.parts, all);
@@ -424,7 +436,12 @@ fn hex(a: &Appearance) -> String {
 #[test]
 fn shared_meshes_are_written_once_and_sub_assemblies_keep_their_names() {
     let (dir, mut doc) = stacks();
-    let (made, expected) = expect("stacks", &mut doc, &keys(&[0.0, 1.0, 2.0, 2.5]));
+    // A window without perspective, 60° high, with the camera coming closer.
+    let lens = Lens { fov_y: 60f64.to_radians(), orthographic: true };
+    let mut times = keys(&[0.0, 1.0, 2.0, 2.5]);
+    times.extend([(0.7351, BETWEEN_MM), (1.6283, BETWEEN_MM)]);
+    let (made, expected) = expect_through("stacks", &mut doc, lens, &times);
+    assert_eq!(chunk(&made.bytes)["cameras"][0]["type"], "perspective", "a changing zoom takes the long lens");
     // Names inside the two sub-assemblies are alike, so each takes its own in front.
     assert_eq!(made.parts, ["Spare", "Far/Plate", "Far/Pin", "Near/Plate", "Near/Pin"]);
     assert_eq!((made.length, made.notes.clone()), (2.5, vec!["1 hidden part is left out".to_owned()]));
@@ -450,6 +467,51 @@ fn shared_meshes_are_written_once_and_sub_assemblies_keep_their_names() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Corners a moment after a thirtieth of a second, the end among them, on parts that move
+/// fast: nothing is left short of where it goes, and between the frames it is on its way.
+#[test]
+fn corners_just_after_a_frame_are_keys_of_their_own() {
+    let mut r = gears("Corners");
+    let cover = r.dir.join("glass.dwprt");
+    bar(&cover, &[0.0], None);
+    let mut part = Document::open(&cover, kernel()).unwrap();
+    let glass = Some(colour("glass-clear"));
+    part.execute(Command::SetAppearance { target: AppearanceTarget::Part, appearance: glass, scope: ConfigScope::All })
+        .unwrap();
+    part.save(&cover).unwrap();
+    let file = r.dir.join("Corners.dwasm");
+    let above = Placement::translation(DVec3::new(0.0, 60.0, 0.0));
+    let lid = put(&mut r.doc, &file, &cover, "Glass", above);
+    r.doc.finish_loading();
+    // Off after 0.667 s, the turn stopping at 1.0009 s and the file ending at 2.667 s, each
+    // less than a thousandth of a second after a frame.
+    let step = r.doc.add_explode_step(vec![lid.into()], DVec3::Z, 500.0).unwrap();
+    r.doc.set_motion_keys("Drive", &[(0.0, 0.0), (1.0009, 720.0), (2.667, 720.0)]).unwrap();
+    let camera = |time, yaw| CameraKey { time, target: [0.0; 3], distance: 900.0, yaw, pitch: 20.0 };
+    r.doc
+        .edit_timeline(&TimelineEdit {
+            explode: vec![(step, Some([0.0, 0.667]))],
+            camera: Some(vec![camera(0.0, 0.0), camera(2.0004, 90.0)]),
+            ..TimelineEdit::default()
+        })
+        .unwrap();
+    let mut times = keys(&[0.667, 1.0009, 2.0004, 2.667]);
+    times.extend([0.1234, 0.6668, 0.9999, 1.5555, 2.3456].map(|t| (t, BETWEEN_MM)));
+    let lens = Lens { fov_y: 60f64.to_radians(), orthographic: false };
+    let (made, _) = expect_through("corners", &mut r.doc, lens, &times);
+    assert_eq!(made.notes, ["See-through in their own files and written solid: Glass"]);
+    let file = chunk(&made.bytes);
+    // The last key of the whole file is its end.
+    let last = file["animations"][0]["samplers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| file["accessors"][s["input"].as_u64().unwrap() as usize]["max"][0].as_f64().unwrap())
+        .fold(0.0, f64::max);
+    assert_eq!((made.length, last as f32), (2.667, 2.667_f32));
+    std::fs::remove_dir_all(r.dir).unwrap();
+}
+
 #[test]
 fn an_assembly_without_a_timeline_is_written_still() {
     let mut r = bars("Still", &[("Bed", &[-60.0, 0.0], None, Placement::IDENTITY)]);
@@ -462,7 +524,7 @@ fn an_assembly_without_a_timeline_is_written_still() {
 
 #[test]
 fn a_wheel_that_turns_nearly_half_round_a_frame_stays_on_its_way() {
-    let mut r = gears();
+    let mut r = gears("Gears");
     // At keys, and between them, where only the stated distance is promised.
     let mut times = keys(&[0.0, 0.5, 1.0]);
     times.extend([0.0121, 0.3377, 0.51, 0.7213, 0.9049].map(|t| (t, BETWEEN_MM)));

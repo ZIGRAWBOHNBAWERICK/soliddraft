@@ -209,7 +209,9 @@ each position's values, in millimetres, degrees or percent. Deleting a driven ma
 out of the controller, every position and the timeline. The geometry hash leaves it out. The Mate panel's
 details have a Mate Controller section, on the desktop and in the browser: the driven
 mates' values to type and apply, and each position to apply, animate to or delete. An
-animation plays as the timeline does and applies the final position as one undo step.
+animation plays as the timeline does, from the values now to the position's, and keeps the
+pose it ends in as one undo step. A nut turned from -170 to 170 degrees has climbed most of a
+pitch when it stops; Apply goes the short way round instead.
 
 ## Move and rotate under mates
 
@@ -290,7 +292,8 @@ that motion after reopen. For nested joints, the parent saves these angles in oc
 overrides. Each occurrence keeps its own winding, and the child file stays unchanged.
 One edit or drag may turn a coupled part any number of times: half a turn of a crank geared
 2 to 1 takes its wheel a whole turn, and a nut lifted 20 mm on a 5 mm pitch turns four times.
-The solver gets there in steps too short to hide a turn. At each it counts the turns by the
+A mate that is new, or changed in more than its value, does the same. The solver gets there
+in steps too short to hide a turn. At each it counts the turns by the
 relation itself, since a nut's height or the other gear's angle says how many went before
 (`turns_at` in `mates/motion/native.rs`). The part being dragged is the exception. Its
 target is an orientation, which says nothing of whole turns, so one update turns it less than
@@ -661,14 +664,26 @@ certifying the residuals cannot tell them apart. So a closed loop is driven
 1. An edited angle, distance or position in a loop, a Mate Controller position and a drag all
    run from the old value to the new one in steps of at most 5 degrees, or an eighth of a
    length. An angle goes the short way round.
-2. Each step starts from where the last two steps point. This carries the loop through a dead
-   centre, where a parallelogram lies flat and could cross over.
+2. Each step starts from where the mates point, to first order. At a dead centre, where a
+   parallelogram lies flat and could cross over, they point more than one way, and the way the
+   loop was going says which.
 3. A step counts only when the answer is near that start and no body turned more than 20
    degrees. Otherwise it is halved and tried again.
 
+The way a loop was going is part of where it is. The open assembly keeps it for each part
+(`Heading` in `mates/motion/heading.rs`), and every edit, drag, frame of a motion, undo and
+redo takes it along. It is a line, not a direction: a value that turns back at a dead centre
+takes the loop back the way it came. A part that was moved some other way has none, and no
+file keeps it, so a loop saved exactly at a dead centre and opened again may take either way
+out.
+
+A mate that is new, or changed in more than its value, has no old value to go from. When the
+mates that hold already close a loop or couple joints, the parts go in the same short steps the
+way that brings the new one nearest while the others go on holding. Where that ends short of
+it, the mates are solved at once from where the parts were, as in an open chain.
+
 An edit that cannot finish is refused, saying how far it got and naming the loop's mates. A
-drag stops at the last pose reached. A drag that starts exactly at a dead centre has no
-earlier step to go by, and may take either way out.
+drag stops at the last pose reached.
 Loops with nothing turning in them stay in the exact tier.
 
 A bound fixes no motion: a Limit Distance, a free Width or a free Slot counts the slide it

@@ -1,5 +1,6 @@
 //! Bounded rigid motions. Exact groups keep the original solver and serialization.
 
+mod heading;
 mod interval;
 mod native;
 mod outline;
@@ -11,6 +12,7 @@ use super::solver::{
 use super::{MateRefusal, RefusalCode, sparse};
 use crate::placement::Placement;
 use glam::{DQuat, DVec3};
+pub(crate) use heading::{Heading, Went};
 use interval::{Interval, Number, radians};
 pub(super) use native::{mechanical_value, native_constraint, projection, square_shafts, turns_at};
 use num_rational::BigRational;
@@ -1003,12 +1005,7 @@ fn relax(
         for row in &mut j {
             row.retain(|(column, _)| movable[*column]);
         }
-        let step = if bodies.len() <= DENSE {
-            dense_step(bodies.len() * 6, &j, &r, damping)
-        } else {
-            sparse::normal_step(bodies.len(), &j, &r, damping)
-        };
-        let Some(mut step) = step else { break };
+        let Some(mut step) = least_squares(bodies.len(), &j, &r, damping) else { break };
         let largest = step.as_chunks::<6>().0.iter().map(|s| DVec3::new(s[3], s[4], s[5]).length()).fold(0.0, f64::max);
         if largest > 0.5 {
             for s in &mut step {
@@ -1035,6 +1032,11 @@ fn relax(
 
 /// Up to this many movers a step is solved by plain elimination.
 const DENSE: usize = 16;
+
+/// The least motion of `bodies` movers that takes `r` off the rows `j`.
+fn least_squares(bodies: usize, j: &[sparse::Row], r: &[f64], damping: f64) -> Option<Vec<f64>> {
+    if bodies <= DENSE { dense_step(bodies * 6, j, r, damping) } else { sparse::normal_step(bodies, j, r, damping) }
+}
 
 fn dense_step(n: usize, j: &[sparse::Row], r: &[f64], damping: f64) -> Option<Vec<f64>> {
     let mut a = vec![vec![0.0; n]; n];

@@ -51,7 +51,7 @@ pub use motion::BoundedProof;
 pub use reference::{EndpointSelector, FaceSelector, GeneratorChoice, PlaneProof, SupportProof};
 pub use solver::{FreeMotion, SolverState, SolverStatus};
 
-pub(crate) use motion::Groups;
+pub(crate) use motion::{Groups, Heading};
 pub(crate) use reference::Proofs;
 
 /// A mate, stable within its assembly. Mate ids come from the assembly's one counter.
@@ -1401,12 +1401,22 @@ pub struct MateRefusal {
     /// The free motions, when that is the problem.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub free: Vec<FreeMotion>,
+    /// How much of a change was done when its parts stopped, in percent.
+    #[serde(skip)]
+    pub(crate) reached: Option<u8>,
 }
 
 impl MateRefusal {
     /// A refusal with nothing but a code and a message.
     pub fn new(code: RefusalCode, message: impl Into<String>) -> MateRefusal {
-        MateRefusal { code, message: message.into(), mates: Vec::new(), remaining_dof: None, free: Vec::new() }
+        MateRefusal {
+            code,
+            message: message.into(),
+            mates: Vec::new(),
+            remaining_dof: None,
+            free: Vec::new(),
+            reached: None,
+        }
     }
 
     pub(crate) fn invalid(message: impl Into<String>) -> MateRefusal {

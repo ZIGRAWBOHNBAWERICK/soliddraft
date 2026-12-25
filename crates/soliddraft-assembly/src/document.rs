@@ -142,13 +142,15 @@ impl Edited {
     }
 }
 
-/// The mates, values and timeline, whole: a change to one can touch what reads it.
+/// The mates, values and timeline, whole: a change to one can touch what reads it. With them the
+/// way the mates' mechanisms were going.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Design {
     mates: Vec<MateEntry>,
     unresolved: Vec<crate::mates::MateId>,
     values: ValueTable,
     timeline: crate::timeline::Timeline,
+    heading: crate::mates::Heading,
 }
 
 impl Design {
@@ -158,6 +160,7 @@ impl Design {
             unresolved: truth.unresolved_mates.clone(),
             values: truth.values.clone(),
             timeline: truth.timeline.clone(),
+            heading: truth.heading.clone(),
         }
     }
 
@@ -166,6 +169,7 @@ impl Design {
         truth.mates = self.mates.clone();
         truth.values = self.values.clone();
         truth.timeline = self.timeline.clone();
+        truth.heading = self.heading.clone();
     }
 }
 
@@ -2630,6 +2634,7 @@ impl AssemblyDocument {
         let mut truth = self.assembly.clone();
         let scope = Scope::new(&self.assembly, &self.table, &self.store);
         bodies::keep(&mut truth, bodies::locals(&scope, &solved.placements));
+        truth.heading = solved.heading;
         self.refresh_mechanical(&mut truth, None)?;
         if !solved.status.bounded.is_empty() {
             let problem = self.gather(&Scope::new(&truth, &self.table, &self.store))?;

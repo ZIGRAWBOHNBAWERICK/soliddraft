@@ -309,18 +309,29 @@ them.
 `AssemblyDocument::place_at(time)` answers where every part is at a time. It is the one
 answer to that question: `show_at` shows it in the window, and exports and pictures read the
 same. It solves the mates thirty times a second from the start, each time from the frame
-before, and proves each frame as an accepted edit is proved. So a closed loop stays the way
-round it is, every gear and screw turns as often as it has to, and the answer depends on the
-time alone, not on what was asked before. The frames solved are kept until the assembly or
-the keys change. The truth, its revision and undo do not change: `show_pose` moves only what
-is shown, and an edit shows the assembled positions again. Where the mates let the motion go
-no further, a later time is refused with the time it stops.
+before, and proves each frame as an accepted edit is proved. A frame holds the way its parts
+were going as well as where they are ([closed loops](mates.md#closed-loops)). So a closed loop
+stays the way round it is and goes smoothly on through a dead centre, every gear and screw
+turns as often as it has to, and the answer depends on the time alone, not on what was asked
+before. A motion that starts on a dead centre has no way it was going, and takes one of the
+ways out, always the same one. The frames solved are kept until the assembly or the keys
+change. The truth, its revision and undo do not change: `show_pose` moves only what is shown,
+and an edit shows the assembled positions again. Where the mates let the motion go no
+further, any later time is refused with the time it stops.
+
+A long motion takes time, so ask for it on a thread of its own inside
+`soliddraft_kernel_api::Interrupt::run`. Stopping the interrupt ends the call at the next
+solve; the frames found so far are kept, and the next call goes on from them. In a
+release build on a desktop PC a crank press of five parts with a geared wheel takes 2.7 ms a
+frame, so a minute of motion takes 5 seconds. A pair of 1:40 gears whose fast one turns 40
+times a second takes 11 ms a frame, since its steps are as short as the fast gear needs.
 
 Frames do not ask how many freedoms the mates leave, since a mechanism passes places, such
 as a dead centre, where that has no answer.
 
 `assembly_timeline` takes an `action`: `show`; `set` with `mate` and `keys` (each a `time`
-and a `value`; an empty list takes the mate off), one undo step; `at` with up to 600 `times`,
+and a `value`; an empty list takes the mate's keys away and leaves the Mate Controller as it
+is), one undo step; `at` with up to 600 `times`,
 which answers every part's placement; `view` with a `time`, which shows it in the window; and
 `end_view`. The assistant reaches it through `assembly_parts`, whose action `timeline` takes
 the same fields in `timeline`.

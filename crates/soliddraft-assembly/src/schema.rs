@@ -217,6 +217,9 @@ pub struct Assembly {
     /// the truth or its hashes; kept as read and written back on save.
     #[serde(skip)]
     pub import: Option<String>,
+    /// The way its mechanisms were going when they came where they are. Derived, not truth.
+    #[serde(skip)]
+    pub(crate) heading: crate::mates::Heading,
 }
 
 /// The sub-assembly an opposite-hand one was made from. It is made again when that one
@@ -735,6 +738,7 @@ impl Assembly {
             next_configured_id: 1,
             settings: Settings::default(),
             import: None,
+            heading: Default::default(),
         }
     }
 

@@ -7,18 +7,24 @@
 //! where the viewer is. A file can hold all three; this version plays the motion.
 //!
 //! [`AssemblyDocument::place_at`] is the one answer to where everything is at a time. It
-//! solves the mates from one frame to the next, thirty a second from the start, so a loop
-//! stays the way round it is and a joint keeps count of its turns: an angle may be driven
-//! past half a turn and through any number of turns. What it finds depends on the time
+//! solves the mates from one frame to the next, thirty a second from the start. A frame holds
+//! the way its mechanisms were going as well as where they are, so a loop goes on the way
+//! round it is through a dead centre and a joint keeps count of its turns: an angle may be
+//! driven past half a turn and through any number of turns. What it finds depends on the time
 //! alone, not on what was asked before, and changes neither the assembly nor its undo.
+//!
+//! A long motion is worked out on a thread of its own under a
+//! [`soliddraft_kernel_api::Interrupt`]: stopping that ends the call at the next solve, and the
+//! frames found so far are kept for the next one.
 
 use serde::{Deserialize, Deserializer, Serialize};
+use soliddraft_kernel_api::Interrupt;
 use std::collections::BTreeSet;
 
 use crate::AssemblyDocument;
 use crate::mates::bodies::{self, Scope};
 use crate::mates::controller::{degrees_driven, drive, driven_mate};
-use crate::mates::{ControllerPosition, MateId, MateRefusal, RefusalCode};
+use crate::mates::{ControllerPosition, Heading, MateId, MateRefusal, RefusalCode};
 use crate::path::{ComponentId, OccurrencePath};
 use crate::placement::Placement;
 use crate::schema::{Assembly, Override};
@@ -30,6 +36,8 @@ pub const LONGEST: f64 = 3600.0;
 /// The most a driven angle turns between two solves, in degrees: less than the half turn
 /// past which a pose no longer says which way it went.
 const TURN: f64 = 90.0;
+/// How often the frame a motion cannot reach is halved to find when it stops: to 2 ms.
+const HALVINGS: usize = 4;
 
 /// An assembly's timeline. Times are in seconds from its start.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -113,16 +121,15 @@ pub struct Moment {
 
 /// Reads a timeline, or the Mate Controller that files kept before there was one.
 pub(crate) fn read<'de, D: Deserializer<'de>>(from: D) -> Result<Timeline, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Kept {
-        Timeline(Timeline),
-        Controller(MotionTrack),
-    }
-    Ok(match Kept::deserialize(from)? {
-        Kept::Timeline(timeline) => timeline,
-        Kept::Controller(motion) => Timeline { motion: Some(motion), ..Timeline::default() },
-    })
+    let kept = serde_json::Value::deserialize(from)?;
+    // Only a controller has its mates at the top. Either is then read as what it is, so what is
+    // wrong with it is said of that one.
+    let read = if kept.get("mates").is_some() {
+        serde_json::from_value(kept).map(|motion| Timeline { motion: Some(motion), ..Timeline::default() })
+    } else {
+        serde_json::from_value(kept)
+    };
+    read.map_err(|e| serde::de::Error::custom(format!("the timeline: {e}")))
 }
 
 impl Timeline {
@@ -225,6 +232,20 @@ fn values_at(keys: &[MotionKey], time: f64) -> Vec<(MateId, f64)> {
         .collect()
 }
 
+/// When the last of `keys` is.
+fn ends(keys: &[MotionKey]) -> f64 {
+    keys.iter().map(|k| k.time).fold(0.0, f64::max)
+}
+
+/// Whether whoever asked for the motion no longer wants it.
+fn interrupted() -> bool {
+    Interrupt::current().is_some_and(|i| i.stopped())
+}
+
+fn cancelled() -> MateRefusal {
+    MateRefusal::invalid("the motion was cancelled")
+}
+
 /// Where a motion has the parts at one frame, as it differs from the assembly it plays.
 #[derive(Clone, PartialEq)]
 struct Frame {
@@ -232,6 +253,8 @@ struct Frame {
     overrides: Vec<Override>,
     turns: Vec<(MateId, [f64; 2])>,
     values: Vec<(MateId, f64)>,
+    /// The way the parts were going there.
+    heading: Heading,
 }
 
 impl Frame {
@@ -245,6 +268,7 @@ impl Frame {
                 .filter_map(|(a, b)| b.turns().filter(|t| a.turns() != Some(*t)).map(|t| (b.id(), t)))
                 .collect(),
             values,
+            heading: state.heading.clone(),
         }
     }
 
@@ -263,6 +287,7 @@ impl Frame {
             }
         }
         drive(&mut state, &self.values)?;
+        state.heading = self.heading.clone();
         Ok(state)
     }
 }
@@ -271,6 +296,8 @@ impl Frame {
 /// the next answer comes.
 pub(crate) struct Played {
     base: Assembly,
+    /// Whether it goes on from the way the assembly was going.
+    onward: bool,
     keys: Vec<MotionKey>,
     parts: Vec<OccurrencePath>,
     /// One for each thirtieth of a second from the start.
@@ -287,13 +314,16 @@ impl AssemblyDocument {
 
     /// Sets when `mate` has which values on the timeline, in place of the keys it had: each a
     /// time in seconds and a value in millimetres, degrees or percent. Degrees count on past
-    /// 180. No keys leaves the mate undriven over time. One undo step.
+    /// 180. No keys leaves the mate undriven over time; the Mate Controller keeps it if it had
+    /// it. One undo step.
     pub fn set_motion_keys(&mut self, mate: &str, keys: &[(f64, f64)]) -> Result<(), MateRefusal> {
         self.transact("Motion keys", false, |_, truth| {
             let found = truth.known_mates().find(|m| m.name() == mate);
             let id = found.ok_or_else(|| MateRefusal::invalid(format!("no mate named {mate}")))?.id();
-            crate::mates::controller::join(truth, id)?;
-            let motion = truth.timeline.motion.as_mut().expect("joined");
+            if !keys.is_empty() {
+                crate::mates::controller::join(truth, id)?;
+            }
+            let Some(motion) = truth.timeline.motion.as_mut() else { return Ok(()) };
             motion.keys.retain(|k| k.mate != id);
             motion.keys.extend(keys.iter().map(|&(time, value)| MotionKey { mate: id, time, value }));
             truth.timeline.normalize();
@@ -305,14 +335,15 @@ impl AssemblyDocument {
 
     /// Where everything is at `time` on the timeline, in seconds: what the window, exports and
     /// pictures all show. A time before the start or past the end is that end's. Refused, with
-    /// the time, where the mates let the motion go no further.
+    /// the time, where the mates let the motion go no further, and when the
+    /// [`Interrupt`] it runs under is stopped.
     pub fn place_at(&mut self, time: f64) -> Result<Moment, MateRefusal> {
         let keys = self.timeline().motion_keys().to_vec();
         let length = self.timeline().length();
         if keys.is_empty() && length == 0.0 {
             return Err(MateRefusal::invalid("the timeline is empty; give a mate its values at two times"));
         }
-        self.moved_at(&keys, time, length)
+        self.moved_at(&keys, time, length, false)
     }
 
     /// Shows the assembly as it is at `time` on its timeline, as [`Self::show_pose`] does.
@@ -325,38 +356,102 @@ impl AssemblyDocument {
     /// Shows the assembly `time` seconds into a motion that is on no timeline, such as one from
     /// the driven mates' values now to a saved position. `keys` are by mate and then by time.
     pub fn show_motion(&mut self, keys: &[MotionKey], time: f64) -> Result<Moment, MateRefusal> {
-        let moment = self.moved_at(keys, time, keys.iter().map(|k| k.time).fold(0.0, f64::max))?;
+        let moment = self.moved_at(keys, time, ends(keys), true)?;
         self.show_pose(&moment.parts);
         Ok(moment)
     }
 
-    fn moved_at(&mut self, keys: &[MotionKey], time: f64, length: f64) -> Result<Moment, MateRefusal> {
+    /// Leaves the assembly as [`Self::show_motion`] has it at the end of `keys`, as one undo
+    /// step: every part where the last picture had it, however often it turned on the way.
+    pub fn finish_motion(&mut self, keys: &[MotionKey]) -> Result<(), MateRefusal> {
+        let state = self.played_to(keys, ends(keys), true, |_, _, _, state| Ok(state))?;
+        self.transact("Edit mate", false, |_, truth| {
+            *truth = state;
+            Ok(())
+        })
+    }
+
+    fn moved_at(&mut self, keys: &[MotionKey], time: f64, length: f64, onward: bool) -> Result<Moment, MateRefusal> {
         if !time.is_finite() {
             return Err(MateRefusal::new(RefusalCode::InvalidValue, "a time is a number of seconds"));
         }
-        self.finish_loading();
-        let kept = self.played.take().filter(|p| p.keys == keys && p.base == *self.assembly());
-        let mut played = kept.unwrap_or_else(|| Played {
-            base: self.assembly().clone(),
-            keys: keys.to_vec(),
-            parts: self.placed_occurrences().into_iter().filter(|o| o.is_active_leaf()).map(|o| o.path).collect(),
-            frames: Vec::new(),
-            stopped: None,
-        });
-        let moment = self.play(&mut played, time.clamp(0.0, length));
-        self.played = Some(played);
-        moment
+        let time = time.clamp(0.0, length);
+        self.played_to(keys, time, onward, |doc, parts, frame, state| {
+            let scope = Scope::new(&state, &doc.table, &doc.store);
+            let parts = parts.iter().filter_map(|p| Some((p.clone(), scope.world(p)?))).collect();
+            Ok(Moment { time, values: frame.values.clone(), parts })
+        })
     }
 
-    fn play(&mut self, played: &mut Played, time: f64) -> Result<Moment, MateRefusal> {
+    /// What `read` makes of the motion `time` seconds into `keys`. `onward` starts it the way the
+    /// assembly was going when it came where it is, which only a motion from there may ask: a
+    /// timeline says the same whatever was done before.
+    fn played_to<T>(
+        &mut self,
+        keys: &[MotionKey],
+        time: f64,
+        onward: bool,
+        read: impl FnOnce(&AssemblyDocument, &[OccurrencePath], &Frame, Assembly) -> Result<T, MateRefusal>,
+    ) -> Result<T, MateRefusal> {
+        self.finish_loading();
+        let now = self.played.take();
+        let kept = now.filter(|p| {
+            let truth = self.assembly();
+            p.keys == keys
+                && p.onward == onward
+                && p.base == *truth
+                && (!onward || p.base.heading.agrees(&truth.heading))
+        });
+        let mut played = kept.unwrap_or_else(|| {
+            let mut base = self.assembly().clone();
+            if !onward {
+                base.heading = Heading::default();
+            }
+            Played {
+                base,
+                onward,
+                keys: keys.to_vec(),
+                parts: self.placed_occurrences().into_iter().filter(|o| o.is_active_leaf()).map(|o| o.path).collect(),
+                frames: Vec::new(),
+                stopped: None,
+            }
+        });
+        let found = self.play(&mut played, time).and_then(|frame| {
+            let state = frame.onto(&played.base)?;
+            read(self, &played.parts, &frame, state)
+        });
+        self.played = Some(played);
+        found
+    }
+
+    /// The motion `time` seconds in.
+    fn play(&mut self, played: &mut Played, time: f64) -> Result<Frame, MateRefusal> {
         // A time a rounding short of a frame is that frame.
         let whole = (time * FRAMES_PER_SECOND + 1e-9).floor() as usize;
-        while played.frames.len() <= whole {
+        self.play_through(played, whole)?;
+        let from = whole as f64 / FRAMES_PER_SECOND;
+        if time <= from + 1e-9 {
+            return Ok(played.frames[whole].clone());
+        }
+        let found = self.advance(played, &played.frames[whole], from, time);
+        if found.is_err() {
+            if interrupted() {
+                return Err(cancelled());
+            }
+            // It stops before the next frame, which says when.
+            self.play_through(played, whole + 1)?;
+        }
+        found
+    }
+
+    /// Solves the frames up to `last` that are not solved yet.
+    fn play_through(&mut self, played: &mut Played, last: usize) -> Result<(), MateRefusal> {
+        let at = |k: usize| k as f64 / FRAMES_PER_SECOND;
+        while played.frames.len() <= last {
             if let Some(refusal) = &played.stopped {
                 return Err(refusal.clone());
             }
             let k = played.frames.len();
-            let at = |k: usize| k as f64 / FRAMES_PER_SECOND;
             let next = match played.frames.last() {
                 None => {
                     let values = values_at(&played.keys, 0.0);
@@ -366,20 +461,34 @@ impl AssemblyDocument {
             };
             match next {
                 Ok(frame) => played.frames.push(frame),
+                // Stopped from outside, it goes on from here when it is asked again.
+                Err(_) if interrupted() => return Err(cancelled()),
                 Err(refusal) => {
-                    let message = format!("the motion stops at {:.2} s: {}", at(k), refusal.message);
+                    let time = if k == 0 { 0.0 } else { self.stop(played, at(k - 1), at(k)) };
+                    if interrupted() {
+                        return Err(cancelled());
+                    }
+                    let message = format!("the motion stops at {time:.2} s: {}", refusal.message);
                     played.stopped = Some(MateRefusal { message, ..refusal });
                 }
             }
         }
-        let frame = &played.frames[whole];
-        let from = whole as f64 / FRAMES_PER_SECOND;
-        let between = if time > from + 1e-9 { Some(self.advance(played, frame, from, time)?) } else { None };
-        let frame = between.as_ref().unwrap_or(frame);
-        let state = frame.onto(&played.base)?;
-        let scope = Scope::new(&state, &self.table, &self.store);
-        let parts = played.parts.iter().filter_map(|p| Some((p.clone(), scope.world(p)?))).collect();
-        Ok(Moment { time, values: frame.values.clone(), parts })
+        Ok(())
+    }
+
+    /// When the motion stops between its last frame, at `from`, and `to`, which it cannot reach.
+    fn stop(&mut self, played: &Played, from: f64, to: f64) -> f64 {
+        let Some(frame) = played.frames.last() else { return from };
+        let (mut good, mut bad) = (from, to);
+        for _ in 0..HALVINGS {
+            let middle = 0.5 * (good + bad);
+            if self.advance(played, frame, from, middle).is_ok() {
+                good = middle;
+            } else {
+                bad = middle;
+            }
+        }
+        good
     }
 
     /// The motion at `to`, from `frame`, where it is at `from`: through every key between, in
@@ -409,14 +518,18 @@ impl AssemblyDocument {
 
     /// `from`, where the mates hold, with driven mates at `values`: solved and proved.
     fn step_to(&mut self, from: &Assembly, values: &[(MateId, f64)]) -> Result<Assembly, MateRefusal> {
+        if interrupted() {
+            return Err(cancelled());
+        }
         let mut next = from.clone();
         drive(&mut next, values)?;
         if next == *from {
             return Ok(next);
         }
-        let placed = self.solve_step(from, &next)?;
-        let kept = bodies::locals(&Scope::new(&next, &self.table, &self.store), &placed);
+        let went = self.solve_step(from, &next)?;
+        let kept = bodies::locals(&Scope::new(&next, &self.table, &self.store), &went.poses);
         bodies::keep(&mut next, kept);
+        next.heading = went.heading;
         self.refresh_mechanical(&mut next, None)?;
         self.certify_truth(&next)?;
         Ok(next)
@@ -461,6 +574,28 @@ mod tests {
         );
         assert_eq!(Assembly::from_truth(new.to_string().as_bytes(), None).unwrap().timeline, read.timeline);
         assert_eq!(read.geometry_hash(), Assembly::new("Rig").geometry_hash());
+    }
+
+    /// A damaged timeline is refused with what is wrong in it, an old Mate Controller too.
+    #[test]
+    fn a_damaged_timeline_says_what_is_wrong() {
+        let read = |field: &str, value: serde_json::Value| {
+            let mut file = serde_json::to_value(Assembly::new("Rig")).unwrap();
+            file[field] = value;
+            Assembly::from_truth(file.to_string().as_bytes(), None).unwrap_err().to_string()
+        };
+        let key = |time: serde_json::Value| serde_json::json!({ "mate": 7, "time": time, "value": 1.0 });
+        let motion = |time| serde_json::json!({ "motion": { "mates": [7], "keys": [key(time)] } });
+        let said = [
+            (read("timeline", serde_json::json!({ "sound": [] })), "unknown field `sound`"),
+            (read("timeline", motion(serde_json::json!("late"))), "invalid type: string \"late\""),
+            (read("timeline", serde_json::json!([1])), "invalid type"),
+            (read("mate_controller", serde_json::json!({ "mates": [7], "position": [] })), "unknown field `position`"),
+        ];
+        for (message, wanted) in said {
+            assert!(message.contains(wanted) && message.contains("the timeline: "), "{message}");
+            assert!(!message.contains("Kept") && !message.contains("variant"), "{message}");
+        }
     }
 
     #[test]

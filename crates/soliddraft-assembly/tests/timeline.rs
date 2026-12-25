@@ -8,10 +8,10 @@ use std::sync::Arc;
 use glam::{DQuat, DVec3};
 use soliddraft_assembly::{
     Alignment, AssemblyDocument, ComponentId, EndpointSelector, FaceSelector, KernelSource, MateEdit, Moment,
-    OccurrencePath, OpenOptions, Placement, Step,
+    MotionKey, OccurrencePath, OpenOptions, Placement, Step,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
-use soliddraft_kernel_api::{Kernel, SurfaceKind};
+use soliddraft_kernel_api::{Interrupt, Kernel, SurfaceKind};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::sketch::{P2, Sketch, solve::solve};
 use soliddraft_model::{
@@ -300,35 +300,105 @@ fn a_gripper_closes_both_jaws() {
     std::fs::remove_dir_all(r.dir).unwrap();
 }
 
-/// A crank-rocker through two turns: the rocker swings on the side it started on.
-#[test]
-fn a_four_bar_goes_round_twice_on_its_own_side() {
-    let (ground, crank, coupler, rocker) = (100.0, 30.0, 90.0, 70.0_f64);
-    let posed = |degrees: f64| {
-        let t = degrees.to_radians();
-        let pin = DVec3::new(crank * t.cos(), crank * t.sin(), 0.0);
-        let across = DVec3::X * ground - pin;
-        let along = (coupler * coupler - rocker * rocker + across.length_squared()) / (2.0 * across.length());
-        let up = (coupler * coupler - along * along).sqrt();
-        let u = across.normalize();
-        let joint = pin + u * along + DVec3::new(-u.y, u.x, 0.0) * up;
-        let way = |v: DVec3| v.y.atan2(v.x).to_degrees();
-        [
-            turned(0.0, 0.0, degrees),
-            turned(pin.x, pin.y, way(joint - pin)),
-            turned(ground, 0.0, way(joint - DVec3::X * ground)),
-        ]
-    };
-    let [a, b, c] = posed(60.0);
+/// The crank, coupler and rocker of a four-bar with its crank at `degrees`, its joint on the side
+/// `side` of the line from the crank's pin to the rocker's.
+fn four_bar([ground, crank, coupler, rocker]: [f64; 4], degrees: f64, side: f64) -> [Placement; 3] {
+    let t = degrees.to_radians();
+    let pin = DVec3::new(crank * t.cos(), crank * t.sin(), 0.0);
+    let across = DVec3::X * ground - pin;
+    let along = (coupler * coupler - rocker * rocker + across.length_squared()) / (2.0 * across.length());
+    let up = (coupler * coupler - along * along).max(0.0).sqrt() * side;
+    let u = across.normalize();
+    let joint = pin + u * along + DVec3::new(-u.y, u.x, 0.0) * up;
+    let way = |v: DVec3| v.y.atan2(v.x).to_degrees();
+    [
+        turned(0.0, 0.0, degrees),
+        turned(pin.x, pin.y, way(joint - pin)),
+        turned(ground, 0.0, way(joint - DVec3::X * ground)),
+    ]
+}
+
+/// Its bars, pinned, with an Angle mate on the crank.
+fn linkage(name: &str, size: [f64; 4], degrees: f64) -> Rig {
+    let [ground, crank, coupler, rocker] = size;
+    let [a, b, c] = four_bar(size, degrees, 1.0);
     let mut r = rig(
-        "four-bar",
+        name,
         &[(&[0.0, ground], Placement::IDENTITY), (&[0.0, crank], a), (&[0.0, coupler], b), (&[0.0, rocker], c)],
     );
     r.pin("A", (0, 0.0), (1, 0.0));
     r.pin("B", (1, crank), (2, 0.0));
     r.pin("C", (2, coupler), (3, rocker));
     r.pin("D", (0, ground), (3, 0.0));
-    r.drive("Drive", 1, 60.0);
+    r.drive("Drive", 1, degrees);
+    r
+}
+
+/// Two loops that lie flat at 180 degrees: a parallelogram, and one that is not. Played over it,
+/// with a frame on it, a solve between two frames on it or neither, each goes smoothly on to its
+/// other side, and a key that turns back there takes it back. The same by single edits, by an
+/// undone and repeated one, and by a drag.
+#[test]
+fn a_loop_goes_smoothly_on_through_a_dead_centre() {
+    for (name, size) in [("parallelogram", [80.0, 30.0, 80.0, 30.0]), ("deltoid", [100.0, 40.0, 90.0, 50.0])] {
+        let mut r = linkage(name, size, 90.0);
+        // Where it lies flat its mates hold a little off it too, and only there.
+        let check = |at: &dyn Fn(usize) -> Placement, degrees: f64, what: &str| {
+            let side = if degrees > 180.0 { -1.0 } else { 1.0 };
+            let most = if (degrees - 180.0).abs() < 1e-6 { 1e-3 } else { 1e-6 };
+            for (i, wanted) in four_bar(size, degrees, side).into_iter().enumerate() {
+                let miss = at(i + 1).apply(DVec3::X * 10.0).distance(wanted.apply(DVec3::X * 10.0));
+                assert!(miss < most, "{name} {what}: bar {} at {degrees} misses by {miss}", i + 1);
+            }
+        };
+        for (seconds, end) in [(2.0, 270.0), (1.97, 270.0), (1.0 / 30.0, 270.0), (3.0, 181.0)] {
+            r.doc.set_motion_keys("Drive", &[(0.0, 90.0), (seconds, end)]).unwrap();
+            let frames = (seconds * 30.0 + 1e-6) as i32;
+            for time in (0..=frames).map(|k| f64::from(k) / 30.0).chain([seconds * 0.513, seconds]) {
+                let moment = r.doc.place_at(time).unwrap();
+                let degrees = 90.0 + (end - 90.0) * (time / seconds).min(1.0);
+                check(&|i| r.at(&moment, i), degrees, &format!("over {seconds} s"));
+            }
+        }
+        // Up to it, a rest on it, and back.
+        r.doc.set_motion_keys("Drive", &[(0.0, 120.0), (1.0, 180.0), (1.5, 180.0), (2.5, 120.0)]).unwrap();
+        for k in (0..=75).rev() {
+            let time = f64::from(k) / 30.0;
+            let moment = r.doc.place_at(time).unwrap();
+            let degrees = if time < 1.5 { (120.0 + 60.0 * time).min(180.0) } else { 180.0 - 60.0 * (time - 1.5) };
+            check(&|i| r.at(&moment, i), degrees, "turning back");
+        }
+
+        let edit = |r: &mut Rig, degrees: f64| {
+            r.doc.edit_mates(&[("Drive".into(), MateEdit::Degrees(degrees))]).unwrap();
+        };
+        for degrees in [168.0, 174.0, 180.0] {
+            edit(&mut r, degrees);
+            check(&|i| r.placed(i), degrees, "edited");
+        }
+        edit(&mut r, -174.0);
+        check(&|i| r.placed(i), 186.0, "edited");
+        assert!(r.doc.undo());
+        edit(&mut r, -170.0);
+        check(&|i| r.placed(i), 190.0, "edited after an undo");
+
+        r.doc.delete_mate("Drive").unwrap();
+        r.doc.begin_drag(r.ids[1].into()).unwrap();
+        for degrees in [184.0, 180.0, 176.0, 160.0] {
+            r.doc.preview_drag(turned(0.0, 0.0, degrees)).unwrap();
+        }
+        r.doc.commit_drag().unwrap();
+        check(&|i| r.placed(i), 160.0, "dragged");
+        std::fs::remove_dir_all(r.dir).unwrap();
+    }
+}
+
+/// A crank-rocker through two turns: the rocker swings on the side it started on.
+#[test]
+fn a_four_bar_goes_round_twice_on_its_own_side() {
+    let size = [100.0, 30.0, 90.0, 70.0];
+    let posed = |degrees: f64| four_bar(size, degrees, 1.0);
+    let mut r = linkage("four-bar", size, 60.0);
     r.doc.set_motion_keys("Drive", &[(0.0, 60.0), (2.0, 780.0)]).unwrap();
     for frame in 0..=60 {
         let moment = r.doc.place_at(f64::from(frame) / 30.0).unwrap();
@@ -342,6 +412,63 @@ fn a_four_bar_goes_round_twice_on_its_own_side() {
     let refused = r.doc.place_at(2.0).unwrap_err();
     assert!(refused.message.starts_with("the motion stops at "), "{refused}");
     r.doc.place_at(0.0).unwrap();
+    std::fs::remove_dir_all(r.dir).unwrap();
+}
+
+/// A loop whose crank cannot go round: asked for any time past the one it stops at, between two
+/// frames or on one, the motion says that time and no share of a step.
+#[test]
+fn a_motion_that_stops_says_when() {
+    // The coupler and the rocker are in line when the crank is at 82.8 degrees.
+    let mut r = linkage("stops", [100.0, 60.0, 70.0, 40.0], 40.0);
+    let stop = (100.0_f64.powi(2) + 60.0_f64.powi(2) - 110.0_f64.powi(2)) / (2.0 * 100.0 * 60.0);
+    let stop = (stop.acos().to_degrees() - 40.0) / 100.0;
+    r.doc.set_motion_keys("Drive", &[(0.0, 40.0), (1.0, 140.0)]).unwrap();
+    let frame = (stop * 30.0).floor() / 30.0;
+    r.doc.place_at(frame).unwrap();
+    let said: Vec<String> =
+        [stop + 0.004, frame + 1.0 / 30.0, 1.0].map(|t| r.doc.place_at(t).unwrap_err().message).into();
+    assert!(said.iter().all(|m| *m == said[0] && !m.contains('%')), "{said:?}");
+    let time: f64 = said[0].trim_start_matches("the motion stops at ").split(' ').next().unwrap().parse().unwrap();
+    assert!((time - stop).abs() < 0.01, "{time} is not {stop}: {}", said[0]);
+    // An edit says how far it got.
+    let edit = r.doc.edit_mates(&[("Drive".into(), MateEdit::Degrees(140.0))]).unwrap_err();
+    assert!(edit.message.ends_with("% of the way"), "{edit}");
+    std::fs::remove_dir_all(r.dir).unwrap();
+}
+
+/// A motion somebody no longer wants ends at the next solve, and asked again it goes on to the
+/// answer it would have given.
+#[test]
+fn a_motion_can_be_cancelled() {
+    let mut r = linkage("cancel", [100.0, 30.0, 90.0, 70.0], 60.0);
+    r.doc.set_motion_keys("Drive", &[(0.0, 60.0), (2.0, 780.0)]).unwrap();
+    r.doc.place_at(0.2).unwrap();
+    let interrupt = Interrupt::new();
+    interrupt.stop();
+    let refused = interrupt.run(|| r.doc.place_at(2.0)).unwrap_err();
+    assert_eq!(refused.message, "the motion was cancelled");
+    let found = r.doc.place_at(2.0).unwrap();
+    r.reopen();
+    assert_eq!(r.doc.place_at(2.0).unwrap(), found);
+    std::fs::remove_dir_all(r.dir).unwrap();
+}
+
+/// Clearing the keys of a mate nothing drives changes nothing, and one the Mate Controller has
+/// stays there.
+#[test]
+fn clearing_keys_adds_no_mate_and_takes_none_off_the_controller() {
+    let mut r = linkage("clear", [100.0, 30.0, 90.0, 70.0], 60.0);
+    let (truth, depth) = (r.doc.assembly().clone(), r.doc.undo_depth());
+    r.doc.set_motion_keys("Drive", &[]).unwrap();
+    assert_eq!((r.doc.assembly(), r.doc.undo_depth()), (&truth, depth));
+    assert!(r.doc.set_motion_keys("Nothing", &[]).is_err());
+    r.doc.set_controller_mates(&["Drive".into()]).unwrap();
+    r.doc.save_controller_position("Home").unwrap();
+    let truth = r.doc.assembly().clone();
+    r.doc.set_motion_keys("Drive", &[(0.0, 60.0), (1.0, 90.0)]).unwrap();
+    r.doc.set_motion_keys("Drive", &[]).unwrap();
+    assert_eq!(r.doc.assembly(), &truth);
     std::fs::remove_dir_all(r.dir).unwrap();
 }
 
@@ -382,6 +509,71 @@ fn a_nut_climbs_its_screw_through_many_turns() {
     r.doc.preview_drag(Placement::new(up(1.0).rotation, DVec3::Z * 13.0)).unwrap();
     r.doc.commit_drag().unwrap();
     near(r.placed(1), up(13.0), "the dragged nut");
+    std::fs::remove_dir_all(r.dir).unwrap();
+}
+
+/// A mate that is new turns a coupled part as often as an edit of one does: a Distance and a
+/// Limit Distance on a nut, and an Angle on the slow one of two gears.
+#[test]
+fn a_new_mate_may_turn_a_coupled_part_many_times() {
+    let mut r = rig("new-lift", &[(&[0.0], Placement::IDENTITY), (&[0.0], Placement::IDENTITY)]);
+    let (bolt, nut) = (r.hole(0, 0.0), r.hole(1, 0.0));
+    r.doc.mate_concentric("On", &bolt, &nut, Alignment::Aligned, false, false).unwrap();
+    r.doc.mate_screw("Thread", "On", 5.0, false, false).unwrap();
+    let up = |z: f64| Placement::new(turned(0.0, 0.0, z / 5.0 * 360.0).rotation, DVec3::Z * z);
+    let (a, b) = (r.plane(0, "Top plane"), r.plane(1, "Top plane"));
+    r.doc.mate_distance("Lift", &a, &b, "20 mm", Alignment::Aligned, false).unwrap();
+    near(r.placed(1), up(20.0), "the nut a new mate lifts");
+    r.doc.delete_mate("Lift").unwrap();
+    r.doc.mate_limit_distance("Range", &a, &b, ["3 mm", "6 mm"], Alignment::Aligned, false).unwrap();
+    // Anywhere inside a limit holds, so it stops a rounding past the edge.
+    let on = |found: Placement, z: f64| {
+        assert!((found.translation.z - z).abs() < 1e-5, "{found:?} is not at {z}");
+        near(found, up(found.translation.z), "the nut on its thread");
+    };
+    on(r.placed(1), 6.0);
+    // A limit has two values, so it is taken up like a new mate.
+    let limits = [("Range".into(), MateEdit::Max("40 mm".into())), ("Range".into(), MateEdit::Min("33 mm".into()))];
+    r.doc.edit_mates(&limits).unwrap();
+    on(r.placed(1), 33.0);
+    std::fs::remove_dir_all(r.dir).unwrap();
+
+    let mut r = rig(
+        "new-angle",
+        &[(&[0.0, 60.0], Placement::IDENTITY), (&[0.0], Placement::IDENTITY), (&[0.0], turned(60.0, 0.0, 0.0))],
+    );
+    r.pin("Slow", (0, 0.0), (1, 0.0));
+    r.pin("Fast", (0, 60.0), (2, 0.0));
+    r.doc.mate_gear("Gears", ["Slow", "Fast"], [1.0, 9.0], false, false).unwrap();
+    r.drive("Drive", 1, 130.0);
+    near(r.placed(1), turned(0.0, 0.0, 130.0), "the slow gear");
+    near(r.placed(2), turned(60.0, 0.0, -9.0 * 130.0), "the fast gear");
+    std::fs::remove_dir_all(r.dir).unwrap();
+}
+
+/// A motion from here to a saved position ends where its last picture is: a nut that turned most
+/// of the way round has climbed that far, and does not drop back a pitch.
+#[test]
+fn a_finished_motion_keeps_its_last_picture() {
+    let mut r = rig("finish", &[(&[0.0], Placement::IDENTITY), (&[0.0], Placement::IDENTITY)]);
+    let (bolt, nut) = (r.hole(0, 0.0), r.hole(1, 0.0));
+    r.doc.mate_concentric("On", &bolt, &nut, Alignment::Aligned, false, false).unwrap();
+    r.doc.mate_screw("Thread", "On", 5.0, false, false).unwrap();
+    r.drive("Turn", 1, 0.0);
+    r.doc.edit_mates(&[("Turn".into(), MateEdit::Degrees(-170.0))]).unwrap();
+    let (before, depth) = (r.doc.assembly().clone(), r.doc.undo_depth());
+    let id = r.doc.assembly().known_mates().find(|m| m.name() == "Turn").unwrap().id();
+    let keys = [(0.0, -170.0), (0.5, 170.0)].map(|(time, value)| MotionKey { mate: id, time, value });
+    let last = r.doc.show_motion(&keys, 0.5).unwrap();
+    r.doc.finish_motion(&keys).unwrap();
+    near(r.placed(1), r.at(&last, 1), "the nut that stops turning");
+    assert!((r.placed(1).translation.z - 170.0 / 72.0).abs() < 1e-7, "{:?}", r.placed(1));
+    assert_eq!(r.doc.undo_depth(), depth + 1);
+    // It is an edit like any other: it can be edited on from there, and undone.
+    r.doc.edit_mates(&[("Turn".into(), MateEdit::Degrees(-170.0))]).unwrap();
+    assert!((r.placed(1).translation.z - 190.0 / 72.0).abs() < 1e-7, "{:?}", r.placed(1));
+    assert!(r.doc.undo() && r.doc.undo());
+    assert_eq!(r.doc.assembly(), &before);
     std::fs::remove_dir_all(r.dir).unwrap();
 }
 

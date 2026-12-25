@@ -316,30 +316,22 @@ impl AssemblySession {
         }
     }
 
-    /// Shows the animation's frame for now, and applies its end once it is over. Returns
-    /// whether it runs on.
+    /// Shows the animation's frame for now, and keeps the pose it reached once it is over.
+    /// Returns whether it runs on.
     pub fn animate(&mut self) -> Result<bool, soliddraft_assembly::MateRefusal> {
         let Some(a) = self.animation.as_mut() else { return Ok(false) };
-        let ends: Option<Vec<f64>> = controller_drivers(&self.doc)
-            .map(|(id, _, current)| {
-                let &(from, to) = a.drivers.get(&id)?;
-                (current == Some(from)).then_some(to)
-            })
-            .collect();
-        let Some(ends) = ends.filter(|v| v.len() == a.drivers.len()) else {
+        // An edit under it, of what it drives, ends it.
+        let drivers: Vec<_> = controller_drivers(&self.doc).collect();
+        let start = |id: &MateId| a.drivers.get(id).map(|(from, _)| *from);
+        let same = drivers.iter().all(|(id, _, now)| now.is_some() && *now == start(id));
+        if drivers.len() != a.drivers.len() || !same {
             self.animation = None;
             self.doc.end_pose();
             return Ok(false);
-        };
+        }
         let frame = 1.0 / soliddraft_assembly::timeline::FRAMES_PER_SECOND;
         a.shown = a.started.elapsed().as_secs_f64().min(a.shown + frame).min(a.seconds);
         let (shown, seconds) = (a.shown, a.seconds);
-        if shown >= seconds {
-            self.animation = None;
-            self.doc.end_pose();
-            self.doc.apply_controller_values(&ends)?;
-            return Ok(false);
-        }
         let keys: Vec<MotionKey> = a
             .drivers
             .iter()
@@ -347,6 +339,12 @@ impl AssemblySession {
                 [(0.0, from), (seconds, to)].map(|(time, value)| MotionKey { mate, time, value })
             })
             .collect();
+        if shown >= seconds {
+            self.animation = None;
+            let done = self.doc.finish_motion(&keys);
+            self.doc.end_pose();
+            return done.map(|()| false);
+        }
         if let Err(e) = self.doc.show_motion(&keys, shown) {
             self.animation = None;
             self.doc.end_pose();

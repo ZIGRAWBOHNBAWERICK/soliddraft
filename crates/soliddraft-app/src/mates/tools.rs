@@ -1,12 +1,16 @@
 //! Mate commands over MCP, and what `model_summary` says of them.
 
 use crate::assembly::{AssemblySession, tools::summary};
+use crate::part_ops::tools::{Card, CardRows, compared};
 use crate::state::AppState;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use soliddraft_assembly::{
-    Alignment, ComponentId, EndpointSelector, Entity, FaceEndpoint, FaceSelector, GeneratorChoice, Mate, MateEdit,
-    MateRefusal, OccurrencePath, PathOptions, SlotConstraint, SlotInput, WidthConstraint, WidthInput,
+    Alignment, CameraKey, ComponentId, EndpointSelector, Entity, FaceEndpoint, FaceSelector, GeneratorChoice, Mate,
+    MateEdit, MateRefusal, OccurrencePath, PathOptions, SlotConstraint, SlotInput, Timeline, TimelineEdit,
+    WidthConstraint, WidthInput,
 };
+use std::collections::BTreeSet;
 
 /// A refusal as a tool's error: typed JSON, with what it involved.
 pub(crate) fn refused(r: MateRefusal) -> String {
@@ -176,26 +180,106 @@ pub(crate) fn timeline_changes(input: &Value) -> bool {
     input["action"].as_str() == Some("set")
 }
 
+/// What a `set` changes: a mate's keys, explode steps' times, the camera's keys, or several.
+fn timeline_edit(input: &Value) -> Result<TimelineEdit, String> {
+    let mut edit = TimelineEdit::default();
+    if !input["mate"].is_null() || !input["keys"].is_null() {
+        edit.motion.push((text(input, "mate")?.to_owned(), motion_keys(input)?));
+    }
+    if !input["explode"].is_null() {
+        for row in input["explode"].as_array().ok_or("explode is a list of explode steps with their times")? {
+            let step =
+                row["step"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("step is an explode step's id")?;
+            let times = match (row["start"].as_f64(), row["length"].as_f64()) {
+                (Some(start), Some(length)) => Some([start, length]),
+                (None, None) if row["start"].is_null() && row["length"].is_null() => None,
+                _ => return Err(format!("explode step {step} takes a start and a length in seconds, or neither")),
+            };
+            edit.explode.push((step, times));
+        }
+    }
+    if !input["camera"].is_null() {
+        let keys = Vec::<CameraKey>::deserialize(&input["camera"]);
+        let wrong =
+            |e: serde_json::Error| format!("camera is a list of keys with time, target, distance, yaw and pitch: {e}");
+        edit.camera = Some(keys.map_err(wrong)?);
+    }
+    if edit == TimelineEdit::default() {
+        return Err("give a mate and its keys, explode steps, or camera keys".into());
+    }
+    Ok(edit)
+}
+
+/// Each track `edit` replaces or clears, as `timeline` has it.
+fn track_rows(doc: &soliddraft_assembly::AssemblyDocument, timeline: &Timeline, edit: &TimelineEdit) -> CardRows {
+    let TimelineEdit { motion, explode, camera } = edit;
+    let said = |keys: Vec<String>| if keys.is_empty() { "off the timeline".into() } else { keys.join("; ") };
+    let mut rows = Vec::new();
+    for (name, _) in motion {
+        let mate = doc.assembly().known_mates().find(|m| m.name() == name).map(|m| m.id());
+        let keys = timeline.motion_keys().iter().filter(|k| Some(k.mate) == mate);
+        rows.push((format!("{name} over time"), said(keys.map(|k| format!("{} at {} s", k.value, k.time)).collect())));
+    }
+    let steps: BTreeSet<u32> = explode.iter().map(|(step, _)| *step).collect();
+    for step in steps {
+        let span = timeline.explode.iter().filter(|s| s.step == step);
+        let span = span.map(|s| format!("from {} s for {} s", s.start, s.length)).collect();
+        rows.push((format!("Explode step {step}"), said(span)));
+    }
+    if camera.is_some() {
+        let key = |CameraKey { time, target: [x, y, z], distance, yaw, pitch }: &CameraKey| {
+            format!("at {time} s {distance} mm from ({x}, {y}, {z}), {yaw}° round, {pitch}° up")
+        };
+        rows.push(("Camera".into(), said(timeline.camera.iter().map(key).collect())));
+    }
+    rows
+}
+
+/// What the card says a `set` of the assistant will do, after checking that it can: every track
+/// it replaces or clears, as it will be and as it was.
+pub(crate) fn timeline_card(doc: &soliddraft_assembly::AssemblyDocument, input: &Value) -> Result<Card, String> {
+    let edit = timeline_edit(input)?;
+    let after = doc.timeline_after(&edit).map_err(refused)?;
+    let rows = compared(track_rows(doc, doc.timeline(), &edit), track_rows(doc, &after, &edit));
+    let summary = match (&edit.motion[..], edit.explode.is_empty(), &edit.camera) {
+        ([(mate, keys)], true, None) if keys.is_empty() => format!("Take {mate} off the timeline"),
+        ([(mate, _)], true, None) => format!("Drive {mate} over time"),
+        ([], false, None) => "Set when the explode steps happen".into(),
+        ([], true, Some(keys)) if keys.is_empty() => "Take the camera off the timeline".into(),
+        ([], true, Some(_)) => "Move the camera over time".into(),
+        _ => "Change the timeline".into(),
+    };
+    Ok((summary, rows))
+}
+
 /// The keys a `set` gives a mate, by time in seconds.
-pub(crate) fn motion_keys(input: &Value) -> Result<Vec<(f64, f64)>, String> {
+fn motion_keys(input: &Value) -> Result<Vec<(f64, f64)>, String> {
     let keys = input["keys"].as_array().ok_or("keys is a list of times and values; an empty one clears the mate's")?;
     let number = |key: &Value, what: &str| key[what].as_f64().ok_or(format!("each key has a {what}, a number"));
     keys.iter().map(|key| Ok((number(key, "time")?, number(key, "value")?))).collect()
 }
 
 /// The timeline tool.
-pub(crate) fn timeline(doc: &mut soliddraft_assembly::AssemblyDocument, input: &Value) -> Result<Value, String> {
+fn timeline(session: &mut AssemblySession, input: &Value) -> Result<Value, String> {
     let second = |v: &Value| v.as_f64().ok_or("a time is a number of seconds");
     let moment = |doc: &soliddraft_assembly::AssemblyDocument, m: soliddraft_assembly::Moment| {
         let name = |id| doc.assembly().known_mates().find(|m| m.id() == id).map(|m| m.name().to_owned());
         let values: serde_json::Map<String, Value> =
             m.values.iter().filter_map(|(id, value)| Some((name(*id)?, json!(value)))).collect();
         let parts: Vec<Value> = m.parts.iter().map(|(path, at)| json!({ "path": path, "placement": at })).collect();
-        json!({ "time": m.time, "values": values, "parts": parts })
+        let camera = m.camera.map(|c| {
+            json!({ "target": c.target, "distance": c.distance, "yaw": c.yaw, "pitch": c.pitch, "eye": c.eye().to_array() })
+        });
+        json!({ "time": m.time, "values": values, "parts": parts, "camera": camera })
     };
+    if text(input, "action")? == "view" {
+        let found = session.show_at(second(&input["time"])?).map_err(refused)?;
+        return Ok(json!({ "moment": moment(&session.doc, found) }));
+    }
+    let doc = &mut session.doc;
     match text(input, "action")? {
         "show" => {}
-        "set" => doc.set_motion_keys(text(input, "mate")?, &motion_keys(input)?).map_err(refused)?,
+        "set" => doc.edit_timeline(&timeline_edit(input)?).map_err(refused)?,
         "at" => {
             let times = input["times"].as_array().filter(|t| !t.is_empty() && t.len() <= TIMES);
             let times = times.ok_or(format!("times is a list of 1 to {TIMES} times in seconds"))?;
@@ -205,10 +289,6 @@ pub(crate) fn timeline(doc: &mut soliddraft_assembly::AssemblyDocument, input: &
                 moments.push(moment(doc, found));
             }
             return Ok(json!({ "moments": moments }));
-        }
-        "view" => {
-            let found = doc.show_at(second(&input["time"])?).map_err(refused)?;
-            return Ok(json!({ "moment": moment(doc, found) }));
         }
         "end_view" => doc.end_pose(),
         other => return Err(format!("the action is show, set, at, view or end_view, not {other}")),
@@ -223,7 +303,17 @@ pub(crate) fn timeline(doc: &mut soliddraft_assembly::AssemblyDocument, input: &
             Some(json!({ "mate": mate, "keys": keys }))
         })
         .collect();
-    Ok(json!({ "length": timeline.length(), "tracks": tracks }))
+    let steps = &doc.assembly().explode;
+    let explode: Vec<Value> = timeline
+        .explode
+        .iter()
+        .map(|s| {
+            // The timeline is shared; a step may be another configuration's.
+            let shown = steps.iter().any(|x| x.id == s.step);
+            json!({ "step": s.step, "start": s.start, "length": s.length, "in_active_configuration": shown })
+        })
+        .collect();
+    Ok(json!({ "length": timeline.length(), "tracks": tracks, "explode": explode, "camera": timeline.camera }))
 }
 
 fn ratio(v: &Value) -> Result<[f64; 2], String> {
@@ -363,7 +453,7 @@ fn call(state: &mut AppState, name: &str, input: &Value) -> Result<Value, String
             .map(|id| json!({"mate":id}))
         }
         "assembly_mate_controller" => return controller(doc, input),
-        "assembly_timeline" => return timeline(doc, input),
+        "assembly_timeline" => return timeline(s, input),
         "assembly_mate_cam" => doc
             .mate_cam(text(input, "name")?, &selector(&input["cam"])?, &selector(&input["follower"])?, strict)
             .map(|id| json!({"mate":id})),

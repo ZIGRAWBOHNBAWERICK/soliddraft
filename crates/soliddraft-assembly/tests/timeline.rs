@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use glam::{DQuat, DVec3};
 use soliddraft_assembly::{
-    Alignment, AssemblyDocument, ComponentId, EndpointSelector, FaceSelector, KernelSource, MateEdit, Moment,
-    MotionKey, OccurrencePath, OpenOptions, Placement, Step,
+    Alignment, AssemblyDocument, CameraKey, ComponentId, EndpointSelector, FaceSelector, KernelSource, MateEdit,
+    Moment, MotionKey, OccurrencePath, OpenOptions, Placement, Step, TimelineEdit,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
 use soliddraft_kernel_api::{Interrupt, Kernel, SurfaceKind};
@@ -170,17 +170,20 @@ fn slider(degrees: f64) -> (f64, f64) {
 /// A bed, a crank, its rod, the slider it pushes along X, and a hand wheel geared to turn twice
 /// for the crank's once. The crank starts at 180 degrees.
 fn press(name: &str) -> Rig {
-    let home = turned(-80.0, 0.0, 0.0);
-    let mut r = rig(
-        name,
-        &[
-            (&[-80.0, 0.0], Placement::IDENTITY),
-            (&[0.0, CRANK], turned(0.0, 0.0, 180.0)),
-            (&[0.0, ROD], turned(-CRANK, 0.0, 0.0)),
-            (&[0.0], turned(ROD - CRANK, 0.0, 0.0)),
-            (&[0.0], home),
-        ],
-    );
+    press_with(name, &[])
+}
+
+/// The press with more bars beside it, on no mate.
+fn press_with(name: &str, more: &[(&[f64], Placement)]) -> Rig {
+    let mut bars: Vec<(&[f64], Placement)> = vec![
+        (&[-80.0, 0.0], Placement::IDENTITY),
+        (&[0.0, CRANK], turned(0.0, 0.0, 180.0)),
+        (&[0.0, ROD], turned(-CRANK, 0.0, 0.0)),
+        (&[0.0], turned(ROD - CRANK, 0.0, 0.0)),
+        (&[0.0], turned(-80.0, 0.0, 0.0)),
+    ];
+    bars.extend_from_slice(more);
+    let mut r = rig(name, &bars);
     r.pin("Crank", (0, 0.0), (1, 0.0));
     r.pin("Big end", (1, CRANK), (2, 0.0));
     r.pin("Small end", (2, ROD), (3, 0.0));
@@ -245,6 +248,136 @@ fn a_crank_press_turns_with_its_wheel_and_changes_nothing() {
     assert_eq!(r.doc.assembly(), &truth);
     assert_eq!(r.doc.place_at(1.5).unwrap(), shown);
     assert_eq!(r.doc.place_at(1.0083).unwrap(), between);
+    std::fs::remove_dir_all(r.dir).unwrap();
+}
+
+fn camera(time: f64, yaw: f64) -> CameraKey {
+    CameraKey { time, target: [0.0; 3], distance: 600.0, yaw, pitch: 30.0 }
+}
+
+/// How far each part of `paths` is from where it was, none of them turned.
+fn shifts(before: &Moment, after: &Moment, paths: &[OccurrencePath]) -> Vec<DVec3> {
+    let moved = |p| {
+        let (was, is) = (part_at(before, p), part_at(after, p));
+        assert_eq!(was.rotation, is.rotation, "{p} turned");
+        is.translation - was.translation
+    };
+    paths.iter().map(moved).collect()
+}
+
+fn all_near(found: &[DVec3], wanted: &[DVec3], what: &str) {
+    let close = found.iter().zip(wanted).all(|(a, b)| a.distance(*b) < 1e-9);
+    assert!(close && found.len() == wanted.len(), "{what}: {found:?} is not {wanted:?}");
+}
+
+/// The press turns for 4 s, then comes apart in three steps while the camera goes round it.
+#[test]
+fn a_press_turns_and_comes_apart_while_the_camera_moves() {
+    let lid = |z: f64| Placement::translation(DVec3::new(0.0, 60.0, z));
+    let mut r = press_with("explode", &[(&[0.0], lid(20.0)), (&[0.0], lid(25.0))]);
+    r.drive("Drive", 1, 180.0);
+    let paths: Vec<OccurrencePath> = r.ids.iter().map(|id| (*id).into()).collect();
+    let (rod, slide, cover, screw) = (2, 3, 5, 6);
+    let lift = r.doc.add_explode_step(vec![paths[cover].clone(), paths[screw].clone()], DVec3::Z, 80.0).unwrap();
+    let up = r.doc.add_explode_step(vec![paths[rod].clone()], DVec3::Z, 40.0).unwrap();
+    let out = r.doc.add_explode_step(vec![paths[slide].clone()], DVec3::X, 60.0).unwrap();
+    r.doc.set_motion_keys("Drive", &[(0.0, 180.0), (4.0, 540.0)]).unwrap();
+    let turning = [3.0, 4.0].map(|t| r.doc.place_at(t).unwrap());
+    let depth = r.doc.undo_depth();
+    r.doc
+        .edit_timeline(&TimelineEdit {
+            explode: vec![(out, Some([6.0, 1.0])), (lift, Some([4.0, 1.0])), (up, Some([5.0, 1.0]))],
+            camera: Some(vec![camera(7.0, 30.0), camera(0.0, -60.0)]),
+            ..TimelineEdit::default()
+        })
+        .unwrap();
+    assert_eq!((r.doc.undo_depth(), r.doc.timeline().length()), (depth + 1, 7.0));
+    let truth = r.doc.assembly().clone();
+
+    // Part by part: the cover and its screw 80 up, the rod 40 up, the slider 60 out.
+    let apart = |lift: f64, rod: f64, out: f64| {
+        let still = DVec3::ZERO;
+        [still, still, DVec3::Z * rod, DVec3::X * out, still, DVec3::Z * lift, DVec3::Z * lift]
+    };
+    let cases = [
+        (4.0, apart(0.0, 0.0, 0.0)),
+        (4.5, apart(40.0, 0.0, 0.0)),
+        (6.25, apart(80.0, 40.0, 15.0)),
+        (7.0, apart(80.0, 40.0, 60.0)),
+    ];
+    for (time, wanted) in cases {
+        let moment = r.doc.place_at(time).unwrap();
+        all_near(&shifts(&turning[1], &moment, &paths), &wanted, &format!("at {time} s"));
+    }
+    let half = r.doc.place_at(3.5).unwrap();
+    let seen = half.camera.unwrap();
+    assert!((seen.yaw + 15.0).abs() < 1e-9 && seen.eye().distance(DVec3::new(501.91, -134.49, 300.0)) < 0.01);
+
+    // The window shows the same, from the truth it leaves alone.
+    let shown = r.doc.show_at(4.5).unwrap();
+    let row = r.doc.table().find(&paths[cover]).unwrap();
+    assert!((r.doc.table().world(row).translation.z - 60.0).abs() < 1e-9);
+    r.doc.end_pose();
+    assert_eq!((r.doc.table().world(row), r.doc.assembly()), (r.placed(cover), &truth));
+
+    r.reopen();
+    assert_eq!(r.doc.assembly(), &truth);
+    assert_eq!((r.doc.place_at(3.5).unwrap(), r.doc.place_at(4.5).unwrap()), (half, shown));
+
+    // Started at 2 s it overlaps the motion, and the rod comes off while it swings.
+    let sooner = vec![(lift, Some([2.0, 1.0])), (up, Some([2.5, 1.0])), (out, Some([4.0, 1.0]))];
+    r.doc.edit_timeline(&TimelineEdit { explode: sooner, ..TimelineEdit::default() }).unwrap();
+    let at = r.doc.place_at(3.0).unwrap();
+    assert!((r.at(&at, slide).translation.x - 84.852_813_742).abs() < 1e-7);
+    all_near(&shifts(&turning[0], &at, &paths), &apart(80.0, 20.0, 0.0), "overlapping");
+    std::fs::remove_dir_all(r.dir).unwrap();
+}
+
+/// The timeline is one for every configuration and times a step by its id: each configuration
+/// moves things by its own copy of it, and a step it does not have moves nothing there.
+#[test]
+fn each_configuration_plays_its_own_steps_at_the_shared_times() {
+    let bars: [(&[f64], Placement); 3] =
+        [(&[0.0], Placement::IDENTITY), (&[0.0], turned(0.0, 40.0, 0.0)), (&[0.0], turned(0.0, 80.0, 0.0))];
+    let mut r = rig("explode-configurations", &bars);
+    let paths: Vec<OccurrencePath> = r.ids.iter().map(|id| (*id).into()).collect();
+    // One camera key at the start is a timeline: a still view.
+    let edit = |explode, camera| TimelineEdit { explode, camera, ..TimelineEdit::default() };
+    assert!(r.doc.place_at(0.0).unwrap_err().message.contains("the timeline is empty"));
+    r.doc.edit_timeline(&edit(vec![], Some(vec![camera(0.0, 45.0)]))).unwrap();
+    let still = r.doc.place_at(5.0).unwrap();
+    assert_eq!((still.time, still.camera), (0.0, Some(camera(0.0, 45.0))));
+
+    let a = r.doc.add_explode_step(vec![paths[1].clone()], DVec3::Z, 80.0).unwrap();
+    let b = r.doc.add_explode_step(vec![paths[2].clone()], DVec3::X, 20.0).unwrap();
+    r.doc.edit_timeline(&edit(vec![(a, Some([0.0, 2.0])), (b, Some([0.0, 2.0]))], None)).unwrap();
+    let open = r.doc.add_configuration("Open").unwrap();
+    let home = r.doc.configuration_id("Default").unwrap();
+    r.doc.activate_configuration(open).unwrap();
+    r.doc.edit_explode_step(a, None, Some(60.0)).unwrap();
+    r.doc.delete_explode_step(b).unwrap();
+    let c = r.doc.add_explode_step(vec![paths[2].clone()], DVec3::Y, 10.0).unwrap();
+    r.doc.edit_timeline(&edit(vec![(c, Some([1.0, 1.0]))], None)).unwrap();
+    let timed = r.doc.timeline().clone();
+    assert_eq!(timed.explode.iter().map(|s| s.step).collect::<Vec<_>>(), [a, b, c]);
+
+    let moved = |r: &mut Rig| {
+        let at = r.doc.place_at(1.5).unwrap();
+        shifts(&still, &at, &paths)
+    };
+    let zero = DVec3::ZERO;
+    all_near(&moved(&mut r), &[zero, DVec3::Z * 45.0, DVec3::Y * 5.0], "Open");
+    r.doc.activate_configuration(home).unwrap();
+    r.reopen();
+    assert_eq!(r.doc.timeline(), &timed);
+    all_near(&moved(&mut r), &[zero, DVec3::Z * 60.0, DVec3::X * 15.0], "Default");
+
+    // A step goes off the timeline with the last configuration that has it, and comes back.
+    r.doc.delete_explode_step(b).unwrap();
+    assert_eq!(r.doc.timeline().explode.iter().map(|s| s.step).collect::<Vec<_>>(), [a, c]);
+    assert!(r.doc.undo());
+    assert_eq!(r.doc.timeline(), &timed);
+    assert!(r.doc.edit_timeline(&edit(vec![(99, Some([0.0, 1.0]))], None)).is_err());
     std::fs::remove_dir_all(r.dir).unwrap();
 }
 
@@ -604,5 +737,20 @@ fn a_flexible_sub_assembly_moves_on_its_own_mates() {
         pressed(|i| home.inverse().compose(&part_at(&moment, &inside(i))), 180.0 + 12.0 * f64::from(frame));
     }
     assert_eq!(line.assembly(), &truth);
+
+    // The whole of it lifted, and its crank taken out of it further at the same time, both the
+    // way the line points, not the turned press.
+    let paths: Vec<OccurrencePath> = (0..5).map(inside).chain([ground.into()]).collect();
+    let before = line.place_at(0.5).unwrap();
+    let lift = line.add_explode_step(vec![sub.into()], DVec3::Z, 100.0).unwrap();
+    let out = line.add_explode_step(vec![inside(1)], DVec3::X, 40.0).unwrap();
+    let explode = vec![(lift, Some([0.0, 1.0])), (out, Some([0.25, 0.5]))];
+    line.edit_timeline(&TimelineEdit { explode, ..TimelineEdit::default() }).unwrap();
+    let lifted = DVec3::Z * 50.0;
+    let wanted = [lifted, lifted + DVec3::X * 20.0, lifted, lifted, lifted, DVec3::ZERO];
+    all_near(&shifts(&before, &line.show_at(0.5).unwrap(), &paths), &wanted, "taken apart");
+    let row = line.table().find(&inside(1)).unwrap();
+    let crank = part_at(&before, &inside(1)).translation + wanted[1];
+    assert!(line.table().world(row).translation.distance(crank) < 1e-9);
     std::fs::remove_dir_all(r.dir).unwrap();
 }

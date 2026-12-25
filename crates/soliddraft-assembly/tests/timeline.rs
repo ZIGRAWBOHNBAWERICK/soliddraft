@@ -587,6 +587,65 @@ fn a_motion_can_be_cancelled() {
     std::fs::remove_dir_all(r.dir).unwrap();
 }
 
+/// Solved beside the window the motion is what `place_at` finds, also when it is stopped on the
+/// way and when the mates stop it. It rests on what moves the parts: the view, the explode steps,
+/// colours and what is hidden leave it solved, and a key of a mate does not.
+#[test]
+fn a_motion_is_solved_beside_the_window() {
+    let mut r = press("beside");
+    r.drive("Drive", 1, 180.0);
+    let lift = r.doc.add_explode_step(vec![r.ids[2].into()], DVec3::Z, 40.0).unwrap();
+    r.doc.set_motion_keys("Drive", &[(0.0, 180.0), (4.0, 540.0)]).unwrap();
+    let wait = |r: &mut Rig, enough: fn(&soliddraft_assembly::MotionSolved) -> bool| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        while !enough(&r.doc.motion_solved()) {
+            assert!(std::time::Instant::now() < until, "the motion was not solved");
+            r.doc.poll_motion().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    assert_eq!(r.doc.motion_solved().until, None);
+    r.doc.begin_motion().unwrap();
+    wait(&mut r, |now| now.until.is_some());
+    r.doc.cancel_motion();
+    let part = r.doc.motion_solved();
+    assert!(part.until.is_some() && !part.working, "{part:?}");
+    r.doc.begin_motion().unwrap();
+    wait(&mut r, |now| !now.working);
+    let whole = r.doc.motion_solved();
+    assert!(whole.whole && whole.stops.is_none() && whole.until == Some(4.0), "{whole:?}");
+    let beside = [0.0, 1.0, 1.0083, 4.0].map(|t| r.doc.place_at(t).unwrap());
+    pressed(|i| r.at(&beside[2], i), 180.0 + 90.0 * 1.0083);
+
+    let basis = r.doc.motion_basis();
+    let timed = vec![(lift, Some([1.0, 1.0]))];
+    r.doc.edit_timeline(&TimelineEdit { explode: timed, ..TimelineEdit::default() }).unwrap();
+    let views = Some(vec![camera(0.0, 0.0), camera(4.0, 90.0)]);
+    r.doc.edit_timeline(&TimelineEdit { camera: views, ..TimelineEdit::default() }).unwrap();
+    r.doc.set_hidden(&[r.ids[4].into()], true).unwrap();
+    assert!(r.doc.motion_solved() == whole && r.doc.moves_as(&basis));
+    assert!((r.at(&r.doc.place_at(1.5).unwrap(), 2).translation.z - 20.0).abs() < 1e-9);
+    r.doc.set_motion_keys("Drive", &[(0.0, 180.0), (3.0, 540.0)]).unwrap();
+    assert!(r.doc.motion_solved().until.is_none() && !r.doc.moves_as(&basis));
+    for _ in 0..4 {
+        assert!(r.doc.undo());
+    }
+    assert_eq!([0.0, 1.0, 1.0083, 4.0].map(|t| r.doc.place_at(t).unwrap()), beside);
+    std::fs::remove_dir_all(r.dir).unwrap();
+
+    let mut r = linkage("beside-stops", [100.0, 60.0, 70.0, 40.0], 40.0);
+    r.doc.set_motion_keys("Drive", &[(0.0, 40.0), (1.0, 140.0)]).unwrap();
+    r.doc.begin_motion().unwrap();
+    wait(&mut r, |now| !now.working);
+    let stopped = r.doc.motion_solved();
+    r.doc.begin_motion().unwrap();
+    assert_eq!(r.doc.motion_solved(), stopped, "nothing more is tried");
+    r.reopen();
+    assert_eq!(stopped.stops, Some(r.doc.place_at(1.0).unwrap_err().message));
+    assert_eq!((stopped.whole, stopped.until), (false, r.doc.motion_solved().until));
+    std::fs::remove_dir_all(r.dir).unwrap();
+}
+
 /// Clearing the keys of a mate nothing drives changes nothing, and one the Mate Controller has
 /// stays there.
 #[test]

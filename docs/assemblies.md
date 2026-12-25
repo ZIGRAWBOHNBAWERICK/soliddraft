@@ -325,8 +325,9 @@ parts were going as well as where they are ([closed loops](mates.md#closed-loops
 loop stays the way round it is and goes smoothly on through a dead centre, every gear and screw
 turns as often as it has to, and the answer depends on the time alone, not on what was asked
 before. A motion that starts on a dead centre has no way it was going, and takes one of the
-ways out, always the same one. The frames solved are kept until the assembly or the keys
-change. The truth, its revision and undo do not change: `show_pose` moves only what is shown,
+ways out, always the same one. The frames solved are kept until the keys or something else
+that moves the parts change: the view, the explode steps, colours, names and what is hidden
+leave them (`moves_alike` in `timeline/beside.rs`). The truth, its revision and undo do not change: `show_pose` moves only what is shown,
 and an edit shows the assembled positions again. Where the mates let the motion go no
 further, any later time is refused with the time it stops.
 
@@ -336,6 +337,14 @@ solve; the frames found so far are kept, and the next call goes on from them. In
 release build on a desktop PC a crank press of five parts with a geared wheel takes 2.7 ms a
 frame, so a minute of motion takes 5 seconds. A pair of 1:40 gears whose fast one turns 40
 times a second takes 11 ms a frame, since its steps are as short as the fast gear needs.
+
+`begin_motion` solves it beside the window instead, on a thread or on the browser's worker, and
+`poll_motion` takes the frames as they are found. `cancel_motion` keeps those there are.
+
+The Motion panel (`crates/soliddraft-app/src/timeline/`) shows the timeline along the bottom of
+the window: a ruler, a row for each driven mate, one for the explode steps, one for the view,
+and the clashes beside them. Each change made in it is one undo step. Playing goes from one
+solved frame to the next, and parts that clash are coloured while the motion plays on.
 
 Frames do not ask how many freedoms the mates leave, since a mechanism passes places, such
 as a dead centre, where that has no answer.

@@ -37,8 +37,11 @@ fn tool(state: &mut AppState, name: &str, input: Value) -> Value {
     tried(state, name, input).unwrap_or_else(|error| panic!("{name}: {error}"))
 }
 
+/// Sizes by name, where they differ from the generator's own.
+type Sizes<'a> = &'a [(&'a str, f64)];
+
 /// The script of a generator at other sizes than its own.
-fn sized(id: &str, values: &[(&str, f64)]) -> String {
+fn sized(id: &str, values: Sizes) -> String {
     let generator = generators::get(id).unwrap();
     let mut own = generator.sizes();
     for (name, value) in values {
@@ -47,7 +50,7 @@ fn sized(id: &str, values: &[(&str, f64)]) -> String {
     sizes::with_sizes(generator.source, &own).unwrap()
 }
 
-fn made(id: &str, values: &[(&str, f64)]) -> (AppState, Value) {
+fn made(id: &str, values: Sizes) -> (AppState, Value) {
     let mut state = state();
     let source = sized(id, values);
     let ran = script::run(&mut state.doc, &source, "").unwrap_or_else(|failure| panic!("{id}: {failure}"));
@@ -90,7 +93,7 @@ fn screw(d: f64, flats: f64, height: f64, length: f64) -> f64 {
 #[test]
 fn each_generator_makes_its_agreed_part_and_the_ends_of_its_range() {
     let washer = |hole: f64, outside: f64, thick: f64| PI / 4.0 * (outside * outside - hole * hole) * thick;
-    let cases: [(&str, &[(&str, f64)], f64); 12] = [
+    let cases: [(&str, Sizes, f64); 12] = [
         ("bolt", &[], 2277.50),
         ("bolt", &[("diameter", 3.0), ("length", 6.0)], screw(3.0, 5.5, 2.0, 6.0)),
         ("bolt", &[("diameter", 24.0), ("length", 100.0)], screw(24.0, 36.0, 15.0, 100.0)),

@@ -3073,9 +3073,10 @@ fn registry() -> Vec<CommandSpec> {
     .chain(crate::shaft_thread::commands())
     .chain(crate::assembly_report::registry::commands())
     .chain(crate::script::registry::commands())
-    .chain(crate::generators::registry::commands())
     .chain(crate::part_ops::registry::commands())
     .chain(crate::assembly_cuts::registry::commands())
+    // Last, so its tile does not fold away one that was there before.
+    .chain(crate::generators::registry::commands())
     .collect()
 }
 

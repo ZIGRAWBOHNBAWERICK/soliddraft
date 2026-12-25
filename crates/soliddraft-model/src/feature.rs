@@ -139,6 +139,8 @@ pub enum FeatureKind {
     Chamfer(BlendFeature),
     /// Drills holes into a planar face of the part.
     Hole(HoleFeature),
+    /// Marks the thread of a shaft. The shaft keeps its plain cylinder.
+    Thread(crate::thread::ShaftThread),
     /// Cuts a slot or a straight-section recess along a straight run.
     Slot(crate::slot::SlotFeature),
     /// Starts a sheet metal part and holds its sheet settings.
@@ -179,6 +181,7 @@ impl FeatureKind {
             FeatureKind::Combine { .. } => "Combine",
             FeatureKind::ReferencePlane(_) => "Plane",
             FeatureKind::Sketch(_) => "Sketch",
+            FeatureKind::Revolve(r) if r.operation == ExtrudeOp::Cut => "Cut-Revolve",
             FeatureKind::Revolve(_) => "Revolve",
             FeatureKind::Sweep(_) => "Sweep",
             FeatureKind::Loft(_) => "Loft",
@@ -187,6 +190,7 @@ impl FeatureKind {
             FeatureKind::Fillet(_) => "Fillet",
             FeatureKind::Chamfer(_) => "Chamfer",
             FeatureKind::Hole(_) => "Hole",
+            FeatureKind::Thread(_) => "Thread",
             FeatureKind::Slot(_) => "Slot",
             FeatureKind::BaseFlange(_) => "Base-Flange",
             FeatureKind::EdgeFlange(_) => "Edge-Flange",
@@ -296,7 +300,7 @@ impl DirectFaceOperation {
     }
 }
 
-/// A boss swept around an exact axis through the kernel's revolution operation.
+/// A boss or cut swept around an exact axis through the kernel's revolution operation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RevolveFeature {
     /// The closed meridian sketch.
@@ -307,6 +311,9 @@ pub struct RevolveFeature {
     pub axis_direction: [f64; 3],
     /// Sweep angle in degrees, greater than zero and at most 360.
     pub angle_deg: f64,
+    /// Adds the turned shape or takes it out of the part's body. Saved only for a cut.
+    #[serde(default, skip_serializing_if = "ExtrudeOp::is_boss")]
+    pub operation: ExtrudeOp,
 }
 
 /// A closed sketch swept along a saved path of lines, arcs, a spline or a helix.
@@ -516,14 +523,22 @@ impl DatumAxis {
     }
 }
 
-/// Whether an extrusion adds or removes material.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Whether an extrusion or a revolve adds or removes material.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExtrudeOp {
     /// Adds material: the first boss makes the part's body, later ones join it.
+    #[default]
     Boss,
     /// Removes material from the part's body.
     Cut,
+}
+
+impl ExtrudeOp {
+    /// True for [`ExtrudeOp::Boss`].
+    pub fn is_boss(&self) -> bool {
+        *self == ExtrudeOp::Boss
+    }
 }
 
 /// How far an extrusion goes.

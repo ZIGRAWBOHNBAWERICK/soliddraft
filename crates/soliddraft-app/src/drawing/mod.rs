@@ -1060,6 +1060,12 @@ pub fn create_drawing(state: &AppState, new: &NewDrawing) -> Result<DrawingSessi
     create_drawing_for_part(&state.doc, new)
 }
 
+/// A part's name as a drawing's title.
+pub(crate) fn part_title(name: &str) -> String {
+    let mut letters = name.chars();
+    letters.next().map(|first| first.to_ascii_uppercase()).into_iter().chain(letters).collect()
+}
+
 pub(crate) fn create_drawing_for_part(part_doc: &Document, new: &NewDrawing) -> Result<DrawingSession, String> {
     if part_doc.model().live_bodies().len() > 1 {
         return Err("Several-body drawings are coming soon. Combine the bodies first.".into());
@@ -1073,15 +1079,11 @@ pub(crate) fn create_drawing_for_part(part_doc: &Document, new: &NewDrawing) -> 
         .path
         .as_ref()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| format!("{}.{}", part_doc.name, crate::file::EXTENSION));
+        .unwrap_or_else(|| format!("{}.{}", part_doc.file_name(), crate::file::EXTENSION));
     let model = DocRef::new(ctx.id, DocKind::Part, path, ctx.digest.clone());
     let mut drawing = Drawing::new(model, &model_template);
-    let mut title: Vec<char> = part_doc.name.chars().collect();
-    if let Some(c) = title.first_mut() {
-        *c = c.to_ascii_uppercase();
-    }
     drawing.meta = DrawingMeta {
-        title: title.into_iter().collect(),
+        title: part_title(&part_doc.name),
         number: "SD-0001".into(),
         revision: "A".into(),
         designer: std::env::var("USER").map(|u| u.chars().take(24).collect()).unwrap_or_default(),
@@ -1120,6 +1122,10 @@ pub(crate) fn create_drawing_for_part(part_doc: &Document, new: &NewDrawing) -> 
     let overrides = std::mem::take(&mut drawing.sheets[0].format_overrides);
     drawing = made.drawing;
     drawing.sheets[0].format_overrides = overrides;
+    // The title follows a name that changes with the part's sizes. One typed over it stays.
+    if part_doc.named_by_script() {
+        drawing.sheets[0].title_bindings.insert("title".into(), soliddraft_drawing::PART_NAME.into());
+    }
     let mut annotation_id = drawing.next_annotation_id().0;
     let mut doc = DrawingDoc::new(drawing);
     for (id, p) in &made.projections {

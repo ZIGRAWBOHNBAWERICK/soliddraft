@@ -531,7 +531,37 @@ pub enum Line {
         merge: Option<bool>,
     },
     /// Revolves a meridian sketch around a model-space axis.
-    Revolve { sketch: String, axis_origin: [f64; 3], axis_direction: [f64; 3], angle_deg: f64 },
+    Revolve {
+        /// The sketch's name, or `previous`.
+        sketch: String,
+        /// A point on the axis, mm.
+        axis_origin: [f64; 3],
+        /// Which way the axis goes.
+        axis_direction: [f64; 3],
+        /// How far it turns, degrees.
+        angle_deg: f64,
+        /// Take the turned shape out of the part instead of adding it.
+        #[serde(default, skip_serializing_if = "is_false")]
+        cut: bool,
+        /// Whether it joins the part; false keeps it as a separate body.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge: Option<bool>,
+    },
+    /// Joins two bodies, cuts one from the other or keeps what they share.
+    Combine {
+        /// The combine to change; none adds one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feature: Option<String>,
+        /// The body that becomes the result, by its name or a feature's in it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        /// The body it uses up, by its name or a feature's in it.
+        with: String,
+        /// What becomes of the two.
+        operation: CombineLine,
+    },
+    /// Marks a thread on a shaft.
+    Thread(crate::shaft_thread::ShaftThreadLine),
     /// Changes a revolution angle without changing its sketch or axis.
     EditRevolve { feature: String, angle_deg: f64 },
     /// Sweeps a closed polygon along a chain of lines and arcs.
@@ -1001,7 +1031,40 @@ pub struct Counterbore {
     pub depth: f64,
 }
 
-/// A cosmetic thread in a hole line: an ISO metric size.
+/// What a combine line makes of two bodies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CombineLine {
+    /// Both, as one body.
+    Join,
+    /// The first without the second.
+    Cut,
+    /// Only what both share.
+    Common,
+}
+
+impl CombineLine {
+    fn operation(self) -> soliddraft_kernel_api::BooleanOp {
+        use soliddraft_kernel_api::BooleanOp;
+        match self {
+            CombineLine::Join => BooleanOp::Union,
+            CombineLine::Cut => BooleanOp::Subtract,
+            CombineLine::Common => BooleanOp::Intersect,
+        }
+    }
+
+    /// The word for a saved operation.
+    pub(crate) fn of(operation: soliddraft_kernel_api::BooleanOp) -> Self {
+        use soliddraft_kernel_api::BooleanOp;
+        match operation {
+            BooleanOp::Union => CombineLine::Join,
+            BooleanOp::Subtract => CombineLine::Cut,
+            BooleanOp::Intersect => CombineLine::Common,
+        }
+    }
+}
+
+/// A cosmetic thread in a hole line or on a shaft: an ISO metric size.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ThreadLine {
     /// Nominal diameter, mm: 6 for M6.
@@ -1009,20 +1072,31 @@ pub struct ThreadLine {
     /// Pitch, mm; absent takes the size's coarse pitch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pitch: Option<f64>,
-    /// Tolerance class; absent takes 6H.
+    /// Tolerance class; absent takes 6H in a hole and 6g on a shaft.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<String>,
-    /// Thread depth from the face the hole starts on, mm; absent threads the whole wall.
+    /// Thread depth from the face the hole starts on, or length from the edge a shaft's
+    /// thread starts at, mm; absent threads the whole wall.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<f64>,
 }
 
 impl ThreadLine {
-    /// The thread it states, or why it states none.
+    /// The thread it states in a hole, or why it states none.
     pub fn thread(&self) -> Result<HoleThread, String> {
+        self.stated(HoleThread::coarse)
+    }
+
+    /// The thread it states on a shaft, or why it states none.
+    pub fn on_shaft(&self) -> Result<HoleThread, String> {
+        self.stated(HoleThread::coarse_on_shaft)
+    }
+
+    /// The thread of a size, with what the line says of it in place of what `usual` gives.
+    fn stated(&self, usual: fn(&soliddraft_model::thread::MetricSize) -> HoleThread) -> Result<HoleThread, String> {
         let size = soliddraft_model::thread::metric(self.size)
             .ok_or_else(|| format!("M{} is not an ISO metric thread size", fmt_mm(self.size)))?;
-        let mut thread = HoleThread::coarse(size);
+        let mut thread = usual(size);
         if let Some(pitch) = self.pitch {
             thread.pitch = pitch;
         }
@@ -1181,6 +1255,23 @@ pub fn revolve_params() -> Vec<(&'static str, Value)> {
         ("axis_origin", array(number("component"), "Point on the axis [x, y, z] in model millimetres")),
         ("axis_direction", array(number("component"), "Nonzero model-space axis direction [x, y, z]")),
         ("angle_deg", number("Angle in degrees, greater than 0 and at most 360")),
+        ("cut", optional(boolean("true takes the turned shape out of the part; default false adds it"))),
+        ("merge", optional(boolean("false keeps the result as a separate body; default true joins the part"))),
+    ]
+}
+
+/// The `combine` verb's parameters.
+pub fn combine_params() -> Vec<(&'static str, Value)> {
+    vec![
+        ("feature", optional(string("The name of a combine to change; leave out to add one"))),
+        (
+            "body",
+            optional(string(
+                "The body that becomes the result, by its name or the name of a feature in it. An edit keeps its body",
+            )),
+        ),
+        ("with", string("The body to combine it with, by its name or the name of a feature in it")),
+        ("operation", one_of(&["join", "cut", "common"], "What becomes of the two bodies")),
     ]
 }
 
@@ -2448,8 +2539,11 @@ fn material_for(
 }
 
 fn body_by_name(doc: &Document, name: &str) -> Result<u32, String> {
-    let bodies: Vec<(u32, String)> =
-        doc.model().live_bodies().iter().map(|(key, _)| (*key, doc.body_name(*key))).collect();
+    body_among(doc, name, &doc.model().live_bodies())
+}
+
+fn body_among(doc: &Document, name: &str, bodies: &[(u32, soliddraft_kernel_api::BodyId)]) -> Result<u32, String> {
+    let bodies: Vec<(u32, String)> = bodies.iter().map(|(key, _)| (*key, doc.body_name(*key))).collect();
     let names = || bodies.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ");
     let is = |body: &str| body.eq_ignore_ascii_case(name.trim());
     // A body the user has renamed since still answers to the name a script knew it by.
@@ -2458,6 +2552,20 @@ fn body_by_name(doc: &Document, name: &str) -> Result<u32, String> {
         .or_else(|| bodies.iter().find(|(key, _)| is(&doc.plain_body_name(*key))))
         .map(|(key, _)| *key)
         .ok_or_else(|| format!("no body named `{name}`; the part has {}", names()))
+}
+
+/// A body a line names, by its own name or by the name of a feature in it: as the part is, or
+/// as it stands just before a feature.
+fn body_named(doc: &Document, name: &str, before: Option<FeatureId>) -> Result<u32, String> {
+    let before = before.map(crate::document::model_id);
+    let feature = feature_by_name(doc, name).ok();
+    if let Some(key) = feature.and_then(|id| doc.model().body_of_feature(crate::document::model_id(id), before)) {
+        return Ok(key);
+    }
+    match before {
+        Some(before) => body_among(doc, name, &doc.model().bodies_before(before)),
+        None => body_by_name(doc, name),
+    }
 }
 
 /// The faces a saved path imprint divides, for an edit that leaves them out.
@@ -2611,20 +2719,46 @@ impl Line {
                 sweep_turn(&mut s, line.guide.as_ref(), line.clear_guide, line.twist_deg)?;
                 run.apply(doc, Command::EditFeature { id, kind: FeatureKind::Sweep(s) })?;
             }
-            Line::Revolve { sketch, axis_origin, axis_direction, angle_deg } => {
+            Line::Combine { feature, body, with, operation } => {
+                let operation = operation.operation();
+                let Some(name) = feature else {
+                    let body = body.as_ref().ok_or("Give a combine the `body` that becomes the result")?;
+                    let (target, tool) = (body_named(doc, body, None)?, body_named(doc, with, None)?);
+                    let made = doc.combine(target, tool, operation)?;
+                    run.made.extend(made);
+                    return Ok(());
+                };
+                let id = feature_by_name(doc, name)?;
+                if !matches!(doc.feature(id).map(|f| &f.kind), Some(FeatureKind::Combine { .. })) {
+                    return Err(format!("{name} is not a combine"));
+                }
+                if body.is_some() {
+                    return Err("A saved combine keeps its `body`; change `with` or `operation`".into());
+                }
+                let tool = body_named(doc, with, Some(id))?;
+                doc.edit_combine(id, tool, operation)?;
+            }
+            Line::Thread(line) => {
+                run.apply(doc, line.command(doc)?)?;
+            }
+            Line::Revolve { sketch, axis_origin, axis_direction, angle_deg, cut, merge } => {
                 if axis_direction.iter().any(|v| !v.is_finite()) || axis_direction.iter().all(|v| *v == 0.0) {
                     return Err("axis direction must be finite and nonzero".into());
                 }
                 if axis_origin.iter().any(|v| !v.is_finite() || v.abs() > MAX_LENGTH_MM) {
                     return Err(format!("axis origin must lie within {MAX_LENGTH_MM} mm on each axis"));
                 }
+                if *cut && merge.is_some() {
+                    return Err("A revolve that cuts takes from the part, so `merge` says nothing of it".into());
+                }
                 let r = soliddraft_model::RevolveFeature {
                     sketch: soliddraft_model::FeatureId(run.sketch(doc, sketch)? as u32),
                     axis_origin: *axis_origin,
                     axis_direction: *axis_direction,
                     angle_deg: *angle_deg,
+                    operation: if *cut { soliddraft_model::ExtrudeOp::Cut } else { soliddraft_model::ExtrudeOp::Boss },
                 };
-                run.apply(doc, Command::AddFeature(FeatureKind::Revolve(r)))?;
+                run.apply(doc, Command::AddRevolve { revolve: r, merge: merge.unwrap_or(true) })?;
             }
             Line::EditRevolve { feature, angle_deg } => {
                 let id = feature_by_name(doc, feature)?;
@@ -3254,6 +3388,8 @@ impl Line {
                 | Line::Add { .. }
                 | Line::Extrude { .. }
                 | Line::Revolve { .. }
+                | Line::Combine { feature: None, .. }
+                | Line::Thread(crate::shaft_thread::ShaftThreadLine { feature: None, .. })
                 | Line::Loft { .. }
                 | Line::Sweep(_)
                 | Line::BaseFlange(_)
@@ -3296,6 +3432,8 @@ impl Line {
             Line::SketchGeometry { .. } => "sketch_geometry",
             Line::Extrude { .. } => "extrude",
             Line::Revolve { .. } => "revolve",
+            Line::Combine { .. } => "combine",
+            Line::Thread(_) => "thread",
             Line::Loft { .. } => "loft",
             Line::EditLoft { .. } => "edit_loft",
             Line::Sweep(_) => "sweep",
@@ -3422,7 +3560,21 @@ impl Line {
                 format!("Edit {}", line.feature),
                 format!("{}{}", line.input().text(), turn_text(line.guide.is_some(), line.twist_deg)),
             ),
-            Line::Revolve { sketch, angle_deg, .. } => ("Revolve".into(), format!("{sketch}, {}°", fmt_mm(*angle_deg))),
+            Line::Revolve { sketch, angle_deg, cut, .. } => {
+                let title = if *cut { "Revolved cut" } else { "Revolve" };
+                (title.into(), format!("{sketch}, {}°", fmt_mm(*angle_deg)))
+            }
+            Line::Combine { feature, body, with, operation } => {
+                let title = feature.as_ref().map_or_else(|| "Combine".to_owned(), |name| format!("Edit {name}"));
+                let body = body.as_deref().or(feature.as_deref()).unwrap_or("The body");
+                let what = match operation {
+                    CombineLine::Join => format!("{body} joined with {with}"),
+                    CombineLine::Cut => format!("{body} without {with}"),
+                    CombineLine::Common => format!("what {body} and {with} share"),
+                };
+                (title, what)
+            }
+            Line::Thread(line) => line.describe(),
             Line::EditRevolve { feature, angle_deg } => (format!("Edit {feature}"), format!("{}°", fmt_mm(*angle_deg))),
             Line::Extrude { sketch, depth, flip, up_to_next, up_to_face, .. } => {
                 ("Extrude".into(), format!("{sketch}, {}", up_to(*up_to_next, up_to_face, end(false, *depth, *flip))))
@@ -4580,8 +4732,16 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
             v
         }
         FeatureKind::Revolve(r) => {
-            json!({"type":"revolve","sketch":name(r.sketch.0 as u64),"axis_origin":r.axis_origin,"axis_direction":r.axis_direction,"angle_deg":r.angle_deg})
+            let mut v = json!({"type":"revolve","sketch":name(r.sketch.0 as u64),"axis_origin":r.axis_origin,"axis_direction":r.axis_direction,"angle_deg":r.angle_deg});
+            if !r.operation.is_boss() {
+                v["cut"] = json!(true);
+            }
+            v
         }
+        FeatureKind::Thread(t) => json!({
+            "type": "thread", "edge": t.edge.label, "thread": t.thread.designation(), "size": t.thread.size,
+            "pitch": t.thread.pitch, "class": t.thread.class, "length": t.thread.length,
+        }),
         FeatureKind::Fillet(p) => json!({ "type": "fillet", "edges": labels(&p.edges), "radius": p.radius }),
         FeatureKind::Chamfer(p) => {
             json!({ "type": "chamfer", "edges": labels(&p.edges), "distance": p.distance, "other_distance": p.other_distance })
@@ -5136,7 +5296,7 @@ impl ToolHost for CommandTools<'_> {
                 let path = part_path(&input)?;
                 // The part file alone: no backups or recent-file list, which belong to the user's session.
                 let bytes = crate::journal::save_part(self.doc, &path)?;
-                self.doc.path = Some(path.clone());
+                self.doc.saved_by_tool(&path);
                 self.doc.dirty = false;
                 let mut said = json!({ "saved": path });
                 let model = self.doc.model();

@@ -257,6 +257,11 @@ pub fn parameters(feature: &Feature) -> Vec<Param> {
                 None => {}
             }
         }
+        FeatureKind::Thread(t) => {
+            if let Some(length) = t.thread.length {
+                out.push(param(Parameter::Length, Unit::Length, length));
+            }
+        }
         FeatureKind::Pattern(p) => match p.layout {
             PatternSpec::Linear { spacing, count, .. } => {
                 out.push(param(Parameter::Spacing, Unit::Length, spacing));
@@ -460,6 +465,9 @@ fn write_parameter(
         (FeatureKind::EdgeFlange(e), Parameter::Offset) if value >= 0.0 => e.offset = value,
         (FeatureKind::EdgeFlange(_), Parameter::Offset) => return Err("the flange's offset cannot be negative".into()),
         (FeatureKind::EdgeFlange(e), Parameter::Width) if e.width.is_some() => e.width = Some(positive("width")?),
+        (FeatureKind::Thread(t), Parameter::Length) if t.thread.length.is_some() => {
+            t.thread.length = Some(positive("thread length")?);
+        }
         (FeatureKind::Hole(h), Parameter::Diameter) => h.diameter = positive("diameter")?,
         (FeatureKind::Hole(h), Parameter::Depth) if matches!(h.specified_depth(), Some(HoleDepth::Blind { .. })) => {
             h.set_depth(HoleDepth::Blind { depth: positive("depth")? });

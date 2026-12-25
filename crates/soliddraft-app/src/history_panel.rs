@@ -32,6 +32,7 @@ fn feature_icon(kind: &FeatureKind) -> Icon {
         FeatureKind::Fillet(_) => Icon::Fillet,
         FeatureKind::Chamfer(_) => Icon::Chamfer,
         FeatureKind::Hole(_) => Icon::Hole,
+        FeatureKind::Thread(_) => Icon::Thread,
         FeatureKind::Pattern(_) => Icon::LinearPattern,
         FeatureKind::Mirror(_) => Icon::Mirror,
         FeatureKind::Slot(_) => Icon::Slot,

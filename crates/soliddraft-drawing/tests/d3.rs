@@ -1525,6 +1525,7 @@ fn a_face_note_leader_avoids_the_hidden_middle_of_its_edge() {
         feature: soliddraft_model::FeatureId(1),
         generator: soliddraft_model::Generator::StartCap,
         ordinal: 0,
+        of: Default::default(),
         fingerprint: soliddraft_model::FaceFingerprint::of(topology.face(face).unwrap()),
         label: String::new(),
     };

@@ -1,13 +1,13 @@
 //! The part document: features in tree order, rebuilt through the kernel trait.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use soliddraft_document::DocumentId;
 use soliddraft_kernel_api::{
-    BodyId, EdgeId, FaceId, FieldMass, FieldMassAccuracy, Kernel, KernelError, KernelResult, OpResult, OpTag, Plane,
-    Topology, VertexId,
+    BodyId, EdgeId, FaceId, FieldMass, FieldMassAccuracy, Kernel, KernelError, KernelResult, OpResult, OpTag, Origin,
+    Plane, Topology, VertexId,
 };
 use soliddraft_sketch::profile::Region;
 use soliddraft_sketch::{EntityKind, Sketch, SolveStatus};
@@ -808,6 +808,14 @@ impl Document {
         Ok(r)
     }
 
+    /// [`face_ref`](Self::face_ref) for every face of a body, in the order of its `topology`.
+    pub fn body_face_refs(&self, topology: &Topology) -> Vec<Result<FaceRef, NamingError>> {
+        let (view, names) = (View { topology }, self.name_map());
+        let labels = self.labels_in(topology).into_iter().map(|(_, label)| label.map(|l| l.text).unwrap_or_default());
+        let faces = topology.faces.iter().zip(labels);
+        faces.map(|(face, label)| Ok(FaceRef { label, ..reference::name_face(face.id, &view, &names)? })).collect()
+    }
+
     /// Every face reference the part stores, with what holds it: a feature's name, an
     /// appearance, or a tracked measurement's name. Edge and vertex references are
     /// listed by their faces.
@@ -1069,8 +1077,25 @@ impl Document {
     /// Names every face of a body for people, in topology order, with one kernel query
     /// for the whole body. Faces no feature generated have no label.
     pub fn face_labels(&self, body: BodyId) -> Vec<(FaceId, Option<FaceLabel>)> {
-        let Ok(t) = self.view_of(body) else { return Vec::new() };
-        t.faces.iter().map(|f| (f.id, self.label_in(f.id, &t))).collect()
+        self.view_of(body).map_or_else(|_| Vec::new(), |t| self.labels_in(&t))
+    }
+
+    /// The labels of a body's faces, in one pass: an imported mesh can have a hundred thousand.
+    fn labels_in(&self, t: &Topology) -> Vec<(FaceId, Option<FaceLabel>)> {
+        let names = self.name_map();
+        let makers = reference::makers(&names);
+        let mut alike: HashMap<(FeatureId, Generator, bool), usize> = HashMap::new();
+        let mut label = |origins: &[Origin]| {
+            let made = origins.iter().filter_map(|origin| makers.get(origin));
+            let first =
+                |(feature, place, name): &&(FeatureId, usize, &NamedFace)| (name.before.is_some(), *feature, *place);
+            let (feature, _, name) = made.min_by_key(first)?;
+            let count = alike
+                .entry((*feature, kind_of(&name.generator), name.before.is_some()))
+                .or_insert_with(|| self.alike(*feature, &name.generator, name.ordinal));
+            self.numbered_label(*feature, name.generator.clone(), name.ordinal, *count)
+        };
+        t.faces.iter().map(|f| (f.id, label(&f.origins))).collect()
     }
 
     /// The feature whose operation created each edge of a body, in topology order,
@@ -1100,6 +1125,31 @@ impl Document {
     /// The name of a face for people from its persistent name, whether or not the face
     /// is in a body now: "Import1 · Face 3".
     pub fn name_label(&self, feature: FeatureId, generator: Generator, ordinal: u32) -> Option<FaceLabel> {
+        let count = self.alike(feature, &generator, ordinal);
+        self.numbered_label(feature, generator, ordinal, count)
+    }
+
+    /// How many of a feature's faces are numbered together with number `ordinal` of those
+    /// `generator` made: a lone one shows no number. A face that had a name in earlier builds
+    /// counts the names they gave, so it is called what it was.
+    fn alike(&self, feature: FeatureId, generator: &Generator, ordinal: u32) -> usize {
+        let kind = kind_of(generator);
+        let made: Vec<&NamedFace> =
+            self.generated_faces(feature).iter().filter(|n| kind_of(&n.generator) == kind).collect();
+        if made.iter().any(|n| n.before.is_some() && n.ordinal == ordinal && n.generator == *generator) {
+            return made.len();
+        }
+        let shared = made.iter().filter_map(|n| Some((&n.generator, n.before.as_ref()?.ordinal?)));
+        made.iter().filter(|n| n.before.is_none()).count() + shared.collect::<HashSet<_>>().len()
+    }
+
+    fn numbered_label(
+        &self,
+        feature: FeatureId,
+        generator: Generator,
+        ordinal: u32,
+        count: usize,
+    ) -> Option<FaceLabel> {
         let f = self.feature(feature)?;
         let what = match &generator {
             Generator::Side { entity, path } => {
@@ -1116,12 +1166,6 @@ impl Document {
             }
             _ => generator.to_string(),
         };
-        // An import's faces are numbered together, whichever file first named them.
-        let group = |g: &Generator| match g {
-            Generator::Imported { .. } | Generator::Other => Generator::Other,
-            g => g.clone(),
-        };
-        let count = self.generated_faces(feature).iter().filter(|n| group(&n.generator) == group(&generator)).count();
         let suffix = if count > 1 { format!(" {}", ordinal + 1) } else { String::new() };
         let part = format!("{what}{suffix}");
         Some(FaceLabel { feature, generator, ordinal, text: format!("{} · {part}", f.name), part })
@@ -1155,6 +1199,14 @@ pub fn feature_of_tag(tag: &str) -> Option<FeatureId> {
     let rest = tag.strip_prefix('F')?;
     let (id, _) = rest.split_once('.')?;
     id.parse().ok().map(FeatureId)
+}
+
+/// What faces are numbered by: an import's are numbered together, whichever file first named them.
+fn kind_of(generator: &Generator) -> Generator {
+    match generator {
+        Generator::Imported { .. } | Generator::Other => Generator::Other,
+        generator => generator.clone(),
+    }
 }
 
 /// The faces that meet at a vertex, in the order its edges list them, each once.

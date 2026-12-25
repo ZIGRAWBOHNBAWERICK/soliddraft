@@ -14,7 +14,7 @@
 //! The section is optional: a reader that does not want display data drops it, and
 //! deleting it never changes the part.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use soliddraft_document::hash::canonical_json;
 use soliddraft_document::manifest::Package;
@@ -24,6 +24,7 @@ use soliddraft_tessellation::{DisplayMesh, Level, Levels, Quality};
 
 use crate::document::Document;
 use crate::file::FileError;
+use crate::reference::{FaceRef, NamingError};
 
 /// The folder of the display data in a part file.
 pub const FOLDER: &str = "cache/mesh/";
@@ -52,11 +53,7 @@ impl Document {
     /// The part's persistent name for a face of its body: its face reference as
     /// canonical JSON, or empty when the model cannot name it.
     pub fn face_name(&self, face: FaceId) -> String {
-        self.face_ref(face)
-            .ok()
-            .and_then(|r| serde_json::to_value(r).ok())
-            .map(|v| canonical_json(&v))
-            .unwrap_or_default()
+        written_name(self.face_ref(face))
     }
 
     /// The part's display meshes at `levels` of `quality`, from one kernel call, with
@@ -93,14 +90,15 @@ impl Document {
                 .collect();
             for (_, body) in bodies {
                 // A seam, where a closed face meets itself, is not an edge anyone draws.
-                let seams: HashSet<EdgeId> = self
-                    .kernel
-                    .topology(body)?
+                let topology = self.kernel.topology(body)?;
+                let seams: HashSet<EdgeId> = topology
                     .edges
                     .iter()
                     .filter(|e| e.faces.len() == 2 && e.faces[0] == e.faces[1])
                     .map(|e| e.id)
                     .collect();
+                let names = self.body_face_refs(&topology).into_iter().map(written_name);
+                let names: HashMap<FaceId, String> = topology.faces.iter().map(|face| face.id).zip(names).collect();
                 let meshes = self.kernel.preview_levels(body, &params)?;
                 for ((data, mesh), p) in out.iter_mut().zip(meshes).zip(&params) {
                     let edges = self.kernel.preview_edges(body, p).unwrap_or_default();
@@ -118,7 +116,7 @@ impl Document {
                                 let c = look.base_color;
                                 faces.push([c.r, c.g, c.b, packed(look.metallic), packed(look.roughness)]);
                             }
-                            self.face_name(f)
+                            names.get(&f).cloned().unwrap_or_default()
                         },
                         polylines,
                     );
@@ -143,6 +141,12 @@ impl Document {
             Ok(out)
         })())
     }
+}
+
+/// A face's name as display data holds it, empty when it has none.
+fn written_name(name: Result<FaceRef, NamingError>) -> String {
+    let value = name.ok().and_then(|r| serde_json::to_value(r).ok());
+    value.map(|v| canonical_json(&v)).unwrap_or_default()
 }
 
 fn packed(value: f32) -> u8 {

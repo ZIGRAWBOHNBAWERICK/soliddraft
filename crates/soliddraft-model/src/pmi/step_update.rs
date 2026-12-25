@@ -116,6 +116,7 @@ impl Document {
             options: &ImportOptions::default(),
             decisions: &[],
             route: None,
+            was_exact: false,
             numbering: None,
             pose: None,
         };

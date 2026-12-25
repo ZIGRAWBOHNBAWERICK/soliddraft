@@ -429,6 +429,7 @@ fn imported(kernel: &dyn Kernel, mesh: &Mesh, name: &str) -> soliddraft_kernel_a
         options: &ImportOptions::default(),
         decisions: &[],
         route: None,
+        was_exact: false,
         numbering: None,
         pose: None,
     };

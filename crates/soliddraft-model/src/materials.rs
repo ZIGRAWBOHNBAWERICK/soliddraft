@@ -47,9 +47,7 @@ impl AppearanceTarget {
             (AppearanceTarget::Part, AppearanceTarget::Part) => true,
             (AppearanceTarget::Body { body: a }, AppearanceTarget::Body { body: b }) => a == b,
             (AppearanceTarget::Feature { feature: a }, AppearanceTarget::Feature { feature: b }) => a == b,
-            (AppearanceTarget::Face { face: a }, AppearanceTarget::Face { face: b }) => {
-                a.feature == b.feature && a.generator == b.generator && a.ordinal == b.ordinal
-            }
+            (AppearanceTarget::Face { face: a }, AppearanceTarget::Face { face: b }) => a.same_face(b),
             _ => false,
         }
     }

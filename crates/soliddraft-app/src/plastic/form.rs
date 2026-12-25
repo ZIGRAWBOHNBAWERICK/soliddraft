@@ -30,6 +30,7 @@ fn no_face() -> FaceRef {
         feature: FeatureId(0),
         generator: Generator::Other,
         ordinal: 0,
+        of: Default::default(),
         fingerprint: soliddraft_model::FaceFingerprint {
             surface: SurfaceKind::Plane,
             normal: None,

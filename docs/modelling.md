@@ -749,6 +749,20 @@ the blend of the feature's edge 2) and an ordinal among that feature's faces wit
 same generator, ranked by the sketch region that made them. An edge is named by the two
 faces it separates.
 
+A copy in a pattern or a mirror, and a wall, round, corner or rim of a shell, an offset or a
+thickened face, is named by the face or faces it was made from (`of`), each by its own name. So
+the name holds whatever other faces the body gains or loses. It has an ordinal too, for its
+label. References saved before `of` was kept (26 December 2026) have only the ordinal, which
+goes by the order of all those names. Those builds had one name for all the faces of an imported
+mesh. So `derived.rs` gives every face they told apart the number they gave it, keeps the number
+their one name had, which finds every face it found, and numbers the faces of the mesh after
+them. `saved_names.rs` opens parts of 0.11.2 and of the formats 17 and 18 and compares every name
+those builds gave. An ordinal alone can still come to mean another face when the body is
+edited. When the face the reference was taken from is where it was, under another number, the
+reference does not resolve and that face is the candidate. A colour that is lost this way is said
+when the part opens. The copies of one feature's faces, rather than of a body, have only the
+ordinal.
+
 The origin is the identity. Catallax records on every face the operations that made it
 and the part each one played (its role), and keeps them through later operations: every
 piece of a split face keeps the origin, and a face merged from coplanar faces carries

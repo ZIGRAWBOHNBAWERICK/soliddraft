@@ -800,6 +800,7 @@ mod tests {
             options: &options,
             decisions: &[],
             route: None,
+            was_exact: false,
             numbering: None,
             pose: None,
         };

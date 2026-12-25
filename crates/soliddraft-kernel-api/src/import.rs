@@ -384,6 +384,9 @@ pub struct ImportStepRequest<'a> {
     /// The reader that made this body when its part was saved, which is asked first.
     /// `None` for a new import.
     pub route: Option<ImportRoute>,
+    /// Whether the body was exact when its part was saved. An exact body is proven where the
+    /// file has it and moved after that; any other is read where `pose` puts it.
+    pub was_exact: bool,
     /// How the saved part numbered the body's faces, when not by their numbers in the file.
     pub numbering: Option<EarlierNumbering>,
     /// Where the solid goes in the part. `None` leaves it where the file has it.
@@ -417,9 +420,11 @@ pub struct ImportStepResult {
     pub record: RepairRecord,
 }
 
-/// A request to move every import of one STEP file to new bytes in one transaction.
+/// A request to move every import of one file to new bytes in one transaction.
 #[derive(Clone, Copy, Debug)]
 pub struct FileReplacementRequest<'a> {
+    /// What both files are: STEP, or a mesh.
+    pub format: ImportFormat,
     /// The file every listed import reads now.
     pub old_source: &'a [u8],
     /// The sha256 of `old_source`, in lowercase hex.

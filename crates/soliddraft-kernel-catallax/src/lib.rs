@@ -101,8 +101,9 @@ struct State {
     /// The file and body each exact checkpoint of a tolerant import was made from, by the
     /// checkpoint's SHA-256.
     checkpoints: BTreeMap<String, (String, String)>,
-    /// Default STEP admission shared by the file's body imports and repair preview, with the
-    /// largest share of work it is known to be the answer for.
+    /// Default STEP admission shared by the file's body imports and repair preview, by the file's
+    /// SHA-256 and the pose it is read in, with the largest share of work it is known to be the
+    /// answer for.
     tolerant_imports: BTreeMap<String, (Arc<catallax_import::tolerant::opened::OpenedStep>, u64)>,
     /// Each admitted file's import evidence, shared by the records of its bodies. It
     /// runs to megabytes, so a copy per body is what made assemblies take gigabytes.
@@ -2322,6 +2323,10 @@ impl Kernel for CatallaxKernel {
 
     fn source_solids(&self, format: ImportFormat, source: &[u8]) -> KernelResult<Vec<String>> {
         self.observe("source_solids", || import::source_solids(self, format, source))
+    }
+
+    fn read_import(&self, format: ImportFormat, request: &ImportStepRequest<'_>) -> KernelResult<()> {
+        self.observe("source_solids", || import::read_ahead(self, format, request))
     }
 
     fn source_solid_names(&self, format: ImportFormat, source: &[u8]) -> KernelResult<Vec<String>> {

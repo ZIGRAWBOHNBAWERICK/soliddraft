@@ -30,6 +30,9 @@ const SLOWEST: f64 = 0.1;
 /// is seen too.
 const LIT: f64 = 0.4;
 
+/// The colour of parts that clash, on a light and on a dark ground.
+const CLASH: [u8; 3] = [0xd4, 0x22, 0x22];
+
 /// Something on the timeline.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Item {
@@ -540,9 +543,7 @@ fn light(s: &mut crate::assembly::AssemblySession, d: &mut Draft, now: f64) {
     }
     rows.sort();
     rows.dedup();
-    let colour = crate::theme::danger();
-    let mut scene = s.scene.lock().expect("the scene lock");
-    scene.set_marked(s.doc.table(), &rows, [colour.r(), colour.g(), colour.b()]);
+    s.scene.lock().expect("the scene lock").set_marked(s.doc.table(), &rows, CLASH);
 }
 
 /// What the panel shows, for browser checks (see `assembly::shown`).

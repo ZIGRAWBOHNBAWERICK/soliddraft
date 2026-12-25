@@ -761,8 +761,10 @@ Opening never waits for meshes or for other files.
    budget; call it once a frame.
 3. **Freshness.** Every referenced document is resolved, once per document, from the
    file that holds the reference (sub-assemblies first, then their parts on every
-   core), and its revision compared with the pin. The window does not check again unless
-   the documents open in the session changed meanwhile.
+   core), and its revision compared with the pin. An open document counts as it is now,
+   unsaved edits included. The window does not check again unless the documents open in
+   the session changed meanwhile. A `refresh_references` made while the assembly loads
+   stands: what the loader still finds of the files is left out.
 
 `poll(budget)` takes in one batch at a time and stops when the budget is spent, so a
 frame never pays for more than it asked. Once loading is done the bounding volume
@@ -1153,7 +1155,7 @@ only their own rows and instances, and drawing is bounded by what is on screen.
 
 Roadmap step 7.13 asked whether assemblies need a speed step of their own. They did: on the
 assemblies below a clash check took a minute, a cut minutes and a mate edit a quarter of a
-second. The causes are fixed, and every answer is the same as before.
+second. The causes are fixed. Answers are the same as before or better.
 
 `crates/soliddraft-app/tests/assembly_speed.rs` works the real window through what people do
 with an assembly: the public 201-part one (`ci/scenarios/assembly-200.json`), one of 1,000 parts
@@ -1187,7 +1189,9 @@ so most of that is the drawing and the reading back.
 | Undo the cut | 5.6 ms | 3.4 ms | 56 ms | 10 ms |
 
 - **Same answers.** Placements, freedoms, mates, clash reports, the bill, mass, what each cut
-  took and every line of the drawings match the build before, on all four assemblies.
+  took and every line of the drawings match the build before, on all four assemblies. One
+  difference is known beyond them: a drag of a flexible sub-assembly beside another mechanism
+  now lands exactly, where the build before was off by under a millionth of a millimetre.
 - **Memory** peaked at 273 MiB with the 201 parts open and 373 MiB with the 1,000, against 278
   and 442. The large drawing peaked at 1,319 MiB against 892, because its views are worked out
   side by side.

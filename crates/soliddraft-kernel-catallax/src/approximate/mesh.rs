@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use catallax_import::tolerant::native::NativeLocation;
 use catallax_numbers::{Decider, Refusal};
 
-use super::cover::Surfaces;
+use super::cover::{Known, ON_FACE, Surfaces};
 use super::*;
 
 /// Past this many triangles no side is halved, and the mesh says how far it strays.
@@ -45,7 +45,7 @@ struct Net<'a, 's> {
     points: Vec<Vec3>,
     triangles: Vec<([usize; 3], usize)>,
     seeds: HashMap<(usize, usize), NativeLocation>,
-    last: HashMap<usize, NativeLocation>,
+    known: HashMap<usize, Known>,
     /// How far each corner is from each of its faces.
     corners: HashMap<(usize, usize), Option<f64>>,
     /// How far each side's middle, and each triangle's inside, was found to be.
@@ -67,7 +67,7 @@ impl Net<'_, '_> {
             .iter()
             .map(|face| {
                 let near = near.iter().find_map(|corner| self.seeds.get(&(*corner, *face)));
-                near.or_else(|| self.last.get(face)).copied()
+                near.copied().or_else(|| self.known.get(face)?.near(point).1)
             })
             .collect();
         let mut on = point;
@@ -89,7 +89,6 @@ impl Net<'_, '_> {
                 moved = moved.max(foot.point.distance(on));
                 on = foot.point;
                 *seed = Some(foot.at);
-                self.last.insert(*face, foot.at);
             }
             if faces.len() == 1 || moved <= 1e-7 {
                 break;
@@ -107,7 +106,24 @@ impl Net<'_, '_> {
         if let Some(off) = self.corners.get(&(corner, face)) {
             return Ok(*off);
         }
-        let off = self.off(self.points[corner], face, &[corner], dec)?;
+        let Some(surface) = self.surfaces.get(self.keys[face]) else { return Ok(None) };
+        let point = self.points[corner];
+        // A corner made here was carried onto the face, and its place is at hand.
+        let made = match self.seeds.get(&(corner, face)) {
+            Some(at) => surface.foot(point, Some(*at), ON_FACE, dec)?.map(|foot| (foot.point.distance(point), foot.at)),
+            None => None,
+        };
+        let found = match made {
+            Some(made) => Some(made),
+            None => match self.known.entry(face).or_default().find(surface, point, dec)? {
+                (off, Some(foot)) => Some((off, foot.at)),
+                _ => None,
+            },
+        };
+        let off = found.map(|(off, _)| off);
+        if let Some((_, at)) = found {
+            self.seeds.insert((corner, face), at);
+        }
         self.corners.insert((corner, face), off);
         Ok(off)
     }
@@ -139,6 +155,18 @@ impl Net<'_, '_> {
                 let to = self.points[corners[(i + 1) % 3]].distance(self.points[at]);
                 let from = self.points[corners[(i + 2) % 3]].distance(self.points[at]);
                 room[at] = room[at].min(to.min(from) / 2.0);
+            }
+        }
+        // One found off its face before any was found on it may lie on the surface's other sheet.
+        for again in [false, true] {
+            for (at, faces) in faces.iter().enumerate() {
+                for &face in faces {
+                    if again && self.corner(at, face, dec)?.is_some_and(|off| off > ON_FACE) {
+                        self.corners.remove(&(at, face));
+                        self.seeds.remove(&(at, face));
+                    }
+                    self.corner(at, face, dec)?;
+                }
             }
         }
         for (at, faces) in faces.iter().enumerate() {
@@ -357,8 +385,8 @@ impl Net<'_, '_> {
 pub(super) fn fit(sample: &Sample, surfaces: &Surfaces<'_>, chord: f64, dec: &mut Decider) -> Result<Fitted, Refusal> {
     let positions: Vec<Vec3> = sample.positions.iter().copied().map(Vec3::from).collect();
     let corners: Vec<[usize; 3]> = sample.triangles.iter().map(|t| t.vertices).collect();
-    // A closed display may fold a sliver over its neighbour. An open one is written whole.
-    let (used, ids) = match closing(&positions, &corners, chord) {
+    // An open display is written whole.
+    let (used, ids) = match closing(&positions, &corners) {
         Ok(closed) => closed,
         Err(_) => {
             let mut welded: BTreeMap<[u64; 3], usize> = BTreeMap::new();
@@ -396,7 +424,7 @@ pub(super) fn fit(sample: &Sample, surfaces: &Surfaces<'_>, chord: f64, dec: &mu
         points,
         triangles,
         seeds: HashMap::new(),
-        last: HashMap::new(),
+        known: HashMap::new(),
         corners: HashMap::new(),
         sided: HashMap::new(),
         inner: HashMap::new(),

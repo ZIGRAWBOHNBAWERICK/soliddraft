@@ -16,22 +16,31 @@ fn refuse(code: &'static str, detail: String) -> KernelError {
 
 type Triangle = [Vec3; 3];
 
-impl Approximate {
-    /// The two ends of a straight edge.
-    fn ends(&self, topology: &Topology, body: BodyId, edge: EdgeId) -> KernelResult<[Vec3; 2]> {
-        let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
-        let at = |id: &VertexId| topology.vertices.iter().find(|v| v.id == *id).map(|v| v.position);
-        match (&info.curve, &info.vertices[..]) {
-            (CurveKind::Line, [a, b]) => Some([at(a), at(b)]),
-            _ => None,
-        }
-        .and_then(|[a, b]| Some([a?, b?]))
-        .ok_or_else(|| refuse("measure.unsupported-curve", format!("{edge} is not a finite straight edge")))
-    }
+/// What a pair is measured from: a body's faces and edges, each flat face's plane as a point
+/// and its outward normal, and its display's triangles.
+struct Pairs<'a> {
+    body: BodyId,
+    topology: &'a Topology,
+    plane: &'a dyn Fn(FaceId) -> Option<(Vec3, Vec3)>,
+    triangles: &'a dyn Fn(FaceId) -> Vec<Triangle>,
+}
 
+/// The two ends of a straight edge.
+fn ends(topology: &Topology, body: BodyId, edge: EdgeId) -> KernelResult<[Vec3; 2]> {
+    let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
+    let at = |id: &VertexId| topology.vertices.iter().find(|v| v.id == *id).map(|v| v.position);
+    match (&info.curve, &info.vertices[..]) {
+        (CurveKind::Line, [a, b]) => Some([at(a), at(b)]),
+        _ => None,
+    }
+    .and_then(|[a, b]| Some([a?, b?]))
+    .ok_or_else(|| refuse("measure.unsupported-curve", format!("{edge} is not a finite straight edge")))
+}
+
+impl Approximate {
     /// The middle of a straight edge.
     pub(crate) fn edge_midpoint(&self, body: BodyId, edge: EdgeId) -> KernelResult<PointProof> {
-        let [a, b] = self.ends(&self.topology()?, body, edge)?;
+        let [a, b] = ends(&self.topology()?, body, edge)?;
         let middle = (a + b) * 0.5;
         Ok(PointProof { coordinates: [middle.x, middle.y, middle.z].map(estimate) })
     }
@@ -43,21 +52,59 @@ impl Approximate {
         b: PairEndpoint,
         quantity: PairQuantity,
     ) -> KernelResult<Measurement> {
-        use PairEndpoint::{Edge, EdgeMidpoint, Face};
         let topology = self.topology()?;
+        let reading = self.reading()?;
+        let sample = self.sample(&catallax_mesh::MeshOptions::default())?;
+        let key = |face: FaceId| self.faces.iter().find_map(|(key, id)| (*id == face).then_some(key.as_str()));
+        let triangles = |face: FaceId| -> Vec<Triangle> {
+            let key = key(face);
+            let ranges = sample.faces.iter().filter(|f| Some(f.face.as_str()) == key);
+            let corners = ranges.flat_map(|f| sample.triangles[f.triangles.clone()].iter());
+            corners.map(|t| t.vertices.map(|v| Vec3::from(sample.positions[v]))).collect()
+        };
+        Pairs { body, topology: &topology, plane: &|face| reading.plane(key(face)?), triangles: &triangles }
+            .measure(a, b, quantity)
+    }
+}
+
+/// Measures a pair of an exact body read from a file. The file states directions to its last
+/// digit, so faces and edges that are parallel in it need not be so exactly.
+pub(crate) fn measure_import_pair(
+    kernel: &dyn Kernel,
+    body: BodyId,
+    a: PairEndpoint,
+    b: PairEndpoint,
+    quantity: PairQuantity,
+) -> KernelResult<Measurement> {
+    let topology = kernel.topology(body)?;
+    let carriers = kernel.face_carriers(body)?;
+    let mesh = kernel.tessellate(body, &TessellationParams::default())?;
+    let plane = |face: FaceId| {
+        let carrier = carriers.iter().find(|carrier| carrier.id == face)?;
+        Some((carrier.on_plane?, carrier.normal?))
+    };
+    let triangles = |face: FaceId| -> Vec<Triangle> {
+        let corners = mesh.indices.as_chunks::<3>().0.iter().zip(&mesh.triangle_faces);
+        let own = corners.filter(|(_, owner)| **owner == face);
+        own.map(|(corners, _)| corners.map(|v| Vec3::from(mesh.positions[v as usize].map(f64::from)))).collect()
+    };
+    Pairs { body, topology: &topology, plane: &plane, triangles: &triangles }.measure(a, b, quantity)
+}
+
+impl Pairs<'_> {
+    fn measure(&self, a: PairEndpoint, b: PairEndpoint, quantity: PairQuantity) -> KernelResult<Measurement> {
+        use PairEndpoint::{Edge, EdgeMidpoint, Face};
+        let ends = |edge: EdgeId| ends(self.topology, self.body, edge);
         let value = match (quantity, a, b) {
-            (PairQuantity::MinimumDistance, Face(a), Face(b)) => self.face_gap(body, a, b)?,
-            (PairQuantity::MinimumDistance, Edge(a), Edge(b)) => {
-                segment_gap(self.ends(&topology, body, a)?, self.ends(&topology, body, b)?)
-            }
+            (PairQuantity::MinimumDistance, Face(a), Face(b)) => self.face_gap(a, b)?,
+            (PairQuantity::MinimumDistance, Edge(a), Edge(b)) => segment_gap(ends(a)?, ends(b)?),
             (PairQuantity::PointDistance, EdgeMidpoint(a), EdgeMidpoint(b)) => {
                 let middle = |[p, q]: [Vec3; 2]| (p + q) * 0.5;
-                middle(self.ends(&topology, body, a)?).distance(middle(self.ends(&topology, body, b)?))
+                middle(ends(a)?).distance(middle(ends(b)?))
             }
             (PairQuantity::DirectionAngle, Edge(first), Edge(second)) => {
                 let along = |[p, q]: [Vec3; 2]| (q - p).normalized();
-                let ends = [self.ends(&topology, body, first)?, self.ends(&topology, body, second)?];
-                let (Some(u), Some(v)) = (along(ends[0]), along(ends[1])) else {
+                let (Some(u), Some(v)) = (along(ends(first)?), along(ends(second)?)) else {
                     return Err(refuse("measure.degenerate-edge", "an edge has zero length".into()));
                 };
                 if u.cross(v).length() < PARALLEL {
@@ -82,37 +129,23 @@ impl Approximate {
     }
 
     /// The smallest distance between two parallel flat faces.
-    fn face_gap(&self, body: BodyId, a: FaceId, b: FaceId) -> KernelResult<f64> {
-        let key = |face: FaceId| {
-            self.faces
-                .iter()
-                .find_map(|(key, id)| (*id == face).then_some(key.as_str()))
-                .ok_or(KernelError::UnknownFace { body, face })
+    fn face_gap(&self, a: FaceId, b: FaceId) -> KernelResult<f64> {
+        let plane = |face: FaceId| {
+            self.topology.face(face).ok_or(KernelError::UnknownFace { body: self.body, face })?;
+            (self.plane)(face).ok_or_else(|| refuse("measure.nonplanar-face", format!("face {face} is not planar")))
         };
-        let (first, second) = (key(a)?, key(b)?);
-        let reading = self.reading()?;
-        let plane = |key: &str, face: FaceId| {
-            reading.plane(key).ok_or_else(|| refuse("measure.nonplanar-face", format!("face {face} is not planar")))
-        };
-        let ((p, n), (q, m)) = (plane(first, a)?, plane(second, b)?);
+        let ((p, n), (q, m)) = (plane(a)?, plane(b)?);
         if n.cross(m).length() > PARALLEL {
             return Err(refuse("measure.nonparallel-faces", format!("faces {a} and {b} are not parallel")));
         }
         // No two points of the faces are nearer than their planes. Where the faces look at
         // each other the display's triangles reach that distance.
         let planes = (q - p).dot(n).abs();
-        let sample = self.sample(&catallax_mesh::MeshOptions::default())?;
-        let triangles = |key: &str| -> Vec<Triangle> {
-            sample
-                .faces
-                .iter()
-                .filter(|f| f.face == key)
-                .flat_map(|f| sample.triangles[f.triangles.clone()].iter())
-                .map(|t| t.vertices.map(|v| Vec3::from(sample.positions[v])))
-                .collect()
-        };
-        let reached = catallax_mesh::MeshOptions::default().chord_tolerance.to_f64_nearest() * 1e-3;
-        let nearest = nearest(&triangles(first), &triangles(second), planes + reached);
+        // The display's points are held to the chord, and an exact body's to 32 bits.
+        let far = [p, q].map(|v| v.length()).into_iter().fold(0.0, f64::max);
+        let reached = catallax_mesh::MeshOptions::default().chord_tolerance.to_f64_nearest() * 1e-3
+            + far * f64::from(f32::EPSILON);
+        let nearest = nearest(&(self.triangles)(a), &(self.triangles)(b), planes + reached);
         Ok(if nearest <= planes + reached { planes } else { nearest })
     }
 }

@@ -427,9 +427,14 @@ impl Document {
                                 self.finish(result, current, |r| {
                                     let cut = r.record.face_roles.iter().any(|o| o.role == FaceRole::Cut);
                                     let origin = Origin { tag: r.record.tag.clone(), role: FaceRole::Cut };
-                                    cut.then_some(NamedFace { origin, generator: Generator::Cut, ordinal: 0 })
-                                        .into_iter()
-                                        .collect()
+                                    cut.then_some(NamedFace {
+                                        origin,
+                                        generator: Generator::Cut,
+                                        ordinal: 0,
+                                        stated: None,
+                                    })
+                                    .into_iter()
+                                    .collect()
                                 })
                             }
                         },
@@ -513,6 +518,7 @@ impl Document {
                                             origin: Origin { tag: r.record.tag.clone(), role: o.role.clone() },
                                             generator: Generator::Imported { sha256: fingerprint.clone() },
                                             ordinal: i as u32,
+                                            stated: None,
                                         })
                                         .collect()
                                 },
@@ -2836,6 +2842,7 @@ impl Document {
                 origin: Origin { tag: r.record.tag.clone(), role: role.clone() },
                 generator: Generator::Copy { instance: *instance },
                 ordinal,
+                stated: None,
             });
             ordinal += 1;
         }
@@ -2857,6 +2864,7 @@ impl Document {
                 origin: Origin { tag: r.record.tag.clone(), role },
                 generator: Generator::Copy { instance },
                 ordinal: *count,
+                stated: None,
             });
             *count += 1;
         }
@@ -3008,7 +3016,7 @@ impl Document {
                 let n = counts.entry(generator.clone()).or_default();
                 let ordinal = *n;
                 *n += 1;
-                NamedFace { origin: Origin { tag: r.record.tag.clone(), role }, generator, ordinal }
+                NamedFace { origin: Origin { tag: r.record.tag.clone(), role }, generator, ordinal, stated: None }
             })
             .collect()
     }
@@ -3107,6 +3115,7 @@ impl Document {
                 origin: Origin { tag: r.record.tag.clone(), role: FaceRole::Other },
                 generator: Generator::Other,
                 ordinal: 0,
+                stated: None,
             }]
         })
     }
@@ -3462,7 +3471,7 @@ pub(crate) fn number(mut faces: Vec<(Origin, Generator, usize)>) -> Vec<NamedFac
             let n = counts.entry(generator.clone()).or_default();
             let ordinal = *n;
             *n += 1;
-            NamedFace { origin, generator, ordinal }
+            NamedFace { origin, generator, ordinal, stated: None }
         })
         .collect()
 }
@@ -3490,6 +3499,7 @@ fn imported_names(record: &HistoryRecord) -> Vec<NamedFace> {
         origin: Origin { tag: record.tag.clone(), role: role.clone() },
         generator: Generator::Other,
         ordinal: rank as u32,
+        stated: None,
     };
     faces.into_iter().enumerate().map(named).collect()
 }

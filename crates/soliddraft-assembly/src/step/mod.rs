@@ -257,10 +257,13 @@ impl StepImport {
     pub fn accept(&mut self, built: Result<BuiltPart, String>) -> bool {
         let Some(index) = self.queue.pop_front() else { return false };
         let name = &self.structure.definitions[index].name;
-        match built.and_then(|b| Ok((placed(b.bytes)?, b.whole))) {
-            Ok((part, whole)) => {
+        match built.and_then(|b| Ok((placed(b.bytes)?, b.whole, b.drawn))) {
+            Ok((part, whole, drawn)) => {
                 if !whole {
                     self.problems.push(format!("{name}: some of this part could not be read"));
+                }
+                if !drawn {
+                    self.problems.push(format!("{name}: some faces of this part could not be drawn"));
                 }
                 self.parts.insert(index, part);
             }
@@ -385,6 +388,8 @@ pub struct BuiltPart {
     pub bytes: Vec<u8>,
     /// False when some of the part's bodies could not be built.
     pub whole: bool,
+    /// False when the picture of the part has a face missing.
+    pub drawn: bool,
 }
 
 /// A part file as the assembly places it: its id, revision and display copy, read from
@@ -442,6 +447,10 @@ pub fn build_part(kernel: &Arc<dyn Kernel>, definition: &StepDefinition) -> Resu
         }
         doc = import(&admitted)?;
     }
+    let drawn = doc
+        .live_bodies()
+        .iter()
+        .all(|(_, body)| kernel.undrawn_faces(*body).is_ok_and(|faces| faces.iter().all(|face| face.empty)));
     let added: Vec<_> = doc.features().iter().map(|f| f.id).collect();
     doc.adopt_step_pmi(&added);
     if let Some(rgb) = colour {
@@ -463,7 +472,7 @@ pub fn build_part(kernel: &Arc<dyn Kernel>, definition: &StepDefinition) -> Resu
     // A product id the property cannot hold is left off; the part still opens.
     let _ = doc.execute(Command::EditParameters { edit: number });
     let bytes = doc.to_bytes().map_err(|e| e.to_string())?;
-    Ok(BuiltPart { bytes, whole })
+    Ok(BuiltPart { bytes, whole, drawn })
 }
 
 /// What the STEP file called an assembly, and the name the import gave its file.

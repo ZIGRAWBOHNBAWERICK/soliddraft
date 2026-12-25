@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use catallax_import::tolerant::native::{DisplaySurface, NativeLocation, NativeSurface};
-use catallax_numbers::{Decider, Refusal};
+use catallax_numbers::{Decider, Rational, Refusal};
 
 use super::*;
 
@@ -21,6 +21,11 @@ const MOST_IN_DOUBT: f64 = 0.005;
 pub(crate) enum Source<'a> {
     Held(&'a NativeSurface),
     Read(Box<NativeSurface>),
+}
+
+/// Whether a refusal says the allowance ended, and nothing about the geometry.
+fn ran_out(refusal: &Refusal) -> bool {
+    refusal.code.contains("budget") || refusal.code.contains("deadline")
 }
 
 /// A face's surface: sampled quickly near a known point, and searched whole at its source.
@@ -72,13 +77,47 @@ impl<'a> Surface<'a> {
                 }
                 Err(error) => {
                     let error = imported::error(error);
-                    if error.code.contains("budget") || error.code.contains("deadline") {
+                    if ran_out(&error) {
                         return Err(error);
                     }
                 }
             }
         }
         Ok(best.map(|(_, foot)| foot))
+    }
+
+    /// Samples of a surface of one chart, spread over its turn or its whole width, nearest to
+    /// `point` first.
+    fn starts(&self, point: Vec3, dec: &mut Decider) -> Result<Vec<NativeLocation>, Refusal> {
+        const STEPS: usize = 8;
+        let surface = match &self.source {
+            Source::Held(surface) => *surface,
+            Source::Read(surface) => surface,
+        };
+        if surface.chart_count() != 1 {
+            return Ok(Vec::new());
+        }
+        let axis = |[low, high]: &[Option<Rational>; 2]| {
+            let (from, width) = match (low, high) {
+                (Some(low), Some(high)) => (low.to_f64_nearest(), high.to_f64_nearest() - low.to_f64_nearest()),
+                _ => (0.0, surface.angular_period()),
+            };
+            (0..STEPS).map(move |i| from + width * (i as f64 + 0.5) / STEPS as f64)
+        };
+        let [first, second] = surface.domain(0);
+        let mut starts = Vec::new();
+        for u in axis(first) {
+            for v in axis(second) {
+                let Ok(at) = self.shown.location([u, v]) else { continue };
+                match self.shown.sample(at, dec).map_err(imported::error) {
+                    Ok(sample) => starts.push((Vec3::from(sample.point_mm).distance(point), at)),
+                    Err(error) if ran_out(&error) => return Err(error),
+                    Err(_) => {}
+                }
+            }
+        }
+        starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(starts.into_iter().map(|(_, at)| at).collect())
     }
 
     /// The face's outward direction at a foot, where the surface has one.
@@ -114,8 +153,9 @@ impl From<Refusal> for Gap {
 pub(crate) struct Measured {
     pub mass: MassProperties,
     pub faces: Faces,
-    /// Whether the walk took a sample of the triangles.
-    pub sampled: bool,
+    /// Whether more to spend would give the same numbers: they are not from a sample of the
+    /// triangles, nor in place of a measurement that ended early.
+    pub settled: bool,
 }
 
 /// Where each face's own area and centroid come from.
@@ -148,19 +188,133 @@ pub(super) struct Foot {
     pub(super) at: NativeLocation,
 }
 
-/// Feet found on one face, to start the next search from.
+/// A point no further from a face than this, in millimetres, is on it.
+pub(super) const ON_FACE: f64 = 1e-4;
+
+/// The places of some corners that are on a face, spread over it.
+///
+/// A surface can pass near a point twice: a cone goes on past its tip, and a circle turned
+/// about an axis beside its centre makes two sheets. A search keeps to the sheet it starts
+/// on when it starts near by, and the corners of the display are on the face's, so every
+/// other search starts from one of them.
 #[derive(Default)]
-struct Seeds {
-    corners: HashMap<usize, NativeLocation>,
+pub(super) struct Known {
+    places: Vec<(Vec3, NativeLocation)>,
+    /// The least distance between two of them.
+    apart: f64,
+}
+
+impl Known {
+    /// The nearest place to `point`, and how far it is.
+    pub(super) fn near(&self, point: Vec3) -> (f64, Option<NativeLocation>) {
+        let far = self.places.iter().map(|(at, place)| (at.distance(point), Some(*place)));
+        far.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((f64::INFINITY, None))
+    }
+
+    /// Finds a corner of the display on the face: how far its foot is, and the foot.
+    pub(super) fn find(
+        &mut self,
+        surface: &Surface<'_>,
+        corner: Vec3,
+        dec: &mut Decider,
+    ) -> Result<(f64, Option<Foot>), Refusal> {
+        let near = self.near(corner).1;
+        let mut best = (f64::INFINITY, None);
+        // While no corner is known, a search from nowhere may end on the wrong sheet.
+        let starts = if near.is_none() { surface.starts(corner, dec)? } else { Vec::new() };
+        for seed in std::iter::once(near).chain(starts.into_iter().take(4).map(Some)) {
+            if let Some(foot) = surface.foot(corner, seed, ON_FACE, dec)? {
+                let off = foot.point.distance(corner);
+                if off < best.0 {
+                    best = (off, Some(foot));
+                }
+            }
+            if best.0 <= ON_FACE {
+                break;
+            }
+        }
+        if let (off, Some(foot)) = best
+            && off <= ON_FACE
+        {
+            self.learn(corner, foot.at);
+        }
+        Ok(best)
+    }
+
+    pub(super) fn learn(&mut self, point: Vec3, place: NativeLocation) {
+        const MOST: usize = 64;
+        if self.near(point).0 <= self.apart {
+            return;
+        }
+        self.places.push((point, place));
+        while self.places.len() > MOST {
+            let first = self.places[0].0;
+            let reach = self.places.iter().map(|(at, _)| at.distance(first)).fold(0.0, f64::max);
+            self.apart = (self.apart * 2.0).max(reach / 8.0);
+            for (at, place) in std::mem::take(&mut self.places) {
+                if self.near(at).0 > self.apart {
+                    self.places.push((at, place));
+                }
+            }
+        }
+    }
+}
+
+/// Where a corner of the display lies on a face's surface.
+struct Corner {
+    /// How far it is from the surface, and the nearest point there.
+    off: f64,
+    foot: Option<Foot>,
+    /// How far the known place was that the search started from.
+    from: f64,
+}
+
+/// Where one face's corners and sides lie on its surface.
+#[derive(Default)]
+struct Places {
+    corners: HashMap<usize, Corner>,
     middles: HashMap<[usize; 2], NativeLocation>,
-    last: Option<NativeLocation>,
+    known: Known,
+}
+
+impl Places {
+    fn corner(&mut self, surface: &Surface<'_>, id: usize, point: Vec3, dec: &mut Decider) -> Result<(), Refusal> {
+        let from = self.known.near(point).0;
+        // One found off the surface is sought again from a place much nearer.
+        if self.corners.get(&id).is_some_and(|old| old.off <= ON_FACE || from >= old.from * 0.5) {
+            return Ok(());
+        }
+        let (off, foot) = self.known.find(surface, point, dec)?;
+        self.corners.insert(id, Corner { off, foot, from });
+        Ok(())
+    }
+
+    /// The nearest foot of `point` sought from each of these corners.
+    fn near(
+        &self,
+        surface: &Surface<'_>,
+        point: Vec3,
+        corners: &[usize],
+        reach: f64,
+        dec: &mut Decider,
+    ) -> Result<Option<Foot>, Refusal> {
+        let mut best: Option<Foot> = None;
+        for corner in corners {
+            let Some(at) = self.corners.get(corner).and_then(|corner| corner.foot) else { continue };
+            let Some(foot) = surface.foot(point, Some(at.at), reach, dec)? else { continue };
+            if best.is_none_or(|old| foot.point.distance(point) < old.point.distance(point)) {
+                best = Some(foot);
+            }
+        }
+        Ok(best)
+    }
 }
 
 /// The walk over the display's triangles.
 struct Walk<'a, 's> {
     surfaces: &'a Surfaces<'s>,
     chord: f64,
-    seeds: HashMap<&'a str, Seeds>,
+    places: HashMap<&'a str, Places>,
     /// The middle of each side, on its face or edge, by the corners it joins.
     middles: HashMap<[usize; 2], Vec3>,
 }
@@ -180,23 +334,30 @@ impl<'a> Walk<'a, '_> {
             return Ok(*on);
         }
         let reach = self.chord.max(0.2 * ends[0].distance(ends[1]));
+        let faces = if face == other { &[face][..] } else { &[face, other] };
+        for face in faces {
+            let surface = self.surfaces.get(*face).ok_or(Gap::Uncovered)?;
+            let places = self.places.entry(face).or_default();
+            // The second end may tell which sheet the first is on.
+            for i in [0, 1, 0] {
+                places.corner(surface, side[i], ends[i], dec)?;
+            }
+        }
         let mut on = (ends[0] + ends[1]) * 0.5;
-        let alone = face == other;
         // On an edge the two faces take turns until the point stays on both.
         for turn in 0..16 {
-            let face = if turn % 2 == 0 { face } else { other };
+            let face = faces[turn % faces.len()];
             let surface = self.surfaces.get(face).ok_or(Gap::Uncovered)?;
-            let seeds = self.seeds.entry(face).or_default();
-            let near = seeds.middles.get(&side).or_else(|| side.iter().find_map(|v| seeds.corners.get(v)));
-            let next = surface.foot(on, near.copied().or(seeds.last), reach, dec)?.ok_or(Gap::Uncovered)?;
-            seeds.last = Some(next.at);
-            seeds.middles.insert(side, next.at);
-            for corner in side {
-                seeds.corners.entry(corner).or_insert(next.at);
+            let places = self.places.entry(face).or_default();
+            let next = match places.middles.get(&side) {
+                Some(at) => surface.foot(on, Some(*at), reach, dec)?,
+                None => places.near(surface, on, &side, reach, dec)?,
             }
+            .ok_or(Gap::Uncovered)?;
+            places.middles.insert(side, next.at);
             let moved = next.point.distance(on);
             on = next.point;
-            if alone || (turn > 0 && moved <= 1e-6) {
+            if faces.len() == 1 || (turn > 0 && moved <= 1e-6) {
                 break;
             }
         }
@@ -228,21 +389,24 @@ struct Patch {
     centroid: Vec3,
     /// The volume its centre shows the quarters still miss.
     missed: f64,
+    /// The most volume the display's corners add by being off the face.
+    loose: f64,
 }
 
 /// What a walk adds to the flat triangles, each triangle by its weight.
 struct Change<'a> {
     moments: Moments,
     missed: f64,
+    loose: f64,
     /// Each face's added area and area moment.
     faces: BTreeMap<&'a str, (f64, Vec3)>,
 }
 
 impl<'a> Solid<'a> {
-    fn new(sample: &'a Sample, chord: f64) -> Result<Self, Gap> {
+    fn new(sample: &'a Sample) -> Result<Self, Gap> {
         let positions: Vec<Vec3> = sample.positions.iter().copied().map(Vec3::from).collect();
         let triangles: Vec<[usize; 3]> = sample.triangles.iter().map(|t| t.vertices).collect();
-        let (used, ids) = closing(&positions, &triangles, chord).map_err(Gap::Display)?;
+        let (used, ids) = closing(&positions, &triangles).map_err(Gap::Display)?;
         let mut solid = Self { sample, positions, triangles, used, ids, owner: HashMap::new() };
         let owner = solid
             .used
@@ -285,15 +449,24 @@ impl<'a> Walk<'a, '_> {
         let mut middle = [Vec3::ZERO; 3];
         for (i, [from, to]) in solid.sides(t).into_iter().enumerate() {
             let other = solid.owner.get(&[to, from]).copied().filter(|other| *other != key).unwrap_or(key);
-            middle[i] = self.middle(shared[i], [corner[i], corner[(i + 1) % 3]], key, other, dec)?;
+            let (from_point, to_point) = (corner[i], corner[(i + 1) % 3]);
+            let ends = if from <= to { [from_point, to_point] } else { [to_point, from_point] };
+            middle[i] = self.middle(shared[i], ends, key, other, dec)?;
         }
-        let seeds = self.seeds.entry(key).or_default();
-        let outward = shared.map(|side| surface.outward(*seeds.middles.get(&side)?, dec));
+        let places = self.places.entry(key).or_default();
+        let outward = shared.map(|side| surface.outward(*places.middles.get(&side)?, dec));
+        // How far each corner is off the face.
+        let off = solid.triangles[t].map(|v| places.corners.get(&solid.ids[v]).map_or(0.0, |corner| corner.off));
         let [a, b, c] = corner;
         let [ab, bc, ca] = middle;
-        // The centre of the curved triangle through the corners and the three middles.
-        let centre = (ab + bc + ca) * (4.0 / 9.0) - (a + b + c) * (1.0 / 9.0);
-        let near = shared.iter().find_map(|side| seeds.middles.get(side)).copied().or(seeds.last);
+        // The centre of the curved triangle through the three middles and the corners' feet: a
+        // corner off the face says nothing of how the face curves.
+        let feet = [0, 1, 2].map(|i| {
+            let foot = places.corners.get(&solid.ids[solid.triangles[t][i]]).and_then(|corner| corner.foot);
+            foot.map_or(corner[i], |foot| foot.point)
+        });
+        let centre = (ab + bc + ca) * (4.0 / 9.0) - (feet[0] + feet[1] + feet[2]) * (1.0 / 9.0);
+        let near = shared.iter().find_map(|side| places.middles.get(side)).copied();
         let area = solid.area(t);
         let on = surface.foot(centre, near, self.chord.max(0.2 * area.sqrt()), dec)?.ok_or(Gap::Uncovered)?;
         // The curved triangle's area, by its direction at the three middles. Measured along
@@ -307,7 +480,8 @@ impl<'a> Walk<'a, '_> {
         }
         let quarters = [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]];
         let middle_of = |[p, q, r]: [Vec3; 3]| (p + q + r) * (1.0 / 3.0);
-        let area_of = |[p, q, r]: [Vec3; 3]| (q - p).cross(r - p).length() * 0.5;
+        let across = |[p, q, r]: [Vec3; 3]| (q - p).cross(r - p) * 0.5;
+        let area_of = |of: [Vec3; 3]| across(of).length();
         let mut change = Moments::about(middle_of(corner));
         let (mut fine_area, mut fine_moment) = (0.0, Vec3::ZERO);
         for quarter in quarters {
@@ -326,19 +500,39 @@ impl<'a> Walk<'a, '_> {
             covers,
             centroid: fine_centroid + (fine_centroid - flat_centroid) * (1.0 / 3.0),
             missed: area * on.point.distance(centre),
+            loose: loose(off, across(corner), [across(quarters[0]), across(quarters[1]), across(quarters[2])], corner),
         })
     }
 }
 
+/// The most volume that corners `off` their face add to a triangle, by the areas of the
+/// triangle and of the quarter at each corner, with their directions.
+///
+/// Moving a corner by `d` changes a flat triangle's volume by a third of `d` along its area.
+/// The volume is four thirds of the quarters' less a third of the triangle's, so a corner
+/// counts by how far four times its quarter is from the triangle. On a flat face they are
+/// equal and the corner counts for nothing: the middles of the sides, which are on the
+/// face, carry it all. What is left is the square of the distance along the longest side.
+fn loose(off: [f64; 3], whole: Vec3, quarters: [Vec3; 3], [a, b, c]: [Vec3; 3]) -> f64 {
+    // A corner that was not found may be anywhere.
+    if off.iter().any(|off| !off.is_finite()) {
+        return f64::INFINITY;
+    }
+    let first: f64 = off.iter().zip(quarters).map(|(off, quarter)| off * (quarter * 4.0 - whole).length()).sum();
+    let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
+    first / 9.0 + off.iter().sum::<f64>().powi(2) * longest / 54.0
+}
+
 impl<'a> Change<'a> {
     fn new(origin: Vec3) -> Self {
-        Self { moments: Moments::about(origin), missed: 0.0, faces: BTreeMap::new() }
+        Self { moments: Moments::about(origin), missed: 0.0, loose: 0.0, faces: BTreeMap::new() }
     }
 
     /// Adds what one face's walk found, `times` over.
     fn add_face(&mut self, face: &Change<'a>, times: f64) {
         self.moments.add_moved(&face.moments, times);
         self.missed += times * face.missed;
+        self.loose += times * face.loose;
         for (key, (area, moment)) in &face.faces {
             let (total, sum) = self.faces.entry(key).or_insert((0.0, Vec3::ZERO));
             *total += times * area;
@@ -349,6 +543,7 @@ impl<'a> Change<'a> {
     fn add(&mut self, solid: &Solid<'a>, t: usize, patch: &Patch, weight: f64) {
         self.moments.add_moved(&patch.change, weight);
         self.missed += weight * patch.missed;
+        self.loose += weight * patch.loose;
         let flat = solid.area(t);
         let [a, b, c] = solid.corners(t);
         let (area, moment) = self.faces.entry(solid.face(t)).or_insert((0.0, Vec3::ZERO));
@@ -418,6 +613,22 @@ impl Part<'_> {
     fn new(origin: Vec3) -> Self {
         Self { area: 0.0, of: Vec::new(), change: Change::new(origin), stood: 0.0, shares: Vec::new() }
     }
+
+    /// How far in volume the picks may be off all of the face's triangles, which are drawn
+    /// within `chord` of it: the variance of what they add, and where fewer than two were
+    /// measured, which says nothing of how the others differ, the most there can be.
+    fn doubt(&self, chord: f64) -> (f64, f64) {
+        let n = self.shares.len() as f64;
+        match self.shares.len() {
+            all if all >= self.of.len() => (0.0, 0.0),
+            0 | 1 => (0.0, self.area * chord),
+            _ => {
+                let mean = self.shares.iter().sum::<f64>() / n;
+                let spread = self.shares.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0);
+                (self.area * self.area * spread / n, 0.0)
+            }
+        }
+    }
 }
 
 /// What the walk of every triangle adds, or where that takes more than `walk_work`, a
@@ -471,19 +682,16 @@ fn walk_or_sample<'a>(
         }
     }
     let mut change = Change::new(origin);
-    let (mut unmeasured, mut variance) = (0.0, 0.0);
+    let (mut unmeasured, mut variance, mut unknown) = (0.0, 0.0, 0.0);
     for face in faces.values() {
+        let (varies, most) = face.doubt(walk.chord);
+        variance += varies;
+        unknown += most;
         if face.stood <= 0.0 {
             unmeasured += face.area;
             continue;
         }
         change.add_face(&face.change, face.area / face.stood);
-        let n = face.shares.len() as f64;
-        if face.shares.len() > 1 && face.shares.len() < face.of.len() {
-            let mean = face.shares.iter().sum::<f64>() / n;
-            let spread = face.shares.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0);
-            variance += face.area * face.area * spread / n;
-        }
     }
     if change.missed > most {
         return Err(Gap::Uncovered);
@@ -503,7 +711,7 @@ fn walk_or_sample<'a>(
             return Ok((answer?, None));
         }
     }
-    Ok((change, Some(3.0 * variance.sqrt())))
+    Ok((change, Some(3.0 * variance.sqrt() + unknown)))
 }
 
 /// Measures the solid the display closes, on `surfaces`: every triangle where that takes no
@@ -515,13 +723,13 @@ pub(crate) fn measure(
     walk_work: u64,
     dec: &mut Decider,
 ) -> Result<Measured, Gap> {
-    let solid = Solid::new(sample, chord)?;
+    let solid = Solid::new(sample)?;
     let mut flat = Moments::about(solid.middle_of_box());
     for &t in &solid.used {
         flat.add(solid.corners(t), 1.0);
     }
     let most = flat.volume.abs() * MOST_IN_DOUBT;
-    let mut walk = Walk { surfaces, chord, seeds: HashMap::new(), middles: HashMap::new() };
+    let mut walk = Walk { surfaces, chord, places: HashMap::new(), middles: HashMap::new() };
     let (change, spread) = walk_or_sample(&mut walk, &solid, most, walk_work, dec)?;
     // Chords miss a curved face by the square of their length, so halving them leaves a
     // quarter of the miss: a third of the change more takes it out.
@@ -529,8 +737,9 @@ pub(crate) fn measure(
     whole.add_moved(&change.moments, 4.0 / 3.0);
     whole.area = (flat.area + change.faces.values().map(|(area, _)| area).sum::<f64>()).abs();
     // What the centres show the quarters still miss, a twentieth of all the faces changed,
-    // and three times how far a sample of them usually lies from all.
-    let coarse = change.missed + (whole.volume - flat.volume).abs() / 20.0;
+    // what corners off their faces add, and three times how far a sample of the triangles
+    // usually lies from all.
+    let coarse = change.missed + (whole.volume - flat.volume).abs() / 20.0 + change.loose;
     if coarse > most {
         return Err(Gap::Uncovered);
     }
@@ -541,7 +750,7 @@ pub(crate) fn measure(
     let mut mass = whole.properties().map_err(Gap::Display)?;
     mass.estimate = Some(MassEstimate { volume_error: Some(error / mass.volume) });
     let faces = Faces::Measured(face_numbers(&solid, &change));
-    Ok(Measured { mass, faces, sampled: spread.is_some() })
+    Ok(Measured { mass, faces, settled: spread.is_none() })
 }
 
 /// The area and centroid of each walked face, its flat triangles and what the walk added.
@@ -571,8 +780,7 @@ mod tests {
     const RADIUS: f64 = 10.0;
     const HEIGHT: f64 = 6.0;
 
-    /// A disc with one rim vertex written 0.1 mm off its rim, so it opens within tolerances
-    /// and its display takes a few long chords round.
+    /// A disc with one rim vertex written 0.1 mm off its rim, so it opens within tolerances.
     fn disc() -> Arc<Approximate> {
         let kernel = crate::CatallaxKernel::new();
         let profile = Profile::circle(Plane::XY, [0.0, 0.0].into(), RADIUS);
@@ -603,13 +811,26 @@ mod tests {
         use std::f64::consts::PI;
 
         let disc = disc();
+        let Geometry::Imported { opened, index } = &disc.geometry else { unreachable!() };
+        let mut dec = Decider::default();
+        let surfaces = imported::surfaces(opened, *index, &mut dec).unwrap();
+        let coarse = catallax_mesh::MeshOptions {
+            chord_tolerance: Rational::from_ratio(1, 4).unwrap(),
+            angular_deviation: None,
+            ..Default::default()
+        };
+        let sample = disc.sample(&coarse).unwrap();
         let volume = PI * RADIUS * RADIUS * HEIGHT;
-        let drawn = disc.display_mass().unwrap().volume;
-        assert!((drawn / volume - 1.0).abs() > 0.02, "the display follows the disc, so it proves nothing: {drawn}");
+        let positions: Vec<Vec3> = sample.positions.iter().copied().map(Vec3::from).collect();
+        let triangles: Vec<_> = sample.triangles.iter().map(|t| t.vertices).collect();
+        let off = |found: f64| (found / volume - 1.0).abs();
+        let drawn = off(mass_of_closed(&positions, &triangles).unwrap().volume);
+        assert!(drawn > 0.001, "the display follows the disc, so it proves nothing: {drawn}");
 
-        let mass = disc.mass_properties().unwrap();
+        let measured = measure(&sample, &surfaces, 0.01, WALK_WORK, &mut dec).unwrap();
+        let mass = measured.mass;
         let stated = mass.estimate.unwrap().volume_error.unwrap();
-        assert!((mass.volume / volume - 1.0).abs() <= stated && stated < 0.002, "{mass:?}");
+        assert!(off(mass.volume) <= stated && off(mass.volume) < drawn / 10.0 && stated < 0.002, "{mass:?}");
         let area = 2.0 * PI * RADIUS * (RADIUS + HEIGHT);
         assert!((mass.area / area - 1.0).abs() < 0.001, "{mass:?}");
         assert!(mass.centroid.distance(Vec3::new(0.0, 0.0, HEIGHT / 2.0)) < 0.01, "{mass:?}");
@@ -630,6 +851,39 @@ mod tests {
             point[2] += 4.0;
         }
         sample
+    }
+
+    /// A half circle turned about an axis 0.02 mm beside its centre makes two sheets 0.04 mm
+    /// apart. Every search keeps to the one the corners are on.
+    #[test]
+    fn a_search_keeps_to_the_sheet_the_corners_are_on() {
+        let text = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\n\
+            FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+            #1=CARTESIAN_POINT('',(-0.02,0.,0.));\n#2=DIRECTION('',(0.,1.,0.));\n#3=DIRECTION('',(0.,0.,1.));\n\
+            #4=AXIS2_PLACEMENT_3D('',#1,#2,#3);\n#5=CIRCLE('',#4,2.);\n\
+            #6=TRIMMED_CURVE('',#5,(PARAMETER_VALUE(0.02)),(PARAMETER_VALUE(3.12)),.T.,.PARAMETER.);\n\
+            #7=CARTESIAN_POINT('',(0.,0.,0.));\n#8=AXIS1_PLACEMENT('',#7,#3);\n\
+            #9=SURFACE_OF_REVOLUTION('',#6,#8);\nENDSEC;\nEND-ISO-10303-21;\n";
+        let mut dec = Decider::default();
+        let source = catallax_import::geometry_source::ParsedStep::read(text.as_bytes(), &mut dec).unwrap();
+        let radians = catallax_import::geometry_source::AngleUnit::Radians;
+        let one = Rational::from_ratio(1, 1).unwrap();
+        let surface = NativeSurface::from_source(&source, 9, &one, radians, &mut dec).unwrap();
+        let surface = Surface::new(Source::Read(Box::new(surface)), true, &mut dec).unwrap();
+        // The sheet nearer the axis, a turn of points on it.
+        let on = |turn: f64, tilt: f64, inward: f64| {
+            let radius = (2.0 - inward) * tilt.sin() - 0.02;
+            Vec3::new(radius * turn.cos(), radius * turn.sin(), (2.0 - inward) * tilt.cos())
+        };
+        let mut places = Places::default();
+        for i in 0..24 {
+            let (turn, tilt) = (f64::from(i) * 2.4, 0.6 + f64::from(i % 7) * 0.3);
+            places.corner(&surface, i as usize, on(turn, tilt, 0.0), &mut dec).unwrap();
+            assert!(places.corners[&(i as usize)].off <= ON_FACE, "corner {i}");
+            let inside = on(turn + 0.1, tilt + 0.05, 0.01);
+            let foot = places.near(&surface, inside, &[i as usize], 0.05, &mut dec).unwrap().unwrap();
+            assert!((foot.point.distance(inside) - 0.01).abs() < 1e-4, "corner {i}: {}", foot.point.distance(inside));
+        }
     }
 
     #[test]
@@ -670,8 +924,8 @@ mod tests {
     /// The same surface, each triangle cut into four at the middles of its sides, on the
     /// face or the edge they lie on.
     fn quartered(sample: &Sample, surfaces: &Surfaces<'_>, dec: &mut Decider) -> Sample {
-        let solid = Solid::new(sample, 0.01).unwrap();
-        let mut walk = Walk { surfaces, chord: 0.01, seeds: HashMap::new(), middles: HashMap::new() };
+        let solid = Solid::new(sample).unwrap();
+        let mut walk = Walk { surfaces, chord: 0.01, places: HashMap::new(), middles: HashMap::new() };
         let mut positions = sample.positions.clone();
         let mut made = HashMap::new();
         let mut triangles = Vec::new();
@@ -698,6 +952,51 @@ mod tests {
         Sample { positions, triangles, ..sample.clone() }
     }
 
+    /// A face whose picks were too costly is still in doubt by as far as its display may stray.
+    #[test]
+    fn a_face_the_sample_missed_adds_to_the_stated_error() {
+        let part = |shares: &[f64]| Part {
+            area: 50.0,
+            of: vec![0, 1, 2, 3],
+            shares: shares.to_vec(),
+            ..Part::new(Vec3::ZERO)
+        };
+        assert_eq!(part(&[]).doubt(0.01), (0.0, 0.5));
+        assert_eq!(part(&[0.002]).doubt(0.01), (0.0, 0.5));
+        assert_eq!(part(&[0.002, 0.002]).doubt(0.01), (0.0, 0.0));
+        let (variance, most) = part(&[0.001, 0.003]).doubt(0.01);
+        assert!((variance - 2500.0 * 2e-6 / 2.0).abs() < 1e-12 && most == 0.0, "{variance} {most}");
+        assert_eq!(part(&[0.002; 4]).doubt(0.01), (0.0, 0.0), "every triangle was measured");
+    }
+
+    /// Corners off a flat face move nothing, since the middles of the sides carry it. On a
+    /// curved one they count by how far it turns within the triangle.
+    #[test]
+    fn a_corner_off_its_face_counts_only_as_far_as_the_face_curves() {
+        let at = |x: f64, y: f64, bend: f64| Vec3::new(x, y, -bend * x * x);
+        let doubt = |bend: f64, off: f64| {
+            let [a, b, c] = [at(0.0, 0.0, bend), at(2.0, 0.0, bend), at(0.0, 2.0, bend)];
+            let [ab, bc, ca] = [at(1.0, 0.0, bend), at(1.0, 1.0, bend), at(0.0, 1.0, bend)];
+            let across = |[p, q, r]: [Vec3; 3]| (q - p).cross(r - p) * 0.5;
+            let quarters = [[a, ab, ca], [ab, b, bc], [ca, bc, c]];
+            // What lifting each corner by `off` does to the volume measured under the triangle.
+            let volume = |lift: f64| {
+                let up = Vec3::new(0.0, 0.0, lift);
+                let [a, b, c] = [a + up, b + up, c + up];
+                let under = |of: [Vec3; 3]| (of[0].z + of[1].z + of[2].z) / 3.0 * across(of).z;
+                let fine: f64 = [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]].into_iter().map(under).sum();
+                fine * (4.0 / 3.0) - under([a, b, c]) / 3.0
+            };
+            (loose([off; 3], across([a, b, c]), quarters.map(across), [a, b, c]), (volume(off) - volume(0.0)).abs())
+        };
+        let (flat, moved) = doubt(0.0, 0.02);
+        assert!(moved < 1e-12 && flat < 0.0003, "{flat} {moved}");
+        let (curved, moved) = doubt(0.1, 0.02);
+        assert!(moved <= curved, "{curved} {moved}");
+        assert!(curved > flat && curved < 2.0 * 0.02 / 3.0, "less than the whole triangle by the distance: {curved}");
+        assert_eq!(loose([f64::INFINITY, 0.0, 0.0], Vec3::Z, [Vec3::Z * 0.25; 3], [Vec3::ZERO; 3]), f64::INFINITY);
+    }
+
     #[test]
     fn a_walk_too_long_for_its_share_is_measured_from_a_sample() {
         use std::f64::consts::PI;
@@ -714,7 +1013,7 @@ mod tests {
             measure(&sample, &surfaces, 0.01, 1, &mut dec)
         });
         let measured = measured.unwrap();
-        assert!(measured.sampled);
+        assert!(!measured.settled);
         let stated = measured.mass.estimate.unwrap().volume_error.unwrap();
         let volume = PI * RADIUS * RADIUS * HEIGHT;
         assert!((measured.mass.volume / volume - 1.0).abs() <= stated && stated < 0.005, "{:?}", measured.mass);

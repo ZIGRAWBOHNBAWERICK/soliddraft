@@ -61,7 +61,7 @@ pub use request::{
 };
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "9ff0df269d3b6c688812884f011e41517a416460";
+pub const CATALLAX_REVISION: &str = "1e8bacf0ce4f175588ea5a124d8037de6c5687f3";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -99,8 +99,9 @@ struct State {
     /// The file and body each exact checkpoint of a tolerant import was made from, by the
     /// checkpoint's SHA-256.
     checkpoints: BTreeMap<String, (String, String)>,
-    /// Default STEP admission shared by the file's body imports and repair preview.
-    tolerant_imports: BTreeMap<String, Arc<catallax_import::tolerant::opened::OpenedStep>>,
+    /// Default STEP admission shared by the file's body imports and repair preview, with the
+    /// largest share of work it is known to be the answer for.
+    tolerant_imports: BTreeMap<String, (Arc<catallax_import::tolerant::opened::OpenedStep>, u64)>,
     /// Each admitted file's import evidence, shared by the records of its bodies. It
     /// runs to megabytes, so a copy per body is what made assemblies take gigabytes.
     tolerant_evidence: BTreeMap<String, (Arc<catallax_import::tolerant::opened::OpenedStep>, SharedJson)>,
@@ -203,6 +204,8 @@ struct Solid {
     topology: OnceLock<KernelResult<Topology>>,
     measured: OnceLock<KernelResult<Topology>>,
     mass: OnceLock<KernelResult<MassProperties>>,
+    /// The work proving them may take before they are measured on the faces instead.
+    mass_proof: u64,
 }
 
 /// A display key as text, which a hand-over carries between kernels.
@@ -844,6 +847,7 @@ impl CatallaxKernel {
             topology,
             measured: OnceLock::new(),
             mass: OnceLock::new(),
+            mass_proof: MASS_WORK,
         });
         // A build kept for a hand-over takes what adopting it unread needs, while the
         // body that made it is at hand: later features may release it.
@@ -1134,6 +1138,11 @@ impl CatallaxKernel {
     /// written as a mesh where one built within a tolerance here is not.
     fn imported_approximate(&self, body: BodyId) -> KernelResult<Option<Arc<approximate::Approximate>>> {
         Ok(self.approximate(body)?.filter(|approximate| approximate.imported_solid()))
+    }
+
+    /// Whether a body, exact or not, was read from a STEP file, before or after features.
+    fn read_from_file(&self, body: BodyId) -> KernelResult<bool> {
+        Ok(self.state()?.get(body)?.steps.values().any(|step| step["op"] == OpKind::ImportStep.name()))
     }
 }
 
@@ -1778,8 +1787,122 @@ fn query_error(query: &str, error: catallax_numbers::Refusal) -> KernelError {
     KernelError::QueryFailed { query: query.into(), code: 0, message: format!("{}: {}", error.code, error.detail) }
 }
 
-/// A spline body's mass properties estimated on its display mesh, for when the measure
-/// cannot enclose them within its budget or has no measure for a trimmed spline face.
+/// An exact body's mass properties, within the enclosures Catallax proves for them. `None`
+/// where it has no proof for the body's spline faces.
+fn proven_mass(solid: &Solid) -> KernelResult<Option<MassProperties>> {
+    let built = solid.app.checkpoint.built();
+    let accuracy = catallax_measure::Accuracy::default();
+    let fitted = built.model.blend_base(built.result).is_some();
+    let mass = numerical("mass_properties", |dec| {
+        let mut measure = || catallax_measure::mass_properties(&built.model, built.result, &accuracy, dec);
+        let result = if fitted { catallax_numbers::refund_on_refusal(measure) } else { measure() };
+        match result {
+            // A failure to enclose second moments must not hide measurements we already offer.
+            Err(_) if fitted => {
+                let measured = catallax_measure::volume_area_centroid(&built.model, built.result, &accuracy, dec)?;
+                Ok(catallax_numbers::Answer::with_marks(
+                    catallax_measure::MassProperties {
+                        volume: measured.value.volume,
+                        area: measured.value.area,
+                        centroid: measured.value.centroid,
+                        inertia: None,
+                    },
+                    measured.marks,
+                ))
+            }
+            result => result,
+        }
+    });
+    let mass = match mass {
+        Ok(answer) => answer.value,
+        // A spline face whose moments the measure cannot enclose within its
+        // budget, or a trimmed piece of a spline face it has no measure for.
+        Err(refusal)
+            if matches!(
+                refusal.code,
+                "measure.budget-exhausted" | "measure.unsupported-surface" | "numbers.geometric-gap-unproven"
+            ) && solid.has_splines() =>
+        {
+            return Ok(None);
+        }
+        Err(refusal) => return Err(query_error("mass_properties", refusal)),
+    };
+    let inertia_enclosure = if fitted {
+        mass.inertia.as_ref().map(|tensor| {
+            tensor
+                .each_ref()
+                .map(|row| row.each_ref().map(|entry| [-step::f64_up(&(-&entry.lo)), step::f64_up(&entry.hi)]))
+        })
+    } else {
+        None
+    };
+    Ok(Some(MassProperties {
+        volume: convert::midpoint(&mass.volume),
+        area: convert::midpoint(&mass.area),
+        centroid: mass.centroid.map(|c| Vec3::from(c.each_ref().map(convert::midpoint))).ok_or_else(|| {
+            KernelError::Unsupported(
+                "centroid of an empty body is not available in the Catallax application entry".into(),
+            )
+        })?,
+        inertia: mass.inertia.map(|i| i.map(|row| row.each_ref().map(convert::midpoint))),
+        inertia_enclosure,
+        estimate: None,
+    }))
+}
+
+/// An exact body's mass properties without a proof, for when there is none or it takes more
+/// work than a request may do: measured on its faces as an approximate body's are, or from
+/// its display alone where its faces cannot be read one by one. Either way they say how far
+/// they may be off. Also whether more to spend would give the same.
+fn estimated_mass(solid: &Solid) -> KernelResult<(MassProperties, bool)> {
+    let answer = solid.rendering()?;
+    let display = match answer.as_ref() {
+        catallax_numbers::OperationResult::Proven(answer) => &answer.value,
+        catallax_numbers::OperationResult::Bounded(answer) => answer.value(),
+        catallax_numbers::OperationResult::Refused(refusal) => {
+            return Err(query_error("mass_properties", refusal.clone()));
+        }
+    };
+    let built = solid.app.checkpoint.built();
+    let model = &built.model;
+    let key = |face: catallax_topology::FaceId| face.index().to_string();
+    let sample = approximate::Sample {
+        positions: display.geometry.positions.clone(),
+        triangles: (display.geometry.triangles.iter())
+            .map(|triangle| catallax_mesh::Triangle { vertices: triangle.vertices, face: key(triangle.face) })
+            .collect(),
+        ..Default::default()
+    };
+    let chord = MeshOptions::default().chord_tolerance.to_f64_nearest();
+    let (measured, _) = RequestPolicy::Mass.run(|| {
+        let mut dec = catallax_numbers::Decider::default();
+        let surfaces = approximate::model_surfaces(model, built.result, key, &mut dec).ok()?;
+        approximate::measure_on_faces(&sample, &surfaces, chord, approximate::WALK_WORK, &mut dec).ok()
+    });
+    if let Some(measured) = measured {
+        return Ok((measured.mass, measured.settled));
+    }
+    // The display's measured distance from the curved faces, over their area, bounds how
+    // much volume it can miss.
+    let mass = display_mass(solid)?;
+    let curved = |face| !matches!(model.geom().surface(model.face(face).surface), catallax_shapes::Surface::Plane(_));
+    let corner = |vertex: usize| Vec3::from(display.geometry.positions[vertex]);
+    let area: f64 = display
+        .geometry
+        .triangles
+        .iter()
+        .filter(|triangle| curved(triangle.face))
+        .map(|triangle| {
+            let [a, b, c] = triangle.vertices.map(corner);
+            (b - a).cross(c - a).length() * 0.5
+        })
+        .sum();
+    let missed = area * display.measurement.maximum_deviation.to_f64_nearest();
+    let estimate = Some(MassEstimate { volume_error: Some(missed / mass.volume) });
+    Ok((MassProperties { estimate, ..mass }, false))
+}
+
+/// The mass properties of what an exact body's display encloses, marked as an estimate.
 fn display_mass(solid: &Solid) -> KernelResult<MassProperties> {
     let answer = solid.rendering()?;
     let mesh = match answer.as_ref() {
@@ -1791,8 +1914,7 @@ fn display_mass(solid: &Solid) -> KernelResult<MassProperties> {
     };
     let positions: Vec<Vec3> = mesh.geometry.positions.iter().copied().map(Vec3::from).collect();
     let triangles: Vec<[usize; 3]> = mesh.geometry.triangles.iter().map(|t| t.vertices).collect();
-    let chord = MeshOptions::default().chord_tolerance.to_f64_nearest();
-    approximate::mass_of_closed(&positions, &triangles, chord).map_err(|why| KernelError::Unsupported(why.into()))
+    approximate::mass_of_closed(&positions, &triangles).map_err(|why| KernelError::Unsupported(why.into()))
 }
 
 /// Refuses a certified mesh whose chord bound the interface's f32 positions would break.
@@ -3217,78 +3339,29 @@ impl Kernel for CatallaxKernel {
                     "A surface body encloses no volume, so it has no mass properties.".into(),
                 ));
             }
-            solid
-                .mass
-                .get_or_init(|| {
-                    let built = solid.app.checkpoint.built();
-                    let accuracy = catallax_measure::Accuracy::default();
-                    let fitted = built.model.blend_base(built.result).is_some();
-                    let mass = numerical("mass_properties", |dec| {
-                        let mut measure =
-                            || catallax_measure::mass_properties(&built.model, built.result, &accuracy, dec);
-                        let result = if fitted { catallax_numbers::refund_on_refusal(measure) } else { measure() };
-                        match result {
-                            // A failure to enclose second moments must not hide measurements we already offer.
-                            Err(_) if fitted => {
-                                let measured =
-                                    catallax_measure::volume_area_centroid(&built.model, built.result, &accuracy, dec)?;
-                                Ok(catallax_numbers::Answer::with_marks(
-                                    catallax_measure::MassProperties {
-                                        volume: measured.value.volume,
-                                        area: measured.value.area,
-                                        centroid: measured.value.centroid,
-                                        inertia: None,
-                                    },
-                                    measured.marks,
-                                ))
-                            }
-                            result => result,
-                        }
-                    });
-                    let mass = match mass {
-                        Ok(answer) => answer.value,
-                        // A spline face whose moments the measure cannot enclose within its
-                        // budget, or a trimmed piece of a spline face it has no measure for:
-                        // the display estimates them, as it does for an approximate body.
-                        Err(refusal)
-                            if matches!(
-                                refusal.code,
-                                "measure.budget-exhausted"
-                                    | "measure.unsupported-surface"
-                                    | "numbers.geometric-gap-unproven"
-                            ) && solid.has_splines() =>
-                        {
-                            // An exact part reads as it did before estimates were marked.
-                            return display_mass(&solid).map(|mass| MassProperties { estimate: None, ..mass });
-                        }
-                        Err(refusal) => return Err(query_error("mass_properties", refusal)),
-                    };
-                    let inertia_enclosure = if fitted {
-                        mass.inertia.as_ref().map(|tensor| {
-                            tensor.each_ref().map(|row| {
-                                row.each_ref().map(|entry| [-step::f64_up(&(-&entry.lo)), step::f64_up(&entry.hi)])
-                            })
-                        })
-                    } else {
-                        None
-                    };
-                    Ok(MassProperties {
-                        volume: convert::midpoint(&mass.volume),
-                        area: convert::midpoint(&mass.area),
-                        centroid: mass.centroid.map(|c| Vec3::from(c.each_ref().map(convert::midpoint))).ok_or_else(
-                            || {
-                                KernelError::Unsupported(
-                                    "centroid of an empty body is not available in the Catallax application entry"
-                                        .into(),
-                                )
-                            },
-                        )?,
-                        inertia: mass.inertia.map(|i| i.map(|row| row.each_ref().map(convert::midpoint))),
-                        inertia_enclosure,
-                        estimate: None,
-                    })
-                })
-                .clone()
+            if let Some(mass) = solid.mass.get() {
+                return mass.clone();
+            }
+            // The weight is known whether or not its proof fits the work a request may do.
+            let work = solid.mass_proof;
+            let (proven, share) = request::within_share(work, || proven_mass(&solid));
+            // Whether the next to ask would get no further with the proof.
+            let tried = proven.is_some() || share == work;
+            let (mass, lasts) = match proven.transpose() {
+                Ok(Some(Some(mass))) => (Ok(mass), true),
+                Err(refusal) => (Err(refusal), true),
+                _ if approximate::stopped() => {
+                    return Err(KernelError::Unavailable("the measurement was stopped".into()));
+                }
+                _ => {
+                    let whole = approximate::whole_allowance();
+                    let measured = estimated_mass(&solid);
+                    let settled = measured.as_ref().is_ok_and(|(_, settled)| *settled);
+                    (measured.map(|(mass, _)| mass), settled || (whole && !approximate::stopped()))
+                }
+            };
+            // One that ended early is not the answer for the next, who may have more to spend.
+            if tried && lasts { solid.mass.get_or_init(|| mass).clone() } else { mass }
         })
     }
 
@@ -3422,6 +3495,10 @@ impl Kernel for CatallaxKernel {
         self.approximate(body)?.map(|approximate| approximate.face_numbers(face)).transpose()
     }
 
+    fn undrawn_faces(&self, body: BodyId) -> KernelResult<Vec<UndrawnFace>> {
+        self.approximate(body)?.map_or(Ok(Vec::new()), |approximate| approximate.undrawn_faces())
+    }
+
     fn face_area(&self, body: BodyId, face: FaceId) -> KernelResult<Measurement> {
         self.observe("face_area", || match self.approximate(body)? {
             Some(approximate) => approximate.face_area(face),
@@ -3445,7 +3522,17 @@ impl Kernel for CatallaxKernel {
     ) -> KernelResult<Measurement> {
         self.observe("measure_pair", || match self.imported_approximate(body)? {
             Some(approximate) => approximate.measure_pair(body, a, b, quantity),
-            None => measure::measure_pair(self, body, a, b, quantity),
+            None => match measure::measure_pair(self, body, a, b, quantity) {
+                Err(KernelError::QueryFailed { message, .. })
+                    if ["measure.nonparallel-faces", "measure.angle-domain"]
+                        .iter()
+                        .any(|code| message.starts_with(code))
+                        && self.read_from_file(body)? =>
+                {
+                    approximate::measure_import_pair(self, body, a, b, quantity)
+                }
+                answer => answer,
+            },
         })
     }
 
@@ -3637,6 +3724,9 @@ impl Kernel for CatallaxKernel {
             }
             let solid = self.solid(body)?;
             let built = solid.app.checkpoint.built();
+            if self.read_from_file(body)? {
+                return approximate::recognise_import(&built.model, built.result, &solid.ids.faces);
+            }
             recognition::recognise(&built.model, built.result, &solid.ids.faces)
         })
     }

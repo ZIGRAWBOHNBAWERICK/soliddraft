@@ -227,6 +227,7 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
         assert!(app.state().state.import_dialog.is_some());
         app.get_by_role_and_label(egui::accesskit::Role::Button, "Accept").click();
         import_open::settle(&mut app);
+        render_steps::settle_display(&mut app);
         let doc = &app.state().state.doc;
         let body = doc.display_body().unwrap_or_else(|| {
             panic!(

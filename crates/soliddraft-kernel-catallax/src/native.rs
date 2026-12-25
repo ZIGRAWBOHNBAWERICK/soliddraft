@@ -327,7 +327,7 @@ fn hole_axis(
         let off = dot(&plus(&origin, &times(&near, &Rational::from_i64(-1))), &into);
         // A stage's depth is a length, so only it needs the normal's.
         let deep = on.depth / square.to_f64_nearest().sqrt();
-        let along = &off / &square + number(deep, "hole stage depth")?.value();
+        let along = &off / &square + number(deep, "hole stage depth")?.value().clone();
         let centre = plus(&near, &times(&into, &along));
         return Ok((Point3(numbers(centre)), Vector3(numbers(into))));
     };

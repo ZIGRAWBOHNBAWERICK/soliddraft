@@ -5,14 +5,11 @@
 use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::command_tools::board_bracket;
-use soliddraft_app::document::Document;
 use soliddraft_app::drawing::LinkState;
 use soliddraft_app::state::AppState;
 use soliddraft_assistant::Caller;
 use soliddraft_assistant::tools::call_checked;
-use soliddraft_kernel_api::counting::Counting;
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
 
 struct Session {
     state: AppState,
@@ -641,14 +638,13 @@ fn costly_parts_keep_their_hidden_lines_in_an_assembly_view() {
     }
 }
 
-/// The window's Make drawing works the views out on another thread: Cancel drops it, and
-/// left alone it opens the drawing. The parts are rebuilt there too, so Cancel covers
-/// that: the document holds no rebuilt part until the drawing arrives.
+/// The window's Make drawing works the views out on another thread and opens the drawing
+/// when they arrive. The parts are rebuilt there too: the document holds no rebuilt part
+/// until then. Its Cancel is tested where the job can be held, in `drawing/job.rs`.
 #[test]
-fn a_drawing_made_from_the_window_can_be_cancelled() {
-    use egui::accesskit::Role;
+fn a_drawing_made_from_the_window_is_worked_out_off_the_interface_thread() {
     use egui_dock::DockState;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::Harness;
     use soliddraft_app::app::Tab;
     use soliddraft_app::assembly::{self, AssemblyAction};
     use soliddraft_app::assembly_files::{FilesAction, drawing};
@@ -658,10 +654,8 @@ fn a_drawing_made_from_the_window_can_be_cancelled() {
     first.block("block.dwprt", 40.0);
     first.call("make_assembly", json!({}));
     first.call("assembly_save", json!({ "path": first.path("cancel.dwasm") }));
-    // Opened afresh, so that no part of it is rebuilt yet, on a kernel whose work can be held.
-    let kernel = Arc::new(Counting::new(soliddraft_app::startup::kernel()));
+    // Opened afresh, so that no part of it is rebuilt yet.
     let mut s = Session::new("cancel-window");
-    s.state = AppState::new(Document::new("Part1", kernel.clone()));
     s.call("open", json!({ "path": first.path("cancel.dwasm") }));
     let rebuilt = |state: &AppState| {
         let doc = &state.assembly.session.as_ref().expect("an assembly is open").doc;
@@ -677,23 +671,6 @@ fn a_drawing_made_from_the_window_can_be_cancelled() {
         assert!(harness.state().assembly.drawing_job.is_some(), "{:?}", harness.state().note.as_ref().map(|n| &n.text));
         assert!(!rebuilt(harness.state()), "the part was rebuilt on the interface thread");
     };
-    // The job waits in its rebuild until Cancel is in, so it cannot finish before the click.
-    let held = Arc::new((Mutex::new(true), Condvar::new()));
-    let job = held.clone();
-    kernel.hold_operations(move || {
-        if std::thread::current().name() == Some("assembly-drawing") {
-            let (held, released) = &*job;
-            drop(released.wait_while(held.lock().unwrap(), |held| *held).unwrap());
-        }
-    });
-    start(&mut harness);
-    harness.step();
-    harness.get_by_role_and_label(Role::Button, "Cancel").click();
-    harness.step();
-    assert!(harness.state().assembly.drawing_job.is_none() && harness.state().drawing.session.is_none());
-    *held.0.lock().unwrap() = false;
-    held.1.notify_all();
-
     start(&mut harness);
     let started = std::time::Instant::now();
     while harness.state().assembly.drawing_job.is_some() {

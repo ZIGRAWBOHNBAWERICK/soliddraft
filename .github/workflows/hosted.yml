@@ -918,7 +918,11 @@ jobs:
         with:
           shared-key: wasm-dev
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The function names are over a third of each debug module and no browser check reads
+      # them. Both builds below set the same value, so the second reuses the first's work.
       - run: cargo build -p soliddraft-web --target wasm32-unknown-unknown --locked
+        env:
+          CARGO_PROFILE_DEV_STRIP: symbols
       - name: Install trunk
         uses: ./.github/actions/pinned-tool
         with:
@@ -929,9 +933,19 @@ jobs:
       - uses: ./.github/actions/pinned-tool
         with:
           tool: wasm-opt
+      # Trunk processes the page's module and the worker's at the same time. wasm-bindgen holds
+      # a whole module in memory, up to 10 GB for a debug one, and the runner has 16 GB, so the
+      # two take turns. Trunk uses the wasm-bindgen it finds on PATH.
       - name: Package the browser application
         working-directory: crates/soliddraft-web
-        run: trunk build --locked --dist ../../target/web-dist
+        env:
+          CARGO_PROFILE_DEV_STRIP: symbols
+        run: |
+          turns="$RUNNER_TEMP/wasm-bindgen-turns"
+          mkdir -p "$turns"
+          printf '#!/bin/sh\nexec flock %q %q "$@"\n' "$turns/lock" "$(command -v wasm-bindgen)" > "$turns/wasm-bindgen"
+          chmod +x "$turns/wasm-bindgen"
+          PATH="$turns:$PATH" trunk build --locked --dist ../../target/web-dist
       - uses: actions/upload-artifact@v4
         with:
           name: web-application

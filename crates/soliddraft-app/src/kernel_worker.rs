@@ -544,7 +544,7 @@ mod browser {
             let ended = MOTIONS.with_borrow_mut(|motions| motions.remove(slot));
             let alive = ended.filter(|(worker, _)| !worker.client.shared.borrow().stopped);
             let answered = send.clone();
-            let fresh = || Ok((OwnWorker::new(self.kernel.clone())?, super::SentRig::default()));
+            let fresh = || OwnWorker::new(self.kernel.clone()).map(|worker| (worker, super::SentRig::default()));
             let started = alive.map_or_else(fresh, Ok).and_then(|(worker, mut sent)| {
                 let task = serde_json::to_value(&task).map_err(|error| error.to_string())?;
                 // Held until the answer: a check stopped before it takes its worker with it.

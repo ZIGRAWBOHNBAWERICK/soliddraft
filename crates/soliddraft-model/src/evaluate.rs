@@ -3477,8 +3477,8 @@ pub(crate) fn number(mut faces: Vec<(Origin, Generator, usize)>) -> Vec<NamedFac
         .collect()
 }
 
-/// The faces of an imported body, in the order of their entity names in the source file:
-/// `#17` before `#40` before `#102`. The first reading of a file gives its faces their
+/// The faces of an imported body, in the order of their names in the source file: `#17` before
+/// `#40` before `#102`, and `t2`, named after a triangle, before `t10`. The first reading of a file gives its faces their
 /// names in this order, so they read "Face 1", "Face 2" and so on; what the part keeps of
 /// the file holds those names from then on.
 fn imported_names(record: &HistoryRecord) -> Vec<NamedFace> {
@@ -3488,7 +3488,7 @@ fn imported_names(record: &HistoryRecord) -> Vec<NamedFace> {
         .filter_map(|o| match &o.role {
             FaceRole::Imported { key } => {
                 // A file face read as several counts them on after its number: `#17/2`.
-                let number = key.strip_prefix('#').and_then(|n| n.split('/').next()?.parse().ok());
+                let number = key.strip_prefix(['#', 't']).and_then(|n| n.split('/').next()?.parse().ok());
                 Some((number.unwrap_or(u64::MAX), key.as_str(), &o.role))
             }
             _ => None,

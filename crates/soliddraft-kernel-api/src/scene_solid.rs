@@ -48,8 +48,7 @@ pub struct SolidSource {
     pub format: ImportFormat,
     /// Its bytes.
     pub bytes: Vec<u8>,
-    /// The mesh triangles each of its faces replaced. Empty for a file whose faces have no
-    /// names.
+    /// The mesh triangles each of its faces replaced, flat facets included.
     pub faces: Vec<ReplacedTriangles>,
 }
 
@@ -73,10 +72,6 @@ pub struct MeshSolid {
     /// What the import of each file applies to put the solid where the mesh is. A part turned
     /// in its file is fitted square to its own faces. `None` when it is in place already.
     pub pose: Option<ImportPose>,
-    /// The same place in numbers, for a solid whose import cannot be turned.
-    pub translation_mm: [f64; 3],
-    /// Its turn there, as a unit quaternion `[x, y, z, w]`.
-    pub rotation: [f64; 4],
     /// The fitted faces.
     pub fitted: FittedFaces,
     /// The areas that stayed flat.

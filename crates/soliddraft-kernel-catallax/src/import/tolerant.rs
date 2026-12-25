@@ -7,8 +7,10 @@ use super::*;
 
 const FORMAT: &str = "soliddraft-tolerant-import/1";
 
-/// Why a body that is not exact is refused a pose: it would stand where the file has it.
-const NOT_TURNED: &str = "This part opens within a tolerance, and its import cannot turn it yet.";
+/// What a read is kept under: the file, and where its import puts the bodies.
+fn reading_key(sha256: &str, pose: Option<&ImportPose>) -> String {
+    pose.map_or_else(|| sha256.to_owned(), |pose| format!("{sha256} at {}", json!(pose)))
+}
 
 fn admission_error(error: catallax_import::tolerant::Error) -> KernelError {
     match error {
@@ -108,13 +110,20 @@ fn all_proven(opened: &OpenedStep) -> bool {
 }
 
 impl CatallaxKernel {
-    /// The file's read, made once. A proof that ran out leaves a body as its solid, so a read
+    /// [`placed_step`](Self::placed_step) with the bodies where the file has them.
+    pub(in crate::import) fn opened_step(&self, source: &[u8]) -> KernelResult<Arc<OpenedStep>> {
+        self.placed_step(source, None)
+    }
+
+    /// The file's read with its bodies moved by `pose`, made once for each. A proof that ran out leaves a body as its solid, so a read
     /// answers everyone who has no more to give it than it had, and one with every body
     /// proven answers everyone. Only a caller who could learn more reads the file again.
-    pub(in crate::import) fn opened_step(&self, source: &[u8]) -> KernelResult<Arc<OpenedStep>> {
+    fn placed_step(&self, source: &[u8], pose: Option<&ImportPose>) -> KernelResult<Arc<OpenedStep>> {
         let sha256 = catallax_import::sha256_hex(source);
+        let key = reading_key(&sha256, pose);
+        let pose: catallax_recipe::Pose = pose.map_or_else(|| Ok(catallax_recipe::Pose::identity()), wire)?;
         let share = crate::request::share_of(READ_WORK);
-        if let Some((opened, answers)) = self.state()?.tolerant_imports.get(&sha256)
+        if let Some((opened, answers)) = self.state()?.tolerant_imports.get(&key)
             && share <= *answers
         {
             return Ok(opened.clone());
@@ -123,19 +132,19 @@ impl CatallaxKernel {
         // take what is left, and one that runs out leaves that solid as the body.
         let (opened, share) = crate::request::within_share(READ_WORK, || {
             let step = catallax_recipe::StepId::new("import_source").expect("constant step id");
-            opened::open_step(source, &sha256, &step, Default::default(), &mut Decider::default())
+            opened::open_step_placed(source, &sha256, &step, Default::default(), &pose, &mut Decider::default())
         });
         // Out of work before every body had its solid, or stopped by the user.
         let opened = opened.ok_or_else(|| KernelError::InvalidInput(TOO_COMPLEX.into()))?;
         let opened = Arc::new(opened.map_err(admission_error)?);
         let answers = if all_proven(&opened) { u64::MAX } else { share };
-        self.state()?.tolerant_imports.insert(sha256, (opened.clone(), answers));
+        self.state()?.tolerant_imports.insert(key, (opened.clone(), answers));
         Ok(opened)
     }
 
-    /// What the file's read recorded, the same for every body of the file.
-    fn evidence(&self, sha256: &str, opened: &Arc<OpenedStep>) -> KernelResult<SharedJson> {
-        if let Some((read, evidence)) = self.state()?.tolerant_evidence.get(sha256)
+    /// What the read kept under `key` recorded, the same for every body of the file.
+    fn evidence(&self, key: String, opened: &Arc<OpenedStep>) -> KernelResult<SharedJson> {
+        if let Some((read, evidence)) = self.state()?.tolerant_evidence.get(&key)
             && Arc::ptr_eq(read, opened)
         {
             return Ok(evidence.clone());
@@ -149,7 +158,7 @@ impl CatallaxKernel {
         }).collect();
         let evidence = SharedJson::from(json!({"controls": opened.saved_controls(), "bodies": bodies,
             "native": opened.tolerant_admission().map(|import| import.evidence())}));
-        self.state()?.tolerant_evidence.insert(sha256.to_owned(), (opened.clone(), evidence.clone()));
+        self.state()?.tolerant_evidence.insert(key, (opened.clone(), evidence.clone()));
         Ok(evidence)
     }
 
@@ -163,7 +172,7 @@ impl CatallaxKernel {
                 "The saved repair answers do not apply to this tolerant import.".into(),
             ));
         }
-        let opened = self.opened_step(request.source)?;
+        let mut opened = self.opened_step(request.source)?;
         let index = match request.source_solid {
             Some(key) => opened.source().bodies().iter().position(|body| body.name() == key).ok_or_else(|| {
                 KernelError::InvalidInput("The selected body is missing from the original STEP file.".into())
@@ -185,6 +194,15 @@ impl CatallaxKernel {
             None
         };
         let derivative_sha256 = certified_source.as_deref().map(catallax_import::sha256_hex);
+        // An exact body is proven where the file has it, and its checkpoint is moved after that.
+        // Any other is read again where the part has it, so that all it answers is of that place.
+        let pose = request.pose.filter(|_| certified_source.is_none());
+        if pose.is_some() {
+            opened = self.placed_step(request.source, pose)?;
+            if opened.bodies()[index].tier() == Tier::SurfaceBody {
+                return Err(body_refusal(&opened, index));
+            }
+        }
         let name = opened.source().bodies()[index].name();
         // The checkpoint is a file of its own, whose faces have other numbers.
         let faces =
@@ -192,7 +210,7 @@ impl CatallaxKernel {
         let earlier_faces = request.numbering.map_or_else(Vec::new, |numbering| {
             crate::approximate::earlier_faces(&opened, index, numbering, faces.as_ref())
         });
-        let evidence = self.evidence(request.sha256, &opened)?;
+        let evidence = self.evidence(reading_key(request.sha256, pose), &opened)?;
         let record = RepairRecord {
             format: FORMAT.into(),
             source: RepairSource { name: request.name.into(), sha256: request.sha256.into() },
@@ -220,9 +238,6 @@ impl CatallaxKernel {
             }
             return Ok(built);
         }
-        if request.pose.is_some() {
-            return Err(KernelError::InvalidInput(NOT_TURNED.into()));
-        }
         let mut state = self.state()?;
         let seq = state.id();
         let result = format!("op_{seq}");
@@ -241,7 +256,7 @@ impl CatallaxKernel {
         let history = approximate.record(seq, tag, OpKind::ImportStep, &[], None);
         let body = BodyId::from_raw(state.id());
         let mut step = json!({"id": result, "op": "import_step", "file": {"name": request.name, "sha256": request.sha256},
-            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}, "decisions": {}});
+            "pose": super::pose(request), "decisions": {}});
         if let Some(entity) = request.source_solid {
             step["source_solid"] = json!(entity);
         }
@@ -604,6 +619,10 @@ mod tests {
     }
 
     fn imported(kernel: &CatallaxKernel, source: &[u8]) -> BodyId {
+        imported_at(kernel, source, None)
+    }
+
+    fn imported_at(kernel: &CatallaxKernel, source: &[u8], pose: Option<&ImportPose>) -> BodyId {
         let options = Default::default();
         let sha256 = catallax_import::sha256_hex(source);
         let request = ImportStepRequest {
@@ -615,11 +634,64 @@ mod tests {
             decisions: &[],
             route: None,
             numbering: None,
-            pose: None,
+            pose,
         };
         let body = kernel.import_step(&OpTag::new("box"), &request).unwrap().bodies[0].result.body;
         assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
         body
+    }
+
+    /// A body that is not exact stands where its import puts it, in all it answers and in the
+    /// file it is written to, with the faces it has where the file has it. Both places of one
+    /// file can be open at once.
+    #[test]
+    fn a_body_that_is_not_exact_stands_where_its_import_puts_it() {
+        let mut text = Text::default();
+        let shell = text.shell([0.; 3], [20., 16., 12.], 0.02, false);
+        let solid = text.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+        let source = text.file(solid);
+        let kernel = CatallaxKernel::new();
+        let still = imported(&kernel, &source);
+        let pose = ImportPose {
+            rotation: ["5", "1", "2", "3"].map(str::to_owned),
+            translation: ["1/3", "-20", "7.5"].map(str::to_owned),
+        };
+        let moved = imported_at(&kernel, &source, Some(&pose));
+        // The turn (5, 1, 2, 3) as a matrix, over 39.
+        let there = |p: Vec3| {
+            Vec3::new(
+                (13.0 * p.x - 26.0 * p.y + 26.0 * p.z) / 39.0 + 1.0 / 3.0,
+                (34.0 * p.x + 19.0 * p.y + 2.0 * p.z) / 39.0 - 20.0,
+                (-14.0 * p.x + 22.0 * p.y + 29.0 * p.z) / 39.0 + 7.5,
+            )
+        };
+        let mass = |body| kernel.mass_properties(body).unwrap();
+        let (before, after) = (mass(still), mass(moved));
+        assert!((after.volume / before.volume - 1.0).abs() < 1e-3, "{before:?} {after:?}");
+        assert!(after.centroid.distance(there(before.centroid)) < 0.01, "{before:?} {after:?}");
+        let faces = |body| kernel.topology(body).unwrap().faces;
+        for face in faces(still) {
+            let now = faces(moved).into_iter().find(|now| now.origins == face.origins).expect("the same face");
+            assert!(now.centroid.distance(there(face.centroid)) < 0.05, "{face:?} {now:?}");
+        }
+        let written = kernel.export_step(moved, &StepOptions::default()).unwrap().text;
+        let again = CatallaxKernel::new();
+        let read = again.import_step(
+            &OpTag::new("again"),
+            &ImportStepRequest {
+                source_solid: None,
+                name: "again.step",
+                source: written.as_bytes(),
+                sha256: &catallax_import::sha256_hex(written.as_bytes()),
+                options: &Default::default(),
+                decisions: &[],
+                route: None,
+                numbering: None,
+                pose: None,
+            },
+        );
+        let read = again.mass_properties(read.unwrap().bodies[0].result.body).unwrap();
+        assert!(read.centroid.distance(after.centroid) < 0.01, "{read:?} {after:?}");
     }
 
     /// A body is open once it draws. What its faces are is read from the file, so a hollow

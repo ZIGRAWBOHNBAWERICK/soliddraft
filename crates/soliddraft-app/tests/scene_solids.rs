@@ -335,7 +335,7 @@ type Mesh = (Vec<DVec3>, Vec<[usize; 3]>);
 type Cells = fn(usize, usize) -> bool;
 
 /// A slab with a 10 x 10 grid of cells on its top and the triangles of those `red` picks. With
-/// `pin`, a loose pin beside it, so that a round face is fitted and the faces have names.
+/// `pin`, a loose pin beside it, so that a round face is fitted. Without it the part is all flat.
 fn slab(pin: bool, red: Cells) -> (Mesh, Vec<usize>) {
     let mut mesh = (Vec::new(), Vec::new());
     mesh.0.extend((0..121).map(|i| DVec3::new(10.0 * (i % 11) as f64, 10.0 * (i / 11) as f64, 10.0)));
@@ -365,10 +365,17 @@ fn slab(pin: bool, red: Cells) -> (Mesh, Vec<usize>) {
     (mesh, cells)
 }
 
-/// Converts the slab, blue with the cells of its top that `red` picks in red. Answers the part,
-/// the colour of its top and its report.
-fn painted_slab(name: &str, pin: bool, red: Cells) -> (Part, [u8; 3], Vec<String>) {
-    let dir = scratch(name);
+/// The colour of the slab's top in a part.
+fn top_colour(part: &Part) -> [u8; 3] {
+    let faces = part.live_bodies().into_iter().flat_map(|(_, body)| part.kernel().topology(body).unwrap().faces);
+    let top = faces.into_iter().find(|f| f.area > 5000.0 && f.normal.is_some_and(|n| n.z > 0.99)).unwrap();
+    let c = part.appearance_table(None).of(top.id).base_color;
+    [c.r, c.g, c.b]
+}
+
+/// Converts the slab, blue with the cells of its top that `red` picks in red. Answers the part's
+/// file and its report.
+fn painted_slab(dir: &Path, pin: bool, red: Cells) -> (PathBuf, Vec<String>) {
     let ((points, triangles), cells) = slab(pin, red);
     let cells: Vec<String> = cells.iter().map(usize::to_string).collect();
     let subset = format!(
@@ -389,19 +396,16 @@ fn painted_slab(name: &str, pin: bool, red: Cells) -> (Part, [u8; 3], Vec<String
     let mesh = path_of(&st, "Slab");
     let done = tool(&mut st, "assembly_parts", json!({ "action": "to_solid", "paths": [mesh] }));
     let report: soliddraft_assembly::SolidReport = serde_json::from_value(done["converted"][0].clone()).unwrap();
-    let bytes = std::fs::read(dir.join("slab.parts/Slab.dwprt")).unwrap();
-    let part = Part::from_bytes(&bytes, soliddraft_app::startup::kernel()).unwrap();
-    let colours = part.appearance_table(None);
-    let faces: Vec<_> =
-        part.live_bodies().iter().flat_map(|(_, body)| part.kernel().topology(*body).unwrap().faces).collect();
-    let top = faces.iter().find(|f| f.area > 5000.0 && f.normal.is_some_and(|n| n.z > 0.99)).unwrap();
-    let c = colours.of(top.id).base_color;
-    let _ = std::fs::remove_dir_all(dir);
-    (part, [c.r, c.g, c.b], report.lines())
+    (dir.join("slab.parts/Slab.dwprt"), report.lines())
+}
+
+fn read_part(file: &Path) -> Part {
+    Part::from_bytes(&std::fs::read(file).unwrap(), soliddraft_app::startup::kernel()).unwrap()
 }
 
 /// A face whose colour changes inside it takes the one that covers most of its area, wherever
-/// the other lies on it, and the report says that there was another.
+/// the other lies on it and whether the part is fitted or all flat, and the report says that
+/// there was another.
 #[test]
 fn a_face_takes_the_colour_of_most_of_its_area() {
     let (red, blue) = ([255, 0, 0], [0, 0, 255]);
@@ -414,59 +418,195 @@ fn a_face_takes_the_colour_of_most_of_its_area() {
         ("one-cell", |i, j| i == 5 && j == 5, blue, true),
         ("whole", |_, _| true, red, false),
     ];
-    for (name, picked, expected, crossed) in cases {
-        let (_, top, lines) = painted_slab(name, true, picked);
-        assert_eq!(top, expected, "{name}");
+    for ((name, picked, expected, crossed), pin) in cases.into_iter().flat_map(|case| [(case, true), (case, false)]) {
+        let dir = scratch(name);
+        let (file, lines) = painted_slab(&dir, pin, picked);
+        assert_eq!(top_colour(&read_part(&file)), expected, "{name}, pin {pin}");
         let said = lines.iter().any(|line| line.starts_with("The mesh has more than one colour on 1 face"));
-        assert_eq!(said, crossed, "{name}: {lines:?}");
+        assert_eq!(said, crossed, "{name}, pin {pin}: {lines:?}");
+        assert_eq!(lines[0].starts_with("Every face is flat: 6 faces"), !pin, "{lines:?}");
+        assert!(!lines.iter().any(|line| line.contains("colours of its") || line.contains("its faces")), "{lines:?}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
-/// A part of flat faces only has no names for them yet, so it takes neither their colours nor a
-/// feature on one. The report says both.
-#[test]
-fn a_flat_part_says_what_its_faces_cannot_take() {
-    let (part, _, lines) = painted_slab("flat", false, |i, _| i < 4);
-    let (_, body) = part.live_bodies()[0];
-    let faces = part.kernel().topology(body).unwrap().faces;
-    assert!(faces.len() == 6 && faces.iter().all(|face| part.face_ref(face.id).is_err()));
-    for said in
-        ["The colours of its faces could not be carried over", "A sketch, a hole or a fillet cannot use its faces"]
-    {
-        assert!(lines.iter().any(|line| line.starts_with(said)), "{said}: {lines:?}");
-    }
+/// Puts a boss on a sketch on the open slab's top, a hole in its top and a round on one of its
+/// upright edges, then saves it, opens it again and edits the hole. The slab came from a mesh.
+fn the_slab_takes_features(st: &mut AppState, file: &Path) {
+    let volume = |st: &AppState| {
+        let part = st.doc.model();
+        part.kernel().mass_properties(part.live_bodies()[0].1).unwrap().volume
+    };
+    let faces = |st: &AppState| {
+        let part = st.doc.model();
+        part.kernel().topology(part.live_bodies()[0].1).unwrap()
+    };
+    let label = |st: &AppState, normal: DVec3| {
+        let topology = faces(st);
+        let that_way = |n: soliddraft_kernel_api::Vec3| DVec3::new(n.x, n.y, n.z).dot(normal) > 0.999;
+        let mut found = topology.faces.iter().filter(|f| f.area > 500.0 && f.normal.is_some_and(that_way));
+        let face = found.next().expect("a face that way");
+        st.doc.model().face_ref(face.id).unwrap().label
+    };
+    let slab = 100.0 * 100.0 * 10.0;
+    assert!((volume(st) - slab).abs() < 1e-6, "{}", volume(st));
+    let top = label(st, DVec3::Z);
+
+    let disc = json!({ "shape": "circle", "center": [30, 30, 10], "diameter": 20 });
+    tool(st, "sketch", json!({ "plane": top, "shapes": [disc] }));
+    tool(st, "extrude", json!({ "sketch": "Sketch1", "depth": 5, "flip": false }));
+    let boss = PI * 100.0 * 5.0;
+    assert!((volume(st) - slab - boss).abs() < 0.01, "{}", volume(st));
+    assert_eq!(label(st, DVec3::Z), top, "the top keeps its name round the boss");
+
+    tool(st, "hole", json!({ "face": top, "points": [[70, 70, 10]], "diameter": 8, "depth": 6 }));
+    let hole = PI * 16.0 * 6.0;
+    assert!((volume(st) - slab - boss + hole).abs() < 0.01, "{}", volume(st));
+
+    let sides = [label(st, DVec3::X), label(st, DVec3::Y)].map(Value::from);
+    let import = top.split(" · ").next().unwrap();
+    let edges = tool(st, "feature", json!({ "name": import }))["edges"].as_array().unwrap().clone();
+    let upright = edges.iter().find(|e| sides.iter().all(|side| e["faces"].as_array().unwrap().contains(side)));
+    tool(st, "fillet", json!({ "edges": [upright.expect("an upright edge")["name"]], "radius": 3 }));
+    let round = (1.0 - PI / 4.0) * 9.0 * 10.0;
+    let expected = slab + boss - hole - round;
+    assert!((volume(st) - expected).abs() < 0.01, "{} for {expected}", volume(st));
+
+    tool(st, "save", json!({ "path": file }));
+    let mut again = state();
+    tool(&mut again, "open", json!({ "path": file }));
+    assert!((volume(&again) - expected).abs() < 0.01, "{} for {expected}", volume(&again));
+    assert_eq!(label(&again, DVec3::Z), top);
+    tool(&mut again, "edit_hole", json!({ "feature": "Hole1", "diameter": 10, "depth": 6 }));
+    let wider = expected + hole - PI * 25.0 * 6.0;
+    assert!((volume(&again) - wider).abs() < 0.01, "{} for {wider}", volume(&again));
 }
 
-/// A record on the mesh in another file still holds once the mesh is a part: a second assembly
-/// that moved it inside the shared sub-assembly shows it where it was, turned as it was.
+/// The faces of a part that stayed all flat take a sketch, a hole and a round like any others, and
+/// keep their colours through them.
 #[test]
-fn a_second_assembly_keeps_the_place_it_gave_a_converted_part() {
+fn a_flat_part_takes_features_on_its_faces() {
+    let dir = scratch("flat");
+    let (file, _) = painted_slab(&dir, false, |i, _| i < 4);
+    let mut st = state();
+    tool(&mut st, "open", json!({ "path": file }));
+    the_slab_takes_features(&mut st, &file);
+    assert_eq!(top_colour(&read_part(&file)), [0, 0, 255]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// So do the faces of an STL and of an OBJ opened as parts, with no scene in between.
+#[test]
+fn a_mesh_opened_as_a_part_takes_features_on_its_faces() {
+    let dir = scratch("meshes");
+    let ((points, triangles), _) = slab(false, |_, _| false);
+    let mut stl = vec![0u8; 80];
+    stl.extend((triangles.len() as u32).to_le_bytes());
+    let mut obj: String = points.iter().map(|p| format!("v {} {} {}\n", p.x, p.y, p.z)).collect();
+    for t in &triangles {
+        stl.extend([0u8; 12]);
+        for p in t.map(|v| points[v]) {
+            stl.extend(p.to_array().iter().flat_map(|v| (*v as f32).to_le_bytes()));
+        }
+        stl.extend([0u8; 2]);
+        obj.push_str(&format!("f {} {} {}\n", t[0] + 1, t[1] + 1, t[2] + 1));
+    }
+    for (name, bytes) in [("slab.stl", stl), ("slab.obj", obj.into_bytes())] {
+        let source = dir.join(name);
+        std::fs::write(&source, bytes).unwrap();
+        let mut st = state();
+        let preview = tool(&mut st, "preview_import", json!({ "path": source, "format": "mesh" }));
+        let accept = json!({ "path": source, "format": "mesh", "preview_token": preview["token"] });
+        tool(&mut st, "import_mesh", accept);
+        the_slab_takes_features(&mut st, &dir.join("slab.dwprt"));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The volume and the centroid of a closed mesh.
+fn bulk((points, triangles): &Mesh) -> (f64, DVec3) {
+    let (mut volume, mut moment) = (0.0, DVec3::ZERO);
+    for [a, b, c] in triangles.iter().map(|t| t.map(|v| points[v])) {
+        let part = a.dot(b.cross(c)) / 6.0;
+        volume += part;
+        moment += part * (a + b + c) / 4.0;
+    }
+    (volume, moment / volume)
+}
+
+/// Converts `mesh`, placed in a sub-assembly that a second assembly shares and moves it in. The
+/// part has the mesh's frame, so the second assembly shows it where it was, turned as it was.
+/// Answers what the part became.
+fn keeps_its_place_in_two_assemblies(name: &str, mesh: &Mesh) -> soliddraft_assembly::SolidReport {
     use soliddraft_assembly::placement::Placement;
     use soliddraft_assembly::schema::Override;
-    let dir = scratch("second");
+    let dir = scratch(name);
+    let body = usd_mesh("Piece", &mesh.0, &mesh.1, "");
+    let group = |name: &str, x: f64| {
+        format!(
+            "def Xform \"{name}\"\n{{\ndouble3 xformOp:translate = ({x}, 0, 0)\n\
+             uniform token[] xformOpOrder = [\"xformOp:translate\"]\n{body}}}\n"
+        )
+    };
+    let head = "#usda 1.0\n(\ndefaultPrim = \"World\"\nmetersPerUnit = 0.001\nupAxis = \"Z\"\n)\n";
+    let text = format!("{head}def Xform \"World\"\n{{\n{}{}}}\n", group("Left", -100.0), group("Right", 100.0));
+    std::fs::write(dir.join("rig.usda"), text).unwrap();
     let mut st = state();
     let (out, second) = (dir.join("rig.dwasm"), dir.join("second.dwasm"));
-    tool(&mut st, "import_scene", json!({ "path": scene(&dir), "out": out }));
-    let block = path_of(&st, "Block");
+    tool(&mut st, "import_scene", json!({ "path": dir.join("rig.usda"), "out": out }));
+    let first = placed(&st);
+    let piece = path_of(&st, "Piece");
     let package = soliddraft_assembly::AssemblyPackage::from_bytes(std::fs::read(&out).unwrap()).unwrap();
     let mut truth = (**package.assembly()).clone();
-    let mut moved = Override::at(block.parse().unwrap());
+    let mut moved = Override::at(piece.parse().unwrap());
     moved.placement = Some(Placement::new(DQuat::from_rotation_z(0.7), DVec3::new(0.0, 0.0, 100.0)));
     truth.overrides.push(moved);
     truth.save(&second, soliddraft_document::DocumentId::new(), None, &[]).unwrap();
     let mut other = state();
     tool(&mut other, "open", json!({ "path": second }));
     let before = placed(&other);
-    assert_ne!(before, placed(&st), "the second assembly has the block elsewhere");
+    assert_ne!(before, first, "{name}: the second assembly has it elsewhere");
 
-    let done = tool(&mut st, "assembly_parts", json!({ "action": "to_solid", "paths": [block] }));
-    assert_eq!(done["notes"], json!([]), "every record holds, so there is nothing to look at");
+    let done = tool(&mut st, "assembly_parts", json!({ "action": "to_solid", "paths": [piece] }));
+    assert_eq!(done["notes"], json!([]), "{name}: every record holds, so there is nothing to look at");
+    same_places(&first, &placed(&st), 0.1);
     let mut other = state();
     tool(&mut other, "open", json!({ "path": second }));
     tool(&mut other, "assembly_update", json!({}));
     let after = placed(&other);
-    assert!(after.values().any(|(kind, _)| *kind == soliddraft_document::DocKind::Part), "{after:?}");
-    same_places(&before, &after, 0.05);
+    assert!(after.values().any(|(kind, _)| *kind == soliddraft_document::DocKind::Part), "{name}: {after:?}");
+    same_places(&before, &after, 0.1);
+
+    let files = done["files"].as_array().unwrap().iter().map(|file| Path::new(file.as_str().unwrap()));
+    let part = read_part(files.into_iter().find(|file| file.extension().is_some_and(|e| e == "dwprt")).unwrap());
+    let weighed = part.kernel().mass_properties(part.live_bodies()[0].1).unwrap();
+    let (volume, middle) = bulk(mesh);
+    let at = DVec3::new(weighed.centroid.x, weighed.centroid.y, weighed.centroid.z);
+    assert!((weighed.volume / volume - 1.0).abs() < 0.01, "{name}: {} for {volume}", weighed.volume);
+    assert!(at.distance(middle) < 0.05, "{name}: {at} for {middle}");
+    let _ = std::fs::remove_dir_all(dir);
+    serde_json::from_value(done["converted"][0].clone()).unwrap()
+}
+
+/// A record on the mesh in another file still holds once the mesh is a part, however the part
+/// opens: an exact block, an exact drum with a closed cavity, and a bar whose boss is known only
+/// within a tolerance, each turned in its file.
+#[test]
+fn a_second_assembly_keeps_the_place_it_gave_a_converted_part() {
+    let (points, triangles, _) = bored_block(turned);
+    let block = keeps_its_place_in_two_assemblies("two-blocks", &(points, triangles));
+    assert!(block.exact, "{block:?}");
+
+    let mut drum = (Vec::new(), Vec::new());
+    prism(&mut drum, [20.0, 0.0, 30.0], 48, false);
+    prism(&mut drum, [8.0, 10.0, 20.0], 32, true);
+    drum.0.iter_mut().for_each(|p| *p = turned(*p));
+    let drum = keeps_its_place_in_two_assemblies("two-drums", &drum);
+    assert!(drum.exact && drum.fitted.cylinders == 2, "{drum:?}");
+
+    let dir = scratch("two-bosses-mesh");
+    let boss = keeps_its_place_in_two_assemblies("two-bosses", &bar_with_a_boss(&dir).0);
+    assert!(!boss.exact && boss.fitted.cylinders == 2, "{boss:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -563,13 +703,9 @@ fn a_solid_with_a_cavity_opens_and_weighs() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A round boss on the side of a round bar meets it along a curve with no closed form, so the
-/// solid is known to a tolerance. It still opens as a part that is drawn, weighs, measures, saves
-/// and opens again, and the report says what it cannot do. Turned in its file it cannot keep the
-/// mesh's frame yet: it is placed right, and the answer says that other files may not be.
-#[test]
-fn a_solid_that_is_not_exact_opens_within_a_tolerance() {
-    let dir = scratch("boss");
+/// A bar with a round boss on its side, turned in its own points, and its volume. The two meet
+/// along a curve with no closed form.
+fn bar_with_a_boss(dir: &Path) -> (Mesh, f64) {
     let mut st = state();
     let circle = |r: f64, at: [f64; 3]| json!([{ "shape": "circle", "center": at, "diameter": 2.0 * r }]);
     tool(&mut st, "sketch", json!({ "plane": "top", "shapes": circle(15.0, [0.0, 0.0, 0.0]) }));
@@ -577,36 +713,50 @@ fn a_solid_that_is_not_exact_opens_within_a_tolerance() {
     tool(&mut st, "sketch", json!({ "plane": "right", "shapes": circle(6.0, [0.0, 0.0, 20.0]) }));
     tool(&mut st, "extrude", json!({ "sketch": "Sketch2", "depth": 25, "flip": false }));
     let (_, body) = st.doc.model().live_bodies()[0];
-    let expected = st.doc.model().kernel().mass_properties(body).unwrap().volume;
-    let mesh = dir.join("boss.stl");
-    tool(&mut st, "export_stl", json!({ "path": mesh, "accuracy_mm": 0.02 }));
-    let mut stl = std::fs::read(&mesh).unwrap();
-    for record in stl[84..].as_chunks_mut::<50>().0 {
-        for corner in record[12..48].as_chunks_mut::<12>().0 {
+    let volume = st.doc.model().kernel().mass_properties(body).unwrap().volume;
+    let stl = dir.join("boss.stl");
+    tool(&mut st, "export_stl", json!({ "path": stl, "accuracy_mm": 0.02 }));
+    let mut mesh: Mesh = (Vec::new(), Vec::new());
+    for record in std::fs::read(&stl).unwrap()[84..].as_chunks::<50>().0 {
+        let first = mesh.0.len();
+        mesh.0.extend(record[12..48].as_chunks::<12>().0.iter().map(|corner| {
             let at = |k: usize| f64::from(f32::from_le_bytes(corner[4 * k..4 * k + 4].try_into().unwrap()));
-            let p = turned(DVec3::new(at(0), at(1), at(2)));
-            for (k, v) in p.to_array().into_iter().enumerate() {
-                corner[4 * k..4 * k + 4].copy_from_slice(&(v as f32).to_le_bytes());
-            }
-        }
+            turned(DVec3::new(at(0), at(1), at(2)))
+        }));
+        mesh.1.push([first, first + 1, first + 2]);
     }
-    std::fs::write(&mesh, stl).unwrap();
-    let out = dir.join("boss.dwasm");
-    tool(&mut st, "import_scene", json!({ "path": mesh, "out": out, "units": "mm", "up": "z" }));
+    (mesh, volume)
+}
+
+/// A solid that is known only to a tolerance still opens as a part that is drawn, weighs,
+/// measures, saves and opens again where the mesh was, and the report says what it cannot do.
+#[test]
+fn a_solid_that_is_not_exact_opens_within_a_tolerance() {
+    let dir = scratch("boss");
+    let ((points, triangles), expected) = bar_with_a_boss(&dir);
+    let file = dir.join("bar.usda");
+    let body = usd_mesh("Bar", &points, &triangles, "");
+    let head = "#usda 1.0\n(\ndefaultPrim = \"World\"\nmetersPerUnit = 0.001\nupAxis = \"Z\"\n)\n";
+    std::fs::write(&file, format!("{head}def Xform \"World\"\n{{\n{body}}}\n")).unwrap();
+    let out = dir.join("bar.dwasm");
+    let mut st = state();
+    tool(&mut st, "import_scene", json!({ "path": file, "out": out }));
     let before = placed(&st);
-    let row = session(&st).components()[0];
-    let path = session(&st).doc.table().path(row).to_string();
-    let done = tool(&mut st, "assembly_parts", json!({ "action": "to_solid", "paths": [path] }));
+    let bar = path_of(&st, "Bar");
+    let done = tool(&mut st, "assembly_parts", json!({ "action": "to_solid", "paths": [bar] }));
     let part: soliddraft_assembly::SolidReport = serde_json::from_value(done["converted"][0].clone()).unwrap();
     eprintln!("{part:?}");
     assert!(!part.exact && part.fitted.cylinders == 2, "{part:?}");
-    let note = done["notes"][0].as_str().unwrap();
-    assert!(note.contains("did not keep the mesh's directions") && note.contains("open it and check"), "{note}");
+    assert_eq!(done["notes"], json!([]));
     assert!(part.lines().iter().any(|line| line.contains("opened within a tolerance")), "{:?}", part.lines());
     same_places(&before, &placed(&st), 0.05);
+    let row = session(&st).doc.table().find(&bar.parse().unwrap()).unwrap();
+    let turn = session(&st).doc.table().local(row).rotation;
+    assert_eq!(turn, DQuat::IDENTITY, "the part has the mesh's frame");
     tool(&mut st, "assembly_save", json!({ "path": out }));
     let mut again = state();
     tool(&mut again, "open", json!({ "path": out }));
+    same_places(&before, &placed(&again), 0.05);
     let weighed = tool(&mut again, "assembly_mass_properties", json!({}));
     let volume = weighed["mass_properties"]["volume_mm3"].as_f64().unwrap();
     assert!((volume - expected).abs() < 1e-3 * expected, "{volume} for {expected}");

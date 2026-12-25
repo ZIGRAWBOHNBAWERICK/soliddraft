@@ -910,7 +910,7 @@ The code is `crates/soliddraft-assembly/src/solids/` and `crates/soliddraft-app/
 |---|---|
 | Fit | `Kernel::solid_from_mesh` replaces triangles by planes, cylinders, cones, spheres and tori within a distance. An area none of them fits keeps flat facets. |
 | Part file | The part imports the file that gives, as File > Import does, so its readings are kept with it ([documents.md](documents.md)) and it reopens whatever a later version makes of the file. A solid that is not exact opens within a tolerance like any STEP body. Separate solids in one mesh are bodies of one part. |
-| Colours | A mesh of one colour gives its part that colour. In a mesh of several, the kernel says which triangles each face replaced, and the face takes the colour that covers most of their area. The report counts the faces that had more than one. The faces of a part with flat faces only have no lasting names yet, so they take neither colours nor a sketch, a hole or a fillet; the report says so. Images stay with the mesh. |
+| Colours | A mesh of one colour gives its part that colour. In a mesh of several, the kernel says which triangles each face replaced, and the face takes the colour that covers most of their area. Fitted faces and flat ones take theirs the same way. The report counts the faces that had more than one. Images stay with the mesh. |
 | Place | Each component keeps its id, name, flags and colour, and places the part where the mesh was. |
 
 **Distance.** Without `within` the distance is read from the mesh: at least 0.05 mm, and as
@@ -922,12 +922,12 @@ distance found.
 
 **Frames.** The part has the mesh's frame, so every record of its place holds as it is, also in
 an assembly that is not open. The kernel fits a part that is turned in its file square to its own
-faces; the part's import feature turns it back, exactly, by its `pose` (`soliddraft-part/18`).
-An import that opens within a tolerance cannot turn its solid yet. Such a part stays square to its
-faces, and the turn goes into the component's placement in every configuration and override, and
-into a Lock's relative place. An Origin mate, and a coupler or gear that measures from the part,
-mean the old frame: they are marked to be fixed. Records in assemblies that are not open cannot be
-reached, so the answer says to check them.
+faces; the part's import feature turns it back, exactly, by its `pose` (`soliddraft-part/18`). A
+solid that opens within a tolerance is read in that pose, so its display, mass, measurements, direct
+edits and exports have it too.
+
+**Faces.** Every face has a lasting name, so it takes a sketch, a hole, a fillet or a mate like the
+face of any imported part.
 
 **Files.** The part files go beside the mesh files, which stay. A mesh inside a sub-assembly is
 replaced in that sub-assembly's file, so every placement of it shows the part, and each assembly

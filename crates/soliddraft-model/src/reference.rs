@@ -849,6 +849,21 @@ pub(crate) fn origins_label(origins: &[Origin], names: &NameMap) -> Option<(Feat
     ids.into_iter().find_map(|id| made(id).map(|n| (*id, n.generator.clone(), n.ordinal)))
 }
 
+/// What each origin is named, for naming many faces at once: the feature, the name's place among
+/// that feature's and the name. An origin several features name is the earliest's.
+pub(crate) fn makers<'a>(names: &NameMap<'a>) -> HashMap<&'a Origin, (FeatureId, usize, &'a NamedFace)> {
+    let mut out: HashMap<&Origin, (FeatureId, usize, &NamedFace)> = HashMap::new();
+    for (feature, made) in names {
+        for (place, name) in made.iter().enumerate() {
+            let maker = out.entry(&name.origin).or_insert((*feature, place, name));
+            if (*feature, place) < (maker.0, maker.1) {
+                *maker = (*feature, place, name);
+            }
+        }
+    }
+    out
+}
+
 /// The names of an edge's two faces from the construction pair the kernel reports. A
 /// merged face carries several origins, and only the pair says which one this edge
 /// bounds; [`origin_name`] would take the earliest feature's. Each name keeps the

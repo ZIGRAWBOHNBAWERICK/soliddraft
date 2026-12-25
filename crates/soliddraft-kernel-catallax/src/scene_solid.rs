@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use catallax_app::scene::{
-    self, BrepArray, CurveKind, FitOptions, FittedSurface, Frames, SolidFile, SplineCurves, SplineSurfaces,
+    self, BrepArray, CurveKind, FitOptions, FittedFace, FittedSurface, Frames, SolidFile, SplineCurves, SplineSurfaces,
     SurfaceKind as BrepSurface, Unfitted,
 };
-use catallax_import::mesh::ClosedMesh;
+use catallax_import::mesh::{ClosedMesh, PlanarFace};
 use catallax_numbers::{Decider, Rational, Refusal, current_operation_work, shared_attempt};
 use catallax_recipe::{Number, Pose};
 use soliddraft_kernel_api::*;
@@ -73,7 +73,7 @@ pub(super) fn from_mesh(mesh: &SceneMesh<'_>) -> KernelResult<MeshSolid> {
 
 fn answer(solid: scene::MeshSolid, dec: &mut Decider) -> KernelResult<MeshSolid> {
     let mut fitted = FittedFaces::default();
-    for face in solid.faces.iter().filter(|face| !face.facet) {
+    for face in solid.faces.iter().filter(|face| solid.kind == SolidFile::Step && !face.facet) {
         let count = match face.surface {
             FittedSurface::Plane { .. } => &mut fitted.planes,
             FittedSurface::Cylinder { .. } => &mut fitted.cylinders,
@@ -83,21 +83,36 @@ fn answer(solid: scene::MeshSolid, dec: &mut Decider) -> KernelResult<MeshSolid>
         };
         *count += 1;
     }
-    let [w, x, y, z] = solid.pose.rotation.each_ref().map(|q| q.value().to_f64_nearest());
-    let length = (w * w + x * x + y * y + z * z).sqrt();
     let flat = solid.unfitted.iter().map(|area| StayedFlat {
         reason: area.reason.replace("did not pass the solid checks", "do not close into a solid"),
         triangles: area.triangles.len(),
     });
-    let faces: Vec<ReplacedTriangles> =
-        solid.faces.into_iter().map(|face| ReplacedTriangles { key: face.key, triangles: face.triangles }).collect();
     let files = match solid.kind {
-        SolidFile::Step => vec![SolidSource { format: ImportFormat::Step, bytes: solid.file, faces }],
-        // The faces of a mesh import have no names yet.
+        SolidFile::Step => {
+            let named = |face: FittedFace| ReplacedTriangles { key: face.key, triangles: face.triangles };
+            let faces = solid.faces.into_iter().map(named).collect();
+            vec![SolidSource { format: ImportFormat::Step, bytes: solid.file, faces }]
+        }
         SolidFile::Mesh => {
-            let files = pieces(solid.file, dec).map_err(|refusal| mesh_refusal(&refusal))?;
-            let source = |bytes| SolidSource { format: ImportFormat::Mesh, bytes, faces: Vec::new() };
-            files.into_iter().map(source).collect()
+            let pieces = pieces(solid.file, dec).map_err(|refusal| mesh_refusal(&refusal))?;
+            // Each file counts its triangles from 0, and a face has the name of its first one.
+            let mut places = vec![(0, 0); pieces.iter().map(|(_, triangles)| triangles.len()).sum()];
+            for (piece, (_, triangles)) in pieces.iter().enumerate() {
+                for (number, t) in (0..).zip(triangles) {
+                    places[*t as usize] = (piece, number);
+                }
+            }
+            let source = |(bytes, _)| SolidSource { format: ImportFormat::Mesh, bytes, faces: Vec::new() };
+            let mut files: Vec<SolidSource> = pieces.into_iter().map(source).collect();
+            for face in solid.faces {
+                let first = face.triangles[0];
+                // Triangles without an area are not in the file.
+                let left_out = solid.empty_triangles.partition_point(|empty| *empty < first);
+                let (piece, number) = places[first as usize - left_out];
+                let key = PlanarFace { triangles: vec![number], loops: Vec::new() }.key();
+                files[piece].faces.push(ReplacedTriangles { key, triangles: face.triangles });
+            }
+            files
         }
     };
     let pose = ImportPose {
@@ -107,18 +122,16 @@ fn answer(solid: scene::MeshSolid, dec: &mut Decider) -> KernelResult<MeshSolid>
     Ok(MeshSolid {
         files,
         pose: (solid.pose != Pose::identity()).then_some(pose),
-        translation_mm: solid.pose.translation.0.each_ref().map(|v| v.value().to_f64_nearest()),
-        rotation: [x, y, z, w].map(|q| q / length),
         fitted,
         flat: flat.collect(),
         deviation_mm: solid.deviation_mm,
     })
 }
 
-/// The OBJ file of each separate solid in `file`, an OBJ Catallax wrote of a sound mesh: a
-/// body is one solid, and a mesh can hold several side by side. A cavity stays with the solid
-/// round it.
-fn pieces(file: Vec<u8>, dec: &mut Decider) -> Result<Vec<Vec<u8>>, Refusal> {
+/// The OBJ file of each separate solid in `file`, an OBJ Catallax wrote of a sound mesh, with
+/// the numbers its triangles have in `file`, in order: a body is one solid, and a mesh can hold
+/// several side by side. A cavity stays with the solid round it.
+fn pieces(file: Vec<u8>, dec: &mut Decider) -> Result<Vec<(Vec<u8>, Vec<u32>)>, Refusal> {
     let text = String::from_utf8_lossy(&file).into_owned();
     let corners: Vec<[usize; 3]> = text
         .lines()
@@ -143,13 +156,14 @@ fn pieces(file: Vec<u8>, dec: &mut Decider) -> Result<Vec<Vec<u8>>, Refusal> {
             root[a.max(b)] = a.min(b);
         }
     }
+    let all = 0..corners.len() as u32;
     if (0..points.len()).all(|v| find(&mut root, v) == 0) {
-        return Ok(vec![file]);
+        return Ok(vec![(file, all.collect())]);
     }
     let mesh = ClosedMesh::read(&file, &Rational::one(), dec)?;
     let lumps = mesh.lumps();
     if lumps.len() == 1 {
-        return Ok(vec![file]);
+        return Ok(vec![(file, all.collect())]);
     }
     let piece = |(outer, cavities): (usize, Vec<usize>)| {
         let mut triangles: Vec<u32> = std::iter::once(outer)
@@ -159,8 +173,8 @@ fn pieces(file: Vec<u8>, dec: &mut Decider) -> Result<Vec<Vec<u8>>, Refusal> {
         triangles.sort_unstable();
         let (mut out, mut faces) = (String::new(), String::new());
         let mut numbers: BTreeMap<usize, usize> = BTreeMap::new();
-        for t in triangles {
-            let named = corners[t as usize].map(|v| {
+        for t in &triangles {
+            let named = corners[*t as usize].map(|v| {
                 let next = numbers.len() + 1;
                 *numbers.entry(v).or_insert_with(|| {
                     out.push_str(points[v]);
@@ -171,7 +185,7 @@ fn pieces(file: Vec<u8>, dec: &mut Decider) -> Result<Vec<Vec<u8>>, Refusal> {
             faces.push_str(&format!("f {} {} {}\n", named[0], named[1], named[2]));
         }
         out.push_str(&faces);
-        out.into_bytes()
+        (out.into_bytes(), triangles)
     };
     Ok(lumps.into_iter().map(piece).collect())
 }
@@ -366,23 +380,35 @@ mod tests {
         }
     }
 
-    /// Separate flat solids in one mesh become one file each, and a mesh with an open edge
+    /// Separate flat solids in one mesh become one file each, whose faces have the names its
+    /// import gives them and say which triangles of the mesh they were. A mesh with an open edge
     /// says so.
     #[test]
     fn a_flat_mesh_gives_a_file_for_each_separate_solid() {
         let (mut points, mut triangles) = (Vec::new(), Vec::new());
         cuboid([0.0; 3], [10.0, 20.0, 5.0], &mut points, &mut triangles);
         cuboid([30.0, 0.0, 0.0], [35.0, 5.0, 5.0], &mut points, &mut triangles);
+        // The triangles of the two take turns, after one without an area.
+        triangles = (0..12).flat_map(|t| [triangles[t], triangles[12 + t]]).collect();
+        triangles.insert(0, [0, 0, 1]);
         let mesh = SceneMesh { points: &points, triangles: &triangles, tolerance_mm: 0.05 };
         let solid = from_mesh(&mesh).unwrap();
         assert_eq!(solid.files.len(), 2);
         assert!(solid.files.iter().all(|f| f.format == ImportFormat::Mesh));
-        assert_eq!((solid.deviation_mm, solid.rotation), (0.0, [0.0, 0.0, 0.0, 1.0]));
-        for file in &solid.files {
-            let read = ClosedMesh::read(&file.bytes, &Rational::one(), &mut Decider::default()).unwrap();
+        assert_eq!((solid.deviation_mm, &solid.pose, solid.fitted), (0.0, &None, FittedFaces::default()));
+        for (piece, file) in (0..).zip(&solid.files) {
+            let dec = &mut Decider::default();
+            let read = ClosedMesh::read(&file.bytes, &Rational::one(), dec).unwrap();
             assert_eq!((read.triangles().len(), read.lumps().len()), (12, 1));
+            let in_mesh = |t: &u32| 1 + 2 * t + piece;
+            let faces = read.planar_faces(&[], dec).unwrap().into_iter().map(|face| ReplacedTriangles {
+                key: face.key(),
+                triangles: face.triangles.iter().map(in_mesh).collect(),
+            });
+            assert_eq!(file.faces, faces.collect::<Vec<_>>());
+            assert_eq!(file.faces.len(), 6);
         }
-        let open = SceneMesh { triangles: &triangles[1..], ..mesh };
+        let open = SceneMesh { triangles: &triangles[2..], ..mesh };
         assert!(from_mesh(&open).unwrap_err().to_string().contains("open edges"));
     }
 }

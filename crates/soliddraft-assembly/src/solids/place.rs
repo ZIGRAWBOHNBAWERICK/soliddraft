@@ -7,12 +7,8 @@
 //! stay where they are. It all happens in one undo step that puts the files back too, or not at
 //! all.
 //!
-//! A part has the mesh's frame, so every record that places it, here or in a file that is not
-//! open, still holds. The exception is a part turned in its file that opens within a tolerance,
-//! which its import cannot turn back yet ([`SolidPart::placement`]). Whatever is written in its
-//! frame then follows as far as it can be reached: the placements of the component in every
-//! configuration and override, and a Lock's relative place. A mate that means the frame itself is
-//! marked to be fixed, and the answer says that other files may hold such records too.
+//! A part has the mesh's frame, so every record that places it still holds, in this assembly and
+//! in files that are not open.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -25,12 +21,11 @@ use super::{SolidJob, SolidLook, SolidPart, SolidReport, shape_of};
 use crate::cuts::files::{FileChange, save_all, take_back};
 use crate::document::{AssemblyDocument, EditError};
 use crate::file::AssemblyPackage;
-use crate::mates::{Mate, MateEntry, MateId};
+use crate::mates::MateId;
 use crate::mesh::SharedMesh;
 use crate::occurrence::{Flags, OccurrenceIndex};
 use crate::part_ops::Recheck;
 use crate::path::{ComponentId, OccurrencePath};
-use crate::placement::Placement;
 use crate::schema::Assembly;
 use crate::step::file_stem;
 use crate::store::{DefinitionIndex, LoadState};
@@ -87,15 +82,12 @@ pub struct PlacedSolids {
     pub unresolved: Vec<String>,
     /// The files made or changed, with their bytes.
     pub files: Vec<(PathBuf, Vec<u8>)>,
-    /// What the user should look at.
-    pub notes: Vec<String>,
 }
 
 /// A part that takes a mesh's place.
 struct Swap {
     document: DocRef,
     file: PathBuf,
-    placement: Placement,
 }
 
 /// The assemblies written again so far, and what they need to be read.
@@ -211,7 +203,6 @@ impl AssemblyDocument {
         let mut renewed = Renewed::default();
         let mut swaps: HashMap<DocumentId, Swap> = HashMap::new();
         let mut done = PlacedSolids::default();
-        let mut turned: Vec<String> = Vec::new();
         for (shape, parts) in made {
             let shape = plan.shapes.get(shape).ok_or_else(|| invalid("the plan has no such shape"))?;
             for (mesh, part) in shape.documents.iter().zip(parts) {
@@ -219,10 +210,7 @@ impl AssemblyDocument {
                 revisions.record(identity.id, &identity.revision, &part.bytes);
                 let file = self.free_file(*mesh, &part.report.name, on_disk, &renewed.changes)?;
                 let document = DocRef::new(identity.id, DocKind::Part, slashed(&file), identity.revision);
-                swaps.insert(*mesh, Swap { document, file: file.clone(), placement: part.placement });
-                if !part.placement.is_identity() {
-                    turned.push(part.report.name.clone());
-                }
+                swaps.insert(*mesh, Swap { document, file: file.clone() });
                 done.parts.push(part.report);
                 renewed.changes.push(FileChange {
                     document: identity.id,
@@ -249,13 +237,6 @@ impl AssemblyDocument {
         // The assembly may have changed while the parts were made; what is gone is left out.
         if done.occurrences.is_empty() {
             return Err(invalid("the meshes are no longer in the assembly"));
-        }
-        if !turned.is_empty() {
-            done.notes.push(format!(
-                "{} did not keep the mesh's directions. Every position in this assembly is corrected, so save it. \
-                 Another assembly that moved or locked the same part keeps the old position: open it and check.",
-                turned.join(", ")
-            ));
         }
         for (_, child) in self.placed_assemblies(&self.assembly) {
             self.renew(child, &swaps, &targets, on_disk, &mut renewed)?;
@@ -358,64 +339,18 @@ impl AssemblyDocument {
         targets: &HashSet<Target>,
         renewed: &mut Renewed,
     ) -> Result<AssemblyDocument, EditError> {
-        // The part now at a path, while `truth` still places the meshes.
-        let place = |truth: &Assembly, path: &OccurrencePath| {
-            self.target_at(id, truth, path).filter(|t| targets.contains(t)).and_then(|(_, _, mesh)| swaps.get(&mesh))
-        };
-        let turned = |truth: &Assembly, path: &OccurrencePath| {
-            place(truth, path).map(|swap| swap.placement).filter(|p| !p.is_identity())
-        };
-        let mut lost: HashSet<MateId> = HashSet::new();
-        let old = truth.clone();
-        let states = truth.configurations.iter_mut().filter_map(|c| c.state.as_mut());
-        let overrides = states.flat_map(|s| s.overrides.iter_mut()).chain(&mut truth.overrides);
-        for o in overrides {
-            if let (Some(at), Some(turn)) = (&mut o.placement, turned(&old, &o.path)) {
-                *at = at.compose(&turn);
-            }
-        }
-        for mate in truth.mates.iter_mut().filter_map(|m| match m {
-            MateEntry::Known(mate) => Some(mate),
-            _ => None,
-        }) {
-            let mate_id = mate.id();
-            match mate {
-                // `b` is at `a`'s place composed with `relative`.
-                Mate::Lock { a, b, relative, .. } => {
-                    if let Some(turn) = turned(&old, &a.path) {
-                        *relative = turn.inverse().compose(relative);
-                    }
-                    if let Some(turn) = turned(&old, &b.path) {
-                        *relative = relative.compose(&turn);
-                    }
-                }
-                Mate::Origin { component, .. } => {
-                    if turned(&old, &(*component).into()).is_some() {
-                        lost.insert(mate_id);
-                    }
-                }
-                other => {
-                    if other.references().iter().any(|end| turned(&old, &end.path).is_some()) {
-                        lost.insert(mate_id);
-                    }
-                }
-            }
-        }
         let components: Vec<ComponentId> = truth.components.iter().map(|c| c.id).collect();
         for component in components {
-            let Some(swap) = place(&old, &component.into()) else { continue };
+            let placed = truth.component(component).and_then(|c| truth.source(c.source));
+            let mesh = placed.and_then(|source| source.document.id);
+            let mesh = mesh.filter(|mesh| targets.contains(&(id, component, *mesh)));
+            let Some(swap) = mesh.and_then(|mesh| swaps.get(&mesh)) else { continue };
             let mut document = swap.document.clone();
             if let Some(here) = &path {
                 document.set_path(here, &swap.file);
             }
             let source = truth.add_source(document);
-            let c = truth.component_mut(component).ok_or(EditError::NoComponent(component))?;
-            c.source = source;
-            c.placement = c.placement.compose(&swap.placement);
-            let states = truth.configurations.iter_mut().filter_map(|c| c.state.as_mut());
-            for state in states.flat_map(|s| &mut s.components).filter(|c| c.id == component) {
-                state.placement = state.placement.compose(&swap.placement);
-            }
+            truth.component_mut(component).ok_or(EditError::NoComponent(component))?.source = source;
         }
         truth.prune_sources();
         for source in &mut truth.sources {
@@ -428,20 +363,15 @@ impl AssemblyDocument {
         // The mates name the meshes until they are matched against what is there now, so they
         // are set aside while the new structure is read.
         let mates = std::mem::take(&mut truth.mates);
-        let mut unresolved = std::mem::take(&mut truth.unresolved_mates);
+        let unresolved = std::mem::take(&mut truth.unresolved_mates);
+        let was: HashSet<MateId> = unresolved.iter().copied().collect();
         let controller = truth.timeline.motion.take();
         let mut candidate =
             self.candidate(path, id, truth, renewed.packages.clone()).map_err(|e| invalid(e.to_string()))?;
-        unresolved.extend(lost.iter().copied().filter(|m| !unresolved.contains(m)).collect::<Vec<_>>());
-        let was: HashSet<MateId> = old.unresolved_mates.iter().copied().collect();
         candidate.assembly.mates = mates;
         candidate.assembly.timeline.motion = controller;
         candidate.assembly.unresolved_mates = unresolved;
         candidate.match_mates(Recheck::All);
-        // Matching finds the parts of these, but not the frames they meant.
-        let marked = &mut candidate.assembly.unresolved_mates;
-        marked.extend(lost.iter().copied().filter(|m| !marked.contains(m)).collect::<Vec<_>>());
-        marked.sort();
         let named = candidate
             .assembly
             .known_mates()
@@ -450,25 +380,6 @@ impl AssemblyDocument {
         candidate.assembly.format = candidate.assembly.written_format().into();
         candidate.assembly.validate().map_err(|e| invalid(e.0))?;
         Ok(candidate)
-    }
-
-    /// The component a path of assembly `id` ends at, with the assembly that holds it and the
-    /// document it places there.
-    fn target_at(&self, id: DocumentId, truth: &Assembly, path: &OccurrencePath) -> Option<Target> {
-        let (last, above) = path.steps().split_last()?;
-        let mut holder = (id, None::<Arc<Assembly>>);
-        for step in above {
-            let here = holder.1.as_deref().unwrap_or(truth);
-            let placed = &here.source(here.component(step.component)?.source)?.document;
-            let read = self.store.iter().find(|(_, d)| {
-                Some(d.key.document) == placed.id && d.key.revision == placed.pinned && d.assembly.is_some()
-            });
-            holder = (placed.id?, read.and_then(|(_, d)| d.assembly.clone()));
-            holder.1.as_ref()?;
-        }
-        let here = holder.1.as_deref().unwrap_or(truth);
-        let source = here.source(here.component(last.component)?.source)?;
-        Some((holder.0, last.component, source.document.id?))
     }
 
     /// The file a definition was found in, looked for from the file that holds it.

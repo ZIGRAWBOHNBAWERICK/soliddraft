@@ -3,7 +3,7 @@
 //! The kernel fits planes, cylinders, cones, spheres and tori to the mesh and keeps flat facets
 //! where none fits ([`soliddraft_kernel_api::Kernel::solid_from_mesh`]). The part imports the
 //! file that gives, so it opens, saves and reopens as any imported part does, also where its
-//! solid is not exact. It keeps the mesh's frame: a solid the kernel fitted square to its own
+//! solid is not exact. It has the mesh's frame: a solid the kernel fitted square to its own
 //! faces is turned back by its import. The kernel says which triangles each face replaced, and
 //! the face takes the colour of most of their area. [`place`] puts the parts where the meshes
 //! were.
@@ -17,12 +17,11 @@ pub use tolerance::fitting_distance;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use glam::{DQuat, DVec3};
+use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use soliddraft_document::ConfigScope;
 use soliddraft_kernel_api::{
-    BodyAccuracy, FaceInfo, FaceRole, FittedFaces, ImportFormat, ImportPose, Kernel, MeshSolid, SceneMesh, SolidSource,
-    StayedFlat,
+    BodyAccuracy, FaceInfo, FaceRole, FittedFaces, ImportFormat, Kernel, MeshSolid, SceneMesh, SolidSource, StayedFlat,
 };
 use soliddraft_materials::{Appearance, Srgb};
 use soliddraft_model::{
@@ -31,7 +30,6 @@ use soliddraft_model::{
 };
 
 use crate::mesh::DisplayMesh;
-use crate::placement::Placement;
 use crate::step::{drawn, import_solids};
 
 /// A colour as display meshes pack it: sRGB, metallic and roughness.
@@ -92,9 +90,6 @@ pub struct SolidReport {
 pub struct SolidPart {
     /// The `.dwprt` file.
     pub bytes: Vec<u8>,
-    /// Where the part goes in the mesh's frame. Anything but the identity is a part turned in
-    /// its file that opens within a tolerance: its import cannot turn it back yet.
-    pub placement: Placement,
     /// What it became.
     pub report: SolidReport,
 }
@@ -191,20 +186,19 @@ pub fn solids_from_mesh(
     let solid = kernel
         .solid_from_mesh(&SceneMesh { points: &points, triangles, tolerance_mm: within_mm })
         .map_err(crate::step::said)?;
-    let mut made: Option<Built> = None;
+    let mut made: Option<(PartDocument, bool)> = None;
     let mut parts = Vec::with_capacity(job.looks.len());
     for look in &job.looks {
         // The shape is built once; each part is then a document of its own.
-        let built = match &mut made {
+        let (built, whole) = match &mut made {
             Some(built) => built,
             None => made.insert(build(kernel, &look.name, &solid)?),
         };
-        let (whole, placement) = (built.whole, built.placement);
-        let mut doc = built.doc.fork();
+        let mut doc = built.fork();
         doc.new_identity();
         doc.set_name(look.name.clone());
         let mut notes = Vec::new();
-        if !whole {
+        if !*whole {
             let built = doc.features().iter().filter(|f| matches!(doc.status(f.id), Some(FeatureStatus::Ok))).count();
             notes.push(format!("Some of its solids could not be built; it has {built}."));
         }
@@ -235,42 +229,19 @@ pub fn solids_from_mesh(
             notes,
         };
         let bytes = doc.to_bytes().map_err(|e| e.to_string())?;
-        parts.push(SolidPart { bytes, placement, report });
+        parts.push(SolidPart { bytes, report });
     }
     Ok(parts)
 }
 
-/// The part of one shape, before it takes a name and colours.
-struct Built {
-    doc: PartDocument,
-    /// Whether every solid was built.
-    whole: bool,
-    placement: Placement,
-}
-
-/// Imports the files of `solid` as a part in the mesh's frame.
-fn build(kernel: &Arc<dyn Kernel>, name: &str, solid: &MeshSolid) -> Result<Built, String> {
-    let import = |pose: Option<&ImportPose>| {
-        let feature = |file: &SolidSource| {
-            let extension = if file.format == ImportFormat::Mesh { "obj" } else { "step" };
-            let new = ImportStepFeature::new(format!("{name}.{extension}"), file.bytes.clone());
-            ImportStepFeature { format: file.format, pose: pose.cloned(), ..new }
-        };
-        import_solids(kernel, name, &solid.files.iter().map(feature).collect::<Vec<_>>())
+/// The part of one shape, before it takes a name and colours, and whether every solid was built.
+fn build(kernel: &Arc<dyn Kernel>, name: &str, solid: &MeshSolid) -> Result<(PartDocument, bool), String> {
+    let feature = |file: &SolidSource| {
+        let extension = if file.format == ImportFormat::Mesh { "obj" } else { "step" };
+        let new = ImportStepFeature::new(format!("{name}.{extension}"), file.bytes.clone());
+        ImportStepFeature { format: file.format, pose: solid.pose.clone(), ..new }
     };
-    if let Some(pose) = &solid.pose {
-        if let Ok((doc, true)) = import(Some(pose)) {
-            return Ok(Built { doc, whole: true, placement: Placement::IDENTITY });
-        }
-        // The import of a solid that opens within a tolerance cannot turn it yet. The part
-        // keeps the frame of its file, and what places it takes the turn.
-        let (doc, whole) = import(None)?;
-        let turn = DQuat::from_array(solid.rotation).normalize();
-        let placement = Placement::new(turn, DVec3::from_array(solid.translation_mm));
-        return Ok(Built { doc, whole, placement });
-    }
-    let (doc, whole) = import(None)?;
-    Ok(Built { doc, whole, placement: Placement::IDENTITY })
+    import_solids(kernel, name, &solid.files.iter().map(feature).collect::<Vec<_>>())
 }
 
 /// Whether the part has a lasting name for its faces, which a feature or a colour needs.
@@ -320,9 +291,10 @@ pub fn solid_from_step(
     let mut unpainted: BTreeSet<&str> = faces.keys().map(String::as_str).collect();
     if !faces.is_empty() {
         for (_, body) in doc.live_bodies() {
-            for face in &kernel.topology(body).map_err(|e| e.to_string())?.faces {
+            let topology = kernel.topology(body).map_err(|e| e.to_string())?;
+            for (face, name) in topology.faces.iter().zip(doc.body_face_refs(&topology)) {
                 let key = key_in_file(face).map(whole_face).unwrap_or_default();
-                if let (Some(a), Ok(face)) = (faces.get(key), doc.face_ref(face.id)) {
+                if let (Some(a), Ok(face)) = (faces.get(key), name) {
                     commands.push(set(AppearanceTarget::Face { face }, a));
                     unpainted.remove(key);
                 }
@@ -414,7 +386,8 @@ fn paint(
                 .collect();
             let (mut faces, mut mixed, mut lost) = (0usize, 0usize, 0usize);
             for (_, body) in doc.live_bodies() {
-                for face in &doc.kernel().topology(body).map_err(|e| e.to_string())?.faces {
+                let topology = doc.kernel().topology(body).map_err(|e| e.to_string())?;
+                for (face, name) in topology.faces.iter().zip(doc.body_face_refs(&topology)) {
                     faces += 1;
                     let feature = face.origins.first().and_then(|origin| feature_of_tag(origin.tag.as_str()));
                     let file = feature.and_then(|id| imports.get(&id)).cloned();
@@ -425,7 +398,7 @@ fn paint(
                     };
                     mixed += usize::from(*crossed);
                     let Some(style) = style else { continue };
-                    match doc.face_ref(face.id) {
+                    match name {
                         Ok(face) => commands.push(set(AppearanceTarget::Face { face }, appearance(*style))),
                         Err(_) => lost += 1,
                     }

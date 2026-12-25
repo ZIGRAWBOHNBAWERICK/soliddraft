@@ -322,9 +322,12 @@ fn meshes_of_one_shape_become_parts_where_they_were() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A slab with a 10 x 10 grid of cells on its top and the triangles of each cell there. With
+/// Which cells of the slab's top, by column and row.
+type Cells = fn(usize, usize) -> bool;
+
+/// A slab with a 10 x 10 grid of cells on its top and the triangles of those `red` picks. With
 /// `pin`, a loose pin beside it, so that a round face is fitted and the faces have names.
-fn slab(pin: bool) -> (Vec<DVec3>, Vec<[usize; 3]>, Vec<(usize, usize, usize)>) {
+fn slab(pin: bool, red: Cells) -> ((Vec<DVec3>, Vec<[usize; 3]>), Vec<usize>) {
     let mut mesh = (Vec::new(), Vec::new());
     mesh.0.extend((0..121).map(|i| DVec3::new(10.0 * (i % 11) as f64, 10.0 * (i / 11) as f64, 10.0)));
     mesh.0.extend([[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]].map(|[x, y]| DVec3::new(x, y, 0.0)));
@@ -332,7 +335,9 @@ fn slab(pin: bool) -> (Vec<DVec3>, Vec<[usize; 3]>, Vec<(usize, usize, usize)>) 
     for (i, j) in (0..100).map(|k| (k % 10, k / 10)) {
         let at = |i: usize, j: usize| j * 11 + i;
         for t in [[at(i, j), at(i + 1, j), at(i + 1, j + 1)], [at(i, j), at(i + 1, j + 1), at(i, j + 1)]] {
-            cells.push((mesh.1.len(), i, j));
+            if red(i, j) {
+                cells.push(mesh.1.len());
+            }
             mesh.1.push(t);
         }
     }
@@ -348,15 +353,15 @@ fn slab(pin: bool) -> (Vec<DVec3>, Vec<[usize; 3]>, Vec<(usize, usize, usize)>) 
         prism(&mut mesh, [10.0, 0.0, 6.0], 48, false);
         mesh.0[first..].iter_mut().for_each(|p| *p += DVec3::new(200.0, 50.0, 0.0));
     }
-    (mesh.0, mesh.1, cells)
+    (mesh, cells)
 }
 
 /// Converts the slab, blue with the cells of its top that `red` picks in red. Answers the part,
 /// the colour of its top and its report.
-fn painted_slab(name: &str, pin: bool, red: fn(usize, usize) -> bool) -> (Part, [u8; 3], Vec<String>) {
+fn painted_slab(name: &str, pin: bool, red: Cells) -> (Part, [u8; 3], Vec<String>) {
     let dir = scratch(name);
-    let (points, triangles, cells) = slab(pin);
-    let cells: Vec<String> = cells.iter().filter(|(_, i, j)| red(*i, *j)).map(|(t, ..)| t.to_string()).collect();
+    let ((points, triangles), cells) = slab(pin, red);
+    let cells: Vec<String> = cells.iter().map(usize::to_string).collect();
     let subset = format!(
         "rel material:binding = </World/Looks/blue>\ndef GeomSubset \"red\" (prepend apiSchemas = [\"MaterialBindingAPI\"])\n\
          {{\nuniform token elementType = \"face\"\nuniform token familyName = \"materialBind\"\n\
@@ -391,7 +396,8 @@ fn painted_slab(name: &str, pin: bool, red: fn(usize, usize) -> bool) -> (Part, 
 #[test]
 fn a_face_takes_the_colour_of_most_of_its_area() {
     let (red, blue) = ([255, 0, 0], [0, 0, 255]);
-    let cases: [(&str, fn(usize, usize) -> bool, [u8; 3], bool); 6] = [
+    type Case = (&'static str, Cells, [u8; 3], bool);
+    let cases: [Case; 6] = [
         ("part", |i, _| i < 4, blue, true),
         ("few-inside", |i, j| (i == 3 || i == 6) && (j == 3 || j == 6), blue, true),
         ("few-left", |i, j| !((i == 3 || i == 6) && (j == 3 || j == 6)), red, true),
@@ -566,8 +572,8 @@ fn a_solid_that_is_not_exact_opens_within_a_tolerance() {
     let mesh = dir.join("boss.stl");
     tool(&mut st, "export_stl", json!({ "path": mesh, "accuracy_mm": 0.02 }));
     let mut stl = std::fs::read(&mesh).unwrap();
-    for record in stl[84..].chunks_exact_mut(50) {
-        for corner in record[12..48].chunks_exact_mut(12) {
+    for record in stl[84..].as_chunks_mut::<50>().0 {
+        for corner in record[12..48].as_chunks_mut::<12>().0 {
             let at = |k: usize| f64::from(f32::from_le_bytes(corner[4 * k..4 * k + 4].try_into().unwrap()));
             let p = turned(DVec3::new(at(0), at(1), at(2)));
             for (k, v) in p.to_array().into_iter().enumerate() {

@@ -67,18 +67,27 @@ const turn = (name: string, origin: number[], entities: { id: number; kind: obje
 turn("Inner ring", [0, 0, 0], section(bore / 2, 1), true);
 turn("Outer ring", [0, 0, 0], section(outside / 2, -1), false);
 
-const top = { u: circle, v: middle + ball / 2 };
-const bottom = { u: circle, v: middle - ball / 2 };
-turn(
-  "Ball",
-  [circle, 0, middle],
-  [
-    { type: "arc", center: { u: circle, v: middle }, start: bottom, end: top },
-    { type: "line", a: top, b: bottom },
-  ].map((kind, i) => ({ id: i + 1, kind })),
-  false,
-);
-part.rename({
-  feature: part.circular_pattern({ source: "Ball", axis_origin: [0, 0, 0], axis_direction: [0, 0, 1], count, angle: 360 / count }).feature!,
-  name: "Balls",
-});
+// Each ball is a half disc turned about its own diameter: only quarter turns can copy a body
+// about an axis exactly.
+for (let i = 0; i < count; i++) {
+  const around = (2 * Math.PI * i) / count;
+  const [x, y] = [circle * Math.cos(around), circle * Math.sin(around)];
+  const left = { u: x - ball / 2, v: y };
+  const right = { u: x + ball / 2, v: y };
+  part.draw({
+    plane: "top",
+    offset: middle,
+    entities: [
+      { type: "arc", center: { u: x, v: y }, start: right, end: left },
+      { type: "line", a: left, b: right },
+    ].map((kind, n) => ({ id: n + 1, kind })),
+  });
+  const turned = part.revolve({
+    sketch: "previous",
+    axis_origin: [x, y, middle],
+    axis_direction: [1, 0, 0],
+    angle_deg: 360,
+    merge: false,
+  });
+  part.rename({ feature: turned.feature!, name: `Ball ${i + 1}` });
+}

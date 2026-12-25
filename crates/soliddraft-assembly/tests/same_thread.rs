@@ -300,7 +300,7 @@ fn documents_that_change_while_an_assembly_loads_are_what_its_files_are_checked_
     // sub-assembly and its part are gone.
     let open_as = |path: &Path, revision| {
         let i = identify_file(path).unwrap();
-        OpenDocument { id: i.id, kind: i.kind, path: Some(path.to_path_buf()), revision: revision }
+        OpenDocument { id: i.id, kind: i.kind, path: Some(path.to_path_buf()), revision }
     };
     let unsaved = identify_file(&deep).unwrap().revision;
     let open = vec![open_as(&moved, identify_file(&moved).unwrap().revision), open_as(&edited, unsaved.clone())];

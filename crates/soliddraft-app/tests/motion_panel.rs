@@ -297,7 +297,8 @@ fn a_press_is_driven_played_and_taken_apart_in_the_panel() {
         let stop = middle_containing(app, "Clash 1.676 to 2.324 s: Slider");
         ribbon::click_at(app, stop);
         app.run_steps(4);
-        near(drawn(app, 3).x, 115.0, "the slider as it meets the stop");
+        // As near as the search tells a time.
+        assert!((drawn(app, 3).x - 115.0).abs() < 0.01, "the slider meets the stop at {}", drawn(app, 3).x);
         let coloured = |app: &App| {
             let s = session(app);
             let rows = s.components();

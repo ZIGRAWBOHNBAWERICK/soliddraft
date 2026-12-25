@@ -40,8 +40,10 @@ what is inside everywhere farther than the bound from either surface. Three rule
   each piece lies wholly inside the other mesh or wholly outside it, so one point of every
   piece of both meshes is tested. The pair's proven distance is the meshes' lower
   bound less that sum, up to the meshes' upper bound plus it.
-- **Interferes.** A point inside both meshes, farther than each mesh's bound from it, is
-  inside both parts. The result carries that point as `witness`.
+- **Interferes.** The parts are [into each other](#into-each-other): a point is inside both
+  meshes, and farther from each triangle than that one may be from its face. It is inside both
+  parts, and the result carries it as `witness`. The question is asked of the usual 0.01 mm meshes
+  whatever `chord_mm` says, so a drag and a motion give the same answer.
 - **Touching or undecided.** Anything else: the meshes come within the margin and no such
   point was found. Two parts that touch, overlap by less than the margin or stand apart by
   less than it all land here, and the result says which of those it cannot tell apart.
@@ -80,45 +82,72 @@ point loses a few units in the last place, about 1e-16 of the coordinate, so the
 has seven orders of magnitude in hand.
 
 A pair whose meshes' boxes are farther apart than the margin is clear from the boxes alone
-and is not measured further; its distance has a lower bound only. The witness search tries
-up to 20,000 points per pair, walking in from where the two meshes meet, from a triangle of
-every piece of each, and from spread-out triangles. Not finding one proves nothing, so the
-pair stays undecided rather than clear.
+and is not measured further; its distance has a lower bound only.
 
 ## Parts that move
 
 Guarded drags and the clashes of a motion are one search
 (`crates/soliddraft-assembly/src/interference/sweep.rs`). A drag stops at the first contact. A
-motion plays on and is asked where the parts part again.
+motion plays on and is asked when the parts part again.
 
 The mates say where every part is at any time. Between two such places one part is looked at
 from the other, so parts that move together do not move. The places at the start, middle and
-end of the stretch give each corner a parabola, and the corner stays in the hull of its three
-control points, with an allowance for what a parabola leaves out. Two triangles stay apart over the whole stretch
-when one direction keeps their hulls apart. A stretch without such a direction is halved,
-until the parts move less than 0.000002 mm in it: there they meet. Nothing turns more than 15
-degrees in a stretch, counted turns included, so a part that turns several times from one
-frame to the next is followed all the way. This is conservative advancement (Mirtich 1996)
-with a bound along a direction for each pair of triangles, as in C2A (Tang, Kim and Manocha
-2009). Between the places solved, the mates are taken to move the parts smoothly.
+end of a stretch give each point a parabola, and the point stays in the hull of its control
+points, with an allowance for what a parabola leaves out. A stretch that is not shown to be clear
+is halved, until the parts move less than 0.0001 mm in it: there they are looked at where they
+stand. This is conservative advancement (Mirtich 1996) with a bound along a direction, as in C2A
+(Tang, Kim and Manocha 2009).
+
+Nothing bounds how the mates take a part from one place to the next: a drag comes to a limit, a
+path turns a corner. So more places are solved instead. Two more in each stretch have to lie on
+the parabola, a point on a path or a cam may not pass a piece of the outline without a place on
+it, and nothing turns more than 15 degrees in a stretch, counted turns included. A stretch that
+fails any of these is halved.
 
 What counts as meeting depends on how the pair begins:
 
 - **Apart.** The parts meet when their meshes no longer show them apart, or no longer more
   than a drag's clearance apart. This holds for drags.
 - **Touching**, or nearer than the clearance, as mated parts are. They may slide and turn on
-  each other. They meet when one is in the other by more than the meshes leave open: 0.01 mm
-  for each face that is curved or has a curved edge, and 0.0005 mm for one that is flat with
-  straight edges, plus a millionth of the part's size for coordinates kept in binary32. A motion's clashes are all of this kind.
-- **Into each other.** A drag may take them out of each other.
+  each other, and meet when they are [into each other](#into-each-other). A motion's clashes are
+  all of this kind.
+- **Into each other.** A drag may only take them out of each other: neither may come to share
+  material with the other that, as one of them sees it, it did not share when the drag began. A block
+  sunk into its bed slides along it, and stops at an end stop.
 
-Two parts of one section that meet end to end go through each other face by face, and their
-surfaces cross nowhere. So each face also has up to four points just behind it that are proven to
-be in the part, and one of them in the other part is a meeting too.
+A clash lasts from touch to touch. Each of its times is where the two meshes begin to meet, and
+`within` covers the way from there to where the parts are surely into each other, and to where
+the two faces were surely apart. Faces that touched all along were never surely apart. Then
+`within` is how long it took them to get so deep, which for a slow press is long.
 
-A clash is seen a little after the parts touch. Its time is taken halfway between that and the
-last time the two faces were still as far apart, or for such a point where its triangle goes
-through the surface, and `within` covers what the meshes leave open.
+## Into each other
+
+Whether two parts are into each other is one question, and the interference check, a guarded drag
+and a motion ask it the same way
+(`crates/soliddraft-assembly/src/interference/depth.rs`): is there a point inside both parts that
+is farther from every triangle of their meshes than that triangle may be from its face? That is
+0.01 mm for a face that is curved or has a curved edge, and 0.0005 mm for one that is flat with
+straight edges, plus a millionth of the part's size for coordinates kept in binary32.
+
+- Such a point is inside both parts, so parts that only touch are never into each other.
+- The depth meant is the radius of the largest ball that fits in what the parts share. A mesh
+  within h of its part changes it by h at most, for any shape and however fine the mesh is. So an
+  overlap in which a ball 0.05 mm wide fits is always found (`CLASH_MM`), for parts up to a metre. A
+  thinner one may be found or may count as touching. A part thinner than that is never into another.
+- Penetration depth, the shortest way out (Cameron 1997; Zhang, Kim, Varadhan and Manocha 2007), was
+  weighed against it. For parts that are not convex it takes a Minkowski sum, and it has no
+  bound over a motion. Inner spheres (Hubbard 1996; Weller and Zachmann 2009) approximate the same
+  ball, but not near a surface, where a shallow overlap is.
+
+The search divides the space the parts could share. A box is done with when it is outside a part or
+within reach of one triangle, when along some direction the parts' material in it overlaps by no
+more than is left open, when neither reaches farther behind any face of the other than that, or
+when the half-spaces these give have nothing in common. A flush face or a shaft in its hole takes
+few boxes, since none of these asks how fine the mesh is. What is left open over a stretch of motion
+goes on to its halves.
+
+An exact overlap volume can be more than nothing for parts that this counts as touching. The pair
+then reads `touching`, says that it shares a little material, and keeps its `overlap_mm3`.
 
 ## Exact touching from mates
 

@@ -47,6 +47,10 @@ pub const CLASH_MM: f64 = 0.05;
 
 /// The most triangles of one solid that are weighed in one box; one with more is divided.
 const WEIGHED: usize = 64;
+/// And in a box through which the parts move farther than it is long, so many times more.
+const PASSING: usize = 8;
+/// So many times more triangles than that may have boxes that meet a box, some without being in it.
+const CROWD: usize = 3;
 /// A box no longer than this many times what is drawn in is weighed whatever is in it: no smaller
 /// one has fewer of the triangles that meet in a point.
 const POINT: f64 = 16.0;
@@ -102,9 +106,35 @@ impl<'a> Shape<'a> {
 /// Where the points of a shape go from where they are halfway, by maps of the boxes' frame: a
 /// point is always in the hull of the three it is taken to, but for a little.
 #[derive(Clone, Copy)]
-pub(super) struct Moves(pub [Map; 3]);
+pub(super) struct Moves([Map; 3]);
 
 impl Moves {
+    /// From the start, the parabola's middle control point and the end.
+    pub fn new(from_middle: [Map; 3]) -> Moves {
+        Moves(from_middle)
+    }
+
+    /// Maps whose points' hull holds the parabola more closely than the three do, the more of them
+    /// the more it bends in the box: its parts' own control points, by the parabola's blossom.
+    fn closely(&self, b: &Bounds) -> Vec<Map> {
+        let most = [DVec3::X, DVec3::Y, DVec3::Z].map(|n| self.0[1].along(n, b)).into_iter().fold(0.0, f64::max);
+        // Halved once, what the hull adds is a quarter.
+        let parts = if most <= 2e-3 {
+            return self.0.into();
+        } else if most <= 8e-3 {
+            2
+        } else {
+            4
+        };
+        let blossom = |s: f64, t: f64| {
+            let [a, q, z] = self.0;
+            Map::sum(&[((1.0 - s) * (1.0 - t), a), ((1.0 - s) * t + s * (1.0 - t), q), (s * t, z)])
+        };
+        let at = |k: usize| k as f64 / parts as f64;
+        let ends = (0..=parts).map(|k| blossom(at(k), at(k)));
+        ends.chain((0..parts).map(|k| blossom(at(k), at(k + 1)))).collect()
+    }
+
     /// How far a point is ever from the hull along the unit vector n, for any point of the box.
     fn off(&self, n: DVec3, b: &Bounds) -> f64 {
         let [back, bend, on] = self.0.each_ref().map(|m| m.along(n, b));
@@ -123,9 +153,10 @@ impl Moves {
     }
 
     /// Where it takes these points.
-    fn take(&self, points: &[DVec3], out: &mut Cloud) {
+    fn take(&self, points: &[DVec3], b: &Bounds, out: &mut Cloud) {
+        let maps = self.closely(b);
         for p in points {
-            self.0.iter().for_each(|m| out.push(*p + m.apply(*p)));
+            maps.iter().for_each(|m| out.push(*p + m.apply(*p)));
         }
     }
 }
@@ -187,6 +218,8 @@ impl Cloud {
 /// One shape's material in a box.
 #[derive(Default)]
 struct Local {
+    /// The triangles whose own boxes meet the box.
+    near: Vec<u32>,
     pieces: Vec<Piece>,
     points: Vec<DVec3>,
     /// Where they are at any time.
@@ -242,38 +275,47 @@ impl Shape<'_> {
         }
         let own = back.of_box(&region);
         local.region = region;
+        // Where most of what is in it comes by, a smaller box has no less.
+        let long = |b: &Bounds| (b.max - b.min).max_element();
+        let most = if long(&region) > 2.0 * long(cell) { most.saturating_mul(PASSING) } else { most };
         local.drawn = self.most(share);
-        let mut found = Some(());
+        // By their boxes first, which is quick: a box with many of those has many triangles.
+        local.near.clear();
         if !own.common(&all).is_empty() {
             self.solid.within(&own, &mut |t| {
-                let corners = self.solid.triangle(t).map(|p| self.at.apply(p));
-                let from = local.points.len();
-                if !clip(&corners, &region, &mut local.points) {
-                    return true;
-                }
-                if local.pieces.len() == most {
-                    found = None;
-                    return false;
-                }
-                let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]).normalize_or_zero();
-                let normal = if self.hollow { -normal } else { normal };
-                let drawn = self.solid.fine(t) * share;
-                local.drawn = local.drawn.min(drawn);
-                local.pieces.push(Piece {
-                    corners,
-                    normal,
-                    offset: normal.dot(corners[0]),
-                    drawn,
-                    points: (from, local.points.len()),
-                });
-                true
+                local.near.push(t);
+                local.near.len() / CROWD <= most
             });
         }
-        found?;
+        if local.near.len() / CROWD > most {
+            return None;
+        }
+        for i in 0..local.near.len() {
+            let t = local.near[i];
+            let corners = self.solid.triangle(t).map(|p| self.at.apply(p));
+            let from = local.points.len();
+            if !clip(&corners, &region, &mut local.points) {
+                continue;
+            }
+            if local.pieces.len() == most {
+                return None;
+            }
+            let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]).normalize_or_zero();
+            let normal = if self.hollow { -normal } else { normal };
+            let drawn = self.solid.fine(t) * share;
+            local.drawn = local.drawn.min(drawn);
+            local.pieces.push(Piece {
+                corners,
+                normal,
+                offset: normal.dot(corners[0]),
+                drawn,
+                points: (from, local.points.len()),
+            });
+        }
         local.swept.clear();
         local.seen.clear();
         match &self.moves {
-            Some(moves) => moves.take(&local.points, &mut local.swept),
+            Some(moves) => moves.take(&local.points, &local.region, &mut local.swept),
             None => local.points.iter().for_each(|p| local.swept.push(*p)),
         }
         if local.pieces.is_empty() {
@@ -359,7 +401,7 @@ impl Local {
     fn reach_seen(&mut self, shape: &Shape, n: DVec3, enough: f64) -> f64 {
         let Some(seen) = shape.seen else { return f64::INFINITY };
         if self.seen.is_empty() {
-            seen.take(&self.points, &mut self.seen);
+            seen.take(&self.points, &self.region, &mut self.seen);
         }
         let most = self.seen.farthest(n) + seen.off(n, &self.region);
         if most > enough {
@@ -424,10 +466,15 @@ impl Local {
     }
 }
 
-/// How differently the faces in the two halves of a box look, for each way to halve it.
+/// How differently the faces in the two halves of a box look, for each way to halve it, and how much
+/// those of two shapes lean to each other along it.
 fn turning(cell: &Bounds, locals: &[Local]) -> DVec3 {
     let middle = (cell.min + cell.max) * 0.5;
-    let mut most = DVec3::ZERO;
+    // Two flat faces that lean to each other are the nearer the smaller the box is.
+    let ways: Vec<DVec3> = locals.iter().map(Local::facing).filter(|n| *n != DVec3::ZERO).collect();
+    let pairs = (0..ways.len()).flat_map(|i| (i + 1..ways.len()).map(move |j| (i, j)));
+    let lean = pairs.map(|(i, j)| (ways[i] + ways[j]).abs()).min_by(|a, b| a.length().total_cmp(&b.length()));
+    let mut most = lean.unwrap_or(DVec3::ZERO);
     for local in locals.iter().filter(|l| l.pieces.len() > 1) {
         let mut sides = [[(DVec3::ZERO, 0.0); 2]; 3];
         for piece in &local.pieces {
@@ -486,7 +533,12 @@ fn clip(t: &[DVec3; 3], b: &Bounds, out: &mut Vec<DVec3>) -> bool {
     from[..3].copy_from_slice(t);
     let mut count = 3;
     for axis in 0..3 {
-        for (sign, limit) in [(1.0, b.max[axis]), (-1.0, -b.min[axis])] {
+        for (sign, limit, crossed) in
+            [(1.0, b.max[axis], hi[axis] > b.max[axis]), (-1.0, -b.min[axis], lo[axis] < b.min[axis])]
+        {
+            if !crossed {
+                continue;
+            }
             let mut to = [DVec3::ZERO; 12];
             let mut kept = 0;
             for i in 0..count {
@@ -513,9 +565,16 @@ fn clip(t: &[DVec3; 3], b: &Bounds, out: &mut Vec<DVec3>) -> bool {
     true
 }
 
-/// Whether no point of the box is that deep in both shapes at any time. When a direction shows it
-/// to be close, the plane halfway between them is left in between.
-fn parted(x: (&Shape, &mut Local), y: (&Shape, &mut Local), between: &mut Option<(DVec3, f64)>) -> bool {
+/// How two shapes that are not shown to be apart in a box lie in it.
+struct Close {
+    /// The plane halfway between what is drawn in of them, when a direction was tried.
+    between: Option<(DVec3, f64)>,
+    /// The least that they are into each other beyond what is drawn in, along any direction tried.
+    over: f64,
+}
+
+/// Whether no point of the box is that deep in both shapes at any time.
+fn parted(x: (&Shape, &mut Local), y: (&Shape, &mut Local), close: &mut Close) -> bool {
     let ((sx, lx), (sy, ly)) = (x, y);
     let drawn = lx.drawn + ly.drawn;
     // Along a direction from the first to the second.
@@ -525,9 +584,10 @@ fn parted(x: (&Shape, &mut Local), y: (&Shape, &mut Local), between: &mut Option
         }
         let far = lx.reach(sx, n, f64::INFINITY);
         let near = -ly.reach(sy, -n, f64::INFINITY);
-        if between.is_none() {
-            *between = Some((n, 0.5 * (far - lx.drawn + near + ly.drawn)));
+        if close.between.is_none() {
+            close.between = Some((n, 0.5 * (far - lx.drawn + near + ly.drawn)));
         }
+        close.over = close.over.min(far - near - drawn);
         far - near <= drawn
     };
     let (nx, ny) = (lx.facing(), ly.facing());
@@ -723,12 +783,17 @@ pub(super) fn look(shapes: &[Shape], boxes: Vec<Bounds>, level: Level, most: usi
         let most = if (cell.max - cell.min).max_element() <= POINT * grow { usize::MAX } else { WEIGHED };
         let mut weighed = true;
         for (shape, local) in shapes.iter().zip(&mut locals) {
+            if !weighed {
+                break;
+            }
             if shape.gather(&grown, share, most, local).is_none() {
                 weighed = false;
             } else if local.pieces.is_empty() && !local.full {
                 continue 'boxes;
             }
         }
+        // By how much it missed being shown to be clear.
+        let mut over = 0.0;
         #[cfg(test)]
         SEEN.with(|seen| {
             let [boxes, over, pieces, looks] = seen.get();
@@ -739,17 +804,17 @@ pub(super) fn look(shapes: &[Shape], boxes: Vec<Bounds>, level: Level, most: usi
             if shapes.iter().zip(&locals).any(|(s, l)| l.covers(s, &cell)) {
                 continue;
             }
-            let mut between = None;
+            let mut close = Close { between: None, over: f64::INFINITY };
             for i in 0..shapes.len() {
                 let (first, rest) = locals.split_at_mut(i + 1);
                 for (j, other) in rest.iter_mut().enumerate() {
-                    if parted((&shapes[i], &mut first[i]), (&shapes[i + 1 + j], other), &mut between) {
+                    if parted((&shapes[i], &mut first[i]), (&shapes[i + 1 + j], other), &mut close) {
                         continue 'boxes;
                     }
                 }
             }
             let centre = (cell.min + cell.max) * 0.5;
-            let halfway = between.map(|(n, d)| centre + n * (d - n.dot(centre))).filter(|p| cell.holds(*p));
+            let halfway = close.between.map(|(n, d)| centre + n * (d - n.dot(centre))).filter(|p| cell.holds(*p));
             let Some(rest) = left_of(&cell, shapes, &mut locals) else { continue };
             let within = Some(rest.middle()).filter(|p| cell.holds(*p));
             let found = [within, Some(centre), halfway].into_iter().flatten().find(|p| {
@@ -762,6 +827,7 @@ pub(super) fn look(shapes: &[Shape], boxes: Vec<Bounds>, level: Level, most: usi
             }
             // The rounding of the cuts is added again.
             cell = rest.bounds().grown(1e-9).common(&cell);
+            over = close.over;
         }
         // In half, along an edge that is longer than the parts move.
         let size = cell.max - cell.min;
@@ -774,6 +840,13 @@ pub(super) fn look(shapes: &[Shape], boxes: Vec<Bounds>, level: Level, most: usi
         // Where its faces turn the most, or are the most different.
         let turns = if weighed { turning(&cell, &locals) } else { DVec3::ZERO };
         let worth = |i: usize| size[i] * (1e-4 + turns[i]);
+        // When all that its faces turn does not make up for what is missing, it is the way the
+        // parts go that does: a shorter one is needed, and nothing else in this one helps.
+        let gain = axes.clone().map(|i| size[i] * turns[i]).sum::<f64>();
+        if moving && weighed && over.is_finite() && 2.0 * gain < over {
+            boxes.push_front(cell);
+            break;
+        }
         let Some(axis) = axes.max_by(|i, j| worth(*i).total_cmp(&worth(*j))) else {
             open.push(cell);
             continue;

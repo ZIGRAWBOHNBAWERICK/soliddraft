@@ -90,7 +90,7 @@ pub use document::{
 };
 pub use file::{AssemblyPackage, CopyReader, FileError, RefCopy, TruthEntries};
 pub use interference::{
-    CheckCode, CheckRefusal, CheckReport, CheckRequest, CheckScope, CheckedPart, ClearanceOutcome, Contact,
+    CLASH_MM, CheckCode, CheckRefusal, CheckReport, CheckRequest, CheckScope, CheckedPart, ClearanceOutcome, Contact,
     DistanceBounds, FacePair, HoleAlignmentReport, HoleAlignmentRequest, HoleAxis, HoleOutcome, HolePair, MotionClash,
     MotionClashes, Outcome, PairResult, SkippedPart,
 };

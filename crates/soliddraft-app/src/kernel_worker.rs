@@ -58,8 +58,13 @@ pub enum Job {
     /// own STEP file rather than a saved part.
     StepPart { name: String, part_number: String, colour: Option<[f64; 3]> },
     /// Check a motion of an assembly. The bytes sent are the assembly with the files it is
-    /// made of, and `task` is a [`soliddraft_assembly::MotionTask`].
-    Motion { task: serde_json::Value },
+    /// made of, or none when it is the one the worker has `kept`, and `task` is a
+    /// [`soliddraft_assembly::MotionTask`].
+    Motion {
+        task: serde_json::Value,
+        #[serde(default)]
+        kept: bool,
+    },
     /// Make the part files of one shape of an imported scene. The bytes sent are its mesh, as
     /// `mesh.bin` holds it.
     MeshSolid { parts: soliddraft_assembly::SolidJob },
@@ -81,6 +86,24 @@ impl Job {
             Job::MeshSolid { .. } => "mesh_solid",
             Job::Motion { .. } => "motion",
         }
+    }
+}
+
+/// The assembly a motion's worker was sent last. A drag asks at every move of the pointer, and its
+/// assembly, with every file it is made of, goes over once.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[derive(Default)]
+struct SentRig(Option<Arc<Vec<u8>>>);
+
+#[cfg(any(test, target_arch = "wasm32"))]
+impl SentRig {
+    /// What to send for a check of `rig`, and whether the worker has kept it.
+    fn next(&mut self, rig: &Arc<Vec<u8>>) -> (Vec<u8>, bool) {
+        if self.0.as_ref().is_some_and(|sent| Arc::ptr_eq(sent, rig)) {
+            return (Vec::new(), true);
+        }
+        self.0 = Some(rig.clone());
+        (rig.to_vec(), false)
     }
 }
 
@@ -136,8 +159,9 @@ impl Host {
             let _ = self.take_hand_over();
             return serde_json::to_value(made?).map_err(|error| error.to_string());
         }
-        if let Job::Motion { task } = job {
+        if let Job::Motion { task, kept } = job {
             let task = serde_json::from_value(task.clone()).map_err(|error| error.to_string())?;
+            let part = (!kept).then_some(part);
             let answer = soliddraft_assembly::MotionRig::run(&mut self.rig, &kernel, part, &task);
             // The page takes places and times, and none of the builds.
             let _ = self.take_hand_over();
@@ -490,7 +514,7 @@ mod browser {
 
     thread_local! {
         /// The workers that check motions, by what they check.
-        static MOTIONS: RefCell<HashMap<&'static str, OwnWorker>> = RefCell::new(HashMap::new());
+        static MOTIONS: RefCell<HashMap<&'static str, (OwnWorker, super::SentRig)>> = RefCell::new(HashMap::new());
     }
 
     /// Checks an assembly's motions on workers of their own: one for drags, one for clashes. Each
@@ -518,23 +542,25 @@ mod browser {
             let (send, reply) = std::sync::mpsc::channel();
             let slot = task.slot();
             let ended = MOTIONS.with_borrow_mut(|motions| motions.remove(slot));
-            let alive = ended.filter(|worker| !worker.client.shared.borrow().stopped);
+            let alive = ended.filter(|(worker, _)| !worker.client.shared.borrow().stopped);
             let answered = send.clone();
-            let started = alive.map_or_else(|| OwnWorker::new(self.kernel.clone()), Ok).and_then(|worker| {
+            let fresh = || Ok((OwnWorker::new(self.kernel.clone())?, super::SentRig::default()));
+            let started = alive.map_or_else(fresh, Ok).and_then(|(worker, mut sent)| {
                 let task = serde_json::to_value(&task).map_err(|error| error.to_string())?;
                 // Held until the answer: a check stopped before it takes its worker with it.
                 let stopper = wanted.register(Box::new(move || {
                     let ended = MOTIONS.with_borrow_mut(|motions| motions.remove(slot));
                     drop(ended);
                 }));
-                worker.submit(rig.to_vec(), &Job::Motion { task }, &self.ctx, move |answer| {
+                let (bytes, kept) = sent.next(&rig);
+                worker.submit(bytes, &Job::Motion { task, kept }, &self.ctx, move |answer| {
                     let own =
                         |error: String| if error.starts_with("The kernel worker") { STOPPED.into() } else { error };
                     let read = |answer| serde_json::from_value(answer).map_err(|_| STOPPED.to_owned());
                     let _ = answered.send(answer.map_err(own).and_then(read));
                     drop(stopper);
                 })?;
-                MOTIONS.with_borrow_mut(|motions| motions.insert(slot, worker));
+                MOTIONS.with_borrow_mut(|motions| motions.insert(slot, (worker, sent)));
                 Ok(())
             });
             if started.is_err() {
@@ -1148,7 +1174,7 @@ mod tests {
 
     /// The page's half of a motion check, with the worker beside it: what is sent and answered
     /// goes over as JSON and bytes, as in the browser.
-    struct Beside(std::sync::Mutex<Host>);
+    struct Beside(std::sync::Mutex<(Host, super::SentRig)>, Arc<std::sync::Mutex<Vec<usize>>>);
 
     impl soliddraft_assembly::MotionHost for Beside {
         fn start(
@@ -1158,8 +1184,11 @@ mod tests {
             _: &soliddraft_kernel_api::Interrupt,
         ) -> soliddraft_assembly::MotionReply {
             let (send, reply) = std::sync::mpsc::channel();
-            let header = serde_json::to_string(&Job::Motion { task: serde_json::to_value(&task).unwrap() }).unwrap();
-            let answer = self.0.lock().unwrap().run(&rig, &serde_json::from_str(&header).unwrap());
+            let mut beside = self.0.lock().unwrap();
+            let (bytes, kept) = beside.1.next(&rig);
+            self.1.lock().unwrap().push(bytes.len());
+            let header = serde_json::to_string(&Job::Motion { task: serde_json::to_value(&task).unwrap(), kept });
+            let answer = beside.0.run(&bytes, &serde_json::from_str(&header.unwrap()).unwrap());
             let answer = answer.map(|answer| serde_json::from_str(&answer.to_string()).unwrap());
             send.send(answer).unwrap();
             reply
@@ -1171,40 +1200,15 @@ mod tests {
     #[test]
     fn a_motion_checked_by_the_worker_is_the_one_the_desktop_checks() {
         use glam::DVec3;
-        use soliddraft_assembly::{
-            Alignment, AssemblyDocument, EndpointSelector, FaceSelector, OpenOptions, Placement,
-        };
-        let mut block = crate::document::Document::new("Block", crate::startup::kernel());
-        let params = crate::document::ExtrudeParams::default();
-        block.apply(crate::document::Command::AddExtrude { params, via_assistant: false }).unwrap();
-        let part = block.model().to_bytes().unwrap();
-        let known = soliddraft_document::identify(std::io::Cursor::new(&part)).unwrap();
-        let store = Arc::new(soliddraft_document::CacheOnlyStore::new());
-        soliddraft_document::RevisionStore::record(&*store, known.id, &known.revision, &part);
-        let options = OpenOptions {
-            revisions: Some(store),
-            display: Some(Arc::new(soliddraft_assembly::KernelSource::new(crate::startup::kernel()))),
-            ..OpenOptions::default()
-        };
-        // Two blocks one above the other, never saved, the upper one driven down into the lower.
-        let mut doc = AssemblyDocument::new_with("Pair", options);
-        let reference = soliddraft_document::DocRef::new(known.id, known.kind, "block.dwprt", known.revision);
-        let ids = [0.0, 400.0].map(|z| doc.insert(reference.clone(), Placement::translation(DVec3::Z * z)).unwrap());
-        doc.finish_loading();
-        doc.mate_origin("Ground", ids[0], true, false).unwrap();
-        let plane =
-            |i: usize, name: &str| EndpointSelector { path: ids[i].into(), face: FaceSelector::Plane(name.into()) };
-        for name in ["Front plane", "Right plane"] {
-            doc.mate_coincident(name, &plane(0, name), &plane(1, name), Alignment::Aligned, false).unwrap();
-        }
-        let tops = [plane(0, "Top plane"), plane(1, "Top plane")];
-        doc.mate_distance("Height", &tops[0], &tops[1], "400 mm", Alignment::Aligned, false).unwrap();
-        doc.set_motion_keys("Height", &[(0.0, 400.0), (1.0, 0.0)]).unwrap();
+        use soliddraft_assembly::Placement;
+        let (mut doc, ids) = crate::interference::motion::tests::driven_blocks();
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
 
         let mut hosted = |host: bool| {
             if host {
                 let kernel = Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new());
-                doc.set_motion_host(Arc::new(Beside(std::sync::Mutex::new(Host::new(kernel)))));
+                let beside = (Host::new(kernel), super::SentRig::default());
+                doc.set_motion_host(Arc::new(Beside(std::sync::Mutex::new(beside), sent.clone())));
             }
             let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
             let wait = || {
@@ -1237,6 +1241,10 @@ mod tests {
         let desktop = hosted(false);
         let browser = hosted(true);
         assert_eq!(browser, desktop);
+        // The clashes and the drag have the assembly sent once each, and the drag's second move
+        // nothing more.
+        let sent = sent.lock().unwrap();
+        assert!(sent.len() == 3 && sent[0] > 0 && sent[1] > 0 && sent[2] == 0, "{sent:?}");
         let (clashes, report, stopped) = desktop;
         assert_eq!(clashes.clashes.len(), 1, "{clashes:?}");
         let clash = &clashes.clashes[0];

@@ -208,7 +208,7 @@ impl Map {
         Map { turn: back * b.matrix(), shift: back * (b.translation - a.translation) }
     }
 
-    fn sum(terms: &[(f64, Map)]) -> Map {
+    pub fn sum(terms: &[(f64, Map)]) -> Map {
         let zero = Map { turn: DMat3::ZERO, shift: DVec3::ZERO };
         terms.iter().fold(zero, |s, (k, m)| Map { turn: s.turn + m.turn * *k, shift: s.shift + m.shift * *k })
     }
@@ -382,16 +382,19 @@ impl Through {
     /// Where the part's points go from where they are halfway, asked by where that is.
     fn moves(&self) -> Moves {
         let back = self.at[1].inverse();
-        let [before, after] = self.gone;
-        Moves([Map::sum(&[(-1.0, before)]), self.bend, after].map(|m| m.after(&back)))
+        self.moved(|m| m.after(&back))
     }
 
     /// How the other part's points go as this one sees them, in the other's frame: this is how the
     /// other moves in this one's.
     fn seen_back(&self) -> Moves {
         let there = Map { shift: DVec3::ZERO, ..self.at[1].inverse() };
+        self.moved(|m| there.after(&m))
+    }
+
+    fn moved(&self, seen: impl Fn(Map) -> Map) -> Moves {
         let [before, after] = self.gone;
-        Moves([Map::sum(&[(-1.0, before)]), self.bend, after].map(|m| there.after(&m)))
+        Moves::new([Map::sum(&[(-1.0, before)]), self.bend, after].map(seen))
     }
 
     /// Where the corners of a triangle go.

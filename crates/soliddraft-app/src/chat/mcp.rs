@@ -7,6 +7,7 @@
 use crate::app_tools::AppTools;
 use crate::command_tools::{Surface, tool_specs};
 use crate::drawing::{DrawingSession, NewDrawing};
+use crate::interference::motion::Asker;
 use crate::script::{job, sync};
 use crate::state::AppState;
 use serde_json::{Value, json};
@@ -62,7 +63,7 @@ impl Step {
             Self::Ran(_, part) => *part == state.doc.instance() && sync::writes(state),
             Self::Script => state.script.answer.is_none(),
             Self::Save => job::busy(state),
-            Self::Motion => state.assembly.clashes.answer.is_none(),
+            Self::Motion => state.assembly.clashes.waits(Asker::Client),
         }
     }
 }
@@ -88,7 +89,7 @@ impl ToolHost for Starting<'_> {
                 Some((job::start(self.state, job::Task::Write, job::Whose::Written), Step::Save))
             }
             _ if crate::interference::motion::asks(name, &input) => {
-                Some((crate::interference::motion::start(self.state), Step::Motion))
+                Some((crate::interference::motion::start(self.state, Asker::Client), Step::Motion))
             }
             _ => None,
         };
@@ -216,7 +217,7 @@ impl McpEndpoint {
                 }
                 Step::Motion => {
                     let stopped = || ToolOutput::error("The check was stopped.");
-                    let out = state.assembly.clashes.answer.take().unwrap_or_else(stopped);
+                    let out = state.assembly.clashes.take(Asker::Client).unwrap_or_else(stopped);
                     self.ran(request, out, state);
                     continue;
                 }

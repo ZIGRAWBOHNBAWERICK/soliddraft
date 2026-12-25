@@ -555,7 +555,14 @@ fn nearest_pair(
             solids.entry(i).or_insert_with(|| parts[i].solid().placed(&sample.poses[i]));
         }
         let (a, b) = (&solids[&pair[0]], &solids[&pair[1]]);
-        let (found, near) = compare(a, b, shared(a, b), Some(f64::MAX / 4.0));
+        // One that is farther apart by its boxes than another pair is altogether is not nearest.
+        let apart = a.bounds.distance(&b.bounds) - a.slack() - b.slack();
+        if least.is_some_and(|d| d.hi.is_some_and(|hi| apart > hi)) {
+            continue;
+        }
+        // How far apart they are first, so that only what is as near is compared.
+        let cutoff = geometry::near(a, b, 0.0).upper.unwrap_or(0.0);
+        let (found, near) = compare(a, b, shared(a, b), Some(cutoff));
         if least.is_none_or(|d| found.distance.lo < d.lo) {
             let hi = least.and_then(|d| d.hi);
             least = Some(found.distance);
@@ -581,14 +588,17 @@ pub struct MotionRig {
 }
 
 impl MotionRig {
-    /// Runs `task` on the document `bytes` hold, on the one `kept` when it is the same.
+    /// Runs `task` on the document `bytes` hold, or on the one `kept` when it is the same or none
+    /// are given.
     pub fn run(
         kept: &mut Option<MotionRig>,
         kernel: &Arc<dyn soliddraft_kernel_api::Kernel>,
-        bytes: &[u8],
+        bytes: Option<&[u8]>,
         task: &MotionTask,
     ) -> Result<MotionAnswer, String> {
-        if kept.as_ref().is_none_or(|rig| rig.bytes != bytes) {
+        if let Some(bytes) = bytes
+            && kept.as_ref().is_none_or(|rig| rig.bytes != bytes)
+        {
             let mut doc = AssemblyDocument::from_motion_rig(bytes, kernel)?;
             // Meshes and proofs are by revision, so they hold for the next document too.
             if let Some(old) = kept.take() {
@@ -596,7 +606,7 @@ impl MotionRig {
             }
             *kept = Some(MotionRig { bytes: bytes.to_vec(), doc });
         }
-        kept.as_mut().expect("just opened").doc.check_motion(task)
+        kept.as_mut().ok_or("The motion check has no assembly. Try again.")?.doc.check_motion(task)
     }
 }
 

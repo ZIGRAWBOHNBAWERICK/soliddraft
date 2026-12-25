@@ -523,6 +523,50 @@ fn a_mesh_opened_as_a_part_takes_features_on_its_faces() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Parts saved while a mesh had one name for all its faces open as they were and then take a hole
+/// on such a face: a box from an STL with a boss, a hole and a pattern on it, saved by 0.11.2 and
+/// by the version after it, and a flat mesh that was converted and painted.
+#[test]
+fn parts_saved_before_mesh_faces_had_names_open_and_take_features() {
+    let dir = scratch("saved");
+    let boxes = 2.0 * (40.0 * 30.0 * 10.0 + PI * 25.0 * 6.0 - PI * 4.0 * 8.0);
+    let drawer = 220.0 * 120.0 * 15.0 + 200.0 * 100.0 * 230.0;
+    for (name, saved, volume, at) in [
+        ("0.11.2", &include_bytes!("data/mesh-part-0.11.2.dwprt")[..], boxes, [30.0, 8.0, 10.0]),
+        ("17", &include_bytes!("data/mesh-part-format-17.dwprt")[..], boxes, [30.0, 8.0, 10.0]),
+        ("converted", &include_bytes!("data/converted-mesh-format-17.dwprt")[..], drawer, [0.0, 0.0, 15.0]),
+    ] {
+        let file = dir.join(format!("{name}.dwprt"));
+        std::fs::write(&file, saved).unwrap();
+        let built = |st: &AppState| {
+            let part = st.doc.model();
+            for f in part.features() {
+                assert!(part.status(f.id).unwrap().is_ok(), "{name}, {}: {:?}", f.name, part.status(f.id));
+            }
+            let weigh = |(_, body)| part.kernel().mass_properties(body).unwrap().volume;
+            part.live_bodies().into_iter().map(weigh).sum::<f64>()
+        };
+        let mut st = state();
+        tool(&mut st, "open", json!({ "path": file }));
+        assert!((built(&st) / volume - 1.0).abs() < 1e-6, "{name}: {} for {volume}", built(&st));
+        let part = st.doc.model();
+        let faces = part.live_bodies().into_iter().flat_map(|(_, body)| part.kernel().topology(body).unwrap().faces);
+        let top = faces.into_iter().find(|f| {
+            let up = f.normal.is_some_and(|n| n.z > 0.999) && f.area > 1000.0;
+            up && (f.centroid.z - at[2]).abs() < 1e-6 && f.centroid.x < 50.0
+        });
+        let face = part.face_ref(top.expect("the top of the mesh").id).unwrap().label;
+        tool(&mut st, "hole", json!({ "face": face, "points": [at], "diameter": 3, "depth": 4 }));
+        let drilled = volume - PI * 2.25 * 4.0;
+        assert!((built(&st) / drilled - 1.0).abs() < 1e-6, "{name}: {} for {drilled}", built(&st));
+        tool(&mut st, "save", json!({ "path": file }));
+        let mut again = state();
+        tool(&mut again, "open", json!({ "path": file }));
+        assert!((built(&again) / drilled - 1.0).abs() < 1e-6, "{name}: {} for {drilled}", built(&again));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The volume and the centroid of a closed mesh.
 fn bulk((points, triangles): &Mesh) -> (f64, DVec3) {
     let (mut volume, mut moment) = (0.0, DVec3::ZERO);

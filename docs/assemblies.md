@@ -974,7 +974,9 @@ also converts meshes (`to_solid`) and chooses configurations (`component_configu
 `activate_configuration`);
 MCP clients also have `assembly_replace`, `assembly_mirror`, `assembly_pattern` and
 `assembly_delete_pattern`. An assistant's change waits on a card until the user applies
-it, unless auto-apply is on.
+it, unless auto-apply is on. The card lists everything the call sets, replaces or clears, as
+it will be and as it was. When the assembly has changed since and the call would no longer do
+what the card shows, Apply refuses it.
 
 ### Replace
 

@@ -142,6 +142,37 @@ pub struct TimelineEdit {
     pub camera: Option<Vec<CameraKey>>,
 }
 
+impl TimelineEdit {
+    fn apply(&self, truth: &mut Assembly) -> Result<(), MateRefusal> {
+        let bad = |m: String| MateRefusal::new(RefusalCode::InvalidValue, m);
+        for (mate, keys) in &self.motion {
+            let found = truth.known_mates().find(|m| m.name() == mate);
+            let id = found.ok_or_else(|| MateRefusal::invalid(format!("no mate named {mate}")))?.id();
+            if !keys.is_empty() {
+                crate::mates::controller::join(truth, id)?;
+            }
+            let Some(motion) = truth.timeline.motion.as_mut() else { continue };
+            motion.keys.retain(|k| k.mate != id);
+            motion.keys.extend(keys.iter().map(|&(time, value)| MotionKey { mate: id, time, value }));
+            truth.timeline.normalize();
+            truth.timeline.check().map_err(|m| bad(format!("{mate}: {m}")))?;
+        }
+        let steps = truth.explode_ids();
+        for &(step, times) in &self.explode {
+            if !steps.contains(&step) {
+                return Err(MateRefusal::invalid(format!("there is no explode step {step}")));
+            }
+            truth.timeline.explode.retain(|s| s.step != step);
+            truth.timeline.explode.extend(times.map(|[start, length]| ExplodeSpan { step, start, length }));
+        }
+        if let Some(camera) = &self.camera {
+            truth.timeline.camera.clone_from(camera);
+        }
+        truth.timeline.normalize();
+        truth.timeline.check().map_err(bad)
+    }
+}
+
 impl CameraKey {
     /// Where the viewer stands, in the assembly's frame.
     pub fn eye(&self) -> DVec3 {
@@ -395,34 +426,14 @@ impl AssemblyDocument {
             (true, true, false) => "Camera keys",
             _ => "Timeline",
         };
-        let bad = |m: String| MateRefusal::new(RefusalCode::InvalidValue, m);
-        self.transact(label, false, |_, truth| {
-            for (mate, keys) in &edit.motion {
-                let found = truth.known_mates().find(|m| m.name() == mate);
-                let id = found.ok_or_else(|| MateRefusal::invalid(format!("no mate named {mate}")))?.id();
-                if !keys.is_empty() {
-                    crate::mates::controller::join(truth, id)?;
-                }
-                let Some(motion) = truth.timeline.motion.as_mut() else { continue };
-                motion.keys.retain(|k| k.mate != id);
-                motion.keys.extend(keys.iter().map(|&(time, value)| MotionKey { mate: id, time, value }));
-                truth.timeline.normalize();
-                truth.timeline.check().map_err(|m| bad(format!("{mate}: {m}")))?;
-            }
-            let steps = truth.explode_ids();
-            for &(step, times) in &edit.explode {
-                if !steps.contains(&step) {
-                    return Err(MateRefusal::invalid(format!("there is no explode step {step}")));
-                }
-                truth.timeline.explode.retain(|s| s.step != step);
-                truth.timeline.explode.extend(times.map(|[start, length]| ExplodeSpan { step, start, length }));
-            }
-            if let Some(camera) = &edit.camera {
-                truth.timeline.camera.clone_from(camera);
-            }
-            truth.timeline.normalize();
-            truth.timeline.check().map_err(bad)
-        })
+        self.transact(label, false, |_, truth| edit.apply(truth))
+    }
+
+    /// The timeline `edit` would leave, or why it cannot be made. Changes nothing.
+    pub fn timeline_after(&self, edit: &TimelineEdit) -> Result<Timeline, MateRefusal> {
+        let mut truth = self.assembly().clone();
+        edit.apply(&mut truth)?;
+        Ok(std::mem::take(&mut truth.timeline))
     }
 
     /// Where every part and the viewer are at `time` on the timeline, in seconds: what the

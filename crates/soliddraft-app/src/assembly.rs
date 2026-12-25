@@ -516,6 +516,38 @@ fn hold(state: &mut AppState, name: &str, bytes: &[u8]) -> Result<soliddraft_doc
     Ok(identity)
 }
 
+/// Undoes or repeats the assembly's last step, returning its label. A file the page holds goes
+/// back with it, unless another revision was handed over since.
+pub(crate) fn step(state: &mut AppState, undo: bool) -> Option<String> {
+    let s = state.assembly.session.as_mut()?;
+    let label = if undo { s.doc.undo_label() } else { s.doc.redo_label() }?.to_owned();
+    let changes = s.doc.held_changes(undo);
+    let done = if undo { s.doc.undo() } else { s.doc.redo() };
+    if !done {
+        return None;
+    }
+    if changes.is_empty() {
+        return Some(label);
+    }
+    let revision = |bytes: &[u8]| soliddraft_document::identify(std::io::Cursor::new(bytes)).ok().map(|i| i.revision);
+    for change in changes {
+        let now = state.assembly.held.iter().find(|d| d.id == change.document).map(|d| d.revision.clone());
+        if now != change.from.as_deref().and_then(revision) {
+            continue;
+        }
+        match change.to {
+            Some(bytes) => {
+                if let Err(why) = hold(state, &change.name, &bytes) {
+                    state.note(why, NoteKind::Error);
+                }
+            }
+            None => state.assembly.held.retain(|d| d.id != change.document),
+        }
+    }
+    refresh(state);
+    Some(label)
+}
+
 /// Holds the part and assembly files handed over with an assembly to open, so it finds
 /// them. Other files are left out, and the note says so.
 pub fn hold_all(state: &mut AppState, files: &[(String, Vec<u8>)]) {
@@ -1134,13 +1166,13 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
             }
         }
         AssemblyAction::Undo | AssemblyAction::Redo => {
-            let Some(s) = state.assembly.session.as_mut() else { return };
+            if state.assembly.session.is_none() {
+                return;
+            }
             let undo = action == AssemblyAction::Undo;
-            let label = if undo { s.doc.undo_label() } else { s.doc.redo_label() }.map(str::to_owned);
-            let done = if undo { s.doc.undo() } else { s.doc.redo() };
-            match (done, label) {
-                (true, Some(l)) => state.note(format!("{} {l}", if undo { "Undid" } else { "Redid" }), NoteKind::Info),
-                _ => state.note(if undo { "Nothing to undo" } else { "Nothing to redo" }, NoteKind::Info),
+            match step(state, undo) {
+                Some(l) => state.note(format!("{} {l}", if undo { "Undid" } else { "Redid" }), NoteKind::Info),
+                None => state.note(if undo { "Nothing to undo" } else { "Nothing to redo" }, NoteKind::Info),
             }
         }
         AssemblyAction::ZoomFit => {

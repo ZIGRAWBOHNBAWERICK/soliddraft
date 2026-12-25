@@ -14,6 +14,19 @@ pub(crate) struct FileChange {
     pub path: PathBuf,
     pub before: Option<Vec<u8>>,
     pub after: Option<Vec<u8>>,
+    /// False for a file a page holds, where there is no folder: the page puts it back
+    /// ([`crate::AssemblyDocument::held_changes`]).
+    pub on_disk: bool,
+}
+
+/// A file a page holds, as an undone or repeated edit finds it and leaves it. `None` where there
+/// is no file.
+#[derive(Clone, Debug)]
+pub struct HeldChange {
+    pub document: DocumentId,
+    pub name: String,
+    pub from: Option<Vec<u8>>,
+    pub to: Option<Vec<u8>>,
 }
 
 fn holds(path: &Path, bytes: Option<&[u8]>) -> bool {
@@ -56,7 +69,7 @@ pub(crate) fn take_back(changes: &[FileChange]) {
 /// Puts the files as they were before the edit (`undo`) or after it. A file that is not as
 /// the edit left it is the user's now and stays.
 pub(crate) fn put_back(changes: &[FileChange], undo: bool) {
-    for change in changes {
+    for change in changes.iter().filter(|c| c.on_disk) {
         let (before, after) = (change.before.as_deref(), change.after.as_deref());
         let (from, to) = if undo { (after, before) } else { (before, after) };
         let _ = put(&change.path, from, to);

@@ -75,6 +75,7 @@ pub use binary::BinaryError;
 pub use bom::{Bom, BomLine, BomView};
 pub use configuration::{ComponentState, ConfigState, Configuration, Configurations, ExplodeStep, MateState, Shows};
 pub use configure::{PlacedOccurrence, Reconfigured, component_path};
+pub use cuts::files::HeldChange;
 pub use cuts::parts::{PartsWrite, SharedPart, SharedParts, WritePlan};
 pub use cuts::shape::{CutPartState, CutRole, Reached};
 pub use cuts::{

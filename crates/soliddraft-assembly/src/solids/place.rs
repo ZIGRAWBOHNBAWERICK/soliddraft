@@ -221,6 +221,7 @@ impl AssemblyDocument {
                     path: file,
                     before: None,
                     after: Some(part.bytes),
+                    on_disk,
                 });
             }
         }
@@ -251,7 +252,7 @@ impl AssemblyDocument {
         let changes = renewed.changes;
         done.files = changes.iter().filter_map(|c| Some((c.path.clone(), c.after.clone()?))).collect();
         if !on_disk {
-            self.commit("Convert to solid", candidate, Vec::new())?;
+            self.commit("Convert to solid", candidate, changes)?;
             return Ok(done);
         }
         save_all(&changes)?;
@@ -312,7 +313,8 @@ impl AssemblyDocument {
             }
             ((**package.assembly()).clone(), Some(bytes))
         } else {
-            ((*read).clone(), None)
+            let revisions = self.options.revisions.as_ref();
+            ((*read).clone(), revisions.and_then(|r| r.fetch(id, &definition.key.revision).ok()))
         };
         let path = file.unwrap_or_else(|| PathBuf::from(format!("{}.dwasm", file_stem(&definition.label))));
         let candidate = self.swapped(Some(path.clone()), id, truth, swaps, targets, renewed)?;
@@ -326,7 +328,7 @@ impl AssemblyDocument {
         }
         renewed.packages.push(AssemblyPackage::from_bytes(bytes.clone()).map_err(failed)?);
         renewed.revisions.insert(id, revision);
-        renewed.changes.push(FileChange { document: id, path, before, after: Some(bytes) });
+        renewed.changes.push(FileChange { document: id, path, before, after: Some(bytes), on_disk });
         Ok(())
     }
 

@@ -332,19 +332,19 @@ impl Job {
     }
 }
 
-/// Puts what was made in the assembly, as one undo step.
+/// Puts what was made in the assembly, as one undo step. A `page` has no folder to write in.
 fn finish(
     state: &mut AppState,
     plan: &SolidPlan,
     made: Vec<(usize, Vec<SolidPart>)>,
     failed: Vec<(String, String)>,
+    page: bool,
 ) -> Result<Outcome, String> {
     if made.is_empty() {
         let why: Vec<String> = failed.iter().map(|(name, why)| format!("{name}: {why}")).collect();
         return Err(format!("Nothing was converted. {}", why.join(" ")));
     }
     crate::assembly::refresh(state);
-    let page = cfg!(target_arch = "wasm32");
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     let done = s.doc.place_solids(plan, made, !page).map_err(|e| for_user(&e.to_string()))?;
     s.doc.finish_loading();
@@ -380,7 +380,7 @@ pub(crate) fn run(state: &mut AppState, wanted: &SolidsWanted, within: Option<f6
             Err(why) => failed.extend(shape.looks.iter().map(|look| (look.name.clone(), for_user(&why)))),
         }
     }
-    finish(state, &plan, made, failed)
+    finish(state, &plan, made, failed, cfg!(target_arch = "wasm32"))
 }
 
 /// Draws the progress of a conversion and, once it is done, what it gave.
@@ -414,7 +414,7 @@ fn progress(ctx: &egui::Context, state: &mut AppState) {
         return;
     }
     let (made, failed) = (std::mem::take(&mut job.made), std::mem::take(&mut job.failed));
-    match finish(state, &job.plan, made, failed) {
+    match finish(state, &job.plan, made, failed, cfg!(target_arch = "wasm32")) {
         Ok(outcome) => {
             let whole = outcome.failed.is_empty() && outcome.unresolved.is_empty();
             state.note(outcome.said(), if whole { NoteKind::Ok } else { NoteKind::Info });
@@ -474,6 +474,53 @@ mod tests {
     use super::*;
     use egui::accesskit::Role;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    /// On a page the new files are held, not written, and undo and redo change the held files with
+    /// the step: a sub-assembly left at the other revision would show as changed and be packed.
+    #[test]
+    fn undo_puts_back_the_files_a_page_holds() {
+        let dir = std::env::temp_dir().join(format!("soliddraft-to-solid-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let scene = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../ci/fixtures/scene-import/sand3d-washer/washer.usda");
+        let mut state = AppState::new(crate::startup::new_document());
+        let input = serde_json::json!({ "path": scene, "out": dir.join("washer.dwasm") });
+        crate::scene_import::run(&mut state, &input).unwrap();
+        let read = || -> Vec<(String, Vec<u8>)> {
+            let files = std::fs::read_dir(dir.join("washer.parts")).unwrap().map(|f| f.unwrap().path());
+            let mut files: Vec<_> = files
+                .map(|f| (f.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&f).unwrap()))
+                .collect();
+            files.sort();
+            files
+        };
+        let uploaded = read();
+        crate::assembly::hold_all(&mut state, &uploaded);
+        let held = |state: &AppState| -> std::collections::BTreeMap<_, _> {
+            state.assembly.held.iter().map(|d| (d.path.clone().unwrap(), d.revision.clone())).collect()
+        };
+        let before = held(&state);
+        let session = state.assembly.session.as_ref().unwrap();
+        let chosen = session.components().iter().map(|row| session.doc.table().path(*row)).collect();
+        let (_, plan) = plan(&mut state, &SolidsWanted { chosen, same_shape: false }, None).unwrap();
+        let kernel = state.doc.kernel().clone();
+        let ring = plan.shapes.iter().position(|s| s.looks[0].name == "ring").unwrap();
+        let made = solids_from_mesh(&kernel, &plan.shapes[ring].mesh, &plan.shapes[ring].job(None)).unwrap();
+        finish(&mut state, &plan, vec![(ring, made)], Vec::new(), true).unwrap();
+        let after = held(&state);
+        assert_eq!(after.len(), before.len() + 1);
+        assert!(after.contains_key(std::path::Path::new("ring.dwprt")));
+        let changed = |name: &str| before[std::path::Path::new(name)] != after[std::path::Path::new(name)];
+        assert!(changed("door.dwasm") && changed("Geometry.dwasm") && !changed("drum.dwasm"));
+
+        assert_eq!(crate::assembly::step(&mut state, true).as_deref(), Some("Convert to solid"));
+        assert_eq!(held(&state), before);
+        assert_eq!(crate::assembly::step(&mut state, false).as_deref(), Some("Convert to solid"));
+        assert_eq!(held(&state), after);
+        assert_eq!(read(), uploaded, "a page writes no file");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// Cancel while a part is being made stops the work and leaves the assembly as it was, and
     /// so does opening another assembly.

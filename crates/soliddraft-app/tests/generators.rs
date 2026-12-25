@@ -349,6 +349,11 @@ fn belt_pulleys_at_the_ends_and_the_middle_of_their_sizes() {
         let (state, _) =
             proven("pulley", &[("teeth", z), ("width", width), ("bore", bore)], 1, pulley(z, width, bore), within);
         assert!(state.doc.name.ends_with(&format!("{z} XL, {width} wide")), "{}", state.doc.name);
+        // Across the land between the grooves: the pitch diameter less 0.508, which is the
+        // agreed 31.832 at 20 teeth.
+        let across = 2.0 * reach(&state);
+        assert!((across - (z * 5.08 / PI - 0.508)).abs() < 0.001, "{z}: {across}");
+        assert!(z != 20.0 || (across - 31.832).abs() < 0.001, "{across}");
     }
 }
 

@@ -25,7 +25,7 @@ use soliddraft_kernel_api::{
 };
 use soliddraft_model::{
     DatumPlane, Document as PartDocument, EdgeRef, FaceRef, FeatureId, FeatureKind, Generator, RepairNeeded,
-    RepairReason, SketchPlane, VertexRef,
+    RepairReason, SketchPlane, SourceFaces, VertexRef,
 };
 
 use crate::cuts::shape::apply_features;
@@ -300,7 +300,7 @@ impl Shape {
 /// What a proof is of on its part.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Proved {
-    Face(FeatureId, Generator, u32),
+    Face(FeatureId, Generator, u32, SourceFaces),
     Datum(DatumPlane),
     Plane(FeatureId),
     /// An edge or a vertex, by its reference as JSON.
@@ -328,7 +328,7 @@ fn unavailable(message: String) -> MateRefusal {
 
 fn support_key(id: DocumentId, r: &DocRef, entity: &Entity) -> PlaneKey {
     let what = match entity {
-        Entity::Face(face) => Proved::Face(face.feature, face.generator.clone(), face.ordinal),
+        Entity::Face(face) => Proved::Face(face.feature, face.generator.clone(), face.ordinal, face.of.clone()),
         Entity::Plane(PartPlane::Datum { datum }) => Proved::Datum(*datum),
         Entity::Plane(PartPlane::Feature { feature, .. }) => Proved::Plane(*feature),
         Entity::Edge(edge) => Proved::Named(serde_json::to_string(edge).unwrap_or_default()),

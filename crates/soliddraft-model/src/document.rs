@@ -1,6 +1,6 @@
 //! The part document: features in tree order, rebuilt through the kernel trait.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
@@ -1073,13 +1073,15 @@ impl Document {
     fn labels_in(&self, t: &Topology) -> Vec<(FaceId, Option<FaceLabel>)> {
         let names = self.name_map();
         let makers = reference::makers(&names);
-        let mut alike: HashMap<(FeatureId, Generator), usize> = HashMap::new();
+        let mut alike: HashMap<(FeatureId, Generator, bool), usize> = HashMap::new();
         let mut label = |origins: &[Origin]| {
             let made = origins.iter().filter_map(|origin| makers.get(origin));
-            let (feature, _, name) = made.min_by_key(|(feature, place, _)| (*feature, *place))?;
+            let first =
+                |(feature, place, name): &&(FeatureId, usize, &NamedFace)| (name.before.is_some(), *feature, *place);
+            let (feature, _, name) = made.min_by_key(first)?;
             let count = alike
-                .entry((*feature, kind_of(&name.generator)))
-                .or_insert_with(|| self.alike(*feature, &name.generator));
+                .entry((*feature, kind_of(&name.generator), name.before.is_some()))
+                .or_insert_with(|| self.alike(*feature, &name.generator, name.ordinal));
             self.numbered_label(*feature, name.generator.clone(), name.ordinal, *count)
         };
         t.faces.iter().map(|f| (f.id, label(&f.origins))).collect()
@@ -1112,14 +1114,22 @@ impl Document {
     /// The name of a face for people from its persistent name, whether or not the face
     /// is in a body now: "Import1 · Face 3".
     pub fn name_label(&self, feature: FeatureId, generator: Generator, ordinal: u32) -> Option<FaceLabel> {
-        let count = self.alike(feature, &generator);
+        let count = self.alike(feature, &generator, ordinal);
         self.numbered_label(feature, generator, ordinal, count)
     }
 
-    /// How many of a feature's faces are numbered together with those `generator` made.
-    fn alike(&self, feature: FeatureId, generator: &Generator) -> usize {
+    /// How many of a feature's faces are numbered together with number `ordinal` of those
+    /// `generator` made: a lone one shows no number. A face that had a name in earlier builds
+    /// counts the names they gave, so it is called what it was.
+    fn alike(&self, feature: FeatureId, generator: &Generator, ordinal: u32) -> usize {
         let kind = kind_of(generator);
-        self.generated_faces(feature).iter().filter(|n| kind_of(&n.generator) == kind).count()
+        let made: Vec<&NamedFace> =
+            self.generated_faces(feature).iter().filter(|n| kind_of(&n.generator) == kind).collect();
+        if made.iter().any(|n| n.before.is_some() && n.ordinal == ordinal && n.generator == *generator) {
+            return made.len();
+        }
+        let shared = made.iter().filter_map(|n| Some((&n.generator, n.before.as_ref()?.ordinal?)));
+        made.iter().filter(|n| n.before.is_none()).count() + shared.collect::<HashSet<_>>().len()
     }
 
     fn numbered_label(

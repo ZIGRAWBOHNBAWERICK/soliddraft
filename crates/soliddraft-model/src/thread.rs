@@ -359,6 +359,7 @@ impl Document {
             label: format!("{} \u{b7} {generator}", feature.name),
             generator,
             ordinal: 0,
+            of: Default::default(),
             fingerprint: FaceFingerprint { surface, normal: None, centroid: Vec3::ZERO, area: 0.0 },
         }
     }

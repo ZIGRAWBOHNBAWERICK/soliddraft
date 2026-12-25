@@ -943,8 +943,8 @@ distance found.
 **Frames.** The part has the mesh's frame, so every record of its place holds as it is, also in
 an assembly that is not open. The kernel fits a part that is turned in its file square to its own
 faces; the part's import feature turns it back, exactly, by its `pose` (`soliddraft-part/18`). A
-solid that opens within a tolerance is read in that pose, so its display, mass, measurements, direct
-edits and exports have it too.
+solid that opens within a tolerance is read once, in that pose, so its display, mass, measurements,
+direct edits and exports have it too.
 
 **Faces.** Every face has a lasting name, so it takes a sketch, a hole, a fillet or a mate like the
 face of any imported part.

@@ -20,7 +20,7 @@ impl I420 {
     pub fn from_rgba(rgba: &[u8], width: u32, height: u32) -> I420 {
         let (w, h) = (width as usize, height as usize);
         let mut y = vec![0; w * h];
-        for (to, p) in y.iter_mut().zip(rgba.chunks_exact(4)) {
+        for (to, p) in y.iter_mut().zip(rgba.as_chunks::<4>().0) {
             let [r, g, b] = [0, 1, 2].map(|i| i32::from(p[i]));
             // BT.709's weights scaled to 219 steps, in 65536ths.
             *to = (16 + ((11966 * r + 40254 * g + 4064 * b + 32768) >> 16)) as u8;

@@ -45,7 +45,7 @@ impl Settings {
     /// Why a video cannot be made at this size, if it cannot.
     pub fn check(&self) -> Result<(), String> {
         let (long, short) = (self.width.max(self.height), self.width.min(self.height));
-        if self.width % 2 != 0 || self.height % 2 != 0 {
+        if !self.width.is_multiple_of(2) || !self.height.is_multiple_of(2) {
             return Err(format!("a video needs an even width and height, not {} x {}", self.width, self.height));
         }
         if short < SMALLEST || long > LARGEST[0] || short > LARGEST[1] {

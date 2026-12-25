@@ -2802,8 +2802,9 @@ impl Document {
         let sheet = self.sheet_before(f)?;
         let carriers = self.kernel.face_carriers(body).ok()?;
         let copied = |skin: &Origin| {
-            let source = carriers.iter().filter(|c| c.origins.contains(skin)).map(|c| c.id).min()?;
-            let copy = |role: &FaceRole| matches!(role, FaceRole::Copy { face, .. } if *face == source);
+            let source = carriers.iter().filter(|c| c.origins.contains(skin)).min_by_key(|c| c.id)?;
+            let place = source.origins.iter().position(|origin| origin == skin)?;
+            let copy = |role: &FaceRole| matches!(role, FaceRole::Copy { face, origin, .. } if *face == source.id && *origin as usize == place);
             let role = record.face_roles.iter().map(|o| &o.role).find(|role| copy(role))?;
             Some(Origin { tag: record.tag.clone(), role: role.clone() })
         };
@@ -3427,7 +3428,7 @@ fn imported_names(record: &HistoryRecord) -> Vec<NamedFace> {
     faces.dedup();
     // Earlier builds had one name for a whole mesh.
     let before = (record.op == soliddraft_kernel_api::OpKind::ImportMesh)
-        .then(|| Before { group: derived::MESH.into(), ordinal: None });
+        .then(|| Before { group: Some(derived::MESH.into()), ordinal: None });
     let named = |(rank, (_, _, role)): (usize, (u64, &str, &FaceRole))| NamedFace {
         before: before.clone(),
         ..NamedFace::new(Origin { tag: record.tag.clone(), role: role.clone() }, Generator::Other, rank as u32)

@@ -198,17 +198,17 @@ pub struct NamedFace {
     /// The faces it was made from, for a copy or a wall. They tell it from the feature's other
     /// faces, where `ordinal` counts those there are now.
     pub of: SourceFaces,
-    /// How earlier builds knew it, when they did not tell it from other faces.
+    /// How earlier builds knew it, when their name for it was not its alone.
     pub(crate) before: Option<Before>,
 }
 
-/// How builds that had one name for all the faces of a mesh knew one of them, or a face made
-/// from one.
+/// How builds that had one name for all the faces of a mesh, and one for the copies of all the
+/// origins of a merged face, knew a face.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Before {
-    /// Faces of a feature with the same group were one to them.
-    pub group: Box<str>,
-    /// The number they gave the group, if any.
+    /// Faces of a feature with the same group had one origin. `None` for a face with its own.
+    pub group: Option<Box<str>>,
+    /// The number they gave it, if any. Several faces can share it.
     pub ordinal: Option<u32>,
 }
 
@@ -216,6 +216,16 @@ impl NamedFace {
     /// A face known by its rank alone.
     pub fn new(origin: Origin, generator: Generator, ordinal: u32) -> Self {
         NamedFace { origin, generator, ordinal, stated: None, of: SourceFaces::default(), before: None }
+    }
+
+    /// The number earlier builds knew it by.
+    pub(crate) fn earlier(&self) -> Option<u32> {
+        self.before.as_ref().map_or(Some(self.ordinal), |before| before.ordinal)
+    }
+
+    /// Whether its number is the one earlier builds gave it.
+    pub(crate) fn kept(&self) -> bool {
+        self.earlier() == Some(self.ordinal)
     }
 
     /// Its name as the source of another face.
@@ -381,8 +391,7 @@ impl FaceRef {
     pub fn names(&self, face: &NamedFace) -> bool {
         self.generator == face.generator
             && if self.of.is_empty() {
-                let before = face.before.as_ref().and_then(|before| before.ordinal);
-                self.ordinal == face.ordinal || before == Some(self.ordinal)
+                self.ordinal == face.ordinal || face.earlier() == Some(self.ordinal)
             } else {
                 self.of == face.of
             }
@@ -810,7 +819,7 @@ fn edges_between<'a>(
     let all_edges = || view.topology.edges.iter().map(|e| e.id);
     let sides = [face_set(&r.faces[0], view, names), face_set(&r.faces[1], view, names)];
     let mut sets = Vec::new();
-    for (side, fr) in sides.into_iter().zip(&r.faces) {
+    for (side, fr) in sides.into_iter().zip(r.faces.iter()) {
         let set = side.map_err(|u| Unresolved {
             candidates: ranked_edges(&r.fingerprint, all_edges(), view),
             message: format!("its face: {}", u.message),
@@ -1002,16 +1011,32 @@ fn origin_name(face: FaceId, view: &View, names: &NameMap) -> Result<FaceRef, Na
     Ok(taken(feature, name, info, names))
 }
 
+/// Whether no other face of the feature that `name` belongs to has the same sources. Two can,
+/// where a face of the source body has several names; their numbers tell them apart.
+fn alone(feature: FeatureId, name: &NamedFace, names: &NameMap) -> bool {
+    let alike = |other: &&NamedFace| other.generator == name.generator && other.of == name.of;
+    names[&feature].iter().filter(alike).all(|other| other.origin == name.origin)
+}
+
+/// The sources of the one face that `r` finds by its number.
+pub(crate) fn sources_by_number(r: &FaceRef, names: &NameMap) -> Option<SourceFaces> {
+    if !r.of.is_empty() {
+        return None;
+    }
+    let seeds = seeds(r, names);
+    let [seed] = seeds.as_slice() else { return None };
+    (!seed.of.is_empty() && alone(r.feature, seed, names)).then(|| seed.of.clone())
+}
+
 /// A reference to `face` by one of its names.
 fn taken(feature: FeatureId, name: &NamedFace, face: &FaceInfo, names: &NameMap) -> FaceRef {
-    // Two faces can have the same sources, where a face of the source body has several names.
-    // Their ranks tell them apart.
-    let alike = |other: &&NamedFace| other.generator == name.generator && other.of == name.of;
-    let alone = names[&feature].iter().filter(alike).all(|other| other.origin == name.origin);
+    let alone = alone(feature, name, names);
+    // Its sources find it, so its number is the one earlier builds find it by too.
+    let shared = name.before.as_ref().filter(|before| alone && before.group.is_none() && !name.of.is_empty());
     FaceRef {
         feature,
         generator: name.generator.clone(),
-        ordinal: name.ordinal,
+        ordinal: shared.and_then(|before| before.ordinal).unwrap_or(name.ordinal),
         of: if alone { name.of.clone() } else { SourceFaces::default() },
         fingerprint: FaceFingerprint::of(face),
         label: String::new(),
@@ -1025,7 +1050,7 @@ fn maker<'a>(origins: &[Origin], names: &NameMap<'a>) -> Option<(FeatureId, &'a 
     ids.sort();
     [true, false].into_iter().find_map(|kept| {
         ids.iter().find_map(|id| {
-            let made = names[*id].iter().find(|n| n.before.is_none() == kept && origins.contains(&n.origin))?;
+            let made = names[*id].iter().find(|n| n.kept() == kept && origins.contains(&n.origin))?;
             Some((**id, made))
         })
     })
@@ -1043,7 +1068,7 @@ pub(crate) fn makers<'a>(names: &NameMap<'a>) -> HashMap<&'a Origin, (FeatureId,
     for (feature, made) in names {
         for (place, name) in made.iter().enumerate() {
             let maker = out.entry(&name.origin).or_insert((*feature, place, name));
-            if (name.before.is_some(), *feature, place) < (maker.2.before.is_some(), maker.0, maker.1) {
+            if (!name.kept(), *feature, place) < (!maker.2.kept(), maker.0, maker.1) {
                 *maker = (*feature, place, name);
             }
         }
@@ -1193,25 +1218,50 @@ pub(crate) fn origin_label(face: FaceId, view: &View, names: &NameMap) -> Option
 /// value's saved form, so a feature kind added later is covered without a list here to
 /// keep up to date.
 pub fn face_refs(value: &impl serde::Serialize) -> Vec<FaceRef> {
-    fn walk(value: &serde_json::Value, out: &mut Vec<FaceRef>) {
-        match value {
-            serde_json::Value::Object(object) => {
-                let shaped = ["feature", "generator", "fingerprint"].iter().all(|key| object.contains_key(*key));
-                if shaped && let Ok(face) = serde_json::from_value::<FaceRef>(value.clone()) {
-                    out.push(face);
-                    return;
-                }
-                object.values().for_each(|item| walk(item, out));
-            }
-            serde_json::Value::Array(items) => items.iter().for_each(|item| walk(item, out)),
-            _ => {}
-        }
-    }
     let mut out = Vec::new();
-    if let Ok(value) = serde_json::to_value(value) {
-        walk(&value, &mut out);
+    if let Ok(mut value) = serde_json::to_value(value) {
+        each_face_ref(&mut value, &mut |face| {
+            out.push(face);
+            None
+        });
     }
     out
+}
+
+/// Changes the face references in a saved value to what `change` gives for them. Leaves the value
+/// as it is when that is nothing.
+pub(crate) fn change_face_refs<T: Serialize + serde::de::DeserializeOwned>(
+    value: &mut T,
+    mut change: impl FnMut(&FaceRef) -> Option<FaceRef>,
+) {
+    let Ok(mut saved) = serde_json::to_value(&*value) else { return };
+    let mut changed = false;
+    each_face_ref(&mut saved, &mut |face| {
+        let new = change(&face);
+        changed |= new.is_some();
+        new
+    });
+    if changed && let Ok(new) = serde_json::from_value(saved) {
+        *value = new;
+    }
+}
+
+/// Gives `visit` every face reference in a value's saved form, and puts back the one it answers.
+fn each_face_ref(value: &mut serde_json::Value, visit: &mut impl FnMut(FaceRef) -> Option<FaceRef>) {
+    match value {
+        serde_json::Value::Object(object) => {
+            let shaped = ["feature", "generator", "fingerprint"].iter().all(|key| object.contains_key(*key));
+            if shaped && let Ok(face) = serde_json::from_value::<FaceRef>(serde_json::Value::Object(object.clone())) {
+                if let Some(new) = visit(face).and_then(|new| serde_json::to_value(new).ok()) {
+                    *value = new;
+                }
+                return;
+            }
+            object.values_mut().for_each(|item| each_face_ref(item, visit));
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|item| each_face_ref(item, visit)),
+        _ => {}
+    }
 }
 
 #[cfg(test)]

@@ -3,16 +3,21 @@
 //! Certified meshes provide broad-phase separation and containment proofs. Exact
 //! body-relation queries refine remaining pairs with overlap volume, contact faces and
 //! distance bounds. Refused quantities retain their codes and plain explanations.
-//! See `docs/interference.md`.
+//! Whether two parts are into each other is one question ([`depth`]), asked the same way by a check,
+//! a guarded drag and a motion. See `docs/interference.md`.
 
+#[cfg(test)]
+mod agreement;
 mod certified;
 mod clashes;
+mod depth;
 mod exact;
 mod holes;
 pub(crate) mod motion;
 mod sweep;
 
 pub use clashes::{MotionClash, MotionClashes};
+pub use depth::CLASH_MM;
 pub use holes::{HoleAlignmentReport, HoleAlignmentRequest, HoleAxis, HoleOutcome, HolePair};
 pub(crate) mod geometry;
 
@@ -131,9 +136,10 @@ impl CheckRefusal {
 pub enum Outcome {
     /// Proven apart.
     Clear,
-    /// Proven to share a point inside both.
+    /// Into each other: proven to share a point inside both. Always so when a ball [`CLASH_MM`]
+    /// wide fits in what they share.
     Interferes,
-    /// Zero overlap volume and a proved shared boundary point or face.
+    /// Proven to share a boundary point or face, or less material than counts as interfering.
     Touching,
     /// Neither proven: the meshes come within their bounds of each other.
     TouchingOrUndecided,
@@ -310,7 +316,7 @@ pub struct CheckReport {
     pub clear: usize,
     /// Pairs proven to interfere.
     pub interferes: usize,
-    /// Pairs proved to touch without overlapping.
+    /// Pairs proved to touch, or to overlap by less than counts.
     pub touching: usize,
     /// Pairs whose separation, touching or overlap remains undecided.
     pub touching_or_undecided: usize,
@@ -347,19 +353,7 @@ pub(crate) struct LocalMesh {
     fine: Vec<f64>,
     /// The mesh with its hierarchy, in the part's frame. Derived.
     solid: OnceLock<Solid>,
-    /// Points of the material just behind each face. Derived.
-    cores: OnceLock<Vec<Core>>,
 }
-
-/// A point proven to be in a part's material, close behind the middle of a triangle.
-struct Core {
-    triangle: u32,
-    point: DVec3,
-}
-
-/// How many triangles of a face have a [`Core`]: a face goes into another part as a whole or
-/// crosses its surface.
-const CORES: usize = 4;
 
 /// What a flat face's triangles are allowed, in millimetres: more than a solved pose and a
 /// coordinate kept in binary32 are ever off.
@@ -370,29 +364,7 @@ impl LocalMesh {
         self.solid.get_or_init(|| {
             let point = |i: u32| DVec3::from_array(self.positions[i as usize].map(f64::from));
             let tris = self.indices.as_chunks::<3>().0.iter().map(|t| t.map(point)).collect();
-            Solid::new(tris, self.triangle_faces.clone(), self.chord)
-        })
-    }
-
-    fn cores(&self) -> &[Core] {
-        self.cores.get_or_init(|| {
-            let solid = self.solid();
-            let mut faces: Vec<Vec<(f64, u32)>> = vec![Vec::new(); self.faces.len()];
-            for t in 0..solid.count() as u32 {
-                let [p, q, r] = solid.triangle(t);
-                faces[solid.face(t) as usize].push(((q - p).cross(r - p).length(), t));
-            }
-            let mut out = Vec::new();
-            for mut face in faces {
-                face.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-                out.extend(face.into_iter().take(CORES).filter_map(|(_, triangle)| {
-                    let [p, q, r] = solid.triangle(triangle);
-                    let inward = -(q - p).cross(r - p).normalize_or_zero();
-                    let point = (p + q + r) / 3.0 + inward * (2.0 * solid.slack());
-                    solid.proves_inside(point).then_some(Core { triangle, point })
-                }));
-            }
-            out
+            Solid::new(tris, self.triangle_faces.clone(), self.chord).known_to(self.fine.clone())
         })
     }
 }
@@ -501,7 +473,10 @@ impl AssemblyDocument {
                 }
                 let (mut result, near) = mesh_pair.map_or_else(
                     || (undecided_pair(request.clearance), Vec::new()),
-                    |((a, _), (b, _))| compare(a, b, request.clearance),
+                    |((x, _), (y, _))| {
+                        let deep = a.1.deep().zip(b.1.deep()).and_then(|(a, b)| shared(a, b));
+                        compare(x, y, deep, request.clearance)
+                    },
                 );
                 result.a = a.0.path.clone();
                 result.b = b.0.path.clone();
@@ -530,7 +505,13 @@ impl AssemblyDocument {
                     result.why = "The parts' material bounds do not yet settle this comparison.".into();
                 }
                 if result.outcome != Outcome::Clear || result.clearance == Some(ClearanceOutcome::Undecided) {
-                    self.exact_pair(&mut result, (&a.0, &a.1.source), (&b.0, &b.1.source), request.clearance);
+                    self.exact_pair(
+                        &mut result,
+                        (&a.0, &a.1.source),
+                        (&b.0, &b.1.source),
+                        request.clearance,
+                        mesh_pair.is_some(),
+                    );
                 }
                 match result.outcome {
                     Outcome::Clear => clear += 1,
@@ -664,7 +645,7 @@ impl AssemblyDocument {
     /// A part occurrence's certified mesh, or its exact-query source for a field.
     fn placed(&mut self, entry: &Entry, chord: f64) -> Result<Placed, (CheckCode, String)> {
         let (source, mesh) = self.part_mesh(entry.row, &entry.path, &entry.label, chord)?;
-        let Some(mesh) = mesh else { return Ok(Placed { mesh: None, source }) };
+        let Some(mesh) = mesh else { return Ok(Placed { mesh: None, usual: None, source }) };
         let solid = mesh.solid().placed(&self.table.world(entry.row));
         if !(0..solid.count() as u32).all(|t| solid.triangle(t).iter().all(|p| p.is_finite())) {
             return Err((
@@ -672,7 +653,12 @@ impl AssemblyDocument {
                 format!("{}: a placed mesh point is not a finite number", entry.label),
             ));
         }
-        Ok(Placed { mesh: Some((solid, mesh)), source })
+        let mut usual = None;
+        if chord != DEFAULT_CHORD_MM {
+            let at = self.table.world(entry.row);
+            usual = self.certified_mesh(&source, DEFAULT_CHORD_MM)?.map(|mesh| mesh.solid().placed(&at));
+        }
+        Ok(Placed { mesh: Some((solid, mesh)), usual, source })
     }
 
     /// The reference and the certified mesh of the part shown at `path`; no mesh for a field.
@@ -768,7 +754,6 @@ impl AssemblyDocument {
             chord,
             fine,
             solid: OnceLock::new(),
-            cores: OnceLock::new(),
         });
         drop(part);
         if self.certified.meshes.len() >= MESHES_KEPT {
@@ -917,6 +902,16 @@ fn span(lo: f64, hi: f64) -> String {
 struct Placed {
     source: DocRef,
     mesh: Option<(Solid, Arc<LocalMesh>)>,
+    /// Its mesh at [`DEFAULT_CHORD_MM`] when the request asks for another.
+    usual: Option<Solid>,
+}
+
+impl Placed {
+    /// The mesh that says whether the part is into another: the same whatever is asked for, and
+    /// the one a drag or a motion looks at.
+    fn deep(&self) -> Option<&Solid> {
+        self.usual.as_ref().or(self.mesh.as_ref().map(|(solid, _)| solid))
+    }
 }
 
 fn undecided_pair(clearance: Option<f64>) -> PairResult {
@@ -982,9 +977,15 @@ fn clear_by(a: &Solid, b: &Solid, clearance: Option<f64>) -> bool {
     geometry::apart(a, b, reach) && outside(a, b) && outside(b, a)
 }
 
-/// What two placed solids are proven to be, and the triangle pairs within the clearance
-/// and margin, nearest first, for naming faces. The paths and labels are the caller's.
-fn compare(a: &Solid, b: &Solid, clearance: Option<f64>) -> (PairResult, Vec<(u32, u32)>) {
+/// A point two placed solids share where they are into each other ([`depth`]).
+fn shared(a: &Solid, b: &Solid) -> Option<DVec3> {
+    depth::shared(a, b, sweep::Map::STAY, depth::Level::Clash)
+}
+
+/// What two placed solids are proven to be, `deep` being what [`shared`] says of them, and the
+/// triangle pairs within the clearance and margin, nearest first, for naming faces. The paths and
+/// labels are the caller's.
+fn compare(a: &Solid, b: &Solid, deep: Option<DVec3>, clearance: Option<f64>) -> (PairResult, Vec<(u32, u32)>) {
     let margin = certified::add_up(a.slack(), b.slack());
     let cutoff = margin + clearance.unwrap_or(0.0);
     let gap = a.bounds.distance(&b.bounds);
@@ -1010,8 +1011,7 @@ fn compare(a: &Solid, b: &Solid, clearance: Option<f64>) -> (PairResult, Vec<(u3
     let lower = near.lower;
     // The parts are at most this far apart.
     let hi = certified::add_up(d, margin);
-    let within: Vec<_> = near.pairs.iter().filter(|p| p.2.lo <= margin).copied().collect();
-    if let Some(y) = geometry::witness(a, b, &within) {
+    if let Some(y) = deep {
         result.outcome = Outcome::Interferes;
         result.distance = DistanceBounds { lo: 0.0, hi: Some(0.0) };
         result.witness = Some(y.to_array());
@@ -1042,7 +1042,7 @@ fn compare(a: &Solid, b: &Solid, clearance: Option<f64>) -> (PairResult, Vec<(u3
         } else {
             result.distance = DistanceBounds { lo: 0.0, hi: Some(hi) };
             result.why = if found.contains(&Some(true)) {
-                "A piece of one part's mesh lies inside the other's, and no point was found inside both."
+                "A piece of one part's mesh lies inside the other's, and it is too thin to be sure of."
             } else {
                 "Whether a piece of one part's mesh lies inside the other's is unsettled: every containment \
                  ray grazed a triangle."
@@ -1081,7 +1081,7 @@ mod tests {
 
     /// The full comparison, which the quick one must agree with.
     fn compare(a: &Solid, b: &Solid, clearance: Option<f64>) -> PairResult {
-        let full = super::compare(a, b, clearance).0;
+        let full = super::compare(a, b, shared(a, b), clearance).0;
         let clear = full.outcome == Outcome::Clear && full.clearance.is_none_or(|c| c == ClearanceOutcome::Met);
         assert_eq!(clear_by(a, b, clearance), clear, "{full:#?}");
         full

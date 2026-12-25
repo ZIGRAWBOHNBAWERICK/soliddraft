@@ -3,9 +3,10 @@
 //! Both are one search ([`super::sweep`]) over a course the mates solve. Each runs on a copy of
 //! the document: on a thread of its own, or where a [`MotionHost`] runs it, which is how the
 //! browser does it on its worker. Only places the search has passed reach the live document.
-use super::sweep::{Course, Found, Gap, Part, Sample, Side, Stretch, Through, Watch, inside, search};
+use super::depth::Level;
+use super::sweep::{Course, Found, Gap, Map, Part, Sample, Stretch, Through, Watch, into, search};
 use super::*;
-use crate::mates::MateRefusal;
+use crate::mates::{Foot, MateRefusal};
 use crate::path::ComponentId;
 use crate::schema::Assembly;
 use crate::timeline::Frame;
@@ -377,16 +378,27 @@ impl AssemblyDocument {
         Ok((parts, skipped))
     }
 
-    /// The angles the couplings of `truth` count, in radians, those inside flexible
-    /// sub-assemblies too.
-    pub(crate) fn joint_turns(&self, truth: &Assembly) -> Result<Vec<f64>, MateRefusal> {
+    /// The angles the couplings of `truth` count, in radians, and where on their outlines its
+    /// Path and Cam mates have their points, those inside flexible sub-assemblies too.
+    pub(crate) fn joints(&self, truth: &Assembly) -> Result<(Vec<f64>, Vec<Foot>), MateRefusal> {
         use crate::mates::bodies::{Gathered, Rule};
-        let problem = self.gather(&Scope::new(truth, &self.table, &self.store))?;
-        let angles = problem.mates.into_iter().filter_map(|m| match m {
-            Gathered::Between { rule: Rule::Mechanical { angles, .. }, .. } => Some(angles),
-            _ => None,
-        });
-        Ok(angles.flatten().collect())
+        let scope = Scope::new(truth, &self.table, &self.store);
+        let problem = self.gather(&scope)?;
+        let (mut turns, mut feet) = (Vec::new(), Vec::new());
+        for mate in &problem.mates {
+            match mate {
+                Gathered::Between { rule: Rule::Mechanical { angles, .. }, .. } => turns.extend(angles),
+                Gathered::Between { rule: Rule::Path { .. } | Rule::Cam { .. }, ends, .. } => {
+                    let places = [0, 1].map(|i| scope.world(&ends[i].body));
+                    if let [Some(outline), Some(point)] = places {
+                        let on = [ends[0].support.as_ref(), ends[1].support.as_ref()];
+                        feet.extend(Foot::of(on, &outline.inverse().compose(&point)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok((turns, feet))
     }
 }
 
@@ -413,8 +425,8 @@ impl Dragged<'_> {
         let scope = Scope::new(&state, &self.doc.table, &self.doc.store);
         let place = |path: &OccurrencePath| scope.world(path).ok_or_else(|| format!("no occurrence at {path}"));
         let poses = self.rows.iter().map(place).collect::<Result<_, _>>()?;
-        let turns = self.doc.joint_turns(&state).map_err(|e| e.to_string())?;
-        Ok(Rc::new(Sample { time, poses, turns, state }))
+        let (turns, feet) = self.doc.joints(&state).map_err(|e| e.to_string())?;
+        Ok(Rc::new(Sample { time, poses, turns, feet, state }))
     }
 }
 
@@ -436,18 +448,28 @@ impl Course for Dragged<'_> {
     }
 }
 
-/// How near each pair may come from `sample` on. A pair that is apart is kept apart, by the
+/// How near each pair may come from `here` on. A pair that is apart is kept apart, by the
 /// clearance. One that touches, as mated parts do, or is nearer than the clearance may move, but
-/// not into each other. One that is into each other already is free to come out.
-fn gaps(parts: &[Part], sample: &Sample<Assembly>, clearance: f64) -> Vec<Watch> {
-    let gap = |pair: [usize; 2]| {
-        let [a, b] = pair.map(|i| &parts[i]);
-        let standing = Through::standing(pair, sample);
-        let near = standing.meeting(a, b, Gap::Within(clearance), false).is_some();
-        let gap = if near { Gap::Into } else { Gap::Within(clearance) };
-        inside(parts, pair, sample, false).is_none().then_some(gap)
-    };
-    pairs(parts).into_iter().filter_map(|pair| Some(Watch { pair, gap: gap(pair)? })).collect()
+/// not into each other. One that is into each other already may come out and not go in farther than
+/// it was when the drag began, at `begun`, however many moves the drag makes.
+fn gaps(parts: &[Part], begun: &Sample<Assembly>, here: &Sample<Assembly>, clearance: f64) -> Vec<Watch> {
+    let mut out = Vec::new();
+    for pair in pairs(parts) {
+        let [a, b] = pair.map(|i| parts[i].solid());
+        let near = Through::standing(pair, here).meeting(a, b, Gap::Within(clearance), false).is_some();
+        if !near {
+            out.push(Watch { pair, gap: Gap::Within(clearance) });
+        } else if into(parts, pair, here, Level::Clash).is_none() {
+            out.push(Watch { pair, gap: Gap::Into });
+        } else {
+            let from = if into(parts, pair, begun, Level::Clash).is_some() { begun } else { here };
+            out.extend([0, 1].map(|eye| {
+                let [i, j] = if eye == 0 { pair } else { [pair[1], pair[0]] };
+                Watch { pair, gap: Gap::More { eye, from: Map::seen(&from.poses[i], &from.poses[j]) } }
+            }));
+        }
+    }
+    out
 }
 
 /// Takes the drag from `start` as far towards `wish` as nothing meets.
@@ -467,14 +489,15 @@ fn follow(
     let rows = parts.iter().map(|p| p.path.clone()).collect();
     let mut course = Dragged { doc, rows, start: from, wish, carried: Vec::new() };
     let first = course.sample(0.0, start)?;
-    let watched = gaps(&parts, &first, clearance);
+    let begun = course.sample(0.0, (*course.doc.assembly).clone())?;
+    let watched = gaps(&parts, &begun, &first, clearance);
     let mut report = MotionReport::new(clearance);
     let mut here = first.clone();
     // The stretch it stopped at, when it did: its pairs are the ones that count.
     let mut last: Option<Stretch<Assembly>> = None;
     loop {
         let rest = Stretch::of(&mut course, &here, 1.0)?;
-        match search(&mut course, &parts, &watched, rest, Side::Start)? {
+        match search(&mut course, &parts, &watched, rest)? {
             Found::Clear(end) => {
                 here = end;
                 break;
@@ -490,6 +513,12 @@ fn follow(
                     push && Some(*id) != dragged && !fixed && !course.carried.contains(id) && course.carried.len() < 16
                 };
                 let Some(id) = met.filter(pushes) else {
+                    // Pressed farther in, it goes nowhere: what the check cannot tell apart would
+                    // add up from one drag to the next.
+                    let went = Through::of(watch.pair, &Stretch::between(&first, &here));
+                    if matches!(watch.gap, Gap::More { .. }) && went.travel(parts[watch.pair[1]].solid()) <= CLASH_MM {
+                        here = first.clone();
+                    }
                     report.stopped = true;
                     last = Some(stretch);
                     break;
@@ -503,8 +532,7 @@ fn follow(
     report.pushed = moved.map(|id| OccurrencePath::root().child(crate::path::Step::component(*id))).collect();
     let moving = |pair: &[usize; 2]| {
         let still = |a: &Rc<Sample<Assembly>>, b: &Rc<Sample<Assembly>>| {
-            let went = Stretch { from: a.clone(), mid: b.clone(), to: b.clone() };
-            Through::of(*pair, &went).is_still(parts[pair[1]].solid())
+            Through::of(*pair, &Stretch::between(a, b)).is_still(parts[pair[1]].solid())
         };
         !still(&first, &here) || last.as_ref().is_some_and(|s| !still(&s.from, &s.to))
     };
@@ -526,7 +554,8 @@ fn nearest_pair(
         for i in pair {
             solids.entry(i).or_insert_with(|| parts[i].solid().placed(&sample.poses[i]));
         }
-        let (found, near) = compare(&solids[&pair[0]], &solids[&pair[1]], Some(f64::MAX / 4.0));
+        let (a, b) = (&solids[&pair[0]], &solids[&pair[1]]);
+        let (found, near) = compare(a, b, shared(a, b), Some(f64::MAX / 4.0));
         if least.is_none_or(|d| found.distance.lo < d.lo) {
             let hi = least.and_then(|d| d.hi);
             least = Some(found.distance);

@@ -3,9 +3,9 @@ name: Feedback checks
 on:
   push:
     branches: [main]
-    paths: ['feedback/**', '.github/workflows/feedback.yml']
+    paths: ['feedback/**', '.github/workflows/feedback.yml', 'ci/fetch.py', 'ci/npm/playwright/**', '.github/actions/download/**']
   pull_request:
-    paths: ['feedback/**', '.github/workflows/feedback.yml']
+    paths: ['feedback/**', '.github/workflows/feedback.yml', 'ci/fetch.py', 'ci/npm/playwright/**', '.github/actions/download/**']
 
 permissions:
   contents: read
@@ -24,9 +24,13 @@ jobs:
           node-version: '24'
       - run: node --test feedback/tests/*.test.mjs
       - run: python3 -m unittest discover -s feedback/tests -p 'test_*.py'
+      - uses: ./.github/actions/download
+        with:
+          set: playwright
       - name: Install the browser test tool
-        run: |
-          npm install --prefix "$RUNNER_TEMP/feedback-browser" playwright@1.56.1
-          "$RUNNER_TEMP/feedback-browser/node_modules/.bin/playwright" install --with-deps chromium
+        run: python3 ci/fetch.py npm playwright "$RUNNER_TEMP/feedback-browser"
       - name: Check review and failed-send recovery
+        # The runner's own Chrome, so no browser is downloaded.
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
         run: NODE_PATH="$RUNNER_TEMP/feedback-browser/node_modules" node feedback/tests/form.browser.mjs

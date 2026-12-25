@@ -1,0 +1,8 @@
+{
+  "name": "soliddraft-ci-browser-tools",
+  "private": true,
+  "dependencies": {
+    "chrome-devtools-axi": "0.1.44",
+    "chrome-devtools-mcp": "1.12.0"
+  }
+}

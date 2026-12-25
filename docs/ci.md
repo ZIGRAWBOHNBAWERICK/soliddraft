@@ -173,13 +173,35 @@ The `mate-distance` acceptance scenario builds two parts, mates them through the
 
 Run CI tooling checks with `python3 -m unittest discover -s ci -p 'test_*.py'`. The lint job always runs this suite, including the frozen designer routing and gate fixtures.
 
+## Downloads
+
+No check depends on a server answering at every run. Every file the checks take from a server
+goes through `ci/fetch.py`, which keeps it in a cache under its pinned hash, asks a failing
+server again for a few minutes, checks the hash at each use and, when all that fails, says
+"could not download" and names the server. A set of files is pinned by SHA-256 in
+`ci/downloads.json` (the NIST analyzer, rustup-init, the OpenCASCADE Python wheels) or by a
+lockfile under `ci/npm` (the browser tools, Playwright). The `.github/actions/download`
+action keeps each set in the Actions cache, so its server is asked only when a pin changes;
+pip and npm then install from that cache without their index. Pinned tools in `ci/tools` use
+the same download code, and their installed binaries are cached as before. The QIF schema is
+kept in the repository.
+
+To move a pin, change the URL and SHA-256 in `ci/downloads.json`. A wheel set must hold the
+whole closure of its package; `pip install` without an index fails when one is missing. For
+npm, edit `package.json` and run `npm install --package-lock-only` beside it.
+
+Not through `ci/fetch.py`, because a tool of its own pins and checks them: crates
+(`Cargo.lock` checksums), Rust toolchains (rustup, with its own retries), Ubuntu packages
+(apt's signed indexes) and the job container image (pinned by digest). The browser tests
+use the runner's Chrome.
+
 ## Hosted manufacturing information checks
 
 The `step-opencascade` job compares OpenCASCADE's PMI readback with the fixture expectations. It checks the original P1 bracket, the new-kinds plate and the countersunk-hole plate on export and re-export. It also checks the P1 saved views and the received and patched STEP files. For saved views it checks projection, orientation and window, plus the name and resolved face of each displayed callout. OpenCASCADE reads the P1 bore finish through its graphical callout. The expectations list fields the reader cannot transfer. See [the OpenCASCADE checker](../ci/check-step-pmi.py).
 
 The same job compares the received and patched P1 files record by record. It checks the changed flatness value, the retained records and a byte-identical no-edit copy. It also reads the P1 3D PDF and its U3D stream to check the mesh, saved views, callout visibility, leader endpoints and Acrobat compatibility fields. Interactive rotation and view switching require a reader. See [the STEP patch checker](../ci/check-step-patch.py) and [the 3D PDF checker](../ci/check-pdf3d.py).
 
-The job also writes the P1 bracket's inspection requirements through `export_qif`. xmllint validates the file against the QIF 3.0 schema, pinned by commit and SHA-256 and downloaded for the run. The same script reads each requirement back against the inspection CSV: its faces, values, limits and datum order. See [the QIF checker](../crates/soliddraft-exchange/tests/check-qif.py).
+The job also writes the P1 bracket's inspection requirements through `export_qif`. xmllint validates the file against the QIF 3.0 schema, kept unchanged in `crates/soliddraft-exchange/tests/qif-3.0`. The same script reads each requirement back against the inspection CSV: its faces, values, limits and datum order. See [the QIF checker](../crates/soliddraft-exchange/tests/check-qif.py).
 
 The `step-nist` job checks the exported STEP files with the NIST STEP File Analyzer. The gate fails on any finding SFA reports (its reader's errors and warnings, and the messages on its error channel) and compares entity data and item names with the fixture expectations. It gives SFA the options file as the fixed relative name `options.dat` and fails unless SFA says it read it, because `sfa-cl.exe` silently drops an options path that holds letters of one of its command words, such as "vi". Those results cover the syntax and readback checks, with no claim of strict AP242 rule conformance. The job keeps a reading for each file in the `sfa-readings` artifact. See [the NIST checker](../ci/check-step-sfa.py).
 
@@ -187,7 +209,7 @@ The `step-nist` job checks the exported STEP files with the NIST STEP File Analy
 
 Windows runs on GitHub-hosted runners, which cost paid minutes, so only release work selects it. A push to a `release/` branch selects `test-windows` and `package-windows` with every other unit, and `release.yml` always builds the Windows packages, so dry runs and tags publish them. Pull requests, main pushes and the nightly run skip Windows. A Windows-only fault can therefore land on `main` unnoticed until the next release branch or catch-up run.
 
-The [NIST readback check](#hosted-manufacturing-information-checks) belongs to the `step-opencascade` unit and runs on `windows-latest` without building anything, whenever that unit is selected, pull requests included. Its installer downloads SFA from a pinned NIST commit, checks the checksum and installs the IFCsvr toolkit without a window. Windows Server enables data execution prevention (DEP) for every program. DEP rejects the exception handlers in the reader's in-memory COM extension, causing `sfa-cl.exe` to exit at "Connecting to IFCsvr" with 0xE06D7363. The install step uses `Set-ProcessMitigation` to turn DEP off for `sfa-cl.exe` only. The hosted runner has no Excel, so the check uses the entity CSVs and the syntax checker. `sfa-cl.exe` closes every running Excel instance before reading a file, so the check refuses to run while Excel is open. Never run it on a desktop in use.
+The [NIST readback check](#hosted-manufacturing-information-checks) belongs to the `step-opencascade` unit and runs on `windows-latest` without building anything, whenever that unit is selected, pull requests included. Its installer takes SFA from the pinned NIST commit through [the download cache](#downloads) and installs the IFCsvr toolkit without a window. Windows Server enables data execution prevention (DEP) for every program. DEP rejects the exception handlers in the reader's in-memory COM extension, causing `sfa-cl.exe` to exit at "Connecting to IFCsvr" with 0xE06D7363. The install step uses `Set-ProcessMitigation` to turn DEP off for `sfa-cl.exe` only. The hosted runner has no Excel, so the check uses the entity CSVs and the syntax checker. `sfa-cl.exe` closes every running Excel instance before reading a file, so the check refuses to run while Excel is open. Never run it on a desktop in use.
 
 The routing rules name Windows, and the frozen routing fixtures pin them. `select()` in `ci/select-checks.py` drops the two units last unless `windows_selected()` allows them, and the accepted selector goes through the same function without that permission. The candidate selection is united with the accepted one, so the accepted selector never removes Windows. The merge gate skips Windows when it is unselected. When Windows is selected, the gate requires it to be green like any other unit.
 

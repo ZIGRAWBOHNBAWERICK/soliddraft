@@ -1,0 +1,29 @@
+name: Cached download
+description: Keep a set of pinned files between runs, so that its server is asked only when a pin changes
+inputs:
+  set:
+    required: true
+    description: A set in ci/downloads.json, or a lockfile directory under ci/npm
+runs:
+  using: composite
+  steps:
+    # Under the workspace by a relative path: in a job container the runner's own paths name
+    # other folders than the steps see.
+    - shell: bash
+      run: echo "SOLIDDRAFT_DOWNLOADS=.ci-downloads" >> "$GITHUB_ENV"
+    - id: restore
+      uses: actions/cache/restore@v4
+      with:
+        path: .ci-downloads/${{ inputs.set }}
+        key: download-${{ inputs.set }}-${{ hashFiles('ci/downloads.json', format('ci/npm/{0}/package-lock.json', inputs.set)) }}
+    - shell: bash
+      env:
+        SET: ${{ inputs.set }}
+      run: |
+        if command -v python3 >/dev/null 2>&1; then python3 ci/fetch.py get "$SET"
+        else python ci/fetch.py get "$SET"; fi
+    - if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: .ci-downloads/${{ inputs.set }}
+        key: ${{ steps.restore.outputs.cache-primary-key }}

@@ -772,10 +772,10 @@ downloads it.
 
 A screw's thread and a nut's are marks, as a tapped hole has: the shank and the hole stay
 plain. A bearing's inside is the generator's own, since ISO 15 sets only the outer sizes:
-balls, two grooved rings and no cage. Spur gears are coming soon. A gear's teeth are each 0.05 thinner than the basic rack
-allows, and a belt is drawn with 0.05 of play, so that a pair turns without touching. Two
-gears of one module stand at half the module times the sum of their teeth; a belt's name
-states how far apart its pulleys stand.
+balls, two grooved rings and no cage. Spur gears are coming soon. A gear's teeth are each
+0.05 thinner than the basic rack allows, and a belt is drawn with 0.05 of play, so that a
+pair turns without touching. Two gears of one module stand at half the module times the sum
+of their teeth; a belt's name states how far apart its pulleys stand.
 
 What comes of it is an ordinary part that keeps its script ([code mode](code-mode.md)). Its
 sizes are its named values: change one in the values table and the part rebuilds. Its name

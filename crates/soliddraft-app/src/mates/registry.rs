@@ -71,8 +71,8 @@ fn controller_params() -> Vec<(&'static str, Value)> {
         (
             "action",
             one_of(
-                &["show", "set", "save", "apply", "delete", "frames"],
-                "show the controller; set its mates; save, apply or delete a position; or solve the frames between two positions",
+                &["show", "set", "save", "apply", "delete"],
+                "show the controller; set its mates; or save, apply or delete a position",
             ),
         ),
         (
@@ -84,9 +84,46 @@ fn controller_params() -> Vec<(&'static str, Value)> {
             "values",
             optional(array(number("mm, degrees or percent"), "With apply and no position: one value per driven mate")),
         ),
-        ("from", optional(string("With frames: the starting position"))),
-        ("to", optional(string("With frames: the final position"))),
-        ("steps", optional(integer("With frames: how many steps, 1 to 600"))),
+    ]
+}
+
+pub(crate) fn timeline_params() -> Vec<(&'static str, Value)> {
+    let key = object(&[
+        ("time", number("Seconds from the start")),
+        ("value", number("mm, degrees or percent. Degrees count on past 180: 0 to 720 is two turns")),
+    ]);
+    let step = object(&[
+        ("step", integer("The explode step's id, from model_summary")),
+        ("start", optional(number("Seconds from the start; leave out start and length to take the step off"))),
+        ("length", optional(number("How many seconds it takes, more than 0"))),
+    ]);
+    let camera = object(&[
+        ("time", number("Seconds from the start")),
+        ("target", array(number("mm"), "[x, y, z] it looks at, in the assembly's frame")),
+        ("distance", number("mm from the target")),
+        ("yaw", number("Degrees about +Z from +X toward +Y; they count on past 180")),
+        ("pitch", number("Degrees above the XY plane, -90 to 90")),
+    ]);
+    vec![
+        (
+            "action",
+            one_of(
+                &["show", "set", "at", "view", "end_view"],
+                "show the timeline; set a mate's values, explode steps' times or the camera over time; answer where every part and the camera are at times; view one time in the window; or end_view to show the assembled positions again",
+            ),
+        ),
+        ("explode", optional(array(step, "With set: when explode steps happen; steps not listed keep their times"))),
+        (
+            "camera",
+            optional(array(
+                camera,
+                "With set: where the viewer is, evenly from one key to the next; one key holds it still, [] takes the camera off",
+            )),
+        ),
+        ("mate", optional(string("With set: the driven mate's name"))),
+        ("keys", optional(array(key, "With set: the mate's values, evenly between one and the next; [] takes it off"))),
+        ("times", optional(array(number("Seconds"), "With at: 1 to 600 times"))),
+        ("time", optional(number("With view: seconds from the start"))),
     ]
 }
 
@@ -415,7 +452,10 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             .agents(Agents::Mcp, "The outline's straight edges and circular arcs are read exactly, splines from their control points; the point slides along them or holds a distance or percentage along the path, and follow and up steer its part's pitch, yaw and roll. Solved with certified residuals.", path_params)
             .undo(Undo::Step),
         row("assembly_mate_controller", "Mate Controller", "Save, apply and animate named positions of chosen mates")
-            .agents(Agents::Mcp, "Drives Distance and Angle mates and positions along a slot or path. Set, save, apply and delete are each one undo step; show and frames change nothing.", controller_params)
+            .agents(Agents::Mcp, "Drives Distance and Angle mates and positions along a slot or path. Set, save, apply and delete are each one undo step; show changes nothing.", controller_params)
+            .undo(Undo::Carried),
+        row("assembly_timeline", "Timeline", "Drive mates, explode steps and the camera over time")
+            .agents(Agents::Mcp, "Three tracks on one clock: mate values, explode steps and the camera. set changes any of them together. A step that is not on the timeline does not happen; how far it goes stays with the step, in each configuration. Drives what the Mate Controller drives, by values at times. Every part follows its mates, solved from one frame to the next, so angles may pass 180 degrees and make many turns. set is one undo step; the others change nothing. A time the mates cannot reach is refused and says when the motion stops.", timeline_params)
             .undo(Undo::Carried),
         row("assembly_mate_cam", "Cam mate", "Keep a roller, a ball or a point touching a cam's profile")
             .agents(Agents::Mcp, "The cam's profile is the outline of its flat end face, lines and circular arcs read exactly, swept along the face's normal. A roller's axis stays parallel to that normal; the follower keeps to the side it is on. Solved with certified residuals; no contact forces.", cam_params)

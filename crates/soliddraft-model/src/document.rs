@@ -873,6 +873,12 @@ impl Document {
 
     /// Finds a face reference in a body, as a feature reading that body would.
     pub fn resolve_face(&self, r: &FaceRef, body: BodyId) -> Result<FaceId, RepairNeeded> {
+        // A name is found by where its face came from, which needs no mesh of the body.
+        if let Some(carriers) = self.unmeshed_faces(body)
+            && let Some(face) = reference::carrier_face(r, &carriers, &self.name_map())
+        {
+            return Ok(face);
+        }
         let t = self.view_of(body).map_err(|e| kernel_repair(ReferenceSlot::SketchPlane, e))?;
         reference::resolve_face(r, &View { topology: &t }, &self.name_map())
             .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane))
@@ -1036,8 +1042,28 @@ impl Document {
 
     /// The name of a face for people, such as "Boss-Extrude1 · End cap".
     pub fn face_label(&self, face: FaceId) -> Option<FaceLabel> {
-        let t = self.body_with(|t| t.face(face).is_some())?;
-        self.label_in(face, &t)
+        for body in self.bodies() {
+            if let Some(carriers) = self.unmeshed_faces(body) {
+                if let Some(f) = carriers.iter().find(|f| f.id == face) {
+                    let (feature, generator, ordinal) = reference::origins_label(&f.origins, &self.name_map())?;
+                    return self.name_label(feature, generator, ordinal);
+                }
+            } else if let Ok(t) = self.view_of(body)
+                && t.face(face).is_some()
+            {
+                return self.label_in(face, &t);
+            }
+        }
+        None
+    }
+
+    /// The faces of a body from its exact model, when its topology is not worked out yet and
+    /// would have to be meshed to answer.
+    fn unmeshed_faces(&self, body: BodyId) -> Option<Vec<soliddraft_kernel_api::FaceCarrier>> {
+        match self.kernel.topology_ready(body) {
+            Ok(false) => self.kernel.face_carriers(body).ok(),
+            _ => None,
+        }
     }
 
     /// Names every face of a body for people, in topology order, with one kernel query

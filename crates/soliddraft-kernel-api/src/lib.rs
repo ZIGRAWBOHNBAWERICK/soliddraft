@@ -2050,6 +2050,14 @@ pub trait Kernel: Send + Sync {
         Ok(BodyKind::Solid)
     }
 
+    /// Whether [`topology`](Self::topology) answers from what is already worked out or handed
+    /// over. When it does not, a question the exact model can settle, such as which face has a
+    /// name, costs less through [`face_carriers`](Self::face_carriers).
+    fn topology_ready(&self, body: BodyId) -> KernelResult<bool> {
+        let _ = body;
+        Ok(true)
+    }
+
     /// Whether a body is exact or built within a stated tolerance, without computing
     /// anything, so a label can ask it every frame.
     fn body_accuracy(&self, body: BodyId) -> KernelResult<BodyAccuracy> {

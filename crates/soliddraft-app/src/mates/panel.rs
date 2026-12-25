@@ -589,7 +589,8 @@ pub fn apply(state: &mut AppState, action: MateAction) {
                 return;
             };
             s.doc.cancel_drag();
-            s.animation = Some(ControllerAnimation { drivers, seconds: 2.0, started: web_time::Instant::now() });
+            let started = web_time::Instant::now();
+            s.animation = Some(ControllerAnimation { drivers, seconds: 2.0, started, shown: 0.0 });
         }
         MateAction::ControllerDelete(name) => {
             let Some(s) = state.assembly.session.as_mut() else { return };

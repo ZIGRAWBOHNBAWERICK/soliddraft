@@ -11,6 +11,8 @@
 //!   assembly, and steps that move occurrences apart for display.
 //! - **Mates** ([`mates`]): driven relationships between components, solved from proven
 //!   plane equations through one transaction.
+//! - **The timeline** ([`timeline`]): mates driven, explode steps played and the viewer moved
+//!   over time, and where they all are at any time of it.
 //! - **Interference** ([`interference`]): Interference Detection and Clearance
 //!   Verification between placed parts, proven on certified meshes.
 //! - **Reports**: the bill of materials ([`bom`]) and the mass properties of the whole
@@ -70,6 +72,7 @@ pub mod step;
 pub mod store;
 pub mod subassembly;
 pub mod surface;
+pub mod timeline;
 
 pub use binary::BinaryError;
 pub use bom::{Bom, BomLine, BomView};
@@ -95,10 +98,10 @@ pub use load::{LoadError, LoadEvent, OpenOptions};
 pub use mass::{MassReport, NamedPart, PartMass};
 pub use mates::{
     Alignment, BoundedProof, ControllerPosition, EndView, EndpointSelector, Entity, FaceEndpoint, FaceSelector,
-    FreeMotion, GeneratorChoice, Mate, MateController, MateEdit, MateEntry, MateId, MateRefusal, MateValue,
-    PartEndpoint, PartPlane, PathOptions, PlaneMeasurement, PlaneProof, ProofIdentity, RefusalCode, SlotConstraint,
-    SlotInput, SolverState, SolverStatus, Steer, StoredPiece, StoredSpline, StoredSupport, StoredTurn, SupportProof,
-    WidthConstraint, WidthInput, controller_values,
+    FreeMotion, GeneratorChoice, Mate, MateEdit, MateEntry, MateId, MateRefusal, MateValue, PartEndpoint, PartPlane,
+    PathOptions, PlaneMeasurement, PlaneProof, ProofIdentity, RefusalCode, SlotConstraint, SlotInput, SolverState,
+    SolverStatus, Steer, StoredPiece, StoredSpline, StoredSupport, StoredTurn, SupportProof, WidthConstraint,
+    WidthInput, controller_values,
 };
 pub use mates::{Kinematics, Motion, Relative, SlideCoupling, Stop, mate_axis};
 pub use mesh::{DisplayMesh, MeshBounds, MeshFace, SharedMesh};
@@ -127,5 +130,6 @@ pub use source::{DisplaySource, FileSource, KernelSource};
 pub use step::{BuiltPart, StepDocuments, StepImport, StepPlan, StepWritten, build_part, part_copy, write_step};
 pub use store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, Freshness, LoadState};
 pub use subassembly::{FormCode, FormPlan, FormRefusal, FormRequest, FormStatus, Formed, Migration};
+pub use timeline::{CameraKey, ExplodeSpan, Moment, MotionKey, MotionTrack, Timeline, TimelineEdit};
 
 pub use interference::motion::{MotionFace, MotionReport};

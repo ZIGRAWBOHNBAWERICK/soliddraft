@@ -118,10 +118,10 @@ impl AssemblyDocument {
         // mates it cannot yet name are set aside while it is read.
         let mates = std::mem::take(&mut truth.mates);
         let unresolved = std::mem::take(&mut truth.unresolved_mates);
-        let controller = truth.mate_controller.take();
+        let motion = truth.timeline.motion.take();
         let mut candidate = self.read_candidate(truth)?;
         candidate.assembly.mates = mates;
-        candidate.assembly.mate_controller = controller;
+        candidate.assembly.timeline.motion = motion;
         candidate.assembly.unresolved_mates = unresolved;
         candidate.match_mates(Recheck::All);
         done.unresolved = candidate

@@ -19,7 +19,7 @@
 //! the viewport, picking and drawings show and never changes a placement. The steps belong
 //! to the configuration, so each configuration has its own.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::{Deref, DerefMut};
 
 use glam::DVec3;
@@ -550,6 +550,12 @@ impl Assembly {
         Ok(())
     }
 
+    /// The ids of the explode steps of every configuration.
+    pub(crate) fn explode_ids(&self) -> BTreeSet<u32> {
+        let others = self.configurations.iter().filter_map(|c| c.state.as_ref()).flat_map(|s| &s.explode);
+        self.explode.iter().chain(others).map(|s| s.id).collect()
+    }
+
     /// Forgets the components in `gone`, and everything the assembly says about them and
     /// what is inside them.
     pub(crate) fn forget_components(&mut self, gone: &HashSet<ComponentId>) {
@@ -597,6 +603,8 @@ impl Assembly {
         };
         now.map_occurrences(to);
         (self.overrides, self.explode) = (now.overrides, now.explode);
+        let steps = self.explode_ids();
+        self.timeline.keep_steps(&steps);
         remap(&mut self.collision, |c| &mut c.path, to);
         remap(&mut self.appearances, |c| &mut c.path, to);
         self.simulation.map_occurrences(to);

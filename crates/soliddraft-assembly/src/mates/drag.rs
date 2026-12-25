@@ -40,8 +40,8 @@ impl AssemblyDocument {
         Ok(())
     }
 
-    /// The state a drag keeps, for a drag or a preview of driven mates.
-    pub(crate) fn start_preview(&mut self, path: OccurrencePath) -> Result<(), EditError> {
+    /// The state a drag keeps.
+    fn start_preview(&mut self, path: OccurrencePath) -> Result<(), EditError> {
         self.collapse();
         self.finish_loading();
         if self.drag.is_some() {
@@ -149,6 +149,7 @@ impl AssemblyDocument {
         let solved = self.solve_drag_truth(&before, &candidate, &path, previous)?;
         let kept = bodies::locals(&Scope::new(&candidate, &self.table, &self.store), &solved.placements);
         bodies::keep(&mut candidate, kept);
+        candidate.heading = solved.heading;
         self.refresh_mechanical(&mut candidate, None)?;
         self.verify_problem(self.gather(&Scope::new(&candidate, &self.table, &self.store))?)?;
         self.show_drag_candidate(candidate);

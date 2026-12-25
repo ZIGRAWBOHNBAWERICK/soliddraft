@@ -341,6 +341,50 @@ pub(in crate::mates) fn square_shafts(
     (!dot(input, output).nonzero())
         .then_some("a universal joint locks with its shafts at right angles; set the shafts at another angle")
 }
+/// How little a relation may miss at a pose for the pose to count as one it holds at. A
+/// certified pose misses by at most [`MM`] or [`RAD`].
+const HELD: f64 = 1e-8;
+/// The most turns of its first joint a gear's count is looked for over.
+const MOST_TURNS: u32 = 4096;
+
+/// How far a coupling's joints have turned at `poses`, in whole turns and what is left over.
+///
+/// A pose shows a turn only to within a whole one. The relation says the rest: a nut's height
+/// on its thread, or a gear's angle against the other's, tells how many turns went before. So
+/// at any pose where the relation holds, the count is read off it, starting from the turns the
+/// rule last had. Two counts that both fit differ by turns that bring the relation back to
+/// itself, and every motion goes on alike from either. Where the relation does not hold at
+/// `poses`, the turns are those nearest the last.
+pub(in crate::mates) fn turns_at(reads: &[Read], rule: &Rule, poses: &BTreeMap<Body, Placement>) -> [f64; 2] {
+    use super::super::Mechanism;
+    use std::f64::consts::TAU;
+    let Rule::Mechanical { mechanism, factor, reverse, offset, .. } = rule else { unreachable!() };
+    let (value, turns) = mechanical::<f64>(reads, rule, poses);
+    let miss = value - offset;
+    if !miss.is_finite() || miss.abs() < HELD {
+        return turns;
+    }
+    let sign = if *reverse { -1.0 } else { 1.0 };
+    // How the miss changes with one more turn of the first joint, and of a gear's second.
+    let (first, second) = match mechanism {
+        Mechanism::Gear => (sign * factor[1] * TAU, Some(factor[0] * TAU)),
+        Mechanism::Screw | Mechanism::RackAndPinion => (-sign * factor[0], None),
+        Mechanism::UniversalJoint => (TAU, None),
+    };
+    let counted = match second {
+        None => {
+            let k = (-miss / first).round();
+            ((miss + first * k).abs() < HELD).then_some([k, 0.0])
+        }
+        Some(second) => (0..=MOST_TURNS).map(f64::from).flat_map(|k| [k, -k]).find_map(|k| {
+            let left = miss + first * k;
+            let m = (-left / second).round();
+            ((left + second * m).abs() < HELD).then_some([k, m])
+        }),
+    };
+    counted.map_or(turns, |[k, m]| [turns[0] + k * TAU, turns[1] + m * TAU])
+}
+
 pub(in crate::mates) fn mechanical_value(
     reads: &[Read],
     rule: &Rule,

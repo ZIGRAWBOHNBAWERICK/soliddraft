@@ -141,11 +141,12 @@ impl AssemblyDocument {
         self.finish_loading();
         let mut next = self.assembly.clone();
         let out = edit(&mut next).map_err(|e| EditError::Invalid(e.0))?;
+        next.timeline.keep_steps(&next.explode_ids());
         next.normalize();
         next.validate().map_err(|e| EditError::Invalid(e.0))?;
         let mut before = self.image(&[], &[]);
         before.configured = Some(Configured::of(&self.assembly));
-        self.assembly = next;
+        self.assembly = next.into();
         self.record(label, Edited::of(before))?;
         if shown && !self.assembly.explode.is_empty() {
             self.show_explode();
@@ -223,7 +224,8 @@ impl AssemblyDocument {
         })
     }
 
-    /// Shows parts at the given places in the assembly's frame, as a simulator moves them.
+    /// Shows parts at the given places in the assembly's frame, as a simulator or the timeline
+    /// moves them.
     /// Display only, like the exploded view: an edit or [`Self::end_pose`] shows the
     /// assembled positions again.
     pub fn show_pose(&mut self, worlds: &[(OccurrencePath, Placement)]) {
@@ -306,10 +308,10 @@ impl AssemblyDocument {
         // aside while it is read.
         let mates = std::mem::take(&mut truth.mates);
         let lost = std::mem::take(&mut truth.unresolved_mates);
-        let controller = truth.mate_controller.take();
+        let motion = truth.timeline.motion.take();
         let mut candidate = self.read_candidate(truth)?;
         candidate.assembly.mates = mates;
-        candidate.assembly.mate_controller = controller;
+        candidate.assembly.timeline.motion = motion;
         candidate.assembly.unresolved_mates = lost;
         for c in &reconfigured {
             let row = candidate.row(&component_path(*c))?;
@@ -319,7 +321,10 @@ impl AssemblyDocument {
                 return Err(EditError::Invalid(why));
             }
         }
+        // With the proofs this document has: a proof is of a revision, whichever reads it.
+        std::mem::swap(&mut self.proofs, &mut candidate.proofs);
         candidate.match_mates(Recheck::Unsuppressed);
+        std::mem::swap(&mut self.proofs, &mut candidate.proofs);
         done.broken_mates = candidate
             .assembly
             .known_mates()
@@ -518,11 +523,12 @@ impl AssemblyDocument {
         self.exploded
     }
 
-    /// Each directly moved row's total shift in the root's frame.
-    fn explode_offsets(&self) -> BTreeMap<OccurrenceIndex, DVec3> {
+    /// Each directly moved row's total shift in the root's frame, with as much of each step
+    /// as `done` says of its id, from 0 to 1.
+    fn explode_offsets(&self, done: impl Fn(u32) -> f64) -> BTreeMap<OccurrenceIndex, DVec3> {
         let mut offsets = BTreeMap::new();
         for step in &self.assembly.explode {
-            let shift = step.offset();
+            let shift = step.offset() * done(step.id);
             let mut paths: Vec<&OccurrencePath> = step.occurrences.iter().collect();
             paths.sort();
             paths.dedup();
@@ -548,10 +554,25 @@ impl AssemblyDocument {
         offsets
     }
 
+    /// How far the active configuration's exploded view moves each row in the root's frame, by
+    /// itself and with what holds it, with as much of each step as `done` says.
+    pub(crate) fn explode_shifts(&self, done: impl Fn(u32) -> f64) -> Vec<DVec3> {
+        let mut shifts = vec![DVec3::ZERO; self.table.len()];
+        for (row, shift) in self.explode_offsets(done) {
+            shifts[row.0 as usize] = shift;
+        }
+        for row in (1..self.table.len() as u32).map(OccurrenceIndex) {
+            let parent = self.table.parent(row).expect("an occurrence has a parent");
+            let inherited = shifts[parent.0 as usize];
+            shifts[row.0 as usize] += inherited;
+        }
+        shifts
+    }
+
     /// Moves the occurrences in the exploded view and keeps their original placements.
     pub(crate) fn show_explode(&mut self) {
         let moves: Vec<_> = self
-            .explode_offsets()
+            .explode_offsets(|_| 1.0)
             .into_iter()
             .map(|(row, offset)| {
                 let local = self.table.local(row);
@@ -659,21 +680,14 @@ impl AssemblyDocument {
             self.finish_loading();
         }
         let worlds = if self.exploded { Cow::Borrowed(self.table.worlds()) } else { self.accepted_worlds() };
-        let mut offsets = vec![DVec3::ZERO; self.table.len()];
-        if !self.exploded {
-            for (row, shift) in self.explode_offsets() {
-                offsets[row.0 as usize] = shift;
-            }
-        }
+        // Shown, the worlds have the shifts in them already.
+        let shifts = self.explode_shifts(|_| if self.exploded { 0.0 } else { 1.0 });
         let mut out = Vec::new();
         for row in (1..self.table.len() as u32).map(OccurrenceIndex) {
-            let i = row.0 as usize;
-            let parent = self.table.parent(row).expect("an occurrence has a parent");
-            let inherited = offsets[parent.0 as usize];
-            offsets[i] += inherited;
             if !self.table.flags(row).has(Flags::REMOVED) {
-                let world = worlds[i];
-                out.push((self.table.path(row), Placement { translation: world.translation + offsets[i], ..world }));
+                let world = worlds[row.0 as usize];
+                let translation = world.translation + shifts[row.0 as usize];
+                out.push((self.table.path(row), Placement { translation, ..world }));
             }
         }
         out

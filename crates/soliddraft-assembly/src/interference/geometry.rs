@@ -162,6 +162,8 @@ pub(crate) struct Solid {
     pub rounding: f64,
     /// The box around every triangle.
     pub bounds: Bounds,
+    /// The box around each triangle.
+    boxes: Vec<Bounds>,
     nodes: Vec<Node>,
     order: Vec<u32>,
     /// The first triangle of each connected piece of the mesh, in triangle order.
@@ -191,6 +193,7 @@ impl Solid {
         let mut solid = Solid {
             bounds: Bounds::EMPTY,
             order: (0..tris.len() as u32).collect(),
+            boxes: tris.iter().map(|t| Bounds::of(t)).collect(),
             tris,
             faces,
             chord,
@@ -241,7 +244,7 @@ impl Solid {
     fn build(&mut self, first: usize, count: usize) -> u32 {
         let index = self.nodes.len() as u32;
         let span = &self.order[first..first + count];
-        let bounds = span.iter().fold(Bounds::EMPTY, |b, &t| b.union(Bounds::of(&self.tris[t as usize])));
+        let bounds = span.iter().fold(Bounds::EMPTY, |b, &t| b.union(self.boxes[t as usize]));
         self.nodes.push(Node { bounds, left: 0, right: 0, first: first as u32, count: count as u32 });
         if count <= LEAF {
             return index;
@@ -410,6 +413,45 @@ pub(crate) fn near(a: &Solid, b: &Solid, cutoff: f64) -> Near {
     // sort them so that callers see them nearest first.
     out.pairs.sort_by(|p, q| p.2.hi.total_cmp(&q.2.hi).then((p.0, p.1).cmp(&(q.0, q.1))));
     out
+}
+
+/// Whether the meshes of `a` and `b` are proven more than `reach` apart. Asking only that needs
+/// no nearest pair: whatever lies in boxes farther apart than `reach` is settled by them, and
+/// the first pair of triangles not proven that far apart ends the search. An empty mesh proves
+/// nothing.
+pub(crate) fn apart(a: &Solid, b: &Solid, reach: f64) -> bool {
+    if a.nodes.is_empty() || b.nodes.is_empty() {
+        return false;
+    }
+    let tight = a.tight().min(b.tight());
+    let mut stack = vec![(0u32, 0u32)];
+    while let Some((i, j)) = stack.pop() {
+        let (na, nb) = (&a.nodes[i as usize], &b.nodes[j as usize]);
+        if na.bounds.distance(&nb.bounds) > reach {
+            continue;
+        }
+        match (na.count == 0, nb.count == 0) {
+            (true, true) => {
+                stack.extend([(na.left, nb.left), (na.left, nb.right), (na.right, nb.left), (na.right, nb.right)])
+            }
+            (true, false) => stack.extend([(na.left, j), (na.right, j)]),
+            (false, true) => stack.extend([(i, nb.left), (i, nb.right)]),
+            (false, false) => {
+                for &ta in a.leaf(na) {
+                    for &tb in b.leaf(nb) {
+                        if a.boxes[ta as usize].distance(&b.boxes[tb as usize]) > reach {
+                            continue;
+                        }
+                        let (x, y) = (&a.tris[ta as usize], &b.tris[tb as usize]);
+                        if certified::triangles(x, y, tight, reach.next_up()).lo <= reach {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
 }
 
 /// A point proven inside both solids, searched from the given near pairs and from each

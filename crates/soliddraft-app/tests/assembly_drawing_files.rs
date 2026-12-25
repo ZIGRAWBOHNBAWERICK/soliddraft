@@ -638,14 +638,13 @@ fn costly_parts_keep_their_hidden_lines_in_an_assembly_view() {
     }
 }
 
-/// The window's Make drawing works the views out on another thread: Cancel drops it, and
-/// left alone it opens the drawing. The parts are rebuilt there too, so Cancel covers
-/// that: the document holds no rebuilt part until the drawing arrives.
+/// The window's Make drawing works the views out on another thread and opens the drawing
+/// when they arrive. The parts are rebuilt there too: the document holds no rebuilt part
+/// until then. Its Cancel is tested where the job can be held, in `drawing/job.rs`.
 #[test]
-fn a_drawing_made_from_the_window_can_be_cancelled() {
-    use egui::accesskit::Role;
+fn a_drawing_made_from_the_window_is_worked_out_off_the_interface_thread() {
     use egui_dock::DockState;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::Harness;
     use soliddraft_app::app::Tab;
     use soliddraft_app::assembly::{self, AssemblyAction};
     use soliddraft_app::assembly_files::{FilesAction, drawing};
@@ -672,12 +671,6 @@ fn a_drawing_made_from_the_window_can_be_cancelled() {
         assert!(harness.state().assembly.drawing_job.is_some(), "{:?}", harness.state().note.as_ref().map(|n| &n.text));
         assert!(!rebuilt(harness.state()), "the part was rebuilt on the interface thread");
     };
-    start(&mut harness);
-    harness.step();
-    harness.get_by_role_and_label(Role::Button, "Cancel").click();
-    harness.step();
-    assert!(harness.state().assembly.drawing_job.is_none() && harness.state().drawing.session.is_none());
-
     start(&mut harness);
     let started = std::time::Instant::now();
     while harness.state().assembly.drawing_job.is_some() {

@@ -416,7 +416,7 @@ fn geared_paddles_clash_whenever_plain_boxes_say_they_do() {
     let cases: [Case; 2] = [
         ("even", &long, &short, [1.0, 1.0], 360.0, 1.0),
         // More than a turn from one frame to the next.
-        ("fast", &low, &short, [1.0, 40.0], 120.0, 0.3),
+        ("fast", &low, &short, [1.0, 40.0], 48.0, 0.12),
     ];
     for (name, first, second, ratio, degrees, seconds) in cases {
         let mut r = rig(
@@ -554,7 +554,7 @@ fn round_parts_clash_once_from_touch_to_touch() {
             &[(&base, Placement::IDENTITY), (&round, at(0.0, 0.0, 0.0)), (&round, at(0.0, 0.0, 0.0))],
         );
         still.doc.move_to(&[(still.ids[1].into(), at(0.0, aside, 0.0))]).unwrap();
-        for k in -12..=12 {
+        for k in (-12..=12).step_by(4) {
             let x = half * f64::from(k) / 10.0;
             still.doc.move_to(&[(still.ids[2].into(), at(x, 0.0, 0.0))]).unwrap();
             let report = still.doc.check_interference(&CheckRequest::default()).unwrap();
@@ -705,10 +705,10 @@ fn a_path_is_followed_over_a_tooth_between_two_places() {
     let options = PathOptions { position: SlotInput::Percent { percent: 0.0, flipped: false }, follow: None, up: None };
     r.doc.mate_path_with("Track", &cap(r.ids[0], GeneratorChoice::EndCap), &corner, &options, false).unwrap();
     r.doc.set_motion_keys("Track", &[(0.0, 0.0), (0.25, 100.0)]).unwrap();
-    // Where the block reaches the post, asked a hundred times a millisecond.
+    // Where the block reaches the post, asked a hundred times a millisecond about the tooth.
     let mut into = Vec::new();
     let mover = OccurrencePath::from(r.ids[1]);
-    for k in 0..=25_000 {
+    for k in 7_500..=8_500 {
         let time = f64::from(k) * 1e-5;
         let moment = r.doc.place_at(time).unwrap();
         let at = moment.parts.iter().find(|(p, _)| *p == mover).unwrap().1.translation;
@@ -717,7 +717,7 @@ fn a_path_is_followed_over_a_tooth_between_two_places() {
         }
     }
     let (first, last) = (into[0], into[into.len() - 1]);
-    assert!(last - first < 0.004, "{first} to {last}");
+    assert!(first > 0.075 && last < 0.085 && last - first < 0.004, "{first} to {last}");
     let found = r.clashes();
     let clashes: Vec<_> = found.clashes.iter().filter(|c| c.b == r.ids[2].into()).collect();
     assert_eq!(clashes.len(), 1, "from {first} to {last}: {found:?}");

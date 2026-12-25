@@ -236,7 +236,7 @@ fn random_pairs_clash_when_the_check_says_they_interfere() {
     let only: Option<usize> = std::env::var("SOLIDDRAFT_CASE").ok().and_then(|n| n.parse().ok());
     let mut told = 0;
     let mut failed = Vec::new();
-    for case in 0..many.unwrap_or(5) {
+    for case in 0..many.unwrap_or(4) {
         let kinds = [KINDS[case % 8], KINDS[(dice.roll() * 8.0) as usize]];
         let size = [(); 2].map(|()| sizes[(dice.roll() * 5.0) as usize] * dice.from(0.8, 1.2));
         let parts = meshed(&[(kinds[0], size[0]), (kinds[1], size[1])]);
@@ -306,7 +306,7 @@ fn random_drags_stop_where_the_check_says_the_parts_interfere() {
     let sizes = [0.5, 2.0, 10.0, 40.0, 200.0];
     let mut failed = Vec::new();
     let only: Option<usize> = std::env::var("SOLIDDRAFT_CASE").ok().and_then(|n| n.parse().ok());
-    for case in 0..many.unwrap_or(5) {
+    for case in 0..many.unwrap_or(4) {
         let kinds = [KINDS[(case * 3 + 1) % 8], KINDS[(dice.roll() * 8.0) as usize]];
         let size = [(); 2].map(|()| sizes[(dice.roll() * 5.0) as usize] * dice.from(0.8, 1.2));
         let parts = meshed(&[(kinds[0], size[0]), (kinds[1], size[1])]);

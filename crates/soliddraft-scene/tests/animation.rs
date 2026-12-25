@@ -355,6 +355,8 @@ fn a_press_is_written_with_its_motion_steps_camera_names_and_colours() {
     let all = ["Bed", "Crank", "Rod", "Slider", "Wheel", "Cover", "Screw"];
     assert_eq!(made.parts, all);
     assert_eq!((made.length, made.camera.as_deref(), made.notes.len()), (7.0, Some("Camera"), 0));
+    // Thirty a second and the end, each asked for once.
+    assert_eq!(made.samples, 211);
 
     // The worked numbers: the slider after 1 and 2 s, the cover halfway up, the camera.
     let origin = |moment: usize, part: &str, k: usize| {
@@ -465,6 +467,8 @@ fn a_wheel_that_turns_nearly_half_round_a_frame_stays_on_its_way() {
     let mut times = keys(&[0.0, 0.5, 1.0]);
     times.extend([0.0121, 0.3377, 0.51, 0.7213, 0.9049].map(|t| (t, BETWEEN_MM)));
     let (made, _) = expect("gears", &mut r.doc, &times);
+    // More than thirty a second, where the wheel's own count of turns says so.
+    assert!(made.samples > 31 * 4, "{}", made.samples);
     assert_eq!((made.parts.len(), made.length, made.camera), (3, 1.0, None));
     std::fs::remove_dir_all(r.dir).unwrap();
 }

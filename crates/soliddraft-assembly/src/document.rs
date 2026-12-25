@@ -2494,6 +2494,21 @@ impl AssemblyDocument {
         doc
     }
 
+    /// A copy to play the timeline on beside this document, on another thread or a slice at a
+    /// time: the same truth and structure, everything loaded and nothing shown posed or
+    /// exploded. What [`Self::place_at`] answers on it is what it answers here, and this one
+    /// may be edited meanwhile.
+    pub fn playing_copy(&mut self) -> AssemblyDocument {
+        self.finish_loading();
+        let mut copy = self.drag_snapshot();
+        copy.drag = None;
+        copy.explode_moved = self.explode_moved.clone();
+        copy.exploded = self.exploded;
+        copy.posed = self.posed;
+        copy.collapse();
+        copy
+    }
+
     /// A candidate of this document with `truth` in its place, at `path` under `id`, its
     /// structure read and its meshes loaded, so a change that restructures the tree can be
     /// shown and solved before it is accepted. `extra` files are looked in first.

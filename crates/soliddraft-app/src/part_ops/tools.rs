@@ -649,7 +649,14 @@ pub(crate) fn propose(
 /// Starts a change that can take minutes behind the window's own progress and Cancel, for a user
 /// who is there to see it. `None` for the others.
 fn in_window(state: &mut AppState, call: &ProposedCall, asked: AskedBy) -> Option<Result<(), String>> {
-    let (_, input) = unfolded(&call.tool, &call.input).ok().filter(|(one, _)| one == "assembly_to_solid")?;
+    let (one, input) = unfolded(&call.tool, &call.input).ok()?;
+    if one == "assembly_export_glb" {
+        let path = input["path"].as_str().ok_or_else(|| "export_glb names the file in path".to_owned());
+        return Some(path.and_then(|path| crate::assembly_files::blender::begin(state, path.into(), asked)));
+    }
+    if one != "assembly_to_solid" {
+        return None;
+    }
     let input = read(&input).and_then(|input: SolidInput| Ok((input.wanted()?, input.within)));
     Some(input.and_then(|(wanted, within)| crate::to_solid::begin(state, &wanted, within, asked)))
 }

@@ -10,18 +10,21 @@
 //!   triangles of a definition are written once, whatever places it and however it is coloured.
 //! - **Motion.** One animation. Every place and the camera's come from
 //!   [`AssemblyDocument::place_at`], the one answer to where things are at a time: 30 times a
-//!   second, at every time a track has a key, and between those wherever a straight line from
-//!   one to the next would miss by more than [`BETWEEN_MM`]. A key that the ones kept around it
-//!   reproduce within [`STILL_MM`] is left out, and a part that never leaves its first place by
-//!   more than that has no keys at all.
+//!   second, at every time a track has a key, and between those where a counted joint turns
+//!   more than a quarter or a straight line from one to the next would miss by more than
+//!   [`BETWEEN_MM`], as the samples themselves show. Each time is asked for once. A key that the
+//!   ones kept around it reproduce within [`STILL_MM`] is left out, and a part that never leaves
+//!   its first place by more than that has no keys at all.
 //! - **Camera.** A perspective camera where the timeline's camera track has the viewer.
 //!
 //! Sub-assembly nodes stay where the assembly has them; each part's own keys carry its motion.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::f64::consts::FRAC_PI_2;
 
 use glam::{DMat3, DQuat, DVec3, DVec4};
 use serde_json::{Value, json};
+use soliddraft_assembly::mates::MateId;
 use soliddraft_assembly::store::DefinitionIndex;
 use soliddraft_assembly::timeline::FRAMES_PER_SECOND;
 use soliddraft_assembly::{AssemblyDocument, OccurrencePath, PlacedOccurrence, Placement, SharedMesh, Timeline};
@@ -32,14 +35,11 @@ use crate::shown::linear;
 /// for every point of the part.
 pub const STILL_MM: f64 = 0.0005;
 /// Between two keys, no point of a part is further than this from where the timeline has it,
-/// in millimetres, as far as a probe between them finds.
+/// in millimetres, as far as the samples around show how it moves.
 pub const BETWEEN_MM: f64 = 0.05;
 /// The viewer's vertical field of view, in degrees.
 pub const FIELD_OF_VIEW: f64 = 38.0;
 
-/// Where between two samples the motion is probed: the golden section, so that a part turning
-/// whole times from one sample to the next does not look still.
-const PROBE: f64 = 0.381_966_011_250_105;
 /// Samples closer than this are not split.
 const CLOSEST: f64 = 0.002;
 /// The most samples held back while looking for the next key to keep.
@@ -62,6 +62,8 @@ pub struct Glb {
     pub length: f64,
     /// The camera's name in the file, when the timeline has a camera.
     pub camera: Option<String>,
+    /// How many times the timeline was asked where everything is, once for each time taken.
+    pub samples: usize,
     /// What the assembly has that the file does not, in words.
     pub notes: Vec<String>,
 }
@@ -69,46 +71,88 @@ pub struct Glb {
 /// Writes the open assembly and its timeline. Refused where the mates let the motion go no
 /// further, with the time it stops.
 pub fn glb(doc: &mut AssemblyDocument) -> Result<Glb, String> {
-    doc.finish_loading();
-    let timeline = doc.timeline().clone();
-    let occurrences = doc.placed_occurrences();
-    let mut notes = Vec::new();
-    let tree = Tree::of(doc.assembly().name.clone(), &occurrences, !timeline.camera.is_empty(), &mut notes);
-    if tree.parts.is_empty() {
-        return Err("the assembly has no part that is shown".into());
+    let mut export = Export::new(doc)?;
+    while export.step(doc)? {}
+    export.finish()
+}
+
+/// A file being made a step at a time, so that whoever makes it can show how far it is, stop
+/// it, or share a thread with a window.
+pub struct Export {
+    tree: Tree,
+    file: File,
+    nodes: Vec<Value>,
+    tracks: Vec<Track>,
+    sampler: Sampler,
+    name: String,
+    notes: Vec<String>,
+}
+
+impl Export {
+    /// Reads what is shown of the open assembly and its timeline. Every later step has to be
+    /// given the same document, unchanged.
+    pub fn new(doc: &mut AssemblyDocument) -> Result<Export, String> {
+        doc.finish_loading();
+        let timeline = doc.timeline().clone();
+        let mut notes = Vec::new();
+        let name = doc.assembly().name.clone();
+        let tree = Tree::of(&name, &doc.placed_occurrences(), !timeline.camera.is_empty(), &mut notes);
+        if tree.parts.is_empty() {
+            return Err("the assembly has no part that is shown".into());
+        }
+        let mut file = File::default();
+        let mut nodes = tree.nodes(&mut file);
+        let tracks = tree.tracks(&timeline, &mut nodes);
+        let sampler = Sampler::new(&timeline);
+        Ok(Export { tree, file, nodes, tracks, sampler, name, notes })
     }
-    let mut file = File::default();
-    let mut nodes = tree.nodes(&mut file);
-    let mut tracks = tree.tracks(&timeline, &mut nodes);
-    let length = sample(doc, &timeline, &tree, &mut tracks)?;
-    let length = file.animate(&mut nodes, tracks, length);
-    let parts = tree.parts.iter().map(|p| tree.names[p.node].clone()).collect();
-    let camera = tree.camera.map(|c| tree.names[c].clone());
-    let bytes = file.finish(doc.assembly().name.clone(), nodes)?;
-    Ok(Glb { bytes, parts, length, camera, notes })
+
+    /// Asks the timeline for one more time and takes in what that settles. False when every
+    /// time has been taken and nothing more was asked.
+    pub fn step(&mut self, doc: &mut AssemblyDocument) -> Result<bool, String> {
+        self.sampler.step(doc, &self.tree, &mut self.tracks)
+    }
+
+    /// How much of the timeline is taken, from 0 to 1.
+    pub fn done(&self) -> f64 {
+        match &self.sampler.before {
+            Some(before) if self.sampler.length > 0.0 => (before.time / self.sampler.length).clamp(0.0, 1.0),
+            _ => 0.0,
+        }
+    }
+
+    /// The file, once [`Self::step`] has answered false.
+    pub fn finish(mut self) -> Result<Glb, String> {
+        let length = self.file.animate(&mut self.nodes, self.tracks, self.sampler.length);
+        let tree = self.tree;
+        let parts = tree.parts.iter().map(|p| tree.names[p.node].clone()).collect();
+        let camera = tree.camera.map(|c| tree.names[c].clone());
+        let bytes = self.file.finish(self.name, self.nodes)?;
+        Ok(Glb { bytes, parts, length, camera, samples: self.sampler.samples, notes: self.notes })
+    }
 }
 
 /// A part that is shown.
-struct Part<'a> {
+struct Part {
     node: usize,
-    occurrence: &'a PlacedOccurrence,
-    mesh: &'a SharedMesh,
+    occurrence: PlacedOccurrence,
+    mesh: SharedMesh,
 }
 
 /// The file's nodes: the assembly's own first, then sub-assemblies and parts, parents before
 /// their children, then the camera.
-struct Tree<'a> {
+struct Tree {
     names: Vec<String>,
     /// Each node's parent; the first is its own.
     parents: Vec<usize>,
     /// Where each node is in the assembly's frame as the assembly has it.
     rest: Vec<Placement>,
-    parts: Vec<Part<'a>>,
+    parts: Vec<Part>,
     camera: Option<usize>,
 }
 
-impl<'a> Tree<'a> {
-    fn of(name: String, occurrences: &'a [PlacedOccurrence], camera: bool, notes: &mut Vec<String>) -> Tree<'a> {
+impl Tree {
+    fn of(name: &str, occurrences: &[PlacedOccurrence], camera: bool, notes: &mut Vec<String>) -> Tree {
         let by_path: HashMap<&OccurrencePath, &PlacedOccurrence> = occurrences.iter().map(|o| (&o.path, o)).collect();
         // How many shown parts and sub-assemblies go by each name.
         let mut shown: HashSet<OccurrencePath> = HashSet::new();
@@ -123,7 +167,7 @@ impl<'a> Tree<'a> {
             *alike.entry(o.label.as_str()).or_default() += 1;
         }
         let mut taken = HashSet::new();
-        let root = unique(&mut taken, &[&name, "Assembly"]);
+        let root = unique(&mut taken, &[name, "Assembly"]);
         let camera_name = camera.then(|| unique(&mut taken, &["Camera"]));
         let mut tree = Tree {
             names: vec![root],
@@ -156,7 +200,7 @@ impl<'a> Tree<'a> {
                 groups.insert(path, node);
             }
             let node = tree.add(&mut taken, o, &groups, &alike);
-            tree.parts.push(Part { node, occurrence: o, mesh });
+            tree.parts.push(Part { node, occurrence: o.clone(), mesh: mesh.clone() });
         }
         if hidden > 0 {
             notes.push(format!("{hidden} hidden part{} left out", if hidden == 1 { " is" } else { "s are" }));
@@ -214,7 +258,7 @@ impl<'a> Tree<'a> {
             }
         }
         for part in &self.parts {
-            if let Some(mesh) = file.mesh(part.occurrence, part.mesh) {
+            if let Some(mesh) = file.mesh(&part.occurrence, &part.mesh) {
                 nodes[part.node]["mesh"] = json!(mesh);
             }
         }
@@ -230,7 +274,7 @@ impl<'a> Tree<'a> {
             let far = mesh.positions.iter().map(|p| glam::Vec3::from_array(*p).length_squared());
             f64::from(far.fold(0.0_f32, f32::max).sqrt())
         };
-        let mut tracks: Vec<Track> = self.parts.iter().map(|p| Track::new(p.node, reach(p.mesh))).collect();
+        let mut tracks: Vec<Track> = self.parts.iter().map(|p| Track::new(p.node, reach(&p.mesh))).collect();
         if let Some(camera) = self.camera {
             // A turn of the camera counts as far as what it looks at.
             let far = timeline.camera.iter().map(|k| k.distance).fold(0.0, f64::max);
@@ -287,74 +331,148 @@ fn place(node: &mut Value, at: &Placement) {
 struct Sample {
     time: f64,
     places: Vec<Placement>,
+    /// How far the counted joints have turned.
+    turns: Vec<(MateId, [f64; 2])>,
 }
 
-/// Fills the tracks over the timeline and returns its length, 0 for a timeline that says
-/// nothing.
-fn sample(doc: &mut AssemblyDocument, timeline: &Timeline, tree: &Tree, tracks: &mut [Track]) -> Result<f64, String> {
-    if timeline.motion_keys().is_empty() && timeline.explode.is_empty() && timeline.camera.is_empty() {
-        return Ok(0.0);
-    }
-    let length = timeline.length();
-    // Thirty a second, and every time a track turns a corner.
-    let frames = (length * FRAMES_PER_SECOND).floor() as usize;
-    let keys = timeline.motion_keys().iter().map(|k| k.time);
-    let spans = timeline.explode.iter().flat_map(|s| [s.start, s.start + s.length]);
-    let mut times: Vec<f64> = (0..=frames)
-        .map(|k| k as f64 / FRAMES_PER_SECOND)
-        .chain(keys)
-        .chain(spans)
-        .chain(timeline.camera.iter().map(|k| k.time))
-        .chain([length])
-        .collect();
-    times.sort_by(f64::total_cmp);
-    times.dedup_by(|b, a| *b - *a < CLOSEST / 2.0);
+/// The times of a timeline as they are taken: each is asked for once and each asked for is
+/// kept. Thirty a second and every time a track turns a corner, and halfway between two where
+/// the samples themselves say a straight line would not do.
+struct Sampler {
+    length: f64,
+    /// Where a track turns a corner: a motion or camera key, an explode step's start or end.
+    corners: Vec<f64>,
+    /// The regular times, and how many of them are asked for.
+    times: Vec<f64>,
+    asked: usize,
+    /// Taken but not yet given to the tracks, the nearest first.
+    ahead: VecDeque<Sample>,
+    /// The last two given to the tracks.
+    before: Option<Sample>,
+    earlier: Option<Sample>,
+    /// The row each part's track reads from a moment, found once.
+    rows: Vec<usize>,
+    samples: usize,
+}
 
-    // The row each part's track reads from a moment, found once.
-    let mut rows: Option<Vec<usize>> = None;
-    let mut at = |time: f64| -> Result<Sample, String> {
+impl Sampler {
+    fn new(timeline: &Timeline) -> Sampler {
+        let still = timeline.motion_keys().is_empty() && timeline.explode.is_empty() && timeline.camera.is_empty();
+        let length = if still { 0.0 } else { timeline.length() };
+        let spans = timeline.explode.iter().flat_map(|s| [s.start, s.start + s.length]);
+        let mut corners: Vec<f64> = (timeline.motion_keys().iter().map(|k| k.time))
+            .chain(spans)
+            .chain(timeline.camera.iter().map(|k| k.time))
+            .collect();
+        corners.sort_by(f64::total_cmp);
+        let mut times = Vec::new();
+        if !still {
+            let frames = (length * FRAMES_PER_SECOND).floor() as usize;
+            times = (0..=frames).map(|k| k as f64 / FRAMES_PER_SECOND).chain(corners.clone()).chain([length]).collect();
+            times.sort_by(f64::total_cmp);
+            times.dedup_by(|b, a| *b - *a < CLOSEST / 2.0);
+        }
+        Sampler {
+            length,
+            corners,
+            times,
+            asked: 0,
+            ahead: VecDeque::new(),
+            before: None,
+            earlier: None,
+            rows: Vec::new(),
+            samples: 0,
+        }
+    }
+
+    fn take(&mut self, doc: &mut AssemblyDocument, tree: &Tree, time: f64) -> Result<Sample, String> {
         let moment = doc.place_at(time).map_err(|e| e.to_string())?;
-        let rows = rows.get_or_insert_with(|| {
+        self.samples += 1;
+        if self.rows.is_empty() {
             let row: HashMap<&OccurrencePath, usize> =
                 moment.parts.iter().enumerate().map(|(i, (path, _))| (path, i)).collect();
-            tree.parts.iter().map(|p| row.get(&p.occurrence.path).copied().unwrap_or(usize::MAX)).collect()
-        });
+            self.rows = tree.parts.iter().map(|p| row.get(&p.occurrence.path).copied().unwrap_or(usize::MAX)).collect();
+        }
         let mut places: Vec<Placement> = tree
             .parts
             .iter()
-            .zip(rows.iter())
+            .zip(&self.rows)
             .map(|(part, &row)| {
                 let world = moment.parts.get(row).map_or(tree.rest[part.node], |(_, p)| *p);
                 tree.local(part.node, &world)
             })
             .collect();
         places.extend(moment.camera.as_ref().filter(|_| tree.camera.is_some()).map(looking));
-        Ok(Sample { time, places })
-    };
+        Ok(Sample { time, places, turns: moment.turns })
+    }
 
-    let mut before = at(times[0])?;
-    push(tracks, &before);
-    for &time in &times[1..] {
-        // The samples still to take up to here, the nearest last.
-        let mut ahead = vec![at(time)?];
-        while let Some(next) = ahead.last() {
-            if next.time - before.time > CLOSEST {
-                let probe = at(before.time + PROBE * (next.time - before.time))?;
-                let share = (probe.time - before.time) / (next.time - before.time);
-                let missed = tracks.iter().enumerate().any(|(i, track)| {
-                    let (a, b) = (&before.places[i], &next.places[i]);
-                    off(a, b, share, &probe.places[i], track.radius) + track.radius * bow(a, b) > BETWEEN_MM
-                });
-                if missed {
-                    ahead.push(probe);
-                    continue;
+    /// See [`Export::step`].
+    fn step(&mut self, doc: &mut AssemblyDocument, tree: &Tree, tracks: &mut [Track]) -> Result<bool, String> {
+        loop {
+            // The next two, so the one after can say how the motion bends.
+            if self.ahead.len() < 2 && self.asked < self.times.len() {
+                let time = self.times[self.asked];
+                // The first time has nothing before it to be checked against.
+                if self.before.is_none() {
+                    let first = self.take(doc, tree, time)?;
+                    push(tracks, &first);
+                    self.before = Some(first);
+                } else {
+                    let sample = self.take(doc, tree, time)?;
+                    self.ahead.push_back(sample);
                 }
+                self.asked += 1;
+                return Ok(true);
             }
-            before = ahead.pop().expect("the sample just looked at");
-            push(tracks, &before);
+            let (Some(before), Some(next)) = (&self.before, self.ahead.front()) else { return Ok(false) };
+            let halfway = 0.5 * (before.time + next.time);
+            if next.time - before.time > CLOSEST && self.too_far(before, next, tracks) {
+                let middle = self.take(doc, tree, halfway)?;
+                self.ahead.push_front(middle);
+                return Ok(true);
+            }
+            self.earlier = self.before.take();
+            self.before = self.ahead.pop_front();
+            if let Some(sample) = &self.before {
+                push(tracks, sample);
+            }
         }
     }
-    Ok(length)
+
+    fn corner(&self, time: f64) -> bool {
+        let next = self.corners.partition_point(|c| *c < time - CLOSEST / 2.0);
+        self.corners.get(next).is_some_and(|c| *c < time + CLOSEST / 2.0)
+    }
+
+    /// Whether a line from `a` to `b`, the next sample, may miss what is between by too much.
+    fn too_far(&self, a: &Sample, b: &Sample, tracks: &[Track]) -> bool {
+        // A joint that turns more than a quarter between two samples may show as turning
+        // less, or the other way. The solver counts its turns.
+        let turned = b.turns.iter().any(|(id, now)| {
+            let was = a.turns.iter().find(|(other, _)| other == id);
+            was.is_some_and(|(_, was)| (0..2).any(|k| (now[k] - was[k]).abs() > FRAC_PI_2))
+        });
+        if turned {
+            return true;
+        }
+        // How the motion bends shows in how far a sample lies from the line between its two
+        // neighbours. That is read only through a sample where no track turns a corner.
+        let earlier = self.earlier.as_ref().filter(|_| !self.corner(a.time));
+        let later = self.ahead.get(1).filter(|_| !self.corner(b.time));
+        tracks.iter().enumerate().any(|(i, track)| {
+            let radius = track.radius;
+            let bowed = radius * bow(&a.places[i], &b.places[i]);
+            let bent = |outer: Option<&Sample>, middle: &Sample, inner: &Sample| {
+                outer.map_or(0.0, |outer| {
+                    let share = (middle.time - outer.time) / (inner.time - outer.time);
+                    let missed = off(&outer.places[i], &inner.places[i], share, &middle.places[i], radius);
+                    // A line misses a steady bend as the square of its span.
+                    missed * (inner.time - middle.time).abs() / (4.0 * (middle.time - outer.time).abs())
+                })
+            };
+            bowed + bent(earlier, a, b).max(bent(later, b, a)) > BETWEEN_MM
+        })
+    }
 }
 
 fn push(tracks: &mut [Track], sample: &Sample) {

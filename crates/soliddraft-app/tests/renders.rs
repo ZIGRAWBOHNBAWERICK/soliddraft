@@ -166,7 +166,7 @@ fn pictures(path: &Path) -> Vec<Vec<u8>> {
     (0..zip.len())
         .map(|i| {
             let mut file = zip.by_index(i).unwrap();
-            assert_eq!(file.name(), format!("picture-{:05}.png", i + 1));
+            assert_eq!(file.name().unwrap(), format!("picture-{:05}.png", i + 1));
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes).unwrap();
             bytes

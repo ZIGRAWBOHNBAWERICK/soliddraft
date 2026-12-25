@@ -255,7 +255,8 @@ fn a_press_is_driven_played_and_taken_apart_in_the_panel() {
         ribbon::until(app, "the press", |app| {
             app.state().state.assembly.session.as_ref().is_some_and(|s| !s.doc.is_loading())
         });
-        app.run_steps(30);
+        // The parts' meshes go to the renderer with the frames it draws.
+        ribbon::render_steps::rendered(app, |app| app.run_steps(30));
         ribbon::run_command(app, "assembly_motion");
         app.run_steps(4);
         assert!(panel(app).open);

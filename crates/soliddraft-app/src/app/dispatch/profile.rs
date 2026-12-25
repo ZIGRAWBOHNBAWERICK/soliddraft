@@ -92,6 +92,7 @@ impl SolidDraftApp {
                             axis_origin: [0.0; 3],
                             axis_direction: [0.0, 1.0, 0.0],
                             angle_deg: 360.0,
+                            operation: Default::default(),
                         }),
                     );
                 }

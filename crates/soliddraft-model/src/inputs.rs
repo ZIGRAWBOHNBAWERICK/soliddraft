@@ -171,6 +171,7 @@ pub(crate) fn reads(kind: &FeatureKind) -> Vec<Read> {
         FeatureKind::Slot(slot) => out.extend(plane_read(&slot.plane)),
         FeatureKind::BaseFlange(b) => out.push(Read::Profile { sketch: b.sketch, open: true }),
         FeatureKind::EdgeFlange(e) => out.extend(e.edge.faces.iter().map(|f| Read::Name(f.feature))),
+        FeatureKind::Thread(t) => out.extend(t.edge.faces.iter().map(|f| Read::Name(f.feature))),
         FeatureKind::Shell(s) => out.extend(s.open_faces.picked().iter().map(|f| Read::Name(f.feature))),
         FeatureKind::DirectFace(params) => {
             out.extend(params.face.iter().map(|f| Read::Name(f.feature)));

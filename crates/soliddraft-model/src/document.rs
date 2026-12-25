@@ -672,6 +672,17 @@ impl Document {
         self.index_of(id).map(|end| self.body_states(end).into_iter().collect()).unwrap_or_default()
     }
 
+    /// The body a feature's own became, by its key: as the part is, or as it stands just before
+    /// another feature. `None` when that has no such body.
+    pub fn body_of_feature(&self, id: FeatureId, before: Option<FeatureId>) -> Option<u32> {
+        let end = match before {
+            Some(before) => self.index_of(before)?,
+            None => self.built.len(),
+        };
+        let key = self.surviving_key(self.feature(id)?.body, end);
+        self.body_at(key, end).map(|_| key)
+    }
+
     /// Features contributing to a body, including tools consumed by Combine.
     pub fn body_features(&self, key: u32) -> Vec<FeatureId> {
         let mut bodies = std::collections::BTreeSet::from([key]);

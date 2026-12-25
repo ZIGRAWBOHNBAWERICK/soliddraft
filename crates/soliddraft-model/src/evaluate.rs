@@ -480,6 +480,7 @@ impl Document {
                 FeatureKind::Fillet(b) => self.build_blend(f, b, false, current),
                 FeatureKind::Chamfer(b) => self.build_blend(f, b, true, current),
                 FeatureKind::Hole(h) => self.build_hole(f, h, current),
+                FeatureKind::Thread(t) => self.build_thread(t, current),
                 FeatureKind::Slot(s) => self.build_slot(f, s, current),
                 FeatureKind::BaseFlange(b) => self.build_base_flange(f, b, current),
                 FeatureKind::EdgeFlange(e) => self.build_edge_flange(f, e, current),
@@ -765,6 +766,10 @@ impl Document {
             _ => return Built::failed(current, "Select a closed sketch region"),
         };
         let chain = matches!(&f.kind, FeatureKind::Sweep(s) if s.path.segments.len() > 1);
+        let operation = match &f.kind {
+            FeatureKind::Revolve(r) => r.operation,
+            _ => ExtrudeOp::Boss,
+        };
         let mut mine = None;
         let mut faces = Vec::new();
         let mut run = || -> KernelResult<Option<BodyId>> {
@@ -794,13 +799,7 @@ impl Document {
                         faces.push((Origin { tag: tool.record.tag.clone(), role: origin.role.clone() }, generator, i));
                     }
                 }
-                let next = if let Some(previous) = body {
-                    let joined = k.boolean(&tag("union"), BooleanOp::Union, previous, tool.body);
-                    let _ = k.release(tool.body);
-                    joined?.body
-                } else {
-                    tool.body
-                };
+                let next = self.join_tool(operation, body, tool.body, &tag)?;
                 if let Some(previous) = mine.replace(next) {
                     let _ = k.release(previous);
                 }
@@ -1457,7 +1456,7 @@ impl Document {
         curved.then_some((body, id))
     }
 
-    /// Joins an extrusion's tool to `body` or cuts it away, or makes it the body when
+    /// Joins an extrusion's or a revolve's tool to `body` or cuts it away, or makes it the body when
     /// there is none yet. Releases the tool.
     fn join_tool(
         &self,

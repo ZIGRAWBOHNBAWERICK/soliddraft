@@ -91,7 +91,7 @@ pub fn open_part(
         }
     };
     let mut doc = Document::from_model(model);
-    doc.name = crate::file::part_name(path);
+    doc.called(&crate::file::part_name(path));
     Ok(doc)
 }
 

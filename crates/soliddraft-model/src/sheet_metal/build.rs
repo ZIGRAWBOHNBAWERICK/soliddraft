@@ -103,6 +103,7 @@ fn crossing(kind: &FeatureKind) -> &'static str {
     match kind {
         FeatureKind::Hole(_) => HOLE_CROSSES,
         FeatureKind::Extrude(e) if e.operation == crate::ExtrudeOp::Cut => CUT_CROSSES,
+        FeatureKind::Revolve(r) if r.operation == crate::ExtrudeOp::Cut => CUT_CROSSES,
         FeatureKind::Slot(_) => SLOT_CROSSES,
         FeatureKind::Pattern(_) => COPY_CROSSES,
         _ => CHANGES_BEND,

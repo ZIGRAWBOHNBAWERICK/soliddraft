@@ -14,7 +14,7 @@
 //!   fillet setback fits and faces replaced onto a plane, `/10` for wraps and fills,
 //!   `/11` for offset paths, `/13` for sheet metal, `/15` for a part that keeps its script,
 //!   `/16` for references to other parts of an assembly, `/17` for bodies read from a
-//!   file, or `/18` for one its import turns or moves), the part's name and units, every feature in tree order with its parameters, sketch
+//!   file, `/18` for one its import turns or moves, or `/19` for threads on shafts and turned cuts), the part's name and units, every feature in tree order with its parameters, sketch
 //!   and persistent
 //!   references, the rollback bar and the next free feature id, and when it has them
 //!   the part's text properties and its material and appearance assignments with copies
@@ -141,12 +141,17 @@ const READINGS_VERSION: u32 = 17;
 /// everything before it. An older reader would put the solid where its file has it.
 pub const IMPORT_POSE_FORMAT: &str = "soliddraft-part/18";
 const IMPORT_POSE_VERSION: u32 = 18;
+/// Parts with the mark of a thread on a shaft, or with a turned cut, require this version,
+/// which also reads everything before it. An older reader does not know the one, and would
+/// add what the other takes away.
+pub const THREAD_MARK_FORMAT: &str = "soliddraft-part/19";
+const THREAD_MARK_VERSION: u32 = 19;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
 const EARLY_OPTIONS_VERSION: u32 = 4;
 /// The newest part major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = IMPORT_POSE_VERSION;
+pub const NEWEST_FORMAT: u32 = THREAD_MARK_VERSION;
 /// The format tag of part files from before the document envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-part/1";
 /// The file name extension parts are saved under.
@@ -173,7 +178,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {THREAD_MARK_FORMAT}, {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -307,7 +312,9 @@ impl Document {
         let holds = |needs: fn(&[Feature]) -> bool| {
             needs(&self.features) || unsaid_edits.iter().any(|edit| needs(&edit.before.features))
         };
-        let format = if holds(uses_import_poses) {
+        let format = if holds(uses_thread_marks) {
+            THREAD_MARK_FORMAT
+        } else if holds(uses_import_poses) {
             IMPORT_POSE_FORMAT
         } else if holds(reads_files) {
             READINGS_FORMAT
@@ -548,6 +555,7 @@ impl Document {
         let painted = doc.materials.appearances.iter().any(|a| a.target == AppearanceTarget::Part);
         Ok(StepHead {
             name: doc.name.clone(),
+            stated: doc.script().and_then(crate::PartScript::stated_name),
             part_number: doc.properties_in(shown).get(PART_NUMBER).cloned(),
             colour: painted.then(|| {
                 let c = doc.part_appearance(shown).base_color;
@@ -739,6 +747,11 @@ impl Document {
                 "shared import evidence requires {SHARED_EVIDENCE_FORMAT} or later"
             )));
         }
+        if version < THREAD_MARK_VERSION && uses_thread_marks(&recipe.features) {
+            return Err(FileError::Invalid(format!(
+                "threads on shafts and turned cuts require {THREAD_MARK_FORMAT} or later"
+            )));
+        }
         if version < SCRIPT_VERSION && recipe.script.is_some() {
             return Err(FileError::Invalid(format!("a part's script requires {SCRIPT_FORMAT} or later")));
         }
@@ -876,6 +889,15 @@ fn as_stated(now: ContentHash, stated_revision: &Option<(ContentHash, ContentHas
     }
 }
 
+/// Whether a shaft has a thread mark, or a revolve takes material away.
+fn uses_thread_marks(features: &[Feature]) -> bool {
+    features.iter().any(|f| match &f.kind {
+        crate::FeatureKind::Thread(_) => true,
+        crate::FeatureKind::Revolve(revolve) => !revolve.operation.is_boss(),
+        _ => false,
+    })
+}
+
 fn uses_sheet_metal(features: &[Feature]) -> bool {
     features.iter().any(|f| matches!(f.kind, crate::FeatureKind::BaseFlange(_) | crate::FeatureKind::EdgeFlange(_)))
 }
@@ -885,6 +907,8 @@ fn uses_sheet_metal(features: &[Feature]) -> bool {
 pub struct StepHead {
     /// The part's name.
     pub name: String,
+    /// What the part's script calls it, when it says.
+    pub stated: Option<crate::StatedName>,
     /// The "Part number" property, when it has one.
     pub part_number: Option<String>,
     /// The colour given to the whole part, when one was.
@@ -907,6 +931,9 @@ pub struct PartIdentity {
     configurations: crate::configs::Configurations,
     opposite_of: Option<crate::OppositeHand>,
     edited: bool,
+    script: Option<crate::PartScript>,
+    /// Whether the part has edits its script does not say yet.
+    ahead: bool,
 }
 
 impl PartIdentity {
@@ -928,7 +955,19 @@ impl PartIdentity {
             properties: recipe.properties,
             configurations: recipe.configurations,
             opposite_of: recipe.opposite_of,
+            script: recipe.script,
+            ahead: !recipe.unsaid_edits.is_empty(),
         })
+    }
+
+    /// What the part's script calls it, when it says.
+    pub fn stated_name(&self) -> Option<crate::StatedName> {
+        self.script.as_ref()?.stated_name()
+    }
+
+    /// Whether the part is the one this script makes.
+    pub fn made_by(&self, source: &str) -> bool {
+        !self.ahead && self.script.as_ref().is_some_and(|script| script.source == source)
     }
 
     /// What the part is the opposite hand of, if it is one.

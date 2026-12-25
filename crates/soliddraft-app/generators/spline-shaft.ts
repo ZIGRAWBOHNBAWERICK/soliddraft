@@ -1,0 +1,51 @@
+version(1);
+// A straight-sided splined shaft: ISO 14, light series, for a hub that slides.
+const bore = size("bore", 26, { choices: [23, 26, 28, 32, 36, 42, 46, 52, 56, 62], label: "Inside diameter" });
+const length = size("length", 40, { min: 5, max: 500, label: "Length" });
+
+// The number of splines, the outside diameter and the width of a spline, by bore: ISO 14,
+// light series.
+const series: Record<number, [number, number, number]> = {
+  23: [6, 26, 6],
+  26: [6, 30, 6],
+  28: [6, 32, 7],
+  32: [8, 36, 6],
+  36: [8, 40, 7],
+  42: [8, 46, 8],
+  46: [8, 50, 9],
+  52: [8, 58, 10],
+  56: [8, 62, 10],
+  62: [8, 68, 12],
+};
+const [splines, major, key] = series[bore]!;
+// What a table by ranges gives for a dimension: each range is said by its upper end.
+const by = (across: number, ranges: [number, number][]) => ranges.find(([upTo]) => across <= upTo)![1];
+
+// The middle of each tolerance of ISO 286: the bore f7, the outside a11 and the splines d10.
+const d = bore - by(bore, [[30, 0.0305], [50, 0.0375], [80, 0.045]]);
+const D = major - by(major, [[30, 0.365], [40, 0.39], [50, 0.4], [65, 0.435], [80, 0.455]]);
+const w = key - by(key, [[6, 0.054], [10, 0.069], [18, 0.085]]);
+
+part.start_over({ name: "Splined shaft", size: `${splines} x ${bore} x ${major}, ${length} long` });
+
+// The outline, counter-clockwise: each spline's two flanks and its top, then the root to the next.
+const point = (across: number, radius: number, turn: number) => {
+  const along = Math.sqrt(radius * radius - across * across);
+  return {
+    u: along * Math.cos(turn) - across * Math.sin(turn),
+    v: along * Math.sin(turn) + across * Math.cos(turn),
+  };
+};
+const flanks = Array.from({ length: splines }, (_, i) => {
+  const turn = (2 * Math.PI * i) / splines;
+  return [point(-w / 2, d / 2, turn), point(-w / 2, D / 2, turn), point(w / 2, D / 2, turn), point(w / 2, d / 2, turn)];
+});
+const center = { u: 0, v: 0 };
+const outline = flanks.flatMap(([a, b, c, e], i) => [
+  { type: "line", a, b },
+  { type: "arc", center, start: b, end: c },
+  { type: "line", a: c, b: e },
+  { type: "arc", center, start: e, end: flanks[(i + 1) % splines]![0] },
+]);
+part.draw({ plane: "top", entities: outline.map((kind, i) => ({ id: i + 1, kind })) });
+part.rename({ feature: part.extrude({ sketch: "previous", depth: length, flip: false }).feature!, name: "Splines" });

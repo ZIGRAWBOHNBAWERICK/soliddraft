@@ -1,5 +1,6 @@
 // The browser kernel worker's message protocol, driven in Node against a stand-in kernel
-// module: the worker loads the glue and module named by its init message, passes each job its id,
+// module: the worker imports the glue named by its init message and instantiates the module it
+// is handed, passes each job its id,
 // relays a checked build's early hand-over before the answer, answers every job with its
 // id and builds, and answers a replaced job as superseded.
 import assert from 'node:assert/strict';
@@ -44,10 +45,11 @@ test('worker messages reach their handlers with their job ids', async () => {
   const post = (data) => self.onmessage({ data });
   const job = (id, slot, header) => post({ id, slot, header: JSON.stringify(header), part: new Uint8Array([id]) });
 
-  post({ init: { glue: pathToFileURL(join(base, 'page.js')).href, wasm: 'page_bg.wasm', handOver: true } });
+  const compiled = { compiled: 'by the page' };
+  post({ init: { glue: pathToFileURL(join(base, 'page.js')).href, module: compiled, handOver: true } });
   await settle(sent, 1);
   assert.deepEqual(sent.shift(), { ready: true });
-  assert.equal(globalThis.loaded, 'page_bg.wasm');
+  assert.equal(globalThis.loaded, compiled);
 
   // A checked build: the early hand-over comes first, then the answer with its builds.
   job(7, 'build', { job: 'build', checked: true });

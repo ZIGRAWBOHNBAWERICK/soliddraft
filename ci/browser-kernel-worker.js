@@ -31,7 +31,7 @@ check(await page.eval(() => location.search === '?demo'), 'Open the application 
 const size = await page.eval(() => [innerWidth, innerHeight]);
 check(size[0] === 1400 && size[1] === 813, `The page is ${size.join(' x ')}; set a 1400 x 813 viewport first`);
 await page.wait('#status.hidden', 60000);
-// The page and its kernel worker share one module, so starting the page downloads no other.
+// The kernel worker runs the page's own module, so starting the page downloads no other.
 const modules = await page.eval(() => [...new Set(performance.getEntriesByType('resource')
   .map(entry => entry.name).filter(name => name.endsWith('.wasm')))]);
 check(modules.length === 1, `The page requested these WebAssembly modules: ${modules.join(', ')}`);
@@ -214,7 +214,7 @@ check(await page.eval(() => window.kernelWorkers.length) === 1, 'Mass properties
 // closes. The page keeps running and can start another worker.
 await page.eval(() => {
   const gone = new URL('soliddraft-web-removed.js', document.baseURI).href;
-  window.kernelWorkers[0].postMessage({ init: { glue: gone, wasm: gone } });
+  window.kernelWorkers[0].postMessage({ init: { glue: gone } });
   return true;
 });
 const fatal = await answered(2, 'the failed worker');

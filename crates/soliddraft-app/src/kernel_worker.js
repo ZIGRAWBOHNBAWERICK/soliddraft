@@ -1,6 +1,6 @@
-// The browser's kernel worker. It loads the page's own WebAssembly module, which the
-// browser has cached, when the first job starts the worker. Jobs wait in the queue
-// while the module loads.
+// The browser's kernel worker. The first job starts it, and it instantiates the page's
+// own compiled WebAssembly module with a memory of its own. Jobs wait in the queue
+// meanwhile.
 //
 // Jobs arrive as { id, slot, header, part }. A checked build posts { id, early } with its
 // rebuilt part before its answer, so the page can mesh a GPU preview meanwhile. A newer
@@ -25,14 +25,14 @@ self.onmessage = async (event) => {
   if (message.init) {
     try {
       const module = await import(message.init.glue);
-      await module.default({ module_or_path: message.init.wasm });
+      await module.default({ module_or_path: message.init.module });
       offerBuilds = message.init.handOver;
       glue = module;
       self.postMessage({ ready: true });
     } catch (error) {
       dead = true;
-      // The module's address holds a hash of its bytes, so the worker runs the page's own
-      // build or none: a page left open over an update may find its files gone.
+      // The glue's address holds a hash of its bytes, so the worker runs the page's own
+      // build or none: a page left open over an update may find the file gone.
       self.postMessage({ fatal: `the page's module did not load. Reload the page: ${error}` });
       self.close();
       return;

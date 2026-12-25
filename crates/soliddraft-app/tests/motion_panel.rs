@@ -201,8 +201,9 @@ fn near(found: f64, wanted: f64, what: &str) {
     assert!((found - wanted).abs() < 1e-6, "{what} is {found} and not {wanted}");
 }
 
+/// Where the button `name` is, of all that is called so.
 fn middle(app: &App, name: &str) -> Pos2 {
-    app.get_by_label(name).rect().center()
+    app.get_by_role_and_label(egui::accesskit::Role::Button, name).rect().center()
 }
 
 fn click(app: &mut App, name: &str) {

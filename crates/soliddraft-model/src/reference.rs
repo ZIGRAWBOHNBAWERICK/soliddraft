@@ -820,7 +820,7 @@ fn edges_between<'a>(
     let all_edges = || view.topology.edges.iter().map(|e| e.id);
     let sides = [face_set(&r.faces[0], view, names), face_set(&r.faces[1], view, names)];
     let mut sets = Vec::new();
-    for (side, fr) in sides.into_iter().zip(&r.faces) {
+    for (side, fr) in sides.into_iter().zip(r.faces.iter()) {
         let set = side.map_err(|u| Unresolved {
             candidates: ranked_edges(&r.fingerprint, all_edges(), view),
             message: format!("its face: {}", u.message),

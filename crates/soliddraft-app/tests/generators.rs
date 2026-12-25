@@ -99,6 +99,28 @@ fn screw(d: f64, flats: f64, height: f64, length: f64) -> f64 {
     12.0 * twelfth + PI * d * d / 4.0 * length
 }
 
+/// The part's STEP file. Where the form says that waits for these sizes, the export is refused
+/// for its work allowance and the answer is empty.
+fn exported(state: &mut AppState, id: &str, values: Sizes) -> String {
+    let generator = generators::get(id).unwrap();
+    let mut sizes = generator.sizes();
+    for (name, value) in values {
+        sizes.iter_mut().find(|size| size.name == *name).unwrap().value = *value;
+    }
+    let path = std::env::temp_dir().join(format!("soliddraft-{id}-{}-{values:?}.step", std::process::id()));
+    let out = tried(state, "export_step", json!({ "path": path }));
+    if generator.step_waits(&sizes) {
+        let why = out.expect_err(&format!("{id} {values:?} saves as STEP now: the form's note can go"));
+        assert!(why.contains("operation-budget"), "{id} {values:?}: {why}");
+        return String::new();
+    }
+    out.unwrap_or_else(|error| panic!("{id} {values:?}: {error}"));
+    let step = std::fs::read_to_string(&path).unwrap();
+    assert!(step.contains("MANIFOLD_SOLID_BREP"), "{id} {values:?}");
+    std::fs::remove_file(&path).unwrap();
+    step
+}
+
 /// A part made at these sizes: an exact solid with the number of bodies said, its volume within
 /// `within` of `wanted`, and its STEP file, which is answered.
 fn proven(id: &str, values: Sizes, bodies: usize, wanted: f64, within: f64) -> (AppState, String) {
@@ -114,11 +136,7 @@ fn proven(id: &str, values: Sizes, bodies: usize, wanted: f64, within: f64) -> (
     let estimated = ["belt", "pulley"].contains(&id);
     assert!(estimated || listed.iter().all(|body| body["estimate"].is_null()), "{id} {values:?}: {report}");
     assert!(state.doc.model().script().is_some(), "{id} keeps its script");
-    let path = std::env::temp_dir().join(format!("soliddraft-{id}-{}-{values:?}.step", std::process::id()));
-    tool(&mut state, "export_step", json!({ "path": path }));
-    let step = std::fs::read_to_string(&path).unwrap();
-    assert!(step.contains("MANIFOLD_SOLID_BREP"), "{id} {values:?}");
-    std::fs::remove_file(&path).unwrap();
+    let step = exported(&mut state, id, values);
     (state, step)
 }
 
@@ -432,6 +450,17 @@ fn a_size_the_part_cannot_have_is_refused_with_the_reason() {
     let why = tried(&mut state, "set_value", json!({ "name": "teeth", "expression": "12.5" })).unwrap_err();
     assert!(why.contains("a whole number of teeth"), "{why}");
     close(volume(&state), before, "the pulley as it was");
+}
+
+#[test]
+fn the_largest_belts_and_pulleys_that_save_as_step_are_where_the_form_says() {
+    let pulley = |teeth| ("pulley", vec![("teeth", teeth)]);
+    let belt = |teeth| ("belt", vec![("first", 44.0), ("second", 30.0), ("teeth", teeth)]);
+    for (id, values) in [pulley(42.0), pulley(43.0), belt(75.0), belt(80.0)] {
+        let mut state = state();
+        script::build(&mut state.doc, &sized(id, &values)).unwrap_or_else(|failure| panic!("{id}: {failure}"));
+        exported(&mut state, id, &values);
+    }
 }
 
 #[test]

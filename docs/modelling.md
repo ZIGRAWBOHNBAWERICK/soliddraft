@@ -763,6 +763,9 @@ sizes:
 | XL belt pulley | ISO 19347 | 10 to 72 teeth |
 | XL timing belt | ISO 19347 | 30 to 130 teeth, round two pulleys |
 
+STEP export of a pulley over 42 teeth and of a belt over 75 teeth is coming soon; the form says
+so for those sizes.
+
 A size that its standard lists is a list, any other is a number. In a part the new part opens
 in a tab. In an assembly it is saved beside the assembly and placed in it; the browser
 downloads it.

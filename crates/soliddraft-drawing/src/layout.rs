@@ -79,6 +79,9 @@ const REQUIREMENTS_MARGIN: f64 = 20.0;
 const SECTION_ROOM: f64 = 45.0;
 /// Room kept around pictorial views, which get no dimensions.
 const PICTORIAL_MARGIN: f64 = 5.0;
+/// Room kept around a flat pattern view with its dimensions and caption, the same that
+/// placing a view keeps around it.
+const FLAT_MARGIN: f64 = crate::derived::GAP / 2.0;
 /// Space kept above the title block.
 const TITLE_CLEARANCE: f64 = 10.0;
 
@@ -175,6 +178,10 @@ pub fn make_drawing(part: &Part, new: &NewDrawing) -> Result<MadeDrawing, Drawin
         )
     };
 
+    // The flat pattern of a sheet metal part goes beside the formed views.
+    let flat = part.namer.and_then(|namer| namer.flat_pattern(""));
+    let flat_size = flat.as_ref().and_then(|found| found.as_ref().ok()).map(|(pattern, _)| pattern.size);
+
     let t = &new.template;
     // Inside the frame and its zone band.
     let band = crate::library::library().templates.iter().find(|f| f.id == t.id.as_str()).map_or(0.0, |f| f.zones.band);
@@ -217,13 +224,20 @@ pub fn make_drawing(part: &Part, new: &NewDrawing) -> Result<MadeDrawing, Drawin
             !Rect { x0: x0 - m, y0: y0 - m, x1: x1 + m, y1: y1 + m }.overlaps(&title)
         })
     };
+    // Room for the flat pattern right of the grid at the sheet's scale.
+    let [left_of, below, right_of, above] = crate::flat::ROOM;
+    let flat_fits = |s: f64| {
+        flat_size.is_none_or(|[w, h]| {
+            left_of + s * w + right_of + 2.0 * FLAT_MARGIN <= area.x1 - area.x0 - grid(s).0
+                && below + s * h + above + 2.0 * FLAT_MARGIN <= area.y1 - title.y1
+        })
+    };
     let mut scales = t.scales.clone();
     scales.sort_by(|a, b| b.factor().total_cmp(&a.factor()));
     let sheet_scale = new.scale.unwrap_or_else(|| {
-        scales
-            .iter()
-            .copied()
-            .find(|s| fits(s.factor()))
+        let with_flat = scales.iter().copied().find(|s| fits(s.factor()) && flat_fits(s.factor()));
+        with_flat
+            .or_else(|| scales.iter().copied().find(|s| fits(s.factor())))
             .unwrap_or_else(|| scales.last().copied().unwrap_or(Scale::FULL))
     });
     let s = sheet_scale.factor();
@@ -251,7 +265,13 @@ pub fn make_drawing(part: &Part, new: &NewDrawing) -> Result<MadeDrawing, Drawin
     // The free region for pictorial views: right of the grid, above the title block.
     let free = Rect { x0: area.x0 + grid_w, y0: title.y1, x1: area.x1, y1: area.y1 };
     let pictorial: Vec<usize> = cells.iter().enumerate().filter(|(_, c)| c.is_none()).map(|(i, _)| i).collect();
-    let slot_h = free.height() / pictorial.len().max(1) as f64;
+    // Pictorial views go below the flat pattern's room.
+    // The margin above it, and below it the margins both views keep, less the one the
+    // pictorial view already has inside its slot.
+    let flat_room = flat_size
+        .filter(|_| flat_fits(s))
+        .map_or(0.0, |[_, h]| below + s * h + above + 3.0 * FLAT_MARGIN - PICTORIAL_MARGIN);
+    let slot_h = (free.height() - flat_room) / pictorial.len().max(1) as f64;
 
     let mut ids = Vec::new();
     for (i, ((v, fold), c)) in planned.iter().zip(&cells).enumerate() {
@@ -277,8 +297,8 @@ pub fn make_drawing(part: &Part, new: &NewDrawing) -> Result<MadeDrawing, Drawin
             ),
             (None, _) => {
                 let k = pictorial.iter().position(|p| *p == i).unwrap_or(0) as f64;
-                let region =
-                    Rect { x0: free.x0, y0: free.y1 - slot_h * (k + 1.0), x1: free.x1, y1: free.y1 - slot_h * k };
+                let top = free.y1 - flat_room;
+                let region = Rect { x0: free.x0, y0: top - slot_h * (k + 1.0), x1: free.x1, y1: top - slot_h * k };
                 let (w, h) = extent(&curves[i]);
                 let fit = |f: f64| {
                     f * w + 2.0 * PICTORIAL_MARGIN <= region.width()
@@ -325,7 +345,19 @@ pub fn make_drawing(part: &Part, new: &NewDrawing) -> Result<MadeDrawing, Drawin
         let projected = project::project(&index, &c, &xf, part.digest.as_str(), part.preview);
         drawing.view_mut(*id).expect("just placed").geometry = projected.geometry.clone();
         let pictorial = project::is_pictorial(&spec);
-        contexts.push(ViewContext { id: *id, curves: c, xf, pictorial, projected });
+        contexts.push(ViewContext { id: *id, curves: c, xf, pictorial, projected, unfolded: None });
+    }
+
+    if flat.is_some() {
+        let want = flat_size.map(|[w, h]| {
+            Point2::new(free.x0 + FLAT_MARGIN + left_of + s * w / 2.0, area.y1 - FLAT_MARGIN - above - s * h / 2.0)
+        });
+        let (view, ctx) = crate::derived::new_flat(&drawing, part, &index, 0, "", want)?;
+        drawing.sheets[0].views.push(view);
+        // A flat pattern is what gets cut, so its size goes with it.
+        let dimensions = crate::flat::size_dimensions(&drawing, part, &index, &ctx);
+        drawing.sheets[0].annotations.extend(dimensions);
+        contexts.push(ctx);
     }
 
     if new.centre_marks {
@@ -400,8 +432,10 @@ fn section_through_hole(
         }
     }
     let Some((_, centre, axis)) = best else { return Ok(None) };
-    let Some(parent) =
-        views.iter().find(|v| !v.pictorial && axis.dot(v.xf.frame.direction).abs() > 1.0 - 1e-6).map(|v| v.id)
+    let Some(parent) = views
+        .iter()
+        .find(|v| v.shows_the_body_square_on() && axis.dot(v.xf.frame.direction).abs() > 1.0 - 1e-6)
+        .map(|v| v.id)
     else {
         return Ok(None);
     };

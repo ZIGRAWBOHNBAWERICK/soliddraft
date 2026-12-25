@@ -605,6 +605,7 @@ pub const ROW_HEIGHT: f32 = 22.0;
 pub const FONT_REGULAR: &str = "Inter";
 pub const FONT_MEDIUM: &str = "InterMedium";
 pub const FONT_SEMIBOLD: &str = "InterSemiBold";
+const FONT_SIGNS: &str = "SolidDraftSigns";
 
 pub fn medium() -> FontFamily {
     FontFamily::Name(Arc::from(FONT_MEDIUM))
@@ -651,10 +652,14 @@ fn fonts() -> egui::FontDefinitions {
         FONT_SEMIBOLD.to_owned(),
         Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-SemiBold.ttf"))),
     );
-    // Keep egui's bundled fonts as fallbacks for glyphs Inter lacks (symbols, emoji).
-    // Its monospace font has mathematical signs the proportional ones leave out, such as
-    // the intersection that edge names join their faces with.
-    let mut fallbacks = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    // The drafting signs Inter lacks come first after it, as on the drawing sheets.
+    fonts
+        .font_data
+        .insert(FONT_SIGNS.to_owned(), Arc::new(egui::FontData::from_static(soliddraft_drawing::text::SIGNS)));
+    // Keep egui's bundled fonts as fallbacks for glyphs those lack (symbols, emoji).
+    // Its monospace font has mathematical signs the proportional ones leave out.
+    let mut fallbacks = vec![FONT_SIGNS.to_owned()];
+    fallbacks.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
     fallbacks.extend(fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default());
     let mut seen = std::collections::BTreeSet::new();
     fallbacks.retain(|font| seen.insert(font.clone()));
@@ -666,6 +671,10 @@ fn fonts() -> egui::FontDefinitions {
     fonts.families.insert(FontFamily::Proportional, with(FONT_REGULAR));
     fonts.families.insert(medium(), with(FONT_MEDIUM));
     fonts.families.insert(semibold(), with(FONT_SEMIBOLD));
+    // Values are set in the monospace font, which lacks the circled letters and the
+    // signs.
+    let values = fonts.families.entry(FontFamily::Monospace).or_default();
+    values.extend([FONT_REGULAR.to_owned(), FONT_SIGNS.to_owned()]);
     fonts
 }
 
@@ -880,18 +889,20 @@ mod tests {
         assert_eq!(serde_json::to_string(&Mode::Dark).unwrap(), "\"dark\"");
     }
 
-    /// The signs the app, model and sketch write in labels, edge names among them. The
-    /// drafting signs ⌀ ⊥ ⌴ ⌵ and the cross ✕ are not here: none of the shipped fonts
-    /// has them.
+    /// The signs the app, model and sketch write in labels, edge names among them, and
+    /// the drafting and geometric tolerance signs.
     #[test]
     fn the_fonts_have_the_signs_labels_use() {
         let ctx = egui::Context::default();
         ctx.set_fonts(fonts());
         // The fonts load with the first frame.
         ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
-        let signs = "·…°×Ø³²±∩→≤−µ∠⁵•›\u{2014}\u{2013}↑↓●○✓└ⓂⓁ↧";
-        let font = egui::FontId::proportional(12.0);
-        let missing: String = signs.chars().filter(|c| !ctx.fonts_mut(|f| f.has_glyph(&font, *c))).collect();
+        let signs = "·…°×Ø³²±∩→≤−µ∠⁵•›\u{2014}\u{2013}↑↓●○✓└ⓂⓁ↧⌀□⌴⌵⊥∥⌒⌓⌖◎⌭⌯⌰⏥⏤↗ⒻⓅⓉⓊⒺⒾⓈ⌔⌱⌲⌳✕∨";
+        // The family's own character list: `has_glyph` says no for every character of the
+        // face that draws the missing-glyph box.
+        let has = |c: char, family: &FontFamily| ctx.fonts_mut(|f| f.fonts.font(family).characters().contains_key(&c));
+        let families = [FontFamily::Proportional, FontFamily::Monospace];
+        let missing: String = signs.chars().filter(|c| !families.iter().all(|family| has(*c, family))).collect();
         assert_eq!(missing, "", "no font draws these");
     }
 }

@@ -499,7 +499,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             select_tool(s, &resp, hit, pointer, &mut push);
         }
         DrawingTool::PlaceView(kind) => {
-            place_tool(s, doc, &sheet2, &lctx, kind, pointer, ctrl, clicked, &mut push);
+            place_tool(s, doc, &sheet2, &lctx, kind, hit, pointer, ctrl, clicked, &mut push);
         }
         DrawingTool::SmartDimension => {
             smart_dimension_tool(s, doc, &sheet2, &lctx, hit, pointer, clicked, &mut push);
@@ -536,6 +536,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         DrawingTool::HoleTable => {
             if clicked && let Some(p) = pointer {
                 tools::hole_table_tool(s, doc, hit, p, &mut push);
+            }
+        }
+        DrawingTool::BendTable => {
+            if clicked && let Some(p) = pointer {
+                tools::bend_table_tool(s, doc, hit, p, &mut push);
             }
         }
         DrawingTool::Section { .. }
@@ -690,6 +695,8 @@ fn hover_label(s: &DrawingSession, owner: Owner) -> Option<String> {
                 soliddraft_drawing::CurveKind::Silhouette => " · silhouette",
                 soliddraft_drawing::CurveKind::Seam => " · seam",
                 soliddraft_drawing::CurveKind::Section => " · section",
+                soliddraft_drawing::CurveKind::BendUp => " · bend up",
+                soliddraft_drawing::CurveKind::BendDown => " · bend down",
             };
             Some(format!(
                 "{} · {}{kind}{}",
@@ -712,6 +719,7 @@ fn hover_label(s: &DrawingSession, owner: Owner) -> Option<String> {
             soliddraft_drawing::TableKind::Revision => Some("Revision table".into()),
             soliddraft_drawing::TableKind::Hole => Some("Hole table".into()),
             soliddraft_drawing::TableKind::Bom => None,
+            soliddraft_drawing::TableKind::Bend => Some("Bend table".into()),
         },
         Owner::Sheet => None,
     }
@@ -726,8 +734,10 @@ fn pill(painter: &egui::Painter, at: Pos2, text: &str, anchor: Align2) -> Rect {
     r
 }
 
+/// Whether a table lists a view: a hole table or a bend table, which move and delete
+/// alike.
 fn is_hole_table(s: &DrawingSession, index: usize) -> bool {
-    s.sheet().tables.get(index).is_some_and(|t| t.kind == soliddraft_drawing::TableKind::Hole)
+    s.sheet().tables.get(index).is_some_and(|t| t.kind.lists_a_view())
 }
 
 fn select_tool(
@@ -922,12 +932,29 @@ fn place_tool(
     sheet2: &Sheet2<'_>,
     lctx: &layout::Context<'_>,
     kind: PlaceKind,
+    hit: Option<Hit>,
     pointer: Option<Point2>,
     ctrl: bool,
     clicked: bool,
     push: &mut impl FnMut(DrawingAction),
 ) {
     let Some(p) = pointer else { return };
+    // An assembly's flat pattern is of the part that is clicked.
+    if kind == PlaceKind::FlatPattern && s.doc.drawing.model.kind == soliddraft_document::DocKind::Assembly {
+        if clicked {
+            let component = match hit.map(|h| h.owner) {
+                Some(Owner::Curve(view, index)) => (s.sheet().view(view))
+                    .and_then(|v| v.geometry.curves.get(index))
+                    .and_then(|c| soliddraft_drawing::placed::component_of(&c.source.feature)),
+                _ => None,
+            };
+            match component.map(str::to_owned) {
+                Some(component) => push(DrawingAction::PlaceFlatPattern { component, at: p }),
+                None => s.say("Click an edge of the sheet metal part in a view"),
+            }
+        }
+        return;
+    }
     if let Err(error) = s.doc.check_part(doc) {
         if clicked {
             s.say(error);
@@ -969,6 +996,32 @@ fn place_tool(
                 }
             }
         }
+        PlaceKind::FlatPattern => match s.pending.take().filter(|pv| pv.direction.is_none()) {
+            Some(mut pv) => {
+                pv.view.position = p;
+                Some(pv)
+            }
+            None => {
+                let ctx = super::part::PartContext::new(doc).filter(|_| doc.model().base_flange().is_some());
+                let Some(ctx) = ctx else {
+                    s.say("This part has no base flange, so it has no flat pattern.");
+                    s.set_tool(DrawingTool::Select);
+                    return;
+                };
+                let kind = ViewKind::Flat { component: String::new() };
+                match s.doc.project_new(&ctx, sheet_i, &kind, ViewDisplay::ORTHOGRAPHIC, ViewScale::Sheet) {
+                    Ok((mut view, projected)) => {
+                        view.position = p;
+                        Some(PendingView { view, projected, direction: None, aligned: false })
+                    }
+                    Err(e) => {
+                        s.say(e);
+                        s.set_tool(DrawingTool::Select);
+                        return;
+                    }
+                }
+            }
+        },
         PlaceKind::Projected { parent } => {
             let Some(parent_view) = s.doc.drawing.view(*parent).cloned() else {
                 s.set_tool(DrawingTool::Select);
@@ -1229,7 +1282,7 @@ fn smart_dimension_tool(
             let proposal = if model && !current {
                 None
             } else if model {
-                tools::with_part(doc, |_, index| {
+                tools::with_view(&s.doc.drawing, doc, view, |_, index| {
                     let xf = s.doc.transforms.get(&view).ok_or(soliddraft_drawing::DrawingError::BadView(view))?;
                     Ok(resolve::propose_model(v, &picks, index, xf))
                 })
@@ -1465,7 +1518,7 @@ fn reattach_tool(
     {
         let Some(xf) = v.geometry.transform.as_ref().or_else(|| s.doc.transforms.get(&view)) else { return };
         let at = to_view(s, view, pointer);
-        let Ok(Some(anchor)) = tools::with_part(doc, |part, index| {
+        let Ok(Some(anchor)) = tools::with_view(&s.doc.drawing, doc, view, |part, index| {
             if !s.model_is(doc.model().id()) || part.digest.as_str() != v.geometry.source_digest {
                 return Ok(None);
             }

@@ -380,6 +380,23 @@ Flat DXF, also in the File menu and the body's right-click menu, writes the flat
 full size in millimetres. The outline and holes are on layer `OUTLINE`, and the bend lines
 on `BEND_UP` and `BEND_DOWN`. A spline in the outline goes out as short lines.
 
+### Flat pattern on a drawing
+
+A new drawing of a sheet metal part shows the flat pattern beside the formed views, with
+its width and height. Flat pattern, on the drawing's Views tab, places another; in an
+assembly drawing, click an edge of the sheet metal part first. Over MCP and in scripts the
+tool is `drawing_flat_pattern`.
+
+The view is the same flat pattern the DXF is written from. A line that folds up is a chain
+line and one that folds down a phantom line, each with a note such as `UP 90° R2`. Bend
+table, on the Annotate tab, lists every bend's direction, angle, radius and allowance.
+Dimensions hang on the part's edges and bends, so the view, its notes, its table and its
+dimensions follow the thickness, the radius, the flanges and the configuration after
+Rebuild. A part that cannot be unfolded says why where the pattern would be. A flat view
+can be cropped, broken and magnified in a detail view; it cannot be sectioned or projected
+from. A drawing's PDF, DXF and SVG sheets carry it, with the bend lines on `BEND_UP` and
+`BEND_DOWN` in the DXF.
+
 A closed outline makes a flat plate, thickened along the sketch's normal. An open chain of
 lines makes a strip `width` wide with a bend at each corner, and its sheet lies on the left
 of the first line drawn. `flip` puts the thickness on the other side.

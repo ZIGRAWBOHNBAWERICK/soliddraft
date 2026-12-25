@@ -20,7 +20,7 @@ use crate::view::{
 use crate::{Drawing, DrawingError, library};
 
 /// Room kept between a derived view and the views around it, in sheet millimetres.
-const GAP: f64 = 20.0;
+pub(crate) const GAP: f64 = 20.0;
 
 fn blank(drawing: &Drawing, kind: ViewKind, display: ViewDisplay) -> View {
     View {
@@ -339,6 +339,52 @@ pub fn new_auxiliary(
         Point2::new(p.position.u + side.u / len * reach, p.position.v + side.v / len * reach)
     });
     place_free(drawing, sheet, &mut view, near);
+    Ok((view, ctx))
+}
+
+/// A view of the flat pattern of the sheet metal part `component` names (empty for a
+/// part's own drawing), at the free place nearest `near`, at the sheet's scale or the
+/// largest of the template's smaller ones that has room. A part that cannot be unfolded
+/// gives a view that says why; a part with no flange is refused.
+pub fn new_flat(
+    drawing: &Drawing,
+    part: &Part,
+    index: &PartIndex,
+    sheet: usize,
+    component: &str,
+    near: Option<Point2>,
+) -> Result<(View, ViewContext), DrawingError> {
+    if part.namer.and_then(|namer| namer.flat_pattern(component)).is_none() {
+        return Err(DrawingError::BadRequest(crate::flat::NO_PATTERN.to_owned()));
+    }
+    let page = drawing.sheets.get(sheet).ok_or(DrawingError::BadRequest(format!("no sheet {sheet}")))?;
+    let format = library::template(page.template.as_str());
+    let [l, b, r, t] = format.drawing_area();
+    let want = near.unwrap_or(Point2::new((l + r) / 2.0, (b + t) / 2.0));
+    let full = page.scale.factor();
+    let mut smaller: Vec<f64> = format.template().scales.iter().map(|s| s.factor()).filter(|f| *f < full).collect();
+    smaller.sort_by(|a, b| b.total_cmp(a));
+    let scales =
+        std::iter::once(ViewScale::Sheet).chain(smaller.into_iter().map(|factor| ViewScale::Custom { factor }));
+    let mut view = blank(drawing, ViewKind::Flat { component: component.to_owned() }, ViewDisplay::ORTHOGRAPHIC);
+    for scale in scales {
+        view.scale = scale;
+        let ctx = compute(drawing, part, index, &view, sheet)?;
+        view.geometry = ctx.projected.geometry.clone();
+        let [left, below, right, above] = crate::flat::ROOM;
+        let mut footprint = view.clone();
+        let [x0, y0, x1, y1] = footprint.geometry.bbox;
+        footprint.geometry.bbox = [x0 - left, y0 - below, x1 + right, y1 + above];
+        if let Some(at) = free_spot(drawing, sheet, &footprint, want, None) {
+            view.position = at;
+            return Ok((view, ctx));
+        }
+    }
+    // No room anywhere: at the sheet's scale where it was asked for.
+    view.scale = ViewScale::Sheet;
+    let ctx = compute(drawing, part, index, &view, sheet)?;
+    view.geometry = ctx.projected.geometry.clone();
+    view.position = want;
     Ok((view, ctx))
 }
 

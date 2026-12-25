@@ -148,12 +148,27 @@ pub fn layer(role: Role) -> &'static str {
         Role::Hatch => "HATCH",
         Role::CuttingPlane => "CUTTING",
         Role::Boundary => "THIN",
+        // The layers the flat pattern's own DXF uses.
+        Role::BendUp => flat::BEND_UP,
+        Role::BendDown => flat::BEND_DOWN,
     }
 }
 
 /// Every layer, in drawing order.
-pub const LAYERS: [&str; 10] =
-    ["FORMAT", "HATCH", "HIDDEN", "PHANTOM", "THIN", "VISIBLE", "CENTER", "CUTTING", "DIMENSION", "TEXT"];
+pub const LAYERS: [&str; 12] = [
+    "FORMAT",
+    "HATCH",
+    "HIDDEN",
+    "PHANTOM",
+    "THIN",
+    "VISIBLE",
+    "CENTER",
+    "CUTTING",
+    "BEND_UP",
+    "BEND_DOWN",
+    "DIMENSION",
+    "TEXT",
+];
 
 /// RGB of a role on paper: red for annotations that lost a reference, black otherwise.
 pub fn colour(role: Role) -> [u8; 3] {

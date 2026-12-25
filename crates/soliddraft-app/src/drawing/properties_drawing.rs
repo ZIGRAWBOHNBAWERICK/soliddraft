@@ -271,6 +271,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         Some(DrawingSel::Format) => format_panel(ui, s, &mut actions),
         Some(DrawingSel::Revisions) => properties_d3::revisions_panel(ui, s, &mut actions),
         Some(DrawingSel::HoleTable(i)) => {
+            if let Some(table) = s.sheet().tables.get(i).filter(|t| t.kind == soliddraft_drawing::TableKind::Bend) {
+                header(ui, Icon::BaseFlange, "Bend table");
+                if let Some(view) = table.hole_view.and_then(|id| s.sheet().view(id)) {
+                    value_row(ui, "View", &view_label_in(&s.doc.drawing, s.sheet(), view));
+                }
+                value_row(ui, "Rows", &table.bends.len().to_string());
+                if ui.button("Delete bend table").clicked() {
+                    actions.push(DrawingAction::DeleteSelection);
+                }
+            }
             if let Some(table) = s.sheet().tables.get(i).filter(|t| t.kind == soliddraft_drawing::TableKind::Hole) {
                 header(ui, Icon::Hole, "Hole table");
                 if let Some(view) = table.hole_view.and_then(|id| s.sheet().view(id)) {
@@ -493,6 +503,7 @@ fn view_panel(
                     let parent_name = s.doc.view_name(*parent).unwrap_or_default();
                     format!("auxiliary of {parent_name}")
                 }
+                soliddraft_drawing::ViewKind::Flat { .. } => "flat pattern".to_owned(),
             };
             value_row(ui, "Orientation", &orientation);
             section_gap(ui);
@@ -836,6 +847,7 @@ fn placing_panel(ui: &mut egui::Ui, s: &DrawingSession, kind: super::PlaceKind, 
         match &kind {
             super::PlaceKind::Standard(_) => "Model view",
             super::PlaceKind::Projected { .. } => "Projected view",
+            super::PlaceKind::FlatPattern => "Flat pattern",
         },
     );
     let cancel = small_button(
@@ -858,6 +870,12 @@ fn placing_panel(ui: &mut egui::Ui, s: &DrawingSession, kind: super::PlaceKind, 
             }
             section_gap(ui);
             hint(ui, "Click on the sheet to place. Esc cancels.");
+        }
+        super::PlaceKind::FlatPattern => {
+            value_row(ui, "Shows", "Outline, holes and bend lines");
+            value_row(ui, "Scale", "Use sheet");
+            section_gap(ui);
+            hint(ui, "Click to place. In an assembly drawing, click the sheet metal part. Esc cancels.");
         }
         super::PlaceKind::Projected { parent } => {
             theme::section_label(ui, "Parent");

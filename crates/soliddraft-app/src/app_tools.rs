@@ -17,13 +17,13 @@ use serde_json::{Value, json};
 use soliddraft_assistant::tools::schema::{any_of, array, boolean, integer, number, one_of, string};
 use soliddraft_assistant::{Caller, ToolHost, ToolOutput, ToolSpec};
 use soliddraft_document::DocKind;
-use soliddraft_drawing::display::{annotation_name, field_value};
+use soliddraft_drawing::display::{annotation_name, bend_table_size, field_value, table_home};
 use soliddraft_drawing::export::Format as SheetFormat;
 use soliddraft_drawing::measure::value_text;
 use soliddraft_drawing::project::{self, view_label_in};
 use soliddraft_drawing::{
     AnnotationId, AnnotationKind, AnnotationState, Boundary, Command as DrawingCommand, Drawing, FoldDirection,
-    HiddenLines, PartIndex, SHEET, TangentEdges, ViewDisplay, ViewId, ViewKind, derived,
+    HiddenLines, PartIndex, SHEET, TableKind, TangentEdges, ViewDisplay, ViewId, ViewKind, derived,
 };
 use soliddraft_exchange::Format as ExportFormat;
 use soliddraft_kernel_api::{Point2, Vec3};
@@ -189,6 +189,21 @@ pub fn projected_params() -> Vec<(&'static str, Value)> {
                 "The side of the view the new one sits on; a diagonal side gives a pictorial view at a free place",
             ),
         ),
+    ]
+}
+
+/// The `drawing_flat_pattern` tool's parameters.
+pub fn flat_pattern_params() -> Vec<(&'static str, Value)> {
+    let or_null = |s: Value| any_of(vec![s, json!({ "type": "null" })]);
+    vec![
+        (
+            "component",
+            or_null(string(
+                "In an assembly drawing, the occurrence path of the sheet metal part, as the BOM lists it; null when \
+                 the assembly has one sheet metal part, and in a part drawing",
+            )),
+        ),
+        ("bend_table", boolean("true also puts a bend table beside the view")),
     ]
 }
 
@@ -368,6 +383,7 @@ impl AppTools<'_> {
             "drawing_section" => self.section(input),
             "drawing_projected" => self.projected(input),
             "drawing_detail" => self.detail(input),
+            "drawing_flat_pattern" => self.flat_pattern(input),
             "drawing_rebuild" => self.rebuild(),
             "drawing_replace_model" => self.repoint(input, true),
             "drawing_repair_reference" => self.repoint(input, false),
@@ -799,6 +815,57 @@ impl AppTools<'_> {
         })
     }
 
+    /// Flat pattern: a view of the unfolded sheet on the shown sheet, at a free place,
+    /// with a bend table when asked.
+    fn flat_pattern(&mut self, input: &Value) -> Result<Value, String> {
+        let component = input["component"].as_str();
+        let table = input["bend_table"].as_bool().unwrap_or(false);
+        let sheet = self.session()?.sheet;
+        // Whatever would refuse the table is asked before the view is placed, so a
+        // refused call changes nothing.
+        let mut answer = if crate::assembly_files::drawing::drawing_is_of_assembly(self.state) {
+            if table {
+                return Err("A bend table is for a part's drawing; ask for the view without one".into());
+            }
+            let placed = crate::assembly_files::drawing::flat_pattern(self.state, component, None)?;
+            self.derived_said(placed)
+        } else {
+            if component.is_some() {
+                return Err("component names a part of an assembly drawing; leave it null here".into());
+            }
+            self.place_part_view_on(sheet, "Flat pattern", |drawing, part, index| {
+                let (view, ctx) = derived::new_flat(drawing, part, index, sheet, "", None)?;
+                if table {
+                    ctx.bend_rows().map_err(soliddraft_drawing::DrawingError::BadRequest)?;
+                }
+                Ok((view, ctx))
+            })?
+        };
+        if table {
+            self.bend_table(sheet, answer["id"].as_u64().unwrap_or_default() as u32)?;
+            // The drawing as it is with the table on it.
+            answer["drawing"] = json!(drawing_json(self.state));
+        }
+        Ok(answer)
+    }
+
+    /// Puts a bend table for flat pattern view `view` of a part drawing beside it.
+    fn bend_table(&mut self, sheet: usize, view: u32) -> Result<(), String> {
+        let view = ViewId(view);
+        let table = {
+            let ctx = PartContext::new(&self.state.doc).ok_or("The part has no body; extrude something first")?;
+            let session = self.state.drawing.session.as_ref().ok_or_else(|| NO_DRAWING.to_owned())?;
+            let part = ctx.part();
+            let index = PartIndex::build(&part).map_err(|e| e.to_string())?;
+            let drawing = &session.doc.drawing;
+            let bends = derived::context(drawing, &part, &index, view).map_err(|e| e.to_string())?.bend_rows()?;
+            let (page, shown) = drawing.sheets.get(sheet).zip(drawing.view(view)).ok_or("no such view")?;
+            let position = table_home(page, shown, bend_table_size(bends.len()));
+            soliddraft_drawing::Table::bend(position, view, bends)
+        };
+        drawing::run_command(self.state, DrawingCommand::AddTable { sheet, table })
+    }
+
     /// Places a view `make` derives from the part drawing's view `parent` as one undo step,
     /// drawn from the open part, which must be the drawing's. Answers with its label.
     fn place_part_view(
@@ -813,20 +880,36 @@ impl AppTools<'_> {
         )
             -> Result<(soliddraft_drawing::View, project::ViewContext), soliddraft_drawing::DrawingError>,
     ) -> Result<Value, String> {
+        let sheet = project::sheet_of(&self.session()?.doc.drawing, parent).ok_or(NO_DRAWING)?;
+        self.place_part_view_on(sheet, what, |drawing, part, index| make(drawing, part, index, sheet))
+    }
+
+    /// Places a view `make` draws from the open part, which must be the drawing's, on
+    /// sheet `sheet` as one undo step. Answers with its label.
+    fn place_part_view_on(
+        &mut self,
+        sheet: usize,
+        what: &str,
+        make: impl FnOnce(
+            &Drawing,
+            &soliddraft_drawing::Part<'_>,
+            &PartIndex<'_>,
+        )
+            -> Result<(soliddraft_drawing::View, project::ViewContext), soliddraft_drawing::DrawingError>,
+    ) -> Result<Value, String> {
         if !drawing::part_is_model(self.state) {
             return Err("The open part is not the one this drawing shows".into());
         }
-        let (sheet, view, id) = {
+        let (view, id) = {
             let st = &mut *self.state;
             let ctx = PartContext::new(&st.doc).ok_or("The part has no body; extrude something first")?;
             let session = st.drawing.session.as_mut().ok_or_else(|| NO_DRAWING.to_owned())?;
-            let sheet = project::sheet_of(&session.doc.drawing, parent).ok_or(NO_DRAWING)?;
             let part = ctx.part();
             let index = PartIndex::build(&part).map_err(|e| e.to_string())?;
-            let (view, vctx) = make(&session.doc.drawing, &part, &index, sheet).map_err(|e| format!("{what}: {e}"))?;
+            let (view, vctx) = make(&session.doc.drawing, &part, &index).map_err(|e| format!("{what}: {e}"))?;
             let id = view.id;
             session.doc.remember(id, &vctx.projected);
-            (sheet, view, id)
+            (view, id)
         };
         drawing::run_command(self.state, DrawingCommand::PlaceView { sheet, view })?;
         let drawing = &self.session()?.doc.drawing;
@@ -1164,7 +1247,7 @@ fn drawing_json(state: &AppState) -> Option<Value> {
                 .views
                 .iter()
                 .map(|v| {
-                    json!({
+                    let mut said = json!({
                         "id": v.id.0,
                         "name": view_label_in(d, sheet, v),
                         "kind": kind_name(&v.kind),
@@ -1183,7 +1266,12 @@ fn drawing_json(state: &AppState) -> Option<Value> {
                         "preview": v.geometry.unproved,
                         "curves": v.geometry.curves.len(),
                         "accuracy": v.geometry.accuracy(),
-                    })
+                    });
+                    if !v.geometry.labels.is_empty() {
+                        let notes: Vec<&str> = v.geometry.labels.iter().map(|label| label.text.as_str()).collect();
+                        said["notes"] = json!(notes);
+                    }
+                    said
                 })
                 .collect();
             let annotations: Vec<Value> = sheet
@@ -1232,10 +1320,20 @@ fn drawing_json(state: &AppState) -> Option<Value> {
                     .iter()
                     .map(|field| (field.key.clone(), field_value(d, index, field).into()))
                     .collect();
-            json!({
+            let bend_tables: Vec<Value> = sheet
+                .tables
+                .iter()
+                .filter(|t| t.kind == TableKind::Bend)
+                .map(|t| json!({ "view_id": t.hole_view.map(|v| v.0), "bends": t.bends }))
+                .collect();
+            let mut said = json!({
                 "name": sheet.name, "views": views, "annotations": annotations,
                 "title_block": title_block, "title_bindings": sheet.title_bindings,
-            })
+            });
+            if !bend_tables.is_empty() {
+                said["bend_tables"] = bend_tables.into();
+            }
+            said
         })
         .collect();
     let part = match s.link_state() {

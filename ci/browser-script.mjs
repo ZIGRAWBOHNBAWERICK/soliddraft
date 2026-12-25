@@ -181,8 +181,8 @@ async function standardParts(v) {
   await v.command('New assembly');
   await v.assembly('a new assembly', shown => shown.active);
   for (const [type, name, count] of [
-    ['Splined shaft', 'Splined shaft 26 x 40.dwprt', 1],
-    ['Splined hub', 'Splined hub 26 x 40 x 9.dwprt', 2],
+    ['Splined shaft', 'Splined shaft.dwprt', 1],
+    ['Splined hub', 'Splined hub.dwprt', 2],
   ]) {
     const file = await v.download(type, () => standardPart(v, type));
     same(path.basename(file), name, `the file of the ${type}`);

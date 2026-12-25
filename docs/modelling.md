@@ -756,7 +756,10 @@ part the new part opens in a tab. In an assembly it is saved beside the assembly
 it; the browser downloads it.
 
 What comes of it is an ordinary part that keeps its script ([code mode](code-mode.md)). Its
-sizes are its named values: change one in the values table and the part rebuilds.
+sizes are its named values: change one in the values table and the part rebuilds. Its name
+follows, such as "Plain washer M12", in the parts list and the drawing too, until the user
+saves the part under another file name. The file's own name leaves the size out. Placing a
+part of the same sizes again in one assembly uses the part that is there.
 
 Each is a script in `crates/soliddraft-app/generators/` with its standard's table in its
 text, and a line in `GENERATORS` (`crates/soliddraft-app/src/generators/mod.rs`). The form

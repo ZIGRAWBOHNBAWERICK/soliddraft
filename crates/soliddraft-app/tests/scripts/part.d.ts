@@ -49,9 +49,20 @@ interface Part {
    * Removes every feature, so the script builds the part from nothing. Put it before the first
    * command of a script that describes the whole part. It takes the part's materials, named values
    * and configurations away too. The part keeps a script that starts over, and the two stay in
-   * step.
+   * step. It can name the part: part.start_over({ name: "Plain washer", size: `M${diameter}` }).
    */
-  start_over(): {
+  start_over(input?: {
+    /**
+     * What the part is called. Its file gets this name; one the user calls otherwise keeps the
+     * user's
+     */
+    name?: string;
+    /**
+     * Which size it is. The part, parts lists and drawings show it after the name, and it follows
+     * the sizes
+     */
+    size?: string;
+  }): {
     /** The feature it made or changed; null when it was neither */
     feature: string | null;
     /** Every feature it made */

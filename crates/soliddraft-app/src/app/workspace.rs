@@ -568,8 +568,7 @@ impl SolidDraftApp {
                 (DocKind::Drawing, edits)
             }
             Opened::Part(mut doc) => {
-                doc.name = record.name.clone();
-                doc.path = record.path.clone();
+                doc.restored(&record.name, record.path.clone());
                 doc.touch();
                 let edits = doc.edits;
                 self.opened(Ok(*doc));

@@ -1194,7 +1194,7 @@ impl SolidDraftApp {
             },
             AppAction::SaveAs(path) => {
                 let path = path.or_else(|| {
-                    let name = format!("{}.{}", self.state.doc.name, file::EXTENSION);
+                    let name = format!("{}.{}", self.state.doc.file_name(), file::EXTENSION);
                     crate::platform::save_path("Save part", "SolidDraft part", file::EXTENSION, &name)
                 });
                 let Some(path) = path else { return };

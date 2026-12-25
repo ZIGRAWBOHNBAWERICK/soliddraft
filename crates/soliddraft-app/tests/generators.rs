@@ -178,7 +178,7 @@ fn a_splined_shaft_and_its_hub_placed_in_an_assembly_fit_without_a_clash() {
     place(&mut state, "spline_shaft", 1);
     place(&mut state, "spline_hub", 2);
     // Each is an ordinary part in a file of its own, beside the assembly.
-    for name in ["Splined shaft 26 x 40.dwprt", "Splined hub 26 x 40 x 9.dwprt"] {
+    for name in ["Splined shaft.dwprt", "Splined hub.dwprt"] {
         let part = std::fs::read(folder.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
         let part = soliddraft_model::Document::from_bytes(&part, soliddraft_app::startup::kernel()).unwrap();
         assert!(part.script().is_some_and(|script| script.source.contains("size(\"bore\", 26")), "{name}");
@@ -197,6 +197,81 @@ fn a_splined_shaft_and_its_hub_placed_in_an_assembly_fit_without_a_clash() {
     assembly::apply(&mut state, &mut dock, AssemblyAction::Place(hub, turned));
     let report = tool(&mut state, "assembly_check_interference", json!({}))["report"].clone();
     assert_eq!(report["interferes"], json!(1), "{report}");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The parts list as (part number, name, file, quantity).
+fn parts_list(state: &mut AppState) -> Vec<(String, String, String, u32)> {
+    let bom = state.assembly.session.as_mut().unwrap().doc.bom(soliddraft_assembly::BomView::Parts);
+    bom.lines.into_iter().map(|line| (line.part_number, line.name, line.file, line.quantity)).collect()
+}
+
+/// An assembly saved in a folder of its own, with the washer placed as often as said.
+fn washers(folder: &std::path::Path, count: usize) -> AppState {
+    std::fs::create_dir_all(folder).unwrap();
+    let mut state = state();
+    let mut dock = egui_dock::DockState::new(vec![Tab::Viewport]);
+    assembly::apply(&mut state, &mut dock, AssemblyAction::New);
+    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(Some(folder.join("stack.dwasm"))));
+    state.assembly.active = true;
+    for placed in 1..=count {
+        place(&mut state, "washer", placed);
+    }
+    state
+}
+
+fn row(name: &str, file: &str, quantity: u32) -> (String, String, String, u32) {
+    (name.to_owned(), name.to_owned(), file.to_owned(), quantity)
+}
+
+#[test]
+fn the_same_standard_part_placed_twice_is_one_part_of_quantity_two() {
+    let folder = std::env::temp_dir().join(format!("soliddraft-two-washers-{}", std::process::id()));
+    let mut state = washers(&folder, 2);
+    assert_eq!(parts_list(&mut state), [row("Plain washer M8", "Plain washer.dwprt", 2)]);
+    // Another size is another part, and the list tells the two apart.
+    let size = &mut state.generators.panel.sizes[0];
+    size.value = 12.0;
+    generators::place(&mut state);
+    let began = Instant::now();
+    while state.assembly.session.as_ref().unwrap().components().len() < 3 {
+        assert!(began.elapsed() < Duration::from_secs(600), "the M12 washer was not placed");
+        script::poll(&mut state);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let list = [row("Plain washer M8", "Plain washer.dwprt", 2), row("Plain washer M12", "Plain washer (2).dwprt", 1)];
+    assert_eq!(parts_list(&mut state), list);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn the_name_the_parts_list_and_the_drawing_follow_the_size_until_the_user_renames_the_part() {
+    let folder = std::env::temp_dir().join(format!("soliddraft-washer-name-{}", std::process::id()));
+    let mut state = washers(&folder, 1);
+    let file = folder.join("Plain washer.dwprt");
+    tool(&mut state, "open", json!({ "path": file }));
+    assert_eq!(state.doc.name, "Plain washer M8");
+    tool(&mut state, "make_drawing", json!({ "template": "iso-a3" }));
+    let title = |state: &AppState| state.drawing.session.as_ref().unwrap().doc.drawing.meta.title.clone();
+    assert_eq!(title(&state), "Plain washer M8");
+
+    tool(&mut state, "set_value", json!({ "name": "diameter", "expression": "12" }));
+    assert_eq!((state.doc.name.as_str(), state.doc.file_name().as_str()), ("Plain washer M12", "Plain washer"));
+    state.doc.undo().unwrap();
+    assert_eq!(state.doc.name, "Plain washer M8");
+    state.doc.redo().unwrap();
+    tool(&mut state, "save", json!({ "path": file }));
+    let drawn = tool(&mut state, "drawing_rebuild", json!({}));
+    assert_eq!(title(&state), "Plain washer M12", "{drawn}");
+    let sheet = &state.drawing.session.as_ref().unwrap().doc.drawing.sheets[0];
+    assert!(sheet.format_overrides.get("title").is_none() && sheet.title_bindings["title"] == "Name", "{drawn}");
+    tool(&mut state, "assembly_update", json!({}));
+    assert_eq!(parts_list(&mut state), [row("Plain washer M12", "Plain washer.dwprt", 1)]);
+
+    // A file the user calls otherwise is a part the user has named.
+    soliddraft_app::file::save(&mut state.doc, &folder.join("Spacer.dwprt")).unwrap();
+    tool(&mut state, "set_value", json!({ "name": "diameter", "expression": "10" }));
+    assert_eq!(state.doc.name, "Spacer");
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
@@ -223,7 +298,7 @@ fn the_form_makes_a_part_in_a_tab_of_its_own() {
         ribbon::until(app, "the screw", |app| app.state().state.doc.features.iter().any(|f| f.name == "Shank"));
         app.run_steps(8);
         let state = &app.state().state;
-        assert_eq!(state.doc.name, "Hexagon head screw 8 x 20");
+        assert_eq!(state.doc.name, "Hexagon head screw M8 x 20");
         assert!(state.doc.dirty, "it is not saved yet");
         assert!(!state.drawing.active && !state.assembly.active, "the part is in front");
         close(volume(state), screw(8.0, 13.0, 5.3, 20.0), "M8 x 20");

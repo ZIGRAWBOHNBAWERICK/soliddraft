@@ -555,6 +555,7 @@ impl Document {
         let painted = doc.materials.appearances.iter().any(|a| a.target == AppearanceTarget::Part);
         Ok(StepHead {
             name: doc.name.clone(),
+            stated: doc.script().and_then(crate::PartScript::stated_name),
             part_number: doc.properties_in(shown).get(PART_NUMBER).cloned(),
             colour: painted.then(|| {
                 let c = doc.part_appearance(shown).base_color;
@@ -906,6 +907,8 @@ fn uses_sheet_metal(features: &[Feature]) -> bool {
 pub struct StepHead {
     /// The part's name.
     pub name: String,
+    /// What the part's script calls it, when it says.
+    pub stated: Option<crate::StatedName>,
     /// The "Part number" property, when it has one.
     pub part_number: Option<String>,
     /// The colour given to the whole part, when one was.
@@ -928,6 +931,9 @@ pub struct PartIdentity {
     configurations: crate::configs::Configurations,
     opposite_of: Option<crate::OppositeHand>,
     edited: bool,
+    script: Option<crate::PartScript>,
+    /// Whether the part has edits its script does not say yet.
+    ahead: bool,
 }
 
 impl PartIdentity {
@@ -949,7 +955,19 @@ impl PartIdentity {
             properties: recipe.properties,
             configurations: recipe.configurations,
             opposite_of: recipe.opposite_of,
+            script: recipe.script,
+            ahead: !recipe.unsaid_edits.is_empty(),
         })
+    }
+
+    /// What the part's script calls it, when it says.
+    pub fn stated_name(&self) -> Option<crate::StatedName> {
+        self.script.as_ref()?.stated_name()
+    }
+
+    /// Whether the part is the one this script makes.
+    pub fn made_by(&self, source: &str) -> bool {
+        !self.ahead && self.script.as_ref().is_some_and(|script| script.source == source)
     }
 
     /// What the part is the opposite hand of, if it is one.

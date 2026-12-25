@@ -105,7 +105,7 @@ impl Whose {
             Self::Panel => ("The part's script", CLEAN),
             Self::Written => ("Saving the part as a script", CLEAN),
             Self::Follow(_) => ("Writing your change in the part's script", "Cancel takes the change back."),
-            Self::Place(placing) => (placing.name.as_str(), "You can go on working while it is made."),
+            Self::Place(placing) => (placing.generator.title, "You can go on working while it is made."),
         }
     }
 }
@@ -224,7 +224,7 @@ pub(crate) fn start(state: &mut AppState, task: Task, whose: Whose) -> Result<()
 /// The part a task works on: a copy of the open one, or an empty one for a standard part.
 fn copy_for(state: &AppState, whose: &Whose) -> Document {
     match whose {
-        Whose::Place(placing) => crate::generators::empty(state, &placing.name),
+        Whose::Place(placing) => crate::generators::empty(state, placing.generator.title),
         _ => state.doc.scratch(),
     }
 }

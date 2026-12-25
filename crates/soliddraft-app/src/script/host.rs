@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use soliddraft_assistant::{Caller, ToolHost};
 use soliddraft_kernel_api::{CurveKind, FaceId, SurfaceKind};
-use soliddraft_model::ScriptCall;
 use soliddraft_model::query::{EdgeQuery, FaceQuery, Side};
+use soliddraft_model::{ScriptCall, StatedName};
 use soliddraft_script::{Failure, Host, Place};
 
 use super::functions::{self, Kind};
@@ -103,7 +103,11 @@ impl PartHost {
     }
 
     /// Empties the copy where the script says so. The sizes it has declared stay.
-    fn start_over(&mut self, called: Called) -> Result<Value, String> {
+    fn start_over(&mut self, called: Called, input: &Value) -> Result<Value, String> {
+        let text = |key: &str| input[key].as_str().unwrap_or_default();
+        if let Some(problem) = StatedName::problem(text("name"), text("size")) {
+            return Err(problem.to_owned());
+        }
         self.doc.start_fresh(self.plan.clone());
         self.whole = true;
         self.run = Run::default();
@@ -120,7 +124,7 @@ impl PartHost {
         self.lines.push(Line::StartOver);
         self.calls.push(ScriptCall {
             op: called.0.clone(),
-            input: json!({}),
+            input: if input.is_object() { input.clone() } else { json!({}) },
             call: called.2,
             made: Vec::new(),
             changed: None,
@@ -165,7 +169,7 @@ impl PartHost {
     /// breaks another feature stands for now: a later command may repair it.
     fn command(&mut self, called: Called, input: &Value, line: Option<u32>) -> Result<Value, String> {
         if called.0 == "start_over" {
-            return self.start_over(called);
+            return self.start_over(called, input);
         }
         let edited = input["feature"].as_str().or(input["sketch"].as_str()).map(str::to_owned);
         let command = line_of(&called).map_err(|e| plainly(&e))?;

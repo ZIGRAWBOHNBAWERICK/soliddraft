@@ -2406,7 +2406,12 @@ struct PendingBuild {
 
 pub struct Document {
     instance: DocumentId,
+    /// What the part is called: as its file, unless its script names it. See [`Self::called`].
     pub name: String,
+    /// The name of its file, without the extension, once it has one.
+    stem: Option<String>,
+    /// Whether `name` is one its script gave.
+    named_by_script: bool,
     pub path: Option<std::path::PathBuf>,
     /// The feature tree as the last rebuild left it. A mirror of the model:
     /// change it through commands.
@@ -2523,6 +2528,8 @@ impl Document {
         let mut doc = Self {
             instance: DocumentId::new(),
             name: model.name().to_owned(),
+            stem: None,
+            named_by_script: false,
             path: None,
             features: Vec::new(),
             selection: None,
@@ -2583,6 +2590,8 @@ impl Document {
         Self {
             instance: self.instance,
             name: self.name.clone(),
+            stem: self.stem.clone(),
+            named_by_script: self.named_by_script,
             path: None,
             features: self.features.clone(),
             selection: None,
@@ -2646,8 +2655,83 @@ impl Document {
         self.refresh_display();
     }
 
+    /// Names the part after its file, called `stem` without its extension. A part whose script
+    /// names it keeps that name while its file does; see [`model::StatedName`].
+    pub(crate) fn called(&mut self, stem: &str) {
+        self.name = stem.to_owned();
+        self.stem = Some(stem.to_owned());
+        self.follow_name();
+    }
+
+    /// Whether the part's script says what the part is called.
+    pub(crate) fn named_by_script(&self) -> bool {
+        self.named_by_script
+    }
+
+    /// The part as a file called `stem` holds it. One whose script names it says there what it
+    /// is called in that file.
+    pub(crate) fn bytes_called(
+        &mut self,
+        stem: &str,
+        extras: &model::file::Extras<'_>,
+    ) -> Result<Vec<u8>, model::file::FileError> {
+        let before = self.model.name().to_owned();
+        if let Some(stated) = self.model.script().and_then(model::PartScript::stated_name) {
+            self.model.set_name(stated.in_file(stem));
+        }
+        let bytes = self.model.to_bytes_with(extras);
+        if bytes.is_err() {
+            self.model.set_name(before);
+        }
+        bytes
+    }
+
+    /// The name for the part's file, which leaves out the size its script states.
+    pub fn file_name(&self) -> String {
+        let stated = || self.model.script()?.stated_name().map(|stated| stated.name);
+        self.stem.clone().or_else(stated).unwrap_or_else(|| self.name.clone())
+    }
+
+    /// Notes the file a tool saved the part in. Only a part whose script names it takes its
+    /// name from there: a tool's save leaves any other name as the window has it.
+    pub(crate) fn saved_by_tool(&mut self, path: &std::path::Path) {
+        self.path = Some(path.to_path_buf());
+        if self.named_by_script {
+            self.called(&crate::file::part_name(path));
+        }
+    }
+
+    /// Puts back the name and the file a recovery copy was kept with.
+    pub(crate) fn restored(&mut self, name: &str, path: Option<std::path::PathBuf>) {
+        let stated = self.model.script().and_then(model::PartScript::stated_name);
+        self.stem = path.as_deref().map(crate::file::part_name);
+        // Without a file it has the whole name its script gives, or the one the user gave it.
+        if path.is_none() && stated.is_some_and(|stated| stated.full() != name) {
+            self.stem = Some(name.to_owned());
+        }
+        self.name = name.to_owned();
+        self.path = path;
+    }
+
+    /// Brings the name up to date with what the script says of it now.
+    fn follow_name(&mut self) {
+        let stated = self.model.script().and_then(model::PartScript::stated_name);
+        let followed = std::mem::replace(&mut self.named_by_script, stated.is_some());
+        match (stated, &self.stem) {
+            (Some(stated), Some(stem)) => self.name = stated.in_file(stem),
+            (Some(stated), None) => self.name = stated.full(),
+            (None, Some(stem)) if followed => self.name = stem.clone(),
+            (None, _) => return,
+        }
+    }
+
     /// Marks a change: unsaved, and one more edit for autosave.
     pub fn touch(&mut self) {
+        self.follow_name();
+        // Exports and other readers of the part's file take its name from the model.
+        if self.named_by_script {
+            self.model.set_name(self.name.clone());
+        }
         self.dirty = true;
         self.edits += 1;
         // A preview belongs to the part as it was when the drag began.

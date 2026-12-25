@@ -22,7 +22,7 @@ const heads: Record<number, [number, number]> = {
 };
 const [flats, height] = heads[diameter]!;
 
-part.start_over();
+part.start_over({ name: "Hexagon head screw", size: `M${diameter} x ${length}` });
 
 // The head is what a hexagon and a cone of 30 degrees have in common.
 const corners = [0, 1, 2, 3, 4, 5].map((i) => ({

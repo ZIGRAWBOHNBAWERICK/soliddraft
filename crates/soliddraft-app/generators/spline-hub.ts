@@ -27,7 +27,10 @@ const d = bore + by(bore, [[30, 0.0105], [50, 0.0125], [80, 0.015]]);
 const D = major + by(major, [[30, 0.042], [50, 0.05], [80, 0.06]]);
 const w = key + by(key, [[6, 0.015], [10, 0.018], [18, 0.0215]]);
 
-part.start_over();
+part.start_over({
+  name: "Splined hub",
+  size: `${splines} x ${bore} x ${major}, ${length} long, ${major + 2 * wall} outside`,
+});
 
 // The outline, counter-clockwise: each spline's two flanks and its top, then the root to the next.
 const point = (across: number, radius: number, turn: number) => {

@@ -20,7 +20,7 @@ const washers: Record<number, [number, number, number]> = {
 };
 const [hole, outside, thickness] = washers[diameter]!;
 
-part.start_over();
+part.start_over({ name: "Plain washer", size: `M${diameter}` });
 part.sketch({
   plane: "top",
   shapes: [

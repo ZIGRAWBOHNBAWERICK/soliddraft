@@ -79,6 +79,8 @@ A point of a `sketch` or a `hole` is `[x, y, z]` in the part or `[u, v]` on the 
 
 `size(name, number, { min, max, choices, label })` makes a named value in the part and returns the number. A number outside its limits is refused, and so is one that is not in `choices`, the list of a standard's sizes. Sizes go at the top, each once, with the name and number written in the call, so the app can find and change the number. A number that is worked out, or `size` under another name, is refused.
 
+`part.start_over({ name, size })` can name the part. Its file is called by the name alone. The part, the parts list, STEP assemblies and drawing titles show the name and the size, such as "Plain washer M12", and follow the size when it changes. That holds while the file keeps the name, or the name with a number such as "(2)". A file saved under another name was named by the user, and the part is called by it from then on. A part that lets go of its script is called by its file too (`StatedName` in `crates/soliddraft-model/src/script.rs`).
+
 `version(1)` on the first line states the version of the script format. A script without it runs as version 1.
 
 ## Limits

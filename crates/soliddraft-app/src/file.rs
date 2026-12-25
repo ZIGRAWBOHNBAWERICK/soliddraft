@@ -36,11 +36,11 @@ pub fn save(doc: &mut Document, path: &Path) -> Result<Option<String>, String> {
 /// Saves the part as [`save`] does, with what `extras` adds, such as a thumbnail.
 pub fn save_with(doc: &mut Document, path: &Path, extras: &Extras<'_>) -> Result<Option<String>, String> {
     let path = &with_extension(path);
-    let bytes = doc.model().to_bytes_with(extras).map_err(|e| format!("cannot save the part: {e}"))?;
+    let bytes = doc.bytes_called(&part_name(path), extras).map_err(|e| format!("cannot save the part: {e}"))?;
     let warning = write_document(path, &bytes)?;
     doc.note_saved_file(path, bytes);
     doc.path = Some(path.to_path_buf());
-    doc.name = part_name(path);
+    doc.called(&part_name(path));
     doc.dirty = false;
     remember(path);
     Ok(warning)
@@ -105,7 +105,7 @@ fn read(
 }
 
 fn opened_at(path: &Path, mut doc: Document) -> Document {
-    doc.name = part_name(path);
+    doc.called(&part_name(path));
     doc.path = Some(path.to_path_buf());
     doc.dirty = false;
     remember(path);
@@ -123,7 +123,7 @@ pub fn open_bytes(
     let model = soliddraft_model::Document::from_bytes_with_input(bytes, kernel, source, |_| {})
         .map_err(|e| format!("{name}: {e}"))?;
     let mut doc = Document::opened_in_window(model);
-    doc.name = part_name(Path::new(name));
+    doc.called(&part_name(Path::new(name)));
     doc.dirty = false;
     Ok(doc)
 }

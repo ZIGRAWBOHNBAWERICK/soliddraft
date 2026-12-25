@@ -821,6 +821,7 @@ impl Document {
             FeatureKind::Fillet(b) | FeatureKind::Chamfer(b) if b.edges.is_empty() => {
                 Err(CommandError::Invalid("a fillet or chamfer needs at least one edge".into()))
             }
+            FeatureKind::Thread(t) => t.thread.shaft_problem().map_or(Ok(()), |p| Err(CommandError::Invalid(p))),
             FeatureKind::Hole(h) if !(h.diameter.is_finite() && h.diameter > 0.0) => {
                 Err(CommandError::Invalid(format!("hole diameter must be positive, got {}", h.diameter)))
             }

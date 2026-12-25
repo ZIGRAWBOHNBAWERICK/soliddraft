@@ -14,6 +14,7 @@ use soliddraft_script::Function;
 use soliddraft_script::declarations::GLOBALS;
 
 use crate::commands::{self, CommandSpec};
+use crate::generators::{self, GENERATORS, STANDARD_PART};
 
 /// How a function runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,18 +129,28 @@ pub fn declarations() -> String {
 }
 
 /// The declarations of the functions named, or every function's name with its first
-/// sentence when none are.
+/// sentence when none are. The standard parts are asked for the same way: they are listed
+/// with their sizes, and one that is named answers its script.
 pub fn describe(names: &[&str]) -> Result<String, String> {
     let functions = || all().iter().filter(|f| f.name != SIZE);
     if names.is_empty() {
         let first = |doc: &str| doc.split_once(". ").map_or(doc, |(first, _)| first).trim_end_matches('.').to_owned();
         let globals = GLOBALS.iter().filter(|(name, ..)| *name != "part" && *name != "console");
         let globals = globals.map(|(name, doc, _)| format!("{name}: {}\n", first(doc)));
-        return Ok(globals.chain(functions().map(|f| format!("part.{}: {}\n", f.name, first(&f.doc)))).collect());
+        let functions = functions().map(|f| format!("part.{}: {}\n", f.name, first(&f.doc)));
+        let parts = GENERATORS.iter().map(|generator| generator.line() + "\n");
+        return Ok(globals.chain(functions).chain(parts).collect());
     }
     names
         .iter()
         .map(|name| {
+            if let Some(id) = name.trim().strip_prefix(STANDARD_PART) {
+                let known = || GENERATORS.map(|generator| generator.id).join(", ");
+                let generator = generators::get(id);
+                let generator =
+                    generator.ok_or_else(|| format!("there is no standard part {id}; there are {}", known()))?;
+                return Ok(generator.source.to_owned());
+            }
             let name = name.trim().trim_start_matches("part.");
             if let Some((_, doc, declaration)) = GLOBALS.iter().find(|(global, ..)| *global == name) {
                 return Ok(format!("// {doc}\n{declaration}\n"));
@@ -323,8 +334,21 @@ fn script_functions() -> Vec<PartFunction> {
             kind: Kind::Command,
             ..script(
                 "start_over",
-                "Removes every feature, so the script builds the part from nothing. Put it before the first command of a script that describes the whole part. It takes the part's materials, named values and configurations away too. The part keeps a script that starts over, and the two stay in step.",
-                &[],
+                "Removes every feature, so the script builds the part from nothing. Put it before the first command of a script that describes the whole part. It takes the part's materials, named values and configurations away too. The part keeps a script that starts over, and the two stay in step. It can name the part: part.start_over({ name: \"Plain washer\", size: `M${diameter}` }).",
+                &[
+                    (
+                        "name",
+                        optional(string(
+                            "What the part is called. Its file gets this name; one the user calls otherwise keeps the user's",
+                        )),
+                    ),
+                    (
+                        "size",
+                        optional(string(
+                            "Which size it is. The part, parts lists and drawings show it after the name, and it follows the sizes",
+                        )),
+                    ),
+                ],
                 made(),
             )
         },
@@ -377,6 +401,7 @@ fn script_functions() -> Vec<PartFunction> {
                 ("value", number("")),
                 ("min", optional(number(""))),
                 ("max", optional(number(""))),
+                ("choices", optional(array(number(""), ""))),
                 ("label", optional(string(""))),
             ],
             number(""),
@@ -422,7 +447,7 @@ pub fn run_params() -> Vec<(&'static str, Value)> {
             "functions",
             optional(array(
                 string("A function's name, such as extrude"),
-                "In place of a script: answers the TypeScript declarations of these functions, and runs nothing. An empty list names every function with one line each. [\"script\"] answers the script the part keeps: change that one and run all of it to edit a part made by a script",
+                "In place of a script: answers the TypeScript declarations of these functions, and runs nothing. An empty list names every function and every standard part with one line each. A standard part's name, such as \"standard_part.bolt\", answers its script: run it with other numbers in its size lines. [\"script\"] answers the script the part keeps: change that one and run all of it to edit a part made by a script",
             )),
         ),
     ]
@@ -454,7 +479,14 @@ mod tests {
         assert!(describe(&["part.hole", "edges"]).unwrap().contains("hole(input: {"));
         assert!(describe(&["weld"]).is_err());
         assert!(describe(&["size"]).unwrap().contains("declare function size("));
-        // Every function, with version and print; `size` is one of both.
-        assert_eq!(describe(&[]).unwrap().lines().count(), all().len() + 2);
+        // Every function, with version and print; `size` is one of both. Then the standard parts.
+        assert_eq!(describe(&[]).unwrap().lines().count(), all().len() + 2 + GENERATORS.len());
+        assert!(
+            describe(&[])
+                .unwrap()
+                .contains("\nstandard_part.bolt: Hexagon head screw, ISO 4017. Sizes: diameter 8, length 30\n")
+        );
+        assert_eq!(describe(&["standard_part.bolt"]).unwrap(), generators::get("bolt").unwrap().source);
+        assert!(describe(&["standard_part.cog"]).unwrap_err().contains("bolt, washer"));
     }
 }

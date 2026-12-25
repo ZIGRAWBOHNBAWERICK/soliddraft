@@ -25,7 +25,7 @@ use soliddraft_model::{self as model, Contents, FeatureId, PartScript, ScriptCal
 use soliddraft_script::edit::{self, Call, Change, Edits, Item, Kind, Node, Outline, Step, What};
 
 use super::definition::{add_input, draw_input, number_changes, plain, same};
-use super::write::{Asked, Writer, command_for, drive, line, material, shown_edges, statement, whole_for};
+use super::write::{Asked, PICKS, Writer, command_for, drive, line, material, shown_edges, statement, whole_for};
 use crate::command_tools::Run;
 use crate::document::{Document, FeatureKind, app_id};
 
@@ -938,7 +938,7 @@ impl Text<'_> {
         if let Some(found) = found {
             for ((command, old), (_, new_input)) in made.behind.iter().zip(&found) {
                 for (path, what) in differences(old, new_input) {
-                    let picks = path.first() == Some(&Step::Field("edges".into()));
+                    let picks = matches!(path.first(), Some(Step::Field(key)) if PICKS.contains(&key.as_str()));
                     let what = if picks { self.questions(&made.before, what) } else { what };
                     self.change(*command, &new.name, (path, what))?;
                 }
@@ -953,7 +953,7 @@ impl Text<'_> {
         }
         let before = &made.before;
         let ways = [
-            command_for(before, &FeatureKind::from_model(&new.kind), true),
+            command_for(before, &FeatureKind::from_model(&new.kind), new.body, true),
             whole_for(before, &new.kind, new.body).ok(),
             add_input(before, &new.kind, new.body).ok().map(|input| ("add", input)),
         ];
@@ -1050,7 +1050,7 @@ impl Text<'_> {
                 ("draw", model::FeatureKind::Sketch(sketch)) => {
                     draw_input(before, sketch).ok().map(|input| ("draw", input))
                 }
-                _ => command_for(before, &FeatureKind::from_model(kind), true),
+                _ => command_for(before, &FeatureKind::from_model(kind), made.wanted.body, true),
             }
         };
         let own = self.settled(&model::Feature { kind: own.clone(), ..made.wanted.clone() }).kind;

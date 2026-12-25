@@ -404,7 +404,8 @@ impl Document {
         accuracy_mm: Option<f64>,
     ) -> Result<soliddraft_exchange::Export, String> {
         let live = self.live_bodies();
-        if live.len() > 1 && format != soliddraft_exchange::Format::Iges {
+        let several = live.len() > 1 && format == soliddraft_exchange::Format::Step;
+        if live.len() > 1 && !several && format != soliddraft_exchange::Format::Iges {
             return Err("Several-body export is coming soon. Combine the bodies before exporting.".into());
         }
         let mut tolerance = self.settings.export;
@@ -427,6 +428,12 @@ impl Document {
             return soliddraft_exchange::export_iges(self.kernel.as_ref(), &bodies).map_err(|error| error.to_string());
         }
         let body = self.built_body()?;
+        if several && !field {
+            let (structure, report) = self.step_bodies(&self.name, &self.name, None)?;
+            let bytes = self.kernel.write_step_structure(&structure).map_err(|e| e.to_string())?;
+            let report = soliddraft_exchange::Report::Step(report);
+            return Ok(soliddraft_exchange::Export { bytes, report, proof: Some(self.proof_report()), pmi: None });
+        }
         if field {
             let output = match accuracy_mm {
                 Some(mm) => self.kernel.export_field_stl_at(body, mm),
@@ -452,6 +459,32 @@ impl Document {
             out.proof = Some(self.proof_report());
         }
         Ok(out)
+    }
+
+    /// The part's several bodies as STEP products under the part's name, each body at its
+    /// place and in `colour`, for [`Self::export_at`] and for a part in an assembly's file.
+    pub fn step_bodies(
+        &self,
+        name: &str,
+        part_number: &str,
+        colour: Option<[f64; 3]>,
+    ) -> Result<(soliddraft_kernel_api::StepStructure, soliddraft_kernel_api::StepReport), String> {
+        if !self.pmi.is_empty() || !self.thread_items().is_empty() {
+            let why = "Several-body export with manufacturing information is coming soon.";
+            return Err(why.into());
+        }
+        self.built_body()?;
+        let bodies: Vec<_> = self
+            .live_bodies()
+            .into_iter()
+            .enumerate()
+            .map(|(index, (key, body))| {
+                let own = self.view.body_name(key).map(str::to_owned);
+                (body, own.unwrap_or_else(|| format!("{name} {}", index + 1)))
+            })
+            .collect();
+        soliddraft_exchange::step_bodies(self.kernel.as_ref(), &bodies, name, part_number, colour)
+            .map_err(|error| error.to_string())
     }
 
     /// The active field's explicit mass stand-in: a STEP file holding the field's source

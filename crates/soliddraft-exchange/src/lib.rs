@@ -18,7 +18,9 @@ mod three_mf;
 use std::path::Path;
 
 use serde::Serialize;
-use soliddraft_kernel_api::{BodyId, Kernel, KernelError, StepOptions, StepReport};
+use soliddraft_kernel_api::{
+    BodyId, Kernel, KernelError, StepComponent, StepContent, StepDefinition, StepOptions, StepReport, StepStructure,
+};
 use soliddraft_tessellation::ExportTolerance;
 
 pub use mesh::Welded;
@@ -329,6 +331,67 @@ fn step(
 pub fn export_iges(kernel: &dyn Kernel, bodies: &[BodyId]) -> Result<Export, ExportError> {
     let iges = kernel.export_iges(bodies, &soliddraft_kernel_api::IgesOptions::default())?;
     Ok(Export { bytes: iges.text.into_bytes(), report: Report::Iges(iges.report), proof: None, pmi: None })
+}
+
+/// Several bodies of one part as STEP products: each body a part under its own name, in its
+/// own place, and last an assembly of them called `name`. The report sums what was written and
+/// keeps the worst deviation.
+pub fn step_bodies(
+    kernel: &dyn Kernel,
+    bodies: &[(BodyId, String)],
+    name: &str,
+    part_number: &str,
+    colour: Option<[f64; 3]>,
+) -> Result<(StepStructure, StepReport), ExportError> {
+    let mut definitions = Vec::with_capacity(bodies.len() + 1);
+    let mut components = Vec::with_capacity(bodies.len());
+    let mut all: Option<StepReport> = None;
+    for (body, body_name) in bodies {
+        let options = StepOptions { product_name: body_name.clone(), ..StepOptions::default() };
+        let step = kernel.export_step(*body, &options)?;
+        all = Some(match all {
+            None => step.report,
+            Some(all) => sum(all, step.report),
+        });
+        components.push(StepComponent {
+            name: body_name.clone(),
+            definition: definitions.len(),
+            translation_mm: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        });
+        definitions.push(StepDefinition {
+            name: body_name.clone(),
+            part_number: body_name.clone(),
+            content: StepContent::Part { step: step.text.into_bytes(), colour },
+        });
+    }
+    let report = all.ok_or_else(|| ExportError::Invalid("there is no body to export".into()))?;
+    let content = StepContent::Assembly(components);
+    definitions.push(StepDefinition { name: name.to_owned(), part_number: part_number.to_owned(), content });
+    Ok((StepStructure { root: bodies.len(), definitions, problems: Vec::new() }, report))
+}
+
+/// What two bodies' files hold together.
+fn sum(mut all: StepReport, one: StepReport) -> StepReport {
+    if one.max_deviation_mm > all.max_deviation_mm || one.approximate.is_some() {
+        all.max_deviation = one.max_deviation;
+        all.max_deviation_mm = one.max_deviation_mm;
+    }
+    all.fit_mm = all.fit_mm.max(one.fit_mm);
+    all.within_tolerance &= one.within_tolerance;
+    all.solids += one.solids;
+    all.faces += one.faces;
+    all.edges += one.edges;
+    all.vertices += one.vertices;
+    all.fitted_curves += one.fitted_curves;
+    all.added_vertices += one.added_vertices;
+    all.added_edges += one.added_edges;
+    all.removed_faces += one.removed_faces;
+    all.removed_edges += one.removed_edges;
+    all.warnings.extend(one.warnings);
+    all.approximate = all.approximate.or(one.approximate);
+    all.tolerant |= one.tolerant;
+    all
 }
 
 /// Exports `body` as `format`. `name` is written where the format supports it; meshes use

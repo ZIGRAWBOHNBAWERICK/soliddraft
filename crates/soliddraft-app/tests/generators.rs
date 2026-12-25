@@ -300,7 +300,7 @@ fn pulley(z: f64, width: f64, bore: f64) -> f64 {
     let tool = |u: f64, h: f64| {
         let edge = half - h * s / c;
         in_tooth(u, h, half, flank, end, 0.61)
-            || (h <= centre.1 && u >= edge && u <= centre.0 && (u - centre.0).hypot(h - centre.1) >= 0.61)
+            || (h <= centre.1 - 0.61 * s && u >= edge && u <= centre.0 && (u - centre.0).hypot(h - centre.1) >= 0.61)
     };
     let removed = |r: f64, angle: f64| rolls_over(radius, 5.08, tool, r, angle);
     let area = rolled_area(z, (outside - 1.5, outside), removed);

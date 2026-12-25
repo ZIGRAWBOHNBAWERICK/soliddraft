@@ -306,12 +306,13 @@ fn suppressing_the_first_body_removes_it_when_the_last_body_is_unchanged() {
 }
 
 #[test]
-fn export_refuses_to_silently_drop_a_body() {
+fn export_writes_every_body_in_step_and_never_drops_one() {
     let doc = pair();
-    assert_eq!(
-        doc.model().export(soliddraft_exchange::Format::Step).unwrap_err(),
-        "Several-body export is coming soon. Combine the bodies before exporting."
-    );
+    let written = doc.model().export(soliddraft_exchange::Format::Step).unwrap();
+    let step = String::from_utf8(written.bytes).unwrap();
+    assert_eq!(step.matches("MANIFOLD_SOLID_BREP").count(), 2);
+    let soliddraft_exchange::Report::Step(report) = written.report else { panic!("not a STEP report") };
+    assert_eq!((report.solids, report.faces), (2, 12));
     assert_eq!(
         doc.model().export_at(soliddraft_exchange::Format::Stl, Some(0.01)).unwrap_err(),
         "Several-body export is coming soon. Combine the bodies before exporting."

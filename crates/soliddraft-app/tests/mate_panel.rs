@@ -47,6 +47,7 @@ fn assert_recent_case(h: &mut App<'_>, dir: &Path) {
     settle(h);
     assert!(saved.is_file(), "the UI save writes the accepted assembly");
     let saved = std::fs::canonicalize(saved).unwrap();
+    soliddraft_app::file::finish_recent();
     let recent: Vec<PathBuf> = serde_json::from_slice(
         &std::fs::read(dir.join("config/recent.json")).expect("the active mate case owns its recent-file list"),
     )

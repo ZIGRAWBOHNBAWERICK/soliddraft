@@ -29,7 +29,8 @@ An assembly places parts, sub-assemblies and mesh references. A mesh reference (
 picked, hidden, coloured and moved like a part, and has no features and no exact solid.
 Measure, mass properties, mates and drawing projection refuse it with "is a mesh
 reference body; it has no exact solid". Scene import writes them
-([exchange.md](exchange.md#scene-import)).
+([exchange.md](exchange.md#scene-import)), and [Convert to solid](#convert-to-solid) makes
+parts of them.
 
 | Entry | Section | What |
 |---|---|---|
@@ -408,7 +409,8 @@ A drawing's model can be an assembly (`crates/soliddraft-drawing/src/assembly.rs
 shown part is rebuilt on the kernel at the revision the assembly pins. A view of the
 assembly is one Catallax view of all the placed solids (`assembly_view`), so parts hide
 each other by the same rules a part hides itself, and each part's own view is worked out
-once however often it is placed (`crates/soliddraft-drawing/src/placed.rs`). Hidden lines
+once however often it is placed (`crates/soliddraft-drawing/src/placed.rs`). The views of a
+new drawing or a rebuild are worked out side by side, one thread each. Hidden lines
 are dashed or left out by the view's setting. A line that could not be decided is drawn
 and labelled approximate. A part whose lines could not all be worked out is named in the
 status line, and `asm drawing` prints it (`incomplete` with `--json`). Each placed part is
@@ -814,7 +816,10 @@ Opening never waits for meshes or for other files.
    budget; call it once a frame.
 3. **Freshness.** Every referenced document is resolved, once per document, from the
    file that holds the reference (sub-assemblies first, then their parts on every
-   core), and its revision compared with the pin.
+   core), and its revision compared with the pin. An open document counts as it is now,
+   unsaved edits included. The window does not check again unless the documents open in
+   the session changed meanwhile. A `refresh_references` made while the assembly loads
+   stands: what the loader still finds of the files is left out.
 
 `poll(budget)` takes in one batch at a time and stops when the budget is spent, so a
 frame never pays for more than it asked. Once loading is done the bounding volume
@@ -868,6 +873,7 @@ one. Moving a part of a rigid sub-assembly moves the sub-assembly.
 | delete a pattern | `delete_pattern(id)` |
 | replace a component's file | `replace(component, doc_ref, every_copy)` |
 | mirror components | `mirror(&plane, &items, &inner, &mut files)` |
+| make parts of meshes | `plan_solids(&wanted)`, then `place_solids(&plan, made, on_disk)` |
 | rename a component | `rename(id, name)` |
 | fix or float components | `set_fixed(&ids, bool)` |
 | delete components | `delete(&ids)` |
@@ -878,6 +884,48 @@ one. Moving a part of a rigid sub-assembly moves the sub-assembly.
 `take_changes()` returns what the renderer must re-read since it last asked: definitions
 whose meshes arrived, rows that moved, rows whose flags changed, or a new structure.
 
+## Convert to solid
+
+Makes parts with real faces of the meshes a scene import placed. It is on the Assembly
+ribbon, on the right-click menu of a mesh and of a sub-assembly that holds one, and the
+`to_solid` action of `assembly_parts` (`paths`, `every_copy`, `within`). A chosen
+sub-assembly stands for every mesh in it. **Every part of the same shape** also takes each
+other mesh with the same corners and triangles, whatever its name or colour; the faces are
+fitted once and each mesh file becomes a part file of its own.
+
+The code is `crates/soliddraft-assembly/src/solids/` and `crates/soliddraft-app/src/to_solid.rs`.
+
+| Step | What happens |
+|---|---|
+| Fit | `Kernel::solid_from_mesh` replaces triangles by planes, cylinders, cones, spheres and tori within a distance. An area none of them fits keeps flat facets. |
+| Part file | The part imports the file that gives, as File > Import does, so its readings are kept with it ([documents.md](documents.md)) and it reopens whatever a later version makes of the file. A solid that is not exact opens within a tolerance like any STEP body. Separate solids in one mesh are bodies of one part. |
+| Colours | A mesh of one colour gives its part that colour. In a mesh of several, each face takes the colour that covers most of the triangles it lies on; a face that crosses a change of colour is counted in the report. Images stay with the mesh. |
+| Place | Each component keeps its id, name, flags and colour, and places the part where the mesh was. |
+
+**Distance.** Without `within` the distance is read from the mesh: at least 0.05 mm, and as
+much more as its own facets stand off the round faces they are meant for. The middle of a facet
+of width `w` that turns by `t` to the next one is `w/2 · tan(t/4)` off the circle. Only facets
+that turn by 31° or less into others on two sides count, so the two sides of a shallow edge do
+not; in a mesh that shades some edges smooth, only those edges do. The report says the largest
+distance found.
+
+**Frames.** A part that is turned in its file is made square to its own faces, so its planes lie
+along them and its frame differs from the mesh's. The component's placement takes the turn in
+every configuration and override, and so does a Lock's relative place. An Origin mate, and a
+coupler or gear that measures from the part, mean the old frame: they are marked to be fixed.
+
+**Files.** The part files go beside the mesh files, which stay. A mesh inside a sub-assembly is
+replaced in that sub-assembly's file, so every placement of it shows the part, and each assembly
+above takes its new revision. It is one undo step, and undo puts the files back too. A
+sub-assembly file that changed since the assembly was last updated refuses the whole step. A page
+has no folder: the new files stay with the open assembly, and Pack and Go saves them.
+
+A mesh that encloses no volume stays a mesh, and the answer says why: open edges, triangles that
+face the wrong way, or a surface that crosses itself. In the window the work runs on a thread of
+its own, or on the browser's kernel worker, behind a window with Cancel; nothing changes until
+every part is made. A tool call answers when it is done; the assistant's card starts the same
+window. The tests are `crates/soliddraft-app/tests/scene_solids.rs`.
+
 ## Replace, mirror and pattern
 
 The code is `crates/soliddraft-assembly/src/part_ops/`. Each operation is one undo step
@@ -885,7 +933,7 @@ and acts on the assembly's own components; a pattern's copy stands for its seed.
 app they are on the Assembly ribbon, a component's right-click menu in the tree and the
 command line, and `soliddraft asm` has them too. The assistant has one tool for them,
 `assembly_parts`, whose `action` is `replace`, `mirror`, `pattern` or `delete_pattern`, and
-also chooses configurations (`component_configuration`, `add_configuration`,
+also converts meshes (`to_solid`) and chooses configurations (`component_configuration`, `add_configuration`,
 `activate_configuration`);
 MCP clients also have `assembly_replace`, `assembly_mirror`, `assembly_pattern` and
 `assembly_delete_pattern`. An assistant's change waits on a card until the user applies
@@ -1004,7 +1052,11 @@ the parts the line meets, hidden ones too but not ticked, and keeps those left o
 
 **The shape.** A part a cut reaches shows a definition of its own: its file rebuilt with a
 Hole, or a sketch and a Cut-Extrude, added in memory. A feature that removes nothing is left
-out, and a part that loses nothing is shown as it was. The view, mass, the bill of materials
+out, and a part that loses nothing is shown as it was. Which it is shows in the part's
+boundary: a cut that takes material leaves a wall of its own, trims a face or removes one, so
+the faces' surfaces, corners and round edges are compared and no volume is measured. The same
+description tells two cut shapes apart in the bill. A part is built once and shared by all its
+cuts, and cut parts are built on every core. The view, mass, the bill of materials
 (a row for each shape, such as "plate (M6 tapped)"), interference, mates, drawings, STEP
 and robot export all read the cut part of that very occurrence, a pattern's copy included.
 Its faces are named by feature ids made from the cut's id and how many sub-assemblies lie
@@ -1196,6 +1248,80 @@ Measured on 2026-10-15, RTX 2070 Max-Q (Vulkan), 12 threads with a load average 
 
 The interface pays for what it shows, not for the size of the assembly: edits touch
 only their own rows and instances, and drawing is bounded by what is on screen.
+
+### Measured speed
+
+Roadmap step 7.13 asked whether assemblies need a speed step of their own. They did: on the
+assemblies below a clash check took a minute, a cut minutes and a mate edit a quarter of a
+second. The causes are fixed. Answers are the same as before or better.
+
+`crates/soliddraft-app/tests/assembly_speed.rs` works the real window through what people do
+with an assembly: the public 201-part one (`ci/scenarios/assembly-200.json`), one of 1,000 parts
+made of its parts (a floor, four lines each of ten patterned 20-part stations, 50 mated posts, a
+pattern of 145 washers, two configurations), and the public scenes `washer.usda` and
+`cubebox_a02.usd`. It writes the times and what each step answered.
+
+Release build, 24 December 2026, a shared 72-thread EPYC 9J14 with other builds running; the
+least of the repeats, before and after. Frames are the window's own work, with no drawing on a
+graphics card. Drawn on an RTX 2070 Max-Q and read back each time, on a busy machine, an orbit
+frame of the 1,000 parts went from 56 to 35 ms; a scene of a few parts takes 26 to 28 ms there,
+so most of that is the drawing and the reading back.
+
+| Step | 201 parts, before | after | 1,000 parts, before | after |
+|---|---|---|---|---|
+| Open, all of it shown | 15 ms | 8.7 ms | 56 ms | 16 ms |
+| Slowest frame while opening | 11 ms | 3.3 ms | 35 ms | 7.0 ms |
+| Frame while orbiting | 2.1 ms | 1.2 ms | 9.8 ms | 1.1 ms |
+| Select a part | 1.6 ms | 0.7 ms | 9.1 ms | 1.1 ms |
+| Change a mate: a crank's angle, a post's distance | 235 ms | 45 ms | 133 ms | 56 ms |
+| Undo that | 2.1 ms | 1.1 ms | 20 ms | 3.3 ms |
+| Drag a part on its mates, each move | 153 ms | 20 ms | 87 ms | 8.8 ms |
+| Change configuration |  |  | 289 ms | 74 ms |
+| Clash check of every pair | 15 s | 226 ms | 67 s | 1.1 s |
+| Parts list | 11 ms | 14 ms | 12 ms | 11 ms |
+| Mass properties | 9.1 ms | 9.4 ms | 11 ms | 14 ms |
+| Drawing, two views with hidden lines | 7.5 s | 4.0 s | 40 s | 18 s |
+| Save | 42 ms | 39 ms | 97 ms | 92 ms |
+| Reopen | 15 ms | 8.1 ms | 37 ms | 19 ms |
+| Cut through 15 parts, and aimed at 762 | 182 s | 1.1 s | 339 s | 3.3 s |
+| Undo the cut | 5.6 ms | 3.4 ms | 56 ms | 10 ms |
+
+- **Same answers.** Placements, freedoms, mates, clash reports, the bill, mass, what each cut
+  took and every line of the drawings match the build before, on all four assemblies. One
+  difference is known beyond them: a drag of a flexible sub-assembly beside another mechanism
+  now lands exactly, where the build before was off by under a millionth of a millimetre.
+- **Memory** peaked at 273 MiB with the 201 parts open and 373 MiB with the 1,000, against 278
+  and 442. The large drawing peaked at 1,319 MiB against 892, because its views are worked out
+  side by side.
+- **The two scenes** open in under 10 ms, import in 0.1 to 0.2 s and take under 30 ms for
+  everything else. A mesh part has no exact body, so they make no drawing.
+- **First time.** The first mate edit after opening takes 0.4 s and the first mass report 0.4 s,
+  since each part is then built once. The first clash check takes 1.1 s and 2.3 s.
+
+What was slow, and why:
+
+| Step | Cause | Now |
+|---|---|---|
+| Clash check | the distance of every pair was measured in full, far ones too | asks only whether a pair comes within the limit, and stops at the first answer |
+| Mate edits and drags | the whole assembly was solved and proved again for each move | only the mechanism that changes, with what is known of the others kept |
+| Cuts | each placement read, built and meshed its part again and measured its volume twice | one build per part, shared by its cuts; the boundary shows whether a cut took anything |
+| Frames of a large assembly | the whole assembly was hashed every frame to see if it had changed | hashed once a change |
+| Opening | files were checked again on the window's thread, which also wrote the recent list to disk | the loader's check stands, and another thread writes the list |
+| Drawings | views were worked out one after another | side by side, one thread each |
+
+Still over the limits this was judged by (100 ms a click, 16 ms a frame, 2 s a rebuild):
+
+- a drawing of either assembly, and the large cut. What is left of both is the exact
+  hidden-line and cutting work itself ([gaps](needs-catallax.md));
+- a clash check, which is now the work of telling near pairs apart;
+- a move of the 201-part assembly's crank, 20 ms on that shared machine, spent solving its own
+  linkage.
+
+To measure again:
+
+```
+SPEED_OUT=out cargo test --release -p soliddraft-app --test assembly_speed -- --ignored --nocapture
+```
 
 ## Command line
 

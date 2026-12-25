@@ -15,8 +15,9 @@
 //! collected in [`Changes`].
 
 use std::collections::{HashMap, HashSet};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use soliddraft_document::resolve::{Resolution, Resolver, repin};
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId, OpenDocument};
@@ -27,7 +28,7 @@ use soliddraft_tessellation::{Level, Quality, Settings};
 
 use crate::bom::ItemNumber;
 use crate::configure::Reconfigured;
-use crate::cuts::files::FileChange;
+use crate::cuts::files::{FileChange, HeldChange};
 use crate::cuts::shape::{Built, CutAsked, CutEffects, CutPartState, CutRevisions, CutShape, Wanted, apply_features};
 use crate::file::{AssemblyPackage, FileError, RefCopy, display_entry, level_entry};
 use crate::load::{self, LevelJob, LevelWorker, LoadError, LoadEvent, LoadHandle, Lookup, OpenOptions, Structure};
@@ -43,7 +44,7 @@ use crate::reference_mesh::MeshDocument;
 use crate::scene::Scene;
 use crate::schema::{Assembly, Component, OccurrenceAppearance, Override, Pattern, PatternRule, Source};
 use crate::source::{DisplaySource, KernelSource};
-use crate::store::{DefinitionIndex, DefinitionKey, DefinitionStore, LoadState};
+use crate::store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, LoadState};
 
 /// What changed since the renderer last asked ([`AssemblyDocument::take_changes`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -270,23 +271,64 @@ impl FileConfigurations {
     }
 }
 
+/// The assembly's truth with its revision, worked out when it is first asked for. The window
+/// asks every frame whether there is anything to save, and the revision hashes the whole
+/// assembly; whatever borrows the truth to change it drops the revision, so none is stale.
+pub(crate) struct Truth {
+    assembly: Assembly,
+    revision: OnceLock<ContentHash>,
+}
+
+impl Truth {
+    fn revision(&self) -> &ContentHash {
+        self.revision.get_or_init(|| self.assembly.semantic_hash())
+    }
+}
+
+impl From<Assembly> for Truth {
+    fn from(assembly: Assembly) -> Truth {
+        Truth { assembly, revision: OnceLock::new() }
+    }
+}
+
+impl Deref for Truth {
+    type Target = Assembly;
+
+    fn deref(&self) -> &Assembly {
+        &self.assembly
+    }
+}
+
+impl DerefMut for Truth {
+    fn deref_mut(&mut self) -> &mut Assembly {
+        self.revision.take();
+        &mut self.assembly
+    }
+}
+
+impl PartialEq<Truth> for Assembly {
+    fn eq(&self, other: &Truth) -> bool {
+        *self == other.assembly
+    }
+}
+
 /// An open assembly.
 pub struct AssemblyDocument {
     /// What [`AssemblyDocument::shown_configuration`] has read; a key names a revision, so
     /// an entry never goes stale.
     shown_configurations: HashMap<DefinitionKey, Option<Arc<ShownConfiguration>>>,
-    path: Option<PathBuf>,
-    id: DocumentId,
-    pub(crate) assembly: Assembly,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) id: DocumentId,
+    pub(crate) assembly: Truth,
     /// Files whose display copies the document can carry into its own on save: the
     /// opened file first, then sub-assembly files the loader opened.
     packages: Vec<AssemblyPackage>,
     pub(crate) store: DefinitionStore,
     pub(crate) table: OccurrenceTable,
     root: DefinitionIndex,
-    refs: HashMap<DefinitionIndex, DocRef>,
+    pub(crate) refs: HashMap<DefinitionIndex, DocRef>,
     /// The assembly whose file holds each definition's reference.
-    parents: HashMap<DefinitionIndex, DefinitionIndex>,
+    pub(crate) parents: HashMap<DefinitionIndex, DefinitionIndex>,
     pub(crate) options: OpenOptions,
     loading: Option<LoadHandle>,
     /// Loads coarse and fine meshes on request, for the current generation.
@@ -310,6 +352,8 @@ pub struct AssemblyDocument {
     pub(crate) cut_asked: CutAsked,
     /// Parts cut in memory while the cuts are being worked out.
     pub(crate) cut_trials: HashMap<ContentHash, crate::cuts::shape::Trial>,
+    /// The parts those are cut from, as their files have them.
+    pub(crate) uncut_parts: HashMap<DefinitionIndex, Arc<crate::cuts::shape::Uncut>>,
     /// The cut shapes the mates were last solved on, by part. Unset before a file's or an
     /// undone step's are shown: its poses were solved on them.
     pub(crate) solved_on: Option<Vec<(OccurrencePath, ContentHash)>>,
@@ -345,6 +389,8 @@ pub struct AssemblyDocument {
     pub(crate) certified: crate::interference::Certified,
     /// The mates' status, until the truth changes. Derived.
     pub(crate) solver_status: Option<SolverStatus>,
+    /// What that status rests on, by group of mated parts. Derived.
+    pub(crate) groups: crate::mates::Groups,
 }
 
 /// An opened document with its scene, or why it could not be opened.
@@ -466,7 +512,7 @@ impl AssemblyDocument {
         AssemblyDocument {
             path,
             id,
-            assembly,
+            assembly: assembly.into(),
             packages,
             store: DefinitionStore::new(),
             table: OccurrenceTable::default(),
@@ -486,6 +532,7 @@ impl AssemblyDocument {
             cut_effects: CutEffects::default(),
             cut_asked: CutAsked::default(),
             cut_trials: HashMap::new(),
+            uncut_parts: HashMap::new(),
             solved_on: None,
             shown_configurations: HashMap::new(),
             drag: None,
@@ -507,6 +554,7 @@ impl AssemblyDocument {
             proofs: Proofs::default(),
             certified: Default::default(),
             solver_status: None,
+            groups: Default::default(),
         }
     }
 
@@ -798,13 +846,13 @@ impl AssemblyDocument {
 
     /// The revision now, unsaved edits included.
     pub fn revision(&self) -> ContentHash {
-        self.assembly.semantic_hash()
+        self.assembly.revision().clone()
     }
 
     /// True when there are edits since the last save or open, display settings
     /// included.
     pub fn is_dirty(&self) -> bool {
-        self.revision() != self.saved || self.assembly.settings != self.saved_settings
+        *self.assembly.revision() != self.saved || self.assembly.settings != self.saved_settings
     }
 
     /// The display settings: a quality for every part, and components shown at their
@@ -1845,6 +1893,19 @@ impl AssemblyDocument {
         self.redo.last().map(|r| r.label.as_str())
     }
 
+    /// The files a page holds that undo, or redo, changes with the step. The document has no
+    /// folder to put them back in, so the page does it.
+    pub fn held_changes(&self, undo: bool) -> Vec<HeldChange> {
+        let step = if undo { self.undo.last() } else { self.redo.last() };
+        let held = step.into_iter().flat_map(|r| &r.files).filter(|f| !f.on_disk);
+        held.map(|f| {
+            let (from, to) = if undo { (&f.after, &f.before) } else { (&f.before, &f.after) };
+            let name = f.path.file_name().unwrap_or(f.path.as_os_str()).to_string_lossy().into_owned();
+            HeldChange { document: f.document, name, from: from.clone(), to: to.clone() }
+        })
+        .collect()
+    }
+
     /// Reverts the last edit.
     pub fn undo(&mut self) -> bool {
         self.cancel_drag();
@@ -1878,7 +1939,7 @@ impl AssemblyDocument {
     fn restore_record(&mut self, r: &Record, undo: bool) {
         let (image, rows) = if undo { (&r.before, &r.rows_before) } else { (&r.after, &r.rows_after) };
         if let Some(whole) = &image.whole {
-            self.assembly = (**whole).clone();
+            self.assembly = (**whole).clone().into();
             self.solver_status = None;
             self.reflatten();
             return;
@@ -2171,6 +2232,18 @@ impl AssemblyDocument {
         Ok(part)
     }
 
+    /// The part `id` as `r` pins it, when a definition showing it has it rebuilt.
+    pub(crate) fn shown_exact(&self, id: DocumentId, r: &DocRef) -> Option<Arc<Mutex<PartDocument>>> {
+        let shows = |d: &DefinitionIndex| {
+            let Definition { key, state, .. } = self.store.get(*d);
+            let revision = key.cut.as_ref().map(|cut| crate::cuts::shape::shown_revision(&key.revision, cut));
+            (key.document, &key.configuration) == (id, &r.configuration)
+                && revision.as_ref().unwrap_or(&key.revision) == &r.pinned
+                && *state != LoadState::Stale
+        };
+        self.exact.iter().find(|(d, _)| shows(d)).map(|(_, part)| part.clone())
+    }
+
     /// What [`AssemblyDocument::exact`] rebuilds a definition's part from, so that the
     /// rebuild itself can run on another thread.
     pub fn exact_input(&self, def: DefinitionIndex) -> Result<ExactInput, String> {
@@ -2322,6 +2395,15 @@ impl AssemblyDocument {
             .with_open(self.options.open.iter().cloned())
     }
 
+    /// Whether every reference was checked with exactly these documents open, or is being
+    /// checked so while the assembly loads.
+    pub fn checked_against(&self, open: &[OpenDocument]) -> bool {
+        let checked = |i: DefinitionIndex, d: &Definition| i == self.root || d.freshness != crate::Freshness::Unchecked;
+        self.options.open == open
+            && self.options.check_freshness
+            && (self.is_loading() || self.store.iter().all(|(i, d)| checked(i, d)))
+    }
+
     /// Refreshes every reference's status, the root's sources and those inside its
     /// sub-assemblies, without changing pins, truth, display or undo history. Each
     /// reference is resolved from the file that holds it. Before the first save, only
@@ -2329,20 +2411,14 @@ impl AssemblyDocument {
     /// found keeps the status it had.
     pub fn refresh_references(&mut self, open: Vec<OpenDocument>) {
         self.options.open = open;
+        // Every reference is answered here, so what a load still finds is left out.
+        if let Some(loading) = &mut self.loading {
+            loading.supersede_freshness();
+        }
         let resolver_from = |holder: Option<&Path>| {
             Resolver::new(holder)
                 .with_search_folders(self.options.search.iter())
                 .with_open(self.options.open.iter().cloned())
-        };
-        let found = |resolution: Resolution| match resolution {
-            Resolution::Found(t) => {
-                let file = match &t.location {
-                    soliddraft_document::resolve::Location::File(p) => Some(p.clone()),
-                    soliddraft_document::resolve::Location::Open(d) => d.path.clone(),
-                };
-                (Some(t.revision().cloned()), file)
-            }
-            Resolution::Missing(_) => (None, None),
         };
         // The file each assembly definition is held in, outermost first.
         let mut files: HashMap<DefinitionIndex, Option<PathBuf>> = HashMap::from([(self.root, self.path.clone())]);
@@ -2363,20 +2439,20 @@ impl AssemblyDocument {
                 freshness.push((i, crate::Freshness::Unchecked));
                 continue;
             }
-            let Some(holder) = files.get(&parent).cloned() else { continue };
-            if holder.is_none() && !held_by_root {
+            let holder = files.get(&parent).cloned().flatten();
+            // Without the holding file, a reference keeps the status it had; one with none
+            // yet is looked for as opening does.
+            if holder.is_none()
+                && !held_by_root
+                && (self.path.is_none() || self.store.get(i).freshness != crate::Freshness::Unchecked)
+            {
                 continue;
             }
             let resolver = resolvers.entry(holder.clone()).or_insert_with(|| resolver_from(holder.as_deref()));
-            let (now, file) = found(resolver.resolve(r));
+            let (state, file) = load::freshness_of(resolver.resolve(r), r);
             if self.store.get(i).kind == DocKind::Assembly {
                 files.insert(i, file);
             }
-            let state = match now {
-                None => crate::Freshness::Missing,
-                Some(Some(now)) if now != r.pinned => crate::Freshness::NewerAvailable { now },
-                Some(_) => crate::Freshness::Current,
-            };
             freshness.push((i, state));
         }
         for (i, state) in freshness {

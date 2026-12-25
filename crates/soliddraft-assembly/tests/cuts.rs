@@ -318,6 +318,25 @@ fn a_screw_starts_on_whatever_lies_under_its_head() {
     assert_volume(&mut doc, own - CLEAR - PI / 4.0 * 25.0 * 6.0 - point);
 }
 
+/// Whether a cut takes something is read off the part's boundary: a drill as wide as the hole
+/// already there runs along its wall and moves nothing, and one a hair wider moves it.
+#[test]
+fn a_drill_as_wide_as_the_hole_takes_nothing() {
+    let dir = folder("same");
+    let [plain, same, tighter] = ["plain", "same", "tighter"].map(|n| dir.join(format!("{n}.dwprt")));
+    plate(&plain);
+    holed_plate(&same, Some(6.6));
+    holed_plate(&tighter, Some(6.5999));
+    let (mut doc, ids) = pile(&dir.join("stack.dwasm"), &[(&plain, 20.0), (&same, 10.0), (&tighter, 0.0)]);
+    let mut clear = series(top(ids[0]), ids.iter().map(|&id| id.into()).collect());
+    let CutKind::HoleSeries { last, .. } = &mut clear.kind else { unreachable!() };
+    *last = LastHole::Clearance;
+    doc.add_cut(clear, CutScope::ThisConfiguration).unwrap();
+    let states = doc.cut_states();
+    let spared: Vec<&str> = states.iter().filter(|s| s.role.is_none()).map(|s| s.label.as_str()).collect();
+    assert_eq!((states.len(), spared), (3, vec!["same<4>"]), "{states:?}");
+}
+
 #[test]
 fn a_sub_assemblys_holes_show_where_it_is_placed() {
     let dir = folder("sub");

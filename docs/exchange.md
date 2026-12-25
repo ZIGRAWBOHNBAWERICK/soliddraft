@@ -259,9 +259,9 @@ frames. This coverage does not promise all IGES surface and transform types.
 
 ## Scene import
 
-File > Import scene opens an OpenUSD file from NVIDIA Omniverse or elsewhere (`.usd`, `.usda`, `.usdc`, `.usdz`), a glTF file (`.glb`, `.gltf`), a URDF robot, an OBJ file or an STL file as an assembly. This covers what [sand3d](https://github.com/Sandflow-ai/sand3d) exports. The import reads the file's tree, names, units, up axis, transforms, materials, textures and joints where the format carries them. Every mesh arrives as a mesh reference body, never as an editable solid. Measure, mass properties, mates and drawing projection refuse a mesh reference body, because it has no exact solid. Turning a mesh into a solid, and USD NURBS or other exact geometry, wait for Catallax. The code is the `soliddraft-scene` crate; the app module is `crates/soliddraft-app/src/scene_import.rs`.
+File > Import scene opens an OpenUSD file from NVIDIA Omniverse or elsewhere (`.usd`, `.usda`, `.usdc`, `.usdz`), a glTF file (`.glb`, `.gltf`), a URDF robot, an OBJ file or an STL file as an assembly. This covers what [sand3d](https://github.com/Sandflow-ai/sand3d) exports. The import reads the file's tree, names, units, up axis, transforms, materials, textures and joints where the format carries them. Every mesh arrives as a mesh reference body. Measure, mass properties, mates and drawing projection refuse one, because it has no exact solid; [Convert to solid](assemblies.md#convert-to-solid) makes it a part. A USD `BrepArray` solid arrives as a part. The code is the `soliddraft-scene` crate; the app module is `crates/soliddraft-app/src/scene_import.rs`.
 
-The import asks for the source file, then for the assembly to write. Beside that assembly it makes a folder of the same name ending in `.parts`, holding one `.dwmsh` mesh reference per distinct mesh and one sub-assembly per group in the file. Files of the same names are replaced. The app then opens the assembly, and the status bar says how many bodies and joints came in and in what units.
+The import asks for the source file, then for the assembly to write. Beside that assembly it makes a folder of the same name ending in `.parts`, holding one `.dwmsh` mesh reference per distinct mesh, one part per USD solid and one sub-assembly per group in the file. The desktop reads and writes on a thread of its own, behind a window with Cancel. Files of the same names are replaced. The app then opens the assembly, and the status bar says how many bodies and joints came in and in what units.
 
 | Format | Tree | Units and up axis | Materials and textures | Joints |
 |---|---|---|---|---|
@@ -308,7 +308,7 @@ USD is read at the stage's start time code, which is the default value wherever 
 | `subdivisionScheme` | `none` and `bilinear` are the polygons; `catmullClark` (USD's default when a mesh names none) and `loop` are read as flat facets, their control polygons, and the record names the meshes |
 | `GeomSubset` materials | each face takes its subset's material |
 | `primvars:st` and `UsdPrimvarReader`, `UsdTransform2d` | texture coordinates, baked with the transform |
-| `BrepArray`, `PrelimBrep`, `UsdSolidBrepArray` | the arrays are read, and the prims are named as skipped (coming soon) |
+| `BrepArray`, `PrelimBrep`, `UsdSolidBrepArray` | each solid becomes a part, with its material and its face subsets' colours; one that is no closed solid, or whose frame stretches, shears or mirrors it, is left out and named with the reason |
 | `primvars:displayColor`, `displayOpacity` | a constant colour is the body's colour when no material it can read is bound; other interpolations give a note |
 | materials | UsdPreviewSurface and OmniPBR with their textures; any other surface gives a note, as do an input fed by another shader and the inputs not read (`opacityThreshold`, `clearcoat`, `specularColor`, `ior`, `displacement`, OmniPBR opacity and emission) |
 | root prims beside the default prim | left out, named, except a material library |

@@ -146,7 +146,7 @@ impl AssemblyDocument {
         next.validate().map_err(|e| EditError::Invalid(e.0))?;
         let mut before = self.image(&[], &[]);
         before.configured = Some(Configured::of(&self.assembly));
-        self.assembly = next;
+        self.assembly = next.into();
         self.record(label, Edited::of(before))?;
         if shown && !self.assembly.explode.is_empty() {
             self.show_explode();
@@ -321,7 +321,10 @@ impl AssemblyDocument {
                 return Err(EditError::Invalid(why));
             }
         }
+        // With the proofs this document has: a proof is of a revision, whichever reads it.
+        std::mem::swap(&mut self.proofs, &mut candidate.proofs);
         candidate.match_mates(Recheck::Unsuppressed);
+        std::mem::swap(&mut self.proofs, &mut candidate.proofs);
         done.broken_mates = candidate
             .assembly
             .known_mates()

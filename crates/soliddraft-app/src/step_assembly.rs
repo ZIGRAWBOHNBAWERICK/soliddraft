@@ -84,8 +84,13 @@ impl Drop for Saving {
 
 #[cfg(not(target_arch = "wasm32"))]
 enum Saved {
-    Imported { source: PathBuf, result: Result<(PathBuf, Box<StepDocuments>), String> },
+    Imported {
+        source: PathBuf,
+        result: Result<(PathBuf, Box<StepDocuments>), String>,
+    },
     Exported(Result<StepWritten, String>),
+    /// A scene file's assembly and its import record.
+    Scene(Result<(PathBuf, serde_json::Value), String>),
 }
 
 /// Cancel and the thread's last write race for this; the first to claim it wins.
@@ -149,7 +154,7 @@ impl Saving {
         });
         match spawned {
             Ok(_) => {
-                let said = "Saving…".to_owned();
+                let said = "Working…".to_owned();
                 state.step_saving = Some(Saving { title, name, said, progress, answer, interrupt, gate });
                 ctx.request_repaint();
             }
@@ -179,14 +184,36 @@ pub(crate) fn saving_window(ctx: &egui::Context, state: &mut AppState) {
     }
     match saving.answer.try_recv() {
         Err(TryRecvError::Empty) => state.step_saving = Some(saving),
-        Err(TryRecvError::Disconnected) => state.note("Saving STEP stopped unexpectedly.", NoteKind::Error),
+        Err(TryRecvError::Disconnected) => state.note("The work stopped unexpectedly.", NoteKind::Error),
         Ok(Saved::Imported { source, result: Ok((path, documents)) }) => {
             state.assembly.opened_note = Some(note_of(state, &documents, &source));
             state.push(crate::state::AppAction::Assembly(crate::assembly::AssemblyAction::Open(path)));
         }
         Ok(Saved::Imported { result: Err(e), .. }) => state.note(e, NoteKind::Error),
         Ok(Saved::Exported(result)) => export_note(state, result),
+        Ok(Saved::Scene(Ok((path, record)))) => {
+            state.assembly.opened_note = Some(crate::scene_import::note(&record));
+            state.push(crate::state::AppAction::Assembly(crate::assembly::AssemblyAction::Open(path)));
+        }
+        Ok(Saved::Scene(Err(e))) => state.note(e, NoteKind::Error),
     }
+}
+
+/// File > Import scene: reads `source`, makes its solids and writes the assembly `out` on a
+/// thread of its own, then opens it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn import_scene(ctx: &egui::Context, state: &mut AppState, source: PathBuf, out: PathBuf) {
+    if busy(state) {
+        return;
+    }
+    let kernel = state.doc.kernel().clone();
+    let name = source.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    Saving::start(ctx, state, "Importing scene", name, move |job| {
+        let choices = crate::scene_import::Choices::default();
+        let say = |said| job.say(said);
+        let record = crate::scene_import::import(&source, &out, choices, &kernel, &say, &|| job.commit());
+        Saved::Scene(record.map(|record| (out, record)))
+    });
 }
 
 /// Whether a STEP file is still being written; says so when it is.
@@ -194,7 +221,7 @@ pub(crate) fn saving_window(ctx: &egui::Context, state: &mut AppState) {
 fn busy(state: &mut AppState) -> bool {
     let busy = state.step_saving.is_some();
     if busy {
-        state.note("Wait for the STEP file being written, or cancel it", NoteKind::Info);
+        state.note("Wait for the file being written, or cancel it", NoteKind::Info);
     }
     busy
 }

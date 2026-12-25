@@ -82,3 +82,33 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    use super::*;
+    use crate::assembly::{self, AssemblyAction};
+
+    #[test]
+    fn cancel_drops_a_job_that_is_still_working() {
+        let mut state = AppState::new(crate::startup::new_document());
+        let mut dock = egui_dock::DockState::new(vec![crate::app::Tab::Assembly]);
+        assembly::apply(&mut state, &mut dock, AssemblyAction::New);
+        // Work that lasts until the test lets go, so it cannot finish before the click.
+        let (release, held) = mpsc::channel::<()>();
+        start(&mut state, move || {
+            let _ = held.recv();
+            Box::new(|_: &mut AppState| Ok("finished".to_owned()))
+        })
+        .unwrap();
+        let mut harness = Harness::new_ui_state(|ui, state: &mut AppState| window(ui.ctx(), state), state);
+        harness.step();
+        harness.get_by_role_and_label(Role::Button, "Cancel").click();
+        harness.step();
+        assert!(harness.state().assembly.drawing_job.is_none());
+        assert_eq!(harness.state().note.as_ref().map(|n| n.text.as_str()), Some("Drawing cancelled"));
+        drop(release);
+    }
+}

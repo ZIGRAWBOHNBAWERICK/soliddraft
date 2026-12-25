@@ -54,6 +54,7 @@ mod import;
 mod interrupt;
 mod profile;
 pub mod scan;
+mod scene_solid;
 mod sweep;
 
 pub use checks::{IndependentCheck, IndependentStep, PrintMesh, PrintReport};
@@ -77,6 +78,7 @@ pub use import::{
 };
 pub use interrupt::{Interrupt, Registration, Stopper};
 pub use profile::{BezierControls, Loop, PROFILE_JOIN_TOLERANCE, Profile, ProfileError, Segment};
+pub use scene_solid::{BrepSolid, BrepValues, FittedFaces, MeshSolid, SceneBrep, SceneMesh, SolidSource, StayedFlat};
 pub use step_structure::{StepComponent, StepContent, StepDefinition, StepProblem, StepStructure};
 pub use sweep::{ArcTurn, PathOffset, PathSegment, Sweep, SweepOrientation};
 
@@ -2046,6 +2048,14 @@ pub trait Kernel: Send + Sync {
         Ok(BodyKind::Solid)
     }
 
+    /// Whether [`topology`](Self::topology) answers from what is already worked out or handed
+    /// over. When it does not, a question the exact model can settle, such as which face has a
+    /// name, costs less through [`face_carriers`](Self::face_carriers).
+    fn topology_ready(&self, body: BodyId) -> KernelResult<bool> {
+        let _ = body;
+        Ok(true)
+    }
+
     /// Whether a body is exact or built within a stated tolerance, without computing
     /// anything, so a label can ask it every frame.
     fn body_accuracy(&self, body: BodyId) -> KernelResult<BodyAccuracy> {
@@ -2412,6 +2422,21 @@ pub trait Kernel: Send + Sync {
     ) -> KernelResult<StepExport> {
         let _ = (body, options, pmi);
         Err(KernelError::Unsupported("export_step_with_pmi".into()))
+    }
+
+    /// Turns a closed triangle mesh into a solid whose faces are planes, cylinders, cones,
+    /// spheres and tori where they fit within the mesh's tolerance, and flat facets where none
+    /// does. Refuses a mesh that bounds no solid, saying why.
+    fn solid_from_mesh(&self, mesh: &SceneMesh<'_>) -> KernelResult<MeshSolid> {
+        let _ = mesh;
+        Err(KernelError::Unsupported("solid_from_mesh".into()))
+    }
+
+    /// The solids of a USD `BrepArray` prim: one answer, or the reason there is none, for
+    /// each boundary representation in it. Refuses a prim whose arrays do not fit together.
+    fn solids_from_brep(&self, brep: &SceneBrep<'_>) -> KernelResult<Vec<Result<BrepSolid, String>>> {
+        let _ = brep;
+        Err(KernelError::Unsupported("solids_from_brep".into()))
     }
 
     /// The parts and assemblies of a STEP file and where each is placed, without reading

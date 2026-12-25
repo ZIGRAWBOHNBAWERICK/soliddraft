@@ -645,6 +645,12 @@ three movers, so the Jacobian is kept as sparse rows. Bodies with the fewest nei
 eliminated first, both to count freedoms and to take a numerical step. Up to 16 movers a step
 uses plain elimination.
 
+An edit or a drag pays for the mechanism it changes. The freedoms and residual proofs found
+for each side are kept until its poses or mates change (`Groups` in
+`crates/soliddraft-assembly/src/mates/motion.rs`), and a drag's wish is solved with only the
+movers it can bear on. A face's proof belongs to a revision, so a part's file is looked for
+only when a proof is missing.
+
 ### Closed loops
 
 A four-bar or a slider-crank holds in more than one arrangement: with the crank where it is,

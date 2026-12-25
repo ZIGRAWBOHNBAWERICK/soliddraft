@@ -736,6 +736,14 @@ impl Kernel for Counting {
         self.inner.export_step_with_pmi(body, options, pmi)
     }
 
+    fn solid_from_mesh(&self, mesh: &crate::SceneMesh<'_>) -> KernelResult<crate::MeshSolid> {
+        self.inner.solid_from_mesh(mesh)
+    }
+
+    fn solids_from_brep(&self, brep: &crate::SceneBrep<'_>) -> KernelResult<Vec<Result<crate::BrepSolid, String>>> {
+        self.inner.solids_from_brep(brep)
+    }
+
     fn read_step_structure(&self, source: &[u8]) -> KernelResult<crate::StepStructure> {
         self.inner.read_step_structure(source)
     }

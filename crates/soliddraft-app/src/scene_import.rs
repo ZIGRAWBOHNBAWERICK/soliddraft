@@ -2,10 +2,13 @@
 //! reference bodies.
 //!
 //! `soliddraft_scene` reads the file into one tree in millimetres with Z up and writes it
-//! as an assembly, its groups as sub-assemblies and its meshes as `.dwmsh` mesh reference
-//! bodies in a `.parts` folder beside it. The app then opens the assembly like any other.
-//! Meshes stay meshes: measure, mass, mates and drawing projection refuse them, and
-//! converting one to a solid waits for the kernel.
+//! as an assembly, its groups as sub-assemblies, its meshes as `.dwmsh` mesh reference bodies
+//! and its USD solids as part files in a `.parts` folder beside it. The app then opens the
+//! assembly like any other. Measure, mass, mates and drawing projection refuse a mesh until
+//! Convert to solid makes it a part ([`crate::to_solid`]).
+//!
+//! In the window the file is read and written on a thread of its own, behind the window with
+//! Cancel that STEP files are saved in ([`crate::step_assembly`]).
 
 use std::path::Path;
 
@@ -66,9 +69,18 @@ impl Choices {
     }
 }
 
-/// Reads `source` and writes it as the assembly `out`. Returns the import record.
+/// Reads `source` and writes it as the assembly `out`, its solids made on `kernel`. `say` hears
+/// what is being done and `commit` is asked before anything is written; either stops the import
+/// by answering false. Returns the import record.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn import(source: &Path, out: &Path, choices: Choices) -> Result<Value, String> {
+pub(crate) fn import(
+    source: &Path,
+    out: &Path,
+    choices: Choices,
+    kernel: &std::sync::Arc<dyn soliddraft_kernel_api::Kernel>,
+    say: &dyn Fn(String) -> bool,
+    commit: &dyn Fn() -> bool,
+) -> Result<Value, String> {
     use soliddraft_scene::{Options, UpAxis};
     if soliddraft_document::DocKind::of_path(out) != Some(soliddraft_document::DocKind::Assembly) {
         return Err("the assembly to write must end in .dwasm".into());
@@ -77,20 +89,21 @@ pub(crate) fn import(source: &Path, out: &Path, choices: Choices) -> Result<Valu
         meters_per_unit: choices.meters_per_unit,
         up_axis: choices.y_up.map(|y| if y { UpAxis::Y } else { UpAxis::Z }),
     };
-    let scene = soliddraft_scene::read(source, &options).map_err(|e| e.to_string())?;
+    let mut scene = soliddraft_scene::read(source, &options).map_err(|e| e.to_string())?;
+    let go = |done, total, next: &str| say(crate::step_assembly::progress(done, total, next));
+    scene.make_solids(kernel, &go).map_err(|e| e.to_string())?;
+    if !commit() {
+        return Err("Nothing was imported".into());
+    }
     let written = soliddraft_scene::assemble::write(&scene, source, out).map_err(|e| e.to_string())?;
     Ok(written.record)
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn import(_: &Path, _: &Path, _: Choices) -> Result<Value, String> {
-    Err("Scene import runs in the desktop app".into())
 }
 
 /// One line for the status bar: what came in, and in what units.
 pub(crate) fn said(record: &Value) -> String {
     let nodes = record["nodes"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let bodies = nodes.iter().filter(|n| !n["body"].is_null()).count();
+    let parts = nodes.iter().filter(|n| n["kind"] == "part").count();
+    let bodies = nodes.iter().filter(|n| !n["body"].is_null() && n["kind"] != "part").count();
     let joints = record["joints"].as_array().map_or(0, Vec::len);
     let unit = match record["units"]["meters_per_unit"].as_f64() {
         Some(1.0) => "metres".to_owned(),
@@ -102,8 +115,13 @@ pub(crate) fn said(record: &Value) -> String {
     };
     let up = record["up_axis"]["axis"].as_str().unwrap_or("?");
     let mut line = format!(
-        "Imported {}: {bodies} mesh {}, {joints} {}, {unit}, {up} up",
+        "Imported {}: {}{bodies} mesh {}, {joints} {}, {unit}, {up} up",
         record["source"]["file"].as_str().unwrap_or_default(),
+        match parts {
+            0 => String::new(),
+            1 => "1 part, ".into(),
+            n => format!("{n} parts, "),
+        },
         if bodies == 1 { "body" } else { "bodies" },
         if joints == 1 { "joint" } else { "joints" },
     );
@@ -114,25 +132,30 @@ pub(crate) fn said(record: &Value) -> String {
     line
 }
 
-/// Says what came in; a record with notes links to the import report, which lists them.
-pub(crate) fn note(state: &mut AppState, record: &Value) {
-    if record["notes"].as_array().is_some_and(|n| !n.is_empty()) {
-        state.note_import(said(record), NoteKind::Info);
-    } else {
-        state.note(said(record), NoteKind::Ok);
-    }
+/// What to say once the assembly is open. One with notes links to the import report, which
+/// lists them.
+pub(crate) fn note(record: &Value) -> (String, NoteKind) {
+    let kind = if record["notes"].as_array().is_some_and(|n| !n.is_empty()) { NoteKind::Info } else { NoteKind::Ok };
+    (said(record), kind)
 }
 
 /// MCP's `import_scene`: imports, opens the assembly and reports both.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn run(state: &mut AppState, input: &Value) -> Result<Value, String> {
     let source = input["path"].as_str().filter(|p| !p.is_empty()).ok_or("path names the file to import")?;
     let out = input["out"].as_str().filter(|p| !p.is_empty()).ok_or("out names the assembly to write")?;
     let choices = Choices::from_input(input)?;
-    let record = import(Path::new(source), Path::new(out), choices)?;
+    let kernel = state.doc.kernel().clone();
+    let record = import(Path::new(source), Path::new(out), choices, &kernel, &|_| true, &|| true)?;
     let opened = crate::assembly::tools::open(state, out.into())?;
     state.assembly.active = true;
     state.drawing.active = false;
     Ok(json!({ "done": said(&record), "import": record, "assembly": opened["assembly"] }))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn run(_: &mut AppState, _: &Value) -> Result<Value, String> {
+    Err("Scene import runs in the desktop app".into())
 }
 
 #[cfg(test)]

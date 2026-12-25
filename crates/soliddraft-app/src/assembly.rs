@@ -147,6 +147,8 @@ pub struct AssemblyState {
     pub report: crate::assembly_report::Draft,
     /// The Replace, Mirror and Pattern panel.
     pub part_ops: crate::part_ops::Draft,
+    /// Convert to solid: its panel, the conversion under way and its report.
+    pub solids: crate::to_solid::ToSolid,
     /// The Hole series and Assembly cut panel.
     pub cuts: crate::assembly_cuts::Draft,
     pub collision_drag: bool,
@@ -500,7 +502,7 @@ pub(crate) fn refresh(state: &mut AppState) {
 /// revision store, in place of an earlier one of the same document.
 fn hold(state: &mut AppState, name: &str, bytes: &[u8]) -> Result<soliddraft_document::Identity, String> {
     let identity = soliddraft_document::identify(std::io::Cursor::new(bytes)).map_err(|e| format!("{name}: {e}"))?;
-    if !matches!(identity.kind, DocKind::Part | DocKind::Assembly) {
+    if !matches!(identity.kind, DocKind::Part | DocKind::Assembly | DocKind::Mesh) {
         return Err(format!("{name}: a {} cannot be placed in an assembly", identity.kind));
     }
     state.revisions.record(identity.id, &identity.revision, bytes);
@@ -1673,7 +1675,17 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                 }
                 menu::context(&resp, &name, |ui| {
                     let mut facts = None;
-                    if !sub {
+                    let mesh = s.doc.store().get(table.definition(r)).kind == DocKind::Mesh;
+                    if mesh || (sub && holds_mesh(&s.doc, r)) {
+                        let row = Row::new(Icon::Cad("srf_boundary"), "Convert to solid…");
+                        if (if mesh { row.lead() } else { row }).show(ui) {
+                            let convert = crate::part_ops::PartOpsAction::ToSolid(path.clone());
+                            actions.push(AppAction::Assembly(AssemblyAction::Select(Some(path.clone()))));
+                            actions.push(AppAction::Assembly(AssemblyAction::PartOps(convert)));
+                        }
+                        menu::line(ui);
+                    }
+                    if !sub && !mesh {
                         let config = configuration.as_ref().map_or("Default", |shown| shown.name.as_str());
                         let display = s
                             .doc
@@ -1890,6 +1902,13 @@ fn cut_rows(ui: &mut egui::Ui, doc: &AssemblyDocument, actions: &mut Vec<AppActi
 /// offers its pattern.
 /// The root component at `path`, when it is one and not a pattern's copy or a part
 /// inside a sub-assembly: what has a configuration of its own to choose.
+/// Whether a mesh of an imported scene is placed somewhere under `row`.
+fn holds_mesh(doc: &AssemblyDocument, row: OccurrenceIndex) -> bool {
+    let table = doc.table();
+    let live = |r: &OccurrenceIndex| !table.flags(*r).has(Flags::REMOVED);
+    table.subtree(row).iter().filter(|r| live(r)).any(|r| doc.store().get(table.definition(*r)).kind == DocKind::Mesh)
+}
+
 fn root_component(path: &OccurrencePath) -> Option<soliddraft_assembly::ComponentId> {
     match path.steps() {
         [step] if step.member.is_none() => Some(step.component),

@@ -272,8 +272,8 @@ pub struct AssemblyDocument {
     /// What [`AssemblyDocument::shown_configuration`] has read; a key names a revision, so
     /// an entry never goes stale.
     shown_configurations: HashMap<DefinitionKey, Option<Arc<ShownConfiguration>>>,
-    path: Option<PathBuf>,
-    id: DocumentId,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) id: DocumentId,
     pub(crate) assembly: Assembly,
     /// Files whose display copies the document can carry into its own on save: the
     /// opened file first, then sub-assembly files the loader opened.
@@ -281,9 +281,9 @@ pub struct AssemblyDocument {
     pub(crate) store: DefinitionStore,
     pub(crate) table: OccurrenceTable,
     root: DefinitionIndex,
-    refs: HashMap<DefinitionIndex, DocRef>,
+    pub(crate) refs: HashMap<DefinitionIndex, DocRef>,
     /// The assembly whose file holds each definition's reference.
-    parents: HashMap<DefinitionIndex, DefinitionIndex>,
+    pub(crate) parents: HashMap<DefinitionIndex, DefinitionIndex>,
     pub(crate) options: OpenOptions,
     loading: Option<LoadHandle>,
     /// Loads coarse and fine meshes on request, for the current generation.

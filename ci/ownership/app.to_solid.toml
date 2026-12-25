@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.to_solid"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/to_solid.rs"]
+module = ["to_solid"]

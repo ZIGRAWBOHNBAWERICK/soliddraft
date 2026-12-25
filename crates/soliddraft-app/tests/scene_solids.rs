@@ -1,0 +1,535 @@
+//! Convert to solid, as agents and the window run it: meshes of an imported scene become parts
+//! with real faces where they were, keep their names, colours and mates, come back with undo and
+//! open again from their files. Frames are kept in `SOLIDDRAFT_SCENE_SOLIDS_PROOF_DIR` (default
+//! `target/scene-solids-test`).
+
+use egui::vec2;
+use egui_kittest::{Harness, kittest::Queryable};
+use glam::{DQuat, DVec3};
+use serde_json::{Value, json};
+use soliddraft_app::app::{Automation, SolidDraftApp};
+use soliddraft_app::app_tools::AppTools;
+use soliddraft_app::assembly::{AssemblyAction, AssemblySession};
+use soliddraft_app::state::{AppAction, AppState};
+use soliddraft_app::viewport::camera::StandardView;
+use soliddraft_assistant::Caller;
+use soliddraft_assistant::tools::call_checked;
+use soliddraft_kernel_api::{BodyAccuracy, SurfaceKind};
+use soliddraft_model::Document as Part;
+use std::collections::BTreeMap;
+use std::f64::consts::{PI, TAU};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// The bored block: its side, its height, its bore and how many sides the mesh gives that.
+const SIDE: f64 = 40.0;
+const HEIGHT: f64 = 20.0;
+const BORE: f64 = 8.0;
+const SIDES: usize = 24;
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("soliddraft-scene-solids-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn state() -> AppState {
+    AppState::new(soliddraft_app::startup::new_document())
+}
+
+fn attempt(state: &mut AppState, name: &str, arguments: Value) -> Result<Value, String> {
+    let caller = Caller::Mcp { client: "test".into() };
+    let out = call_checked(&mut AppTools { state }, name, arguments, &caller);
+    if out.is_error { Err(out.content) } else { Ok(serde_json::from_str(&out.content).unwrap()) }
+}
+
+fn tool(state: &mut AppState, name: &str, arguments: Value) -> Value {
+    attempt(state, name, arguments).unwrap_or_else(|why| panic!("{name}: {why}"))
+}
+
+/// A closed mesh of the bored block, each face turned and moved by `place`, and which of its
+/// triangles are the bore's.
+fn bored_block(place: impl Fn(DVec3) -> DVec3) -> (Vec<DVec3>, Vec<[usize; 3]>, Vec<usize>) {
+    let mut points = Vec::new();
+    for z in [0.0, HEIGHT] {
+        for q in 0..4 {
+            let turn = PI / 4.0 + PI / 2.0 * q as f64;
+            let half = SIDE / 2.0;
+            points.push(DVec3::new(half * turn.cos().signum(), half * turn.sin().signum(), z));
+        }
+        for i in 0..SIDES {
+            let turn = TAU * i as f64 / SIDES as f64;
+            points.push(DVec3::new(BORE * turn.cos(), BORE * turn.sin(), z));
+        }
+    }
+    let corner = |top: usize, q: usize| top * (4 + SIDES) + q % 4;
+    let rim = |top: usize, i: usize| top * (4 + SIDES) + 4 + i % SIDES;
+    let (mut triangles, mut bore) = (Vec::new(), Vec::new());
+    for q in 0..4 {
+        for i in q * SIDES / 4..(q + 1) * SIDES / 4 {
+            triangles.push([corner(1, q), rim(1, i + 1), rim(1, i)]);
+            triangles.push([corner(0, q), rim(0, i), rim(0, i + 1)]);
+        }
+        let i = (q + 1) * SIDES / 4;
+        triangles.push([corner(1, q), corner(1, q + 1), rim(1, i)]);
+        triangles.push([corner(0, q), rim(0, i), corner(0, q + 1)]);
+        triangles.push([corner(0, q), corner(0, q + 1), corner(1, q + 1)]);
+        triangles.push([corner(0, q), corner(1, q + 1), corner(1, q)]);
+    }
+    for i in 0..SIDES {
+        for t in [[rim(0, i + 1), rim(0, i), rim(1, i)], [rim(0, i + 1), rim(1, i), rim(1, i + 1)]] {
+            bore.push(triangles.len());
+            triangles.push(t);
+        }
+    }
+    (points.into_iter().map(place).collect(), triangles, bore)
+}
+
+fn usd_mesh(name: &str, points: &[DVec3], triangles: &[[usize; 3]], more: &str) -> String {
+    let points: Vec<String> = points.iter().map(|p| format!("({:.9}, {:.9}, {:.9})", p.x, p.y, p.z)).collect();
+    let indices: Vec<String> = triangles.iter().flatten().map(usize::to_string).collect();
+    format!(
+        "def Mesh \"{name}\" (prepend apiSchemas = [\"MaterialBindingAPI\"])\n{{\nuniform token subdivisionScheme = \"none\"\n\
+         point3f[] points = [{}]\nint[] faceVertexCounts = [{}]\nint[] faceVertexIndices = [{}]\n{more}\n}}\n",
+        points.join(", "),
+        vec!["3"; triangles.len()].join(", "),
+        indices.join(", ")
+    )
+}
+
+fn material(name: &str, [r, g, b]: [f64; 3]) -> String {
+    format!(
+        "def Material \"{name}\"\n{{\ntoken outputs:surface.connect = </World/Looks/{name}/S.outputs:surface>\n\
+         def Shader \"S\"\n{{\nuniform token info:id = \"UsdPreviewSurface\"\n\
+         color3f inputs:diffuseColor = ({r}, {g}, {b})\ntoken outputs:surface\n}}\n}}\n"
+    )
+}
+
+/// How the block is turned in its file.
+fn turned(p: DVec3) -> DVec3 {
+    DQuat::from_axis_angle(DVec3::new(1.0, 2.0, 2.0) / 3.0, 0.4) * p + DVec3::new(3.0, -4.0, 5.0)
+}
+
+/// A scene of three groups: a blue block with a red bore, turned in its own file, placed twice; a
+/// green one of the same shape under another name; and an open sheet.
+fn scene(dir: &Path) -> PathBuf {
+    let (points, triangles, bore) = bored_block(turned);
+    let faces: Vec<String> = bore.iter().map(usize::to_string).collect();
+    let red = format!(
+        "rel material:binding = </World/Looks/blue>\ndef GeomSubset \"bore\" (prepend apiSchemas = [\"MaterialBindingAPI\"])\n\
+         {{\nuniform token elementType = \"face\"\nuniform token familyName = \"materialBind\"\n\
+         int[] indices = [{}]\nrel material:binding = </World/Looks/red>\n}}",
+        faces.join(", ")
+    );
+    let block = usd_mesh("Block", &points, &triangles, &red);
+    let twin = usd_mesh("Twin", &points, &triangles, "rel material:binding = </World/Looks/green>");
+    let sheet = usd_mesh("Sheet", &[DVec3::ZERO, DVec3::X * 9.0, DVec3::Y * 9.0], &[[0, 1, 2]], "");
+    let at = |x: f64, y: f64| {
+        format!("double3 xformOp:translate = ({x}, {y}, 0)\nuniform token[] xformOpOrder = [\"xformOp:translate\"]\n")
+    };
+    let looks =
+        material("blue", [0.0, 0.0, 1.0]) + &material("red", [1.0, 0.0, 0.0]) + &material("green", [0.0, 1.0, 0.0]);
+    let text = format!(
+        "#usda 1.0\n(\ndefaultPrim = \"World\"\nmetersPerUnit = 0.001\nupAxis = \"Z\"\n)\ndef Xform \"World\"\n{{\n\
+         def Scope \"Looks\"\n{{\n{looks}}}\n\
+         def Xform \"Left\"\n{{\n{}{block}}}\n\
+         def Xform \"Right\"\n{{\n{}{block}}}\n\
+         def Xform \"Rack\"\n{{\n{}{twin}{sheet}}}\n}}\n",
+        at(-100.0, 0.0),
+        at(100.0, 0.0),
+        at(0.0, 100.0),
+    );
+    let file = dir.join("rig.usda");
+    std::fs::write(&file, text).unwrap();
+    file
+}
+
+fn session(state: &AppState) -> &AssemblySession {
+    state.assembly.session.as_ref().expect("an open assembly")
+}
+
+/// Every part and mesh by the names on its path: its kind and its box.
+fn placed(state: &AppState) -> BTreeMap<String, (soliddraft_document::DocKind, [DVec3; 2])> {
+    let doc = &session(state).doc;
+    let table = doc.table();
+    let mut out = BTreeMap::new();
+    for row in table.subtree(soliddraft_assembly::OccurrenceIndex::ROOT).into_iter().skip(1) {
+        let kind = doc.store().get(table.definition(row)).kind;
+        if table.flags(row).has(soliddraft_assembly::Flags::REMOVED) || kind == soliddraft_document::DocKind::Assembly {
+            continue;
+        }
+        let mut names = vec![doc.label(row)];
+        let mut at = row;
+        while let Some(up) = table.parent(at).filter(|up| *up != soliddraft_assembly::OccurrenceIndex::ROOT) {
+            names.push(doc.label(up));
+            at = up;
+        }
+        names.reverse();
+        let b = table.bounds(row);
+        out.insert(names.join("/"), (kind, [b.min, b.max]));
+    }
+    out
+}
+
+fn path_of(state: &AppState, name: &str) -> String {
+    let doc = &session(state).doc;
+    let table = doc.table();
+    let mut rows = table.subtree(soliddraft_assembly::OccurrenceIndex::ROOT).into_iter().skip(1);
+    let leaf = |r: &soliddraft_assembly::OccurrenceIndex| {
+        !table.flags(*r).has(soliddraft_assembly::Flags::ASSEMBLY) && doc.label(*r) == name
+    };
+    table.path(rows.find(leaf).unwrap_or_else(|| panic!("no {name}"))).to_string()
+}
+
+fn same_places(
+    a: &BTreeMap<String, (soliddraft_document::DocKind, [DVec3; 2])>,
+    b: &BTreeMap<String, (soliddraft_document::DocKind, [DVec3; 2])>,
+    within: f64,
+) {
+    assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>());
+    for (name, (_, was)) in a {
+        let now = &b[name].1;
+        assert!((0..2).all(|i| was[i].abs_diff_eq(now[i], within)), "{name} moved from {was:?} to {now:?}");
+    }
+}
+
+fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let entries = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+    entries.map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(p).unwrap())).collect()
+}
+
+#[test]
+fn meshes_of_one_shape_become_parts_where_they_were() {
+    use soliddraft_document::DocKind;
+    let dir = scratch("tools");
+    let mut st = state();
+    let out = dir.join("rig.dwasm");
+    tool(&mut st, "import_scene", json!({ "path": scene(&dir), "out": out }));
+    let before = placed(&st);
+    let parts = dir.join("rig.parts");
+    let on_disk = files(&parts);
+    assert_eq!(before.len(), 4, "{:?}", before.keys());
+
+    // One mesh, and every other of its shape: the block's other placement and the twin.
+    let block = path_of(&st, "Block");
+    let call = json!({ "action": "to_solid", "paths": [block], "every_copy": true });
+    let done = tool(&mut st, "assembly_parts", call);
+    let made = done["converted"].as_array().unwrap();
+    assert_eq!((made.len(), done["paths"].as_array().unwrap().len()), (made.len(), 3), "{done}");
+    let height = BORE * (1.0 - (PI / SIDES as f64).cos());
+    for part in made {
+        assert_eq!((&part["fitted"]["planes"], &part["fitted"]["cylinders"]), (&json!(6), &json!(1)), "{part}");
+        assert_eq!((&part["exact"], &part["stayed_flat"]), (&json!(true), &json!([])), "{part}");
+        let [distance, within] = ["distance_mm", "within_mm"].map(|key| part[key].as_f64().unwrap());
+        assert!(distance <= within && (distance - height).abs() < 0.01, "{distance} of {within} for {height}");
+    }
+    let after = placed(&st);
+    same_places(&before, &after, 0.01);
+    for (name, (kind, _)) in &after {
+        let expected = if name.ends_with("Sheet") { DocKind::Mesh } else { DocKind::Part };
+        assert_eq!(*kind, expected, "{name}");
+    }
+
+    // The bore is red and the rest blue in the block; the twin is green all over.
+    let read = |name: &str| {
+        let bytes = std::fs::read(parts.join(name)).unwrap();
+        Part::from_bytes(&bytes, soliddraft_app::startup::kernel()).unwrap()
+    };
+    for (file, bore, rest) in [("Block.dwprt", [255, 0, 0], [0, 0, 255]), ("Twin.dwprt", [0, 255, 0], [0, 255, 0])] {
+        let part = read(file);
+        let (_, body) = part.live_bodies()[0];
+        assert_eq!(part.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Exact);
+        let colours = part.appearance_table(None);
+        let topology = part.kernel().topology(body).unwrap();
+        assert_eq!(topology.faces.len(), 7, "{file}");
+        for face in &topology.faces {
+            let c = colours.of(face.id).base_color;
+            let expected = if face.surface == SurfaceKind::Cylinder { bore } else { rest };
+            assert_eq!([c.r, c.g, c.b], expected, "{file} {:?}", face.surface);
+            // Square to its own faces: every flat one lies along an axis.
+            if let Some(n) = face.normal {
+                assert!([n.x, n.y, n.z].iter().any(|v| v.abs() > 1.0 - 1e-12), "{n:?}");
+            }
+        }
+        let volume = part.kernel().mass_properties(body).unwrap().volume;
+        let expected = SIDE * SIDE * HEIGHT - PI * BORE * BORE * HEIGHT;
+        assert!((volume - expected).abs() < 0.05, "{file}: {volume} for {expected}");
+    }
+
+    // One undo step puts every file back; redo makes them again.
+    tool(&mut st, "undo", json!({}));
+    assert_eq!(files(&parts), on_disk);
+    assert!(placed(&st).values().all(|(kind, _)| *kind == DocKind::Mesh));
+    same_places(&before, &placed(&st), 0.0);
+    tool(&mut st, "redo", json!({}));
+    same_places(&after, &placed(&st), 0.0);
+
+    // Saved and opened by another session, it shows and weighs the same parts.
+    tool(&mut st, "assembly_save", json!({ "path": out }));
+    let mut again = state();
+    tool(&mut again, "open", json!({ "path": out }));
+    same_places(&after, &placed(&again), 0.0);
+    let summary = tool(&mut again, "model_summary", json!({}));
+    for occurrence in summary["assembly"]["occurrences"].as_object().unwrap().values() {
+        assert_eq!((&occurrence["status"], &occurrence["warning"]), (&json!("current"), &Value::Null), "{occurrence}");
+    }
+    let weighed = tool(&mut again, "assembly_mass_properties", json!({}));
+    let volume = weighed["mass_properties"]["volume_mm3"].as_f64().unwrap();
+    let expected = 3.0 * (SIDE * SIDE * HEIGHT - PI * BORE * BORE * HEIGHT);
+    assert!((volume - expected).abs() < 0.2, "{volume} for {expected}");
+
+    // A part made of a mesh takes a hole like any other.
+    let part = read("Twin.dwprt");
+    let (_, body) = part.live_bodies()[0];
+    let topology = part.kernel().topology(body).unwrap();
+    let side = topology.faces.iter().find(|f| f.normal.is_some() && (f.area - SIDE * HEIGHT).abs() < 0.01).unwrap();
+    let hole = json!({
+        "face": part.face_ref(side.id).unwrap().label,
+        "points": [[side.centroid.x, side.centroid.y, side.centroid.z]], "diameter": 4, "depth": 6,
+    });
+    tool(&mut again, "open", json!({ "path": parts.join("Twin.dwprt") }));
+    tool(&mut again, "hole", hole);
+    let (_, body) = again.doc.model().live_bodies()[0];
+    let drilled = again.doc.model().kernel().mass_properties(body).unwrap().volume;
+    let expected = expected / 3.0 - PI * 4.0 * 6.0;
+    assert!((drilled - expected).abs() < 0.1, "{drilled} for {expected}");
+
+    // A mesh that encloses nothing stays, and the answer says why.
+    let sheet = path_of(&st, "Sheet");
+    let why = attempt(&mut st, "assembly_parts", json!({ "action": "to_solid", "paths": [sheet] })).unwrap_err();
+    assert!(why.contains("Sheet: Its surface has open edges"), "{why}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A part locked to another, replaced by a mesh turned in its file and then converted, is held
+/// again where it is: the lock's relative place follows the part's new frame.
+#[test]
+fn a_lock_holds_a_converted_part_where_the_mesh_was() {
+    let dir = scratch("lock");
+    let mut st = state();
+    let shape = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 10, "height": 10 });
+    tool(&mut st, "sketch", json!({ "plane": "top", "shapes": [shape] }));
+    tool(&mut st, "extrude", json!({ "sketch": "Sketch1", "depth": 5, "flip": false }));
+    let pin = dir.join("pin.dwprt");
+    tool(&mut st, "save", json!({ "path": pin }));
+    tool(&mut st, "import_scene", json!({ "path": scene(&dir), "out": dir.join("rig.dwasm") }));
+
+    let rig = dir.join("lock.dwasm");
+    soliddraft_assembly::AssemblyDocument::new("Lock").save(Some(&rig)).unwrap();
+    tool(&mut st, "open", json!({ "path": rig }));
+    let mut insert = |st: &mut AppState, x: f64| {
+        let placement = json!({ "translation": [x, 0, 0], "rotation": [0, 0, 0, 1] });
+        let inserted = tool(st, "insert_component", json!({ "paths": [pin], "placement": placement }));
+        inserted["inserted"].as_str().unwrap().to_owned()
+    };
+    let (a, b) = (insert(&mut st, 0.0), insert(&mut st, 70.0));
+    tool(&mut st, "assembly_mate_lock", json!({ "name": "Held", "a": a, "b": b }));
+    let with = dir.join("rig.parts/Block.dwmsh");
+    let replaced = tool(&mut st, "assembly_replace", json!({ "path": b, "with": with }));
+    assert_eq!(replaced["unresolved_mates"], json!(["Held"]));
+    let before = placed(&st);
+    let done = tool(&mut st, "assembly_parts", json!({ "action": "to_solid", "paths": [b] }));
+    assert_eq!(done["unresolved_mates"], json!([]));
+    assert_eq!(done["assembly"]["unresolved_mates"], json!([]), "the lock holds the part again");
+    same_places(&before, &placed(&st), 0.01);
+    let row = session(&st).doc.table().find(&b.parse().unwrap()).unwrap();
+    let turn = session(&st).doc.table().local(row).rotation;
+    assert!(turn.angle_between(DQuat::IDENTITY) > 0.1, "the part's own frame is square to its faces: {turn}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Adds a closed prism of `sides` on a circle of `radius` about Z, from `low` to `high`, facing out,
+/// or in for a cavity.
+fn prism(mesh: &mut (Vec<DVec3>, Vec<[usize; 3]>), [radius, low, high]: [f64; 3], sides: usize, cavity: bool) {
+    let first = mesh.0.len();
+    for z in [low, high] {
+        mesh.0.extend((0..sides).map(|i| {
+            let turn = TAU * i as f64 / sides as f64;
+            DVec3::new(radius * turn.cos(), radius * turn.sin(), z)
+        }));
+    }
+    let at = |top: usize, i: usize| first + top * sides + i % sides;
+    let mut faces: Vec<[usize; 3]> = Vec::new();
+    for i in 0..sides {
+        faces.extend([[at(0, i), at(0, i + 1), at(1, i + 1)], [at(0, i), at(1, i + 1), at(1, i)]]);
+    }
+    for i in 1..sides - 1 {
+        faces.extend([[at(1, 0), at(1, i), at(1, i + 1)], [at(0, 0), at(0, i + 1), at(0, i)]]);
+    }
+    mesh.1.extend(faces.into_iter().map(|[a, b, c]| if cavity { [a, c, b] } else { [a, b, c] }));
+}
+
+/// A solid that features cannot all follow, a drum with a closed cavity and a loose pin beside it,
+/// still becomes a part: it is drawn, weighs, measures, saves and opens again.
+#[test]
+fn a_solid_with_a_cavity_opens_and_weighs() {
+    let dir = scratch("cavity");
+    let mut mesh = (Vec::new(), Vec::new());
+    prism(&mut mesh, [20.0, 0.0, 30.0], 48, false);
+    prism(&mut mesh, [8.0, 10.0, 20.0], 32, true);
+    prism(&mut mesh, [3.0, 0.0, 12.0], 24, false);
+    let pin = mesh.0.len() - 48;
+    mesh.0[pin..].iter_mut().for_each(|p| p.x += 40.0);
+    let file = dir.join("drum.usda");
+    let body = usd_mesh("Drum", &mesh.0, &mesh.1, "");
+    let head = "#usda 1.0\n(\ndefaultPrim = \"World\"\nmetersPerUnit = 0.001\nupAxis = \"Z\"\n)\n";
+    std::fs::write(&file, format!("{head}def Xform \"World\"\n{{\n{body}}}\n")).unwrap();
+    let out = dir.join("drum.dwasm");
+    let mut st = state();
+    tool(&mut st, "import_scene", json!({ "path": file, "out": out }));
+    let before = placed(&st);
+    let drum = path_of(&st, "Drum");
+    let done = tool(&mut st, "assembly_parts", json!({ "action": "to_solid", "paths": [drum] }));
+    eprintln!("{}", done["converted"]);
+    let part = &done["converted"][0];
+    assert_eq!((&part["solids"], &part["fitted"]["cylinders"]), (&json!(2), &json!(3)), "{part}");
+    same_places(&before, &placed(&st), 0.05);
+    tool(&mut st, "assembly_save", json!({ "path": out }));
+    let mut again = state();
+    tool(&mut again, "open", json!({ "path": out }));
+    let weighed = tool(&mut again, "assembly_mass_properties", json!({}));
+    let volume = weighed["mass_properties"]["volume_mm3"].as_f64().unwrap();
+    let expected = PI * (20.0 * 20.0 * 30.0 - 8.0 * 8.0 * 10.0 + 3.0 * 3.0 * 12.0);
+    assert!((volume - expected).abs() < 1e-3 * expected, "{volume} for {expected}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The scene files of other programs: every mesh of sand3d's washer becomes a part in its place.
+/// The meshes of NVIDIA's SimReady box are open sheets, and sand3d's bracket passes through itself
+/// where its corners are rounded: they stay as they are, and the answer says why.
+#[test]
+fn meshes_other_programs_wrote_become_parts() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/fixtures/scene-import");
+    let dir = scratch("others");
+    for (file, parts, why) in [
+        ("sand3d-washer/washer.glb", 7, ""),
+        ("sand3d-bracket/bracket.stl", 0, "plate: Its surface crosses or touches itself."),
+        ("omniverse-cubebox/cubebox_a02.usd", 0, "open edges"),
+    ] {
+        let mut st = state();
+        let name = Path::new(file).file_stem().unwrap().to_string_lossy().into_owned();
+        tool(&mut st, "import_scene", json!({ "path": fixtures.join(file), "out": dir.join(format!("{name}.dwasm")) }));
+        let before = placed(&st);
+        let roots: Vec<String> =
+            session(&st).components().iter().map(|r| session(&st).doc.table().path(*r).to_string()).collect();
+        let started = Instant::now();
+        let done = attempt(&mut st, "assembly_parts", json!({ "action": "to_solid", "paths": roots }));
+        let done = match done {
+            Ok(done) => done,
+            Err(said) => {
+                eprintln!("{file}: {said}");
+                assert!(parts == 0 && said.contains(why), "{file}: {said}");
+                assert_eq!(placed(&st), before);
+                continue;
+            }
+        };
+        let (made, stayed) = (done["converted"].as_array().unwrap(), done["stayed_meshes"].as_array().unwrap());
+        eprintln!("{file}: {:?}", started.elapsed());
+        for part in made {
+            let part: soliddraft_assembly::SolidReport = serde_json::from_value(part.clone()).unwrap();
+            eprintln!("  {}: {} (exact: {})", part.name, part.lines().join(" "), part.exact);
+            assert!(part.distance_mm <= part.within_mm, "{part:?}");
+        }
+        for mesh in stayed {
+            eprintln!("  stayed: {mesh}");
+        }
+        assert_eq!((made.len(), stayed.len()), (parts, 0), "{file}: {done}");
+        same_places(&before, &placed(&st), 0.1);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+type App<'a> = Harness<'a, SolidDraftApp>;
+
+fn settle(h: &mut App<'_>) {
+    let until = Instant::now() + Duration::from_secs(600);
+    loop {
+        h.run_steps(4);
+        if !session(&h.state().state).doc.is_loading() {
+            break;
+        }
+        assert!(Instant::now() < until, "the assembly did not settle");
+    }
+    h.run_steps(12);
+}
+
+fn snapshot(h: &mut App<'_>, name: &str) {
+    let dir = std::env::var_os("SOLIDDRAFT_SCENE_SOLIDS_PROOF_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/scene-solids-test"));
+    std::fs::create_dir_all(&dir).unwrap();
+    h.render().unwrap().save(dir.join(format!("{name}.png"))).unwrap();
+}
+
+fn button(h: &mut App<'_>, name: &str) {
+    let role = egui::accesskit::Role::Button;
+    assert!(h.query_all_by_role_and_label(role, name).next().is_some(), "no button {name}");
+    h.get_all_by_role_and_label(role, name).next().unwrap().click();
+    h.run_steps(8);
+}
+
+/// In the window: the right-click menu of a mesh opens the panel, and a conversion ends in a report
+/// of what was fitted.
+#[test]
+fn the_window_converts_a_mesh_from_its_menu() {
+    let instance = egui_wgpu::wgpu::Instance::default();
+    let adapters = pollster::block_on(instance.enumerate_adapters(egui_wgpu::wgpu::Backends::all()));
+    if adapters.is_empty() {
+        assert!(std::env::var_os("SOLIDDRAFT_REQUIRE_GPU").is_none(), "required GPU unavailable");
+        eprintln!("no GPU adapter; skipping");
+        return;
+    }
+    let dir = scratch("window");
+    soliddraft_app::file::set_config_dir(Some(dir.join("config")));
+    let mut h: App<'static> = Harness::builder()
+        .with_size(vec2(1600.0, 1000.0))
+        .with_pixels_per_point(1.0)
+        .with_render_every_step(true)
+        .with_step_dt(1.0 / 60.0)
+        .wgpu()
+        .build_eframe(|cc| SolidDraftApp::new(cc, soliddraft_app::startup::new_document(), Automation::default()));
+    h.run_steps(3);
+    let out = dir.join("rig.dwasm");
+    tool(&mut h.state_mut().state, "import_scene", json!({ "path": scene(&dir), "out": out }));
+    h.state_mut().state.push(AppAction::Assembly(AssemblyAction::Show));
+    settle(&mut h);
+    h.state_mut().state.assembly.session.as_mut().unwrap().viewport.camera.set_view(StandardView::Isometric);
+    h.state_mut().state.push(AppAction::Assembly(AssemblyAction::ZoomFit));
+    settle(&mut h);
+    let group = path_of(&h.state().state, "Block").parse::<soliddraft_assembly::OccurrencePath>().unwrap();
+    let group = group.parent().unwrap();
+    h.state_mut().state.assembly.session.as_mut().unwrap().expanded.insert(group);
+    settle(&mut h);
+    let before = placed(&h.state().state);
+    let step = session(&h.state().state).doc.undo_depth();
+
+    let ask = |h: &mut App<'_>| {
+        let row = egui::accesskit::Role::Button;
+        h.get_all_by_role_and_label(row, "Block").next().expect("the mesh's row").click_secondary();
+        h.run_steps(8);
+        button(h, "Convert to solid…");
+        assert!(h.query_all_by_label_contains("Every part of the same shape (3)").next().is_some());
+    };
+    ask(&mut h);
+    snapshot(&mut h, "1-panel");
+    h.get_all_by_label_contains("Every part of the same shape (3)").next().unwrap().click();
+    h.run_steps(4);
+    button(&mut h, "Convert");
+    let until = Instant::now() + Duration::from_secs(600);
+    while h.query_all_by_label("Converted to solid").next().is_none() {
+        assert!(Instant::now() < until, "the conversion did not end");
+        h.run_steps(2);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    settle(&mut h);
+    snapshot(&mut h, "2-report");
+    assert!(h.query_all_by_label("Fitted 6 flat faces, 1 cylinder. The part has 7 faces.").next().is_some());
+    assert!(h.query_all_by_label_contains("It lies at most 0.06").next().is_some());
+    assert_eq!(session(&h.state().state).doc.undo_depth(), step + 1);
+    button(&mut h, "Close");
+    settle(&mut h);
+    same_places(&before, &placed(&h.state().state), 0.01);
+    snapshot(&mut h, "3-parts");
+    let _ = std::fs::remove_dir_all(dir);
+}

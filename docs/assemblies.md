@@ -339,7 +339,11 @@ frame, so a minute of motion takes 5 seconds. A pair of 1:40 gears whose fast on
 times a second takes 11 ms a frame, since its steps are as short as the fast gear needs.
 
 `begin_motion` solves it beside the window instead, on a thread or on the browser's worker, and
-`poll_motion` takes the frames as they are found. `cancel_motion` keeps those there are.
+`poll_motion` takes the frames as they are found. `cancel_motion` keeps those there are. On the
+201-part assembly of `ci/scenarios/assembly-200.json`, in a release build on a desktop PC, four
+seconds of motion take 2.2 s to solve so. The window's own work for a frame, without drawing it,
+is then 1.3 ms and at most 8 ms, and while it plays 1 ms and at most 2.1 ms
+(`tests/assembly_speed.rs`).
 
 The Motion panel (`crates/soliddraft-app/src/timeline/`) shows the timeline along the bottom of
 the window: a ruler, a row for each driven mate, one for the explode steps, one for the view,

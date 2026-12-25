@@ -165,7 +165,6 @@ impl Job {
                 every(count)
             }
         };
-        let turns = shot.kind == Kind::Turntable;
         let timeline_camera = plays && keys_camera && shot.view.is_none();
 
         // Said before any work, when this computer cannot make the video.

@@ -546,7 +546,7 @@ impl CommandSpec {
         self
     }
 
-    fn both(mut self) -> Self {
+    pub(crate) fn both(mut self) -> Self {
         self.workspace = Workspace::Both;
         self
     }

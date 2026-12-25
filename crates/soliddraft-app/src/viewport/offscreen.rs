@@ -146,7 +146,6 @@ impl Offscreen {
         doc: &Document,
         size: [u32; 2],
     ) -> Result<Picture, Box<dyn Error>> {
-        let [width, height] = size;
         let mut camera = Camera::default();
         camera.fit(doc.bounds());
         camera.tick(10.0);

@@ -174,6 +174,24 @@ fn pictures(path: &Path) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// Where the pictures of a run are kept for review.
+fn kept(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/renders");
+    std::fs::create_dir_all(&folder).unwrap();
+    folder.join(name)
+}
+
+/// With `SOLIDDRAFT_RENDER_VIDEO` set, whether to make videos too: the runs that keep them
+/// for review ask, and on Linux let Cisco's encoder be downloaded into their data folder.
+fn videos() -> bool {
+    let asked = std::env::var_os("SOLIDDRAFT_RENDER_VIDEO").is_some();
+    #[cfg(target_os = "linux")]
+    if asked {
+        soliddraft_video::cisco::Store::default().install().unwrap();
+    }
+    asked
+}
+
 /// Where the red slider's front edge is, in pixels from the left: the right side of the
 /// last column with red in it.
 fn front(picture: &image::RgbaImage) -> f64 {
@@ -219,6 +237,22 @@ fn a_press_is_pictured_where_its_mates_put_it() {
     // Crank at 180 degrees the front is at 60 + 16, after one second at 100.853.
     assert!((at(0) - third(76.0)).abs() <= 1.0, "at the start {}", at(0));
     assert!((at(30) - third(100.853)).abs() <= 1.0, "after one second {}", at(30));
+
+    std::fs::copy(&one, kept("press-after-1-s.png")).unwrap();
+    std::fs::write(kept("press-clip-frame-031.png"), &all[30]).unwrap();
+    std::fs::write(kept("press-clip-frame-001.png"), &all[0]).unwrap();
+    if videos() {
+        let made = json!({ "path": kept("press-motion.mp4"), "kind": "clip" });
+        assert_eq!(call(&mut state, "export_render", made).unwrap()["pictures"], json!(210));
+        let made = json!({ "path": kept("press-turntable.mp4"), "kind": "turntable", "camera": null, "fit": true });
+        call(&mut state, "export_render", made).unwrap();
+        // From the side and above, fitted and with edges: what a product picture of the press
+        // looks like.
+        state.assembly.session.as_mut().unwrap().viewport.display = DisplayMode::ShadedWithEdges;
+        let camera = json!({ "target": [0, 0, 0], "distance": 500, "yaw": -55, "pitch": 35 });
+        let made = json!({ "path": kept("press-product.png"), "camera": camera, "fit": true });
+        call(&mut state, "export_render", made).unwrap();
+    }
 
     // A turntable goes once round in 6 seconds: 180 pictures, the last not the first again.
     let turn = dir.join("turn.zip");
@@ -273,6 +307,9 @@ fn a_see_through_part_shows_what_is_behind_it() {
     assert_eq!(solid.get_pixel(2, 2), seen.get_pixel(2, 2));
     let changed = solid.pixels().zip(seen.pixels()).filter(|(a, b)| a != b).count();
     assert!(changed > 640 * 360 / 20, "{changed} pixels of the part changed");
+
+    std::fs::copy(dir.join("solid.png"), kept("part.png")).unwrap();
+    std::fs::copy(dir.join("see-through.png"), kept("part-see-through.png")).unwrap();
 
     // Only an assembly has a timeline.
     let clip = json!({ "path": dir.join("clip.zip"), "kind": "clip" });

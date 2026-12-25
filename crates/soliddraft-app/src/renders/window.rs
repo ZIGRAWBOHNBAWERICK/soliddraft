@@ -139,7 +139,7 @@ fn size(ui: &mut egui::Ui, dialog: &mut Dialog) {
     ui.horizontal(|ui| {
         ui.label("Size");
         let chosen = SIZES.iter().find(|(_, size)| *size == dialog.shot.size && !dialog.custom);
-        egui::ComboBox::from_id_salt("render size").selected_text(chosen.map_or("Custom", |(name, _)| name)).show_ui(
+        egui::ComboBox::from_id_salt("render size").selected_text(chosen.map_or("Custom", |&(name, _)| name)).show_ui(
             ui,
             |ui| {
                 for (name, size) in SIZES {

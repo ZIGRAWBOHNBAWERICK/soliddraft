@@ -113,6 +113,7 @@ impl Default for Shot {
 }
 
 /// What an export wrote.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct Exported {
     /// The file.

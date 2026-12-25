@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use super::{FPS, Kind, Shot, View};
+use super::{Kind, Shot, View};
 use crate::state::AppState;
 
 /// Runs the tools. `None` hands the call on.
@@ -19,6 +19,7 @@ fn export(state: &mut AppState, input: &Value) -> Result<Value, String> {
     let shot = shot(input)?;
     #[cfg(not(target_arch = "wasm32"))]
     {
+        use super::FPS;
         let made = super::export(state, &shot, &path).map_err(|e| crate::geometry_message::for_user(&e))?;
         let mut answer = json!({
             "file": made.path,

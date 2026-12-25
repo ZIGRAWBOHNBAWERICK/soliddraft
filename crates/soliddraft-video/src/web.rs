@@ -1,6 +1,6 @@
 //! In a browser: WebCodecs encodes, on its own time, and the file is written here.
 
-use js_sys::{Array, Boolean, Uint8Array};
+use js_sys::{Array, Uint8Array};
 use wasm_bindgen::prelude::*;
 
 use crate::{I420, Settings, Status, mp4};
@@ -96,10 +96,7 @@ impl Encoder {
         let samples: Vec<mp4::Sample> = pictures
             .iter()
             .zip(keys.iter())
-            .map(|(data, key)| mp4::Sample {
-                data: Uint8Array::new(&data).to_vec(),
-                key: Boolean::from(key).value_of(),
-            })
+            .map(|(data, key)| mp4::Sample { data: Uint8Array::new(&data).to_vec(), key: key.as_bool() == Some(true) })
             .collect();
         mp4::write(&self.settings, &description, &samples)
     }

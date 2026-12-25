@@ -176,6 +176,42 @@ fn import() -> ImportStepFeature {
     ImportStepFeature::new("bracket.step", STEP.to_vec())
 }
 
+/// An import with a pose puts its solid there, exactly, and only then needs format 18. A file of
+/// an older format that holds one is refused, and an assembly's STEP export does not take the
+/// imported file, which has the solid elsewhere, for the part.
+#[test]
+fn an_import_puts_its_solid_where_its_pose_says() {
+    use soliddraft_model::file::IMPORT_POSE_FORMAT;
+    let source = include_bytes!("../../../ci/fixtures/import/block-closed.step");
+    let kernel = || -> Arc<dyn Kernel> { Arc::new(CatallaxKernel::new()) };
+    let centre = |doc: &Document| doc.kernel().mass_properties(doc.body().unwrap()).unwrap().centroid;
+    let mut plain = Document::new("Block", kernel());
+    let block = ImportStepFeature::new("block.step", source.to_vec());
+    add(&mut plain, FeatureKind::ImportStep(block.clone())).unwrap();
+    assert_eq!(plain.truth()["format"], "soliddraft-part/17");
+
+    // A quarter turn about Z, by a quaternion of any length, then a move.
+    let pose = soliddraft_kernel_api::ImportPose {
+        rotation: ["2", "0", "0", "2"].map(str::to_owned),
+        translation: ["1/3", "0", "100"].map(str::to_owned),
+    };
+    let mut doc = Document::new("Block", kernel());
+    add(&mut doc, FeatureKind::ImportStep(ImportStepFeature { pose: Some(pose), ..block })).unwrap();
+    let (was, now) = (centre(&plain), centre(&doc));
+    let expected = soliddraft_kernel_api::Vec3::new(1.0 / 3.0 - was.y, was.x, was.z + 100.0);
+    assert!(now.distance(expected) < 1e-9, "{now:?} for {expected:?}");
+    assert_eq!(doc.truth()["format"], IMPORT_POSE_FORMAT);
+    assert_ne!(doc.geometry_hash(), plain.geometry_hash());
+    let bytes = doc.to_bytes().unwrap();
+    let back = Document::from_bytes(&bytes, kernel()).unwrap();
+    assert_eq!((back.part_json(), centre(&back)), (doc.part_json(), now));
+    let older = doc.part_json().replace(IMPORT_POSE_FORMAT, "soliddraft-part/17");
+    let Err(refused) = Document::from_part_json(&older, kernel()) else { panic!("format 17 opened with a pose") };
+    assert!(refused.to_string().contains("requires soliddraft-part/18"), "{refused}");
+    let file = |doc: &Document| Document::read_step_head(&doc.to_bytes().unwrap(), None, kernel()).unwrap().step_file;
+    assert!(file(&plain).is_some() && file(&doc).is_none());
+}
+
 #[test]
 fn the_import_hashes_its_bytes_and_keeps_them_unchanged() {
     let i = import();

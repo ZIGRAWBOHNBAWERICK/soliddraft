@@ -236,6 +236,8 @@ impl Preview {
             return Err("Choose an imported feature to replace.".into());
         };
         let changed = old.sha256 != self.feature.sha256 || old.format != self.feature.format;
+        // The part was made round the solid as its import places it.
+        self.feature.pose = old.pose.clone();
         if changed && old.format == ImportFormat::Step && self.feature.format == ImportFormat::Step {
             match match_file(doc, old, &self.feature) {
                 Ok(swap) => {
@@ -390,6 +392,7 @@ fn match_file(doc: &Document, old: &ImportStepFeature, new: &ImportStepFeature) 
             .map(|(index, ((id, _), replaced))| {
                 let mut import = new.clone();
                 import.source_solid = replaced.source_solid.clone();
+                import.pose = imports[index].1.pose.clone();
                 import.source_bound_names = true;
                 import.face_names =
                     pairs[index].iter().map(|(old, new)| (new.clone(), names[index][old].clone())).collect();

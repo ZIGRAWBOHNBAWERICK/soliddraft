@@ -534,12 +534,23 @@ impl AssemblyDocument {
             }
             let after = file.part.to_bytes().map_err(failed)?;
             laid.reference.pinned = revision(&after)?;
-            laid.change = Some(FileChange { document: file.part.id(), path: copy, before: None, after: Some(after) });
+            laid.change = Some(FileChange {
+                document: file.part.id(),
+                path: copy,
+                before: None,
+                after: Some(after),
+                on_disk: true,
+            });
         } else if file.changed {
             let after = file.part.to_bytes().map_err(failed)?;
             laid.reference.pinned = revision(&after)?;
-            laid.change =
-                Some(FileChange { document, path: opened.file, before: Some(opened.bytes), after: Some(after) });
+            laid.change = Some(FileChange {
+                document,
+                path: opened.file,
+                before: Some(opened.bytes),
+                after: Some(after),
+                on_disk: true,
+            });
         }
         Ok(laid)
     }

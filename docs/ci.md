@@ -93,7 +93,12 @@ the step copies into the page's `fixtures` folder. It opens the bracket through 
 worker, changes its depth, undoes, redoes, cancels an edit and edits again. In CI it is
 regression detection: it first times a fixed loop on the page's thread and flags the
 edits, Undo or Redo when they run longer than 250 ms scaled by how much slower the runner
-ran that loop than an Apple M3. A CPU loop does not calibrate GPU readback waits, so this
+ran that loop than an Apple M3. Each edit's longest page task is judged by its CPU time and
+by its own time, the time it ran or was blocked (on a lock, a worker or the graphics card).
+The time it was ready to run while another thread had the processor is the runner's doing
+and is left out: `ci/check-edit-off-thread-trace.py record` keeps each context switch of
+Chrome's renderers, which says whether a thread was preempted or gave up the processor. A
+CPU loop does not calibrate GPU readback waits, so this
 is not evidence toward the 250 ms target, which is measured separately on a Mac's real
 GPU. Every step logs its absolute time. Opening and Cancel are logged without a bound,
 since software rendering's pick readback still holds the page up to 0.8 s there.
@@ -111,6 +116,12 @@ stopped. The page must then still take input: the window closes, and a feature t
 selected afterwards draws in Details. A changed selection draws its Details button only
 in a later frame, so the check clicks Details once the read-only `shown_options` export
 reports the row selected and the button drawn, where that frame drew it.
+
+Every browser script under `ci/` that starts Chrome itself starts it through `ci/chrome.mjs`.
+There a keeper process leads the browser's process group and kills it when the check ends in
+any way, including a signal, a timeout or a kill, when the browser exits, and after 30
+minutes for a check that hangs. A browser that ends while its check still uses it fails the
+check.
 
 `ci/browser-preferences.mjs` runs the same application as two visitors, each in a
 browser context with its own storage. It starts Chrome itself and sends keys and clicks
@@ -162,21 +173,43 @@ The `mate-distance` acceptance scenario builds two parts, mates them through the
 
 Run CI tooling checks with `python3 -m unittest discover -s ci -p 'test_*.py'`. The lint job always runs this suite, including the frozen designer routing and gate fixtures.
 
+## Downloads
+
+No check depends on a server answering at every run. Every file the checks take from a server
+goes through `ci/fetch.py`, which keeps it in a cache under its pinned hash, asks a failing
+server again for a few minutes, checks the hash at each use and, when all that fails, says
+"could not download" and names the server. A set of files is pinned by SHA-256 in
+`ci/downloads.json` (the NIST analyzer, rustup-init, the OpenCASCADE Python wheels) or by a
+lockfile under `ci/npm` (the browser tools, Playwright). The `.github/actions/download`
+action keeps each set in the Actions cache, so its server is asked only when a pin changes;
+pip and npm then install from that cache without their index. Pinned tools in `ci/tools` use
+the same download code, and their installed binaries are cached as before. The QIF schema is
+kept in the repository.
+
+To move a pin, change the URL and SHA-256 in `ci/downloads.json`. A wheel set must hold the
+whole closure of its package; `pip install` without an index fails when one is missing. For
+npm, edit `package.json` and run `npm install --package-lock-only` beside it.
+
+Not through `ci/fetch.py`, because a tool of its own pins and checks them: crates
+(`Cargo.lock` checksums), Rust toolchains (rustup, with its own retries), Ubuntu packages
+(apt's signed indexes) and the job container image (pinned by digest). The browser tests
+use the runner's Chrome.
+
 ## Hosted manufacturing information checks
 
 The `step-opencascade` job compares OpenCASCADE's PMI readback with the fixture expectations. It checks the original P1 bracket, the new-kinds plate and the countersunk-hole plate on export and re-export. It also checks the P1 saved views and the received and patched STEP files. For saved views it checks projection, orientation and window, plus the name and resolved face of each displayed callout. OpenCASCADE reads the P1 bore finish through its graphical callout. The expectations list fields the reader cannot transfer. See [the OpenCASCADE checker](../ci/check-step-pmi.py).
 
 The same job compares the received and patched P1 files record by record. It checks the changed flatness value, the retained records and a byte-identical no-edit copy. It also reads the P1 3D PDF and its U3D stream to check the mesh, saved views, callout visibility, leader endpoints and Acrobat compatibility fields. Interactive rotation and view switching require a reader. See [the STEP patch checker](../ci/check-step-patch.py) and [the 3D PDF checker](../ci/check-pdf3d.py).
 
-The job also writes the P1 bracket's inspection requirements through `export_qif`. xmllint validates the file against the QIF 3.0 schema, pinned by commit and SHA-256 and downloaded for the run. The same script reads each requirement back against the inspection CSV: its faces, values, limits and datum order. See [the QIF checker](../crates/soliddraft-exchange/tests/check-qif.py).
+The job also writes the P1 bracket's inspection requirements through `export_qif`. xmllint validates the file against the QIF 3.0 schema, kept unchanged in `crates/soliddraft-exchange/tests/qif-3.0`. The same script reads each requirement back against the inspection CSV: its faces, values, limits and datum order. See [the QIF checker](../crates/soliddraft-exchange/tests/check-qif.py).
 
-The `step-nist` job checks the exported STEP files with the NIST STEP File Analyzer. The gate requires a clean syntax check and compares entity data and item names with the fixture expectations. Those results cover the syntax and readback checks, with no claim of strict AP242 rule conformance. The job keeps a reading for each file in the `sfa-readings` artifact. See [the NIST checker](../ci/check-step-sfa.py).
+The `step-nist` job checks the exported STEP files with the NIST STEP File Analyzer. The gate fails on any finding SFA reports (its reader's errors and warnings, and the messages on its error channel) and compares entity data and item names with the fixture expectations. It gives SFA the options file as the fixed relative name `options.dat` and fails unless SFA says it read it, because `sfa-cl.exe` silently drops an options path that holds letters of one of its command words, such as "vi". Those results cover the syntax and readback checks, with no claim of strict AP242 rule conformance. The job keeps a reading for each file in the `sfa-readings` artifact. See [the NIST checker](../ci/check-step-sfa.py).
 
 ## Windows runs on release branches
 
 Windows runs on GitHub-hosted runners, which cost paid minutes, so only release work selects it. A push to a `release/` branch selects `test-windows` and `package-windows` with every other unit, and `release.yml` always builds the Windows packages, so dry runs and tags publish them. Pull requests, main pushes and the nightly run skip Windows. A Windows-only fault can therefore land on `main` unnoticed until the next release branch or catch-up run.
 
-The [NIST readback check](#hosted-manufacturing-information-checks) belongs to the `step-opencascade` unit and runs on `windows-latest` without building anything, whenever that unit is selected, pull requests included. Its installer downloads SFA from a pinned NIST commit, checks the checksum and installs the IFCsvr toolkit without a window. Windows Server enables data execution prevention (DEP) for every program. DEP rejects the exception handlers in the reader's in-memory COM extension, causing `sfa-cl.exe` to exit at "Connecting to IFCsvr" with 0xE06D7363. The install step uses `Set-ProcessMitigation` to turn DEP off for `sfa-cl.exe` only. The hosted runner has no Excel, so the check uses the entity CSVs and the syntax checker. `sfa-cl.exe` closes every running Excel instance before reading a file, so the check refuses to run while Excel is open. Never run it on a desktop in use.
+The [NIST readback check](#hosted-manufacturing-information-checks) belongs to the `step-opencascade` unit and runs on `windows-latest` without building anything, whenever that unit is selected, pull requests included. Its installer takes SFA from the pinned NIST commit through [the download cache](#downloads) and installs the IFCsvr toolkit without a window. Windows Server enables data execution prevention (DEP) for every program. DEP rejects the exception handlers in the reader's in-memory COM extension, causing `sfa-cl.exe` to exit at "Connecting to IFCsvr" with 0xE06D7363. The install step uses `Set-ProcessMitigation` to turn DEP off for `sfa-cl.exe` only. The hosted runner has no Excel, so the check uses the entity CSVs and the syntax checker. `sfa-cl.exe` closes every running Excel instance before reading a file, so the check refuses to run while Excel is open. Never run it on a desktop in use.
 
 The routing rules name Windows, and the frozen routing fixtures pin them. `select()` in `ci/select-checks.py` drops the two units last unless `windows_selected()` allows them, and the accepted selector goes through the same function without that permission. The candidate selection is united with the accepted one, so the accepted selector never removes Windows. The merge gate skips Windows when it is unselected. When Windows is selected, the gate requires it to be green like any other unit.
 
@@ -204,7 +237,7 @@ The running selector and its map are the candidate policy; `--head` names the tr
 |---|---|---|
 | `ci/browser-journal.js` | `web` | Browser journal check in the web job |
 | `ci/browser-kernel-worker.js` | `web` | Browser kernel worker check in the web job |
-| `ci/browser-edit-off-thread.js`, `ci/check-edit-off-thread-trace.py` | `web` | Detect main-thread bracket builds with a runner-scaled budget. The first edit, Undo and Redo check elapsed time. After Cancel, the trace checks renderer main-thread CPU time and elapsed time, with 15% headroom for elapsed time. |
+| `ci/browser-edit-off-thread.js`, `ci/check-edit-off-thread-trace.py` | `web` | Detect main-thread bracket builds with a runner-scaled budget. For both edits, Undo and Redo, the trace check bounds the page thread's CPU time, and its own time with 15% headroom. Own time is elapsed time less the time the thread was preempted, which the check records from the kernel's context switches. |
 | `ci/browser-part-check.js` | `web` | Browser Inspect > Check in the web job |
 | `ci/browser-preferences.mjs` | `web` | Browser preferences check in the web job |
 | `ci/browser-manufacturing-information.mjs`, `ci/fixtures/pmi/p1-bracket-pmi.step` | `web` | Browser check: Import STEP reads the bracket's manufacturing information, and the items stay on their faces through save and a fresh reopen |

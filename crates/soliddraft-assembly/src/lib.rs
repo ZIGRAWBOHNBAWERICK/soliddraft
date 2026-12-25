@@ -64,6 +64,7 @@ pub mod reference_mesh;
 pub mod scene;
 pub mod schema;
 pub mod simulation;
+pub mod solids;
 pub mod source;
 pub mod step;
 pub mod store;
@@ -74,6 +75,7 @@ pub use binary::BinaryError;
 pub use bom::{Bom, BomLine, BomView};
 pub use configuration::{ComponentState, ConfigState, Configuration, Configurations, ExplodeStep, MateState, Shows};
 pub use configure::{PlacedOccurrence, Reconfigured, component_path};
+pub use cuts::files::HeldChange;
 pub use cuts::parts::{PartsWrite, SharedPart, SharedParts, WritePlan};
 pub use cuts::shape::{CutPartState, CutRole, Reached};
 pub use cuts::{
@@ -117,8 +119,12 @@ pub use schema::{
 };
 pub use schema::{CollisionChoice, CollisionShape};
 pub use simulation::{SimExtra, SimJoint, SimLink, SimRef, Simulation};
+pub use solids::{
+    PlacedSolids, SolidJob, SolidLook, SolidPart, SolidPlan, SolidReport, SolidsWanted, StepSolid, fitting_distance,
+    millimetres, solid_from_step, solids_from_mesh,
+};
 pub use source::{DisplaySource, FileSource, KernelSource};
-pub use step::{BuiltPart, StepDocuments, StepImport, StepPlan, StepWritten, build_part, write_step};
+pub use step::{BuiltPart, StepDocuments, StepImport, StepPlan, StepWritten, build_part, part_copy, write_step};
 pub use store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, Freshness, LoadState};
 pub use subassembly::{FormCode, FormPlan, FormRefusal, FormRequest, FormStatus, Formed, Migration};
 

@@ -1128,13 +1128,10 @@ impl SolidDraftApp {
                 ) else {
                     return;
                 };
-                match crate::scene_import::import(&path, &out, crate::scene_import::Choices::default()) {
-                    Ok(record) => {
-                        self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::Open(out)));
-                        crate::scene_import::note(&mut self.state, &record);
-                    }
-                    Err(message) => self.state.note(message, NoteKind::Error),
-                }
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::step_assembly::import_scene(ctx, &mut self.state, path, out);
+                #[cfg(target_arch = "wasm32")]
+                let _ = (path, out);
             }
             AppAction::Open(path) => {
                 let path = path

@@ -1239,6 +1239,11 @@ pub struct ImportStepFeature {
     /// ordinal the earlier files used, so no new face takes an earlier face's number.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub new_ordinals_from: u32,
+    /// Where the solid goes in the part, when not where the file has it: a turn and a move,
+    /// exactly. The part's own frame is then the one its maker meant, whatever frame the file
+    /// was written in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose: Option<soliddraft_kernel_api::ImportPose>,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -1268,6 +1273,7 @@ impl ImportStepFeature {
             decisions: BTreeMap::new(),
             face_names: BTreeMap::new(),
             new_ordinals_from: 0,
+            pose: None,
         }
     }
 

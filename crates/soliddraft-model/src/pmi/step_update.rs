@@ -117,6 +117,7 @@ impl Document {
             decisions: &[],
             route: None,
             numbering: None,
+            pose: None,
         };
         let Ok(result) = self.kernel().import_source(import.format, &OpTag::new("step-update.body"), &request) else {
             return false;
@@ -147,6 +148,11 @@ impl Document {
         if imports.iter().any(|(_, other)| other.sha256 != import.sha256) {
             return Err(format!(
                 "The part holds more than one imported STEP file, so there is no one file to update. {INSTEAD}"
+            ));
+        }
+        if import.pose.is_some() {
+            return Err(format!(
+                "The import turned the body, so the part does not have it where the imported file does. {INSTEAD}"
             ));
         }
         // Only a sketch or a plane leaves the body as the file has it.

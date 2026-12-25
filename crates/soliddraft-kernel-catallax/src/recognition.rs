@@ -144,6 +144,7 @@ mod tests {
                     decisions: &[],
                     route: None,
                     numbering: None,
+                    pose: None,
                 },
             )
             .unwrap();

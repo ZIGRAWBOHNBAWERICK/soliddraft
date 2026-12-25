@@ -183,12 +183,11 @@ fn a_turned_cut_takes_a_groove_out_and_both_need_format_19() {
     assert_eq!(back.to_bytes().unwrap(), bytes);
     let json = d.part_json();
     assert!(json.contains(THREAD_MARK_FORMAT));
-    for (tag, says) in
-        [("soliddraft-part/17", "require soliddraft-part/19"), ("soliddraft-part/18", "this version reads")]
-    {
+    // An older tag on it is a mistake, whatever that version was for.
+    for tag in ["soliddraft-part/17", "soliddraft-part/18"] {
         let other = json.replace(THREAD_MARK_FORMAT, tag);
         let error: FileError = Document::from_part_json(&other, Arc::new(CatallaxKernel::new())).err().unwrap();
-        assert!(error.to_string().contains(says), "{tag}: {error}");
+        assert!(error.to_string().contains("require soliddraft-part/19"), "{tag}: {error}");
     }
 }
 

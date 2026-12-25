@@ -236,16 +236,17 @@ pub(crate) fn open(state: &mut AppState, path: PathBuf) -> Result<Value, String>
 }
 
 pub(crate) fn step(state: &mut AppState, undo: bool) -> Result<Value, String> {
-    let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-    let label = if undo { s.doc.undo_label() } else { s.doc.redo_label() }
-        .ok_or(if undo { "nothing to undo in the assembly" } else { "nothing to redo in the assembly" })?
-        .to_owned();
-    if undo {
-        s.doc.undo();
-    } else {
-        s.doc.redo();
+    if state.assembly.session.is_none() {
+        return Err("no assembly is open".into());
     }
-    s.doc.finish_loading();
+    let label = super::step(state, undo).ok_or(if undo {
+        "nothing to undo in the assembly"
+    } else {
+        "nothing to redo in the assembly"
+    })?;
+    if let Some(s) = state.assembly.session.as_mut() {
+        s.doc.finish_loading();
+    }
     Ok(json!({ "done": label, "document": "assembly", "assembly": summary(state) }))
 }
 

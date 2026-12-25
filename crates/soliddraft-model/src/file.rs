@@ -14,7 +14,7 @@
 //!   fillet setback fits and faces replaced onto a plane, `/10` for wraps and fills,
 //!   `/11` for offset paths, `/13` for sheet metal, `/15` for a part that keeps its script,
 //!   `/16` for references to other parts of an assembly, `/17` for bodies read from a
-//!   file, or `/19` for threads on shafts and turned cuts), the part's name and units, every feature in tree order with its parameters, sketch
+//!   file, `/18` for one its import turns or moves, or `/19` for threads on shafts and turned cuts), the part's name and units, every feature in tree order with its parameters, sketch
 //!   and persistent
 //!   references, the rollback bar and the next free feature id, and when it has them
 //!   the part's text properties and its material and appearance assignments with copies
@@ -137,8 +137,10 @@ const IN_CONTEXT_VERSION: u32 = 16;
 /// the names of the file's faces by their numbers in it.
 pub const READINGS_FORMAT: &str = "soliddraft-part/17";
 const READINGS_VERSION: u32 = 17;
-/// Held for a part that keeps the pose of an import. This version does not read it.
-const RESERVED_VERSION: u32 = 18;
+/// Parts with an import that turns or moves its solid require this version, which also reads
+/// everything before it. An older reader would put the solid where its file has it.
+pub const IMPORT_POSE_FORMAT: &str = "soliddraft-part/18";
+const IMPORT_POSE_VERSION: u32 = 18;
 /// Parts with the mark of a thread on a shaft, or with a turned cut, require this version,
 /// which also reads everything before it. An older reader does not know the one, and would
 /// add what the other takes away.
@@ -176,7 +178,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {THREAD_MARK_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {THREAD_MARK_FORMAT}, {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -312,6 +314,8 @@ impl Document {
         };
         let format = if holds(uses_thread_marks) {
             THREAD_MARK_FORMAT
+        } else if holds(uses_import_poses) {
+            IMPORT_POSE_FORMAT
         } else if holds(reads_files) {
             READINGS_FORMAT
         } else if holds(crate::context::needs_format) {
@@ -521,7 +525,10 @@ impl Document {
             .iter()
             .map(|f| match &f.kind {
                 crate::FeatureKind::ImportStep(i)
-                    if !f.suppressed && i.format == ImportFormat::Step && i.decisions.is_empty() =>
+                    if !f.suppressed
+                        && i.format == ImportFormat::Step
+                        && i.decisions.is_empty()
+                        && i.pose.is_none() =>
                 {
                     Some(i)
                 }
@@ -642,7 +649,7 @@ impl Document {
     ) -> Result<Document, FileError> {
         let probe: Value = serde_json::from_str(text)?;
         let found = probe.get("format").and_then(|f| f.as_str()).unwrap_or_default().to_string();
-        let known = |m: &u32| (1..=newest).contains(m) && *m != RESERVED_VERSION;
+        let known = |m: &u32| (1..=newest).contains(m);
         let Some(version) = format_major(&found, "soliddraft-part").filter(known) else {
             return Err(FileError::Format { found });
         };
@@ -725,6 +732,11 @@ impl Document {
         }
         if version < SHEET_METAL_VERSION && uses_sheet_metal(&recipe.features) {
             return Err(FileError::Invalid(format!("sheet metal flanges require {SHEET_METAL_FORMAT} or later")));
+        }
+        if version < IMPORT_POSE_VERSION && uses_import_poses(&recipe.features) {
+            return Err(FileError::Invalid(format!(
+                "an import that turns its solid requires {IMPORT_POSE_FORMAT} or later"
+            )));
         }
         if version < IN_CONTEXT_VERSION && crate::context::needs_format(&recipe.features) {
             return Err(FileError::Invalid(format!("in-context references require {IN_CONTEXT_FORMAT} or later")));
@@ -1008,6 +1020,11 @@ fn inline_hash(mut truth: Value) -> ContentHash {
         let sha256 = record.get("source")?.get("sha256")?.as_str()?;
         table.get(sha256).map(String::as_str)
     })
+}
+
+/// Whether any import turns or moves its solid.
+fn uses_import_poses(features: &[Feature]) -> bool {
+    features.iter().any(|f| matches!(&f.kind, crate::FeatureKind::ImportStep(import) if import.pose.is_some()))
 }
 
 /// Whether any saved path is offset.

@@ -1,4 +1,4 @@
-//! The assembly as a .glb file for Blender: three assemblies, what each file holds, and the
+//! The assembly as a .glb file for Blender: a few assemblies, what each file holds, and the
 //! places, names, colours and camera Blender has to show for it.
 //!
 //! With `SOLIDDRAFT_BLENDER_PROOF_DIR` set, each case writes `<name>.glb` and `<name>.json`
@@ -446,6 +446,16 @@ fn shared_meshes_are_written_once_and_sub_assemblies_keep_their_names() {
     // Only what lifts off has keys, and the camera.
     assert_eq!(moving(&file), names(&["Far/Plate", "Far/Pin", "Spare", "Camera"]));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_assembly_without_a_timeline_is_written_still() {
+    let mut r = bars("Still", &[("Bed", &[-60.0, 0.0], None, Placement::IDENTITY)]);
+    let (made, _) = expect("still", &mut r.doc, &[]);
+    assert_eq!((made.parts, made.length, made.camera), (vec!["Bed".to_owned()], 0.0, None));
+    let file = chunk(&made.bytes);
+    assert_eq!((file.get("animations"), file.get("cameras")), (None, None));
+    std::fs::remove_dir_all(r.dir).unwrap();
 }
 
 #[test]

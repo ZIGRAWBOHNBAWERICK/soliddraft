@@ -386,7 +386,7 @@ reply to an export says both, with the numbers.
 
 A time at which the mates let the motion go no further refuses the export, with that time.
 
-CI writes three assemblies and opens them in the Khronos glTF validator and in Blender
+CI writes four assemblies and opens them in the Khronos glTF validator and in Blender
 without a window (`ci/check-blender.py`, both pinned).
 
 ## Pack and Go

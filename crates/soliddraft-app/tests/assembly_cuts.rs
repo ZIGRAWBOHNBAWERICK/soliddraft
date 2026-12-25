@@ -151,7 +151,12 @@ fn a_hole_series_through_three_plates_shows_in_each_configuration_and_its_drawin
     state.send_chat();
     state.wait_assistant();
     let card = state.chat.book.proposals.last().expect("a card").clone();
-    assert_eq!(card.rows, [("Goes in".to_owned(), "This assembly".to_owned())]);
+    let said = |what: &str| card.rows.iter().find(|(named, _)| named == what).map(|(_, said)| said.as_str());
+    assert_eq!(said("Starts on").map(|s| s.ends_with(", at (0, 0, 10) in that part")), Some(true), "{:?}", card.rows);
+    assert_eq!((said("Cut"), said("Depth")), (Some("8 mm round"), Some("through everything")));
+    assert_eq!(said("Parts").map(|s| s.split(", ").count()), Some(3), "{:?}", card.rows);
+    assert_eq!(said("Goes in"), Some("This assembly"));
+    assert_eq!(said("Configurations"), Some("This one; the others leave it out"));
     assert!((volume(&mut state) - 3.0 * 16000.0).abs() < 0.5, "nothing changes until it is applied");
     state.apply_proposal(&card.id);
     let bored = 3.0 * 16000.0 - 3.0 * PI / 4.0 * 64.0 * 10.0;

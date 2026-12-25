@@ -857,6 +857,24 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let shown = s.call("assembly_explode", json!({ "exploded": true }));
     assert_eq!(shown["configurations"]["explode"]["shown"], true);
     s.call("assembly_explode", json!({ "exploded": false }));
+    // The step and the camera on the timeline, set together; a view takes the window's camera along.
+    let key = |time, yaw| json!({ "time": time, "target": [0, 0, 0], "distance": 600, "yaw": yaw, "pitch": 30 });
+    let both = json!({
+        "action": "set", "explode": [{ "step": step, "start": 1, "length": 1 }], "camera": [key(0, -60), key(3, 30)],
+    });
+    let set = s.call("assembly_timeline", both);
+    assert_eq!((set["length"].as_f64(), &set["explode"][0]["in_active_configuration"]), (Some(3.0), &json!(true)));
+    let height = |moment: &serde_json::Value| {
+        let part = moment["parts"].as_array().unwrap().iter().find(|p| p["path"] == mover.as_str()).unwrap().clone();
+        part["placement"]["translation"].as_array().map_or(0.0, |t| t[2].as_f64().unwrap())
+    };
+    let start = s.call("assembly_timeline", json!({ "action": "at", "times": [0] }));
+    let seen = s.call("assembly_timeline", json!({ "action": "view", "time": 1.5 }))["moment"].clone();
+    assert!((height(&seen) - height(&start["moments"][0]) - 20.0).abs() < 1e-9, "{seen}");
+    assert_eq!(seen["camera"]["yaw"], -15.0);
+    let camera = &s.state.assembly.session.as_ref().unwrap().viewport.camera;
+    assert!((camera.yaw.to_degrees() + 15.0).abs() < 1e-3 && camera.distance == 600.0);
+    s.call("assembly_timeline", json!({ "action": "end_view" }));
     s.call("assembly_delete_explode_step", json!({ "step": step }));
     s.call("assembly_auto_explode", json!({ "distance": 20 }));
     s.call("undo", json!({}));

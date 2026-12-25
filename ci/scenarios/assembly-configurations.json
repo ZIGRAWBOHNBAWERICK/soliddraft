@@ -418,6 +418,75 @@
       ]
     },
     {
+      "tool": "assembly_timeline",
+      "arguments": {
+        "action": "set",
+        "explode": [
+          {
+            "step": 3,
+            "start": 0,
+            "length": 2
+          }
+        ],
+        "camera": [
+          {
+            "time": 0,
+            "target": [
+              0,
+              0,
+              0
+            ],
+            "distance": 600,
+            "yaw": -60,
+            "pitch": 30
+          },
+          {
+            "time": 2,
+            "target": [
+              0,
+              0,
+              0
+            ],
+            "distance": 600,
+            "yaw": 60,
+            "pitch": 30
+          }
+        ]
+      },
+      "checks": [
+        {
+          "pointer": "/result/length",
+          "approx": 2,
+          "tolerance": 0
+        },
+        {
+          "pointer": "/result/explode/0/in_active_configuration",
+          "equals": true
+        }
+      ]
+    },
+    {
+      "tool": "assembly_timeline",
+      "arguments": {
+        "action": "at",
+        "times": [
+          0.5
+        ]
+      },
+      "checks": [
+        {
+          "pointer": "/result/moments/0/parts/1/placement/translation/2",
+          "approx": 38.5,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/result/moments/0/camera/yaw",
+          "approx": -30,
+          "tolerance": 1e-06
+        }
+      ]
+    },
+    {
       "tool": "assembly_save",
       "arguments": {
         "path": "{bundle}/work/rig.dwasm"
@@ -483,6 +552,22 @@
       ]
     },
     {
+      "tool": "assembly_timeline",
+      "arguments": {
+        "action": "at",
+        "times": [
+          0.5
+        ]
+      },
+      "checks": [
+        {
+          "pointer": "/result/moments/0/parts/1/placement/translation/2",
+          "approx": 38.5,
+          "tolerance": 1e-06
+        }
+      ]
+    },
+    {
       "tool": "assembly_activate_configuration",
       "arguments": {
         "name": "Open"
@@ -500,6 +585,27 @@
         {
           "pointer": "/summary/assembly/configured/explode/steps",
           "length": 0
+        }
+      ]
+    },
+    {
+      "tool": "assembly_timeline",
+      "arguments": {
+        "action": "at",
+        "times": [
+          0.5
+        ]
+      },
+      "checks": [
+        {
+          "pointer": "/result/moments/0/parts/1/placement/translation/2",
+          "approx": 44.0,
+          "tolerance": 1e-06
+        },
+        {
+          "pointer": "/result/moments/0/camera/yaw",
+          "approx": -30,
+          "tolerance": 1e-06
         }
       ]
     },

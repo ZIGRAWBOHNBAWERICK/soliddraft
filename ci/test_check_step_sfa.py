@@ -14,16 +14,24 @@ spec = importlib.util.spec_from_file_location('check_step_sfa', ROOT / 'ci/check
 sfa = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sfa)
 
-# Lines from SFA 5.54 on the P1 bracket, and on a copy with a short entity and an unknown one.
-CLEAN = """Generating STEP Entity CSV files
+# Lines from SFA 5.54 on the new-kinds file, run with the check's options.
+CLEAN = """Using custom options file: C:\\...\\options.dat
+Generating STEP Entity CSV files
 datum (3)
 ROSE: warning: No system schema path. Set $ROSE_RUNTIME or $ROSE_SCHEMA.
-p1-bracket-pmi(7): "SetOfgeometric_tolerance_modifier": Best-fit class is "RoseEnumSet".
+ROSE: warning: ST-Runtime does not appear to be installed. Set $ROSE_RUNTIME or $ROSE_SCHEMAS.
+new-kinds-pmi(7): "SetOfgeometric_tolerance_modifier": Best-fit class is "RoseEnumSet".
 CSV files written to:
 """
-BROKEN = CLEAN + """broken(9292): error: Expecting 3 attributes, found 2 instead.
-broken(9491): warning: Unknown type 'NOT_AN_ENTITY', entity ignored.
-"""
+# Lines from SFA 5.54 on copies of that file with one fault each: a short entity, an unknown
+# entity, a reference to no entity, a string where a number belongs, a bad time stamp.
+FAULTS = [
+    "short-entity(26): error: Expecting 2 attributes, found 1 instead.",
+    "unknown-entity(26): warning: Unknown type 'NOT_AN_ENTITY', entity ignored.",
+    "dangling-reference: warning: Unresolved reference to instance #999999.",
+    "wrong-type(25): warning: Problems reading real in attribute 'double'.",
+    " ** FileTimeStamp has the wrong format.  See Header worksheet.  [addHeaderWorksheet]",
+]
 
 # CSV files as SFA writes them: a count line, the columns, then one row per entity.
 FILES = {
@@ -49,10 +57,31 @@ class Output(unittest.TestCase):
     def test_a_clean_run_has_no_findings(self):
         self.assertEqual(sfa.findings(CLEAN), [])
 
-    def test_syntax_errors_and_unknown_entities_are_findings(self):
-        self.assertEqual(sfa.findings(BROKEN), [
-            'line 9292: error: Expecting 3 attributes, found 2 instead.',
-            "line 9491: warning: Unknown type 'NOT_AN_ENTITY', entity ignored."])
+    def test_reader_errors_warnings_and_sfa_messages_are_findings(self):
+        self.assertEqual(sfa.findings(CLEAN + "\n".join(FAULTS)), [line.strip() for line in FAULTS])
+
+    def test_sfa_gets_an_options_name_it_cannot_misread_and_must_read_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            step = pathlib.Path(directory, 'bracket.step')
+            step.write_text('')
+            # A folder name like this one made SFA skip the options file and use its defaults.
+            work = pathlib.Path(directory, 'sfa-ovih21s8')
+            (work / 'bracket-sfa-csv').mkdir(parents=True)
+            for output, stop in ((CLEAN, None), ('** No options file was found.', 'did not read')):
+                run = mock.Mock(returncode=0, stdout=output.encode(), stderr=b'')
+                with mock.patch.object(sfa, 'excel_running', return_value=False), \
+                        mock.patch.object(sfa.subprocess, 'run', return_value=run) as ran, \
+                        mock.patch('builtins.print'):
+                    if stop:
+                        with self.assertRaisesRegex(SystemExit, stop):
+                            sfa.analyse('sfa-cl.exe', step, work)
+                    else:
+                        sfa.analyse('sfa-cl.exe', step, work)
+                options = ran.call_args.args[0][-1]
+                self.assertEqual(ran.call_args.kwargs['cwd'], work)
+                self.assertTrue((work / options).is_file())
+                # sfa-cl.tcl ignores an options argument that holds one of these.
+                self.assertFalse([word for word in ('vi', 'noo', 'sta', 'nol', 'syn', 'tre') if word in options])
 
     def test_a_crash_and_sfa_error_lines_are_findings(self):
         self.assertEqual(len(sfa.findings('*** Error processing #12=DATUM\n    while executing\n')), 2)

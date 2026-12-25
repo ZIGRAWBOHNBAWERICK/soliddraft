@@ -10,8 +10,13 @@ practices. Its command-line version runs only on Windows. Its PMI and validation
 reports need Microsoft Excel, which hosted runners lack, so this check uses what SFA gives
 without Excel: its syntax checker, and one CSV file per entity type it read.
 
-The check passes when SFA reports no syntax error or warning, and its reading equals
-<expected.json>: the rows of each entity type the expectation lists, and the items SFA
+The check passes when SFA reports no finding and its reading equals <expected.json>. A
+finding is what SFA itself reports as one: its STEP reader's "error:" and "warning:" lines,
+and the messages SFA writes on its error channel, marked with stars. SFA also writes
+progress notes on that channel when its Viewer is on, so the check must run SFA with the
+options below, and fails when SFA does not say it read them.
+
+The reading is the rows of each entity type the expectation lists, and the items SFA
 finds by name with the entity types it reads each one as. Entity numbers are left out, so
 the reading does not depend on the file's numbering. A text value of two lines, which SFA
 writes on two lines of its CSV file, is read as the one value it is. `--print` writes the whole reading in
@@ -71,22 +76,30 @@ set opt(xlMaxRows) 1048576
 foreach category {stepAP242 stepCOMM stepCOMP stepCPNT stepFEAT stepGEOM stepHOLE stepKINE stepMEAS stepOTHR stepPRES stepQUAL stepREPR stepSHAP stepTOLR} {set opt($category) 1}
 """
 
-# A syntax checker finding: "<file>(<line>): error: <text>" or "... warning: ...".
-FINDING = re.compile(r"^\s*\S+\((\d+)\): (error|warning): (.*)$")
+# The options file's name, given to SFA relative to the folder it runs in. sfa-cl.exe takes a
+# command-line argument for an options file only when it holds none of "vi", "noo", "sta",
+# "nol", "syn" and "tre" (sfa-cl.tcl), and otherwise runs with its default options without
+# failing. A full path into a temporary folder holds one of them now and then by chance.
+OPTIONS_FILE = "options.dat"
+# The STEP reader's two notices about the machine it runs on; every run prints them.
+MACHINE_NOTICES = ("ROSE: warning: No system schema path.",
+                   "ROSE: warning: ST-Runtime does not appear to be installed.")
 # A count line at the top of each CSV file: "datum (3)" or "(a)(b) (2)".
 COUNT = re.compile(r"^(.*) \((\d+)\)$")
 
 
 def findings(output):
-    """The syntax checker's errors and warnings, and SFA's own error lines."""
-    found = []
-    for line in output.splitlines():
-        match = FINDING.match(line)
-        if match:
-            found.append(f"line {match[1]}: {match[2]}: {match[3]}")
-        elif line.lstrip().startswith("*") or "Error processing" in line or "while executing" in line:
-            found.append(line.strip())
-    return found
+    """What SFA reports as a finding.
+
+    SFA's own syntax checker takes every line of the STEP reader with "error:" or "warning:"
+    (sfa-step.tcl). Not all carry a line number: an unresolved reference has none. SFA's own
+    messages start with stars.
+    """
+    lines = (line.strip() for line in output.splitlines())
+    return [line for line in lines
+            if not line.startswith(MACHINE_NOTICES)
+            and (line.startswith("*") or "error:" in line or "warning:" in line
+                 or "Error processing" in line or "while executing" in line)]
 
 
 def records(rows):
@@ -200,14 +213,15 @@ def analyse(sfa, step, work):
     work = pathlib.Path(work)
     copy = work / pathlib.Path(step).name
     shutil.copyfile(step, copy)
-    options = work / "options.dat"
-    options.write_text(OPTIONS)
-    run = subprocess.run([str(pathlib.Path(sfa).resolve()), str(copy), "csv", "noopen", str(options)],
+    (work / OPTIONS_FILE).write_text(OPTIONS)
+    run = subprocess.run([str(pathlib.Path(sfa).resolve()), str(copy), "csv", "noopen", OPTIONS_FILE],
                          cwd=work, capture_output=True, timeout=600)
     output = (run.stdout + run.stderr).decode("utf-8", errors="replace")
     print(output)
     if run.returncode != 0:
         raise SystemExit(f"SFA exited with {run.returncode} on {step}")
+    if "Using custom options file:" not in output:
+        raise SystemExit(f"SFA did not read the check's options on {step}; it ran with its own defaults")
     directory = work / f"{copy.stem}-sfa-csv"
     if not directory.is_dir():
         raise SystemExit(f"SFA wrote no CSV files for {step}")

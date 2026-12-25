@@ -170,7 +170,7 @@ The same job compares the received and patched P1 files record by record. It che
 
 The job also writes the P1 bracket's inspection requirements through `export_qif`. xmllint validates the file against the QIF 3.0 schema, pinned by commit and SHA-256 and downloaded for the run. The same script reads each requirement back against the inspection CSV: its faces, values, limits and datum order. See [the QIF checker](../crates/soliddraft-exchange/tests/check-qif.py).
 
-The `step-nist` job checks the exported STEP files with the NIST STEP File Analyzer. The gate requires a clean syntax check and compares entity data and item names with the fixture expectations. Those results cover the syntax and readback checks, with no claim of strict AP242 rule conformance. The job keeps a reading for each file in the `sfa-readings` artifact. See [the NIST checker](../ci/check-step-sfa.py).
+The `step-nist` job checks the exported STEP files with the NIST STEP File Analyzer. The gate fails on any finding SFA reports (its reader's errors and warnings, and the messages on its error channel) and compares entity data and item names with the fixture expectations. It gives SFA the options file as the fixed relative name `options.dat` and fails unless SFA says it read it, because `sfa-cl.exe` silently drops an options path that holds letters of one of its command words, such as "vi". Those results cover the syntax and readback checks, with no claim of strict AP242 rule conformance. The job keeps a reading for each file in the `sfa-readings` artifact. See [the NIST checker](../ci/check-step-sfa.py).
 
 ## Windows runs on release branches
 

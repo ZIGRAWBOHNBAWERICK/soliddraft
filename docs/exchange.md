@@ -226,8 +226,9 @@ the part changes.
 
 Accept saves the source bytes and digest as an import feature and builds an exact
 polyhedral solid with coplanar triangles merged into planar faces. The solid has
-volume and mass properties and can be saved, reopened and exported. Import scene
-continues to load reference meshes into assemblies.
+volume and mass properties and can be saved, reopened and exported. Each planar face has a
+name that lasts, after its first triangle in the file, so sketches, holes, fillets, colours
+and mates can use it. Import scene continues to load reference meshes into assemblies.
 
 MCP clients use `preview_import` with `format: "mesh"`, then `import_mesh` with
 the same path and preview token. Mesh solids take no repair answers.

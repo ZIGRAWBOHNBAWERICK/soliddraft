@@ -36,7 +36,7 @@ def evaluate(expr, **github):
     python = re.sub(r"vars\.(\w+)", r"v.get('\1', '')", python)
     python = re.sub(r"inputs\.(\w+)", r"i.get('\1', False)", python)
     python = re.sub(r"!(?!=)", " not ", python)
-    context = {"workflow": "Hosted CI", "head_ref": "", "run_id": "1", **github}
+    context = {"workflow": "Hosted CI", "event_name": "push", "head_ref": "", "run_id": "1", **github}
     return eval(python, {"__builtins__": {}}, {
         "g": context,
         "i": inputs,
@@ -328,6 +328,39 @@ class NightlyQualification(unittest.TestCase):
             self.assertEqual(set(selection['selected']), set(registry) - {'select', 'test-windows', 'package-windows'})
             self.assertEqual(selection['work'], dict.fromkeys(('packages', 'test_targets', 'scenarios')))
             self.assertIn('packaging=true', (temporary / 'output').read_text())
+
+
+    def test_pushes_and_manual_runs_cannot_cancel_the_nightly_run(self):
+        path = next(p for p in WORKFLOWS if p.name == 'hosted.yml')
+        group, _, _ = settings(path)
+        nightly = render(group, ref=MAIN, event_name='schedule')
+        for event, inputs in [('push', {}), ('workflow_dispatch', {}), ('workflow_dispatch', {'macos_tests': 'p t'})]:
+            with self.subTest(event=event, inputs=inputs):
+                self.assertNotEqual(render(group, ref=MAIN, event_name=event, inputs=inputs), nightly)
+
+
+class NamedMacOSTests(unittest.TestCase):
+    def test_a_run_of_named_tests_runs_only_them_and_is_no_merge_gate(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        text = (root / '.github/workflows/hosted.yml').read_text()
+        block = text.split('      - id: select\n', 1)[1].split('      - uses:', 1)[0]
+        script = textwrap.dedent(block.split('        run: |\n', 1)[1])
+        with tempfile.TemporaryDirectory() as directory:
+            temporary = pathlib.Path(directory)
+            env = dict(os.environ, RUNNER_TEMP=directory, BASE_SHA='HEAD', EVENT='workflow_dispatch',
+                       REF='', WINDOWS='', REFRESH_CATALLAX_VIEWS='false',
+                       MACOS_TESTS='soliddraft-app sweep_app app_tools',
+                       GITHUB_OUTPUT=str(temporary / 'output'), GITHUB_STEP_SUMMARY=str(temporary / 'summary'))
+            subprocess.run(['bash', '-e', '-c', script], cwd=root, env=env, check=True, capture_output=True, text=True)
+            selection = temporary / 'check-selection/selection.json'
+            self.assertEqual(json.loads(selection.read_text())['selected'], ['test-macos'])
+            # The plan passes the check the build job makes before it hands names to Cargo.
+            plan = runpy.run_path(str(root / 'ci/run-selected.py'))['read_plan'](selection)
+            self.assertEqual(plan['test_targets'], ['app_tools', 'sweep_app'])
+        gate = re.search(r'^  gate:\n    name: (.*)$', text, re.M)[1]
+        self.assertEqual(render(gate, event_name='workflow_dispatch', inputs={'macos_tests': 'p t'}),
+                         'Named macOS tests gate')
+        self.assertEqual(render(gate, event_name='workflow_dispatch'), 'Merge gate')
 
 
 class ReleaseBranchQualification(unittest.TestCase):

@@ -24,6 +24,10 @@ on:
         description: Also run the Windows tests and packages, which release branches always run
         type: boolean
         default: false
+      macos_tests:
+        description: 'Run only these macOS tests, as "package target target ..."'
+        type: string
+        default: ''
 
 env:
   CARGO_TERM_COLOR: always
@@ -37,9 +41,11 @@ permissions:
   contents: read
 
 # Superseded main and feature runs cancel. Release branch runs retain their
-# exact-commit evidence even while development continues.
+# exact-commit evidence even while development continues. The nightly run has a
+# group of its own: it is main's daily macOS run, and a run of it takes longer than
+# the time between two pushes, so in the pushes' group it rarely finished.
 concurrency:
-  group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/heads/release/') && github.run_id || github.head_ref || github.ref }}${{ inputs.benchmark_boat && '-boat-benchmark' || '' }}${{ inputs.benchmark_linux_only && '-linux-benchmark' || '' }}
+  group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/heads/release/') && github.run_id || github.head_ref || github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}${{ inputs.benchmark_boat && '-boat-benchmark' || '' }}${{ inputs.benchmark_linux_only && '-linux-benchmark' || '' }}${{ inputs.macos_tests && '-macos-tests' || '' }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/heads/release/') }}
 
 # Health records expire after 15 minutes. Archive consumers stay on GitHub.
@@ -77,6 +83,7 @@ jobs:
           WINDOWS: ${{ inputs.windows_catch_up }}
           BENCHMARK_LINUX_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark_linux_only }}
           REFRESH_CATALLAX_VIEWS: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh_catallax_views }}
+          MACOS_TESTS: ${{ inputs.macos_tests }}
         run: |
           mkdir -p "$RUNNER_TEMP/check-selection"
           if [[ "$REFRESH_CATALLAX_VIEWS" != true ]]; then
@@ -90,6 +97,16 @@ jobs:
                   json.dump(result, selection)
           else:
               result = json.load(open(sys.argv[1]))
+          if os.environ.get("MACOS_TESTS"):
+              if os.environ["REFRESH_CATALLAX_VIEWS"] == "true" or os.environ.get("BENCHMARK_LINUX_ONLY") == "true":
+                  sys.exit("Named macOS tests cannot be combined with another kind of manual run")
+              package, *targets = os.environ["MACOS_TESTS"].split()
+              if not targets:
+                  sys.exit("Name a package and at least one of its test targets")
+              result = {"selected": ["test-macos"], "reasons": {"test-macos": ["manual run of named macOS tests"]},
+                        "work": {"packages": [package], "test_targets": sorted(set(targets)), "scenarios": None}}
+              with open(sys.argv[1], "w") as selection:
+                  json.dump(result, selection)
           if os.environ.get("BENCHMARK_LINUX_ONLY") == "true":
               if os.environ["REFRESH_CATALLAX_VIEWS"] == "true" or os.environ["WINDOWS"] == "true":
                   sys.exit("Linux benchmarking cannot be combined with baseline refresh or Windows catch-up")
@@ -1655,7 +1672,7 @@ jobs:
       windows: ${{ contains(fromJSON(needs.select.outputs.selected), 'package-windows') }}
 
   gate:
-    name: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh_catallax_views && 'Baseline refresh gate' || github.event_name == 'workflow_dispatch' && inputs.benchmark_linux_only && 'Linux benchmark gate' || 'Merge gate' }}
+    name: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh_catallax_views && 'Baseline refresh gate' || github.event_name == 'workflow_dispatch' && inputs.benchmark_linux_only && 'Linux benchmark gate' || github.event_name == 'workflow_dispatch' && inputs.macos_tests && 'Named macOS tests gate' || 'Merge gate' }}
     if: always()
     needs: [select, lint, kernel, step-opencascade, step-nist, build-linux, partition-linux, test-linux, build-macos, test-macos, test-windows, web, msrv, interactive-linux, interactive-macos, application-loop, packaging]
     runs-on: ubuntu-latest

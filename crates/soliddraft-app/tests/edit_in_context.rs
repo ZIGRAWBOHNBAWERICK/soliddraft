@@ -23,6 +23,9 @@ use soliddraft_model::sketch::{EntityKind, P2};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[path = "support/render_steps.rs"]
+mod render_steps;
+
 const HANG: Duration = Duration::from_secs(600);
 
 type App<'a> = Harness<'a, SolidDraftApp>;
@@ -171,6 +174,7 @@ fn right_click(harness: &mut App<'_>, label: &str) {
 
 /// A primary click at `at`, after the pick readback for that pixel came back.
 fn click_at(harness: &mut App<'_>, at: egui::Pos2) {
+    render_steps::settle_display(harness);
     harness.hover_at(at);
     harness.run_steps(12);
     for pressed in [true, false] {

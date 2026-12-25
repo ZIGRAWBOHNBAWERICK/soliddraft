@@ -101,6 +101,7 @@ fn sweep_ribbon_opens_property_page_commits_and_edits() {
     harness.get_by_label("OK").click();
     harness.run_steps(4);
     assert!(harness.state().state.editor.is_none());
+    ribbon::render_steps::settle_display(&mut harness);
     check(&harness.state().state.doc, 80.0);
     assert!(matches!(harness.state().state.doc.features[1].kind, FeatureKind::Sweep(_)));
     harness.key_press(egui::Key::Z);
@@ -136,6 +137,7 @@ fn sweep_ribbon_opens_property_page_commits_and_edits() {
     harness.run_steps(4);
     harness.get_by_label("OK").click();
     harness.run_steps(4);
+    ribbon::render_steps::settle_display(&mut harness);
     check(&harness.state().state.doc, 48.0);
     harness.render().unwrap().save(proof.join("sweep-edited.png")).unwrap();
     let path = proof.join("sweep-edited.step");
@@ -582,6 +584,7 @@ fn spline_controls_build_through_the_registry_in_edit_suite() {
         app.get_by_label("OK").click();
         app.run_steps(6);
         assert!(app.state().state.editor.is_none());
+        ribbon::render_steps::settle_display(&mut app);
         check_spline(&app.state().state.doc, 240.0);
         case.frame(&mut app, &format!("{layout:?}-result"));
         assert!(!commands::get("sweep").unwrap().available(commands::Context { sketch: true, ..Default::default() }));

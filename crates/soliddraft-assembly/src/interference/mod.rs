@@ -345,8 +345,6 @@ pub(crate) struct LocalMesh {
     /// How far each triangle may be from the face it stands for, with what the sweep leaves
     /// for rounding: a flat face with straight edges is its triangles.
     fine: Vec<f64>,
-    /// Whether each face is a plane.
-    planes: Vec<bool>,
     /// The mesh with its hierarchy, in the part's frame. Derived.
     solid: OnceLock<Solid>,
     /// Points of the material just behind each face. Derived.
@@ -359,9 +357,8 @@ struct Core {
     point: DVec3,
 }
 
-/// How many triangles of a flat face have a [`Core`]: it goes into another part as a whole or
-/// crosses its surface. Of a curved face each has one, since the first to go in is a strip that
-/// lies nearly along the surface it goes through.
+/// How many triangles of a face have a [`Core`]: a face goes into another part as a whole or
+/// crosses its surface.
 const CORES: usize = 4;
 
 /// What a flat face's triangles are allowed, in millimetres: more than a solved pose and a
@@ -388,9 +385,7 @@ impl LocalMesh {
             let mut out = Vec::new();
             for mut face in faces {
                 face.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-                let flat = face.first().is_some_and(|(_, t)| self.planes[solid.face(*t) as usize]);
-                let some = if flat { CORES } else { usize::MAX };
-                out.extend(face.into_iter().take(some).filter_map(|(_, triangle)| {
+                out.extend(face.into_iter().take(CORES).filter_map(|(_, triangle)| {
                     let [p, q, r] = solid.triangle(triangle);
                     let inward = -(q - p).cross(r - p).normalize_or_zero();
                     let point = (p + q + r) / 3.0 + inward * (2.0 * solid.slack());
@@ -739,13 +734,9 @@ impl AssemblyDocument {
         let topology = part.kernel().topology(body).ok();
         let edges = topology.iter().flat_map(|t| &t.edges);
         let straight: BTreeSet<EdgeId> = edges.filter(|e| e.curve == CurveKind::Line).map(|e| e.id).collect();
-        let plane = |f: &&soliddraft_kernel_api::FaceInfo| f.surface == SurfaceKind::Plane;
-        let planes: BTreeMap<FaceId, bool> = topology
-            .iter()
-            .flat_map(|t| &t.faces)
-            .filter(plane)
-            .map(|f| (f.id, f.edges.iter().all(|e| straight.contains(e))))
-            .collect();
+        let planes = topology.iter().flat_map(|t| &t.faces).filter(|f| f.surface == SurfaceKind::Plane);
+        let flat: BTreeSet<FaceId> =
+            planes.filter(|f| f.edges.iter().all(|e| straight.contains(e))).map(|f| f.id).collect();
         let mut faces: Vec<(FaceId, String)> = Vec::new();
         let mut fine_faces: Vec<f64> = Vec::new();
         let mut face_names = Vec::new();
@@ -762,12 +753,11 @@ impl AssemblyDocument {
                     face_names.push(part.face_name(*f));
                     faces.push((*f, label));
                     // A plane with straight edges is its triangles.
-                    fine_faces.push(least + if planes.get(f) == Some(&true) { 0.0 } else { chord });
+                    fine_faces.push(least + if flat.contains(f) { 0.0 } else { chord });
                     faces.len() as u32 - 1
                 })
             })
             .collect::<Vec<u32>>();
-        let planes = faces.iter().map(|(f, _)| planes.contains_key(f)).collect();
         let fine = triangle_faces.iter().map(|f| fine_faces[*f as usize]).collect();
         let local = Arc::new(LocalMesh {
             positions: mesh.positions,
@@ -777,7 +767,6 @@ impl AssemblyDocument {
             face_names,
             chord,
             fine,
-            planes,
             solid: OnceLock::new(),
             cores: OnceLock::new(),
         });

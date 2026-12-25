@@ -33,7 +33,7 @@ fn options() -> OpenOptions {
 }
 
 /// One extrusion of a part: from what height, how thick, its box by centre and size, or a disc
-/// by centre and radius, and the round holes through it.
+/// by centre and radius, and the round holes through it by place and radius.
 #[derive(Clone, Copy)]
 struct Solid<'a> {
     z: f64,
@@ -71,11 +71,11 @@ fn part(path: &Path, solids: &[Solid]) {
                 sketch.rectangle(P2::new(x, y), w, h).unwrap();
             }
             Shape::Disc([x, y], r) => {
-                sketch.circle_at(P2::new(x, y), r).unwrap();
+                sketch.circle_at(P2::new(x, y), 2.0 * r).unwrap();
             }
         }
         for (x, r) in s.holes {
-            sketch.circle_at(P2::new(*x, 0.0), *r).unwrap();
+            sketch.circle_at(P2::new(*x, 0.0), 2.0 * r).unwrap();
         }
         solve(&mut sketch, None, true);
         let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset: s.z };

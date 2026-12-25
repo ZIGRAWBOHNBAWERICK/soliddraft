@@ -250,7 +250,7 @@ fn a_press_is_pictured_where_its_mates_put_it() {
     if videos() {
         let made = json!({ "path": kept("press-motion.mp4"), "kind": "clip" });
         assert_eq!(call(&mut state, "export_render", made).unwrap()["pictures"], json!(210));
-        let made = json!({ "path": kept("press-turntable.mp4"), "kind": "turntable", "camera": null, "fit": true });
+        let made = json!({ "path": kept("press-turntable.mp4"), "kind": "turntable" });
         call(&mut state, "export_render", made).unwrap();
         // From the side and above, fitted and with edges: what a product picture of the press
         // looks like.

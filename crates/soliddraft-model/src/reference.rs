@@ -24,7 +24,7 @@
 //! does not guess. The feature stops with a [`RepairNeeded`] that says which reference
 //! broke, why, and which entities could replace it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -625,8 +625,8 @@ pub(crate) fn resolve_faces(r: &FaceRef, view: &View, names: &NameMap) -> Result
 /// Every current face that carries an origin of a feature's names, in topology order.
 pub(crate) fn faces_of_feature(feature: FeatureId, view: &View, names: &NameMap) -> Vec<FaceId> {
     let Some(made) = names.get(&feature) else { return Vec::new() };
-    let origins: Vec<&Origin> = made.iter().map(|n| &n.origin).collect();
-    view.topology.faces.iter().filter(|f| f.origins.iter().any(|o| origins.contains(&o))).map(|f| f.id).collect()
+    let origins: HashSet<&Origin> = made.iter().map(|n| &n.origin).collect();
+    view.topology.faces.iter().filter(|f| f.origins.iter().any(|o| origins.contains(o))).map(|f| f.id).collect()
 }
 
 fn ranked_edges(fp: &EdgeFingerprint, edges: impl Iterator<Item = EdgeId>, view: &View) -> Vec<Candidate> {

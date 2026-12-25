@@ -491,7 +491,13 @@ fn a_flat_part_takes_features_on_its_faces() {
     let mut st = state();
     tool(&mut st, "open", json!({ "path": file }));
     the_slab_takes_features(&mut st, &file);
-    assert_eq!(top_colour(&read_part(&file)), [0, 0, 255]);
+    let part = read_part(&file);
+    assert_eq!(top_colour(&part), [0, 0, 255]);
+    // Named all at once, the faces have the names they have one by one.
+    let topology = part.kernel().topology(part.live_bodies()[0].1).unwrap();
+    for (face, name) in topology.faces.iter().zip(part.body_face_refs(&topology)) {
+        assert_eq!(name, part.face_ref(face.id));
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 

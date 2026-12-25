@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use super::motion::{CANCELLED, MotionFace, pairs};
 use super::sweep::{
-    Course, Found, Gap, How, Part, Sample, Side, Stretch, Through, Watch, faces_apart, inside, middle_outside, search,
+    Course, Found, Gap, How, Middle, Part, Sample, Side, Stretch, Through, Watch, faces_apart, inside, search,
 };
 use super::*;
 use crate::timeline::{FRAMES_PER_SECOND, MotionKey, ends, interrupted};
@@ -166,46 +166,33 @@ impl Pair {
         deep: f64,
         limit: f64,
     ) -> Result<(f64, f64, Vec<MotionFace>), String> {
-        let mut apart = |time: f64| -> Result<bool, String> {
-            let sample = course.place(time)?;
-            Ok(match how {
-                How::Crossing(triangles) => faces_apart(parts, self.pair, triangles, &sample),
-                How::Within { of, triangle } => middle_outside(parts, self.pair, (of, triangle), &sample).0,
-            })
-        };
-        let way = limit - deep;
-        let (mut near, mut step, mut clear) = (deep, 1e-4_f64, None);
-        while clear.is_none() && near != limit {
-            let time = if step >= way.abs() { limit } else { deep + step.copysign(way) };
-            if apart(time)? {
-                clear = Some(time);
-            } else {
-                near = time;
-                step *= 2.0;
-            }
-        }
-        // Faces that slid along each other before they met have no such moment.
-        let (mut touch, mut within) = (deep, 0.5 * Played::MOMENT);
-        if let Some(mut clear) = clear {
-            while (clear - near).abs() > 0.1 * Played::MOMENT {
-                let middle = 0.5 * (clear + near);
-                if apart(middle)? {
-                    clear = middle;
-                } else {
-                    near = middle;
+        let reach = limit - deep;
+        let (mut touch, mut within) = (deep, 0.0);
+        match how {
+            // The meshes leave a gap open either side of the touch: the faces are found apart
+            // that much before it and into each other that much after it. Faces that slid along
+            // each other before they met have no such moment.
+            How::Crossing(triangles) => {
+                let apart = |s: &Sample<()>| faces_apart(parts, self.pair, triangles, s);
+                if let Some(clear) = change(course, deep, reach, &apart)? {
+                    (touch, within) = (0.5 * (clear + deep), 0.5 * (clear - deep).abs());
                 }
             }
-            (touch, within) = match how {
-                // The meshes leave a gap open either side of the touch: the faces are found
-                // apart that much before it and into each other that much after it.
-                How::Crossing(_) => (0.5 * (clear + deep), 0.5 * (clear - deep).abs()),
-                // The middle of the face goes through the other's surface there.
-                How::Within { .. } => (0.5 * (clear + near), 0.0),
-            };
-            within += 0.1 * Played::MOMENT;
+            // The middle of the triangle goes through the other's surface there, and both
+            // surfaces are as near to that as their meshes say.
+            How::Within { of, triangle } => {
+                let at = |s: &Sample<()>| Middle::of(parts, self.pair, (of, triangle), s);
+                if let Some(through) = change(course, deep, reach, &|s| at(s).is_outside(0.0))? {
+                    let (part, other) = (&parts[self.pair[of]], &parts[self.pair[1 - of]]);
+                    let met = at(&*course.place(through)?).nearest();
+                    let open = part.mesh.fine[triangle as usize] + met.map_or(0.0, |t| other.mesh.fine[t as usize]);
+                    let clear = change(course, through, limit - through, &|s| at(s).is_outside(open))?;
+                    (touch, within) = (through, (clear.unwrap_or(limit) - through).abs());
+                }
+            }
         }
         let sample = course.place(touch)?;
-        Ok((touch, within, self.faces(parts, how, &sample)))
+        Ok((touch, within + 0.1 * Played::MOMENT, self.faces(parts, how, &sample)))
     }
 
     fn faces(&self, parts: &[Part], how: How, sample: &Sample<()>) -> Vec<MotionFace> {
@@ -213,7 +200,7 @@ impl Pair {
         let triangles = match how {
             How::Crossing([ta, tb]) => [Some(ta), Some(tb)],
             How::Within { of, triangle } => {
-                let other = middle_outside(parts, self.pair, (of, triangle), sample).1;
+                let other = Middle::of(parts, self.pair, (of, triangle), sample).nearest();
                 if of == 0 { [Some(triangle), other] } else { [other, Some(triangle)] }
             }
         };
@@ -221,10 +208,45 @@ impl Pair {
     }
 }
 
+/// The first time `holds` does, going from `from` as far as `reach`, back when that is less than
+/// nothing. Taken to hold from there on.
+fn change(
+    course: &mut Played,
+    from: f64,
+    reach: f64,
+    holds: &dyn Fn(&Sample<()>) -> bool,
+) -> Result<Option<f64>, String> {
+    let (mut near, mut step) = (from, Played::MOMENT.min(reach.abs()));
+    let mut clear = loop {
+        if step <= 0.0 {
+            return Ok(None);
+        }
+        let time = from + step.copysign(reach);
+        if holds(&*course.place(time)?) {
+            break time;
+        }
+        if step == reach.abs() {
+            return Ok(None);
+        }
+        near = time;
+        step = (2.0 * step).min(reach.abs());
+    };
+    while (clear - near).abs() > 0.1 * Played::MOMENT {
+        let middle = 0.5 * (clear + near);
+        if holds(&*course.place(middle)?) {
+            clear = middle;
+        } else {
+            near = middle;
+        }
+    }
+    Ok(Some(clear))
+}
+
 impl AssemblyDocument {
     /// Every clash of the timeline's motion: which parts are into each other, from when to when.
     /// The motion plays on through each, as [`Self::place_at`] has it, and one between two
-    /// frames is found too. Hidden parts take part, suppressed ones do not. Parts that only
+    /// frames is found too. It is what the mates move that is followed, not the steps of the
+    /// exploded view. Hidden parts take part, suppressed ones do not. Parts that only
     /// touch, as mated ones do, do not clash: they are into each other when that is deeper than
     /// their meshes leave open, 0.02 mm for two curved faces and 0.001 mm for two flat ones.
     /// Two clashes of one pair less than a frame apart may be told as one. Changes nothing. It

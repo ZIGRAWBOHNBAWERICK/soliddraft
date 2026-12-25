@@ -332,7 +332,8 @@ as a dead centre, where that has no answer.
 `AssemblyDocument::motion_clashes` lists every clash of the motion: which two parts go into
 each other, the faces that meet first, and the first and last time. The motion plays on
 through a clash. One that begins and ends between two frames is found as well, by the search
-guarded drags use ([how](interference.md#parts-that-move)). Hidden parts take part, suppressed ones do
+guarded drags use ([how](interference.md#parts-that-move)). It follows what the mates move, not
+the steps of the exploded view. Hidden parts take part, suppressed ones do
 not, and a part that cannot be checked is named in `skipped`. Parts that only touch, as mated
 parts do, do not clash. Each time says how far off it may be in `within`, which is mostly well
 under a millisecond. Where the mates stop the motion, the clashes up to there are listed with

@@ -1174,18 +1174,21 @@ mod tests {
         use soliddraft_assembly::{
             Alignment, AssemblyDocument, EndpointSelector, FaceSelector, OpenOptions, Placement,
         };
-        let part = include_bytes!("../../../site/parts/bracket.dwprt");
-        let known = soliddraft_document::identify(std::io::Cursor::new(part)).unwrap();
+        let mut block = crate::document::Document::new("Block", crate::startup::kernel());
+        let params = crate::document::ExtrudeParams::default();
+        block.apply(crate::document::Command::AddExtrude { params, via_assistant: false }).unwrap();
+        let part = block.model().to_bytes().unwrap();
+        let known = soliddraft_document::identify(std::io::Cursor::new(&part)).unwrap();
         let store = Arc::new(soliddraft_document::CacheOnlyStore::new());
-        soliddraft_document::RevisionStore::record(&*store, known.id, &known.revision, part);
+        soliddraft_document::RevisionStore::record(&*store, known.id, &known.revision, &part);
         let options = OpenOptions {
             revisions: Some(store),
             display: Some(Arc::new(soliddraft_assembly::KernelSource::new(crate::startup::kernel()))),
             ..OpenOptions::default()
         };
-        // Two brackets one above the other, never saved, the upper one driven down into the lower.
+        // Two blocks one above the other, never saved, the upper one driven down into the lower.
         let mut doc = AssemblyDocument::new_with("Pair", options);
-        let reference = soliddraft_document::DocRef::new(known.id, known.kind, "bracket.dwprt", known.revision);
+        let reference = soliddraft_document::DocRef::new(known.id, known.kind, "block.dwprt", known.revision);
         let ids = [0.0, 400.0].map(|z| doc.insert(reference.clone(), Placement::translation(DVec3::Z * z)).unwrap());
         doc.finish_loading();
         doc.mate_origin("Ground", ids[0], true, false).unwrap();

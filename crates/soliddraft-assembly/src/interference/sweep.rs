@@ -436,7 +436,12 @@ impl Through {
             return None;
         }
         let shared = |of: usize, part: &Part, other: &Part, place: &dyn Fn(DVec3) -> DVec3| {
-            let deep = |p: DVec3| other.solid().bounds.holds(p) && other.solid().proves_inside(p);
+            let (solid, slack) = (other.solid(), other.solid().slack());
+            let deep = |p: DVec3| {
+                solid.bounds.holds(p)
+                    && solid.surface_distance(p, 2.0 * slack) > slack
+                    && solid.contains(p) == Some(true)
+            };
             let found = part.mesh.cores().iter().find(|core| deep(place(core.point)));
             found.map(|core| How::Within { of, triangle: core.triangle })
         };
@@ -444,18 +449,30 @@ impl Through {
     }
 }
 
-/// Whether the middle of triangle `triangle` of the pair's part `of` is outside the other part
-/// where they stand at `sample`, and the triangle of the other nearest to it.
-pub(super) fn middle_outside<S>(
-    parts: &[Part],
-    pair: [usize; 2],
-    (of, triangle): (usize, u32),
-    sample: &Sample<S>,
-) -> (bool, Option<u32>) {
-    let (part, other) = (&parts[pair[of]], &parts[pair[1 - of]]);
-    let seen = Map::seen(&sample.poses[pair[1 - of]], &sample.poses[pair[of]]);
-    let middle = seen.apply(part.solid().triangle(triangle).into_iter().sum::<DVec3>() / 3.0);
-    (other.solid().contains(middle) == Some(false), other.solid().closest(middle))
+/// Where the middle of triangle `triangle` of the pair's part `of` is against the other part.
+pub(super) struct Middle<'a> {
+    other: &'a Part,
+    at: DVec3,
+}
+
+impl<'a> Middle<'a> {
+    pub fn of<S>(parts: &'a [Part], pair: [usize; 2], (of, triangle): (usize, u32), sample: &Sample<S>) -> Middle<'a> {
+        let (part, other) = (&parts[pair[of]], &parts[pair[1 - of]]);
+        let seen = Map::seen(&sample.poses[pair[1 - of]], &sample.poses[pair[of]]);
+        let middle = part.solid().triangle(triangle).into_iter().sum::<DVec3>() / 3.0;
+        Middle { other, at: seen.apply(middle) }
+    }
+
+    /// Whether it is outside the other part, at least `by` from it.
+    pub fn is_outside(&self, by: f64) -> bool {
+        let solid = self.other.solid();
+        solid.contains(self.at) == Some(false) && (by == 0.0 || solid.surface_distance(self.at, 2.0 * by) >= by)
+    }
+
+    /// The triangle of the other part nearest to it.
+    pub fn nearest(&self) -> Option<u32> {
+        self.other.solid().closest(self.at)
+    }
 }
 
 /// How far apart two triangles are where the parts stand at `sample`, at least.

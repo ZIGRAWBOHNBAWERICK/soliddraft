@@ -392,6 +392,9 @@ fn edge(apart: &mut dyn FnMut(f64) -> bool, mut a: f64, mut b: f64) -> f64 {
     a
 }
 
+/// A name, both paddles, the gears' ratio, how far the first turns and in how long.
+type Case<'a> = (&'a str, &'a [Solid<'a>], &'a [Solid<'a>], [f64; 2], f64, f64);
+
 /// Two paddles geared to each other sweep through one another again and again; and a paddle
 /// geared forty to one passes a post in every turn. Their clashes are those found by asking where
 /// the paddles are four times a millisecond and comparing them as plain boxes.
@@ -404,8 +407,11 @@ fn geared_paddles_clash_whenever_plain_boxes_say_they_do() {
     let post = [slab(0.0, 5.0, [0.0, 0.0], [3.0, 3.0])];
     let (long, short) = (paddle(0.0, 60.0), paddle(0.0, 56.0));
     let low = paddle(-20.0, 20.0);
-    let cases: [(&str, &[Solid], &[Solid], [f64; 2], f64, f64); 2] =
-        [("even", &long, &short, [1.0, 1.0], 360.0, 1.0), ("fast", &low, &short, [1.0, 40.0], 30.0, 1.0)];
+    let cases: [Case; 2] = [
+        ("even", &long, &short, [1.0, 1.0], 360.0, 1.0),
+        // More than a turn from one frame to the next.
+        ("fast", &low, &short, [1.0, 40.0], 120.0, 0.3),
+    ];
     for (name, first, second, ratio, degrees, seconds) in cases {
         let mut r = rig(
             name,

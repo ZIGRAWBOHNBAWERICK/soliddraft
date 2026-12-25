@@ -113,11 +113,14 @@ What counts as meeting depends on how the pair begins:
 - **Into each other.** A drag may take them out of each other.
 
 Two parts of one section that meet end to end go through each other face by face, and their
-surfaces cross nowhere. So each face also has up to four points just behind it that are proven to
-be in the part, and one of them in the other part is a meeting too.
+surfaces cross nowhere; and where a round part goes into another, the strip of its mesh that goes
+first lies nearly along the surface it goes through. So there are also points just behind the
+faces that are proven to be in the part, up to four for a flat face and one for every triangle of
+a curved one, and one of them in the other part is a meeting too.
 
 A clash is seen a little after the parts touch. Its time is taken halfway between that and the
-last time the two faces were still as far apart, and `within` is half of what lies between.
+last time the two faces were still as far apart, or for such a point where its triangle goes
+through the surface, and `within` covers what the meshes leave open.
 
 ## Exact touching from mates
 

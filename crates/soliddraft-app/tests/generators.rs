@@ -682,12 +682,21 @@ fn belt_drive(quarter: u32) {
     let (middle, beside) = (glam::DVec3::ZERO, glam::DVec3::new(span, 0.0, 0.0));
     let places = [(&paths[0], one, middle), (&paths[1], other, beside), (&paths[2], 0.0, middle)];
     clear(&clashes(&mut state, &places), 3, &format!("run on {lead}"));
-    if quarter == 0 {
-        // A groove's half out, the belt's teeth run into the pulley.
-        let out = [(&paths[0], one + PI / first, middle), places[1], places[2]];
-        let report = clashes(&mut state, &out);
-        assert_eq!(report["interferes"], json!(1), "{report}");
-    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_belt_a_groove_s_half_out_of_step_clashes() {
+    // So the checks of the places above do look at the teeth.
+    let folder = std::env::temp_dir().join(format!("soliddraft-belt-out-{}", std::process::id()));
+    let parts = [
+        ("pulley", "pulley", sized("pulley", &[("teeth", 10.0), ("bore", 4.0)])),
+        ("belt", "belt", sized("belt", &[("first", 10.0), ("second", 14.0), ("teeth", 30.0)])),
+    ];
+    let (mut state, paths) = assembled(&folder, &parts);
+    let out = PI + PI / 10.0;
+    let report = clashes(&mut state, &[(&paths[0], out, glam::DVec3::ZERO), (&paths[1], 0.0, glam::DVec3::ZERO)]);
+    assert_eq!(report["interferes"], json!(1), "{report}");
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

@@ -284,7 +284,9 @@ impl Document {
 
     /// Whether a feature still to build is one that makes or changes a body.
     pub fn owes_a_body(&self) -> bool {
-        let flat = |f: &Feature| matches!(f.kind, FeatureKind::Sketch(_) | FeatureKind::ReferencePlane(_));
+        let flat = |f: &Feature| {
+            matches!(f.kind, FeatureKind::Sketch(_) | FeatureKind::ReferencePlane(_) | FeatureKind::Parting(_))
+        };
         self.is_dirty() && !self.features[self.dirty.min(self.features.len())..].iter().all(flat)
     }
 
@@ -476,6 +478,24 @@ impl Document {
                         *built
                     }
                 },
+                FeatureKind::Parting(p) => match self.sketch_plane_of(&p.plane, current) {
+                    _ if p.problem().is_some() => Built::failed(current, p.problem().unwrap_or_default()),
+                    Ok((plane, _)) => {
+                        let mut built = Built::pass(FeatureStatus::Ok, current);
+                        built.plane = Some(p.tilted(plane));
+                        built
+                    }
+                    Err(mut built) => {
+                        if let FeatureStatus::RepairNeeded(items) = &mut built.status {
+                            items.iter_mut().for_each(|item| item.slot = ReferenceSlot::Plane);
+                        }
+                        *built
+                    }
+                },
+                FeatureKind::Rib(r) => self.build_rib(f, r, current),
+                FeatureKind::Boss(b) => self.build_boss(f, b, current),
+                FeatureKind::Lip(l) => self.build_lip(f, l, current),
+                FeatureKind::Snap(s) => self.build_snap(f, s, current),
                 FeatureKind::Sketch(s) => self.build_sketch(f, s, current),
                 FeatureKind::Extrude(e) => self.build_extrude(f, e, current, reads.start, reads.limits),
                 FeatureKind::Revolve(r) => self.build_revolve(f, r, current),
@@ -614,7 +634,7 @@ impl Document {
         }
     }
 
-    fn sketch_plane_of(
+    pub(crate) fn sketch_plane_of(
         &self,
         source: &SketchPlane,
         current: Option<BodyId>,

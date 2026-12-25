@@ -240,7 +240,8 @@ fn put(value: &mut Value, (path, what): &Change) -> Option<()> {
     let (last, before) = path.split_last()?;
     match (find(value, before)?, last, what) {
         (Value::Object(fields), Step::Field(name), What::Is(new)) => drop(fields.insert(name.clone(), new.clone())),
-        (Value::Object(fields), Step::Field(name), _) => drop(fields.remove(name)?),
+        // A field the script leaves to its default is gone already.
+        (Value::Object(fields), Step::Field(name), _) => drop(fields.remove(name)),
         (Value::Array(items), Step::Item(index), What::Is(new)) => *items.get_mut(*index)? = new.clone(),
         _ => return None,
     }
@@ -922,7 +923,11 @@ impl Text<'_> {
         let index = self.doc.index_of(app_id(new.id)).ok_or("no such feature")?;
         let nth = self.script.calls[maker].made.iter().position(|id| *id == new.id).unwrap_or(0);
         let of = |(i, call): (usize, &ScriptCall)| (i, call.input.clone());
-        let later = |(_, call): &(usize, &ScriptCall)| call.changed == Some(new.id) && call.op.starts_with("edit_");
+        // Some commands both make a feature and, given one, change it.
+        let maker_op = self.script.calls[maker].op.as_str();
+        let later = |(_, call): &(usize, &ScriptCall)| {
+            call.changed == Some(new.id) && (call.op.starts_with("edit_") || call.op == maker_op)
+        };
         let commands = || self.script.calls.iter().enumerate();
         let behind: Behind = commands().filter(|(i, _)| *i == maker).chain(commands().filter(later)).map(of).collect();
         // The commands know the other features by the names they have there.
@@ -1166,8 +1171,9 @@ fn made_by(before: &Document, commands: &[(&str, &Value)], nth: usize) -> Option
     for (op, input) in commands {
         let mut input = (*input).clone();
         if let Some((_, name)) = &own {
-            let key = if input["feature"].is_string() { "feature" } else { "sketch" };
-            input[key] = json!(name);
+            if let Some(key) = ["feature", "sketch"].into_iter().find(|key| input[*key].is_string()) {
+                input[key] = json!(name);
+            }
         }
         line(op, &input).ok()?.run(&mut copy, &mut run).ok()?;
         if own.is_none() {

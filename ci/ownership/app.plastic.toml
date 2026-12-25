@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.plastic"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/plastic/", "crates/soliddraft-app/tests/plastic.rs", "crates/soliddraft-app/tests/scripts/moulded-housing.ts"]
+module = ["plastic"]

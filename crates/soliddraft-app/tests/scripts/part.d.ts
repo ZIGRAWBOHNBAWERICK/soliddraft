@@ -2667,6 +2667,200 @@ interface Part {
   };
 
   /**
+   * Set where the mould parts, with the part's draft and wall. A part has one; the command changes
+   * it when it is there. Its normal is the pull. Sketches can lie on it, and a formula can read
+   * its draft as PartingPlane1.Draft, which a wall's taper follows with `drive`.
+   */
+  parting_plane(input?: {
+    /** The part's draft, degrees; 1 when left out of a new one */
+    draft?: number;
+    /** Signed distance along that plane's normal, mm */
+    offset?: number;
+    /**
+     * An origin plane, a reference plane's name or a flat face's name; Top when left out of a new
+     * one
+     */
+    plane?: string;
+    /** Turns the plane about its own horizontal axis, degrees */
+    tilt_x?: number;
+    /** Then turns it about its own vertical axis, degrees */
+    tilt_y?: number;
+    /** The part's wall thickness, mm; 2 when left out of a new one */
+    wall?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Stiffen the part with a thin drafted wall. It needs a `parting_plane`. It narrows by the draft
+   * as it rises.
+   */
+  rib(input?: {
+    /** Its own draft, degrees; leave out to take the part's */
+    draft?: number;
+    /**
+     * into_walls, the default: it runs on into the first wall each way. as_drawn: it stops where
+     * it is drawn
+     */
+    ends?: "into_walls" | "as_drawn";
+    /** The name of a rib to change; leave out to add one */
+    feature?: string;
+    /** With `parting`: true rises against the plane's normal */
+    flip?: boolean;
+    /**
+     * One end of the rib's centre line: [x, y, z] in world coordinates, mm, on the sketch plane;
+     * or [u, v] in the plane's own, which stay with it when it moves
+     */
+    from?: number[];
+    /** How high it rises, mm */
+    height?: number;
+    /** true goes back to the part's draft */
+    part_draft?: boolean;
+    /**
+     * Where it stands: a flat face's name, square to the pull, or `parting` for the parting plane.
+     * It rises away from there. An edit may leave it out
+     */
+    start?: string;
+    /** Thickness at its foot in mm, instead of a percentage */
+    thickness?: number;
+    /**
+     * The other end: [x, y, z] in world coordinates, mm, on the sketch plane; or [u, v] in the
+     * plane's own, which stay with it when it moves
+     */
+    to?: number[];
+    /** Thickness at its foot as a percentage of the wall; 60 when left out */
+    wall_percent?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Add drafted posts, with or without a screw hole. They need a `parting_plane`. They narrow by
+   * the draft as they rise, and their holes going in.
+   */
+  boss(input?: {
+    /** Diameter at the foot, mm */
+    diameter?: number;
+    /** Its own draft, degrees; leave out to take the part's */
+    draft?: number;
+    /** The name of bosses to change; leave out to add one */
+    feature?: string;
+    /** With `parting`: true rises against the plane's normal */
+    flip?: boolean;
+    /** Height, mm */
+    height?: number;
+    /** Depth of the hole from the top, mm */
+    hole_depth?: number;
+    /** Diameter of the hole in each at its top, mm */
+    hole_diameter?: number;
+    /** true goes back to the part's draft */
+    part_draft?: boolean;
+    /** true takes the hole out */
+    plain?: boolean;
+    /** The bosses' centres */
+    points?: number[][];
+    /**
+     * Where it stands: a flat face's name, square to the pull, or `parting` for the parting plane.
+     * It rises away from there. An edit may leave it out
+     */
+    start?: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Add a raised edge that locates another part, or its groove. It needs a `parting_plane`. It
+   * follows the face's outline inside, with sharp corners where the outline has them.
+   */
+  lip(input?: {
+    /** Gap to the other part, mm; 0.1 when left out */
+    clearance?: number;
+    /** Its own draft, degrees; leave out to take the part's */
+    draft?: number;
+    /** The name of a lip to change; leave out to add one */
+    feature?: string;
+    /** true cuts the groove for a lip of these sizes */
+    groove?: boolean;
+    /** Height, mm */
+    height?: number;
+    /**
+     * From the outline in to the lip's outer side, mm; left out, the wall and the clearance, so it
+     * sits just inside the other part's wall
+     */
+    inset?: number;
+    /** true goes back to the part's draft */
+    part_draft?: boolean;
+    /** The flat face whose outline it follows, by name. An edit may leave it out */
+    start?: string;
+    /** Width at its foot, mm */
+    width?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Add snap hooks, or the windows they catch in. They need a `parting_plane`. `feature` answers
+   * how far the plastic stretches as strain_percent; compare it with what the plastic allows. The
+   * same places and sizes with `window` on the other part cut its windows.
+   */
+  snap_hook(input?: {
+    /** How far the catch stands out, mm */
+    catch?: number;
+    /** Gap a window leaves round it, mm; 0.1 when left out */
+    clearance?: number;
+    /** Its own draft, degrees; leave out to take the part's */
+    draft?: number;
+    /** The name of snap hooks to change; leave out to add one */
+    feature?: string;
+    /** With `parting`: true rises against the plane's normal */
+    flip?: boolean;
+    /** Slope that bends it on the way in, degrees from the pull; 30 when left out */
+    lead_in?: number;
+    /** From its foot to the catch, mm */
+    length?: number;
+    /** true goes back to the part's draft */
+    part_draft?: boolean;
+    /** One entry for each hook */
+    places?: Array<{
+      /** The way the catch points, degrees from the plane's horizontal axis */
+      angle?: number;
+      /**
+       * The middle of the hook's foot: [x, y, z] in world coordinates, mm, on the sketch plane; or
+       * [u, v] in the plane's own, which stay with it when it moves
+       */
+      point: number[];
+    }>;
+    /**
+     * Where it stands: a flat face's name, square to the pull, or `parting` for the parting plane.
+     * It rises away from there. An edit may leave it out
+     */
+    start?: string;
+    /** Thickness the way it bends, mm */
+    thickness?: number;
+    /** Width across the hook, mm */
+    width?: number;
+    /** true cuts the windows for hooks of these sizes in the other part's wall */
+    window?: boolean;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
    * Give the part or one body a material. The material comes from the material library and gives
    * the mass its density.
    */
@@ -2843,15 +3037,51 @@ interface Part {
   };
 
   /**
+   * Show which faces have enough draft. Needs a `parting_plane`, whose normal is the pull. Lists
+   * every face that leans from it by less than the angle, and the catches of snap hooks, which
+   * need a slide or a window in the mould. A face at the angle passes. Changes nothing, and does
+   * not look for places the mould cannot reach.
+   */
+  draft_check(input?: {
+    /** The least draft to accept, degrees; the part's own when left out */
+    angle?: number;
+  }): {
+    /** The least draft accepted, degrees */
+    angle: number;
+    /** The faces without enough, and the catches of snap hooks */
+    listed: Array<{
+      /** The least it leans from the pull anywhere, degrees */
+      angle: number;
+      /** The angle is read from the display */
+      estimated: boolean;
+      /** Its name */
+      face: string;
+      /** Why it is listed */
+      why: string;
+    }>;
+    /** How many of them have it */
+    passed: number;
+    /** The way the mould opens, [x, y, z] */
+    pull: number[];
+    /** How many faces need draft: all but those square to the pull */
+    sloped_faces: number;
+    /** The result in a line */
+    summary: string;
+  };
+
+  /**
    * Measure one edge length, face area or straight-edge midpoint. Returns exact or bounded
    * evidence on the current geometry without changing the part. quantity midpoint gives a straight
    * edge's midpoint, one enclosure per coordinate.
    */
   measure_entity(input: {
-    /** An edge or face interface name */
+    /** An edge or face interface name; `part` with quantity draft checks every face */
     entity: string;
-    /** midpoint: the midpoint coordinates of a straight edge */
-    quantity?: "midpoint";
+    /**
+     * midpoint: the midpoint coordinates of a straight edge. draft: how far a face leans from the
+     * parting plane's pull, or for `part` which faces have less than the part's draft
+     */
+    quantity?: "midpoint" | "draft";
   }): Record<string, any>;
 
   /**

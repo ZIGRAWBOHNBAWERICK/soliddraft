@@ -290,7 +290,19 @@ fn references(doc: &soliddraft_model::Document) -> Value {
     let mut out = Vec::new();
     for f in doc.features() {
         let refs: Vec<(ReferenceSlot, String, Vec<&FaceRef>)> = match &f.kind {
-            FeatureKind::ReferencePlane(p) => match p {
+            FeatureKind::Rib(soliddraft_model::plastic::RibFeature { parting, start, .. })
+            | FeatureKind::Boss(soliddraft_model::plastic::BossFeature { parting, start, .. })
+            | FeatureKind::Snap(soliddraft_model::plastic::SnapFeature { parting, start, .. }) => {
+                let face = start.face().map(|face| (ReferenceSlot::Start, origin(face), vec![face]));
+                let plane = (ReferenceSlot::Plane, format!("plane:{parting}"), Vec::new());
+                std::iter::once(plane).chain(face).collect()
+            }
+            FeatureKind::Lip(lip) => vec![
+                (ReferenceSlot::Plane, format!("plane:{}", lip.parting), Vec::new()),
+                (ReferenceSlot::Start, origin(&lip.face), vec![&lip.face]),
+            ],
+            FeatureKind::ReferencePlane(p)
+            | FeatureKind::Parting(soliddraft_model::plastic::PartingFeature { plane: p, .. }) => match p {
                 SketchPlane::Face { face } | SketchPlane::FaceOffset { face, .. } => {
                     vec![(ReferenceSlot::Plane, origin(face), vec![face])]
                 }

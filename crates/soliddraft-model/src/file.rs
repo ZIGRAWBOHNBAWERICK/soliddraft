@@ -14,7 +14,8 @@
 //!   fillet setback fits and faces replaced onto a plane, `/10` for wraps and fills,
 //!   `/11` for offset paths, `/13` for sheet metal, `/15` for a part that keeps its script,
 //!   `/16` for references to other parts of an assembly, `/17` for bodies read from a
-//!   file, `/18` for one its import turns or moves, or `/19` for threads on shafts and turned cuts), the part's name and units, every feature in tree order with its parameters, sketch
+//!   file, `/18` for one its import turns or moves, `/19` for threads on shafts and turned cuts, or
+//!   `/20` for a parting plane and the features built from it), the part's name and units, every feature in tree order with its parameters, sketch
 //!   and persistent
 //!   references, the rollback bar and the next free feature id, and when it has them
 //!   the part's text properties and its material and appearance assignments with copies
@@ -146,12 +147,16 @@ const IMPORT_POSE_VERSION: u32 = 18;
 /// add what the other takes away.
 pub const THREAD_MARK_FORMAT: &str = "soliddraft-part/19";
 const THREAD_MARK_VERSION: u32 = 19;
+/// Parts with a parting plane, a rib, a boss, a lip or a snap hook require this version,
+/// which also reads everything before it. An older reader knows none of them.
+pub const PLASTIC_FORMAT: &str = "soliddraft-part/20";
+const PLASTIC_VERSION: u32 = 20;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
 const EARLY_OPTIONS_VERSION: u32 = 4;
 /// The newest part major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = THREAD_MARK_VERSION;
+pub const NEWEST_FORMAT: u32 = PLASTIC_VERSION;
 /// The format tag of part files from before the document envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-part/1";
 /// The file name extension parts are saved under.
@@ -178,7 +183,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {THREAD_MARK_FORMAT}, {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {PLASTIC_FORMAT}, {THREAD_MARK_FORMAT}, {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -312,7 +317,13 @@ impl Document {
         let holds = |needs: fn(&[Feature]) -> bool| {
             needs(&self.features) || unsaid_edits.iter().any(|edit| needs(&edit.before.features))
         };
-        let format = if holds(uses_thread_marks) {
+        let plastic_faces_named = self
+            .stored_face_refs()
+            .iter()
+            .any(|(_, r)| matches!(r.generator, crate::reference::Generator::Plastic { .. }));
+        let format = if holds(uses_plastic) || plastic_faces_named {
+            PLASTIC_FORMAT
+        } else if holds(uses_thread_marks) {
             THREAD_MARK_FORMAT
         } else if holds(uses_import_poses) {
             IMPORT_POSE_FORMAT
@@ -752,6 +763,11 @@ impl Document {
                 "threads on shafts and turned cuts require {THREAD_MARK_FORMAT} or later"
             )));
         }
+        if version < PLASTIC_VERSION && uses_plastic(&recipe.features) {
+            return Err(FileError::Invalid(format!(
+                "parting planes, ribs, bosses, lips and snap hooks require {PLASTIC_FORMAT} or later"
+            )));
+        }
         if version < SCRIPT_VERSION && recipe.script.is_some() {
             return Err(FileError::Invalid(format!("a part's script requires {SCRIPT_FORMAT} or later")));
         }
@@ -896,6 +912,12 @@ fn uses_thread_marks(features: &[Feature]) -> bool {
         crate::FeatureKind::Revolve(revolve) => !revolve.operation.is_boss(),
         _ => false,
     })
+}
+
+/// Whether any feature is one of the plastic part tools'.
+fn uses_plastic(features: &[Feature]) -> bool {
+    use crate::FeatureKind::{Boss, Lip, Parting, Rib, Snap};
+    features.iter().any(|f| matches!(f.kind, Parting(_) | Rib(_) | Boss(_) | Lip(_) | Snap(_)))
 }
 
 fn uses_sheet_metal(features: &[Feature]) -> bool {

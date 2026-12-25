@@ -18,6 +18,7 @@ use crate::document::{
     FilletParams, PlaneKind, Preview, Selection, SketchPlane, VertexKey, fmt_mm, grade_text, hole_depth_text,
     hole_head_text, plane_ref_label, wall_thickness_text,
 };
+use crate::plastic::tools as plastic;
 use crate::sheet_metal::tools as sheet;
 use crate::sketch::{self, ConstraintKind, EntityKind, P2, PointRef, Sketch};
 use glam::Vec3;
@@ -599,6 +600,16 @@ pub enum Line {
     EdgeFlange(sheet::EdgeFlangeLine),
     /// Changes an edge flange.
     EditEdgeFlange(sheet::EditEdgeFlangeLine),
+    /// Sets the part's parting plane, draft and wall.
+    PartingPlane(plastic::PartingLine),
+    /// Adds or changes a rib.
+    Rib(plastic::RibLine),
+    /// Adds or changes bosses.
+    Boss(plastic::BossLine),
+    /// Adds or changes a lip or its groove.
+    Lip(plastic::LipLine),
+    /// Adds or changes snap hooks or their windows.
+    SnapHook(plastic::SnapLine),
     /// Removes material: cuts a sketch's profiles into the part.
     Cut {
         /// The sketch's name, or `previous`.
@@ -1129,7 +1140,7 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-fn point(what: &str) -> Value {
+pub(crate) fn point(what: &str) -> Value {
     array(
         number("mm"),
         &format!(
@@ -2194,7 +2205,7 @@ pub(crate) fn sketch_plane(doc: &Document, plane: &str, offset: f64) -> Result<S
     if let Some(plane) = datum_by_name(doc, plane) {
         return Ok(SketchPlane::Reference { plane, offset });
     }
-    if let Some(f) = doc.features.iter().find(|f| f.name == plane && matches!(f.kind, FeatureKind::ReferencePlane(_))) {
+    if let Some(f) = doc.features.iter().find(|f| f.name == plane && f.kind.is_plane()) {
         return Ok(SketchPlane::Feature { feature: f.id, offset });
     }
     let face = face_by_name(doc, plane).ok_or_else(|| {
@@ -2282,7 +2293,7 @@ fn vec3_of(p: Point, what: &str) -> Result<soliddraft_kernel_api::Vec3, String> 
 
 /// Projects a world point into the plane's (u, v) frame. Points more than half a
 /// millimetre off the plane are refused: they mean the plane or the point is wrong.
-fn to_plane(plane: &Plane, p: OnPlane, what: &str) -> Result<P2, String> {
+pub(crate) fn to_plane(plane: &Plane, p: OnPlane, what: &str) -> Result<P2, String> {
     let p = match p {
         OnPlane::World(p) => p,
         OnPlane::Own([u, v]) if !(u.is_finite() && v.is_finite()) => {
@@ -2915,6 +2926,11 @@ impl Line {
                 let (id, kind) = line.edited(doc)?;
                 run.apply(doc, Command::EditFeature { id, kind })?;
             }
+            Line::PartingPlane(line) => drop(run.apply(doc, line.command(doc)?)?),
+            Line::Rib(line) => drop(run.apply(doc, line.command(doc)?)?),
+            Line::Boss(line) => drop(run.apply(doc, line.command(doc)?)?),
+            Line::Lip(line) => drop(run.apply(doc, line.command(doc)?)?),
+            Line::SnapHook(line) => drop(run.apply(doc, line.command(doc)?)?),
             Line::Lattice { cell, cell_size, radius, accuracy, min_detail } => {
                 let lattice = soliddraft_model::LatticeFeature {
                     cell: Some(*cell),
@@ -3394,6 +3410,11 @@ impl Line {
                 | Line::Sweep(_)
                 | Line::BaseFlange(_)
                 | Line::EdgeFlange(_)
+                | Line::PartingPlane(_)
+                | Line::Rib(_)
+                | Line::Boss(_)
+                | Line::Lip(_)
+                | Line::SnapHook(_)
                 | Line::Cut { .. }
                 | Line::Fillet { .. }
                 | Line::RefusedFillet { target: None, .. }
@@ -3442,6 +3463,11 @@ impl Line {
             Line::EditBaseFlange(_) => "edit_base_flange",
             Line::EdgeFlange(_) => "edge_flange",
             Line::EditEdgeFlange(_) => "edit_edge_flange",
+            Line::PartingPlane(_) => "parting_plane",
+            Line::Rib(_) => "rib",
+            Line::Boss(_) => "boss",
+            Line::Lip(_) => "lip",
+            Line::SnapHook(_) => "snap_hook",
             Line::EditRevolve { .. } => "edit_revolve",
             Line::Cut { .. } => "cut",
             Line::Fillet { .. } => "fillet",
@@ -3626,6 +3652,11 @@ impl Line {
             Line::EditBaseFlange(line) => line.describe(),
             Line::EdgeFlange(line) => line.describe(),
             Line::EditEdgeFlange(line) => line.describe(),
+            Line::PartingPlane(line) => line.describe(),
+            Line::Rib(line) => line.describe(),
+            Line::Boss(line) => line.describe(),
+            Line::Lip(line) => line.describe(),
+            Line::SnapHook(line) => line.describe(),
             Line::Mirror { plane, keep_original } => {
                 ("Mirror".into(), format!("in {plane}{}", if *keep_original { ", keeping the original" } else { "" }))
             }
@@ -4799,6 +4830,12 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
         }
         FeatureKind::BaseFlange(b) => sheet::params_json(kind, &name(u64::from(b.sketch.0))),
         FeatureKind::EdgeFlange(_) => sheet::params_json(kind, ""),
+        FeatureKind::Parting(p) => {
+            let mut said = plastic::parting_line(p, &plane_ref_label(&crate::feature_forms::source_plane(&p.plane)));
+            said["type"] = json!("parting_plane");
+            said
+        }
+        FeatureKind::Plastic(part) => plastic::params_json(part),
         FeatureKind::Slot(s) => {
             use soliddraft_model::slot::{SlotEnds, SlotSection};
             let kind = match (s.section, s.ends) {
@@ -5255,6 +5292,7 @@ impl ToolHost for CommandTools<'_> {
                 "selection": self.doc.selection.map(|s| selection_json(self.doc, s, self.surface)).unwrap_or(Value::Null)
             })),
             "flat_pattern" => sheet::flat_pattern(self.doc),
+            "draft_check" => plastic::draft_check(self.doc, input["angle"].as_f64()),
             "measure_entity" | "track" | "measure" => crate::measure::tools::call(self.doc, name, &input),
             change if !mcp && crate::pmi::assistant::CHANGES.contains(&change) => self.propose_call(change, &input, caller),
             "pmi_recognise" | "pmi_interview" | "pmi_list" | "pmi_add" | "pmi_answer" | "pmi_remove" | "pmi_notes"

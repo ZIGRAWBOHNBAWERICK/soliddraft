@@ -62,7 +62,8 @@ def main():
             wanted = moment['parts'][name]
             world = obj.matrix_world
             # The file's points are the part's, in metres; glTF's Y up is Blender's Z up.
-            for local, at in zip([(0, 0, 0), (0.1, 0, 0), (0, 0.1, 0), (0, 0, 0.1)], wanted['probes']):
+            reach = wanted['reach'] / 1000
+            for local, at in zip([(0, 0, 0), (reach, 0, 0), (0, reach, 0), (0, 0, reach)], wanted['probes']):
                 found = world @ Vector((local[0], -local[2], local[1]))
                 far = max(far, (found * 1000 - Vector(at)).length)
             placed = [world @ v.co for v in obj.data.vertices]

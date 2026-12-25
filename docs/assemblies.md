@@ -363,8 +363,8 @@ File > Export for Blender and `assembly_export_glb {path}` write one `.glb` file
 reaches it through `assembly_parts`, action `export_glb` with `path`. It holds:
 
 - **Parts.** One node per shown part and per sub-assembly, named as the tree names them.
-  A name the file already has takes its sub-assembly's in front (`Far/Pin`); names are cut
-  to the 63 bytes Blender keeps. Hidden and suppressed parts are left out, and the reply
+  Parts in sub-assemblies that are named alike each take their sub-assembly's name in front
+  (`Far/Pin`, `Near/Pin`); names are cut to the 63 bytes Blender keeps. Hidden and suppressed parts are left out, and the reply
   names how many hidden ones.
 - **Meshes and colours.** The display meshes in metres, with the colour the assembly gives an
   occurrence, else each face's own. The points and triangles of a definition are written

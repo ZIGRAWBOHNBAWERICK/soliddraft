@@ -874,7 +874,17 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     assert_eq!(seen["camera"]["yaw"], -15.0);
     let camera = &s.state.assembly.session.as_ref().unwrap().viewport.camera;
     assert!((camera.yaw.to_degrees() + 15.0).abs() < 1e-3 && camera.distance == 600.0);
+    // The file for Blender says the same whether a view of the timeline is on screen or not.
+    let shown_file = s.path("shown.glb");
+    s.call("assembly_export_glb", json!({ "path": shown_file }));
     s.call("assembly_timeline", json!({ "action": "end_view" }));
+    let written = s.call("assembly_export_glb", json!({ "path": s.path("rig.glb") }));
+    assert_eq!((written["seconds"].as_f64(), written["camera"].as_str()), (Some(3.0), Some("Camera")), "{written}");
+    let said = written["done"].as_str().unwrap();
+    assert!(said.contains("set the end frame to 72 (3 s at 24 frames a second)"), "{said}");
+    assert!(said.contains("View > Cameras > Set Active Object as Camera"), "{said}");
+    let read = |path: &serde_json::Value| std::fs::read(path.as_str().unwrap()).unwrap();
+    assert_eq!(read(&s.path("rig.glb")), read(&shown_file));
     s.call("assembly_delete_explode_step", json!({ "step": step }));
     s.call("assembly_auto_explode", json!({ "distance": 20 }));
     s.call("undo", json!({}));

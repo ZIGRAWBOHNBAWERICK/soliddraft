@@ -3,8 +3,8 @@
 //!
 //! - **Tree.** One node for the assembly, which turns SolidDraft's Z up into glTF's Y up, one
 //!   for each sub-assembly and one for each part that is shown, named as the assembly tree
-//!   names them. A name the file already has takes its sub-assembly's in front, since Blender
-//!   finds things by name.
+//!   names them. Blender finds things by name, so parts in sub-assemblies that are named alike
+//!   each take their sub-assembly's name in front.
 //! - **Meshes and colours.** The parts' display meshes in metres, with the colours the window
 //!   shows: the colour the assembly gives an occurrence, else each face's own. The points and
 //!   triangles of a definition are written once, whatever places it and however it is coloured.
@@ -110,6 +110,18 @@ struct Tree<'a> {
 impl<'a> Tree<'a> {
     fn of(name: String, occurrences: &'a [PlacedOccurrence], camera: bool, notes: &mut Vec<String>) -> Tree<'a> {
         let by_path: HashMap<&OccurrencePath, &PlacedOccurrence> = occurrences.iter().map(|o| (&o.path, o)).collect();
+        // How many shown parts and sub-assemblies go by each name.
+        let mut shown: HashSet<OccurrencePath> = HashSet::new();
+        for o in occurrences.iter().filter(|o| o.is_active_leaf() && !o.is_hidden() && o.mesh.is_some()) {
+            let mut at = Some(o.path.clone());
+            while let Some(path) = at.filter(|p| !p.is_root() && shown.insert(p.clone())) {
+                at = path.parent();
+            }
+        }
+        let mut alike: HashMap<&str, usize> = HashMap::new();
+        for o in occurrences.iter().filter(|o| shown.contains(&o.path)) {
+            *alike.entry(o.label.as_str()).or_default() += 1;
+        }
         let mut taken = HashSet::new();
         let root = unique(&mut taken, &[&name, "Assembly"]);
         let camera_name = camera.then(|| unique(&mut taken, &["Camera"]));
@@ -140,10 +152,10 @@ impl<'a> Tree<'a> {
             }
             for path in above.into_iter().rev() {
                 let Some(group) = by_path.get(&path) else { continue };
-                let node = tree.add(&mut taken, group, &groups);
+                let node = tree.add(&mut taken, group, &groups, &alike);
                 groups.insert(path, node);
             }
-            let node = tree.add(&mut taken, o, &groups);
+            let node = tree.add(&mut taken, o, &groups, &alike);
             tree.parts.push(Part { node, occurrence: o, mesh });
         }
         if hidden > 0 {
@@ -163,10 +175,13 @@ impl<'a> Tree<'a> {
         taken: &mut HashSet<String>,
         o: &PlacedOccurrence,
         groups: &HashMap<OccurrencePath, usize>,
+        alike: &HashMap<&str, usize>,
     ) -> usize {
         let parent = o.path.parent().and_then(|p| groups.get(&p).copied()).unwrap_or(0);
         let inside = format!("{}/{}", self.names[parent], o.label);
-        self.names.push(unique(taken, &[&o.label, &inside]));
+        let apart = parent != 0 && alike.get(o.label.as_str()).is_some_and(|&n| n > 1);
+        let candidates: [&str; 2] = if apart { [&inside, &o.label] } else { [&o.label, &inside] };
+        self.names.push(unique(taken, &candidates));
         self.parents.push(parent);
         self.rest.push(o.placement);
         self.names.len() - 1
@@ -183,9 +198,9 @@ impl<'a> Tree<'a> {
     /// The nodes, with their meshes, names and places at rest.
     fn nodes(&self, file: &mut File) -> Vec<Value> {
         let mut nodes: Vec<Value> = self.names.iter().map(|name| json!({ "name": name })).collect();
-        for i in 1..nodes.len() {
+        for (i, node) in nodes.iter_mut().enumerate().skip(1) {
             if Some(i) != self.camera {
-                place(&mut nodes[i], &self.local(i, &self.rest[i]));
+                place(node, &self.local(i, &self.rest[i]));
             }
         }
         // Z up to Y up: a quarter turn back about X.
@@ -325,9 +340,10 @@ fn sample(doc: &mut AssemblyDocument, timeline: &Timeline, tree: &Tree, tracks: 
         while let Some(next) = ahead.last() {
             if next.time - before.time > CLOSEST {
                 let probe = at(before.time + PROBE * (next.time - before.time))?;
+                let share = (probe.time - before.time) / (next.time - before.time);
                 let missed = tracks.iter().enumerate().any(|(i, track)| {
-                    let share = (probe.time - before.time) / (next.time - before.time);
-                    off(&before.places[i], &next.places[i], share, &probe.places[i], track.radius) > BETWEEN_MM
+                    let (a, b) = (&before.places[i], &next.places[i]);
+                    off(a, b, share, &probe.places[i], track.radius) + track.radius * bow(a, b) > BETWEEN_MM
                 });
                 if missed {
                     ahead.push(probe);
@@ -353,14 +369,20 @@ fn angle(a: DQuat, b: DQuat) -> f64 {
     2.0 * DVec3::new(turn.x, turn.y, turn.z).length().atan2(turn.w.abs())
 }
 
-/// How far a part reaching `radius` from its origin is from `found` when a player draws it
-/// `share` of the way from `a` to `b`: along the arc between the two turns, as glTF says, or
-/// along the chord between their four numbers, as Blender's curves go.
+/// How far a part reaching `radius` from its origin is from `found` when it is drawn `share`
+/// of the way from `a` to `b`, along the arc between the two turns as glTF says.
 fn off(a: &Placement, b: &Placement, share: f64, found: &Placement, radius: f64) -> f64 {
     let moved = a.translation.lerp(b.translation, share).distance(found.translation);
-    let arc = a.rotation.slerp(b.rotation, share);
+    moved + radius * angle(a.rotation.slerp(b.rotation, share), found.rotation)
+}
+
+/// The most, in radians, that Blender's curves stray from that arc between `a` and `b`: they
+/// take each of the four numbers of a turn straight to its next value. That agrees with the arc
+/// at both ends and halfway, and strays furthest one over twice root three from halfway.
+fn bow(a: &Placement, b: &Placement) -> f64 {
+    let share = 0.5 - 0.5 / 3.0_f64.sqrt();
     let chord = DQuat::from_vec4(DVec4::from(a.rotation).lerp(DVec4::from(b.rotation), share).normalize());
-    moved + radius * angle(arc, found.rotation).max(angle(chord, found.rotation))
+    angle(a.rotation.slerp(b.rotation, share), chord)
 }
 
 /// The keys of one node as they are chosen, sample by sample.
@@ -393,10 +415,11 @@ impl Track {
         let first = self.keys[0].1;
         self.moves |= place.translation.distance(first.translation) > STILL_MM / 2.0;
         self.turns |= self.radius * angle(first.rotation, place.rotation) > STILL_MM / 2.0;
+        let room = STILL_MM - self.radius * bow(&key, &place);
         let fits = self
             .held
             .iter()
-            .all(|(at, held)| off(&key, &place, (at - from) / (time - from), held, self.radius) <= STILL_MM);
+            .all(|(at, held)| off(&key, &place, (at - from) / (time - from), held, self.radius) <= room);
         if !fits || self.held.len() >= WINDOW {
             // The newest held reproduces all the others, so it is the key.
             self.keys.extend(self.held.pop());

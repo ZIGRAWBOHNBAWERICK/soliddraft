@@ -266,14 +266,15 @@ fn gears() -> Bars {
 }
 
 /// What Blender has to show of one part at one time: where its own origin and three points
-/// 100 along its axes are, and the box of its mesh's points, all in millimetres in the
-/// assembly's frame.
+/// along its axes, as far out as the part reaches, are, and the box of its mesh's points, all
+/// in millimetres in the assembly's frame.
 fn seen(at: &Placement, mesh: &[[f32; 3]]) -> Value {
+    let reach = mesh.iter().map(|p| f64::from(glam::Vec3::from_array(*p).length())).fold(0.0, f64::max);
     let probes: Vec<[f64; 3]> =
-        [DVec3::ZERO, DVec3::X, DVec3::Y, DVec3::Z].map(|p| at.apply(p * 100.0).to_array()).to_vec();
+        [DVec3::ZERO, DVec3::X, DVec3::Y, DVec3::Z].map(|p| at.apply(p * reach).to_array()).to_vec();
     let placed = mesh.iter().map(|p| at.apply(glam::Vec3::from_array(*p).as_dvec3()));
     let (low, high) = placed.fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(l, h), p| (l.min(p), h.max(p)));
-    json!({ "probes": probes, "low": low.to_array(), "high": high.to_array() })
+    json!({ "reach": reach, "probes": probes, "low": low.to_array(), "high": high.to_array() })
 }
 
 /// The file of `doc` and what Blender has to show for it at the `times`, each with how near.
@@ -375,7 +376,8 @@ fn a_press_is_written_with_its_motion_steps_camera_names_and_colours() {
     let file = chunk(&made.bytes);
     assert_eq!(file["animations"].as_array().unwrap().len(), 1);
     assert_eq!(moving(&file), names(&["Crank", "Rod", "Slider", "Wheel", "Cover", "Screw", "Camera"]));
-    // A screw that only lifts keeps the two keys of its step and the ends.
+    // A screw that only lifts keeps the two keys of its step and the ends; a steady turn needs
+    // a key every few thirtieths of a second.
     let keys_of = |name: &str| {
         let channel = file["animations"][0]["channels"]
             .as_array()
@@ -387,7 +389,7 @@ fn a_press_is_written_with_its_motion_steps_camera_names_and_colours() {
         file["accessors"][sampler["input"].as_u64().unwrap() as usize]["count"].as_u64().unwrap()
     };
     assert!(keys_of("Screw") <= 6, "{}", keys_of("Screw"));
-    assert!((100..=220).contains(&keys_of("Crank")), "{}", keys_of("Crank"));
+    assert!((20..=121).contains(&keys_of("Crank")), "{}", keys_of("Crank"));
 
     // This crate's own reader finds the parts that have not moved where the assembly has them.
     let path = r.dir.join("press.glb");
@@ -400,7 +402,16 @@ fn a_press_is_written_with_its_motion_steps_camera_names_and_colours() {
         world = scene.nodes[i].local * world;
         at = scene.nodes[i].parent;
     }
-    assert!(world.abs_diff_eq(glam::DMat4::IDENTITY, 1e-6), "{world}");
+    let points = &scene.meshes[scene.nodes[bed].body.expect("the bed has a mesh").mesh].positions;
+    let (low, high) = points
+        .iter()
+        .map(|p| world.transform_point3(*p))
+        .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(low, high), p| (low.min(p), high.max(p)));
+    for (found, side) in [(low, "low"), (high, "high")] {
+        let wanted = &expected["moments"][0]["parts"]["Bed"][side];
+        let wanted = DVec3::from_array([0, 1, 2].map(|k| wanted[k].as_f64().unwrap()));
+        assert!(found.distance(wanted) < 0.001, "{side}: {found} is not {wanted}");
+    }
     std::fs::remove_dir_all(r.dir).unwrap();
 }
 
@@ -412,11 +423,12 @@ fn hex(a: &Appearance) -> String {
 fn shared_meshes_are_written_once_and_sub_assemblies_keep_their_names() {
     let (dir, mut doc) = stacks();
     let (made, expected) = expect("stacks", &mut doc, &keys(&[0.0, 1.0, 2.0, 2.5]));
-    assert_eq!(made.parts, ["Plate", "Pin", "Far/Plate", "Far/Pin", "Spare"]);
+    // Names inside the two sub-assemblies are alike, so each takes its own in front.
+    assert_eq!(made.parts, ["Spare", "Far/Plate", "Far/Pin", "Near/Plate", "Near/Pin"]);
     assert_eq!((made.length, made.notes.clone()), (2.5, vec!["1 hidden part is left out".to_owned()]));
     assert_eq!(expected["colours"]["Far/Pin"], json!([hex(&colour("anodised-blue"))]));
     assert_eq!(
-        expected["colours"]["Pin"],
+        expected["colours"]["Near/Pin"],
         json!(BTreeSet::from([hex(&colour("paint-blue")), hex(&colour("paint-red"))]))
     );
 
@@ -441,7 +453,7 @@ fn a_wheel_that_turns_nearly_half_round_a_frame_stays_on_its_way() {
     let mut r = gears();
     // At keys, and between them, where only the stated distance is promised.
     let mut times = keys(&[0.0, 0.5, 1.0]);
-    times.extend([0.0121, 0.3377, 0.51, 0.9049].map(|t| (t, BETWEEN_MM * 2.0)));
+    times.extend([0.0121, 0.3377, 0.51, 0.7213, 0.9049].map(|t| (t, BETWEEN_MM)));
     let (made, _) = expect("gears", &mut r.doc, &times);
     assert_eq!((made.parts.len(), made.length, made.camera), (3, 1.0, None));
     std::fs::remove_dir_all(r.dir).unwrap();

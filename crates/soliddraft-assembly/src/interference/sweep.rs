@@ -687,6 +687,9 @@ fn halved<C: Course>(
     }
 }
 
+/// A place where two parts are into each other and one just after where they are not.
+pub(super) type Parting<S> = [Rc<Sample<S>>; 2];
+
 /// The first time on `stretch` that two parts that are into each other are seen not to be any more:
 /// a place where they are and one just after where they are not.
 ///
@@ -700,7 +703,7 @@ pub(super) fn parting<C: Course>(
     stretch: &Stretch<C::State>,
     left: u32,
     ball: &mut Option<DVec3>,
-) -> Result<Option<[Rc<Sample<C::State>>; 2]>, String> {
+) -> Result<Option<Parting<C::State>>, String> {
     let [a, b] = pair.map(|i| parts[i].solid());
     // A ball the parts share at a place: the last one when it still fits.
     let shared = |at: Map, ball: &mut Option<DVec3>| {

@@ -4,6 +4,7 @@
 
 use crate::command_tools::{CommandTools, ProposalBook, ProposalStatus, Surface};
 use crate::document::Preview;
+use crate::interference::motion::Asker;
 use crate::state::{AppState, NoteKind};
 use serde_json::{Value, json};
 use soliddraft_assistant::key::{self, ApiKey, KeySource};
@@ -235,7 +236,7 @@ impl ToolHost for AssistantTools<'_> {
         let id = input["proposal_id"].as_str().unwrap_or_default().to_owned();
         // A motion is followed beside the window too.
         if crate::interference::motion::asks(name, &input) {
-            return match crate::interference::motion::start(self.state) {
+            return match crate::interference::motion::start(self.state, Asker::Assistant) {
                 Ok(()) => ToolOutput::later(),
                 Err(e) => ToolOutput::error(e),
             };
@@ -319,7 +320,7 @@ impl ToolHost for AssistantTools<'_> {
         crate::interference::motion::poll(self.state);
         let assembly = &mut self.state.assembly;
         let made = self.state.script.answer.take().or_else(|| assembly.solids.answer.take());
-        made.or_else(|| assembly.clashes.answer.take())
+        made.or_else(|| assembly.clashes.take(Asker::Assistant))
     }
 }
 
@@ -509,7 +510,7 @@ impl AppState {
         {
             crate::script::job::stop_for_assistant(self);
             crate::to_solid::stop_for_assistant(self);
-            crate::interference::motion::stop(self);
+            crate::interference::motion::stop(self, Asker::Assistant);
             self.chat.end_stream();
             self.chat.messages.push(ChatMessage::new(Role::System, "Stopped."));
         }

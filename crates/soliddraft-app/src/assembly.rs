@@ -971,7 +971,7 @@ fn install(state: &mut AppState, mut session: AssemblySession) {
 
     state.assembly.opening = None;
     state.assembly.form = crate::subassembly::Draft::default();
-    crate::interference::motion::stop_for_panel(state);
+    crate::interference::motion::stop(state, crate::interference::motion::Asker::Panel);
     state.assembly.timeline = state.assembly.timeline.for_another();
     state.assembly.last_part = None;
     state.assembly.mate.clear_controller_values();

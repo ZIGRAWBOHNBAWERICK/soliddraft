@@ -3,7 +3,7 @@
 use soliddraft_kernel_api::{BodyQueryRefusal, BodyRelation, KernelError, PlacedBody};
 
 use super::{
-    AssemblyDocument, ClearanceOutcome, DistanceBounds, DocRef, Entry, ExactContactFaces, Outcome, PairResult,
+    AssemblyDocument, CLASH_MM, ClearanceOutcome, DistanceBounds, DocRef, Entry, ExactContactFaces, Outcome, PairResult,
 };
 
 fn unavailable(error: KernelError) -> BodyQueryRefusal {
@@ -33,6 +33,7 @@ impl AssemblyDocument {
         a: (&Entry, &DocRef),
         b: (&Entry, &DocRef),
         clearance: Option<f64>,
+        meshed: bool,
     ) {
         let queried = || -> Result<_, BodyQueryRefusal> {
             let mut part = |(entry, source): (&Entry, &DocRef)| {
@@ -104,7 +105,16 @@ impl AssemblyDocument {
                 false
             }
         };
-        if positive == Some(true) {
+        // How deep the parts are into each other is what their meshes say, as in a drag or a motion.
+        let thin = meshed && result.outcome != Outcome::Interferes;
+        if positive == Some(true) && thin {
+            result.outcome = Outcome::Touching;
+            result.distance = DistanceBounds { lo: 0.0, hi: Some(0.0) };
+            result.clearance = clearance.map(|_| ClearanceOutcome::Below);
+            result.why = format!(
+                "The parts share a little material, less than {CLASH_MM} mm thick everywhere. That counts as touching."
+            );
+        } else if positive == Some(true) {
             result.outcome = Outcome::Interferes;
             result.distance = DistanceBounds { lo: 0.0, hi: Some(0.0) };
             result.clearance = clearance.map(|_| ClearanceOutcome::Below);

@@ -12,6 +12,7 @@ pub(crate) mod registry;
 
 use crate::assembly::{AssemblySession, AssemblyState};
 use crate::geometry_message::for_user;
+use crate::interference::motion::Asker;
 use crate::state::AppState;
 use crate::viewport::camera::Camera;
 use soliddraft_assembly::timeline::{FRAMES_PER_SECOND, LONGEST};
@@ -438,9 +439,9 @@ pub fn apply(state: &mut AppState, action: TimelineAction) {
             return;
         }
         TimelineAction::FindClashes => {
-            if let Err(why) = crate::interference::motion::start_for_panel(state) {
-                state.assembly.timeline.error = Some(for_user(&why));
-            }
+            // Starting says first how a search that is out of date ended, which is no news here.
+            let begun = crate::interference::motion::start(state, Asker::Panel);
+            state.assembly.timeline.error = begun.err().map(|why| for_user(&why));
             return;
         }
         TimelineAction::StopClashes => return crate::interference::motion::stop_for_user(state),
@@ -492,7 +493,7 @@ pub fn apply(state: &mut AppState, action: TimelineAction) {
 
 /// Puts the parts back where the assembly has them, and ends what ran for the panel.
 fn close(state: &mut AppState) {
-    crate::interference::motion::stop_for_panel(state);
+    crate::interference::motion::stop(state, Asker::Panel);
     let AssemblyState { session, timeline: d, .. } = &mut state.assembly;
     (d.playing, d.shown, d.outdated) = (None, None, false);
     d.lit.clear();

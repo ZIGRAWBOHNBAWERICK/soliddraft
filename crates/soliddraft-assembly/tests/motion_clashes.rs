@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use glam::{DQuat, DVec2, DVec3};
 use soliddraft_assembly::{
-    Alignment, AssemblyDocument, ComponentId, EndpointSelector, FaceSelector, KernelSource, MotionClashes,
-    OccurrencePath, OpenOptions, Placement,
+    Alignment, AssemblyDocument, CLASH_MM, CheckRequest, ComponentId, EndpointSelector, FaceSelector, GeneratorChoice,
+    KernelSource, MotionClashes, OccurrencePath, OpenOptions, Outcome, PathOptions, Placement, SlotInput,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
 use soliddraft_kernel_api::{Interrupt, Kernel, SurfaceKind};
@@ -46,6 +46,8 @@ struct Solid<'a> {
 enum Shape {
     Box([f64; 2], [f64; 2]),
     Disc([f64; 2], f64),
+    /// Straight sides from corner to corner.
+    Loop(&'static [(f64, f64)]),
 }
 
 fn slab<'a>(z: f64, thick: f64, centre: [f64; 2], size: [f64; 2]) -> Solid<'a> {
@@ -72,6 +74,10 @@ fn part(path: &Path, solids: &[Solid]) {
             }
             Shape::Disc([x, y], r) => {
                 sketch.circle_at(P2::new(x, y), 2.0 * r).unwrap();
+            }
+            Shape::Loop(corners) => {
+                let corners: Vec<P2> = corners.iter().map(|(x, y)| P2::new(*x, *y)).collect();
+                sketch.polyline_loop(&corners).unwrap();
             }
         }
         for (x, r) in s.holes {
@@ -410,7 +416,7 @@ fn geared_paddles_clash_whenever_plain_boxes_say_they_do() {
     let cases: [Case; 2] = [
         ("even", &long, &short, [1.0, 1.0], 360.0, 1.0),
         // More than a turn from one frame to the next.
-        ("fast", &low, &short, [1.0, 40.0], 120.0, 0.3),
+        ("fast", &low, &short, [1.0, 40.0], 48.0, 0.12),
     ];
     for (name, first, second, ratio, degrees, seconds) in cases {
         let mut r = rig(
@@ -508,5 +514,215 @@ fn a_guarded_drag_slides_a_part_on_the_one_it_lies_on() {
     assert!(r.drag(1, DVec3::new(20.0, 0.0, -3.0)));
     assert!(r.world(1).z > -0.03, "{:?}", r.world(1));
     r.doc.cancel_drag();
+    r.done();
+}
+
+/// A disc 5 thick about the origin.
+fn disc(radius: f64) -> [Solid<'static>; 1] {
+    [Solid { z: 0.0, thick: 5.0, shape: Shape::Disc([0.0, 0.0], radius), holes: &[] }]
+}
+
+/// Discs of several sizes pass each other a little deep, and press into each other from where they
+/// touch: one clash each, from touch to touch. The check of the parts where they stand agrees all
+/// along, but for the time the list says it may be off.
+#[test]
+fn round_parts_clash_once_from_touch_to_touch() {
+    let base = [slab(-20.0, 5.0, [0.0, 0.0], [10.0, 10.0])];
+    for (radius, deep) in [(2.0, 0.06), (5.0, 0.1), (5.0, 0.6), (20.0, 0.06)] {
+        let round = disc(radius);
+        let aside = 2.0 * radius - deep;
+        let mut r = rig(
+            &format!("discs-{radius}-{deep}"),
+            &[(&base, Placement::IDENTITY), (&round, at(0.0, 0.0, 0.0)), (&round, at(-10.0, 0.0, 0.0))],
+        );
+        r.doc.move_to(&[(r.ids[1].into(), at(0.0, aside, 0.0))]).unwrap();
+        r.fix(1);
+        r.slide("Pass", 2, -10.0);
+        r.doc.set_motion_keys("Pass", &[(0.0, -10.0), (1.0, 10.0)]).unwrap();
+        let half = (4.0 * radius * radius - aside * aside).sqrt();
+        let found = r.clashes();
+        assert_eq!(found.clashes.len(), 1, "radius {radius}, {deep} deep: {found:?}");
+        let clash = &found.clashes[0];
+        let truth = [0.5 - half / 20.0, 0.5 + half / 20.0];
+        for (said, truth) in [clash.first, clash.last].into_iter().zip(truth) {
+            assert!((said - truth).abs() <= clash.within + 1e-5, "{said}, not {truth}: {clash:?}");
+        }
+        assert!(clash.within < 0.2 * half, "{clash:?}");
+        // The same parts where they stand.
+        let mut still = rig(
+            &format!("stand-{radius}-{deep}"),
+            &[(&base, Placement::IDENTITY), (&round, at(0.0, 0.0, 0.0)), (&round, at(0.0, 0.0, 0.0))],
+        );
+        still.doc.move_to(&[(still.ids[1].into(), at(0.0, aside, 0.0))]).unwrap();
+        for k in (-12..=12).step_by(4) {
+            let x = half * f64::from(k) / 10.0;
+            still.doc.move_to(&[(still.ids[2].into(), at(x, 0.0, 0.0))]).unwrap();
+            let report = still.doc.check_interference(&CheckRequest::default()).unwrap();
+            let outcome = report.results.iter().find(|p| p.b == still.ids[2].into()).map(|p| p.outcome);
+            let time = 0.5 + x / 20.0;
+            let into = outcome == Some(Outcome::Interferes);
+            let ends = [clash.first, clash.last];
+            if into {
+                assert!(time >= ends[0] && time <= ends[1], "{outcome:?} at {time}: {clash:?}");
+            } else if ends.iter().all(|end| (time - end).abs() > clash.within) {
+                assert!(time < ends[0] || time > ends[1], "{outcome:?} at {time}: {clash:?}");
+            }
+        }
+        still.done();
+        r.done();
+    }
+}
+
+/// Two blocks and two discs that touch are pressed into each other slowly. They clash from the
+/// start, and what is said of how sure that is holds.
+#[test]
+fn parts_that_touch_and_are_pressed_together_clash_from_the_start() {
+    let base = [slab(-20.0, 5.0, [0.0, 0.0], [10.0, 10.0])];
+    let (block, round) = ([slab(0.0, 5.0, [0.0, 0.0], [10.0, 10.0])], disc(5.0));
+    let cases: [(&str, &[Solid]); 2] = [("blocks", &block), ("rounds", &round)];
+    for (name, part) in cases {
+        let mut r = rig(
+            &format!("press-{name}"),
+            &[(&base, Placement::IDENTITY), (part, at(10.0, 0.0, 0.0)), (part, Placement::IDENTITY)],
+        );
+        r.fix(1);
+        r.slide("Press", 2, 0.0);
+        r.doc.set_motion_keys("Press", &[(0.0, 0.0), (3.0, 0.3)]).unwrap();
+        let found = r.clashes();
+        assert_eq!(found.clashes.len(), 1, "{name}: {found:?}");
+        let clash = &found.clashes[0];
+        assert!(clash.first <= clash.within && clash.within <= CLASH_MM / 0.1, "{name}: {clash:?}");
+        assert_eq!(clash.last, 3.0);
+        r.done();
+    }
+}
+
+/// A clash whose end is looked for past where the mates stop the motion is listed all the same.
+#[test]
+fn a_clash_is_listed_when_the_motion_stops_after_it() {
+    let block = [slab(0.0, 6.0, [0.0, 0.0], [20.0, 20.0])];
+    let base = [slab(-20.0, 5.0, [0.0, 0.0], [200.0, 30.0])];
+    let mut r =
+        rig("backs", &[(&base, Placement::IDENTITY), (&block, at(10.0, 0.0, 0.0)), (&block, at(20.0, 0.0, 0.0))]);
+    r.slide("Slide", 1, 10.0);
+    r.fix(2);
+    let (a, b) = (r.plane(2, "Right plane"), r.plane(1, "Right plane"));
+    r.doc.mate_limit_distance("Least", &a, &b, ["-20.5 mm", "-5 mm"], Alignment::Aligned, false).unwrap();
+    // Out of the other block to where they touch, a rest there, and on to what the limit forbids.
+    r.doc.set_motion_keys("Slide", &[(0.0, 10.0), (1.0, 0.0), (1.8, 0.0), (2.0, -1.0)]).unwrap();
+    let found = r.doc.motion_clashes().unwrap();
+    assert!(found.stops.is_some() && (found.until - 1.9).abs() < 2e-3, "{found:?}");
+    assert_eq!(found.clashes.len(), 1, "{found:?}");
+    let clash = &found.clashes[0];
+    assert!(clash.first == 0.0 && (clash.last - 1.0).abs() <= clash.within + 1e-4, "{found:?}");
+    r.done();
+}
+
+/// Round parts that touch are dragged into each other: they stop where they are, as flat ones do.
+#[test]
+fn a_guarded_drag_stops_round_parts_that_touch() {
+    let base = [slab(-20.0, 5.0, [0.0, 0.0], [10.0, 10.0])];
+    for radius in [2.0, 5.0, 20.0] {
+        let round = disc(radius);
+        let mut r = rig(
+            &format!("drag-discs-{radius}"),
+            &[(&base, Placement::IDENTITY), (&round, Placement::IDENTITY), (&round, at(2.0 * radius, 0.0, 0.0))],
+        );
+        assert!(r.drag(2, DVec3::X * radius));
+        let went = 2.0 * radius - r.world(2).x;
+        assert!((0.0..CLASH_MM).contains(&went), "radius {radius} went {went} in");
+        r.doc.cancel_drag();
+        r.done();
+    }
+}
+
+/// Parts that are a little into each other when a drag begins may slide as they are and come out,
+/// and go no farther in, however often they are pressed.
+#[test]
+fn a_guarded_drag_takes_overlapping_parts_only_out_of_each_other() {
+    let bed = [slab(-5.0, 5.0, [50.0, 0.0], [200.0, 30.0]), slab(-5.0, 15.0, [110.0, 0.0], [10.0, 30.0])];
+    let block = [slab(0.0, 6.0, [0.0, 0.0], [20.0, 20.0])];
+    for sunk in [0.002, 0.1] {
+        let start = DVec3::Z * -sunk;
+        let mut r =
+            rig(&format!("sunk-{sunk}"), &[(&bed, Placement::IDENTITY), (&block, Placement::translation(start))]);
+        // Along the bed as far as its end stop, and not down through it.
+        assert!(r.drag(1, start + DVec3::X * 180.0));
+        assert!((r.world(1).x - 95.0).abs() < 0.01, "sunk {sunk}: {:?}", r.world(1));
+        r.doc.cancel_drag();
+        for _ in 0..3 {
+            assert!(r.drag(1, r.world(1) - DVec3::Z * 40.0));
+            r.doc.commit_drag().unwrap();
+            while r.doc.drag_pending() {
+                r.doc.poll_drag();
+            }
+        }
+        assert!((r.world(1) - start).length() < 1e-9, "sunk {sunk}: {:?}", r.world(1));
+        assert!(!r.drag(1, start + DVec3::new(10.0, 0.0, 30.0)), "sunk {sunk}");
+        r.doc.cancel_drag();
+        r.done();
+    }
+    // A pin too thick for its hole comes out of it, and not through the wall.
+    let hole = [(0.0, 4.0)];
+    let wall = [Solid { holes: &hole, ..slab(0.0, 10.0, [0.0, 0.0], [30.0, 20.0]) }];
+    let pin = [Solid { z: -5.0, thick: 20.0, shape: Shape::Disc([0.0, 0.0], 4.05), holes: &[] }];
+    let mut r = rig("tight", &[(&wall, Placement::IDENTITY), (&pin, Placement::IDENTITY)]);
+    assert!(r.drag(1, DVec3::X * 100.0));
+    assert_eq!(r.world(1), DVec3::ZERO);
+    r.doc.cancel_drag();
+    assert!(!r.drag(1, DVec3::Z * 40.0));
+    r.doc.cancel_drag();
+    r.done();
+}
+
+/// A block is led round an outline with a tooth on it, narrower than the way from one place that
+/// is solved to the next, and only at the tip of the tooth does it reach the post above.
+#[test]
+fn a_path_is_followed_over_a_tooth_between_two_places() {
+    const TOOTHED: &[(f64, f64)] =
+        &[(-60.0, -10.0), (60.0, -10.0), (60.0, 10.0), (7.3, 10.0), (7.0, 16.0), (6.7, 10.0), (-60.0, 10.0)];
+    let track = [Solid { z: -5.0, thick: 5.0, shape: Shape::Loop(TOOTHED), holes: &[] }];
+    let block = [slab(0.0, 5.0, [0.0, 0.0], [8.0, 8.0])];
+    // Its lower side is 2 below where the block's upper corner gets at the tip, and 4 above the edge.
+    let post = [slab(0.0, 5.0, [7.0, 19.0], [40.0, 10.0])];
+    let mut r =
+        rig("tooth", &[(&track, Placement::IDENTITY), (&block, at(-30.0, 14.0, 0.0)), (&post, Placement::IDENTITY)]);
+    r.fix(2);
+    r.flush(1, "Top plane");
+    r.drive("Square", 1, 0.0);
+    let cap = |id: ComponentId, generator| EndpointSelector {
+        path: id.into(),
+        face: FaceSelector::Generator { feature: "Boss-Extrude1".into(), generator, normal: None },
+    };
+    let corner = EndpointSelector {
+        path: r.ids[1].into(),
+        face: FaceSelector::Vertex(vec![
+            "Boss-Extrude1 · Start cap".into(),
+            "Boss-Extrude1 · Side of line 2".into(),
+            "Boss-Extrude1 · Side of line 3".into(),
+        ]),
+    };
+    let options = PathOptions { position: SlotInput::Percent { percent: 0.0, flipped: false }, follow: None, up: None };
+    r.doc.mate_path_with("Track", &cap(r.ids[0], GeneratorChoice::EndCap), &corner, &options, false).unwrap();
+    r.doc.set_motion_keys("Track", &[(0.0, 0.0), (0.25, 100.0)]).unwrap();
+    // Where the block reaches the post, asked a hundred times a millisecond about the tooth.
+    let mut into = Vec::new();
+    let mover = OccurrencePath::from(r.ids[1]);
+    for k in 7_500..=8_500 {
+        let time = f64::from(k) * 1e-5;
+        let moment = r.doc.place_at(time).unwrap();
+        let at = moment.parts.iter().find(|(p, _)| *p == mover).unwrap().1.translation;
+        if at.y + 4.0 > 14.0 && (at.x - 7.0).abs() < 24.0 {
+            into.push(time);
+        }
+    }
+    let (first, last) = (into[0], into[into.len() - 1]);
+    assert!(first > 0.075 && last < 0.085 && last - first < 0.004, "{first} to {last}");
+    let found = r.clashes();
+    let clashes: Vec<_> = found.clashes.iter().filter(|c| c.b == r.ids[2].into()).collect();
+    assert_eq!(clashes.len(), 1, "from {first} to {last}: {found:?}");
+    let clash = clashes[0];
+    assert!((clash.first - first).abs() <= clash.within + 2e-5, "{first} to {last}: {clash:?}");
+    assert!((clash.last - last).abs() <= clash.within + 2e-5, "{first} to {last}: {clash:?}");
     r.done();
 }

@@ -24,7 +24,7 @@
 //! a proven enclosure and every containment ray's crossing a proven sign, from
 //! [`certified`]: binary64 with a running error bound, and exact arithmetic on the
 //! coordinates wherever that bound leaves the answer open. Floating-point nearest points
-//! appear only as places to start the witness search, which proves its own candidates.
+//! appear only as places to look for a point of both solids ([`super::depth`]), which is proven anew.
 
 use glam::{DVec2, DVec3};
 
@@ -45,11 +45,8 @@ const TIGHT: f64 = 1e-3;
 /// Triangle pairs within the cutoff that a pair query keeps.
 const PAIRS_KEPT: usize = 4096;
 
-/// Candidate points tried for an interference witness, per pair of solids.
-const CANDIDATES: usize = 20_000;
-
 /// A box in the root's frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Bounds {
     pub min: DVec3,
     pub max: DVec3,
@@ -69,6 +66,16 @@ impl Bounds {
 
     pub(super) fn union(self, other: Bounds) -> Bounds {
         Bounds { min: self.min.min(other.min), max: self.max.max(other.max) }
+    }
+
+    /// What the two boxes share.
+    pub(super) fn common(&self, other: &Bounds) -> Bounds {
+        Bounds { min: self.min.max(other.min), max: self.max.min(other.max) }
+    }
+
+    /// Whether it holds no point.
+    pub(super) fn is_empty(&self) -> bool {
+        !self.min.cmple(self.max).all()
     }
 
     /// The box `by` larger on every side.
@@ -161,6 +168,11 @@ pub(crate) struct Solid {
     tris: Vec<[DVec3; 3]>,
     /// The caller's face index of each triangle.
     faces: Vec<u32>,
+    /// How far each triangle may be from the face it stands for, in millimetres, with what
+    /// placing it leaves for rounding.
+    fine: Vec<f64>,
+    /// The most of them.
+    coarsest: f64,
     /// The kernel's proven chord bound for this mesh, in millimetres.
     pub chord: f64,
     /// The binary64 allowance for placing this mesh's coordinates, in millimetres.
@@ -195,7 +207,10 @@ impl Solid {
     pub fn new(tris: Vec<[DVec3; 3]>, faces: Vec<u32>, chord: f64) -> Solid {
         assert_eq!(tris.len(), faces.len(), "one face per triangle");
         let extent = tris.iter().flatten().fold(1.0_f64, |m, p| m.max(p.abs().max_element()));
+        let slack = certified::add_up(chord, ROUNDING * extent);
         let mut solid = Solid {
+            fine: vec![slack; tris.len()],
+            coarsest: slack,
             bounds: Bounds::EMPTY,
             order: (0..tris.len() as u32).collect(),
             boxes: tris.iter().map(|t| Bounds::of(t)).collect(),
@@ -214,10 +229,61 @@ impl Solid {
         solid
     }
 
+    /// This solid with how far each triangle may be from its face, where that is known better
+    /// than by the chord bound of them all.
+    pub fn known_to(self, fine: Vec<f64>) -> Solid {
+        assert_eq!(fine.len(), self.tris.len(), "one bound per triangle");
+        let coarsest = fine.iter().copied().fold(0.0, f64::max);
+        Solid { fine, coarsest, ..self }
+    }
+
     /// This solid placed by `at`.
     pub fn placed(&self, at: &crate::placement::Placement) -> Solid {
         let tris = self.tris.iter().map(|t| t.map(|p| at.apply(p))).collect();
-        Solid::new(tris, self.faces.clone(), self.chord)
+        Solid::new(tris, self.faces.clone(), self.chord).known_to(self.fine.clone())
+    }
+
+    /// How far triangle `i` may be from the face it stands for.
+    pub fn fine(&self, i: u32) -> f64 {
+        self.fine[i as usize]
+    }
+
+    /// The farthest any triangle may be from its face.
+    pub fn coarsest(&self) -> f64 {
+        self.coarsest
+    }
+
+    /// Calls `found` with the triangles whose boxes meet `b`, until it says no more.
+    pub fn within(&self, b: &Bounds, found: &mut dyn FnMut(u32) -> bool) {
+        let meets = |x: &Bounds| x.min.cmple(b.max).all() && b.min.cmple(x.max).all();
+        let mut stack: Vec<u32> = if self.nodes.is_empty() { Vec::new() } else { vec![0] };
+        while let Some(i) = stack.pop() {
+            let node = &self.nodes[i as usize];
+            if !meets(&node.bounds) {
+                continue;
+            }
+            if node.count == 0 {
+                stack.extend([node.left, node.right]);
+                continue;
+            }
+            for &t in self.leaf(node) {
+                if meets(&self.boxes[t as usize]) && !found(t) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Whether `p` is proven to be farther from every triangle than `share` of what that one
+    /// may be from its face.
+    pub fn is_clear_of(&self, p: DVec3, share: f64) -> bool {
+        let mut clear = true;
+        self.within(&Bounds { min: p, max: p }.grown(self.coarsest * share), &mut |t| {
+            let drawn = self.fine[t as usize] * share;
+            clear = certified::point_triangle(p, &self.tris[t as usize], self.tight(), 2.0 * drawn).lo > drawn;
+            clear
+        });
+        clear
     }
 
     /// The first triangle of each connected piece of the mesh. A part's mesh holds one
@@ -390,13 +456,6 @@ impl Solid {
         }
         Some(inside)
     }
-
-    /// Whether `p` is proven inside the solid behind this mesh: inside the mesh and
-    /// farther than the slack from it.
-    pub fn proves_inside(&self, p: DVec3) -> bool {
-        let slack = self.slack();
-        self.surface_distance(p, slack * 2.0 + 1.0) > slack && self.contains(p) == Some(true)
-    }
 }
 
 /// The meshes of `a` and `b` near each other: proven bounds on the least distance between
@@ -486,71 +545,6 @@ pub(crate) fn apart(a: &Solid, b: &Solid, reach: f64) -> bool {
         }
     }
     true
-}
-
-/// A point proven inside both solids, searched from the given near pairs and from each
-/// solid's own triangles. `None` proves nothing.
-pub(crate) fn witness(a: &Solid, b: &Solid, pairs: &[(u32, u32, Span)]) -> Option<DVec3> {
-    let step = 2.0 * (a.slack() + b.slack());
-    let reach = a.bounds.union(b.bounds);
-    let reach = (reach.max - reach.min).max_element().max(step);
-    let steps: Vec<f64> = std::iter::successors(Some(step), |s| Some(s * 2.0)).take_while(|s| *s <= reach).collect();
-    // `None` once the budget is spent.
-    let mut tried = 0usize;
-    let mut proven = |y: DVec3| {
-        if tried >= CANDIDATES {
-            return None;
-        }
-        tried += 1;
-        Some(a.proves_inside(y) && b.proves_inside(y))
-    };
-    // Where the two surfaces meet, the overlap opens against both outward normals.
-    for (ta, tb, _) in pairs {
-        let (x, y) = (&a.tris[*ta as usize], &b.tris[*tb as usize]);
-        let (na, nb) = (normal(x), normal(y));
-        let both = -(na + nb);
-        let dirs = [both.normalize_or_zero(), -na, -nb];
-        let (pa, pb) = nearest(x, y);
-        let bases = [(pa + pb) * 0.5, pa, pb];
-        for base in bases {
-            for dir in dirs.iter().filter(|d| **d != DVec3::ZERO) {
-                for s in &steps {
-                    let y = base + *dir * *s;
-                    match proven(y) {
-                        Some(true) => return Some(y),
-                        Some(false) => {}
-                        None => return None,
-                    }
-                }
-            }
-        }
-    }
-    // One solid inside the other, or overlaps with no surface pair kept: walk inward from
-    // a triangle of every piece of each, then from spread-out triangles.
-    for (s, other) in [(a, b), (b, a)] {
-        let stride = (s.count() / 64).max(1);
-        let firsts = s.pieces.iter().map(|t| *t as usize);
-        for t in firsts.chain((0..s.count()).step_by(stride)) {
-            let tri = &s.tris[t];
-            let base = (tri[0] + tri[1] + tri[2]) / 3.0;
-            if !other.bounds.holds(base) {
-                continue;
-            }
-            let dir = -normal(tri);
-            if dir == DVec3::ZERO {
-                continue;
-            }
-            for step in &steps {
-                let y = base + dir * *step;
-                match proven(y) {
-                    Some(true) => return Some(y),
-                    Some(false) => {}
-                    None => return None,
-                }
-            }
-        }
-    }
-    None
 }
 
 /// A point proven to lie on two planar faces at once: face `fa` of `a` and face `fb` of
@@ -695,6 +689,7 @@ fn overlap_centre(a: &[DVec2; 3], b: &[DVec2; 3]) -> Option<DVec2> {
     (area > 0.0).then(|| centre / (3.0 * area))
 }
 
+#[cfg(test)]
 /// The unit outward normal of a triangle wound counter-clockwise seen from outside, or
 /// zero for a degenerate one.
 fn normal(t: &[DVec3; 3]) -> DVec3 {
@@ -735,7 +730,7 @@ pub(super) fn nearest(a: &[DVec3; 3], b: &[DVec3; 3]) -> (DVec3, DVec3) {
 }
 
 /// A point of triangle `t` near `p` (Ericson, Real-Time Collision Detection 5.1.5).
-fn on_triangle(p: DVec3, t: &[DVec3; 3]) -> DVec3 {
+pub(super) fn on_triangle(p: DVec3, t: &[DVec3; 3]) -> DVec3 {
     let [a, b, c] = *t;
     let (ab, ac, ap) = (b - a, c - a, p - a);
     let (d1, d2) = (ab.dot(ap), ac.dot(ap));
@@ -904,9 +899,9 @@ mod tests {
         assert_eq!(s.contains(DVec3::new(-1.0, 5.0, 5.0)), Some(false));
         // On an edge's line and on a vertex the first rays still settle it.
         assert_eq!(s.contains(DVec3::new(5.0, 10.0, 15.0)), Some(true));
-        assert!(s.proves_inside(DVec3::new(5.0, 5.0, 5.0)));
+        assert!(s.is_clear_of(DVec3::new(5.0, 5.0, 5.0), 1.0));
         // Within the chord bound of a face proves nothing.
-        assert!(!s.proves_inside(DVec3::new(5.0, 5.0, 29.995)));
+        assert!(!s.is_clear_of(DVec3::new(5.0, 5.0, 29.995), 1.0));
     }
 
     /// The certified distance between two triangles, tight to 1e-12 mm.
@@ -1051,30 +1046,6 @@ mod tests {
         let n = near(&a, &on, 0.1);
         assert_eq!((n.lower, n.upper), (0.0, Some(0.0)));
         assert!(!n.pairs.is_empty());
-        assert!(witness(&a, &on, &n.pairs).is_none(), "touching blocks have no common inside");
-    }
-
-    #[test]
-    fn overlapping_blocks_have_a_witness() {
-        let a = block([0.0; 3], [40.0, 30.0, 10.0], 0.01);
-        let b = block([10.0, 5.0, 9.0], [30.0, 25.0, 15.0], 0.01);
-        let n = near(&a, &b, a.slack() + b.slack());
-        let y = witness(&a, &b, &n.pairs).expect("a point inside both");
-        assert!(a.proves_inside(y) && b.proves_inside(y));
-        assert!(y.z > 9.0 && y.z < 10.0);
-        // An overlap thinner than the bounds proves nothing either way.
-        let thin = block([10.0, 5.0, 9.995], [30.0, 25.0, 15.0], 0.01);
-        let n = near(&a, &thin, a.slack() + thin.slack());
-        assert!(witness(&a, &thin, &n.pairs).is_none());
-    }
-
-    #[test]
-    fn a_block_inside_another_has_a_witness() {
-        let a = block([0.0; 3], [40.0, 30.0, 10.0], 0.01);
-        let b = block([10.0, 10.0, 2.0], [20.0, 20.0, 8.0], 0.01);
-        let n = near(&a, &b, a.slack() + b.slack());
-        assert!(n.pairs.is_empty());
-        assert!(witness(&a, &b, &n.pairs).is_some());
     }
 
     #[test]

@@ -64,7 +64,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         )
         .agents(
             Agents::Mcp,
-            "Rebuilds pinned parts. Uses exact body queries to refine certified-mesh results and lists refused quantities with their reasons; changes nothing.",
+            "Rebuilds pinned parts. Uses exact body queries to refine certified-mesh results and lists refused quantities with their reasons. An overlap less than 0.05 mm thick may count as touching; changes nothing.",
             scope_params,
         ),
         row(

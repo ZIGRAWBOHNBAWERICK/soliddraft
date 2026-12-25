@@ -51,7 +51,7 @@ pub use motion::BoundedProof;
 pub use reference::{EndpointSelector, FaceSelector, GeneratorChoice, PlaneProof, SupportProof};
 pub use solver::{FreeMotion, SolverState, SolverStatus};
 
-pub(crate) use motion::{Groups, Heading};
+pub(crate) use motion::{Foot, Groups, Heading};
 pub(crate) use reference::Proofs;
 
 /// A mate, stable within its assembly. Mate ids come from the assembly's one counter.

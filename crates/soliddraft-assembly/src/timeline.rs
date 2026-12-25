@@ -404,7 +404,7 @@ impl Frame {
 }
 
 /// Where every part is, and what counts turns, in radians.
-pub(crate) type Mated = (Vec<(OccurrencePath, Placement)>, Vec<f64>);
+pub(crate) type Mated = (Vec<(OccurrencePath, Placement)>, Vec<f64>, Vec<crate::mates::Foot>);
 
 /// A motion as far as it has been solved. Derived: dropping it changes nothing but how soon
 /// the next answer comes. It rests on what moves the parts alone, so an edit of anything else,
@@ -544,11 +544,11 @@ impl AssemblyDocument {
     /// turns there, in radians: the angles couplings count and the values that drive angles.
     pub(crate) fn mated_at(&mut self, keys: &[MotionKey], time: f64) -> Result<Mated, MateRefusal> {
         self.played_to(keys, time, false, |doc, parts, frame, state| {
-            let mut turns = doc.joint_turns(&state)?;
+            let (mut turns, feet) = doc.joints(&state)?;
             let degrees = frame.values.iter().filter(|(id, _)| degrees_driven(&state, *id));
             turns.extend(degrees.map(|(_, value)| value.to_radians()));
             let scope = Scope::new(&state, &doc.table, &doc.store);
-            Ok((parts.iter().filter_map(|p| Some((p.clone(), scope.world(p)?))).collect(), turns))
+            Ok((parts.iter().filter_map(|p| Some((p.clone(), scope.world(p)?))).collect(), turns, feet))
         })
     }
 

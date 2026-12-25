@@ -918,6 +918,7 @@ fn clashes(ui: &mut Ui, rect: Rect, s: &AssemblySession, d: &Draft, looking: Opt
             let names: Vec<&str> = all.skipped.iter().map(|part| part.label.as_str()).collect();
             say(ui, format!("Left out, as they have no solid shape: {}", names.join(", ")), theme::muted());
         }
+        say(ui, crate::interference::motion::limit(), theme::muted());
     });
 }
 

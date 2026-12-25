@@ -6,18 +6,47 @@
 
 use crate::state::AppState;
 use serde_json::{Value, json};
-use soliddraft_assembly::MotionClashes;
+use soliddraft_assembly::{CLASH_MM, MotionClashes};
 use soliddraft_assistant::ToolOutput;
+use std::collections::BTreeMap;
 
-/// Who waits for a motion's clashes. One search answers both.
+/// Who waits for a motion's clashes: a tool call, one each at a time, or the Motion panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Asker {
+    Assistant,
+    Client,
+    Panel,
+}
+
+/// Those who wait for a motion's clashes, each call with its own answer once the motion has been
+/// followed. The motion is followed once for all of them.
 #[derive(Default)]
-pub struct Waiting {
-    /// A tool call.
-    asked: bool,
-    /// The Motion panel.
-    panel: bool,
-    /// What it gets, once the motion has been followed.
-    pub(crate) answer: Option<ToolOutput>,
+pub struct Waiting(BTreeMap<Asker, Option<ToolOutput>>);
+
+impl Waiting {
+    /// Whether this one's call still waits. One that was stopped does not.
+    pub(crate) fn waits(&self, asker: Asker) -> bool {
+        self.0.get(&asker).is_some_and(Option::is_none)
+    }
+
+    /// This one's answer, once it is there.
+    pub(crate) fn take(&mut self, asker: Asker) -> Option<ToolOutput> {
+        if self.waits(asker) { None } else { self.0.remove(&asker).flatten() }
+    }
+
+    fn any(&self) -> bool {
+        self.0.values().any(Option::is_none)
+    }
+
+    /// Gives everyone who still waits this answer.
+    fn answer(&mut self, answer: &ToolOutput) {
+        self.0.values_mut().filter(|got| got.is_none()).for_each(|got| *got = Some(answer.clone()));
+    }
+}
+
+/// What a list of clashes or of interfering parts leaves out, in the user's words.
+pub(crate) fn limit() -> String {
+    format!("An overlap {CLASH_MM} mm thick or more is always found. A thinner one may count as touching.")
 }
 
 /// The timeline's action.
@@ -33,35 +62,22 @@ pub(crate) fn asks(name: &str, input: &Value) -> bool {
     }
 }
 
-/// Starts following the motion. [`poll`] leaves the answer in [`Waiting::answer`].
-pub(crate) fn start(state: &mut AppState) -> Result<(), String> {
-    look(state)?;
-    let waiting = &mut state.assembly.clashes;
-    (waiting.asked, waiting.answer) = (true, None);
-    Ok(())
-}
-
-/// Starts following the motion for the Motion panel, which [`poll`] hands what is found.
-pub(crate) fn start_for_panel(state: &mut AppState) -> Result<(), String> {
-    look(state)?;
-    state.assembly.clashes.panel = true;
-    Ok(())
-}
-
-/// Follows the motion, unless that is under way.
-fn look(state: &mut AppState) -> Result<(), String> {
+/// Starts following the motion for `asker`, or lets it wait with another call that asked the same.
+/// [`poll`] leaves the answer in [`Waiting`].
+pub(crate) fn start(state: &mut AppState, asker: Asker) -> Result<(), String> {
+    // A search of an assembly that has changed since ends here, and those who asked are told.
+    poll(state);
     let session = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-    let waiting = &state.assembly.clashes;
-    if !session.doc.clashes_pending() || !(waiting.asked || waiting.panel) {
+    if !(state.assembly.clashes.any() && session.doc.clashes_pending()) {
         session.doc.begin_clashes()?;
     }
+    state.assembly.clashes.0.insert(asker, None);
     Ok(())
 }
 
-/// Takes the answer once it is there.
+/// Takes the answer once it is there, for everyone who waits for it.
 pub(crate) fn poll(state: &mut AppState) {
-    let Waiting { asked, panel, .. } = state.assembly.clashes;
-    if !asked && !panel {
+    if !state.assembly.clashes.any() {
         return;
     }
     let found = match state.assembly.session.as_mut() {
@@ -70,11 +86,14 @@ pub(crate) fn poll(state: &mut AppState) {
     };
     if let Some(found) = found {
         let found = found.map_err(|why| crate::geometry_message::for_user(&why));
-        let answer = asked.then(|| match &found {
+        let answer = match &found {
             Ok(found) => ToolOutput::json(&said(found)),
             Err(why) => ToolOutput::error(why.clone()),
-        });
-        state.assembly.clashes = Waiting { asked: false, panel: false, answer };
+        };
+        // The panel has its answer in what it shows.
+        let panel = state.assembly.clashes.waits(Asker::Panel);
+        state.assembly.clashes.0.remove(&Asker::Panel);
+        state.assembly.clashes.answer(&answer);
         match found {
             Ok(found) => crate::timeline::take_clashes(state, found),
             Err(why) if panel => state.assembly.timeline.error = Some(why),
@@ -83,36 +102,24 @@ pub(crate) fn poll(state: &mut AppState) {
     }
 }
 
-/// Stops the check when nobody waits for its answer any more.
-pub(crate) fn stop(state: &mut AppState) {
-    let waiting = &mut state.assembly.clashes;
-    let asked = std::mem::take(&mut waiting.asked);
-    waiting.answer = None;
-    if asked && !waiting.panel {
-        cancel(state);
-    }
-}
-
-/// Stops it for the Motion panel. A tool call still waiting keeps it.
-pub(crate) fn stop_for_panel(state: &mut AppState) {
-    let waiting = &mut state.assembly.clashes;
-    if std::mem::take(&mut waiting.panel) && !waiting.asked {
-        cancel(state);
-    }
-}
-
-/// Stops it for whoever waits, as the user asks for in the panel. A tool call is told.
+/// Stops the check for everyone, as the user asks for in the panel. A call that waits is told.
 pub(crate) fn stop_for_user(state: &mut AppState) {
     let waiting = &mut state.assembly.clashes;
-    waiting.panel = false;
-    if std::mem::take(&mut waiting.asked) {
-        waiting.answer = Some(ToolOutput::error("The user stopped the search for clashes."));
+    waiting.0.remove(&Asker::Panel);
+    waiting.answer(&ToolOutput::error("The user stopped the search for clashes."));
+    if let Some(session) = state.assembly.session.as_mut() {
+        session.doc.cancel_clashes();
     }
-    cancel(state);
 }
 
-fn cancel(state: &mut AppState) {
-    if let Some(session) = state.assembly.session.as_mut() {
+/// Lets `asker` wait no more, and stops the check when nobody else does.
+pub(crate) fn stop(state: &mut AppState, asker: Asker) {
+    let waited = state.assembly.clashes.waits(asker);
+    state.assembly.clashes.0.remove(&asker);
+    if waited
+        && !state.assembly.clashes.any()
+        && let Some(session) = state.assembly.session.as_mut()
+    {
         session.doc.cancel_clashes();
     }
 }
@@ -133,23 +140,93 @@ pub(crate) fn said(found: &MotionClashes) -> Value {
         .collect();
     json!({
         "clashes": clashes, "until": time(found.until), "stops": found.stops, "parts_checked": found.parts,
-        "skipped": found.skipped, "complete": found.skipped.is_empty() && found.stops.is_none(),
+        "skipped": found.skipped, "complete": found.skipped.is_empty() && found.stops.is_none(), "note": format!("{} Parts that only touch are not listed.", limit()),
     })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use glam::DVec3;
+    use soliddraft_assembly::{
+        Alignment, AssemblyDocument, ComponentId, EndpointSelector, FaceSelector, OpenOptions, Placement,
+    };
+    use std::sync::Arc;
 
+    /// Two blocks one above the other, never saved, the upper one driven down into the lower.
+    pub(crate) fn driven_blocks() -> (AssemblyDocument, [ComponentId; 2]) {
+        let mut block = crate::document::Document::new("Block", crate::startup::kernel());
+        let params = crate::document::ExtrudeParams::default();
+        block.apply(crate::document::Command::AddExtrude { params, via_assistant: false }).unwrap();
+        let part = block.model().to_bytes().unwrap();
+        let known = soliddraft_document::identify(std::io::Cursor::new(&part)).unwrap();
+        let store = Arc::new(soliddraft_document::CacheOnlyStore::new());
+        soliddraft_document::RevisionStore::record(&*store, known.id, &known.revision, &part);
+        let options = OpenOptions {
+            revisions: Some(store),
+            display: Some(Arc::new(soliddraft_assembly::KernelSource::new(crate::startup::kernel()))),
+            ..OpenOptions::default()
+        };
+        let mut doc = AssemblyDocument::new_with("Pair", options);
+        let reference = soliddraft_document::DocRef::new(known.id, known.kind, "block.dwprt", known.revision);
+        let ids = [0.0, 400.0].map(|z| doc.insert(reference.clone(), Placement::translation(DVec3::Z * z)).unwrap());
+        doc.finish_loading();
+        doc.mate_origin("Ground", ids[0], true, false).unwrap();
+        let plane =
+            |i: usize, name: &str| EndpointSelector { path: ids[i].into(), face: FaceSelector::Plane(name.into()) };
+        for name in ["Front plane", "Right plane"] {
+            doc.mate_coincident(name, &plane(0, name), &plane(1, name), Alignment::Aligned, false).unwrap();
+        }
+        let tops = [plane(0, "Top plane"), plane(1, "Top plane")];
+        doc.mate_distance("Height", &tops[0], &tops[1], "400 mm", Alignment::Aligned, false).unwrap();
+        doc.set_motion_keys("Height", &[(0.0, 400.0), (1.0, 0.0)]).unwrap();
+        (doc, ids)
+    }
+
+    /// The assistant and a client wait for one motion, each for its own answer. Stopping one leaves
+    /// the other its answer, and stopping both ends the search.
     #[test]
-    fn the_user_stops_the_assistants_search_too() {
-        let mut state = AppState::new(crate::startup::new_document());
-        state.assembly.clashes.asked = true;
-        // The panel closing leaves it, and its Cancel does not.
-        stop_for_panel(&mut state);
-        assert!(state.assembly.clashes.asked);
+    fn each_caller_gets_its_own_answer() {
+        let mut state = AppState::new(crate::document::Document::new("Part", crate::startup::kernel()));
+        let (mut doc, _) = driven_blocks();
+        let scene = soliddraft_assembly::Scene::new(&mut doc);
+        state.assembly.session = Some(crate::assembly::AssemblySession::new(doc, scene));
+        start(&mut state, Asker::Client).unwrap();
+        start(&mut state, Asker::Assistant).unwrap();
+        stop(&mut state, Asker::Assistant);
+        assert!(!state.assembly.clashes.waits(Asker::Assistant));
+        assert!(state.assembly.clashes.take(Asker::Assistant).is_none());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        while state.assembly.clashes.waits(Asker::Client) {
+            poll(&mut state);
+            assert!(std::time::Instant::now() < until, "the client's call was never answered");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let answer = state.assembly.clashes.take(Asker::Client).unwrap();
+        assert!(!answer.is_error, "{answer:?}");
+        let answer: Value = serde_json::from_str(&answer.content).unwrap();
+        assert_eq!(answer["clashes"].as_array().unwrap().len(), 1, "{answer}");
+        let note = answer["note"].as_str().unwrap();
+        assert!(note.starts_with(&limit()) && note.contains("0.05 mm"), "{note}");
+
+        for asker in [Asker::Client, Asker::Assistant] {
+            start(&mut state, asker).unwrap();
+        }
+        for asker in [Asker::Client, Asker::Assistant] {
+            assert!(state.assembly.session.as_ref().unwrap().doc.clashes_pending());
+            stop(&mut state, asker);
+        }
+        assert!(!state.assembly.session.as_ref().unwrap().doc.clashes_pending());
+
+        // The user's Cancel in the panel ends the assistant's search too, and says so. The panel
+        // closing does not.
+        for asker in [Asker::Assistant, Asker::Panel] {
+            start(&mut state, asker).unwrap();
+        }
+        stop(&mut state, Asker::Panel);
+        assert!(state.assembly.clashes.waits(Asker::Assistant));
         crate::timeline::apply(&mut state, crate::timeline::TimelineAction::StopClashes);
-        let waiting = &state.assembly.clashes;
-        assert!(!waiting.asked && waiting.answer.is_some());
+        assert!(!state.assembly.session.as_ref().unwrap().doc.clashes_pending());
+        assert!(state.assembly.clashes.take(Asker::Assistant).unwrap().is_error);
     }
 }

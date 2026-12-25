@@ -873,7 +873,8 @@ the minimum across the remaining pairs. Unknown or unsupported geometry refuses 
 update and leaves the previous preview in place.
 
 Checks and mate solves run on a copy of the assembly: on a thread of its own, or in the browser
-on a worker, which gets the assembly with its part files once for each drag. The interface keeps showing the last
+on a worker, which gets the assembly with its part files once for each drag and keeps it from one
+move to the next. The interface keeps showing the last
 accepted preview while work is pending. New wishes replace queued wishes. Release waits
 for the latest wish before committing one undo step. Escape, undo and ordinary edits
 cancel pending work; late results cannot change a cancelled drag. Saving always writes
@@ -884,7 +885,7 @@ The drag follows the way to the wish, mate-solved all along it, with the search 
 the path even when the target lies clear on the other side of an obstacle, and a coupled full
 turn cannot hide behind a pose that looks the same. A pair that already touches, or is nearer
 than the clearance, may go on sliding and turning, but not into each other; a pair that is into
-each other may come out.
+each other when the drag begins may only come out.
 
 The panel shows the nearest moving pair's distance interval. At a stop it names the
 nearest faces and highlights one nearest face per part in orange. These are nearest

@@ -1,5 +1,6 @@
-// The browser's kernel worker. Load its WebAssembly module when the first job
-// starts the worker. Jobs wait in the queue while the module loads.
+// The browser's kernel worker. It loads the page's own WebAssembly module, which the
+// browser has cached, when the first job starts the worker. Jobs wait in the queue
+// while the module loads.
 //
 // Jobs arrive as { id, slot, header, part }. A checked build posts { id, early } with its
 // rebuilt part before its answer, so the page can mesh a GPU preview meanwhile. A newer
@@ -23,17 +24,16 @@ self.onmessage = async (event) => {
   const message = event.data;
   if (message.init) {
     try {
-      const module = await import(new URL("soliddraft-kernel.js", message.init.base));
-      await module.default();
-      if (module.kernel_worker_commit() !== message.init.commit) {
-        throw new Error("SolidDraft was updated. Reload the page to use the matching kernel");
-      }
+      const module = await import(message.init.glue);
+      await module.default({ module_or_path: message.init.wasm });
       offerBuilds = message.init.handOver;
       glue = module;
       self.postMessage({ ready: true });
     } catch (error) {
       dead = true;
-      self.postMessage({ fatal: `the kernel worker could not start: ${error}` });
+      // The module's address holds a hash of its bytes, so the worker runs the page's own
+      // build or none: a page left open over an update may find its files gone.
+      self.postMessage({ fatal: `the page's module did not load. Reload the page: ${error}` });
       self.close();
       return;
     }

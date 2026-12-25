@@ -1,5 +1,5 @@
 // The browser kernel worker's message protocol, driven in Node against a stand-in kernel
-// module: the worker loads the module named by its init message, passes each job its id,
+// module: the worker loads the glue and module named by its init message, passes each job its id,
 // relays a checked build's early hand-over before the answer, answers every job with its
 // id and builds, and answers a replaced job as superseded.
 import assert from 'node:assert/strict';
@@ -12,8 +12,7 @@ import test from 'node:test';
 const WORKER = new URL('../crates/soliddraft-app/src/kernel_worker.js', import.meta.url);
 
 const KERNEL = `
-export default async function init() {}
-export function kernel_worker_commit() { return 'test-commit'; }
+export default async function init({ module_or_path }) { globalThis.loaded = module_or_path; }
 export function kernel_worker_run(header, part, id) {
   const job = JSON.parse(header);
   globalThis.runs.push({ job: job.job, id, part: [...part] });
@@ -37,7 +36,7 @@ function settle(sent, count) {
 
 test('worker messages reach their handlers with their job ids', async () => {
   const base = mkdtempSync(join(tmpdir(), 'kernel-worker-'));
-  writeFileSync(join(base, 'soliddraft-kernel.js'), KERNEL);
+  writeFileSync(join(base, 'page.js'), KERNEL);
   const sent = [];
   globalThis.runs = [];
   globalThis.self = { postMessage: (message) => sent.push(message), close: () => sent.push({ closed: true }) };
@@ -45,9 +44,10 @@ test('worker messages reach their handlers with their job ids', async () => {
   const post = (data) => self.onmessage({ data });
   const job = (id, slot, header) => post({ id, slot, header: JSON.stringify(header), part: new Uint8Array([id]) });
 
-  post({ init: { base: pathToFileURL(base + '/').href, commit: 'test-commit', handOver: true } });
+  post({ init: { glue: pathToFileURL(join(base, 'page.js')).href, wasm: 'page_bg.wasm', handOver: true } });
   await settle(sent, 1);
   assert.deepEqual(sent.shift(), { ready: true });
+  assert.equal(globalThis.loaded, 'page_bg.wasm');
 
   // A checked build: the early hand-over comes first, then the answer with its builds.
   job(7, 'build', { job: 'build', checked: true });

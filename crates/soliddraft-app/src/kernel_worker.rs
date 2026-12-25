@@ -2,7 +2,7 @@
 //!
 //! The page has one thread, and a long Catallax query on it freezes the camera and every
 //! control until it ends. The browser build therefore starts a dedicated Web Worker
-//! (`kernel_worker.js`) on a separate WebAssembly module. The worker has its own
+//! (`kernel_worker.js`) that loads the page's own WebAssembly module. The worker has its own
 //! memory and its own Catallax kernel: it never sees the page's bodies. Each job carries
 //! the part's saved bytes, the worker rebuilds them, reusing what it built for the
 //! previous job, and answers with plain data.
@@ -400,12 +400,7 @@ mod browser {
 
     impl Client {
         fn start(hand_over: bool) -> Result<Self, String> {
-            let base = glue_url().ok_or("The kernel worker could not find the application module")?;
-            let commit = web_sys::window()
-                .and_then(|window| window.document())
-                .and_then(|document| document.document_element())
-                .and_then(|root| root.get_attribute("data-feedback-commit"))
-                .ok_or("The kernel worker could not find the application revision")?;
+            let (glue, wasm) = module_urls().ok_or("The kernel worker could not find the application module")?;
             let script = wasm_bindgen::link_to!(module = "/src/kernel_worker.js");
             let options = web_sys::WorkerOptions::new();
             options.set_type(web_sys::WorkerType::Module);
@@ -426,8 +421,8 @@ mod browser {
             worker.set_onmessage(Some(message.as_ref().unchecked_ref()));
             worker.set_onerror(Some(error.as_ref().unchecked_ref()));
             let init = js_sys::Object::new();
-            set(&init, "base", &base.into());
-            set(&init, "commit", &commit.into());
+            set(&init, "glue", &glue.into());
+            set(&init, "wasm", &wasm.into());
             set(&init, "handOver", &hand_over.into());
             let message_init = js_sys::Object::new();
             set(&message_init, "init", &init);
@@ -773,14 +768,18 @@ mod browser {
         }));
     }
 
-    /// Trunk preloads the page glue in the directory that also holds the worker glue.
-    fn glue_url() -> Option<String> {
+    /// The page's own glue and WebAssembly module, which the worker loads too. Trunk preloads
+    /// both under their content-hashed names.
+    fn module_urls() -> Option<(String, String)> {
         let document = web_sys::window()?.document()?;
-        let links = document.query_selector_all("link[rel=modulepreload]").ok()?;
-        (0..links.length())
-            .filter_map(|i| links.item(i)?.dyn_into::<web_sys::HtmlLinkElement>().ok())
-            .map(|link| link.href())
-            .find(|href| href.ends_with(".js") && !href.contains("/snippets/"))
+        let preloaded = |selector: &str, suffix: &str| {
+            let links = document.query_selector_all(selector).ok()?;
+            (0..links.length())
+                .filter_map(|i| links.item(i)?.dyn_into::<web_sys::HtmlLinkElement>().ok())
+                .map(|link| link.href())
+                .find(|href| href.ends_with(suffix) && !href.contains("/snippets/"))
+        };
+        Some((preloaded("link[rel=modulepreload]", ".js")?, preloaded("link[rel=preload]", ".wasm")?))
     }
 
     fn set(object: &js_sys::Object, key: &str, value: &JsValue) {

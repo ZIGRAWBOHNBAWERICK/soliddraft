@@ -1145,6 +1145,18 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
         {"kind":"line","to":[10,0,0]},{"kind":"line","to":[10,10,3]},{"kind":"line","to":[0,10,0]},{"kind":"line","to":[0,0,0]}]});
     assert!(!s.call("fill", json!({"path":square})).is_null());
 
+    // A shaft with a thread mark, and a head of its own joined to it.
+    s.call("new_part", json!({}));
+    s.call("sketch", json!({"plane":"top","shapes":[{"shape":"circle","center":[0,0,0],"diameter":8}]}));
+    s.call("extrude", json!({"sketch":"Sketch1","depth":30,"flip":false}));
+    let edges = s.call("feature", json!({"name":"Boss-Extrude1"}))["edges"].clone();
+    let end = edges.as_array().unwrap().iter().find(|e| e["midpoint"][2] == json!(30.0)).unwrap()["name"].clone();
+    s.call("thread", json!({"edge":end,"size":8}));
+    s.call("sketch", json!({"plane":"top","shapes":[{"shape":"circle","center":[0,0,0],"diameter":13}]}));
+    s.call("extrude", json!({"sketch":"Sketch2","depth":5,"flip":true,"merge":false}));
+    s.call("combine", json!({"body":"Boss-Extrude1","with":"Boss-Extrude2","operation":"join"}));
+    assert_eq!(s.state.doc.model().live_bodies().len(), 1);
+
     s.call("new_part", json!({}));
     let plate = json!({"shape":"rectangle","center":[25,20,0],"width":50,"height":40});
     s.call("sketch", json!({"plane":"top","shapes":[plate]}));

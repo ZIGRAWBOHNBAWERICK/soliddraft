@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.shaft_thread"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/shaft_thread.rs"]
+module = ["shaft_thread"]

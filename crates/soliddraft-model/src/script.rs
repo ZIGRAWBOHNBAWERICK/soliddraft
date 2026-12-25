@@ -69,6 +69,58 @@ pub struct ScriptCall {
     pub named: Vec<(FeatureId, String)>,
 }
 
+/// The command a script of a whole part begins with. It can name the part.
+pub const START_OVER: &str = "start_over";
+
+/// What a script calls the part it makes: its name, and the size this one has.
+///
+/// The name of any other part is the name of its file. A file keeps its name when a size
+/// changes, so it is called by the name alone, and the part is called by both for as long as
+/// its file still has that name. A file called anything else was named by the user, and so is
+/// the part. This follows from the script and the file each time, so undo, redo and a file
+/// renamed elsewhere need nothing of their own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatedName {
+    /// What the part is, such as "Plain washer".
+    pub name: String,
+    /// Which one it is, such as "M8". It can be empty.
+    pub size: String,
+}
+
+impl StatedName {
+    /// Why a part can't have this name, for people.
+    pub fn problem(name: &str, size: &str) -> Option<&'static str> {
+        let (name, size) = (name.trim(), size.trim());
+        if name.is_empty() {
+            return (!size.is_empty()).then_some("Give the part a name beside its size.");
+        }
+        let refused = |c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c);
+        (name.contains(refused) || name.starts_with('.') || name.ends_with('.')).then_some(
+            "A part's file is called by its name, so the name can't have / \\ : * ? \" < > | or end in a dot.",
+        )
+    }
+
+    /// The name and the size: "Plain washer M8".
+    pub fn full(&self) -> String {
+        format!("{} {}", self.name, self.size).trim_end().to_owned()
+    }
+
+    /// What the part is called when its file is called `stem`, without the extension.
+    pub fn in_file(&self, stem: &str) -> String {
+        if self.names_file(stem) { self.full() } else { stem.to_owned() }
+    }
+
+    /// Whether a file called `stem` still has this name, with the number that tells two files
+    /// of one name apart or without.
+    pub fn names_file(&self, stem: &str) -> bool {
+        let number = |rest: &str| {
+            let digits = rest.strip_prefix(" (").and_then(|rest| rest.strip_suffix(')'));
+            digits.is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        };
+        stem.strip_prefix(&self.name).is_some_and(|rest| rest.is_empty() || number(rest))
+    }
+}
+
 mod shared {
     use super::{Arc, Contents, Deserialize, Serialize};
 
@@ -90,6 +142,14 @@ impl PartScript {
     /// The ids its commands gave, in order.
     pub fn ids(&self) -> Vec<FeatureId> {
         self.calls.iter().flat_map(|call| call.made.iter().copied()).collect()
+    }
+
+    /// What it calls its part, when it says.
+    pub fn stated_name(&self) -> Option<StatedName> {
+        let input = &self.calls.iter().rev().find(|call| call.op == START_OVER)?.input;
+        let text = |key: &str| input[key].as_str().unwrap_or_default().trim().to_owned();
+        let stated = StatedName { name: text("name"), size: text("size") };
+        (!stated.name.is_empty()).then_some(stated)
     }
 
     /// The part it describes. None before it is kept with one.

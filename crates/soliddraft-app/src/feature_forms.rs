@@ -57,6 +57,8 @@ pub enum Key {
     HeadAngle,
     /// A hole's cosmetic thread: none or an ISO metric one.
     Thread,
+    /// The round edge a shaft's thread starts at.
+    ThreadEdge,
     ThreadSize,
     ThreadPitch,
     ThreadClass,
@@ -144,6 +146,8 @@ pub enum Key {
     Contours,
     /// A revolve's direction about its axis.
     RevolveFlip,
+    /// Whether a revolve takes material away.
+    RevolveCut,
     /// Holds the place of a section a tick box has turned off, so its header shows.
     SectionOff,
     /// A field of the Base flange or Edge flange form.
@@ -256,17 +260,21 @@ pub fn spec(
             shared_fields(&mut fields, &p.choices, at, p.sketch.is_some());
             ("extrude", Icon::Extrude, fields)
         }
-        EditorParams::Revolve(_) => (
-            "revolve",
-            Icon::Revolve,
-            vec![
+        EditorParams::Revolve(r) => {
+            let mut fields = vec![
                 field(Profile, "Profile", "Profile", 175.0),
                 field(RevolveAxis, "Axis", "Axis", 220.0),
                 field(Angle, "Angle", DIRECTION_1, 145.0),
                 field(RevolveFlip, "", DIRECTION_1, 150.0),
-                field(Merge, "", DIRECTION_1, 130.0),
-            ],
-        ),
+                field(RevolveCut, "", DIRECTION_1, 150.0),
+            ];
+            // A cut takes from the body it grows from, so it has nothing to join.
+            if r.operation.is_boss() {
+                fields.push(field(Merge, "", DIRECTION_1, 130.0));
+            }
+            ("revolve", Icon::Revolve, fields)
+        }
+        EditorParams::Thread(_) => ("thread", Icon::Thread, crate::shaft_thread::fields()),
         EditorParams::Sweep(s) => (
             "sweep",
             Icon::Sweep,
@@ -1063,7 +1071,7 @@ fn depth_field(ui: &mut egui::Ui, value: &mut f64, focus: bool) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Depth value"));
 }
 
-fn mm(ui: &mut egui::Ui, label: &str, value: &mut f64) {
+pub(crate) fn mm(ui: &mut egui::Ui, label: &str, value: &mut f64) {
     number(
         ui,
         label,
@@ -1089,6 +1097,45 @@ fn noted_choice<T: Clone + PartialEq>(ui: &mut egui::Ui, label: &str, value: &mu
     #[cfg(target_arch = "wasm32")]
     crate::web::show_visible_control(ui, label, shown.response.rect);
     shown.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, label));
+}
+
+/// The nominal size of a metric thread. Another size takes its coarse pitch.
+pub(crate) fn thread_size(ui: &mut egui::Ui, thread: &mut soliddraft_model::thread::HoleThread) {
+    use soliddraft_model::thread::{HoleThread, METRIC, metric};
+    let mut nominal = thread.size;
+    let sizes: Vec<(f64, String)> =
+        METRIC.iter().map(|size| (size.nominal, format!("M{}", crate::document::fmt_mm(size.nominal)))).collect();
+    noted_choice(ui, "Thread size", &mut nominal, &sizes);
+    if nominal != thread.size
+        && let Some(size) = metric(nominal)
+    {
+        *thread =
+            HoleThread { class: std::mem::take(&mut thread.class), length: thread.length, ..HoleThread::coarse(size) };
+    }
+}
+
+/// The pitch of a metric thread, among those of its size.
+pub(crate) fn thread_pitch(ui: &mut egui::Ui, thread: &mut soliddraft_model::thread::HoleThread) {
+    let Some(size) = thread.metric() else { return };
+    let label = |pitch: f64| {
+        format!("{} mm{}", crate::document::fmt_mm(pitch), if size.coarse == pitch { " coarse" } else { " fine" })
+    };
+    let pitches: Vec<(f64, String)> = size.pitches().map(|pitch| (pitch, label(pitch))).collect();
+    noted_choice(ui, "Thread pitch", &mut thread.pitch, &pitches);
+}
+
+/// The tolerance class of a thread, among the usual ones.
+pub(crate) fn thread_class(ui: &mut egui::Ui, thread: &mut soliddraft_model::thread::HoleThread, classes: &[&str]) {
+    egui::ComboBox::from_id_salt("thread_class")
+        .width(ui.available_width())
+        .selected_text(thread.class.clone())
+        .show_ui(ui, |ui| {
+            for class in classes {
+                ui.selectable_value(&mut thread.class, (*class).to_owned(), *class);
+            }
+        })
+        .response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Tolerance class"));
 }
 
 fn direct_face_pick(ui: &mut egui::Ui, face: &mut Option<soliddraft_model::FaceRef>, prompt: &str) {
@@ -1585,6 +1632,17 @@ pub(crate) fn render(
         (EditorParams::Extrude(p), Key::End) => end(ui, "end", &mut p.end, false, p.sketch.is_some()),
         (EditorParams::Extrude(p), Key::Merge) => merge(ui, &mut p.merge, context.can_merge),
         (EditorParams::Revolve(_), Key::Merge) => merge(ui, &mut editor.merge, context.can_merge),
+        (EditorParams::Revolve(p), Key::RevolveCut) => {
+            let mut cut = !p.operation.is_boss();
+            let words = "Take the turned shape out of the part instead of adding it";
+            let response = ui.checkbox(&mut cut, "Remove material").on_hover_text(words);
+            #[cfg(target_arch = "wasm32")]
+            crate::web::show_visible_control(ui, "Remove material", response.rect);
+            if response.changed() {
+                p.operation = if cut { soliddraft_model::ExtrudeOp::Cut } else { soliddraft_model::ExtrudeOp::Boss };
+                editor.merge |= cut;
+            }
+        }
         (EditorParams::Revolve(p), Key::RevolveFlip) => {
             // A revolve turns counter-clockwise about its axis; flipping turns the axis.
             if ui.button("Reverse direction").on_hover_text("Revolve the other way about the axis").clicked() {
@@ -1870,59 +1928,21 @@ pub(crate) fn render(
                 p.set_thread(tapped.then(|| soliddraft_model::thread::HoleThread::coarse(size)));
             }
         }
-        (EditorParams::Hole(p), Key::ThreadSize) => {
-            if let Some(thread) = p.thread.clone() {
-                let mut nominal = thread.size;
-                let sizes: Vec<(f64, String)> = soliddraft_model::thread::METRIC
-                    .iter()
-                    .map(|size| (size.nominal, format!("M{}", crate::document::fmt_mm(size.nominal))))
-                    .collect();
-                noted_choice(ui, "Thread size", &mut nominal, &sizes);
-                if nominal != thread.size
-                    && let Some(size) = soliddraft_model::thread::metric(nominal)
-                {
-                    let class = thread.class.clone();
-                    p.set_thread(Some(soliddraft_model::thread::HoleThread {
-                        class,
-                        length: thread.length,
-                        ..soliddraft_model::thread::HoleThread::coarse(size)
-                    }));
+        (EditorParams::Hole(p), key @ (Key::ThreadSize | Key::ThreadPitch | Key::ThreadClass)) => {
+            if let Some(mut thread) = p.thread.clone() {
+                match key {
+                    Key::ThreadSize => thread_size(ui, &mut thread),
+                    Key::ThreadPitch => thread_pitch(ui, &mut thread),
+                    _ => thread_class(ui, &mut thread, soliddraft_model::thread::INTERNAL_CLASSES),
+                }
+                let class_only = key == Key::ThreadClass;
+                if p.thread.as_ref() != Some(&thread) {
+                    // Another class drills the same hole.
+                    if class_only { p.thread = Some(thread) } else { p.set_thread(Some(thread)) }
                 }
             }
         }
-        (EditorParams::Hole(p), Key::ThreadPitch) => {
-            if let Some(thread) = p.thread.clone() {
-                let mut pitch = thread.pitch;
-                let label = |pitch: f64| {
-                    let coarse = thread.metric().is_some_and(|s| s.coarse == pitch);
-                    format!("{} mm{}", crate::document::fmt_mm(pitch), if coarse { " coarse" } else { " fine" })
-                };
-                let pitches: Vec<(f64, String)> = thread
-                    .metric()
-                    .into_iter()
-                    .flat_map(|s| s.pitches().collect::<Vec<_>>())
-                    .map(|p| (p, label(p)))
-                    .collect();
-                noted_choice(ui, "Thread pitch", &mut pitch, &pitches);
-                if pitch != thread.pitch {
-                    p.set_thread(Some(soliddraft_model::thread::HoleThread { pitch, ..thread }));
-                }
-            }
-        }
-        (EditorParams::Hole(p), Key::ThreadClass) => {
-            if let Some(thread) = &mut p.thread {
-                egui::ComboBox::from_id_salt("thread_class")
-                    .width(ui.available_width())
-                    .selected_text(thread.class.clone())
-                    .show_ui(ui, |ui| {
-                        for class in soliddraft_model::thread::INTERNAL_CLASSES {
-                            ui.selectable_value(&mut thread.class, (*class).to_owned(), *class);
-                        }
-                    })
-                    .response
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Tolerance class"));
-            }
-        }
+        (EditorParams::Thread(form), key) => crate::shaft_thread::control(ui, form, key),
         (EditorParams::Hole(p), Key::ThreadLength) => {
             let full_depth = match p.depth {
                 HoleDepth::Blind { depth } => depth,

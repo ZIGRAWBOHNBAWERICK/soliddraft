@@ -25,6 +25,9 @@ mod annotation;
 pub mod assembly;
 mod command;
 pub mod derived;
+/// The part property a drawing's title reads when the part's own script names the part.
+pub const PART_NAME: &str = "Name";
+
 pub mod display;
 mod entity;
 pub mod export;
@@ -214,6 +217,11 @@ impl Drawing {
         self.model.pinned = part.digest.clone();
         self.model.configuration = part.source.configuration.clone();
         self.source_properties = part.source.properties.clone();
+        // A title that reads the part's name is the drawing's title too, for its files.
+        let named = self.sheets.iter().any(|s| s.title_bindings.get("title").is_some_and(|name| name == PART_NAME));
+        if let Some(name) = self.source_properties.get(PART_NAME).filter(|_| named) {
+            self.meta.title = name.clone();
+        }
         self.part_notes = part.requirements.notes.clone();
     }
 

@@ -1175,7 +1175,7 @@ fn size_text(count: usize, through: bool, times: &str, through_mark: &str) -> St
 
 /// What a threaded hole's callout says: the count of a pattern, the designation, then
 /// the through mark or how deep the thread goes, as in `4× M6x1-6H THRU` or
-/// `M8x1-6H DEEP 12`.
+/// `M8x1-6H DEEP 12`. A thread on a shaft has its length instead, as in `M8x1.25-6g × 22`.
 fn thread_text(
     count: usize,
     designation: &str,
@@ -1188,6 +1188,9 @@ fn thread_text(
     let count = if count > 1 { format!("{count}{times} ") } else { String::new() };
     let end = match (through, depth) {
         (true, _) => format!(" {through_mark}"),
+        (false, Some(length)) if soliddraft_model::thread::is_external(designation) => {
+            format!(" {times} {}", soliddraft_kernel_api::pmi::length_text(length))
+        }
         (false, Some(depth)) => format!(" {depth_mark} {}", soliddraft_kernel_api::pmi::length_text(depth)),
         (false, None) => String::new(),
     };

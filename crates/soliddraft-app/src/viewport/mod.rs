@@ -173,7 +173,7 @@ pub struct RoundingOverlay<'a> {
 }
 
 impl<'a> RoundingOverlay<'a> {
-    /// The overlay of an open editor, when it is a Fillet, Chamfer or Edge flange holding
+    /// The overlay of an open editor, when it is a Fillet, Chamfer, Edge flange or Thread holding
     /// an edge.
     pub fn of(editor: &'a crate::state::FeatureEditor) -> Option<Self> {
         use crate::state::EditorParams;
@@ -189,6 +189,7 @@ impl<'a> RoundingOverlay<'a> {
                 Icon::EdgeFlange,
                 format!("{} mm · {}°", crate::document::fmt_mm(f.length), crate::document::fmt_mm(f.angle_deg)),
             ),
+            EditorParams::Thread(t) => ("Thread preview", Icon::Thread, t.thread.designation()),
             _ => return None,
         };
         let count = editor.edges().len();

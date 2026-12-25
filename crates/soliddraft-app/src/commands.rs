@@ -1445,7 +1445,7 @@ fn can_unfold(s: &AppState) -> bool {
     crate::assembly_files::drawing::drawing_is_of_assembly(s) || s.doc.model().base_flange().is_some()
 }
 
-fn has_body(s: &AppState) -> bool {
+pub(crate) fn has_body(s: &AppState) -> bool {
     s.doc.display_body().is_some()
 }
 
@@ -1937,14 +1937,14 @@ fn registry() -> Vec<CommandSpec> {
             .hint(after_field)
             .agents(Agents::Verb, "Every profile of the sketch extrudes along its normal.", tools::extrude_params)
 .undo(Undo::Step),
-        cmd("revolve", "Revolve", Icon::Cad("revolve"), "Add material: revolve a sketch about an axis")
+        cmd("revolve", "Revolve", Icon::Cad("revolve"), "Add or remove material: revolve a sketch about an axis")
             .on(Solid, "Create", Large)
             .run(|_| AppAction::Profile(crate::app::ProfileAction::Revolve))
             .outside_sketch()
             .when(|s| !s.in_sketch() && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Revolve(_) | EditorParams::PickSketch(ProfileFeature::Revolve))))
             .hint(after_field)
-            .agents(Agents::Verb, "Revolve a closed meridian sketch about a model-space axis.", tools::revolve_params)
+            .agents(Agents::Verb, "Revolve a closed meridian sketch about a model-space axis. With `cut` it takes the turned shape out of the part.", tools::revolve_params)
             .undo(Undo::Step),
         cmd("edit_revolve", "Edit revolve", Icon::Revolve, "Change a revolution angle")
             .agents(Agents::Verb, "Preserves the sketch and axis.", tools::edit_revolve_params)
@@ -2087,8 +2087,14 @@ fn registry() -> Vec<CommandSpec> {
             .run(|_| AppAction::Body(crate::app::BodyAction::StartCombine))
             .when(|s| !s.in_sketch() && s.editor.is_none() && s.doc.model().live_bodies().len() >= 2 && field_open(s))
             .hint(|s| (s.doc.model().live_bodies().len() < 2).then(|| "Combine needs two solid bodies".into()))
-            .undo(Undo::Step)
-            .app_only("Choose target and tool bodies in the Combine window"),
+            .agents(
+                Agents::Verb,
+                "`common` keeps only what both bodies share, `cut` takes one away from the other and `join` makes \
+                 them one. The result is `body`, and the body named in `with` is used up. Make a second body with \
+                 merge false. Give `feature` to change a saved combine.",
+                tools::combine_params,
+            )
+            .undo(Undo::Step),
         cmd("offset", "Offset", Icon::Cad("srf_offset"), "Offset a solid or spline sheet by a signed distance")
             .on(Solid, "Modify", Small).outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartOffset))
@@ -3065,10 +3071,13 @@ fn registry() -> Vec<CommandSpec> {
     .chain(crate::assembly_files::registry::commands())
     .chain(crate::renders::registry::commands())
     .chain(crate::sheet_metal::registry::commands())
+    .chain(crate::shaft_thread::commands())
     .chain(crate::assembly_report::registry::commands())
     .chain(crate::script::registry::commands())
     .chain(crate::part_ops::registry::commands())
     .chain(crate::assembly_cuts::registry::commands())
+    // Last, so its tile does not fold away one that was there before.
+    .chain(crate::generators::registry::commands())
     .collect()
 }
 

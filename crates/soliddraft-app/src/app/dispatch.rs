@@ -972,6 +972,7 @@ impl SolidDraftApp {
             }
             AppAction::RunScript => crate::script::choose(&mut self.state),
             AppAction::PartScript => self.state.script.panel.open = !self.state.script.panel.open,
+            AppAction::StandardPart => self.state.generators.panel.show(),
             AppAction::SaveAsScript => crate::script::panel::save_as_script(&mut self.state),
             AppAction::NewPart => {
                 self.state.start = None;
@@ -1194,7 +1195,7 @@ impl SolidDraftApp {
             },
             AppAction::SaveAs(path) => {
                 let path = path.or_else(|| {
-                    let name = format!("{}.{}", self.state.doc.name, file::EXTENSION);
+                    let name = format!("{}.{}", self.state.doc.file_name(), file::EXTENSION);
                     crate::platform::save_path("Save part", "SolidDraft part", file::EXTENSION, &name)
                 });
                 let Some(path) = path else { return };

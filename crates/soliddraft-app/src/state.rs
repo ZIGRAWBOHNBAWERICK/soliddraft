@@ -145,6 +145,8 @@ pub enum AppAction {
     RunScript,
     /// Shows the script the part keeps, or hides it.
     PartScript,
+    /// Opens the form that places a standard part.
+    StandardPart,
     /// Writes the part as a script and keeps it.
     SaveAsScript,
     /// Makes a drawing of the open part, or asks for a part file first when the part has
@@ -383,6 +385,8 @@ pub enum EditorParams {
     Fillet(FilletParams),
     Chamfer(ChamferParams),
     Hole(Box<HoleParams>),
+    /// A thread on a shaft, before and after its edge is picked.
+    Thread(crate::shaft_thread::ThreadForm),
     Slot(soliddraft_model::slot::SlotFeature),
     Pattern(soliddraft_model::PatternFeature),
     Mirror(soliddraft_model::MirrorFeature),
@@ -470,6 +474,7 @@ impl FeatureEditor {
             EditorParams::Fillet(_) => format!("{edit}Fillet"),
             EditorParams::Chamfer(_) => format!("{edit}Chamfer"),
             EditorParams::Hole(_) => format!("{edit}Hole"),
+            EditorParams::Thread(_) => format!("{edit}Thread"),
             EditorParams::Slot(_) => format!("{edit}Slot"),
             EditorParams::Pattern(p) => match p.layout {
                 soliddraft_model::PatternSpec::Linear { .. } => format!("{edit}Linear Pattern"),
@@ -516,6 +521,7 @@ impl FeatureEditor {
             EditorParams::Fillet(f) => &f.edges,
             EditorParams::Chamfer(c) => &c.edges,
             EditorParams::EdgeFlange(f) => f.edge.as_slice(),
+            EditorParams::Thread(t) => t.edge.as_slice(),
             _ => &[],
         }
     }
@@ -606,6 +612,10 @@ impl FeatureEditor {
                 // A flange previews once its edge is picked.
                 EditorParams::EdgeFlange(e) => {
                     e.feature().map_or_else(|| Ok(Preview::default()), |f| built(FeatureKind::EdgeFlange(f)))
+                }
+                // A thread mark leaves the part as it is: its refusal is what the form shows.
+                EditorParams::Thread(t) => {
+                    t.feature().map_or_else(|| Ok(Preview::default()), |t| built(FeatureKind::Thread(t)))
                 }
                 // These preview as built, in a fork of the part.
                 EditorParams::Draft(d) if !d.faces.is_empty() => built(FeatureKind::Draft(d.to_model())),
@@ -1432,6 +1442,8 @@ pub struct AppState {
     pub(crate) mass: crate::measure::mass::State,
     pub renders: crate::renders::State,
     pub script: crate::script::State,
+    /// The standard parts and the form that places them.
+    pub generators: crate::generators::State,
     pub(crate) part_proof: crate::measure::part_proof::State,
     pub viewport: ViewportState,
     /// The appearance on screen, which an open Preferences window may be previewing.
@@ -1718,6 +1730,7 @@ impl AppState {
             section: Default::default(),
             mass: Default::default(),
             script: Default::default(),
+            generators: Default::default(),
             part_proof: Default::default(),
             viewport: ViewportState::default(),
             appearance: Default::default(),

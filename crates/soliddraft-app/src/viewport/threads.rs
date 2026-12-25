@@ -1,10 +1,11 @@
-//! The marks of cosmetic threads: lines on the walls of threaded holes.
+//! The marks of cosmetic threads: lines on the walls of threaded holes and shafts.
 //!
 //! A threaded hole keeps the plain cylinder of its drill, so nothing in its faces shows
 //! the thread. The viewport draws one: a helix at the thread's pitch along the part of
 //! the wall the thread covers, a circle where the thread ends, and a circle of the
 //! thread's major diameter where it starts, which lies on the face a plain hole opens
-//! onto. The lines stay on what is left of the wall: where a later cut took the wall
+//! onto. A shaft keeps its plain cylinder too, and is marked the same way with the circle of
+//! the minor diameter on its end. The lines stay on what is left of the wall: where a later cut took the wall
 //! away, all round or part of the way round, no line is drawn. They are tested against
 //! the faces like edges and take no picks, so the wall under them stays pickable.
 
@@ -169,7 +170,10 @@ pub fn wall_segments(wall: &ThreadedWall, holds: impl Fn(f32, f32) -> bool) -> V
     let inside_end = (end - INSIDE).max(start);
     polyline(circle(end), radius, &|angle, _| (angle, inside_end));
     let inside_start = (start + INSIDE).min(end);
-    polyline(circle(start), wall.thread.size as f32 / 2.0, &|angle, _| (angle, inside_start));
+    // On a hole's face the thread reaches out to its major diameter, on a shaft's end in to its
+    // minor one.
+    let across = if wall.on_shaft { wall.thread.minor() } else { wall.thread.size };
+    polyline(circle(start), across as f32 / 2.0, &|angle, _| (angle, inside_start));
     points
 }
 
@@ -214,6 +218,7 @@ mod tests {
             entry: K::new(10.0, 0.0, 20.0),
             direction: K::new(0.0, 0.0, -1.0),
             radius: 2.5,
+            on_shaft: false,
             body: soliddraft_kernel_api::BodyId::from_raw(1),
             faces: Vec::new(),
             top: 0.0,

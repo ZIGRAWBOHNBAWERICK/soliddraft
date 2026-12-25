@@ -299,7 +299,11 @@ impl Writer<'_> {
             PartDocument::read_step_head(&bytes, configuration, self.kernel.clone()).map_err(|e| e.to_string())?;
         // The product name as the file gave it, while the part's file is still named for it.
         let imported = head.import_names.contains(&format!("{}.step", head.name));
-        let name = if named_for(&stem, &head.name, imported) { head.name.clone() } else { stem };
+        let name = match &head.stated {
+            Some(stated) => stated.in_file(&stem),
+            None if named_for(&stem, &head.name, imported) => head.name.clone(),
+            None => stem,
+        };
         // One colour for every copy is the part's colour in the file; copies coloured
         // differently keep the part's own.
         let assembly_colour = colours.first().copied().flatten().filter(|_| colours.len() == 1);

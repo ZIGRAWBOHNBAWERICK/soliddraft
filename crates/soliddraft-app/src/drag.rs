@@ -59,6 +59,7 @@ impl Dimension {
             | FeatureKind::ReferencePlane(_)
             | FeatureKind::Sketch(_)
             | FeatureKind::Hole(_)
+            | FeatureKind::Thread(_)
             | FeatureKind::Pattern(_)
             | FeatureKind::Mirror(_)
             | FeatureKind::Slot(_)
@@ -122,6 +123,7 @@ pub fn edit_command(id: FeatureId, kind: FeatureKind) -> Option<Command> {
         FeatureKind::Fillet(params) => Command::EditFillet { id, params },
         FeatureKind::Chamfer(params) => Command::EditChamfer { id, params },
         kind @ (FeatureKind::Hole(_)
+        | FeatureKind::Thread(_)
         | FeatureKind::Pattern(_)
         | FeatureKind::Mirror(_)
         | FeatureKind::Slot(_)

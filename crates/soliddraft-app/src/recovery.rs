@@ -155,6 +155,26 @@ struct Folder {
     writer: Option<JoinHandle<()>>,
 }
 
+/// A session folder let go without [`Recovery::close`] keeps its copies, and has all of them
+/// when it is gone: the writer ends before the folder's lock is let go.
+#[cfg(not(target_arch = "wasm32"))]
+impl Folder {
+    /// Makes every copy asked for and ends the writer.
+    fn finish(&mut self) {
+        self.jobs = None;
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Folder {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
 /// The running session's recovery copies, their writer and what it found at start.
 pub struct Recovery {
     #[cfg(not(target_arch = "wasm32"))]
@@ -344,10 +364,7 @@ impl Recovery {
     /// The app is quitting: finishes the writes, then deletes this session's copies and
     /// its folder. Offers nobody decided on stay for the next start.
     pub fn close(mut self) {
-        self.folder.jobs = None;
-        if let Some(writer) = self.folder.writer.take() {
-            let _ = writer.join();
-        }
+        self.folder.finish();
         let dir = &self.folder.dir;
         let scan = recovery::scan(dir);
         for file in scan.copies.iter().map(|c| &c.file).chain(scan.damaged.iter().map(|d| &d.file)) {

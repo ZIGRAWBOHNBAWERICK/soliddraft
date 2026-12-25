@@ -650,6 +650,7 @@ fn a_part_the_released_app_saved_keeps_its_references_on_the_same_faces() {
     on_their_faces(&again);
     assert!(again.model().import_notes().is_empty());
     assert!(!again.model().part_json().contains("checked:"));
+    drop(app);
     std::fs::remove_dir_all(folder).unwrap();
 }
 

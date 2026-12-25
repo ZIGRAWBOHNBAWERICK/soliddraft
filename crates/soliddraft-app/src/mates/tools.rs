@@ -1,14 +1,16 @@
 //! Mate commands over MCP, and what `model_summary` says of them.
 
 use crate::assembly::{AssemblySession, tools::summary};
+use crate::part_ops::tools::{Card, CardRows, compared};
 use crate::state::AppState;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use soliddraft_assembly::{
     Alignment, CameraKey, ComponentId, EndpointSelector, Entity, FaceEndpoint, FaceSelector, GeneratorChoice, Mate,
-    MateEdit, MateRefusal, OccurrencePath, PathOptions, SlotConstraint, SlotInput, TimelineEdit, WidthConstraint,
-    WidthInput,
+    MateEdit, MateRefusal, OccurrencePath, PathOptions, SlotConstraint, SlotInput, Timeline, TimelineEdit,
+    WidthConstraint, WidthInput,
 };
+use std::collections::BTreeSet;
 
 /// A refusal as a tool's error: typed JSON, with what it involved.
 pub(crate) fn refused(r: MateRefusal) -> String {
@@ -208,22 +210,39 @@ fn timeline_edit(input: &Value) -> Result<TimelineEdit, String> {
     Ok(edit)
 }
 
-/// What the card says a `set` of the assistant will do.
-pub(crate) fn timeline_card(input: &Value) -> Result<(String, Vec<(String, String)>), String> {
-    let edit = timeline_edit(input)?;
+/// Each track `edit` replaces or clears, as `timeline` has it.
+fn track_rows(doc: &soliddraft_assembly::AssemblyDocument, timeline: &Timeline, edit: &TimelineEdit) -> CardRows {
+    let TimelineEdit { motion, explode, camera } = edit;
+    let said = |keys: Vec<String>| if keys.is_empty() { "off the timeline".into() } else { keys.join("; ") };
     let mut rows = Vec::new();
-    for (time, value) in edit.motion.iter().flat_map(|(_, keys)| keys) {
-        rows.push((format!("At {time} s"), value.to_string()));
+    for (name, _) in motion {
+        let mate = doc.assembly().known_mates().find(|m| m.name() == name).map(|m| m.id());
+        let keys = timeline.motion_keys().iter().filter(|k| Some(k.mate) == mate);
+        rows.push((format!("{name} over time"), said(keys.map(|k| format!("{} at {} s", k.value, k.time)).collect())));
     }
-    for (step, times) in &edit.explode {
-        let when = times.map_or("off the timeline".into(), |[start, length]| format!("from {start} s for {length} s"));
-        rows.push((format!("Explode step {step}"), when));
+    let steps: BTreeSet<u32> = explode.iter().map(|(step, _)| *step).collect();
+    for step in steps {
+        let span = timeline.explode.iter().filter(|s| s.step == step);
+        let span = span.map(|s| format!("from {} s for {} s", s.start, s.length)).collect();
+        rows.push((format!("Explode step {step}"), said(span)));
     }
-    for key in edit.camera.iter().flatten() {
-        let CameraKey { time, distance, yaw, pitch, .. } = key;
-        rows.push((format!("Camera at {time} s"), format!("{distance} mm away, {yaw}° round, {pitch}° up")));
+    if camera.is_some() {
+        let key = |CameraKey { time, target: [x, y, z], distance, yaw, pitch }: &CameraKey| {
+            format!("at {time} s {distance} mm from ({x}, {y}, {z}), {yaw}° round, {pitch}° up")
+        };
+        rows.push(("Camera".into(), said(timeline.camera.iter().map(key).collect())));
     }
+    rows
+}
+
+/// What the card says a `set` of the assistant will do, after checking that it can: every track
+/// it replaces or clears, as it will be and as it was.
+pub(crate) fn timeline_card(doc: &soliddraft_assembly::AssemblyDocument, input: &Value) -> Result<Card, String> {
+    let edit = timeline_edit(input)?;
+    let after = doc.timeline_after(&edit).map_err(refused)?;
+    let rows = compared(track_rows(doc, doc.timeline(), &edit), track_rows(doc, &after, &edit));
     let summary = match (&edit.motion[..], edit.explode.is_empty(), &edit.camera) {
+        ([(mate, keys)], true, None) if keys.is_empty() => format!("Take {mate} off the timeline"),
         ([(mate, _)], true, None) => format!("Drive {mate} over time"),
         ([], false, None) => "Set when the explode steps happen".into(),
         ([], true, Some(keys)) if keys.is_empty() => "Take the camera off the timeline".into(),

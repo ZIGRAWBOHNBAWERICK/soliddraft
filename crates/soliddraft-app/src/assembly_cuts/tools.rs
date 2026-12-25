@@ -3,11 +3,14 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use soliddraft_assembly::{CutKind, CutProfile, CutScope, LastHole, NewCut, OccurrencePath, SharedParts, hole_sizes};
+use soliddraft_assembly::{
+    CutKind, CutProfile, CutScope, CutStart, LastHole, NewCut, OccurrencePath, SharedParts, hole_sizes,
+};
 use soliddraft_assistant::tools::schema::{array, boolean, integer, number, object, one_of, optional, string};
 use soliddraft_model::hole_wizard::HoleFit;
 
 use super::{Request, make, write, written_words};
+use crate::part_ops::tools::{Card, CardRows, compared, label_of, labels_of};
 use crate::state::AppState;
 
 pub(crate) const NAMES: [&str; 5] =
@@ -269,14 +272,23 @@ pub(crate) fn execute(state: &mut AppState, name: &str, input: &Value) -> Result
 }
 
 /// What the card says an assistant's call will do, after checking that it can.
-pub(crate) fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<(String, String)>), String> {
-    let cut_name = |state: &AppState, id: u32| {
+pub(crate) fn card(state: &mut AppState, name: &str, input: &Value) -> Result<Card, String> {
+    let cut_of = |state: &AppState, id: u32| {
         let s = state.assembly.session.as_ref();
         let cut = s.and_then(|s| s.doc.assembly().cut(id));
-        cut.map(|c| c.name.clone()).ok_or(format!("the assembly has no cut {id}"))
+        cut.cloned().ok_or(format!("the assembly has no cut {id}"))
     };
+    let cut_name = |state: &AppState, id: u32| cut_of(state, id).map(|c| c.name);
     match name {
-        "assembly_delete_cut" => Ok((format!("Delete {}", cut_name(state, id_of(input)?)?), Vec::new())),
+        "assembly_delete_cut" => {
+            let cut = cut_of(state, id_of(input)?)?;
+            let written = cut.written.is_some();
+            let mut rows = cut_rows(state, &cut.start, &cut.kind, &cut.parts, written);
+            if written {
+                rows.push(("Holes in the part files".into(), "Stay there".into()));
+            }
+            Ok((format!("Delete {}", cut.name), rows))
+        }
         "assembly_suppress_cut" => {
             let word = if read(input)?.suppressed == Some(false) { "Unsuppress" } else { "Suppress" };
             Ok((format!("{word} {}", cut_name(state, id_of(input)?)?), Vec::new()))
@@ -286,39 +298,102 @@ pub(crate) fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(S
             let title = format!("Write {} into its part files", cut_name(state, id)?);
             let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
             let plan = s.doc.plan_holes_write(id).map_err(crate::part_ops::refusal_words)?;
-            Ok((title, file_rows(&plan)))
+            let shared = shared(read(input)?.used_elsewhere.as_deref())?;
+            Ok((title, file_rows(&plan, shared)))
         }
         _ => {
             let holes = name == "assembly_hole_series";
-            let request = request(state, holes, input)?;
-            let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-            let what = match &request.cut.kind {
+            let Request { id, cut, scope, into_parts, shared, hidden } = request(state, holes, input)?;
+            let NewCut { name: _, start, kind, parts } = &cut;
+            let what = match kind {
                 CutKind::HoleSeries { size, .. } => format!("{size} hole series"),
                 CutKind::Cut { profile: CutProfile::Circle { diameter }, .. } => format!("{diameter} mm round cut"),
                 CutKind::Cut { profile: CutProfile::Rectangle { width, height }, .. } => {
                     format!("{width} x {height} mm cut")
                 }
             };
-            let verb = if request.id.is_some() { "Change to a" } else { "Add a" };
-            let summary = format!("{verb} {what} through {} part(s)", request.cut.parts.len());
-            let into = if request.into_parts { "The part files, which are saved at once" } else { "This assembly" };
-            let mut rows = vec![("Goes in".to_owned(), into.to_owned())];
-            if request.into_parts {
-                let plan = s.doc.plan_holes(&request.cut).map_err(crate::part_ops::refusal_words)?;
-                rows.extend(file_rows(&plan));
+            let old = id.map(|id| cut_of(state, id)).transpose()?;
+            let verb = old.as_ref().map_or("Add a".into(), |old| format!("Change {} to a", old.name));
+            let summary = format!("{verb} {what} through {} part(s)", parts.len());
+            let was = old
+                .as_ref()
+                .map_or_else(Vec::new, |old| cut_rows(state, &old.start, &old.kind, &old.parts, old.written.is_some()));
+            let mut rows = compared(was, cut_rows(state, start, kind, parts, into_parts));
+            if !hidden.is_empty() {
+                rows.push(("Hidden, not cut".into(), labels_of(state, &hidden)));
+            }
+            let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
+            // A change leaves the cut in the configurations it is in.
+            if old.is_none() && !s.doc.assembly().configurations.is_empty() {
+                let which = match scope {
+                    CutScope::ThisConfiguration => "This one; the others leave it out",
+                    CutScope::AllConfigurations => "All",
+                };
+                rows.push(("Configurations".into(), which.into()));
+            }
+            if into_parts {
+                let plan = s.doc.plan_holes(&cut).map_err(crate::part_ops::refusal_words)?;
+                rows.extend(file_rows(&plan, shared));
             }
             Ok((summary, rows))
         }
     }
 }
 
-fn file_rows(plan: &soliddraft_assembly::WritePlan) -> Vec<(String, String)> {
+/// Everything a cut is made of.
+fn cut_rows(
+    state: &AppState,
+    start: &CutStart,
+    kind: &CutKind,
+    parts: &[OccurrencePath],
+    into_parts: bool,
+) -> CardRows {
+    // The face's normal and its other marks follow from the point on it.
+    let CutStart { path, point, normal: _, x_dir: _, face: _ } = start;
+    let [x, y, z] = point.map(|mm| (mm * 1000.0).round() / 1000.0 + 0.0);
+    let mut rows = vec![("Starts on", format!("{}, at ({x}, {y}, {z}) in that part", label_of(state, path)))];
+    match kind {
+        CutKind::HoleSeries { size, fit, last, class, depth } => {
+            rows.push(("Screw", format!("{size}, {} fit", fit.label().to_lowercase())));
+            let hole = match last {
+                LastHole::Tapped => format!("tapped {}", class.as_deref().unwrap_or("6H")),
+                LastHole::Clearance => "clearance".into(),
+            };
+            let deep = depth.map_or("through".into(), |mm| format!("{mm} mm deep"));
+            rows.push(("Last part", format!("{hole}, {deep}")));
+        }
+        CutKind::Cut { profile, depth } => {
+            let shape = match profile {
+                CutProfile::Circle { diameter } => format!("{diameter} mm round"),
+                CutProfile::Rectangle { width, height } => format!("{width} x {height} mm"),
+            };
+            rows.push(("Cut", shape));
+            rows.push(("Depth", depth.map_or("through everything".into(), |mm| format!("{mm} mm"))));
+        }
+    }
+    rows.push(("Parts", labels_of(state, parts)));
+    let into = if into_parts { "The part files, which are saved at once" } else { "This assembly" };
+    rows.push(("Goes in", into.into()));
+    rows.into_iter().map(|(what, said)| (what.to_owned(), said)).collect()
+}
+
+/// The part files a write changes, and what becomes of one that another assembly uses.
+fn file_rows(plan: &soliddraft_assembly::WritePlan, shared: SharedParts) -> CardRows {
+    let done = match shared {
+        SharedParts::NewConfiguration => "gets a new configuration with the holes",
+        SharedParts::WriteAnyway => "written, so the holes show there too",
+        SharedParts::SaveCopy => "left as it is; the holes go in a copy",
+    };
     let name = |p: &std::path::Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
     plan.parts
         .iter()
         .map(|part| {
             let used: Vec<_> = part.used_by.iter().map(|p| name(p)).collect();
-            let what = if used.is_empty() { "written".to_owned() } else { format!("also used by {}", used.join(", ")) };
+            let what = if used.is_empty() {
+                "written".to_owned()
+            } else {
+                format!("also used by {}; {done}", used.join(", "))
+            };
             (name(&part.file), what)
         })
         .collect()

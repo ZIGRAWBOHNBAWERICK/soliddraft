@@ -18,26 +18,27 @@ pub struct I420 {
 impl I420 {
     /// Converts an RGBA picture of an even width and height. Alpha is dropped.
     pub fn from_rgba(rgba: &[u8], width: u32, height: u32) -> I420 {
-        let (w, h) = (width as usize, height as usize);
-        let mut y = vec![0; w * h];
+        let w = width as usize;
+        let mut y = vec![0; w * height as usize];
         for (to, p) in y.iter_mut().zip(rgba.as_chunks::<4>().0) {
-            let [r, g, b] = [0, 1, 2].map(|i| i32::from(p[i]));
+            let [r, g, b, _] = p.map(i32::from);
             // BT.709's weights scaled to 219 steps, in 65536ths.
             *to = (16 + ((11966 * r + 40254 * g + 4064 * b + 32768) >> 16)) as u8;
         }
-        let (mut u, mut v) = (vec![0; w * h / 4], vec![0; w * h / 4]);
-        for row in 0..h / 2 {
-            for column in 0..w / 2 {
-                let at = (row * 2 * w + column * 2) * 4;
-                let sum = |i: usize| {
-                    [at, at + 4, at + w * 4, at + w * 4 + 4].iter().map(|&p| i32::from(rgba[p + i])).sum::<i32>()
+        let (mut u, mut v) = (vec![0; y.len() / 4], vec![0; y.len() / 4]);
+        // Two rows of pixels make one of colour, two pixels of each to a byte.
+        let rows = rgba.chunks_exact(w * 8).zip(u.chunks_exact_mut(w / 2).zip(v.chunks_exact_mut(w / 2)));
+        for (pair, (u, v)) in rows {
+            let (top, bottom) = pair.split_at(w * 4);
+            let squares = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+            for ((top, bottom), (u, v)) in squares.zip(u.iter_mut().zip(v)) {
+                let sum = |at: usize| {
+                    i32::from(top[at]) + i32::from(top[at + 4]) + i32::from(bottom[at]) + i32::from(bottom[at + 4])
                 };
-                let [r, g, b] = [sum(0), sum(1), sum(2)];
+                let (r, g, b) = (sum(0), sum(1), sum(2));
                 // Scaled to 224 steps, over the four pixels.
-                let blue = (-6596 * r - 22189 * g + 28785 * b + (1 << 17)) >> 18;
-                let red = (28784 * r - 26145 * g - 2639 * b + (1 << 17)) >> 18;
-                u[row * w / 2 + column] = (128 + blue) as u8;
-                v[row * w / 2 + column] = (128 + red) as u8;
+                *u = (128 + ((-6596 * r - 22189 * g + 28785 * b + (1 << 17)) >> 18)) as u8;
+                *v = (128 + ((28784 * r - 26145 * g - 2639 * b + (1 << 17)) >> 18)) as u8;
             }
         }
         I420 { width, height, y, u, v }

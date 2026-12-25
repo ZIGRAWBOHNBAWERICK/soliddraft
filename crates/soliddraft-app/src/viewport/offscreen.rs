@@ -258,7 +258,11 @@ impl Pending {
     fn read(&self) -> Result<Picture, Box<dyn Error>> {
         let [width, _] = self.size;
         let mapped = self.buffer.slice(..).get_mapped_range()?;
-        let pixels = mapped.chunks(self.row as usize).flat_map(|r| r[..(width * 4) as usize].iter().copied()).collect();
+        // A row at a time: a byte at a time takes longer than drawing the picture.
+        let mut pixels = Vec::with_capacity(mapped.len());
+        for row in mapped.chunks(self.row as usize) {
+            pixels.extend_from_slice(&row[..width as usize * 4]);
+        }
         drop(mapped);
         self.buffer.unmap();
         Ok(Picture { size: self.size, pixels })

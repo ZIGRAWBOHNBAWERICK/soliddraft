@@ -10,7 +10,7 @@ use super::{LAYERS, baseline, colour, layer};
 use crate::Accuracy;
 use crate::display::{DisplayList, Item};
 use crate::library::Weight;
-use crate::text::FONT_FAMILY;
+use crate::text::{self, FONT_FAMILY, SIGNS_FAMILY, SheetFont};
 
 /// Writes the display list as an SVG document sized to the paper.
 pub fn svg(list: &DisplayList) -> String {
@@ -26,6 +26,20 @@ pub fn svg(list: &DisplayList) -> String {
         num(h)
     );
     let _ = writeln!(out, r##"<rect width="{}" height="{}" fill="#fff"/>"##, num(w), num(h));
+    // A sheet with drafting signs carries their font, which a viewer is unlikely to have.
+    let signs = list
+        .printable()
+        .any(|item| matches!(item, Item::Text(t) if t.text.chars().any(|c| text::glyph(c).0 == SheetFont::Signs)));
+    let family = if signs {
+        let _ = writeln!(
+            out,
+            r#"<style>@font-face{{font-family:'{SIGNS_FAMILY}';src:url(data:font/ttf;base64,{})}}</style>"#,
+            base64(SheetFont::Signs.data())
+        );
+        format!("{FONT_FAMILY}, '{SIGNS_FAMILY}', sans-serif")
+    } else {
+        format!("{FONT_FAMILY}, sans-serif")
+    };
     for name in LAYERS {
         let items: Vec<&Item> = list.printable().filter(|i| layer(i.role()) == name).collect();
         if items.is_empty() {
@@ -33,7 +47,7 @@ pub fn svg(list: &DisplayList) -> String {
         }
         let _ = writeln!(
             out,
-            r#"<g id="{name}" fill="none" stroke-linecap="round" stroke-linejoin="round" font-family="{FONT_FAMILY}, sans-serif">"#
+            r#"<g id="{name}" fill="none" stroke-linecap="round" stroke-linejoin="round" font-family="{family}">"#
         );
         for item in items {
             match item {
@@ -95,6 +109,20 @@ pub fn svg(list: &DisplayList) -> String {
         out.push_str("</g>\n");
     }
     out.push_str("</svg>\n");
+    out
+}
+
+/// Base64 with padding (RFC 4648), for a font carried in the file.
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            let digit = DIGITS[(n >> (18 - 6 * i)) as usize & 63];
+            out.push(if i <= chunk.len() { char::from(digit) } else { '=' });
+        }
+    }
     out
 }
 

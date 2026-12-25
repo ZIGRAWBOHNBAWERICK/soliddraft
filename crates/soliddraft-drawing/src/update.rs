@@ -398,7 +398,11 @@ fn refresh_hole_tables(
             && let Some(ctx) = contexts.get(&view)
             && sheet.views.iter().any(|v| v.id == view && !v.excluded_from_update)
         {
-            table.holes = ctx.projected.hole_rows(namer);
+            match table.kind {
+                // A pattern with nothing left to list keeps its table, empty.
+                crate::TableKind::Bend => table.bends = ctx.bend_rows().unwrap_or_default(),
+                _ => table.holes = ctx.projected.hole_rows(namer),
+            }
         }
     }
 }
@@ -441,6 +445,7 @@ pub(crate) fn re_resolve(
     if a.anchors.is_empty() {
         return None;
     }
+    let index = &*index.in_view(ctx);
     let found: Vec<Result<Entity, String>> = a
         .anchors
         .iter()
@@ -700,6 +705,7 @@ pub(crate) fn reattach_with(
     let index = PartIndex::build(part)?;
     let view = drawing.annotation(id).ok_or(DrawingError::UnknownAnnotation(id))?.view;
     let ctx = ViewContext::compute(drawing, part, &index, view)?;
+    let index = index.in_view(&ctx);
     let template = drawing.sheet_of(view).map(|s| s.template.as_str()).unwrap_or("");
     let symbols = library::template(template).style_file().symbols.clone();
     let mut repaired = drawing.annotation(id).ok_or(DrawingError::UnknownAnnotation(id))?.clone();

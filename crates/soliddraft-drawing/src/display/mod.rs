@@ -26,11 +26,14 @@ mod views;
 pub(crate) use views::clip_regions;
 
 use crate::sheet::{Projection, Sheet};
-use crate::view::{HiddenLines, TangentEdges, View, ViewKind, ViewScale};
+use crate::view::{CurveKind, HiddenLines, TangentEdges, View, ViewKind, ViewScale};
 use crate::{Drawing, library};
 pub use symbols::tolerance_text;
 pub(crate) use tables::keep_above_title_block;
-pub use tables::{REVISION_COLUMNS, hole_table_size, revision_table_home, revision_table_size, table_bounds};
+pub use tables::{
+    REVISION_COLUMNS, bend_table_size, hole_table_size, revision_table_home, revision_table_size, table_bounds,
+    table_home,
+};
 pub use views::{LocationLabel, hatch_lines, location_labels, zone_at};
 
 /// What a path or text is for; the canvas and the writers map roles to colours, layers
@@ -67,6 +70,10 @@ pub enum Role {
     CuttingPlane,
     /// Thin continuous boundaries: a detail's circle, a broken-out section's edge.
     Boundary,
+    /// A flat pattern's line to fold towards the viewer, a chain line.
+    BendUp,
+    /// A flat pattern's line to fold away from the viewer, a phantom line.
+    BendDown,
 }
 
 /// What an item belongs to.
@@ -837,7 +844,11 @@ fn view_items(drawing: &Drawing, sheet: &Sheet, view: &View, ctx: &Context<'_>, 
     let items = &mut list.items;
     views::hatch_items(drawing, view, ctx, items, &mut list.hatches);
     for (i, c) in view.geometry.curves.iter().enumerate() {
-        let (role, width, dash) = if c.uncertain {
+        let (role, width, dash) = if c.kind == CurveKind::BendUp {
+            (Role::BendUp, lines.centre, Some(CENTRE_DASH.to_vec()))
+        } else if c.kind == CurveKind::BendDown {
+            (Role::BendDown, lines.centre, Some(PHANTOM_DASH.to_vec()))
+        } else if c.uncertain {
             (Role::Visible, lines.thin, Some(vec![0.5, 1.0]))
         } else if !c.visible {
             if view.display.hidden == HiddenLines::Removed {
@@ -862,6 +873,19 @@ fn view_items(drawing: &Drawing, sheet: &Sheet, view: &View, ctx: &Context<'_>, 
         }));
     }
     views::boundary_items(view, ctx, items);
+    for label in &view.geometry.labels {
+        items.push(Item::Text(TextItem {
+            pos: Point2::new(view.position.u + label.at.u, view.position.v + label.at.v),
+            height: ctx.style.text.height,
+            angle: label.angle,
+            text: label.text.clone(),
+            halign: Align::Centre,
+            valign: VAlign::Bottom,
+            weight: Weight::Medium,
+            role: Role::Text,
+            owner: Owner::View(view.id),
+        }));
+    }
     let [x0, y0, x1, y1] = view_bounds(view);
     let sheet_index = drawing.sheets.iter().position(|s| std::ptr::eq(s, sheet)).unwrap_or(ctx.sheet_index);
     let scale = crate::project::scale_in(drawing, sheet_index, view);
@@ -869,6 +893,7 @@ fn view_items(drawing: &Drawing, sheet: &Sheet, view: &View, ctx: &Context<'_>, 
         ViewKind::Section { label, .. } => Some(format!("SECTION {label}-{label}")),
         ViewKind::Detail { label, .. } => Some(format!("DETAIL {label}")),
         ViewKind::Auxiliary { label, .. } if !label.is_empty() => Some(format!("VIEW {label}")),
+        ViewKind::Flat { .. } => Some("FLAT PATTERN".to_owned()),
         _ => None,
     };
     let scale_differs = match view.scale {

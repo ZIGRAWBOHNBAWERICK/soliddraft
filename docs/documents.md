@@ -11,11 +11,13 @@ crates write their files through it.
 |---|---|---|---|---|
 | Part | `.dwprt` | `.dwpart` | `part.json` | [`soliddraft-part/2` through `/8`](modelling.md#native-files) |
 | Assembly | `.dwasm` | | `assembly.json` | [`soliddraft-assembly/1` through `/8`, `/10` and `/11`](assemblies.md#assemblyjson) |
-| Drawing | `.dwdrw` | `.dwdrawing` | `drawing.json` | `soliddraft-drawing/3` |
+| Drawing | `.dwdrw` | `.dwdrawing` | `drawing.json` | `soliddraft-drawing/3`, or `/4` |
 | Mesh reference | `.dwmsh` | | `mesh.json` | `soliddraft-mesh/1` |
 
 Drawing format 3 carries hole tables, chamfer angles, four-anchor centrelines, weld
-symbols and thread sources. Format 2 drawings still open and save as format 3.
+symbols and thread sources. Format 2 drawings still open and save as format 3. A drawing
+with a [flat pattern view](modelling.md#flat-pattern-on-a-drawing) is format 4, which
+older versions refuse as newer; other drawings stay format 3.
 
 A file under an old extension opens, and saving it writes the current name beside it. The
 old file stays where it was. Assemblies and mesh references are described in

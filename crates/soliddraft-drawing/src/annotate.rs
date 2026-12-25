@@ -58,6 +58,7 @@ fn anchor_on(
 
 /// The nearest model edge occurrence in the given view.
 pub fn view_anchor_near(index: &PartIndex, ctx: &ViewContext, at: Vec3) -> Option<Anchor> {
+    let index = &*index.in_view(ctx);
     if ctx.xf.leg_turn(1).is_none() && ctx.xf.breaks.is_empty() {
         return anchor_near(index, &ctx.xf, at);
     }
@@ -179,6 +180,7 @@ pub fn dimension_set(
     if orientation == LinearOrientation::Aligned {
         return Err(DrawingError::BadRequest("dimension sets are horizontal or vertical".into()));
     }
+    let index = &*index.in_view(ctx);
     let anchors: Vec<Anchor> = points
         .iter()
         .map(|p| dimension_anchor_near(index, ctx, *p))

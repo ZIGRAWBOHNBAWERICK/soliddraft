@@ -340,6 +340,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     ViewKind::Section { .. } => Icon::Section,
                     ViewKind::Detail { .. } => Icon::Search,
                     ViewKind::Auxiliary { .. } => Icon::Plane,
+                    ViewKind::Flat { .. } => Icon::BaseFlange,
                     _ => Icon::Display,
                 };
                 let dot = view_dot(v, update_reason, sheet.annotations_of(id));
@@ -496,9 +497,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     });
                 }
             }
-            for (i, table) in
-                sheet.tables.iter().enumerate().filter(|(_, t)| t.kind == soliddraft_drawing::TableKind::Hole)
-            {
+            use soliddraft_drawing::TableKind;
+            let listings = sheet.tables.iter().enumerate();
+            for (i, table) in listings.filter(|(_, t)| t.kind.lists_a_view()) {
+                let (icon, kind) = match table.kind {
+                    TableKind::Bend => (Icon::BaseFlange, "Bend table"),
+                    _ => (Icon::Hole, "Hole table"),
+                };
                 let name = table
                     .hole_view
                     .and_then(|id| sheet.view(id))
@@ -509,8 +514,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     RowSpec {
                         indent: 2,
                         chevron: None,
-                        icon: Icon::Hole,
-                        name: "Hole table",
+                        icon,
+                        name: kind,
                         sub: &name,
                         selected: selection == Some(DrawingSel::HoleTable(i)) && si == s.sheet,
                         dim: false,

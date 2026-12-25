@@ -122,7 +122,8 @@ pub fn import(
             report.duplicates += 1;
             continue;
         }
-        let candidates: Vec<&ViewContext> = views.iter().filter(|v| !v.pictorial).collect();
+        // A flat pattern shows the unfolded sheet, where the part's dimensions are not.
+        let candidates: Vec<&ViewContext> = views.iter().filter(|v| v.shows_the_body_square_on()).collect();
         let plan = match &d.measure {
             ModelMeasure::Distance { axis, from, to, sketch_normal } => {
                 plan_distance(index, &candidates, *axis, *from, *to, *sketch_normal, tol)

@@ -1140,6 +1140,11 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let exported = s.call("export_flat_dxf", json!({"path":s.path("flat.dxf")}));
     assert!((exported["size"][0].as_f64().unwrap() - 86.712389).abs() < 1e-6, "{exported}");
     assert!(std::fs::read_to_string(dir.join("flat.dxf")).unwrap().contains("BEND_UP"));
+    // Its drawing shows the flat pattern, and another view with its bend table.    s.call("save", json!({"path":s.path("flat.dwprt")}));
+    s.call("make_drawing", json!({"template":"iso-a3"}));
+    let drawn = s.call("drawing_flat_pattern", json!({"component":null,"bend_table":true}));
+    let tables = drawn["drawing"]["sheets"][0]["bend_tables"].clone();
+    assert_eq!(tables.as_array().map(Vec::len), Some(1), "{drawn}");
 
     let tools: BTreeSet<String> = tool_specs(Surface::Mcp).into_iter().map(|t| t.name).collect();
     let missed: Vec<_> = tools.difference(&s.ran).collect();

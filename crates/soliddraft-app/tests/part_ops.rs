@@ -276,5 +276,30 @@ fn the_assistants_change_waits_on_a_card_and_is_one_step() {
     assert_eq!(parts(&mut state), 1);
     tool(&mut state, "undo", json!({}));
     assert_eq!(parts(&mut state), 6);
+
+    // Motion keys wait on a card; asking where the parts are at a time does not.
+    state.chat.book.auto_apply = false;
+    let second = tool(&mut state, "insert_component", json!({ "paths": [peg] }))["inserted"].clone();
+    let second: u32 = second.as_str().unwrap().parse().unwrap();
+    let cap =
+        |component: u32, side: &str| json!({ "component": component, "feature": "Boss-Extrude1", "generator": side });
+    let on = json!({ "name": "Gap", "a": cap(2, "end_cap"), "b": cap(second, "start_cap"), "distance": "5 mm", "alignment": "opposed" });
+    tool(&mut state, "assembly_mate_distance", on);
+    let keys = json!([{ "time": 0, "value": 5 }, { "time": 0.1, "value": 8 }]);
+    let set = json!({ "action": "timeline", "timeline": { "action": "set", "mate": "Gap", "keys": keys } });
+    ask(&mut state, &provider, "assembly_parts", set);
+    let card = state.chat.book.proposals.last().expect("a card").clone();
+    assert!(card.pending(), "nothing changes until it is applied");
+    assert_eq!(card.summary, "Drive Gap over time");
+    assert_eq!(card.rows, [("At 0 s".to_owned(), "5".to_owned()), ("At 0.1 s".to_owned(), "8".to_owned())]);
+    state.apply_proposal(&card.id);
+    let cards = state.chat.book.proposals.len();
+    let at = json!({ "action": "timeline", "timeline": { "action": "at", "times": [0.1] } });
+    ask(&mut state, &provider, "assembly_parts", at.clone());
+    assert_eq!(state.chat.book.proposals.len(), cards);
+    let caller = Caller::Assistant { prompt: "where".into(), model: "mock".into() };
+    let out = call_checked(&mut AppTools { state: &mut state }, "assembly_parts", at, &caller);
+    let answer: Value = serde_json::from_str(&out.content).unwrap();
+    assert_eq!(answer["moments"][0]["values"]["Gap"], 8.0, "{answer}");
     let _ = std::fs::remove_dir_all(dir);
 }

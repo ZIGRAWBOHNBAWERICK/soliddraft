@@ -20,7 +20,7 @@ use crate::reference::EdgeRef;
 mod build;
 mod flat;
 
-pub use flat::{BendLine, FlatCurve, FlatPattern};
+pub use flat::{BendLine, FlatCurve, FlatNames, FlatPattern};
 
 /// The K factor a new part starts with.
 pub const DEFAULT_K_FACTOR: f64 = 0.44;

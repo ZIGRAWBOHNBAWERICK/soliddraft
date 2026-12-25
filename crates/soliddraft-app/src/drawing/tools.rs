@@ -17,8 +17,8 @@ use soliddraft_drawing::measure::{CurveShape, precision_for, shape_of, shape_of_
 use soliddraft_drawing::project::{self, view_label_in};
 use soliddraft_drawing::{
     AlignAxis, Anchor, Annotation, AnnotationKind, AnnotationState, Attach, Boundary, Break, BrokenOut, Command,
-    CurveKind, DimType, DimensionSet, DrawingError, EntityRef, HalfSection, LinearOrientation, Part, PartIndex,
-    SetKind, StyleOverrides, ViewId, ViewKind, derived,
+    CurveKind, DimType, DimensionSet, Drawing, DrawingError, EntityRef, HalfSection, LinearOrientation, Part,
+    PartIndex, SetKind, StyleOverrides, TableKind, ViewId, ViewKind, derived,
 };
 use soliddraft_kernel_api::{Point2, Vec3};
 
@@ -38,6 +38,23 @@ pub(super) fn with_part<R>(
     f(&part, &index).map_err(|e| e.to_string())
 }
 
+/// [`with_part`] with the index of what view `view` draws: for a flat pattern view, the
+/// part's edges as the unfolded sheet has them.
+pub(super) fn with_view<R>(
+    drawing: &Drawing,
+    doc: &Document,
+    view: ViewId,
+    f: impl FnOnce(&Part<'_>, &PartIndex<'_>) -> Result<R, DrawingError>,
+) -> Result<R, String> {
+    with_part(doc, |part, index| {
+        if !project::shows_flat_pattern(drawing, view) {
+            return f(part, index);
+        }
+        let ctx = derived::context(drawing, part, index, view)?;
+        f(part, &index.in_view(&ctx))
+    })
+}
+
 pub(super) fn cache_picking(s: &mut DrawingSession, doc: &Document, view: ViewId) -> bool {
     let Some(saved) = s.doc.drawing.view(view) else { return false };
     if !s.model_is(doc.model().id()) || saved.geometry.source_digest != super::part::digest(doc).as_str() {
@@ -48,7 +65,7 @@ pub(super) fn cache_picking(s: &mut DrawingSession, doc: &Document, view: ViewId
     }
     if let Ok(projected) = with_part(doc, |part, index| {
         let mut ctx = derived::context(&s.doc.drawing, part, index, view)?;
-        project::match_saved_circle_sources(index, &saved.geometry, &mut ctx.projected.circles);
+        project::match_saved_circle_sources(&index.in_view(&ctx), &saved.geometry, &mut ctx.projected.circles);
         Ok(ctx.projected)
     }) {
         s.doc.remember(view, &projected);
@@ -101,7 +118,7 @@ pub(super) fn anchor_from_hit(
     if broken && !measures {
         let xf = v.geometry.transform.as_ref().or_else(|| s.doc.transforms.get(&view))?;
         let anchor = if c.kind == CurveKind::Edge {
-            with_part(doc, |part, index| {
+            with_view(&s.doc.drawing, doc, view, |part, index| {
                 if !s.model_is(doc.model().id()) || part.digest.as_str() != v.geometry.source_digest {
                     return Ok(None);
                 }
@@ -131,7 +148,7 @@ pub(super) fn anchor_from_hit(
     };
     let mut anchor = Anchor { entity: c.source.clone(), attach, cached: at };
     if model
-        && !with_part(doc, |_, index| {
+        && !with_view(&s.doc.drawing, doc, view, |_, index| {
             Ok(soliddraft_drawing::measure::place_model_pick(
                 index,
                 &s.doc.transforms[&view],
@@ -1419,7 +1436,11 @@ pub(super) fn line_annotation_tool(
         return;
     };
     let part = ctx.part();
-    let Ok(index) = PartIndex::build(&part) else { return };
+    let Ok(mut index) = PartIndex::build(&part) else { return };
+    if project::shows_flat_pattern(&s.doc.drawing, view) {
+        let Ok(context) = derived::context(&s.doc.drawing, &part, &index, view) else { return };
+        index = index.in_view(&context).into_owned();
+    }
     // Where the view draws the edge: an aligned section turns its second leg's edges.
     let edge = |entity: &EntityRef| match index.resolve(entity) {
         Resolution::Found(Entity::Edge(id)) => {
@@ -1490,6 +1511,49 @@ pub(super) fn line_annotation_tool(
     }
 }
 
+/// Choose a flat pattern view, then place its bend table on the sheet.
+pub(super) fn bend_table_tool(
+    s: &mut DrawingSession,
+    doc: &Document,
+    hit: Option<Hit>,
+    p: Point2,
+    push: &mut impl FnMut(DrawingAction),
+) {
+    let chosen = s.draft.view;
+    let view = chosen.or_else(|| match hit.map(|h| h.owner) {
+        Some(Owner::Curve(id, _) | Owner::View(id)) => Some(id),
+        _ => view_at(s, p),
+    });
+    let Some(view) = view.filter(|&id| project::shows_flat_pattern(&s.doc.drawing, id)) else {
+        s.say("Click a flat pattern view");
+        return;
+    };
+    let listed = |t: &soliddraft_drawing::Table| t.kind == TableKind::Bend && t.hole_view == Some(view);
+    if s.sheet().tables.iter().any(listed) {
+        s.say("This view already has a bend table");
+        return;
+    }
+    if chosen.is_none() {
+        s.draft.view = Some(view);
+        return;
+    }
+    if let Err(error) = s.doc.check_view_part(doc, view) {
+        s.say(error);
+        return;
+    }
+    let rows = with_part(doc, |part, index| Ok(derived::context(&s.doc.drawing, part, index, view)?.bend_rows()));
+    match rows.and_then(|rows| rows) {
+        Ok(bends) => {
+            let table = soliddraft_drawing::Table::bend(p, view, bends);
+            let index = s.sheet().tables.len();
+            push(DrawingAction::Command(Command::AddTable { sheet: s.sheet, table }));
+            push(DrawingAction::SetTool(DrawingTool::Select));
+            push(DrawingAction::Select(Some(DrawingSel::HoleTable(index))));
+        }
+        Err(error) => s.say(error),
+    }
+}
+
 /// Choose a source view, then place the table on the sheet.
 pub(super) fn hole_table_tool(
     s: &mut DrawingSession,
@@ -1507,7 +1571,8 @@ pub(super) fn hole_table_tool(
         s.say("Click a view showing holes face-on");
         return;
     };
-    if s.sheet().tables.iter().any(|t| t.hole_view == Some(view)) {
+    let listed = |t: &soliddraft_drawing::Table| t.kind == TableKind::Hole && t.hole_view == Some(view);
+    if s.sheet().tables.iter().any(listed) {
         s.say("This view already has a hole table");
         return;
     }

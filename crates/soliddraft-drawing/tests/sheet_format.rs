@@ -157,6 +157,54 @@ fn long_title_values_fit_their_cells_without_losing_the_saved_text() {
 }
 
 #[test]
+fn drafting_signs_are_drawn_from_their_own_font_in_pdf_and_svg() {
+    let written = "⌀6.6 ↧ 3 ⌴ Ø11 ⌵ 90° ⊥ ∥ ∠ □ ◎ ⌖ ⏥";
+    let mut drawing = fixture::bracket_a3();
+    drawing.sheets[0].views.clear();
+    drawing.sheets[0].annotations.clear();
+    let note = soliddraft_drawing::Annotation {
+        id: soliddraft_drawing::AnnotationId(1),
+        view: soliddraft_drawing::SHEET,
+        body: soliddraft_drawing::AnnotationKind::Note { text: written.into(), leader: Vec::new() },
+        anchors: Vec::new(),
+        placement: soliddraft_kernel_api::Point2::new(100.0, 100.0),
+        style: Default::default(),
+        state: soliddraft_drawing::AnnotationState::Ok,
+        source: None,
+    };
+    drawing.sheets[0].annotations.push(note);
+    let list = display::layout_sheet(&drawing, 0);
+    let svg = soliddraft_drawing::export::svg(&list);
+    assert!(svg.contains("@font-face{font-family:'SolidDraft Signs';src:url(data:font/ttf;base64,AAEAAA"), "{svg}");
+
+    let pdf = soliddraft_drawing::export::pdf(&[list], &Default::default()).unwrap();
+    let pdf = lopdf::Document::load_mem(&pdf).unwrap();
+    let page = *pdf.get_pages().values().next().unwrap();
+    let fonts = pdf.get_page_fonts(page).unwrap();
+    assert_eq!(fonts.len(), 2, "the text font and the signs");
+    // The note's runs, each read by its own font's map, spell the note, and none is the
+    // missing-glyph box.
+    let operations = lopdf::content::Content::decode(&pdf.get_page_content(page)).unwrap().operations;
+    let mut encoding = None;
+    let mut runs = String::new();
+    for op in &operations {
+        match op.operator.as_str() {
+            "Tf" => {
+                let name = op.operands[0].as_name().unwrap();
+                encoding = Some(fonts[name].get_font_encoding(&pdf).unwrap());
+            }
+            "Tj" => {
+                let bytes = op.operands[0].as_str().unwrap();
+                assert!(bytes.as_chunks::<2>().0.iter().all(|glyph| *glyph != [0, 0]), "a missing glyph");
+                runs.push_str(&lopdf::Document::decode_text(encoding.as_ref().unwrap(), bytes).unwrap());
+            }
+            _ => {}
+        }
+    }
+    assert!(runs.contains(written), "{runs}");
+}
+
+#[test]
 fn an_override_must_affect_title_text() {
     let mut drawing = fixture::bracket_a3();
     let before = drawing.clone();

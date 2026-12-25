@@ -632,6 +632,7 @@ pub fn apply(drawing: &mut Drawing, command: &Command) -> Result<(), DrawingErro
                         crate::TableKind::Revision => "revision table".into(),
                         crate::TableKind::Hole => "hole table".into(),
                         crate::TableKind::Bom => "bill of materials".into(),
+                        crate::TableKind::Bend => "bend table".into(),
                     },
                 };
                 if !outside.contains(&label) {
@@ -733,6 +734,20 @@ pub fn apply(drawing: &mut Drawing, command: &Command) -> Result<(), DrawingErro
         }
         Command::AddTable { sheet, table } => {
             let target = sheet_mut(drawing, *sheet)?;
+            if table.kind == TableKind::Bend {
+                let view = table
+                    .hole_view
+                    .ok_or_else(|| DrawingError::BadRequest("A bend table needs a flat pattern view".into()))?;
+                if !target.view(view).is_some_and(|v| matches!(v.kind, ViewKind::Flat { .. })) {
+                    return Err(DrawingError::BadRequest("A bend table needs a flat pattern view".into()));
+                }
+                if table.bends.is_empty() {
+                    return Err(DrawingError::BadRequest("A bend table needs bends to list".into()));
+                }
+                if target.tables.iter().any(|t| t.kind == TableKind::Bend && t.hole_view == Some(view)) {
+                    return Err(DrawingError::BadRequest("This flat pattern already has a bend table".into()));
+                }
+            }
             if table.kind == TableKind::Hole {
                 let view = table
                     .hole_view
@@ -740,7 +755,9 @@ pub fn apply(drawing: &mut Drawing, command: &Command) -> Result<(), DrawingErro
                 if target.view(view).is_none() {
                     return Err(DrawingError::UnknownView(view));
                 }
-                if table.holes.is_empty() || target.tables.iter().any(|existing| existing.hole_view == Some(view)) {
+                if table.holes.is_empty()
+                    || target.tables.iter().any(|t| t.kind == TableKind::Hole && t.hole_view == Some(view))
+                {
                     return Err(DrawingError::BadRequest(
                         "A view must have visible holes and can have only one hole table".into(),
                     ));
@@ -1131,7 +1148,7 @@ fn edit_and_regenerate(
 
 fn kind_parent(kind: &ViewKind) -> Option<ViewId> {
     match kind {
-        ViewKind::Base { .. } => None,
+        ViewKind::Base { .. } | ViewKind::Flat { .. } => None,
         ViewKind::Projected { parent, .. }
         | ViewKind::Section { parent, .. }
         | ViewKind::Detail { parent, .. }
@@ -1384,9 +1401,10 @@ fn rescale(drawing: &mut Drawing, v: ViewId, old_scale: f64, new_scale: f64) {
     }
     if gap.is_some() {
         for table in drawing.sheets.iter_mut().flat_map(|s| &mut s.tables).filter(|t| t.hole_view == Some(v)) {
-            for hole in &mut table.holes {
-                let p = s(Point2::new(hole.centre.u * old_scale, hole.centre.v * old_scale));
-                hole.centre = Point2::new(p.u / new_scale, p.v / new_scale);
+            let at_1_to_1 = table.holes.iter_mut().map(|hole| &mut hole.centre);
+            for centre in at_1_to_1.chain(table.bends.iter_mut().map(|bend| &mut bend.tag_at)) {
+                let p = s(Point2::new(centre.u * old_scale, centre.v * old_scale));
+                *centre = Point2::new(p.u / new_scale, p.v / new_scale);
             }
         }
     }

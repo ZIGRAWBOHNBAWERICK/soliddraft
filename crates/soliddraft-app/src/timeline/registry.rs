@@ -17,6 +17,11 @@ fn open(state: &AppState) -> bool {
     state.assembly.is_active() && state.assembly.timeline.open
 }
 
+/// Whether something on the timeline was selected after any component, so Delete is for it.
+pub(crate) fn has_selection(state: &AppState) -> bool {
+    open(state) && state.assembly.timeline.selected.is_some()
+}
+
 pub(crate) fn commands() -> Vec<CommandSpec> {
     let row = |id, label, icon, doc| CommandSpec::new(id, label, icon, doc).assembly();
     vec![
@@ -35,12 +40,6 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             .key(Scope::Assembly, Modifiers::NONE, Key::Space)
             .run(|_| action(TimelineAction::Play))
             .when(open)
-            .app_only(PANEL),
-        row("motion_delete", "Delete key", Icon::Trash, "Take the selected key or explode step off the timeline")
-            .key(Scope::Assembly, Modifiers::NONE, Key::Delete)
-            .key(Scope::Assembly, Modifiers::NONE, Key::Backspace)
-            .run(|_| action(TimelineAction::Delete(None)))
-            .when(|s| open(s) && s.assembly.timeline.selected.is_some())
             .app_only(PANEL),
     ]
 }

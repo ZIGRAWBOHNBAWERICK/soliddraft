@@ -141,6 +141,8 @@ pub struct AssemblyState {
     pub form: crate::subassembly::Draft,
     /// The Interference panel's fields and last report.
     pub interference: crate::interference::Draft,
+    /// The call that waits for a motion's clashes.
+    pub clashes: crate::interference::motion::Waiting,
     /// The Configurations panel's fields.
     pub configure: crate::configurations::Draft,
     /// The mass properties and bill of materials panel.
@@ -771,9 +773,14 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
         Some((_, None)) => ctx.request_repaint_after(Duration::from_millis(16)),
         None => {}
     }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(s) = state.assembly.session.as_mut().filter(|s| !s.doc.has_motion_host()) {
+        let kernel = state.doc.kernel().clone();
+        s.doc.set_motion_host(std::sync::Arc::new(crate::kernel_worker::MotionWorkers::new(ctx.clone(), kernel)));
+    }
     if let Some(s) = state.assembly.session.as_mut() {
         s.update();
-        if s.doc.is_loading() || s.doc.drag_pending() {
+        if s.doc.is_loading() || s.doc.drag_pending() || s.doc.clashes_pending() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
     }

@@ -18,6 +18,8 @@
 //! How near is meeting is a [`Gap`]. Parts that were apart meet when their meshes can no
 //! longer show them apart. Parts that touch from the start, as mated ones do, may slide and
 //! turn on each other; they meet when one is in the other by more than their meshes leave open.
+//! That shows where their surfaces cross, or in a point behind a face of one that is also
+//! within the other.
 
 use std::rc::Rc;
 
@@ -25,7 +27,6 @@ use glam::{DMat3, DVec3};
 
 use super::geometry::{Bounds, Solid, nearest};
 use super::{LocalMesh, certified};
-use crate::occurrence::OccurrenceIndex;
 use crate::path::OccurrencePath;
 use crate::placement::Placement;
 use std::sync::Arc;
@@ -42,7 +43,6 @@ const HALVINGS: u32 = 48;
 
 /// A part that takes part, with its certified mesh in its own frame.
 pub(super) struct Part {
-    pub row: OccurrenceIndex,
     pub path: OccurrencePath,
     pub label: String,
     /// The rigid sub-assembly it is in, or itself: parts with one mover never meet.
@@ -372,30 +372,63 @@ fn split(x: &[DVec3; 3], y: &[DVec3], middle: &[DVec3; 3], enough: f64) -> f64 {
     best
 }
 
-/// Whether the parts are into each other where they stand at `sample`: their surfaces cross
-/// deeper than their meshes leave open, or a corner of one is as deep in the other.
-pub(super) fn inside<S>(parts: &[Part], pair: [usize; 2], sample: &Sample<S>) -> bool {
-    let standing = Through::standing(pair, sample);
-    let [a, b] = pair.map(|i| &parts[i]);
-    standing.meeting(a, b, Gap::Into, false).is_some() || standing.swallows(a.solid(), b.solid())
+/// Whether the parts are into each other where they stand at `sample`.
+pub(super) fn inside<S>(parts: &[Part], pair: [usize; 2], sample: &Sample<S>) -> Option<How> {
+    Through::standing(pair, sample).how(parts, pair, Gap::Into, Side::Start, true)
+}
+
+/// How two parts are seen to meet.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum How {
+    /// These faces' triangles, by part.
+    Crossing([u32; 2]),
+    /// A point of the material behind triangle `triangle` of the pair's part `of` is in the
+    /// other's as well.
+    Within { of: usize, triangle: u32 },
 }
 
 impl Through {
-    /// Whether at its end a corner of one solid is deep in the other. One corner of every piece
-    /// settles a piece that is wholly inside; a few more find surfaces that cross in triangles
-    /// smaller than the meshes' own bounds.
-    pub fn swallows(&self, a: &Solid, b: &Solid) -> bool {
-        let deep = a.slack() + b.slack();
-        let within = |s: &Solid, other: &Solid, place: &dyn Fn(DVec3) -> DVec3| {
-            let spread = (0..s.count() as u32).step_by((s.count() / 16).max(1));
-            s.pieces().iter().copied().chain(spread).any(|t| {
-                let p = place(s.triangle(t)[0]);
-                other.bounds.holds(p) && other.surface_distance(p, 2.0 * deep) > deep && other.contains(p) == Some(true)
-            })
+    /// How the pair meets over the stretch, if it does. `side` is the end the search comes from:
+    /// surfaces are followed all the way, and at the other end each part's own material is
+    /// looked for in the other. Faces that lie on each other as they go through, as those of two
+    /// bars of one section do that meet end to end, cross nowhere: only what is behind them
+    /// says that they did.
+    fn how(&self, parts: &[Part], pair: [usize; 2], gap: Gap, side: Side, worst: bool) -> Option<How> {
+        let [a, b] = pair.map(|i| &parts[i]);
+        if let Some(meeting) = self.meeting(a, b, gap, worst) {
+            return Some(How::Crossing(meeting.triangles));
+        }
+        if gap != Gap::Into {
+            return None;
+        }
+        let there = match side {
+            Side::Start => self.at[2],
+            Side::End => self.at[0],
         };
-        let end = self.at[2];
-        within(b, a, &|p| end.apply(p)) || within(a, b, &|p| end.back(p))
+        if a.solid().bounds.distance(&there.of_box(&b.solid().bounds)) > 0.0 {
+            return None;
+        }
+        let shared = |of: usize, part: &Part, other: &Part, place: &dyn Fn(DVec3) -> DVec3| {
+            let deep = |p: DVec3| other.solid().bounds.holds(p) && other.solid().proves_inside(p);
+            let found = part.mesh.cores().iter().find(|core| deep(place(core.point)));
+            found.map(|core| How::Within { of, triangle: core.triangle })
+        };
+        shared(1, b, a, &|p| there.apply(p)).or_else(|| shared(0, a, b, &|p| there.back(p)))
     }
+}
+
+/// Whether the middle of triangle `triangle` of the pair's part `of` is outside the other part
+/// where they stand at `sample`, and the triangle of the other nearest to it.
+pub(super) fn middle_outside<S>(
+    parts: &[Part],
+    pair: [usize; 2],
+    (of, triangle): (usize, u32),
+    sample: &Sample<S>,
+) -> (bool, Option<u32>) {
+    let (part, other) = (&parts[pair[of]], &parts[pair[1 - of]]);
+    let seen = Map::seen(&sample.poses[pair[1 - of]], &sample.poses[pair[of]]);
+    let middle = seen.apply(part.solid().triangle(triangle).into_iter().sum::<DVec3>() / 3.0);
+    (other.solid().contains(middle) == Some(false), other.solid().closest(middle))
 }
 
 /// How far apart two triangles are where the parts stand at `sample`, at least.
@@ -421,7 +454,7 @@ pub(super) enum Found<S> {
     Clear(Rc<Sample<S>>),
     /// A pair meets in this stretch, too short to halve: up to its start, or from its end on
     /// when the search came from there, none did.
-    Met { stretch: Stretch<S>, watch: Watch, meeting: Meeting },
+    Met { stretch: Stretch<S>, watch: Watch, how: How },
 }
 
 /// The first place on `stretch` where a pair of `watched` meets, or coming from its end the last.
@@ -447,15 +480,15 @@ fn halved<C: Course>(
         let mut clear = true;
         for watch in watched {
             let through = Through::of(watch.pair, &stretch);
-            let [a, b] = watch.pair.map(|i| &parts[i]);
-            if through.is_still(b.solid()) || through.meeting(a, b, watch.gap, false).is_none() {
+            let moving = parts[watch.pair[1]].solid();
+            if through.is_still(moving) || through.how(parts, watch.pair, watch.gap, side, false).is_none() {
                 continue;
             }
             clear = false;
             let moment = stretch.to.time - stretch.from.time <= C::MOMENT;
-            if left == 0 || (moment && through.travel(b.solid()) <= FINE) {
-                let meeting = through.meeting(a, b, watch.gap, true).expect("found above");
-                return Ok(Found::Met { stretch, watch: *watch, meeting });
+            if left == 0 || (moment && through.travel(moving) <= FINE) {
+                let how = through.how(parts, watch.pair, watch.gap, side, true).expect("found above");
+                return Ok(Found::Met { stretch, watch: *watch, how });
             }
         }
         if clear {

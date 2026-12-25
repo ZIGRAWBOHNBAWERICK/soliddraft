@@ -301,5 +301,32 @@ fn the_assistants_change_waits_on_a_card_and_is_one_step() {
     let out = call_checked(&mut AppTools { state: &mut state }, "assembly_parts", at, &caller);
     let answer: Value = serde_json::from_str(&out.content).unwrap();
     assert_eq!(answer["moments"][0]["values"]["Gap"], 8.0, "{answer}");
+
+    // What clashes on the way is worked out beside the window, and answered when it is done. A
+    // third peg stands where the second goes.
+    let third = tool(&mut state, "insert_component", json!({ "paths": [peg] }))["inserted"].clone();
+    let session = state.assembly.session.as_mut().unwrap();
+    let place = |at: &str| {
+        let row = session.doc.table().find(&at.parse().unwrap()).unwrap();
+        session.doc.table().world(row)
+    };
+    let mut above = place(&second.to_string());
+    above.translation.z += 21.0;
+    session.doc.move_to(&[(third.as_str().unwrap().parse().unwrap(), above)]).unwrap();
+    let clashes = json!({ "action": "timeline", "timeline": { "action": "clashes" } });
+    let asked = provider.requests().len();
+    ask(&mut state, &provider, "assembly_parts", clashes.clone());
+    let told = format!("{:?}", provider.requests()[asked + 1].messages.last().unwrap());
+    assert!(told.contains("parts_checked"), "{told}");
+    let found = tool(&mut state, "assembly_timeline", json!({ "action": "clashes" }));
+    let wanted = [second.to_string(), third.as_str().unwrap().to_owned()];
+    let clash = found["clashes"].as_array().unwrap().iter().find(|c| {
+        let part = |i: usize| c["parts"][i]["path"].as_str().unwrap();
+        [part(0), part(1)] == [&wanted[0], &wanted[1]]
+    });
+    let clash = clash.unwrap_or_else(|| panic!("{found}"));
+    // It rises 30 a second and has 1 to go.
+    assert!((clash["first"].as_f64().unwrap() - 1.0 / 30.0).abs() < 2e-4, "{found}");
+    assert_eq!((clash["last"].as_f64(), found["complete"].as_bool()), (Some(0.1), Some(true)), "{found}");
     let _ = std::fs::remove_dir_all(dir);
 }

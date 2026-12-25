@@ -96,8 +96,8 @@ pub(crate) fn timeline_params() -> Vec<(&'static str, Value)> {
         (
             "action",
             one_of(
-                &["show", "set", "at", "view", "end_view"],
-                "show the timeline; set a mate's values over time; answer where every part is at times; view one time in the window; or end_view to show the assembled positions again",
+                &["show", "set", "at", "view", "clashes", "end_view"],
+                "show the timeline; set a mate's values over time; answer where every part is at times; view one time in the window; list every clash of the motion with its parts and its first and last time, those between two frames too; or end_view to show the assembled positions again",
             ),
         ),
         ("mate", optional(string("With set: the driven mate's name"))),
@@ -435,14 +435,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             .agents(Agents::Mcp, "Drives Distance and Angle mates and positions along a slot or path. Set, save, apply and delete are each one undo step; show changes nothing.", controller_params)
             .undo(Undo::Carried),
         row("assembly_timeline", "Timeline", "Drive mate values over time and see where every part goes")
-            .agents(Agents::Mcp, "Drives what the Mate Controller drives, by values at times. Every part follows its mates, solved from one frame to the next, so angles may pass 180 degrees and make many turns. set is one undo step; the others change nothing. A time the mates cannot reach is refused and says when the motion stops.", timeline_params)
+            .agents(Agents::Mcp, "Drives what the Mate Controller drives, by values at times. Every part follows its mates, solved from one frame to the next, so angles may pass 180 degrees and make many turns. set is one undo step; the others change nothing. clashes follows the motion through every clash and lists the parts that go into each other, from when to when; parts that only touch do not clash. A time the mates cannot reach is refused and says when the motion stops.", timeline_params)
             .undo(Undo::Carried),
         row("assembly_mate_cam", "Cam mate", "Keep a roller, a ball or a point touching a cam's profile")
             .agents(Agents::Mcp, "The cam's profile is the outline of its flat end face, lines and circular arcs read exactly, swept along the face's normal. A roller's axis stays parallel to that normal; the follower keeps to the side it is on. Solved with certified residuals; no contact forces.", cam_params)
             .undo(Undo::Step),
         row("assembly_mate_universal_joint", "Universal Joint mate", "Couple two shafts' rotations through a universal joint").agents(Agents::Mcp, "Saves a motion relation with certified residuals: the shafts turn together, unevenly when they meet at an angle. Does not model collisions.", universal_joint_params).undo(Undo::Step),
         row("assembly_physical_dynamics", "Physical Dynamics", "Drag a component that pushes the parts it meets")
-            .agents(Agents::Mcp, "assembly_drag with push: the dragged root component moves the parts it meets by its own translation, as their mates allow, checked on certified meshes. Kinematic: no forces, masses or friction. Desktop only. Poll until pending is false.", drag_params)
+            .agents(Agents::Mcp, "assembly_drag with push: the dragged root component moves the parts it meets by its own translation, as their mates allow, checked on certified meshes. Kinematic: no forces, masses or friction. Poll until pending is false.", drag_params)
             .undo(Undo::Carried),
         row("assembly_mate_angle", "Angle mate", "Set a signed angle about an explicit reference direction")
             .agents(Agents::Mcp, "Rotates projected directions about the reference; certified bounds are reported per mate.", angle_params).undo(Undo::Step),

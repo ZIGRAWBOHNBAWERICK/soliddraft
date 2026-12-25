@@ -50,6 +50,8 @@ enum Step {
     Script,
     /// The part is being written as a script.
     Save,
+    /// The timeline's motion is being followed.
+    Motion,
 }
 
 impl Step {
@@ -60,6 +62,7 @@ impl Step {
             Self::Ran(_, part) => *part == state.doc.instance() && sync::writes(state),
             Self::Script => state.script.answer.is_none(),
             Self::Save => job::busy(state),
+            Self::Motion => state.assembly.clashes.answer.is_none(),
         }
     }
 }
@@ -83,6 +86,9 @@ impl ToolHost for Starting<'_> {
             }
             "save_as_script" if self.state.doc.model().script().is_none() => {
                 Some((job::start(self.state, job::Task::Write, job::Whose::Written), Step::Save))
+            }
+            _ if crate::interference::motion::asks(name, &input) => {
+                Some((crate::interference::motion::start(self.state), Step::Motion))
             }
             _ => None,
         };
@@ -173,6 +179,7 @@ impl McpEndpoint {
 
     pub(super) fn service(&mut self, state: &mut AppState) -> bool {
         self.poll_drawing(state);
+        crate::interference::motion::poll(state);
         self.poll_waiting(state);
         while self.waiting.is_empty()
             && let Ok(call) = self.calls.try_recv()
@@ -204,6 +211,12 @@ impl McpEndpoint {
                 Step::Script => {
                     let out =
                         state.script.answer.take().unwrap_or_else(|| ToolOutput::error("The script was stopped."));
+                    self.ran(request, out, state);
+                    continue;
+                }
+                Step::Motion => {
+                    let stopped = || ToolOutput::error("The check was stopped.");
+                    let out = state.assembly.clashes.answer.take().unwrap_or_else(stopped);
                     self.ran(request, out, state);
                     continue;
                 }

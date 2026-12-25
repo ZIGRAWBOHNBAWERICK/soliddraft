@@ -292,6 +292,9 @@ impl Frame {
     }
 }
 
+/// Where every part is, and what counts turns, in radians.
+pub(crate) type Mated = (Vec<(OccurrencePath, Placement)>, Vec<f64>);
+
 /// A motion as far as it has been solved. Derived: dropping it changes nothing but how soon
 /// the next answer comes.
 pub(crate) struct Played {
@@ -385,11 +388,7 @@ impl AssemblyDocument {
 
     /// Where [`Self::place_at`] has every part at `time`, as its mates move it, and what counts
     /// turns there, in radians: the angles couplings count and the values that drive angles.
-    pub(crate) fn mated_at(
-        &mut self,
-        keys: &[MotionKey],
-        time: f64,
-    ) -> Result<(Vec<(OccurrencePath, Placement)>, Vec<f64>), MateRefusal> {
+    pub(crate) fn mated_at(&mut self, keys: &[MotionKey], time: f64) -> Result<Mated, MateRefusal> {
         self.played_to(keys, time, false, |doc, parts, frame, state| {
             let mut turns = doc.joint_turns(&state)?;
             let degrees = frame.values.iter().filter(|(id, _)| degrees_driven(&state, *id));

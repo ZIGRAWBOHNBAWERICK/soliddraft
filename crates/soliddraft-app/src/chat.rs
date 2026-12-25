@@ -233,6 +233,13 @@ impl ToolHost for AssistantTools<'_> {
     fn call(&mut self, name: &str, input: Value, caller: &Caller) -> ToolOutput {
         let assistant = matches!(caller, Caller::Assistant { .. });
         let id = input["proposal_id"].as_str().unwrap_or_default().to_owned();
+        // A motion is followed beside the window too.
+        if crate::interference::motion::asks(name, &input) {
+            return match crate::interference::motion::start(self.state) {
+                Ok(()) => ToolOutput::later(),
+                Err(e) => ToolOutput::error(e),
+            };
+        }
         // A conversion runs beside the window, where the user can stop it.
         if let Some(started) = crate::part_ops::tools::start_for_assistant(self.state, name, &input, caller) {
             return match started {
@@ -309,7 +316,10 @@ impl ToolHost for AssistantTools<'_> {
     fn finished(&mut self) -> Option<ToolOutput> {
         crate::script::job::poll(self.state);
         crate::to_solid::poll(self.state);
-        self.state.script.answer.take().or_else(|| self.state.assembly.solids.answer.take())
+        crate::interference::motion::poll(self.state);
+        let assembly = &mut self.state.assembly;
+        let made = self.state.script.answer.take().or_else(|| assembly.solids.answer.take());
+        made.or_else(|| assembly.clashes.answer.take())
     }
 }
 
@@ -499,6 +509,7 @@ impl AppState {
         {
             crate::script::job::stop_for_assistant(self);
             crate::to_solid::stop_for_assistant(self);
+            crate::interference::motion::stop(self);
             self.chat.end_stream();
             self.chat.messages.push(ChatMessage::new(Role::System, "Stopped."));
         }

@@ -3,7 +3,7 @@
 //! Both are one search ([`super::sweep`]) over a course the mates solve. Each runs on a copy of
 //! the document: on a thread of its own, or where a [`MotionHost`] runs it, which is how the
 //! browser does it on its worker. Only places the search has passed reach the live document.
-use super::sweep::{Course, Found, Gap, Part, Sample, Side, Stretch, Through, Watch, search};
+use super::sweep::{Course, Found, Gap, Part, Sample, Side, Stretch, Through, Watch, inside, search};
 use super::*;
 use crate::mates::MateRefusal;
 use crate::path::ComponentId;
@@ -74,7 +74,7 @@ pub struct MotionTask(pub(crate) Task);
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Task {
     /// Take what is dragged as far towards `target` as nothing meets.
-    Drag { held: OccurrencePath, at: Frame, target: Placement, clearance: f64, push: bool },
+    Drag { held: OccurrencePath, at: Box<Frame>, target: Placement, clearance: f64, push: bool },
     /// Every clash of the timeline's motion.
     Clashes,
 }
@@ -96,7 +96,7 @@ pub struct MotionAnswer(pub(crate) Answer);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Answer {
-    Drag { at: Frame, report: MotionReport },
+    Drag { at: Box<Frame>, report: MotionReport },
     Clashes(MotionClashes),
 }
 
@@ -265,7 +265,7 @@ impl AssemblyDocument {
         let drag = self.drag.as_ref().ok_or("no drag is active")?;
         let task = Task::Drag {
             held: drag.held.clone(),
-            at: Frame::of(&drag.base, &drag.candidate, Vec::new()),
+            at: Box::new(Frame::of(&drag.base, &drag.candidate, Vec::new())),
             target,
             clearance: motion.clearance,
             push: motion.push,
@@ -322,7 +322,7 @@ impl AssemblyDocument {
         let (job, asked) = self.clash_check.as_ref()?;
         if *asked != *self.assembly {
             self.clash_check = None;
-            return Some(Err("the assembly changed while its motion was checked".into()));
+            return Some(Err("the assembly changed before its motion was followed to the end".into()));
         }
         let answer = job.take(&mut self.certified)?;
         self.clash_check = None;
@@ -351,7 +351,7 @@ impl AssemblyDocument {
                 let done = follow(self, start, *target, *clearance, *push);
                 self.cancel_drag();
                 let (candidate, report) = done?;
-                Ok(MotionAnswer(Answer::Drag { at: Frame::of(&base, &candidate, Vec::new()), report }))
+                Ok(MotionAnswer(Answer::Drag { at: Box::new(Frame::of(&base, &candidate, Vec::new())), report }))
             }
         }
     }
@@ -370,7 +370,7 @@ impl AssemblyDocument {
                 mesh.ok_or_else(|| (CheckCode::UnsupportedBody, format!("{label} has no solid shape to check")))
             });
             match found {
-                Ok(mesh) => parts.push(Part { row, mover: self.mover(&path), path, label, mesh }),
+                Ok(mesh) => parts.push(Part { mover: self.mover(&path), path, label, mesh }),
                 Err((code, message)) => skipped.push(SkippedPart { path, label, code, message }),
             }
         }
@@ -443,10 +443,9 @@ fn gaps(parts: &[Part], sample: &Sample<Assembly>, clearance: f64) -> Vec<Watch>
     let gap = |pair: [usize; 2]| {
         let [a, b] = pair.map(|i| &parts[i]);
         let standing = Through::standing(pair, sample);
-        let near = |gap| standing.meeting(a, b, gap, false).is_some();
-        let gap = if near(Gap::Within(clearance)) { Gap::Into } else { Gap::Within(clearance) };
-        let inside = (gap == Gap::Into && near(Gap::Into)) || standing.swallows(a.solid(), b.solid());
-        (!inside).then_some(gap)
+        let near = standing.meeting(a, b, Gap::Within(clearance), false).is_some();
+        let gap = if near { Gap::Into } else { Gap::Within(clearance) };
+        inside(parts, pair, sample).is_none().then_some(gap)
     };
     pairs(parts).into_iter().filter_map(|pair| Some(Watch { pair, gap: gap(pair)? })).collect()
 }

@@ -329,11 +329,20 @@ times a second takes 11 ms a frame, since its steps are as short as the fast gea
 Frames do not ask how many freedoms the mates leave, since a mechanism passes places, such
 as a dead centre, where that has no answer.
 
+`AssemblyDocument::motion_clashes` lists every clash of the motion: which two parts go into
+each other, the faces that meet first, and the first and last time. The motion plays on
+through a clash. One that begins and ends between two frames is found as well, by the search
+guarded drags use ([how](interference.md#parts-that-move)). Hidden parts take part, suppressed ones do
+not, and a part that cannot be checked is named in `skipped`. Parts that only touch, as mated
+parts do, do not clash. Each time says how far off it may be in `within`, which is mostly well
+under a millisecond. Where the mates stop the motion, the clashes up to there are listed with
+the reason in `stops`. `begin_clashes` and `poll_clashes` do the same on a thread of its own.
+
 `assembly_timeline` takes an `action`: `show`; `set` with `mate` and `keys` (each a `time`
 and a `value`; an empty list takes the mate's keys away and leaves the Mate Controller as it
 is), one undo step; `at` with up to 600 `times`,
-which answers every part's placement; `view` with a `time`, which shows it in the window; and
-`end_view`. The assistant reaches it through `assembly_parts`, whose action `timeline` takes
+which answers every part's placement; `view` with a `time`, which shows it in the window;
+`clashes`, which lists the motion's clashes; and `end_view`. The assistant reaches it through `assembly_parts`, whose action `timeline` takes
 the same fields in `timeline`.
 
 ## Pack and Go

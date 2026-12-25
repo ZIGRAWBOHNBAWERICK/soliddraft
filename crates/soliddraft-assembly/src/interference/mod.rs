@@ -347,7 +347,18 @@ pub(crate) struct LocalMesh {
     fine: Vec<f64>,
     /// The mesh with its hierarchy, in the part's frame. Derived.
     solid: OnceLock<Solid>,
+    /// Points of the material just behind each face. Derived.
+    cores: OnceLock<Vec<Core>>,
 }
+
+/// A point proven to be in a part's material, close behind the middle of a triangle.
+struct Core {
+    triangle: u32,
+    point: DVec3,
+}
+
+/// How many triangles of a face have a [`Core`].
+const CORES: usize = 4;
 
 /// What a flat face's triangles are allowed, in millimetres: more than a solved pose and a
 /// coordinate kept in binary32 are ever off.
@@ -361,7 +372,32 @@ impl LocalMesh {
             Solid::new(tris, self.triangle_faces.clone(), self.chord)
         })
     }
+
+    fn cores(&self) -> &[Core] {
+        self.cores.get_or_init(|| {
+            let solid = self.solid();
+            let mut faces: Vec<Vec<(f64, u32)>> = vec![Vec::new(); self.faces.len()];
+            for t in 0..solid.count() as u32 {
+                let [p, q, r] = solid.triangle(t);
+                faces[solid.face(t) as usize].push(((q - p).cross(r - p).length(), t));
+            }
+            let mut out = Vec::new();
+            for mut face in faces {
+                face.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+                out.extend(face.into_iter().take(CORES).filter_map(|(_, triangle)| {
+                    let [p, q, r] = solid.triangle(triangle);
+                    let inward = -(q - p).cross(r - p).normalize_or_zero();
+                    let point = (p + q + r) / 3.0 + inward * (2.0 * solid.slack());
+                    solid.proves_inside(point).then_some(Core { triangle, point })
+                }));
+            }
+            out
+        })
+    }
 }
+
+/// A part's reference and its certified mesh; no mesh for a field.
+type PartMesh = (DocRef, Option<Arc<LocalMesh>>);
 
 /// Certified meshes by part, revision and chord bound. Derived: dropping it changes
 /// nothing but how soon the next check comes.
@@ -645,7 +681,7 @@ impl AssemblyDocument {
         path: &OccurrencePath,
         label: &str,
         chord: f64,
-    ) -> Result<(DocRef, Option<Arc<LocalMesh>>), (CheckCode, String)> {
+    ) -> Result<PartMesh, (CheckCode, String)> {
         let def = self.store.get(self.table.definition(row));
         if def.kind == DocKind::Mesh {
             return Err((CheckCode::MeshReference, format!("{label} is a mesh reference body; it has no exact solid")));
@@ -730,6 +766,7 @@ impl AssemblyDocument {
             chord,
             fine,
             solid: OnceLock::new(),
+            cores: OnceLock::new(),
         });
         drop(part);
         if self.certified.meshes.len() >= MESHES_KEPT {

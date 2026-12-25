@@ -312,6 +312,29 @@ impl Solid {
         best
     }
 
+    /// The triangle nearest to `p`.
+    pub fn closest(&self, p: DVec3) -> Option<u32> {
+        let mut best = (f64::INFINITY, None);
+        let mut stack: Vec<u32> = if self.nodes.is_empty() { Vec::new() } else { vec![0] };
+        while let Some(i) = stack.pop() {
+            let node = &self.nodes[i as usize];
+            if node.bounds.point_distance(p) >= best.0 {
+                continue;
+            }
+            if node.count == 0 {
+                stack.extend([node.left, node.right]);
+                continue;
+            }
+            for &t in self.leaf(node) {
+                let far = certified::point_triangle(p, &self.tris[t as usize], self.tight(), best.0).hi;
+                if far < best.0 {
+                    best = (far, Some(t));
+                }
+            }
+        }
+        best.1
+    }
+
     /// Whether `p` is inside the closed mesh, by the parity of crossings along a ray. Each
     /// crossing is decided exactly. A ray through an edge or a corner, along a triangle's
     /// plane, or from a point on a triangle says nothing and the next direction is tried;

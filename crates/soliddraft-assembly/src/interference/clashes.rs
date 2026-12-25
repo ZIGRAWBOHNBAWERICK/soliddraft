@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use super::motion::{CANCELLED, MotionFace, pairs};
 use super::sweep::{
-    Course, Found, Gap, Meeting, Part, Sample, Side, Stretch, Through, Watch, faces_apart, inside, search,
+    Course, Found, Gap, How, Part, Sample, Side, Stretch, Through, Watch, faces_apart, inside, middle_outside, search,
 };
 use super::*;
 use crate::timeline::{FRAMES_PER_SECOND, MotionKey, ends, interrupted};
@@ -38,8 +38,7 @@ pub struct MotionClash {
     pub last: f64,
     /// Neither time is further than this from the true one, in seconds.
     pub within: f64,
-    /// The faces that meet first, one of each part. None for parts that begin into each other
-    /// without their surfaces crossing.
+    /// The faces that meet first, one of each part.
     pub faces: Vec<MotionFace>,
 }
 
@@ -112,41 +111,30 @@ impl Pair {
         stretch: &Stretch<()>,
         out: &mut Vec<MotionClash>,
     ) -> Result<(), String> {
-        let [a, b] = self.pair.map(|i| &parts[i]);
-        let through = Through::of(self.pair, stretch);
         // Parts that move together stay as they are.
-        if through.is_still(b.solid()) {
+        if Through::of(self.pair, stretch).is_still(parts[self.pair[1]].solid()) {
             return Ok(());
         }
         let watch = [Watch { pair: self.pair, gap: Gap::Into }];
         let (from, to) = (stretch.from.time, stretch.to.time);
-        let unsure = (0.5 * (from + to), 0.5 * (to - from));
         if self.open.is_none() {
-            let crosses = through.meeting(a, b, Gap::Into, false).is_some();
-            let met = if crosses {
-                search(course, parts, &watch, stretch.clone(), Side::Start)?
-            } else {
-                Found::Clear(stretch.to.clone())
+            let Found::Met { stretch, how, .. } = search(course, parts, &watch, stretch.clone(), Side::Start)? else {
+                return Ok(());
             };
-            self.open = match met {
-                Found::Met { stretch, meeting, .. } => {
-                    let (first, within) =
-                        self.contact(course, parts, meeting, stretch.from.time, (from - LOOK_BACK).max(self.since))?;
-                    let [ta, tb] = meeting.triangles;
-                    Some((first, within, vec![a.face(ta), b.face(tb)]))
-                }
-                Found::Clear(_) if through.swallows(a.solid(), b.solid()) => Some((unsure.0, unsure.1, Vec::new())),
-                Found::Clear(_) => return Ok(()),
-            };
+            let limit = (from - LOOK_BACK).max(self.since);
+            let (first, within, faces) = self.contact(course, parts, how, stretch.from.time, limit)?;
+            self.open = Some((first, within, faces));
         }
-        if inside(parts, self.pair, &stretch.to) {
+        if inside(parts, self.pair, &stretch.to).is_some() {
             return Ok(());
         }
         let (last, within) = match search(course, parts, &watch, stretch.clone(), Side::End)? {
-            Found::Met { stretch, meeting, .. } => {
-                self.contact(course, parts, meeting, stretch.to.time, (to + LOOK_BACK).min(end))?
+            Found::Met { stretch, how, .. } => {
+                let (last, within, _) = self.contact(course, parts, how, stretch.to.time, (to + LOOK_BACK).min(end))?;
+                (last, within)
             }
-            Found::Clear(_) => unsure,
+            // Out of each other with nothing seen to cross: somewhere in this stretch.
+            Found::Clear(_) => (0.5 * (from + to), 0.5 * (to - from)),
         };
         self.close(parts, last, within, out);
         Ok(())
@@ -168,20 +156,22 @@ impl Pair {
         });
     }
 
-    /// When the two faces that are into each other at `deep` touch, looking for it towards
-    /// `limit`, and how far off that may be. The meshes leave a gap open either side of the
-    /// touch: the faces are found apart that much before it and into each other that much after
-    /// it, so it is taken halfway.
+    /// When parts seen to meet at `deep` touch, looking for it towards `limit`, how far off that
+    /// may be, and the faces that touch.
     fn contact(
         &self,
         course: &mut Played,
         parts: &[Part],
-        meeting: Meeting,
+        how: How,
         deep: f64,
         limit: f64,
-    ) -> Result<(f64, f64), String> {
+    ) -> Result<(f64, f64, Vec<MotionFace>), String> {
         let mut apart = |time: f64| -> Result<bool, String> {
-            Ok(faces_apart(parts, self.pair, meeting.triangles, &*course.place(time)?))
+            let sample = course.place(time)?;
+            Ok(match how {
+                How::Crossing(triangles) => faces_apart(parts, self.pair, triangles, &sample),
+                How::Within { of, triangle } => middle_outside(parts, self.pair, (of, triangle), &sample).0,
+            })
         };
         let way = limit - deep;
         let (mut near, mut step, mut clear) = (deep, 1e-4_f64, None);
@@ -195,16 +185,39 @@ impl Pair {
             }
         }
         // Faces that slid along each other before they met have no such moment.
-        let Some(mut clear) = clear else { return Ok((deep, 0.5 * Played::MOMENT)) };
-        while (clear - near).abs() > 0.1 * Played::MOMENT {
-            let middle = 0.5 * (clear + near);
-            if apart(middle)? {
-                clear = middle;
-            } else {
-                near = middle;
+        let (mut touch, mut within) = (deep, 0.5 * Played::MOMENT);
+        if let Some(mut clear) = clear {
+            while (clear - near).abs() > 0.1 * Played::MOMENT {
+                let middle = 0.5 * (clear + near);
+                if apart(middle)? {
+                    clear = middle;
+                } else {
+                    near = middle;
+                }
             }
+            (touch, within) = match how {
+                // The meshes leave a gap open either side of the touch: the faces are found
+                // apart that much before it and into each other that much after it.
+                How::Crossing(_) => (0.5 * (clear + deep), 0.5 * (clear - deep).abs()),
+                // The middle of the face goes through the other's surface there.
+                How::Within { .. } => (0.5 * (clear + near), 0.0),
+            };
+            within += 0.1 * Played::MOMENT;
         }
-        Ok((0.5 * (clear + deep), 0.5 * (clear - deep).abs() + 0.1 * Played::MOMENT))
+        let sample = course.place(touch)?;
+        Ok((touch, within, self.faces(parts, how, &sample)))
+    }
+
+    fn faces(&self, parts: &[Part], how: How, sample: &Sample<()>) -> Vec<MotionFace> {
+        let [a, b] = self.pair.map(|i| &parts[i]);
+        let triangles = match how {
+            How::Crossing([ta, tb]) => [Some(ta), Some(tb)],
+            How::Within { of, triangle } => {
+                let other = middle_outside(parts, self.pair, (of, triangle), sample).1;
+                if of == 0 { [Some(triangle), other] } else { [other, Some(triangle)] }
+            }
+        };
+        [a, b].into_iter().zip(triangles).filter_map(|(part, t)| Some(part.face(t?))).collect()
     }
 }
 
@@ -253,12 +266,9 @@ impl AssemblyDocument {
         let mut clashes = Vec::new();
         let mut watched = Vec::new();
         for pair in pairs(parts) {
-            let [a, b] = pair.map(|i| &parts[i]);
-            let open = inside(parts, pair, &here).then(|| {
-                let met = Through::standing(pair, &here).meeting(a, b, Gap::Into, true);
-                (0.0, 0.0, met.map_or(Vec::new(), |m| vec![a.face(m.triangles[0]), b.face(m.triangles[1])]))
-            });
-            watched.push(Pair { pair, open, since: 0.0 });
+            let mut start = Pair { pair, open: None, since: 0.0 };
+            start.open = inside(parts, pair, &here).map(|how| (0.0, 0.0, start.faces(parts, how, &here)));
+            watched.push(start);
         }
         let mut stops = None;
         for to in times {

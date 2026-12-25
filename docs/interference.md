@@ -85,6 +85,40 @@ up to 20,000 points per pair, walking in from where the two meshes meet, from a 
 every piece of each, and from spread-out triangles. Not finding one proves nothing, so the
 pair stays undecided rather than clear.
 
+## Parts that move
+
+Guarded drags and the clashes of a motion are one search
+(`crates/soliddraft-assembly/src/interference/sweep.rs`). A drag stops at the first contact. A
+motion plays on and is asked where the parts part again.
+
+The mates say where every part is at any time. Between two such places one part is looked at
+from the other, so parts that move together do not move. The places at the start, middle and
+end of the stretch give each corner a parabola, and the corner stays in the hull of its three
+control points, with an allowance for what a parabola leaves out. Two triangles stay apart over the whole stretch
+when one direction keeps their hulls apart. A stretch without such a direction is halved,
+until the parts move less than 0.000002 mm in it: there they meet. Nothing turns more than 15
+degrees in a stretch, counted turns included, so a part that turns several times from one
+frame to the next is followed all the way. This is conservative advancement (Mirtich 1996)
+with a bound along a direction for each pair of triangles, as in C2A (Tang, Kim and Manocha
+2009). Between the places solved, the mates are taken to move the parts smoothly.
+
+What counts as meeting depends on how the pair begins:
+
+- **Apart.** The parts meet when their meshes no longer show them apart, or no longer more
+  than a drag's clearance apart. This holds for drags.
+- **Touching**, or nearer than the clearance, as mated parts are. They may slide and turn on
+  each other. They meet when one is in the other by more than the meshes leave open: 0.01 mm
+  for each face that is curved or has a curved edge, and 0.0005 mm for one that is flat with
+  straight edges, plus a millionth of the part's size for coordinates kept in binary32. A motion's clashes are all of this kind.
+- **Into each other.** A drag may take them out of each other.
+
+Two parts of one section that meet end to end go through each other face by face, and their
+surfaces cross nowhere. So each face also has up to four points just behind it that are proven to
+be in the part, and one of them in the other part is a meeting too.
+
+A clash is seen a little after the parts touch. Its time is taken halfway between that and the
+last time the two faces were still as far apart, and `within` is half of what lies between.
+
 ## Exact touching from mates
 
 SolidWorks reports coincident faces as a sliver of interference. Here an exact mate settles

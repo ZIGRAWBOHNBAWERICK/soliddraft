@@ -9,6 +9,8 @@ import sys
 import tempfile
 import time
 
+import fetch
+
 
 DEFAULT_TIMEOUT = 120
 DEFAULT_ATTEMPTS = 3
@@ -23,18 +25,10 @@ def bootstrap_rustup():
         raise ValueError(f"cannot bootstrap rustup on {system}")
     machine = platform.machine().lower()
     arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
-    filename = "rustup-init.exe" if system == "Windows" else "rustup-init"
-    url = f"https://static.rust-lang.org/rustup/dist/{arch}-{suffix}/{filename}"
-    with tempfile.TemporaryDirectory() as directory:
-        installer = Path(directory) / filename
-        subprocess.run(
-            ["curl", "--proto", "=https", "--fail", "--silent", "--show-error", "--location",
-             "--retry", "2", "--retry-max-time", "30", "--max-time", "30", "--output", installer, url],
-            check=True, timeout=60,
-        )
-        installer.chmod(0o755)
-        subprocess.run([installer, "--default-toolchain", "none", "--no-modify-path", "-y"],
-                       check=True, timeout=30)
+    (installer,) = fetch.get(f"rustup-init-{arch}-{suffix}")
+    installer.chmod(0o755)
+    subprocess.run([installer, "--default-toolchain", "none", "--no-modify-path", "-y"],
+                   check=True, timeout=30)
 
 
 def find_rustup(step_name):

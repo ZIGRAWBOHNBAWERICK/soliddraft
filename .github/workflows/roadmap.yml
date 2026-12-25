@@ -33,7 +33,7 @@ jobs:
         env:
           SOURCE: https://raw.githubusercontent.com/BohnBawerick/catallax/main/ROADMAP.md
         run: |
-          curl -fsSL --retry 3 "$SOURCE" -o "$RUNNER_TEMP/catallax-roadmap.md"
+          python3 ci/fetch.py latest "$SOURCE" "$RUNNER_TEMP/catallax-roadmap.md"
           if ! cmp -s "$RUNNER_TEMP/catallax-roadmap.md" ROADMAP.md; then
             echo "::error file=ROADMAP.md::ROADMAP.md differs from the Catallax source copy at $SOURCE. Change the roadmap in Catallax first, then copy it here byte for byte: curl -fsSL $SOURCE -o ROADMAP.md"
             diff -u "$RUNNER_TEMP/catallax-roadmap.md" ROADMAP.md || true

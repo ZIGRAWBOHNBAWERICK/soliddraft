@@ -3,3 +3,4 @@
 # Enable the Cargo.lock driver per clone as described in docs/development.md.
 Cargo.lock merge=cargo-lock
 crates/soliddraft-app/tests/fixtures/configuration_grid/* -text
+crates/soliddraft-exchange/tests/qif-3.0/** -text

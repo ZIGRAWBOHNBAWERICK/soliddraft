@@ -13,5 +13,5 @@ module = ["pdf3d"]
 name = "exchange.qif"
 owner = "core"
 crate = "soliddraft-exchange"
-paths = ["crates/soliddraft-exchange/src/qif.rs", "crates/soliddraft-exchange/tests/check-qif.py"]
+paths = ["crates/soliddraft-exchange/src/qif.rs", "crates/soliddraft-exchange/tests/check-qif.py", "crates/soliddraft-exchange/tests/qif-3.0/**"]
 module = ["qif"]

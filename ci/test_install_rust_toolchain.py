@@ -1,6 +1,9 @@
 """Reuse, progress and retry behavior for the Rust toolchain installer."""
+import hashlib
+import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,16 +38,19 @@ if args[:2] == ['toolchain', 'list'] and not %r:
 if args[:2] == ['component', 'list']:
     print('clippy-x86_64-unknown-linux-gnu (installed)')
 """ % (sys.executable, bootstrap)
+                installer = INSTALLER
                 if bootstrap:
-                    (root / "installer").write_text(rustup_script)
-                    curl = root / "curl"
-                    curl.write_text("""#!%s
-import pathlib, sys
-assert sys.argv[-1].startswith('https://static.rust-lang.org/rustup/dist/')
-path = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])
-path.write_bytes(pathlib.Path(__file__).with_name('installer').read_bytes())
-""" % sys.executable)
-                    curl.chmod(0o755)
+                    # The installer beside pins of its own, which name a stand-in for rustup-init.
+                    (root / "rustup-init").write_text(rustup_script)
+                    pin = {"url": (root / "rustup-init").as_uri(),
+                           "sha256": hashlib.sha256((root / "rustup-init").read_bytes()).hexdigest()}
+                    pins = json.loads((ROOT / "ci/downloads.json").read_text())
+                    (root / "ci").mkdir()
+                    (root / "ci/downloads.json").write_text(json.dumps(
+                        {name: [pin] for name in pins if name.startswith("rustup-init-")}))
+                    for script in (INSTALLER, ROOT / "ci/fetch.py"):
+                        shutil.copy(script, root / "ci")
+                    installer = root / "ci" / INSTALLER.name
                 else:
                     rustup.parent.mkdir(parents=True)
                     rustup.write_text(rustup_script)
@@ -52,9 +58,10 @@ path.write_bytes(pathlib.Path(__file__).with_name('installer').read_bytes())
 
                 calls = root / "calls"
                 result = subprocess.run(
-                    [sys.executable, str(INSTALLER), "stable", "clippy", "", "Lint toolchain setup"],
+                    [sys.executable, str(installer), "stable", "clippy", "", "Lint toolchain setup"],
                     env=dict(os.environ, PATH=str(root), CARGO_HOME=str(cargo_home),
                              RUSTUP_HOME=str(root / "target" / ".ci-rustup"),
+                             SOLIDDRAFT_DOWNLOADS=str(root / "downloads"),
                              GITHUB_PATH=str(github_path), CALLS=str(calls)),
                     capture_output=True, text=True, timeout=10,
                 )

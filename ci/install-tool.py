@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Install a pinned tool once, then verify and reuse its cached executable."""
 import hashlib
-import http.client
 import io
 import json
 import os
@@ -11,9 +10,8 @@ import subprocess
 import sys
 import tarfile
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
+
+from fetch import download
 
 
 def specification(root, name):
@@ -43,34 +41,6 @@ def installed(prefix, name, tool, asset):
         return False
 
 
-def download(url, name):
-    attempts = 5
-    for attempt in range(1, attempts + 1):
-        try:
-            request = urllib.request.Request(url, headers={
-                'Accept': 'application/octet-stream', 'User-Agent': 'soliddraft-ci-tools'})
-            if (urllib.parse.urlsplit(url).hostname == 'api.github.com'
-                    and url.startswith('https://') and os.environ.get('GH_TOKEN')):
-                # The signed asset redirect must not inherit the API credential.
-                request.add_unredirected_header('Authorization', 'Bearer ' + os.environ['GH_TOKEN'])
-            with urllib.request.urlopen(request, timeout=120) as response:
-                return response.read()
-        except urllib.error.HTTPError as error:
-            headers = error.headers or {}
-            limited = error.code == 403 and (headers.get('X-RateLimit-Remaining') == '0'
-                                             or headers.get('Retry-After'))
-            if error.code < 500 and error.code != 429 and not limited:
-                sys.exit(f'{name} cache miss: download failed (HTTP {error.code})')
-            reason = f'HTTP {error.code}'
-        except (OSError, http.client.HTTPException) as error:
-            reason = type(error).__name__
-        if attempt == attempts:
-            sys.exit(f'{name} cache miss: download failed after {attempts} attempts ({reason})')
-        delay = 5 * 2 ** (attempt - 1)
-        print(f'{name} download attempt {attempt} failed ({reason}); retrying in {delay} s', file=sys.stderr)
-        time.sleep(delay)
-
-
 def install(root, prefix, name):
     tool, asset, _ = specification(root, name)
     if installed(prefix, name, tool, asset):
@@ -91,9 +61,7 @@ def install(root, prefix, name):
         target = asset['target']
         filename = f'cargo-nextest-{tool["version"]}-{target}.tar.gz'
         url = asset.get('url', f'https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-{tool["version"]}/{filename}')
-        payload = download(url, f'{name} {tool["version"]}')
-        if hashlib.sha256(payload).hexdigest() != asset['sha256']:
-            sys.exit(f'{name} checksum mismatch')
+        payload = download(url, f'{name} {tool["version"]}', 'sha256:' + asset['sha256'])
         if asset.get('format') == 'raw':
             binary = payload
         else:

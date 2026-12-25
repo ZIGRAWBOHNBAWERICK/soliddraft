@@ -420,6 +420,18 @@ jobs:
           mkdir -p "$out"
           SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test pmi_3d_pdf
           python3 ci/check-pdf3d.py "$out/p1-bracket-3d.pdf" ci/fixtures/pmi/p1-bracket-3d-pdf.json
+      # The files an assembly exports for Blender are opened in the Khronos glTF validator and
+      # in Blender without a window, both pinned by ci/check-blender.py. Blender has to show
+      # every part where place_at has it, by its name and in its colour, with the camera.
+      - name: Export assemblies for Blender and open them in the Khronos validator and Blender
+        run: |
+          out="$RUNNER_TEMP/bracket-export/blender"
+          tools="$(mktemp -d "$RUNNER_TEMP/blender-tools.XXXXXX")"
+          trap 'rm -rf -- "$tools"' EXIT
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libsm6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1
+          SOLIDDRAFT_BLENDER_PROOF_DIR="$out" cargo test --locked -p soliddraft-scene --test animation
+          python3 ci/check-blender.py "$tools" "$out"
       # xmllint validates the QIF file against the pinned QIF 3.0 schema, and a script with
       # no QIF library reads each requirement back against the inspection CSV.
       - name: Export the P1 bracket's inspection requirements as QIF and validate them against the QIF 3.0 schema

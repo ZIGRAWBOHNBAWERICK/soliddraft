@@ -264,7 +264,7 @@ fn the_name_the_parts_list_and_the_drawing_follow_the_size_until_the_user_rename
     let drawn = tool(&mut state, "drawing_rebuild", json!({}));
     assert_eq!(title(&state), "Plain washer M12", "{drawn}");
     let sheet = &state.drawing.session.as_ref().unwrap().doc.drawing.sheets[0];
-    assert!(sheet.format_overrides.get("title").is_none() && sheet.title_bindings["title"] == "Name", "{drawn}");
+    assert!(!sheet.format_overrides.contains_key("title") && sheet.title_bindings["title"] == "Name", "{drawn}");
     tool(&mut state, "assembly_update", json!({}));
     assert_eq!(parts_list(&mut state), [row("Plain washer M12", "Plain washer.dwprt", 1)]);
 

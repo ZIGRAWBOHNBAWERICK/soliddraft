@@ -84,7 +84,7 @@ pub(crate) fn pattern_params() -> Vec<(&'static str, Value)> {
     ]
 }
 
-const ACTIONS: [&str; 10] = [
+const ACTIONS: [&str; 11] = [
     "replace",
     "mirror",
     "pattern",
@@ -95,6 +95,7 @@ const ACTIONS: [&str; 10] = [
     "component_configuration",
     "add_configuration",
     "activate_configuration",
+    "export_glb",
 ];
 
 /// The one tool the assistant has for these, which keeps it within the number of tools a
@@ -107,6 +108,7 @@ pub(crate) fn parts_params() -> Vec<(&'static str, Value)> {
         ("action", one_of(&actions, "What to do. Give only that action's fields")),
         ("paths", optional(array(string("A component's path, such as \"4\""), "The components; one for replace"))),
         ("with", optional(string("Replace: the part or assembly file that takes its place"))),
+        ("path", optional(string("export_glb: the .glb file to write, for Blender, with what the timeline does"))),
         (
             "every_copy",
             optional(boolean(
@@ -450,6 +452,11 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
         return done;
     }
     let input = &input;
+    if name == "assembly_export_glb"
+        && let Some(done) = crate::assembly_files::tools::run(state, &name, input)
+    {
+        return done;
+    }
     if let Some(done) = crate::configurations::tools::run(state, &name, input) {
         return done;
     }
@@ -542,6 +549,10 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
             Ok((format!("Show {} in {shown}", label(state, id)), Vec::new()))
         }
         "assembly_delete_pattern" => Ok((format!("Delete pattern {}", input["pattern_id"]), Vec::new())),
+        "assembly_export_glb" => {
+            let file = input["path"].as_str().ok_or("export_glb names the file in path")?;
+            Ok((format!("Export {file} for Blender"), Vec::new()))
+        }
         "assembly_replace" => {
             let input: ReplaceInput = read(input)?;
             let cs = components(&[input.path])?;

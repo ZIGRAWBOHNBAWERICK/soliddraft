@@ -2,8 +2,9 @@
 //! assembly with every document it references, in a new folder or one zip), and the robot
 //! export of [`robot`]. The browser has no folders: there Pack and Go packs the files the
 //! page holds into a zip it downloads, and an export downloads its files, several as one
-//! zip. What each writes is `soliddraft-assembly`'s and `soliddraft-scene`'s (see
-//! `docs/assemblies.md`); this module holds the commands and their dialogs.
+//! zip. The export for Blender is one `.glb` file. What each writes is
+//! `soliddraft-assembly`'s and `soliddraft-scene`'s (see `docs/assemblies.md`); this module
+//! holds the commands and their dialogs.
 
 pub mod drawing;
 #[cfg(not(target_arch = "wasm32"))]
@@ -15,6 +16,7 @@ pub(crate) mod tools;
 use crate::state::{AppState, NoteKind};
 use soliddraft_assembly::{PackReport, PackRequest};
 use soliddraft_document::DocRef;
+use soliddraft_scene::animation::Glb;
 
 /// What the ribbon asks for.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +31,8 @@ pub enum FilesAction {
     Export(soliddraft_scene::export::Format),
     /// Asks for a file and writes the assembly there as STEP.
     ExportStep,
+    /// Asks for a file and writes the assembly there as .glb, for Blender.
+    ExportGlb,
     /// Makes a drawing of the assembly with a BOM and balloons.
     MakeDrawing,
 }
@@ -98,6 +102,57 @@ pub(crate) fn pack_held(
     Ok((pack.report(std::path::Path::new("")), bytes))
 }
 
+/// Writes the open assembly and its timeline to `path` as a `.glb` file, and returns what it
+/// holds with what to say about it. In the browser the file downloads.
+pub(crate) fn export_glb(state: &mut AppState, path: &std::path::Path) -> Result<(Glb, String), String> {
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")) {
+        return Err("the path must end in .glb".into());
+    }
+    let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
+    let mut made = soliddraft_scene::animation::glb(&mut s.doc).map_err(|e| crate::geometry_message::for_user(&e))?;
+    for note in &mut made.notes {
+        *note = crate::geometry_message::for_user(note);
+    }
+    crate::platform::write_file(path, &made.bytes)?;
+    let said = glb_said(&made, path);
+    Ok((made, said))
+}
+
+/// The frames a second a new Blender scene counts in.
+const BLENDER_FRAMES: f64 = 24.0;
+
+/// What was written, and what Blender does not take from the file.
+fn glb_said(made: &Glb, path: &std::path::Path) -> String {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let parts = made.parts.len();
+    let mut said = format!("Wrote {name} with {parts} part{}.", if parts == 1 { "" } else { "s" });
+    let camera = "select the camera that came with the file and choose View > Cameras > Set Active Object as Camera";
+    let end = (made.length * BLENDER_FRAMES).ceil();
+    let seconds = trimmed(made.length);
+    let length = format!("set the end frame to {end} ({seconds} s at {BLENDER_FRAMES} frames a second)");
+    said += &match (made.camera.is_some(), made.length > 0.0) {
+        (true, true) => format!(
+            " Blender plays the motion at once, but takes neither the camera nor the length from the file. Set \
+             them there: {camera}, and {length}."
+        ),
+        (false, true) => format!(
+            " Blender plays the motion at once, but does not take the length from the file. Set it there: {length}."
+        ),
+        (true, false) => format!(" Blender does not look through the file's camera by itself: {camera}."),
+        (false, false) => String::new(),
+    };
+    for note in &made.notes {
+        said += &format!(" {note}.");
+    }
+    said
+}
+
+/// Four places at most, and none that say nothing: 7, not 7.0000.
+fn trimmed(seconds: f64) -> String {
+    let text = format!("{seconds:.4}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 /// The name a zip of the open assembly gets: the assembly's file name with `.zip`.
 fn zip_name(state: &AppState) -> String {
     let s = state.assembly.session.as_ref();
@@ -141,6 +196,17 @@ pub fn apply(state: &mut AppState, action: FilesAction) {
         }
         FilesAction::RobotExport => state.robot_export = Some(robot::Dialog::default()),
         FilesAction::Export(format) => robot::export_to_file(state, format),
+        FilesAction::ExportGlb => {
+            let Some(s) = state.assembly.session.as_ref() else { return };
+            let name = format!("{}.glb", s.doc.assembly().name);
+            let Some(path) = crate::platform::save_path("Export for Blender", "glTF binary", "glb", &name) else {
+                return;
+            };
+            match export_glb(state, &path) {
+                Ok((_, said)) => state.note(said, NoteKind::Ok),
+                Err(e) => state.note(e, NoteKind::Error),
+            }
+        }
         // The desktop's dispatch writes on a thread of its own instead.
         FilesAction::ExportStep => {
             let Some(path) = crate::step_assembly::export_path(state) else { return };

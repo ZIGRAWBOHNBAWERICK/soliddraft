@@ -21,6 +21,7 @@
 //! A scene file reads only files in its own folder and below ([`folder`]); a URDF may
 //! also read from its ROS package. Whatever an import leaves out, a note names.
 
+pub mod animation;
 pub mod assemble;
 pub mod export;
 mod export_looks;

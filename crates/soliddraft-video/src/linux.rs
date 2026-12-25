@@ -35,7 +35,8 @@ impl Encoder {
             .bitrate(BitRate::from_bps(settings.bitrate()))
             .max_frame_rate(FrameRate::from_hz(settings.fps as f32))
             .rate_control_mode(RateControlMode::Quality)
-            .usage_type(UsageType::CameraVideoNonRealTime)
+            // The encoder takes only its two "real time" uses; this is the one for pictures.
+            .usage_type(UsageType::CameraVideoRealTime)
             .intra_frame_period(IntraFramePeriod::from_num_frames(settings.fps * 2))
             // Every picture of the motion is kept.
             .skip_frames(false)

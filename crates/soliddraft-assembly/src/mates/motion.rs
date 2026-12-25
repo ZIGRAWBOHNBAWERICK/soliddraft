@@ -12,7 +12,7 @@ use super::{MateRefusal, RefusalCode, sparse};
 use crate::placement::Placement;
 use glam::{DQuat, DVec3};
 use interval::{Interval, Number, radians};
-pub(super) use native::{mechanical_value, native_constraint, projection, square_shafts};
+pub(super) use native::{mechanical_value, native_constraint, projection, square_shafts, turns_at};
 use num_rational::BigRational;
 use num_traits::Zero;
 pub(super) use outline::outline_side;
@@ -98,6 +98,22 @@ impl Relation {
             }
             Self::Angle { a, b, reference, .. } => vec![a, b, reference],
             Self::Separation { a, b, .. } => vec![a, b],
+        }
+    }
+}
+
+/// Counts the turns of every coupled joint among `cs` at `poses`, which hold the tied parts
+/// too: poses the mates were found to hold at, never a wish ([`turns_at`]).
+pub(super) fn count_turns(cs: &mut [Constraint], poses: &BTreeMap<Body, Placement>) {
+    for c in cs {
+        if let Constraint::Motion { relation, .. } = c
+            && let Relation::Native { reads, rule } = relation.as_mut()
+            && matches!(rule.as_ref(), super::bodies::Rule::Mechanical { .. })
+        {
+            let turns = turns_at(reads, rule, poses);
+            if let super::bodies::Rule::Mechanical { angles, .. } = rule.as_mut() {
+                *angles = turns;
+            }
         }
     }
 }

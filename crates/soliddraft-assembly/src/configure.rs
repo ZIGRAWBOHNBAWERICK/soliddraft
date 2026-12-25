@@ -141,6 +141,7 @@ impl AssemblyDocument {
         self.finish_loading();
         let mut next = self.assembly.clone();
         let out = edit(&mut next).map_err(|e| EditError::Invalid(e.0))?;
+        next.timeline.keep_steps(&next.explode_ids());
         next.normalize();
         next.validate().map_err(|e| EditError::Invalid(e.0))?;
         let mut before = self.image(&[], &[]);
@@ -223,7 +224,8 @@ impl AssemblyDocument {
         })
     }
 
-    /// Shows parts at the given places in the assembly's frame, as a simulator moves them.
+    /// Shows parts at the given places in the assembly's frame, as a simulator or the timeline
+    /// moves them.
     /// Display only, like the exploded view: an edit or [`Self::end_pose`] shows the
     /// assembled positions again.
     pub fn show_pose(&mut self, worlds: &[(OccurrencePath, Placement)]) {
@@ -306,10 +308,10 @@ impl AssemblyDocument {
         // aside while it is read.
         let mates = std::mem::take(&mut truth.mates);
         let lost = std::mem::take(&mut truth.unresolved_mates);
-        let controller = truth.mate_controller.take();
+        let motion = truth.timeline.motion.take();
         let mut candidate = self.read_candidate(truth)?;
         candidate.assembly.mates = mates;
-        candidate.assembly.mate_controller = controller;
+        candidate.assembly.timeline.motion = motion;
         candidate.assembly.unresolved_mates = lost;
         for c in &reconfigured {
             let row = candidate.row(&component_path(*c))?;

@@ -1,31 +1,19 @@
 //! The Mate Controller: named positions of chosen mates' values, applied together as one
-//! undo step, and the frames between two positions for an animation.
+//! undo step. It is part of the timeline's motion track, which drives the same mates over
+//! time ([`crate::timeline`]).
 //!
 //! It drives Distance and Angle mates, a Width by dimension or percentage, a Profile Center's
 //! distance, and a Slot's or a Path's distance or percentage along it. A position stores one
-//! value per driven mate, in millimetres, degrees or percent. Applying one edits those mates
+//! value per driven mate, in millimetres, degrees or percent. Applying one sets those values
 //! as Edit mate does, so a value that cannot be met is refused and changes nothing.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::AssemblyDocument;
-use crate::mates::bodies::{self, Scope};
-use crate::mates::{Mate, MateEdit, MateEntry, MateId, MateRefusal, SlotConstraint, WidthConstraint};
-use crate::path::{ComponentId, OccurrencePath, Step};
-use crate::placement::Placement;
+use crate::mates::{Mate, MateEntry, MateId, MateRefusal, MateValue, SlotConstraint, WidthConstraint};
 use crate::schema::Assembly;
-
-/// The mates a Mate Controller drives and its saved positions.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MateController {
-    /// The driven mates, in order.
-    pub mates: Vec<MateId>,
-    /// The saved positions.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub positions: Vec<ControllerPosition>,
-}
+use crate::timeline::MotionTrack;
 
 /// One saved position: a value for each driven mate, in the controller's order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,27 +76,54 @@ fn value_of(truth: &Assembly, mate: &Mate) -> Result<f64, MateRefusal> {
     }
 }
 
-/// The edit that sets a driven mate's value.
-fn edit_for(mate: &Mate, value: f64) -> MateEdit {
-    match driven(mate) {
-        Some(Driven::Degrees) => MateEdit::Degrees(value),
-        Some(Driven::Percent) => MateEdit::Percent(value),
-        _ => MateEdit::Distance(format!("{value} mm")),
-    }
+/// Signed degrees within half a turn that point where `degrees` does.
+fn wrapped(degrees: f64) -> f64 {
+    if degrees.abs() <= 180.0 { degrees } else { (degrees + 180.0).rem_euclid(360.0) - 180.0 }
 }
 
-/// Takes mates the assembly no longer holds out of the controller.
+/// The mate `id`, to change.
+pub(crate) fn driven_mate(truth: &mut Assembly, id: MateId) -> Option<&mut Mate> {
+    truth.mates.iter_mut().find_map(|m| match m {
+        MateEntry::Known(m) if m.id() == id => Some(m),
+        _ => None,
+    })
+}
+
+/// Whether the driven mate `id` takes degrees.
+pub(crate) fn degrees_driven(truth: &Assembly, id: MateId) -> bool {
+    known(truth, id).and_then(driven) == Some(Driven::Degrees)
+}
+
+/// Puts driven mates at `values`, for the caller to solve. Degrees may count any number of
+/// turns; the mate keeps where they point.
+pub(crate) fn drive(truth: &mut Assembly, values: &[(MateId, f64)]) -> Result<(), MateRefusal> {
+    for &(id, value) in values {
+        let mate = known(truth, id).ok_or_else(|| MateRefusal::invalid(format!("no mate with id {id}")))?;
+        value_of(truth, mate)?;
+        let name = mate.name();
+        let value = match driven(mate) {
+            _ if !value.is_finite() => return Err(MateRefusal::invalid(format!("{name} needs a finite value"))),
+            Some(Driven::Degrees) => MateValue::Angle { degrees: wrapped(value) },
+            Some(Driven::Percent) => MateValue::Percent { percent: super::command::check_percent(value)? },
+            _ => MateValue::Distance { distance: super::command::literal(&format!("{value} mm"))? },
+        };
+        driven_mate(truth, id).expect("found above").set_value(&value);
+    }
+    Ok(())
+}
+
+/// Takes mates the assembly no longer holds off the motion track.
 pub(crate) fn prune(truth: &mut Assembly) {
-    let gone: Vec<MateId> =
-        truth.mate_controller.iter().flat_map(|c| &c.mates).copied().filter(|id| known(truth, *id).is_none()).collect();
+    let mates = truth.timeline.motion.iter().flat_map(|c| &c.mates);
+    let gone: Vec<MateId> = mates.copied().filter(|id| known(truth, *id).is_none()).collect();
     for id in gone {
         forget(truth, id);
     }
 }
 
-/// Takes a deleted mate out of the controller and its positions.
+/// Takes a deleted mate off the motion track, its positions and its keys.
 pub(crate) fn forget(truth: &mut Assembly, id: MateId) {
-    let Some(c) = truth.mate_controller.as_mut() else { return };
+    let Some(c) = truth.timeline.motion.as_mut() else { return };
     if let Some(i) = c.mates.iter().position(|m| *m == id) {
         c.mates.remove(i);
         for p in &mut c.positions {
@@ -117,13 +132,26 @@ pub(crate) fn forget(truth: &mut Assembly, id: MateId) {
             }
         }
     }
+    c.keys.retain(|k| k.mate != id);
     if c.mates.is_empty() {
-        truth.mate_controller = None;
+        truth.timeline.motion = None;
     }
 }
 
-fn controller(truth: &Assembly) -> Result<&MateController, MateRefusal> {
-    truth.mate_controller.as_ref().ok_or_else(|| MateRefusal::invalid("the assembly has no Mate Controller"))
+/// Puts a mate on the motion track when it is not there. Saved positions take its value now.
+pub(crate) fn join(truth: &mut Assembly, id: MateId) -> Result<(), MateRefusal> {
+    let mate = known(truth, id).ok_or_else(|| MateRefusal::invalid(format!("no mate with id {id}")))?;
+    let now = value_of(truth, mate)?;
+    let track = truth.timeline.motion.get_or_insert_default();
+    if !track.mates.contains(&id) {
+        track.mates.push(id);
+        track.positions.iter_mut().for_each(|p| p.values.push(now));
+    }
+    Ok(())
+}
+
+fn controller(truth: &Assembly) -> Result<&MotionTrack, MateRefusal> {
+    truth.timeline.motion.as_ref().ok_or_else(|| MateRefusal::invalid("the assembly has no Mate Controller"))
 }
 
 fn position<'a>(truth: &'a Assembly, name: &str) -> Result<&'a ControllerPosition, MateRefusal> {
@@ -134,45 +162,22 @@ fn position<'a>(truth: &'a Assembly, name: &str) -> Result<&'a ControllerPositio
         .ok_or_else(|| MateRefusal::invalid(format!("the Mate Controller has no position named {name}")))
 }
 
-/// The edits that put the driven mates at `values`.
-fn edits(truth: &Assembly, values: &[f64]) -> Result<Vec<(String, MateEdit)>, MateRefusal> {
-    let c = controller(truth)?;
-    if values.len() != c.mates.len() || values.iter().any(|v| !v.is_finite()) {
-        return Err(MateRefusal::invalid(format!(
-            "the Mate Controller drives {} mates; give one finite value for each",
-            c.mates.len()
-        )));
-    }
-    c.mates
-        .iter()
-        .zip(values)
-        .map(|(id, v)| {
-            let mate = known(truth, *id).ok_or_else(|| MateRefusal::invalid(format!("no mate with id {}", id.0)))?;
-            Ok((mate.name().to_owned(), edit_for(mate, *v)))
-        })
-        .collect()
-}
-
 impl AssemblyDocument {
     /// The Mate Controller, when the assembly has one.
-    pub fn mate_controller(&self) -> Option<&MateController> {
-        self.assembly().mate_controller.as_ref()
+    pub fn mate_controller(&self) -> Option<&MotionTrack> {
+        self.assembly().timeline.motion.as_ref()
     }
 
     /// The names of the mates the controller drives, in order.
     pub fn controller_mates(&self) -> Vec<String> {
         let truth = self.assembly();
-        truth
-            .mate_controller
-            .iter()
-            .flat_map(|c| &c.mates)
-            .filter_map(|id| known(truth, *id).map(|m| m.name().to_owned()))
-            .collect()
+        let mates = truth.timeline.motion.iter().flat_map(|c| &c.mates);
+        mates.filter_map(|id| known(truth, *id).map(|m| m.name().to_owned())).collect()
     }
 
     /// Chooses the mates the controller drives, as one undo step. Saved positions keep the
-    /// values of mates still driven and take the current value of a newly driven one. No
-    /// mates removes the controller.
+    /// values of mates still driven and take the current value of a newly driven one. A mate no
+    /// longer driven loses its keys on the timeline. No mates removes the controller.
     pub fn set_controller_mates(&mut self, names: &[String]) -> Result<(), MateRefusal> {
         self.transact("Mate Controller", false, |_, truth| {
             let mut ids = Vec::new();
@@ -191,10 +196,10 @@ impl AssemblyDocument {
                 ids.push(mate.id());
             }
             if ids.is_empty() {
-                truth.mate_controller = None;
+                truth.timeline.motion = None;
                 return Ok(());
             }
-            let old = truth.mate_controller.take().unwrap_or_default();
+            let old = truth.timeline.motion.take().unwrap_or_default();
             let positions = old
                 .positions
                 .into_iter()
@@ -210,7 +215,9 @@ impl AssemblyDocument {
                     ControllerPosition { name: p.name, values }
                 })
                 .collect();
-            truth.mate_controller = Some(MateController { mates: ids, positions });
+            let mut keys = old.keys;
+            keys.retain(|k| ids.contains(&k.mate));
+            truth.timeline.motion = Some(MotionTrack { mates: ids, positions, keys });
             Ok(())
         })
     }
@@ -232,7 +239,7 @@ impl AssemblyDocument {
                     value_of(truth, mate)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let c = truth.mate_controller.as_mut().expect("checked");
+            let c = truth.timeline.motion.as_mut().expect("checked");
             match c.positions.iter_mut().find(|p| p.name == name) {
                 Some(p) => p.values = values,
                 None => c.positions.push(ControllerPosition { name: name.to_owned(), values }),
@@ -245,7 +252,7 @@ impl AssemblyDocument {
     pub fn delete_controller_position(&mut self, name: &str) -> Result<(), MateRefusal> {
         self.transact("Delete position", false, |_, truth| {
             position(truth, name)?;
-            truth.mate_controller.as_mut().expect("checked").positions.retain(|p| p.name != name);
+            truth.timeline.motion.as_mut().expect("checked").positions.retain(|p| p.name != name);
             Ok(())
         })
     }
@@ -258,79 +265,23 @@ impl AssemblyDocument {
 
     /// Puts the driven mates at `values`, one per driven mate, as one undo step.
     pub fn apply_controller_values(&mut self, values: &[f64]) -> Result<(), MateRefusal> {
-        let edits = edits(self.assembly(), values)?;
-        self.edit_mates(&edits)
-    }
-
-    /// The driven values `t` of the way from one saved position to another, `t` from 0 to 1.
-    pub fn controller_values_between(&self, from: &str, to: &str, t: f64) -> Result<Vec<f64>, MateRefusal> {
-        let truth = self.assembly();
-        let (a, b) = (&position(truth, from)?.values, &position(truth, to)?.values);
-        Ok(a.iter().zip(b).map(|(a, b)| a + (b - a) * t.clamp(0.0, 1.0)).collect())
-    }
-
-    /// The root components' placements at `steps + 1` evenly spaced frames from one saved
-    /// position to another, both included. Solves each frame and changes nothing.
-    pub fn controller_frames(
-        &mut self,
-        from: &str,
-        to: &str,
-        steps: usize,
-    ) -> Result<Vec<Vec<(ComponentId, Placement)>>, MateRefusal> {
-        if steps == 0 || steps > 600 {
-            return Err(MateRefusal::invalid("an animation takes from 1 to 600 steps"));
+        let mates = controller(self.assembly())?.mates.clone();
+        if values.len() != mates.len() || values.iter().any(|v| !v.is_finite()) {
+            return Err(MateRefusal::invalid(format!(
+                "the Mate Controller drives {} mates; give one finite value for each",
+                mates.len()
+            )));
         }
-        self.cancel_drag();
-        self.finish_loading();
-        let mut frames = Vec::with_capacity(steps + 1);
-        // Each frame starts from the one before, so a closed loop moves on from there.
-        let mut candidate = self.assembly().clone();
-        for k in 0..=steps {
-            let values = self.controller_values_between(from, to, k as f64 / steps as f64)?;
-            candidate = self.controller_candidate_from(candidate, &values)?;
-            frames.push(candidate.components.iter().map(|c| (c.id, c.placement)).collect());
-        }
-        Ok(frames)
-    }
-
-    /// Shows the driven mates at `values` without an undo step, as a drag preview does: the
-    /// next edit, `cancel_drag` or `apply_controller_values` ends it. For an animation.
-    pub fn preview_controller_values(&mut self, values: &[f64]) -> Result<(), MateRefusal> {
-        if !self.dragging() {
-            let first = self.assembly().components.first().map(|c| c.id);
-            let first = first.ok_or_else(|| MateRefusal::invalid("the assembly has no components"))?;
-            self.start_preview(OccurrencePath::root().child(Step::component(first)))
-                .map_err(|e| MateRefusal::invalid(e.to_string()))?;
-        }
-        let base = self.drag.as_ref().expect("a preview").candidate.clone();
-        let candidate = self.controller_candidate_from(base, values)?;
-        self.show_drag_candidate(candidate);
-        Ok(())
-    }
-
-    /// `base` with the driven mates at `values`, solved from where it is and proved.
-    fn controller_candidate_from(&mut self, base: Assembly, values: &[f64]) -> Result<Assembly, MateRefusal> {
-        let edits = edits(&base, values)?;
-        let mut candidate = base.clone();
-        self.edit_in(&mut candidate, &edits)?;
-        let solved = self.solve_change(&base, &candidate)?;
-        let kept = bodies::locals(&Scope::new(&candidate, &self.table, &self.store), &solved.placements);
-        bodies::keep(&mut candidate, kept);
-        self.refresh_mechanical(&mut candidate, None)?;
-        if !solved.status.bounded.is_empty() {
-            self.verify_problem(self.gather(&Scope::new(&candidate, &self.table, &self.store))?)?;
-        }
-        Ok(candidate)
+        let values: Vec<(MateId, f64)> = mates.into_iter().zip(values.iter().copied()).collect();
+        self.transact("Edit mate", false, |_, truth| drive(truth, &values))
     }
 }
 
 /// The driven mates' values by name, for reports.
 pub fn controller_values(doc: &AssemblyDocument) -> BTreeMap<String, f64> {
     let truth = doc.assembly();
-    truth
-        .mate_controller
-        .iter()
-        .flat_map(|c| &c.mates)
+    let mates = truth.timeline.motion.iter().flat_map(|c| &c.mates);
+    mates
         .filter_map(|id| known(truth, *id))
         .filter_map(|m| Some((m.name().to_owned(), value_of(truth, m).ok()?)))
         .collect()

@@ -141,13 +141,13 @@ impl Edited {
     }
 }
 
-/// The mates and values, whole: a change to one can touch what reads it.
+/// The mates, values and timeline, whole: a change to one can touch what reads it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Design {
     mates: Vec<MateEntry>,
     unresolved: Vec<crate::mates::MateId>,
     values: ValueTable,
-    controller: Option<crate::mates::MateController>,
+    timeline: crate::timeline::Timeline,
 }
 
 impl Design {
@@ -156,7 +156,7 @@ impl Design {
             mates: truth.mates.clone(),
             unresolved: truth.unresolved_mates.clone(),
             values: truth.values.clone(),
-            controller: truth.mate_controller.clone(),
+            timeline: truth.timeline.clone(),
         }
     }
 
@@ -164,7 +164,7 @@ impl Design {
         truth.unresolved_mates = self.unresolved.clone();
         truth.mates = self.mates.clone();
         truth.values = self.values.clone();
-        truth.mate_controller = self.controller.clone();
+        truth.timeline = self.timeline.clone();
     }
 }
 
@@ -180,6 +180,7 @@ pub(crate) struct Configured {
     collision: Vec<crate::schema::CollisionChoice>,
     cuts: Vec<crate::cuts::AssemblyCut>,
     simulation: crate::simulation::Simulation,
+    timeline: crate::timeline::Timeline,
     next_configured_id: u32,
 }
 
@@ -194,6 +195,7 @@ impl Configured {
             collision: truth.collision.clone(),
             cuts: truth.cuts.clone(),
             simulation: truth.simulation.clone(),
+            timeline: truth.timeline.clone(),
             next_configured_id: truth.next_configured_id,
         }
     }
@@ -207,6 +209,7 @@ impl Configured {
         truth.collision = self.collision.clone();
         truth.cuts = self.cuts.clone();
         truth.simulation = self.simulation.clone();
+        truth.timeline = self.timeline.clone();
         truth.next_configured_id = self.next_configured_id;
     }
 }
@@ -315,6 +318,8 @@ pub struct AssemblyDocument {
     pub(crate) exploded: bool,
     /// True while a simulator's pose is shown ([`AssemblyDocument::show_pose`]).
     pub(crate) posed: bool,
+    /// The motion last asked for, as far as it is solved. Derived.
+    pub(crate) played: Option<crate::timeline::Played>,
     /// The accepted local placements of rows moved directly by the exploded view.
     pub(crate) explode_moved: Vec<(OccurrenceIndex, Placement)>,
     pub(crate) motion: Option<crate::interference::motion::Motion>,
@@ -487,6 +492,7 @@ impl AssemblyDocument {
             exploded: false,
             explode_moved: Vec::new(),
             posed: false,
+            played: None,
             motion: None,
             motion_report: None,
             undo: Vec::new(),

@@ -23,8 +23,8 @@ use egui::{Align2, Rect, Sense, Stroke, pos2, vec2};
 use egui_dock::DockState;
 use glam::{DMat4, DQuat, DVec3, EulerRot};
 use soliddraft_assembly::{
-    AssemblyDocument, DefinitionIndex, Flags, Freshness, KernelSource, LoadState, MateId, MeshBounds, OccurrenceIndex,
-    OccurrencePath, OpenOptions, Opening, Placement, RebuildReport, Scene, SharedMesh, SolverState,
+    AssemblyDocument, DefinitionIndex, Flags, Freshness, KernelSource, LoadState, MateId, MeshBounds, MotionKey,
+    OccurrenceIndex, OccurrencePath, OpenOptions, Opening, Placement, RebuildReport, Scene, SharedMesh, SolverState,
 };
 use soliddraft_document::kind::ASSEMBLY_EXTENSION;
 use soliddraft_document::{DocKind, DocRef};
@@ -218,12 +218,15 @@ impl AssemblySession {
     }
 }
 
-/// A Mate Controller animation holds each driver's start and end values.
-/// Each frame previews a pose. The last frame applies one undo step.
+/// A Mate Controller animation holds each driver's start and end values. It plays as a motion
+/// on the timeline does, and its end is applied as one undo step.
 pub struct ControllerAnimation {
     pub(crate) drivers: BTreeMap<MateId, (f64, f64)>,
     pub seconds: f64,
     pub started: web_time::Instant,
+    /// The time last shown. Each picture goes on by a frame at most, so an assembly that
+    /// solves slowly plays slowly and the window keeps answering.
+    pub shown: f64,
 }
 
 /// Active controller drivers in display order, keyed by stable mate identity.
@@ -314,28 +317,37 @@ impl AssemblySession {
     /// Shows the animation's frame for now, and applies its end once it is over. Returns
     /// whether it runs on.
     pub fn animate(&mut self) -> Result<bool, soliddraft_assembly::MateRefusal> {
-        let Some(a) = self.animation.as_ref() else { return Ok(false) };
-        let t = a.started.elapsed().as_secs_f64() / a.seconds.max(1e-3);
-        let values: Option<Vec<f64>> = controller_drivers(&self.doc)
+        let Some(a) = self.animation.as_mut() else { return Ok(false) };
+        let ends: Option<Vec<f64>> = controller_drivers(&self.doc)
             .map(|(id, _, current)| {
                 let &(from, to) = a.drivers.get(&id)?;
-                (current == Some(from)).then_some(if t >= 1.0 { to } else { from + (to - from) * t })
+                (current == Some(from)).then_some(to)
             })
             .collect();
-        let Some(values) = values.filter(|v| v.len() == a.drivers.len()) else {
+        let Some(ends) = ends.filter(|v| v.len() == a.drivers.len()) else {
             self.animation = None;
-            self.doc.cancel_drag();
+            self.doc.end_pose();
             return Ok(false);
         };
-        if t >= 1.0 {
+        let frame = 1.0 / soliddraft_assembly::timeline::FRAMES_PER_SECOND;
+        a.shown = a.started.elapsed().as_secs_f64().min(a.shown + frame).min(a.seconds);
+        let (shown, seconds) = (a.shown, a.seconds);
+        if shown >= seconds {
             self.animation = None;
-            self.doc.cancel_drag();
-            self.doc.apply_controller_values(&values)?;
+            self.doc.end_pose();
+            self.doc.apply_controller_values(&ends)?;
             return Ok(false);
         }
-        if let Err(e) = self.doc.preview_controller_values(&values) {
+        let keys: Vec<MotionKey> = a
+            .drivers
+            .iter()
+            .flat_map(|(&mate, &(from, to))| {
+                [(0.0, from), (seconds, to)].map(|(time, value)| MotionKey { mate, time, value })
+            })
+            .collect();
+        if let Err(e) = self.doc.show_motion(&keys, shown) {
             self.animation = None;
-            self.doc.cancel_drag();
+            self.doc.end_pose();
             return Err(e);
         }
         Ok(true)

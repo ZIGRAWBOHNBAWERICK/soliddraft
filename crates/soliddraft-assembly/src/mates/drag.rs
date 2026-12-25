@@ -40,8 +40,8 @@ impl AssemblyDocument {
         Ok(())
     }
 
-    /// The state a drag keeps, for a drag or a preview of driven mates.
-    pub(crate) fn start_preview(&mut self, path: OccurrencePath) -> Result<(), EditError> {
+    /// The state a drag keeps.
+    fn start_preview(&mut self, path: OccurrencePath) -> Result<(), EditError> {
         self.collapse();
         self.finish_loading();
         if self.drag.is_some() {

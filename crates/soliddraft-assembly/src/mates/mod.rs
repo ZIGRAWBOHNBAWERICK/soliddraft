@@ -46,7 +46,7 @@ use crate::path::{ComponentId, OccurrencePath};
 use crate::placement::Placement;
 
 pub use command::{MateEdit, PathOptions, PlaneMeasurement, ProofIdentity, SlotInput, WidthInput};
-pub use controller::{ControllerPosition, MateController, controller_values};
+pub use controller::{ControllerPosition, controller_values};
 pub use motion::BoundedProof;
 pub use reference::{EndpointSelector, FaceSelector, GeneratorChoice, PlaneProof, SupportProof};
 pub use solver::{FreeMotion, SolverState, SolverStatus};
@@ -1020,6 +1020,21 @@ impl Mate {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// How far its joints have turned, when it couples their turns.
+    pub(crate) fn turns(&self) -> Option<[f64; 2]> {
+        match self {
+            Mate::Mechanical { angles, .. } => Some(*angles),
+            _ => None,
+        }
+    }
+
+    /// Sets what [`Mate::turns`] read.
+    pub(crate) fn set_turns(&mut self, turns: [f64; 2]) {
+        if let Mate::Mechanical { angles, .. } = self {
+            *angles = turns;
         }
     }
 

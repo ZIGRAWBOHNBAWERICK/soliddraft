@@ -198,6 +198,19 @@ impl ProvenProblem {
         Ok(ProvenProblem { holds, ..ProvenProblem::new(moved, constraints) })
     }
 
+    /// `poses` with the parts tied to its movers.
+    fn spread(&self, poses: &BTreeMap<Body, Placement>) -> BTreeMap<Body, Placement> {
+        let mut out = poses.clone();
+        self.ties.spread(&mut out);
+        out
+    }
+
+    /// Counts the coupled joints' turns at `poses`, where the mates hold.
+    pub(super) fn count_turns(&mut self, poses: &BTreeMap<Body, Placement>) {
+        let poses = self.spread(poses);
+        motion::count_turns(&mut self.constraints, &poses);
+    }
+
     fn mated(&self, explain: bool) -> Mated<'_> {
         self.holding(&self.constraints, explain)
     }
@@ -303,7 +316,9 @@ impl ProvenProblem {
                 None => (b.clone(), *p),
             });
             let from: BTreeMap<Body, Placement> = from.collect();
-            let Ok(next) = motion::solve(&from, &self.holding(&self.beside(hold).0, false)) else { continue };
+            let mut mates = self.beside(hold).0;
+            motion::count_turns(&mut mates, &self.spread(&best));
+            let Ok(next) = motion::solve(&from, &self.holding(&mates, false)) else { continue };
             // Nothing may turn far on the way back: a closed loop could come out the other way
             // round.
             let near = best.iter().all(|(b, p)| p.rotation.dot(next[b].rotation).abs() > 0.99);
@@ -424,7 +439,8 @@ impl ProvenProblem {
     }
 
     /// The status at `placed`.
-    fn status(&self, placed: &BTreeMap<Body, Placement>) -> Result<SolverStatus, MateRefusal> {
+    fn status(&mut self, placed: &BTreeMap<Body, Placement>) -> Result<SolverStatus, MateRefusal> {
+        self.count_turns(placed);
         let (dof, free) = motion::freedoms(placed, &self.mated(true))?;
         let mated = self.bodies.keys().filter(|b| !self.frames.contains(*b)).count();
         let mut status = status_of(dof + 6 * self.movers.saturating_sub(mated), free);
@@ -611,7 +627,7 @@ fn named(refusal: MateRefusal, mate: &str) -> MateRefusal {
 }
 
 /// A length with no reference to any value.
-fn literal(text: &str) -> Result<soliddraft_model::Expression, MateRefusal> {
+pub(super) fn literal(text: &str) -> Result<soliddraft_model::Expression, MateRefusal> {
     let none = ValueTable::default();
     let expression = none.parse(text).map_err(|e| value_refusal("the distance", e))?;
     none.length(&expression).map_err(|e| value_refusal("the distance", e))?;
@@ -815,22 +831,68 @@ impl AssemblyDocument {
     }
 
     pub(crate) fn verify_problem(&mut self, problem: Problem) -> Result<SolverStatus, MateRefusal> {
-        let p = self.prove_problem(problem)?;
-        p.status(&p.bodies).map_err(|r| p.unheld(r))
+        let mut p = self.prove_problem(problem)?;
+        let bodies = p.bodies.clone();
+        p.status(&bodies).map_err(|r| p.unheld(r))
+    }
+
+    /// Where `truth` has the movers of `p`, when it has them all.
+    fn placed_by(&self, truth: &Assembly, p: &ProvenProblem) -> Option<BTreeMap<Body, Placement>> {
+        let scope = Scope::new(truth, &self.table, &self.store);
+        p.bodies.keys().map(|b| Some((b.clone(), scope.world(b)?))).collect()
     }
 
     /// Solves `after`, which differs from the accepted `before` in its mates' values: a closed
-    /// loop they drive follows them from where it is, so it cannot come out the other way
-    /// round.
+    /// loop or coupled joints they drive follow them from where they are, so a loop cannot come
+    /// out the other way round and a joint loses no turn.
     pub(crate) fn solve_change(&mut self, before: &Assembly, after: &Assembly) -> Result<Solved, MateRefusal> {
+        let (mut p, placements) = self.follow_change(before, after)?;
+        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
+        Ok(Solved { placements, status })
+    }
+
+    /// [`AssemblyDocument::solve_change`] for one step of a motion: where the movers go,
+    /// without their freedoms. A mechanism passes places where those cannot be counted, such
+    /// as a dead centre, and its mates hold there all the same.
+    pub(crate) fn solve_step(
+        &mut self,
+        before: &Assembly,
+        after: &Assembly,
+    ) -> Result<BTreeMap<Body, Placement>, MateRefusal> {
+        Ok(self.follow_change(before, after)?.1)
+    }
+
+    /// Proves that every mate of `truth` holds where it places the parts.
+    pub(crate) fn certify_truth(&mut self, truth: &Assembly) -> Result<(), MateRefusal> {
+        let mut p = self.prove_problem(self.gather(&Scope::new(truth, &self.table, &self.store))?)?;
+        let bodies = p.bodies.clone();
+        p.count_turns(&bodies);
+        motion::certificates(&bodies, &p.mated(false)).map(drop).map_err(|r| p.unheld(r))
+    }
+
+    fn follow_change(
+        &mut self,
+        before: &Assembly,
+        after: &Assembly,
+    ) -> Result<(ProvenProblem, BTreeMap<Body, Placement>), MateRefusal> {
         let problem = self.gather(&Scope::new(after, &self.table, &self.store))?;
-        let p = self.prove_problem(problem)?;
+        let mut p = self.prove_problem(problem)?;
+        // Turns are counted where the mates held, not where a move wishes a part.
+        let held = self.placed_by(before, &p);
+        if let Some(held) = &held {
+            p.count_turns(held);
+        }
         let changed = before.values != after.values || before.mates != after.mates;
         let from = if changed && !before.mates.is_empty() {
             self.gather(&Scope::new(before, &self.table, &self.store))
                 .and_then(|b| self.prove_problem(b))
                 .ok()
                 .filter(|b| b.bodies == p.bodies && b.ties == p.ties)
+                .map(|mut b| {
+                    let bodies = b.bodies.clone();
+                    b.count_turns(&bodies);
+                    b
+                })
         } else {
             None
         };
@@ -843,12 +905,13 @@ impl AssemblyDocument {
             }
         };
         let placements = p.settled(&p.bodies, None, solve, |_| true).map_err(|r| p.unheld(r))?;
-        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
-        Ok(Solved { placements, status })
+        Ok((p, placements))
     }
 
     pub(crate) fn solve_problem(&mut self, problem: Problem) -> Result<Solved, MateRefusal> {
-        let p = self.prove_problem(problem)?;
+        let mut p = self.prove_problem(problem)?;
+        let bodies = p.bodies.clone();
+        p.count_turns(&bodies);
         let solve = |hold: &[Constraint]| {
             let (constraints, explain) = p.beside(hold);
             motion::solve(&p.bodies, &p.holding(&constraints, explain))
@@ -866,12 +929,10 @@ impl AssemblyDocument {
         previous: Placement,
     ) -> Result<Solved, MateRefusal> {
         let problem = self.gather(&Scope::new(truth, &self.table, &self.store))?;
-        let p = self.prove_problem(problem)?;
+        let mut p = self.prove_problem(problem)?;
         // Where the movers were: a closed loop follows the wish from there.
-        let scope = Scope::new(before, &self.table, &self.store);
-        let held: Option<BTreeMap<Body, Placement>> =
-            p.bodies.keys().map(|b| Some((b.clone(), scope.world(b)?))).collect();
-        let held = held.unwrap_or_else(|| p.bodies.clone());
+        let held = self.placed_by(before, &p).unwrap_or_else(|| p.bodies.clone());
+        p.count_turns(&held);
         // A part of a flexible sub-assembly moves in it while it can; only when nothing there
         // gives does the sub-assembly come along.
         let gives = |placed: &BTreeMap<Body, Placement>| {
@@ -888,6 +949,7 @@ impl AssemblyDocument {
             Some(placements) => placements,
             None => p.settled(&held, Some(path), solve, gives).map_err(|r| p.unheld(r))?,
         };
+        p.count_turns(&placements);
         let placements = motion::solve(&placements, &p.mated(true)).map_err(|r| p.unheld(r))?;
         let status = p.status(&placements).map_err(|r| p.unheld(r))?;
         Ok(Solved { placements, status })
@@ -919,7 +981,7 @@ impl AssemblyDocument {
     fn read_status(&self) -> Result<Option<SolverStatus>, String> {
         let problem = self.gather(&Scope::new(&self.assembly, &self.table, &self.store)).map_err(|r| r.to_string())?;
         let mut unstored = false;
-        let p = ProvenProblem::of(problem, |_, end| {
+        let mut p = ProvenProblem::of(problem, |_, end| {
             let read = stored_read(end);
             unstored |= read.is_none();
             Ok(read)
@@ -931,7 +993,8 @@ impl AssemblyDocument {
         if motion::needs_motion(&p.bodies, &p.mated(false)) {
             return Ok(None);
         }
-        p.status(&p.bodies).map(Some).map_err(|r| r.to_string())
+        let bodies = p.bodies.clone();
+        p.status(&bodies).map(Some).map_err(|r| r.to_string())
     }
 
     /// What `end` reads at `source`: its profile or slot when it stored one, else its
@@ -1705,11 +1768,14 @@ impl AssemblyDocument {
                         ..MateRefusal::new(RefusalCode::Invalid, why)
                     });
                 }
-                let (value, measured) = motion::mechanical_value(reads, rule, &placed);
+                let (value, mut measured) = motion::mechanical_value(reads, rule, &placed);
                 if !value.is_finite() || !measured.iter().all(|v| v.is_finite()) {
                     return Err(MateRefusal::new(RefusalCode::Uncertified, "the joint angle cannot be measured"));
                 }
                 let initializing = scope.is_root() && initialize == Some(mate.as_str());
+                if !initializing {
+                    measured = motion::turns_at(reads, rule, &placed);
+                }
                 if !initializing && measured.iter().zip(previous).all(|(a, b)| (a - b).abs() <= 1e-12) {
                     continue;
                 }
@@ -2410,7 +2476,7 @@ fn check_angle_limits(v: [f64; 2]) -> Result<(), MateRefusal> {
     }
 }
 
-fn check_percent(percent: f64) -> Result<f64, MateRefusal> {
+pub(super) fn check_percent(percent: f64) -> Result<f64, MateRefusal> {
     if (0.0..=100.0).contains(&percent) {
         Ok(percent)
     } else {

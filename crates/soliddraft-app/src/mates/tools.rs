@@ -159,22 +159,71 @@ fn controller(doc: &mut soliddraft_assembly::AssemblyDocument, input: &Value) ->
                 doc.apply_controller_position(&name("position")?).map_err(refused)?;
             }
         }
-        "frames" => {
-            let steps = input["steps"].as_u64().unwrap_or(10) as usize;
-            let frames = doc.controller_frames(&name("from")?, &name("to")?, steps).map_err(refused)?;
-            let frames: Vec<Value> = frames
-                .iter()
-                .map(|f| json!(f.iter().map(|(c, p)| json!({ "component": c, "placement": p })).collect::<Vec<_>>()))
-                .collect();
-            return Ok(json!({ "frames": frames }));
-        }
-        other => return Err(format!("the action is show, set, save, apply, delete or frames, not {other}")),
+        other => return Err(format!("the action is show, set, save, apply or delete, not {other}")),
     }
     Ok(json!({
         "mates": doc.controller_mates(),
         "positions": doc.mate_controller().map(|c| json!(c.positions)).unwrap_or(json!([])),
         "values": soliddraft_assembly::controller_values(doc),
     }))
+}
+
+/// The most times one call may ask for.
+const TIMES: usize = 600;
+
+/// Whether an `assembly_timeline` call changes the assembly.
+pub(crate) fn timeline_changes(input: &Value) -> bool {
+    input["action"].as_str() == Some("set")
+}
+
+/// The keys a `set` gives a mate, by time in seconds.
+pub(crate) fn motion_keys(input: &Value) -> Result<Vec<(f64, f64)>, String> {
+    let keys = input["keys"].as_array().ok_or("keys is a list of times and values; an empty one clears the mate's")?;
+    let number = |key: &Value, what: &str| key[what].as_f64().ok_or(format!("each key has a {what}, a number"));
+    keys.iter().map(|key| Ok((number(key, "time")?, number(key, "value")?))).collect()
+}
+
+/// The timeline tool.
+pub(crate) fn timeline(doc: &mut soliddraft_assembly::AssemblyDocument, input: &Value) -> Result<Value, String> {
+    let second = |v: &Value| v.as_f64().ok_or("a time is a number of seconds");
+    let moment = |doc: &soliddraft_assembly::AssemblyDocument, m: soliddraft_assembly::Moment| {
+        let name = |id| doc.assembly().known_mates().find(|m| m.id() == id).map(|m| m.name().to_owned());
+        let values: serde_json::Map<String, Value> =
+            m.values.iter().filter_map(|(id, value)| Some((name(*id)?, json!(value)))).collect();
+        let parts: Vec<Value> = m.parts.iter().map(|(path, at)| json!({ "path": path, "placement": at })).collect();
+        json!({ "time": m.time, "values": values, "parts": parts })
+    };
+    match text(input, "action")? {
+        "show" => {}
+        "set" => doc.set_motion_keys(text(input, "mate")?, &motion_keys(input)?).map_err(refused)?,
+        "at" => {
+            let times = input["times"].as_array().filter(|t| !t.is_empty() && t.len() <= TIMES);
+            let times = times.ok_or(format!("times is a list of 1 to {TIMES} times in seconds"))?;
+            let mut moments = Vec::new();
+            for time in times {
+                let found = doc.place_at(second(time)?).map_err(refused)?;
+                moments.push(moment(doc, found));
+            }
+            return Ok(json!({ "moments": moments }));
+        }
+        "view" => {
+            let found = doc.show_at(second(&input["time"])?).map_err(refused)?;
+            return Ok(json!({ "moment": moment(doc, found) }));
+        }
+        "end_view" => doc.end_pose(),
+        other => return Err(format!("the action is show, set, at, view or end_view, not {other}")),
+    }
+    let timeline = doc.timeline();
+    let tracks: Vec<Value> = timeline
+        .motion_keys()
+        .chunk_by(|a, b| a.mate == b.mate)
+        .filter_map(|keys| {
+            let mate = doc.assembly().known_mates().find(|m| m.id() == keys[0].mate)?.name();
+            let keys: Vec<Value> = keys.iter().map(|k| json!({ "time": k.time, "value": k.value })).collect();
+            Some(json!({ "mate": mate, "keys": keys }))
+        })
+        .collect();
+    Ok(json!({ "length": timeline.length(), "tracks": tracks }))
 }
 
 fn ratio(v: &Value) -> Result<[f64; 2], String> {
@@ -213,6 +262,7 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
             | "assembly_mate_universal_joint"
             | "assembly_mate_path"
             | "assembly_mate_controller"
+            | "assembly_timeline"
             | "assembly_mate_cam"
             | "assembly_mate_angle"
             | "assembly_mate_limit_angle"
@@ -313,6 +363,7 @@ fn call(state: &mut AppState, name: &str, input: &Value) -> Result<Value, String
             .map(|id| json!({"mate":id}))
         }
         "assembly_mate_controller" => return controller(doc, input),
+        "assembly_timeline" => return timeline(doc, input),
         "assembly_mate_cam" => doc
             .mate_cam(text(input, "name")?, &selector(&input["cam"])?, &selector(&input["follower"])?, strict)
             .map(|id| json!({"mate":id})),

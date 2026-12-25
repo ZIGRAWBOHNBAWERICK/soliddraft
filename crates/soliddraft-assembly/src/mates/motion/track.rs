@@ -6,6 +6,11 @@
 //! from where the last two point, and a step whose answer is not near that start is halved
 //! and tried again. Motion is continuous, so the loop stays in the arrangement it was in,
 //! through a dead centre too when it was moving into it.
+//!
+//! The same steps carry the turns of coupled joints. A gear, screw or rack asks how far its
+//! joint has turned in all, and a pose shows that only to within a whole turn. Steps too
+//! short to hide a turn count them, so a coupled part may turn any number of times in one
+//! change.
 
 use super::super::bodies::Rule;
 use super::*;
@@ -18,6 +23,10 @@ const STEP_DEGREES: f64 = 5.0;
 const STEPS: usize = 8;
 /// How often a step may be halved.
 const HALVINGS: i32 = 12;
+/// The same in a drag, which stops at what it cannot pass.
+const DRAG_HALVINGS: i32 = 3;
+/// The same in a drag of coupled joints, which may have to turn many times.
+const COUPLED_HALVINGS: i32 = 8;
 /// How often a drag that cannot meet its wish is pulled on towards it.
 const PULLS: usize = 40;
 
@@ -39,6 +48,30 @@ fn closed(bodies: &Poses, mated: &Mated) -> bool {
     }
     let nodes = bodies.len() + usize::from(!anchored.is_empty());
     ties.len() + anchored.len() >= nodes
+}
+
+/// The turns a coupling has counted, when `c` is one.
+fn counted(c: &mut Constraint) -> Option<&mut [f64; 2]> {
+    let Constraint::Motion { relation, .. } = c else { return None };
+    let Relation::Native { rule, .. } = relation.as_mut() else { return None };
+    if let Rule::Mechanical { angles, .. } = rule.as_mut() { Some(angles) } else { None }
+}
+
+/// Whether a joint's turns are coupled to anything.
+fn coupled(mated: &Mated) -> bool {
+    mated.constraints.iter().any(|c| match c {
+        Constraint::Motion { relation, .. } => {
+            matches!(relation.as_ref(), Relation::Native { rule, .. } if matches!(rule.as_ref(), Rule::Mechanical { .. }))
+        }
+        _ => false,
+    })
+}
+
+/// `pose` with the parts tied to its movers.
+fn spread(pose: &Poses, ties: &Ties) -> Poses {
+    let mut out = pose.clone();
+    ties.spread(&mut out);
+    out
 }
 
 /// The most one body turns and moves between two poses, in radians and millimetres.
@@ -75,7 +108,8 @@ fn onward(from: &Poses, at: &Poses, ratio: f64) -> Poses {
 
 /// Walks from `start`, a pose the constraints hold at 0, towards 1 in steps of at most
 /// `1 / steps`. `at` gives the constraints at a point on the way and may move the pose a
-/// step starts from. Returns the last pose reached and how far along it is.
+/// step starts from. Every step counts the coupled joints' turns on from the one before.
+/// Returns the last pose reached and how far along it is.
 fn walk(
     start: &Poses,
     mated: &Mated,
@@ -87,6 +121,7 @@ fn walk(
     let shortest = longest * 0.5_f64.powi(halvings);
     let (mut pose, mut reached) = (start.clone(), 0.0);
     let mut last: Option<(Poses, f64)> = None;
+    let mut turns: Vec<Option<[f64; 2]>> = Vec::new();
     // Nothing says which way the loop moves yet, so the first step is a short one.
     let mut length = longest * 0.25;
     while reached < 1.0 {
@@ -97,7 +132,12 @@ fn walk(
         };
         let expected = apart(&pose, &guess).0;
         let to = if step >= 1.0 - reached { 1.0 } else { reached + step };
-        let cs = at(to, &mut guess);
+        let mut cs = at(to, &mut guess);
+        for (c, turns) in cs.iter_mut().zip(&turns) {
+            if let (Some(now), Some(turns)) = (counted(c), turns) {
+                *now = *turns;
+            }
+        }
         let own = mated.with(&cs);
         for c in &cs {
             if let Constraint::Origin { body, axes, at, .. } = c
@@ -109,14 +149,14 @@ fn walk(
                 }
             }
         }
-        let mut spread = guess.clone();
-        own.ties.spread(&mut spread);
-        let next = relax(&guess, spread, &own).ok().filter(|next| {
+        let next = relax(&guess, spread(&guess, own.ties), &own).ok().filter(|next| {
             let steady = last.is_none() || apart(&guess, next).0 <= 0.5 * expected + 0.05;
             apart(&pose, next).0 <= TURN && steady
         });
         match next {
             Some(next) => {
+                count_turns(&mut cs, &spread(&next, mated.ties));
+                turns = cs.iter_mut().map(|c| counted(c).copied()).collect();
                 last = Some((std::mem::replace(&mut pose, next), step));
                 reached = to;
                 length = (length * 2.0).min(longest);
@@ -265,8 +305,8 @@ fn steps(from: &[Constraint], to: &[Constraint]) -> usize {
 }
 
 /// Solves `mated` from `bodies`, which held `before`: the same mates with other values. A
-/// closed loop whose values changed follows them there; one that stops on the way is
-/// refused, saying where.
+/// closed loop or coupled joints whose values changed follow them there; what stops on the
+/// way is refused, saying where.
 pub(in crate::mates) fn followed(bodies: &Poses, before: &[Constraint], mated: &Mated) -> Result<Poses, MateRefusal> {
     if before.len() != mated.constraints.len() {
         return super::solve(bodies, mated);
@@ -277,7 +317,8 @@ pub(in crate::mates) fn followed(bodies: &Poses, before: &[Constraint], mated: &
         let same = |t: f64| -> Option<Vec<Constraint>> {
             from.iter().zip(own.constraints).map(|(p, q)| constraint_between(p, q, t)).collect()
         };
-        let driven = from != own.constraints && closed(b, own) && same(0.0).is_some() && same(0.5).is_some();
+        let follows = from != own.constraints && (closed(b, own) || coupled(own));
+        let driven = follows && same(0.0).is_some() && same(0.5).is_some();
         if !driven || certify(b, &own.with(&from)).is_err() {
             return direct();
         }
@@ -286,13 +327,18 @@ pub(in crate::mates) fn followed(bodies: &Poses, before: &[Constraint], mated: &
         if reached >= 1.0 {
             return Ok(pose);
         }
+        // Without a loop to say which way round it is, mates that cannot hold are named.
+        if !closed(b, own) {
+            direct()?;
+        }
         let changed: BTreeSet<&str> =
             from.iter().zip(own.constraints).filter(|(p, q)| p != q).map(|(_, q)| q.mate()).collect();
         let changed: Vec<&str> = changed.into_iter().collect();
         let refusal = refused(own.constraints, RefusalCode::Uncertified, "");
         let message = format!(
-            "{} cannot get there: the loop its parts are in stops {:.0}% of the way",
+            "{} cannot get there: {} {:.0}% of the way",
             changed.join(", "),
+            if closed(b, own) { "the loop its parts are in stops" } else { "its parts stop" },
             reached * 100.0
         );
         Err(MateRefusal { message, ..refusal })
@@ -300,8 +346,8 @@ pub(in crate::mates) fn followed(bodies: &Poses, before: &[Constraint], mated: &
 }
 
 /// Drags `body` towards `target` in the root's frame from `bodies`, where the mates hold,
-/// when it is in a closed loop: the pose nearest the wish the loop reaches without a jump.
-/// `None` when it is in no loop, or nothing in it turns.
+/// when it is in a closed loop or a coupling: the pose nearest the wish reached without a
+/// jump. `None` when it is in neither, or nothing in it turns.
 pub(in crate::mates) fn dragged(bodies: &Poses, mated: &Mated, body: &Body, target: Placement) -> Option<Poses> {
     let start = *bodies.get(body)?;
     let to = if start.rotation.dot(target.rotation) < 0.0 { -target.rotation } else { target.rotation };
@@ -315,9 +361,11 @@ pub(in crate::mates) fn dragged(bodies: &Poses, mated: &Mated, body: &Body, targ
     let (b, which) = parts(&b, &group, true).into_iter().find(|(b, _)| b.contains_key(body))?;
     let cs = chosen(&cs, &which);
     let own = Mated { explain: false, ..group.with(&cs) };
-    if !closed(&b, &own) || certify(&b, &own).is_err() {
+    let coupled = coupled(&own);
+    if !(closed(&b, &own) || coupled) || certify(&b, &own).is_err() {
         return None;
     }
+    let halvings = if coupled { COUPLED_HALVINGS } else { DRAG_HALVINGS };
     let steps = ((turn.to_degrees() / STEP_DEGREES).ceil() as usize).clamp(4, 72);
     let toward = |t: f64| Placement::new(start.rotation.slerp(to, t), start.translation.lerp(target.translation, t));
     let wish = |t: f64, which: usize| {
@@ -343,7 +391,7 @@ pub(in crate::mates) fn dragged(bodies: &Poses, mated: &Mated, body: &Body, targ
     };
     let mut best = None;
     for &which in order {
-        let (pose, reached) = walk(&b, &own, steps, 3, |t, _| wish(t, which));
+        let (pose, reached) = walk(&b, &own, steps, halvings, |t, _| wish(t, which));
         if reached > 0.0 {
             best = Some(pose);
             break;
@@ -352,7 +400,7 @@ pub(in crate::mates) fn dragged(bodies: &Poses, mated: &Mated, body: &Body, targ
     // Nothing the loop allows meets the wish: carry the body along and let the mates
     // correct everything together.
     let pose = best.unwrap_or_else(|| {
-        let carried = walk(&b, &own, steps, 3, |t, guess| {
+        let carried = walk(&b, &own, steps, halvings, |t, guess| {
             guess.insert(body.clone(), toward(t));
             cs.clone()
         });
@@ -375,36 +423,39 @@ fn pulled(mut pose: Poses, mated: &Mated, body: &Body, start: DVec3, target: Pla
     };
     let nearer =
         |pose: &Poses, next: &Poses| away(&next[body]) < away(&pose[body]) - 1e-9 && apart(pose, next).0 <= TURN;
-    let straight = |pose: &Poses| {
+    let mut mates = mated.constraints.to_vec();
+    count_turns(&mut mates, &spread(&pose, mated.ties));
+    let straight = |pose: &Poses, mates: &[Constraint]| {
         let way = (pose[body].translation - start).try_normalize()?;
         let translation = start + way * (target.translation - start).dot(way);
         let at = Placement { translation, ..pose[body] };
-        let mut cs = mated.constraints.to_vec();
+        let mut cs = mates.to_vec();
         cs.push(Constraint::Origin { mate: "drag".into(), body: body.clone(), axes: false, at });
-        let mut spread = pose.clone();
-        spread.insert(body.clone(), at);
-        mated.ties.spread(&mut spread);
-        relax(pose, spread, &mated.with(&cs)).ok().filter(|next| nearer(pose, next))
+        let mut wished = pose.clone();
+        wished.insert(body.clone(), at);
+        relax(pose, spread(&wished, mated.ties), &mated.with(&cs)).ok().filter(|next| nearer(pose, next))
     };
-    if let Some(next) = straight(&pose) {
+    if let Some(next) = straight(&pose, &mates) {
         return next;
     }
     for _ in 0..PULLS {
         let at = pose[body];
         let far = at.translation.distance(target.translation);
         let part = if far > reach { reach / far } else { 1.0 };
-        let mut spread = pose.clone();
-        spread.insert(
+        let mut wished = pose.clone();
+        wished.insert(
             body.clone(),
             Placement::new(at.rotation.slerp(target.rotation, part), at.translation.lerp(target.translation, part)),
         );
-        mated.ties.spread(&mut spread);
-        match relax(&pose, spread, mated) {
-            Ok(next) if nearer(&pose, &next) => pose = next,
+        match relax(&pose, spread(&wished, mated.ties), &mated.with(&mates)) {
+            Ok(next) if nearer(&pose, &next) => {
+                pose = next;
+                count_turns(&mut mates, &spread(&pose, mated.ties));
+            }
             _ => break,
         }
     }
-    straight(&pose).unwrap_or(pose)
+    straight(&pose, &mates).unwrap_or(pose)
 }
 
 #[cfg(test)]

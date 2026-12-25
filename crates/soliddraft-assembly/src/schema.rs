@@ -23,6 +23,8 @@
 //!   placements, overrides, values and exploded view ([`crate::configuration`]); the
 //!   truth holds the active one's;
 //! - an **exploded view**: steps that move occurrences apart for display only;
+//! - a **timeline**: mates driven over time, the exploded view's steps and the camera
+//!   ([`crate::timeline`]);
 //! - a reserved list for display states, kept verbatim until that format is defined.
 //!
 //! Beside the truth, an assembly carries its display settings ([`Assembly::settings`]):
@@ -54,6 +56,7 @@ use crate::part_ops::MirrorAxis;
 use crate::path::{ComponentId, OccurrencePath, PatternId, SourceId, Step};
 use crate::placement::Placement;
 use crate::simulation::Simulation;
+use crate::timeline::Timeline;
 
 /// The format tag this version writes.
 pub const FORMAT: &str = "soliddraft-assembly/1";
@@ -78,8 +81,11 @@ pub const CUTS_FORMAT: &str = "soliddraft-assembly/8";
 /// Assembly truth with simulator values, which earlier versions do not know. It holds
 /// anything the versions before it hold.
 pub const SIMULATION_FORMAT: &str = "soliddraft-assembly/10";
+/// Assembly truth with a timeline, which earlier versions do not know. It holds anything the
+/// versions before it hold. A Mate Controller alone needs no more than it did before.
+pub const TIMELINE_FORMAT: &str = "soliddraft-assembly/11";
 /// The newest assembly major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = 10;
+pub const NEWEST_FORMAT: u32 = 11;
 /// The number below it kept for what this version does not have: references between its
 /// parts in the assembly's own truth. It does not read it.
 pub const RESERVED_FORMAT: u32 = 9;
@@ -160,9 +166,15 @@ pub struct Assembly {
     /// Typed values that can drive mates.
     #[serde(default, skip_serializing_if = "ValueTable::is_empty")]
     pub values: ValueTable,
-    /// The Mate Controller: named positions of chosen mates' values.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mate_controller: Option<crate::mates::MateController>,
+    /// What the assembly does over time: mates driven through values, with the Mate
+    /// Controller's named positions, the explode steps and the camera ([`crate::timeline`]).
+    #[serde(
+        default,
+        alias = "mate_controller",
+        deserialize_with = "crate::timeline::read",
+        skip_serializing_if = "Timeline::is_empty"
+    )]
+    pub timeline: Timeline,
     /// Item numbers the bill of materials keeps, recorded when an edit would have
     /// renumbered a row ([`crate::bom`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -718,7 +730,7 @@ impl Assembly {
             viewport_states: DisplayStates::default(),
             mates: Vec::new(),
             values: ValueTable::default(),
-            mate_controller: None,
+            timeline: Timeline::default(),
             next_id: 1,
             next_configured_id: 1,
             settings: Settings::default(),
@@ -732,7 +744,9 @@ impl Assembly {
     }
 
     pub(crate) fn written_format(&self) -> &'static str {
-        if !self.simulation.is_empty() {
+        if !self.timeline.is_empty() && self.timeline.controller_only().is_none() {
+            TIMELINE_FORMAT
+        } else if !self.simulation.is_empty() {
             SIMULATION_FORMAT
         } else if !self.cuts.is_empty() {
             CUTS_FORMAT
@@ -863,6 +877,7 @@ impl Assembly {
         self.overrides.sort_by(|a, b| a.path.cmp(&b.path));
         self.collision.sort_by(|a, b| a.path.cmp(&b.path));
         self.simulation.normalize();
+        self.timeline.normalize();
         self.appearances.sort_by(|a, b| a.path.cmp(&b.path));
         self.mates.sort_by_key(MateEntry::order);
         self.cuts.sort_by_key(|c| c.id);
@@ -918,6 +933,7 @@ impl Assembly {
         let bad = |m: String| Err(Invalid(m));
         check_viewport_states(&self.viewport_states).map_err(Invalid)?;
         self.simulation.check().map_err(Invalid)?;
+        self.timeline.check().map_err(Invalid)?;
         let mut ids = HashSet::new();
         let all = self
             .sources

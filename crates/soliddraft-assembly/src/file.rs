@@ -78,7 +78,7 @@ pub enum FileError {
     #[error("{0}")]
     Invalid(#[from] Invalid),
     /// The format tag is not one this version reads.
-    #[error("the file {}, this version reads soliddraft-assembly/1 through /8, and /10", found_tag(.found))]
+    #[error("the file {}, this version reads soliddraft-assembly/1 through /8, /10 and /11", found_tag(.found))]
     Format {
         /// The tag in the file.
         found: String,
@@ -192,7 +192,8 @@ impl Assembly {
             viewport_states: &self.viewport_states,
             mates: &self.mates,
             values: &self.values,
-            mate_controller: self.mate_controller.as_ref(),
+            mate_controller: self.timeline.controller_only(),
+            timeline: Some(&self.timeline).filter(|t| !t.is_empty() && t.controller_only().is_none()),
             item_numbers: &self.item_numbers,
             unresolved_mates: &self.unresolved_mates,
             opposite_of: self.opposite_of.as_ref(),
@@ -246,6 +247,7 @@ impl Assembly {
             // nothing. The revision keeps it.
             map.remove("next_configured_id");
             map.remove("mate_controller");
+            map.remove("timeline");
             map.remove("unresolved_mates");
             map.remove("opposite_of");
             map.remove("item_numbers");
@@ -421,7 +423,8 @@ fn early_modes(json: &[u8]) -> Option<(Value, Vec<ComponentId>)> {
 }
 
 /// [`Assembly`] as written, borrowing, with only the components `assembly.json` keeps.
-/// The fields and their attributes mirror [`Assembly`]'s.
+/// The fields and their attributes mirror [`Assembly`]'s, but a timeline that is no more than
+/// a Mate Controller goes under the name files gave that before.
 #[derive(Serialize)]
 struct TruthOut<'a> {
     format: &'a str,
@@ -452,7 +455,9 @@ struct TruthOut<'a> {
     #[serde(skip_serializing_if = "ValueTable::is_empty")]
     values: &'a ValueTable,
     #[serde(skip_serializing_if = "Option::is_none")]
-    mate_controller: Option<&'a crate::mates::MateController>,
+    mate_controller: Option<&'a crate::timeline::MotionTrack>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeline: Option<&'a crate::timeline::Timeline>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     item_numbers: &'a [crate::bom::ItemNumber],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]

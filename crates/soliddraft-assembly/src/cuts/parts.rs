@@ -330,7 +330,7 @@ impl AssemblyDocument {
             // Only shapes and places are asked about, and a mate may name a face not made yet.
             there.mates.clear();
             there.unresolved_mates.clear();
-            there.mate_controller = None;
+            there.timeline = Default::default();
             there.normalize();
             let mut doc = self.read_candidate(there)?;
             doc.finish_loading();

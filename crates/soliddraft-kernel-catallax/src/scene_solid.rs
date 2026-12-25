@@ -96,13 +96,14 @@ fn answer(solid: scene::MeshSolid, dec: &mut Decider) -> KernelResult<MeshSolid>
         SolidFile::Mesh => {
             let pieces = pieces(solid.file, dec).map_err(|refusal| mesh_refusal(&refusal))?;
             // Each file counts its triangles from 0, and a face has the name of its first one.
-            let mut places = vec![(0, 0); pieces.iter().map(|(_, triangles)| triangles.len()).sum()];
-            for (piece, (_, triangles)) in pieces.iter().enumerate() {
-                for (number, t) in (0..).zip(triangles) {
-                    places[*t as usize] = (piece, number);
+            let mut places = vec![(0, 0); pieces.iter().map(|piece| piece.triangles.len()).sum()];
+            for (index, piece) in pieces.iter().enumerate() {
+                for (number, t) in (0..).zip(&piece.triangles) {
+                    places[*t as usize] = (index, number);
                 }
             }
-            let source = |(bytes, _)| SolidSource { format: ImportFormat::Mesh, bytes, faces: Vec::new() };
+            let source =
+                |piece: Piece| SolidSource { format: ImportFormat::Mesh, bytes: piece.file, faces: Vec::new() };
             let mut files: Vec<SolidSource> = pieces.into_iter().map(source).collect();
             for face in solid.faces {
                 let first = face.triangles[0];
@@ -128,10 +129,17 @@ fn answer(solid: scene::MeshSolid, dec: &mut Decider) -> KernelResult<MeshSolid>
     })
 }
 
-/// The OBJ file of each separate solid in `file`, an OBJ Catallax wrote of a sound mesh, with
-/// the numbers its triangles have in `file`, in order: a body is one solid, and a mesh can hold
-/// several side by side. A cavity stays with the solid round it.
-fn pieces(file: Vec<u8>, dec: &mut Decider) -> Result<Vec<(Vec<u8>, Vec<u32>)>, Refusal> {
+/// A separate solid of a mesh.
+struct Piece {
+    /// Its own OBJ file.
+    file: Vec<u8>,
+    /// The numbers its triangles have in the file of the whole mesh, in order.
+    triangles: Vec<u32>,
+}
+
+/// Each separate solid in `file`, an OBJ Catallax wrote of a sound mesh: a body is one solid,
+/// and a mesh can hold several side by side. A cavity stays with the solid round it.
+fn pieces(file: Vec<u8>, dec: &mut Decider) -> Result<Vec<Piece>, Refusal> {
     let text = String::from_utf8_lossy(&file).into_owned();
     let corners: Vec<[usize; 3]> = text
         .lines()
@@ -158,12 +166,12 @@ fn pieces(file: Vec<u8>, dec: &mut Decider) -> Result<Vec<(Vec<u8>, Vec<u32>)>, 
     }
     let all = 0..corners.len() as u32;
     if (0..points.len()).all(|v| find(&mut root, v) == 0) {
-        return Ok(vec![(file, all.collect())]);
+        return Ok(vec![Piece { file, triangles: all.collect() }]);
     }
     let mesh = ClosedMesh::read(&file, &Rational::one(), dec)?;
     let lumps = mesh.lumps();
     if lumps.len() == 1 {
-        return Ok(vec![(file, all.collect())]);
+        return Ok(vec![Piece { file, triangles: all.collect() }]);
     }
     let piece = |(outer, cavities): (usize, Vec<usize>)| {
         let mut triangles: Vec<u32> = std::iter::once(outer)
@@ -185,7 +193,7 @@ fn pieces(file: Vec<u8>, dec: &mut Decider) -> Result<Vec<(Vec<u8>, Vec<u32>)>, 
             faces.push_str(&format!("f {} {} {}\n", named[0], named[1], named[2]));
         }
         out.push_str(&faces);
-        (out.into_bytes(), triangles)
+        Piece { file: out.into_bytes(), triangles }
     };
     Ok(lumps.into_iter().map(piece).collect())
 }

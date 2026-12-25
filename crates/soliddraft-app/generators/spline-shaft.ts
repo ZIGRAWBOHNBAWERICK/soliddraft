@@ -1,6 +1,6 @@
 version(1);
 // A straight-sided splined shaft: ISO 14, light series, for a hub that slides.
-const bore = size("bore", 26, { choices: [23, 26, 28, 32, 36, 42, 46, 52, 56, 62], label: "Bore" });
+const bore = size("bore", 26, { choices: [23, 26, 28, 32, 36, 42, 46, 52, 56, 62], label: "Inside diameter" });
 const length = size("length", 40, { min: 5, max: 500, label: "Length" });
 
 // The number of splines, the outside diameter and the width of a spline, by bore: ISO 14,

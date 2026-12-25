@@ -1,6 +1,6 @@
 version(1);
 // The hub of a straight-sided splined shaft that slides in it: ISO 14, light series.
-const bore = size("bore", 26, { choices: [23, 26, 28, 32, 36, 42, 46, 52, 56, 62], label: "Bore" });
+const bore = size("bore", 26, { choices: [23, 26, 28, 32, 36, 42, 46, 52, 56, 62], label: "Inside diameter" });
 const length = size("length", 40, { min: 5, max: 500, label: "Length" });
 const wall = size("wall", 9, { min: 2, max: 100, label: "Wall outside the splines" });
 

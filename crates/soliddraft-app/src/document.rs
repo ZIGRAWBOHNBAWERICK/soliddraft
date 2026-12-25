@@ -4865,7 +4865,7 @@ impl Document {
     }
 
     /// Lets go of the script the part keeps, as an undo step of its own.
-    pub(crate) fn drop_script(&mut self) -> Result<(), String> {
+    pub fn drop_script(&mut self) -> Result<(), String> {
         self.model.execute_deferred(model::Command::SetScript { script: None }).map_err(|e| e.to_string())?;
         self.touch();
         Ok(())

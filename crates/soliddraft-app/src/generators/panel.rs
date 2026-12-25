@@ -85,7 +85,13 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
     let into = Into::now(state);
     let panel = &mut state.generators.panel;
     let (mut open, mut asked, mut picked) = (true, false, panel.generator);
-    egui::Window::new("Standard part").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
+    let form = egui::Window::new("Standard part")
+        .collapsible(false)
+        .resizable(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.content_rect().center())
+        .open(&mut open);
+    form.show(ctx, |ui| {
         let shown = ComboBox::from_id_salt("standard_part").width(220.0).selected_text(panel.generator.title);
         let shown = shown.show_ui(ui, |ui| {
             for generator in &GENERATORS {

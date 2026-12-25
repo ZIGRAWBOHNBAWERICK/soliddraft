@@ -32,8 +32,9 @@ fn kernel() -> Arc<dyn Kernel> {
     Arc::new(CatallaxKernel::new())
 }
 
-/// A 5 thick bar along X with a Ø8 hole at each of `holes`, `margin` past the outer ones.
-fn bar(path: &Path, holes: &[f64], margin: f64) {
+/// A 5 thick bar along X with a Ø8 hole at each of `holes`, `margin` past the outer ones,
+/// `height` above its origin.
+fn bar(path: &Path, holes: &[f64], margin: f64, height: f64) {
     let mut doc = Document::new("Bar", kernel());
     let mut add = |kind| {
         let command = Command::AddFeature { kind, name: None, position: None, via_assistant: false };
@@ -46,7 +47,7 @@ fn bar(path: &Path, holes: &[f64], margin: f64) {
         sketch.circle_at(P2::new(*x, 0.0), 4.0).unwrap();
     }
     solve(&mut sketch, None, true);
-    let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset: 0.0 };
+    let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset: height };
     let feature = add(FeatureKind::Sketch(SketchFeature { plane, sketch }));
     add(FeatureKind::Extrude(ExtrudeFeature {
         profile: ProfileSource::Sketch { feature },
@@ -109,7 +110,8 @@ fn press(dir: &Path) -> PathBuf {
     let mut ids = Vec::new();
     for (i, (holes, margin, at)) in bars.iter().enumerate() {
         let part = dir.join(format!("p{i}.dwprt"));
-        bar(&part, holes, *margin);
+        // Each bar in a layer of its own, so none shares a face with another.
+        bar(&part, holes, *margin, 5.0 * i as f64);
         let identity = identify_file(&part).unwrap();
         let mut reference = DocRef::new(identity.id, identity.kind, "", identity.revision);
         reference.set_path(&file, &part);

@@ -40,6 +40,8 @@ class Session {
       bitrate,
       framerate: fps,
       latencyMode: 'quality',
+      // Drawn pictures with sharp edges, not camera video.
+      contentHint: 'detail',
       avc: { format: 'avc' },
     });
   }

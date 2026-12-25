@@ -350,6 +350,11 @@ fn references(doc: &soliddraft_model::Document) -> Value {
                 format!("{} | {}", origin(&e.edge.faces[0]), origin(&e.edge.faces[1])),
                 e.edge.faces.iter().collect(),
             )],
+            FeatureKind::Thread(t) => vec![(
+                ReferenceSlot::Edge { index: 0 },
+                format!("{} | {}", origin(&t.edge.faces[0]), origin(&t.edge.faces[1])),
+                t.edge.faces.iter().collect(),
+            )],
             FeatureKind::Thicken(t) => t
                 .faces
                 .iter()

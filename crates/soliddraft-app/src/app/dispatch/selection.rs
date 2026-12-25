@@ -323,6 +323,12 @@ impl SolidDraftApp {
                     }
                     return;
                 }
+                (EditorParams::Thread(form), Some(Selection::Edge(edge))) => {
+                    if !form.pick(&self.state.doc, edge) {
+                        e.error = Some("This edge cannot be referenced".into());
+                    }
+                    return;
+                }
                 (EditorParams::Shell(s), Some(Selection::Face(f))) => {
                     if let soliddraft_model::ShellOpenings::Faces(faces) = &mut s.open_faces
                         && let Some(reference) = self.state.doc.any_face_ref(f)

@@ -296,6 +296,7 @@ fn values(kind: &FeatureKind) -> Vec<(AnnotationValue, String)> {
     use AnnotationValue::*;
     match kind {
         FeatureKind::Revolve(r) => vec![(Angle, format!("{}°", fmt_mm(r.angle_deg)))],
+        FeatureKind::Thread(t) => vec![(Diameter, t.thread.designation())],
         FeatureKind::Combine { .. }
         | FeatureKind::Sweep(_)
         | FeatureKind::Loft(_)

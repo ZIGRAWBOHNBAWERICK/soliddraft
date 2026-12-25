@@ -306,24 +306,25 @@ fn meshes_of_one_shape_become_parts_where_they_were() {
     let why = attempt(&mut st, "assembly_parts", json!({ "action": "to_solid", "paths": [sheet] })).unwrap_err();
     assert!(why.contains("Sheet: Its surface has open edges"), "{why}");
 
-    // A direct edit starts from the solid where the part has it: pushing a side out by 2 mm
-    // thickens it there.
+    // A direct edit starts from the solid where the part has it: without its bore the block is
+    // whole, in the same place.
     let mut part = read("Twin.dwprt");
-    let face = part.face_ref(side.id).unwrap_or_else(|_| {
-        let (_, body) = part.live_bodies()[0];
-        let faces = part.kernel().topology(body).unwrap().faces;
-        let same = faces.iter().find(|f| f.centroid.distance(side.centroid) < 1e-6).unwrap();
-        part.face_ref(same.id).unwrap()
-    });
-    let edit = soliddraft_model::DirectFaceOperation::Offset { distance: 2.0 };
-    let kind =
-        soliddraft_model::FeatureKind::DirectFace(soliddraft_model::DirectFaceFeature { face: Some(face), edit });
+    let (_, body) = part.live_bodies()[0];
+    let faces = part.kernel().topology(body).unwrap().faces;
+    let bore = faces.iter().find(|f| f.surface == SurfaceKind::Cylinder).unwrap();
+    let edit = soliddraft_model::DirectFaceFeature {
+        face: Some(part.face_ref(bore.id).unwrap()),
+        edit: soliddraft_model::DirectFaceOperation::DeleteHole,
+    };
+    let kind = soliddraft_model::FeatureKind::DirectFace(edit);
     let add = soliddraft_model::Command::AddFeature { kind, name: None, position: None, via_assistant: false };
     let id = part.execute(add).unwrap().created.unwrap();
     assert!(part.status(id).unwrap().is_ok(), "{:?}", part.status(id));
-    let faces = part.kernel().topology(part.live_bodies()[0].1).unwrap().faces;
-    let pushed = side.centroid + side.normal.unwrap() * 2.0;
-    assert!(faces.iter().any(|f| f.centroid.distance(pushed) < 1e-3), "no face at {pushed:?}");
+    let whole = part.kernel().mass_properties(part.live_bodies()[0].1).unwrap();
+    let c = whole.centroid;
+    let middle = turned(DVec3::new(0.0, 0.0, HEIGHT / 2.0));
+    assert!((whole.volume - SIDE * SIDE * HEIGHT).abs() < 0.05, "{}", whole.volume);
+    assert!(DVec3::new(c.x, c.y, c.z).distance(middle) < 1e-3, "{c:?} for {middle}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

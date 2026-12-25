@@ -526,6 +526,12 @@ mod tests {
             FaceFrame::on(&exact(["3", "4", "12"]), &exact(["0", "0", "0"]), true).is_some(),
             "|n| is 13 and |Z x n| is 5"
         );
+        // A sketch keeps the axis it asks for where that is exact on the face.
+        let plane = |n| (exact(n), exact(["0", "0", "0"]), true);
+        assert!(sketch_axis(&plane(["-4", "3", "0"]), Vec3::new(0.0, 0.0, 1.0)).unwrap().is_none());
+        assert!(
+            sketch_axis(&plane(["1", "2", "2"]), Vec3::new(-2.0, 1.0, 0.0).normalized().unwrap()).unwrap().is_some()
+        );
         // |Z x n| is sqrt 5, so no exact axis is level. The one taken is exact, square to the
         // normal, and level within the rounding of a double, whichever way the face looks.
         for n in [["1", "2", "2"], ["-1", "2", "-2"], ["2", "-1", "2"]] {

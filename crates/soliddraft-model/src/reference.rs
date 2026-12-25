@@ -578,10 +578,11 @@ pub(crate) fn resolve_plane(r: &FaceRef, view: &View, names: &NameMap) -> Result
 /// The face [`resolve_face`] finds, from exact carriers alone, which need no mesh of the body.
 /// `None` when it finds none: the display topology then says why and ranks the candidates.
 pub(crate) fn carrier_face(r: &FaceRef, carriers: &[FaceCarrier], names: &NameMap) -> Option<FaceId> {
-    let seed = names.get(&r.feature)?.iter().find(|n| n.generator == r.generator && n.ordinal == r.ordinal)?;
+    let seed = seed(r, names)?;
     let mut pieces = carriers.iter().filter(|f| f.origins.contains(&seed.origin));
     let (first, second) = (pieces.next()?, pieces.next());
-    (second.is_none() && r.fingerprint.changed(first.surface, first.normal).is_none()).then_some(first.id)
+    let unchanged = r.fingerprint.changed(first.surface, first.normal, seed.stated).is_none();
+    (second.is_none() && unchanged).then_some(first.id)
 }
 
 /// The normal and a point of the plane [`resolve_plane`] would find, from exact carriers
@@ -1156,6 +1157,16 @@ mod tests {
             let found = resolve_face(&r, &view, &names).map_err(|broken| broken.message);
             assert_eq!(found.is_ok(), resolve_faces(&r, &view, &names).is_ok());
             assert_eq!(found.is_ok(), resolve_plane(&r, &view, &names).is_ok());
+            let face = &body.faces[0];
+            let carrier = FaceCarrier {
+                id: face.id,
+                surface: face.surface,
+                normal: face.normal,
+                on_plane: None,
+                axis: None,
+                origins: face.origins.clone(),
+            };
+            assert_eq!(found.is_ok(), carrier_face(&r, &[carrier], &names).is_some());
             found
         };
         // The elliptic wall of an extrusion, or of an import whose file states no more.

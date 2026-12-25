@@ -47,6 +47,7 @@ fn save(harness: &mut App<'_>, name: &str) {
 /// Waits out egui's triple-click window first, so an earlier click does not turn the
 /// pair into a triple-click.
 fn double_click(harness: &mut App<'_>, pos: Pos2) {
+    ui::render_steps::settle_display(harness);
     harness.hover_at(pos);
     harness.run_steps(40);
     for pressed in [true, false, true, false] {

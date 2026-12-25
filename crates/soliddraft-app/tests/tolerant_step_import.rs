@@ -227,6 +227,7 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
         assert!(app.state().state.import_dialog.is_some());
         app.get_by_role_and_label(egui::accesskit::Role::Button, "Accept").click();
         import_open::settle(&mut app);
+        render_steps::settle_display(&mut app);
         let doc = &app.state().state.doc;
         let body = doc.display_body().unwrap_or_else(|| {
             panic!(
@@ -650,6 +651,7 @@ fn a_part_the_released_app_saved_keeps_its_references_on_the_same_faces() {
     on_their_faces(&again);
     assert!(again.model().import_notes().is_empty());
     assert!(!again.model().part_json().contains("checked:"));
+    drop(app);
     std::fs::remove_dir_all(folder).unwrap();
 }
 

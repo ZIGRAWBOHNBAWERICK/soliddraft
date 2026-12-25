@@ -194,6 +194,9 @@ fn part_contexts(pending: &mut BTreeSet<&str>) {
     tool(&mut state, "sketch", json!({"plane":"top","shapes":[plate]}));
     tool(&mut state, "base_flange", json!({"sketch":"Sketch1","thickness":1,"radius":1}));
     find_and_dispatch(&mut state, pending);
+    // What stands on the parting plane waits for it.
+    tool(&mut state, "parting_plane", json!({}));
+    find_and_dispatch(&mut state, pending);
 }
 
 fn file_contexts(dir: &std::path::Path, pending: &mut BTreeSet<&str>) {

@@ -215,7 +215,7 @@ async function mouldedHousing(v) {
   await v.command('Draft check');
   await v.settle(1500);
   const shown = async () => JSON.parse(await v.eval('window.wasmBindings.shown_draft_check()') || '{}');
-  same(await shown(), { angle: 2, sloped: 26, listed: 0 }, 'the check at the part\'s draft');
+  same(await shown(), { angle: 2, listed: 0, sloped: 26 }, 'the check at the part\'s draft');
   await v.shot('draft-check');
   await v.command('Draft check');
   await v.load();

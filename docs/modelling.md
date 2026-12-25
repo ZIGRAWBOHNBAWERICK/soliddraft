@@ -459,7 +459,8 @@ and the wall. A new one lies on the Top plane with 1° and 2 mm. It can sit on a
 plane or flat face, at an offset, and tilt about both of its axes. Its normal is the pull,
 the way the mould opens.
 
-The Plastic group on the Solid tab has Parting plane, Rib, Boss, Lip and Snap hook. Each of
+The Plastic group on the Solid tab has Parting plane, Rib, Boss, Lip and Snap hook. Where the
+window has no room for every tool, this group and Sheet metal fold into a menu each first. Each of
 the last four stands on the parting plane or on a flat face square to the pull, rises away
 from the material and narrows by the draft. Click the face, and for a rib, boss or hook
 click it again to place the end of the rib or one more of the others. A face at another

@@ -14,7 +14,7 @@ use soliddraft_model::ValueTable;
 
 use crate::document::{AssemblyDocument, EditError, Edited, key_of};
 use crate::mates::bodies::{End, Gathered, Problem, Rule, Scope, Ties, same};
-use crate::mates::motion::{self, DistanceEntity, Mated, Relation};
+use crate::mates::motion::{self, DistanceEntity, Groups, Mated, Relation};
 use crate::mates::reference::{Shape, ShapeKind};
 use crate::mates::solver::{
     self, Along, Body, Constraint, FreeMotion, LocalAxis, LocalPlane, LocalPoint, LocalSlot, Mirrored, Slide,
@@ -366,11 +366,13 @@ impl ProvenProblem {
         // Prove feasibility under the authored mates before trying the temporary wish.
         let mut placements = solve(&self.bodies, constraints)?;
         if let Some(at) = self.bodies.get(path) {
-            let mut wished = constraints.to_vec();
+            // A wish bears on what its part is mated to, and is solved with that alone.
+            let (near, mates) = motion::around(&self.bodies, &self.holding(constraints, false), path);
+            let mut wished = mates.clone();
             wished.push(Constraint::Origin { mate: "drag target".into(), body: path.clone(), axes: true, at: *at });
-            if let Ok(preferred) = solve(&self.bodies, &wished) {
-                placements = preferred;
-            } else if motion::needs_motion(&self.bodies, &self.holding(constraints, false)) {
+            if let Ok(preferred) = solve(&near, &wished) {
+                placements.extend(preferred);
+            } else if motion::needs_motion(&near, &self.holding(&mates, false)) {
                 let rotation = Constraint::Motion {
                     mate: "drag turn".into(),
                     relation: Box::new(Relation::Rotation { body: path.clone(), rotation: at.rotation }),
@@ -380,10 +382,10 @@ impl ProvenProblem {
                 let rotation_changed = 1.0 - previous.rotation.dot(at.rotation).abs() > 1e-15;
                 let wishes = if rotation_changed { [rotation, translation] } else { [translation, rotation] };
                 for wish in wishes {
-                    let mut wished = constraints.to_vec();
+                    let mut wished = mates.clone();
                     wished.push(wish);
-                    if let Ok(preferred) = solve(&self.bodies, &wished) {
-                        placements = preferred;
+                    if let Ok(preferred) = solve(&near, &wished) {
+                        placements.extend(preferred);
                         break;
                     }
                 }
@@ -399,20 +401,20 @@ impl ProvenProblem {
                         rotation: at.rotation,
                         translation: previous.translation.lerp(at.translation, fraction),
                     };
-                    let mut wished = constraints.to_vec();
+                    let mut wished = mates.clone();
                     wished.push(Constraint::Origin {
                         mate: "drag stop".into(),
                         body: path.clone(),
                         axes: true,
                         at: target,
                     });
-                    if let Ok(preferred) = solve(&self.bodies, &wished) {
-                        let preferred = solve(&preferred, constraints)?;
+                    if let Ok(preferred) = solve(&near, &wished) {
+                        let preferred = solve(&preferred, &mates)?;
                         low = fraction;
                         if preferred[path].translation.distance_squared(at.translation)
                             < placements[path].translation.distance_squared(at.translation)
                         {
-                            placements = preferred;
+                            placements.extend(preferred);
                         }
                     } else {
                         high = fraction;
@@ -424,11 +426,11 @@ impl ProvenProblem {
     }
 
     /// The status at `placed`.
-    fn status(&self, placed: &BTreeMap<Body, Placement>) -> Result<SolverStatus, MateRefusal> {
-        let (dof, free) = motion::freedoms(placed, &self.mated(true))?;
+    fn status(&self, placed: &BTreeMap<Body, Placement>, groups: &mut Groups) -> Result<SolverStatus, MateRefusal> {
+        let (dof, free, proofs) = motion::status(placed, &self.mated(true), groups)?;
         let mated = self.bodies.keys().filter(|b| !self.frames.contains(*b)).count();
         let mut status = status_of(dof + 6 * self.movers.saturating_sub(mated), free);
-        status.bounded = motion::certificates(placed, &self.mated(true))?;
+        status.bounded = proofs;
         status.bounded.retain(|proof| !self.holds.contains(&proof.mate));
         Ok(status)
     }
@@ -786,23 +788,15 @@ impl AssemblyDocument {
     /// Proves the faces `problem` reads and solves it.
     pub(super) fn prove_problem(&mut self, problem: Problem) -> Result<ProvenProblem, MateRefusal> {
         let mut dangling: Vec<(String, String)> = Vec::new();
-        let proven = ProvenProblem::of(problem, |mate, end| {
-            let source = self.rebased(end);
-            match self.read_end(mate, &source, end) {
-                Ok(read) => Ok(Some(read)),
-                Err(r) if r.code == RefusalCode::DanglingReference => {
-                    let at = format!(
-                        "{}: occurrence {}, {}: {}",
-                        end.source.path,
-                        end.body,
-                        end.entity.describe(),
-                        r.message
-                    );
-                    dangling.push((mate.to_owned(), at));
-                    Ok(None)
-                }
-                Err(r) => Err(MateRefusal { mates: vec![mate.to_owned()], ..r }),
+        let proven = ProvenProblem::of(problem, |mate, end| match self.read_end(mate, end) {
+            Ok(read) => Ok(Some(read)),
+            Err(r) if r.code == RefusalCode::DanglingReference => {
+                let at =
+                    format!("{}: occurrence {}, {}: {}", end.source.path, end.body, end.entity.describe(), r.message);
+                dangling.push((mate.to_owned(), at));
+                Ok(None)
             }
+            Err(r) => Err(MateRefusal { mates: vec![mate.to_owned()], ..r }),
         })?;
         if !dangling.is_empty() {
             let mut mates: Vec<String> = dangling.iter().map(|(m, _)| m.clone()).collect();
@@ -816,7 +810,7 @@ impl AssemblyDocument {
 
     pub(crate) fn verify_problem(&mut self, problem: Problem) -> Result<SolverStatus, MateRefusal> {
         let p = self.prove_problem(problem)?;
-        p.status(&p.bodies).map_err(|r| p.unheld(r))
+        p.status(&p.bodies, &mut self.groups).map_err(|r| p.unheld(r))
     }
 
     /// Solves `after`, which differs from the accepted `before` in its mates' values: a closed
@@ -843,7 +837,7 @@ impl AssemblyDocument {
             }
         };
         let placements = p.settled(&p.bodies, None, solve, |_| true).map_err(|r| p.unheld(r))?;
-        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
+        let status = p.status(&placements, &mut self.groups).map_err(|r| p.unheld(r))?;
         Ok(Solved { placements, status })
     }
 
@@ -854,7 +848,7 @@ impl AssemblyDocument {
             motion::solve(&p.bodies, &p.holding(&constraints, explain))
         };
         let placements = p.settled(&p.bodies, None, solve, |_| true).map_err(|r| p.unheld(r))?;
-        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
+        let status = p.status(&placements, &mut self.groups).map_err(|r| p.unheld(r))?;
         Ok(Solved { placements, status })
     }
 
@@ -889,7 +883,7 @@ impl AssemblyDocument {
             None => p.settled(&held, Some(path), solve, gives).map_err(|r| p.unheld(r))?,
         };
         let placements = motion::solve(&placements, &p.mated(true)).map_err(|r| p.unheld(r))?;
-        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
+        let status = p.status(&placements, &mut self.groups).map_err(|r| p.unheld(r))?;
         Ok(Solved { placements, status })
     }
 
@@ -931,13 +925,17 @@ impl AssemblyDocument {
         if motion::needs_motion(&p.bodies, &p.mated(false)) {
             return Ok(None);
         }
-        p.status(&p.bodies).map(Some).map_err(|r| r.to_string())
+        p.status(&p.bodies, &mut Groups::default()).map(Some).map_err(|r| r.to_string())
     }
 
     /// What `end` reads at `source`: its profile or slot when it stored one, else its
     /// plane, axis or point.
-    fn read_end(&mut self, mate: &str, source: &DocRef, end: &End) -> Result<Read, MateRefusal> {
-        match end.support.as_ref().and_then(StoredSupport::shape) {
+    fn read_end(&mut self, mate: &str, end: &End) -> Result<Read, MateRefusal> {
+        let shape = end.support.as_ref().and_then(StoredSupport::shape);
+        // A proof is of a revision, whatever file holds it, so only a new one looks for that.
+        let known = self.is_proved(&end.source, &end.entity, shape);
+        let source = &if known { end.source.clone() } else { self.rebased(end) };
+        match shape {
             Some(kind) => {
                 Ok(read_shape(end.body.clone(), self.prove_shape(source, &end.entity, kind, end.support.as_ref())?))
             }
@@ -2380,7 +2378,7 @@ impl AssemblyDocument {
             Ok(())
         })
         .map_err(|r| EditError::Invalid(r.to_string()))?;
-        if self.assembly == before {
+        if *self.assembly == before {
             return Err(EditError::Invalid("the mates hold this component where it is".into()));
         }
         Ok(())

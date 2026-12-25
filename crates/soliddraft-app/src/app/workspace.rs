@@ -1009,6 +1009,7 @@ impl eframe::App for SolidDraftApp {
 
     /// A clean exit: autosave finishes and deletes this session's recovery copies.
     fn on_exit(&mut self) {
+        file::finish_recent();
         if let Some(recovery) = self.state.recovery.take() {
             recovery.close();
         }

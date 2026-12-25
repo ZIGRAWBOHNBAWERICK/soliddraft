@@ -2223,6 +2223,13 @@ impl Kernel for CatallaxKernel {
         Ok(if self.solid(body)?.app.is_surface() { BodyKind::Sheet } else { BodyKind::Solid })
     }
 
+    fn topology_ready(&self, body: BodyId) -> KernelResult<bool> {
+        if self.field(body)?.is_some() || self.approximate(body)?.is_some() {
+            return Ok(true);
+        }
+        Ok(self.solid(body)?.topology.get().is_some())
+    }
+
     fn body_accuracy(&self, body: BodyId) -> KernelResult<BodyAccuracy> {
         if self.field(body)?.is_some() {
             return Ok(BodyAccuracy::Exact);

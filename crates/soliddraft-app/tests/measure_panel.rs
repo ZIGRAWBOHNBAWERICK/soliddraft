@@ -96,6 +96,7 @@ fn pick_measure_track_and_edit() {
     settle(&mut h);
     assert!(saved.is_file());
     let saved = std::fs::canonicalize(saved).unwrap();
+    soliddraft_app::file::finish_recent();
     let recent: Vec<std::path::PathBuf> = serde_json::from_slice(
         &std::fs::read(config.join("recent.json")).expect("the active measurement case owns its recent-file list"),
     )

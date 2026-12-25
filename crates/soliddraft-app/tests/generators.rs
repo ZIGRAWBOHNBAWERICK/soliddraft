@@ -654,48 +654,61 @@ fn the_agreed_gear_pair_turns_a_full_turn_without_a_clash() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-#[test]
-fn a_belt_sits_in_the_grooves_of_two_pulleys_wherever_it_stands() {
-    let folder = std::env::temp_dir().join(format!("soliddraft-belt-drive-{}", std::process::id()));
-    // Unlike pulleys, so that teeth stand over the points where the belt leaves them.
-    let (first, second, teeth) = (14.0, 30.0, 60.0);
+/// A belt on two unlike pulleys, so that teeth stand over the points where it leaves them, run on
+/// by `quarter` quarters of a tooth. A belt that has run on by a whole tooth is the same belt,
+/// its pulleys each a groove further: so these places of the tooth are all the places of a full
+/// turn. Checking a drive for clashes takes minutes, so each place is a test.
+fn belt_drive(quarter: u32) {
+    let folder = std::env::temp_dir().join(format!("soliddraft-belt-drive-{quarter}-{}", std::process::id()));
+    let (first, second, teeth) = (10.0, 14.0, 30.0);
     let span = apart(first, second, teeth);
     let radius = |z: f64| z * 5.08 / (2.0 * PI);
     let lean = ((radius(second) - radius(first)) / span).asin();
-    let belt = sized("belt", &[("first", first), ("second", second)]);
     // The first pulley's part of the belt runs a quarter turn less its lean each way from the
     // far side; then the span, then the second pulley.
     let reaches = radius(first) * (PI / 2.0 - lean) + span * lean.cos();
-    let mut drives = 0;
-    // A belt that has run on by a whole tooth is the same belt, its pulleys each a groove
-    // further: so these places of the tooth are all the places of a full turn.
-    for quarter in 0..4 {
-        let lead = 1.27 * f64::from(quarter);
-        let moved = belt.replace("const lead = 0;", &format!("const lead = {lead};"));
-        let parts = [
-            ("first", "pulley", sized("pulley", &[("teeth", first)])),
-            ("second", "pulley", sized("pulley", &[("teeth", second)])),
-            ("belt", "belt", moved),
-        ];
-        let (mut state, paths) = assembled(&folder.join(quarter.to_string()), &parts);
-        // A groove of each pulley under a tooth of the belt.
-        let one = PI + lead / radius(first);
-        let tooth = ((reaches - lead) / 5.08).ceil() * 5.08 + lead;
-        let other = -(PI / 2.0 + lean) + (tooth - reaches) / radius(second);
-        let (middle, beside) = (glam::DVec3::ZERO, glam::DVec3::new(span, 0.0, 0.0));
-        let places = [(&paths[0], one, middle), (&paths[1], other, beside), (&paths[2], 0.0, middle)];
-        let report = clashes(&mut state, &places);
-        clear(&report, 3, &format!("run on {lead}"));
-        drives += 1;
-        if quarter == 0 {
-            // A groove's half out, the belt's teeth run into the pulley.
-            let out = [(&paths[0], one + PI / first, middle), places[1], places[2]];
-            let report = clashes(&mut state, &out);
-            assert_eq!(report["interferes"], json!(1), "{report}");
-        }
+    let lead = 1.27 * f64::from(quarter);
+    let belt = sized("belt", &[("first", first), ("second", second), ("teeth", teeth)]);
+    let parts = [
+        ("first", "pulley", sized("pulley", &[("teeth", first), ("bore", 4.0)])),
+        ("second", "pulley", sized("pulley", &[("teeth", second)])),
+        ("belt", "belt", belt.replace("const lead = 0;", &format!("const lead = {lead};"))),
+    ];
+    let (mut state, paths) = assembled(&folder, &parts);
+    // A groove of each pulley under a tooth of the belt.
+    let one = PI + lead / radius(first);
+    let tooth = ((reaches - lead) / 5.08).ceil() * 5.08 + lead;
+    let other = -(PI / 2.0 + lean) + (tooth - reaches) / radius(second);
+    let (middle, beside) = (glam::DVec3::ZERO, glam::DVec3::new(span, 0.0, 0.0));
+    let places = [(&paths[0], one, middle), (&paths[1], other, beside), (&paths[2], 0.0, middle)];
+    clear(&clashes(&mut state, &places), 3, &format!("run on {lead}"));
+    if quarter == 0 {
+        // A groove's half out, the belt's teeth run into the pulley.
+        let out = [(&paths[0], one + PI / first, middle), places[1], places[2]];
+        let report = clashes(&mut state, &out);
+        assert_eq!(report["interferes"], json!(1), "{report}");
     }
-    assert_eq!(drives, 4);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_belt_sits_in_the_grooves_of_its_pulleys() {
+    belt_drive(0);
+}
+
+#[test]
+fn a_belt_run_on_a_quarter_tooth_sits_in_the_grooves() {
+    belt_drive(1);
+}
+
+#[test]
+fn a_belt_run_on_half_a_tooth_sits_in_the_grooves() {
+    belt_drive(2);
+}
+
+#[test]
+fn a_belt_run_on_three_quarters_of_a_tooth_sits_in_the_grooves() {
+    belt_drive(3);
 }
 
 #[test]

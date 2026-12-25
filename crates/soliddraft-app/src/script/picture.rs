@@ -120,9 +120,8 @@ impl Canvas {
 pub(super) fn snapshot(doc: &mut Document) -> Option<Vec<u8>> {
     doc.show();
     let bodies = doc.display_bodies();
-    let meshes: Vec<&DisplayMesh> =
-        bodies.iter().filter_map(|(_, body)| doc.meshes.get(body)).map(std::convert::AsRef::as_ref).collect();
-    draw(&meshes)
+    let meshes: Vec<_> = bodies.iter().filter_map(|(_, body)| doc.readable_mesh(*body)).collect();
+    draw(&meshes.iter().map(std::convert::AsRef::as_ref).collect::<Vec<&DisplayMesh>>())
 }
 
 fn draw(meshes: &[&DisplayMesh]) -> Option<Vec<u8>> {

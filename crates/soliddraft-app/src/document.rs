@@ -3468,6 +3468,24 @@ impl Document {
         self.features.iter().filter(|f| matches!(f.status, FeatureStatus::NeedsRepair(_))).count()
     }
 
+    /// `body`'s display mesh with its triangles on the CPU, for what reads them once, such as
+    /// a picture drawn here or an answer to a tool. A GPU preview on screen has none, so
+    /// the body is meshed again on the CPU, under the same face picks.
+    pub(crate) fn readable_mesh(&self, body: BodyId) -> Option<Arc<DisplayMesh>> {
+        let shown = self.meshes.get(&body)?;
+        if !shown.is_gpu_preview() {
+            return Some(shown.clone());
+        }
+        let mesh = self.kernel().rendering(body, &self.tess_params);
+        let mesh = mesh.map_err(|e| log::warn!("no triangles of {body:?}: {e}")).ok()?;
+        let face_picks = self.picks.iter().zip(1..).filter_map(|(pick, number)| match pick {
+            PickEntry::Face(_, face) => Some((*face, number)),
+            _ => None,
+        });
+        let faces = display_faces(&mesh, &face_picks.collect(), &HashMap::new());
+        Some(Arc::new(DisplayMesh { edges: shown.edges.clone(), ..faces }))
+    }
+
     /// The triangles on screen, a GPU preview's included.
     pub fn triangle_count(&self) -> usize {
         self.meshes.values().map(|m| m.triangle_count() + m.gpu.as_ref().map_or(0, |gpu| gpu.triangle_count())).sum()

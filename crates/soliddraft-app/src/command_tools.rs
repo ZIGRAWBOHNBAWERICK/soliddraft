@@ -4379,7 +4379,8 @@ fn corner(doc: &Document, edge_mid: Vec3, a: FaceId, b: FaceId) -> &'static str 
     {
         return "smooth";
     }
-    let (Some(mesh), Some(pick)) = (doc.meshes.values().next(), doc.pick_of_face(b)) else { return "unknown" };
+    let mesh = doc.meshes.keys().next().and_then(|body| doc.readable_mesh(*body));
+    let (Some(mesh), Some(pick)) = (mesh, doc.pick_of_face(b)) else { return "unknown" };
     let near = mesh
         .indices
         .as_chunks::<3>()

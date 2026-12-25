@@ -248,19 +248,47 @@ impl Job {
         Ok(job)
     }
 
+    /// The points a fitted picture holds: the corners of the model's box and, under a part on
+    /// the ground, of the shadow that box casts.
+    fn held(&self, (lo, hi): (Vec3, Vec3)) -> Vec<Vec3> {
+        let mut points: Vec<Vec3> = (0..8)
+            .map(|corner| {
+                Vec3::new(
+                    if corner & 1 == 0 { lo.x } else { hi.x },
+                    if corner & 2 == 0 { lo.y } else { hi.y },
+                    if corner & 4 == 0 { lo.z } else { hi.z },
+                )
+            })
+            .collect();
+        let controls = &self.look.controls;
+        let (_, shadow) = controls.lighting.look(self.look.preset, self.gpu.tier, self.look.floor);
+        // Only a part's own bodies cast one, and a section view casts none.
+        if shadow && controls.section.is_none() && matches!(self.subject, Subject::Part { .. }) {
+            let ground = if controls.lighting.shadow_follows_model { lo.z } else { 0.0 };
+            let toward = crate::viewport::environment::softbox_direction();
+            let cast: Vec<Vec3> = points.iter().map(|&p| p - toward * ((p.z - ground) / toward.z)).collect();
+            points.extend(cast);
+        }
+        points
+    }
+
     /// Fits the camera to the model, when asked to, and lays a turntable's track round it.
     fn frame_the_model(&mut self) {
         let turns = self.shot.kind == Kind::Turntable;
         if self.shot.fit
             && !self.timeline_camera
-            && let Some(reach) = self.reach
+            && let Some((lo, hi)) = self.reach
         {
             let [width, height] = self.shot.size;
             // A turntable must hold the model from every side.
             let sides = if turns { 72 } else { 1 };
             let yaws: Vec<f32> =
                 (0..sides).map(|i| self.camera.yaw + i as f32 * std::f32::consts::TAU / sides as f32).collect();
-            fit(&mut self.camera, reach, width as f32 / height as f32, &yaws);
+            let points = self.held((lo, hi));
+            // A turntable turns about the model; a still picture is centred on all it holds.
+            let (low, high) = points.iter().fold((lo, hi), |(a, b), &p| (a.min(p), b.max(p)));
+            self.camera.target = if turns { (lo + hi) / 2.0 } else { (low + high) / 2.0 };
+            fit(&mut self.camera, &points, width as f32 / height as f32, &yaws);
         }
         if turns {
             self.turn = Some(turntable(&self.camera, self.shot.seconds));
@@ -415,22 +443,17 @@ fn turntable(camera: &Camera, seconds: f64) -> Timeline {
     Timeline { camera: vec![key(0.0, 0.0), key(seconds, 360.0)], ..Timeline::default() }
 }
 
-/// Aims `camera` at the middle of the box from `lo` to `hi` and moves it along its view until
-/// every corner is inside a picture of `aspect`, seen from each of `yaws`.
-fn fit(camera: &mut Camera, (lo, hi): (Vec3, Vec3), aspect: f32, yaws: &[f32]) {
-    camera.target = (lo + hi) / 2.0;
+/// Moves `camera` along its view until every one of `points` is inside a picture of `aspect`,
+/// seen from each of `yaws`.
+fn fit(camera: &mut Camera, points: &[Vec3], aspect: f32, yaws: &[f32]) {
     let tan = (camera.fov_y / 2.0).tan();
     let mut seen = camera.clone();
     let mut needed: f32 = 0.0;
     for &yaw in yaws {
         seen.yaw = yaw;
         let (right, up, back) = (seen.right(), seen.up(), seen.direction());
-        for corner in 0..8 {
-            let at = Vec3::new(
-                if corner & 1 == 0 { lo.x } else { hi.x },
-                if corner & 2 == 0 { lo.y } else { hi.y },
-                if corner & 4 == 0 { lo.z } else { hi.z },
-            ) - camera.target;
+        for &point in points {
+            let at = point - camera.target;
             let across = at.dot(up).abs().max(at.dot(right).abs() / aspect) / tan * MARGIN;
             // In perspective a corner nearer the viewer also needs the eye behind it.
             let toward = if camera.orthographic { 0.0 } else { at.dot(back) };

@@ -914,8 +914,9 @@ impl ViewportState {
     /// background too, unless that is a dark one: a picture kept in a file is light.
     pub(crate) fn picture_look(&self) -> offscreen::Look {
         let mut controls = self.render_controls();
-        // A picture is drawn once, so it may take twice the samples.
-        controls.supersample = true;
+        // A picture is drawn once, so it may take twice the samples, except in a browser,
+        // where the window never does.
+        controls.supersample = !cfg!(target_arch = "wasm32");
         controls.vertex_markers = false;
         controls.xray_references = false;
         controls.hidden_selected_edges = false;

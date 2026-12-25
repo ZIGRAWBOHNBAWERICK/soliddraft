@@ -64,6 +64,14 @@ fn volume(state: &AppState) -> f64 {
     bodies.iter().map(|(_, body)| kernel.mass_properties(*body).unwrap().volume).sum()
 }
 
+/// How far the part reaches from the Z axis.
+fn reach(state: &AppState) -> f64 {
+    let kernel = state.doc.kernel();
+    let params = soliddraft_kernel_api::TessellationParams::default();
+    let meshes = state.doc.model().live_bodies().into_iter().map(|(_, body)| kernel.tessellate(body, &params).unwrap());
+    meshes.flat_map(|mesh| mesh.positions).fold(0.0, |far, [x, y, _]| far.max(f64::from(x).hypot(f64::from(y))))
+}
+
 fn close(got: f64, wanted: f64, what: &str) {
     assert!((got - wanted).abs() < 0.01, "{what}: {got}, not {wanted}");
 }
@@ -199,8 +207,16 @@ fn ball_bearings_at_the_ends_and_the_middle_of_their_sizes() {
         let outer = ring(outside / 2.0, circle + 0.3 * ball, width, corner, circle - off, groove);
         let spheres = f64::from(balls) * PI / 6.0 * ball * ball * ball;
         let (state, _) = proven("bearing", &[("bore", bore)], 2 + balls as usize, inner + outer + spheres, 0.05);
-        // No ball touches a ring or another ball.
-        assert_eq!(state.doc.model().live_bodies().len(), 2 + balls as usize);
+        // The first ball shares no space with either ring and stands off both.
+        let bodies: Vec<_> = state.doc.model().live_bodies().into_iter().map(|(_, body)| body).collect();
+        let still =
+            |body| soliddraft_kernel_api::PlacedBody { body, translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] };
+        for ring in [bodies[0], bodies[1]] {
+            let relation = state.doc.kernel().body_relation(still(ring), still(bodies[2]), Some(0.004)).unwrap();
+            assert_eq!(relation.overlap.map(|overlap| overlap.positive), Ok(Some(false)), "bore {bore}");
+            let gap = relation.gap.expect("a clearance asks for the gap").expect("the gap is known");
+            assert_eq!(gap.exceeds_clearance, Some(true), "bore {bore}: {gap:?}");
+        }
     }
 }
 
@@ -494,7 +510,7 @@ fn assembled(
     state.assembly.active = true;
     for (placed, (name, id, source)) in parts.iter().enumerate() {
         let mut part = self::state();
-        script::run(&mut part.doc, source, "").unwrap_or_else(|failure| panic!("{id}: {failure}"));
+        script::build(&mut part.doc, source).unwrap_or_else(|failure| panic!("{id}: {failure}"));
         let path = folder.join(format!("{name}.dwprt"));
         soliddraft_app::file::save(&mut part.doc, &path).unwrap();
         assembly::apply(&mut state, &mut dock, AssemblyAction::Insert(Some(vec![path])));

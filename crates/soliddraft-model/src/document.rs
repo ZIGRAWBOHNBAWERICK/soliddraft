@@ -427,13 +427,13 @@ impl Document {
             let bodies: Vec<_> = live.into_iter().map(|(_, body)| body).collect();
             return soliddraft_exchange::export_iges(self.kernel.as_ref(), &bodies).map_err(|error| error.to_string());
         }
-        let body = self.built_body()?;
         if several && !field {
             let (structure, report) = self.step_bodies(&self.name, &self.name, None)?;
             let bytes = self.kernel.write_step_structure(&structure).map_err(|e| e.to_string())?;
             let report = soliddraft_exchange::Report::Step(report);
             return Ok(soliddraft_exchange::Export { bytes, report, proof: Some(self.proof_report()), pmi: None });
         }
+        let body = self.built_body()?;
         if field {
             let output = match accuracy_mm {
                 Some(mm) => self.kernel.export_field_stl_at(body, mm),
@@ -473,7 +473,7 @@ impl Document {
             let why = "Several-body export with manufacturing information is coming soon.";
             return Err(why.into());
         }
-        self.built_body()?;
+        self.every_feature_built()?;
         let bodies: Vec<_> = self
             .live_bodies()
             .into_iter()
@@ -584,6 +584,11 @@ impl Document {
 
     /// The body of a part whose every feature built.
     pub(crate) fn built_body(&self) -> Result<BodyId, String> {
+        self.every_feature_built()?;
+        Ok(self.body().ok_or("the part has no body to export")?)
+    }
+
+    fn every_feature_built(&self) -> Result<(), String> {
         if let Some(f) = self.features.iter().find(|f| {
             matches!(
                 self.status(f.id),
@@ -592,7 +597,7 @@ impl Document {
         }) {
             return Err(format!("{} did not build; repair or suppress it before exporting", f.name));
         }
-        Ok(self.body().ok_or("the part has no body to export")?)
+        Ok(())
     }
 
     /// Checks every current recipe prefix independently with both representations.

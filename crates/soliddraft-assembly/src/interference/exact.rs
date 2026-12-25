@@ -3,7 +3,8 @@
 use soliddraft_kernel_api::{BodyQueryRefusal, BodyRelation, KernelError, PlacedBody};
 
 use super::{
-    AssemblyDocument, CLASH_MM, ClearanceOutcome, DistanceBounds, DocRef, Entry, ExactContactFaces, Outcome, PairResult,
+    AssemblyDocument, ClearanceOutcome, DistanceBounds, DocRef, Entry, ExactContactFaces, Outcome, PairResult, Placed,
+    depth,
 };
 
 fn unavailable(error: KernelError) -> BodyQueryRefusal {
@@ -26,14 +27,38 @@ fn describe_undecided_clearance(result: &mut PairResult) {
     }
 }
 
+/// The chord bound of the meshes an overlap thinner than the usual ones leave open is measured on.
+const THIN_CHORD_MM: f64 = 0.001;
+/// Parts with more triangles than this in their usual meshes are not meshed that finely.
+const THIN_TRIANGLES: usize = 20_000;
+
 impl AssemblyDocument {
+    /// How deep a pair that interferes is into each other: the width of the largest ball in what
+    /// they share. A thin overlap is measured on finer meshes, where the parts allow them.
+    pub(super) fn measured(
+        &mut self,
+        a: (&Entry, &Placed),
+        b: (&Entry, &Placed),
+        thin: bool,
+    ) -> Option<DistanceBounds> {
+        let few = |p: &Placed| p.deep().is_some_and(|s| s.count() <= THIN_TRIANGLES);
+        let mut finer = |(entry, placed): (&Entry, &Placed)| {
+            let mesh = self.certified_mesh(&placed.source, THIN_CHORD_MM).ok()??;
+            Some(mesh.solid().placed(&self.table.world(entry.row)))
+        };
+        let fine = if thin && few(a.1) && few(b.1) { finer(a).zip(finer(b)) } else { None };
+        match &fine {
+            Some((a, b)) => Some(depth::widest(a, b)),
+            None => Some(depth::widest(a.1.deep()?, b.1.deep()?)),
+        }
+    }
+
     pub(super) fn exact_pair(
         &mut self,
         result: &mut PairResult,
         a: (&Entry, &DocRef),
         b: (&Entry, &DocRef),
         clearance: Option<f64>,
-        meshed: bool,
     ) {
         let queried = || -> Result<_, BodyQueryRefusal> {
             let mut part = |(entry, source): (&Entry, &DocRef)| {
@@ -105,16 +130,8 @@ impl AssemblyDocument {
                 false
             }
         };
-        // How deep the parts are into each other is what their meshes say, as in a drag or a motion.
-        let thin = meshed && result.outcome != Outcome::Interferes;
-        if positive == Some(true) && thin {
-            result.outcome = Outcome::Touching;
-            result.distance = DistanceBounds { lo: 0.0, hi: Some(0.0) };
-            result.clearance = clearance.map(|_| ClearanceOutcome::Below);
-            result.why = format!(
-                "The parts share a little material, less than {CLASH_MM} mm thick everywhere. That counts as touching."
-            );
-        } else if positive == Some(true) {
+        // Material that both share is an overlap, however thin: a press fit is one.
+        if positive == Some(true) {
             result.outcome = Outcome::Interferes;
             result.distance = DistanceBounds { lo: 0.0, hi: Some(0.0) };
             result.clearance = clearance.map(|_| ClearanceOutcome::Below);

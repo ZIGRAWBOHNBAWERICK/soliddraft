@@ -199,7 +199,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             ui.colored_label(theme::warn(), "The assembly changed since this check; check again");
         }
         ui.label(summary(report));
-        ui.label(egui::RichText::new(super::motion::limit()).color(theme::muted()));
         ui.label(
             egui::RichText::new(format!("Mesh chord bound {} mm where used", report.chord_mm)).color(theme::muted()),
         );
@@ -228,6 +227,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.colored_label(theme::warn(), &refused.message);
             }
             ui.label(egui::RichText::new(&r.why).color(theme::muted()));
+            if let Some(depth) = r.depth_mm {
+                ui.label(format!("Depth: {:.4} to {:.4} mm", depth.lo, depth.hi.unwrap_or(depth.lo)));
+            }
             if let Some(v) = r.overlap_mm3 {
                 ui.label(format!("Overlap volume: {} to {} mm³", v.lo, v.hi));
             }

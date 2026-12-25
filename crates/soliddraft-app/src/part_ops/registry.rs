@@ -110,7 +110,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                   series needs into: assembly leaves part files as they are, parts writes and saves them, so ask the \
                   user which. timeline drives mate values over time, plays the explode steps and moves the camera \
                   beside them, answers where every part and the camera are at a time, and lists what clashes, where an \
-                  overlap less than 0.05 mm thick may count as touching; give its fields in timeline. model_summary lists the patterns, cuts and configurations. One undo step.",
+                  overlap less than 0.05 mm thick may be left out; give its fields in timeline. model_summary lists the patterns, cuts and configurations. One undo step.",
                 super::tools::parts_params,
             )
             .undo(Undo::Step),

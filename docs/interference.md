@@ -42,8 +42,9 @@ what is inside everywhere farther than the bound from either surface. Three rule
   bound less that sum, up to the meshes' upper bound plus it.
 - **Interferes.** The parts are [into each other](#into-each-other): a point is inside both
   meshes, and farther from each triangle than that one may be from its face. It is inside both
-  parts, and the result carries it as `witness`. The question is asked of the usual 0.01 mm meshes
-  whatever `chord_mm` says, so a drag and a motion give the same answer.
+  parts, and the result carries it as `witness`. This is asked of the usual 0.01 mm meshes
+  whatever `chord_mm` says, as a drag and a motion do. An exact overlap volume more than nothing
+  says the same of a thinner overlap.
 - **Touching or undecided.** Anything else: the meshes come within the margin and no such
   point was found. Two parts that touch, overlap by less than the margin or stand apart by
   less than it all land here, and the result says which of those it cannot tell apart.
@@ -122,9 +123,9 @@ the two faces were surely apart. Faces that touched all along were never surely 
 
 ## Into each other
 
-Whether two parts are into each other is one question, and the interference check, a guarded drag
-and a motion ask it the same way
-(`crates/soliddraft-assembly/src/interference/depth.rs`): is there a point inside both parts that
+How deep two parts are into each other is one measure, and the interference check, a guarded drag
+and a motion use the same one
+(`crates/soliddraft-assembly/src/interference/depth.rs`). They ask: is there a point inside both parts that
 is farther from every triangle of their meshes than that triangle may be from its face? That is
 0.01 mm for a face that is curved or has a curved edge, and 0.0005 mm for one that is flat with
 straight edges, plus a millionth of the part's size for coordinates kept in binary32.
@@ -132,8 +133,8 @@ straight edges, plus a millionth of the part's size for coordinates kept in bina
 - Such a point is inside both parts, so parts that only touch are never into each other.
 - The depth meant is the radius of the largest ball that fits in what the parts share. A mesh
   within h of its part changes it by h at most, for any shape and however fine the mesh is. So an
-  overlap in which a ball 0.05 mm wide fits is always found (`CLASH_MM`), for parts up to a metre. A
-  thinner one may be found or may count as touching. A part thinner than that is never into another.
+  overlap in which a ball 0.05 mm wide fits is always found (`CLASH_MM`), for parts up to a metre. From
+  there on a drag stops and a motion lists a clash. A thinner overlap may pass both.
 - Penetration depth, the shortest way out (Cameron 1997; Zhang, Kim, Varadhan and Manocha 2007), was
   weighed against it. For parts that are not convex it takes a Minkowski sum, and it has no
   bound over a motion. Inner spheres (Hubbard 1996; Weller and Zachmann 2009) approximate the same
@@ -146,8 +147,12 @@ when the half-spaces these give have nothing in common. A flush face or a shaft 
 few boxes, since none of these asks how fine the mesh is. What is left open over a stretch of motion
 goes on to its halves.
 
-An exact overlap volume can be more than nothing for parts that this counts as touching. The pair
-then reads `touching`, says that it shares a little material, and keeps its `overlap_mm3`.
+The interference check tells thinner ones too. Where the exact solids' overlap is known and more than
+nothing, the pair interferes, however thin that is: a press fit of 0.02 mm, or a shim inside a block.
+Every pair that interferes has its `depth_mm`, the width of the largest ball that fits in what
+the parts share, at least and at most. It is the same measure, taken on 0.001 mm meshes for a thin
+overlap where the parts have few enough triangles. Where the exact overlap is not known either, a thin
+one stays undecided.
 
 ## Exact touching from mates
 

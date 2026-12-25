@@ -40,7 +40,7 @@ pub struct ToSolid {
 
 /// Who of the assistant asked for a conversion, when it did.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Asked {
+pub(crate) struct AskedBy {
     /// The proposal card it runs, which is applied only when the parts are in place.
     pub card: Option<String>,
     /// Whether a call of the assistant waits for the answer.
@@ -205,7 +205,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &mut AppState) {
     if start {
         let wanted = SolidsWanted { chosen: solids.paths.clone(), same_shape: solids.same_shape };
         let within = solids.within;
-        match begin(state, &wanted, within, Asked::default()) {
+        match begin(state, &wanted, within, AskedBy::default()) {
             Ok(()) => crate::part_ops::close(state),
             Err(e) => state.note(e, NoteKind::Error),
         }
@@ -216,7 +216,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &mut AppState) {
 
 /// Parts being made of meshes, one shape after another.
 struct Job {
-    asked: Asked,
+    asked: AskedBy,
     assembly: DocumentId,
     plan: SolidPlan,
     within: Option<f64>,
@@ -261,7 +261,7 @@ pub(crate) fn begin(
     state: &mut AppState,
     wanted: &SolidsWanted,
     within: Option<f64>,
-    asked: Asked,
+    asked: AskedBy,
 ) -> Result<(), String> {
     if state.assembly.solids.job.is_some() {
         return Err("wait for the parts being converted, or cancel them".into());
@@ -481,7 +481,7 @@ pub(crate) fn poll(state: &mut AppState) {
 
 /// Says how a conversion ended: to the user, on the card that asked for it, and to the assistant,
 /// in the answer it waits for or with the next message.
-fn ended(state: &mut AppState, asked: &Asked, done: Result<Outcome, (String, NoteKind)>) {
+fn ended(state: &mut AppState, asked: &AskedBy, done: Result<Outcome, (String, NoteKind)>) {
     let (said, kind) = match &done {
         Ok(outcome) => {
             let whole = outcome.failed.is_empty() && outcome.unresolved.is_empty();
@@ -721,7 +721,8 @@ mod tests {
         let revision = session.doc.revision();
         // The work under way is one that never ends by itself.
         let hold = |state: &mut AppState| {
-            begin(state, &SolidsWanted { chosen: chosen.clone(), same_shape: false }, None, Asked::default()).unwrap();
+            begin(state, &SolidsWanted { chosen: chosen.clone(), same_shape: false }, None, AskedBy::default())
+                .unwrap();
             let (send, answer) = channel();
             let job = state.assembly.solids.job.as_mut().unwrap();
             assert_eq!(job.plan.shapes.len(), 7);
@@ -730,7 +731,7 @@ mod tests {
         };
         let (_send, interrupt) = hold(&mut state);
         assert!(
-            begin(&mut state, &SolidsWanted::default(), None, Asked::default()).is_err(),
+            begin(&mut state, &SolidsWanted::default(), None, AskedBy::default()).is_err(),
             "one conversion at a time"
         );
         let mut app = Harness::builder()

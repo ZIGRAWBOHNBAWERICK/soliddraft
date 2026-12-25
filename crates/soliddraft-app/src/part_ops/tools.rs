@@ -4,7 +4,7 @@
 use super::{With, components_of, refusal_words};
 use crate::command_tools::ProposedCall;
 use crate::state::AppState;
-use crate::to_solid::Asked;
+use crate::to_solid::AskedBy;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use soliddraft_assembly::{
@@ -619,7 +619,7 @@ pub(crate) fn propose(
 
 /// Starts a change that can take minutes behind the window's own progress and Cancel, for a user
 /// who is there to see it. `None` for the others.
-fn in_window(state: &mut AppState, call: &ProposedCall, asked: Asked) -> Option<Result<(), String>> {
+fn in_window(state: &mut AppState, call: &ProposedCall, asked: AskedBy) -> Option<Result<(), String>> {
     let (_, input) = unfolded(&call.tool, &call.input).ok().filter(|(one, _)| one == "assembly_to_solid")?;
     let input = read(&input).and_then(|input: SolidInput| Ok((input.wanted()?, input.within)));
     Some(input.and_then(|(wanted, within)| crate::to_solid::begin(state, &wanted, within, asked)))
@@ -645,7 +645,7 @@ pub(crate) fn start_for_assistant(
         None if NAMES.contains(&name) => ProposedCall { tool: name.to_owned(), input: input.clone() },
         None => return None,
     };
-    in_window(state, &call, Asked { card: card.map(str::to_owned), waits: true })
+    in_window(state, &call, AskedBy { card: card.map(str::to_owned), waits: true })
 }
 
 /// Whether proposal `id` is one of these changes.
@@ -657,7 +657,7 @@ pub(crate) fn is_proposal(state: &AppState, id: &str) -> bool {
 /// is until the work has ended.
 pub(crate) fn apply_proposal(state: &mut AppState, id: &str) -> Result<Option<Value>, String> {
     let call = state.chat.book.pending_call(&state.doc, id)?;
-    if let Some(started) = in_window(state, &call, Asked { card: Some(id.to_owned()), waits: false }) {
+    if let Some(started) = in_window(state, &call, AskedBy { card: Some(id.to_owned()), waits: false }) {
         return started.map(|()| None);
     }
     let answer = execute(state, &call.tool, &call.input)?;

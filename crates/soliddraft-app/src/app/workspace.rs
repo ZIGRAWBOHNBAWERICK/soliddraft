@@ -1031,6 +1031,14 @@ impl SolidDraftApp {
     }
 }
 
+/// An app that goes away has written what it was writing, however it goes: a window that
+/// closes calls `on_exit` too, a test's harness only drops it.
+impl Drop for SolidDraftApp {
+    fn drop(&mut self) {
+        file::finish_recent();
+    }
+}
+
 impl eframe::App for SolidDraftApp {
     /// In the browser a frame with a click takes the time the browser saw the click.
     #[cfg(target_arch = "wasm32")]

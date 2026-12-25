@@ -29,6 +29,7 @@ pub enum BodyAction {
     StartOffset,
     StartThicken,
     StartEdgeFlange,
+    StartThread,
     StartLattice,
     StartGyroid,
     StartRepair(FeatureId),
@@ -207,6 +208,15 @@ impl SolidDraftApp {
                     _ => None,
                 };
                 self.open_editor(None, EditorParams::EdgeFlange(crate::sheet_metal::form::EdgeFlangeForm::new(edge)));
+                self.state.doc.selection = None;
+            }
+            BodyAction::StartThread => {
+                let edge = match self.state.doc.selection {
+                    Some(Selection::Edge(edge)) => Some(edge),
+                    _ => None,
+                };
+                let form = crate::shaft_thread::ThreadForm::new(&self.state.doc, edge);
+                self.open_editor(None, EditorParams::Thread(form));
                 self.state.doc.selection = None;
             }
             BodyAction::StartShell => {

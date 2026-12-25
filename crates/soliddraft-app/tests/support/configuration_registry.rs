@@ -28,6 +28,8 @@ pub(super) fn before_configurations(id: &str, current: &Value, plain: fn(&Value)
         "edit_base_flange",
         "edge_flange",
         "edit_edge_flange",
+        "combine",
+        "thread",
     ]);
     let mut found = BTreeSet::new();
     let lines = current.pointer_mut("/tool/input/properties/commands/items/anyOf").unwrap().as_array_mut().unwrap();

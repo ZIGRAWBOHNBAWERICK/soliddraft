@@ -49,6 +49,7 @@ use crate::Command;
 use crate::document::Document;
 use crate::feature::{FeatureId, FeatureKind};
 use crate::reference::{self, FaceRef, View};
+use crate::thread::ThreadedWall;
 
 /// A part's manufacturing information, on persistent face names.
 pub type PartPmi = Pmi<FaceRef>;
@@ -70,21 +71,22 @@ pub struct PmiRow {
     pub located: Vec<Located>,
     /// Why the item does not apply as it stands, for people.
     pub problem: Option<String>,
-    /// The threaded hole that states the item, which the part does not store: change
-    /// it through that hole.
+    /// The threaded hole or the thread that states the item, which the part does not
+    /// store: change it through that feature.
     pub feature: Option<FeatureId>,
     /// For an item a threaded hole states, which of the hole's holes it covers, from
     /// zero. Empty for an item the part stores.
     pub placements: Vec<usize>,
     /// How deep a thread goes from the face its hole starts on, for a thread that does
-    /// not go through.
+    /// not go through, or how long the thread on a shaft is.
     pub depth: Option<f64>,
     /// The body the item's faces are on, when they are on one.
     pub body: Option<BodyId>,
 }
 
 impl PmiRow {
-    /// The item as a drawing writes it, such as `Ø8 H7` or `M6x1-6H DEEP 12`.
+    /// The item as a drawing writes it, such as `Ø8 H7`, `M6x1-6H DEEP 12` or, on a shaft,
+    /// `M8x1.25-6g × 22`.
     pub fn callout(&self) -> String {
         if let PmiKind::Hole { .. } = &self.item.kind {
             let diameter = self.measured.first().map_or_else(|| "?".to_owned(), |value| length_text(*value));
@@ -92,7 +94,10 @@ impl PmiRow {
         }
         let callout = self.item.callout(&self.measured);
         match self.depth {
-            Some(depth) => format!("{callout} DEEP {}", soliddraft_kernel_api::pmi::length_text(depth)),
+            Some(depth) => {
+                let mark = if crate::thread::is_external(&callout) { "\u{d7}" } else { "DEEP" };
+                format!("{callout} {mark} {}", soliddraft_kernel_api::pmi::length_text(depth))
+            }
             None => callout,
         }
     }
@@ -103,12 +108,12 @@ impl PmiRow {
     }
 }
 
-/// An item a threaded hole states.
+/// An item a threaded hole or the thread on a shaft states.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreadItem {
     /// The item: the diameter of the threaded walls, with the thread's designation.
     pub item: PmiItem<FaceRef>,
-    /// The hole that states it.
+    /// The hole or the thread that states it.
     pub feature: FeatureId,
     /// Which of the hole's holes it covers, from zero, in order.
     pub placements: Vec<usize>,
@@ -851,11 +856,38 @@ impl Document {
         let mut taken = self.pmi.clone();
         let mut out = Vec::new();
         for feature in self.features() {
-            let FeatureKind::Hole(hole) = &feature.kind else { continue };
-            let Some(thread) = &hole.thread else { continue };
             if self.status(feature.id) != Some(&crate::FeatureStatus::Ok) {
                 continue;
             }
+            if let FeatureKind::Thread(marked) = &feature.kind {
+                let wall = walls.iter().find(|wall| wall.feature == feature.id);
+                let Some(face) = marked.wall() else { continue };
+                let item = PmiItem {
+                    id: taken.free_name(&feature.name.replace('/', " ")),
+                    kind: PmiKind::Size {
+                        size: soliddraft_kernel_api::pmi::SizeKind::Diameter,
+                        features: vec![vec![face.clone()]],
+                        tolerance: Tolerance::None,
+                        through: false,
+                        thread: Some(marked.thread.designation()),
+                        nominal: None,
+                    },
+                };
+                taken.items.push(item.clone());
+                out.push(ThreadItem {
+                    item,
+                    feature: feature.id,
+                    placements: vec![0],
+                    depth: wall.and_then(ThreadedWall::depth).or(marked.thread.length),
+                    body: wall.map(|wall| wall.body),
+                    problem: wall
+                        .is_none()
+                        .then(|| format!("{} has no shaft any more: a later feature took it away.", feature.name)),
+                });
+                continue;
+            }
+            let FeatureKind::Hole(hole) = &feature.kind else { continue };
+            let Some(thread) = &hole.thread else { continue };
             let mut groups: Vec<ThreadGroup> = Vec::new();
             for wall in walls.iter().filter(|wall| wall.feature == feature.id) {
                 let (through, depth, body) = (wall.through, wall.depth(), Some(wall.body));

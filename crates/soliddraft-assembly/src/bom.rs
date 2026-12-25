@@ -21,7 +21,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocumentId};
+use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId};
 use soliddraft_model::configs::PART_NUMBER;
 use soliddraft_model::file::PartIdentity;
 
@@ -433,7 +433,12 @@ impl AssemblyDocument {
         if name.is_empty() {
             name = self.reference(group.definition).map(label_of).unwrap_or_default();
         }
-        let part_number = self.part_identity(group.definition, ids).and_then(|identity| {
+        let identity = self.part_identity(group.definition, ids);
+        // A part whose script names it is listed with its size, which its file leaves out.
+        if let Some(stated) = identity.and_then(PartIdentity::stated_name) {
+            name = stated.in_file(&name);
+        }
+        let part_number = identity.and_then(|identity| {
             let shown = group.key.1.clone().unwrap_or_else(|| identity.saved_configuration());
             identity.property(&shown, PART_NUMBER).map(str::to_owned)
         });
@@ -483,6 +488,25 @@ impl AssemblyDocument {
     }
 
     /// A part's text properties at the revision the assembly pins.
+    /// A part placed here that is the one `script` makes and still has the name the script gives
+    /// it, with its bytes: what to place again rather than make a second time.
+    pub fn part_made_by(&self, script: &str) -> Option<(DocRef, Vec<u8>)> {
+        let placed = self.assembly().components.iter().filter_map(|c| self.assembly().source(c.source));
+        let parts = placed.map(|s| &s.document).filter(|r| r.kind == DocKind::Part && r.configuration.is_none());
+        let mut seen = std::collections::HashSet::new();
+        parts.filter(|r| seen.insert((r.id, r.pinned.clone()))).find_map(|r| {
+            let stem = label_of(r);
+            // Its name is in the script's text, so no other file has to be read.
+            if !script.contains(stem.split(" (").next().unwrap_or(&stem)) {
+                return None;
+            }
+            let bytes = self.revision_bytes(r).ok()?;
+            let part = PartIdentity::read(&bytes).ok()?;
+            let named = part.stated_name().is_some_and(|name| name.names_file(&stem));
+            (named && part.made_by(script)).then(|| (r.clone(), bytes))
+        })
+    }
+
     fn part_identity<'a>(&mut self, definition: DefinitionIndex, ids: &'a mut Identities) -> Option<&'a PartIdentity> {
         if !ids.read.contains_key(&definition) {
             let def = self.store().get(definition);

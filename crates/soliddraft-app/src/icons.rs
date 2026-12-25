@@ -111,6 +111,10 @@ pub enum Icon {
     Trim,
     Extend,
     Offset,
+    /// A threaded shaft, for Thread.
+    Thread,
+    /// A hexagon with its bore, for Standard part.
+    StandardPart,
     /// A label laid round a rod, for Wrap.
     Wrap,
     /// A closed boundary with a patch spanning it, for Fill.
@@ -786,6 +790,18 @@ fn paint_drawn(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             g.line(p, &[(7.5, 13.5), (7.5, 9.0), (12.0, 9.0)]);
             g.arrow_head(p, (12.0, 5.5), vec2(1.0, 0.0), 1.8);
             g.arrow_head(p, (12.0, 9.0), vec2(1.0, 0.0), 1.8);
+        }
+        Icon::StandardPart => {
+            // A hexagon nut face on.
+            g.closed(p, &[(5.0, 2.8), (11.0, 2.8), (14.0, 8.0), (11.0, 13.2), (5.0, 13.2), (2.0, 8.0)]);
+            g.circle(p, 8.0, 8.0, 2.8);
+        }
+        Icon::Thread => {
+            // A shaft on end, with the turns of its thread across it.
+            g.closed(p, &[(5.0, 2.5), (11.0, 2.5), (11.0, 13.5), (5.0, 13.5)]);
+            for y in [5.0, 7.0, 9.0, 11.0] {
+                g.line(p, &[(3.5, y), (12.5, y)]);
+            }
         }
         Icon::Wrap => {
             // A rod with a label wrapped round it.

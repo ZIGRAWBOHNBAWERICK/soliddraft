@@ -7,6 +7,7 @@
 
 use serde_json::{Map, Value, json};
 use soliddraft_kernel_api::{FaceId, HoleDepth, HoleHead, HoleTip};
+use soliddraft_model::thread::EXTERNAL_CLASSES;
 use soliddraft_model::values::Input;
 use soliddraft_model::{self as model, PatternSpec, PlaneRef, PullRef};
 use soliddraft_script::edit::{PROGRAM, written};
@@ -14,7 +15,7 @@ use soliddraft_script::edit::{PROGRAM, written};
 use super::back::STOPPED;
 use super::definition::{add_input, draw_input, face_name, plane_name, same};
 use super::host::{edges, plainly};
-use crate::command_tools::{Line, Run, broken, edge_by_name, name_of_edge, name_of_face};
+use crate::command_tools::{CombineLine, Line, Run, broken, edge_by_name, name_of_edge, name_of_face};
 use crate::document::{Document, EndKind, FeatureId, FeatureKind, app_id, model_id};
 use crate::sketch::{EntityKind, P2, Sketch};
 
@@ -53,11 +54,16 @@ pub(super) fn shown_edges(doc: &Document, picks: &Value) -> Value {
     }
 }
 
+/// The inputs that name picked edges.
+pub(super) const PICKS: [&str; 2] = ["edge", "edges"];
+
 /// A command as a statement.
 pub(super) fn statement(doc: &Document, op: &str, input: &Value) -> String {
     let mut shown = input.clone();
-    if let Some(picks) = shown.get_mut("edges") {
-        *picks = shown_edges(doc, picks);
+    for key in PICKS {
+        if let Some(picks) = shown.get_mut(key) {
+            *picks = shown_edges(doc, picks);
+        }
     }
     let empty = shown.as_object().is_none_or(Map::is_empty);
     format!("part.{op}({});", if empty { String::new() } else { written(&shown, 0) })
@@ -131,7 +137,7 @@ fn edge_names(doc: &Document, edges: &[model::EdgeRef]) -> Option<Value> {
 
 /// The command a person would make this feature with, on a part as the features before it
 /// leave it. It may leave out what the command can't say, so the caller compares.
-pub(super) fn command_for(doc: &Document, kind: &FeatureKind, merge: bool) -> Option<Asked> {
+pub(super) fn command_for(doc: &Document, kind: &FeatureKind, body: u32, merge: bool) -> Option<Asked> {
     let name = |id: FeatureId| doc.feature(id).map(|f| f.name.clone());
     let mut input = Map::new();
     let mut set = |key: &str, value: Value| {
@@ -185,7 +191,36 @@ pub(super) fn command_for(doc: &Document, kind: &FeatureKind, merge: bool) -> Op
             set("axis_origin", json!(r.axis_origin));
             set("axis_direction", json!(r.axis_direction));
             set("angle_deg", json!(r.angle_deg));
+            if !r.operation.is_boss() {
+                set("cut", json!(true));
+            } else if !merge {
+                set("merge", json!(false));
+            }
             "revolve"
+        }
+        FeatureKind::Combine { operation, tool } => {
+            set("body", json!(doc.plain_body_name(body)));
+            set("with", json!(doc.plain_body_name(*tool)));
+            set("operation", serde_json::to_value(CombineLine::of(*operation)).ok()?);
+            "combine"
+        }
+        FeatureKind::Thread(t) => {
+            // A thread that is no metric one has its own words, which the command can't say.
+            if t.thread.designation_override.is_some() {
+                return None;
+            }
+            set("edge", edge_names(doc, std::slice::from_ref(&*t.edge))?[0].clone());
+            set("size", json!(t.thread.size));
+            if !t.thread.is_coarse() {
+                set("pitch", json!(t.thread.pitch));
+            }
+            if t.thread.class != EXTERNAL_CLASSES[0] {
+                set("class", json!(t.thread.class));
+            }
+            if let Some(length) = t.thread.length {
+                set("length", json!(length));
+            }
+            "thread"
         }
         FeatureKind::Fillet(p) => {
             set("edges", edge_names(doc, &p.edges)?);
@@ -390,7 +425,7 @@ impl Writer {
         let sketch = kind.sketch().and_then(|id| part.model().feature(model_id(id)));
         let merge = sketch.is_none_or(|sketch| sketch.body == saved.body);
         let ways = [
-            command_for(&self.doc, &kind, merge),
+            command_for(&self.doc, &kind, saved.body, merge),
             whole_for(&self.doc, &saved.kind, saved.body).ok(),
             add_input(&self.doc, &saved.kind, saved.body).ok().map(|input| ("add", input)),
         ];

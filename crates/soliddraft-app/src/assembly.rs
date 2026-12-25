@@ -695,7 +695,7 @@ fn from_part(state: &mut AppState) -> Result<(), String> {
     // The browser places the part from its bytes: the page has no file to read it from.
     let part = if cfg!(target_arch = "wasm32") {
         let bytes = state.doc.model().to_bytes().map_err(|e| e.to_string())?;
-        let name = format!("{}.{}", state.doc.name, crate::file::EXTENSION);
+        let name = format!("{}.{}", state.doc.file_name(), crate::file::EXTENSION);
         hold(state, &name, &bytes)?;
         Placing::Bytes(name, bytes)
     } else {
@@ -1254,6 +1254,24 @@ impl Placing {
     }
 }
 
+/// Places the part `script` makes once more, when the open assembly already has it. Answers
+/// whether it did.
+pub(crate) fn place_again(state: &mut AppState, script: &str) -> Result<bool, String> {
+    let Some(s) = state.assembly.session.as_mut() else { return Ok(false) };
+    let Some((document, bytes)) = s.doc.part_made_by(script) else { return Ok(false) };
+    let said = format!("Inserted {}", crate::file::part_name(Path::new(&document.path)));
+    let placed = put(s, document, &bytes, None).map_err(|refusal| readable(&refusal))?;
+    s.select(Some(placed));
+    s.fit_pending = true;
+    state.note(said, NoteKind::Ok);
+    Ok(true)
+}
+
+/// Places a part file the app has just written.
+pub(crate) fn insert_file(state: &mut AppState, path: PathBuf) {
+    insert(state, vec![Placing::File(path)]);
+}
+
 /// Places each file in the open assembly, pinned at its revision now. The first
 /// component goes at the origin and each later one beside what is there, along x. A file
 /// handed to the page is held first, so the assembly finds it again.
@@ -1319,20 +1337,30 @@ fn place(
     if let Some(here) = s.doc.path() {
         r.set_path(here, &absolute);
     }
+    put(s, r, &bytes, placement)
+}
+
+/// Places a document in the assembly: at `placement`, or beside what is there.
+fn put(
+    s: &mut AssemblySession,
+    document: DocRef,
+    bytes: &[u8],
+    placement: Option<Placement>,
+) -> Result<OccurrencePath, String> {
     // Beside what is there: the part's own box comes from its saved display data.
     s.doc.finish_loading();
     let there = s.doc.table().bounds(OccurrenceIndex::ROOT);
     let at = if s.components().is_empty() || there.is_empty() {
         DVec3::ZERO
     } else {
-        let own_min = soliddraft_model::display::read(&bytes, Level::Standard)
+        let own_min = soliddraft_model::display::read(bytes, Level::Standard)
             .ok()
             .flatten()
             .map(|(m, _)| m.bounds().min.x)
             .unwrap_or(0.0);
         DVec3::new(there.max.x + INSERT_GAP - own_min, 0.0, 0.0)
     };
-    let id = s.doc.insert(r, placement.unwrap_or(Placement::translation(at))).map_err(insert_refusal)?;
+    let id = s.doc.insert(document, placement.unwrap_or(Placement::translation(at))).map_err(insert_refusal)?;
     Ok(OccurrencePath::root().child(soliddraft_assembly::Step::component(id)))
 }
 

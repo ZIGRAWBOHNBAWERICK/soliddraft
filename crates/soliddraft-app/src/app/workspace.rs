@@ -568,8 +568,7 @@ impl SolidDraftApp {
                 (DocKind::Drawing, edits)
             }
             Opened::Part(mut doc) => {
-                doc.name = record.name.clone();
-                doc.path = record.path.clone();
+                doc.restored(&record.name, record.path.clone());
                 doc.touch();
                 let edits = doc.edits;
                 self.opened(Ok(*doc));
@@ -580,6 +579,32 @@ impl SolidDraftApp {
         if let Some(r) = self.state.recovery.as_mut() {
             r.restored(record.id, kind, edits);
         }
+    }
+
+    /// Readies the window for a part that opens by itself: it takes a new tab unless the active
+    /// part is still a blank one, so nothing open is replaced, and it comes to the front from a
+    /// drawing or an assembly as a part tab's click does.
+    fn make_way_for_part(&mut self) {
+        let open = &self.state.doc;
+        self.state.open_in_new_tab = open.path.is_some() || open.dirty || !open.features.is_empty();
+        crate::drawing::show_part_tab(&mut self.dock);
+        self.state.drawing.active = false;
+        self.state.assembly.active = false;
+    }
+
+    /// Opens the standard part that was made, in a tab of its own unless the open part is an
+    /// empty new one. It is not saved yet. It waits for an open sketch or form, which it would
+    /// close.
+    fn open_standard_part(&mut self) {
+        if self.state.in_sketch() || self.state.editor.is_some() {
+            return;
+        }
+        let Some(part) = self.state.generators.made.take() else { return };
+        self.make_way_for_part();
+        self.state.start = None;
+        let said = format!("Made {}", part.name);
+        self.opened(Ok(*part));
+        self.state.note(said, NoteKind::Ok);
     }
 
     /// Shows a part that was just opened, or why it could not be.
@@ -1057,18 +1082,12 @@ impl eframe::App for SolidDraftApp {
             if !dropped.is_empty() {
                 crate::assembly::dropped(&mut self.state, dropped);
             }
-            // Finder, Open With and the Dock icon, one file a frame. A part takes a new tab
-            // unless the active part is still a blank one, so nothing open is replaced, and
-            // comes to the front from a drawing or an assembly as a part tab's click does.
+            // Finder, Open With and the Dock icon, one file a frame.
             if let Some(path) = crate::opened_files::next() {
                 log::info!("opening {}, which the system asked for", path.display());
-                let doc = &self.state.doc;
-                self.state.open_in_new_tab = doc.path.is_some() || doc.dirty || !doc.features.is_empty();
                 use soliddraft_document::DocKind;
                 if !matches!(DocKind::of_path(&path), Some(DocKind::Drawing | DocKind::Assembly)) {
-                    crate::drawing::show_part_tab(&mut self.dock);
-                    self.state.drawing.active = false;
-                    self.state.assembly.active = false;
+                    self.make_way_for_part();
                 }
                 self.state.push(AppAction::Open(Some(path)));
                 ctx.request_repaint();
@@ -1142,6 +1161,7 @@ impl eframe::App for SolidDraftApp {
         }
         self.state.part_proof.poll(&self.state.doc, ctx);
         crate::script::poll(&mut self.state);
+        self.open_standard_part();
         // Hover info is derived from the viewport's last pick so every panel sees the same name.
         let viewport = &self.state.viewport;
         self.state.hover_info = viewport
@@ -1164,6 +1184,7 @@ impl eframe::App for SolidDraftApp {
         crate::import::report::notice(ctx, &self.state);
         crate::script::job::window(ctx, &mut self.state);
         crate::script::panel::window(ctx, &mut self.state);
+        crate::generators::panel::window(ctx, &mut self.state);
         self.building(ctx);
         crate::preferences::window(ctx, &mut self.preferences, &mut self.state);
         self.apply_actions(ctx);

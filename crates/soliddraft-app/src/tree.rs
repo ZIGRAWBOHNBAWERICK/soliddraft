@@ -1071,6 +1071,7 @@ pub(crate) fn feature_icon(kind: &FeatureKind) -> Icon {
         FeatureKind::Fillet(_) => Icon::Fillet,
         FeatureKind::Chamfer(_) => Icon::Chamfer,
         FeatureKind::Hole(_) => Icon::Hole,
+        FeatureKind::Thread(_) => Icon::Thread,
         FeatureKind::Pattern(p) => match p.layout {
             soliddraft_model::PatternSpec::Linear { .. } => Icon::LinearPattern,
             soliddraft_model::PatternSpec::Circular { .. } => Icon::CircularPattern,

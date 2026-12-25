@@ -48,8 +48,8 @@ pub const GLOBALS: [(&str, &str, &str); 5] = [
     ),
     (
         "size",
-        "Declares a size of the part and returns its number: const width = size(\"width\", 40, { min: 10, max: 100, label: \"Width\" }). It makes a named value in the part. A number outside the limits is refused. Declare sizes at the top of the script, each once, with the name and the number written in the call, so the app can change the number.",
-        "declare function size(\n  name: string,\n  value: number,\n  limits?: {\n    /** The least it can be */\n    min?: number;\n    /** The most it can be */\n    max?: number;\n    /** What to call it in messages, such as Width */\n    label?: string;\n  },\n): number;",
+        "Declares a size of the part and returns its number: const width = size(\"width\", 40, { min: 10, max: 100, label: \"Width\" }). It makes a named value in the part. A number outside the limits is refused, and so is one that is not in `choices`. Declare sizes at the top of the script, each once, with the name and the number written in the call, so the app can change the number.",
+        "declare function size(\n  name: string,\n  value: number,\n  limits?: {\n    /** The least it can be */\n    min?: number;\n    /** The most it can be */\n    max?: number;\n    /** The only numbers it can be, such as the sizes of a standard */\n    choices?: number[];\n    /** What to call it in messages, such as Width */\n    label?: string;\n  },\n): number;",
     ),
     ("part", "The part, and every command that builds or edits it.", "declare const part: Part;"),
     (

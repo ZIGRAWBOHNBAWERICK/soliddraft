@@ -990,18 +990,28 @@ jobs:
           chrome-devtools-axi open 'http://127.0.0.1:8771/'
           # A performance trace of the whole check, so a long page task can be attributed.
           trace="$RUNNER_TEMP/edit-off-thread-trace.json.gz"
+          # When the page's thread waited for a processor, which the trace does not say.
+          switches="$RUNNER_TEMP/edit-off-thread-switches.gz"
+          recorded="$RUNNER_TEMP/edit-off-thread-recorded"
+          sudo python3 ci/check-edit-off-thread-trace.py record "$switches" "$recorded" &
+          recorder=$!
+          trap 'chrome-devtools-axi stop; touch "$recorded"; kill "$server"' EXIT
           chrome-devtools-axi perf-start --no-reload --no-auto-stop --file "$trace"
           status=0
           chrome-devtools-axi run < ci/browser-edit-off-thread.js || status=$?
           chrome-devtools-axi perf-stop --file "$trace" || true
+          touch "$recorded"
+          wait "$recorder"
           if [ "$status" -ne 0 ]; then exit "$status"; fi
-          python3 ci/check-edit-off-thread-trace.py "$trace"
+          python3 ci/check-edit-off-thread-trace.py "$trace" "$switches"
       - name: Publish the browser edit check's performance trace
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: edit-off-thread-trace
-          path: ${{ runner.temp }}/edit-off-thread-trace.json.gz
+          path: |
+            ${{ runner.temp }}/edit-off-thread-trace.json.gz
+            ${{ runner.temp }}/edit-off-thread-switches.gz
           if-no-files-found: warn
       - name: Generate the display-state and Mate Controller fixtures
         run: |

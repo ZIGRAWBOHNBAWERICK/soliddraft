@@ -9,10 +9,9 @@
 // the 250 ms target: that target is measured separately on a Mac's real GPU. A CI runner
 // is slower and varies from run to run. A fixed loop scales the 250 ms regression
 // budget by how much slower the runner is than the Apple M3. The depth edit, Undo, Redo
-// and the edit after Cancel check renderer main-thread CPU and elapsed time in the Chrome
-// trace (see check-edit-off-thread-trace.py). Elapsed time gets extra headroom for waits
-// that are not page CPU work: a shared runner can take the page's thread away mid-frame.
-// Every step still logs elapsed task time. Opening the bracket and Cancel are only
+// and the edit after Cancel check the renderer main thread's CPU time and its own time in
+// the Chrome trace: elapsed time less what the thread waited for a processor, which a busy
+// runner sets (see check-edit-off-thread-trace.py). Every step still logs elapsed task time. Opening the bracket and Cancel are only
 // logged: under software rendering the viewport's pick readback can take up to 0.8 s.
 // The check reads the build state through the read-only `shown_build` export,
 // which also places the Cancel button, and Details through
@@ -130,7 +129,7 @@ async function window_(what, act, timing = 'wall') {
   await page.eval(`(() => { performance.mark(${JSON.stringify(what + ': end')}); return true; })()`);
   const longest = await page.eval(() => Math.max(0, ...window.longTasks));
   const budget = timing === 'wall' ? `regression bound ${Math.round(bound)} ms`
-    : timing === 'trace' ? 'CPU and elapsed time checked in trace' : 'logged, not bounded';
+    : timing === 'trace' ? 'CPU and own time checked in trace' : 'logged, not bounded';
   console.log(`${what}: longest page task ${longest} ms (${budget})`);
   check(timing !== 'wall' || longest < bound, `Regression: ${what} blocked the page for ${longest} ms, over ${Math.round(bound)} ms`);
 }

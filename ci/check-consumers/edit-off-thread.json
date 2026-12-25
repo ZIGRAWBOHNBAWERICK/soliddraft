@@ -5,6 +5,7 @@
     ],
     "ci/check-edit-off-thread-trace.py": [
       "web"
-    ]
+    ],
+    "ci/test_edit_off_thread.py": []
   }
 }

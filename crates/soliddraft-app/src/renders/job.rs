@@ -216,7 +216,14 @@ impl Job {
             // A section view cuts the picture as it cuts the window.
             let section = state.viewport.section_active.then(|| state.section.mesh(&state.doc)).flatten();
             let preview = section.or_else(|| state.preview_body());
-            (Subject::Part { meshes, preview, threads: threads.flatten() }, state.doc.bounds())
+            // The box of what is drawn: the preview that stands in for the bodies, else the
+            // bodies that show.
+            let drawn = preview.as_ref().map(|mesh| mesh.bounds()).unwrap_or_else(|| {
+                let boxes = meshes.iter().filter_map(|(_, mesh)| mesh.bounds());
+                boxes.reduce(|(lo, hi), (l, h)| (lo.min(l), hi.max(h)))
+            });
+            let reach = drawn.or_else(|| state.doc.bounds());
+            (Subject::Part { meshes, preview, threads: threads.flatten() }, reach)
         };
 
         let samples = gpu.samples;

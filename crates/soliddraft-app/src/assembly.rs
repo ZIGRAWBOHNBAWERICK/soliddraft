@@ -844,8 +844,8 @@ fn shown_component(s: &AssemblySession, r: OccurrenceIndex) -> serde_json::Value
 /// `freshness` of what it places, a `warning` or `problem`, `translation` in millimetres
 /// and `rotation` as `[x, y, z, w]`, and a subassembly's own `components` in the same
 /// form), the `selected` component's path, the number of `mates` and their
-/// `mate_names`, the `undo` step's label and depth, the window's last `note` (`text`
-/// and `kind`), the Mate panel's picks and error, the `file` it came from, the names of
+/// `mate_names`, the `undo` step's label and depth, whether a checked `drag` is `pending` and
+/// its last `report`, the window's last `note` (`text` and `kind`), the Mate panel's picks and error, the `file` it came from, the names of
 /// the files `held` for it, the assemblies of an upload it is `choosing` between, whether
 /// the Configurations panel is open (`configure_open`), the `configurations` by name and
 /// the `active_configuration`, how many `explode_steps` it has and whether it is shown
@@ -881,6 +881,7 @@ pub fn shown(state: &AppState) -> serde_json::Value {
             soliddraft_assembly::MateEntry::Future(kept) => kept["name"].as_str().unwrap_or_default(),
         }).collect::<Vec<_>>(),
         "undo": { "label": s.doc.undo_label(), "depth": s.doc.undo_depth() },
+        "drag": { "pending": s.doc.drag_pending(), "report": s.doc.drag_report() },
         "note": state.note.as_ref().map(|n| serde_json::json!({ "text": n.text, "kind": format!("{:?}", n.kind) })),
         "mate_panel": {
             "open": state.assembly.mate.open,
@@ -2278,7 +2279,11 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
             return;
         };
         ui.add_enabled_ui(!s.doc.dragging(), |ui| {
-            ui.checkbox(collision_drag, "Collision detection");
+            let collision = ui.checkbox(collision_drag, "Collision detection");
+            #[cfg(target_arch = "wasm32")]
+            crate::web::show_control("Collision detection", collision.rect);
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = collision;
             ui.checkbox(dynamic_clearance, "Dynamic clearance");
             if *dynamic_clearance {
                 ui.add(crate::number_field::NumberField::new(clearance_mm).range(0.0..=1e9).suffix(" mm"));

@@ -445,7 +445,7 @@ fn gaps(parts: &[Part], sample: &Sample<Assembly>, clearance: f64) -> Vec<Watch>
         let standing = Through::standing(pair, sample);
         let near = standing.meeting(a, b, Gap::Within(clearance), false).is_some();
         let gap = if near { Gap::Into } else { Gap::Within(clearance) };
-        inside(parts, pair, sample).is_none().then_some(gap)
+        inside(parts, pair, sample, false).is_none().then_some(gap)
     };
     pairs(parts).into_iter().filter_map(|pair| Some(Watch { pair, gap: gap(pair)? })).collect()
 }

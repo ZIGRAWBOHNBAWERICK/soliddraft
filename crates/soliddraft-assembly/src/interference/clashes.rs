@@ -125,7 +125,7 @@ impl Pair {
             let (first, within, faces) = self.contact(course, parts, how, stretch.from.time, limit)?;
             self.open = Some((first, within, faces));
         }
-        if inside(parts, self.pair, &stretch.to).is_some() {
+        if inside(parts, self.pair, &stretch.to, false).is_some() {
             return Ok(());
         }
         let (last, within) = match search(course, parts, &watch, stretch.clone(), Side::End)? {
@@ -267,7 +267,7 @@ impl AssemblyDocument {
         let mut watched = Vec::new();
         for pair in pairs(parts) {
             let mut start = Pair { pair, open: None, since: 0.0 };
-            start.open = inside(parts, pair, &here).map(|how| (0.0, 0.0, start.faces(parts, how, &here)));
+            start.open = inside(parts, pair, &here, true).map(|how| (0.0, 0.0, start.faces(parts, how, &here)));
             watched.push(start);
         }
         let mut stops = None;

@@ -247,10 +247,20 @@ impl Through {
         self.gone.iter().map(|g| g.reach(centre, radius)).sum()
     }
 
-    /// How far a point of the ball may be from its parabola. The third order of a turn by
-    /// `TURN` is under a tenth of these.
+    /// How far a point of the ball may be from its parabola, in any direction ([`BEND`]).
     fn off(&self, centre: DVec3, radius: f64) -> f64 {
-        0.05 * self.bend.reach(centre, radius) + 1e-3 * self.path(centre, radius)
+        BEND * self.bend.reach(centre, radius) + GONE * self.path(centre, radius)
+    }
+
+    /// Where the corners of a triangle go.
+    fn corners(&self, triangle: [DVec3; 3]) -> Corners {
+        let moved = |m: &Map| triangle.map(|p| m.apply(p));
+        Corners {
+            hull: self.hull.each_ref().map(moved),
+            middle: moved(&self.at[1]),
+            bend: moved(&self.bend),
+            gone: self.gone.each_ref().map(moved),
+        }
     }
 
     /// How far any point of `solid` goes.
@@ -301,21 +311,18 @@ impl Through {
                 (false, true) => stack.extend([(i, nb.left), (i, nb.right)]),
                 (false, false) => {
                     for &tb in b.leaf(nb) {
-                        let corners = b.triangle(tb);
+                        let corners = self.corners(b.triangle(tb));
                         let (centre, radius) = ball(&b.boxes[tb as usize]);
-                        let off = self.off(centre, radius);
-                        let hull = self.hull.map(|m| corners.map(|p| m.apply(p)));
-                        let swept = Bounds::of(hull.as_flattened()).grown(off);
+                        let swept = Bounds::of(corners.hull.as_flattened()).grown(self.off(centre, radius));
                         for &ta in a.leaf(na) {
                             let asked = match gap {
                                 Gap::Within(_) => widest,
                                 Gap::Into => -(fine_a[ta as usize] + fine_b[tb as usize]),
-                            } + off;
+                            };
                             if a.boxes[ta as usize].distance(&swept) > asked.max(0.0) {
                                 continue;
                             }
-                            let middle = corners.map(|p| self.at[1].apply(p));
-                            let apart = split(&a.triangle(ta), hull.as_flattened(), &middle, asked);
+                            let apart = corners.split(&a.triangle(ta), asked);
                             if apart >= asked {
                                 continue;
                             }
@@ -339,42 +346,62 @@ fn ball(b: &Bounds) -> (DVec3, f64) {
     ((b.min + b.max) * 0.5, (b.max - b.min).length() * 0.5)
 }
 
-/// How far some direction keeps the triangle `x` from the hull of `y`; less than zero, by how
-/// much they are into each other. Stops at a direction that gives `enough`. Any direction is a
-/// proof, so which are tried decides only how soon one is found: the normals, the nearest points
-/// and the edges' cross products, which are all a pair of triangles can need. `middle` is the
-/// triangle halfway, which stands for the hull.
-fn split(x: &[DVec3; 3], y: &[DVec3], middle: &[DVec3; 3], enough: f64) -> f64 {
-    let mut best = f64::NEG_INFINITY;
-    let mut tries = |n: DVec3| {
-        let length = n.length();
-        if !(length > 0.0 && length.is_finite()) {
-            return false;
-        }
-        let n = n / length;
-        let range = |points: &[DVec3]| {
-            points
-                .iter()
-                .map(|p| n.dot(*p))
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)))
-        };
-        let ((xlo, xhi), (ylo, yhi)) = (range(x), range(y));
-        best = f64::max(best, (ylo - xhi).max(xlo - yhi));
-        best >= enough
-    };
-    let edges = |t: &[DVec3; 3]| [t[1] - t[0], t[2] - t[1], t[0] - t[2]];
-    let (ex, ey) = (edges(x), edges(middle));
-    let (nx, ny) = (ex[0].cross(ex[1]), ey[0].cross(ey[1]));
-    let (p, q) = nearest(x, middle);
-    let across = ex.iter().flat_map(|u| ey.iter().map(|v| u.cross(*v)));
-    let beside = ex.iter().map(|u| u.cross(nx)).chain(ey.iter().map(|v| v.cross(ny)));
-    let _ = [nx, ny, q - p].into_iter().chain(across).chain(beside).any(&mut tries);
-    best
+/// A parabola through three places of a smooth path is off by its third order. For a turn that
+/// is along the way gone, by less than a thousandth of it over a turn of [`TURN`]; these take
+/// that and a share of the second order, each in the direction asked about.
+const GONE: f64 = 1e-3;
+const BEND: f64 = 0.05;
+
+/// Where the corners of a moving triangle go over a stretch.
+struct Corners {
+    hull: [[DVec3; 3]; 3],
+    middle: [DVec3; 3],
+    bend: [DVec3; 3],
+    gone: [[DVec3; 3]; 2],
 }
 
-/// Whether the parts are into each other where they stand at `sample`.
-pub(super) fn inside<S>(parts: &[Part], pair: [usize; 2], sample: &Sample<S>) -> Option<How> {
-    Through::standing(pair, sample).how(parts, pair, Gap::Into, Side::Start, true)
+impl Corners {
+    /// How far some direction keeps the triangle `x` from this one all the way; less than zero, by
+    /// how much they are into each other. Stops at a direction that gives `enough`. Any direction is
+    /// a proof, so which are tried decides only how soon one is found: the normals, the nearest
+    /// points and the edges' cross products, which are all a pair of triangles can need, taken from
+    /// where this one is halfway.
+    fn split(&self, x: &[DVec3; 3], enough: f64) -> f64 {
+        let middle = &self.middle;
+        let most = |points: &[DVec3; 3], n: DVec3| points.iter().map(|p| n.dot(*p).abs()).fold(0.0, f64::max);
+        let mut best = f64::NEG_INFINITY;
+        let mut tries = |n: DVec3| {
+            let length = n.length();
+            if !(length > 0.0 && length.is_finite()) {
+                return false;
+            }
+            let n = n / length;
+            let range = |points: &[DVec3]| {
+                points
+                    .iter()
+                    .map(|p| n.dot(*p))
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)))
+            };
+            let ((xlo, xhi), (ylo, yhi)) = (range(x), range(self.hull.as_flattened()));
+            let off = BEND * most(&self.bend, n) + GONE * self.gone.iter().map(|g| most(g, n)).sum::<f64>();
+            best = f64::max(best, (ylo - xhi).max(xlo - yhi) - off);
+            best >= enough
+        };
+        let edges = |t: &[DVec3; 3]| [t[1] - t[0], t[2] - t[1], t[0] - t[2]];
+        let (ex, ey) = (edges(x), edges(middle));
+        let (nx, ny) = (ex[0].cross(ex[1]), ey[0].cross(ey[1]));
+        let (p, q) = nearest(x, middle);
+        let across = ex.iter().flat_map(|u| ey.iter().map(|v| u.cross(*v)));
+        let beside = ex.iter().map(|u| u.cross(nx)).chain(ey.iter().map(|v| v.cross(ny)));
+        let _ = [nx, ny, q - p].into_iter().chain(across).chain(beside).any(&mut tries);
+        best
+    }
+}
+
+/// Whether the parts are into each other where they stand at `sample`, and how: as first seen,
+/// or with `worst` where they are deepest.
+pub(super) fn inside<S>(parts: &[Part], pair: [usize; 2], sample: &Sample<S>, worst: bool) -> Option<How> {
+    Through::standing(pair, sample).how(parts, pair, Gap::Into, Side::Start, worst)
 }
 
 /// How two parts are seen to meet.

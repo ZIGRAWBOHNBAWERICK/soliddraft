@@ -35,6 +35,9 @@
 // placements, the mates and undo as they were. Then one later feature on top: 60 degrees
 // in the same field is taken, the output shaft follows its bore, and Undo puts it back.
 //
+// Then a drag with collision detection, which the page has its worker check: two trays side by
+// side, the second sent through the first by its X placement field, stops against its wall.
+//
 // Then configurations and the exploded view on the saved tray assembly, opened with its
 // parts: the visitor opens the Configurations panel, names a configuration Lifted and adds
 // it, activates it, and explodes it with Auto explode. The parts move apart on screen and
@@ -191,12 +194,13 @@ async function main() {
   const joint = await universalJoint(v);
   const choice = await chosenAssembly(v, saved, [tray, collar], parts(mated));
   const bearingDrag = await refusedDrag(v);
+  const guarded = await guardedDrag(v);
   const configured = await configuredExplode(v, trayAssembly, [tray, collar], mated);
   const controller = await mateController(v, trayAssembly, [tray, collar], mated);
   const packAndGo = await packAndExport(v);
 
-  fs.writeFileSync(path.join(out, 'assemblies.json'), JSON.stringify({ mated, reopened, alone, saved: path.basename(saved), joint, choice, bearing: bearingDrag, configured, controller, packAndGo }, null, 1));
-  console.log(`Assemblies in the browser: three components from two uploads, a mate picked in the viewport putting the second tray ${FLOOR} mm up on the first one's floor, saved as ${path.basename(saved)}, reopened with its parts at the same placements with the mate kept, and opened alone from the copies it keeps. A Universal Joint picked between two shafts meeting at ${BEND} degrees drove the output ${joint.follows.toFixed(6)} degrees for a ${TURN} degree input turn, and reopened with its parts. A parent and its child assembly uploaded child first opened the parent the visitor chose, with ${choice.chosen.held.length} files held for it, and took a tray inserted on top. Turning the joint's free output block to set the shafts at right angles was refused by name with nothing changed, and a 60 degree turn after it was taken and undone. A configuration added and activated in the panel took an auto exploded view that moved ${configured.moved} parts on screen and no placement, saved, reopened in that configuration, and showed no exploded view in Default. The floor mate, driven from the Mate Controller, saved low and 12 mm higher positions, animated back to low, and reopened with both, high applying again. Pack and Go downloaded the rig and its two parts as one zip, which opened again with every part found beside it and took the shaft inserted again; Export URDF downloaded the URDF with ${packAndGo.urdf.entries - 1} meshes as one zip, and Export USD a .usda file.`);
+  fs.writeFileSync(path.join(out, 'assemblies.json'), JSON.stringify({ mated, reopened, alone, saved: path.basename(saved), joint, choice, bearing: bearingDrag, guarded, configured, controller, packAndGo }, null, 1));
+  console.log(`Assemblies in the browser: three components from two uploads, a mate picked in the viewport putting the second tray ${FLOOR} mm up on the first one's floor, saved as ${path.basename(saved)}, reopened with its parts at the same placements with the mate kept, and opened alone from the copies it keeps. A Universal Joint picked between two shafts meeting at ${BEND} degrees drove the output ${joint.follows.toFixed(6)} degrees for a ${TURN} degree input turn, and reopened with its parts. A parent and its child assembly uploaded child first opened the parent the visitor chose, with ${choice.chosen.held.length} files held for it, and took a tray inserted on top. Turning the joint's free output block to set the shafts at right angles was refused by name with nothing changed, and a 60 degree turn after it was taken and undone. A tray sent through another with collision detection on stopped ${guarded.gap.toFixed(4)} mm short of it. A configuration added and activated in the panel took an auto exploded view that moved ${configured.moved} parts on screen and no placement, saved, reopened in that configuration, and showed no exploded view in Default. The floor mate, driven from the Mate Controller, saved low and 12 mm higher positions, animated back to low, and reopened with both, high applying again. Pack and Go downloaded the rig and its two parts as one zip, which opened again with every part found beside it and took the shaft inserted again; Export URDF downloaded the URDF with ${packAndGo.urdf.entries - 1} meshes as one zip, and Export USD a .usda file.`);
 }
 
 // The rig's shafts: the input (component 4) on a hinge at (10, 5, 0) along Z, the output
@@ -423,6 +427,39 @@ async function refusedDrag(v) {
   check(JSON.stringify(shown.mate_names) === JSON.stringify(before.mate_names), `after Undo the mates are ${shown.mate_names}`);
   await v.stopped('bearing at the end');
   return { refused, turned, undone: shown };
+}
+
+async function guardedDrag(v) {
+  step('put two trays side by side in a new assembly');
+  await v.load();
+  await v.click(NEW_ASSEMBLY);
+  await v.assembly('guarded new', s => s.open && s.active && s.components.length === 0);
+  for (const count of [1, 2]) {
+    await v.choose(tray, () => v.command('Insert component'));
+    await v.assembly(`guarded tray ${count}`, s => loaded(s) && s.components.length === count && s.components.every(c => c.state === 'DisplayReady'));
+  }
+  let shown = JSON.parse(await v.eval('window.wasmBindings.shown_assembly()'));
+  const [still, moved] = shown.components;
+  // The trays are 60 long and 40 wide.
+  check(still.translation.every(x => x === 0), `the first tray stands at ${still.translation}`);
+  check(moved.translation[0] >= 60 && Math.abs(moved.translation[1]) < 40 && moved.translation[2] === 0, `the second tray stands at ${moved.translation}`);
+
+  step('turn collision detection on and send the second tray through the first');
+  await v.command('Top');
+  await v.command('Fit');
+  await v.pick(await v.screen(moved.translation[0], moved.translation[1], FLOOR));
+  const before = await v.assembly('tray selected', s => s.selected === moved.path);
+  await v.click(await v.control('Assembly options'));
+  await v.click(await v.control('Collision detection'));
+  await placementField(v, 'Placement X', 0);
+  shown = await v.assembly('guarded', s => s.drag.report && !s.drag.pending && s.undo.depth === before.undo.depth + 1);
+  const report = shown.drag.report;
+  check(report.stopped && !report.error && report.faces.length === 2, `the drag reports ${JSON.stringify(report)}`);
+  const gap = shown.components[1].translation[0] - 60;
+  check(gap > 0 && gap < 0.05, `the tray stopped ${gap} mm from the other`);
+  await v.shot('16-guarded');
+  await v.stopped('guarded at the end');
+  return { shown, gap };
 }
 
 // Types `text` into the focused field, a key at a time.

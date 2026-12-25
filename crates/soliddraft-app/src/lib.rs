@@ -73,6 +73,7 @@ pub mod print_check;
 pub mod properties;
 pub mod recent;
 pub mod recovery;
+pub mod renders;
 pub mod review;
 mod ring_menu;
 pub mod scan;

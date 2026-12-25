@@ -50,6 +50,7 @@ pub const FILE_MENU_COMMANDS: &[&str] = &[
     "assembly_export_step",
     "assembly_export_urdf",
     "assembly_export_usd",
+    "export_render",
     "drawing_export_svg",
     "drawing_export_pdf",
     "drawing_export_dxf",
@@ -812,12 +813,14 @@ fn file_menu_contents(ui: &mut egui::Ui, st: &mut AppState) {
         menu_command(ui, st, "assembly_export_step", "Export STEP AP242…");
         menu_command(ui, st, "assembly_export_urdf", "Export URDF…");
         menu_command(ui, st, "assembly_export_usd", "Export USD…");
+        menu_command(ui, st, "export_render", "Export picture or video…");
     } else {
         menu_command(ui, st, "export_step", "Export STEP AP242…");
         menu_command(ui, st, "export_stl", "Export STL…");
         menu_command(ui, st, "export_3mf", "Export 3MF…");
         menu_command(ui, st, "export_iges", "Export IGES 5.3…");
         menu_command(ui, st, "export_obj", "Export OBJ…");
+        menu_command(ui, st, "export_render", "Export picture or video…");
         if crate::sheet_metal::tools::is_sheet_metal(&st.doc) {
             menu_command(ui, st, "export_flat_dxf", "Export flat pattern DXF…");
         }

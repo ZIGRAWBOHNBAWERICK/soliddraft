@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex, Weak};
 use egui_wgpu::wgpu;
 
 use super::camera::Camera;
-use super::look::Tier;
-use super::render::{FrameInput, ViewportRenderer};
+use super::look::{Preset, Tier};
+use super::render::{Controls, DisplayMode, FrameInput, ViewportRenderer};
+use super::scenes::Backdrop;
 use crate::document::{DisplayMesh, Document};
 use soliddraft_kernel_api::BodyId;
 
@@ -18,6 +19,79 @@ pub const THUMBNAIL: [u32; 2] = [512, 384];
 
 /// The texture format pictures are drawn in.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// The backdrop of pictures kept in files and shown in previews: the light one whatever mode
+/// the window is in.
+pub(super) fn light_backdrop() -> Backdrop {
+    [egui::Color32::from_rgb(0xf2, 0xf4, 0xf7), egui::Color32::from_rgb(0xd8, 0xdf, 0xe8)].into()
+}
+
+/// How a picture of a model looks: without the workspace around it, so with no grid, planes,
+/// selection or hover.
+pub(crate) struct Look {
+    pub display: DisplayMode,
+    pub preset: Preset,
+    pub controls: Controls,
+    pub backdrop: Backdrop,
+    pub backdrop_picture: Option<Arc<image::RgbaImage>>,
+    /// Whether the ground under the model shows its shadow.
+    pub floor: bool,
+}
+
+impl Default for Look {
+    fn default() -> Look {
+        Look {
+            display: Default::default(),
+            preset: Default::default(),
+            controls: Default::default(),
+            backdrop: light_backdrop(),
+            backdrop_picture: None,
+            floor: true,
+        }
+    }
+}
+
+impl Look {
+    /// A frame of `size` pixels seen by `camera`, with nothing in it yet. Lines are as wide on
+    /// a 1080 pixel picture as in a window, and wider in proportion on a larger one.
+    pub(crate) fn frame(&self, camera: &Camera, size: [u32; 2]) -> FrameInput {
+        let [width, height] = size;
+        FrameInput {
+            view: camera.view(),
+            proj: camera.projection(width as f32 / height as f32),
+            eye: camera.eye(),
+            basis: [camera.right(), camera.up(), camera.direction()],
+            orthographic: camera.orthographic,
+            distance: camera.distance,
+            size_px: size,
+            pixels_per_point: (height as f32 / 1080.0).max(1.0),
+            display: self.display,
+            preset: self.preset,
+            controls: self.controls,
+            backdrop: self.backdrop,
+            backdrop_picture: self.backdrop_picture.clone(),
+            floor: self.floor,
+            hover_id: 0,
+            selected_id: 0,
+            selected_feature: 0,
+            selected_body: None,
+            cursor_px: None,
+            meshes: (0, Vec::new()),
+            ghost: None,
+            context: None,
+            preview: None,
+            threads: None,
+            preview_pickable: false,
+            pick_revision: None,
+            pick_out: Arc::new(Mutex::new(Default::default())),
+            assembly: None,
+            grid: None,
+            planes: None,
+            #[cfg(target_arch = "wasm32")]
+            part_probe: None,
+        }
+    }
+}
 
 /// A viewport renderer of its own, for pictures drawn without a window. Making one
 /// compiles the shaders, so the app keeps it between saves.
@@ -85,44 +159,17 @@ impl Offscreen {
             self.uploads += 1;
             self.meshes = doc.meshes.iter().map(|(body, mesh)| (*body, Arc::downgrade(mesh))).collect();
         }
-        let input = FrameInput {
-            view: camera.view(),
-            proj: camera.projection(width as f32 / height as f32),
-            eye: camera.eye(),
-            basis: [camera.right(), camera.up(), camera.direction()],
-            orthographic: camera.orthographic,
-            distance: camera.distance,
-            size_px: [width, height],
-            pixels_per_point: 1.0,
-            display: Default::default(),
-            preset: Default::default(),
-            controls: Default::default(),
-            // Pictures are kept in files and shown in previews, so they take the
-            // light backdrop whatever mode the window is in.
-            backdrop: [egui::Color32::from_rgb(0xf2, 0xf4, 0xf7), egui::Color32::from_rgb(0xd8, 0xdf, 0xe8)].into(),
-            backdrop_picture: None,
-            floor: true,
-            hover_id: 0,
-            selected_id: 0,
-            selected_feature: 0,
-            selected_body: None,
-            cursor_px: None,
-            meshes: (self.uploads, doc.meshes.iter().map(|(b, m)| (*b, m.clone())).collect()),
-            ghost: None,
-            context: None,
-            preview: doc.provisional_mesh(),
-            threads: super::threads::marks(doc),
-            preview_pickable: false,
-            pick_revision: None,
-            pick_out: Arc::new(Mutex::new(Default::default())),
-            assembly: None,
-            // A picture shows the part, not the workspace around it.
-            grid: None,
-            planes: None,
-            #[cfg(target_arch = "wasm32")]
-            part_probe: None,
-        };
-        self.renderer.prepare(device, queue, &input);
+        let mut input = Look::default().frame(&camera, size);
+        input.meshes = (self.uploads, doc.meshes.iter().map(|(b, m)| (*b, m.clone())).collect());
+        input.preview = doc.provisional_mesh();
+        input.threads = super::threads::marks(doc);
+        self.draw(device, queue, &input).wait(device)
+    }
+
+    /// Draws a frame of `input` and starts reading its pixels back.
+    pub(crate) fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, input: &FrameInput) -> Pending {
+        let [width, height] = input.size_px;
+        self.renderer.prepare(device, queue, input);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("headless viewport"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -173,16 +220,48 @@ impl Offscreen {
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
         queue.submit([encoder.finish()]);
-        let (send, recv) = std::sync::mpsc::channel();
-        buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = send.send(r);
+        let done = Arc::new(Mutex::new(None));
+        let told = done.clone();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |mapped| {
+            *told.lock().unwrap_or_else(|e| e.into_inner()) = Some(mapped);
         });
+        Pending { buffer, row, size: input.size_px, done }
+    }
+
+    /// Draws `input` without reading it back: what a new renderer only loads with.
+    pub(crate) fn load(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, input: &FrameInput) {
+        self.renderer.prepare(device, queue, input);
+    }
+}
+
+/// A picture drawn and on its way back from the GPU.
+pub(crate) struct Pending {
+    buffer: wgpu::Buffer,
+    row: u32,
+    size: [u32; 2],
+    done: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>>,
+}
+
+impl Pending {
+    /// Waits for the picture. Not for a browser, where nothing arrives while the page waits.
+    pub(crate) fn wait(self, device: &wgpu::Device) -> Result<Picture, Box<dyn Error>> {
         device.poll(wgpu::PollType::wait_indefinitely())?;
-        recv.recv()??;
-        let mapped = buffer.slice(..).get_mapped_range()?;
-        let pixels = mapped.chunks(row as usize).flat_map(|r| r[..(width * 4) as usize].iter().copied()).collect();
+        self.take(device).unwrap_or_else(|| Err("the picture did not come back".into()))
+    }
+
+    /// The picture, once it is back.
+    pub(crate) fn take(&self, device: &wgpu::Device) -> Option<Result<Picture, Box<dyn Error>>> {
+        let _ = device.poll(wgpu::PollType::Poll);
+        let mapped = self.done.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        Some(mapped.map_err(Into::into).and_then(|()| self.read()))
+    }
+
+    fn read(&self) -> Result<Picture, Box<dyn Error>> {
+        let [width, _] = self.size;
+        let mapped = self.buffer.slice(..).get_mapped_range()?;
+        let pixels = mapped.chunks(self.row as usize).flat_map(|r| r[..(width * 4) as usize].iter().copied()).collect();
         drop(mapped);
-        buffer.unmap();
-        Ok(Picture { size, pixels })
+        self.buffer.unmap();
+        Ok(Picture { size: self.size, pixels })
     }
 }

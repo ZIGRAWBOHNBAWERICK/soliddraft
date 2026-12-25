@@ -118,6 +118,14 @@ impl Scene {
         s
     }
 
+    /// The scene of what `doc` shows now, for a picture of it: its pending changes stay for
+    /// whoever draws the window.
+    pub fn snapshot(doc: &AssemblyDocument) -> Scene {
+        let mut s = Scene::default();
+        s.rebuild(doc.table(), doc.store());
+        s
+    }
+
     fn rebuild(&mut self, table: &OccurrenceTable, store: &DefinitionStore) {
         // The origin: the middle of the parts' positions, so f32 keeps the most precision
         // where the parts are.

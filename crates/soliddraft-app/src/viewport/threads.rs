@@ -179,7 +179,7 @@ pub fn marks(doc: &Document) -> Option<Arc<DisplayMesh>> {
     marks_on(doc, |_| true)
 }
 
-pub(super) fn marks_on(
+pub(crate) fn marks_on(
     doc: &Document,
     visible: impl Fn(soliddraft_kernel_api::BodyId) -> bool,
 ) -> Option<Arc<DisplayMesh>> {

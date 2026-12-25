@@ -639,7 +639,7 @@
         {
           "pointer": "/summary/assembly/accepted_state",
           "same_as": {
-            "step": 33,
+            "step": 34,
             "pointer": "/summary/assembly/accepted_state"
           }
         }

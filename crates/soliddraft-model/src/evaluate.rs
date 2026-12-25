@@ -1,7 +1,7 @@
 //! Feature evaluation and rebuild scheduling.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use soliddraft_kernel_api::{
     Aabb, BodyId, BooleanOp, Draft, EdgeId, Extrude, ExtrudeLimit, FaceEdit, FaceId, FacePoint, FaceRole, FaceSupport,
@@ -10,6 +10,7 @@ use soliddraft_kernel_api::{
     Origin, PatternLayout, Plane, Point2, Profile, ShapeEdit, Vec3, drawing::Curve3, scan::ScanDeviation,
 };
 
+use crate::derived::{self, Sources};
 use crate::feature::{
     BlendFeature, Contour, DirectFaceFeature, DirectFaceOperation, DraftFeature, EndCondition, ExtrudeFeature,
     ExtrudeOp, ExtrudeStart, Feature, FeatureId, FeatureKind, GyroidFeature, HoleFeature, ImportStepFeature,
@@ -18,7 +19,7 @@ use crate::feature::{
 };
 use crate::import_record::{ImportNote, Imported, Measured, Reading};
 use crate::rebuild::BuildCache;
-use crate::reference::{self, Generator, NamedFace, ReferenceSlot, RepairNeeded, RepairReason, View};
+use crate::reference::{self, Before, Generator, NamedFace, ReferenceSlot, RepairNeeded, RepairReason, View};
 use soliddraft_sketch::{EntityId, Region};
 
 use crate::document::{AT_LIMIT_FACE, AT_START_FACE, BuiltSketch, Document, FeatureStatus};
@@ -392,7 +393,7 @@ impl Document {
             && self.readings.reading(f.id, &f.kind).is_none_or(|saved| saved.route == ImportRoute::Tolerant)
         {
             // A file that cannot be read says so when the feature builds.
-            let _ = self.kernel.source_solids(import.format, &import.source);
+            let _ = self.kernel.read_import(import.format, &self.import_request(f, import, &[]));
         }
         let mut result = None;
         let mut evaluate = || {
@@ -427,14 +428,7 @@ impl Document {
                                 self.finish(result, current, |r| {
                                     let cut = r.record.face_roles.iter().any(|o| o.role == FaceRole::Cut);
                                     let origin = Origin { tag: r.record.tag.clone(), role: FaceRole::Cut };
-                                    cut.then_some(NamedFace {
-                                        origin,
-                                        generator: Generator::Cut,
-                                        ordinal: 0,
-                                        stated: None,
-                                    })
-                                    .into_iter()
-                                    .collect()
+                                    cut.then(|| NamedFace::new(origin, Generator::Cut, 0)).into_iter().collect()
                                 })
                             }
                         },
@@ -515,11 +509,10 @@ impl Document {
                                         .face_roles
                                         .iter()
                                         .enumerate()
-                                        .map(|(i, o)| NamedFace {
-                                            origin: Origin { tag: r.record.tag.clone(), role: o.role.clone() },
-                                            generator: Generator::Imported { sha256: fingerprint.clone() },
-                                            ordinal: i as u32,
-                                            stated: None,
+                                        .map(|(i, o)| {
+                                            let origin = Origin { tag: r.record.tag.clone(), role: o.role.clone() };
+                                            let generator = Generator::Imported { sha256: fingerprint.clone() };
+                                            NamedFace::new(origin, generator, i as u32)
                                         })
                                         .collect()
                                 },
@@ -2817,34 +2810,12 @@ impl Document {
         sheet.mirrored(plane.origin, plane.normal, &copied)
     }
 
-    /// Names a pattern's or mirror's copies: each copy's faces are ranked by the names of
-    /// the faces of `source` they copy, so the ranks follow origins, not positions.
+    /// Names a pattern's or mirror's copies by the names of the faces of `source` they copy, so
+    /// the names follow origins, not positions.
     fn copies(&self, r: &OpResult, source: BodyId) -> Vec<NamedFace> {
         let view = self.view_of(source).ok();
-        let names = self.name_map();
-        let mut faces: Vec<(u32, Option<SourceName>, FaceRole)> = Vec::new();
-        for o in &r.record.face_roles {
-            if let FaceRole::Copy { instance, face } = o.role {
-                let key = view.as_ref().and_then(|t| reference::origin_label(face, &View { topology: t }, &names));
-                faces.push((instance, key, o.role.clone()));
-            }
-        }
-        faces.sort();
-        faces.dedup();
-        let mut out = Vec::new();
-        let mut ordinal = 0;
-        for (i, (instance, _, role)) in faces.iter().enumerate() {
-            if i > 0 && faces[i - 1].0 != *instance {
-                ordinal = 0;
-            }
-            out.push(NamedFace {
-                origin: Origin { tag: r.record.tag.clone(), role: role.clone() },
-                generator: Generator::Copy { instance: *instance },
-                ordinal,
-                stated: None,
-            });
-            ordinal += 1;
-        }
+        let mut out =
+            derived::copies(&r.record, &Sources::new(view.as_ref(), &self.name_map()), || self.view_of(r.body).ok());
         let mut feature_faces = r
             .record
             .face_roles
@@ -2859,12 +2830,8 @@ impl Document {
         let mut counts = HashMap::<u32, u32>::new();
         for (instance, _, role) in feature_faces {
             let count = counts.entry(instance).or_default();
-            out.push(NamedFace {
-                origin: Origin { tag: r.record.tag.clone(), role },
-                generator: Generator::Copy { instance },
-                ordinal: *count,
-                stated: None,
-            });
+            let origin = Origin { tag: r.record.tag.clone(), role };
+            out.push(NamedFace::new(origin, Generator::Copy { instance }, *count));
             *count += 1;
         }
         out
@@ -2970,54 +2937,12 @@ impl Document {
 
     fn distance_names(&self, r: &OpResult, body: BodyId, shell: bool) -> Vec<NamedFace> {
         let view = self.view_of(body).ok();
-        let names = self.name_map();
-        // Never rank an unnamed face by a transient kernel handle: every source face
-        // must have a name, or the shell face stays unnamed.
-        let labels = |faces: Vec<FaceId>| -> Option<Vec<_>> {
-            let t = view.as_ref()?;
-            let mut labels: Vec<_> = faces
-                .into_iter()
-                .map(|face| reference::origin_label(face, &View { topology: t }, &names))
-                .collect::<Option<_>>()?;
-            labels.sort();
-            labels.dedup();
-            Some(labels)
-        };
-        let edge_faces = |edge: EdgeId| view.as_ref().and_then(|t| t.edge(edge)).map(|e| e.faces.clone());
-        let mut faces: Vec<_> = r
-            .record
-            .face_roles
-            .iter()
-            .filter_map(|o| {
-                let (generator, sources) = match o.role {
-                    FaceRole::Offset { face } => {
-                        (if shell { Generator::ShellWall } else { Generator::OffsetFace }, vec![face])
-                    }
-                    FaceRole::ShellRound { edge } => {
-                        (if shell { Generator::ShellRound } else { Generator::OffsetRound }, edge_faces(edge)?)
-                    }
-                    FaceRole::Rim { edge } => (Generator::ThickenRim, edge_faces(edge)?),
-                    FaceRole::ShellCorner { vertex } => {
-                        let edges = view.as_ref().and_then(|t| t.vertex(vertex))?.edges.clone();
-                        let faces = edges.into_iter().map(edge_faces).collect::<Option<Vec<_>>>()?;
-                        (if shell { Generator::ShellCorner } else { Generator::OffsetCorner }, faces.concat())
-                    }
-                    _ => return None,
-                };
-                Some((generator, labels(sources)?, o.role.clone()))
-            })
-            .collect();
-        faces.sort();
-        let mut counts: HashMap<Generator, u32> = HashMap::new();
-        faces
-            .into_iter()
-            .map(|(generator, _, role)| {
-                let n = counts.entry(generator.clone()).or_default();
-                let ordinal = *n;
-                *n += 1;
-                NamedFace { origin: Origin { tag: r.record.tag.clone(), role }, generator, ordinal, stated: None }
-            })
-            .collect()
+        derived::at_distance(
+            &r.record,
+            &Sources::new(view.as_ref(), &self.name_map()),
+            || self.view_of(r.body).ok(),
+            shell,
+        )
     }
 
     fn build_lattice(&self, f: &Feature, l: &LatticeFeature, current: Option<BodyId>) -> Built {
@@ -3110,12 +3035,8 @@ impl Document {
     /// A terminal field names one display region and no analytic face.
     fn finish_field(&self, result: KernelResult<OpResult>, current: Option<BodyId>) -> Built {
         self.finish(result, current, |r| {
-            vec![NamedFace {
-                origin: Origin { tag: r.record.tag.clone(), role: FaceRole::Other },
-                generator: Generator::Other,
-                ordinal: 0,
-                stated: None,
-            }]
+            let origin = Origin { tag: r.record.tag.clone(), role: FaceRole::Other };
+            vec![NamedFace::new(origin, Generator::Other, 0)]
         })
     }
 
@@ -3187,6 +3108,28 @@ impl Document {
         self.readings = readings;
     }
 
+    fn import_request<'a>(
+        &self,
+        f: &Feature,
+        i: &'a ImportStepFeature,
+        decisions: &'a [soliddraft_kernel_api::Decision],
+    ) -> ImportStepRequest<'a> {
+        static OPTIONS: LazyLock<ImportOptions> = LazyLock::new(ImportOptions::default);
+        let saved = self.readings.reading(f.id, &f.kind);
+        ImportStepRequest {
+            source_solid: i.source_solid.as_deref(),
+            name: &i.source_name,
+            source: &i.source,
+            sha256: &i.sha256,
+            options: &OPTIONS,
+            decisions,
+            route: saved.map(|saved| saved.route),
+            was_exact: saved.is_some_and(Reading::exact),
+            numbering: self.readings.numbering(f.id, &f.kind),
+            pose: i.pose.as_ref(),
+        }
+    }
+
     fn build_import(&self, f: &Feature, i: &ImportStepFeature, current: Option<BodyId>) -> Built {
         if current.is_some() {
             return Built::failed(current, "an imported body must come first in the part");
@@ -3198,17 +3141,7 @@ impl Document {
             Ok(d) => d,
             Err(message) => return Built::failed(current, message),
         };
-        let request = ImportStepRequest {
-            source_solid: i.source_solid.as_deref(),
-            name: &i.source_name,
-            source: &i.source,
-            sha256: &i.sha256,
-            options: &ImportOptions::default(),
-            decisions: &decisions,
-            route: self.readings.reading(f.id, &f.kind).map(|saved| saved.route),
-            numbering: self.readings.numbering(f.id, &f.kind),
-            pose: i.pose.as_ref(),
-        };
+        let request = self.import_request(f, i, &decisions);
         match self.kernel.import_source(i.format, &OpTag::new(format!("{}.import", f.id)), &request) {
             Ok(mut r) => {
                 let release = |r: &ImportStepResult| {
@@ -3359,9 +3292,6 @@ impl Document {
     }
 }
 
-/// The name of a face a copy copies: its feature, generator and ordinal.
-type SourceName = (FeatureId, Generator, u32);
-
 pub(crate) fn kernel_repair(slot: ReferenceSlot, e: KernelError) -> RepairNeeded {
     RepairNeeded { slot, reason: RepairReason::Missing, message: e.to_string(), candidates: Vec::new() }
 }
@@ -3471,13 +3401,13 @@ pub(crate) fn number(mut faces: Vec<(Origin, Generator, usize)>) -> Vec<NamedFac
             let n = counts.entry(generator.clone()).or_default();
             let ordinal = *n;
             *n += 1;
-            NamedFace { origin, generator, ordinal, stated: None }
+            NamedFace::new(origin, generator, ordinal)
         })
         .collect()
 }
 
-/// The faces of an imported body, in the order of their entity names in the source file:
-/// `#17` before `#40` before `#102`. The first reading of a file gives its faces their
+/// The faces of an imported body, in the order of their names in the source file: `#17` before
+/// `#40` before `#102`, and `t2`, named after a triangle, before `t10`. The first reading of a file gives its faces their
 /// names in this order, so they read "Face 1", "Face 2" and so on; what the part keeps of
 /// the file holds those names from then on.
 fn imported_names(record: &HistoryRecord) -> Vec<NamedFace> {
@@ -3487,7 +3417,7 @@ fn imported_names(record: &HistoryRecord) -> Vec<NamedFace> {
         .filter_map(|o| match &o.role {
             FaceRole::Imported { key } => {
                 // A file face read as several counts them on after its number: `#17/2`.
-                let number = key.strip_prefix('#').and_then(|n| n.split('/').next()?.parse().ok());
+                let number = key.strip_prefix(['#', 't']).and_then(|n| n.split('/').next()?.parse().ok());
                 Some((number.unwrap_or(u64::MAX), key.as_str(), &o.role))
             }
             _ => None,
@@ -3495,11 +3425,12 @@ fn imported_names(record: &HistoryRecord) -> Vec<NamedFace> {
         .collect();
     faces.sort();
     faces.dedup();
+    // Earlier builds had one name for a whole mesh.
+    let before = (record.op == soliddraft_kernel_api::OpKind::ImportMesh)
+        .then(|| Before { group: derived::MESH.into(), ordinal: None });
     let named = |(rank, (_, _, role)): (usize, (u64, &str, &FaceRole))| NamedFace {
-        origin: Origin { tag: record.tag.clone(), role: role.clone() },
-        generator: Generator::Other,
-        ordinal: rank as u32,
-        stated: None,
+        before: before.clone(),
+        ..NamedFace::new(Origin { tag: record.tag.clone(), role: role.clone() }, Generator::Other, rank as u32)
     };
     faces.into_iter().enumerate().map(named).collect()
 }

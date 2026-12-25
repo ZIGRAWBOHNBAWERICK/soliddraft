@@ -7,6 +7,7 @@
 
 use soliddraft_kernel_api::{Approval, BodyKind, ImportFormat};
 use soliddraft_model::import_record::ImportNote;
+use soliddraft_model::{AppearanceTarget, RepairReason};
 
 use crate::document::{Document, FeatureId, FeatureKind, FeatureStatus, Selection, model_id};
 use crate::state::{AppAction, AppState, NoteKind};
@@ -144,15 +145,41 @@ fn missing_words(gaps: &[String], empty: &[String]) -> Option<String> {
     (!said.is_empty()).then(|| said.join(" "))
 }
 
-/// What to say of a part's imports once it is open: which another version of the app saved,
-/// and whose picture misses a face. Also whether that is a warning. The report lists every one.
+/// What to say of a part once it is open: of its imports, which another version of the app saved
+/// and whose picture misses a face, and of the colours that no longer fit a face. Also whether
+/// that is a warning. The report lists every import.
 pub fn read_again(doc: &Document) -> Option<(String, bool)> {
     let imports = doc.features.iter().filter(|f| matches!(f.kind, FeatureKind::ImportStep(_)));
     let gaps = imports.filter_map(|f| {
         let missing = doc.kernel().undrawn_faces(f.body?).ok()?;
         missing.iter().any(|face| !face.empty).then(|| undrawn(doc, f.id))?
     });
-    opening_words(gaps.collect(), doc.model().import_notes().into_iter().map(|(_, note)| note).collect())
+    let said = opening_words(gaps.collect(), doc.model().import_notes().into_iter().map(|(_, note)| note).collect());
+    match (said, uncoloured(doc)) {
+        (said, None) => said,
+        (None, Some(colours)) => Some((colours, true)),
+        (Some((said, _)), Some(colours)) => Some((format!("{said} {colours}"), true)),
+    }
+}
+
+/// The colours of faces that are not on the face they were given to, nor on any other, because
+/// the part can't tell which face that is.
+fn uncoloured(doc: &Document) -> Option<String> {
+    let model = doc.model();
+    let table = model.appearance_table(model.active_configuration());
+    let unsettled = table.lost.iter().filter(|lost| matches!(lost.reason, RepairReason::Mismatch { .. }));
+    let faces = unsettled.filter_map(|lost| match &model.materials().appearances.get(lost.index)?.target {
+        AppearanceTarget::Face { face } => Some(&*face.label),
+        _ => None,
+    });
+    match faces.collect::<Vec<_>>().as_slice() {
+        [] => None,
+        [one] => Some(format!("The colour of {one} fits no face for sure, so it is not shown. Paint the face again.")),
+        more => Some(format!(
+            "The colours of {} faces fit none for sure, so they are not shown. Paint them again.",
+            more.len()
+        )),
+    }
 }
 
 /// The first missing face and the first body that came out different, since neither says

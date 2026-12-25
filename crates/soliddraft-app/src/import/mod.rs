@@ -92,7 +92,7 @@ pub struct Review {
     pub accept: Vec<Approved>,
 }
 
-/// A changed STEP file matched to every import of the file it replaces.
+/// A changed file matched to every import of the file it replaces.
 #[derive(Clone, Debug)]
 struct FileSwap {
     /// The imports that read the old file, in tree order, as they were when matched.
@@ -238,7 +238,8 @@ impl Preview {
         let changed = old.sha256 != self.feature.sha256 || old.format != self.feature.format;
         // The part was made round the solid as its import places it.
         self.feature.pose = old.pose.clone();
-        if changed && old.format == ImportFormat::Step && self.feature.format == ImportFormat::Step {
+        let matched = |format| matches!(format, ImportFormat::Step | ImportFormat::Mesh);
+        if changed && matched(old.format) && matched(self.feature.format) {
             match match_file(doc, old, &self.feature) {
                 Ok(swap) => {
                     self.file = Some(swap);
@@ -314,7 +315,7 @@ impl Preview {
     }
 }
 
-/// Matches a changed STEP file to every import of the file it replaces, by complete face
+/// Matches a changed STEP or mesh file to every import of the file it replaces, by complete face
 /// definitions. Each face of the new file with a verified partner keeps that partner's
 /// name, so every reference to it holds, in this part and in drawings and assemblies of
 /// it. References to a face without a partner are listed by name and left for repair.
@@ -339,7 +340,11 @@ fn match_file(doc: &Document, old: &ImportStepFeature, new: &ImportStepFeature) 
         return Err("This file's imports carry repair answers, which a whole-file replacement cannot carry yet. Nothing was changed.".into());
     }
     let solids: Vec<Option<String>> = imports.iter().map(|(_, import)| import.source_solid.clone()).collect();
+    if old.format != new.format && solids.iter().any(Option::is_some) {
+        return Err("This body selects a solid from the original file, which the new file has no list of.".into());
+    }
     let request = FileReplacementRequest {
+        format: old.format,
         old_source: &old.source,
         old_sha256: &old.sha256,
         new_source: &new.source,
@@ -347,7 +352,14 @@ fn match_file(doc: &Document, old: &ImportStepFeature, new: &ImportStepFeature) 
         new_name: &new.source_name,
         source_solids: &solids,
     };
-    let replaced = match doc.kernel().replace_import_file(&request).map_err(plain)? {
+    let answer = if old.format == new.format {
+        doc.kernel().replace_import_file(&request).map_err(plain)?
+    } else {
+        // Files of two kinds state no face alike, so theirs follow by shape alone.
+        let imports = vec![ReplacedImport::default(); imports.len()];
+        FileReplacement::Verified { old_recipe_sha256: String::new(), imports }
+    };
+    let replaced = match answer {
         FileReplacement::Verified { imports: replaced, .. } if replaced.len() == imports.len() => replaced,
         FileReplacement::Verified { .. } => {
             return Err("The new file was matched to a different set of imports.".into());
@@ -359,7 +371,6 @@ fn match_file(doc: &Document, old: &ImportStepFeature, new: &ImportStepFeature) 
             ));
         }
     };
-    type Name = (soliddraft_model::FeatureId, soliddraft_model::Generator, u32);
     // Each import's current face names by face key, its exact pairs from Catallax, and the
     // first number free for a new face: past every face this import has had, so none
     // takes the number of a face a reference still names.
@@ -413,31 +424,42 @@ fn match_file(doc: &Document, old: &ImportStepFeature, new: &ImportStepFeature) 
         pairs[index].extend(followed);
     }
     let edits = edits_for(&pairs);
-    let mut unmatched: HashSet<Name> = HashSet::new();
-    for (index, (id, _)) in imports.iter().enumerate() {
-        for (key, name) in &names[index] {
-            if !pairs[index].contains_key(key) {
-                unmatched.insert((model_id(*id), name.generator.clone(), name.ordinal));
-            }
-        }
-    }
-    let mut lost: Vec<Lost> = Vec::new();
-    for (owner, face) in doc.model().stored_face_refs() {
-        if unmatched.contains(&(face.feature, face.generator.clone(), face.ordinal)) {
-            // Named as the part names it now: a reference's own label may be older, and an
-            // edge reference keeps none for its faces.
-            let label = doc
-                .model()
-                .name_label(face.feature, face.generator.clone(), face.ordinal)
-                .map_or_else(|| face.label.clone(), |label| label.text);
-            let item = Lost { owner, what: format!("{label} has no matching face in the new file") };
-            if !lost.contains(&item) {
-                lost.push(item);
-            }
-        }
-    }
     let mut trial = doc.scratch();
     trial.apply(Command::ReplaceImportFile(edits.clone()))?;
+    // Named as the part names it now: a reference's own label may be older, and an edge
+    // reference keeps none for its faces.
+    let unmatched = |owner: String, face: &soliddraft_model::FaceRef| {
+        let label = doc
+            .model()
+            .name_label(face.feature, face.generator.clone(), face.ordinal)
+            .map_or_else(|| face.label.clone(), |label| label.text);
+        Lost { owner, what: format!("{label} has no matching face in the new file") }
+    };
+    let mut lost: Vec<Lost> = Vec::new();
+    let mut lose = |item: Lost| {
+        if !lost.contains(&item) {
+            lost.push(item);
+        }
+    };
+    let made = |doc: &Document, face: &soliddraft_model::FaceRef| {
+        doc.model().generated_faces(face.feature).iter().any(|name| face.names(name))
+    };
+    for (owner, face) in doc.model().stored_face_refs() {
+        if made(doc, &face) && !made(&trial, &face) {
+            lose(unmatched(owner, &face));
+        }
+    }
+    // A colour can have a name still and no longer its face.
+    let uncoloured = |doc: &Document| {
+        let model = doc.model();
+        model.appearance_table(model.active_configuration()).lost.into_iter().map(|lost| lost.index)
+    };
+    let already: HashSet<usize> = uncoloured(doc).collect();
+    for index in uncoloured(&trial).filter(|index| !already.contains(index)) {
+        if let soliddraft_model::AppearanceTarget::Face { face } = &doc.model().materials().appearances[index].target {
+            lose(unmatched("Appearance".into(), face));
+        }
+    }
     for (id, _) in &imports {
         let mut seen = HashSet::new();
         if !trial.model().generated_faces(model_id(*id)).iter().all(|face| seen.insert((&face.generator, face.ordinal)))

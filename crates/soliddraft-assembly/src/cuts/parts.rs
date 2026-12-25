@@ -670,9 +670,8 @@ fn retarget(truth: &mut Assembly, renamed: &[Renamed]) {
                 Entity::Plane(_) => continue,
             };
             for face in faces {
-                let found = renamed.iter().find(|(path, old, _)| *path == end.path && *old == face.feature);
-                if let Some((.., new)) = found {
-                    face.feature = *new;
+                for (_, old, new) in renamed.iter().filter(|(path, ..)| *path == end.path) {
+                    face.move_feature(*old, *new);
                 }
             }
         }

@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use catallax_import::mesh::ClosedMesh;
 use catallax_numbers::{Decider, Rational};
 use serde_json::json;
 use soliddraft_kernel_api::*;
@@ -125,6 +126,18 @@ pub(super) fn source_solids(kernel: &CatallaxKernel, format: ImportFormat, sourc
     source_format(format).solid_entities(source).map_err(|error| refusal(format, error))
 }
 
+/// Reads the file of an import ahead of its build.
+pub(super) fn read_ahead(
+    kernel: &CatallaxKernel,
+    format: ImportFormat,
+    request: &ImportStepRequest<'_>,
+) -> KernelResult<()> {
+    match format {
+        ImportFormat::Step => kernel.settled_read(request).map(drop),
+        format => source_solids(kernel, format, request.source).map(drop),
+    }
+}
+
 /// The bodies a STEP file declares, in the order and under the keys [`source_solids`] gives
 /// once it has read them all.
 pub(super) fn source_solid_names(
@@ -237,11 +250,72 @@ fn require_repair_format(source: ImportFormat, format: &str) -> KernelResult<()>
     }
 }
 
+/// The faces of a mesh by name, each with its plane's boundary: the corners of its loops, the
+/// ones on a straight run left out, so that it does not matter how the mesh divides an edge.
+fn mesh_faces(source: &[u8], dec: &mut Decider) -> KernelResult<BTreeMap<String, Vec<Vec<[Rational; 3]>>>> {
+    let unread = |_| KernelError::InvalidInput("The new file could not be matched to the old one.".into());
+    let mesh = ClosedMesh::read(source, &Rational::one(), dec).map_err(unread)?;
+    let straight = |[a, b, c]: [&[Rational; 3]; 3]| {
+        let side =
+            |from: &[Rational; 3], to: &[Rational; 3]| -> [Rational; 3] { std::array::from_fn(|k| &to[k] - &from[k]) };
+        let (u, v) = (side(a, b), side(b, c));
+        (0..3).all(|k| (&(&u[(k + 1) % 3] * &v[(k + 2) % 3]) - &(&u[(k + 2) % 3] * &v[(k + 1) % 3])).is_zero())
+    };
+    let corners = |loop_: &Vec<u32>| {
+        let points: Vec<[Rational; 3]> = loop_.iter().map(|v| mesh.vertex(*v)).collect();
+        let count = points.len();
+        let turns = |i: &usize| !straight([(i + count - 1) % count, *i, (i + 1) % count].map(|i| &points[i]));
+        let mut corners: Vec<[Rational; 3]> = (0..count).filter(turns).map(|i| points[i].clone()).collect();
+        // A loop starts anywhere, and says the same from its least corner.
+        let least = (0..corners.len()).min_by(|a, b| corners[*a].cmp(&corners[*b])).unwrap_or(0);
+        corners.rotate_left(least);
+        corners
+    };
+    let faces = mesh.planar_faces(&[], dec).map_err(unread)?;
+    Ok(faces
+        .iter()
+        .map(|face| {
+            let mut loops: Vec<_> = face.loops.iter().map(corners).collect();
+            loops.sort();
+            (face.key(), loops)
+        })
+        .collect())
+}
+
+/// Matches the faces of a mesh to those of its replacement: the ones with the same boundary, and
+/// so the same plane, whatever order the triangles come in.
+fn replace_mesh(request: &FileReplacementRequest<'_>) -> KernelResult<FileReplacement> {
+    let dec = &mut Decider::default();
+    let old = mesh_faces(request.old_source, dec)?;
+    let new = mesh_faces(request.new_source, dec)?;
+    let mut by_boundary: BTreeMap<_, Vec<&String>> = BTreeMap::new();
+    for (key, boundary) in &new {
+        by_boundary.entry(boundary).or_default().push(key);
+    }
+    let (mut faces, mut unresolved_faces) = (BTreeMap::new(), BTreeMap::new());
+    for (key, boundary) in &old {
+        match by_boundary.get(boundary).map(Vec::as_slice) {
+            Some([same]) => drop(faces.insert(key.clone(), (*same).clone())),
+            _ => drop(unresolved_faces.insert(key.clone(), "changed or removed".to_owned())),
+        }
+    }
+    let import = ReplacedImport { source_solid: None, faces, unresolved_faces };
+    Ok(FileReplacement::Verified {
+        old_recipe_sha256: request.old_sha256.to_owned(),
+        imports: vec![import; request.source_solids.len()],
+    })
+}
+
 /// Matches every import of one STEP file to its replacement through Catallax's verified
 /// file transaction. The imports go in as one recipe of selected-solid import steps; the
 /// part's own references stay in the application, which rewrites them from the face
 /// correspondence returned here.
 pub(super) fn replace_file(request: &FileReplacementRequest<'_>) -> KernelResult<FileReplacement> {
+    match request.format {
+        ImportFormat::Step => {}
+        ImportFormat::Mesh => return replace_mesh(request),
+        ImportFormat::Iges => return Err(KernelError::Unsupported("import file replacement".into())),
+    }
     use catallax_features::import_replace::{FileReplacementOutcome, StepFileReplacement, replace_step_file};
     use catallax_import::correspondence::{EntityKind, UnresolvedReason};
     // Catallax checks each file against its digest, charged to the allowance.

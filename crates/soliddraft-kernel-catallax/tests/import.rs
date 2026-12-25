@@ -41,6 +41,7 @@ fn source_incidence_certificates_round_trip() {
         options: &options,
         decisions: &[],
         route: None,
+        was_exact: false,
         numbering: None,
         pose: None,
     };
@@ -76,6 +77,7 @@ fn saved_certified_repairs_and_declined_answers_replay_without_downgrading() {
         options: &options,
         decisions: &decisions,
         route: None,
+        was_exact: false,
         numbering: None,
         pose: None,
     };
@@ -115,6 +117,7 @@ fn saved_certified_repairs_and_declined_answers_replay_without_downgrading() {
                 options: &options,
                 decisions: &[],
                 route: None,
+                was_exact: false,
                 numbering: None,
                 pose: None,
             },
@@ -143,6 +146,7 @@ fn an_approved_seam_saves_its_limit_and_approver_and_verifies_on_reopen() {
         options: &options,
         decisions: &decisions,
         route: None,
+        was_exact: false,
         numbering: None,
         pose: None,
     };
@@ -215,6 +219,7 @@ fn round_trip_source(name: &str, source: &[u8], volume: f64, saved: Option<&Repa
         options: &options,
         decisions: &[],
         route: saved.map(RepairRecord::route),
+        was_exact: false,
         numbering: None,
         pose: None,
     };

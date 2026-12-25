@@ -24,7 +24,7 @@
 //! does not guess. The feature stops with a [`RepairNeeded`] that says which reference
 //! broke, why, and which entities could replace it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -195,6 +195,75 @@ pub struct NamedFace {
     /// The kind of surface the face's file states, for a face of an import that another
     /// reader read when the part was saved. That reader may have had no name for it.
     pub stated: Option<SurfaceKind>,
+    /// The faces it was made from, for a copy or a wall. They tell it from the feature's other
+    /// faces, where `ordinal` counts those there are now.
+    pub of: SourceFaces,
+    /// How earlier builds knew it, when they did not tell it from other faces.
+    pub(crate) before: Option<Before>,
+}
+
+/// How builds that had one name for all the faces of a mesh knew one of them, or a face made
+/// from one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Before {
+    /// Faces of a feature with the same group were one to them.
+    pub group: Box<str>,
+    /// The number they gave the group, if any.
+    pub ordinal: Option<u32>,
+}
+
+impl NamedFace {
+    /// A face known by its rank alone.
+    pub fn new(origin: Origin, generator: Generator, ordinal: u32) -> Self {
+        NamedFace { origin, generator, ordinal, stated: None, of: SourceFaces::default(), before: None }
+    }
+
+    /// Its name as the source of another face.
+    pub(crate) fn as_source(&self, feature: FeatureId) -> SourceFace {
+        let ordinal = if self.of.is_empty() { self.ordinal } else { 0 };
+        SourceFace { feature, generator: self.generator.clone(), ordinal, of: self.of.clone() }
+    }
+}
+
+/// The names of the faces a face was made from. Most faces have none, and every reference
+/// carries two or more of these, so an empty list takes one word.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(from = "Vec<SourceFace>", into = "Vec<SourceFace>")]
+#[allow(clippy::box_collection, reason = "a boxed slice takes two words")]
+pub struct SourceFaces(Option<Box<Vec<SourceFace>>>);
+
+impl SourceFaces {
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl From<Vec<SourceFace>> for SourceFaces {
+    fn from(faces: Vec<SourceFace>) -> Self {
+        SourceFaces((!faces.is_empty()).then(|| Box::new(faces)))
+    }
+}
+
+impl From<SourceFaces> for Vec<SourceFace> {
+    fn from(faces: SourceFaces) -> Self {
+        faces.0.map(|faces| *faces).unwrap_or_default()
+    }
+}
+
+/// The name of a face another face was made from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SourceFace {
+    /// The feature that generated it.
+    pub feature: FeatureId,
+    /// The part of the feature that made it.
+    pub generator: Generator,
+    /// Rank among the feature's faces with the same generator. Zero when `of` tells it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ordinal: u32,
+    /// The faces it was made from in turn.
+    #[serde(default, skip_serializing_if = "SourceFaces::is_empty")]
+    pub of: SourceFaces,
 }
 
 /// What must stay true of a referenced face.
@@ -291,15 +360,56 @@ pub struct FaceRef {
     pub feature: FeatureId,
     /// The part of the feature that made it.
     pub generator: Generator,
-    /// Rank among the feature's faces with the same generator.
+    /// Rank among the feature's faces with the same generator when the reference was made. It
+    /// finds the face when `of` is empty.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub ordinal: u32,
+    /// The faces it was made from, which find a copy or a wall whatever its rank becomes. Empty
+    /// for other faces, and in references saved before it was kept.
+    #[serde(default, skip_serializing_if = "SourceFaces::is_empty")]
+    pub of: SourceFaces,
     /// The check.
     pub fingerprint: FaceFingerprint,
     /// What the face was called when the reference was made, such as
     /// "Boss-Extrude1 · End cap", for repair prompts. Resolution never reads it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
+}
+
+impl FaceRef {
+    /// Whether it is the name `face` has, or the number it had in earlier builds.
+    pub fn names(&self, face: &NamedFace) -> bool {
+        self.generator == face.generator
+            && if self.of.is_empty() {
+                let before = face.before.as_ref().and_then(|before| before.ordinal);
+                self.ordinal == face.ordinal || before == Some(self.ordinal)
+            } else {
+                self.of == face.of
+            }
+    }
+
+    /// Whether both name the same face, however they were taken.
+    pub fn same_face(&self, other: &FaceRef) -> bool {
+        let same =
+            if self.of.is_empty() || other.of.is_empty() { self.ordinal == other.ordinal } else { self.of == other.of };
+        same && self.feature == other.feature && self.generator == other.generator
+    }
+
+    /// Points it at the same face of feature `new`, where `old` made it or a face it came from.
+    pub fn move_feature(&mut self, old: FeatureId, new: FeatureId) {
+        fn sources(of: &mut SourceFaces, old: FeatureId, new: FeatureId) {
+            for source in of.0.iter_mut().flat_map(|of| of.iter_mut()) {
+                if source.feature == old {
+                    source.feature = new;
+                }
+                sources(&mut source.of, old, new);
+            }
+        }
+        if self.feature == old {
+            self.feature = new;
+        }
+        sources(&mut self.of, old, new);
+    }
 }
 
 fn is_zero(v: &u32) -> bool {
@@ -310,7 +420,7 @@ fn is_zero(v: &u32) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EdgeRef {
     /// The faces on either side.
-    pub faces: [FaceRef; 2],
+    pub faces: Box<[FaceRef; 2]>,
     /// The check.
     pub fingerprint: EdgeFingerprint,
     /// Made among several generator edges sharing these faces. Such references require
@@ -490,6 +600,31 @@ fn ranked_faces(fp: &FaceFingerprint, faces: impl Iterator<Item = FaceId>, view:
     scored.into_iter().take(CANDIDATES).map(|(_, id)| Candidate::Face(id)).collect()
 }
 
+/// How far, in millimetres, a face drawn again may seem to be from where it was.
+const SAME_PLACE: f64 = 0.02;
+
+/// The face a saved number meant, when that number now finds another one. A number counts the
+/// faces there are, so it can move to another face when the body is edited; then the face the
+/// reference was taken from is still where it was, under another number.
+fn renumbered(r: &FaceRef, found: &[FaceId], view: &View, names: &NameMap) -> Option<FaceId> {
+    if !r.of.is_empty() {
+        return None;
+    }
+    let slack = |area: f64| SAME_PLACE * (1.0 + 4.0 * area.abs().sqrt());
+    let there = |face: &&FaceInfo| {
+        r.fingerprint.changed(face.surface, face.normal, None).is_none()
+            && face.centroid.distance(r.fingerprint.centroid) <= SAME_PLACE
+            && (face.area - r.fingerprint.area).abs() <= slack(face.area)
+    };
+    let there: Vec<&FaceInfo> = view.topology.faces.iter().filter(there).collect();
+    if there.is_empty() || there.iter().any(|face| found.contains(&face.id)) {
+        return None;
+    }
+    let made = names.get(&r.feature)?.iter().filter(|name| name.generator == r.generator && !name.of.is_empty());
+    let others: HashSet<&Origin> = made.map(|name| &name.origin).collect();
+    there.iter().find(|face| face.origins.iter().any(|origin| others.contains(origin))).map(|face| face.id)
+}
+
 /// The current faces a face reference names, in topology order. Never empty.
 fn face_set(r: &FaceRef, view: &View, names: &NameMap) -> Result<Vec<FaceId>, Unresolved> {
     let missing = |message: String| Unresolved {
@@ -500,24 +635,51 @@ fn face_set(r: &FaceRef, view: &View, names: &NameMap) -> Result<Vec<FaceId>, Un
     if !names.contains_key(&r.feature) {
         return Err(missing(format!("{} is not built before this feature", r.feature)));
     }
-    let Some(seed) = seed(r, names) else {
+    let seeds = seeds(r, names);
+    if seeds.is_empty() {
         return Err(missing(format!("{} no longer makes its {} #{}", r.feature, r.generator, r.ordinal + 1)));
+    }
+    let present: Vec<FaceId> = match seeds.as_slice() {
+        [seed] => carriers(&seed.origin, view).collect(),
+        // A number from an earlier build can stand for several faces.
+        _ => {
+            let origins: HashSet<&Origin> = seeds.iter().map(|seed| &seed.origin).collect();
+            let named = |face: &&FaceInfo| face.origins.iter().any(|origin| origins.contains(origin));
+            view.topology.faces.iter().filter(named).map(|face| face.id).collect()
+        }
     };
-    let present: Vec<FaceId> = carriers(&seed.origin, view).collect();
     if present.is_empty() {
         return Err(missing(format!("the {} of {} is gone", r.generator, r.feature)));
+    }
+    if let Some(meant) = renumbered(r, &present, view, names) {
+        let detail = "its faces are numbered in another order now";
+        return Err(Unresolved {
+            reason: RepairReason::Mismatch { detail: detail.into() },
+            message: format!("the {} #{} of {}: {detail}", r.generator, r.ordinal + 1, r.feature),
+            candidates: vec![Candidate::Face(meant)],
+        });
     }
     Ok(present)
 }
 
-/// The name `r` holds, as its feature defined it in this rebuild.
-fn seed<'a>(r: &FaceRef, names: &NameMap<'a>) -> Option<&'a NamedFace> {
-    names.get(&r.feature)?.iter().find(|n| n.generator == r.generator && n.ordinal == r.ordinal)
+/// The names `r` holds, as its feature defined them in this rebuild: one, unless it is a number
+/// an earlier build gave several faces.
+fn seeds<'a>(r: &FaceRef, names: &NameMap<'a>) -> Vec<&'a NamedFace> {
+    let made = names.get(&r.feature).copied().unwrap_or_default();
+    made.iter().filter(|name| r.names(name)).collect()
+}
+
+/// The one name `r` holds, when its place need not be checked: a number of a face that has
+/// sources must be compared with where the face was.
+fn sure_seed<'a>(r: &FaceRef, names: &NameMap<'a>) -> Option<&'a NamedFace> {
+    let seeds = seeds(r, names);
+    let [seed] = seeds.as_slice() else { return None };
+    (seed.of.is_empty() || !r.of.is_empty()).then_some(*seed)
 }
 
 /// Why `face` is not the one `r` was made on, if it is not.
 fn mismatch(r: &FaceRef, face: &FaceInfo, names: &NameMap) -> Option<String> {
-    r.fingerprint.changed(face.surface, face.normal, seed(r, names).and_then(|name| name.stated))
+    r.fingerprint.changed(face.surface, face.normal, seeds(r, names).iter().find_map(|name| name.stated))
 }
 
 /// The one face a reference names.
@@ -578,7 +740,7 @@ pub(crate) fn resolve_plane(r: &FaceRef, view: &View, names: &NameMap) -> Result
 /// The face [`resolve_face`] finds, from exact carriers alone, which need no mesh of the body.
 /// `None` when it finds none: the display topology then says why and ranks the candidates.
 pub(crate) fn carrier_face(r: &FaceRef, carriers: &[FaceCarrier], names: &NameMap) -> Option<FaceId> {
-    let seed = seed(r, names)?;
+    let seed = sure_seed(r, names)?;
     let mut pieces = carriers.iter().filter(|f| f.origins.contains(&seed.origin));
     let (first, second) = (pieces.next()?, pieces.next());
     let unchanged = r.fingerprint.changed(first.surface, first.normal, seed.stated).is_none();
@@ -592,7 +754,7 @@ pub(crate) fn carrier_face(r: &FaceRef, carriers: &[FaceCarrier], names: &NameMa
 /// There the topology's snap of that centroid onto the plane cancels exactly, and a
 /// tilted plane keeps its round-off, or a plane through the origin its sign of zero.
 pub(crate) fn carrier_plane(r: &FaceRef, carriers: &[FaceCarrier], names: &NameMap) -> Option<(FaceId, Vec3, Vec3)> {
-    let seed = seed(r, names)?;
+    let seed = sure_seed(r, names)?;
     let mut pieces = carriers.iter().filter(|f| f.origins.contains(&seed.origin));
     let first = pieces.next()?;
     let (normal, on_plane) = (first.normal?, first.on_plane?);
@@ -625,8 +787,8 @@ pub(crate) fn resolve_faces(r: &FaceRef, view: &View, names: &NameMap) -> Result
 /// Every current face that carries an origin of a feature's names, in topology order.
 pub(crate) fn faces_of_feature(feature: FeatureId, view: &View, names: &NameMap) -> Vec<FaceId> {
     let Some(made) = names.get(&feature) else { return Vec::new() };
-    let origins: Vec<&Origin> = made.iter().map(|n| &n.origin).collect();
-    view.topology.faces.iter().filter(|f| f.origins.iter().any(|o| origins.contains(&o))).map(|f| f.id).collect()
+    let origins: HashSet<&Origin> = made.iter().map(|n| &n.origin).collect();
+    view.topology.faces.iter().filter(|f| f.origins.iter().any(|o| origins.contains(o))).map(|f| f.id).collect()
 }
 
 fn ranked_edges(fp: &EdgeFingerprint, edges: impl Iterator<Item = EdgeId>, view: &View) -> Vec<Candidate> {
@@ -836,17 +998,57 @@ fn order_along(edges: &mut [&EdgeInfo]) {
 /// from several carries several names; the earliest feature's comes first.
 fn origin_name(face: FaceId, view: &View, names: &NameMap) -> Result<FaceRef, NamingError> {
     let info = view.topology.face(face).ok_or_else(|| NamingError::NotInModel(face.to_string()))?;
-    let (feature, generator, ordinal) =
-        origins_label(&info.origins, names).ok_or_else(|| NamingError::NoOrigin(face.to_string()))?;
-    Ok(FaceRef { feature, generator, ordinal, fingerprint: FaceFingerprint::of(info), label: String::new() })
+    let (feature, name) = maker(&info.origins, names).ok_or_else(|| NamingError::NoOrigin(face.to_string()))?;
+    Ok(taken(feature, name, info, names))
 }
 
-/// The generator and ordinal of a face with these origins: the earliest feature's that made it.
-pub(crate) fn origins_label(origins: &[Origin], names: &NameMap) -> Option<(FeatureId, Generator, u32)> {
+/// A reference to `face` by one of its names.
+fn taken(feature: FeatureId, name: &NamedFace, face: &FaceInfo, names: &NameMap) -> FaceRef {
+    // Two faces can have the same sources, where a face of the source body has several names.
+    // Their ranks tell them apart.
+    let alike = |other: &&NamedFace| other.generator == name.generator && other.of == name.of;
+    let alone = names[&feature].iter().filter(alike).all(|other| other.origin == name.origin);
+    FaceRef {
+        feature,
+        generator: name.generator.clone(),
+        ordinal: name.ordinal,
+        of: if alone { name.of.clone() } else { SourceFaces::default() },
+        fingerprint: FaceFingerprint::of(face),
+        label: String::new(),
+    }
+}
+
+/// The name of a face with these origins and the feature that gave it: the earliest feature's,
+/// of the names earlier builds gave too when there is one, so that a face keeps the name it had.
+fn maker<'a>(origins: &[Origin], names: &NameMap<'a>) -> Option<(FeatureId, &'a NamedFace)> {
     let mut ids: Vec<&FeatureId> = names.keys().collect();
     ids.sort();
-    let made = |id: &FeatureId| names[id].iter().find(|n| origins.contains(&n.origin));
-    ids.into_iter().find_map(|id| made(id).map(|n| (*id, n.generator.clone(), n.ordinal)))
+    [true, false].into_iter().find_map(|kept| {
+        ids.iter().find_map(|id| {
+            let made = names[*id].iter().find(|n| n.before.is_none() == kept && origins.contains(&n.origin))?;
+            Some((**id, made))
+        })
+    })
+}
+
+/// The generator and ordinal of a face with these origins, as [`maker`] finds them.
+pub(crate) fn origins_label(origins: &[Origin], names: &NameMap) -> Option<(FeatureId, Generator, u32)> {
+    maker(origins, names).map(|(feature, n)| (feature, n.generator.clone(), n.ordinal))
+}
+
+/// What each origin is named, for naming many faces at once: the feature, the name's place among
+/// that feature's and the name. An origin several features name is the one [`maker`] takes.
+pub(crate) fn makers<'a>(names: &NameMap<'a>) -> HashMap<&'a Origin, (FeatureId, usize, &'a NamedFace)> {
+    let mut out: HashMap<&Origin, (FeatureId, usize, &NamedFace)> = HashMap::new();
+    for (feature, made) in names {
+        for (place, name) in made.iter().enumerate() {
+            let maker = out.entry(&name.origin).or_insert((*feature, place, name));
+            if (name.before.is_some(), *feature, place) < (maker.2.before.is_some(), maker.0, maker.1) {
+                *maker = (*feature, place, name);
+            }
+        }
+    }
+    out
 }
 
 /// The names of an edge's two faces from the construction pair the kernel reports. A
@@ -866,13 +1068,7 @@ fn construction_names(info: &EdgeInfo, view: &View, names: &NameMap) -> Option<[
     };
     let named = |side: usize| {
         names.iter().find_map(|(feature, made)| {
-            made.iter().find(|n| n.origin == pair[side]).map(|n| FaceRef {
-                feature: *feature,
-                generator: n.generator.clone(),
-                ordinal: n.ordinal,
-                fingerprint: FaceFingerprint::of(incident[side]),
-                label: String::new(),
-            })
+            made.iter().find(|n| n.origin == pair[side]).map(|n| taken(*feature, n, incident[side], names))
         })
     };
     Some([named(0)?, named(1)?])
@@ -929,7 +1125,7 @@ pub(crate) fn name_edge(edge: EdgeId, view: &View, names: &NameMap) -> Result<Ed
     };
     let mut r = EdgeRef {
         disambiguate: false,
-        faces,
+        faces: Box::new(faces),
         fingerprint: EdgeFingerprint::of(info),
         piece: None,
         label: Box::default(),
@@ -953,10 +1149,7 @@ pub(crate) fn name_edge(edge: EdgeId, view: &View, names: &NameMap) -> Result<Ed
         let mut ends: Vec<FaceRef> = Vec::new();
         for face in end_faces(info, view) {
             let named = origin_name(face, view, names)?;
-            let same = |n: &FaceRef| {
-                n.feature == named.feature && n.generator == named.generator && n.ordinal == named.ordinal
-            };
-            if !ends.iter().any(same) {
+            if !ends.iter().any(|end| end.same_face(&named)) {
                 ends.push(named);
             }
         }
@@ -1032,6 +1225,7 @@ mod tests {
             feature: FeatureId(1),
             generator: Generator::Imported { sha256: "old".into() },
             ordinal,
+            of: SourceFaces::default(),
             fingerprint: FaceFingerprint {
                 surface: SurfaceKind::Plane,
                 normal: Some(Vec3::Z),
@@ -1042,7 +1236,7 @@ mod tests {
         };
         let other = FaceRef { feature: FeatureId(2), generator: Generator::EndCap, ..imported(0) };
         let edge = |a: FaceRef, b: FaceRef| EdgeRef {
-            faces: [a, b],
+            faces: Box::new([a, b]),
             fingerprint: EdgeFingerprint { curve: CurveKind::Line, midpoint: Vec3::ZERO, length: 1.0 },
             disambiguate: false,
             piece: None,
@@ -1101,12 +1295,13 @@ mod tests {
     #[test]
     fn carriers_answer_only_clean_planes_and_leave_the_rest_to_the_topology() {
         let cap = origin("F2.r0.sweep", FaceRole::EndCap);
-        let named = [NamedFace { origin: cap.clone(), generator: Generator::EndCap, ordinal: 0, stated: None }];
+        let named = [NamedFace::new(cap.clone(), Generator::EndCap, 0)];
         let names: NameMap = [(FeatureId(2), &named[..])].into();
         let r = FaceRef {
             feature: FeatureId(2),
             generator: Generator::EndCap,
             ordinal: 0,
+            of: SourceFaces::default(),
             fingerprint: FaceFingerprint::of(&face(1, 10.0, vec![])),
             label: String::new(),
         };
@@ -1143,12 +1338,13 @@ mod tests {
             FaceInfo { surface, normal, ..face(1, 10.0, vec![made.clone()]) }
         };
         let resolved = |stated: Option<SurfaceKind>, now: SurfaceKind| {
-            let named = [NamedFace { origin: made.clone(), generator: Generator::Other, ordinal: 0, stated }];
+            let named = [NamedFace { stated, ..NamedFace::new(made.clone(), Generator::Other, 0) }];
             let names: NameMap = [(FeatureId(2), &named[..])].into();
             let r = FaceRef {
                 feature: FeatureId(2),
                 generator: Generator::Other,
                 ordinal: 0,
+                of: SourceFaces::default(),
                 fingerprint: FaceFingerprint::of(&wall(SurfaceKind::Other)),
                 label: String::new(),
             };
@@ -1183,8 +1379,8 @@ mod tests {
     fn names_resolve_by_origin_through_splits_and_merges() {
         let plate = origin("F2.r0.sweep", FaceRole::EndCap);
         let tab = origin("F4.r0.sweep", FaceRole::EndCap);
-        let named = [NamedFace { origin: plate.clone(), generator: Generator::EndCap, ordinal: 0, stated: None }];
-        let tab_named = [NamedFace { origin: tab.clone(), generator: Generator::EndCap, ordinal: 0, stated: None }];
+        let named = [NamedFace::new(plate.clone(), Generator::EndCap, 0)];
+        let tab_named = [NamedFace::new(tab.clone(), Generator::EndCap, 0)];
         let names: NameMap = [(FeatureId(2), &named[..]), (FeatureId(4), &tab_named[..])].into();
         // The plate's top merged with the tab's: one face with both origins.
         let merged = topology(vec![face(1, 10.0, vec![plate.clone(), tab.clone()]), face(2, 0.0, vec![])]);
@@ -1213,8 +1409,8 @@ mod tests {
         for curve in [CurveKind::Line, CurveKind::Circle, CurveKind::Spline, CurveKind::Other] {
             let a = origin("F2", FaceRole::Other);
             let b = origin("F4", FaceRole::Other);
-            let a_names = [NamedFace { origin: a.clone(), generator: Generator::Other, ordinal: 0, stated: None }];
-            let b_names = [NamedFace { origin: b.clone(), generator: Generator::Other, ordinal: 0, stated: None }];
+            let a_names = [NamedFace::new(a.clone(), Generator::Other, 0)];
+            let b_names = [NamedFace::new(b.clone(), Generator::Other, 0)];
             let names: NameMap = [(FeatureId(2), &a_names[..]), (FeatureId(4), &b_names[..])].into();
             let mut sides = vec![face(1, 6.0, vec![a]), face(2, 6.0, vec![b])];
             sides[0].surface = SurfaceKind::Cylinder;
@@ -1266,7 +1462,7 @@ mod tests {
             for edge in &mut unique.edges {
                 edge.midpoint.x += 8.0;
             }
-            for face in &mut unique.faces {
+            for face in unique.faces.iter_mut() {
                 face.centroid.x += 8.0;
             }
             assert_eq!(

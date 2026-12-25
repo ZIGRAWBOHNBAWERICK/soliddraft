@@ -112,6 +112,12 @@ selected afterwards draws in Details. A changed selection draws its Details butt
 in a later frame, so the check clicks Details once the read-only `shown_options` export
 reports the row selected and the button drawn, where that frame drew it.
 
+Every browser script under `ci/` that starts Chrome itself starts it through `ci/chrome.mjs`.
+There a keeper process leads the browser's process group and kills it when the check ends in
+any way, including a signal, a timeout or a kill, when the browser exits, and after 30
+minutes for a check that hangs. A browser that ends while its check still uses it fails the
+check.
+
 `ci/browser-preferences.mjs` runs the same application as two visitors, each in a
 browser context with its own storage. It starts Chrome itself and sends keys and clicks
 through the DevTools protocol, because the canvas takes only trusted input. Visitor A

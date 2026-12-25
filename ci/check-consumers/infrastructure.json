@@ -33,6 +33,7 @@
     "ci/chrome.mjs": [
       "web"
     ],
+    "ci/test_chrome.py": [],
     "ci/canvas-browser.mjs": [
       "web"
     ],

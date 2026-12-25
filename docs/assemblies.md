@@ -382,7 +382,7 @@ coordinates, in metres.
 Blender plays the motion as soon as the file is imported. It does not take the camera or the
 length from the file: select the imported camera and choose View > Cameras > Set Active
 Object as Camera, and set the end frame to the length times the scene's frames a second. The
-reply to an export says both, with the numbers.
+reply to an export starts by saying so and gives the numbers.
 
 A time at which the mates let the motion go no further refuses the export, with that time.
 

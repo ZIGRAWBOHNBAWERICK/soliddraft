@@ -121,25 +121,29 @@ pub(crate) fn export_glb(state: &mut AppState, path: &std::path::Path) -> Result
 /// The frames a second a new Blender scene counts in.
 const BLENDER_FRAMES: f64 = 24.0;
 
-/// What was written, and what Blender does not take from the file.
+/// What was written, and what Blender does not take from the file. What has to be done there
+/// comes first: the status bar shows the start of a long note.
 fn glb_said(made: &Glb, path: &std::path::Path) -> String {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let parts = made.parts.len();
-    let mut said = format!("Wrote {name} with {parts} part{}.", if parts == 1 { "" } else { "s" });
+    let wrote = format!("Wrote {name} with {parts} part{}.", if parts == 1 { "" } else { "s" });
     let camera = "select the camera that came with the file and choose View > Cameras > Set Active Object as Camera";
     let end = (made.length * BLENDER_FRAMES).ceil();
     let seconds = trimmed(made.length);
     let length = format!("set the end frame to {end} ({seconds} s at {BLENDER_FRAMES} frames a second)");
-    said += &match (made.camera.is_some(), made.length > 0.0) {
+    let mut said = match (made.camera.is_some(), made.length > 0.0) {
         (true, true) => format!(
-            " Blender plays the motion at once, but takes neither the camera nor the length from the file. Set \
-             them there: {camera}, and {length}."
+            "Set the camera and length in Blender. {wrote} Blender plays the motion at once, but takes neither \
+             from the file: {camera}, and {length}."
         ),
         (false, true) => format!(
-            " Blender plays the motion at once, but does not take the length from the file. Set it there: {length}."
+            "Set the length in Blender. {wrote} Blender plays the motion at once, but does not take the length \
+             from the file: {length}."
         ),
-        (true, false) => format!(" Blender does not look through the file's camera by itself: {camera}."),
-        (false, false) => String::new(),
+        (true, false) => {
+            format!("Set the camera in Blender. {wrote} Blender does not look through it by itself: {camera}.")
+        }
+        (false, false) => wrote,
     };
     for note in &made.notes {
         said += &format!(" {note}.");

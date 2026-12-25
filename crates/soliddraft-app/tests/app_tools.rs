@@ -881,6 +881,7 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let written = s.call("assembly_export_glb", json!({ "path": s.path("rig.glb") }));
     assert_eq!((written["seconds"].as_f64(), written["camera"].as_str()), (Some(3.0), Some("Camera")), "{written}");
     let said = written["done"].as_str().unwrap();
+    assert!(said.starts_with("Set the camera and length in Blender."), "{said}");
     assert!(said.contains("set the end frame to 72 (3 s at 24 frames a second)"), "{said}");
     assert!(said.contains("View > Cameras > Set Active Object as Camera"), "{said}");
     let read = |path: &serde_json::Value| std::fs::read(path.as_str().unwrap()).unwrap();

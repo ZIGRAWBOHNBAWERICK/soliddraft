@@ -134,7 +134,6 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Export for Blender",
             "Write the assembly as a .glb file with its motion, exploded steps and camera",
         )
-        .on(Tab::Assembly, "File", Size::Small)
         .run(|_| AppAction::Assembly(AssemblyAction::Files(FilesAction::ExportGlb)))
         .agents(
             Agents::Mcp,

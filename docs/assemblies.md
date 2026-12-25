@@ -348,7 +348,11 @@ is then 1.3 ms and at most 8 ms, and while it plays 1 ms and at most 2.1 ms
 The Motion panel (`crates/soliddraft-app/src/timeline/`) shows the timeline along the bottom of
 the window: a ruler, a row for each driven mate, one for the explode steps, one for the view,
 and the clashes beside them. Each change made in it is one undo step. Playing goes from one
-solved frame to the next, and parts that clash are coloured while the motion plays on.
+solved frame to the next, and parts that clash are coloured while the motion plays on. A clash
+is lit when it was at any time since the last picture, so none is missed in a slow window. A
+click on one in the list goes to where it begins, and a playing motion plays on from there.
+From one key of the view to the next the view turns the short way round, whichever edit made
+them neighbours. Only a script or a client can make it turn further.
 
 Frames do not ask how many freedoms the mates leave, since a mechanism passes places, such
 as a dead centre, where that has no answer.

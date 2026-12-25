@@ -10,13 +10,14 @@
 pub mod panel;
 pub(crate) mod registry;
 
-use crate::assembly::AssemblyState;
+use crate::assembly::{AssemblySession, AssemblyState};
 use crate::geometry_message::for_user;
 use crate::state::AppState;
 use crate::viewport::camera::Camera;
 use soliddraft_assembly::timeline::{FRAMES_PER_SECOND, LONGEST};
 use soliddraft_assembly::{
-    AssemblyDocument, CameraKey, MateId, MotionBasis, MotionClashes, OccurrencePath, Placement, Timeline, TimelineEdit,
+    AssemblyDocument, CameraKey, MateId, MotionBasis, MotionClashes, MotionSolved, OccurrencePath, Placement, Timeline,
+    TimelineEdit,
 };
 use std::collections::BTreeMap;
 
@@ -24,6 +25,9 @@ use std::collections::BTreeMap;
 const STEP_SECONDS: f64 = 1.0;
 /// Times nearer than this are one time.
 const SAME: f64 = 1e-6;
+/// The most two views are apart, in degrees, before the way from one to the other is further than
+/// it need be.
+const HALF_TURN: f64 = 180.001;
 /// The most a picture goes on by, in seconds: a window that draws slowly plays slowly.
 const SLOWEST: f64 = 0.1;
 /// How long a clash stays lit while the motion plays, in seconds, so one between two pictures
@@ -110,8 +114,10 @@ pub struct Draft {
     pub clashes: Option<FoundClashes>,
     /// The clashes shown now, by their place in the list, each until a time of the window.
     pub lit: BTreeMap<usize, f64>,
-    /// What went wrong last, until something goes right.
+    /// What went wrong last, until something else is done or the timeline changes.
     pub error: Option<String>,
+    /// The timeline that was said of.
+    said_of: Option<Timeline>,
     /// The motion whose solving was stopped here.
     held: Option<MotionBasis>,
     /// The time the parts are shown at, and where that has them.
@@ -135,6 +141,7 @@ impl Default for Draft {
             clashes: None,
             lit: BTreeMap::new(),
             error: None,
+            said_of: None,
             held: None,
             shown: None,
             outdated: false,
@@ -148,6 +155,11 @@ impl Draft {
         self.playing.is_some()
     }
 
+    /// What the pointer has hold of.
+    pub fn grabbed(&self) -> Option<Item> {
+        self.sheet.grabbed()
+    }
+
     /// The time the parts are shown at.
     pub fn shown_at(&self) -> Option<f64> {
         self.shown.as_ref().map(|(time, _)| *time)
@@ -156,6 +168,28 @@ impl Draft {
     /// The panel as another assembly finds it: open or not, and nothing of the last one.
     pub(crate) fn for_another(&self) -> Draft {
         Draft { open: self.open, repeat: self.repeat, speed: self.speed, ..Draft::default() }
+    }
+
+    /// Lets the time go on by `by` while it plays, as far as `edge` until the rest is solved, and to
+    /// `end`. The times it passed, from one to another.
+    fn go_on(&mut self, by: f64, edge: f64, end: f64) -> Vec<[f64; 2]> {
+        let from = self.time;
+        self.time = from + by;
+        if self.time > edge && end > edge {
+            // The rest is being solved; it goes on when that is there.
+            self.time = from.max(edge);
+        } else if self.time >= end {
+            if self.repeat && end > 0.0 {
+                self.time %= end;
+                return vec![[from, end], [0.0, if by < end { self.time } else { end }]];
+            }
+            (self.time, self.playing) = (end, None);
+        }
+        vec![[from, self.time]]
+    }
+
+    fn unsay(&mut self) {
+        (self.error, self.said_of) = (None, None);
     }
 
     fn fail(&mut self, why: &str) {
@@ -178,25 +212,106 @@ pub(crate) fn motion_end(timeline: &Timeline) -> f64 {
     timeline.motion_keys().iter().map(|k| k.time).fold(0.0, f64::max)
 }
 
-/// The view now as a key at `time`. Its turn is counted the short way from where the keys have
-/// it then, so the view does not go round the long way to it.
-fn view_key(camera: &Camera, timeline: &Timeline, time: f64) -> CameraKey {
+/// How far there is anything to show, and where playing ends. Where the mates stop the motion,
+/// both are there.
+fn ends(doc: &AssemblyDocument, solved: &MotionSolved) -> (f64, f64) {
+    let length = doc.timeline().length();
+    let edge = if solved.whole { length } else { solved.until.unwrap_or(0.0).min(length) };
+    (edge, if solved.stops.is_some() { edge } else { length })
+}
+
+/// When `item` starts and how long it takes. `None` when the panel has it no more.
+fn span_of(doc: &AssemblyDocument, item: Item) -> Option<[f64; 2]> {
+    let timeline = doc.timeline();
+    match item {
+        Item::Key(mate, at) => {
+            let key = timeline.motion_keys().iter().find(|k| k.mate == mate && same(k.time, at))?;
+            doc.drivable_mates().iter().any(|m| m.id == mate).then_some([key.time, 0.0])
+        }
+        Item::Step(step) => timeline.explode.iter().find(|s| s.step == step).map(|s| [s.start, s.length]),
+        Item::View(at) => timeline.camera.iter().find(|k| same(k.time, at)).map(|k| [k.time, 0.0]),
+    }
+}
+
+/// Selects `item`. Either it or components are selected, never both, so Delete has one meaning.
+fn select(s: &mut AssemblySession, d: &mut Draft, item: Option<Item>) {
+    if item.is_some() {
+        s.select(None);
+    }
+    d.selected = item;
+}
+
+/// Drops what the panel keeps of the timeline that is not so any more. An undo, a configuration
+/// or another panel may have changed it, and a component may have been selected in many ways.
+fn settle(s: &AssemblySession, d: &mut Draft) {
+    let there = |item| span_of(&s.doc, item);
+    if d.selected.is_some_and(|item| s.selected.is_some() || there(item).is_none()) {
+        d.selected = None;
+    }
+    d.sheet.settle(there);
+    match (&d.error, &d.said_of) {
+        (Some(_), None) => d.said_of = Some(s.doc.timeline().clone()),
+        (Some(_), Some(of)) if of != s.doc.timeline() => d.unsay(),
+        _ => {}
+    }
+}
+
+/// The view now as a key at `time`.
+fn view_key(camera: &Camera, time: f64) -> CameraKey {
     let tidy = |v: f32| (f64::from(v) * 1e3).round() / 1e3;
-    let yaw = tidy(camera.yaw.to_degrees());
-    let near = timeline.camera_at(time).map_or(yaw, |key| key.yaw);
     CameraKey {
         time,
         target: camera.target.to_array().map(tidy),
         distance: tidy(camera.distance),
-        yaw: yaw + 360.0 * ((near - yaw) / 360.0).round(),
+        yaw: tidy(camera.yaw.to_degrees()),
         pitch: tidy(camera.pitch.to_degrees()).clamp(-90.0, 90.0),
     }
+}
+
+/// The edit that leaves `keys` as the keys of the view. Every edit of them comes through here, as
+/// each may change which key comes after which: from each to the next the view turns the short way
+/// round. Only where the timeline turned further already, as a script may ask, it still does.
+fn views(timeline: &Timeline, mut keys: Vec<CameraKey>) -> TimelineEdit {
+    keys.sort_by(|a, b| a.time.total_cmp(&b.time));
+    let further = |from: f64, to: f64| {
+        let mut ways = timeline.camera.windows(2).filter(|w| (w[1].yaw - w[0].yaw).abs() > HALF_TURN);
+        ways.any(|w| w[0].time < to - SAME && w[1].time > from + SAME)
+    };
+    let turned = |time: f64| timeline.camera_at(time).map_or(0.0, |key| key.yaw);
+    // Whole turns, so a key keeps the angle it was given.
+    let mut turns = 0.0;
+    for i in 1..keys.len() {
+        let [from, to] = [keys[i - 1], keys[i]];
+        // The key before has its turns already.
+        let by = to.yaw - (from.yaw - turns);
+        let wanted = if further(from.time, to.time) { turned(to.time) - turned(from.time) } else { 0.0 };
+        if (wanted - by).abs() > HALF_TURN {
+            turns += 360.0 * ((wanted - by) / 360.0).round();
+        }
+        keys[i].yaw += turns;
+    }
+    TimelineEdit { camera: Some(keys), ..TimelineEdit::default() }
 }
 
 /// The edit that puts `key` among the keys of the view, in place of one at its time.
 fn views_with(timeline: &Timeline, key: CameraKey) -> TimelineEdit {
     let others = timeline.camera.iter().filter(|k| !same(k.time, key.time)).copied();
-    TimelineEdit { camera: Some(others.chain([key]).collect()), ..TimelineEdit::default() }
+    views(timeline, others.chain([key]).collect())
+}
+
+fn views_without(timeline: &Timeline, at: f64) -> TimelineEdit {
+    views(timeline, timeline.camera.iter().filter(|k| !same(k.time, at)).copied().collect())
+}
+
+/// The edit that puts the key of the view at `from` at `to`.
+fn views_moved(timeline: &Timeline, from: f64, to: f64) -> TimelineEdit {
+    let put = |k: &CameraKey| CameraKey { time: if same(k.time, from) { to } else { k.time }, ..*k };
+    let keys: Vec<CameraKey> = timeline.camera.iter().map(put).collect();
+    if keys.is_sorted_by(|a, b| a.time <= b.time) {
+        // Each comes after the one it did, and turns from it as it did.
+        return TimelineEdit { camera: Some(keys), ..TimelineEdit::default() };
+    }
+    views(timeline, keys)
 }
 
 fn steps(explode: Vec<(u32, Option<[f64; 2]>)>) -> TimelineEdit {
@@ -243,9 +358,7 @@ fn moved(doc: &AssemblyDocument, item: Item, to: f64) -> Result<(TimelineEdit, I
             if timeline.camera.iter().any(|k| same(k.time, to) && !same(k.time, from)) {
                 return Err(taken(to));
             }
-            let put = |k: &CameraKey| CameraKey { time: if same(k.time, from) { to } else { k.time }, ..*k };
-            let camera = Some(timeline.camera.iter().map(put).collect());
-            Ok((TimelineEdit { camera, ..TimelineEdit::default() }, Item::View(to)))
+            Ok((views_moved(timeline, from, to), Item::View(to)))
         }
     }
 }
@@ -255,10 +368,7 @@ fn without(doc: &AssemblyDocument, item: Item) -> Result<TimelineEdit, String> {
     Ok(match item {
         Item::Key(mate, at) => keyed(doc, mate, |keys| keys.retain(|(time, _)| !same(*time, at)))?,
         Item::Step(step) => steps(vec![(step, None)]),
-        Item::View(at) => {
-            let others = doc.timeline().camera.iter().filter(|k| !same(k.time, at));
-            TimelineEdit { camera: Some(others.copied().collect()), ..TimelineEdit::default() }
-        }
+        Item::View(at) => views_without(doc.timeline(), at),
     })
 }
 
@@ -301,8 +411,8 @@ fn edit_for(
         TimelineAction::Span(step, start, length) => {
             (steps(vec![(step, Some([start, length]))]), Some(Item::Step(step)))
         }
-        TimelineAction::AddView => (views_with(timeline, view_key(camera, timeline, time)), Some(Item::View(time))),
-        TimelineAction::SetView(at) => (views_with(timeline, view_key(camera, timeline, at)), Some(Item::View(at))),
+        TimelineAction::AddView => (views_with(timeline, view_key(camera, time)), Some(Item::View(time))),
+        TimelineAction::SetView(at) => (views_with(timeline, view_key(camera, at)), Some(Item::View(at))),
         TimelineAction::Move(item, to) => {
             let (edit, item) = moved(doc, item, to)?;
             (edit, Some(item))
@@ -318,6 +428,7 @@ fn edit_for(
 
 /// Does what the panel or a command asks. A change of the timeline is one undo step.
 pub fn apply(state: &mut AppState, action: TimelineAction) {
+    state.assembly.timeline.unsay();
     match action {
         TimelineAction::Toggle => {
             state.assembly.timeline.open = !state.assembly.timeline.open;
@@ -327,13 +438,12 @@ pub fn apply(state: &mut AppState, action: TimelineAction) {
             return;
         }
         TimelineAction::FindClashes => {
-            state.assembly.timeline.error = None;
             if let Err(why) = crate::interference::motion::start_for_panel(state) {
                 state.assembly.timeline.error = Some(for_user(&why));
             }
             return;
         }
-        TimelineAction::StopClashes => return crate::interference::motion::stop_for_panel(state),
+        TimelineAction::StopClashes => return crate::interference::motion::stop_for_user(state),
         _ => {}
     }
     let AssemblyState { session, timeline: d, .. } = &mut state.assembly;
@@ -342,7 +452,7 @@ pub fn apply(state: &mut AppState, action: TimelineAction) {
         Ok(None) => {}
         Ok(Some((edit, selected))) => {
             match s.doc.edit_timeline(&edit) {
-                Ok(()) => (d.error, d.selected) = (None, selected),
+                Ok(()) => select(s, d, selected),
                 Err(refusal) => d.fail(&refusal.message),
             }
             return;
@@ -352,18 +462,18 @@ pub fn apply(state: &mut AppState, action: TimelineAction) {
     match action {
         TimelineAction::Play if d.playing.is_some() => d.playing = None,
         TimelineAction::Play => {
-            if d.time >= s.doc.timeline().length() - SAME {
+            if d.time >= ends(&s.doc, &s.doc.motion_solved()).1 - SAME {
                 d.time = 0.0;
             }
             // The first picture starts the clock.
             d.playing = Some(f64::INFINITY);
-            (d.held, d.error) = (None, None);
+            d.held = None;
         }
         TimelineAction::Seek(time) => d.time = time.clamp(0.0, LONGEST),
         TimelineAction::Repeat => d.repeat = !d.repeat,
         TimelineAction::Speed(speed) => d.speed = speed,
         TimelineAction::MoveView => d.moves_view = !d.moves_view,
-        TimelineAction::Select(item) => d.selected = item,
+        TimelineAction::Select(item) => select(s, d, item),
         TimelineAction::Solve => d.held = None,
         TimelineAction::StopSolving => {
             s.doc.cancel_motion();
@@ -371,9 +481,9 @@ pub fn apply(state: &mut AppState, action: TimelineAction) {
             d.playing = None;
         }
         TimelineAction::ShowClash(index) => {
-            let clash = d.clashes.as_ref().and_then(|found| found.clashes.clashes.get(index));
-            if let Some(clash) = clash {
-                (d.time, d.playing) = (clash.first, None);
+            // While it plays it plays on from there.
+            if let Some(clash) = d.clashes.as_ref().and_then(|found| found.clashes.clashes.get(index)) {
+                d.time = clash.first;
             }
         }
         _ => {}
@@ -411,6 +521,7 @@ pub(crate) fn frame(state: &mut AppState, ctx: &egui::Context) {
     let active = state.assembly.active;
     let AssemblyState { session, timeline: d, .. } = &mut state.assembly;
     let Some(s) = session.as_mut() else { return };
+    settle(s, d);
     if !active {
         d.playing = None;
     }
@@ -425,6 +536,7 @@ pub(crate) fn frame(state: &mut AppState, ctx: &egui::Context) {
     }
     if d.held.as_ref().is_some_and(|basis| !s.doc.moves_as(basis)) {
         d.held = None;
+        d.unsay();
     }
     if d.held.is_none()
         && let Err(why) = s.doc.begin_motion()
@@ -434,25 +546,12 @@ pub(crate) fn frame(state: &mut AppState, ctx: &egui::Context) {
     }
     let now = ctx.input(|i| i.time);
     let solved = s.doc.motion_solved();
-    let timeline = s.doc.timeline();
-    let (length, blank) = (timeline.length(), is_blank(timeline));
-    // As far as there is anything to show.
-    let edge = if solved.whole { length } else { solved.until.unwrap_or(0.0).min(length) };
+    let blank = is_blank(s.doc.timeline());
+    let (edge, end) = ends(&s.doc, &solved);
+    let mut passed = Vec::new();
     if let Some(last) = d.playing {
         d.playing = Some(now);
-        let mut next = d.time + (now - last).clamp(0.0, SLOWEST) * d.speed;
-        let end = if solved.stops.is_some() { edge } else { length };
-        if next > edge && end > edge {
-            // The rest is being solved; it goes on when that is there.
-            next = d.time.max(edge);
-        } else if next >= end {
-            if d.repeat && end > 0.0 {
-                next %= end;
-            } else {
-                (next, d.playing) = (end, None);
-            }
-        }
-        d.time = next;
+        passed = d.go_on((now - last).clamp(0.0, SLOWEST) * d.speed, edge, end);
     }
     if blank {
         d.playing = None;
@@ -462,19 +561,14 @@ pub(crate) fn frame(state: &mut AppState, ctx: &egui::Context) {
     } else {
         show(s, d, &solved, edge);
     }
-    light(s, d, now);
+    light(s, d, now, &passed);
     if d.playing.is_some() || solved.working || !d.lit.is_empty() {
         ctx.request_repaint();
     }
 }
 
 /// Shows the parts, and the view, as they are at the panel's time.
-fn show(
-    s: &mut crate::assembly::AssemblySession,
-    d: &mut Draft,
-    solved: &soliddraft_assembly::MotionSolved,
-    edge: f64,
-) {
+fn show(s: &mut AssemblySession, d: &mut Draft, solved: &MotionSolved, edge: f64) {
     if s.doc.dragging() {
         return;
     }
@@ -520,18 +614,19 @@ fn show(
     }
 }
 
-/// Colours the parts that clash at the time shown.
-fn light(s: &mut crate::assembly::AssemblySession, d: &mut Draft, now: f64) {
+/// Colours the parts that clash at the time shown, or while it plays at any time `passed` since the
+/// last picture.
+fn light(s: &mut AssemblySession, d: &mut Draft, now: f64, passed: &[[f64; 2]]) {
     let playing = d.playing.is_some();
     d.lit.retain(|_, until| playing && *until > now);
     let mut rows = Vec::new();
     if let (Some(found), Some(at)) = (&d.clashes, d.shown_at())
         && s.doc.moves_as(&found.basis)
     {
-        // A picture stands for the time until the next one.
-        let ahead = if playing { d.speed.max(1.0) / FRAMES_PER_SECOND } else { 0.0 };
+        let there = [[at, at]];
+        let times: &[[f64; 2]] = if passed.is_empty() { &there } else { passed };
         for (i, clash) in found.clashes.clashes.iter().enumerate() {
-            if clash.first <= at + ahead + SAME && clash.last >= at - SAME {
+            if times.iter().any(|[from, to]| clash.first <= to + SAME && clash.last >= from - SAME) {
                 d.lit.insert(i, now + LIT);
             }
             if d.lit.contains_key(&i) {
@@ -576,18 +671,76 @@ pub(crate) fn shown(state: &AppState) -> serde_json::Value {
 mod tests {
     use super::*;
 
-    /// The review's case: a view kept in half a turn either way, taken as a key past the back.
+    fn looking(degrees: f32, time: f64) -> CameraKey {
+        let mut camera = Camera::default();
+        camera.set_pose("", glam::Vec3::ZERO, 600.0, degrees.to_radians(), 0.5);
+        view_key(&camera, time)
+    }
+
+    /// A timeline whose view is turned to angles at times, as a script counts them.
+    fn turned(keys: &[(f64, f64)]) -> Timeline {
+        let camera = keys.iter().map(|&(time, yaw)| CameraKey { yaw, ..looking(0.0, time) }).collect();
+        Timeline { camera, ..Timeline::default() }
+    }
+
+    /// The angles of the keys an edit leaves, in order of time.
+    fn yaws(edit: TimelineEdit) -> Vec<f64> {
+        edit.camera.unwrap().iter().map(|k| k.yaw.round()).collect()
+    }
+
+    /// Whichever edit makes two views neighbours, the way between them is the short one.
     #[test]
     fn a_view_is_reached_the_short_way_round() {
-        let mut camera = Camera::default();
         let mut line = Timeline::default();
-        for (time, looked, counted) in
-            [(0.0, 170.0, 170.0), (1.0, -170.0, 190.0), (2.0, 100.0, 100.0), (3.0, -90.0, 270.0)]
-        {
-            camera.set_pose("", glam::Vec3::ZERO, 600.0, f32::to_radians(looked), 0.5);
-            let key = view_key(&camera, &line, time);
-            assert!((key.yaw - counted).abs() < 1e-3, "{looked} at {time} s is {} and not {counted}", key.yaw);
-            line.camera = views_with(&line, key).camera.unwrap();
+        for (time, looked) in [(0.0, 170.0), (1.0, -170.0), (2.0, 100.0), (3.0, -90.0)] {
+            line.camera = views_with(&line, looking(looked, time)).camera.unwrap();
         }
+        assert_eq!(line.camera.iter().map(|k| k.yaw.round()).collect::<Vec<_>>(), [170.0, 190.0, 100.0, 270.0]);
+
+        // One put in place of another, one put between two, and the first one replaced.
+        let two = turned(&[(0.0, 0.0), (2.0, 170.0)]);
+        assert_eq!(yaws(views_with(&two, looking(-170.0, 2.0))), [0.0, -170.0]);
+        assert_eq!(yaws(views_with(&two, looking(-100.0, 1.0))), [0.0, -100.0, -190.0]);
+        assert_eq!(yaws(views_with(&two, looking(-170.0, 0.0))), [-170.0, -190.0]);
+
+        // Those between taken away, and one moved past another.
+        let mut line = turned(&[(0.0, 0.0), (1.0, 170.0), (2.0, 300.0), (3.0, 420.0), (4.0, 540.0)]);
+        for at in [1.0, 2.0, 3.0] {
+            line.camera = views_without(&line, at).camera.unwrap();
+        }
+        assert_eq!((line.camera[1].yaw - line.camera[0].yaw).abs().round(), 180.0);
+        let line = turned(&[(0.0, 0.0), (1.0, 170.0), (2.0, 340.0)]);
+        assert_eq!(yaws(views_moved(&line, 1.0, 3.0)), [0.0, -20.0, -190.0]);
+
+        // Two turns a script asked for are two still.
+        let spun = turned(&[(0.0, 0.0), (4.0, 720.0), (5.0, 800.0)]);
+        assert_eq!(yaws(views_with(&spun, looking(0.0, 2.0))), [0.0, 360.0, 720.0, 800.0]);
+        assert_eq!(yaws(views_with(&spun, looking(90.0, 4.0))), [0.0, 810.0, 800.0]);
+        assert_eq!(yaws(views_moved(&spun, 4.0, 1.0)), [0.0, 720.0, 800.0]);
+        assert_eq!(yaws(views_without(&spun, 5.0)), [0.0, 720.0]);
+    }
+
+    /// The clash of 17 ms the review missed: four times as fast, in a window of 14 pictures a
+    /// second, wherever the pictures fall and round the end.
+    #[test]
+    fn no_time_goes_by_between_two_pictures_unseen() {
+        for late in 0..20 {
+            let mut d = Draft { time: f64::from(late) * 0.05, repeat: true, ..Draft::default() };
+            let (mut seen, mut went) = (0, 0.0);
+            while went < 8.0 {
+                let by = 4.0 / 14.0;
+                let passed = d.go_on(by, 4.0, 4.0);
+                let long: f64 = passed.iter().map(|[from, to]| to - from).sum();
+                assert!((long - by).abs() < 1e-9, "{passed:?}");
+                seen += passed.iter().filter(|[from, to]| 1.008 <= *to && 1.025 >= *from).count();
+                went += by;
+            }
+            assert!(seen >= 2, "seen {seen} times from {} s", f64::from(late) * 0.05);
+        }
+        // A motion shorter than a picture is all passed, and one not solved yet waits at its edge.
+        let mut d = Draft { repeat: true, ..Draft::default() };
+        assert_eq!(d.go_on(0.4, 0.1, 0.1)[1], [0.0, 0.1]);
+        d.time = 1.0;
+        assert_eq!((d.go_on(0.4, 1.2, 4.0), d.time), (vec![[1.0, 1.2]], 1.2));
     }
 }

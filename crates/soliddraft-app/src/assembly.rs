@@ -1177,13 +1177,13 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
             }
         }
         AssemblyAction::Select(path) => {
+            // A click beside everything lets go of the timeline's too.
             state.assembly.timeline.selected = None;
             if let Some(s) = state.assembly.session.as_mut() {
                 s.select(path);
             }
         }
         AssemblyAction::Choose(path) => {
-            state.assembly.timeline.selected = None;
             if let Some(s) = state.assembly.session.as_mut() {
                 match s.chosen.iter().position(|p| *p == path) {
                     // A row taken away is not left selected.

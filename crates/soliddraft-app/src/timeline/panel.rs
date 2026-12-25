@@ -58,7 +58,42 @@ const SPEEDS: [f64; 5] = [0.25, 0.5, 1.0, 2.0, 4.0];
 pub struct Sheet {
     /// The seconds the ruler shows, from and how many; all of them when unset.
     window: Option<(f64, f64)>,
+    /// Those it showed when the pointer took hold of it. It shows them until that lets go, or the
+    /// time would run from the pointer.
+    gripped: Option<(f64, f64)>,
+    /// How many it showed last to show all.
+    all: f64,
     held: Option<Held>,
+}
+
+impl Sheet {
+    /// Where seconds are on `ruler`, for a timeline `length` long at `time`. To show all it is no
+    /// longer than that needs, and with the time beyond the end it changes only when the time is
+    /// off it, so a click on it leaves it as it is.
+    fn scale(&mut self, ruler: Rect, length: f64, time: f64) -> Scale {
+        let (left, width) = (ruler.left() + MARGIN, (ruler.width() - 2.0 * MARGIN).max(1.0));
+        let shown = |(from, span)| Scale { left, width, from, span };
+        if let Some(window) = self.gripped.or(self.window) {
+            return shown(window);
+        }
+        let holds = |span: f64| shown((0.0, span)).x(time) <= ruler.right();
+        let least = (1.08 * length).max(LEAST);
+        if holds(least) {
+            self.all = least;
+        } else if !holds(self.all) || time < self.all / 2.0 {
+            self.all = 1.08 * time;
+        }
+        shown((0.0, self.all))
+    }
+
+    pub(super) fn grabbed(&self) -> Option<Item> {
+        self.held.map(|held| held.item)
+    }
+
+    /// Lets go of what `there` has no more, or has at another time than when it was taken.
+    pub(super) fn settle(&mut self, there: impl Fn(Item) -> Option<[f64; 2]>) {
+        self.held = self.held.filter(|held| there(held.item) == Some(held.was));
+    }
 }
 
 /// Something of the timeline the pointer has hold of.
@@ -389,8 +424,7 @@ fn selected(ui: &mut Ui, s: &AssemblySession, item: Item, asks: &mut Vec<Ask>) {
 fn tracks(ui: &mut Ui, rect: Rect, s: &AssemblySession, d: &mut Draft, solved: &MotionSolved, asks: &mut Vec<Ask>) {
     let timeline = s.doc.timeline();
     let ruler = Rect::from_min_max(pos2(rect.left() + NAMES, rect.top()), pos2(rect.right(), rect.top() + RULER));
-    let (from, span) = d.sheet.window.unwrap_or((0.0, (1.08 * timeline.length().max(d.time)).max(LEAST)));
-    let scale = Scale { left: ruler.left() + MARGIN, width: (ruler.width() - 2.0 * MARGIN).max(1.0), from, span };
+    let scale = d.sheet.scale(ruler, timeline.length(), d.time);
     zoom(ui, Rect::from_min_max(ruler.min, rect.max), &scale, d);
     let corner = Rect::from_min_max(rect.min, ruler.left_bottom());
     let mut names =
@@ -412,7 +446,12 @@ fn tracks(ui: &mut Ui, rect: Rect, s: &AssemblySession, d: &mut Draft, solved: &
     });
     // The clip keeps what a zoomed ruler has to its left off the names.
     let painter = ui.painter().with_clip_rect(Rect::from_min_max(pos2(ruler.left(), rect.top()), rect.max));
-    draw_ruler(ui, &painter, ruler, &scale, d, (solved, motion_end(timeline)), asks);
+    let gripped = draw_ruler(ui, &painter, ruler, &scale, d, (solved, motion_end(timeline)), asks);
+    d.sheet.gripped = gripped.then_some((scale.from, scale.span));
+    // What was taken hold of may be gone, and with it what says that the pointer let go.
+    if !ui.input(|i| i.pointer.any_down()) {
+        d.sheet.held = None;
+    }
     ui.painter().vline(ruler.left() + 0.5, rect.y_range(), Stroke::new(1.0, theme::line()));
     let x = scale.x(d.time).round() + 0.5;
     painter.vline(x, ruler.bottom()..=rect.bottom(), Stroke::new(1.5, theme::accent()));
@@ -434,6 +473,7 @@ fn zoom(ui: &Ui, rect: Rect, scale: &Scale, d: &mut Draft) {
     d.sheet.window = Some((from.clamp(0.0, LONGEST - 0.2), span));
 }
 
+/// Draws the ruler, and whether the pointer has hold of it.
 fn draw_ruler(
     ui: &Ui,
     painter: &egui::Painter,
@@ -442,7 +482,7 @@ fn draw_ruler(
     d: &Draft,
     (solved, motion): (&MotionSolved, f64),
     asks: &mut Vec<Ask>,
-) {
+) -> bool {
     painter.rect_filled(rect, CornerRadius::ZERO, theme::panel_header());
     // How far the motion is solved, while that is not all.
     if !solved.whole
@@ -483,7 +523,9 @@ fn draw_ruler(
     if (ruler.clicked() || ruler.dragged())
         && let Some(at) = ruler.interact_pointer_pos()
     {
-        asks.push(Ask::Seek(scale.snapped(scale.time(at.x))));
+        // The room right of the last second is still that second; beyond the ruler it goes on.
+        let x = if at.x <= rect.right() { at.x.min(scale.left + scale.width) } else { at.x };
+        asks.push(Ask::Seek(scale.snapped(scale.time(x))));
     }
     let x = scale.x(d.time);
     let head = [(-5.5, -13.0), (5.5, -13.0), (5.5, -6.0), (0.0, 0.0), (-5.5, -6.0)];
@@ -492,6 +534,7 @@ fn draw_ruler(
     if ruler.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
     }
+    ruler.is_pointer_button_down_on()
 }
 
 fn popup(response: &Response, add: impl FnOnce(&mut Ui)) {

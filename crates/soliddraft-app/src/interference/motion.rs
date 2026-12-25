@@ -101,6 +101,16 @@ pub(crate) fn stop_for_panel(state: &mut AppState) {
     }
 }
 
+/// Stops it for whoever waits, as the user asks for in the panel. A tool call is told.
+pub(crate) fn stop_for_user(state: &mut AppState) {
+    let waiting = &mut state.assembly.clashes;
+    waiting.panel = false;
+    if std::mem::take(&mut waiting.asked) {
+        waiting.answer = Some(ToolOutput::error("The user stopped the search for clashes."));
+    }
+    cancel(state);
+}
+
 fn cancel(state: &mut AppState) {
     if let Some(session) = state.assembly.session.as_mut() {
         session.doc.cancel_clashes();
@@ -125,4 +135,21 @@ pub(crate) fn said(found: &MotionClashes) -> Value {
         "clashes": clashes, "until": time(found.until), "stops": found.stops, "parts_checked": found.parts,
         "skipped": found.skipped, "complete": found.skipped.is_empty() && found.stops.is_none(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_user_stops_the_assistants_search_too() {
+        let mut state = AppState::new(crate::startup::new_document());
+        state.assembly.clashes.asked = true;
+        // The panel closing leaves it, and its Cancel does not.
+        stop_for_panel(&mut state);
+        assert!(state.assembly.clashes.asked);
+        crate::timeline::apply(&mut state, crate::timeline::TimelineAction::StopClashes);
+        let waiting = &state.assembly.clashes;
+        assert!(!waiting.asked && waiting.answer.is_some());
+    }
 }

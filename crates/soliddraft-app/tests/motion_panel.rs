@@ -13,9 +13,10 @@ use glam::{DQuat, DVec3, Vec3};
 use ribbon::App;
 use soliddraft_app::assembly::{AssemblyAction, AssemblySession};
 use soliddraft_app::state::AppAction;
-use soliddraft_app::timeline::Draft;
+use soliddraft_app::timeline::{Draft, Item, TimelineAction};
 use soliddraft_assembly::{
-    Alignment, AssemblyDocument, ComponentId, EndpointSelector, FaceSelector, KernelSource, OpenOptions, Placement,
+    Alignment, AssemblyDocument, ComponentId, EndpointSelector, FaceSelector, KernelSource, MateEdit, OpenOptions,
+    Placement,
 };
 use soliddraft_document::{DocRef, identify_file};
 use soliddraft_kernel_api::SurfaceKind;
@@ -128,7 +129,10 @@ fn at(x: f64, y: f64, degrees: f64) -> Placement {
 /// The crank press of the motion clash tests, with a cover and its screws, saved. Its crank is at
 /// 180 degrees; a stop is in the slider's way from 1.676 s to 2.324 s of a turn in 4 s, and a thin
 /// tab in that of a pin under the crank from 1.008 s to 1.025 s, between two pictures.
-fn press(dir: &Path) -> PathBuf {
+///
+/// With `reach` the crank is at 270 degrees and the distance of the slider drives it instead, which
+/// the mates let go no further than 120 mm.
+fn press(dir: &Path, reach: bool) -> PathBuf {
     let shapes: [(Vec<Solid>, Placement); 9] = [
         (vec![bar(-20.0, &[-80.0, 0.0])], Placement::IDENTITY),
         (vec![bar(5.0, &[0.0, CRANK]), disc(0.0, 5.0, [38.0, 0.0], 0.25)], at(0.0, 0.0, 180.0)),
@@ -169,6 +173,13 @@ fn press(dir: &Path) -> PathBuf {
     p.doc.set_fixed(&p.ids[5..], true).unwrap();
     let ends = [p.plane(0, "Right plane"), p.plane(1, "Right plane"), p.plane(0, "Top plane")];
     p.doc.mate_angle("Drive", &ends[0], &ends[1], &ends[2], 180.0, false).unwrap();
+    if reach {
+        p.doc.edit_mates(&[("Drive".into(), MateEdit::Degrees(270.0))]).unwrap();
+        p.doc.delete_mate("Drive").unwrap();
+        let away = format!("{} mm", (ROD * ROD - CRANK * CRANK).sqrt());
+        let ends = [p.plane(0, "Right plane"), p.plane(3, "Right plane")];
+        p.doc.mate_distance("Reach", &ends[0], &ends[1], &away, Alignment::Aligned, false).unwrap();
+    }
     let lid = p.ids[7..].iter().map(|id| (*id).into()).collect();
     p.doc.add_explode_step(lid, DVec3::Z, 80.0).unwrap();
     p.doc.add_explode_step(vec![p.ids[2].into()], DVec3::Z, 40.0).unwrap();
@@ -248,7 +259,7 @@ fn solved(app: &mut App) {
 #[test]
 fn a_press_is_driven_played_and_taken_apart_in_the_panel() {
     let case = ribbon::case("motion-panel");
-    let file = press(&case.path(""));
+    let file = press(&case.path(""), false);
     let mut app = ribbon::app_at(ribbon::blank(), vec2(1280.0, 800.0), 1.0);
     case.run(&mut app, |app| {
         app.state_mut().state.push(AppAction::Open(Some(file)));
@@ -316,10 +327,17 @@ fn a_press_is_driven_played_and_taken_apart_in_the_panel() {
         app.run_steps(4);
         case.frame(app, "clash-1280-light");
 
-        // The motion plays on through them, each lit, the one between two pictures too.
+        // The motion plays on through them, each lit, the one between two pictures too. A click on
+        // one while it plays goes there and plays on.
         click(app, "Go to the start");
         assert!(coloured(app).is_empty());
         click(app, "Play");
+        ribbon::click_at(app, stop);
+        app.run_steps(2);
+        assert!(panel(app).is_playing() && panel(app).time > 1.676, "at {} s", panel(app).time);
+        assert_eq!(coloured(app), [3, 5]);
+        app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Timeline(TimelineAction::Seek(0.5))));
+        app.run_steps(30);
         let mut lit = std::collections::BTreeSet::new();
         while panel(app).time < 3.0 {
             app.step();
@@ -397,4 +415,199 @@ fn a_press_is_driven_played_and_taken_apart_in_the_panel() {
 
 fn middle_containing(app: &App, name: &str) -> Pos2 {
     app.get_by_label_contains(name).rect().center()
+}
+
+/// The press in the panel, with `mate` driven from the value it has to `value` at `time`.
+fn driven(app: &mut App, file: PathBuf, mate: &str, time: &str, value: &str) {
+    app.state_mut().state.push(AppAction::Open(Some(file)));
+    ribbon::until(app, "the press", |app| {
+        app.state().state.assembly.session.as_ref().is_some_and(|s| !s.doc.is_loading())
+    });
+    ribbon::run_command(app, "assembly_motion");
+    app.run_steps(4);
+    click(app, "Drive a mate");
+    click(app, mate);
+    enter(app, "Time", time);
+    enter(app, &format!("{mate} now"), value);
+}
+
+fn pointer(app: &App, pos: Pos2, pressed: bool) {
+    let (button, modifiers) = (PointerButton::Primary, Default::default());
+    app.event(egui::Event::PointerButton { pos, button, pressed, modifiers });
+}
+
+fn undo(app: &mut App) {
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    app.run_steps(4);
+}
+
+/// The time stays under the pointer: it neither runs off while the ruler is held near its end nor
+/// creeps with each click there.
+#[test]
+fn the_ruler_stays_under_the_pointer() {
+    let case = ribbon::case("motion-panel-ruler");
+    let file = press(&case.path(""), false);
+    let mut app = ribbon::app_at(ribbon::blank(), vec2(1280.0, 800.0), 1.0);
+    case.run(&mut app, |app| {
+        driven(app, file, "Drive", "4", "540");
+        solved(app);
+        let ruler = app.get_by_label("Timeline").rect();
+        for share in [0.95, 0.99] {
+            let at = egui::pos2(ruler.left() + share * ruler.width(), ruler.center().y);
+            app.hover_at(at);
+            app.run_steps(2);
+            pointer(app, at, true);
+            app.run_steps(2);
+            app.hover_at(at + vec2(1.0, 0.0));
+            app.run_steps(4);
+            let first = panel(app).time;
+            app.run_steps(40);
+            assert_eq!(panel(app).time, first, "held at {share} of the ruler");
+            pointer(app, at, false);
+            app.run_steps(4);
+            assert!((4.5..=5.2).contains(&panel(app).time), "{} s at {share}", panel(app).time);
+            for _ in 0..4 {
+                ribbon::click_at(app, at);
+                app.run_steps(4);
+            }
+            assert!((panel(app).time - first).abs() < 0.11, "{first} s crept to {} s", panel(app).time);
+        }
+        // Beyond its end it goes on, by as much as the pointer went.
+        let from = egui::pos2(ruler.left() + 0.5 * ruler.width(), ruler.center().y);
+        drag(app, from, 0.6 * ruler.width());
+        assert!((5.0..6.5).contains(&panel(app).time), "{} s", panel(app).time);
+    });
+}
+
+/// Where the mates stop the motion, playing ends, and from there Play begins again.
+#[test]
+fn a_stopped_motion_plays_again() {
+    let case = ribbon::case("motion-panel-stop");
+    let file = press(&case.path(""), true);
+    let mut app = ribbon::app_at(ribbon::blank(), vec2(1280.0, 800.0), 1.0);
+    case.run(&mut app, |app| {
+        driven(app, file, "Reach", "2", "200");
+        ribbon::until(app, "the motion", |app| {
+            let now = session(app).doc.motion_solved();
+            now.stops.is_some() && !now.working
+        });
+        click(app, "Go to the start");
+        // From the start, from where it ended, and from past that.
+        for past in [false, false, true] {
+            if past {
+                enter(app, "Time", "1.5");
+            }
+            click(app, "Play");
+            assert!(panel(app).is_playing() && panel(app).time < 0.3, "{} s", panel(app).time);
+            ribbon::until(app, "the end", |app| !panel(app).is_playing());
+            assert!((0.55..0.65).contains(&panel(app).time), "it ended at {} s", panel(app).time);
+        }
+    });
+}
+
+/// What the panel keeps of the timeline goes when the timeline no longer has it.
+#[test]
+fn nothing_of_the_panel_outlives_what_it_names() {
+    let case = ribbon::case("motion-panel-gone");
+    let file = press(&case.path(""), false);
+    let mut app = ribbon::app_at(ribbon::blank(), vec2(1280.0, 800.0), 1.0);
+    case.run(&mut app, |app| {
+        driven(app, file, "Drive", "4", "540");
+        solved(app);
+        let bar = |app: &App| app.query_by_label("Key time").is_some() || app.query_by_label("Step start").is_some();
+        let change = |app: &mut App, change: &dyn Fn(&mut AssemblyDocument)| {
+            change(&mut app.state_mut().state.assembly.session.as_mut().unwrap().doc);
+            app.run_steps(3);
+        };
+        let key = "Drive at 4 s: 540°";
+
+        // A key an undo takes away, while the pointer has it: it comes back where it was.
+        let at = middle(app, key);
+        app.hover_at(at);
+        app.run_steps(2);
+        pointer(app, at, true);
+        app.run_steps(2);
+        app.hover_at(at - vec2(150.0, 0.0));
+        app.run_steps(3);
+        assert!(bar(app) && panel(app).grabbed().is_some());
+        undo(app);
+        assert!(!bar(app), "the bar has a key that is gone");
+        pointer(app, at - vec2(150.0, 0.0), false);
+        app.run_steps(3);
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+        app.run_steps(4);
+        assert_eq!((middle(app, key), panel(app).grabbed()), (at, None));
+
+        // An explode step deleted elsewhere, and a mate.
+        let action = |action| AppAction::Assembly(AssemblyAction::Timeline(action));
+        app.state_mut().state.push(action(TimelineAction::AddSteps));
+        app.run_steps(4);
+        let step = middle_containing(app, "Step 3.");
+        ribbon::click_at(app, step);
+        app.run_steps(3);
+        let Some(Item::Step(id)) = panel(app).selected else { panic!("{:?}", panel(app).selected) };
+        change(app, &|doc| doc.delete_explode_step(id).unwrap());
+        assert_eq!((panel(app).selected, bar(app)), (None, false));
+        click(app, key);
+        assert!(bar(app));
+        change(app, &|doc| doc.delete_mate("Drive").unwrap());
+        assert_eq!((panel(app).selected, bar(app)), (None, false));
+        undo(app);
+        solved(app);
+
+        // Delete is for what was selected last, however that was.
+        let (cover, keys) = (session(app).components().len(), session(app).doc.timeline().motion_keys().len());
+        click(app, key);
+        let path = session(app).components().iter().map(|r| session(app).doc.table().path(*r)).next_back();
+        // As an insertion, a mirror or a pattern leaves it.
+        let s = app.state_mut().state.assembly.session.as_mut().unwrap();
+        (s.chosen, s.selected) = (path.iter().cloned().collect(), path);
+        app.run_steps(2);
+        app.key_press(egui::Key::Delete);
+        app.run_steps(4);
+        let left = (session(app).components().len(), session(app).doc.timeline().motion_keys().len());
+        assert_eq!(left, (cover - 1, keys));
+        undo(app);
+        click(app, key);
+        assert!(session(app).selected.is_none(), "a component and a key are both selected");
+
+        // A refusal stays until something else is done, or undone.
+        let refused = |app: &App| app.query_by_label_contains("There is a key at").is_some();
+        for by_hand in [true, false] {
+            click(app, key);
+            enter(app, "Key time", "0");
+            assert!(refused(app));
+            if by_hand {
+                click(app, "Go to the start")
+            } else {
+                undo(app)
+            }
+            assert!(!refused(app), "it stays, by hand {by_hand}");
+        }
+    });
+}
+
+/// In a low window the side column is cut where it ends, not drawn over the panel.
+#[test]
+fn the_side_column_ends_above_the_panel() {
+    let case = ribbon::case("motion-panel-low");
+    let file = press(&case.path(""), false);
+    let mut app = ribbon::app_at(ribbon::blank(), vec2(853.0, 480.0), 1.0);
+    case.run(&mut app, |app| {
+        app.state_mut().state.push(AppAction::Open(Some(file)));
+        app.run_steps(10);
+        ribbon::run_command(app, "assembly_motion");
+        app.run_steps(4);
+        let id = egui::Id::new("motion_panel");
+        let below = egui::PanelState::load(&app.ctx, id).expect("the panel was laid out").outer_rect;
+        let over = |app: &App| -> Vec<String> {
+            let there = ribbon::painted(app).into_iter().filter(|p| p.rect.bottom() > below.top() + 1.0);
+            there.map(|p| p.text).filter(|text| text.contains("istory")).collect()
+        };
+        assert_eq!(over(app), Vec::<String>::new());
+        case.frame(app, "low");
+        // The buttons there take their clicks.
+        click(app, "Repeat");
+        assert!(panel(app).repeat);
+    });
 }

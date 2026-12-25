@@ -23,9 +23,13 @@ pub(crate) struct FileChange {
 /// is no file.
 #[derive(Clone, Debug)]
 pub struct HeldChange {
+    /// The document the file holds.
     pub document: DocumentId,
+    /// The file's name.
     pub name: String,
+    /// The file as the step finds it.
     pub from: Option<Vec<u8>>,
+    /// The file as the step leaves it.
     pub to: Option<Vec<u8>>,
 }
 

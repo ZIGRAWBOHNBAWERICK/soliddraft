@@ -16,13 +16,13 @@ slow-timeout = { period = "60s", terminate-after = 30 }
 filter = 'binary_id(=soliddraft-app::p6_app_acceptance) & test(/^p20_rolling_corners_/)'
 threads-required = 2
 
-# The largest timing belt and belt pulley have about a thousand faces bounded by arcs off the
-# axis, whose measurement takes four to six minutes of one core; each takes two test threads
-# and twice the limit.
+# Timing belts and belt pulleys have up to a thousand faces bounded by arcs off the axis, and
+# measuring one takes up to five minutes of one core of a fast machine, two to three times that
+# on a hosted Linux runner. Each size takes two test threads and up to thirty minutes.
 [[profile.ci.overrides]]
-filter = 'binary_id(=soliddraft-app::generators) & test(/^the_largest_(timing_belt|belt_pulley)$/)'
+filter = 'binary_id(=soliddraft-app::generators) & test(/_(timing_belt|belt_pulley)$/)'
 threads-required = 2
-slow-timeout = { period = "60s", terminate-after = 20 }
+slow-timeout = { period = "60s", terminate-after = 30 }
 
 [profile.ci.junit]
 path = "junit.xml"

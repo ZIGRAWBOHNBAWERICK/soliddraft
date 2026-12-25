@@ -900,11 +900,11 @@ jobs:
       - uses: ./.github/actions/pinned-tool
         with:
           tool: wasm-opt
-      - name: Package the browser application
+      - name: Package the browser application, and check its size
         working-directory: crates/soliddraft-web
         env:
           CARGO_PROFILE_DEV_STRIP: symbols
-        run: trunk build --locked --dist ../../target/web-dist
+        run: python3 ../../ci/check-web-size.py ../../target/web-dist -- trunk build --locked --dist ../../target/web-dist
       - uses: actions/upload-artifact@v4
         with:
           name: web-application

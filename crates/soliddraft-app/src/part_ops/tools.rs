@@ -4,10 +4,12 @@
 use super::{With, components_of, refusal_words};
 use crate::command_tools::ProposedCall;
 use crate::state::AppState;
+use crate::to_solid::AskedBy;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use soliddraft_assembly::{
-    ComponentId, Direction, FaceSelector, MirrorAxis, MirrorChoice, MirrorPlane, OccurrencePath, PatternId, PatternRule,
+    ComponentId, Direction, FaceSelector, MirrorAxis, MirrorChoice, MirrorPlane, OccurrencePath, PatternId,
+    PatternRule, SolidsWanted,
 };
 use soliddraft_assistant::Caller;
 use soliddraft_assistant::tools::schema::{
@@ -80,11 +82,12 @@ pub(crate) fn pattern_params() -> Vec<(&'static str, Value)> {
     ]
 }
 
-const ACTIONS: [&str; 9] = [
+const ACTIONS: [&str; 10] = [
     "replace",
     "mirror",
     "pattern",
     "delete_pattern",
+    "to_solid",
     "fix",
     "float",
     "component_configuration",
@@ -101,7 +104,18 @@ pub(crate) fn parts_params() -> Vec<(&'static str, Value)> {
         ("action", one_of(&actions, "What to do. Give only that action's fields")),
         ("paths", optional(array(string("A component's path, such as \"4\""), "The components; one for replace"))),
         ("with", optional(string("Replace: the part or assembly file that takes its place"))),
-        ("every_copy", optional(boolean("Replace: also every other component placing the same file"))),
+        (
+            "every_copy",
+            optional(boolean(
+                "Replace: also every other component placing the same file. to_solid: also every part of the same shape",
+            )),
+        ),
+        (
+            "within",
+            optional(number(
+                "to_solid: the farthest a face may lie from the mesh, mm; taken from the mesh when left out",
+            )),
+        ),
         (
             "configuration",
             optional(string(
@@ -172,6 +186,26 @@ struct ReplaceInput {
     with: PathBuf,
     #[serde(default)]
     every_copy: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SolidInput {
+    paths: Vec<String>,
+    #[serde(default)]
+    every_copy: Option<bool>,
+    #[serde(default)]
+    within: Option<f64>,
+}
+
+impl SolidInput {
+    fn wanted(&self) -> Result<SolidsWanted, String> {
+        let chosen: Vec<OccurrencePath> = self.paths.iter().map(|p| path(p)).collect::<Result<_, _>>()?;
+        if chosen.is_empty() {
+            return Err("to_solid takes the meshes to convert in paths".into());
+        }
+        Ok(SolidsWanted { chosen, same_shape: self.every_copy.unwrap_or(false) })
+    }
 }
 
 #[derive(Deserialize)]
@@ -426,6 +460,10 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
             let done = super::replace(state, component, With::File(input.with), input.every_copy)?;
             json!({ "replaced": done.components, "unresolved_mates": done.unresolved, "notes": done.notes })
         }
+        "assembly_to_solid" => {
+            let input: SolidInput = read(input)?;
+            crate::to_solid::run(state, &input.wanted()?, input.within)?.answer()
+        }
         "assembly_mirror" => {
             let (plane, items, inner) = mirror_request(state, input)?;
             let done = super::mirror(state, &plane, &items, &inner)?;
@@ -497,6 +535,23 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
             let summary = format!("Replace {}{which}", labels(state, &cs));
             Ok((summary, vec![("With".into(), input.with.display().to_string())]))
         }
+        "assembly_to_solid" => {
+            let input: SolidInput = read(input)?;
+            let wanted = input.wanted()?;
+            let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
+            let plan = s.doc.plan_solids(&wanted).map_err(refusal_words)?;
+            let rows = plan.shapes.iter().flat_map(|shape| {
+                let places = format!("{} triangles", shape.mesh.triangle_count());
+                shape.looks.iter().map(move |look| (look.name.clone(), places.clone()))
+            });
+            let mut rows: Vec<(String, String)> = rows.collect();
+            if let Some(mm) = input.within {
+                rows.push(("Fitted within".into(), soliddraft_assembly::millimetres(mm)));
+            }
+            let named = wanted.chosen.iter().map(|p| label_of(state, p)).collect::<Vec<_>>().join(", ");
+            let more = if wanted.same_shape { " and every part of the same shape" } else { "" };
+            Ok((format!("Convert {named}{more} to solid"), rows))
+        }
         "assembly_mirror" => {
             let (plane, items, inner) = mirror_request(state, input)?;
             let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
@@ -545,7 +600,10 @@ pub(crate) fn propose(
     input: &Value,
     caller: &Caller,
 ) -> Option<Result<Value, String>> {
-    if !NAMES.contains(&name) || !matches!(caller, Caller::Assistant { .. }) || state.chat.book.auto_apply {
+    if !NAMES.contains(&name) || !matches!(caller, Caller::Assistant { .. }) {
+        return None;
+    }
+    if state.chat.book.auto_apply {
         return None;
     }
     Some(card(state, name, input).map(|(summary, rows)| {
@@ -559,15 +617,50 @@ pub(crate) fn propose(
     }))
 }
 
+/// Starts a change that can take minutes behind the window's own progress and Cancel, for a user
+/// who is there to see it. `None` for the others.
+fn in_window(state: &mut AppState, call: &ProposedCall, asked: AskedBy) -> Option<Result<(), String>> {
+    let (_, input) = unfolded(&call.tool, &call.input).ok().filter(|(one, _)| one == "assembly_to_solid")?;
+    let input = read(&input).and_then(|input: SolidInput| Ok((input.wanted()?, input.within)));
+    Some(input.and_then(|(wanted, within)| crate::to_solid::begin(state, &wanted, within, asked)))
+}
+
+/// Starts such a change for a call of the assistant that needs no click. Its answer comes once
+/// the work has ended ([`crate::to_solid::ToSolid::answer`]). `None` when the call runs at once.
+pub(crate) fn start_for_assistant(
+    state: &mut AppState,
+    name: &str,
+    input: &Value,
+    caller: &Caller,
+) -> Option<Result<(), String>> {
+    if !matches!(caller, Caller::Assistant { .. }) || !state.chat.book.auto_apply {
+        return None;
+    }
+    let card = input["proposal_id"].as_str().filter(|id| name == "apply" && is_proposal(state, id));
+    let call = match card {
+        Some(id) => match state.chat.book.pending_call(&state.doc, id) {
+            Ok(call) => call,
+            Err(why) => return Some(Err(why)),
+        },
+        None if NAMES.contains(&name) => ProposedCall { tool: name.to_owned(), input: input.clone() },
+        None => return None,
+    };
+    in_window(state, &call, AskedBy { card: card.map(str::to_owned), waits: true })
+}
+
 /// Whether proposal `id` is one of these changes.
 pub(crate) fn is_proposal(state: &AppState, id: &str) -> bool {
     state.chat.book.get(id).and_then(|p| p.call.as_ref()).is_some_and(|call| NAMES.contains(&call.tool.as_str()))
 }
 
-/// Runs a pending proposal for the user.
-pub(crate) fn apply_proposal(state: &mut AppState, id: &str) -> Result<Value, String> {
+/// Runs a pending proposal for the user. `None` when it only started: the card then stays as it
+/// is until the work has ended.
+pub(crate) fn apply_proposal(state: &mut AppState, id: &str) -> Result<Option<Value>, String> {
     let call = state.chat.book.pending_call(&state.doc, id)?;
+    if let Some(started) = in_window(state, &call, AskedBy { card: Some(id.to_owned()), waits: false }) {
+        return started.map(|()| None);
+    }
     let answer = execute(state, &call.tool, &call.input)?;
     state.chat.book.applied_by_app(&mut state.doc, id)?;
-    Ok(answer)
+    Ok(Some(answer))
 }

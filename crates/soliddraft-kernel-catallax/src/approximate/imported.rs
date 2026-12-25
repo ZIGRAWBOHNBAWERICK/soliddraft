@@ -448,7 +448,7 @@ pub(super) fn face_keys(
 }
 
 /// The faces of an opened body by their numbers in the file, in the order the file lists them.
-fn listed_faces(opened: &OpenedStep, index: usize) -> Vec<String> {
+pub(crate) fn listed_faces(opened: &OpenedStep, index: usize) -> Vec<String> {
     match opened.body(index) {
         Some(BodyView::Certified { model, body }) => {
             let keys = face_keys(model, body);

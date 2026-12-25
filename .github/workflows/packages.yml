@@ -261,12 +261,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: ./.github/actions/download
+        with:
+          set: playwright
       - name: Smoke-test the packaged browser build
+        # The runner's own Chrome, so no browser is downloaded.
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
         run: |
           mkdir -p "$RUNNER_TEMP/web-smoke"
           unzip dist/*-web.zip -d "$RUNNER_TEMP/web-smoke/site"
-          npm install --prefix "$RUNNER_TEMP/web-smoke" playwright@1.56.1
-          "$RUNNER_TEMP/web-smoke/node_modules/.bin/playwright" install --with-deps chromium
+          python3 ci/fetch.py npm playwright "$RUNNER_TEMP/web-smoke"
           NODE_PATH="$RUNNER_TEMP/web-smoke/node_modules" node packaging/smoke-web.cjs \
             "$RUNNER_TEMP/web-smoke/site" "$RUNNER_TEMP/web-smoke/browser.png"
       - uses: actions/upload-artifact@v4

@@ -28,6 +28,7 @@ async function main() {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     browser = await chromium.launch({
       headless: true,
+      executablePath: process.env.CHROMIUM_PATH || undefined,
       args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
     });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });

@@ -113,27 +113,7 @@ def bootstrap_script():
     return (ROOT / 'ci/install-tool.py').read_text()
 
 
-def http_error(code):
-    return urllib.error.HTTPError('https://example.invalid', code, 'error', {}, None)
-
-
 class PinnedTools(unittest.TestCase):
-    def test_asset_api_authentication_is_not_forwarded_to_download_redirects(self):
-        namespace = {'__name__': 'installer'}
-        exec(compile(bootstrap_script(), 'bootstrap', 'exec'), namespace)
-        with mock.patch.dict(os.environ, GH_TOKEN='test-only-token'), \
-             mock.patch('urllib.request.urlopen', return_value=io.BytesIO(b'asset')) as invoke:
-            namespace['download']('https://api.github.com/repos/example/tools/releases/assets/1', 'tool')
-            request = invoke.call_args.args[0]
-            self.assertEqual(request.get_header('Authorization'), 'Bearer test-only-token')
-            redirect = urllib.request.HTTPRedirectHandler().redirect_request(
-                request, None, 302, 'Found', {}, 'https://release-assets.githubusercontent.com/asset')
-            self.assertIsNone(redirect.get_header('Authorization'))
-        with mock.patch.dict(os.environ, GH_TOKEN='test-only-token'), \
-             mock.patch('urllib.request.urlopen', return_value=io.BytesIO(b'asset')) as invoke:
-            namespace['download']('https://example.invalid/asset', 'tool')
-            self.assertIsNone(invoke.call_args.args[0].get_header('Authorization'))
-
     def test_wasm_bindgen_cli_matches_the_locked_crate(self):
         lock = tomllib.loads((ROOT / 'Cargo.lock').read_text())
         versions = {p['version'] for p in lock['package'] if p['name'] == 'wasm-bindgen'}
@@ -204,74 +184,14 @@ class PinnedTools(unittest.TestCase):
                 with mock.patch.object(sys, 'argv', ['bootstrap', str(root), str(prefix)]), \
                      mock.patch('platform.system', return_value='Linux'), \
                      mock.patch('platform.machine', return_value='x86_64'), \
-                     mock.patch('urllib.request.urlopen', return_value=io.BytesIO(payload)):
+                     mock.patch('time.sleep'), mock.patch('sys.stderr', io.StringIO()), \
+                     mock.patch('urllib.request.urlopen',
+                                side_effect=lambda *_, **__: io.BytesIO(payload)):
                     if valid:
                         exec(compile(script, 'bootstrap', 'exec'), {'__name__': '__main__'})
                     else:
-                        with self.assertRaisesRegex(SystemExit, 'checksum mismatch'):
+                        with self.assertRaisesRegex(SystemExit, 'does not have the pinned checksum'):
                             exec(compile(script, 'bootstrap', 'exec'), {'__name__': '__main__'})
                 self.assertEqual((prefix / 'bin/cargo-nextest').read_bytes(), binary)
             self.assertEqual({str(p.relative_to(prefix)) for p in prefix.rglob('*')},
                              {'bin', 'bin/cargo-nextest', '.cargo-nextest.json'})
-
-    def run_with_downloads(self, downloads):
-        """Runs the installer against `downloads`, one per urlopen call, and returns the
-        number of calls and the backoff delays it slept."""
-        binary = b'#!/bin/sh\necho pinned-nextest\n'
-        payload = pinned_payload(binary)
-        calls = []
-
-        def urlopen(url, timeout):
-            outcome = downloads[len(calls)]
-            calls.append(url)
-            if isinstance(outcome, BaseException):
-                raise outcome
-            return io.BytesIO(payload)
-
-        with tempfile.TemporaryDirectory() as directory:
-            root = pathlib.Path(directory) / 'repo'
-            (root / 'ci').mkdir(parents=True)
-            prefix = pathlib.Path(directory) / 'tools'
-            asset = {'target': 'x86_64-unknown-linux-gnu',
-                     'sha256': hashlib.sha256(payload).hexdigest()}
-            (root / 'ci/tools').write_text(json.dumps(
-                {'cargo-nextest': {'version': '0.9.148', 'platforms': {'Linux-x86_64': asset}}}))
-            with mock.patch.object(sys, 'argv', ['bootstrap', str(root), str(prefix)]), \
-                 mock.patch('platform.system', return_value='Linux'), \
-                 mock.patch('platform.machine', return_value='x86_64'), \
-                 mock.patch('urllib.request.urlopen', side_effect=urlopen), \
-                 mock.patch('time.sleep') as sleep, \
-                 mock.patch('sys.stderr', io.StringIO()):
-                try:
-                    exec(compile(bootstrap_script(), 'bootstrap', 'exec'), {'__name__': '__main__'})
-                    installed = (prefix / 'bin/cargo-nextest').read_bytes() == binary
-                except BaseException as error:
-                    installed = error
-            return len(calls), [c.args[0] for c in sleep.call_args_list], installed
-
-    def test_installer_retries_a_transient_forge_failure(self):
-        """CI shards failed on a 503 and on a read timeout from the release download."""
-        calls, delays, installed = self.run_with_downloads(
-            [http_error(503), TimeoutError('The read operation timed out'),
-             ConnectionResetError(), http_error(429), 'ok'])
-        self.assertIs(installed, True)
-        self.assertEqual((calls, delays), (5, [5, 10, 20, 40]))
-
-    def test_installer_retries_an_explicit_api_rate_limit(self):
-        error = urllib.error.HTTPError('https://api.github.com/asset', 403, 'rate limit',
-                                       {'X-RateLimit-Remaining': '0'}, None)
-        calls, delays, installed = self.run_with_downloads([error, 'ok'])
-        self.assertIs(installed, True)
-        self.assertEqual((calls, delays), (2, [5]))
-
-    def test_installer_does_not_retry_a_missing_release(self):
-        calls, delays, installed = self.run_with_downloads([http_error(404), 'ok'])
-        self.assertIsInstance(installed, SystemExit)
-        self.assertIn('HTTP 404', str(installed))
-        self.assertEqual((calls, delays), (1, []))
-
-    def test_installer_gives_up_after_its_last_attempt(self):
-        calls, delays, installed = self.run_with_downloads([http_error(502)] * 5 + ['ok'])
-        self.assertIsInstance(installed, SystemExit)
-        self.assertIn('failed after 5 attempts (HTTP 502)', str(installed))
-        self.assertEqual((calls, len(delays)), (5, 4))

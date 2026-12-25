@@ -13,7 +13,7 @@ pub use write::{StepPlan, StepWritten, write_step};
 use soliddraft_kernel_api::KernelError;
 
 /// A kernel's refusal of a file: its own sentence, without the error's kind.
-fn said(error: KernelError) -> String {
+pub(crate) fn said(error: KernelError) -> String {
     match error {
         KernelError::InvalidInput(message) => message,
         other => other.to_string(),
@@ -395,34 +395,45 @@ pub struct BuiltPart {
 /// A part file as the assembly places it: its id, revision and display copy, read from
 /// the file without a kernel.
 fn placed(bytes: Vec<u8>) -> Result<Part, String> {
-    let identity = soliddraft_document::identify(std::io::Cursor::new(&bytes)).map_err(|e| e.to_string())?;
-    let (mesh, made_by) = soliddraft_model::display::read_for_styling(&bytes, Level::Standard)
-        .map_err(|e| e.to_string())?
-        .ok_or("the part has no display data")?;
-    let copy = RefCopy::part(identity.id, identity.revision, &mesh, &made_by);
-    Ok(Part { id: identity.id, bytes, copy })
+    let copy = part_copy(&bytes)?;
+    Ok(Part { id: copy.document, bytes, copy })
 }
 
-/// One part's document, imported from its own STEP file as any part is.
-pub fn build_part(kernel: &Arc<dyn Kernel>, definition: &StepDefinition) -> Result<BuiltPart, String> {
-    const UNREAD: &str = "the part could not be read";
-    let StepContent::Part { step, colour } = &definition.content else { return Err(UNREAD.into()) };
-    let file = ImportStepFeature::new(format!("{}.step", definition.name), step.clone());
-    let solids = kernel.source_solid_names(ImportFormat::Step, step).map_err(|e| e.to_string())?;
-    let selected: Vec<ImportStepFeature> = if solids.len() > 1 {
-        solids
-            .into_iter()
-            .map(|entity| {
+/// The display copy an assembly keeps of a new part file, read from the file's own display
+/// data without a kernel.
+pub fn part_copy(bytes: &[u8]) -> Result<RefCopy, String> {
+    let identity = soliddraft_document::identify(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let (mesh, made_by) = soliddraft_model::display::read_for_styling(bytes, Level::Standard)
+        .map_err(|e| e.to_string())?
+        .ok_or("the part has no display data")?;
+    Ok(RefCopy::part(identity.id, identity.revision, &mesh, &made_by))
+}
+
+/// Imports `files`, one import feature for each solid in them, as File > Import does. Also
+/// whether every solid was built: one that was not is left out, and the others stay.
+pub(crate) fn import_solids(
+    kernel: &Arc<dyn Kernel>,
+    name: &str,
+    files: &[ImportStepFeature],
+) -> Result<(PartDocument, bool), String> {
+    let mut selected: Vec<ImportStepFeature> = Vec::new();
+    for file in files {
+        let solids = match file.format {
+            ImportFormat::Mesh => Vec::new(),
+            format => kernel.source_solid_names(format, &file.source).map_err(|e| e.to_string())?,
+        };
+        if solids.len() > 1 {
+            selected.extend(solids.into_iter().map(|entity| {
                 let mut one = file.clone();
                 one.source_solid = Some(entity);
                 one
-            })
-            .collect()
-    } else {
-        vec![file]
-    };
+            }));
+        } else {
+            selected.push(file.clone());
+        }
+    }
     let import = |imports: &[ImportStepFeature]| -> Result<PartDocument, String> {
-        let mut doc = PartDocument::new(definition.name.clone(), kernel.clone());
+        let mut doc = PartDocument::new(name.to_owned(), kernel.clone());
         // Several solids are a body each, numbered from the part's first.
         for (body, one) in (0u32..).zip(imports) {
             let kind = FeatureKind::ImportStep(one.clone());
@@ -435,22 +446,34 @@ pub fn build_part(kernel: &Arc<dyn Kernel>, definition: &StepDefinition) -> Resu
         }
         Ok(doc)
     };
-    let mut doc = import(&selected)?;
+    let doc = import(&selected)?;
     // A body that does not build leaves the others, as File > Import STEP does.
     let built: Vec<bool> = doc.features().iter().map(|f| matches!(doc.status(f.id), Some(FeatureStatus::Ok))).collect();
-    let whole = built.iter().all(|ok| *ok);
-    if !whole {
-        let admitted: Vec<ImportStepFeature> =
-            selected.iter().zip(&built).filter(|(_, ok)| **ok).map(|(f, _)| f.clone()).collect();
-        if admitted.is_empty() {
-            return Err(UNREAD.into());
-        }
-        doc = import(&admitted)?;
+    if built.iter().all(|ok| *ok) {
+        return Ok((doc, true));
     }
-    let drawn = doc
-        .live_bodies()
-        .iter()
-        .all(|(_, body)| kernel.undrawn_faces(*body).is_ok_and(|faces| faces.iter().all(|face| face.empty)));
+    let admitted: Vec<ImportStepFeature> =
+        selected.iter().zip(&built).filter(|(_, ok)| **ok).map(|(f, _)| f.clone()).collect();
+    if admitted.is_empty() {
+        return Err(UNREAD.into());
+    }
+    Ok((import(&admitted)?, false))
+}
+
+const UNREAD: &str = "the part could not be read";
+
+/// Whether the picture of `doc` has every face that has something to draw.
+pub(crate) fn drawn(doc: &PartDocument) -> bool {
+    let whole = |body| doc.kernel().undrawn_faces(body).is_ok_and(|faces| faces.iter().all(|face| face.empty));
+    doc.live_bodies().iter().all(|(_, body)| whole(*body))
+}
+
+/// One part's document, imported from its own STEP file as any part is.
+pub fn build_part(kernel: &Arc<dyn Kernel>, definition: &StepDefinition) -> Result<BuiltPart, String> {
+    let StepContent::Part { step, colour } = &definition.content else { return Err(UNREAD.into()) };
+    let file = ImportStepFeature::new(format!("{}.step", definition.name), step.clone());
+    let (mut doc, whole) = import_solids(kernel, &definition.name, &[file])?;
+    let drawn = drawn(&doc);
     let added: Vec<_> = doc.features().iter().map(|f| f.id).collect();
     doc.adopt_step_pmi(&added);
     if let Some(rgb) = colour {

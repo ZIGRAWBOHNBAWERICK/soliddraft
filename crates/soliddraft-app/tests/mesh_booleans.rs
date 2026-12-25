@@ -430,6 +430,7 @@ fn imported(kernel: &dyn Kernel, mesh: &Mesh, name: &str) -> soliddraft_kernel_a
         decisions: &[],
         route: None,
         numbering: None,
+        pose: None,
     };
     kernel.import_source(ImportFormat::Mesh, &OpTag::new(format!("{name}.import")), &request).unwrap().bodies[0]
         .result

@@ -2,6 +2,21 @@
   "files": {
     "ci/install-rust-toolchain.py": "all",
     "ci/install-tool.py": "all",
+    "ci/fetch.py": "all",
+    "ci/downloads.json": "all",
+    "ci/test_fetch.py": [],
+    "ci/npm/browser-tools/package.json": [
+      "web"
+    ],
+    "ci/npm/browser-tools/package-lock.json": [
+      "web"
+    ],
+    "ci/npm/playwright/package.json": [
+      "package-web"
+    ],
+    "ci/npm/playwright/package-lock.json": [
+      "package-web"
+    ],
     "ci/balance.py": [
       "lint",
       "test-linux",
@@ -33,6 +48,7 @@
     "ci/chrome.mjs": [
       "web"
     ],
+    "ci/test_chrome.py": [],
     "ci/canvas-browser.mjs": [
       "web"
     ],

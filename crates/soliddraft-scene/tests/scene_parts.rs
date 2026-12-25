@@ -2,6 +2,7 @@
 //! payloads, files outside the opened folder, B-rep prims, and what a look does or names.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use base64::Engine;
 use glam::DVec3;
@@ -9,6 +10,8 @@ use serde_json::{Value, json};
 use soliddraft_assembly::reference_mesh::MeshDocument;
 use soliddraft_assembly::surface::{Channel, Slot};
 use soliddraft_assembly::{AssemblyDocument, KernelSource, OpenOptions};
+use soliddraft_document::DocKind;
+use soliddraft_kernel_api::Kernel;
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_scene::export::Weigh;
 use soliddraft_scene::{BrepValues, Options, Scene, assemble, export, read};
@@ -229,6 +232,7 @@ fn usd_follows_references_and_payloads_inside_the_folder() {
 
 #[test]
 fn brep_prims_are_read_into_arrays_and_every_skip_is_named() {
+    let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
     let dir = scratch("brep");
     let body = "def Xform \"Moved\"\n{\n double3 xformOp:translate = (5, 0, 0)\n uniform token[] xformOpOrder = [\"xformOp:translate\"]\n \
         def BrepArray \"Solid\" (prepend apiSchemas = [\"BrepPointAPI:vertexPoint\"])\n {\n \
@@ -236,7 +240,7 @@ fn brep_prims_are_read_into_arrays_and_every_skip_is_named() {
         uniform token[] face:surfaceType = [\"BrepSurfacePlaneAPI\"]\n uniform int2[] edge:vertexIndices = [(0, 1)]\n \
         uniform uint[] loop:edgeuseCount = [4]\n }\n}\n\
         def Camera \"Eye\"\n{\n}\ndef SphereLight \"Lamp\"\n{\n}\ndef Points \"Dust\"\n{\n}\ndef Cube \"Kept\"\n{\n}\n";
-    let scene = read(&write(&dir.join("brep.usda"), stage(body)), &Options::default()).unwrap();
+    let mut scene = read(&write(&dir.join("brep.usda"), stage(body)), &Options::default()).unwrap();
     let [brep] = scene.breps.as_slice() else { panic!("one B-rep: {:?}", scene.breps) };
     assert_eq!(
         (brep.source.as_str(), brep.schemas.as_slice()),
@@ -249,13 +253,136 @@ fn brep_prims_are_read_into_arrays_and_every_skip_is_named() {
     assert_eq!(array("loop:edgeuseCount"), &BrepValues::Integers(vec![4]));
     assert_eq!(array("brep:intersectTol3d"), &BrepValues::Reals(vec![0.001]));
     assert!(brep.to_root.transform_point3(DVec3::ZERO).abs_diff_eq(DVec3::new(5.0, 0.0, 0.0), 1e-9));
-    for what in ["/World/Moved/Solid. Coming soon", "/World/Eye", "/World/Lamp", "/World/Dust"] {
+    // It has no faces to close, so no part comes of it and its group goes with it.
+    scene.make_solids(&kernel, &|_, _, _| true).unwrap();
+    assert!(scene.breps.is_empty() && scene.parts.is_empty());
+    assert_eq!(scene.nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["World", "Kept"]);
+    for what in ["left out: /World/Moved/Solid (", "/World/Eye", "/World/Lamp", "/World/Dust"] {
         assert!(noted(&scene, what), "{what}: {:?}", scene.notes);
     }
     // With nothing to show, the refusal says what was there.
     let only = stage("def BrepArray \"Solid\"\n{\n}");
-    let refused = read(&write(&dir.join("only.usda"), only), &Options::default()).unwrap_err().to_string();
-    assert!(refused.contains("no mesh bodies") && refused.contains("BrepArray"), "{refused}");
+    let file = write(&dir.join("only.usda"), only);
+    let mut scene = open(&file);
+    scene.make_solids(&kernel, &|_, _, _| true).unwrap();
+    let refused = assemble::write(&scene, &file, &dir.join("only.dwasm")).unwrap_err().to_string();
+    assert!(refused.contains("no mesh bodies or solids") && refused.contains("/World/Solid ("), "{refused}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A drum as a `BrepArray` prim holds it, in centimetres: a wall with its seam and two caps, 4 cm
+/// across and 3 cm tall, with the top cap in a colour of its own.
+const DRUM: &str = r#"
+def Xform "Stand"
+{
+    double3 xformOp:translate = (10, 0, 0)
+    float3 xformOp:scale = (2, 2, 2)
+    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    def BrepArray "Drum" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        rel material:binding = </World/Looks/grey>
+        uniform uint[] brep:regionCount = [2]
+        uniform uint[] region:shellCount = [1, 1]
+        uniform token[] region:type = ["voidRegion", "solidRegion"]
+        uniform uint[] shell:faceuseCount = [3, 3]
+        uniform uint[] faceuse:faceIndex = [0, 1, 2, 0, 1, 2]
+        uniform token[] faceuse:orientationType = ["same", "same", "same", "opposite", "opposite", "opposite"]
+        uniform uint[] face:loopCount = [1, 1, 1]
+        uniform token[] face:surfaceType = ["BrepSurfaceCylinderAPI", "BrepSurfacePlaneAPI", "BrepSurfacePlaneAPI"]
+        uniform uint[] loop:edgeuseCount = [4, 1, 1]
+        uniform uint[] loop:vertexIndex = [0, 0, 0]
+        uniform uint[] edgeuse:edgeIndex = [0, 2, 1, 2, 0, 1]
+        uniform token[] edgeuse:orientationType = ["same", "same", "opposite", "opposite", "opposite", "same"]
+        uniform token[] edge:curveType = ["BrepCurve3dCircleAPI", "BrepCurve3dCircleAPI", "BrepCurve3dLineAPI"]
+        uniform double2[] edge:range = [(0, 6.283185307179586), (0, 6.283185307179586), (0, 3)]
+        uniform int2[] edge:vertexIndices = [(0, 0), (1, 1), (0, 1)]
+        uniform point3d[] brep:vertexPoint:point:position = [(2, 0, 0), (2, 0, 3)]
+        uniform point3d[] brep:surface:cylinder:origin = [(0, 0, 0)]
+        uniform vector3d[] brep:surface:cylinder:axis = [(0, 0, 1)]
+        uniform vector3d[] brep:surface:cylinder:refDirection = [(1, 0, 0)]
+        uniform double[] brep:surface:cylinder:radius = [2]
+        uniform point3d[] brep:surface:plane:origin = [(0, 0, 0), (0, 0, 3)]
+        uniform vector3d[] brep:surface:plane:axis = [(0, 0, -1), (0, 0, 1)]
+        uniform vector3d[] brep:surface:plane:refDirection = [(1, 0, 0), (1, 0, 0)]
+        uniform point3d[] brep:edge3dCircle:curve3d:circle:center = [(0, 0, 0), (0, 0, 3)]
+        uniform vector3d[] brep:edge3dCircle:curve3d:circle:axis = [(0, 0, 1), (0, 0, 1)]
+        uniform vector3d[] brep:edge3dCircle:curve3d:circle:refDirection = [(1, 0, 0), (1, 0, 0)]
+        uniform double[] brep:edge3dCircle:curve3d:circle:radius = [2, 2]
+        uniform point3d[] brep:edge3dLine:curve3d:line:origin = [(2, 0, 0)]
+        uniform vector3d[] brep:edge3dLine:curve3d:line:direction = [(0, 0, 1)]
+        def GeomSubset "lid" (prepend apiSchemas = ["MaterialBindingAPI"])
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [2]
+            rel material:binding = </World/Looks/red>
+        }
+    }
+}
+def Scope "Looks"
+{
+    def Material "grey"
+    {
+        token outputs:surface.connect = </World/Looks/grey/S.outputs:surface>
+        def Shader "S"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.5, 0.5, 0.5)
+            token outputs:surface
+        }
+    }
+    def Material "red"
+    {
+        token outputs:surface.connect = </World/Looks/red/S.outputs:surface>
+        def Shader "S"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (1, 0, 0)
+            token outputs:surface
+        }
+    }
+}
+"#;
+
+/// A USD solid comes in as a part with its own faces: in millimetres, standing where the file has
+/// it with Y up turned to Z up, its scale in the part and its lid in its own colour.
+#[test]
+fn a_usd_solid_comes_in_as_a_part_in_its_place() {
+    let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
+    let dir = scratch("drum");
+    let stage = stage(DRUM).replace("metersPerUnit = 0.001", "metersPerUnit = 0.01").replace("\"Z\"", "\"Y\"");
+    let file = write(&dir.join("drum.usda"), stage);
+    let mut scene = open(&file);
+    scene.make_solids(&kernel, &|_, _, _| true).unwrap();
+    let out = dir.join("drum.dwasm");
+    let written = assemble::write(&scene, &file, &out).unwrap();
+    assert_eq!(written.record["notes"], json!([]), "{:?}", scene.notes);
+    let mut doc = AssemblyDocument::open(&out, OpenOptions::default()).unwrap();
+    doc.finish_loading();
+    let table = doc.table();
+    let rows = (1..table.len() as u32).map(soliddraft_assembly::OccurrenceIndex);
+    let row = rows.into_iter().find(|r| doc.store().get(table.definition(*r)).kind == DocKind::Part).unwrap();
+    assert_eq!(doc.label(row), "Drum");
+    // Two times as large, 100 mm along X, its axis along the file's Z, which is -Y here.
+    let b = table.bounds(row);
+    let (lo, hi) = (DVec3::new(60.0, -60.0, -40.0), DVec3::new(140.0, 0.0, 40.0));
+    assert!(b.min.abs_diff_eq(lo, 0.5) && b.max.abs_diff_eq(hi, 0.5), "{b:?}");
+    let part = std::fs::read(dir.join("drum.parts/Drum.dwprt")).unwrap();
+    let part = soliddraft_model::Document::from_bytes(&part, kernel.clone()).unwrap();
+    let body = part.body().unwrap();
+    let volume = kernel.mass_properties(body).unwrap().volume;
+    let expected = std::f64::consts::PI * 40.0 * 40.0 * 60.0;
+    assert!((volume - expected).abs() < 1e-3 * expected, "{volume} for {expected}");
+    let colours = part.appearance_table(None);
+    let faces = kernel.topology(body).unwrap().faces;
+    let mut red: Vec<f64> = Vec::new();
+    for face in &faces {
+        if colours.of(face.id).base_color.g == 0 {
+            red.push(face.centroid.z);
+        }
+    }
+    assert_eq!(faces.len(), 3);
+    assert!(red.len() == 1 && (red[0] - 60.0).abs() < 1e-6, "the lid alone is red: {red:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -190,7 +190,7 @@ jobs:
           if command -v python3 >/dev/null 2>&1 && [[ -f ci/blade-disk.py ]]; then
             python3 ci/blade-disk.py stop || disk_failed=1
           fi
-          rm -rf -- "$GITHUB_WORKSPACE/target" "$GITHUB_WORKSPACE/.ci-cargo" "$GITHUB_WORKSPACE/.ci-rustup" "$GITHUB_WORKSPACE/.ci-catallax" "$GITHUB_WORKSPACE/.ci-ocp8"
+          rm -rf -- "$GITHUB_WORKSPACE/target" "$GITHUB_WORKSPACE/.ci-cargo" "$GITHUB_WORKSPACE/.ci-rustup" "$GITHUB_WORKSPACE/.ci-catallax" "$GITHUB_WORKSPACE/.ci-ocp8" "$GITHUB_WORKSPACE/.ci-downloads"
           rm -rf -- "$RUNNER_TEMP/test-archives" "$RUNNER_TEMP/workspace-tests.tar.zst" "$RUNNER_TEMP/listing.json" "$RUNNER_TEMP/partitions" "$RUNNER_TEMP/application-loop" "$RUNNER_TEMP/bracket-export" "$RUNNER_TEMP/soliddraft-runtime"
           chown -R "$(stat -c '%u:%g' "$GITHUB_WORKSPACE")" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
           # Only images labelled for this job may be pruned; the pinned base is retained.
@@ -296,7 +296,7 @@ jobs:
           if command -v python3 >/dev/null 2>&1 && [[ -f ci/blade-disk.py ]]; then
             python3 ci/blade-disk.py stop || disk_failed=1
           fi
-          rm -rf -- "$GITHUB_WORKSPACE/target" "$GITHUB_WORKSPACE/.ci-cargo" "$GITHUB_WORKSPACE/.ci-rustup" "$GITHUB_WORKSPACE/.ci-catallax" "$GITHUB_WORKSPACE/.ci-ocp8"
+          rm -rf -- "$GITHUB_WORKSPACE/target" "$GITHUB_WORKSPACE/.ci-cargo" "$GITHUB_WORKSPACE/.ci-rustup" "$GITHUB_WORKSPACE/.ci-catallax" "$GITHUB_WORKSPACE/.ci-ocp8" "$GITHUB_WORKSPACE/.ci-downloads"
           rm -rf -- "$RUNNER_TEMP/test-archives" "$RUNNER_TEMP/workspace-tests.tar.zst" "$RUNNER_TEMP/listing.json" "$RUNNER_TEMP/partitions" "$RUNNER_TEMP/application-loop" "$RUNNER_TEMP/bracket-export" "$RUNNER_TEMP/soliddraft-runtime"
           chown -R "$(stat -c '%u:%g' "$GITHUB_WORKSPACE")" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
           # Only images labelled for this job may be pruned; the pinned base is retained.
@@ -370,7 +370,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python3 -m pip install cadquery-ocp==7.9.3.1.1
+      - uses: ./.github/actions/download
+        with:
+          set: ocp-7.9
+      - run: python3 ci/fetch.py pip ocp-7.9 python3
       - run: cargo build --locked -p soliddraft-cli
       - name: Export the bracket and check its STEP in OpenCASCADE
         run: |
@@ -427,8 +430,7 @@ jobs:
           out="$RUNNER_TEMP/bracket-export/pmi"
           mkdir -p "$out"
           command -v xmllint || { sudo apt-get update && sudo apt-get install -y --no-install-recommends libxml2-utils; }
-          python3 crates/soliddraft-exchange/tests/check-qif.py --fetch-schema "$RUNNER_TEMP/qif-schema"
-          SOLIDDRAFT_PMI_PROOF_DIR="$out" SOLIDDRAFT_QIF_SCHEMA="$RUNNER_TEMP/qif-schema/QIFApplications/QIFDocument.xsd" \
+          SOLIDDRAFT_PMI_PROOF_DIR="$out" SOLIDDRAFT_QIF_SCHEMA="$PWD/crates/soliddraft-exchange/tests/qif-3.0/QIFApplications/QIFDocument.xsd" \
             cargo test --locked -p soliddraft-app --test pmi_qif
       - uses: actions/upload-artifact@v4
         if: always()
@@ -452,7 +454,7 @@ jobs:
           if command -v python3 >/dev/null 2>&1 && [[ -f ci/blade-disk.py ]]; then
             python3 ci/blade-disk.py stop || disk_failed=1
           fi
-          rm -rf -- "$GITHUB_WORKSPACE/target" "$GITHUB_WORKSPACE/.ci-cargo" "$GITHUB_WORKSPACE/.ci-rustup" "$GITHUB_WORKSPACE/.ci-catallax" "$GITHUB_WORKSPACE/.ci-ocp8"
+          rm -rf -- "$GITHUB_WORKSPACE/target" "$GITHUB_WORKSPACE/.ci-cargo" "$GITHUB_WORKSPACE/.ci-rustup" "$GITHUB_WORKSPACE/.ci-catallax" "$GITHUB_WORKSPACE/.ci-ocp8" "$GITHUB_WORKSPACE/.ci-downloads"
           rm -rf -- "$RUNNER_TEMP/test-archives" "$RUNNER_TEMP/workspace-tests.tar.zst" "$RUNNER_TEMP/listing.json" "$RUNNER_TEMP/partitions" "$RUNNER_TEMP/application-loop" "$RUNNER_TEMP/bracket-export" "$RUNNER_TEMP/soliddraft-runtime"
           chown -R "$(stat -c '%u:%g' "$GITHUB_WORKSPACE")" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
           # Only images labelled for this job may be pruned; the pinned base is retained.
@@ -636,7 +638,7 @@ jobs:
           if command -v python3 >/dev/null 2>&1 && [[ -f ci/blade-disk.py ]]; then
             python3 ci/blade-disk.py stop || disk_failed=1
           fi
-          rm -rf -- "$GITHUB_WORKSPACE/target" "$GITHUB_WORKSPACE/.ci-cargo" "$GITHUB_WORKSPACE/.ci-rustup" "$GITHUB_WORKSPACE/.ci-catallax" "$GITHUB_WORKSPACE/.ci-ocp8"
+          rm -rf -- "$GITHUB_WORKSPACE/target" "$GITHUB_WORKSPACE/.ci-cargo" "$GITHUB_WORKSPACE/.ci-rustup" "$GITHUB_WORKSPACE/.ci-catallax" "$GITHUB_WORKSPACE/.ci-ocp8" "$GITHUB_WORKSPACE/.ci-downloads"
           rm -rf -- "$RUNNER_TEMP/test-archives" "$RUNNER_TEMP/workspace-tests.tar.zst" "$RUNNER_TEMP/listing.json" "$RUNNER_TEMP/partitions" "$RUNNER_TEMP/application-loop" "$RUNNER_TEMP/bracket-export" "$RUNNER_TEMP/soliddraft-runtime"
           chown -R "$(stat -c '%u:%g' "$GITHUB_WORKSPACE")" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
           # Only images labelled for this job may be pruned; the pinned base is retained.
@@ -905,13 +907,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - uses: ./.github/actions/download
+        with:
+          set: browser-tools
       - name: Exercise full-storage journal recovery in Chromium
         env:
           CHROME_DEVTOOLS_AXI_SESSION: journal-recovery
           CHROME_DEVTOOLS_AXI_EXECUTABLE_PATH: /usr/bin/google-chrome
           CHROME_DEVTOOLS_AXI_CHROME_ARGS: --no-sandbox --enable-unsafe-webgpu --enable-unsafe-swiftshader --use-angle=swiftshader
         run: |
-          npm install --prefix "$RUNNER_TEMP/browser-tools" chrome-devtools-axi@0.1.44 chrome-devtools-mcp@1.12.0
+          python3 ci/fetch.py npm browser-tools "$RUNNER_TEMP/browser-tools"
           export PATH="$RUNNER_TEMP/browser-tools/node_modules/.bin:$PATH"
           export CHROME_DEVTOOLS_AXI_MCP_PATH="$RUNNER_TEMP/browser-tools/node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js"
           open_browser() {
@@ -990,18 +995,28 @@ jobs:
           chrome-devtools-axi open 'http://127.0.0.1:8771/'
           # A performance trace of the whole check, so a long page task can be attributed.
           trace="$RUNNER_TEMP/edit-off-thread-trace.json.gz"
+          # When the page's thread waited for a processor, which the trace does not say.
+          switches="$RUNNER_TEMP/edit-off-thread-switches.gz"
+          recorded="$RUNNER_TEMP/edit-off-thread-recorded"
+          sudo python3 ci/check-edit-off-thread-trace.py record "$switches" "$recorded" &
+          recorder=$!
+          trap 'chrome-devtools-axi stop; touch "$recorded"; kill "$server"' EXIT
           chrome-devtools-axi perf-start --no-reload --no-auto-stop --file "$trace"
           status=0
           chrome-devtools-axi run < ci/browser-edit-off-thread.js || status=$?
           chrome-devtools-axi perf-stop --file "$trace" || true
+          touch "$recorded"
+          wait "$recorder"
           if [ "$status" -ne 0 ]; then exit "$status"; fi
-          python3 ci/check-edit-off-thread-trace.py "$trace"
+          python3 ci/check-edit-off-thread-trace.py "$trace" "$switches"
       - name: Publish the browser edit check's performance trace
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: edit-off-thread-trace
-          path: ${{ runner.temp }}/edit-off-thread-trace.json.gz
+          path: |
+            ${{ runner.temp }}/edit-off-thread-trace.json.gz
+            ${{ runner.temp }}/edit-off-thread-switches.gz
           if-no-files-found: warn
       - name: Generate the display-state and Mate Controller fixtures
         run: |
@@ -1321,7 +1336,7 @@ jobs:
           if command -v python3 >/dev/null 2>&1 && [[ -f ci/blade-disk.py ]]; then
             python3 ci/blade-disk.py stop || disk_failed=1
           fi
-          rm -rf -- "$GITHUB_WORKSPACE/target" "$GITHUB_WORKSPACE/.ci-cargo" "$GITHUB_WORKSPACE/.ci-rustup" "$GITHUB_WORKSPACE/.ci-catallax" "$GITHUB_WORKSPACE/.ci-ocp8"
+          rm -rf -- "$GITHUB_WORKSPACE/target" "$GITHUB_WORKSPACE/.ci-cargo" "$GITHUB_WORKSPACE/.ci-rustup" "$GITHUB_WORKSPACE/.ci-catallax" "$GITHUB_WORKSPACE/.ci-ocp8" "$GITHUB_WORKSPACE/.ci-downloads"
           rm -rf -- "$RUNNER_TEMP/test-archives" "$RUNNER_TEMP/workspace-tests.tar.zst" "$RUNNER_TEMP/listing.json" "$RUNNER_TEMP/partitions" "$RUNNER_TEMP/application-loop" "$RUNNER_TEMP/bracket-export" "$RUNNER_TEMP/soliddraft-runtime"
           chown -R "$(stat -c '%u:%g' "$GITHUB_WORKSPACE")" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
           # Only images labelled for this job may be pruned; the pinned base is retained.
@@ -1497,11 +1512,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python3 -m pip install cadquery-ocp==7.9.3.1.1
+      - uses: ./.github/actions/download
+        with:
+          set: ocp-7.9
+      - run: python3 ci/fetch.py pip ocp-7.9 python3
+      - uses: ./.github/actions/download
+        with:
+          set: ocp-8.0
       - name: Install the direct no-healing STEP check's OCP 8 binding
         run: |
           python3 -m venv .ci-ocp8
-          .ci-ocp8/bin/python -m pip install cadquery-ocp==8.0.1.1.0
+          python3 ci/fetch.py pip ocp-8.0 .ci-ocp8/bin/python
       - run: python3 -m unittest discover -s ci -p 'test_scenarios.py'
       - name: Build the release application used for click budgets
         run: cargo build --release --locked -p soliddraft-cli

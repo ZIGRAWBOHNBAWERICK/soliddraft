@@ -33,6 +33,7 @@ mod proof_clock;
 mod recognition;
 mod request;
 mod scan;
+mod scene_solid;
 mod shape;
 mod shell;
 mod step;
@@ -2365,12 +2366,21 @@ impl Kernel for CatallaxKernel {
             let origin = solid.app.names.faces[&face]
                 .first()
                 .ok_or_else(|| KernelError::InvalidInput("the supporting face has no origin".into()))?;
+            // Exact axes on the face keep every number of the sweep rational.
+            let x_direction = match solid.face_plane(support.body, support.face)? {
+                Some(plane) => native::sketch_axis(&plane, profile.plane.x_dir)?,
+                None => None,
+            };
+            let x_direction = match x_direction {
+                Some(exact) => exact,
+                None => native::vector(profile.plane.x_dir, "sketch X direction")?,
+            };
             let native = catallax_recipe::Operation::ExtrudeOnFace {
                 profile: state.step(sheet.body)?,
                 body: state.step(support.body)?,
                 face: native::pattern(origin),
                 normal_direction: native::vector(profile.plane.normal, "sketch normal direction")?,
-                x_direction: native::vector(profile.plane.x_dir, "sketch X direction")?,
+                x_direction,
                 offset: native::number(support.offset, "sketch offset")?,
                 distance: native::number(distance, "extrusion distance")?,
                 placement: catallax_recipe::Pose::identity(),
@@ -3752,6 +3762,14 @@ impl Kernel for CatallaxKernel {
             let write = || step::export(&solid.app, options, Some(&on_model));
             lattice::export_allowance("export_step", write).map(|(export, _)| StepExport { views, ..export })
         })
+    }
+
+    fn solid_from_mesh(&self, mesh: &SceneMesh<'_>) -> KernelResult<MeshSolid> {
+        self.observe("solid_from_mesh", || scene_solid::from_mesh(mesh))
+    }
+
+    fn solids_from_brep(&self, brep: &SceneBrep<'_>) -> KernelResult<Vec<Result<BrepSolid, String>>> {
+        self.observe("solids_from_brep", || scene_solid::from_brep(brep))
     }
 
     fn read_step_structure(&self, source: &[u8]) -> KernelResult<soliddraft_kernel_api::StepStructure> {

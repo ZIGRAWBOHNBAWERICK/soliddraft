@@ -1,0 +1,7 @@
+{
+  "name": "soliddraft-ci-playwright",
+  "private": true,
+  "dependencies": {
+    "playwright": "1.56.1"
+  }
+}

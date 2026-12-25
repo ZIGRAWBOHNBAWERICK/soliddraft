@@ -57,6 +57,9 @@ pub enum Job {
     /// Build the part file of one part of a STEP assembly. The bytes sent are the part's
     /// own STEP file rather than a saved part.
     StepPart { name: String, part_number: String, colour: Option<[f64; 3]> },
+    /// Make the part files of one shape of an imported scene. The bytes sent are its mesh, as
+    /// `mesh.bin` holds it.
+    MeshSolid { parts: soliddraft_assembly::SolidJob },
 }
 
 /// The slot of a script.
@@ -72,6 +75,7 @@ impl Job {
             Job::PartProof { .. } => "part_proof",
             Job::Script { .. } => SCRIPT,
             Job::StepPart { .. } => "step_part",
+            Job::MeshSolid { .. } => "mesh_solid",
         }
     }
 }
@@ -118,6 +122,13 @@ impl Host {
             let _ = self.take_hand_over();
             let built = built?;
             return Ok(serde_json::json!({ "bytes": built.bytes, "whole": built.whole, "drawn": built.drawn }));
+        }
+        if let Job::MeshSolid { parts } = job {
+            let (mesh, _) = soliddraft_assembly::DisplayMesh::decode(part).map_err(|error| error.to_string())?;
+            let made = soliddraft_assembly::solids_from_mesh(&kernel, &mesh, parts);
+            // The page only places the files, as with a STEP assembly's parts.
+            let _ = self.take_hand_over();
+            return serde_json::to_value(made?).map_err(|error| error.to_string());
         }
         let doc = self.open(part)?;
         match job {
@@ -207,7 +218,7 @@ impl Host {
                 let estimate = crate::measure::part_proof::estimate(doc)?;
                 serde_json::to_value(estimate).map_err(|error| error.to_string())
             }
-            Job::StepPart { .. } => unreachable!("answered before the part is opened"),
+            Job::StepPart { .. } | Job::MeshSolid { .. } => unreachable!("answered before the part is opened"),
             Job::PartProof { estimate: false } => {
                 let report = crate::measure::part_proof::prove(
                     doc,
@@ -1033,6 +1044,33 @@ mod tests {
     /// The shown body of the part the host built last, in the worker's kernel.
     fn worker_body(host: &Host) -> soliddraft_kernel_api::BodyId {
         host.part.as_ref().unwrap().1.live_bodies().last().unwrap().1
+    }
+
+    /// The browser's route for Convert to solid: the mesh's bytes go to the worker with the
+    /// names and colours, and the part files come back as plain data.
+    #[test]
+    fn a_mesh_comes_back_from_the_worker_as_a_part_file() {
+        let mesh = soliddraft_assembly::DisplayMesh::cuboid(glam::DVec3::ZERO, glam::DVec3::new(30.0, 20.0, 10.0));
+        let look = |name: &str| soliddraft_assembly::SolidLook {
+            name: name.into(),
+            colour: None,
+            faces: mesh.faces.iter().map(|f| (f.count, f.style)).collect(),
+            textured: false,
+        };
+        let parts = soliddraft_assembly::SolidJob { within_mm: None, looks: vec![look("plate"), look("lid")] };
+        let sent = serde_json::to_string(&Job::MeshSolid { parts }).unwrap();
+        let mut host = Host::new(Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new()));
+        let answer = host.run(&mesh.encode("import"), &serde_json::from_str(&sent).unwrap()).unwrap();
+        let made: Vec<soliddraft_assembly::SolidPart> = serde_json::from_value(answer).unwrap();
+        let mut ids = std::collections::BTreeSet::new();
+        for (part, name) in made.iter().zip(["plate", "lid"]) {
+            let doc = model::Document::from_bytes(&part.bytes, crate::startup::kernel()).unwrap();
+            assert_eq!((doc.name(), part.report.faces, part.report.exact), (name, 6, true));
+            let volume = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume;
+            assert!((volume - 6000.0).abs() < 1e-6, "{volume}");
+            ids.insert(doc.id());
+        }
+        assert_eq!(ids.len(), 2, "each part is a document of its own");
     }
 
     #[test]

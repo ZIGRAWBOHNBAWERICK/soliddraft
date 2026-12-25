@@ -8,7 +8,7 @@
 //! resolve to UsdPreviewSurface or OmniPBR materials with their textures. UsdPhysics
 //! joints become joints between the nodes of their two bodies; one with no body0 hangs
 //! from the root at its frame in the stage's world. B-rep prims are read into plain
-//! arrays ([`crate::BrepArray`]) and named as skipped. Stage units and up axis come
+//! arrays ([`crate::BrepArray`]), with their materials. Stage units and up axis come
 //! from the root layer's `metersPerUnit` and `upAxis`, or USD's fallbacks of
 //! centimetres and Y up.
 
@@ -113,7 +113,7 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
             let binding = bound_material(one);
             let at = one.path().to_string();
             if BREPS.contains(&kind.as_str()) {
-                reader.brep(&mut scene, one, &at, 0);
+                reader.brep(&mut scene, one, &at, 0, &binding)?;
             } else {
                 scene.nodes[0].body = reader.body(&mut scene, one, &at, &kind, &binding)?;
             }
@@ -151,10 +151,6 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
         &reader.adjusted,
     );
     scene.note_each("material inputs that are not imported", &reader.ignored);
-    if !scene.breps.is_empty() {
-        let paths: Vec<String> = scene.breps.iter().map(|b| b.source.clone()).collect();
-        scene.note(format!("BrepArray solids are skipped: {}. Coming soon", paths.join(", ")));
-    }
     Ok(scene)
 }
 
@@ -217,8 +213,15 @@ impl Reader<'_> {
         }
     }
 
-    /// Reads a B-rep prim's arrays.
-    fn brep(&mut self, scene: &mut Scene, prim: &Prim, path: &str, node: usize) {
+    /// Reads a B-rep prim's arrays and materials.
+    fn brep(
+        &mut self,
+        scene: &mut Scene,
+        prim: &Prim,
+        path: &str,
+        node: usize,
+        binding: &Option<String>,
+    ) -> Result<(), ImportError> {
         let mut arrays = BTreeMap::new();
         for name in prim.property_names().unwrap_or_default() {
             let name = name.as_str();
@@ -231,8 +234,18 @@ impl Reader<'_> {
         let schemas = prim.api_schemas().unwrap_or_default().iter().map(|t| t.as_str().to_owned()).collect();
         let name = prim.path().name().unwrap_or_default().to_owned();
         let to_root = scene.world(node);
-        scene.breps.push(BrepArray { name, source: path.to_owned(), to_root, schemas, arrays });
+        let material = self.body_material(scene, prim, binding)?;
+        let mut face_materials = BTreeMap::new();
+        for (faces, own) in self.subsets(scene, prim, material)? {
+            if let Some(own) = own.filter(|own| Some(*own) != material) {
+                face_materials.extend(faces.into_iter().filter_map(|f| Some((u32::try_from(f).ok()?, own))));
+            }
+        }
+        let source = path.to_owned();
+        scene.breps.push(BrepArray { node, name, source, to_root, schemas, arrays, material, face_materials });
+        Ok(())
     }
+
     fn visit_children(
         &mut self,
         scene: &mut Scene,
@@ -320,7 +333,7 @@ impl Reader<'_> {
         scene.nodes[node].hidden = attr_token(prim, "visibility").as_deref() == Some("invisible");
         let binding = bound_material(prim).or(binding);
         if BREPS.contains(&kind.as_str()) {
-            self.brep(scene, prim, &at, node);
+            self.brep(scene, prim, &at, node, &binding)?;
         } else {
             scene.nodes[node].body = self.body(scene, prim, &at, &kind, &binding)?;
         }

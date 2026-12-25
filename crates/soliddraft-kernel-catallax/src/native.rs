@@ -15,6 +15,7 @@ use catallax_recipe::{
 use soliddraft_kernel_api::*;
 
 use crate::Solid;
+use crate::approximate::FacePlane;
 
 pub(super) fn number(value: f64, what: &str) -> KernelResult<Number> {
     if !value.is_finite() {
@@ -232,8 +233,61 @@ pub(super) fn planes(app: &crate::AppBody) -> Vec<crate::handover::HandedPlane> 
         .collect()
 }
 
-/// A planar face's sketch frame in exact numbers, as `FacePoint` defines it. A face whose
-/// unit normal or X axis is irrational has none.
+/// The rational unit vector square to `normal`, a rational unit vector, that is `wanted` within
+/// the rounding of a double. Its projection on the plane mostly has an irrational length, and a
+/// frame made of that turns every number of the feature into a root.
+///
+/// For a unit `(a, b, c)` with `c >= 0`, `(1 - a²/(1+c), -ab/(1+c), -a)` and
+/// `(-ab/(1+c), 1 - b²/(1+c), -b)` are unit vectors square to it and to each other. The turn
+/// from one to the other by an angle is rational when the tangent of half the angle is.
+fn axis_near(normal: &Exact, wanted: Vec3) -> Option<Exact> {
+    let one = Rational::one();
+    let up = if normal[2].sign() == catallax_numbers::Sign::Negative {
+        times(normal, &Rational::from_i64(-1))
+    } else {
+        normal.clone()
+    };
+    let over = &one / &(&one + &up[2]);
+    let zero = Rational::zero();
+    let axis = |k: usize| {
+        let lean = &zero - &(&up[k] * &over);
+        let mut v = [&up[0] * &lean, &up[1] * &lean, &zero - &up[k]];
+        v[k] = &v[k] + &one;
+        v
+    };
+    let along = |v: &Exact| {
+        v[0].to_f64_nearest() * wanted.x + v[1].to_f64_nearest() * wanted.y + v[2].to_f64_nearest() * wanted.z
+    };
+    let (mut x, mut y) = (axis(0), axis(1));
+    let (mut p, mut q) = (along(&x), along(&y));
+    // The half angle stays within 45 degrees, away from the infinite tangent.
+    if p < 0.0 {
+        let back = Rational::from_i64(-1);
+        (x, y, p, q) = (times(&x, &back), times(&y, &back), -p, -q);
+    }
+    let half = q / (p + p.hypot(q));
+    let half = Rational::parse(&format!("{half:.17}")).ok()?;
+    let square = &half * &half;
+    let over = &one / &(&one + &square);
+    let (cos, sin) = (&(&one - &square) * &over, &(&half + &half) * &over);
+    Some(plus(&times(&x, &cos), &times(&y, &sin)))
+}
+
+/// The X axis to hand over for a sketch on a face: `wanted` where that has an exact unit axis on
+/// the plane already, or the nearest one that has. `None` for a face whose unit normal is
+/// irrational.
+pub(super) fn sketch_axis(plane: &FacePlane, wanted: Vec3) -> KernelResult<Option<Vector3>> {
+    let Some(normal) = unit(&plane.0) else { return Ok(None) };
+    let exact = vector(wanted, "sketch X direction")?.0.map(|v| v.value().clone());
+    if dot(&exact, &normal).is_zero() && unit(&exact).is_some() {
+        return Ok(None);
+    }
+    Ok(axis_near(&normal, wanted).map(|axis| Vector3(axis.map(Number::new))))
+}
+
+/// A planar face's sketch frame in exact numbers, as `FacePoint` defines it, its X axis within
+/// the rounding of a double where that one is irrational. A face whose unit normal is irrational
+/// has none.
 struct FaceFrame {
     origin: Exact,
     x: Exact,
@@ -241,20 +295,22 @@ struct FaceFrame {
     normal: Exact,
 }
 
-impl FaceFrame {
-    fn of(solid: &Solid, body: BodyId, face: FaceId) -> KernelResult<Option<Self>> {
-        let id = solid.cat_face(face, body)?;
+impl Solid {
+    /// A planar face's normal, of any length, a point of it and whether it looks along that
+    /// normal, where those numbers are rational.
+    pub(super) fn face_plane(&self, body: BodyId, face: FaceId) -> KernelResult<Option<FacePlane>> {
+        let id = self.cat_face(face, body)?;
         // A body adopted unread brought its planes with it.
-        if let Some(handed) = solid.app.unread() {
+        if let Some(handed) = self.app.unread() {
             let Some(plane) = handed.planes.iter().find(|plane| plane.face == id.index()) else { return Ok(None) };
             let exact = |values: &[String; 3]| -> Option<Exact> {
                 let [x, y, z] = values.each_ref().map(|value| value.parse::<Rational>().ok());
                 Some([x?, y?, z?])
             };
             let (Some(normal), Some(origin)) = (exact(&plane.normal), exact(&plane.origin)) else { return Ok(None) };
-            return Ok(Self::on(&normal, &origin, plane.same_sense));
+            return Ok(Some((normal, origin, plane.same_sense)));
         }
-        let model = &solid.app.checkpoint.built().model;
+        let model = &self.app.checkpoint.built().model;
         let native = model.face(id);
         let catallax_shapes::Surface::Plane(plane) = model.geom().surface(native.surface) else { return Ok(None) };
         let exact = |x, y, z| -> Option<Exact> {
@@ -264,19 +320,27 @@ impl FaceFrame {
         let normal = exact(&plane.normal.x, &plane.normal.y, &plane.normal.z);
         let origin = exact(&plane.origin.x, &plane.origin.y, &plane.origin.z);
         let (Some(normal), Some(origin)) = (normal, origin) else { return Ok(None) };
-        Ok(Self::on(&normal, &origin, native.sense == catallax_topology::Sense::Same))
+        Ok(Some((normal, origin, native.sense == catallax_topology::Sense::Same)))
     }
+}
 
+impl FaceFrame {
     fn on(normal: &Exact, point: &Exact, same_sense: bool) -> Option<Self> {
+        let near = |v: &Exact| {
+            let [x, y, z] = v.each_ref().map(Rational::to_f64_nearest);
+            Vec3::new(x, y, z).normalized()
+        };
         let sign = Rational::from_i64(if same_sense { 1 } else { -1 });
         let normal = times(&unit(normal)?, &sign);
         let zero = Rational::zero();
         // The test `plane_on_face` makes, on the value it reads.
         let x = if normal[2].to_f64_nearest().abs() < 1.0 - 1e-9 {
-            unit(&[&zero - &normal[1], normal[0].clone(), zero])?
+            let level = [&zero - &normal[1], normal[0].clone(), zero];
+            unit(&level).or_else(|| axis_near(&normal, near(&level)?))?
         } else {
             let along = times(&normal, &(&zero - &normal[0]));
-            unit(&plus(&[Rational::one(), zero.clone(), zero], &along))?
+            let across = plus(&[Rational::one(), zero.clone(), zero], &along);
+            unit(&across).or_else(|| axis_near(&normal, near(&across)?))?
         };
         let y = cross(&normal, &x);
         let origin = times(&normal, &dot(point, &normal));
@@ -289,7 +353,9 @@ impl FaceFrame {
 }
 
 /// A hole's centre and direction. One authored on a face is built from the local point and
-/// the face's exact frame, so literal inputs stay exact and the centre lies on the plane.
+/// the face's exact frame, so literal inputs stay exact and the centre lies on the plane. A face
+/// at any other angle has no exact axes to measure along, but its normal is exact still: the
+/// centre is put on the plane under the rounded point, and the hole is square to the face.
 /// A stage of a stepped hole starts its depth below that point, on the same exact axis.
 fn hole_axis(
     drilled: &Drilled<'_>,
@@ -297,21 +363,33 @@ fn hole_axis(
     body: BodyId,
     p: &crate::HolePlacement,
 ) -> KernelResult<(Point3, Vector3)> {
-    let frame = match p.on_face {
+    let plane = match p.on_face {
         Some(on) => {
             let of = on.of.unwrap_or(body);
             let source = if of == body { Some(drilled) } else { others.get(&of) };
             match source {
-                Some(source) => source.frame(of, on.face)?.map(|frame| (on, frame)),
+                Some(source) => source.plane(of, on.face)?.map(|plane| (on, plane)),
                 None => None,
             }
         }
         None => None,
     };
-    let Some((on, frame)) = frame else {
+    let Some((on, (normal, origin, same_sense))) = plane else {
         return Ok((point(p.point, "hole point")?, vector(p.direction, "hole direction")?));
     };
     let numbers = |v: Exact| v.map(Number::new);
+    let Some(frame) = FaceFrame::on(&normal, &origin, same_sense) else {
+        let into = if same_sense { times(&normal, &Rational::from_i64(-1)) } else { normal };
+        let square = dot(&into, &into);
+        let near = point(p.point, "hole point")?.0.map(|v| v.value().clone());
+        // The plane is where `into` measures the same as at its own point.
+        let off = dot(&plus(&origin, &times(&near, &Rational::from_i64(-1))), &into);
+        // A stage's depth is a length, so only it needs the normal's.
+        let deep = on.depth / square.to_f64_nearest().sqrt();
+        let along = &off / &square + number(deep, "hole stage depth")?.value().clone();
+        let centre = plus(&near, &times(&into, &along));
+        return Ok((Point3(numbers(centre)), Vector3(numbers(into))));
+    };
     let centre = frame.point(number(on.u, "hole position")?.value(), number(on.v, "hole position")?.value());
     let into = times(&frame.normal, &Rational::from_i64(-1));
     let centre = plus(&centre, &times(&into, number(on.depth, "hole stage depth")?.value()));
@@ -327,12 +405,10 @@ pub(super) enum Drilled<'a> {
 }
 
 impl Drilled<'_> {
-    fn frame(&self, body: BodyId, face: FaceId) -> KernelResult<Option<FaceFrame>> {
+    fn plane(&self, body: BodyId, face: FaceId) -> KernelResult<Option<FacePlane>> {
         match self {
-            Drilled::Exact(solid) => FaceFrame::of(solid, body, face),
-            Drilled::Approximate(approximate) => Ok(approximate
-                .plane(body, face)?
-                .and_then(|(normal, origin, same_sense)| FaceFrame::on(&normal, &origin, same_sense))),
+            Drilled::Exact(solid) => solid.face_plane(body, face),
+            Drilled::Approximate(approximate) => approximate.plane(body, face),
         }
     }
 }
@@ -430,7 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tilted_frame_is_exact_and_an_irrational_one_is_absent() {
+    fn a_tilted_frame_is_exact_and_one_without_a_unit_normal_is_absent() {
         // Any multiple of a 3-4-5 normal has rational axes. The point fixes the plane at 6.
         let frame = FaceFrame::on(&exact(["-4", "3", "0"]), &exact(["3", "14", "-13"]), true).unwrap();
         assert_eq!(frame.normal, exact(["-4/5", "3/5", "0"]));
@@ -450,6 +526,22 @@ mod tests {
             FaceFrame::on(&exact(["3", "4", "12"]), &exact(["0", "0", "0"]), true).is_some(),
             "|n| is 13 and |Z x n| is 5"
         );
-        assert!(FaceFrame::on(&exact(["1", "2", "2"]), &exact(["0", "0", "0"]), true).is_none(), "|Z x n| is sqrt 5");
+        // A sketch keeps the axis it asks for where that is exact on the face.
+        let plane = |n| (exact(n), exact(["0", "0", "0"]), true);
+        assert!(sketch_axis(&plane(["-4", "3", "0"]), Vec3::new(0.0, 0.0, 1.0)).unwrap().is_none());
+        assert!(
+            sketch_axis(&plane(["1", "2", "2"]), Vec3::new(-2.0, 1.0, 0.0).normalized().unwrap()).unwrap().is_some()
+        );
+        // |Z x n| is sqrt 5, so no exact axis is level. The one taken is exact, square to the
+        // normal, and level within the rounding of a double, whichever way the face looks.
+        for n in [["1", "2", "2"], ["-1", "2", "-2"], ["2", "-1", "2"]] {
+            let frame = FaceFrame::on(&exact(n), &exact(["0", "0", "0"]), true).unwrap();
+            let one = Rational::one();
+            assert_eq!((dot(&frame.x, &frame.x), dot(&frame.y, &frame.y)), (one.clone(), one), "{n:?}");
+            assert!(dot(&frame.x, &frame.normal).is_zero() && dot(&frame.x, &frame.y).is_zero(), "{n:?}");
+            let [x, y, z] = frame.x.each_ref().map(Rational::to_f64_nearest);
+            let [a, b, _] = frame.normal.each_ref().map(Rational::to_f64_nearest);
+            assert!(z.abs() < 1e-15 && (x * -b + y * a) > 0.0, "{n:?}: {x} {y} {z}");
+        }
     }
 }

@@ -372,6 +372,10 @@ pub struct AssemblyDocument {
     pub(crate) explode_moved: Vec<(OccurrenceIndex, Placement)>,
     pub(crate) motion: Option<crate::interference::motion::Motion>,
     pub(crate) motion_report: Option<crate::interference::motion::MotionReport>,
+    /// The search for the motion's clashes under way, and the assembly it was asked for.
+    pub(crate) clash_check: Option<(crate::interference::motion::Job, Assembly)>,
+    /// What runs motion checks, when not a thread of their own.
+    pub(crate) motion_host: Option<Arc<dyn crate::interference::motion::MotionHost>>,
     undo: Vec<Record>,
     redo: Vec<Record>,
     pub(crate) changes: Changes,
@@ -546,6 +550,8 @@ impl AssemblyDocument {
             played: None,
             motion: None,
             motion_report: None,
+            clash_check: None,
+            motion_host: None,
             undo: Vec::new(),
             redo: Vec::new(),
             changes: Changes::default(),

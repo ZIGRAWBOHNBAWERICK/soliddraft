@@ -91,8 +91,8 @@ pub use document::{
 pub use file::{AssemblyPackage, CopyReader, FileError, RefCopy, TruthEntries};
 pub use interference::{
     CheckCode, CheckRefusal, CheckReport, CheckRequest, CheckScope, CheckedPart, ClearanceOutcome, Contact,
-    DistanceBounds, FacePair, HoleAlignmentReport, HoleAlignmentRequest, HoleAxis, HoleOutcome, HolePair, Outcome,
-    PairResult, SkippedPart,
+    DistanceBounds, FacePair, HoleAlignmentReport, HoleAlignmentRequest, HoleAxis, HoleOutcome, HolePair, MotionClash,
+    MotionClashes, Outcome, PairResult, SkippedPart,
 };
 pub use load::{LoadError, LoadEvent, OpenOptions};
 pub use mass::{MassReport, NamedPart, PartMass};
@@ -132,4 +132,6 @@ pub use store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, Fre
 pub use subassembly::{FormCode, FormPlan, FormRefusal, FormRequest, FormStatus, Formed, Migration};
 pub use timeline::{CameraKey, ExplodeSpan, Moment, MotionKey, MotionTrack, Timeline};
 
-pub use interference::motion::{MotionFace, MotionReport};
+pub use interference::motion::{
+    MotionAnswer, MotionFace, MotionHost, MotionReply, MotionReport, MotionRig, MotionTask,
+};

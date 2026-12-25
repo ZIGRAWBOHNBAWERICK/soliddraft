@@ -58,7 +58,7 @@ pub(crate) struct Bounds {
 impl Bounds {
     const EMPTY: Bounds = Bounds { min: DVec3::splat(f64::INFINITY), max: DVec3::splat(f64::NEG_INFINITY) };
 
-    fn of(points: &[DVec3]) -> Bounds {
+    pub(super) fn of(points: &[DVec3]) -> Bounds {
         let mut b = Bounds::EMPTY;
         for p in points {
             b.min = b.min.min(*p);
@@ -67,8 +67,13 @@ impl Bounds {
         b
     }
 
-    fn union(self, other: Bounds) -> Bounds {
+    pub(super) fn union(self, other: Bounds) -> Bounds {
         Bounds { min: self.min.min(other.min), max: self.max.max(other.max) }
+    }
+
+    /// The box `by` larger on every side.
+    pub(super) fn grown(self, by: f64) -> Bounds {
+        Bounds { min: self.min - DVec3::splat(by), max: self.max + DVec3::splat(by) }
     }
 
     /// A lower bound on the distance between two boxes, zero when they overlap.
@@ -84,7 +89,7 @@ impl Bounds {
     }
 
     /// Whether `p` lies in the closed box.
-    fn holds(&self, p: DVec3) -> bool {
+    pub(super) fn holds(&self, p: DVec3) -> bool {
         (0..3).all(|i| self.min[i] <= p[i] && p[i] <= self.max[i])
     }
 
@@ -143,12 +148,12 @@ fn gap_length(gaps: impl Iterator<Item = f64>) -> f64 {
 
 /// A hierarchy node: a leaf holds `order[first..first + count]`, an inner node
 /// (`count` zero) has children `left` and `right`.
-struct Node {
-    bounds: Bounds,
-    left: u32,
-    right: u32,
+pub(super) struct Node {
+    pub bounds: Bounds,
+    pub left: u32,
+    pub right: u32,
     first: u32,
-    count: u32,
+    pub count: u32,
 }
 
 /// A placed solid: its certified mesh in the root's frame.
@@ -163,8 +168,8 @@ pub(crate) struct Solid {
     /// The box around every triangle.
     pub bounds: Bounds,
     /// The box around each triangle.
-    boxes: Vec<Bounds>,
-    nodes: Vec<Node>,
+    pub(super) boxes: Vec<Bounds>,
+    pub(super) nodes: Vec<Node>,
     order: Vec<u32>,
     /// The first triangle of each connected piece of the mesh, in triangle order.
     pieces: Vec<u32>,
@@ -207,6 +212,12 @@ impl Solid {
             solid.bounds = solid.nodes[0].bounds;
         }
         solid
+    }
+
+    /// This solid placed by `at`.
+    pub fn placed(&self, at: &crate::placement::Placement) -> Solid {
+        let tris = self.tris.iter().map(|t| t.map(|p| at.apply(p))).collect();
+        Solid::new(tris, self.faces.clone(), self.chord)
     }
 
     /// The first triangle of each connected piece of the mesh. A part's mesh holds one
@@ -272,7 +283,7 @@ impl Solid {
         index
     }
 
-    fn leaf(&self, node: &Node) -> &[u32] {
+    pub(super) fn leaf(&self, node: &Node) -> &[u32] {
         &self.order[node.first as usize..(node.first + node.count) as usize]
     }
 
@@ -669,7 +680,7 @@ fn normal(t: &[DVec3; 3]) -> DVec3 {
 
 /// Points near where two triangles come nearest, from binary64 arithmetic: places to start
 /// a search, never a proof of a distance.
-fn nearest(a: &[DVec3; 3], b: &[DVec3; 3]) -> (DVec3, DVec3) {
+pub(super) fn nearest(a: &[DVec3; 3], b: &[DVec3; 3]) -> (DVec3, DVec3) {
     let mut best = (f64::INFINITY, a[0], b[0]);
     let mut take = |x: DVec3, y: DVec3| {
         let d = x.distance(y);

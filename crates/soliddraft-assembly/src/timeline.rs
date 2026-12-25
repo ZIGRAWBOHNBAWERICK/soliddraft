@@ -233,12 +233,12 @@ fn values_at(keys: &[MotionKey], time: f64) -> Vec<(MateId, f64)> {
 }
 
 /// When the last of `keys` is.
-fn ends(keys: &[MotionKey]) -> f64 {
+pub(crate) fn ends(keys: &[MotionKey]) -> f64 {
     keys.iter().map(|k| k.time).fold(0.0, f64::max)
 }
 
 /// Whether whoever asked for the motion no longer wants it.
-fn interrupted() -> bool {
+pub(crate) fn interrupted() -> bool {
     Interrupt::current().is_some_and(|i| i.stopped())
 }
 
@@ -246,9 +246,9 @@ fn cancelled() -> MateRefusal {
     MateRefusal::invalid("the motion was cancelled")
 }
 
-/// Where a motion has the parts at one frame, as it differs from the assembly it plays.
-#[derive(Clone, PartialEq)]
-struct Frame {
+/// Where a motion or a drag has the parts, as it differs from the assembly it moves.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Frame {
     components: Vec<(ComponentId, Placement)>,
     overrides: Vec<Override>,
     turns: Vec<(MateId, [f64; 2])>,
@@ -258,7 +258,7 @@ struct Frame {
 }
 
 impl Frame {
-    fn of(base: &Assembly, state: &Assembly, values: Vec<(MateId, f64)>) -> Frame {
+    pub(crate) fn of(base: &Assembly, state: &Assembly, values: Vec<(MateId, f64)>) -> Frame {
         let placed = base.components.iter().zip(&state.components).filter(|(a, b)| a.placement != b.placement);
         let turned = base.known_mates().zip(state.known_mates());
         Frame {
@@ -273,7 +273,7 @@ impl Frame {
     }
 
     /// `base` as this frame has it.
-    fn onto(&self, base: &Assembly) -> Result<Assembly, MateRefusal> {
+    pub(crate) fn onto(&self, base: &Assembly) -> Result<Assembly, MateRefusal> {
         let mut state = base.clone();
         for (id, placement) in &self.components {
             if let Some(c) = state.component_mut(*id) {
@@ -380,6 +380,22 @@ impl AssemblyDocument {
             let scope = Scope::new(&state, &doc.table, &doc.store);
             let parts = parts.iter().filter_map(|p| Some((p.clone(), scope.world(p)?))).collect();
             Ok(Moment { time, values: frame.values.clone(), parts })
+        })
+    }
+
+    /// Where [`Self::place_at`] has every part at `time`, as its mates move it, and what counts
+    /// turns there, in radians: the angles couplings count and the values that drive angles.
+    pub(crate) fn mated_at(
+        &mut self,
+        keys: &[MotionKey],
+        time: f64,
+    ) -> Result<(Vec<(OccurrencePath, Placement)>, Vec<f64>), MateRefusal> {
+        self.played_to(keys, time, false, |doc, parts, frame, state| {
+            let mut turns = doc.joint_turns(&state)?;
+            let degrees = frame.values.iter().filter(|(id, _)| degrees_driven(&state, *id));
+            turns.extend(degrees.map(|(_, value)| value.to_radians()));
+            let scope = Scope::new(&state, &doc.table, &doc.store);
+            Ok((parts.iter().filter_map(|p| Some((p.clone(), scope.world(p)?))).collect(), turns))
         })
     }
 

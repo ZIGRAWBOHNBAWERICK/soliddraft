@@ -6,21 +6,26 @@
 //! See `docs/interference.md`.
 
 mod certified;
+mod clashes;
 mod exact;
 mod holes;
 pub(crate) mod motion;
+mod sweep;
 
+pub use clashes::{MotionClash, MotionClashes};
 pub use holes::{HoleAlignmentReport, HoleAlignmentRequest, HoleAxis, HoleOutcome, HolePair};
 pub(crate) mod geometry;
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use glam::DVec3;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId};
-use soliddraft_kernel_api::{BodyQueryRefusal, Certainty, FaceId, KernelError, Measurement, TessellationParams};
+use soliddraft_kernel_api::{
+    BodyQueryRefusal, Certainty, CurveKind, EdgeId, FaceId, KernelError, Measurement, SurfaceKind, TessellationParams,
+};
 
 use crate::document::AssemblyDocument;
 use crate::mates::bodies::Scope;
@@ -69,7 +74,7 @@ impl Default for CheckRequest {
 }
 
 /// Why a check, or one part of it, was refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckCode {
     /// The request itself cannot be used.
@@ -171,7 +176,7 @@ impl ClearanceOutcome {
 
 /// Proven bounds on the least distance between two parts, in millimetres. Both are zero
 /// for parts that interfere or are proven to touch.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DistanceBounds {
     /// The parts are at least this far apart.
     pub lo: f64,
@@ -266,7 +271,7 @@ pub struct CheckedPart {
 }
 
 /// A part a check could not use, and why.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SkippedPart {
     /// The occurrence.
     pub path: OccurrencePath,
@@ -337,6 +342,25 @@ pub(crate) struct LocalMesh {
     /// Persistent display references in the same order as `faces`.
     face_names: Vec<String>,
     chord: f64,
+    /// How far each triangle may be from the face it stands for, with what the sweep leaves
+    /// for rounding: a flat face with straight edges is its triangles.
+    fine: Vec<f64>,
+    /// The mesh with its hierarchy, in the part's frame. Derived.
+    solid: OnceLock<Solid>,
+}
+
+/// What a flat face's triangles are allowed, in millimetres: more than a solved pose and a
+/// coordinate kept in binary32 are ever off.
+const FLAT_MM: f64 = 5e-4;
+
+impl LocalMesh {
+    fn solid(&self) -> &Solid {
+        self.solid.get_or_init(|| {
+            let point = |i: u32| DVec3::from_array(self.positions[i as usize].map(f64::from));
+            let tris = self.indices.as_chunks::<3>().0.iter().map(|t| t.map(point)).collect();
+            Solid::new(tris, self.triangle_faces.clone(), self.chord)
+        })
+    }
 }
 
 /// Certified meshes by part, revision and chord bound. Derived: dropping it changes
@@ -602,35 +626,37 @@ impl AssemblyDocument {
 
     /// A part occurrence's certified mesh, or its exact-query source for a field.
     fn placed(&mut self, entry: &Entry, chord: f64) -> Result<Placed, (CheckCode, String)> {
-        let def = self.store.get(self.table.definition(entry.row));
-        if def.kind == DocKind::Mesh {
-            return Err((
-                CheckCode::MeshReference,
-                format!("{} is a mesh reference body; it has no exact solid", entry.label),
-            ));
-        }
-        let source = {
-            let scope = Scope::new(&self.assembly, &self.table, &self.store);
-            let source = scope.part_shown(&entry.path).map_err(from_mate)?;
-            self.rebased_source(&source, &scope.chain(&entry.path))
-        };
-        let Some(mesh) = self.certified_mesh(&source, chord)? else {
-            return Ok(Placed { mesh: None, source });
-        };
-        let at = self.table.world(entry.row);
-        let place = |i: u32| {
-            let p = mesh.positions[i as usize];
-            at.apply(DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2])))
-        };
-        let tris: Vec<[DVec3; 3]> = mesh.indices.as_chunks::<3>().0.iter().map(|t| t.map(place)).collect();
-        if !tris.iter().flatten().all(|p| p.is_finite()) {
+        let (source, mesh) = self.part_mesh(entry.row, &entry.path, &entry.label, chord)?;
+        let Some(mesh) = mesh else { return Ok(Placed { mesh: None, source }) };
+        let solid = mesh.solid().placed(&self.table.world(entry.row));
+        if !(0..solid.count() as u32).all(|t| solid.triangle(t).iter().all(|p| p.is_finite())) {
             return Err((
                 CheckCode::UnsupportedBody,
                 format!("{}: a placed mesh point is not a finite number", entry.label),
             ));
         }
-        let solid = Solid::new(tris, mesh.triangle_faces.clone(), mesh.chord);
         Ok(Placed { mesh: Some((solid, mesh)), source })
+    }
+
+    /// The reference and the certified mesh of the part shown at `path`; no mesh for a field.
+    fn part_mesh(
+        &mut self,
+        row: OccurrenceIndex,
+        path: &OccurrencePath,
+        label: &str,
+        chord: f64,
+    ) -> Result<(DocRef, Option<Arc<LocalMesh>>), (CheckCode, String)> {
+        let def = self.store.get(self.table.definition(row));
+        if def.kind == DocKind::Mesh {
+            return Err((CheckCode::MeshReference, format!("{label} is a mesh reference body; it has no exact solid")));
+        }
+        let source = {
+            let scope = Scope::new(&self.assembly, &self.table, &self.store);
+            let source = scope.part_shown(path).map_err(from_mate)?;
+            self.rebased_source(&source, &scope.chain(path))
+        };
+        let mesh = self.certified_mesh(&source, chord)?;
+        Ok((source, mesh))
     }
 
     /// The certified mesh of the part `r` pins, rebuilt from that revision's bytes.
@@ -667,8 +693,19 @@ impl AssemblyDocument {
         if let Some(c) = mesh.unavailable_controls.iter().find(|c| c.contains("chord")) {
             return Err((CheckCode::UnsupportedBody, format!("{name}: the mesh chord bound is unavailable ({c})")));
         }
+        // A body whose topology cannot be read has no face known to be flat.
+        let topology = part.kernel().topology(body).ok();
+        let edges = topology.iter().flat_map(|t| &t.edges);
+        let straight: BTreeSet<EdgeId> = edges.filter(|e| e.curve == CurveKind::Line).map(|e| e.id).collect();
+        let planes = topology.iter().flat_map(|t| &t.faces).filter(|f| f.surface == SurfaceKind::Plane);
+        let flat: BTreeSet<FaceId> =
+            planes.filter(|f| f.edges.iter().all(|e| straight.contains(e))).map(|f| f.id).collect();
         let mut faces: Vec<(FaceId, String)> = Vec::new();
+        let mut fine_faces: Vec<f64> = Vec::new();
         let mut face_names = Vec::new();
+        // Coordinates are kept in binary32.
+        let extent = mesh.positions.iter().flatten().fold(0.0_f64, |m, v| m.max(f64::from(v.abs())));
+        let least = FLAT_MM + 1e-6 * extent;
         let mut index: BTreeMap<FaceId, u32> = BTreeMap::new();
         let triangle_faces = mesh
             .triangle_faces
@@ -678,10 +715,12 @@ impl AssemblyDocument {
                     let label = part.face_label(*f).map(|l| l.text).unwrap_or_else(|| format!("Face {}", f.raw()));
                     face_names.push(part.face_name(*f));
                     faces.push((*f, label));
+                    fine_faces.push(least + if flat.contains(f) { 0.0 } else { chord });
                     faces.len() as u32 - 1
                 })
             })
-            .collect();
+            .collect::<Vec<u32>>();
+        let fine = triangle_faces.iter().map(|f| fine_faces[*f as usize]).collect();
         let local = Arc::new(LocalMesh {
             positions: mesh.positions,
             indices: mesh.indices,
@@ -689,6 +728,8 @@ impl AssemblyDocument {
             faces,
             face_names,
             chord,
+            fine,
+            solid: OnceLock::new(),
         });
         drop(part);
         if self.certified.meshes.len() >= MESHES_KEPT {

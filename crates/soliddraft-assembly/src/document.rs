@@ -28,7 +28,7 @@ use soliddraft_tessellation::{Level, Quality, Settings};
 
 use crate::bom::ItemNumber;
 use crate::configure::Reconfigured;
-use crate::cuts::files::FileChange;
+use crate::cuts::files::{FileChange, HeldChange};
 use crate::cuts::shape::{Built, CutAsked, CutEffects, CutPartState, CutRevisions, CutShape, Wanted, apply_features};
 use crate::file::{AssemblyPackage, FileError, RefCopy, display_entry, level_entry};
 use crate::load::{self, LevelJob, LevelWorker, LoadError, LoadEvent, LoadHandle, Lookup, OpenOptions, Structure};
@@ -314,8 +314,8 @@ pub struct AssemblyDocument {
     /// What [`AssemblyDocument::shown_configuration`] has read; a key names a revision, so
     /// an entry never goes stale.
     shown_configurations: HashMap<DefinitionKey, Option<Arc<ShownConfiguration>>>,
-    path: Option<PathBuf>,
-    id: DocumentId,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) id: DocumentId,
     pub(crate) assembly: Truth,
     /// Files whose display copies the document can carry into its own on save: the
     /// opened file first, then sub-assembly files the loader opened.
@@ -323,9 +323,9 @@ pub struct AssemblyDocument {
     pub(crate) store: DefinitionStore,
     pub(crate) table: OccurrenceTable,
     root: DefinitionIndex,
-    refs: HashMap<DefinitionIndex, DocRef>,
+    pub(crate) refs: HashMap<DefinitionIndex, DocRef>,
     /// The assembly whose file holds each definition's reference.
-    parents: HashMap<DefinitionIndex, DefinitionIndex>,
+    pub(crate) parents: HashMap<DefinitionIndex, DefinitionIndex>,
     pub(crate) options: OpenOptions,
     loading: Option<LoadHandle>,
     /// Loads coarse and fine meshes on request, for the current generation.
@@ -1885,6 +1885,19 @@ impl AssemblyDocument {
     /// The label of the step redo would repeat.
     pub fn redo_label(&self) -> Option<&str> {
         self.redo.last().map(|r| r.label.as_str())
+    }
+
+    /// The files a page holds that undo, or redo, changes with the step. The document has no
+    /// folder to put them back in, so the page does it.
+    pub fn held_changes(&self, undo: bool) -> Vec<HeldChange> {
+        let step = if undo { self.undo.last() } else { self.redo.last() };
+        let held = step.into_iter().flat_map(|r| &r.files).filter(|f| !f.on_disk);
+        held.map(|f| {
+            let (from, to) = if undo { (&f.after, &f.before) } else { (&f.before, &f.after) };
+            let name = f.path.file_name().unwrap_or(f.path.as_os_str()).to_string_lossy().into_owned();
+            HeldChange { document: f.document, name, from: from.clone(), to: to.clone() }
+        })
+        .collect()
     }
 
     /// Reverts the last edit.

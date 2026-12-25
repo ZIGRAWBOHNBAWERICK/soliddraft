@@ -1,8 +1,8 @@
 //! A scene written as SolidDraft documents.
 //!
 //! The root becomes the assembly at `out`. Every node with children becomes a
-//! sub-assembly, and every mesh a mesh reference body (`.dwmsh`), both in a folder
-//! `<name>.parts` beside it. A node's component carries its name and its file's hidden
+//! sub-assembly, every mesh a mesh reference body (`.dwmsh`) and every B-rep solid a part
+//! (`.dwprt`, [`Scene::make_solids`]), all in a folder `<name>.parts` beside it. A node's component carries its name and its file's hidden
 //! flag; its material becomes the assembly's colour on that component.
 //!
 //! A mesh with textures, or with several materials, keeps them as its mesh reference's
@@ -31,7 +31,7 @@ use soliddraft_assembly::placement::Placement;
 use soliddraft_assembly::reference_mesh::{MeshDocument, MeshSource};
 use soliddraft_assembly::schema::Assembly;
 use soliddraft_assembly::surface::Surface;
-use soliddraft_assembly::{DisplayMesh, MeshFace};
+use soliddraft_assembly::{DisplayMesh, MeshFace, part_copy};
 use soliddraft_document::{DocKind, DocRef, DocumentId};
 use soliddraft_materials::{Appearance, AppearanceId, Srgb};
 
@@ -66,6 +66,10 @@ pub fn write(scene: &Scene, source: &Path, out: &Path) -> Result<Written, Import
     let dir = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let folder_name = format!("{stem}.parts");
     let folder = dir.join(&folder_name);
+    if !scene.breps.is_empty() {
+        return Err(ImportError("the file's solids have not been made into parts".into()));
+    }
+    scene.require_bodies(source)?;
     std::fs::create_dir_all(&folder).map_err(|e| io(&folder, e))?;
 
     let n = scene.nodes.len();
@@ -88,6 +92,7 @@ pub fn write(scene: &Scene, source: &Path, out: &Path) -> Result<Written, Import
         meshes: HashMap::new(),
         mesh_order: Vec::new(),
         built: HashMap::new(),
+        parts: Vec::new(),
         looks: shown(scene).iter().enumerate().map(|(i, m)| appearance(i, m)).collect(),
         notes: Vec::new(),
     };
@@ -108,7 +113,22 @@ pub fn write(scene: &Scene, source: &Path, out: &Path) -> Result<Written, Import
             own[g] = Some(c);
             placed.push((g, c));
         }
+        let solids = w.place_solids(&mut a, &mut copies, g, g)?;
+        own[g] = own[g].or(solids);
+        if let (Some(_), Some(m)) = (solids, scene.parts.iter().find(|p| p.node == g).and_then(|p| p.material)) {
+            colours[g].get_or_insert_with(|| materials[m].name.clone());
+        }
         for &c in &node.children {
+            // A node of solids alone has no mesh to place.
+            if !w.is_group(c) {
+                let solids = w.place_solids(&mut a, &mut copies, g, c)?;
+                let material = scene.parts.iter().find(|p| p.node == c).and_then(|p| p.material);
+                colours[c] = material.map(|m| materials[m].name.clone());
+                if scene.nodes[c].body.is_none() {
+                    component[c] = solids;
+                    continue;
+                }
+            }
             let at = w.frame(g).inverse() * w.rigid[c];
             let id = w.place(&mut a, &mut copies, g, c, placement(&at))?;
             component[c] = Some(id);
@@ -165,9 +185,15 @@ pub fn write(scene: &Scene, source: &Path, out: &Path) -> Result<Written, Import
         doc.save(&path).map_err(|e| ImportError(format!("{}: {e}", path.display())))?;
         files.push(path);
     }
+    for (name, bytes) in &w.parts {
+        let path = folder.join(name);
+        soliddraft_document::save_atomic(&path, bytes).map_err(|e| ImportError(format!("{}: {e}", path.display())))?;
+        files.push(path);
+    }
     let mut root = w.built.remove(&0).expect("the root is a group");
     write_subassemblies(&root.assembly, &root.copies, &folder, &mut files)?;
-    let mut documents: Vec<String> = w.meshes.values().map(|(_, f)| f.clone()).collect();
+    let meshes = w.meshes.values().map(|(_, f)| f.clone());
+    let mut documents: Vec<String> = meshes.chain(w.parts.iter().map(|(f, _)| f.clone())).collect();
     documents.sort();
     let mut notes = scene.notes.clone();
     notes.append(&mut w.notes);
@@ -219,6 +245,8 @@ struct Writer<'a> {
     meshes: HashMap<MeshKey, (MeshDocument, String)>,
     mesh_order: Vec<MeshKey>,
     built: HashMap<usize, Built>,
+    /// The part files to write, by name.
+    parts: Vec<(String, &'a [u8])>,
     /// What the viewer shows of each material.
     looks: Vec<Appearance>,
     /// What writing leaves out, for the record.
@@ -295,6 +323,36 @@ impl Writer<'_> {
             self.mesh_order.push(key);
         }
         Ok(key)
+    }
+
+    /// Places the parts of node `i`'s solids in group `g`'s assembly, each a component with its
+    /// own colour. Returns the first.
+    fn place_solids(
+        &mut self,
+        a: &mut Assembly,
+        copies: &mut Vec<RefCopy>,
+        g: usize,
+        i: usize,
+    ) -> Result<Option<ComponentId>, ImportError> {
+        let scene = self.scene;
+        let mut first = None;
+        for part in scene.parts.iter().filter(|part| part.node == i) {
+            let copy = part_copy(&part.bytes).map_err(|e| ImportError(format!("the solid {}: {e}", part.name)))?;
+            let file = self.names.take(&part.name, soliddraft_document::kind::PART_EXTENSION);
+            let reference = DocRef::new(copy.document, DocKind::Part, file.clone(), copy.revision.clone());
+            copies.push(copy);
+            self.parts.push((file, &part.bytes));
+            let source = a.add_source(reference);
+            let c = a.add_component(source, placement(&(self.frame(g).inverse() * part.to_root)));
+            let comp = a.components.iter_mut().find(|x| x.id == c).expect("just added");
+            comp.name = Some(part.name.clone());
+            comp.hidden = scene.nodes[i].hidden || (g == 0 && scene.nodes[0].hidden);
+            if let Some(m) = part.material {
+                a.set_colour(&OccurrencePath::root().child(Step::component(c)), Some(self.looks[m].clone()));
+            }
+            first = first.or(Some(c));
+        }
+        Ok(first)
     }
 
     /// Places node `i` in group `g`'s assembly: its sub-assembly when it is a group
@@ -615,7 +673,7 @@ fn feature_edges(m: &DisplayMesh) -> Vec<Vec<[f32; 3]>> {
 }
 
 /// A scene material as an assembly appearance.
-fn appearance(index: usize, m: &Material) -> Appearance {
+pub(crate) fn appearance(index: usize, m: &Material) -> Appearance {
     let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let id: String = m
         .name
@@ -673,8 +731,12 @@ fn record(
                 "path": scene.path(i),
                 "source": n.source,
                 "occurrence": paths[i].to_string(),
-                "kind": if i == 0 || !n.children.is_empty() { "assembly" } else { "mesh" },
-                "body": n.body.map(|_| body_paths[i].to_string()),
+                "kind": match n.body {
+                    _ if i == 0 || !n.children.is_empty() => "assembly",
+                    Some(_) => "mesh",
+                    None => "part",
+                },
+                "body": (n.body.is_some() || scene.parts.iter().any(|p| p.node == i)).then(|| body_paths[i].to_string()),
                 "material": colours[i],
                 "hidden": n.hidden,
                 "scale_baked": (!baked.abs_diff_eq(DMat4::IDENTITY, 1e-9)).then(|| vec(scale)),

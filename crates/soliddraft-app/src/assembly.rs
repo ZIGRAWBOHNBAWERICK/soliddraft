@@ -147,6 +147,8 @@ pub struct AssemblyState {
     pub report: crate::assembly_report::Draft,
     /// The Replace, Mirror and Pattern panel.
     pub part_ops: crate::part_ops::Draft,
+    /// Convert to solid: its panel, the conversion under way and its report.
+    pub solids: crate::to_solid::ToSolid,
     /// The Hole series and Assembly cut panel.
     pub cuts: crate::assembly_cuts::Draft,
     pub collision_drag: bool,
@@ -500,7 +502,7 @@ pub(crate) fn refresh(state: &mut AppState) {
 /// revision store, in place of an earlier one of the same document.
 fn hold(state: &mut AppState, name: &str, bytes: &[u8]) -> Result<soliddraft_document::Identity, String> {
     let identity = soliddraft_document::identify(std::io::Cursor::new(bytes)).map_err(|e| format!("{name}: {e}"))?;
-    if !matches!(identity.kind, DocKind::Part | DocKind::Assembly) {
+    if !matches!(identity.kind, DocKind::Part | DocKind::Assembly | DocKind::Mesh) {
         return Err(format!("{name}: a {} cannot be placed in an assembly", identity.kind));
     }
     state.revisions.record(identity.id, &identity.revision, bytes);
@@ -512,6 +514,38 @@ fn hold(state: &mut AppState, name: &str, bytes: &[u8]) -> Result<soliddraft_doc
         revision: identity.revision.clone(),
     });
     Ok(identity)
+}
+
+/// Undoes or repeats the assembly's last step, returning its label. A file the page holds goes
+/// back with it, unless another revision was handed over since.
+pub(crate) fn step(state: &mut AppState, undo: bool) -> Option<String> {
+    let s = state.assembly.session.as_mut()?;
+    let label = if undo { s.doc.undo_label() } else { s.doc.redo_label() }?.to_owned();
+    let changes = s.doc.held_changes(undo);
+    let done = if undo { s.doc.undo() } else { s.doc.redo() };
+    if !done {
+        return None;
+    }
+    if changes.is_empty() {
+        return Some(label);
+    }
+    let revision = |bytes: &[u8]| soliddraft_document::identify(std::io::Cursor::new(bytes)).ok().map(|i| i.revision);
+    for change in changes {
+        let now = state.assembly.held.iter().find(|d| d.id == change.document).map(|d| d.revision.clone());
+        if now != change.from.as_deref().and_then(revision) {
+            continue;
+        }
+        match change.to {
+            Some(bytes) => {
+                if let Err(why) = hold(state, &change.name, &bytes) {
+                    state.note(why, NoteKind::Error);
+                }
+            }
+            None => state.assembly.held.retain(|d| d.id != change.document),
+        }
+    }
+    refresh(state);
+    Some(label)
 }
 
 /// Holds the part and assembly files handed over with an assembly to open, so it finds
@@ -1138,13 +1172,13 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
             }
         }
         AssemblyAction::Undo | AssemblyAction::Redo => {
-            let Some(s) = state.assembly.session.as_mut() else { return };
+            if state.assembly.session.is_none() {
+                return;
+            }
             let undo = action == AssemblyAction::Undo;
-            let label = if undo { s.doc.undo_label() } else { s.doc.redo_label() }.map(str::to_owned);
-            let done = if undo { s.doc.undo() } else { s.doc.redo() };
-            match (done, label) {
-                (true, Some(l)) => state.note(format!("{} {l}", if undo { "Undid" } else { "Redid" }), NoteKind::Info),
-                _ => state.note(if undo { "Nothing to undo" } else { "Nothing to redo" }, NoteKind::Info),
+            match step(state, undo) {
+                Some(l) => state.note(format!("{} {l}", if undo { "Undid" } else { "Redid" }), NoteKind::Info),
+                None => state.note(if undo { "Nothing to undo" } else { "Nothing to redo" }, NoteKind::Info),
             }
         }
         AssemblyAction::ZoomFit => {
@@ -1679,7 +1713,17 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                 }
                 menu::context(&resp, &name, |ui| {
                     let mut facts = None;
-                    if !sub {
+                    let mesh = s.doc.store().get(table.definition(r)).kind == DocKind::Mesh;
+                    if mesh || (sub && holds_mesh(&s.doc, r)) {
+                        let row = Row::new(Icon::Cad("srf_boundary"), "Convert to solid…");
+                        if (if mesh { row.lead() } else { row }).show(ui) {
+                            let convert = crate::part_ops::PartOpsAction::ToSolid(path.clone());
+                            actions.push(AppAction::Assembly(AssemblyAction::Select(Some(path.clone()))));
+                            actions.push(AppAction::Assembly(AssemblyAction::PartOps(convert)));
+                        }
+                        menu::line(ui);
+                    }
+                    if !sub && !mesh {
                         let config = configuration.as_ref().map_or("Default", |shown| shown.name.as_str());
                         let display = s
                             .doc
@@ -1896,6 +1940,13 @@ fn cut_rows(ui: &mut egui::Ui, doc: &AssemblyDocument, actions: &mut Vec<AppActi
 /// offers its pattern.
 /// The root component at `path`, when it is one and not a pattern's copy or a part
 /// inside a sub-assembly: what has a configuration of its own to choose.
+/// Whether a mesh of an imported scene is placed somewhere under `row`.
+fn holds_mesh(doc: &AssemblyDocument, row: OccurrenceIndex) -> bool {
+    let table = doc.table();
+    let live = |r: &OccurrenceIndex| !table.flags(*r).has(Flags::REMOVED);
+    table.subtree(row).iter().filter(|r| live(r)).any(|r| doc.store().get(table.definition(*r)).kind == DocKind::Mesh)
+}
+
 fn root_component(path: &OccurrencePath) -> Option<soliddraft_assembly::ComponentId> {
     match path.steps() {
         [step] if step.member.is_none() => Some(step.component),

@@ -29,7 +29,8 @@ An assembly places parts, sub-assemblies and mesh references. A mesh reference (
 picked, hidden, coloured and moved like a part, and has no features and no exact solid.
 Measure, mass properties, mates and drawing projection refuse it with "is a mesh
 reference body; it has no exact solid". Scene import writes them
-([exchange.md](exchange.md#scene-import)).
+([exchange.md](exchange.md#scene-import)), and [Convert to solid](#convert-to-solid) makes
+parts of them.
 
 | Entry | Section | What |
 |---|---|---|
@@ -818,6 +819,7 @@ one. Moving a part of a rigid sub-assembly moves the sub-assembly.
 | delete a pattern | `delete_pattern(id)` |
 | replace a component's file | `replace(component, doc_ref, every_copy)` |
 | mirror components | `mirror(&plane, &items, &inner, &mut files)` |
+| make parts of meshes | `plan_solids(&wanted)`, then `place_solids(&plan, made, on_disk)` |
 | rename a component | `rename(id, name)` |
 | fix or float components | `set_fixed(&ids, bool)` |
 | delete components | `delete(&ids)` |
@@ -828,6 +830,48 @@ one. Moving a part of a rigid sub-assembly moves the sub-assembly.
 `take_changes()` returns what the renderer must re-read since it last asked: definitions
 whose meshes arrived, rows that moved, rows whose flags changed, or a new structure.
 
+## Convert to solid
+
+Makes parts with real faces of the meshes a scene import placed. It is on the Assembly
+ribbon, on the right-click menu of a mesh and of a sub-assembly that holds one, and the
+`to_solid` action of `assembly_parts` (`paths`, `every_copy`, `within`). A chosen
+sub-assembly stands for every mesh in it. **Every part of the same shape** also takes each
+other mesh with the same corners and triangles, whatever its name or colour; the faces are
+fitted once and each mesh file becomes a part file of its own.
+
+The code is `crates/soliddraft-assembly/src/solids/` and `crates/soliddraft-app/src/to_solid.rs`.
+
+| Step | What happens |
+|---|---|
+| Fit | `Kernel::solid_from_mesh` replaces triangles by planes, cylinders, cones, spheres and tori within a distance. An area none of them fits keeps flat facets. |
+| Part file | The part imports the file that gives, as File > Import does, so its readings are kept with it ([documents.md](documents.md)) and it reopens whatever a later version makes of the file. A solid that is not exact opens within a tolerance like any STEP body. Separate solids in one mesh are bodies of one part. |
+| Colours | A mesh of one colour gives its part that colour. In a mesh of several, each face takes the colour that covers most of the triangles it lies on; a face that crosses a change of colour is counted in the report. Images stay with the mesh. |
+| Place | Each component keeps its id, name, flags and colour, and places the part where the mesh was. |
+
+**Distance.** Without `within` the distance is read from the mesh: at least 0.05 mm, and as
+much more as its own facets stand off the round faces they are meant for. The middle of a facet
+of width `w` that turns by `t` to the next one is `w/2 · tan(t/4)` off the circle. Only facets
+that turn by 31° or less into others on two sides count, so the two sides of a shallow edge do
+not; in a mesh that shades some edges smooth, only those edges do. The report says the largest
+distance found.
+
+**Frames.** A part that is turned in its file is made square to its own faces, so its planes lie
+along them and its frame differs from the mesh's. The component's placement takes the turn in
+every configuration and override, and so does a Lock's relative place. An Origin mate, and a
+coupler or gear that measures from the part, mean the old frame: they are marked to be fixed.
+
+**Files.** The part files go beside the mesh files, which stay. A mesh inside a sub-assembly is
+replaced in that sub-assembly's file, so every placement of it shows the part, and each assembly
+above takes its new revision. It is one undo step, and undo puts the files back too. A
+sub-assembly file that changed since the assembly was last updated refuses the whole step. A page
+has no folder: the new files stay with the open assembly, and Pack and Go saves them.
+
+A mesh that encloses no volume stays a mesh, and the answer says why: open edges, triangles that
+face the wrong way, or a surface that crosses itself. In the window the work runs on a thread of
+its own, or on the browser's kernel worker, behind a window with Cancel; nothing changes until
+every part is made. A tool call answers when it is done; the assistant's card starts the same
+window. The tests are `crates/soliddraft-app/tests/scene_solids.rs`.
+
 ## Replace, mirror and pattern
 
 The code is `crates/soliddraft-assembly/src/part_ops/`. Each operation is one undo step
@@ -835,7 +879,7 @@ and acts on the assembly's own components; a pattern's copy stands for its seed.
 app they are on the Assembly ribbon, a component's right-click menu in the tree and the
 command line, and `soliddraft asm` has them too. The assistant has one tool for them,
 `assembly_parts`, whose `action` is `replace`, `mirror`, `pattern` or `delete_pattern`, and
-also chooses configurations (`component_configuration`, `add_configuration`,
+also converts meshes (`to_solid`) and chooses configurations (`component_configuration`, `add_configuration`,
 `activate_configuration`);
 MCP clients also have `assembly_replace`, `assembly_mirror`, `assembly_pattern` and
 `assembly_delete_pattern`. An assistant's change waits on a card until the user applies

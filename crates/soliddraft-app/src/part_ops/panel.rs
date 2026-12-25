@@ -327,6 +327,10 @@ pub(super) fn pick_face(state: &mut AppState, path: OccurrencePath, name: &str) 
 /// The panel. Nothing shows while it is closed.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let Some(operation) = state.assembly.part_ops.open else { return };
+    if operation == Operation::ToSolid {
+        ui.add_space(8.0);
+        return crate::to_solid::panel(ui, state);
+    }
     let mut actions = Vec::new();
     ui.add_space(8.0);
     let held: Vec<String> = state
@@ -349,6 +353,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             Operation::Mirror => "Mirror components",
             Operation::Pattern => "Pattern components",
             Operation::EditPattern(_) => "Edit pattern",
+            Operation::ToSolid => unreachable!("it has a panel of its own"),
         },
     );
     let chosen = match chosen {
@@ -389,6 +394,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 actions.push(PartOpsAction::Replace(None));
             }
         }
+        Operation::ToSolid => {}
         Operation::Mirror => mirror_fields(ui, draft, session, &chosen, &mut actions),
         Operation::Pattern | Operation::EditPattern(_) => {
             pattern_fields(ui, draft, session, &chosen);

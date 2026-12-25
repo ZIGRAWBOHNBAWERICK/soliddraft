@@ -33,6 +33,7 @@ mod proof_clock;
 mod recognition;
 mod request;
 mod scan;
+mod scene_solid;
 mod shape;
 mod shell;
 mod step;
@@ -3759,6 +3760,14 @@ impl Kernel for CatallaxKernel {
             let write = || step::export(&solid.app, options, Some(&on_model));
             lattice::export_allowance("export_step", write).map(|(export, _)| StepExport { views, ..export })
         })
+    }
+
+    fn solid_from_mesh(&self, mesh: &SceneMesh<'_>) -> KernelResult<MeshSolid> {
+        self.observe("solid_from_mesh", || scene_solid::from_mesh(mesh))
+    }
+
+    fn solids_from_brep(&self, brep: &SceneBrep<'_>) -> KernelResult<Vec<Result<BrepSolid, String>>> {
+        self.observe("solids_from_brep", || scene_solid::from_brep(brep))
     }
 
     fn read_step_structure(&self, source: &[u8]) -> KernelResult<soliddraft_kernel_api::StepStructure> {

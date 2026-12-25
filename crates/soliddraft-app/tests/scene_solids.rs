@@ -322,12 +322,15 @@ fn meshes_of_one_shape_become_parts_where_they_were() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Corners and triangles.
+type Mesh = (Vec<DVec3>, Vec<[usize; 3]>);
+
 /// Which cells of the slab's top, by column and row.
 type Cells = fn(usize, usize) -> bool;
 
 /// A slab with a 10 x 10 grid of cells on its top and the triangles of those `red` picks. With
 /// `pin`, a loose pin beside it, so that a round face is fitted and the faces have names.
-fn slab(pin: bool, red: Cells) -> ((Vec<DVec3>, Vec<[usize; 3]>), Vec<usize>) {
+fn slab(pin: bool, red: Cells) -> (Mesh, Vec<usize>) {
     let mut mesh = (Vec::new(), Vec::new());
     mesh.0.extend((0..121).map(|i| DVec3::new(10.0 * (i % 11) as f64, 10.0 * (i / 11) as f64, 10.0)));
     mesh.0.extend([[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]].map(|[x, y]| DVec3::new(x, y, 0.0)));
@@ -500,7 +503,7 @@ fn a_lock_holds_a_converted_part_where_the_mesh_was() {
 
 /// Adds a closed prism of `sides` on a circle of `radius` about Z, from `low` to `high`, facing out,
 /// or in for a cavity.
-fn prism(mesh: &mut (Vec<DVec3>, Vec<[usize; 3]>), [radius, low, high]: [f64; 3], sides: usize, cavity: bool) {
+fn prism(mesh: &mut Mesh, [radius, low, high]: [f64; 3], sides: usize, cavity: bool) {
     let first = mesh.0.len();
     for z in [low, high] {
         mesh.0.extend((0..sides).map(|i| {

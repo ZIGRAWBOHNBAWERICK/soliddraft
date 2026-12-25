@@ -809,15 +809,24 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     s.call("assembly_mate_controller", json!({ "action": "apply", "values": [25] }));
     let saved = s.call("assembly_mate_controller", json!({ "action": "save", "position": "Quarter" }));
     assert_eq!(saved["positions"][1]["values"], json!([25.0]));
-    let frames =
-        s.call("assembly_mate_controller", json!({ "action": "frames", "from": "Half", "to": "Quarter", "steps": 2 }));
-    assert_eq!(frames["frames"].as_array().unwrap().len(), 3);
     s.call("assembly_mate_controller", json!({ "action": "apply", "position": "Half" }));
+    // The same mate over time. Only the keys change the assembly.
+    let keys = json!([{ "time": 0, "value": 50 }, { "time": 0.2, "value": 25 }]);
+    let set = s.call("assembly_timeline", json!({ "action": "set", "mate": "PH", "keys": keys }));
+    assert_eq!((set["length"].as_f64(), set["tracks"][0]["mate"].as_str()), (Some(0.2), Some("PH")));
+    let held = depths(&s.state);
+    let asked = s.call("assembly_timeline", json!({ "action": "at", "times": [0, 0.1, 0.2] }));
+    assert_eq!(asked["moments"][1]["values"]["PH"].as_f64(), Some(37.5));
+    let seen = s.call("assembly_timeline", json!({ "action": "view", "time": 0.1 }));
+    assert_eq!(seen["moment"], asked["moments"][1]);
+    s.call("assembly_timeline", json!({ "action": "end_view" }));
+    assert_eq!(depths(&s.state), held);
     s.call("assembly_delete_mate", json!({ "mate": "PH" }));
     let shown = s.call("assembly_mate_controller", json!({ "action": "show" }));
     assert_eq!(shown["mates"], json!([]));
-    // Back to the pose before the held Path: its seven steps undone.
-    for _ in 0..7 {
+    assert_eq!(s.call("assembly_timeline", json!({ "action": "show" }))["tracks"], json!([]));
+    // Back to the pose before the held Path: its eight steps undone.
+    for _ in 0..8 {
         s.call("undo", json!({}));
     }
     let cammed = s.call("assembly_mate_cam", json!({ "name": "CM", "cam": plate, "follower": shaft(pins[1]) }));
@@ -1277,15 +1286,18 @@ fn mate_controller_animation_keeps_driver_identity_when_reordered() {
     apply(&mut s.state, MateAction::ControllerSet);
     let session = s.state.assembly.session.as_mut().unwrap();
     let animation = session.animation.as_mut().unwrap();
-    animation.seconds = 100.0;
-    animation.started = web_time::Instant::now() - Duration::from_secs(50);
-    assert!(session.animate().unwrap());
+    animation.seconds = 4.0;
+    animation.started = web_time::Instant::now() - Duration::from_secs(3);
+    // A window that fell behind goes on frame by frame.
+    while session.animation.as_ref().unwrap().shown < 2.0 - 1e-9 {
+        assert!(session.animate().unwrap());
+    }
     let shown = soliddraft_app::assembly::shown(&s.state);
     assert!((shown["components"][1]["translation"][2].as_f64().unwrap() - 26.0).abs() < 0.1, "{shown}");
     assert!((shown["components"][2]["translation"][2].as_f64().unwrap() - 36.0).abs() < 0.1, "{shown}");
     let session = s.state.assembly.session.as_mut().unwrap();
-    session.animation.as_mut().unwrap().started = web_time::Instant::now() - Duration::from_secs(101);
-    assert!(!session.animate().unwrap());
+    session.animation.as_mut().unwrap().started = web_time::Instant::now() - Duration::from_secs(5);
+    while session.animate().unwrap() {}
     let values = soliddraft_assembly::controller_values(&session.doc);
     assert_eq!((values["D1"], values["D2"]), (10.0, 20.0));
 

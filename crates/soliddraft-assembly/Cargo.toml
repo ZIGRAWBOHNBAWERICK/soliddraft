@@ -29,6 +29,7 @@ zip.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+soliddraft-kernel-api = { workspace = true, features = ["counting"] }
 soliddraft-kernel-catallax.workspace = true
 
 [lints]

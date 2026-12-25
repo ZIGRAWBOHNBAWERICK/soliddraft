@@ -429,13 +429,13 @@ impl AssemblyDocument {
         // are set aside while the new structure is read.
         let mates = std::mem::take(&mut truth.mates);
         let mut unresolved = std::mem::take(&mut truth.unresolved_mates);
-        let controller = truth.mate_controller.take();
+        let controller = truth.timeline.motion.take();
         let mut candidate =
             self.candidate(path, id, truth, renewed.packages.clone()).map_err(|e| invalid(e.to_string()))?;
         unresolved.extend(lost.iter().copied().filter(|m| !unresolved.contains(m)).collect::<Vec<_>>());
         let was: HashSet<MateId> = old.unresolved_mates.iter().copied().collect();
         candidate.assembly.mates = mates;
-        candidate.assembly.mate_controller = controller;
+        candidate.assembly.timeline.motion = controller;
         candidate.assembly.unresolved_mates = unresolved;
         candidate.match_mates(Recheck::All);
         // Matching finds the parts of these, but not the frames they meant.

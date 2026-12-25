@@ -8,3 +8,4 @@ pub(crate) mod tools;
 
 pub(crate) use panel::report;
 pub use panel::{Draft, Family, MateAction, PickedFace, apply};
+pub(crate) use registry::timeline_params;

@@ -1,5 +1,6 @@
 //! Bounded rigid motions. Exact groups keep the original solver and serialization.
 
+mod heading;
 mod interval;
 mod native;
 mod outline;
@@ -11,8 +12,9 @@ use super::solver::{
 use super::{MateRefusal, RefusalCode, sparse};
 use crate::placement::Placement;
 use glam::{DQuat, DVec3};
+pub(crate) use heading::{Heading, Went};
 use interval::{Interval, Number, radians};
-pub(super) use native::{mechanical_value, native_constraint, projection, square_shafts};
+pub(super) use native::{mechanical_value, native_constraint, projection, square_shafts, turns_at};
 use num_rational::BigRational;
 use num_traits::Zero;
 pub(super) use outline::outline_side;
@@ -98,6 +100,22 @@ impl Relation {
             }
             Self::Angle { a, b, reference, .. } => vec![a, b, reference],
             Self::Separation { a, b, .. } => vec![a, b],
+        }
+    }
+}
+
+/// Counts the turns of every coupled joint among `cs` at `poses`, which hold the tied parts
+/// too: poses the mates were found to hold at, never a wish ([`turns_at`]).
+pub(super) fn count_turns(cs: &mut [Constraint], poses: &BTreeMap<Body, Placement>) {
+    for c in cs {
+        if let Constraint::Motion { relation, .. } = c
+            && let Relation::Native { reads, rule } = relation.as_mut()
+            && matches!(rule.as_ref(), super::bodies::Rule::Mechanical { .. })
+        {
+            let turns = turns_at(reads, rule, poses);
+            if let super::bodies::Rule::Mechanical { angles, .. } = rule.as_mut() {
+                *angles = turns;
+            }
         }
     }
 }
@@ -631,7 +649,7 @@ pub(super) fn jacobian(
     for c in mated.constraints {
         let bodies = reads(c);
         let moves: BTreeSet<&Body> = bodies.iter().map(|b| mated.ties.mover(b)).collect();
-        let near: BTreeMap<Body, Placement> =
+        let mut near: BTreeMap<Body, Placement> =
             bodies.iter().copied().chain(moves.iter().copied()).map(|b| (b.clone(), poses[b])).collect();
         let values = |at: &BTreeMap<Body, Placement>| -> Vec<f64> {
             residual::<f64>(c, at, rank).iter().map(|r| r.value).collect()
@@ -644,19 +662,18 @@ pub(super) fn jacobian(
                     false if k < 3 => 1e-4,
                     false => 1e-5,
                 };
-                let side = |h: f64| {
-                    let mut at = near.clone();
+                let mut side = |h: f64| {
                     let moved = perturbed(&poses[body], k, h);
-                    for (b, p) in &mut at {
+                    for (b, p) in &mut near {
                         match mated.ties.0.get(b) {
                             Some((mover, relative)) if mover == body => *p = moved.compose(relative),
                             None if b == body => *p = moved,
                             _ => {}
                         }
                     }
-                    values(&at)
+                    values(&near)
                 };
-                let slope = |h: f64| -> Vec<f64> {
+                let mut slope = |h: f64| -> Vec<f64> {
                     side(h).into_iter().zip(side(-h)).map(|(p, m)| (p - m) / (2.0 * h)).collect()
                 };
                 let mut rates = slope(h);
@@ -670,6 +687,9 @@ pub(super) fn jacobian(
                         r.push((movers[body] * 6 + k, rate));
                     }
                 }
+            }
+            for (b, p) in &mut near {
+                *p = poses[b];
             }
         }
         rows.extend(own);
@@ -985,12 +1005,7 @@ fn relax(
         for row in &mut j {
             row.retain(|(column, _)| movable[*column]);
         }
-        let step = if bodies.len() <= DENSE {
-            dense_step(bodies.len() * 6, &j, &r, damping)
-        } else {
-            sparse::normal_step(bodies.len(), &j, &r, damping)
-        };
-        let Some(mut step) = step else { break };
+        let Some(mut step) = least_squares(bodies.len(), &j, &r, damping) else { break };
         let largest = step.as_chunks::<6>().0.iter().map(|s| DVec3::new(s[3], s[4], s[5]).length()).fold(0.0, f64::max);
         if largest > 0.5 {
             for s in &mut step {
@@ -1017,6 +1032,11 @@ fn relax(
 
 /// Up to this many movers a step is solved by plain elimination.
 const DENSE: usize = 16;
+
+/// The least motion of `bodies` movers that takes `r` off the rows `j`.
+fn least_squares(bodies: usize, j: &[sparse::Row], r: &[f64], damping: f64) -> Option<Vec<f64>> {
+    if bodies <= DENSE { dense_step(bodies * 6, j, r, damping) } else { sparse::normal_step(bodies, j, r, damping) }
+}
 
 fn dense_step(n: usize, j: &[sparse::Row], r: &[f64], damping: f64) -> Option<Vec<f64>> {
     let mut a = vec![vec![0.0; n]; n];
@@ -1191,19 +1211,136 @@ pub(super) fn solve(
         numeric(b, own).map_err(|r| if mated.explain { explained(b, own, r) } else { r })
     })
 }
-pub(super) fn certificates(
+/// Movers whose mates bear on nothing else, and what was found of them.
+struct Found {
+    bodies: BTreeMap<Body, Placement>,
+    constraints: Vec<Constraint>,
+    ties: Ties,
+    frames: BTreeSet<Body>,
+    /// Whether the group they are in is solved in the bounded tier.
+    bounded: bool,
+    freedoms: (usize, Vec<FreeMotion>),
+    proofs: Option<Vec<BoundedProof>>,
+}
+
+/// What the last status found, by the movers it was found of: those that share no mate with
+/// the others, and apart what hangs from two sides on a body held whole, as every machine on
+/// one bed does. Nothing outside bears on their freedoms or their proofs, so where the poses
+/// and mates are as they were the answers are too: an edit pays for the mechanism it changes,
+/// not for the assembly.
+#[derive(Default)]
+pub(crate) struct Groups(BTreeMap<Vec<Body>, Found>);
+
+/// The groups of `bodies`, each with its sides, whose freedoms `groups` then holds.
+fn counted(
     bodies: &BTreeMap<Body, Placement>,
     mated: &Mated,
-) -> Result<Vec<BoundedProof>, MateRefusal> {
-    let mut out = Vec::new();
+    groups: &mut Groups,
+) -> Result<Vec<Vec<Vec<Body>>>, MateRefusal> {
+    let mut order: Vec<Vec<Vec<Body>>> = Vec::new();
+    for (b, group) in parts(bodies, mated, false) {
+        let cs = chosen(mated.constraints, &group);
+        let own = mated.with(&cs);
+        let bounded = needs_motion(&b, &own);
+        let mut sides = Vec::new();
+        for (b, which) in parts(&b, &own, true) {
+            let constraints = chosen(&cs, &which);
+            let read: BTreeSet<&Body> = constraints.iter().flat_map(reads).collect();
+            let ties = mated.ties.0.iter().filter(|(part, _)| read.contains(part));
+            let ties = Ties(ties.map(|(part, tie)| (part.clone(), tie.clone())).collect());
+            let frames: BTreeSet<Body> = mated.frames.iter().filter(|f| b.contains_key(*f)).cloned().collect();
+            let name: Vec<Body> = b.keys().cloned().collect();
+            sides.push(name.clone());
+            let same = |f: &Found| {
+                f.bounded == bounded
+                    && f.bodies == b
+                    && f.constraints == constraints
+                    && f.ties == ties
+                    && f.frames == frames
+            };
+            if groups.0.get(&name).is_some_and(same) {
+                continue;
+            }
+            let own = Mated { constraints: &constraints, ties: &ties, frames: &frames, explain: mated.explain };
+            let freedoms =
+                if bounded { freedoms_bounded(&b, &own)? } else { solver::freedoms_exact(&b, &constraints, &frames)? };
+            groups.0.insert(name, Found { bodies: b, constraints, ties, frames, bounded, freedoms, proofs: None });
+        }
+        order.push(sides);
+    }
+    Ok(order)
+}
+
+/// The freedoms of `bodies` alone, how many and which.
+#[cfg(test)]
+pub(super) fn freedoms(
+    bodies: &BTreeMap<Body, Placement>,
+    mated: &Mated,
+) -> Result<(usize, Vec<FreeMotion>), MateRefusal> {
+    let mut groups = Groups::default();
+    let mut free = Vec::new();
+    let mut count = 0;
+    for name in counted(bodies, mated, &mut groups)?.iter().flatten() {
+        count += groups.0[name].freedoms.0;
+        free.extend(groups.0[name].freedoms.1.iter().cloned());
+    }
+    free.sort_by_cached_key(|f| f.path.clone().unwrap_or_else(|| f.component.into()));
+    Ok((count, free))
+}
+
+/// The freedoms of `bodies`, how many and which, and the bounded mates' proofs.
+pub(super) fn status(
+    bodies: &BTreeMap<Body, Placement>,
+    mated: &Mated,
+    groups: &mut Groups,
+) -> Result<(usize, Vec<FreeMotion>, Vec<BoundedProof>), MateRefusal> {
+    let order = counted(bodies, mated, groups)?;
+    let (mut count, mut free, mut proofs) = (0, Vec::new(), Vec::new());
+    for sides in &order {
+        // By mate over the whole group: the one that holds a body whole is on all its sides.
+        let mut proven: BTreeMap<String, BoundedProof> = BTreeMap::new();
+        for name in sides {
+            let f = groups.0.get_mut(name).expect("found above");
+            if f.bounded && f.proofs.is_none() {
+                let own =
+                    Mated { constraints: &f.constraints, ties: &f.ties, frames: &f.frames, explain: mated.explain };
+                f.proofs = Some(certify(&f.bodies, &own)?);
+            }
+            count += f.freedoms.0;
+            free.extend(f.freedoms.1.iter().cloned());
+            proven.extend(f.proofs.iter().flatten().map(|p| (p.mate.clone(), p.clone())));
+        }
+        proofs.extend(proven.into_values());
+    }
+    let named: BTreeSet<&Vec<Body>> = order.iter().flatten().collect();
+    groups.0.retain(|name, _| named.contains(name));
+    free.sort_by_cached_key(|f| f.path.clone().unwrap_or_else(|| f.component.into()));
+    Ok((count, free, proofs))
+}
+
+/// Proves that the bounded mates hold at `bodies`, without asking for freedoms: a mechanism
+/// passes places, such as a dead centre, where those cannot be counted.
+pub(super) fn proved(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> Result<(), MateRefusal> {
     for (b, which) in parts(bodies, mated, false) {
         let cs = chosen(mated.constraints, &which);
         let own = mated.with(&cs);
         if needs_motion(&b, &own) {
-            out.extend(certify(&b, &own)?);
+            certify(&b, &own)?;
         }
     }
-    Ok(out)
+    Ok(())
+}
+
+/// The movers a wish for `body` can bear on, with the mates between them. Everything else is
+/// solved the same with the wish or without it.
+pub(super) fn around(
+    bodies: &BTreeMap<Body, Placement>,
+    mated: &Mated,
+    body: &Body,
+) -> (BTreeMap<Body, Placement>, Vec<Constraint>) {
+    let apart = !needs_motion(bodies, mated);
+    let part = parts(bodies, mated, apart).into_iter().find(|(b, _)| b.contains_key(body));
+    part.map(|(b, which)| (b, chosen(mated.constraints, &which))).unwrap_or_default()
 }
 fn rank(rows: &[sparse::Row], bodies: usize, threshold: f64) -> usize {
     let scaled: Vec<sparse::Row> = rows
@@ -1214,31 +1351,6 @@ fn rank(rows: &[sparse::Row], bodies: usize, threshold: f64) -> usize {
         })
         .collect();
     sparse::rank(&scaled, bodies, threshold)
-}
-pub(super) fn freedoms(
-    bodies: &BTreeMap<Body, Placement>,
-    mated: &Mated,
-) -> Result<(usize, Vec<FreeMotion>), MateRefusal> {
-    let mut count = 0;
-    let mut free = Vec::new();
-    for (b, group) in parts(bodies, mated, false) {
-        let cs = chosen(mated.constraints, &group);
-        let own = mated.with(&cs);
-        let bounded = needs_motion(&b, &own);
-        // A body its Origin mate holds whole has no freedom to share between its sides.
-        for (b, which) in parts(&b, &own, true) {
-            let cs = chosen(&cs, &which);
-            let (d, f) = if bounded {
-                freedoms_bounded(&b, &own.with(&cs))?
-            } else {
-                solver::freedoms_exact(&b, &cs, mated.frames)?
-            };
-            count += d;
-            free.extend(f);
-        }
-    }
-    free.sort_by_cached_key(|f| f.path.clone().unwrap_or_else(|| f.component.into()));
-    Ok((count, free))
 }
 fn freedoms_bounded(
     bodies: &BTreeMap<Body, Placement>,
@@ -1314,7 +1426,7 @@ mod tests {
     use crate::mates::solver::{freedoms, solve};
     use crate::path::{ComponentId, Step};
     fn certificates(at: &BTreeMap<Body, Placement>, cs: &[Constraint]) -> Result<Vec<BoundedProof>, MateRefusal> {
-        super::certificates(at, &Mated::free(cs))
+        super::status(at, &Mated::free(cs), &mut Groups::default()).map(|(_, _, proofs)| proofs)
     }
     fn body(i: u32) -> Body {
         crate::path::OccurrencePath(vec![Step::component(ComponentId(i))])
@@ -1583,7 +1695,7 @@ mod family_tests {
     use crate::mates::solver::{freedoms, solve};
     use crate::path::{ComponentId, OccurrencePath, Step};
     fn certificates(at: &BTreeMap<Body, Placement>, cs: &[Constraint]) -> Result<Vec<BoundedProof>, MateRefusal> {
-        super::certificates(at, &Mated::free(cs))
+        super::status(at, &Mated::free(cs), &mut Groups::default()).map(|(_, _, proofs)| proofs)
     }
     use num_rational::BigRational;
     fn body(i: u32) -> Body {

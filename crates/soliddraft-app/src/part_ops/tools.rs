@@ -21,6 +21,8 @@ use std::path::PathBuf;
 const NAMES: [&str; 5] =
     ["assembly_parts", "assembly_replace", "assembly_mirror", "assembly_pattern", "assembly_delete_pattern"];
 /// What `assembly_parts` does with its `cut` object ([`crate::assembly_cuts`]).
+/// What `assembly_parts` does with its `timeline` object ([`crate::mates`]).
+const TIMELINE_ACTION: &str = "timeline";
 const CUT_ACTIONS: [&str; 5] = ["hole_series", "cut", "delete_cut", "suppress_cut", "write_holes"];
 
 fn vector(what: &str) -> Value {
@@ -100,6 +102,7 @@ const ACTIONS: [&str; 10] = [
 pub(crate) fn parts_params() -> Vec<(&'static str, Value)> {
     let mut actions = ACTIONS.to_vec();
     actions.extend(CUT_ACTIONS);
+    actions.push(TIMELINE_ACTION);
     let mut params = vec![
         ("action", one_of(&actions, "What to do. Give only that action's fields")),
         ("paths", optional(array(string("A component's path, such as \"4\""), "The components; one for replace"))),
@@ -130,6 +133,7 @@ pub(crate) fn parts_params() -> Vec<(&'static str, Value)> {
         }
     }
     params.push(("cut", optional(crate::assembly_cuts::tools::fields())));
+    params.push(("timeline", optional(object(&crate::mates::timeline_params()))));
     params
 }
 
@@ -145,8 +149,12 @@ fn unfolded(name: &str, input: &Value) -> Result<(String, Value), String> {
     if CUT_ACTIONS.contains(&action) {
         return Ok((format!("assembly_{action}"), fields.remove("cut").unwrap_or_else(|| json!({}))));
     }
+    if action == TIMELINE_ACTION {
+        return Ok(("assembly_timeline".into(), fields.remove("timeline").unwrap_or_else(|| json!({}))));
+    }
     if !ACTIONS.contains(&action) {
-        return Err(format!("action is one of {} or {}", ACTIONS.join(", "), CUT_ACTIONS.join(", ")));
+        let others = CUT_ACTIONS.join(", ");
+        return Err(format!("action is one of {}, {others} or {TIMELINE_ACTION}", ACTIONS.join(", ")));
     }
     let mut one_path = || {
         let paths = fields.remove("paths").unwrap_or_default();
@@ -438,6 +446,9 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
     if crate::assembly_cuts::tools::NAMES.contains(&name.as_str()) {
         return crate::assembly_cuts::tools::execute(state, &name, &input);
     }
+    if let Some(done) = crate::mates::tools::run(state, &name, &input) {
+        return done;
+    }
     let input = &input;
     if let Some(done) = crate::configurations::tools::run(state, &name, input) {
         return done;
@@ -508,6 +519,12 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
     let (name, input) = unfolded(name, input)?;
     if crate::assembly_cuts::tools::NAMES.contains(&name.as_str()) {
         return crate::assembly_cuts::tools::card(state, &name, &input);
+    }
+    if name == "assembly_timeline" {
+        let mate = input["mate"].as_str().ok_or("mate names the driven mate")?;
+        let keys = crate::mates::tools::motion_keys(&input)?;
+        let rows = keys.iter().map(|(time, value)| (format!("At {time} s"), value.to_string())).collect();
+        return Ok((format!("Drive {mate} over time"), rows));
     }
     let input = &input;
     match name.as_str() {
@@ -601,6 +618,10 @@ pub(crate) fn propose(
     caller: &Caller,
 ) -> Option<Result<Value, String>> {
     if !NAMES.contains(&name) || !matches!(caller, Caller::Assistant { .. }) {
+        return None;
+    }
+    // Asking where the parts are at a time changes nothing.
+    if input["action"] == TIMELINE_ACTION && !crate::mates::tools::timeline_changes(&input["timeline"]) {
         return None;
     }
     if state.chat.book.auto_apply {

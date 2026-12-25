@@ -271,3 +271,77 @@ fn documents_held_without_a_folder_load_save_reopen_update_and_build_exactly() {
     assert_eq!(alone.store().get(def).state, LoadState::DisplayReady);
     assert_eq!(alone.store().get(def).freshness, Freshness::Missing);
 }
+
+/// A status given while an assembly loads stays: whatever moment the documents open change,
+/// the loaded assembly says of every file what one opened with them says. The loader's own
+/// answers count an open document as a refresh does, unsaved edits included.
+#[test]
+fn documents_that_change_while_an_assembly_loads_are_what_its_files_are_checked_against() {
+    let dir = folder("late");
+    let (moved, edited, deep) = (dir.join("moved.dwprt"), dir.join("edited.dwprt"), dir.join("deep.dwprt"));
+    save_block(&moved, 30.0, 8.0);
+    save_block(&edited, 40.0, 8.0);
+    save_block(&deep, 50.0, 8.0);
+    let sub = dir.join("sub.dwasm");
+    let mut doc = AssemblyDocument::new_with("Sub", options(false));
+    doc.save(Some(&sub)).unwrap();
+    doc.insert(reference(&sub, &deep), Placement::IDENTITY).unwrap();
+    doc.save(None).unwrap();
+    let root = dir.join("rig.dwasm");
+    let mut doc = AssemblyDocument::new_with("Rig", options(false));
+    doc.save(Some(&root)).unwrap();
+    doc.insert(reference(&root, &moved), Placement::IDENTITY).unwrap();
+    doc.insert(reference(&root, &edited), Placement::translation(DVec3::new(100.0, 0.0, 0.0))).unwrap();
+    doc.insert(reference(&root, &sub), Placement::translation(DVec3::new(0.0, 0.0, 30.0))).unwrap();
+    doc.finish_loading();
+    doc.save(None).unwrap();
+
+    // One part is open where it has no file, one with edits its file does not have, and the
+    // sub-assembly and its part are gone.
+    let open_as = |path: &Path, revision| {
+        let i = identify_file(path).unwrap();
+        OpenDocument { id: i.id, kind: i.kind, path: Some(path.to_path_buf()), revision }
+    };
+    let unsaved = identify_file(&deep).unwrap().revision;
+    let open = vec![open_as(&moved, identify_file(&moved).unwrap().revision), open_as(&edited, unsaved.clone())];
+    for path in [&moved, &sub, &deep] {
+        std::fs::remove_file(path).unwrap();
+    }
+    let said = |doc: &AssemblyDocument| {
+        let mut said: Vec<(String, Freshness)> = doc
+            .store()
+            .iter()
+            .filter(|(i, _)| *i != doc.root())
+            .map(|(_, d)| (d.label.clone(), d.freshness.clone()))
+            .collect();
+        said.sort_by(|a, b| a.0.cmp(&b.0));
+        said
+    };
+    for here in [false, true] {
+        let with = OpenOptions { open: open.clone(), ..options(here) };
+        let mut opened = AssemblyDocument::open(&root, with).unwrap();
+        opened.finish_loading();
+        let expected = said(&opened);
+        assert_eq!(
+            expected.iter().map(|(_, f)| f.clone()).collect::<Vec<_>>(),
+            [
+                Freshness::Missing,
+                Freshness::NewerAvailable { now: unsaved.clone() },
+                Freshness::Current,
+                Freshness::Missing,
+            ],
+            "{expected:?}"
+        );
+        // Given to the assembly before the loader is heard from, and after its first step.
+        for steps in [0, 1] {
+            let mut late = AssemblyDocument::open(&root, options(here)).unwrap();
+            for _ in 0..steps {
+                late.poll(Duration::ZERO);
+            }
+            late.refresh_references(open.clone());
+            late.finish_loading();
+            assert_eq!(said(&late), expected, "here {here}, {steps} steps");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

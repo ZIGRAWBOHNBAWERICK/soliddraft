@@ -23,8 +23,8 @@ use egui::{Align2, Rect, Sense, Stroke, pos2, vec2};
 use egui_dock::DockState;
 use glam::{DMat4, DQuat, DVec3, EulerRot};
 use soliddraft_assembly::{
-    AssemblyDocument, DefinitionIndex, Flags, Freshness, KernelSource, LoadState, MateId, MeshBounds, OccurrenceIndex,
-    OccurrencePath, OpenOptions, Opening, Placement, RebuildReport, Scene, SharedMesh, SolverState,
+    AssemblyDocument, DefinitionIndex, Flags, Freshness, KernelSource, LoadState, MateId, MeshBounds, MotionKey,
+    OccurrenceIndex, OccurrencePath, OpenOptions, Opening, Placement, RebuildReport, Scene, SharedMesh, SolverState,
 };
 use soliddraft_document::kind::ASSEMBLY_EXTENSION;
 use soliddraft_document::{DocKind, DocRef};
@@ -220,12 +220,15 @@ impl AssemblySession {
     }
 }
 
-/// A Mate Controller animation holds each driver's start and end values.
-/// Each frame previews a pose. The last frame applies one undo step.
+/// A Mate Controller animation holds each driver's start and end values. It plays as a motion
+/// on the timeline does, and its end is applied as one undo step.
 pub struct ControllerAnimation {
     pub(crate) drivers: BTreeMap<MateId, (f64, f64)>,
     pub seconds: f64,
     pub started: web_time::Instant,
+    /// The time last shown. Each picture goes on by a frame at most, so an assembly that
+    /// solves slowly plays slowly and the window keeps answering.
+    pub shown: f64,
 }
 
 /// Active controller drivers in display order, keyed by stable mate identity.
@@ -313,31 +316,38 @@ impl AssemblySession {
         }
     }
 
-    /// Shows the animation's frame for now, and applies its end once it is over. Returns
-    /// whether it runs on.
+    /// Shows the animation's frame for now, and keeps the pose it reached once it is over.
+    /// Returns whether it runs on.
     pub fn animate(&mut self) -> Result<bool, soliddraft_assembly::MateRefusal> {
-        let Some(a) = self.animation.as_ref() else { return Ok(false) };
-        let t = a.started.elapsed().as_secs_f64() / a.seconds.max(1e-3);
-        let values: Option<Vec<f64>> = controller_drivers(&self.doc)
-            .map(|(id, _, current)| {
-                let &(from, to) = a.drivers.get(&id)?;
-                (current == Some(from)).then_some(if t >= 1.0 { to } else { from + (to - from) * t })
-            })
-            .collect();
-        let Some(values) = values.filter(|v| v.len() == a.drivers.len()) else {
+        let Some(a) = self.animation.as_mut() else { return Ok(false) };
+        // An edit under it, of what it drives, ends it.
+        let drivers: Vec<_> = controller_drivers(&self.doc).collect();
+        let start = |id: &MateId| a.drivers.get(id).map(|(from, _)| *from);
+        let same = drivers.iter().all(|(id, _, now)| now.is_some() && *now == start(id));
+        if drivers.len() != a.drivers.len() || !same {
             self.animation = None;
-            self.doc.cancel_drag();
-            return Ok(false);
-        };
-        if t >= 1.0 {
-            self.animation = None;
-            self.doc.cancel_drag();
-            self.doc.apply_controller_values(&values)?;
+            self.doc.end_pose();
             return Ok(false);
         }
-        if let Err(e) = self.doc.preview_controller_values(&values) {
+        let frame = 1.0 / soliddraft_assembly::timeline::FRAMES_PER_SECOND;
+        a.shown = a.started.elapsed().as_secs_f64().min(a.shown + frame).min(a.seconds);
+        let (shown, seconds) = (a.shown, a.seconds);
+        let keys: Vec<MotionKey> = a
+            .drivers
+            .iter()
+            .flat_map(|(&mate, &(from, to))| {
+                [(0.0, from), (seconds, to)].map(|(time, value)| MotionKey { mate, time, value })
+            })
+            .collect();
+        if shown >= seconds {
             self.animation = None;
-            self.doc.cancel_drag();
+            let done = self.doc.finish_motion(&keys);
+            self.doc.end_pose();
+            return done.map(|()| false);
+        }
+        if let Err(e) = self.doc.show_motion(&keys, shown) {
+            self.animation = None;
+            self.doc.end_pose();
             return Err(e);
         }
         Ok(true)
@@ -761,22 +771,28 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
         Some((_, None)) => ctx.request_repaint_after(Duration::from_millis(16)),
         None => {}
     }
-    let mut loaded = false;
     if let Some(s) = state.assembly.session.as_mut() {
-        loaded = s.doc.is_loading();
         s.update();
         if s.doc.is_loading() || s.doc.drag_pending() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
     let part = open_part(state);
-    if loaded || state.assembly.last_part.as_ref() != Some(&part) {
+    if state.assembly.last_part.as_ref() != Some(&part) {
         // Another part opened: its in-context references are read afresh. Edits of the
         // same part do not ask, so undoing an update of its references stays undone.
         if state.assembly.last_part.as_ref().is_none_or(|p| p.id != part.id) {
             state.assembly.context_check = true;
         }
-        refresh(state);
+        // Loading checks every file against the documents that were open, away from this
+        // thread, so an assembly just opened has nothing to read again here.
+        let open = documents(state);
+        let checked = state.assembly.session.as_ref().is_some_and(|s| s.doc.checked_against(&open));
+        if checked {
+            state.assembly.last_part = Some(part);
+        } else {
+            refresh(state);
+        }
     }
     crate::in_context::frame(state);
     if let Some((text, kind)) = state.assembly.context_note.take() {

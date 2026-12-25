@@ -8,7 +8,7 @@ use std::sync::Arc;
 use glam::{DQuat, DVec3};
 use soliddraft_assembly::{
     Alignment, AssemblyDocument, ComponentId, EndpointSelector, FaceSelector, GeneratorChoice, KernelSource, Mate,
-    MateEdit, MateEntry, OccurrencePath, OpenOptions, PathOptions, Placement, RefusalCode, SlotInput, Step,
+    MateEdit, MateEntry, MotionKey, OccurrencePath, OpenOptions, PathOptions, Placement, RefusalCode, SlotInput, Step,
     StoredSupport,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
@@ -538,18 +538,20 @@ fn the_mate_controller_saves_applies_and_animates_positions() {
     assert!(near(pose(&r), (30.0 / 25.0, 18.0)), "{:?}", pose(&r));
     r.doc.apply_controller_position("Low").unwrap();
 
-    // Frames between two positions solve each step and change nothing.
+    // A motion from one position to the other solves its way there and changes nothing.
     let before = r.doc.assembly().clone();
-    let frames = r.doc.controller_frames("Low", "High", 4).unwrap();
-    assert_eq!(frames.len(), 5);
-    let at = |k: usize| frames[k].iter().find(|(c, _)| *c == r.ids[1]).unwrap().1.translation;
-    let middle = at(2);
+    let track = r.doc.mate_controller().unwrap();
+    let key = |i: usize, time: f64, position: usize| MotionKey {
+        mate: track.mates[i],
+        time,
+        value: track.positions[position].values[i],
+    };
+    let keys = [key(0, 0.0, 0), key(0, 0.2, 1), key(1, 0.0, 0), key(1, 0.2, 1)];
+    let middle = r.doc.show_motion(&keys, 0.1).unwrap();
+    let middle = middle.parts.iter().find(|(p, _)| *p == r.ids[1].into()).unwrap().1.translation;
     assert!(near((middle.y.atan2(middle.x), middle.z), (20.0 / 25.0, 15.0)), "{middle}");
     assert_eq!(r.doc.assembly(), &before);
-    // A preview shows a frame and leaves the truth alone.
-    r.doc.preview_controller_values(&r.doc.controller_values_between("Low", "High", 0.5).unwrap()).unwrap();
-    assert_eq!(r.doc.assembly(), &before);
-    r.doc.cancel_drag();
+    r.doc.end_pose();
 
     // A position past the slot's end is refused by name and changes nothing.
     assert!(r.doc.apply_controller_values(&[50.0, 2.0]).is_err());

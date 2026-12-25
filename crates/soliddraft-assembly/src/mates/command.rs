@@ -14,7 +14,7 @@ use soliddraft_model::ValueTable;
 
 use crate::document::{AssemblyDocument, EditError, Edited, key_of};
 use crate::mates::bodies::{End, Gathered, Problem, Rule, Scope, Ties, same};
-use crate::mates::motion::{self, DistanceEntity, Mated, Relation};
+use crate::mates::motion::{self, DistanceEntity, Groups, Heading, Mated, Relation, Went};
 use crate::mates::reference::{Shape, ShapeKind};
 use crate::mates::solver::{
     self, Along, Body, Constraint, FreeMotion, LocalAxis, LocalPlane, LocalPoint, LocalSlot, Mirrored, Slide,
@@ -142,6 +142,8 @@ pub enum WidthInput {
 pub(crate) struct Solved {
     /// The parts it moved, in the root's frame.
     pub placements: BTreeMap<Body, Placement>,
+    /// The way they were going there.
+    pub heading: Heading,
     pub status: SolverStatus,
 }
 
@@ -198,6 +200,19 @@ impl ProvenProblem {
         Ok(ProvenProblem { holds, ..ProvenProblem::new(moved, constraints) })
     }
 
+    /// `poses` with the parts tied to its movers.
+    fn spread(&self, poses: &BTreeMap<Body, Placement>) -> BTreeMap<Body, Placement> {
+        let mut out = poses.clone();
+        self.ties.spread(&mut out);
+        out
+    }
+
+    /// Counts the coupled joints' turns at `poses`, where the mates hold.
+    pub(super) fn count_turns(&mut self, poses: &BTreeMap<Body, Placement>) {
+        let poses = self.spread(poses);
+        motion::count_turns(&mut self.constraints, &poses);
+    }
+
     fn mated(&self, explain: bool) -> Mated<'_> {
         self.holding(&self.constraints, explain)
     }
@@ -214,9 +229,9 @@ impl ProvenProblem {
         &self,
         at: &BTreeMap<Body, Placement>,
         moving: Option<&Body>,
-        solve: impl Fn(&[Constraint]) -> Result<BTreeMap<Body, Placement>, MateRefusal>,
+        solve: impl Fn(&[Constraint]) -> Result<Went, MateRefusal>,
         enough: impl Fn(&BTreeMap<Body, Placement>) -> bool,
-    ) -> Result<BTreeMap<Body, Placement>, MateRefusal> {
+    ) -> Result<Went, MateRefusal> {
         let given = |f: &Body| if Some(f) == moving { Hold::Free } else { Hold::Whole };
         let mut frames = Frames { at, holds: self.frames.iter().map(|f| (f, given(f))).collect() };
         let hold = frames.constraints();
@@ -224,17 +239,17 @@ impl ProvenProblem {
             return solve(&[]);
         }
         let held = solve(&hold).ok();
-        if let Some(placed) = held.as_ref().filter(|p| enough(p)) {
+        if let Some(placed) = held.as_ref().filter(|p| enough(&p.poses)) {
             return Ok(placed.clone());
         }
         let mut best = solve(&[])?;
-        if !enough(&best) {
+        if !enough(&best.poses) {
             return Ok(held.unwrap_or(best));
         }
         // Those the mates leave alone anyway stay held while the others are tried in turn, a
         // frame before the frames inside it.
         let alone: Vec<bool> = (self.frames.iter())
-            .map(|f| Some(f) != moving && same(&frames.local(f, &best), &frames.local(f, at)))
+            .map(|f| Some(f) != moving && same(&frames.local(f, &best.poses), &frames.local(f, at)))
             .collect();
         for (f, alone) in self.frames.iter().zip(&alone) {
             frames.holds.insert(f, if *alone { Hold::Whole } else { Hold::Free });
@@ -253,7 +268,7 @@ impl ProvenProblem {
                 }
                 frames.holds.insert(f, hold);
                 if let Ok(placed) = solve(&frames.constraints())
-                    && enough(&placed)
+                    && enough(&placed.poses)
                 {
                     best = placed;
                     break;
@@ -262,7 +277,11 @@ impl ProvenProblem {
             }
         }
         // A drag's wish is not among the mates, and going back would lose it.
-        Ok(if moving.is_none() { self.drawn_back(at, best, &frames.constraints()) } else { best })
+        if moving.is_some() {
+            return Ok(best);
+        }
+        let poses = self.drawn_back(at, best.poses, &frames.constraints());
+        Ok(Went { heading: best.heading.placed(&poses), poses })
     }
 
     /// `placed` with the frames that had to move no further from where `at` has them than the
@@ -303,7 +322,9 @@ impl ProvenProblem {
                 None => (b.clone(), *p),
             });
             let from: BTreeMap<Body, Placement> = from.collect();
-            let Ok(next) = motion::solve(&from, &self.holding(&self.beside(hold).0, false)) else { continue };
+            let mut mates = self.beside(hold).0;
+            motion::count_turns(&mut mates, &self.spread(&best));
+            let Ok(next) = motion::solve(&from, &self.holding(&mates, false)) else { continue };
             // Nothing may turn far on the way back: a closed loop could come out the other way
             // round.
             let near = best.iter().all(|(b, p)| p.rotation.dot(next[b].rotation).abs() > 0.99);
@@ -345,32 +366,36 @@ impl ProvenProblem {
     }
 
     /// The movers under `constraints` with `path` as near its pose in `self.bodies`, a wish,
-    /// as they let it come. `held` is where everything was and `previous` where `path` was.
+    /// as they let it come. `held` is where everything was, `heading` the way it came there and
+    /// `previous` where `path` was.
     fn dragged(
         &self,
         constraints: &[Constraint],
         held: &BTreeMap<Body, Placement>,
         path: &Body,
         previous: Placement,
-    ) -> Result<BTreeMap<Body, Placement>, MateRefusal> {
+        heading: &Heading,
+    ) -> Result<Went, MateRefusal> {
         // A wish is tried many times a second and often cannot be met: naming the mates that
         // stop it is not worth a search.
         let solve = |bodies: &BTreeMap<Body, Placement>, constraints: &[Constraint]| {
             motion::solve(bodies, &self.holding(constraints, false))
         };
-        let looped =
-            self.bodies.get(path).and_then(|at| motion::dragged(held, &self.holding(constraints, false), path, *at));
-        if let Some(placements) = looped {
-            return Ok(placements);
+        let mated = self.holding(constraints, false);
+        let looped = self.bodies.get(path).and_then(|at| motion::dragged(held, &mated, path, *at, heading));
+        if let Some(went) = looped {
+            return Ok(went);
         }
         // Prove feasibility under the authored mates before trying the temporary wish.
         let mut placements = solve(&self.bodies, constraints)?;
         if let Some(at) = self.bodies.get(path) {
-            let mut wished = constraints.to_vec();
+            // A wish bears on what its part is mated to, and is solved with that alone.
+            let (near, mates) = motion::around(&self.bodies, &self.holding(constraints, false), path);
+            let mut wished = mates.clone();
             wished.push(Constraint::Origin { mate: "drag target".into(), body: path.clone(), axes: true, at: *at });
-            if let Ok(preferred) = solve(&self.bodies, &wished) {
-                placements = preferred;
-            } else if motion::needs_motion(&self.bodies, &self.holding(constraints, false)) {
+            if let Ok(preferred) = solve(&near, &wished) {
+                placements.extend(preferred);
+            } else if motion::needs_motion(&near, &self.holding(&mates, false)) {
                 let rotation = Constraint::Motion {
                     mate: "drag turn".into(),
                     relation: Box::new(Relation::Rotation { body: path.clone(), rotation: at.rotation }),
@@ -380,10 +405,10 @@ impl ProvenProblem {
                 let rotation_changed = 1.0 - previous.rotation.dot(at.rotation).abs() > 1e-15;
                 let wishes = if rotation_changed { [rotation, translation] } else { [translation, rotation] };
                 for wish in wishes {
-                    let mut wished = constraints.to_vec();
+                    let mut wished = mates.clone();
                     wished.push(wish);
-                    if let Ok(preferred) = solve(&self.bodies, &wished) {
-                        placements = preferred;
+                    if let Ok(preferred) = solve(&near, &wished) {
+                        placements.extend(preferred);
                         break;
                     }
                 }
@@ -399,20 +424,20 @@ impl ProvenProblem {
                         rotation: at.rotation,
                         translation: previous.translation.lerp(at.translation, fraction),
                     };
-                    let mut wished = constraints.to_vec();
+                    let mut wished = mates.clone();
                     wished.push(Constraint::Origin {
                         mate: "drag stop".into(),
                         body: path.clone(),
                         axes: true,
                         at: target,
                     });
-                    if let Ok(preferred) = solve(&self.bodies, &wished) {
-                        let preferred = solve(&preferred, constraints)?;
+                    if let Ok(preferred) = solve(&near, &wished) {
+                        let preferred = solve(&preferred, &mates)?;
                         low = fraction;
                         if preferred[path].translation.distance_squared(at.translation)
                             < placements[path].translation.distance_squared(at.translation)
                         {
-                            placements = preferred;
+                            placements.extend(preferred);
                         }
                     } else {
                         high = fraction;
@@ -420,15 +445,16 @@ impl ProvenProblem {
                 }
             }
         }
-        Ok(placements)
+        Ok(placements.into())
     }
 
     /// The status at `placed`.
-    fn status(&self, placed: &BTreeMap<Body, Placement>) -> Result<SolverStatus, MateRefusal> {
-        let (dof, free) = motion::freedoms(placed, &self.mated(true))?;
+    fn status(&mut self, placed: &BTreeMap<Body, Placement>, groups: &mut Groups) -> Result<SolverStatus, MateRefusal> {
+        self.count_turns(placed);
+        let (dof, free, proofs) = motion::status(placed, &self.mated(true), groups)?;
         let mated = self.bodies.keys().filter(|b| !self.frames.contains(*b)).count();
         let mut status = status_of(dof + 6 * self.movers.saturating_sub(mated), free);
-        status.bounded = motion::certificates(placed, &self.mated(true))?;
+        status.bounded = proofs;
         status.bounded.retain(|proof| !self.holds.contains(&proof.mate));
         Ok(status)
     }
@@ -611,7 +637,7 @@ fn named(refusal: MateRefusal, mate: &str) -> MateRefusal {
 }
 
 /// A length with no reference to any value.
-fn literal(text: &str) -> Result<soliddraft_model::Expression, MateRefusal> {
+pub(super) fn literal(text: &str) -> Result<soliddraft_model::Expression, MateRefusal> {
     let none = ValueTable::default();
     let expression = none.parse(text).map_err(|e| value_refusal("the distance", e))?;
     none.length(&expression).map_err(|e| value_refusal("the distance", e))?;
@@ -654,6 +680,7 @@ impl AssemblyDocument {
         }
         let kept = crate::mates::bodies::locals(&Scope::new(&candidate, &self.table, &self.store), &solved.placements);
         crate::mates::bodies::keep(&mut candidate, kept);
+        candidate.heading = solved.heading;
         self.refresh_mechanical(&mut candidate, None)?;
         let mut status = solved.status;
         if !status.bounded.is_empty() {
@@ -786,23 +813,15 @@ impl AssemblyDocument {
     /// Proves the faces `problem` reads and solves it.
     pub(super) fn prove_problem(&mut self, problem: Problem) -> Result<ProvenProblem, MateRefusal> {
         let mut dangling: Vec<(String, String)> = Vec::new();
-        let proven = ProvenProblem::of(problem, |mate, end| {
-            let source = self.rebased(end);
-            match self.read_end(mate, &source, end) {
-                Ok(read) => Ok(Some(read)),
-                Err(r) if r.code == RefusalCode::DanglingReference => {
-                    let at = format!(
-                        "{}: occurrence {}, {}: {}",
-                        end.source.path,
-                        end.body,
-                        end.entity.describe(),
-                        r.message
-                    );
-                    dangling.push((mate.to_owned(), at));
-                    Ok(None)
-                }
-                Err(r) => Err(MateRefusal { mates: vec![mate.to_owned()], ..r }),
+        let proven = ProvenProblem::of(problem, |mate, end| match self.read_end(mate, end) {
+            Ok(read) => Ok(Some(read)),
+            Err(r) if r.code == RefusalCode::DanglingReference => {
+                let at =
+                    format!("{}: occurrence {}, {}: {}", end.source.path, end.body, end.entity.describe(), r.message);
+                dangling.push((mate.to_owned(), at));
+                Ok(None)
             }
+            Err(r) => Err(MateRefusal { mates: vec![mate.to_owned()], ..r }),
         })?;
         if !dangling.is_empty() {
             let mut mates: Vec<String> = dangling.iter().map(|(m, _)| m.clone()).collect();
@@ -815,47 +834,89 @@ impl AssemblyDocument {
     }
 
     pub(crate) fn verify_problem(&mut self, problem: Problem) -> Result<SolverStatus, MateRefusal> {
-        let p = self.prove_problem(problem)?;
-        p.status(&p.bodies).map_err(|r| p.unheld(r))
+        let mut p = self.prove_problem(problem)?;
+        let bodies = p.bodies.clone();
+        p.status(&bodies, &mut self.groups).map_err(|r| p.unheld(r))
+    }
+
+    /// Where `truth` has the movers of `p`, when it has them all.
+    fn placed_by(&self, truth: &Assembly, p: &ProvenProblem) -> Option<BTreeMap<Body, Placement>> {
+        let scope = Scope::new(truth, &self.table, &self.store);
+        p.bodies.keys().map(|b| Some((b.clone(), scope.world(b)?))).collect()
     }
 
     /// Solves `after`, which differs from the accepted `before` in its mates' values: a closed
-    /// loop they drive follows them from where it is, so it cannot come out the other way
-    /// round.
+    /// loop or coupled joints they drive follow them from where they are, so a loop cannot come
+    /// out the other way round and a joint loses no turn.
     pub(crate) fn solve_change(&mut self, before: &Assembly, after: &Assembly) -> Result<Solved, MateRefusal> {
+        let (mut p, went) = self.follow_change(before, after).map_err(|r| match r.reached {
+            Some(reached) => MateRefusal { message: format!("{} {reached}% of the way", r.message), ..r },
+            None => r,
+        })?;
+        let status = p.status(&went.poses, &mut self.groups).map_err(|r| p.unheld(r))?;
+        Ok(Solved { placements: went.poses, heading: went.heading, status })
+    }
+
+    /// [`AssemblyDocument::solve_change`] for one step of a motion: where the movers go,
+    /// without their freedoms. A mechanism passes places where those cannot be counted, such
+    /// as a dead centre, and its mates hold there all the same.
+    pub(crate) fn solve_step(&mut self, before: &Assembly, after: &Assembly) -> Result<Went, MateRefusal> {
+        Ok(self.follow_change(before, after)?.1)
+    }
+
+    /// Proves that every mate of `truth` holds where it places the parts.
+    pub(crate) fn certify_truth(&mut self, truth: &Assembly) -> Result<(), MateRefusal> {
+        let mut p = self.prove_problem(self.gather(&Scope::new(truth, &self.table, &self.store))?)?;
+        let bodies = p.bodies.clone();
+        p.count_turns(&bodies);
+        motion::proved(&bodies, &p.mated(false)).map_err(|r| p.unheld(r))
+    }
+
+    fn follow_change(&mut self, before: &Assembly, after: &Assembly) -> Result<(ProvenProblem, Went), MateRefusal> {
         let problem = self.gather(&Scope::new(after, &self.table, &self.store))?;
-        let p = self.prove_problem(problem)?;
+        let mut p = self.prove_problem(problem)?;
+        // Turns are counted where the mates held, not where a move wishes a part. A motion that
+        // was solved already holds where it is, with its own count.
+        if !motion::holds(&p.bodies, &p.mated(false))
+            && let Some(held) = self.placed_by(before, &p)
+        {
+            p.count_turns(&held);
+        }
         let changed = before.values != after.values || before.mates != after.mates;
         let from = if changed && !before.mates.is_empty() {
             self.gather(&Scope::new(before, &self.table, &self.store))
                 .and_then(|b| self.prove_problem(b))
                 .ok()
                 .filter(|b| b.bodies == p.bodies && b.ties == p.ties)
+                .map(|mut b| {
+                    let bodies = b.bodies.clone();
+                    b.count_turns(&bodies);
+                    b
+                })
         } else {
             None
         };
         let solve = |hold: &[Constraint]| {
             let (constraints, explain) = p.beside(hold);
-            let mated = p.holding(&constraints, explain);
-            match &from {
-                Some(from) => motion::followed(&p.bodies, &from.beside(hold).0, &mated),
-                None => motion::solve(&p.bodies, &mated),
-            }
+            let from = from.as_ref().map(|from| from.beside(hold).0);
+            motion::followed(&p.bodies, from.as_deref(), &p.holding(&constraints, explain), &after.heading)
         };
-        let placements = p.settled(&p.bodies, None, solve, |_| true).map_err(|r| p.unheld(r))?;
-        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
-        Ok(Solved { placements, status })
+        let went = p.settled(&p.bodies, None, solve, |_| true).map_err(|r| p.unheld(r))?;
+        Ok((p, went))
     }
 
     pub(crate) fn solve_problem(&mut self, problem: Problem) -> Result<Solved, MateRefusal> {
-        let p = self.prove_problem(problem)?;
+        let mut p = self.prove_problem(problem)?;
+        let bodies = p.bodies.clone();
+        p.count_turns(&bodies);
+        let heading = self.assembly.heading.clone();
         let solve = |hold: &[Constraint]| {
             let (constraints, explain) = p.beside(hold);
-            motion::solve(&p.bodies, &p.holding(&constraints, explain))
+            motion::followed(&p.bodies, None, &p.holding(&constraints, explain), &heading)
         };
-        let placements = p.settled(&p.bodies, None, solve, |_| true).map_err(|r| p.unheld(r))?;
-        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
-        Ok(Solved { placements, status })
+        let went = p.settled(&p.bodies, None, solve, |_| true).map_err(|r| p.unheld(r))?;
+        let status = p.status(&went.poses, &mut self.groups).map_err(|r| p.unheld(r))?;
+        Ok(Solved { placements: went.poses, heading: went.heading, status })
     }
 
     pub(crate) fn solve_drag_truth(
@@ -866,12 +927,10 @@ impl AssemblyDocument {
         previous: Placement,
     ) -> Result<Solved, MateRefusal> {
         let problem = self.gather(&Scope::new(truth, &self.table, &self.store))?;
-        let p = self.prove_problem(problem)?;
+        let mut p = self.prove_problem(problem)?;
         // Where the movers were: a closed loop follows the wish from there.
-        let scope = Scope::new(before, &self.table, &self.store);
-        let held: Option<BTreeMap<Body, Placement>> =
-            p.bodies.keys().map(|b| Some((b.clone(), scope.world(b)?))).collect();
-        let held = held.unwrap_or_else(|| p.bodies.clone());
+        let held = self.placed_by(before, &p).unwrap_or_else(|| p.bodies.clone());
+        p.count_turns(&held);
         // A part of a flexible sub-assembly moves in it while it can; only when nothing there
         // gives does the sub-assembly come along.
         let gives = |placed: &BTreeMap<Body, Placement>| {
@@ -880,17 +939,20 @@ impl AssemblyDocument {
             };
             p.bodies.get(path).is_none_or(|at| still(&held[path], at) || !still(&held[path], &placed[path]))
         };
-        let solve = |hold: &[Constraint]| p.dragged(&p.beside(hold).0, &held, path, previous);
+        let solve = |hold: &[Constraint]| p.dragged(&p.beside(hold).0, &held, path, previous, &before.heading);
         let whole =
             Frames { at: &held, holds: p.frames.iter().filter(|f| *f != path).map(|f| (f, Hold::Whole)).collect() };
-        let within = if whole.holds.is_empty() { None } else { solve(&whole.constraints()).ok().filter(gives) };
-        let placements = match within.or_else(|| p.along(&held, path).filter(gives)) {
-            Some(placements) => placements,
+        let within = if whole.holds.is_empty() { None } else { solve(&whole.constraints()).ok() };
+        let within = within.filter(|went| gives(&went.poses));
+        let went = match within.or_else(|| p.along(&held, path).filter(gives).map(Went::from)) {
+            Some(went) => went,
             None => p.settled(&held, Some(path), solve, gives).map_err(|r| p.unheld(r))?,
         };
-        let placements = motion::solve(&placements, &p.mated(true)).map_err(|r| p.unheld(r))?;
-        let status = p.status(&placements).map_err(|r| p.unheld(r))?;
-        Ok(Solved { placements, status })
+        p.count_turns(&went.poses);
+        let placements = motion::solve(&went.poses, &p.mated(true)).map_err(|r| p.unheld(r))?;
+        let status = p.status(&placements, &mut self.groups).map_err(|r| p.unheld(r))?;
+        let heading = before.heading.clone().and(went.heading).at(&placements);
+        Ok(Solved { placements, heading, status })
     }
 
     /// The accepted assembly's status when it is known without working it out.
@@ -919,7 +981,7 @@ impl AssemblyDocument {
     fn read_status(&self) -> Result<Option<SolverStatus>, String> {
         let problem = self.gather(&Scope::new(&self.assembly, &self.table, &self.store)).map_err(|r| r.to_string())?;
         let mut unstored = false;
-        let p = ProvenProblem::of(problem, |_, end| {
+        let mut p = ProvenProblem::of(problem, |_, end| {
             let read = stored_read(end);
             unstored |= read.is_none();
             Ok(read)
@@ -931,13 +993,18 @@ impl AssemblyDocument {
         if motion::needs_motion(&p.bodies, &p.mated(false)) {
             return Ok(None);
         }
-        p.status(&p.bodies).map(Some).map_err(|r| r.to_string())
+        let bodies = p.bodies.clone();
+        p.status(&bodies, &mut Groups::default()).map(Some).map_err(|r| r.to_string())
     }
 
     /// What `end` reads at `source`: its profile or slot when it stored one, else its
     /// plane, axis or point.
-    fn read_end(&mut self, mate: &str, source: &DocRef, end: &End) -> Result<Read, MateRefusal> {
-        match end.support.as_ref().and_then(StoredSupport::shape) {
+    fn read_end(&mut self, mate: &str, end: &End) -> Result<Read, MateRefusal> {
+        let shape = end.support.as_ref().and_then(StoredSupport::shape);
+        // A proof is of a revision, whatever file holds it, so only a new one looks for that.
+        let known = self.is_proved(&end.source, &end.entity, shape);
+        let source = &if known { end.source.clone() } else { self.rebased(end) };
+        match shape {
             Some(kind) => {
                 Ok(read_shape(end.body.clone(), self.prove_shape(source, &end.entity, kind, end.support.as_ref())?))
             }
@@ -1705,11 +1772,14 @@ impl AssemblyDocument {
                         ..MateRefusal::new(RefusalCode::Invalid, why)
                     });
                 }
-                let (value, measured) = motion::mechanical_value(reads, rule, &placed);
+                let (value, mut measured) = motion::mechanical_value(reads, rule, &placed);
                 if !value.is_finite() || !measured.iter().all(|v| v.is_finite()) {
                     return Err(MateRefusal::new(RefusalCode::Uncertified, "the joint angle cannot be measured"));
                 }
                 let initializing = scope.is_root() && initialize == Some(mate.as_str());
+                if !initializing {
+                    measured = motion::turns_at(reads, rule, &placed);
+                }
                 if !initializing && measured.iter().zip(previous).all(|(a, b)| (a - b).abs() <= 1e-12) {
                     continue;
                 }
@@ -2047,7 +2117,8 @@ impl AssemblyDocument {
         paths: &[OccurrencePath; 2],
         _mate: &str,
     ) -> Result<StoredTurn, MateRefusal> {
-        let solved = self.solve_truth(truth)?;
+        let accepted = self.assembly.clone();
+        let solved = self.solve_change(&accepted, truth)?;
         let scope = Scope::new(truth, &self.table, &self.store);
         let at = |p: &OccurrencePath| {
             let mover = scope.mover(p);
@@ -2380,7 +2451,7 @@ impl AssemblyDocument {
             Ok(())
         })
         .map_err(|r| EditError::Invalid(r.to_string()))?;
-        if self.assembly == before {
+        if *self.assembly == before {
             return Err(EditError::Invalid("the mates hold this component where it is".into()));
         }
         Ok(())
@@ -2410,7 +2481,7 @@ fn check_angle_limits(v: [f64; 2]) -> Result<(), MateRefusal> {
     }
 }
 
-fn check_percent(percent: f64) -> Result<f64, MateRefusal> {
+pub(super) fn check_percent(percent: f64) -> Result<f64, MateRefusal> {
     if (0.0..=100.0).contains(&percent) {
         Ok(percent)
     } else {

@@ -23,7 +23,7 @@ use soliddraft_model::configs::Edit;
 use soliddraft_model::{Command, Document as PartDocument, FaceRef, Feature, FeatureId, FeatureKind, FeatureStatus};
 
 use super::files::{FileChange, save_all, take_back};
-use super::shape::{drilled, feature_id, less, volume};
+use super::shape::{drilled, feature_id, takes};
 use super::{NewCut, WrittenPart};
 use crate::configuration::{Shows, configured_truth};
 use crate::document::{AssemblyDocument, EditError};
@@ -330,7 +330,7 @@ impl AssemblyDocument {
             // Only shapes and places are asked about, and a mate may name a face not made yet.
             there.mates.clear();
             there.unresolved_mates.clear();
-            there.mate_controller = None;
+            there.timeline = Default::default();
             there.normalize();
             let mut doc = self.read_candidate(there)?;
             doc.finish_loading();
@@ -806,7 +806,6 @@ impl Layout {
         }
         let mut made = Vec::new();
         for (_, body, hole) in drilled(&self.part, group) {
-            let before = volume(&self.part, body).map_err(EditError::Invalid)?;
             let again = reuse.iter().position(|f| self.part.feature(*f).is_some_and(|f| f.body == body));
             let id = match again.map(|i| reuse.remove(i)) {
                 Some(id) => {
@@ -823,7 +822,7 @@ impl Layout {
             if !matches!(self.part.status(id), Some(FeatureStatus::Ok)) {
                 return refuse(format!("the hole could not be made in {}", self.name));
             }
-            if less(volume(&self.part, body).map_err(EditError::Invalid)?, before) {
+            if takes(&self.part, id).map_err(EditError::Invalid)? {
                 made.push(id);
             }
             self.suppress(base, id, true)?;

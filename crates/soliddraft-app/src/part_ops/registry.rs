@@ -108,7 +108,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                   through parts (clearance, tapped or clearance in the last), cut removes a circle or rectangle from \
                   them, delete_cut, suppress_cut and write_holes act on cut_id; give their fields in cut. A new hole \
                   series needs into: assembly leaves part files as they are, parts writes and saves them, so ask the \
-                  user which. model_summary lists the patterns, cuts and configurations. One undo step.",
+                  user which. timeline drives mate values over time and answers where every part is at a time; give its \
+                  fields in timeline. model_summary lists the patterns, cuts and configurations. One undo step.",
                 super::tools::parts_params,
             )
             .undo(Undo::Step),

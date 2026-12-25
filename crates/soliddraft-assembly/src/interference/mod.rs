@@ -15,6 +15,7 @@ pub(crate) mod geometry;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use glam::DVec3;
 use serde::Serialize;
@@ -423,11 +424,20 @@ impl AssemblyDocument {
         let (mut clear, mut interferes, mut touching, mut open) = (0, 0, 0, 0);
         let (mut below, mut met, mut undecided) = (0, 0, 0);
         let mut pairs = 0;
+        // A pair that is clear, and by the clearance asked for, is counted and not listed, so
+        // how far apart it is need not be measured.
+        let meshes: Vec<Option<&Solid>> = solids.iter().map(|(_, p)| p.mesh.as_ref().map(|(s, _)| s)).collect();
+        let settled = clear_pairs(&meshes, request.clearance, self.options.loads_here());
         for i in 0..solids.len() {
             for j in i + 1..solids.len() {
                 pairs += 1;
                 let (a, b) = (&solids[i], &solids[j]);
                 let mesh_pair = a.1.mesh.as_ref().zip(b.1.mesh.as_ref());
+                if settled[i][j - i - 1] {
+                    clear += 1;
+                    met += usize::from(request.clearance.is_some());
+                    continue;
+                }
                 let (mut result, near) = mesh_pair.map_or_else(
                     || (undecided_pair(request.clearance), Vec::new()),
                     |((a, _), (b, _))| compare(a, b, request.clearance),
@@ -848,6 +858,50 @@ fn undecided_pair(clearance: Option<f64>) -> PairResult {
     }
 }
 
+/// Which later solids each one is [`clear_by`] of. No pair bears on another, so they are
+/// settled on every core, unless `here` keeps them on this thread.
+fn clear_pairs(solids: &[Option<&Solid>], clearance: Option<f64>, here: bool) -> Vec<Vec<bool>> {
+    let row = |i: usize| -> Vec<bool> {
+        let pair = |b: &Option<&Solid>| solids[i].zip(*b).is_some_and(|(a, b)| clear_by(a, b, clearance));
+        solids[i + 1..].iter().map(pair).collect()
+    };
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 8);
+    if here || threads == 1 {
+        return (0..solids.len()).map(row).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= solids.len() {
+                return done;
+            }
+            done.push((i, row(i)));
+        }
+    };
+    let mut rows: Vec<(usize, Vec<bool>)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        workers.into_iter().flat_map(|w| w.join().expect("a pair check")).collect()
+    });
+    rows.sort_by_key(|(i, _)| *i);
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+/// Whether two placed solids are proven clear of each other, and farther apart than the
+/// clearance when one is given: what [`compare`] says of them, without measuring how far.
+fn clear_by(a: &Solid, b: &Solid, clearance: Option<f64>) -> bool {
+    let margin = certified::add_up(a.slack(), b.slack());
+    let reach = certified::add_up(margin, clearance.unwrap_or(0.0));
+    if a.bounds.distance(&b.bounds) > reach {
+        return true;
+    }
+    // Surfaces that do not meet leave each piece wholly inside the other part or outside it.
+    let outside =
+        |s: &Solid, other: &Solid| s.pieces().iter().all(|t| other.contains(s.triangle(*t)[0]) == Some(false));
+    geometry::apart(a, b, reach) && outside(a, b) && outside(b, a)
+}
+
 /// What two placed solids are proven to be, and the triangle pairs within the clearance
 /// and margin, nearest first, for naming faces. The paths and labels are the caller's.
 fn compare(a: &Solid, b: &Solid, clearance: Option<f64>) -> (PairResult, Vec<(u32, u32)>) {
@@ -945,8 +999,12 @@ mod tests {
     use super::*;
     use geometry::tests_support::block;
 
+    /// The full comparison, which the quick one must agree with.
     fn compare(a: &Solid, b: &Solid, clearance: Option<f64>) -> PairResult {
-        super::compare(a, b, clearance).0
+        let full = super::compare(a, b, clearance).0;
+        let clear = full.outcome == Outcome::Clear && full.clearance.is_none_or(|c| c == ClearanceOutcome::Met);
+        assert_eq!(clear_by(a, b, clearance), clear, "{full:#?}");
+        full
     }
 
     #[test]

@@ -23,8 +23,9 @@ use egui::{Align2, Rect, Sense, Stroke, pos2, vec2};
 use egui_dock::DockState;
 use glam::{DMat4, DQuat, DVec3, EulerRot};
 use soliddraft_assembly::{
-    AssemblyDocument, DefinitionIndex, Flags, Freshness, KernelSource, LoadState, MateId, MeshBounds, MotionKey,
-    OccurrenceIndex, OccurrencePath, OpenOptions, Opening, Placement, RebuildReport, Scene, SharedMesh, SolverState,
+    AssemblyDocument, DefinitionIndex, Flags, Freshness, KernelSource, LoadState, MateId, MeshBounds, Moment,
+    MotionKey, OccurrenceIndex, OccurrencePath, OpenOptions, Opening, Placement, RebuildReport, Scene, SharedMesh,
+    SolverState,
 };
 use soliddraft_document::kind::ASSEMBLY_EXTENSION;
 use soliddraft_document::{DocKind, DocRef};
@@ -353,6 +354,19 @@ impl AssemblySession {
             return Err(e);
         }
         Ok(true)
+    }
+
+    /// Shows the assembly as it is at `time` on its timeline, from where the timeline has the
+    /// viewer then.
+    pub fn show_at(&mut self, time: f64) -> Result<Moment, soliddraft_assembly::MateRefusal> {
+        let moment = self.doc.show_at(time)?;
+        if let Some(at) = &moment.camera {
+            let [yaw, pitch] = [at.yaw, at.pitch].map(|degrees| degrees.to_radians() as f32);
+            let target = DVec3::from_array(at.target).as_vec3();
+            self.viewport.camera.set_pose("Timeline", target, at.distance as f32, yaw, pitch);
+            self.fit_pending = false;
+        }
+        Ok(moment)
     }
 
     /// The name the tab and the tree show, with a dot for unsaved edits.

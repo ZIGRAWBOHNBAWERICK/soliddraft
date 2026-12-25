@@ -11,8 +11,8 @@
 //!   assembly, and steps that move occurrences apart for display.
 //! - **Mates** ([`mates`]): driven relationships between components, solved from proven
 //!   plane equations through one transaction.
-//! - **The timeline** ([`timeline`]): mates driven over time, and where every part is at any
-//!   time of it.
+//! - **The timeline** ([`timeline`]): mates driven, explode steps played and the viewer moved
+//!   over time, and where they all are at any time of it.
 //! - **Interference** ([`interference`]): Interference Detection and Clearance
 //!   Verification between placed parts, proven on certified meshes.
 //! - **Reports**: the bill of materials ([`bom`]) and the mass properties of the whole
@@ -130,7 +130,7 @@ pub use source::{DisplaySource, FileSource, KernelSource};
 pub use step::{BuiltPart, StepDocuments, StepImport, StepPlan, StepWritten, build_part, part_copy, write_step};
 pub use store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, Freshness, LoadState};
 pub use subassembly::{FormCode, FormPlan, FormRefusal, FormRequest, FormStatus, Formed, Migration};
-pub use timeline::{CameraKey, ExplodeSpan, Moment, MotionKey, MotionTrack, Timeline};
+pub use timeline::{CameraKey, ExplodeSpan, Moment, MotionKey, MotionTrack, Timeline, TimelineEdit};
 
 pub use interference::motion::{
     MotionAnswer, MotionFace, MotionHost, MotionReply, MotionReport, MotionRig, MotionTask,

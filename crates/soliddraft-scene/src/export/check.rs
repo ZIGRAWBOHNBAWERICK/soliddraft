@@ -336,6 +336,7 @@ mod tests {
             witness: None,
             faces: Vec::new(),
             contact: Vec::new(),
+            depth_mm: None,
             overlap_mm3: None,
             contact_faces: None,
             exact_refused: Vec::new(),

@@ -1,6 +1,7 @@
 //! The proof that a check, a drag and a motion agree: pairs of parts of every kind of surface and
 //! of many sizes, passing, pressing, turning and resting on each other, judged four times a
-//! millisecond against the check of parts that stand still. More of them are tried with
+//! millisecond against the check of parts that stand still. A thin overlap, which the check tells and
+//! a drag or a motion may pass, is no disagreement; one [`CLASH_MM`] thick is. More of them are tried with
 //! `SOLIDDRAFT_AGREEMENT=<how many>`.
 
 use std::rc::Rc;
@@ -16,7 +17,7 @@ use soliddraft_model::{
 };
 
 use super::clashes::{MotionClash, Timed, listed};
-use super::depth::Level;
+use super::depth::{CLASH_MM, Level, widest};
 use super::geometry::near;
 use super::sweep::{Course, Found, Gap, Map, Part, Sample, Stretch, Watch, into, search};
 use crate::placement::Placement;
@@ -213,6 +214,12 @@ fn stood(parts: &[Part], course: &mut Scripted, seconds: f64) -> Vec<(f64, bool,
         let time = seconds.min(k as f64 * QUARTER);
         let sample = course.place(time).unwrap();
         let met = into(parts, [0, 1], &sample, Level::Clash).is_some();
+        // The depth the check gives is the same measure: from the limit on it is a clash.
+        if k.is_multiple_of(50) {
+            let depth = widest(parts[0].solid(), &parts[1].solid().placed(&sample.poses[1]));
+            assert!(met || depth.lo < CLASH_MM, "{depth:?} at {time} and no clash");
+            assert!(!met || depth.hi.is_some_and(|hi| hi > 0.0), "a clash at {time} with no depth");
+        }
         (time, met, met || into(parts, [0, 1], &sample, Level::Lasting).is_some())
     };
     (0..=steps).map(&mut at).collect()

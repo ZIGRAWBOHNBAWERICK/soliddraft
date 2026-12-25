@@ -3,8 +3,9 @@
 //! Certified meshes provide broad-phase separation and containment proofs. Exact
 //! body-relation queries refine remaining pairs with overlap volume, contact faces and
 //! distance bounds. Refused quantities retain their codes and plain explanations.
-//! Whether two parts are into each other is one question ([`depth`]), asked the same way by a check,
-//! a guarded drag and a motion. See `docs/interference.md`.
+//! How deep two parts are into each other is one measure ([`depth`]) for a check, a guarded drag and a
+//! motion. The check tells every overlap it knows of; a drag stops at one, and a motion lists it,
+//! from [`CLASH_MM`] on. See `docs/interference.md`.
 
 #[cfg(test)]
 mod agreement;
@@ -136,10 +137,9 @@ impl CheckRefusal {
 pub enum Outcome {
     /// Proven apart.
     Clear,
-    /// Into each other: proven to share a point inside both. Always so when a ball [`CLASH_MM`]
-    /// wide fits in what they share.
+    /// Into each other, however little: proven to share a point inside both, or material.
     Interferes,
-    /// Proven to share a boundary point or face, or less material than counts as interfering.
+    /// Proven to share a boundary point or face and no material.
     Touching,
     /// Neither proven: the meshes come within their bounds of each other.
     TouchingOrUndecided,
@@ -248,6 +248,10 @@ pub struct PairResult {
     /// Faces that exactly touch, from exact mates.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub contact: Vec<Contact>,
+    /// How deep parts that interfere are into each other, in millimetres: the width of the largest
+    /// ball that fits in what they share, at least and at most.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth_mm: Option<DistanceBounds>,
     /// Exact overlap-volume enclosure, in cubic millimetres.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overlap_mm3: Option<Measurement>,
@@ -316,7 +320,7 @@ pub struct CheckReport {
     pub clear: usize,
     /// Pairs proven to interfere.
     pub interferes: usize,
-    /// Pairs proved to touch, or to overlap by less than counts.
+    /// Pairs proved to touch without overlapping.
     pub touching: usize,
     /// Pairs whose separation, touching or overlap remains undecided.
     pub touching_or_undecided: usize,
@@ -505,13 +509,15 @@ impl AssemblyDocument {
                     result.why = "The parts' material bounds do not yet settle this comparison.".into();
                 }
                 if result.outcome != Outcome::Clear || result.clearance == Some(ClearanceOutcome::Undecided) {
-                    self.exact_pair(
-                        &mut result,
-                        (&a.0, &a.1.source),
-                        (&b.0, &b.1.source),
-                        request.clearance,
-                        mesh_pair.is_some(),
-                    );
+                    self.exact_pair(&mut result, (&a.0, &a.1.source), (&b.0, &b.1.source), request.clearance);
+                }
+                if result.outcome == Outcome::Interferes {
+                    let thin = result.witness.is_none();
+                    result.depth_mm = self.measured((&a.0, &a.1), (&b.0, &b.1), thin);
+                    if let Some(depth) = result.depth_mm {
+                        result.why +=
+                            &format!(" It is {} thick at its thickest.", span(depth.lo, depth.hi.unwrap_or(depth.lo)));
+                    }
                 }
                 match result.outcome {
                     Outcome::Clear => clear += 1,
@@ -926,6 +932,7 @@ fn undecided_pair(clearance: Option<f64>) -> PairResult {
         witness: None,
         faces: Vec::new(),
         contact: Vec::new(),
+        depth_mm: None,
         overlap_mm3: None,
         contact_faces: None,
         exact_refused: Vec::new(),

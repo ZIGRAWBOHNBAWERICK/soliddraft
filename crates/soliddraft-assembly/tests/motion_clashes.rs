@@ -558,17 +558,66 @@ fn round_parts_clash_once_from_touch_to_touch() {
             let x = half * f64::from(k) / 10.0;
             still.doc.move_to(&[(still.ids[2].into(), at(x, 0.0, 0.0))]).unwrap();
             let report = still.doc.check_interference(&CheckRequest::default()).unwrap();
-            let outcome = report.results.iter().find(|p| p.b == still.ids[2].into()).map(|p| p.outcome);
+            let pair = report.results.iter().find(|p| p.b == still.ids[2].into());
             let time = 0.5 + x / 20.0;
-            let into = outcome == Some(Outcome::Interferes);
+            let truth = 2.0 * radius - (x * x + aside * aside).sqrt();
             let ends = [clash.first, clash.last];
-            if into {
-                assert!(time >= ends[0] && time <= ends[1], "{outcome:?} at {time}: {clash:?}");
-            } else if ends.iter().all(|end| (time - end).abs() > clash.within) {
-                assert!(time < ends[0] || time > ends[1], "{outcome:?} at {time}: {clash:?}");
+            if let Some(depth) = pair.and_then(|p| p.depth_mm) {
+                // Into each other, by as much as they are. From the limit on, the motion lists it.
+                let hi = depth.hi.unwrap();
+                assert!(depth.lo <= truth + 1e-9 && hi >= truth - 1e-9, "{depth:?}, not {truth}");
+                let listed = time >= ends[0] && time <= ends[1];
+                assert!(listed || depth.lo < CLASH_MM, "{depth:?} at {time}: {clash:?}");
+            }
+            // What the motion lists the check finds, whatever its depth.
+            let surely = ends.iter().all(|end| (time - end).abs() > clash.within);
+            if surely && time > ends[0] && time < ends[1] {
+                assert_eq!(pair.map(|p| p.outcome), Some(Outcome::Interferes), "at {time}: {clash:?}");
             }
         }
         still.done();
+        r.done();
+    }
+}
+
+/// A press fit of a few hundredths and a shim inside a block are overlaps: the check lists them with
+/// their depth and volume. A pin turning in such a fit is no clash of the motion, and a drag along
+/// it does not stop.
+#[test]
+fn a_thin_overlap_is_told_by_the_check_and_passed_by_a_motion() {
+    let hole = [(0.0, 4.0)];
+    let wall = [Solid { holes: &hole, ..slab(0.0, 10.0, [0.0, 0.0], [30.0, 20.0]) }];
+    let pi = std::f64::consts::PI;
+    for (name, thin, radius) in [("fit", 0.01, 4.01), ("tight-fit", 0.015, 4.015)] {
+        let pin = [Solid { z: -5.0, thick: 20.0, shape: Shape::Disc([0.0, 0.0], radius), holes: &[] }];
+        let mut r = rig(name, &[(&wall, Placement::IDENTITY), (&pin, Placement::IDENTITY)]);
+        let report = r.doc.check_interference(&CheckRequest::default()).unwrap();
+        let pair = &report.results[0];
+        assert_eq!((report.interferes, pair.outcome), (1, Outcome::Interferes), "{pair:#?}");
+        let (depth, volume) = (pair.depth_mm.unwrap(), pair.overlap_mm3.unwrap());
+        assert!(depth.lo > 0.0 && depth.lo <= thin && depth.hi.unwrap() >= thin, "{pair:#?}");
+        assert!(depth.hi.unwrap() - depth.lo < 0.008, "{pair:#?}");
+        let ring = pi * (radius * radius - 16.0) * 10.0;
+        assert!(volume.lo <= ring + 1e-6 && volume.hi >= ring - 1e-6, "{ring}: {pair:#?}");
+        assert!(!r.drag(1, DVec3::Z * 40.0), "{name} stopped at {:?}", r.world(1));
+        r.doc.cancel_drag();
+        r.pin("Fit", (0, 0.0), (1, 0.0));
+        r.drive("Turn", 1, 0.0);
+        r.doc.set_motion_keys("Turn", &[(0.0, 0.0), (0.2, 90.0)]).unwrap();
+        r.expect(&[]);
+        r.done();
+    }
+    // Two flat faces a little into each other, and a shim that is all inside.
+    let block = [slab(0.0, 10.0, [0.0, 0.0], [20.0, 20.0])];
+    let shim = [slab(0.0, 0.03, [0.0, 0.0], [10.0, 10.0])];
+    for (name, part, z, thin, volume) in [("flat", &block[..], 9.98, 0.02, 8.0), ("shim", &shim[..], 5.0, 0.03, 3.0)] {
+        let mut r = rig(name, &[(&block, Placement::IDENTITY), (part, Placement::translation(DVec3::Z * z))]);
+        let report = r.doc.check_interference(&CheckRequest::default()).unwrap();
+        let pair = &report.results[0];
+        assert_eq!(pair.outcome, Outcome::Interferes, "{pair:#?}");
+        let (depth, shared) = (pair.depth_mm.unwrap(), pair.overlap_mm3.unwrap());
+        assert!(depth.lo <= thin && depth.hi.unwrap() >= thin && depth.lo > thin - 0.005, "{pair:#?}");
+        assert!((shared.lo - volume).abs() < 1e-3 && (shared.hi - volume).abs() < 1e-3, "{pair:#?}");
         r.done();
     }
 }

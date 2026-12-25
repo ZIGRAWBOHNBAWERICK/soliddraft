@@ -363,9 +363,9 @@ through a clash. One that begins and ends between two frames is found as well, b
 guarded drags use ([how](interference.md#parts-that-move)). It follows what the mates move, not
 the steps of the exploded view. Hidden parts take part, suppressed ones do
 not, and a part that cannot be checked is named in `skipped`. Parts that only touch, as mated
-parts do, do not clash: at any time two parts clash when the
-[interference check](interference.md#into-each-other) says that they interfere. An overlap 0.05 mm
-thick is always found, and a thinner one may count as touching. Each time says how far off it may
+parts do, do not clash. An overlap 0.05 mm thick is always listed. A thinner one, such as a press fit,
+may not be; the [interference check](interference.md#into-each-other) lists those with their depth. Each
+time says how far off it may
 be in `within`, which is mostly well under a millisecond, and more for parts that come into
 each other slowly or were touching before. Where the mates stop the motion, the clashes up to there are listed with
 the reason in `stops`. `begin_clashes` and `poll_clashes` do the same on a thread of its own.

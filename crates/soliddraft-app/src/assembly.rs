@@ -2349,6 +2349,9 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
             }
             ui.checkbox(physical_dynamics, "Physical Dynamics: push what it meets");
         });
+        if *collision_drag || *dynamic_clearance {
+            ui.label(egui::RichText::new(crate::interference::motion::drag_limit()).size(11.0).color(theme::muted()));
+        }
         if s.doc.drag_pending() {
             ui.label("Checking motion...");
         }

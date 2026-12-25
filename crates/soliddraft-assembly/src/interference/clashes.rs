@@ -287,9 +287,10 @@ impl AssemblyDocument {
     /// The motion plays on through each, as [`Self::place_at`] has it, and one between two
     /// frames is found too. It is what the mates move that is followed, not the steps of the
     /// exploded view. Hidden parts take part, suppressed ones do not. Parts that only touch, as
-    /// mated ones do, do not clash: at any time a pair is into each other just when
-    /// [`Self::check_interference`] says that it interferes, which it always does when a ball
-    /// [`CLASH_MM`] wide fits in what the parts share. Two clashes of one pair less than a
+    /// mated ones do, do not clash. How deep they are into each other is what
+    /// [`Self::check_interference`] measures too: a pair clashes at any time it finds an overlap
+    /// [`CLASH_MM`] thick or more, and one it finds a thinner overlap in, such as a press fit, may
+    /// not be listed. Two clashes of one pair less than a
     /// thousandth of a second apart may be told as one. Changes nothing. It ends with a refusal
     /// when the thread's [`soliddraft_kernel_api::Interrupt`] is stopped.
     pub fn motion_clashes(&mut self) -> Result<MotionClashes, CheckRefusal> {

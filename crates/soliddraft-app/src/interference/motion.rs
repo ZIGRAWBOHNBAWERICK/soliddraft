@@ -44,9 +44,17 @@ impl Waiting {
     }
 }
 
-/// What a list of clashes or of interfering parts leaves out, in the user's words.
+/// What a list of a motion's clashes leaves out, in the user's words.
 pub(crate) fn limit() -> String {
-    format!("An overlap {CLASH_MM} mm thick or more is always found. A thinner one may count as touching.")
+    format!(
+        "An overlap {CLASH_MM} mm thick or more is always listed. A thinner one, such as a press fit, may not be: \
+         check interference to see those."
+    )
+}
+
+/// What a drag with collision detection lets pass, in the user's words.
+pub(crate) fn drag_limit() -> String {
+    format!("Stops at an overlap {CLASH_MM} mm thick at the latest. A thinner one, such as a press fit, may pass.")
 }
 
 /// The timeline's action.

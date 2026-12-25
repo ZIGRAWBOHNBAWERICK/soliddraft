@@ -37,12 +37,16 @@ use std::collections::VecDeque;
 
 use glam::DVec3;
 
+use super::DistanceBounds;
 use super::geometry::{Bounds, Solid, on_triangle};
 use super::sweep::{Map, off};
+use crate::placement::Placement;
 
-/// The smallest overlap that is always told, in millimetres: the width of a ball that fits in
-/// what two parts share. One that is less may count as touching. It is four times what a mesh of
-/// [`super::DEFAULT_CHORD_MM`] leaves open, for parts up to a metre.
+/// The overlap from which a drag stops and a motion lists a clash, in millimetres: the width of a
+/// ball that fits in what two parts share. One that is less may be passed over by both, as parts
+/// that touch are; the interference check tells it all the same when it knows the exact solids'
+/// overlap. It is four times what a mesh of [`super::DEFAULT_CHORD_MM`] leaves open, for parts up to a
+/// metre.
 pub const CLASH_MM: f64 = 0.05;
 
 /// The most triangles of one solid that are weighed in one box; one with more is divided.
@@ -799,7 +803,11 @@ thread_local! {
 /// Looks in the boxes for a point that is in every one of the shapes, drawn in as level says. Most
 /// is how many boxes it looks at before it leaves the others open.
 pub(super) fn look(shapes: &[Shape], boxes: Vec<Bounds>, level: Level, most: usize) -> Look {
-    let share = level.share();
+    drawn_in(shapes, boxes, level.share(), most)
+}
+
+/// The same drawn in by this share of what each triangle may be from its face.
+fn drawn_in(shapes: &[Shape], boxes: Vec<Bounds>, share: f64, most: usize) -> Look {
     let moving = shapes.iter().any(|s| s.moves.is_some());
     let grow = shapes.iter().map(|s| s.most(share)).fold(0.0, f64::max);
     let mut locals: Vec<Local> = shapes.iter().map(|_| Local::default()).collect();
@@ -902,6 +910,45 @@ pub(super) fn shared(a: &Solid, b: &Solid, at: Map, level: Level) -> Option<DVec
         Look::At(p, _) => Some(p),
         _ => None,
     }
+}
+
+/// How wide the largest ball is that fits in what two placed solids share, in millimetres: at least
+/// and at most, as far as their meshes say. It is the measure of an overlap, however thin that is.
+pub(super) fn widest(a: &Solid, b: &Solid) -> DistanceBounds {
+    /// How closely the radius is found, as a share of it.
+    const CLOSE: f64 = 1.02;
+    /// A ball smaller than this is not looked for, in millimetres.
+    const LEAST: f64 = 1e-6;
+    let open = a.coarsest().max(b.coarsest());
+    // Drawn in by one millimetre, so that a share of it is a length.
+    let even = |s: &Solid| s.placed(&Placement::IDENTITY).known_to(vec![1.0; s.count()]);
+    let (a, b) = (even(a), even(b));
+    let shapes = [Shape::standing(&a, Map::STAY), Shape::standing(&b, Map::STAY)];
+    let all = everywhere(&shapes);
+    let look = |radius: f64| drawn_in(&shapes, all.clone(), radius, STANDING);
+    let top = all.first().map_or(0.0, |b| 0.5 * (b.max - b.min).min_element());
+    // Between a ball that fits and one that was not found to.
+    let (mut fits, mut over, mut clear) = (0.0_f64, top.max(LEAST) * CLOSE, true);
+    while over > LEAST && over > fits.max(LEAST) * CLOSE {
+        let radius = (fits.max(LEAST) * over).sqrt();
+        match look(radius) {
+            Look::At(p, _) => {
+                fits = radius.max(a.surface_distance(p, over).min(b.surface_distance(p, over)));
+            }
+            found => (over, clear) = (radius, matches!(found, Look::Clear)),
+        }
+    }
+    // Where it could not tell, a little more is shown not to fit.
+    for _ in 0..16 {
+        if clear || over >= top {
+            clear = true;
+            break;
+        }
+        over *= CLOSE * CLOSE;
+        clear = matches!(look(over), Look::Clear);
+    }
+    let at_most = if clear { over } else { top };
+    DistanceBounds { lo: 2.0 * (fits - open).max(0.0), hi: Some(2.0 * (at_most.min(top) + open)) }
 }
 
 /// The triangles of two solids, the second at at in the first's frame, that bound what they

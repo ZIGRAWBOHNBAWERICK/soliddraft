@@ -93,7 +93,12 @@ the step copies into the page's `fixtures` folder. It opens the bracket through 
 worker, changes its depth, undoes, redoes, cancels an edit and edits again. In CI it is
 regression detection: it first times a fixed loop on the page's thread and flags the
 edits, Undo or Redo when they run longer than 250 ms scaled by how much slower the runner
-ran that loop than an Apple M3. A CPU loop does not calibrate GPU readback waits, so this
+ran that loop than an Apple M3. Each edit's longest page task is judged by its CPU time and
+by its own time, the time it ran or was blocked (on a lock, a worker or the graphics card).
+The time it was ready to run while another thread had the processor is the runner's doing
+and is left out: `ci/check-edit-off-thread-trace.py record` keeps each context switch of
+Chrome's renderers, which says whether a thread was preempted or gave up the processor. A
+CPU loop does not calibrate GPU readback waits, so this
 is not evidence toward the 250 ms target, which is measured separately on a Mac's real
 GPU. Every step logs its absolute time. Opening and Cancel are logged without a bound,
 since software rendering's pick readback still holds the page up to 0.8 s there.
@@ -111,6 +116,12 @@ stopped. The page must then still take input: the window closes, and a feature t
 selected afterwards draws in Details. A changed selection draws its Details button only
 in a later frame, so the check clicks Details once the read-only `shown_options` export
 reports the row selected and the button drawn, where that frame drew it.
+
+Every browser script under `ci/` that starts Chrome itself starts it through `ci/chrome.mjs`.
+There a keeper process leads the browser's process group and kills it when the check ends in
+any way, including a signal, a timeout or a kill, when the browser exits, and after 30
+minutes for a check that hangs. A browser that ends while its check still uses it fails the
+check.
 
 `ci/browser-preferences.mjs` runs the same application as two visitors, each in a
 browser context with its own storage. It starts Chrome itself and sends keys and clicks
@@ -170,7 +181,7 @@ The same job compares the received and patched P1 files record by record. It che
 
 The job also writes the P1 bracket's inspection requirements through `export_qif`. xmllint validates the file against the QIF 3.0 schema, pinned by commit and SHA-256 and downloaded for the run. The same script reads each requirement back against the inspection CSV: its faces, values, limits and datum order. See [the QIF checker](../crates/soliddraft-exchange/tests/check-qif.py).
 
-The `step-nist` job checks the exported STEP files with the NIST STEP File Analyzer. The gate requires a clean syntax check and compares entity data and item names with the fixture expectations. Those results cover the syntax and readback checks, with no claim of strict AP242 rule conformance. The job keeps a reading for each file in the `sfa-readings` artifact. See [the NIST checker](../ci/check-step-sfa.py).
+The `step-nist` job checks the exported STEP files with the NIST STEP File Analyzer. The gate fails on any finding SFA reports (its reader's errors and warnings, and the messages on its error channel) and compares entity data and item names with the fixture expectations. It gives SFA the options file as the fixed relative name `options.dat` and fails unless SFA says it read it, because `sfa-cl.exe` silently drops an options path that holds letters of one of its command words, such as "vi". Those results cover the syntax and readback checks, with no claim of strict AP242 rule conformance. The job keeps a reading for each file in the `sfa-readings` artifact. See [the NIST checker](../ci/check-step-sfa.py).
 
 ## Windows runs on release branches
 
@@ -204,7 +215,7 @@ The running selector and its map are the candidate policy; `--head` names the tr
 |---|---|---|
 | `ci/browser-journal.js` | `web` | Browser journal check in the web job |
 | `ci/browser-kernel-worker.js` | `web` | Browser kernel worker check in the web job |
-| `ci/browser-edit-off-thread.js`, `ci/check-edit-off-thread-trace.py` | `web` | Detect main-thread bracket builds with a runner-scaled budget. The first edit, Undo and Redo check elapsed time. After Cancel, the trace checks renderer main-thread CPU time and elapsed time, with 15% headroom for elapsed time. |
+| `ci/browser-edit-off-thread.js`, `ci/check-edit-off-thread-trace.py` | `web` | Detect main-thread bracket builds with a runner-scaled budget. For both edits, Undo and Redo, the trace check bounds the page thread's CPU time, and its own time with 15% headroom. Own time is elapsed time less the time the thread was preempted, which the check records from the kernel's context switches. |
 | `ci/browser-part-check.js` | `web` | Browser Inspect > Check in the web job |
 | `ci/browser-preferences.mjs` | `web` | Browser preferences check in the web job |
 | `ci/browser-manufacturing-information.mjs`, `ci/fixtures/pmi/p1-bracket-pmi.step` | `web` | Browser check: Import STEP reads the bracket's manufacturing information, and the items stay on their faces through save and a fresh reopen |

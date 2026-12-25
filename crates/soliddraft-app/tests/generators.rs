@@ -544,7 +544,7 @@ fn clear(report: &Value, pairs: u64, what: &str) {
 
 /// The distance between two parallel faces that touch `over` teeth of a gear from outside: what
 /// a gear calliper reads, taken from the splines of the part's own sketch.
-fn over_teeth(state: &AppState, teeth: f64, over: f64) -> f64 {
+fn over_teeth(state: &AppState, module: f64, teeth: f64, over: f64) -> f64 {
     let mut reach: (f64, f64) = (0.0, 0.0);
     let limit = over * PI / teeth;
     for feature in state.doc.features.iter() {
@@ -554,7 +554,8 @@ fn over_teeth(state: &AppState, teeth: f64, over: f64) -> f64 {
             for span in soliddraft_sketch::spline::spans(*mode, points).unwrap() {
                 for i in 0..=2000 {
                     let p = span.at(f64::from(i) / 2000.0);
-                    if p.v.atan2(p.u).abs() < limit {
+                    // The faces touch near the pitch circle, never at a root.
+                    if p.v.atan2(p.u).abs() < limit && p.u.hypot(p.v) > module * (teeth - 1.0) / 2.0 {
                         reach = (reach.0.min(p.v), reach.1.max(p.v));
                     }
                 }
@@ -571,7 +572,7 @@ fn the_agreed_gear_pair_turns_a_full_turn_without_a_clash() {
     // five of the large one: 27.643.
     for (teeth, over, wanted) in [(20.0, 3.0, 15.274), (40.0, 5.0, 27.643)] {
         let (state, _) = made("gear", &[("teeth", teeth)]);
-        let got = over_teeth(&state, teeth, over);
+        let got = over_teeth(&state, 2.0, teeth, over);
         assert!((got - wanted).abs() < 0.002, "{teeth} teeth: {got}");
     }
     let folder = std::env::temp_dir().join(format!("soliddraft-gear-pair-{}", std::process::id()));

@@ -105,11 +105,7 @@ fn every_saved_name_means_the_face_it_meant() {
             let now = edges.unwrap_or_else(|| panic!("{name}: no edge for {r:?}"));
             assert!(now.midpoint.distance(point(&edge["midpoint"])) < 1e-6, "{name}: {now:?} for {edge}");
         }
-        eprintln!(
-            "{name}: {named} faces and {} edges by name, {:?}",
-            saved["edges"].as_array().unwrap().len(),
-            started.elapsed()
-        );
+        eprintln!("{name}: {named} faces and {} edges by name", saved["edges"].as_array().unwrap().len());
         assert!(named > 0, "{name}");
     }
     assert_eq!(parts, 8);

@@ -1,18 +1,20 @@
 //! Work policy at the bridge's numerical request boundaries.
 
 use std::cell::Cell;
+use std::convert::Infallible;
 
 use catallax_numbers::{
     OperationAllowance, OperationTask, OperationWork, RecordedWork, Refusal, current_operation_work,
-    operation_budget_active, with_operation_budget,
+    operation_budget_active, operation_work_left, shared_attempt, with_operation_budget,
 };
 use soliddraft_kernel_api::Interrupt;
 
 /// The application export ceiling and the legacy default for naming a raw kernel allowance.
 pub const APP_REQUEST_WORK: u64 = 100_000_000;
 
-/// The most work one measurement of an approximate body's mass may take, whoever asks:
-/// the window, an assistant, the command line or a formula.
+/// The most work one measurement of a body's mass may take, whoever asks: the window, an
+/// assistant, the command line or a formula. An exact body whose proof takes more is estimated.
+/// The oblique rim's took 97.4M at Catallax f335a6c.
 pub const MASS_WORK: u64 = 200_000_000;
 
 /// The work target for one measured edit. Exceeding it does not refuse work.
@@ -54,7 +56,6 @@ pub fn with_request_allowance<T>(limit: u64, run: impl FnOnce() -> T) -> (T, Req
 
 #[derive(Clone, Copy)]
 pub(crate) enum RequestPolicy {
-    Open,
     Edit,
     Display,
     Query,
@@ -81,9 +82,6 @@ impl ScopedWork {
 impl RequestPolicy {
     fn limit(self) -> u64 {
         match self {
-            // Browser import still runs on the page thread.
-            Self::Open if cfg!(target_arch = "wasm32") => 100_000_000,
-            Self::Open => UNLIMITED_WORK,
             Self::Query => QUERY_WORK,
             Self::Mass => MASS_WORK,
             // A worker runs an edit under an interrupt when the user can cancel it, so it
@@ -166,6 +164,29 @@ impl ReservedWork {
     pub(crate) fn run<T>(self, run: impl FnOnce() -> T) -> (T, OperationWork) {
         with_reported_limit(self.request_limit, || self.allowance.run(|| stoppable(run)))
     }
+}
+
+/// What [`within_share`] would give now: `units`, or half of what a caller's request has left
+/// if that is less, so what comes after has work too.
+pub(crate) fn share_of(units: u64) -> u64 {
+    operation_work_left().map_or(units, |left| units.min(left / 2))
+}
+
+/// Runs work that has a fallback under a share of its own, [`share_of`] these units. The
+/// share is a count, so every machine and every caller stops at the same place. `None` when
+/// it ran out or was stopped. Also returns the share given. What was spent is charged either
+/// way.
+pub(crate) fn within_share<T>(units: u64, run: impl FnOnce() -> T) -> (Option<T>, u64) {
+    let share = share_of(units);
+    let (answer, _) = RequestPolicy::Limited(units).run(|| {
+        let (answer, ran_out) = shared_attempt(share, || Ok::<_, Infallible>(run()));
+        if let Some(spent) = ran_out {
+            drop(OperationAllowance::reserve(spent));
+            return (None, share);
+        }
+        (answer.ok().filter(|_| !current_operation_work().exhausted), share)
+    });
+    answer
 }
 
 /// Runs a request that owns its allowance so that the thread's [`Interrupt`] can stop it

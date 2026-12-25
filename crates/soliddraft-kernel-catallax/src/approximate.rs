@@ -3,14 +3,13 @@
 //! Numerical bodies have no exact model. Tolerant imports may retain a checked healed
 //! model, whose certificate does not cover the original source. Display, picking,
 //! measurements and mass properties use unproved samples and remain estimates.
-//! Use native trims for fitted sweeps, deformations and sheets. A STEP round trip
-//! can lose their seam charts.
+//! Every one of them is drawn from its own charts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use catallax_app::{NumericalApplicationBody, NumericalBody};
-use catallax_mesh::{PreviewMesh, PreviewOptions};
+use catallax_mesh::{PreviewMesh, PreviewOmission, PreviewOptions};
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_shapes::CurveKind as CatCurve;
 use catallax_topology::numerical::surface::SplineSurfaceBody;
@@ -23,8 +22,12 @@ mod imported;
 mod mesh;
 mod pairs;
 mod reading;
+mod written;
 
-pub(crate) use imported::{earlier_faces, faces_from_checkpoint, imported_tolerance};
+pub(crate) use cover::{WALK_WORK, measure as measure_on_faces};
+pub(crate) use imported::{earlier_faces, faces_from_checkpoint, imported_tolerance, model_surfaces};
+pub(crate) use pairs::measure_import_pair;
+pub(crate) use reading::recognise_import;
 
 enum Geometry {
     Sheet(Box<SplineSurfaceBody>),
@@ -482,45 +485,14 @@ impl Approximate {
     /// Use the definition's face and edge keys for both sampling paths.
     pub(crate) fn sample(&self, options: &catallax_mesh::MeshOptions) -> KernelResult<Arc<Sample>> {
         self.samples.get(crate::display_key(options), || {
-            on_request_allowance(RequestPolicy::Display, "approximate_display", |dec| match &self.geometry {
-                Geometry::Imported { opened, index } => {
-                    imported::sample(opened, *index, &PreviewOptions::from(options), dec)
-                }
-                Geometry::Sheet(sheet) => {
-                    catallax_mesh::preview_numerical_body(sheet.body(), &PreviewOptions::from(options), dec)
-                }
-                Geometry::Numerical(outcome) => {
-                    let recipe = outcome.recipe();
-                    let preview = PreviewOptions::from(options);
-                    // A fitted fillet keeps its charts, so it is drawn from them. Reading
-                    // a temporary STEP file of it ran out of the display's work allowance.
-                    // A wrap onto a round face is drawn from its charts too: its fitted
-                    // walls came back from that file creased, and the display did not close.
-                    if self.kind() == BodyKind::Sheet
-                        || catallax_features::general_sweep::requires_numerical(recipe)
-                        || recipe.steps.iter().any(|step| {
-                            use catallax_recipe::{FilletCorner, Operation};
-                            matches!(
-                                step.op,
-                                Operation::Bend { .. }
-                                    | Operation::Twist { .. }
-                                    | Operation::Wrap { .. }
-                                    | Operation::Fillet { corner: Some(FilletCorner::Curvature), .. }
-                                    | Operation::FilletG2 { .. }
-                                    | Operation::FilletVariable { .. }
-                            )
-                        })
-                    {
-                        catallax_mesh::preview_numerical_body(outcome.body(), &preview, dec)
-                    } else {
-                        sample_through_step(outcome.body(), &preview, dec)
+            on_request_allowance(RequestPolicy::Display, "approximate_display", |dec| {
+                let options = PreviewOptions::from(options);
+                match &self.geometry {
+                    Geometry::Imported { opened, index } => imported::sample(opened, *index, &options, dec),
+                    _ => {
+                        let body = self.body().map_err(|_| Refusal::new(INCOMPLETE, "the body has no display"))?;
+                        catallax_mesh::preview_numerical_body(body, &options, dec)
                     }
-                }
-                Geometry::Direct(solid) => {
-                    let catallax_import::tolerant::opened::BodyView::Numerical(body) = solid.body() else {
-                        unreachable!("a completed direct edit is numerical")
-                    };
-                    sample_through_step(body, &PreviewOptions::from(options), dec)
                 }
             })
             .map_err(|refusal| match refusal.code {
@@ -594,6 +566,21 @@ impl Approximate {
             .map(|edge| EdgePolyline {
                 edge: self.edges[&edge.edge],
                 points: edge.vertices.iter().map(|v| sample.positions[*v].into()).collect(),
+            })
+            .collect())
+    }
+
+    /// The faces the display leaves out.
+    pub(crate) fn undrawn_faces(&self) -> KernelResult<Vec<UndrawnFace>> {
+        let sample = self.sample(&catallax_mesh::MeshOptions::default())?;
+        Ok(sample
+            .omitted
+            .iter()
+            .filter_map(|left| match left {
+                PreviewOmission::Face { face, reason } => {
+                    Some(UndrawnFace { face: *self.faces.get(face)?, empty: reason.code == WITHOUT_AREA })
+                }
+                PreviewOmission::Edge { .. } => None,
             })
             .collect())
     }
@@ -727,9 +714,9 @@ impl Approximate {
         }
         let lasting = whole_allowance();
         let measured = self.measure().map(Arc::new);
-        // Numbers from no sample are the answer, however little the caller had left.
-        let complete = matches!(&measured, Ok(measured) if !measured.sampled);
-        if complete || (lasting && !stopped()) {
+        // Settled numbers are the answer, however little the caller had left.
+        let settled = matches!(&measured, Ok(measured) if measured.settled);
+        if settled || (lasting && !stopped()) {
             return self.mass.get_or_init(|| measured).clone();
         }
         measured
@@ -744,24 +731,29 @@ impl Approximate {
         if self.imported_solid() {
             return self.measure_faces();
         }
-        let mass = match self.fitted_mass() {
-            Some(mass) => mass,
-            None => self.display_mass()?,
-        };
-        Ok(cover::Measured { mass, faces: cover::Faces::Display, sampled: false })
+        if let Some(mass) = self.fitted_mass() {
+            return Ok(shown(mass, true));
+        }
+        match self.measure_faces() {
+            // A body a feature built always has its display's numbers, which stray from its
+            // faces by no more than the display does.
+            Err(_) if !stopped() => self.display_mass().map(|mass| shown(mass, false)),
+            // The fit measures it better, where the caller has enough left for that.
+            Ok(measured) if self.fitted.is_some() => Ok(cover::Measured { settled: false, ..measured }),
+            measured => measured,
+        }
     }
 
-    /// An imported body measured on its real faces. The display only divides them up, and
-    /// one that strays from them gets no numbers.
+    /// A body measured on its real faces. The display only divides them up, and one that
+    /// strays from them gives no numbers.
     fn measure_faces(&self) -> KernelResult<cover::Measured> {
-        let shown = |mass| cover::Measured { mass, faces: cover::Faces::Display, sampled: false };
         if let Geometry::Imported { opened, index } = &self.geometry {
             if let Some(mass) = imported::healed_mass(opened, *index) {
-                return Ok(shown(mass));
+                return Ok(shown(mass, true));
             }
             // A healed body's display is Catallax's mesh of a checked model, which follows it.
             if imported::healed(opened, *index) {
-                return Ok(shown(self.display_mass()?));
+                return Ok(shown(self.display_mass()?, false));
             }
         }
         self.on_faces(|sample, surfaces, chord, dec| cover::measure(sample, surfaces, chord, cover::WALK_WORK, dec))
@@ -832,8 +824,7 @@ impl Approximate {
         let sample = self.sample(&options)?;
         let positions: Vec<Vec3> = sample.positions.iter().copied().map(Vec3::from).collect();
         let triangles: Vec<[usize; 3]> = sample.triangles.iter().map(|t| t.vertices).collect();
-        mass_of_closed(&positions, &triangles, options.chord_tolerance.to_f64_nearest())
-            .map_err(|why| KernelError::Unsupported(why.into()))
+        mass_of_closed(&positions, &triangles).map_err(|why| KernelError::Unsupported(why.into()))
     }
 
     /// Mass properties already estimated, without starting.
@@ -950,14 +941,19 @@ impl Approximate {
     }
 }
 
+/// Numbers of a body that was not measured face by face.
+fn shown(mass: MassProperties, settled: bool) -> cover::Measured {
+    cover::Measured { mass, faces: cover::Faces::Display, settled }
+}
+
 /// Whether this request may spend what a measurement is given, so that what it answers, a
 /// refusal included, any other such request would too.
-fn whole_allowance() -> bool {
+pub(crate) fn whole_allowance() -> bool {
     let whole = crate::MASS_WORK - crate::MASS_WORK / 20;
     !stopped() && catallax_numbers::operation_work_left().is_none_or(|left| left >= whole)
 }
 
-fn stopped() -> bool {
+pub(crate) fn stopped() -> bool {
     Interrupt::current().is_some_and(|interrupt| interrupt.stopped())
 }
 
@@ -979,69 +975,11 @@ fn on_request_allowance<T>(
     result.map(|answer| answer.value)
 }
 
-/// Preserve the STEP preview for bodies it can draw. For unresolved trims use the
-/// retained body's charts, which do not have to be reconstructed from STEP.
-fn sample_through_step(body: &NumericalBody, options: &PreviewOptions, dec: &mut Decider) -> Result<Sample, Refusal> {
-    let step = catallax_step::numerical::build(body, &Default::default(), dec)?;
-    let step = step.bytes();
-    let definition = body.definition();
-    let preview = match catallax_mesh::preview_step(step, options, dec) {
-        Err(error) if error.code == "mesh.import-preview-unresolved" => {
-            let sample = catallax_mesh::preview_numerical_body(body, options, dec)?;
-            for face in &definition.faces {
-                if !sample.faces.iter().any(|f| f.face == face.key && !f.triangles.is_empty()) {
-                    return Err(Refusal::new(INCOMPLETE, format!("face {} has no display triangles", face.key)));
-                }
-            }
-            return Ok(sample);
-        }
-        result => result?,
-    };
-    let labels = entity_labels(step, &["ADVANCED_FACE", "EDGE_CURVE"]);
-    let keys: BTreeMap<String, &str> = definition
-        .faces
-        .iter()
-        .map(|face| face.key.as_str())
-        .chain(definition.edges.iter().map(|edge| edge.key.as_str()))
-        .map(|key| (step_string(key), key))
-        .collect();
-    let key = |entity: &str| -> Result<String, Refusal> {
-        labels.get(entity).and_then(|label| keys.get(label)).map(|key| (*key).to_owned()).ok_or_else(|| {
-            Refusal::new("approximate.display-names", format!("STEP entity {entity} names no body entity"))
-        })
-    };
-    let mesh = preview.mesh;
-    // A preview that leaves a face out would display, pick and measure less than the body.
-    for face in &definition.faces {
-        let shown = mesh.faces.iter().any(|f| {
-            !f.triangles.is_empty() && labels.get(&f.face).and_then(|l| keys.get(l)) == Some(&face.key.as_str())
-        });
-        if !shown {
-            return Err(Refusal::new(INCOMPLETE, format!("face {} has no display triangles", face.key)));
-        }
-    }
-    Ok(PreviewMesh {
-        positions: mesh.positions,
-        triangles: mesh
-            .triangles
-            .into_iter()
-            .map(|t| Ok(catallax_mesh::Triangle { vertices: t.vertices, face: key(&t.face)? }))
-            .collect::<Result<_, Refusal>>()?,
-        faces: mesh
-            .faces
-            .into_iter()
-            .map(|f| Ok(catallax_mesh::PreviewFace { face: key(&f.face)?, triangles: f.triangles }))
-            .collect::<Result<_, Refusal>>()?,
-        edges: mesh
-            .edges
-            .into_iter()
-            .map(|e| Ok(catallax_mesh::PreviewEdge { edge: key(&e.edge)?, vertices: e.vertices }))
-            .collect::<Result<_, Refusal>>()?,
-    })
-}
-
 /// The refusal of a hole whose tool passes the body by.
 pub(crate) const MISSES: &str = "hole.misses";
+
+/// Why a display leaves out a face whose boundary runs out and back along one trace.
+const WITHOUT_AREA: &str = "mesh.preview-face-without-area";
 
 /// The refusal of a display sample that leaves out a face of the body.
 const INCOMPLETE: &str = "approximate.display-incomplete";
@@ -1067,25 +1005,36 @@ fn entity_labels(step: &[u8], types: &[&str]) -> BTreeMap<String, String> {
     labels
 }
 
-/// The statements of STEP text: split at each `;` outside a string literal. A literal
-/// writes its own quote doubled, so a doubled quote neither opens nor closes one.
+/// The statements of STEP text: split at each `;` outside a string literal and a comment,
+/// which is no part of a statement. A literal writes its own quote doubled, so a doubled
+/// quote neither opens nor closes one.
 fn statements(text: &str) -> impl Iterator<Item = &str> {
     let mut quoted = false;
     let mut start = 0;
-    let mut ends = Vec::new();
-    for (i, c) in text.char_indices() {
-        match c {
+    let mut spans = Vec::new();
+    let mut at = 0;
+    while let Some(next) = text[at..].find(['\'', ';', '/']) {
+        let i = at + next;
+        at = i + 1;
+        match text.as_bytes()[i] {
             // A doubled quote toggles twice, which leaves the state as it was.
-            '\'' => quoted = !quoted,
-            ';' if !quoted => {
-                ends.push((start, i));
-                start = i + 1;
+            b'\'' => quoted = !quoted,
+            b';' if !quoted => {
+                spans.push((start, i));
+                start = at;
+            }
+            b'/' if !quoted && text[at..].starts_with('*') => {
+                at = text[at..].find("*/").map_or(text.len(), |end| at + end + 2);
+                // Writers put comments between statements.
+                if text[start..i].trim().is_empty() {
+                    start = at;
+                }
             }
             _ => {}
         }
     }
-    ends.push((start, text.len()));
-    ends.into_iter().map(move |(from, to)| &text[from..to])
+    spans.push((start, text.len()));
+    spans.into_iter().map(move |(from, to)| &text[from..to])
 }
 
 /// A STEP string literal at the start of `text`, quotes and escapes included.
@@ -1199,21 +1148,9 @@ fn area_centroid(triangles: &[[Vec3; 3]]) -> (f64, Vec3) {
     (area, if area > 0.0 { moment * (1.0 / area) } else { Vec3::ZERO })
 }
 
-/// The least height of a triangle: twice its area over its longest side.
-fn width([a, b, c]: [Vec3; 3]) -> f64 {
-    let longest = [a.distance(b), b.distance(c), c.distance(a)].into_iter().fold(0.0, f64::max);
-    if longest > 0.0 { (b - a).cross(c - a).length() / longest } else { 0.0 }
-}
-
 /// The triangles that close the mesh, by index. Points at the same position are one vertex.
 /// The mesh must be closed and consistently wound: every edge used once in each direction.
-/// A sliver no wider than `fold_tolerance` whose every side is used more often forward
-/// than back is a fold of the display over its neighbour, and is left out first.
-fn closing(
-    positions: &[Vec3],
-    triangles: &[[usize; 3]],
-    fold_tolerance: f64,
-) -> Result<(Vec<usize>, Vec<usize>), &'static str> {
+fn closing(positions: &[Vec3], triangles: &[[usize; 3]]) -> Result<(Vec<usize>, Vec<usize>), &'static str> {
     const OPEN: &str = "The approximate display of this body is not closed, so its mass is not estimated.";
     // Weld points at the same position, as faces sample their shared edges alike.
     let mut welded: BTreeMap<[u64; 3], usize> = BTreeMap::new();
@@ -1228,26 +1165,11 @@ fn closing(
         let [a, b, c] = triangles[triangle].map(|v| ids[v]);
         [(a, b), (b, c), (c, a)]
     };
-    let mut used: Vec<usize> = (0..triangles.len()).filter(|t| sides(*t).iter().all(|(a, b)| a != b)).collect();
+    let used: Vec<usize> = (0..triangles.len()).filter(|t| sides(*t).iter().all(|(a, b)| a != b)).collect();
     let mut directed: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     for side in used.iter().flat_map(|t| sides(*t)) {
         *directed.entry(side).or_default() += 1;
     }
-    // A face's display can fold a sliver over the boundary it shares with its neighbour,
-    // within the display tolerance: three boundary samples taken as one more triangle.
-    // Each of its sides is then used more often forward than back.
-    used.retain(|&triangle| {
-        let count = |directed: &BTreeMap<(usize, usize), usize>, side| directed.get(&side).copied().unwrap_or(0);
-        let fold = sides(triangle).iter().all(|&(a, b)| count(&directed, (a, b)) > count(&directed, (b, a)))
-            && width(triangles[triangle].map(|v| positions[v])) <= fold_tolerance;
-        if fold {
-            for side in sides(triangle) {
-                *directed.entry(side).or_default() -= 1;
-            }
-        }
-        !fold
-    });
-    directed.retain(|_, n| *n > 0);
     if used.is_empty() || directed.iter().any(|(&(a, b), &n)| n != 1 || directed.get(&(b, a)) != Some(&1)) {
         return Err(OPEN);
     }
@@ -1357,12 +1279,8 @@ impl Moments {
 
 /// Mass properties at unit density of the solid a closed triangle mesh encloses. The reason
 /// in words when it cannot answer.
-pub(crate) fn mass_of_closed(
-    positions: &[Vec3],
-    triangles: &[[usize; 3]],
-    fold_tolerance: f64,
-) -> Result<MassProperties, &'static str> {
-    let (used, _) = closing(positions, triangles, fold_tolerance)?;
+pub(crate) fn mass_of_closed(positions: &[Vec3], triangles: &[[usize; 3]]) -> Result<MassProperties, &'static str> {
+    let (used, _) = closing(positions, triangles)?;
     let corners = |t: &usize| triangles[*t].map(|v| positions[v]);
     let mut moments = Moments::about(box_middle(used.iter().flat_map(corners)));
     for triangle in &used {
@@ -1411,10 +1329,10 @@ mod tests {
     #[test]
     fn a_closed_cube_has_its_volume_centroid_and_inertia() {
         let (positions, triangles) = cube(Vec3::ZERO, 2.0);
-        let mass = mass_of_closed(&positions, &triangles, 0.0).unwrap();
+        let mass = mass_of_closed(&positions, &triangles).unwrap();
         assert_cube(&mass, Vec3::ZERO, 2.0);
         let inward: Vec<_> = triangles.iter().map(|[a, b, c]| [*a, *c, *b]).collect();
-        assert_eq!(mass_of_closed(&positions, &inward, 0.0).unwrap().volume, mass.volume);
+        assert_eq!(mass_of_closed(&positions, &inward).unwrap().volume, mass.volume);
     }
 
     /// Integrated about the world origin, a unit cube 1e6 mm away had a centroidal inertia
@@ -1424,92 +1342,21 @@ mod tests {
         for offset in [1e6, 1e9] {
             let corner = Vec3::new(offset, -offset, offset);
             let (positions, triangles) = cube(corner, 1.0);
-            assert_cube(&mass_of_closed(&positions, &triangles, 0.0).unwrap(), corner, 1.0);
+            assert_cube(&mass_of_closed(&positions, &triangles).unwrap(), corner, 1.0);
         }
     }
 
-    /// Refused with the fold repair off and with it free to leave out any over-used
-    /// triangle: the flipped triangle is over-used on every side and left out, which opens
-    /// the cube rather than closing it.
     #[test]
-    fn an_open_or_inconsistently_wound_mesh_has_no_mass_estimate() {
-        for fold_tolerance in [0.0, 10.0] {
-            let (positions, mut triangles) = cube(Vec3::ZERO, 1.0);
-            let open = &triangles[1..];
-            assert!(mass_of_closed(&positions, open, fold_tolerance).unwrap_err().contains("not closed"));
-            triangles[0] = [triangles[0][0], triangles[0][2], triangles[0][1]];
-            assert!(mass_of_closed(&positions, &triangles, fold_tolerance).unwrap_err().contains("not closed"));
-            assert!(mass_of_closed(&positions, &[], fold_tolerance).is_err());
-        }
-    }
-
-    /// The front and top faces of a unit cube share an edge sampled at its middle, 4 nm off
-    /// the line, as a curved edge is: the closed mesh's points and triangles, and the
-    /// sliver of the first face's fan that folds over the second.
-    fn cube_with_a_sampled_edge() -> (Vec<Vec3>, Vec<[usize; 3]>, [usize; 3]) {
-        let (mut positions, quads) = cube(Vec3::ZERO, 1.0);
-        let (a, b) = (Vec3::new(0., 0., 1.), Vec3::new(1., 0., 1.));
-        let middle = positions.len();
-        positions.push(Vec3::new(0.5, -4e-6, 1.0));
-        let mut triangles = Vec::new();
-        let mut fold = None;
-        for face in quads.chunks(2) {
-            let q = [face[0][0], face[0][1], face[0][2], face[1][2]];
-            let side = (0..4).find(|&i| {
-                let ends = [positions[q[i]], positions[q[(i + 1) % 4]]];
-                ends == [a, b] || ends == [b, a]
-            });
-            match side {
-                // A fan from the middle sample keeps the face's winding.
-                Some(i) => {
-                    let [p0, p1, p2, p3] = std::array::from_fn(|k| q[(i + k) % 4]);
-                    triangles.extend([[middle, p1, p2], [middle, p2, p3], [middle, p3, p0]]);
-                    fold.get_or_insert([p0, middle, p1]);
-                }
-                None => triangles.extend_from_slice(face),
-            }
-        }
-        (positions, triangles, fold.unwrap())
-    }
-
-    /// The reopened R2 rim's display folded one sliver of its torus face, three samples of
-    /// the edge it shares with a plane, over that plane.
-    #[test]
-    fn a_sliver_folded_over_a_shared_boundary_is_left_out() {
-        let (positions, mut triangles, fold) = cube_with_a_sampled_edge();
-        let closed = mass_of_closed(&positions, &triangles, 0.0).unwrap();
-        assert!((closed.volume - 1.0).abs() < 1e-5, "{closed:?}");
-        triangles.push(fold);
-        assert!(mass_of_closed(&positions, &triangles, 0.0).unwrap_err().contains("not closed"));
-        assert!(mass_of_closed(&positions, &triangles, 1e-6).unwrap_err().contains("not closed"));
-        assert_eq!(mass_of_closed(&positions, &triangles, 1e-5).unwrap(), closed);
-    }
-
-    /// Where the fold sits in the triangle list, and which face it folds over, does not
-    /// change what is left out.
-    #[test]
-    fn a_fold_first_in_the_list_or_over_the_other_face_is_left_out() {
-        let (positions, triangles, fold) = cube_with_a_sampled_edge();
-        let closed = mass_of_closed(&positions, &triangles, 0.0).unwrap();
-        let first: Vec<_> = std::iter::once(fold).chain(triangles.iter().copied()).collect();
-        assert!(mass_of_closed(&positions, &first, 0.0).unwrap_err().contains("not closed"));
-        assert_eq!(mass_of_closed(&positions, &first, 1e-5).unwrap(), closed);
-        let [p0, middle, p1] = fold;
-        let over_the_other: Vec<_> = triangles.iter().copied().chain([[p1, middle, p0]]).collect();
-        assert!(mass_of_closed(&positions, &over_the_other, 0.0).unwrap_err().contains("not closed"));
-        assert_eq!(mass_of_closed(&positions, &over_the_other, 1e-5).unwrap(), closed);
-    }
-
-    /// Leaving out a fold does not excuse a hole elsewhere in the display.
-    #[test]
-    fn a_folded_mesh_with_a_hole_has_no_mass_estimate() {
-        let (positions, mut triangles, fold) = cube_with_a_sampled_edge();
-        triangles.push(fold);
-        // The first triangle is on the bottom face, away from the sampled top edge.
-        let holed = &triangles[1..];
-        for fold_tolerance in [1e-5, 10.0] {
-            assert!(mass_of_closed(&positions, holed, fold_tolerance).unwrap_err().contains("not closed"));
-        }
+    fn an_open_folded_or_inconsistently_wound_mesh_has_no_mass_estimate() {
+        let (positions, triangles) = cube(Vec3::ZERO, 1.0);
+        let refused = |triangles: &[[usize; 3]]| mass_of_closed(&positions, triangles).unwrap_err();
+        assert!(refused(&triangles[1..]).contains("not closed"));
+        let mut flipped = triangles.clone();
+        flipped[0].swap(1, 2);
+        assert!(refused(&flipped).contains("not closed"));
+        let folded: Vec<_> = triangles.iter().copied().chain([triangles[0]]).collect();
+        assert!(refused(&folded).contains("not closed"));
+        assert!(mass_of_closed(&positions, &[]).is_err());
     }
 
     /// A 10 x 8 x 6 mm block's numerical definition, the index of its top face and its
@@ -1615,5 +1462,9 @@ mod tests {
         let labels = entity_labels(text, &["ADVANCED_FACE", "EDGE_CURVE"]);
         assert_eq!(labels["#42"], step_string("cap;top"));
         assert_eq!(labels["#43"], step_string("a';b"));
+        // A comment is no statement, whatever it says. Neither does a stroke open one.
+        let text = b"ENDSEC;\n/* a surface's; report */\n/* more */\n#7=ADVANCED_FACE('a/*b',(#4),#5,.T.);";
+        let labels = entity_labels(text, &["ADVANCED_FACE"]);
+        assert_eq!(labels["#7"], step_string("a/*b"));
     }
 }

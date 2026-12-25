@@ -7,6 +7,12 @@ Version 1.1 (crates/soliddraft-app/assets/fonts/LICENSE-Inter.txt). The drawing
 crate carries a copy of Inter Regular and the licence in crates/soliddraft-drawing/fonts/
 and embeds a subset of it in the PDFs it writes.
 
+The drafting signs Inter lacks come from a subset of Noto Sans Symbols, Noto Sans Math
+and Noto Sans Symbols 2, copyright 2022 The Noto Project Authors
+(https://github.com/notofonts/symbols) and Google LLC, under the SIL Open Font
+License, Version 1.1. The font and the licence are in crates/soliddraft-drawing/fonts/.
+The app carries it, and the PDF and SVG drawings it writes embed the signs they use.
+
 Sketch text also bundles unmodified Inter Regular and Medium from the existing
 application fonts, under SIL Open Font License 1.1. Copies and the full licence
 are in crates/soliddraft-sketch/fonts/. No font download is performed.

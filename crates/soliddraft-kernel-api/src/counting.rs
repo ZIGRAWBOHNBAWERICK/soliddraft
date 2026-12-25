@@ -11,7 +11,7 @@ use crate::{
     BackendInfo, BodyId, BooleanOp, Draft, EdgeId, EdgePolyline, EnclosedSupport, ExactAxisPlane, ExactSupport,
     Extrude, ExtrudeLimit, FaceCarrier, FaceEdit, FaceId, FilletStyle, HistoryRecord, Hole, Kernel, KernelResult,
     MassProperties, Measurement, Mesh, Mirror, OpResult, OpTag, PairEndpoint, PairQuantity, PatternLayout, Plane,
-    PointProof, Profile, Revolve, SupportEntity, TessellationParams, Topology, Validation, Vec3, drawing,
+    PointProof, Profile, Revolve, SupportEntity, TessellationParams, Topology, UndrawnFace, Validation, Vec3, drawing,
 };
 
 /// One piece of work a kernel was asked for.
@@ -681,6 +681,10 @@ impl Kernel for Counting {
 
     fn estimated_face(&self, body: BodyId, face: FaceId) -> KernelResult<Option<(f64, Vec3)>> {
         self.inner.estimated_face(body, face)
+    }
+
+    fn undrawn_faces(&self, body: BodyId) -> KernelResult<Vec<UndrawnFace>> {
+        self.inner.undrawn_faces(body)
     }
 
     fn edge_midpoint(&self, body: BodyId, edge: EdgeId) -> KernelResult<PointProof> {

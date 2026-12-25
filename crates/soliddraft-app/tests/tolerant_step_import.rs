@@ -72,18 +72,17 @@ fn holds_the_evidence_once(doc: &Document) {
     std::fs::remove_file(path).unwrap();
 }
 
-/// A plate whose rounded corners meet its sides only to rounding. Proving exactly that it
-/// does not cross itself takes far more than an edit may spend, so it opens approximate,
-/// draws, and opens again from its saved part.
+/// A plate whose rounded corners meet its sides only to the file's last digit opens exact,
+/// draws, and opens again the same from its saved part.
 #[test]
-fn a_part_whose_exact_proof_runs_long_still_opens_draws_and_reopens() {
+fn a_part_rounded_to_its_last_digit_opens_exact_draws_and_reopens() {
     let plate = include_bytes!("data/rounded-plate.step");
     let mut doc = Document::new("Plate", soliddraft_app::startup::kernel());
     let preview = Preview::from_bytes(&doc, "rounded-plate.step", plate.to_vec()).unwrap();
     commit(&mut doc, &preview, &Review::default()).unwrap();
     let drawn = |doc: &Document| {
         let body = doc.display_body().expect("the plate has a body");
-        assert_ne!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Exact);
+        assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Exact);
         assert_eq!(doc.kernel().topology(body).unwrap().faces.len(), 10);
         assert!(doc.meshes.values().all(|mesh| mesh.triangle_count() > 0) && !doc.meshes.is_empty());
     };
@@ -518,7 +517,19 @@ fn a_turned_part_reads_as_the_part_does() {
         for (about_y, about_x) in [(37.0, 0.0), (53.0, 11.0), (29.0, -41.0)] {
             let doc = open(name, &turned(&step, about_y, about_x));
             let body = doc.display_body().unwrap();
-            assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
+            // Some open exact and some do not, and both read alike.
+            let facing = |normal: Vec3| {
+                let topology = doc.kernel().topology(body).unwrap();
+                let mut faces: Vec<_> =
+                    topology.faces.iter().filter(|f| f.normal.is_some_and(|n| n.distance(normal) < 1e-9)).collect();
+                faces.sort_by(|a, b| b.area.total_cmp(&a.area));
+                faces[0].id
+            };
+            let ((sy, cy), (sx, cx)) = (about_y.to_radians().sin_cos(), about_x.to_radians().sin_cos());
+            let up = Vec3::new(sy, -sx * cy, cx * cy);
+            let [top, bottom] = [up, -up].map(|normal| PairEndpoint::Face(facing(normal)));
+            let height = doc.kernel().measure_pair(body, top, bottom, PairQuantity::MinimumDistance);
+            assert!(height.as_ref().is_ok_and(|height| (height.value - 20.0).abs() < 1e-9), "{name}: {height:?}");
             assert_eq!(read(&doc, body), expected, "{name} turned {about_y}, {about_x}");
         }
     }

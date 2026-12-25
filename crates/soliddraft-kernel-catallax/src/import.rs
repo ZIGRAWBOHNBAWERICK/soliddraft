@@ -15,25 +15,25 @@ mod tolerant;
 
 pub(super) const TOO_COMPLEX: &str = "This file is too complex to open yet.";
 
-/// The work an import may spend on the exact route before the approximate read answers
-/// instead. Half of what an edit may do: an exact import reads its file twice, once for
-/// its record and once to build the body, so one that needs more could not finish inside
-/// the edit. Opening the saved part reads it the same two times, so what imports also
-/// opens. An import the user can cancel takes the same share, so the window and the
-/// command line give one answer.
-const EXACT_WORK: u64 = crate::request::EDIT_STOPGAP_WORK / 2;
+/// The work a file's exact route may spend before the read answers instead: what Catallax
+/// gives an opening of its own. On 412 public files 25 times as much made three more bodies
+/// exact.
+const EXACT_WORK: u64 = catallax_topology::numerical::DEFAULT_WORK;
 
-/// Runs the exact route of a STEP import under [`EXACT_WORK`], so the import cannot spend
-/// what reading and drawing the approximate body needs. `None` once it reaches that share.
-/// The share is counted in work units, so every machine stops at the same place.
-fn within_exact_share<T>(run: impl FnOnce() -> T) -> Option<T> {
-    let attempt = catallax_numbers::capped_attempt(|| {
-        catallax_numbers::cap_attempt(EXACT_WORK);
-        Ok(run())
-    });
-    // The stopped attempt did its work, so the request still pays for it.
-    attempt.map_err(|_| drop(catallax_numbers::OperationAllowance::reserve(EXACT_WORK))).ok()
-}
+/// The work that read may spend. A solid of every body takes a small part of it, whatever its
+/// shape. The rest goes to proofs, which a hole in a body that is not exact needs: on public
+/// parts up to 200,000,000 units. Saved parts are read with the same, so theirs stay too.
+const READ_WORK: u64 =
+    if cfg!(target_arch = "wasm32") { crate::APP_REQUEST_WORK } else { crate::request::EDIT_STOPGAP_WORK };
+
+/// The work proving a new exact body's weight may take before it is measured on its faces
+/// instead. Of 137 public parts that open exact 70 prove theirs within this, and 20 times as
+/// much proves 5 more. The others are measured in a second or two, to 0.0015%.
+const WEIGHT_WORK: u64 = 1_000_000;
+
+/// The work the exact route may spend on a body the part was saved with. It was exact, so its
+/// features may need it to be, and an earlier version may have spent this much to find out.
+const SAVED_EXACT_WORK: u64 = crate::request::EDIT_STOPGAP_WORK;
 
 fn options(input: &ImportOptions) -> KernelResult<catallax_import::ImportOptions> {
     Ok(catallax_import::ImportOptions {
@@ -158,15 +158,6 @@ fn refusal(format: ImportFormat, error: catallax_import::ImportRefusal) -> Kerne
     KernelError::InvalidInput(message)
 }
 
-/// Lets the open worker stop the source-certified reader without changing display limits.
-pub(super) fn during_open<T>(format: ImportFormat, run: impl FnOnce() -> T) -> KernelResult<T> {
-    if format != ImportFormat::Step || !soliddraft_kernel_api::Interrupt::current().is_some_and(|i| i.lifts_limits()) {
-        return Ok(run());
-    }
-    let (result, work) = crate::RequestPolicy::Open.run(run);
-    if work.exhausted_here() { Err(KernelError::InvalidInput(TOO_COMPLEX.into())) } else { Ok(result) }
-}
-
 pub(super) fn propose(
     kernel: &CatallaxKernel,
     format: ImportFormat,
@@ -178,7 +169,14 @@ pub(super) fn propose(
         return Ok(ProposalSet { source_sha256: catallax_import::sha256_hex(source), proposals: Vec::new() });
     }
     let options = options(input)?;
-    let proposals = during_open(format, || catallax_import::propose_source(source_format(format), source, &options))?;
+    let read = || catallax_import::propose_source(source_format(format), source, &options);
+    // Only the exact route asks for repairs. A STEP file it cannot finish in its share opens
+    // without one, as the import itself will.
+    let proposals = if format == ImportFormat::Step {
+        crate::request::within_share(EXACT_WORK, read).0.unwrap_or(Err(catallax_import::ImportRefusal::ResourceLimit))
+    } else {
+        read()
+    };
     let proposals = match proposals {
         Ok(proposals) => proposals,
         Err(_) if format == ImportFormat::Step => {
@@ -550,21 +548,17 @@ impl CatallaxKernel {
         };
         // For a new import with no repair answer, the approximate read can answer instead.
         let shared = format == ImportFormat::Step && request.route.is_none() && decisions.is_empty();
-        let imported = during_open(format, || {
-            if shared { within_exact_share(|| apply(&mut model)) } else { Some(apply(&mut model)) }
-        })?;
-        let imported = match imported {
-            Some(imported) => imported,
-            None => match self.import_tolerant_body(tag, request) {
-                // The share only keeps room for the approximate body. With none to show,
-                // an import the user can cancel runs the exact route as far as it goes.
-                // Not the check of a saved part, which has to open it as it will open.
-                Err(refused) if soliddraft_kernel_api::Interrupt::current().is_some_and(|i| i.lifts_limits()) => {
-                    model = catallax_topology::Model::new();
-                    Ok(during_open(format, || apply(&mut model))?.map_err(|_| refused)?)
-                }
-                answer => return answer,
-            },
+        let imported = if shared {
+            match crate::request::within_share(EXACT_WORK, || apply(&mut model)).0 {
+                Some(imported) => imported,
+                None => return self.import_tolerant_body(tag, request),
+            }
+        } else if format == ImportFormat::Step {
+            crate::request::within_share(SAVED_EXACT_WORK, || apply(&mut model))
+                .0
+                .ok_or_else(|| KernelError::InvalidInput(TOO_COMPLEX.into()))?
+        } else {
+            apply(&mut model)
         };
         let imported = match imported {
             Ok(imported) => imported,
@@ -716,6 +710,7 @@ impl CatallaxKernel {
                     topology: OnceLock::new(),
                     measured: OnceLock::new(),
                     mass: OnceLock::new(),
+                    mass_proof: WEIGHT_WORK,
                 })),
                 approximate: None,
             },
@@ -754,6 +749,37 @@ fn checked_mesh(source: &[u8]) -> KernelResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A weight measured with little left is not kept for a caller with more: whatever was
+    /// answered first, the next whole request gets what a first one would.
+    #[test]
+    fn a_weight_that_ended_early_is_not_the_answer_for_the_next_request() {
+        let disc = || {
+            let kernel = CatallaxKernel::new();
+            let profile = Profile::circle(Plane::XY, [0.0, 0.0].into(), 10.0);
+            let profile = kernel.create_body_from_profile(&OpTag::new("p"), &profile).unwrap().body;
+            let extrude = Extrude { distance: 6.0, direction: None };
+            let body = kernel.extrude(&OpTag::new("e"), profile, &extrude).unwrap().body;
+            // No work for a proof, so the weight is measured.
+            let mut state = kernel.state().unwrap();
+            let solid = state.bodies.get_mut(&body).unwrap().solid.as_mut().unwrap();
+            Arc::get_mut(solid).unwrap().mass_proof = 1;
+            drop(state);
+            (kernel, body)
+        };
+        let (kernel, body) = disc();
+        let whole = kernel.mass_properties(body).unwrap();
+        let stated = |mass: &MassProperties| mass.estimate.and_then(|estimate| estimate.volume_error).unwrap();
+        assert_eq!(kernel.cached_mass_properties(body), Some(whole));
+        let mut coarser = 0;
+        for allowance in [100, 10_000, 100_000, 1_000_000, 10_000_000] {
+            let (kernel, body) = disc();
+            let (early, _) = crate::with_request_allowance(allowance, || kernel.mass_properties(body));
+            coarser += usize::from(early.is_ok_and(|early| stated(&early) > stated(&whole)));
+            assert_eq!(kernel.mass_properties(body).unwrap(), whole, "after {allowance}");
+        }
+        assert!(coarser > 0, "no request ended early, so this proves nothing");
+    }
 
     /// A reader that leaves a gap open refuses nothing and makes no body. The other reader
     /// is asked then too, and what the first one said stands when neither makes the body.

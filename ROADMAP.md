@@ -10,7 +10,7 @@ Catallax is the geometry kernel. SolidDraft is the CAD application. This is thei
 | Step | A numbered goal within a phase, with a done-when line. Measure it at the end. Independent steps can run in parallel. | 5.1 Profile everything |
 | Task | One worker, one branch, one pull request. The worker carrying a task is its lane. | Cache display meshes per face |
 
-A **checkpoint** is the measured report and the owner's review at the end of a phase, before release. A **coverage line** is one of 61 capabilities scored against OpenCASCADE and SMLib. Neither is a unit of work. Use phase, step and task instead of "stage", "item N", "job" or "milestone" for roadmap work. G numbers refer only to the historical gap board.
+A **checkpoint** is the measured report and the owner's review at the end of a phase, before release. A **coverage line** is one of 61 capabilities scored against OpenCASCADE and SMLib. Neither is a unit of work. Use phase, step and task instead of "stage", "item N", "job" or "milestone" for roadmap work. G numbers refer to the historical gap board, except G1 to G6 in the [ultimate goal](#ultimate-goal-design-overnight).
 
 ## Before phase 5
 
@@ -317,6 +317,30 @@ For 7.7, ask where the result goes when the user creates the feature. A plain cu
 
 An assembly interference command is out of scope unless the kernel clash work makes it cheap to add. Kernel clash and robot export overlap checks still matter.
 
+### Opening every STEP file
+
+Every STEP file has to open, exact or not. A file counts when it opens with every body, draws, saves, reopens and takes commands. How many bodies are exact is reported beside each count and is never the goal.
+
+The test files are three sets: 422 public files made with Claude 3D Builds (the 3D Builds set), the 3,000 frozen census files and the public assembly files. The repository does not store other people's files, so add each set's list with hashes before measuring it. Counts in steps 7.14 to 7.16 and 7.18 are at 20 million work units, and no shape changes without a record.
+
+| Step | Work | Done when |
+| --- | --- | --- |
+| 7.14 A tolerant part first | Open every body as a solid with a stated tolerance before any exact proof spends the allowance. Then make it exact where the file allows: rounded last digits, every curve and surface the kernel already has, and edges taken from the two faces that meet there. | Every body of every file in the three sets opens as a solid, saves and reopens. |
+| 7.15 Commands on tolerant parts | Run hole, cut, extrude, fillet, chamfer, shell, draft, mirror, pattern, split, measure, feature finder, STL, IGES and 3D PDF on tolerant bodies. A tolerant part takes every command, and each result states its measured tolerance. Measure volume from the faces. | Every 3D Builds file with a flat face takes a hole that stays valid after save and reopen. Each command runs, or refuses only for a geometric reason that would also stop it on an exact part. No shown volume is off by more than 0.1%. |
+| 7.16 Draw every tolerant part | Draw every face of a tolerant body from its own surface and trims. Opening a file does not use up the allowance for drawing it. | Every body in the three sets draws with no missing or folded face, as a closed mesh within its stated distance of the faces. |
+| 7.17 Memory and time | Replace the face-pair proofs that run for minutes with better methods. Keep the file's evidence once, not once per body. | Every file in the 3D Builds set opens and draws in SolidDraft within 10 s and 2 GB on the timing system. |
+| 7.18 Stated tolerance | Measure the largest gap along every edge of a tolerant body and show it on the part. The user can ask for a proof of it, which is never a condition for opening or editing. | Every body that is not exact shows its measured tolerance, also after save and reopen. A tolerance above the uncertainty the file states is reported with its cause. |
+| 7.19 Open what others open | Run the three sets through SolidDraft and OpenCASCADE, and fix the cause of every difference. | No file that OpenCASCADE opens whole with the right volume fails to count in SolidDraft. |
+| 7.20 A public import score | One script gives each file a point for each of: opens with every body, has the right shape by an outside check, draws, states its tolerance, takes a hole and stays valid, and survives save and reopen. | The script and the file lists are public, the results for the three sets are recorded, and every file without full marks is listed with its cause. |
+
+Landed on main so far ([rounded parts](docs/evidence/public-part-rounding.md), [more curves and surfaces](docs/evidence/step-curves.md)):
+
+- With no work limit, every body of all 422 files in the 3D Builds set opens as a solid.
+- At 20 million, 246 of the 422 open with no loose surfaces.
+- 137 of the 422 import exactly, up from 40, and so do 538 of 822 checked census files, up from 277.
+
+These counts are from the kernel alone. They do not cover drawing, saving or commands in SolidDraft.
+
 ### Carried from phase 6
 
 These phase 6 results carry into phase 7 as known limits, by the [closing decisions](#decided-for-the-phase-6-close-owner-17-and-18-dec-2026).
@@ -353,6 +377,81 @@ Code mode follows SolidCraft's code mode, where an agent sends one program inste
 
 FEA stays on hold until the owner gives the go-ahead. If approved, the checkpoint demonstrates and measures the agreed FEA result on the same part the kernel exports. Set the acceptance details before starting.
 
+## Phase 9: make AI-made parts real
+
+AI tools now write solid parts as STEP files. This phase opens those files as exact parts, checks them, says whether a shop can make them and produces the paperwork a shop needs. It also makes the part itself a text file that a person or an AI can read, change and compare.
+
+| Step | Work | Done when |
+| --- | --- | --- |
+| 9.1 Files from AI tools | Open STEP files written by AI design tools as exact parts. Fix the causes in this order: a plain hex nut whose chamfered corners meet its flats in hyperbolas, the parts that open but refuse to display, then modelled threads. Add an agreed set of public files to the regular import tests. | The hex nut opens as one exact solid with the right volume. Every agreed file without modelled threads opens as an exact part and displays, and the agreed threaded parts then do the same. The tests report the exact, approximate and refused counts, starting from the first count of 33 exact, 239 approximate and 10 not opened among 282 files. |
+| 9.2 Checks saved with a part | Write a limit once, such as "wall at least 2 mm", "pin clears by 0.2 mm" or "under 200 g", and save it with the part. Scripts hold check lines and the app shows a checks list. Both run again after every edit. Add the wall thickness measurement that this needs. | On the agreed parts and one assembly, an edit that breaks a limit turns that check red in the feature tree and in the script result, with the measured value, the limit and the place. Undoing the edit turns it green. Checks survive save and reopen, and a check that cannot be measured says so instead of passing. |
+| 9.3 Shop pack for an imported part | Turn an imported part into a dimensioned drawing, a STEP file with tolerances and an inspection sheet. The hole finder and the questions about fits and tolerances work on parts with no feature history. | Each agreed 9.1 part gives a complete pack through the app. Every recognised hole has its size, depth and position on the drawing. The drawing, the STEP file and the inspection sheet carry the same tolerances, and the STEP file passes the NIST analyzer. A part that is still approximate has its sizes marked as measured. |
+| 9.4 Can this be made | Check a part against a few rules for milling, turning, drilling, sheet and print, such as a corner too tight for the cutter, a hole too deep for its drill or a thread with no clearance. Every warning gives its reason. | Each rule has one agreed part that breaks it and one that does not. The first gives a warning that names the face, the measured size, the limit and the reason. The second gives none. The user can change a limit to suit their own machine. |
+| 9.5 Open part text | Save a part as a short script with its sizes and checks, and treat that text as a file format. Publish the rules, a version line and test files that anyone can use. | The agreed parts and one part from each 8.2 generator save as text and reopen with the same steps, sizes, checks, volume and mass. The test files run in CI. Someone given only the published rules can write an agreed part that opens and has the right volume. |
+| 9.6 See what changed | Compare two versions of a part by steps and by shape. List the changes in words, such as "bore 12 is now 12.5", "two holes moved 3 mm" and "14 g lighter", and show old and new in two colours. | On agreed pairs with planted changes, the list names every change and nothing else. Two copies of the same version show no change. A pair of imported parts with no steps still gets the shape comparison. |
+| 9.7 Bench build sheets | Print an assembly as numbered steps with pictures, parts and tools, built on the exploded view steps. | The test assembly prints as a sheet set. Every part in the parts list appears in a step, and the quantities add up to the parts list. Changing a part or the step order updates the sheets. |
+
+9.1 and 9.4 can start at once, except that 9.4's sheet rules wait for sheet metal (8.3). 9.2 needs code mode (8.1). 9.3 needs 9.1. 9.5 needs 8.1 and 8.2, and saves checks once 9.2 lands. 9.6 is best after 9.5. 9.7 needs the exploded view timeline (8.6).
+
+9.2 comes early because 9.5, 10.4 and the [ultimate goal](#ultimate-goal-design-overnight) all use saved checks. 9.4 starts with few rules, since wrong advice is worse than none.
+
+## Phase 10: work where the AI works
+
+Let an AI assistant use SolidDraft on its own hosted computer, in the user's open app and inside the chat. Give everyone a free page that checks a part, and read the text that other AI tools write.
+
+| Step | Work | Done when |
+| --- | --- | --- |
+| 10.1 SolidDraft on an AI's own computer | Package the command-line app so that an assistant can install it on the hosted computer it works on, with a short instruction sheet. Offer a short tool list built around running a script. Keep answers short and leave out the full import repair record unless asked. | On a clean hosted computer with no screen and no graphics card, an assistant installs the package, builds an agreed part, runs its checks and returns a drawing and a STEP file. The user installs nothing. The tool list and each answer stay inside size limits agreed before the step starts, and CI fails when one grows past its limit. |
+| 10.2 A plugin for the open app | Let the user add SolidDraft to their assistant once, then ask it to change the part open on their screen. Use 10.1's tool list and short answers. | One install connects the assistant to the desktop app. The agreed requests change the open part on screen, each change is one undo step, and a failed request leaves the part unchanged. The plugin passes the assistant directory's own checks and is submitted for listing. |
+| 10.3 A SolidDraft window in the chat | Show the part inside the chat with a small version of the browser app. The user turns it, clicks a face and says what to change. | In a supported chat, the agreed part appears and turns. A clicked face reaches the assistant under the same name the script uses, and the requested change shows in the window. A chat that cannot show the window gets a picture instead. |
+| 10.4 Free check page | One web page takes a part from any tool and gives a plain verdict: solid or not, thin spots, clashes, real volume and what a shop will complain about. Nothing leaves the user's computer. | The agreed good and bad parts get the right verdicts, with the same numbers as the app. A network recording during a check shows that no part data leaves the browser, and the page still checks a part when the network is cut after it loads. |
+| 10.5 Public kernel comparison | Add an adapter for a public kernel test set, so that Catallax gets an outside score beside other kernels. Run it privately first. | Two runs of the same version give the same score. Every case Catallax fails has a recorded cause, and the owner has the full result. Publish only on the owner's word. |
+| 10.6 Read Partdown files with their steps | Partdown is a text format that describes a part as named sizes and steps. First add the four script tools it needs and ours lack: a turned cut, sketches on a tilted plane, keep only what is inside a shape, and overlapping shapes in one sketch. They help every script. The reader starts on the owner's word. | Each of the four tools builds its agreed parts from a script, on desktop and in the browser build, with the right volume. Then every agreed Partdown file opens as an editable feature tree whose volume is within 0.1% of its published volume, and changing a named size rebuilds it. The reader names any step it cannot read and never opens part of a file silently. |
+| 10.7 Write Partdown files | Save a SolidDraft part as Partdown with its steps and sizes. Starts on the owner's word. | The agreed parts reopen through 10.6's reader with the same steps, sizes and volume, and open in another app that reads Partdown. The writer names any step the format cannot hold before it saves. |
+
+10.5 can start at once. 10.1 and the four script tools in 10.6 need only code mode (8.1). 10.2 needs 10.1's tool list, and 10.3 needs 10.2. 10.4 needs 9.1, takes its thin spots from 9.2 and is better with 9.4's rules. 10.7 waits for 10.6. The 10.6 reader, 10.7 and publishing the 10.5 score each wait for the owner's word.
+
+## Phase 11: prove that it works
+
+Phases 9 and 10 answer whether a part is right and can be made. This phase answers whether it holds, first for one part, then for an assembly, and states how far each answer can be trusted.
+
+| Step | Work | Done when |
+| --- | --- | --- |
+| 11.1 Strength of one part | Finite element analysis of a single part. **On hold** until the owner gives the go-ahead. | The [on-hold section](#on-hold-finite-element-analysis-fea) sets the terms. Its result is demonstrated and measured on the same part the kernel exports. |
+| 11.2 Strength of an assembly | Carry loads between parts through joints, contact and bolts, including bolt preload. | An agreed bolted joint, a pinned joint and a contact case each match their known answer within the error limit agreed before the step starts. The loads across the joints balance the applied load. |
+| 11.3 Try it | First answer "will it tip?" from weight, centre of mass and footprint. Then push, load and drop the assembly in an open physics engine. | The tipping angle of the agreed assembly matches a hand calculation. The agreed push, load and drop runs start from the app without setup, use its mates and masses, and match their known answers within the agreed limit. Every result lists its assumptions, such as friction, and is labelled a simulation. |
+| 11.4 Checked against known answers | Collect published cases and parts measured on a bench, for strength and for motion. Show the error beside every result. | Every agreed case lists the known answer, our answer and the error, and CI runs the published cases. Each strength or motion result in the app states the error of the nearest checked case, or says that no checked case covers it. |
+
+Of these, only the tipping answer in 11.3 can start at once after phase 7's assembly mass (7.2). The rest of 11.3 needs motion from mates (8.5) and the simulator link (7.12). 11.1 waits for the owner, and 11.2 waits for 11.1. 11.4 follows each of the others: agree its cases before 11.1, 11.2 or 11.3 starts, and add their results as they land. Its motion cases do not wait for 11.1.
+
+## Ultimate goal: design overnight
+
+Give SolidDraft a problem in the evening and review the designs in the morning. Today an engineer draws one design after another to see what works. Here the AI writes the limits, designs many answers, tests them, improves the best and explains its choices. The engineer reviews them all at the end. This is a goal and not a dated phase.
+
+These must be true first:
+
+- **Exact kernel.** Scripted parts build, cut, fillet and export as checked solids with no repair by hand (phases 6 to 8).
+- **Assemblies and motion.** Mates hold and clashes are flagged while a mechanism moves (7.3 and 8.5).
+- **Strength.** One part, then an assembly, with known errors (11.1, 11.2 and 11.4). This waits for the owner's go-ahead on FEA.
+- **Manufacturing checks.** The app can say why a part cannot be made (9.4).
+- **Saved checks.** A limit is written once and runs on every version (9.2).
+- **Part text.** An AI can write, read and change whole parts and assemblies as scripts (8.1, 8.2 and 9.5).
+
+Each step below is useful on its own.
+
+| Step | Work | Done when |
+| --- | --- | --- |
+| G1 Write the problem down | The AI turns a problem in plain words into written requirements, loads, limits and assumptions. The person can correct the sheet before the run, or let the run start with the sheet as it is. | On the agreed problems, the sheet covers every requirement an engineer listed separately, and marks each value as given or assumed. A correction changes the checks that run. A run on an uncorrected sheet starts without waiting and marks the sheet "not confirmed", and the morning review shows that first. |
+| G2 Many different concepts | The AI writes many concepts as scripts, both parts and assemblies. They differ in how they work, not only in size. | For each agreed problem, a run gives at least the agreed number of concepts that a reviewer calls different. Every concept opens as a normal part or assembly, or is recorded as failed. |
+| G3 Judge every candidate | Run exact checks, cheapest first: valid solid, saved checks, clash and motion, can it be made, mass, strength. Keep a candidate that fails, with its reason. | Planted bad candidates each fail at the right check with the right reason, and planted good ones pass. Judging the same candidates again gives the same answers. No candidate disappears, and a check that could not run does not count as a pass. |
+| G4 Improve the survivors | Optimise the sizes of the survivors and keep the best trade-offs, such as lighter against stiffer, inside a set limit of time and money. | On agreed problems with known trade-offs, the kept designs come within the agreed distance of the best ones. Every kept design passes all of G3 again. The run stops at its limit and still returns the best designs so far, with the time and money spent. |
+| G5 The morning review | Show ranked designs side by side with drawings, what each is good and bad at, what was rejected and why, and every assumption. One click opens a design as a normal editable part or assembly. | A reviewer who did not see the run can trace every number to its check and every rejection to its reason. Each ranked design opens with its steps, sizes and checks, takes an edit and exports a checked solid. |
+| G6 Proof | Run problems with a known best answer first. Then compare one real bracket and one small mechanism with an engineer's design. | The runs come within the agreed distance of the known best answers. The bracket and the mechanism meet the same requirements as the engineer's designs, and a published report compares mass, strength, making cost and hours spent, including where the engineer did better. |
+
+G1 can start when 9.2 lands, and G2 when 9.5 lands. G3 can start with the checks that exist and add strength when it is ready. G4 needs G3, G5 needs G3 and is better with G4, and G6 needs all of them. Until strength lands, a run says that strength was not checked. G6's bracket needs 11.1 and its mechanism needs 11.2.
+
+The main risk is a wrong requirement, because it gives a confident wrong design. The person may not have corrected the G1 sheet before the run, so the review first says when the sheet is "not confirmed" and repeats every assumption. An optimiser also finds the gaps in its checks, so a design that passes can still be wrong. A person signs off every result before anyone makes it.
+
 ## Working rules
 
 - Keep PRs large enough to deliver useful work and use the fewest tests that prove it. Speed work is in scope. Show before-and-after work units and instruction counts for the cases a speed PR touches.
@@ -364,7 +463,8 @@ FEA stays on hold until the owner gives the go-ahead. If approved, the checkpoin
 ## Open decisions
 
 - Decide where the parts library lives when its files are available. FEA remains on hold until the owner approves it.
-- Agree the test parts and cases for each phase 8 step before it starts.
+- Agree the test parts, cases and limits for each step of phases 8 to 11 and the ultimate goal before it starts.
+- The owner gives the word before the 10.5 score is published, before the 10.6 reader starts and before 10.7 starts.
 
 ### Decided for phase 6 (owner, 5 Dec 2026)
 

@@ -1,0 +1,170 @@
+//! What a STEP file itself says a face's surface is.
+//!
+//! The kind of a face, and which way a flat one faces, are read from the file's own
+//! statement of its surface. That needs no construction of the body, so it answers for every
+//! body that opens, one with hollows too.
+
+use catallax_import::geometry_source::{Curve, EntityId, Geometry, ParsedStep, Surface};
+use catallax_numbers::Decider;
+use soliddraft_kernel_api::{SurfaceKind, Vec3};
+
+/// What a surface is, and which way a flat one faces.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Stated {
+    /// A plane, with its normal as the file writes it.
+    Plane(Option<Vec3>),
+    /// A plane square to this axis: a line turned about it. The normal of such a surface
+    /// turns over where the line crosses the axis, so the file does not say which way it
+    /// looks at the face.
+    Turned(Vec3),
+    /// Any other kind.
+    Curved(SurfaceKind),
+}
+
+const OTHER: Stated = Stated::Curved(SurfaceKind::Other);
+
+/// Directions and places this close, for lengths of one, are the same.
+const SAME: f64 = 1e-12;
+
+/// What the surface `entity` is.
+pub(super) fn surface(source: &ParsedStep, entity: EntityId, dec: &mut Decider) -> Stated {
+    read(source, entity, dec).unwrap_or(OTHER)
+}
+
+fn read(source: &ParsedStep, entity: EntityId, dec: &mut Decider) -> Option<Stated> {
+    let Geometry::Surface(surface) = source.geometry(entity, dec).ok()? else { return None };
+    Some(Stated::Curved(match surface {
+        Surface::Plane(at) => return Some(Stated::Plane(axis(source, at, dec))),
+        Surface::Extrusion(curve, along) => {
+            let along = direction(source, along, dec)?;
+            return swept(source, curve, along, dec);
+        }
+        Surface::Revolution(curve, about) => {
+            let Geometry::Axis1Placement(on, along) = source.geometry(about, dec).ok()? else { return None };
+            let along = along.map_or(Some(Vec3::Z), |along| direction(source, along, dec))?;
+            let on = point(source, on, dec)?;
+            return turned(source, curve, (on, along), dec);
+        }
+        // A trimmed surface is the surface it trims.
+        Surface::RectangularTrim(basis, ..) | Surface::CurveBounded(basis, ..) => return read(source, basis, dec),
+        Surface::Cylinder(..) => SurfaceKind::Cylinder,
+        Surface::Cone(..) => SurfaceKind::Cone,
+        Surface::Sphere(..) => SurfaceKind::Sphere,
+        Surface::Torus(..) => SurfaceKind::Torus,
+        Surface::BSpline(..) => SurfaceKind::Spline,
+        Surface::Replica(..) | Surface::Offset(..) | Surface::RectangularComposite(..) => SurfaceKind::Other,
+    }))
+}
+
+/// A line swept along a direction is a plane, and a circle swept square to itself a cylinder.
+fn swept(source: &ParsedStep, curve: EntityId, along: Vec3, dec: &mut Decider) -> Option<Stated> {
+    let Geometry::Curve(curve) = source.geometry(curve, dec).ok()? else { return None };
+    Some(match curve {
+        Curve::Line(_, run) => Stated::Plane(direction(source, run, dec)?.cross(along).normalized()),
+        Curve::Circle(at, _) if axis(source, at, dec)?.cross(along).length() < SAME => {
+            Stated::Curved(SurfaceKind::Cylinder)
+        }
+        Curve::Trimmed(basis, ..) | Curve::SurfaceCurve(basis, ..) => return swept(source, basis, along, dec),
+        _ => OTHER,
+    })
+}
+
+/// A line turned about an axis is a plane when it is square to it, a cylinder when it runs
+/// along it, a cone when it meets it and no named surface when it passes it by. A circle in a
+/// plane through the axis makes a sphere when its centre is on the axis, and else a torus.
+fn turned(source: &ParsedStep, curve: EntityId, axis_at: (Vec3, Vec3), dec: &mut Decider) -> Option<Stated> {
+    let (on, along) = axis_at;
+    let Geometry::Curve(curve) = source.geometry(curve, dec).ok()? else { return None };
+    // Whether a place this far from the axis' own point is this far from a plane by rounding.
+    let none = |off: f64, from: Vec3| off.abs() <= SAME * (1.0 + from.length());
+    Some(match curve {
+        Curve::Line(start, run) => {
+            let (from, run) = (point(source, start, dec)? - on, direction(source, run, dec)?);
+            let square = run.cross(along);
+            if square.length() < SAME {
+                Stated::Curved(SurfaceKind::Cylinder)
+            } else if run.dot(along).abs() < SAME {
+                Stated::Turned(along)
+            } else if none(from.dot(square), from) {
+                Stated::Curved(SurfaceKind::Cone)
+            } else {
+                OTHER
+            }
+        }
+        Curve::Circle(at, _) => {
+            let Geometry::Axis2Placement3d(centre, ..) = source.geometry(at, dec).ok()? else { return None };
+            let (from, square) = (point(source, centre, dec)? - on, axis(source, at, dec)?);
+            if square.dot(along).abs() >= SAME || !none(from.dot(square), from) {
+                OTHER
+            } else if none(from.cross(along).length(), from) {
+                Stated::Curved(SurfaceKind::Sphere)
+            } else {
+                Stated::Curved(SurfaceKind::Torus)
+            }
+        }
+        Curve::Trimmed(basis, ..) | Curve::SurfaceCurve(basis, ..) => return turned(source, basis, axis_at, dec),
+        _ => OTHER,
+    })
+}
+
+fn point(source: &ParsedStep, entity: EntityId, dec: &mut Decider) -> Option<Vec3> {
+    let Geometry::Point(at) = source.geometry(entity, dec).ok()? else { return None };
+    let [x, y, z] = at.as_slice() else { return None };
+    Some(Vec3::new(x.to_f64_nearest(), y.to_f64_nearest(), z.to_f64_nearest()))
+}
+
+/// The axis of a placement, which is Z where the file leaves it out.
+fn axis(source: &ParsedStep, placement: EntityId, dec: &mut Decider) -> Option<Vec3> {
+    match source.geometry(placement, dec).ok()? {
+        Geometry::Axis2Placement3d(_, Some(axis), _) => direction(source, axis, dec),
+        Geometry::Axis2Placement3d(_, None, _) => Some(Vec3::Z),
+        _ => None,
+    }
+}
+
+fn direction(source: &ParsedStep, entity: EntityId, dec: &mut Decider) -> Option<Vec3> {
+    match source.geometry(entity, dec).ok()? {
+        Geometry::Direction(ratios) => {
+            let [x, y, z] = ratios.as_slice() else { return None };
+            Vec3::new(x.to_f64_nearest(), y.to_f64_nearest(), z.to_f64_nearest()).normalized()
+        }
+        Geometry::Vector(along, _) => direction(source, along, dec),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lines and circles turned about an axis off the origin, each trimmed as writers do.
+    #[test]
+    fn a_turned_line_or_circle_is_named_for_the_surface_it_makes() {
+        let text = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\n\
+            FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+            #1=CARTESIAN_POINT('',(3.,4.,5.));\n#2=DIRECTION('',(0.,0.6,0.8));\n#3=AXIS1_PLACEMENT('',#1,#2);\n\
+            #4=DIRECTION('',(1.,0.,0.));\n#5=DIRECTION('',(1.,0.6,0.8));\n#6=DIRECTION('',(0.,-0.8,0.6));\n\
+            #7=CARTESIAN_POINT('',(5.,4.,5.));\n#8=CARTESIAN_POINT('',(5.,3.2,5.6));\n\
+            #11=VECTOR('',#4,1.);\n#12=VECTOR('',#2,1.);\n#13=VECTOR('',#5,1.);\n\
+            #21=LINE('',#7,#11);\n#22=LINE('',#7,#12);\n#23=LINE('',#7,#13);\n#24=LINE('',#8,#13);\n\
+            #31=AXIS2_PLACEMENT_3D('',#1,#6,#2);\n#32=AXIS2_PLACEMENT_3D('',#7,#6,#2);\n\
+            #33=AXIS2_PLACEMENT_3D('',#8,#6,#2);\n\
+            #41=CIRCLE('',#31,2.);\n#42=CIRCLE('',#32,1.);\n#43=CIRCLE('',#33,1.);\n\
+            #51=TRIMMED_CURVE('',#21,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.);\n\
+            #61=SURFACE_OF_REVOLUTION('',#51,#3);\n#62=SURFACE_OF_REVOLUTION('',#22,#3);\n\
+            #63=SURFACE_OF_REVOLUTION('',#23,#3);\n#64=SURFACE_OF_REVOLUTION('',#24,#3);\n\
+            #65=SURFACE_OF_REVOLUTION('',#41,#3);\n#66=SURFACE_OF_REVOLUTION('',#42,#3);\n\
+            #67=SURFACE_OF_REVOLUTION('',#43,#3);\nENDSEC;\nEND-ISO-10303-21;\n";
+        let mut dec = Decider::default();
+        let source = ParsedStep::read(text.as_bytes(), &mut dec).unwrap();
+        let mut kind = |entity| surface(&source, entity, &mut dec);
+        let Stated::Turned(along) = kind(61) else { panic!("a line square to the axis makes a plane") };
+        assert!(along.distance(Vec3::new(0.0, 0.6, 0.8)) < SAME);
+        assert_eq!(kind(62), Stated::Curved(SurfaceKind::Cylinder));
+        assert_eq!(kind(63), Stated::Curved(SurfaceKind::Cone));
+        assert_eq!(kind(64), OTHER, "a line that passes the axis by makes a hyperboloid");
+        assert_eq!(kind(65), Stated::Curved(SurfaceKind::Sphere));
+        assert_eq!(kind(66), Stated::Curved(SurfaceKind::Torus));
+        assert_eq!(kind(67), OTHER, "the circle's plane passes the axis by");
+    }
+}

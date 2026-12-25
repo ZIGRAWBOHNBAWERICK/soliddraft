@@ -1034,6 +1034,15 @@ pub struct FaceInfo {
     pub origins: Vec<Origin>,
 }
 
+/// A face of a body that its display leaves out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UndrawnFace {
+    /// The face.
+    pub face: FaceId,
+    /// Its boundary encloses nothing, so there is nothing of it to draw.
+    pub empty: bool,
+}
+
 /// What a reference reads of a face, taken from the exact model with no display mesh.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FaceCarrier {
@@ -2105,6 +2114,11 @@ pub trait Kernel: Send + Sync {
     /// are none. `None` for an exact body, whose topology gives the face's own.
     fn estimated_face(&self, _body: BodyId, _face: FaceId) -> KernelResult<Option<(f64, Vec3)>> {
         Ok(None)
+    }
+
+    /// The faces of a body that its display leaves out. An exact body has none.
+    fn undrawn_faces(&self, _body: BodyId) -> KernelResult<Vec<UndrawnFace>> {
+        Ok(Vec::new())
     }
 
     /// Proven arc-length midpoint of one edge. Display polylines and pick rays cannot

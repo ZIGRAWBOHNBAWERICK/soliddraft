@@ -310,6 +310,51 @@ fn an_assembly_of_files_handed_over_saves_and_reopens_without_their_folder() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Frames are all that follows an Insert component in the window, the browser's included. A
+/// sub-assembly handed to a new assembly while nothing loads, and the parts inside it, are
+/// still each given a status.
+#[test]
+fn a_held_sub_assembly_inserted_while_nothing_loads_is_checked_with_its_parts() {
+    let _turn = turn();
+    let dir = folder("held-sub");
+    let block = part(&dir.join("parts/block.dwprt"), 40.0, 30.0, 10.0);
+    let mut dock = DockState::new(vec![Tab::Viewport]);
+    let ctx = egui::Context::default();
+    let saved = dir.join("child.dwasm");
+    let mut state = AppState::new(soliddraft_app::startup::new_document());
+    assembly::apply(&mut state, &mut dock, AssemblyAction::New);
+    assembly::apply(&mut state, &mut dock, AssemblyAction::Insert(Some(vec![block.clone()])));
+    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(Some(saved.clone())));
+    let child = ("child.dwasm".to_owned(), std::fs::read(saved).unwrap());
+    let block = ("block.dwprt".to_owned(), std::fs::read(block).unwrap());
+    std::fs::remove_dir_all(dir.join("parts")).unwrap();
+
+    // With the child's part held for it, and with the child alone.
+    for (held, inside) in [(vec![block], "current"), (Vec::new(), "missing")] {
+        let mut state = AppState::new(soliddraft_app::startup::new_document());
+        assembly::hold_all(&mut state, &held);
+        assembly::apply(&mut state, &mut dock, AssemblyAction::New);
+        assembly::frame(&mut state, &mut dock, &ctx);
+        assert!(!session(&mut state).doc.is_loading());
+
+        assembly::insert_bytes(&mut state, vec![child.clone()]);
+        let started = Instant::now();
+        loop {
+            assembly::frame(&mut state, &mut dock, &ctx);
+            if !session(&mut state).doc.is_loading() {
+                break;
+            }
+            assert!(started.elapsed() < HANG, "the assembly did not load");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let shown = assembly::shown(&state);
+        let placed = &shown["components"][0];
+        assert_eq!(placed["freshness"], "current", "{shown}");
+        assert_eq!(placed["components"][0]["freshness"], inside, "{shown}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A parent assembly and the child assembly it places, uploaded together with the child
 /// listed first, as a browser hands over files in whatever order they were picked.
 /// Neither opens on its own: the visitor chooses, and the parent opens with the child and

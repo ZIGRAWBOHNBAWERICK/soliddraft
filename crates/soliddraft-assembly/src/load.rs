@@ -729,6 +729,33 @@ impl Freshen {
     }
 }
 
+/// Where a reference's status comes from. Opening and
+/// [`crate::AssemblyDocument::refresh_references`] both keep this rule, so every reference
+/// is answered alike by whichever answers it.
+pub(crate) enum Check {
+    /// What it resolves to from the file that holds it, or from nowhere when that file
+    /// cannot be found.
+    Resolve,
+    /// Unchecked: an assembly never saved has no folder, so what it holds itself can only be
+    /// one of the documents open.
+    Unchecked,
+    /// The status it has stands: the file holding it, in an assembly never saved, cannot
+    /// be found.
+    Keep,
+}
+
+/// The rule for one reference: `by_root` when the assembly holds it itself, `saved` when
+/// that assembly has a file, `holder_found` when the file of the assembly holding it is known.
+pub(crate) fn check_of(r: &DocRef, by_root: bool, saved: bool, holder_found: bool, open: &[OpenDocument]) -> Check {
+    match () {
+        _ if saved => Check::Resolve,
+        _ if by_root && open.iter().any(|d| Some(d.id) == r.id && d.kind == r.kind) => Check::Resolve,
+        _ if by_root => Check::Unchecked,
+        _ if holder_found => Check::Resolve,
+        _ => Check::Keep,
+    }
+}
+
 /// How what a reference resolves to compares with its pin, and the file that is in. An open
 /// document counts as it is now, unsaved edits included. Opening and
 /// [`crate::AssemblyDocument::refresh_references`] both answer by this.
@@ -745,6 +772,7 @@ pub(crate) fn freshness_of(resolution: Resolution, r: &DocRef) -> (Freshness, Op
 /// the file each was found at goes into `path_of`.
 fn assembly_freshness(
     lookup: &Lookup,
+    root: DefinitionIndex,
     assemblies: &[Held],
     path_of: &mut HashMap<DefinitionIndex, PathBuf>,
 ) -> Vec<(DefinitionIndex, Freshness)> {
@@ -752,6 +780,14 @@ fn assembly_freshness(
     let mut batch = Vec::new();
     for (i, r, parent) in assemblies {
         let referencing = path_of.get(parent).cloned();
+        match check_of(r, *parent == root, lookup.path.is_some(), referencing.is_some(), &lookup.open) {
+            Check::Resolve => {}
+            Check::Unchecked => {
+                batch.push((*i, Freshness::Unchecked));
+                continue;
+            }
+            Check::Keep => continue,
+        }
         let resolver =
             resolvers.entry(referencing.clone()).or_insert_with(|| lookup.resolver_for(referencing.as_deref()));
         let (freshness, file) = freshness_of(resolver.resolve(r), r);
@@ -763,7 +799,7 @@ fn assembly_freshness(
     batch
 }
 
-type PartReference = (DefinitionIndex, soliddraft_document::DocumentId, DocKind, String, ContentHash);
+type PartReference = (DefinitionIndex, Option<soliddraft_document::DocumentId>, DocKind, String, ContentHash);
 
 /// Resolves each distinct part reference from the file that holds it.
 #[derive(Default)]
@@ -776,15 +812,23 @@ impl PartFreshness {
     fn batch(
         &mut self,
         lookup: &Lookup,
+        root: DefinitionIndex,
         path_of: &HashMap<DefinitionIndex, PathBuf>,
         parts: &[Held],
     ) -> Vec<(DefinitionIndex, Freshness)> {
         let mut batch = Vec::with_capacity(parts.len());
         for (i, r, parent) in parts {
-            let Some(id) = r.id else { continue };
-            let key = (*parent, id, r.kind, r.path.clone(), r.pinned.clone());
+            let referencing = path_of.get(parent).cloned();
+            match check_of(r, *parent == root, lookup.path.is_some(), referencing.is_some(), &lookup.open) {
+                Check::Resolve => {}
+                Check::Unchecked => {
+                    batch.push((*i, Freshness::Unchecked));
+                    continue;
+                }
+                Check::Keep => continue,
+            }
+            let key = (*parent, r.id, r.kind, r.path.clone(), r.pinned.clone());
             let freshness = self.seen.entry(key).or_insert_with(|| {
-                let referencing = path_of.get(parent).cloned();
                 let resolver = self
                     .resolvers
                     .entry(referencing.clone())
@@ -849,7 +893,7 @@ fn run(
     if let Some(p) = &lookup.path {
         path_of.insert(root, p.clone());
     }
-    let batch = assembly_freshness(&lookup, &assemblies, &mut path_of);
+    let batch = assembly_freshness(&lookup, root, &assemblies, &mut path_of);
     if !batch.is_empty() && tx.send(LoadEvent::Freshness(batch)).is_err() {
         return;
     }
@@ -864,7 +908,7 @@ fn run(
                     if start >= parts.len() {
                         break;
                     }
-                    let batch = resolved.batch(lookup, path_of, &parts[start..(start + BATCH).min(parts.len())]);
+                    let batch = resolved.batch(lookup, root, path_of, &parts[start..(start + BATCH).min(parts.len())]);
                     if tx.send(LoadEvent::Freshness(batch)).is_err() {
                         return;
                     }
@@ -888,6 +932,7 @@ struct Steps {
     display: Duration,
     freshen: Option<Freshen>,
     checked: Vec<Held>,
+    root: DefinitionIndex,
     path_of: HashMap<DefinitionIndex, PathBuf>,
     resolved: PartFreshness,
 }
@@ -911,6 +956,7 @@ impl Steps {
             phase: Phase::Display,
             started: Instant::now(),
             display: Duration::ZERO,
+            root: freshen.root,
             freshen: Some(freshen),
             checked: Vec::new(),
             path_of: HashMap::new(),
@@ -942,7 +988,7 @@ impl Steps {
                     self.checked = parts;
                     self.next = 0;
                     self.phase = Phase::Parts;
-                    let batch = assembly_freshness(&self.lookup, &assemblies, &mut self.path_of);
+                    let batch = assembly_freshness(&self.lookup, self.root, &assemblies, &mut self.path_of);
                     if !batch.is_empty() {
                         return Some(LoadEvent::Freshness(batch));
                     }
@@ -950,7 +996,8 @@ impl Steps {
                 Phase::Parts => {
                     if self.next < self.checked.len() {
                         let end = (self.next + BATCH).min(self.checked.len());
-                        let batch = self.resolved.batch(&self.lookup, &self.path_of, &self.checked[self.next..end]);
+                        let parts = &self.checked[self.next..end];
+                        let batch = self.resolved.batch(&self.lookup, self.root, &self.path_of, parts);
                         self.next = end;
                         return Some(LoadEvent::Freshness(batch));
                     }

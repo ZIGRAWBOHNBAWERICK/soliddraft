@@ -659,11 +659,9 @@ impl AssemblyDocument {
             .filter(|(_, d)| matches!(d.kind, DocKind::Part | DocKind::Mesh) && d.state == LoadState::Unresolved)
             .filter_map(|(i, d)| Some((i, self.refs.get(&i)?.clone(), d.quality)))
             .collect();
-        // An unsaved assembly has no folder to resolve its references from, so its parts
-        // stay unchecked rather than missing until it is saved.
-        let mut refs: Vec<(DefinitionIndex, DocRef, DefinitionIndex)> = if self.options.check_freshness
-            && self.path.is_some()
-        {
+        // Every reference is checked, in an assembly never saved too: what a load leaves
+        // unanswered nothing else asks about while it goes on.
+        let mut refs: Vec<(DefinitionIndex, DocRef, DefinitionIndex)> = if self.options.check_freshness {
             self.refs.iter().map(|(i, r)| (*i, r.clone(), self.parents.get(i).copied().unwrap_or(self.root))).collect()
         } else {
             Vec::new()
@@ -2436,20 +2434,18 @@ impl AssemblyDocument {
             let r = &self.refs[&i];
             let parent = self.parents.get(&i).copied().unwrap_or(self.root);
             let held_by_root = parent == self.root;
-            if held_by_root
-                && self.path.is_none()
-                && !self.options.open.iter().any(|d| Some(d.id) == r.id && d.kind == r.kind)
-            {
-                freshness.push((i, crate::Freshness::Unchecked));
-                continue;
-            }
             let holder = files.get(&parent).cloned().flatten();
+            match load::check_of(r, held_by_root, self.path.is_some(), holder.is_some(), &self.options.open) {
+                load::Check::Resolve => {}
+                load::Check::Unchecked => {
+                    freshness.push((i, crate::Freshness::Unchecked));
+                    continue;
+                }
+                load::Check::Keep => continue,
+            }
             // Without the holding file, a reference keeps the status it had; one with none
             // yet is looked for as opening does.
-            if holder.is_none()
-                && !held_by_root
-                && (self.path.is_none() || self.store.get(i).freshness != crate::Freshness::Unchecked)
-            {
+            if holder.is_none() && !held_by_root && self.store.get(i).freshness != crate::Freshness::Unchecked {
                 continue;
             }
             let resolver = resolvers.entry(holder.clone()).or_insert_with(|| resolver_from(holder.as_deref()));

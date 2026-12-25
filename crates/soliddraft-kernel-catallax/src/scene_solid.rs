@@ -9,6 +9,7 @@ use catallax_app::scene::{
 };
 use catallax_import::mesh::ClosedMesh;
 use catallax_numbers::{Decider, Rational, Refusal, current_operation_work, shared_attempt};
+use catallax_recipe::{Number, Pose};
 use soliddraft_kernel_api::*;
 
 use crate::request::RequestPolicy;
@@ -88,15 +89,24 @@ fn answer(solid: scene::MeshSolid, dec: &mut Decider) -> KernelResult<MeshSolid>
         reason: area.reason.replace("did not pass the solid checks", "do not close into a solid"),
         triangles: area.triangles.len(),
     });
+    let faces: Vec<ReplacedTriangles> =
+        solid.faces.into_iter().map(|face| ReplacedTriangles { key: face.key, triangles: face.triangles }).collect();
     let files = match solid.kind {
-        SolidFile::Step => vec![SolidSource { format: ImportFormat::Step, bytes: solid.file }],
+        SolidFile::Step => vec![SolidSource { format: ImportFormat::Step, bytes: solid.file, faces }],
+        // The faces of a mesh import have no names yet.
         SolidFile::Mesh => {
             let files = pieces(solid.file, dec).map_err(|refusal| mesh_refusal(&refusal))?;
-            files.into_iter().map(|bytes| SolidSource { format: ImportFormat::Mesh, bytes }).collect()
+            let source = |bytes| SolidSource { format: ImportFormat::Mesh, bytes, faces: Vec::new() };
+            files.into_iter().map(source).collect()
         }
+    };
+    let pose = ImportPose {
+        rotation: solid.pose.rotation.each_ref().map(Number::canonical),
+        translation: solid.pose.translation.0.each_ref().map(Number::canonical),
     };
     Ok(MeshSolid {
         files,
+        pose: (solid.pose != Pose::identity()).then_some(pose),
         translation_mm: solid.pose.translation.0.each_ref().map(|v| v.value().to_f64_nearest()),
         rotation: [x, y, z, w].map(|q| q / length),
         fitted,

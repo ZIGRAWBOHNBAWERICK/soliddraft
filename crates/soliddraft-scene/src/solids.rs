@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use glam::{DMat3, DMat4, DQuat};
-use soliddraft_assembly::solid_from_step;
+use soliddraft_assembly::{StepSolid, solid_from_step};
 use soliddraft_kernel_api::{Kernel, KernelError, SceneBrep};
 
 use crate::assemble::appearance;
@@ -44,6 +44,7 @@ pub(crate) fn make(
     }
     let looks: Vec<_> = shown(scene).iter().enumerate().map(|(i, m)| appearance(i, m)).collect();
     let mut left: Vec<String> = Vec::new();
+    let mut plain: Vec<String> = Vec::new();
     for (done, brep) in breps.iter().enumerate() {
         if !go(done, breps.len(), &brep.name) {
             return Err(ImportError("Nothing was imported".into()));
@@ -89,9 +90,13 @@ pub(crate) fn make(
                 .collect();
             let material = brep.material.filter(|_| faces.is_empty());
             match solid_from_step(kernel, &name, solid.step, colour, &faces) {
-                Ok((bytes, whole)) => {
+                Ok(StepSolid { bytes, whole, unpainted }) => {
                     if !whole {
                         say(format!("{which}some of it could not be built"));
+                    }
+                    if unpainted > 0 {
+                        let faces = if unpainted == 1 { "face" } else { "faces" };
+                        plain.push(format!("{} ({which}{unpainted} {faces})", brep.source));
                     }
                     scene.parts.push(ScenePart { node: brep.node, name, bytes, to_root, material });
                 }
@@ -102,6 +107,7 @@ pub(crate) fn make(
     let textured = breps.iter().filter(|b| uses_images(scene, b)).map(|b| b.source.clone()).collect::<Vec<_>>();
     scene.note_each("solids show their textures' average colour; the images are not imported", &textured);
     scene.note_each("solids, or pieces of them, that are left out", &left);
+    scene.note_each("solids with faces that could not take their own colour", &plain);
     // A prim that gave no part leaves its node with nothing to show.
     scene.prune();
     Ok(())

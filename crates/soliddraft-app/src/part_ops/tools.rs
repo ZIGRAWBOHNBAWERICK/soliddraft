@@ -4,6 +4,7 @@
 use super::{With, components_of, refusal_words};
 use crate::command_tools::ProposedCall;
 use crate::state::AppState;
+use crate::to_solid::AskedBy;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use soliddraft_assembly::{
@@ -461,12 +462,7 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
         }
         "assembly_to_solid" => {
             let input: SolidInput = read(input)?;
-            let done = crate::to_solid::run(state, &input.wanted()?, input.within)?;
-            let kept: Vec<Value> = done.failed.iter().map(|(name, why)| json!({ "part": name, "why": why })).collect();
-            json!({
-                "converted": done.parts, "paths": done.occurrences, "stayed_meshes": kept,
-                "unresolved_mates": done.unresolved, "notes": done.notes, "files": done.files,
-            })
+            crate::to_solid::run(state, &input.wanted()?, input.within)?.answer()
         }
         "assembly_mirror" => {
             let (plane, items, inner) = mirror_request(state, input)?;
@@ -608,7 +604,7 @@ pub(crate) fn propose(
         return None;
     }
     if state.chat.book.auto_apply {
-        return in_window(state, name, input);
+        return None;
     }
     Some(card(state, name, input).map(|(summary, rows)| {
         let call = ProposedCall { tool: name.to_owned(), input: input.clone() };
@@ -623,19 +619,33 @@ pub(crate) fn propose(
 
 /// Starts a change that can take minutes behind the window's own progress and Cancel, for a user
 /// who is there to see it. `None` for the others.
-fn in_window(state: &mut AppState, name: &str, input: &Value) -> Option<Result<Value, String>> {
-    let (one, input) = unfolded(name, input).ok().filter(|(one, _)| one == "assembly_to_solid")?;
-    let start = |state: &mut AppState| {
-        let input: SolidInput = read(&input)?;
-        crate::to_solid::begin(state, &input.wanted()?, input.within)?;
-        Ok(json!({
-            "status": "running",
-            "note": "The window shows the progress and then what was fitted. model_summary lists the parts once they \
-                     are in place.",
-        }))
+fn in_window(state: &mut AppState, call: &ProposedCall, asked: AskedBy) -> Option<Result<(), String>> {
+    let (_, input) = unfolded(&call.tool, &call.input).ok().filter(|(one, _)| one == "assembly_to_solid")?;
+    let input = read(&input).and_then(|input: SolidInput| Ok((input.wanted()?, input.within)));
+    Some(input.and_then(|(wanted, within)| crate::to_solid::begin(state, &wanted, within, asked)))
+}
+
+/// Starts such a change for a call of the assistant that needs no click. Its answer comes once
+/// the work has ended ([`crate::to_solid::ToSolid::answer`]). `None` when the call runs at once.
+pub(crate) fn start_for_assistant(
+    state: &mut AppState,
+    name: &str,
+    input: &Value,
+    caller: &Caller,
+) -> Option<Result<(), String>> {
+    if !matches!(caller, Caller::Assistant { .. }) || !state.chat.book.auto_apply {
+        return None;
+    }
+    let card = input["proposal_id"].as_str().filter(|id| name == "apply" && is_proposal(state, id));
+    let call = match card {
+        Some(id) => match state.chat.book.pending_call(&state.doc, id) {
+            Ok(call) => call,
+            Err(why) => return Some(Err(why)),
+        },
+        None if NAMES.contains(&name) => ProposedCall { tool: name.to_owned(), input: input.clone() },
+        None => return None,
     };
-    debug_assert_eq!(one, "assembly_to_solid");
-    Some(start(state))
+    in_window(state, &call, AskedBy { card: card.map(str::to_owned), waits: true })
 }
 
 /// Whether proposal `id` is one of these changes.
@@ -643,13 +653,14 @@ pub(crate) fn is_proposal(state: &AppState, id: &str) -> bool {
     state.chat.book.get(id).and_then(|p| p.call.as_ref()).is_some_and(|call| NAMES.contains(&call.tool.as_str()))
 }
 
-/// Runs a pending proposal for the user.
-pub(crate) fn apply_proposal(state: &mut AppState, id: &str) -> Result<Value, String> {
+/// Runs a pending proposal for the user. `None` when it only started: the card then stays as it
+/// is until the work has ended.
+pub(crate) fn apply_proposal(state: &mut AppState, id: &str) -> Result<Option<Value>, String> {
     let call = state.chat.book.pending_call(&state.doc, id)?;
-    let answer = match in_window(state, &call.tool, &call.input) {
-        Some(started) => started?,
-        None => execute(state, &call.tool, &call.input)?,
-    };
+    if let Some(started) = in_window(state, &call, AskedBy { card: Some(id.to_owned()), waits: false }) {
+        return started.map(|()| None);
+    }
+    let answer = execute(state, &call.tool, &call.input)?;
     state.chat.book.applied_by_app(&mut state.doc, id)?;
-    Ok(answer)
+    Ok(Some(answer))
 }

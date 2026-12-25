@@ -7,6 +7,9 @@ use super::*;
 
 const FORMAT: &str = "soliddraft-tolerant-import/1";
 
+/// Why a body that is not exact is refused a pose: it would stand where the file has it.
+const NOT_TURNED: &str = "This part opens within a tolerance, and its import cannot turn it yet.";
+
 fn admission_error(error: catallax_import::tolerant::Error) -> KernelError {
     match error {
         catallax_import::tolerant::Error::Source(error) => super::step_refusal(error),
@@ -177,15 +180,7 @@ impl CatallaxKernel {
             && opened.bodies()[index].tier() == Tier::ValidSolid
             && let Some(BodyView::Certified { model, body }) = opened.body(index)
         {
-            Some(
-                crate::numerical("import_step", |dec| {
-                    let mut bytes = Vec::new();
-                    catallax_step::write_step(model, &[body], &Default::default(), dec, &mut bytes)?;
-                    Ok(catallax_numbers::Answer::exact(bytes))
-                })
-                .map_err(|error| crate::query_error("import_step", error))?
-                .value,
-            )
+            Some(written(model, body)?)
         } else {
             None
         };
@@ -224,6 +219,9 @@ impl CatallaxKernel {
                 body.earlier_faces.clone_from(&earlier_faces);
             }
             return Ok(built);
+        }
+        if request.pose.is_some() {
+            return Err(KernelError::InvalidInput(NOT_TURNED.into()));
         }
         let mut state = self.state()?;
         let seq = state.id();
@@ -316,6 +314,7 @@ mod tests {
             decisions: &[],
             route: None,
             numbering: None,
+            pose: None,
         };
         let imported = kernel.import_step(&OpTag::new("healed"), &request).unwrap();
         let body = imported.bodies[0].result.body;
@@ -369,6 +368,7 @@ mod tests {
             decisions: &[],
             route: None,
             numbering: None,
+            pose: None,
         };
         let import = |kernel: &CatallaxKernel| {
             let imported = kernel.import_step(&OpTag::new("mixed"), &request).unwrap();
@@ -531,6 +531,7 @@ mod tests {
                 decisions: &[],
                 route: Some(ImportRoute::Tolerant),
                 numbering: None,
+                pose: None,
             };
             kernel.import_step(&OpTag::new(format!("box{i}")), &request)
         };
@@ -614,6 +615,7 @@ mod tests {
             decisions: &[],
             route: None,
             numbering: None,
+            pose: None,
         };
         let body = kernel.import_step(&OpTag::new("box"), &request).unwrap().bodies[0].result.body;
         assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);

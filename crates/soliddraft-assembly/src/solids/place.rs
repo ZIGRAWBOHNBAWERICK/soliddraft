@@ -7,10 +7,12 @@
 //! stay where they are. It all happens in one undo step that puts the files back too, or not at
 //! all.
 //!
-//! A part turned in its file is made square to its own faces ([`SolidPart::placement`]), so its
-//! frame is not the mesh's. Whatever is written in that frame follows: the placements of the
-//! component in every configuration and override, and a Lock's relative place. A mate that means
-//! the frame itself is marked to be fixed.
+//! A part has the mesh's frame, so every record that places it, here or in a file that is not
+//! open, still holds. The exception is a part turned in its file that opens within a tolerance,
+//! which its import cannot turn back yet ([`SolidPart::placement`]). Whatever is written in its
+//! frame then follows as far as it can be reached: the placements of the component in every
+//! configuration and override, and a Lock's relative place. A mate that means the frame itself is
+//! marked to be fixed, and the answer says that other files may hold such records too.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -85,6 +87,8 @@ pub struct PlacedSolids {
     pub unresolved: Vec<String>,
     /// The files made or changed, with their bytes.
     pub files: Vec<(PathBuf, Vec<u8>)>,
+    /// What the user should look at.
+    pub notes: Vec<String>,
 }
 
 /// A part that takes a mesh's place.
@@ -207,6 +211,7 @@ impl AssemblyDocument {
         let mut renewed = Renewed::default();
         let mut swaps: HashMap<DocumentId, Swap> = HashMap::new();
         let mut done = PlacedSolids::default();
+        let mut turned: Vec<String> = Vec::new();
         for (shape, parts) in made {
             let shape = plan.shapes.get(shape).ok_or_else(|| invalid("the plan has no such shape"))?;
             for (mesh, part) in shape.documents.iter().zip(parts) {
@@ -215,6 +220,9 @@ impl AssemblyDocument {
                 let file = self.free_file(*mesh, &part.report.name, on_disk, &renewed.changes)?;
                 let document = DocRef::new(identity.id, DocKind::Part, slashed(&file), identity.revision);
                 swaps.insert(*mesh, Swap { document, file: file.clone(), placement: part.placement });
+                if !part.placement.is_identity() {
+                    turned.push(part.report.name.clone());
+                }
                 done.parts.push(part.report);
                 renewed.changes.push(FileChange {
                     document: identity.id,
@@ -241,6 +249,13 @@ impl AssemblyDocument {
         // The assembly may have changed while the parts were made; what is gone is left out.
         if done.occurrences.is_empty() {
             return Err(invalid("the meshes are no longer in the assembly"));
+        }
+        if !turned.is_empty() {
+            done.notes.push(format!(
+                "{} did not keep the mesh's directions. Every position in this assembly is corrected, so save it. \
+                 Another assembly that moved or locked the same part keeps the old position: open it and check.",
+                turned.join(", ")
+            ));
         }
         for (_, child) in self.placed_assemblies(&self.assembly) {
             self.renew(child, &swaps, &targets, on_disk, &mut renewed)?;

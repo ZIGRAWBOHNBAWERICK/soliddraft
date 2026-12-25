@@ -25,7 +25,7 @@ mod reading;
 mod written;
 
 pub(crate) use cover::{WALK_WORK, measure as measure_on_faces};
-pub(crate) use imported::{earlier_faces, faces_from_checkpoint, imported_tolerance, model_surfaces};
+pub(crate) use imported::{earlier_faces, faces_from_checkpoint, imported_tolerance, listed_faces, model_surfaces};
 pub(crate) use pairs::measure_import_pair;
 pub(crate) use reading::recognise_import;
 

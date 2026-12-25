@@ -2721,7 +2721,7 @@ impl Document {
             (Some(stated), Some(stem)) => self.name = stated.in_file(stem),
             (Some(stated), None) => self.name = stated.full(),
             (None, Some(stem)) if followed => self.name = stem.clone(),
-            (None, _) => return,
+            (None, _) => {}
         }
     }
 

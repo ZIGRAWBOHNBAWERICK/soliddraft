@@ -5,11 +5,14 @@
 use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::command_tools::board_bracket;
+use soliddraft_app::document::Document;
 use soliddraft_app::drawing::LinkState;
 use soliddraft_app::state::AppState;
 use soliddraft_assistant::Caller;
 use soliddraft_assistant::tools::call_checked;
+use soliddraft_kernel_api::counting::Counting;
 use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
 
 struct Session {
     state: AppState,
@@ -655,8 +658,10 @@ fn a_drawing_made_from_the_window_can_be_cancelled() {
     first.block("block.dwprt", 40.0);
     first.call("make_assembly", json!({}));
     first.call("assembly_save", json!({ "path": first.path("cancel.dwasm") }));
-    // Opened afresh, so that no part of it is rebuilt yet.
+    // Opened afresh, so that no part of it is rebuilt yet, on a kernel whose work can be held.
+    let kernel = Arc::new(Counting::new(soliddraft_app::startup::kernel()));
     let mut s = Session::new("cancel-window");
+    s.state = AppState::new(Document::new("Part1", kernel.clone()));
     s.call("open", json!({ "path": first.path("cancel.dwasm") }));
     let rebuilt = |state: &AppState| {
         let doc = &state.assembly.session.as_ref().expect("an assembly is open").doc;
@@ -672,11 +677,22 @@ fn a_drawing_made_from_the_window_can_be_cancelled() {
         assert!(harness.state().assembly.drawing_job.is_some(), "{:?}", harness.state().note.as_ref().map(|n| &n.text));
         assert!(!rebuilt(harness.state()), "the part was rebuilt on the interface thread");
     };
+    // The job waits in its rebuild until Cancel is in, so it cannot finish before the click.
+    let held = Arc::new((Mutex::new(true), Condvar::new()));
+    let job = held.clone();
+    kernel.hold_operations(move || {
+        if std::thread::current().name() == Some("assembly-drawing") {
+            let (held, released) = &*job;
+            drop(released.wait_while(held.lock().unwrap(), |held| *held).unwrap());
+        }
+    });
     start(&mut harness);
     harness.step();
     harness.get_by_role_and_label(Role::Button, "Cancel").click();
     harness.step();
     assert!(harness.state().assembly.drawing_job.is_none() && harness.state().drawing.session.is_none());
+    *held.0.lock().unwrap() = false;
+    held.1.notify_all();
 
     start(&mut harness);
     let started = std::time::Instant::now();

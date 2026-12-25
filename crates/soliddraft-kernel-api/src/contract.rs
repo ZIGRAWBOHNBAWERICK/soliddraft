@@ -610,7 +610,7 @@ pub fn created_faces_have_roles(k: &dyn Kernel) {
     let sh = k.shell(&tag("sh"), b.body, &[top], 2.0).unwrap();
     covered(&sh.record);
     for o in &sh.record.face_roles {
-        let FaceRole::Offset { face } = o.role else { panic!("shell face role {:?}", o.role) };
+        let FaceRole::Offset { face, .. } = o.role else { panic!("shell face role {:?}", o.role) };
         assert!(et.face(face).is_some(), "the offset names a face of the input");
         assert_ne!(face, top, "the open face has no inner wall");
     }

@@ -388,11 +388,8 @@ fn info(part: &Path, a: &Args) -> Result<bool, String> {
         }))
         .collect();
     if a.json {
-        let lost: Vec<Value> = table
-            .lost
-            .iter()
-            .map(|l| json!({"assignment": state.appearances[l.index], "message": l.message}))
-            .collect();
+        let lost: Vec<Value> =
+            table.lost.iter().map(|l| json!({"assignment": l.assignment, "message": l.message})).collect();
         let report = json!({
             "part": doc.name(),
             "material": material,

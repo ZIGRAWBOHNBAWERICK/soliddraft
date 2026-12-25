@@ -452,11 +452,11 @@ fn match_file(doc: &Document, old: &ImportStepFeature, new: &ImportStepFeature) 
     // A colour can have a name still and no longer its face.
     let uncoloured = |doc: &Document| {
         let model = doc.model();
-        model.appearance_table(model.active_configuration()).lost.into_iter().map(|lost| lost.index)
+        model.appearance_table(model.active_configuration()).lost.into_iter().map(|lost| lost.assignment.target)
     };
-    let already: HashSet<usize> = uncoloured(doc).collect();
-    for index in uncoloured(&trial).filter(|index| !already.contains(index)) {
-        if let soliddraft_model::AppearanceTarget::Face { face } = &doc.model().materials().appearances[index].target {
+    let already: Vec<_> = uncoloured(doc).collect();
+    for target in uncoloured(&trial).filter(|target| !already.contains(target)) {
+        if let soliddraft_model::AppearanceTarget::Face { face } = &target {
             lose(unmatched("Appearance".into(), face));
         }
     }

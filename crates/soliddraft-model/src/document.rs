@@ -1,5 +1,6 @@
 //! The part document: features in tree order, rebuilt through the kernel trait.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -831,6 +832,61 @@ impl Document {
         out
     }
 
+    /// `r` with the faces its face was made from, when it finds one by its number alone, as a
+    /// part saved by an earlier build has it.
+    pub fn settled_face_ref(&self, r: &FaceRef) -> FaceRef {
+        self.settled(r, &self.name_map(), &OnceCell::new()).unwrap_or_else(|| r.clone())
+    }
+
+    /// `bodies` keeps the bodies looked through, for the next reference.
+    fn settled(&self, r: &FaceRef, names: &reference::NameMap, bodies: &OnceCell<Vec<Topology>>) -> Option<FaceRef> {
+        let of = reference::sources_by_number(r, names)?;
+        let live = || self.live_bodies().into_iter().filter_map(|(_, body)| self.kernel.topology(body).ok()).collect();
+        let found = |topology: &Topology| reference::resolve_faces(r, &View { topology }, names).is_ok();
+        bodies.get_or_init(live).iter().any(found).then(|| FaceRef { of, ..r.clone() })
+    }
+
+    /// Gives every reference that finds its face by number the faces that one was made from. A
+    /// part just opened is as it was saved, so each number still means what it did; the next edit
+    /// can give it to another face. Configurations number the same faces each in their own way, so
+    /// a part that has them keeps its numbers, and so does a feature that is not built.
+    pub(crate) fn settle_numbers(&mut self) {
+        if !self.configurations.is_empty() {
+            return;
+        }
+        let names = self.name_map();
+        let mut features = Vec::new();
+        for (i, f) in self.features.iter().enumerate() {
+            if matches!(f.kind, crate::FeatureKind::ImportStep(_)) || !self.status(f.id).is_some_and(|s| s.is_ok()) {
+                continue;
+            }
+            // It built, so each of its references found its face.
+            let by_number = |r: &FaceRef| Some(FaceRef { of: reference::sources_by_number(r, &names)?, ..r.clone() });
+            let mut kind = f.kind.clone();
+            reference::change_face_refs(&mut kind, by_number);
+            if kind != f.kind {
+                features.push((i, kind));
+            }
+        }
+        let bodies = OnceCell::new();
+        let found = |r: &FaceRef| self.settled(r, &names, &bodies);
+        let mut appearances = self.materials.appearances.clone();
+        reference::change_face_refs(&mut appearances, found);
+        let mut states = self.materials.display_states.clone();
+        reference::change_face_refs(&mut states, found);
+        let mut tracked = self.values.tracked.clone();
+        reference::change_face_refs(&mut tracked, found);
+        let mut items = self.pmi.items.clone();
+        reference::change_face_refs(&mut items, found);
+        for (i, kind) in features {
+            self.features[i].kind = kind;
+        }
+        self.materials.appearances = appearances;
+        self.materials.display_states = states;
+        self.values.tracked = tracked;
+        self.pmi.items = items;
+    }
+
     /// A persistent name for a planar face of the part to sketch on. Unlike
     /// [`face_ref`](Self::face_ref) it accepts a piece of a split face, since every piece
     /// of the face's origin lies in the same plane.
@@ -1076,11 +1132,10 @@ impl Document {
         let mut alike: HashMap<(FeatureId, Generator, bool), usize> = HashMap::new();
         let mut label = |origins: &[Origin]| {
             let made = origins.iter().filter_map(|origin| makers.get(origin));
-            let first =
-                |(feature, place, name): &&(FeatureId, usize, &NamedFace)| (name.before.is_some(), *feature, *place);
+            let first = |(feature, place, name): &&(FeatureId, usize, &NamedFace)| (!name.kept(), *feature, *place);
             let (feature, _, name) = made.min_by_key(first)?;
             let count = alike
-                .entry((*feature, kind_of(&name.generator), name.before.is_some()))
+                .entry((*feature, kind_of(&name.generator), !name.kept()))
                 .or_insert_with(|| self.alike(*feature, &name.generator, name.ordinal));
             self.numbered_label(*feature, name.generator.clone(), name.ordinal, *count)
         };
@@ -1125,11 +1180,10 @@ impl Document {
         let kind = kind_of(generator);
         let made: Vec<&NamedFace> =
             self.generated_faces(feature).iter().filter(|n| kind_of(&n.generator) == kind).collect();
-        if made.iter().any(|n| n.before.is_some() && n.ordinal == ordinal && n.generator == *generator) {
+        if made.iter().any(|n| !n.kept() && n.ordinal == ordinal && n.generator == *generator) {
             return made.len();
         }
-        let shared = made.iter().filter_map(|n| Some((&n.generator, n.before.as_ref()?.ordinal?)));
-        made.iter().filter(|n| n.before.is_none()).count() + shared.collect::<HashSet<_>>().len()
+        made.iter().filter_map(|n| Some((&n.generator, n.earlier()?))).collect::<HashSet<_>>().len()
     }
 
     fn numbered_label(

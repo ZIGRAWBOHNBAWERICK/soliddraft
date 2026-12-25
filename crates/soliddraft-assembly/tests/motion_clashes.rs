@@ -683,8 +683,8 @@ fn a_path_is_followed_over_a_tooth_between_two_places() {
         &[(-60.0, -10.0), (60.0, -10.0), (60.0, 10.0), (7.3, 10.0), (7.0, 16.0), (6.7, 10.0), (-60.0, 10.0)];
     let track = [Solid { z: -5.0, thick: 5.0, shape: Shape::Loop(TOOTHED), holes: &[] }];
     let block = [slab(0.0, 5.0, [0.0, 0.0], [8.0, 8.0])];
-    // Its lower side is 2 below where the block's upper one gets.
-    let post = [slab(0.0, 5.0, [7.0, 27.0], [40.0, 10.0])];
+    // Its lower side is 2 below where the block's upper corner gets at the tip, and 4 above the edge.
+    let post = [slab(0.0, 5.0, [7.0, 19.0], [40.0, 10.0])];
     let mut r =
         rig("tooth", &[(&track, Placement::IDENTITY), (&block, at(-30.0, 14.0, 0.0)), (&post, Placement::IDENTITY)]);
     r.fix(2);
@@ -712,7 +712,7 @@ fn a_path_is_followed_over_a_tooth_between_two_places() {
         let time = f64::from(k) * 1e-5;
         let moment = r.doc.place_at(time).unwrap();
         let at = moment.parts.iter().find(|(p, _)| *p == mover).unwrap().1.translation;
-        if at.y + 4.0 > 22.0 && (at.x - 7.0).abs() < 24.0 {
+        if at.y + 4.0 > 14.0 && (at.x - 7.0).abs() < 24.0 {
             into.push(time);
         }
     }

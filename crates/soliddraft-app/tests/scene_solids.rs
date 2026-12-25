@@ -318,7 +318,7 @@ fn a_lock_holds_a_converted_part_where_the_mesh_was() {
     let rig = dir.join("lock.dwasm");
     soliddraft_assembly::AssemblyDocument::new("Lock").save(Some(&rig)).unwrap();
     tool(&mut st, "open", json!({ "path": rig }));
-    let mut insert = |st: &mut AppState, x: f64| {
+    let insert = |st: &mut AppState, x: f64| {
         let placement = json!({ "translation": [x, 0, 0], "rotation": [0, 0, 0, 1] });
         let inserted = tool(st, "insert_component", json!({ "paths": [pin], "placement": placement }));
         inserted["inserted"].as_str().unwrap().to_owned()

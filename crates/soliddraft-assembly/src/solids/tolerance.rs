@@ -24,6 +24,9 @@ const ROOM: f64 = 1.05;
 
 type Corner = [u32; 3];
 
+/// A triangle beside an edge and the corners it uses there, low end first.
+type Beside = (u32, [u32; 2]);
+
 /// The distance to fit a mesh's faces within, in millimetres: at least 0.05, and as much more as
 /// the mesh's own facets stand off the round faces they are meant for. A facet counts when it
 /// turns gently into others on two sides or more, as those of a round face do and the two
@@ -37,8 +40,7 @@ pub fn fitting_distance(mesh: &DisplayMesh) -> f64 {
         let [a, b, c] = triangle(mesh, t);
         (b - a).cross(c - a).normalize_or_zero()
     };
-    // Each edge with the triangles beside it and the corners they use there, low end first.
-    let mut edges: HashMap<(Corner, Corner), Vec<(u32, [u32; 2])>> = HashMap::new();
+    let mut edges: HashMap<(Corner, Corner), Vec<Beside>> = HashMap::new();
     for t in 0..count {
         let c = corners(t);
         for k in 0..3 {

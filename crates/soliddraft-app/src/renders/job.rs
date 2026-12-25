@@ -41,7 +41,7 @@ pub struct Job {
     /// Each picture's time, in seconds.
     times: Vec<f64>,
     /// How many of the times have been solved to find how far the motion reaches, and how
-    /// many have to be.
+    /// many have to be: all of them for a fitted picture of the timeline, none otherwise.
     solved: usize,
     to_solve: usize,
     /// The box around the model, over the whole motion once it is solved.
@@ -122,7 +122,11 @@ impl Job {
             Some(s) => &s.viewport,
             None => &state.viewport,
         };
-        let look = viewport.picture_look();
+        let mut look = viewport.picture_look();
+        // A part shows as its active display state says; an assembly's is read below.
+        if let Some(display) = state.doc.display_state().filter(|_| !assembly) {
+            look.display = display.mode;
+        }
         let mut camera = viewport.camera.clone();
         // A turn to a standard view still under way is finished.
         camera.tick(10.0);
@@ -217,8 +221,9 @@ impl Job {
 
         let samples = gpu.samples;
         let painter = Offscreen::with_samples(&gpu.device, &gpu.queue, gpu.tier, samples);
-        // Fitting a clip needs the whole motion solved first.
-        let to_solve = if shot.kind == Kind::Clip && shot.fit && !timeline_camera { times.len() } else { 0 };
+        // Fitting what the timeline moves needs its parts solved at each of the times first.
+        let to_solve = if plays && shot.fit && !timeline_camera { times.len() } else { 0 };
+        let reach = reach.filter(|_| to_solve == 0);
         let mut job = Job {
             gpu,
             painter,

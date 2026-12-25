@@ -211,6 +211,12 @@ fn scratch(name: &str) -> PathBuf {
 fn a_press_is_pictured_where_its_mates_put_it() {
     let dir = scratch("press");
     let file = press(&dir);
+    // Kept too, to be opened in a browser.
+    std::fs::create_dir_all(kept("press")).unwrap();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), kept("press").join(entry.file_name())).unwrap();
+    }
     let mut state = AppState::new(soliddraft_app::startup::new_document());
     call(&mut state, "open", json!({ "path": file })).unwrap();
     let session = state.assembly.session.as_mut().unwrap();
@@ -302,6 +308,7 @@ fn a_see_through_part_shows_what_is_behind_it() {
     };
     state.doc.set_appearance(AppearanceTarget::Part, Some(glass)).unwrap();
     let seen = shot(&mut state, "see-through.png");
+    call(&mut state, "save", json!({ "path": kept("see-through.dwprt") })).unwrap();
     // The part fills the middle of a fitted picture; the corner is the background, the same
     // in both.
     assert_eq!(solid.get_pixel(2, 2), seen.get_pixel(2, 2));

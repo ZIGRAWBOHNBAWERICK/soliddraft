@@ -582,6 +582,17 @@ impl SolidDraftApp {
         }
     }
 
+    /// Readies the window for a part that opens by itself: it takes a new tab unless the active
+    /// part is still a blank one, so nothing open is replaced, and it comes to the front from a
+    /// drawing or an assembly as a part tab's click does.
+    fn make_way_for_part(&mut self) {
+        let open = &self.state.doc;
+        self.state.open_in_new_tab = open.path.is_some() || open.dirty || !open.features.is_empty();
+        crate::drawing::show_part_tab(&mut self.dock);
+        self.state.drawing.active = false;
+        self.state.assembly.active = false;
+    }
+
     /// Opens the standard part that was made, in a tab of its own unless the open part is an
     /// empty new one. It is not saved yet. It waits for an open sketch or form, which it would
     /// close.
@@ -590,8 +601,7 @@ impl SolidDraftApp {
             return;
         }
         let Some(part) = self.state.generators.made.take() else { return };
-        let open = &self.state.doc;
-        self.state.open_in_new_tab = !open.features.is_empty() || open.dirty || open.path.is_some();
+        self.make_way_for_part();
         self.state.start = None;
         let said = format!("Made {}", part.name);
         self.opened(Ok(*part));
@@ -1071,18 +1081,12 @@ impl eframe::App for SolidDraftApp {
             if !dropped.is_empty() {
                 crate::assembly::dropped(&mut self.state, dropped);
             }
-            // Finder, Open With and the Dock icon, one file a frame. A part takes a new tab
-            // unless the active part is still a blank one, so nothing open is replaced, and
-            // comes to the front from a drawing or an assembly as a part tab's click does.
+            // Finder, Open With and the Dock icon, one file a frame.
             if let Some(path) = crate::opened_files::next() {
                 log::info!("opening {}, which the system asked for", path.display());
-                let doc = &self.state.doc;
-                self.state.open_in_new_tab = doc.path.is_some() || doc.dirty || !doc.features.is_empty();
                 use soliddraft_document::DocKind;
                 if !matches!(DocKind::of_path(&path), Some(DocKind::Drawing | DocKind::Assembly)) {
-                    crate::drawing::show_part_tab(&mut self.dock);
-                    self.state.drawing.active = false;
-                    self.state.assembly.active = false;
+                    self.make_way_for_part();
                 }
                 self.state.push(AppAction::Open(Some(path)));
                 ctx.request_repaint();

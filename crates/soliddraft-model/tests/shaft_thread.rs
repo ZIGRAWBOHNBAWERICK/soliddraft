@@ -120,6 +120,62 @@ fn a_shaft_states_its_thread_and_keeps_its_cylinder() {
 }
 
 #[test]
+fn a_thread_stays_on_the_stretch_of_shaft_it_was_put_on() {
+    // A rod 40 long with a collar from 15 to 18, or a groove there: its wall is in two pieces.
+    for (d, operation) in [(16.0, ExtrudeOp::Boss), (6.0, ExtrudeOp::Cut)] {
+        let mut rod = Document::new("Rod", Arc::new(CatallaxKernel::new()));
+        round(&mut rod, 0.0, 8.0, 40.0, ExtrudeOp::Boss);
+        if operation == ExtrudeOp::Boss {
+            round(&mut rod, 15.0, d, 3.0, operation);
+        } else {
+            let ring = sketch(&mut rod, DatumPlane::Top, 15.0, |s| {
+                s.circle_at(P2::ZERO, 12.0).unwrap();
+                s.circle_at(P2::ZERO, d).unwrap();
+            });
+            add(
+                &mut rod,
+                FeatureKind::Extrude(ExtrudeFeature {
+                    profile: ProfileSource::Sketch { feature: ring },
+                    operation,
+                    end: EndCondition::Blind { depth: 3.0 },
+                    reverse: false,
+                    options: Default::default(),
+                }),
+            );
+        }
+        let edge = rim(&rod, 4.0, 0.0);
+        mark(&mut rod, edge, m8(None));
+        assert_eq!(callouts(&rod), [("M8x1.25-6g \u{d7} 15".to_owned(), None)], "{operation:?}");
+        let walls = rod.threaded_walls();
+        assert_eq!((walls[0].spans.len(), walls[0].faces.len()), (1, 1), "{walls:?}");
+        assert!((walls[0].end() - 15.0).abs() < 1e-9, "{walls:?}");
+    }
+
+    // From the collar on, with the first 2 mm turned off later: the piece behind does not count.
+    let mut rod = Document::new("Rod", Arc::new(CatallaxKernel::new()));
+    round(&mut rod, 0.0, 8.0, 40.0, ExtrudeOp::Boss);
+    round(&mut rod, 10.0, 16.0, 3.0, ExtrudeOp::Boss);
+    let edge = rim(&rod, 4.0, 13.0);
+    mark(&mut rod, edge, m8(None));
+    assert_eq!(callouts(&rod)[0].0, "M8x1.25-6g \u{d7} 27");
+    let ring = sketch(&mut rod, DatumPlane::Top, 13.0, |s| {
+        s.circle_at(P2::ZERO, 12.0).unwrap();
+        s.circle_at(P2::ZERO, 6.0).unwrap();
+    });
+    add(
+        &mut rod,
+        FeatureKind::Extrude(ExtrudeFeature {
+            profile: ProfileSource::Sketch { feature: ring },
+            operation: ExtrudeOp::Cut,
+            end: EndCondition::Blind { depth: 2.0 },
+            reverse: false,
+            options: Default::default(),
+        }),
+    );
+    assert_eq!(callouts(&rod)[0].0, "M8x1.25-6g \u{d7} 25");
+}
+
+#[test]
 fn a_thread_that_does_not_fit_is_refused() {
     let (mut d, thread) = screw();
     let FeatureKind::Thread(marked) = d.feature(thread).unwrap().kind.clone() else { panic!("a thread") };

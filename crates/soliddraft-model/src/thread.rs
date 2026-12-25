@@ -665,13 +665,16 @@ impl Document {
             let faces = reference::resolve_faces(wall, &View { topology }, names).ok()?;
             (!faces.is_empty()).then_some((*body, topology, faces))
         })?;
-        let reaches = faces.iter().filter_map(|face| reach(topology, *face, shaft.entry, shaft.direction)).collect();
-        let length = marked.thread.length.unwrap_or(f64::INFINITY);
+        // A collar or a groove leaves pieces of the same wall beyond it and behind the edge.
+        // Only what lies on the shaft the thread was put on is its wall.
+        let (faces, reaches): (Vec<FaceId>, Vec<(f64, f64)>) =
+            faces.into_iter().filter_map(|face| Some((face, shaft.stretch(topology, face)?))).unzip();
+        let length = marked.thread.length.unwrap_or(shaft.length);
         let left: Vec<(f64, f64)> = merged(reaches);
-        let top = left.first()?.0.max(0.0);
+        let top = left.first()?.0;
         let spans: Vec<(f64, f64)> = left
             .into_iter()
-            .map(|(low, high)| (low.max(0.0), high.min(length)))
+            .map(|(low, high)| (low, high.min(length)))
             .filter(|(low, high)| *high > low + 1e-6)
             .collect();
         (!spans.is_empty()).then(|| ThreadedWall {
@@ -777,6 +780,15 @@ pub(crate) struct Shaft {
     radius: f64,
     /// How long its wall is from there.
     length: f64,
+}
+
+impl Shaft {
+    /// The stretch of this shaft that a face covers, or `None` when it covers none of it.
+    fn stretch(&self, topology: &Topology, face: FaceId) -> Option<(f64, f64)> {
+        let (low, high) = reach(topology, face, self.entry, self.direction)?;
+        let (low, high) = (low.max(0.0), high.min(self.length));
+        (high > low + 1e-6).then_some((low, high))
+    }
 }
 
 /// What is left of a hole's wall on the body that has it.

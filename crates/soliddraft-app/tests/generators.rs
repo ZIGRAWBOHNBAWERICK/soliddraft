@@ -205,7 +205,16 @@ fn the_form_makes_a_part_in_a_tab_of_its_own() {
     let case = ribbon::case("standard-part");
     script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
     let mut app = ribbon::app(ribbon::plate());
+    let folder = std::env::temp_dir().join(format!("soliddraft-standard-part-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
     case.run(&mut app, |app| {
+        // A drawing of the plate is on screen: the new part still comes to the front.
+        let state = &mut app.state_mut().state;
+        tool(state, "save", json!({ "path": folder.join("Ribbon acceptance.dwprt") }));
+        tool(state, "make_drawing", json!({ "template": "iso-a3" }));
+        tool(state, "show_drawing", json!({}));
+        app.run_steps(8);
+        assert!(app.state().state.drawing.active);
         ribbon::run_command(app, "standard_part");
         app.run_steps(4);
         ribbon::type_field(app, "Length", "20");
@@ -216,6 +225,7 @@ fn the_form_makes_a_part_in_a_tab_of_its_own() {
         let state = &app.state().state;
         assert_eq!(state.doc.name, "Hexagon head screw 8 x 20");
         assert!(state.doc.dirty, "it is not saved yet");
+        assert!(!state.drawing.active && !state.assembly.active, "the part is in front");
         close(volume(state), screw(8.0, 13.0, 5.3, 20.0), "M8 x 20");
         case.frame(app, "made");
         // The part that was open is still there.

@@ -545,18 +545,27 @@ fn face_role(role: &Role, parents: &[&Ids], selected_edges: &[EdgeId]) -> Option
             (candidates.len() == 1).then(|| FaceRole::Rim { edge: *candidates.first().unwrap() })
         }
         Role::RoundCorner { vertex } => parent_vertex(vertex, parents).map(|vertex| FaceRole::ShellCorner { vertex }),
-        Role::Inner { of } | Role::Offset { of } => parents
-            .iter()
-            .find_map(|p| p.origins.iter().find_map(|(id, os)| os.contains(of).then_some(*id)))
-            .map(|face| FaceRole::Offset { face }),
-        Role::Copy { instance, of } => parents
-            .iter()
-            .find_map(|p| p.origins.iter().find_map(|(id, os)| os.contains(of).then_some(*id)))
-            .map(|face| FaceRole::Copy { instance: *instance, face }),
+        Role::Inner { of } | Role::Offset { of } => {
+            parent_face(of, parents).map(|(face, origin)| FaceRole::Offset { face, origin })
+        }
+        Role::Copy { instance, of } => {
+            parent_face(of, parents).map(|(face, origin)| FaceRole::Copy { instance: *instance, face, origin })
+        }
         Role::Imported { key } => Some(FaceRole::Imported { key: key.clone() }),
         Role::Cut => Some(FaceRole::Cut),
         _ => None,
     }
+}
+
+/// The first input face with this origin, and the origin's place among those the interface gives
+/// that face. One the interface has no name for comes after them.
+fn parent_face(of: &Origin, parents: &[&Ids]) -> Option<(FaceId, u32)> {
+    parents.iter().find_map(|parent| {
+        let (face, _) = parent.origins.iter().find(|(_, origins)| origins.contains(of))?;
+        let named = &parent.face_origins[face];
+        let place = parent.named.get(of).and_then(|of| named.iter().position(|origin| origin == of));
+        Some((*face, place.unwrap_or(named.len()) as u32))
+    })
 }
 
 /// The input vertex a Catallax vertex name stands for.

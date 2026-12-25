@@ -194,8 +194,8 @@ impl PartMaterials {
 /// remove it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LostAppearance {
-    /// Its index in [`PartMaterials::appearances`].
-    pub index: usize,
+    /// The assignment itself: a display state's own ones are not among the part's.
+    pub assignment: AppearanceAssignment,
     /// Why.
     pub reason: RepairReason,
     /// The problem, for people.
@@ -385,14 +385,14 @@ impl Document {
             }
         }
         let names = self.name_map();
-        for (i, a) in chosen {
+        for (_, a) in chosen {
             let Some(appearance) = m.snapshots.appearance(&a.appearance) else { continue };
             let faces = match &a.target {
                 AppearanceTarget::Part => continue,
                 AppearanceTarget::Body { body } => {
                     let Some((_, topology)) = topologies.iter().find(|(key, _)| key == body) else {
                         table.lost.push(LostAppearance {
-                            index: i,
+                            assignment: a.clone(),
                             reason: RepairReason::Missing,
                             message: format!("Body {} is absent from this configuration", body + 1),
                             candidates: Vec::new(),
@@ -407,7 +407,7 @@ impl Document {
                 AppearanceTarget::Feature { feature } => {
                     if self.feature(*feature).is_none() {
                         table.lost.push(LostAppearance {
-                            index: i,
+                            assignment: a.clone(),
                             reason: RepairReason::Missing,
                             message: format!("{feature} is not in the part any more"),
                             candidates: Vec::new(),
@@ -443,7 +443,7 @@ impl Document {
                                 format!("{}: {}", face.label, u.message)
                             };
                             table.lost.push(LostAppearance {
-                                index: i,
+                                assignment: a.clone(),
                                 reason: u.reason,
                                 message,
                                 candidates: u.candidates,

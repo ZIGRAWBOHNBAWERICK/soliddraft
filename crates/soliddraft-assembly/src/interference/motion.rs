@@ -199,7 +199,7 @@ impl AssemblyDocument {
     /// Starts collision detection, or dynamic clearance when a minimum distance is given.
     /// Includes hidden parts and refuses unchecked geometry. Suppressed parts are omitted.
     pub fn begin_guarded_drag(&mut self, path: OccurrencePath, clearance: Option<f64>) -> Result<(), crate::EditError> {
-        self.begin_motion(path, clearance, false)
+        self.begin_checked_drag(path, clearance, false)
     }
 
     /// Starts Physical Dynamics: a guarded drag in which the dragged component pushes the
@@ -211,10 +211,10 @@ impl AssemblyDocument {
         if path.steps().len() != 1 || path.steps()[0].member.is_some() {
             return Err(crate::EditError::Invalid("Physical Dynamics drags one of the root's own components".into()));
         }
-        self.begin_motion(path, clearance, true)
+        self.begin_checked_drag(path, clearance, true)
     }
 
-    fn begin_motion(
+    fn begin_checked_drag(
         &mut self,
         path: OccurrencePath,
         clearance: Option<f64>,

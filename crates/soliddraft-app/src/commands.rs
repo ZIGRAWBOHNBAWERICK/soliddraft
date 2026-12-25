@@ -1439,6 +1439,12 @@ macro_rules! drawing_tool {
     };
 }
 
+/// Whether the drawing can take a flat pattern view: a sheet metal part's, or an
+/// assembly's, which may hold one.
+fn can_unfold(s: &AppState) -> bool {
+    crate::assembly_files::drawing::drawing_is_of_assembly(s) || s.doc.model().base_flange().is_some()
+}
+
 fn has_body(s: &AppState) -> bool {
     s.doc.display_body().is_some()
 }
@@ -3137,6 +3143,21 @@ fn drawing_registry() -> Vec<CommandSpec> {
         )
         .undo(Undo::Step),
         drawing_tool!(
+            "drawing_flat_pattern", "Flat pattern", Icon::BaseFlange, "Unfold a sheet metal part on the sheet",
+            DrawingTool::PlaceView(PlaceKind::FlatPattern) => DrawingTool::PlaceView(PlaceKind::FlatPattern)
+        )
+        .on(Views, "Derived", Small)
+        .when(can_unfold)
+        .hint(|s| (!can_unfold(s)).then(|| "Needs a sheet metal part: a base flange".into()))
+        .agents(
+            Agents::Mcp,
+            "A view of a sheet metal part unfolded: its outline, holes and bend lines with a note on each bend, \
+             placed at a free place on the shown sheet, with a bend table when asked. It follows the part. A part \
+             drawing needs the drawing's part open.",
+            app::flat_pattern_params,
+        )
+        .undo(Undo::Steps),
+        drawing_tool!(
             "drawing_auxiliary", "Auxiliary", Icon::Plane, "Pick an edge; the view unfolds square to it",
             DrawingTool::Auxiliary => DrawingTool::Auxiliary
         )
@@ -3412,6 +3433,12 @@ fn drawing_registry() -> Vec<CommandSpec> {
         drawing_tool!(
             "drawing_hole_table", "Hole table", Icon::Hole, "Tabulate the holes of a view",
             DrawingTool::HoleTable => DrawingTool::HoleTable
+        )
+        .on(Annotate, "Tables", Small)
+        .app_only(CANVAS),
+        drawing_tool!(
+            "drawing_bend_table", "Bend table", Icon::BaseFlange, "List the bends of a flat pattern view",
+            DrawingTool::BendTable => DrawingTool::BendTable
         )
         .on(Annotate, "Tables", Small)
         .app_only(CANVAS),

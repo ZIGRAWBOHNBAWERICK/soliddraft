@@ -148,6 +148,9 @@
     "ci/test_user_text.py": [
       "lint"
     ],
+    "ci/test_glyphs.py": [
+      "lint"
+    ],
     "ci/user-text-allowlist.json": [
       "lint"
     ],

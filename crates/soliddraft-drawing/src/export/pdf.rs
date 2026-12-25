@@ -1,8 +1,8 @@
 //! PDF from display lists: one page per sheet at the paper size, vector paths with their
-//! widths and dash patterns, and text in an embedded subset of the sheet font with a
-//! Unicode map, so the text can be searched and copied.
+//! widths and dash patterns, and text in embedded subsets of the sheet fonts with
+//! Unicode maps, so the text can be searched and copied.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Write as _;
 
 use flate2::Compression;
@@ -14,7 +14,7 @@ use subsetter::GlyphRemapper;
 
 use crate::DrawingError;
 use crate::display::{DisplayList, Item, Role};
-use crate::text::{self, FONT};
+use crate::text::{self, SheetFont};
 
 /// PDF points per millimetre.
 const PT_PER_MM: f64 = 72.0 / 25.4;
@@ -28,28 +28,47 @@ pub struct PdfInfo {
     pub author: String,
 }
 
+/// The glyphs one font draws, each with the character it stands for, and their ids in
+/// the embedded subset.
+struct Used {
+    font: SheetFont,
+    glyphs: BTreeMap<u16, char>,
+    remapper: GlyphRemapper,
+}
+
+/// The resource name of a font on a page.
+fn resource(font: SheetFont) -> Name<'static> {
+    match font {
+        SheetFont::Text => Name(b"F1"),
+        SheetFont::Signs => Name(b"F2"),
+    }
+}
+
 /// Writes one page per display list.
 pub fn pdf(sheets: &[DisplayList], info: &PdfInfo) -> Result<Vec<u8>, DrawingError> {
     super::proven(sheets)?;
-    // Every glyph the text uses, for the font subset.
-    let mut used: BTreeSet<u16> = BTreeSet::new();
-    let mut chars: BTreeMap<u16, char> = BTreeMap::new();
+    // Every glyph the text uses, for the font subsets.
+    let mut drawn: BTreeMap<SheetFont, BTreeMap<u16, char>> = BTreeMap::from([(SheetFont::Text, BTreeMap::new())]);
     for list in sheets {
         for item in list.printable() {
             if let Item::Text(t) = item {
                 for c in t.text.chars() {
-                    let g = text::glyph(c).0;
-                    used.insert(g);
-                    chars.entry(g).or_insert(c);
+                    let (font, g) = text::glyph(c);
+                    drawn.entry(font).or_default().entry(g.0).or_insert(c);
                 }
             }
         }
     }
-    let mut remapper = GlyphRemapper::new();
-    for g in &used {
-        remapper.remap(*g);
-    }
-    let subset = subsetter::subset(FONT, 0, &remapper).map_err(|e| DrawingError::Io(format!("font subset: {e}")))?;
+    let fonts: Vec<Used> = drawn
+        .into_iter()
+        .map(|(font, glyphs)| {
+            let mut remapper = GlyphRemapper::new();
+            for g in glyphs.keys() {
+                remapper.remap(*g);
+            }
+            Used { font, glyphs, remapper }
+        })
+        .collect();
 
     let mut next = 1;
     let mut alloc = || {
@@ -58,7 +77,7 @@ pub fn pdf(sheets: &[DisplayList], info: &PdfInfo) -> Result<Vec<u8>, DrawingErr
         r
     };
     let (catalog, tree, info_id) = (alloc(), alloc(), alloc());
-    let (font, cid_font, descriptor, font_file, cmap) = (alloc(), alloc(), alloc(), alloc(), alloc());
+    let refs: Vec<[Ref; 5]> = fonts.iter().map(|_| std::array::from_fn(|_| alloc())).collect();
     let pages: Vec<(Ref, Ref)> = sheets.iter().map(|_| (alloc(), alloc())).collect();
 
     let mut pdf = Pdf::new();
@@ -75,23 +94,42 @@ pub fn pdf(sheets: &[DisplayList], info: &PdfInfo) -> Result<Vec<u8>, DrawingErr
     doc.producer(TextStr(&producer));
     doc.finish();
 
-    let font_name = Name(b"F1");
     for (list, (page_id, content_id)) in sheets.iter().zip(&pages) {
         let mut page = pdf.page(*page_id);
         let (w, h) = list.paper;
         page.media_box(Rect::new(0.0, 0.0, (w * PT_PER_MM) as f32, (h * PT_PER_MM) as f32));
         page.parent(tree);
         page.contents(*content_id);
-        page.resources().fonts().pair(font_name, font);
+        {
+            let mut resources = page.resources();
+            let mut named = resources.fonts();
+            for (used, [font, ..]) in fonts.iter().zip(&refs) {
+                named.pair(resource(used.font), *font);
+            }
+        }
         page.finish();
-        let content = page_content(list, &remapper, font_name);
+        let content = page_content(list, &fonts);
         pdf.stream(*content_id, &deflate(&content)?).filter(Filter::FlateDecode);
     }
 
-    // The font: a Type 0 font over a TrueType CID font whose CIDs are the subset's glyph
-    // ids.
-    let tag = subset_tag(&used);
-    let base = format!("{tag}+{}", text::postscript_name());
+    let mut id = Vec::new();
+    for (used, refs) in fonts.iter().zip(&refs) {
+        id.extend_from_slice(embed(&mut pdf, used, *refs)?.as_bytes());
+    }
+    // A fixed file id keeps the output the same for the same drawing.
+    pdf.set_file_id((id.clone(), id));
+    Ok(pdf.finish())
+}
+
+/// Writes one font's subset: a Type 0 font over a TrueType CID font whose CIDs are the
+/// subset's glyph ids. Returns the subset's tag.
+fn embed(pdf: &mut Pdf, used: &Used, refs: [Ref; 5]) -> Result<String, DrawingError> {
+    let [font, cid_font, descriptor, font_file, cmap] = refs;
+    let Used { font: face, glyphs, remapper } = used;
+    let subset =
+        subsetter::subset(face.data(), 0, remapper).map_err(|e| DrawingError::Io(format!("font subset: {e}")))?;
+    let tag = subset_tag(glyphs.keys().copied());
+    let base = format!("{tag}+{}", face.postscript_name());
     let base = Name(base.as_bytes());
     let system = SystemInfo { registry: Str(b"Adobe"), ordering: Str(b"Identity"), supplement: 0 };
     pdf.type0_font(font)
@@ -99,7 +137,7 @@ pub fn pdf(sheets: &[DisplayList], info: &PdfInfo) -> Result<Vec<u8>, DrawingErr
         .encoding_predefined(Name(b"Identity-H"))
         .descendant_font(cid_font)
         .to_unicode(cmap);
-    let upm = f64::from(text::units_per_em());
+    let upm = f64::from(face.units_per_em());
     let em = |v: f64| (v * 1000.0 / upm) as f32;
     let mut cid = pdf.cid_font(cid_font);
     cid.subtype(CidFontType::Type2);
@@ -110,13 +148,13 @@ pub fn pdf(sheets: &[DisplayList], info: &PdfInfo) -> Result<Vec<u8>, DrawingErr
     cid.default_width(0.0);
     {
         let mut widths = cid.widths();
-        for g in &used {
+        for g in glyphs.keys() {
             let new = remapper.get(*g).unwrap_or(0);
-            widths.consecutive(new, [em(f64::from(text::advance(ttf_parser::GlyphId(*g))))]);
+            widths.consecutive(new, [em(f64::from(face.advance(ttf_parser::GlyphId(*g))))]);
         }
     }
     cid.finish();
-    let (ascender, descender, cap, bbox) = text::metrics();
+    let (ascender, descender, cap, bbox) = face.metrics();
     pdf.font_descriptor(descriptor)
         .name(base)
         .flags(FontFlags::NON_SYMBOLIC)
@@ -129,13 +167,11 @@ pub fn pdf(sheets: &[DisplayList], info: &PdfInfo) -> Result<Vec<u8>, DrawingErr
         .font_file2(font_file);
     pdf.stream(font_file, &deflate(&subset)?).filter(Filter::FlateDecode);
     let mut unicode = UnicodeCmap::new(Name(b"Custom"), system);
-    for (g, c) in &chars {
+    for (g, c) in glyphs {
         unicode.pair(remapper.get(*g).unwrap_or(0), *c);
     }
     pdf.cmap(cmap, &unicode.finish());
-    // A fixed file id keeps the output the same for the same drawing.
-    pdf.set_file_id((tag.as_bytes().to_vec(), tag.as_bytes().to_vec()));
-    Ok(pdf.finish())
+    Ok(tag)
 }
 
 fn deflate(bytes: &[u8]) -> Result<Vec<u8>, DrawingError> {
@@ -145,7 +181,7 @@ fn deflate(bytes: &[u8]) -> Result<Vec<u8>, DrawingError> {
 }
 
 /// Six capital letters from the glyph set, as PDF asks of subset font names.
-fn subset_tag(glyphs: &BTreeSet<u16>) -> String {
+fn subset_tag(glyphs: impl Iterator<Item = u16>) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
     for g in glyphs {
         for b in g.to_be_bytes() {
@@ -155,7 +191,7 @@ fn subset_tag(glyphs: &BTreeSet<u16>) -> String {
     (0..6).map(|i| char::from(b'A' + ((h >> (i * 5)) % 26) as u8)).collect()
 }
 
-fn page_content(list: &DisplayList, remapper: &GlyphRemapper, font: Name) -> Vec<u8> {
+fn page_content(list: &DisplayList, fonts: &[Used]) -> Vec<u8> {
     let mut c = Content::new();
     // Millimetres, Y up, as the display list is.
     let k = PT_PER_MM as f32;
@@ -186,16 +222,19 @@ fn page_content(list: &DisplayList, remapper: &GlyphRemapper, font: Name) -> Vec
                 let (at, size) = super::baseline(t);
                 let (sin, cos) = t.angle.to_radians().sin_cos();
                 let (r, g, b) = rgb(t.role);
-                let mut glyphs = Vec::with_capacity(t.text.len() * 2);
-                for ch in t.text.chars() {
-                    let id = remapper.get(text::glyph(ch).0).unwrap_or(0);
-                    glyphs.extend_from_slice(&id.to_be_bytes());
-                }
                 c.set_fill_rgb(r, g, b);
                 c.begin_text();
-                c.set_font(font, size as f32);
                 c.set_text_matrix([cos as f32, sin as f32, -sin as f32, cos as f32, at.u as f32, at.v as f32]);
-                c.show(Str(&glyphs));
+                // One run for each stretch of the line in one font.
+                let drawn: Vec<_> = t.text.chars().map(text::glyph).collect();
+                for run in drawn.chunk_by(|a, b| a.0 == b.0) {
+                    let font = run[0].0;
+                    let Some(used) = fonts.iter().find(|used| used.font == font) else { continue };
+                    let glyphs: Vec<u8> =
+                        run.iter().flat_map(|(_, g)| used.remapper.get(g.0).unwrap_or(0).to_be_bytes()).collect();
+                    c.set_font(resource(font), size as f32);
+                    c.show(Str(&glyphs));
+                }
                 c.end_text();
             }
         }

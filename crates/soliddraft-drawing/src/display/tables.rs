@@ -16,6 +16,9 @@ pub const REVISION_COLUMNS: [(&str, f64); 5] =
 
 const HOLE_COLUMNS: [(&str, f64); 4] = [("ID", 12.0), ("X (mm)", 19.0), ("Y (mm)", 19.0), ("DIA (mm)", 23.0)];
 
+const BEND_COLUMNS: [(&str, f64); 5] =
+    [("ID", 12.0), ("DIRECTION", 22.0), ("ANGLE", 18.0), ("RADIUS (mm)", 24.0), ("ALLOWANCE (mm)", 30.0)];
+
 /// Height of each row of a table, in millimetres.
 const ROW: f64 = 7.0;
 
@@ -29,6 +32,12 @@ pub fn revision_table_size(rows: usize) -> (f64, f64) {
 /// row per hole.
 pub fn hole_table_size(rows: usize) -> (f64, f64) {
     (HOLE_COLUMNS.iter().map(|(_, w)| w).sum(), ROW * (rows as f64 + 2.0))
+}
+
+/// Width and height of a bend table with `rows` bends: a title row, a heading row and
+/// one row per bend.
+pub fn bend_table_size(rows: usize) -> (f64, f64) {
+    (BEND_COLUMNS.iter().map(|(_, w)| w).sum(), ROW * (rows as f64 + 2.0))
 }
 
 /// Where a sheet's revision table goes when it is made: its top-left corner in the
@@ -57,6 +66,38 @@ pub fn revision_table_home(sheet: &Sheet) -> Point2 {
 
 /// Room kept between a table and the views or title block around it.
 const GAP: f64 = 3.0;
+
+/// Where the top-left corner of a table of `size` listing `view` goes: below the view,
+/// right of it, left of it or in a corner of the drawing area; the first that covers no
+/// view, no table and not the title block, or else below the view.
+pub fn table_home(sheet: &Sheet, view: &crate::View, (w, h): (f64, f64)) -> Point2 {
+    let f = library::template(sheet.template.as_str());
+    let [l, b, r, t] = f.drawing_area();
+    let o = f.title_block_origin();
+    let [x0, y0, x1, y1] = crate::project::view_bounds(view);
+    // Clear of the view's caption below it.
+    let below = Point2::new(x0, y0 - 16.0);
+    let candidates = [
+        below,
+        Point2::new(x1 + 4.0 * GAP, y1),
+        Point2::new(x0 - 4.0 * GAP - w, y1),
+        Point2::new(l + GAP, t - GAP),
+        Point2::new(l + GAP, b + h + GAP),
+        Point2::new(r - w - GAP, t - GAP),
+    ];
+    let mut blocked: Vec<[f64; 4]> = sheet.views.iter().map(crate::project::view_bounds).collect();
+    blocked.extend(table_bounds(sheet));
+    blocked.push([o.u, o.v, o.u + f.title_block.width, o.v + f.title_block.height]);
+    let clear = |p: &Point2| {
+        let [a, c, d, e] = [p.u, p.v - h, p.u + w, p.v];
+        a >= l
+            && c >= b
+            && d <= r
+            && e <= t
+            && blocked.iter().all(|k| d <= k[0] - GAP || k[2] + GAP <= a || e <= k[1] - GAP || k[3] + GAP <= c)
+    };
+    candidates.iter().copied().find(clear).unwrap_or(below)
+}
 
 /// Moves a revision table up when its rows would reach into the title block below it.
 pub(crate) fn keep_above_title_block(sheet: &mut Sheet) {
@@ -158,6 +199,44 @@ pub(super) fn table_items(drawing: &Drawing, sheet: &Sheet, ctx: &Context<'_>, l
                         text: label,
                         halign: Align::Left,
                         valign: VAlign::Bottom,
+                        weight: Weight::Medium,
+                        role: Role::Text,
+                        owner,
+                    }));
+                }
+            }
+            TableKind::Bend => {
+                let Some(view) = table.hole_view.and_then(|id| sheet.view(id)) else { continue };
+                let prefix = next_prefix;
+                next_prefix = crate::next_letter(&prefix);
+                let number = |n| crate::measure::format_value(n, crate::measure::precision_for(n));
+                let rows = table.bends.iter().enumerate().map(|(i, bend)| {
+                    let direction = if bend.up { "UP" } else { "DOWN" };
+                    [
+                        format!("{prefix}{}", i + 1),
+                        direction.to_owned(),
+                        format!("{}°", crate::flat::number(bend.angle_deg)),
+                        crate::flat::number(bend.radius),
+                        number(bend.allowance),
+                    ]
+                });
+                grid(table, ("BEND TABLE", &BEND_COLUMNS), rows, owner, ctx, items);
+
+                let scale = crate::project::view_scale(drawing, view.id)
+                    .unwrap_or_else(|_| crate::project::effective_scale(sheet, view));
+                for (i, bend) in table.bends.iter().enumerate() {
+                    // Under its line, clear of the bend note above it.
+                    let pos = Point2::new(
+                        view.position.u + bend.tag_at.u * scale + 1.0,
+                        view.position.v + bend.tag_at.v * scale - 1.0,
+                    );
+                    items.push(Item::Text(TextItem {
+                        pos,
+                        height: 2.5,
+                        angle: 0.0,
+                        text: format!("{prefix}{}", i + 1),
+                        halign: Align::Left,
+                        valign: VAlign::Top,
                         weight: Weight::Medium,
                         role: Role::Text,
                         owner,

@@ -344,6 +344,25 @@ pub fn new_assembly_detail(
     Ok(view)
 }
 
+/// A view of the flat pattern of the sheet metal part at occurrence `component`, at
+/// the free place nearest `near`. The model must be at the revision the drawing shows.
+pub fn new_assembly_flat(
+    drawing: &Drawing,
+    model: &AssemblyModel<'_>,
+    sheet: usize,
+    component: &str,
+    near: Option<Point2>,
+) -> Result<View, DrawingError> {
+    at_pinned_revision(drawing, model)?;
+    // A view about a part that has gone says so; one asked for is refused.
+    if !model.parts.iter().any(|part| part.component == component) {
+        return Err(DrawingError::BadRequest(format!("The assembly shows no part {component}")));
+    }
+    let (view, _) =
+        with_part(model, false, |part, index| crate::derived::new_flat(drawing, part, index, sheet, component, near))?;
+    Ok(view)
+}
+
 fn orientation(view: &View) -> Option<StandardView> {
     match &view.kind {
         ViewKind::Base { orientation: Orientation::Standard { view } } => Some(*view),
@@ -375,6 +394,7 @@ pub fn make_assembly_drawing(model: &AssemblyModel<'_>, new: &NewAssemblyDrawing
         bom_view: model.bom_view.clone(),
         hole_view: None,
         holes: Vec::new(),
+        bends: Vec::new(),
     });
     // The views use the drawing area below the BOM and above the title block.
     let title_top = t.title_block.position.v + t.title_block.height + MARGIN;
@@ -564,6 +584,11 @@ fn follow(
     ctx: &ViewContext,
     symbols: &Symbols,
 ) {
+    // A flat pattern is drawn in its part's own plane, wherever the part stands.
+    if ctx.unfolded.is_some() {
+        crate::update::re_resolve(a, index, ctx, symbols, part);
+        return;
+    }
     // A marked note has not been read since: only what is still just where it left it.
     let marked = matches!(a.state, AnnotationState::Dangling { .. });
     let (mut lost, mut causes) = (Vec::new(), Vec::new());
@@ -756,6 +781,7 @@ pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> 
             bom_view: model.bom_view.clone(),
             hole_view: None,
             holes: Vec::new(),
+            bends: Vec::new(),
         });
     }
     let first = out

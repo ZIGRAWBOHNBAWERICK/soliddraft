@@ -20,7 +20,8 @@
 //! reference becomes unbound and older than any part revision, so the first Rebuild
 //! binds it to the part's id and regenerates the views.
 //! The first envelope format, `soliddraft-drawing/2`, also opens. Format 3 covers
-//! hole tables, chamfer angles, four-anchor centrelines, welds and thread sources.
+//! hole tables, chamfer angles, four-anchor centrelines, welds and thread sources. A
+//! drawing with a flat pattern view is format 4; other drawings stay format 3.
 
 use std::io::Cursor;
 use std::path::Path;
@@ -30,11 +31,13 @@ use serde_json::Value;
 use soliddraft_document::manifest::{self, Entry, Manifest, Package, Section};
 use soliddraft_document::{DocKind, DocRef, DocumentId, EnvelopeError, kind::format_major};
 
-use crate::{Drawing, DrawingError, Units, display, export};
+use crate::{Drawing, DrawingError, Units, ViewKind, display, export};
 
 /// The format of `drawing.json` this version writes.
 pub const FORMAT: &str = DocKind::Drawing.format();
 const FIRST_ENVELOPE_FORMAT: &str = "soliddraft-drawing/2";
+/// The format of a drawing that holds a flat pattern view.
+pub const FLAT_PATTERN_FORMAT: &str = "soliddraft-drawing/4";
 /// The format of drawing files from before the envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-drawing/1";
 
@@ -103,12 +106,19 @@ fn envelope(e: EnvelopeError) -> DrawingError {
     }
 }
 
+fn holds_flat_pattern(drawing: &Drawing) -> bool {
+    drawing.sheets.iter().flat_map(|s| &s.views).any(|v| matches!(v.kind, ViewKind::Flat { .. }))
+}
+
 /// The drawing's manifest as this version writes it.
 pub fn manifest(drawing: &Drawing, meta: &FileMeta) -> Result<Manifest, DrawingError> {
     let mut m = Manifest::new(meta.id, DocKind::Drawing, drawing.semantic_hash()?);
     m.kernel = Some(meta.kernel.clone());
     m.sections = vec![Section::required(DRAWING), Section::optional(VIEWS), Section::optional(THUMBNAIL)];
     m.references = vec![drawing.model.clone()];
+    if holds_flat_pattern(drawing) {
+        m.format = FLAT_PATTERN_FORMAT.to_owned();
+    }
     Ok(m)
 }
 
@@ -163,13 +173,17 @@ pub fn from_bytes(bytes: &[u8]) -> Result<(Drawing, FileMeta), DrawingError> {
     let (mut drawing, meta) = match package.manifest().cloned() {
         Some(m) => {
             m.check(DocKind::Drawing, &[DRAWING]).map_err(envelope)?;
-            if !matches!(format_major(&m.format, "soliddraft-drawing"), Some(2 | 3)) {
+            let major = format_major(&m.format, "soliddraft-drawing");
+            if !matches!(major, Some(2..=4)) {
                 return Err(DrawingError::Format(format!(
-                    "format is {}, expected {FIRST_ENVELOPE_FORMAT} or {FORMAT}",
+                    "format is {}, expected {FIRST_ENVELOPE_FORMAT}, {FORMAT} or {FLAT_PATTERN_FORMAT}",
                     m.format
                 )));
             }
             let drawing = Drawing::from_json(&text(&mut package, DRAWING)?.ok_or(missing(DRAWING))?)?;
+            if major < Some(4) && holds_flat_pattern(&drawing) {
+                return Err(DrawingError::Format(format!("flat pattern views require {FLAT_PATTERN_FORMAT}")));
+            }
             let units = drawing.meta.units;
             let meta =
                 FileMeta { id: m.id, format: m.format, app: m.writer, kernel: m.kernel.unwrap_or_default(), units };
@@ -226,7 +240,7 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     fn next_format() -> String {
-        let major = format_major(FORMAT, "soliddraft-drawing").unwrap();
+        let major = format_major(FLAT_PATTERN_FORMAT, "soliddraft-drawing").unwrap();
         format!("soliddraft-drawing/{}", major + 1)
     }
 

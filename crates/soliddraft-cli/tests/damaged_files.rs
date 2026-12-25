@@ -324,7 +324,7 @@ fn cases(kind: DocKind, valid: &[u8]) -> Vec<Case> {
     let newest = match kind {
         DocKind::Part => soliddraft_model::file::NEWEST_FORMAT,
         DocKind::Assembly => soliddraft_assembly::schema::NEWEST_FORMAT,
-        DocKind::Drawing => tag_major(soliddraft_drawing::file::FORMAT),
+        DocKind::Drawing => tag_major(soliddraft_drawing::file::FLAT_PATTERN_FORMAT),
         DocKind::Mesh => tag_major(soliddraft_assembly::reference_mesh::FORMAT),
     };
     let next = format!("{prefix}/{}", newest + 1);

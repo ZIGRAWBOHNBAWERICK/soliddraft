@@ -4,10 +4,19 @@
 //! is at a time, and between keys the value goes evenly from one to the next. It holds the
 //! Mate Controller's driven mates and named positions too. The **explode** track says when
 //! each step of the exploded view starts and how long it takes. The **camera** track says
-//! where the viewer is. A file can hold all three; this version plays the motion.
+//! where the viewer is.
 //!
-//! [`AssemblyDocument::place_at`] is the one answer to where everything is at a time. It
-//! solves the mates from one frame to the next, thirty a second from the start. A frame holds
+//! The timeline belongs to the assembly and is the same in every configuration, while the
+//! steps of the exploded view belong to a configuration. A step is therefore timed by its id
+//! alone, and what it moves, which way and how far is read from the configuration shown. A
+//! configuration made from another has its steps under the same ids, so one entry times the
+//! step in both, each by its own distance. A step the configuration shown does not have moves
+//! nothing there and keeps its time for those that have it.
+//!
+//! [`AssemblyDocument::place_at`] is the one answer to where everything is at a time, the
+//! viewer included: a part is where its mates have it, moved on by the explode steps as far as
+//! they have come. It solves the mates from one frame to the next, thirty a second from the
+//! start. A frame holds
 //! the way its mechanisms were going as well as where they are, so a loop goes on the way
 //! round it is through a dead centre and a joint keeps count of its turns: an angle may be
 //! driven past half a turn and through any number of turns. What it finds depends on the time
@@ -17,6 +26,7 @@
 //! [`soliddraft_kernel_api::Interrupt`]: stopping that ends the call at the next solve, and the
 //! frames found so far are kept for the next one.
 
+use glam::DVec3;
 use serde::{Deserialize, Deserializer, Serialize};
 use soliddraft_kernel_api::Interrupt;
 use std::collections::BTreeSet;
@@ -117,6 +127,27 @@ pub struct Moment {
     pub values: Vec<(MateId, f64)>,
     /// Every part that is not suppressed, in the assembly's frame.
     pub parts: Vec<(OccurrencePath, Placement)>,
+    /// Where the viewer is, when the timeline moves it.
+    pub camera: Option<CameraKey>,
+}
+
+/// What [`AssemblyDocument::edit_timeline`] sets. What it leaves out stays as it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TimelineEdit {
+    /// By a mate's name, its value at times, in place of the keys it had. None takes them away.
+    pub motion: Vec<(String, Vec<(f64, f64)>)>,
+    /// By an explode step's id, when it starts and how long it takes. `None` takes it off.
+    pub explode: Vec<(u32, Option<[f64; 2]>)>,
+    /// The camera's keys, in place of those there were.
+    pub camera: Option<Vec<CameraKey>>,
+}
+
+impl CameraKey {
+    /// Where the viewer stands, in the assembly's frame.
+    pub fn eye(&self) -> DVec3 {
+        let ((sy, cy), (sp, cp)) = (self.yaw.to_radians().sin_cos(), self.pitch.to_radians().sin_cos());
+        DVec3::from_array(self.target) + self.distance * DVec3::new(cp * cy, cp * sy, sp)
+    }
 }
 
 /// Reads a timeline, or the Mate Controller that files kept before there was one.
@@ -157,6 +188,26 @@ impl Timeline {
         keys.chain(spans).chain(self.camera.iter().map(|c| c.time)).fold(0.0, f64::max)
     }
 
+    /// Where the viewer is at `time`, evenly between the keys around it. `None` when the
+    /// timeline does not say.
+    pub fn camera_at(&self, time: f64) -> Option<CameraKey> {
+        let (a, b, share) = around(&self.camera, |k| k.time, time)?;
+        Some(CameraKey {
+            time,
+            target: [0, 1, 2].map(|i| between(a.target[i], b.target[i], share)),
+            distance: between(a.distance, b.distance, share),
+            yaw: between(a.yaw, b.yaw, share),
+            pitch: between(a.pitch, b.pitch, share),
+        })
+    }
+
+    /// How much of explode step `step` has happened at `time`, from 0 to 1, at an even speed.
+    /// A step that is not on the timeline does not happen.
+    pub fn exploded_at(&self, step: u32, time: f64) -> f64 {
+        let span = self.explode.iter().find(|s| s.step == step);
+        span.map_or(0.0, |s| ((time - s.start) / s.length).clamp(0.0, 1.0))
+    }
+
     pub(crate) fn normalize(&mut self) {
         if let Some(motion) = &mut self.motion {
             motion.keys.sort_by(|a, b| a.mate.cmp(&b.mate).then(a.time.total_cmp(&b.time)));
@@ -191,7 +242,10 @@ impl Timeline {
             }
         }
         for span in &self.explode {
-            if !timed(span.start) || !timed(span.start + span.length) || span.length <= 0.0 {
+            if span.length <= 0.0 {
+                return Err(format!("explode step {} needs a length of more than 0 seconds", span.step));
+            }
+            if !timed(span.start) || !timed(span.start + span.length) {
                 return late("an explode step");
             }
         }
@@ -208,11 +262,29 @@ impl Timeline {
                 return Err(format!("the camera at {} s has no usable place", key.time));
             }
         }
-        if !self.explode.is_sorted_by(|a, b| a.start <= b.start) || !self.camera.is_sorted_by(|a, b| a.time < b.time) {
+        if !self.camera.is_sorted_by(|a, b| a.time < b.time) {
+            return Err("camera keys are not in order, or two are at one time".into());
+        }
+        if !self.explode.is_sorted_by(|a, b| a.start <= b.start) {
             return Err("the timeline is not in order of time".into());
         }
         Ok(())
     }
+}
+
+/// The two of `track`, which is in order of time, on either side of `time`, and how far it is
+/// from one to the other, from 0 to 1. Outside the track both are the one at that end.
+fn around<T>(track: &[T], when: impl Fn(&T) -> f64, time: f64) -> Option<(&T, &T, f64)> {
+    let next = track.partition_point(|k| when(k) <= time);
+    match (next.checked_sub(1).map(|i| &track[i]), track.get(next)) {
+        (Some(a), Some(b)) => Some((a, b, (time - when(a)) / (when(b) - when(a)))),
+        (Some(only), None) | (None, Some(only)) => Some((only, only, 0.0)),
+        (None, None) => None,
+    }
+}
+
+fn between(a: f64, b: f64, share: f64) -> f64 {
+    a + (b - a) * share
 }
 
 /// The value of each mate `keys` drive at `time`, evenly between the keys around it. Before a
@@ -220,15 +292,8 @@ impl Timeline {
 fn values_at(keys: &[MotionKey], time: f64) -> Vec<(MateId, f64)> {
     let tracks = keys.chunk_by(|a, b| a.mate == b.mate);
     tracks
-        .map(|track| {
-            let next = track.partition_point(|k| k.time <= time);
-            let value = match (next.checked_sub(1).map(|i| &track[i]), track.get(next)) {
-                (Some(a), Some(b)) => a.value + (b.value - a.value) * ((time - a.time) / (b.time - a.time)),
-                (Some(only), None) | (None, Some(only)) => only.value,
-                (None, None) => unreachable!("a chunk is never empty"),
-            };
-            (track[0].mate, value)
-        })
+        .filter_map(|track| around(track, |k| k.time, time))
+        .map(|(a, b, share)| (a.mate, between(a.value, b.value, share)))
         .collect()
 }
 
@@ -317,33 +382,69 @@ impl AssemblyDocument {
     /// 180. No keys leaves the mate undriven over time; the Mate Controller keeps it if it had
     /// it. One undo step.
     pub fn set_motion_keys(&mut self, mate: &str, keys: &[(f64, f64)]) -> Result<(), MateRefusal> {
-        self.transact("Motion keys", false, |_, truth| {
-            let found = truth.known_mates().find(|m| m.name() == mate);
-            let id = found.ok_or_else(|| MateRefusal::invalid(format!("no mate named {mate}")))?.id();
-            if !keys.is_empty() {
-                crate::mates::controller::join(truth, id)?;
+        let motion = vec![(mate.to_owned(), keys.to_vec())];
+        self.edit_timeline(&TimelineEdit { motion, ..TimelineEdit::default() })
+    }
+
+    /// Changes the timeline's tracks together, as one undo step. An explode step may be one of
+    /// any configuration.
+    pub fn edit_timeline(&mut self, edit: &TimelineEdit) -> Result<(), MateRefusal> {
+        let label = match (edit.motion.is_empty(), edit.explode.is_empty(), edit.camera.is_none()) {
+            (false, true, true) => "Motion keys",
+            (true, false, true) => "Explode times",
+            (true, true, false) => "Camera keys",
+            _ => "Timeline",
+        };
+        let bad = |m: String| MateRefusal::new(RefusalCode::InvalidValue, m);
+        self.transact(label, false, |_, truth| {
+            for (mate, keys) in &edit.motion {
+                let found = truth.known_mates().find(|m| m.name() == mate);
+                let id = found.ok_or_else(|| MateRefusal::invalid(format!("no mate named {mate}")))?.id();
+                if !keys.is_empty() {
+                    crate::mates::controller::join(truth, id)?;
+                }
+                let Some(motion) = truth.timeline.motion.as_mut() else { continue };
+                motion.keys.retain(|k| k.mate != id);
+                motion.keys.extend(keys.iter().map(|&(time, value)| MotionKey { mate: id, time, value }));
+                truth.timeline.normalize();
+                truth.timeline.check().map_err(|m| bad(format!("{mate}: {m}")))?;
             }
-            let Some(motion) = truth.timeline.motion.as_mut() else { return Ok(()) };
-            motion.keys.retain(|k| k.mate != id);
-            motion.keys.extend(keys.iter().map(|&(time, value)| MotionKey { mate: id, time, value }));
+            let steps = truth.explode_ids();
+            for &(step, times) in &edit.explode {
+                if !steps.contains(&step) {
+                    return Err(MateRefusal::invalid(format!("there is no explode step {step}")));
+                }
+                truth.timeline.explode.retain(|s| s.step != step);
+                truth.timeline.explode.extend(times.map(|[start, length]| ExplodeSpan { step, start, length }));
+            }
+            if let Some(camera) = &edit.camera {
+                truth.timeline.camera.clone_from(camera);
+            }
             truth.timeline.normalize();
-            let named = |m: String| MateRefusal::new(RefusalCode::InvalidValue, format!("{mate}: {m}"));
-            truth.timeline.check().map_err(named)?;
-            Ok(())
+            truth.timeline.check().map_err(bad)
         })
     }
 
-    /// Where everything is at `time` on the timeline, in seconds: what the window, exports and
-    /// pictures all show. A time before the start or past the end is that end's. Refused, with
+    /// Where every part and the viewer are at `time` on the timeline, in seconds: what the
+    /// window, exports and pictures all show. A time before the start or past the end is that end's. Refused, with
     /// the time, where the mates let the motion go no further, and when the
     /// [`Interrupt`] it runs under is stopped.
     pub fn place_at(&mut self, time: f64) -> Result<Moment, MateRefusal> {
-        let keys = self.timeline().motion_keys().to_vec();
-        let length = self.timeline().length();
-        if keys.is_empty() && length == 0.0 {
-            return Err(MateRefusal::invalid("the timeline is empty; give a mate its values at two times"));
+        let timeline = self.timeline().clone();
+        let keys = timeline.motion_keys();
+        if keys.is_empty() && timeline.explode.is_empty() && timeline.camera.is_empty() {
+            let empty = "the timeline is empty; give it a mate's values, an explode step or a camera";
+            return Err(MateRefusal::invalid(empty));
         }
-        self.moved_at(&keys, time, length, false)
+        let mut moment = self.moved_at(keys, time, timeline.length(), false)?;
+        let shifts = self.explode_shifts(|step| timeline.exploded_at(step, moment.time));
+        for (path, placement) in &mut moment.parts {
+            if let Some(row) = self.table.find(path) {
+                placement.translation += shifts[row.0 as usize];
+            }
+        }
+        moment.camera = timeline.camera_at(moment.time);
+        Ok(moment)
     }
 
     /// Shows the assembly as it is at `time` on its timeline, as [`Self::show_pose`] does.
@@ -376,10 +477,11 @@ impl AssemblyDocument {
             return Err(MateRefusal::new(RefusalCode::InvalidValue, "a time is a number of seconds"));
         }
         let time = time.clamp(0.0, length);
-        self.played_to(keys, time, onward, |doc, parts, frame, state| {
+        // After its last key a motion holds, so there is no more of it to solve.
+        self.played_to(keys, time.min(ends(keys)), onward, |doc, parts, frame, state| {
             let scope = Scope::new(&state, &doc.table, &doc.store);
             let parts = parts.iter().filter_map(|p| Some((p.clone(), scope.world(p)?))).collect();
-            Ok(Moment { time, values: frame.values.clone(), parts })
+            Ok(Moment { time, values: frame.values.clone(), parts, camera: None })
         })
     }
 

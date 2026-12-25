@@ -521,10 +521,7 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<(String, Vec<
         return crate::assembly_cuts::tools::card(state, &name, &input);
     }
     if name == "assembly_timeline" {
-        let mate = input["mate"].as_str().ok_or("mate names the driven mate")?;
-        let keys = crate::mates::tools::motion_keys(&input)?;
-        let rows = keys.iter().map(|(time, value)| (format!("At {time} s"), value.to_string())).collect();
-        return Ok((format!("Drive {mate} over time"), rows));
+        return crate::mates::tools::timeline_card(&input);
     }
     let input = &input;
     match name.as_str() {

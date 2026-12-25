@@ -293,6 +293,15 @@ fn the_assistants_change_waits_on_a_card_and_is_one_step() {
     assert_eq!(card.summary, "Drive Gap over time");
     assert_eq!(card.rows, [("At 0 s".to_owned(), "5".to_owned()), ("At 0.1 s".to_owned(), "8".to_owned())]);
     state.apply_proposal(&card.id);
+    let step =
+        tool(&mut state, "assembly_explode_step", json!({ "paths": ["2"], "direction": [0, 0, 1], "distance": 9 }));
+    let step = step["added"].clone();
+    let times = json!([{ "step": step, "start": 0, "length": 0.1 }]);
+    let set = json!({ "action": "timeline", "timeline": { "action": "set", "explode": times } });
+    ask(&mut state, &provider, "assembly_parts", set);
+    let card = state.chat.book.proposals.last().expect("a card").clone();
+    assert_eq!(card.rows, [(format!("Explode step {step}"), "from 0 s for 0.1 s".to_owned())]);
+    state.apply_proposal(&card.id);
     let cards = state.chat.book.proposals.len();
     let at = json!({ "action": "timeline", "timeline": { "action": "at", "times": [0.1] } });
     ask(&mut state, &provider, "assembly_parts", at.clone());

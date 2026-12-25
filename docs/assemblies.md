@@ -298,20 +298,31 @@ Times are in seconds from its start, up to an hour. It has three tracks:
   first and after the last. Degrees count on past 180, so 180 to 540 is one turn and 0 to
   720 is two.
 - **Explode** gives a step of the [exploded view](#exploded-views), by its id, a start and a
-  length. How far it moves things stays with the step. A step no configuration has any more
-  takes its entry with it.
+  length. The step happens at an even speed between them, and a step without an entry does
+  not happen. How far and which way it moves things stays with the step, so an edit of the
+  step changes what plays.
 - **Camera** says where the viewer is: what it looks at, how far away it is, its degrees
-  about +Z from +X toward +Y, and its degrees above the XY plane.
+  about +Z from +X toward +Y, which count on past 180, and its degrees above the XY plane.
+  Each goes evenly from one key to the next and holds outside them, so one key is a still
+  view.
 
-This version plays the motion. It keeps the other two tracks as read. Coming soon: showing
-them.
+The timeline is the assembly's, the same in every configuration, while explode steps belong
+to a configuration. An entry therefore names a step by its id and nothing more. Ids come from
+one counter for all configurations, and a configuration made from another starts with its
+steps under the same ids, so one entry times the step in both and each moves things by its own
+distance. In a configuration without the step the entry moves nothing, and it stays for those
+that have it. It goes with the step when no configuration has it any more. The timeline's
+length is the same in all of them.
 
-`AssemblyDocument::place_at(time)` answers where every part is at a time. It is the one
-answer to that question: `show_at` shows it in the window, and exports and pictures read the
-same. It solves the mates thirty times a second from the start, each time from the frame
-before, and proves each frame as an accepted edit is proved. A frame holds the way its parts
-were going as well as where they are ([closed loops](mates.md#closed-loops)). So a closed loop
-stays the way round it is and goes smoothly on through a dead centre, every gear and screw
+`AssemblyDocument::place_at(time)` answers where every part and the viewer are at a time. It
+is the one answer to that question: `show_at` shows it in the window, and exports and pictures
+read the same. A part is where its mates have it, moved on by its explode steps in the
+assembly's frame, with those of the sub-assemblies that hold it.
+
+For the motion it solves the mates thirty times a second from the start, each time from the
+frame before, and proves each frame as an accepted edit is proved. A frame holds the way its
+parts were going as well as where they are ([closed loops](mates.md#closed-loops)). So a closed
+loop stays the way round it is and goes smoothly on through a dead centre, every gear and screw
 turns as often as it has to, and the answer depends on the time alone, not on what was asked
 before. A motion that starts on a dead centre has no way it was going, and takes one of the
 ways out, always the same one. The frames solved are kept until the assembly or the keys
@@ -329,12 +340,21 @@ times a second takes 11 ms a frame, since its steps are as short as the fast gea
 Frames do not ask how many freedoms the mates leave, since a mechanism passes places, such
 as a dead centre, where that has no answer.
 
-`assembly_timeline` takes an `action`: `show`; `set` with `mate` and `keys` (each a `time`
-and a `value`; an empty list takes the mate's keys away and leaves the Mate Controller as it
-is), one undo step; `at` with up to 600 `times`,
-which answers every part's placement; `view` with a `time`, which shows it in the window; and
-`end_view`. The assistant reaches it through `assembly_parts`, whose action `timeline` takes
-the same fields in `timeline`.
+`assembly_timeline` takes an `action`:
+
+- `show` lists the three tracks and says which explode steps the active configuration has.
+- `set` changes any of the tracks, together as one undo step. `mate` with `keys` (each a `time`
+  and a `value`) replaces that mate's keys; an empty list takes them away and leaves the Mate
+  Controller as it is. `explode` lists steps, each a `step` with a `start` and a `length`, or
+  with neither to take it off; steps it does not list keep their times. `camera` replaces the
+  camera's keys.
+- `at` with up to 600 `times` answers every part's placement and the camera, with the point it
+  stands at in `eye`.
+- `view` with a `time` shows it in the window, from the timeline's camera when it has one.
+- `end_view` shows the assembled positions again and leaves the camera where it is.
+
+The assistant reaches it through `assembly_parts`, whose action `timeline` takes the same
+fields in `timeline`.
 
 ## Pack and Go
 

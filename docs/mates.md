@@ -200,17 +200,16 @@ distance or percentage. A mate driven by values is refused: drive the value inst
 - `apply` with `position`, or `values` (one per driven mate): sets the values as Edit mate
   does, one undo step. A value that cannot be met is refused and changes nothing.
 - `delete` with `position`.
-- `frames` with `from`, `to` and `steps`: solves each of `steps + 1` evenly spaced frames
-  between two positions and returns the root components' placements. Nothing changes.
 - `show`: the controller, its positions and the driven values now.
 
-The controller is saved in `assembly.json` as `mate_controller`: the driven mates' ids and
+The controller is part of the motion track of the [timeline](assemblies.md#timeline), which
+drives the same mates over time. An assembly without anything newer on its timeline saves the
+controller in `assembly.json` as `mate_controller`, as before: the driven mates' ids and
 each position's values, in millimetres, degrees or percent. Deleting a driven mate takes it
-out of the controller and every position. The geometry hash leaves it out. The Mate panel's
+out of the controller, every position and the timeline. The geometry hash leaves it out. The Mate panel's
 details have a Mate Controller section, on the desktop and in the browser: the driven
 mates' values to type and apply, and each position to apply, animate to or delete. An
-animation shows each frame as a drag preview does and applies the final position as one
-undo step.
+animation plays as the timeline does and applies the final position as one undo step.
 
 ## Move and rotate under mates
 
@@ -289,9 +288,14 @@ The angle uses the same local transverse frames as Hinge stops. Each relation sa
 accepted unwrapped angles, so continuous dragging follows multiple revolutions and resumes
 that motion after reopen. For nested joints, the parent saves these angles in occurrence
 overrides. Each occurrence keeps its own winding, and the child file stays unchanged.
-Consecutive target orientations must differ by less than 180 degrees
-to identify the intended turn. A quaternion alone cannot distinguish whole revolutions in
-one update. A rotation drag can advance a screw axially; a translation drag can turn it.
+One edit or drag may turn a coupled part any number of times: half a turn of a crank geared
+2 to 1 takes its wheel a whole turn, and a nut lifted 20 mm on a 5 mm pitch turns four times.
+The solver gets there in steps too short to hide a turn. At each it counts the turns by the
+relation itself, since a nut's height or the other gear's angle says how many went before
+(`turns_at` in `mates/motion/native.rs`). The part being dragged is the exception. Its
+target is an orientation, which says nothing of whole turns, so one update turns it less than
+180 degrees; an Angle mate edited by half a turn or more likewise goes the short way. The
+timeline drives angles past both limits. A rotation drag can advance a screw axially; a translation drag can turn it.
 Gear, Rack, Screw and Universal Joint report bounded proofs under B5's residual contract.
 Their stored file entry has `kind: "mechanical"` and `mechanism: "gear"`, `"rack_and_pinion"`,
 `"screw"` or `"universal_joint"`. A Universal Joint stores no joints and its two shaft axes as

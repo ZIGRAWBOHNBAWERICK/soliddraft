@@ -475,16 +475,44 @@
       ]
     },
     {
-      "tool": "assembly_mate_controller",
+      "tool": "assembly_timeline",
       "arguments": {
-        "action": "frames",
-        "from": "Low",
-        "to": "High",
-        "steps": 2
+        "action": "set",
+        "mate": "D",
+        "keys": [
+          {
+            "time": 0,
+            "value": 2
+          },
+          {
+            "time": 1,
+            "value": 8
+          }
+        ]
       },
       "checks": [
         {
-          "pointer": "/result/frames/1/1/placement/translation/2",
+          "pointer": "/result/length",
+          "approx": 1,
+          "tolerance": 0
+        },
+        {
+          "pointer": "/result/tracks/0/mate",
+          "equals": "D"
+        }
+      ]
+    },
+    {
+      "tool": "assembly_timeline",
+      "arguments": {
+        "action": "at",
+        "times": [
+          0.5
+        ]
+      },
+      "checks": [
+        {
+          "pointer": "/result/moments/0/parts/1/placement/translation/2",
           "approx": 15,
           "tolerance": 0.000001
         }

@@ -138,6 +138,11 @@ level of detail.
   geometry hash. A file with any is written as `soliddraft-assembly/10`, which earlier
   versions do not open; it also holds anything `/8` holds. `/9` is kept for a later
   feature, and a file with it is refused.
+- **The [timeline](#timeline)**: mates driven over time, the exploded view's steps and the
+  camera, in `timeline`. Outside the geometry hash. A file with one is written as
+  `soliddraft-assembly/11`, which earlier versions do not open; it also holds anything
+  `/10` holds. A [Mate Controller](mates.md#mate-controller) alone stays in
+  `mate_controller` and asks for no newer number.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Fix and float
@@ -269,6 +274,55 @@ steps; a step's id names it within its configuration.
 
 `AssemblyDocument::exploded_worlds` answers where each occurrence shows exploded without
 showing it, for drawings.
+
+## Timeline
+
+The timeline says what the assembly does over time (`crates/soliddraft-assembly/src/timeline.rs`).
+Times are in seconds from its start, up to an hour. It has three tracks:
+
+```json
+"timeline": {
+  "motion": {
+    "mates": [7],
+    "keys": [ { "mate": 7, "time": 0.0, "value": 180.0 }, { "mate": 7, "time": 4.0, "value": 540.0 } ]
+  },
+  "explode": [ { "step": 11, "start": 4.0, "length": 1.0 } ],
+  "camera": [ { "time": 0.0, "target": [0.0, 0.0, 0.0], "distance": 600.0, "yaw": -60.0, "pitch": 30.0 } ]
+}
+```
+
+- **Motion** drives mates. It holds the [Mate Controller](mates.md#mate-controller)'s driven
+  mates and named positions, and keys: what a mate's value is at a time, in millimetres,
+  degrees or percent. The value goes evenly from one key to the next, and holds before the
+  first and after the last. Degrees count on past 180, so 180 to 540 is one turn and 0 to
+  720 is two.
+- **Explode** gives a step of the [exploded view](#exploded-views), by its id, a start and a
+  length. How far it moves things stays with the step. A step no configuration has any more
+  takes its entry with it.
+- **Camera** says where the viewer is: what it looks at, how far away it is, its degrees
+  about +Z from +X toward +Y, and its degrees above the XY plane.
+
+This version plays the motion. It keeps the other two tracks as read. Coming soon: showing
+them.
+
+`AssemblyDocument::place_at(time)` answers where every part is at a time. It is the one
+answer to that question: `show_at` shows it in the window, and exports and pictures read the
+same. It solves the mates thirty times a second from the start, each time from the frame
+before, and proves each frame as an accepted edit is proved. So a closed loop stays the way
+round it is, every gear and screw turns as often as it has to, and the answer depends on the
+time alone, not on what was asked before. The frames solved are kept until the assembly or
+the keys change. The truth, its revision and undo do not change: `show_pose` moves only what
+is shown, and an edit shows the assembled positions again. Where the mates let the motion go
+no further, a later time is refused with the time it stops.
+
+Frames do not ask how many freedoms the mates leave, since a mechanism passes places, such
+as a dead centre, where that has no answer.
+
+`assembly_timeline` takes an `action`: `show`; `set` with `mate` and `keys` (each a `time`
+and a `value`; an empty list takes the mate off), one undo step; `at` with up to 600 `times`,
+which answers every part's placement; `view` with a `time`, which shows it in the window; and
+`end_view`. The assistant reaches it through `assembly_parts`, whose action `timeline` takes
+the same fields in `timeline`.
 
 ## Pack and Go
 

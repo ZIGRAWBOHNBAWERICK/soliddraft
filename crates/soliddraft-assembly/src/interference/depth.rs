@@ -56,10 +56,11 @@ const CROWD: usize = 3;
 const POINT: f64 = 16.0;
 /// The most pairs of a face and a corner that are compared to see what is behind the faces.
 const COMPARED: usize = 200_000;
-/// A box is not divided along an edge shorter than this, in millimetres.
-const SMALL: f64 = 1e-6;
+/// A box is not divided along an edge shorter than this share of what is drawn in. What is left
+/// then is deeper by no more than that, if at all, and counts as not deep enough.
+const SMALL: f64 = 1.0 / 64.0;
 /// The most boxes looked at where the parts stand. Few places take more than a thousand.
-pub(super) const STANDING: usize = 400_000;
+pub(super) const STANDING: usize = 60_000;
 
 /// How much of what the meshes leave open is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -314,9 +315,8 @@ impl Shape<'_> {
         }
         local.swept.clear();
         local.seen.clear();
-        match &self.moves {
-            Some(moves) => moves.take(&local.points, &local.region, &mut local.swept),
-            None => local.points.iter().for_each(|p| local.swept.push(*p)),
+        if let Some(moves) = &self.moves {
+            moves.take(&local.points, &local.region, &mut local.swept);
         }
         if local.pieces.is_empty() {
             local.full = self.holds((region.min + region.max) * 0.5);
@@ -388,13 +388,18 @@ impl Local {
         shape.holds(p)
     }
 
-    /// How far along n the material ever reaches. More than enough is not looked into.
-    fn reach(&mut self, shape: &Shape, n: DVec3, enough: f64) -> f64 {
-        let most = self.swept.farthest(n) + shape.moves.map_or(0.0, |m| m.off(n, &self.region));
+    /// How far along n the material ever reaches, or halfway when it is taken to stand `still` there.
+    /// More than enough is not looked into.
+    fn reach(&mut self, shape: &Shape, n: DVec3, still: bool, enough: f64) -> f64 {
+        let moves = shape.moves.filter(|_| !still);
+        let most = match moves {
+            None => self.points.iter().map(|p| n.dot(*p)).fold(f64::NEG_INFINITY, f64::max),
+            Some(moves) => self.swept.farthest(n) + moves.off(n, &self.region),
+        };
         if most > enough {
             return most;
         }
-        self.with_corner(shape, n, most, shape.moves)
+        self.with_corner(shape, n, most, moves)
     }
 
     /// The same as the shape that moves sees it.
@@ -466,15 +471,35 @@ impl Local {
     }
 }
 
-/// How differently the faces in the two halves of a box look, for each way to halve it, and how much
-/// those of two shapes lean to each other along it.
-fn turning(cell: &Bounds, locals: &[Local]) -> DVec3 {
-    let middle = (cell.min + cell.max) * 0.5;
+/// How much nearer to clear the halves of a box can be than the box, in millimetres, at most.
+fn gain(cell: &Bounds, locals: &[Local]) -> f64 {
+    let (size, middle) = (cell.max - cell.min, (cell.min + cell.max) * 0.5);
+    // One of them may be all within reach of a face that the box is only partly near.
+    let near = |p: &Piece| (p.normal.dot(middle) - p.offset).abs() < p.drawn;
+    if locals.iter().flat_map(|l| &l.pieces).any(near) {
+        return f64::INFINITY;
+    }
     // Two flat faces that lean to each other are the nearer the smaller the box is.
     let ways: Vec<DVec3> = locals.iter().map(Local::facing).filter(|n| *n != DVec3::ZERO).collect();
     let pairs = (0..ways.len()).flat_map(|i| (i + 1..ways.len()).map(move |j| (i, j)));
-    let lean = pairs.map(|(i, j)| (ways[i] + ways[j]).abs()).min_by(|a, b| a.length().total_cmp(&b.length()));
-    let mut most = lean.unwrap_or(DVec3::ZERO);
+    let lean = pairs.map(|(i, j)| (ways[i] + ways[j]).abs().dot(size)).fold(0.0, f64::max);
+    // And faces that turn, or are not the same in both halves, along the edges it has.
+    turning(cell, locals).dot(size) + lean
+}
+
+/// Whether some two of the shapes are shown to be apart in the box halfway.
+fn parted_halfway(shapes: &[Shape], locals: &mut [Local]) -> bool {
+    (0..shapes.len()).any(|i| {
+        let (first, rest) = locals.split_at_mut(i + 1);
+        let mut others = rest.iter_mut().zip(&shapes[i + 1..]);
+        others.any(|(other, s)| parted((&shapes[i], &mut first[i]), (s, other), true, &mut Close::default()))
+    })
+}
+
+/// How differently the faces in the two halves of a box look, for each way to halve it.
+fn turning(cell: &Bounds, locals: &[Local]) -> DVec3 {
+    let middle = (cell.min + cell.max) * 0.5;
+    let mut most = DVec3::ZERO;
     for local in locals.iter().filter(|l| l.pieces.len() > 1) {
         let mut sides = [[(DVec3::ZERO, 0.0); 2]; 3];
         for piece in &local.pieces {
@@ -567,14 +592,20 @@ fn clip(t: &[DVec3; 3], b: &Bounds, out: &mut Vec<DVec3>) -> bool {
 
 /// How two shapes that are not shown to be apart in a box lie in it.
 struct Close {
-    /// The plane halfway between what is drawn in of them, when a direction was tried.
+    /// The plane halfway between what is drawn in of them, along the first direction tried.
     between: Option<(DVec3, f64)>,
     /// The least that they are into each other beyond what is drawn in, along any direction tried.
     over: f64,
 }
 
-/// Whether no point of the box is that deep in both shapes at any time.
-fn parted(x: (&Shape, &mut Local), y: (&Shape, &mut Local), close: &mut Close) -> bool {
+impl Default for Close {
+    fn default() -> Self {
+        Close { between: None, over: f64::INFINITY }
+    }
+}
+
+/// Whether no point of the box is that deep in both shapes, at any time or, with `still`, halfway.
+fn parted(x: (&Shape, &mut Local), y: (&Shape, &mut Local), still: bool, close: &mut Close) -> bool {
     let ((sx, lx), (sy, ly)) = (x, y);
     let drawn = lx.drawn + ly.drawn;
     // Along a direction from the first to the second.
@@ -582,8 +613,8 @@ fn parted(x: (&Shape, &mut Local), y: (&Shape, &mut Local), close: &mut Close) -
         if n == DVec3::ZERO {
             return false;
         }
-        let far = lx.reach(sx, n, f64::INFINITY);
-        let near = -ly.reach(sy, -n, f64::INFINITY);
+        let far = lx.reach(sx, n, still, f64::INFINITY);
+        let near = -ly.reach(sy, -n, still, f64::INFINITY);
         if close.between.is_none() {
             close.between = Some((n, 0.5 * (far - lx.drawn + near + ly.drawn)));
         }
@@ -602,7 +633,7 @@ fn parted(x: (&Shape, &mut Local), y: (&Shape, &mut Local), close: &mut Close) -
             return true;
         }
     }
-    behind_none(sx, lx, sy, ly) || behind_none(sy, ly, sx, lx)
+    behind_none(sx, lx, sy, ly, still) || behind_none(sy, ly, sx, lx, still)
 }
 
 /// The edge a box's faces share, when they are two planes.
@@ -624,7 +655,7 @@ fn edge(local: &Local) -> Option<DVec3> {
 
 /// Whether the second shape's material reaches no farther behind any face of the first than it is
 /// drawn in.
-fn behind_none(sx: &Shape, lx: &Local, sy: &Shape, ly: &mut Local) -> bool {
+fn behind_none(sx: &Shape, lx: &Local, sy: &Shape, ly: &mut Local, still: bool) -> bool {
     let mut last: Option<(DVec3, f64)> = None;
     !lx.pieces.is_empty()
         && lx.pieces.len() * ly.points.len() <= COMPARED
@@ -637,8 +668,11 @@ fn behind_none(sx: &Shape, lx: &Local, sy: &Shape, ly: &mut Local) -> bool {
             // It starts no lower along the way the face looks than this. A face that moves is stood
             // still, and the other seen to move from it: then each point goes its own way past it.
             let least = piece.offset - ly.drawn;
-            let reach = if sx.moves.is_some() { Local::reach_seen } else { Local::reach };
-            reach(ly, sy, -n, -least) <= -least
+            if sx.moves.is_some() && !still {
+                ly.reach_seen(sy, -n, -least) <= -least
+            } else {
+                ly.reach(sy, -n, still, -least) <= -least
+            }
         })
 }
 
@@ -727,7 +761,7 @@ fn left_of(cell: &Bounds, shapes: &[Shape], locals: &mut [Local]) -> Option<Rest
         let few = if faces.len() <= FACES { faces.len() } else { 0 };
         let ways: Vec<DVec3> = [local.facing()].into_iter().chain(faces[..few].iter().map(|f| f.0)).collect();
         for n in ways.into_iter().filter(|n| *n != DVec3::ZERO) {
-            let most = local.reach(shape, n, f64::INFINITY) - local.drawn;
+            let most = local.reach(shape, n, false, f64::INFINITY) - local.drawn;
             rest.cut(n, most + loose);
             if rest.0.is_empty() {
                 return None;
@@ -792,8 +826,6 @@ pub(super) fn look(shapes: &[Shape], boxes: Vec<Bounds>, level: Level, most: usi
                 continue 'boxes;
             }
         }
-        // By how much it missed being shown to be clear.
-        let mut over = 0.0;
         #[cfg(test)]
         SEEN.with(|seen| {
             let [boxes, over, pieces, looks] = seen.get();
@@ -804,11 +836,11 @@ pub(super) fn look(shapes: &[Shape], boxes: Vec<Bounds>, level: Level, most: usi
             if shapes.iter().zip(&locals).any(|(s, l)| l.covers(s, &cell)) {
                 continue;
             }
-            let mut close = Close { between: None, over: f64::INFINITY };
+            let mut close = Close::default();
             for i in 0..shapes.len() {
                 let (first, rest) = locals.split_at_mut(i + 1);
                 for (j, other) in rest.iter_mut().enumerate() {
-                    if parted((&shapes[i], &mut first[i]), (&shapes[i + 1 + j], other), &mut close) {
+                    if parted((&shapes[i], &mut first[i]), (&shapes[i + 1 + j], other), false, &mut close) {
                         continue 'boxes;
                     }
                 }
@@ -825,9 +857,18 @@ pub(super) fn look(shapes: &[Shape], boxes: Vec<Bounds>, level: Level, most: usi
                 open.extend(boxes);
                 return Look::At(p, open);
             }
+            // The parts are apart halfway, and all that a smaller box would gain does not make up for
+            // the way they go: a shorter one is needed, and nothing else in this one helps.
+            if moving
+                && close.over.is_finite()
+                && 2.0 * gain(&cell, &locals) < close.over
+                && parted_halfway(shapes, &mut locals)
+            {
+                boxes.push_front(cell);
+                break;
+            }
             // The rounding of the cuts is added again.
             cell = rest.bounds().grown(1e-9).common(&cell);
-            over = close.over;
         }
         // In half, along an edge that is longer than the parts move.
         let size = cell.max - cell.min;
@@ -836,17 +877,10 @@ pub(super) fn look(shapes: &[Shape], boxes: Vec<Bounds>, level: Level, most: usi
         } else {
             DVec3::ZERO
         };
-        let axes = (0..3).filter(|i| size[*i] > SMALL.max(stray[*i]));
+        let axes = (0..3).filter(|i| size[*i] > (SMALL * grow).max(stray[*i]));
         // Where its faces turn the most, or are the most different.
         let turns = if weighed { turning(&cell, &locals) } else { DVec3::ZERO };
         let worth = |i: usize| size[i] * (1e-4 + turns[i]);
-        // When all that its faces turn does not make up for what is missing, it is the way the
-        // parts go that does: a shorter one is needed, and nothing else in this one helps.
-        let gain = axes.clone().map(|i| size[i] * turns[i]).sum::<f64>();
-        if moving && weighed && over.is_finite() && 2.0 * gain < over {
-            boxes.push_front(cell);
-            break;
-        }
         let Some(axis) = axes.max_by(|i, j| worth(*i).total_cmp(&worth(*j))) else {
             open.push(cell);
             continue;

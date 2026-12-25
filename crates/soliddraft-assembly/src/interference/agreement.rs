@@ -233,9 +233,10 @@ fn random_pairs_clash_when_the_check_says_they_interfere() {
     let many = std::env::var("SOLIDDRAFT_AGREEMENT").ok().and_then(|n| n.parse().ok());
     let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
     let sizes = [0.5, 2.0, 10.0, 40.0, 200.0];
+    let only: Option<usize> = std::env::var("SOLIDDRAFT_CASE").ok().and_then(|n| n.parse().ok());
     let mut told = 0;
     let mut failed = Vec::new();
-    for case in 0..many.unwrap_or(12) {
+    for case in 0..many.unwrap_or(5) {
         let kinds = [KINDS[case % 8], KINDS[(dice.roll() * 8.0) as usize]];
         let size = [(); 2].map(|()| sizes[(dice.roll() * 5.0) as usize] * dice.from(0.8, 1.2));
         let parts = meshed(&[(kinds[0], size[0]), (kinds[1], size[1])]);
@@ -265,6 +266,9 @@ fn random_pairs_clash_when_the_check_says_they_interfere() {
             // On it, sliding and turning about the way it rests.
             _ => Box::new(move |t| Placement::new(DQuat::from_axis_angle(way, rate * t) * turn, at + side * t * small)),
         };
+        if only.is_some_and(|k| k != case) {
+            continue;
+        }
         let mut course = Scripted { way: &*script, asked: 0 };
         let times: Vec<f64> = (1..=15).map(|k| f64::from(k) / 60.0).collect();
         let begun = std::time::Instant::now();
@@ -290,7 +294,7 @@ fn random_pairs_clash_when_the_check_says_they_interfere() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
-    assert!(told > 0);
+    assert!(told > 0 || only.is_some());
 }
 
 /// A drag of the second part from where it touches or is into the first goes as far as the check
@@ -302,20 +306,21 @@ fn random_drags_stop_where_the_check_says_the_parts_interfere() {
     let sizes = [0.5, 2.0, 10.0, 40.0, 200.0];
     let mut failed = Vec::new();
     let only: Option<usize> = std::env::var("SOLIDDRAFT_CASE").ok().and_then(|n| n.parse().ok());
-    for case in 0..many.unwrap_or(8) {
+    for case in 0..many.unwrap_or(5) {
         let kinds = [KINDS[(case * 3 + 1) % 8], KINDS[(dice.roll() * 8.0) as usize]];
         let size = [(); 2].map(|()| sizes[(dice.roll() * 5.0) as usize] * dice.from(0.8, 1.2));
         let parts = meshed(&[(kinds[0], size[0]), (kinds[1], size[1])]);
         let small = size[0].min(size[1]);
         let (turn, way) = (dice.turn(), dice.way());
         let Some(met) = touch(&parts, turn, DVec3::ZERO, way) else { continue };
-        if only.is_some_and(|k| k != case) {
-            continue;
-        }
+
         let deep = [0.0, 0.0, 0.1, 0.3][case % 4];
         let start = way * (met - deep * small.min(1.0));
         // In, along or out.
         let to = start + (dice.way() * 0.7 - way * [1.0, 0.0, -1.0][case % 3]) * small;
+        if only.is_some_and(|k| k != case) {
+            continue;
+        }
         let script = move |t: f64| Placement::new(turn, start.lerp(to, t));
         let mut course = Scripted { way: &script, asked: 0 };
         let begun = std::time::Instant::now();

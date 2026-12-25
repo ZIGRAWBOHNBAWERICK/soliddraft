@@ -36,8 +36,8 @@ use crate::placement::Placement;
 /// within a hundredth of a percent of the radius of any turn.
 const TURN: f64 = std::f64::consts::PI / 12.0;
 /// A stretch over which a pair moves less than this, in millimetres, is not halved for space: a
-/// five-hundredth of the smallest overlap that counts.
-const FINE: f64 = 1e-4;
+/// hundredth of the smallest overlap that counts.
+const FINE: f64 = 4e-4;
 /// The same for parts that were into each other from the start. Where they go in farther is not
 /// asked more closely: over a way this short they stop unless it is shown that they do not.
 const COARSE: f64 = 5e-3;
@@ -645,7 +645,7 @@ fn halved<C: Course>(
             let last = left == 0 || (moment && travel <= if more { COARSE } else { FINE });
             let boxes = if through.is_true(moving) {
                 let back = Through::of([j, i], &stretch);
-                match through.left(&back, [still, moving], watch.gap, boxes.clone(), last) {
+                match through.left(&back, [still, moving], watch.gap, boxes.clone(), last && more) {
                     Look::Clear => continue,
                     Look::Open(boxes) | Look::At(_, boxes) => Some(boxes),
                 }

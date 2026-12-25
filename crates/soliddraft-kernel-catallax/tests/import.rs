@@ -42,6 +42,7 @@ fn source_incidence_certificates_round_trip() {
         decisions: &[],
         route: None,
         numbering: None,
+        pose: None,
     };
     let imported = kernel.import_step(&OpTag::new("incidence"), &request).unwrap();
     assert_eq!(
@@ -76,6 +77,7 @@ fn saved_certified_repairs_and_declined_answers_replay_without_downgrading() {
         decisions: &decisions,
         route: None,
         numbering: None,
+        pose: None,
     };
     let declined = kernel.import_step(&OpTag::new("declined"), &request).unwrap();
     assert_eq!(declined.left_open, ["#178"]);
@@ -114,6 +116,7 @@ fn saved_certified_repairs_and_declined_answers_replay_without_downgrading() {
                 decisions: &[],
                 route: None,
                 numbering: None,
+                pose: None,
             },
         )
         .unwrap_err();
@@ -141,6 +144,7 @@ fn an_approved_seam_saves_its_limit_and_approver_and_verifies_on_reopen() {
         decisions: &decisions,
         route: None,
         numbering: None,
+        pose: None,
     };
     let imported = kernel.import_step(&OpTag::new("approved"), &request).unwrap();
     let body = imported.bodies[0].result.body;
@@ -212,6 +216,7 @@ fn round_trip_source(name: &str, source: &[u8], volume: f64, saved: Option<&Repa
         decisions: &[],
         route: saved.map(RepairRecord::route),
         numbering: None,
+        pose: None,
     };
     let imported = kernel.import_step(&OpTag::new("wider"), &request).unwrap();
     assert_eq!(imported.bodies.len(), 1);

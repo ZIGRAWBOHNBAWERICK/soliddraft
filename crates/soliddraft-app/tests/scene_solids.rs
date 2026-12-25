@@ -247,11 +247,12 @@ fn meshes_of_one_shape_become_parts_where_they_were() {
             let c = colours.of(face.id).base_color;
             let expected = if face.surface == SurfaceKind::Cylinder { bore } else { rest };
             assert_eq!([c.r, c.g, c.b], expected, "{file} {:?}", face.surface);
-            // Square to its own faces: every flat one lies along an axis.
-            if let Some(n) = face.normal {
-                assert!([n.x, n.y, n.z].iter().any(|v| v.abs() > 1.0 - 1e-12), "{n:?}");
-            }
         }
+        // The part has the mesh's frame, so its flat faces are turned as the mesh's are.
+        let up = turned(DVec3::Z) - turned(DVec3::ZERO);
+        let caps = topology.faces.iter().filter_map(|f| f.normal);
+        let caps = caps.filter(|n| (DVec3::new(n.x, n.y, n.z).dot(up).abs() - 1.0).abs() < 1e-6).count();
+        assert_eq!((caps, &part.truth()["format"]), (2, &json!("soliddraft-part/18")), "{file}");
         let volume = part.kernel().mass_properties(body).unwrap().volume;
         let expected = SIDE * SIDE * HEIGHT - PI * BORE * BORE * HEIGHT;
         assert!((volume - expected).abs() < 0.05, "{file}: {volume} for {expected}");
@@ -299,11 +300,163 @@ fn meshes_of_one_shape_become_parts_where_they_were() {
     let sheet = path_of(&st, "Sheet");
     let why = attempt(&mut st, "assembly_parts", json!({ "action": "to_solid", "paths": [sheet] })).unwrap_err();
     assert!(why.contains("Sheet: Its surface has open edges"), "{why}");
+
+    // A direct edit starts from the solid where the part has it: pushing a side out by 2 mm
+    // thickens it there.
+    let mut part = read("Twin.dwprt");
+    let face = part.face_ref(side.id).unwrap_or_else(|_| {
+        let (_, body) = part.live_bodies()[0];
+        let faces = part.kernel().topology(body).unwrap().faces;
+        let same = faces.iter().find(|f| f.centroid.distance(side.centroid) < 1e-6).unwrap();
+        part.face_ref(same.id).unwrap()
+    });
+    let edit = soliddraft_model::DirectFaceOperation::Offset { distance: 2.0 };
+    let kind =
+        soliddraft_model::FeatureKind::DirectFace(soliddraft_model::DirectFaceFeature { face: Some(face), edit });
+    let add = soliddraft_model::Command::AddFeature { kind, name: None, position: None, via_assistant: false };
+    let id = part.execute(add).unwrap().created.unwrap();
+    assert!(part.status(id).unwrap().is_ok(), "{:?}", part.status(id));
+    let faces = part.kernel().topology(part.live_bodies()[0].1).unwrap().faces;
+    let pushed = side.centroid + side.normal.unwrap() * 2.0;
+    assert!(faces.iter().any(|f| f.centroid.distance(pushed) < 1e-3), "no face at {pushed:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A slab with a 10 x 10 grid of cells on its top and the triangles of each cell there. With
+/// `pin`, a loose pin beside it, so that a round face is fitted and the faces have names.
+fn slab(pin: bool) -> (Vec<DVec3>, Vec<[usize; 3]>, Vec<(usize, usize, usize)>) {
+    let mut mesh = (Vec::new(), Vec::new());
+    mesh.0.extend((0..121).map(|i| DVec3::new(10.0 * (i % 11) as f64, 10.0 * (i / 11) as f64, 10.0)));
+    mesh.0.extend([[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]].map(|[x, y]| DVec3::new(x, y, 0.0)));
+    let mut cells = Vec::new();
+    for (i, j) in (0..100).map(|k| (k % 10, k / 10)) {
+        let at = |i: usize, j: usize| j * 11 + i;
+        for t in [[at(i, j), at(i + 1, j), at(i + 1, j + 1)], [at(i, j), at(i + 1, j + 1), at(i, j + 1)]] {
+            cells.push((mesh.1.len(), i, j));
+            mesh.1.push(t);
+        }
+    }
+    let rims: [fn(usize) -> usize; 4] = [|k| k, |k| k * 11 + 10, |k| 120 - k, |k| (10 - k) * 11];
+    for (side, rim) in rims.iter().enumerate() {
+        let (a, b) = (121 + side, 121 + (side + 1) % 4);
+        mesh.1.extend((0..10).map(|k| [a, rim(k + 1), rim(k)]));
+        mesh.1.push([a, b, rim(10)]);
+    }
+    mesh.1.extend([[121, 123, 122], [121, 124, 123]]);
+    if pin {
+        let first = mesh.0.len();
+        prism(&mut mesh, [10.0, 0.0, 6.0], 48, false);
+        mesh.0[first..].iter_mut().for_each(|p| *p += DVec3::new(200.0, 50.0, 0.0));
+    }
+    (mesh.0, mesh.1, cells)
+}
+
+/// Converts the slab, blue with the cells of its top that `red` picks in red. Answers the part,
+/// the colour of its top and its report.
+fn painted_slab(name: &str, pin: bool, red: fn(usize, usize) -> bool) -> (Part, [u8; 3], Vec<String>) {
+    let dir = scratch(name);
+    let (points, triangles, cells) = slab(pin);
+    let cells: Vec<String> = cells.iter().filter(|(_, i, j)| red(*i, *j)).map(|(t, ..)| t.to_string()).collect();
+    let subset = format!(
+        "rel material:binding = </World/Looks/blue>\ndef GeomSubset \"red\" (prepend apiSchemas = [\"MaterialBindingAPI\"])\n\
+         {{\nuniform token elementType = \"face\"\nuniform token familyName = \"materialBind\"\n\
+         int[] indices = [{}]\nrel material:binding = </World/Looks/red>\n}}",
+        cells.join(", ")
+    );
+    let looks = material("blue", [0.0, 0.0, 1.0]) + &material("red", [1.0, 0.0, 0.0]);
+    let text = format!(
+        "#usda 1.0\n(\ndefaultPrim = \"World\"\nmetersPerUnit = 0.001\nupAxis = \"Z\"\n)\ndef Xform \"World\"\n{{\n\
+         def Scope \"Looks\"\n{{\n{looks}}}\n{}}}\n",
+        usd_mesh("Slab", &points, &triangles, &subset)
+    );
+    std::fs::write(dir.join("slab.usda"), text).unwrap();
+    let mut st = state();
+    tool(&mut st, "import_scene", json!({ "path": dir.join("slab.usda"), "out": dir.join("slab.dwasm") }));
+    let mesh = path_of(&st, "Slab");
+    let done = tool(&mut st, "assembly_parts", json!({ "action": "to_solid", "paths": [mesh] }));
+    let report: soliddraft_assembly::SolidReport = serde_json::from_value(done["converted"][0].clone()).unwrap();
+    let bytes = std::fs::read(dir.join("slab.parts/Slab.dwprt")).unwrap();
+    let part = Part::from_bytes(&bytes, soliddraft_app::startup::kernel()).unwrap();
+    let colours = part.appearance_table(None);
+    let faces: Vec<_> =
+        part.live_bodies().iter().flat_map(|(_, body)| part.kernel().topology(*body).unwrap().faces).collect();
+    let top = faces.iter().find(|f| f.area > 5000.0 && f.normal.is_some_and(|n| n.z > 0.99)).unwrap();
+    let c = colours.of(top.id).base_color;
+    let _ = std::fs::remove_dir_all(dir);
+    (part, [c.r, c.g, c.b], report.lines())
+}
+
+/// A face whose colour changes inside it takes the one that covers most of its area, wherever
+/// the other lies on it, and the report says that there was another.
+#[test]
+fn a_face_takes_the_colour_of_most_of_its_area() {
+    let (red, blue) = ([255, 0, 0], [0, 0, 255]);
+    let cases: [(&str, fn(usize, usize) -> bool, [u8; 3], bool); 6] = [
+        ("part", |i, _| i < 4, blue, true),
+        ("few-inside", |i, j| (i == 3 || i == 6) && (j == 3 || j == 6), blue, true),
+        ("few-left", |i, j| !((i == 3 || i == 6) && (j == 3 || j == 6)), red, true),
+        ("corners", |i, j| (i == 0 || i == 9) && (j == 0 || j == 9), blue, true),
+        ("one-cell", |i, j| i == 5 && j == 5, blue, true),
+        ("whole", |_, _| true, red, false),
+    ];
+    for (name, picked, expected, crossed) in cases {
+        let (_, top, lines) = painted_slab(name, true, picked);
+        assert_eq!(top, expected, "{name}");
+        let said = lines.iter().any(|line| line.starts_with("The mesh has more than one colour on 1 face"));
+        assert_eq!(said, crossed, "{name}: {lines:?}");
+    }
+}
+
+/// A part of flat faces only has no names for them yet, so it takes neither their colours nor a
+/// feature on one. The report says both.
+#[test]
+fn a_flat_part_says_what_its_faces_cannot_take() {
+    let (part, _, lines) = painted_slab("flat", false, |i, _| i < 4);
+    let (_, body) = part.live_bodies()[0];
+    let faces = part.kernel().topology(body).unwrap().faces;
+    assert!(faces.len() == 6 && faces.iter().all(|face| part.face_ref(face.id).is_err()));
+    for said in
+        ["The colours of its faces could not be carried over", "A sketch, a hole or a fillet cannot use its faces"]
+    {
+        assert!(lines.iter().any(|line| line.starts_with(said)), "{said}: {lines:?}");
+    }
+}
+
+/// A record on the mesh in another file still holds once the mesh is a part: a second assembly
+/// that moved it inside the shared sub-assembly shows it where it was, turned as it was.
+#[test]
+fn a_second_assembly_keeps_the_place_it_gave_a_converted_part() {
+    use soliddraft_assembly::placement::Placement;
+    use soliddraft_assembly::schema::Override;
+    let dir = scratch("second");
+    let mut st = state();
+    let (out, second) = (dir.join("rig.dwasm"), dir.join("second.dwasm"));
+    tool(&mut st, "import_scene", json!({ "path": scene(&dir), "out": out }));
+    let block = path_of(&st, "Block");
+    let package = soliddraft_assembly::AssemblyPackage::from_bytes(std::fs::read(&out).unwrap()).unwrap();
+    let mut truth = (**package.assembly()).clone();
+    let mut moved = Override::at(block.parse().unwrap());
+    moved.placement = Some(Placement::new(DQuat::from_rotation_z(0.7), DVec3::new(0.0, 0.0, 100.0)));
+    truth.overrides.push(moved);
+    truth.save(&second, soliddraft_document::DocumentId::new(), None, &[]).unwrap();
+    let mut other = state();
+    tool(&mut other, "open", json!({ "path": second }));
+    let before = placed(&other);
+    assert_ne!(before, placed(&st), "the second assembly has the block elsewhere");
+
+    let done = tool(&mut st, "assembly_parts", json!({ "action": "to_solid", "paths": [block] }));
+    assert_eq!(done["notes"], json!([]), "every record holds, so there is nothing to look at");
+    let mut other = state();
+    tool(&mut other, "open", json!({ "path": second }));
+    tool(&mut other, "assembly_update", json!({}));
+    let after = placed(&other);
+    assert!(after.values().any(|(kind, _)| *kind == soliddraft_document::DocKind::Part), "{after:?}");
+    same_places(&before, &after, 0.05);
     let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A part locked to another, replaced by a mesh turned in its file and then converted, is held
-/// again where it is: the lock's relative place follows the part's new frame.
+/// again where it is: the part has the mesh's frame, so the lock's relative place still holds.
 #[test]
 fn a_lock_holds_a_converted_part_where_the_mesh_was() {
     let dir = scratch("lock");
@@ -335,7 +488,7 @@ fn a_lock_holds_a_converted_part_where_the_mesh_was() {
     same_places(&before, &placed(&st), 0.01);
     let row = session(&st).doc.table().find(&b.parse().unwrap()).unwrap();
     let turn = session(&st).doc.table().local(row).rotation;
-    assert!(turn.angle_between(DQuat::IDENTITY) > 0.1, "the part's own frame is square to its faces: {turn}");
+    assert_eq!(turn, DQuat::IDENTITY, "the part has the mesh's frame");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -397,7 +550,8 @@ fn a_solid_with_a_cavity_opens_and_weighs() {
 
 /// A round boss on the side of a round bar meets it along a curve with no closed form, so the
 /// solid is known to a tolerance. It still opens as a part that is drawn, weighs, measures, saves
-/// and opens again, and the report says what it cannot do.
+/// and opens again, and the report says what it cannot do. Turned in its file it cannot keep the
+/// mesh's frame yet: it is placed right, and the answer says that other files may not be.
 #[test]
 fn a_solid_that_is_not_exact_opens_within_a_tolerance() {
     let dir = scratch("boss");
@@ -411,6 +565,17 @@ fn a_solid_that_is_not_exact_opens_within_a_tolerance() {
     let expected = st.doc.model().kernel().mass_properties(body).unwrap().volume;
     let mesh = dir.join("boss.stl");
     tool(&mut st, "export_stl", json!({ "path": mesh, "accuracy_mm": 0.02 }));
+    let mut stl = std::fs::read(&mesh).unwrap();
+    for record in stl[84..].chunks_exact_mut(50) {
+        for corner in record[12..48].chunks_exact_mut(12) {
+            let at = |k: usize| f64::from(f32::from_le_bytes(corner[4 * k..4 * k + 4].try_into().unwrap()));
+            let p = turned(DVec3::new(at(0), at(1), at(2)));
+            for (k, v) in p.to_array().into_iter().enumerate() {
+                corner[4 * k..4 * k + 4].copy_from_slice(&(v as f32).to_le_bytes());
+            }
+        }
+    }
+    std::fs::write(&mesh, stl).unwrap();
     let out = dir.join("boss.dwasm");
     tool(&mut st, "import_scene", json!({ "path": mesh, "out": out, "units": "mm", "up": "z" }));
     let before = placed(&st);
@@ -420,6 +585,8 @@ fn a_solid_that_is_not_exact_opens_within_a_tolerance() {
     let part: soliddraft_assembly::SolidReport = serde_json::from_value(done["converted"][0].clone()).unwrap();
     eprintln!("{part:?}");
     assert!(!part.exact && part.fitted.cylinders == 2, "{part:?}");
+    let note = done["notes"][0].as_str().unwrap();
+    assert!(note.contains("did not keep the mesh's directions") && note.contains("open it and check"), "{note}");
     assert!(part.lines().iter().any(|line| line.contains("opened within a tolerance")), "{:?}", part.lines());
     same_places(&before, &placed(&st), 0.05);
     tool(&mut st, "assembly_save", json!({ "path": out }));

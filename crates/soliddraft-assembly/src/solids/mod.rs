@@ -3,33 +3,36 @@
 //! The kernel fits planes, cylinders, cones, spheres and tori to the mesh and keeps flat facets
 //! where none fits ([`soliddraft_kernel_api::Kernel::solid_from_mesh`]). The part imports the
 //! file that gives, so it opens, saves and reopens as any imported part does, also where its
-//! solid is not exact. Colours follow by place: a face takes the colour of the triangles it
-//! replaced. [`place`] puts the parts where the meshes were.
+//! solid is not exact. It keeps the mesh's frame: a solid the kernel fitted square to its own
+//! faces is turned back by its import. The kernel says which triangles each face replaced, and
+//! the face takes the colour of most of their area. [`place`] puts the parts where the meshes
+//! were.
 
-mod nearest;
 mod place;
 mod tolerance;
 
 pub use place::{PlacedSolids, SolidPlan, SolidsWanted};
 pub use tolerance::fitting_distance;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 use soliddraft_document::ConfigScope;
-use soliddraft_kernel_api::{BodyAccuracy, FaceRole, FittedFaces, ImportFormat, Kernel, SceneMesh, StayedFlat};
+use soliddraft_kernel_api::{
+    BodyAccuracy, FaceInfo, FaceRole, FittedFaces, ImportFormat, ImportPose, Kernel, MeshSolid, SceneMesh, SolidSource,
+    StayedFlat,
+};
 use soliddraft_materials::{Appearance, Srgb};
 use soliddraft_model::{
-    AppearanceTarget, Command, Document as PartDocument, FaceRef, FeatureStatus, ImportStepFeature, sha256_hex,
+    AppearanceTarget, Command, Document as PartDocument, FeatureKind, FeatureStatus, ImportStepFeature, feature_of_tag,
+    sha256_hex,
 };
-use soliddraft_tessellation::Level;
 
 use crate::mesh::DisplayMesh;
 use crate::placement::Placement;
 use crate::step::{drawn, import_solids};
-use nearest::Nearest;
 
 /// A colour as display meshes pack it: sRGB, metallic and roughness.
 type Style = [u8; 5];
@@ -89,8 +92,8 @@ pub struct SolidReport {
 pub struct SolidPart {
     /// The `.dwprt` file.
     pub bytes: Vec<u8>,
-    /// Where the part goes in the mesh's frame. A part turned in its file is made square to its
-    /// own faces, so its planes lie along them.
+    /// Where the part goes in the mesh's frame. Anything but the identity is a part turned in
+    /// its file that opens within a tolerance: its import cannot turn it back yet.
     pub placement: Placement,
     /// What it became.
     pub report: SolidReport,
@@ -188,32 +191,16 @@ pub fn solids_from_mesh(
     let solid = kernel
         .solid_from_mesh(&SceneMesh { points: &points, triangles, tolerance_mm: within_mm })
         .map_err(crate::step::said)?;
-    let [x, y, z] = solid.translation_mm;
-    let turn = DQuat::from_array(solid.rotation).normalize();
-    let placement = Placement::new(turn, DVec3::new(x, y, z));
-    let mut made: Option<(PartDocument, bool)> = None;
-    let mut near: Option<Nearest> = None;
+    let mut made: Option<Built> = None;
     let mut parts = Vec::with_capacity(job.looks.len());
     for look in &job.looks {
         // The shape is built once; each part is then a document of its own.
-        let (base, whole) = match &made {
-            Some((doc, whole)) => (doc.fork(), *whole),
-            None => {
-                let files: Vec<ImportStepFeature> = solid
-                    .files
-                    .iter()
-                    .map(|file| {
-                        let extension = if file.format == ImportFormat::Mesh { "obj" } else { "step" };
-                        let name = format!("{}.{extension}", look.name);
-                        ImportStepFeature { format: file.format, ..ImportStepFeature::new(name, file.bytes.clone()) }
-                    })
-                    .collect();
-                let (doc, whole) = import_solids(kernel, &look.name, &files)?;
-                made = Some((doc.fork(), whole));
-                (doc, whole)
-            }
+        let built = match &mut made {
+            Some(built) => built,
+            None => made.insert(build(kernel, &look.name, &solid)?),
         };
-        let mut doc = base;
+        let (whole, placement) = (built.whole, built.placement);
+        let mut doc = built.doc.fork();
         doc.new_identity();
         doc.set_name(look.name.clone());
         let mut notes = Vec::new();
@@ -224,7 +211,10 @@ pub fn solids_from_mesh(
         if !drawn(&doc) {
             notes.push("Some of its faces could not be drawn.".into());
         }
-        paint(&mut doc, look, mesh, &placement, &mut near, &mut notes)?;
+        paint(&mut doc, look, mesh, &solid.files, &mut notes)?;
+        if !nameable(&doc) {
+            notes.push("A sketch, a hole or a fillet cannot use its faces yet.".into());
+        }
         if look.textured {
             notes.push("Its images stay with the mesh; the part shows their average colour.".into());
         }
@@ -250,15 +240,75 @@ pub fn solids_from_mesh(
     Ok(parts)
 }
 
+/// The part of one shape, before it takes a name and colours.
+struct Built {
+    doc: PartDocument,
+    /// Whether every solid was built.
+    whole: bool,
+    placement: Placement,
+}
+
+/// Imports the files of `solid` as a part in the mesh's frame.
+fn build(kernel: &Arc<dyn Kernel>, name: &str, solid: &MeshSolid) -> Result<Built, String> {
+    let import = |pose: Option<&ImportPose>| {
+        let feature = |file: &SolidSource| {
+            let extension = if file.format == ImportFormat::Mesh { "obj" } else { "step" };
+            let new = ImportStepFeature::new(format!("{name}.{extension}"), file.bytes.clone());
+            ImportStepFeature { format: file.format, pose: pose.cloned(), ..new }
+        };
+        import_solids(kernel, name, &solid.files.iter().map(feature).collect::<Vec<_>>())
+    };
+    if let Some(pose) = &solid.pose {
+        if let Ok((doc, true)) = import(Some(pose)) {
+            return Ok(Built { doc, whole: true, placement: Placement::IDENTITY });
+        }
+        // The import of a solid that opens within a tolerance cannot turn it yet. The part
+        // keeps the frame of its file, and what places it takes the turn.
+        let (doc, whole) = import(None)?;
+        let turn = DQuat::from_array(solid.rotation).normalize();
+        let placement = Placement::new(turn, DVec3::from_array(solid.translation_mm));
+        return Ok(Built { doc, whole, placement });
+    }
+    let (doc, whole) = import(None)?;
+    Ok(Built { doc, whole, placement: Placement::IDENTITY })
+}
+
+/// Whether the part has a lasting name for its faces, which a feature or a colour needs.
+fn nameable(doc: &PartDocument) -> bool {
+    doc.live_bodies().iter().all(|(_, body)| {
+        let topology = doc.kernel().topology(*body);
+        topology.is_ok_and(|t| t.faces.first().is_none_or(|face| doc.face_pieces_ref(face.id).is_ok()))
+    })
+}
+
+/// The name the file of its import gives a face, if it has one.
+fn key_in_file(face: &FaceInfo) -> Option<&str> {
+    face.origins.iter().find_map(|origin| match &origin.role {
+        FaceRole::Imported { key } => Some(key.as_str()),
+        _ => None,
+    })
+}
+
+/// A part made of a solid a scene holds as STEP.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StepSolid {
+    /// The `.dwprt` file.
+    pub bytes: Vec<u8>,
+    /// Whether all of the solid was built.
+    pub whole: bool,
+    /// How many faces could not take their colour.
+    pub unpainted: usize,
+}
+
 /// A part file of a solid a scene holds as STEP, with its colour and the colours of some of its
-/// faces, each by the face's name in the file. Also whether all of it was built.
+/// faces, each by the face's name in the file.
 pub fn solid_from_step(
     kernel: &Arc<dyn Kernel>,
     name: &str,
     step: Vec<u8>,
     colour: Option<Appearance>,
     faces: &BTreeMap<String, Appearance>,
-) -> Result<(Vec<u8>, bool), String> {
+) -> Result<StepSolid, String> {
     let file = ImportStepFeature::new(format!("{name}.step"), step);
     let (mut doc, whole) = import_solids(kernel, name, &[file])?;
     let set = |target, appearance: &Appearance| Command::SetAppearance {
@@ -267,17 +317,14 @@ pub fn solid_from_step(
         scope: ConfigScope::All,
     };
     let mut commands: Vec<Command> = colour.iter().map(|a| set(AppearanceTarget::Part, a)).collect();
+    let mut unpainted: BTreeSet<&str> = faces.keys().map(String::as_str).collect();
     if !faces.is_empty() {
         for (_, body) in doc.live_bodies() {
             for face in &kernel.topology(body).map_err(|e| e.to_string())?.faces {
-                let key = face.origins.iter().find_map(|origin| match &origin.role {
-                    FaceRole::Imported { key } => Some(key),
-                    _ => None,
-                });
-                if let Some(a) = key.and_then(|key| faces.get(key))
-                    && let Ok(face) = doc.face_ref(face.id)
-                {
+                let key = key_in_file(face).map(whole_face).unwrap_or_default();
+                if let (Some(a), Ok(face)) = (faces.get(key), doc.face_ref(face.id)) {
                     commands.push(set(AppearanceTarget::Face { face }, a));
+                    unpainted.remove(key);
                 }
             }
         }
@@ -285,17 +332,61 @@ pub fn solid_from_step(
     if !commands.is_empty() {
         doc.execute(Command::Batch { label: "Colours".into(), commands }).map_err(|e| e.to_string())?;
     }
-    Ok((doc.to_bytes().map_err(|e| e.to_string())?, whole))
+    let bytes = doc.to_bytes().map_err(|e| e.to_string())?;
+    Ok(StepSolid { bytes, whole, unpainted: unpainted.len() })
+}
+
+/// The colour that covers most of the area a face replaced, and whether another covers the rest.
+type Vote = (Option<Style>, bool);
+
+/// The vote on each face of the solid, by the hash of its file and its name there.
+fn votes<'a>(look: &SolidLook, mesh: &DisplayMesh, files: &'a [SolidSource]) -> HashMap<(String, &'a str), Vote> {
+    // The mesh face of a triangle, by the first triangle of the next one.
+    let ends: Vec<u32> = look
+        .faces
+        .iter()
+        .scan(0, |end, (count, _)| {
+            *end += count;
+            Some(*end)
+        })
+        .collect();
+    let style_of = |t: u32| look.faces.get(ends.partition_point(|end| *end <= t)).and_then(|(_, style)| *style);
+    let area = |t: u32| {
+        let [a, b, c] = triangle(mesh, t);
+        (b - a).cross(c - a).length() / 2.0
+    };
+    let mut out = HashMap::new();
+    for file in files {
+        let sha256 = sha256_hex(&file.bytes);
+        for face in &file.faces {
+            let mut areas: BTreeMap<Option<Style>, f64> = BTreeMap::new();
+            for t in &face.triangles {
+                *areas.entry(style_of(*t)).or_default() += area(*t);
+            }
+            areas.retain(|_, area| *area > 0.0);
+            let Some((style, _)) = areas.iter().max_by(|a, b| a.1.total_cmp(b.1)) else { continue };
+            out.insert((sha256.clone(), face.key.as_str()), (*style, areas.len() > 1));
+        }
+    }
+    out
+}
+
+/// The number of a file's face in `key`. A face the import reads as several keeps its number on
+/// the first, and the others count on from it: `#17`, then `#17/2`.
+fn whole_face(key: &str) -> &str {
+    match key.rsplit_once('/') {
+        Some((face, piece)) if piece.parse::<u32>().is_ok() => face,
+        _ => key,
+    }
 }
 
 /// Gives the part its colours: the look's own, or each face the colour that covers most of the
-/// triangles it lies on.
+/// triangles it replaced.
 fn paint(
     doc: &mut PartDocument,
     look: &SolidLook,
     mesh: &DisplayMesh,
-    placement: &Placement,
-    near: &mut Option<Nearest>,
+    files: &[SolidSource],
     notes: &mut Vec<String>,
 ) -> Result<(), String> {
     let set = |target: AppearanceTarget, appearance: Appearance| Command::SetAppearance {
@@ -311,52 +402,49 @@ fn paint(
         [] | [None] => commands.extend(look.colour.clone().map(|a| set(AppearanceTarget::Part, a))),
         [Some(style)] => commands.push(set(AppearanceTarget::Part, look.colour.clone().unwrap_or(appearance(*style)))),
         _ => {
-            let near = near.get_or_insert_with(|| Nearest::new(mesh));
-            // The mesh face of a triangle, by the first triangle of the next one.
-            let ends: Vec<u32> = look
-                .faces
+            let votes = votes(look, mesh, files);
+            // The file a face came from, through the feature that imported it.
+            let imports: HashMap<_, _> = doc
+                .features()
                 .iter()
-                .scan(0, |end, (count, _)| {
-                    *end += count;
-                    Some(*end)
+                .filter_map(|f| match &f.kind {
+                    FeatureKind::ImportStep(import) => Some((f.id, import.sha256.clone())),
+                    _ => None,
                 })
                 .collect();
-            let style_of = |t: u32| look.faces.get(ends.partition_point(|end| *end <= t)).and_then(|(_, s)| *s);
-            let quality = doc.settings().viewport;
-            let mut shown = match doc.display_data(&quality, &[Level::Standard]) {
-                Some(Ok(shown)) => shown,
-                _ => Vec::new(),
-            };
-            let shown = shown.pop().map(|d| d.mesh).unwrap_or_default();
-            let (mut mixed, mut unnamed) = (0usize, 0usize);
-            for face in &shown.faces {
-                let mut votes: BTreeMap<Option<Style>, f64> = BTreeMap::new();
-                for (centre, area) in largest_triangles(&shown, face.first, face.count) {
-                    if let Some(t) = near.triangle(placement.apply(centre)) {
-                        *votes.entry(style_of(t)).or_default() += area;
+            let (mut faces, mut mixed, mut lost) = (0usize, 0usize, 0usize);
+            for (_, body) in doc.live_bodies() {
+                for face in &doc.kernel().topology(body).map_err(|e| e.to_string())?.faces {
+                    faces += 1;
+                    let feature = face.origins.first().and_then(|origin| feature_of_tag(origin.tag.as_str()));
+                    let file = feature.and_then(|id| imports.get(&id)).cloned();
+                    let vote = file.zip(key_in_file(face)).and_then(|(file, key)| votes.get(&(file, whole_face(key))));
+                    let Some((style, crossed)) = vote else {
+                        lost += 1;
+                        continue;
+                    };
+                    mixed += usize::from(*crossed);
+                    let Some(style) = style else { continue };
+                    match doc.face_ref(face.id) {
+                        Ok(face) => commands.push(set(AppearanceTarget::Face { face }, appearance(*style))),
+                        Err(_) => lost += 1,
                     }
-                }
-                let Some((style, most)) = votes.iter().max_by(|a, b| a.1.total_cmp(b.1)) else { continue };
-                if *most < 0.95 * votes.values().sum::<f64>() {
-                    mixed += 1;
-                }
-                let Some(style) = style else { continue };
-                match serde_json::from_str::<FaceRef>(&face.name) {
-                    Ok(face) => commands.push(set(AppearanceTarget::Face { face }, appearance(*style))),
-                    Err(_) => unnamed += 1,
                 }
             }
             if mixed > 0 {
-                notes.push(format!(
-                    "{} crossed a change of colour and took the larger one.",
-                    counted(&[(mixed, "face", "faces")])
-                ));
-            }
-            if unnamed > 0 || shown.faces.is_empty() {
-                notes.push(match unnamed {
-                    0 => "Its face colours could not be carried over.".into(),
-                    n => format!("{} could not take their colour.", counted(&[(n, "face", "faces")])),
+                notes.push(match mixed {
+                    1 => {
+                        "The mesh has more than one colour on 1 face, which took the one that covers most of it.".into()
+                    }
+                    n => format!(
+                        "The mesh has more than one colour on {n} faces, which took the one that covers most of each."
+                    ),
                 });
+            }
+            if lost > 0 && lost == faces {
+                notes.push("The colours of its faces could not be carried over; the part has one colour.".into());
+            } else if lost > 0 {
+                notes.push(format!("{} could not take the mesh's colour.", counted(&[(lost, "face", "faces")])));
             }
         }
     }
@@ -364,20 +452,6 @@ fn paint(
         doc.execute(Command::Batch { label: "Colours".into(), commands }).map_err(|e| e.to_string())?;
     }
     Ok(())
-}
-
-/// The centres and areas of a face's largest triangles, enough to say what it lies on.
-fn largest_triangles(mesh: &DisplayMesh, first: u32, count: u32) -> Vec<(DVec3, f64)> {
-    const ENOUGH: usize = 24;
-    let mut out: Vec<(DVec3, f64)> = (first..first + count)
-        .map(|t| {
-            let [a, b, c] = triangle(mesh, t);
-            ((a + b + c) / 3.0, (b - a).cross(c - a).length() / 2.0)
-        })
-        .collect();
-    out.sort_by(|a, b| b.1.total_cmp(&a.1));
-    out.truncate(ENOUGH);
-    out
 }
 
 fn triangle(mesh: &DisplayMesh, t: u32) -> [DVec3; 3] {

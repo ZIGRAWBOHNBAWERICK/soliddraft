@@ -355,6 +355,17 @@ impl Default for ImportOptions {
     }
 }
 
+/// Where an import puts its solid in the part: a turn about the origin, then a move. The numbers
+/// are exact and kept as text, a decimal such as `0.5` or a fraction such as `1/3`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportPose {
+    /// The turn as a quaternion `[w, x, y, z]` of any length but zero.
+    pub rotation: [String; 4],
+    /// The move, in millimetres.
+    pub translation: [String; 3],
+}
+
 /// What an import is asked to read.
 #[derive(Clone, Copy, Debug)]
 pub struct ImportStepRequest<'a> {
@@ -375,6 +386,8 @@ pub struct ImportStepRequest<'a> {
     pub route: Option<ImportRoute>,
     /// How the saved part numbered the body's faces, when not by their numbers in the file.
     pub numbering: Option<EarlierNumbering>,
+    /// Where the solid goes in the part. `None` leaves it where the file has it.
+    pub pose: Option<&'a ImportPose>,
 }
 
 /// One solid of the file, built.

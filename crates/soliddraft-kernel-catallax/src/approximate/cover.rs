@@ -801,6 +801,7 @@ mod tests {
             decisions: &[],
             route: None,
             numbering: None,
+            pose: None,
         };
         let imported = kernel.import_step(&OpTag::new("disc"), &request).unwrap();
         kernel.approximate(imported.bodies[0].result.body).unwrap().unwrap()

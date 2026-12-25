@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use soliddraft_assembly::{
     OccurrencePath, SolidPart, SolidPlan, SolidReport, SolidsWanted, fitting_distance, millimetres, solids_from_mesh,
 };
+use soliddraft_assistant::ToolOutput;
 use soliddraft_document::{ContentHash, DocumentId};
 
 use crate::assembly::AssemblySession;
@@ -25,12 +26,25 @@ type Made = Result<Vec<SolidPart>, String>;
 #[derive(Default)]
 pub struct ToSolid {
     paths: Vec<OccurrencePath>,
+    /// What was chosen in the assembly when `paths` were taken. The panel follows a new choice.
+    seen: Vec<OccurrencePath>,
     same_shape: bool,
     /// The distance to fit within, when the user gives one.
     within: Option<f64>,
     found: Option<(ContentHash, Result<Found, String>)>,
     job: Option<Job>,
     result: Option<Outcome>,
+    /// What the assistant's waiting call gets, once its work has ended.
+    pub(crate) answer: Option<ToolOutput>,
+}
+
+/// Who of the assistant asked for a conversion, when it did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Asked {
+    /// The proposal card it runs, which is applied only when the parts are in place.
+    pub card: Option<String>,
+    /// Whether a call of the assistant waits for the answer.
+    pub waits: bool,
 }
 
 /// What the chosen things hold.
@@ -60,6 +74,16 @@ fn counted(n: usize, one: &str, many: &str) -> String {
 }
 
 impl Outcome {
+    /// The answer of a tool call.
+    pub(crate) fn answer(&self) -> serde_json::Value {
+        let kept: Vec<_> =
+            self.failed.iter().map(|(name, why)| serde_json::json!({ "part": name, "why": why })).collect();
+        serde_json::json!({
+            "converted": self.parts, "paths": self.occurrences, "stayed_meshes": kept,
+            "unresolved_mates": self.unresolved, "notes": self.notes, "files": self.files,
+        })
+    }
+
     /// One line for the status bar.
     fn said(&self) -> String {
         let mut said = match self.parts.as_slice() {
@@ -91,9 +115,10 @@ fn chosen(session: &AssemblySession) -> Vec<OccurrencePath> {
 /// Sets the panel up for `path`, or for what is chosen.
 pub(crate) fn opened(state: &mut AppState, path: Option<OccurrencePath>) {
     let Some(session) = state.assembly.session.as_ref() else { return };
-    let paths = path.map_or_else(|| chosen(session), |path| vec![path]);
+    let seen = chosen(session);
+    let paths = path.map_or_else(|| seen.clone(), |path| vec![path]);
     let solids = &mut state.assembly.solids;
-    *solids = ToSolid { paths, job: solids.job.take(), ..ToSolid::default() };
+    *solids = ToSolid { paths, seen, job: solids.job.take(), answer: solids.answer.take(), ..ToSolid::default() };
 }
 
 fn find(session: &mut AssemblySession, chosen: &[OccurrencePath]) -> Result<Found, String> {
@@ -118,8 +143,9 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &mut AppState) {
     let Some(session) = state.assembly.session.as_mut() else { return };
     // The panel follows the selection while it is open.
     let now = chosen(session);
-    if !now.is_empty() && !session.chosen.is_empty() && !solids.paths.iter().any(|p| session.chosen.contains(p)) {
-        solids.paths = now;
+    if !now.is_empty() && now != solids.seen {
+        solids.paths.clone_from(&now);
+        solids.seen = now;
         solids.found = None;
     }
     let revision = session.doc.revision();
@@ -179,7 +205,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &mut AppState) {
     if start {
         let wanted = SolidsWanted { chosen: solids.paths.clone(), same_shape: solids.same_shape };
         let within = solids.within;
-        match begin(state, &wanted, within) {
+        match begin(state, &wanted, within, Asked::default()) {
             Ok(()) => crate::part_ops::close(state),
             Err(e) => state.note(e, NoteKind::Error),
         }
@@ -190,6 +216,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &mut AppState) {
 
 /// Parts being made of meshes, one shape after another.
 struct Job {
+    asked: Asked,
     assembly: DocumentId,
     plan: SolidPlan,
     within: Option<f64>,
@@ -229,14 +256,21 @@ fn plan(state: &mut AppState, wanted: &SolidsWanted, within: Option<f64>) -> Res
 }
 
 /// Starts converting what `wanted` names. The window shows how far it is, and changes the
-/// assembly once every part is made.
-pub(crate) fn begin(state: &mut AppState, wanted: &SolidsWanted, within: Option<f64>) -> Result<(), String> {
+/// assembly once every part is made. `asked` hears how it ended.
+pub(crate) fn begin(
+    state: &mut AppState,
+    wanted: &SolidsWanted,
+    within: Option<f64>,
+    asked: Asked,
+) -> Result<(), String> {
     if state.assembly.solids.job.is_some() {
         return Err("wait for the parts being converted, or cancel them".into());
     }
     let (assembly, plan) = plan(state, wanted, within)?;
     state.assembly.solids.result = None;
+    state.assembly.solids.answer = None;
     state.assembly.solids.job = Some(Job {
+        asked,
         assembly,
         plan,
         within,
@@ -349,6 +383,7 @@ fn finish(
     let done = s.doc.place_solids(plan, made, !page).map_err(|e| for_user(&e.to_string()))?;
     s.doc.finish_loading();
     let mut notes = plan.notes.clone();
+    notes.extend(done.notes);
     if page {
         // The page has no folder: the files stay with the open assembly, and Pack and Go
         // saves them all together.
@@ -390,37 +425,92 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
 }
 
 fn progress(ctx: &egui::Context, state: &mut AppState) {
+    if let Some(job) = &state.assembly.solids.job {
+        let total = job.plan.shapes.len();
+        let look = job.plan.shapes.get(job.next).and_then(|s| s.looks.first());
+        let words = crate::step_assembly::progress(job.next, total, look.map_or("", |look| look.name.as_str()));
+        let mut open = true;
+        let mut cancel = false;
+        egui::Window::new("Converting to solid").collapsible(false).open(&mut open).show(ctx, |ui| {
+            ui.label(words);
+            let button = ui.button("Cancel");
+            #[cfg(target_arch = "wasm32")]
+            crate::web::show_control("Cancel conversion", button.rect);
+            cancel = button.clicked();
+        });
+        ctx.request_repaint();
+        if cancel || !open {
+            return stop(state);
+        }
+    }
+    poll(state);
+}
+
+/// Ends the work for the user, who has seen enough of it.
+fn stop(state: &mut AppState) {
+    if let Some(job) = state.assembly.solids.job.take() {
+        ended(state, &job.asked, Err(("Cancelled: the meshes are as they were".into(), NoteKind::Info)));
+    }
+}
+
+/// Stops a conversion whose answer the assistant no longer waits for.
+pub(crate) fn stop_for_assistant(state: &mut AppState) {
+    if state.assembly.solids.job.as_ref().is_some_and(|job| job.asked.waits) {
+        stop(state);
+    }
+    state.assembly.solids.answer = None;
+}
+
+/// Takes the parts that are made, asks for the next, and puts them all in place after the last.
+/// The window asks each frame, and so does a waiting call of the assistant.
+pub(crate) fn poll(state: &mut AppState) {
     let Some(mut job) = state.assembly.solids.job.take() else { return };
     if state.assembly.session.as_ref().is_none_or(|s| s.doc.id() != job.assembly) {
-        return state.note("The conversion stopped: its assembly is no longer open", NoteKind::Info);
+        let why = "The conversion stopped: its assembly is no longer open";
+        return ended(state, &job.asked, Err((why.into(), NoteKind::Info)));
     }
-    let total = job.plan.shapes.len();
-    let name = job.plan.shapes.get(job.next).and_then(|s| s.looks.first()).map(|l| l.name.clone()).unwrap_or_default();
-    let mut open = true;
-    let mut cancel = false;
-    egui::Window::new("Converting to solid").collapsible(false).open(&mut open).show(ctx, |ui| {
-        ui.label(crate::step_assembly::progress(job.next, total, &name));
-        let button = ui.button("Cancel");
-        #[cfg(target_arch = "wasm32")]
-        crate::web::show_control("Cancel conversion", button.rect);
-        cancel = button.clicked();
-    });
-    ctx.request_repaint();
-    if cancel || !open {
-        return state.note("Cancelled: the meshes are as they were", NoteKind::Info);
-    }
-    if job.advance(ctx, state.doc.kernel()) {
+    let ctx = state.script.ctx.clone();
+    if job.advance(&ctx, state.doc.kernel()) {
         state.assembly.solids.job = Some(job);
         return;
     }
     let (made, failed) = (std::mem::take(&mut job.made), std::mem::take(&mut job.failed));
-    match finish(state, &job.plan, made, failed, cfg!(target_arch = "wasm32")) {
+    let done = finish(state, &job.plan, made, failed, cfg!(target_arch = "wasm32"));
+    ended(state, &job.asked, done.map_err(|why| (why, NoteKind::Error)));
+}
+
+/// Says how a conversion ended: to the user, on the card that asked for it, and to the assistant,
+/// in the answer it waits for or with the next message.
+fn ended(state: &mut AppState, asked: &Asked, done: Result<Outcome, (String, NoteKind)>) {
+    let (said, kind) = match &done {
         Ok(outcome) => {
             let whole = outcome.failed.is_empty() && outcome.unresolved.is_empty();
-            state.note(outcome.said(), if whole { NoteKind::Ok } else { NoteKind::Info });
-            state.assembly.solids.result = Some(outcome);
+            (outcome.said(), if whole { NoteKind::Ok } else { NoteKind::Info })
         }
-        Err(e) => state.note(e, NoteKind::Error),
+        Err((why, kind)) => (why.clone(), *kind),
+    };
+    state.note(said.clone(), kind);
+    if let Some(card) = &asked.card {
+        let mut stands = if done.is_ok() { "applied" } else { "not applied, and still waits for the user" };
+        if done.is_ok() && state.chat.book.applied_by_app(&mut state.doc, card).is_err() {
+            stands = "done, though its card could not be marked";
+        }
+        if !asked.waits {
+            state.chat.ended_cards.push(format!("{card} is {stands}. {said}"));
+        }
+    }
+    if asked.waits {
+        state.assembly.solids.answer = Some(match &done {
+            Ok(outcome) => {
+                let mut answer = outcome.answer();
+                answer["assembly"] = crate::assembly::tools::summary(state).unwrap_or_default();
+                ToolOutput::json(&answer)
+            }
+            Err((why, _)) => ToolOutput::error(why.clone()),
+        });
+    }
+    if let Ok(outcome) = done {
+        state.assembly.solids.result = Some(outcome);
     }
 }
 
@@ -522,6 +612,97 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// An open washer scene, with groups or flat, for a test of its own folder.
+    fn washer(name: &str, file: &str) -> (std::path::PathBuf, AppState) {
+        let dir = std::env::temp_dir().join(format!("soliddraft-to-solid-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/fixtures/scene-import/sand3d-washer");
+        let mut state = AppState::new(crate::startup::new_document());
+        let input = serde_json::json!({ "path": folder.join(file), "out": dir.join("washer.dwasm") });
+        crate::scene_import::run(&mut state, &input).unwrap();
+        (dir, state)
+    }
+
+    /// The panel takes what is chosen each time that changes, also when the first choice stays in
+    /// it, and leaves a mesh inside a chosen sub-assembly alone without looking for it again.
+    #[test]
+    fn the_panel_follows_every_change_of_the_choice() {
+        let (dir, mut state) = washer("panel", "washer.usda");
+        let session = state.assembly.session.as_mut().unwrap();
+        let table = session.doc.table();
+        let inside = (1..table.len() as u32).map(soliddraft_assembly::OccurrenceIndex);
+        let mesh = inside.map(|row| table.path(row)).find(|path| path.steps().len() > 1).unwrap();
+        let group = OccurrencePath::root().child(mesh.steps()[0].clone());
+        let tops: Vec<OccurrencePath> = session.components().iter().map(|row| session.doc.table().path(*row)).collect();
+        session.chosen = vec![group];
+        opened(&mut state, Some(mesh.clone()));
+        let mut app =
+            Harness::builder().with_size(egui::vec2(400.0, 600.0)).build_ui_state(|ui, state| panel(ui, state), state);
+        app.run_steps(2);
+        // A second look would put the real count back.
+        let found = app.state_mut().assembly.solids.found.as_mut().unwrap().1.as_mut().unwrap();
+        found.alone = 99;
+        app.run_steps(3);
+        let solids = &app.state().assembly.solids;
+        assert_eq!(solids.paths, [mesh]);
+        assert_eq!(solids.found.as_ref().unwrap().1.as_ref().unwrap().alone, 99);
+
+        for chosen in [&tops[..1], &tops[..]] {
+            app.state_mut().assembly.session.as_mut().unwrap().chosen = chosen.to_vec();
+            app.run_steps(2);
+            assert_eq!(app.state().assembly.solids.paths.len(), chosen.len());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The assistant's card stays open while its parts are made. A cancel leaves it to apply
+    /// again, the end marks it applied, and the assistant hears either. A call that waits gets
+    /// the end as its answer.
+    #[test]
+    fn a_card_is_applied_when_the_parts_are_in_place() {
+        use crate::command_tools::ProposalStatus;
+        use crate::part_ops::tools::{apply_proposal, propose, start_for_assistant};
+        let (dir, mut state) = washer("card", "washer.usda");
+        let session = state.assembly.session.as_ref().unwrap();
+        let table = session.doc.table();
+        let ring = (1..table.len() as u32).map(soliddraft_assembly::OccurrenceIndex);
+        let ring = ring.filter(|row| session.doc.label(*row) == "ring").map(|row| table.path(row)).last().unwrap();
+        let input = serde_json::json!({ "action": "to_solid", "paths": [ring.to_string()] });
+        let caller = soliddraft_assistant::Caller::Assistant { prompt: "p".into(), model: "m".into() };
+        let card = propose(&mut state, "assembly_parts", &input, &caller).unwrap().unwrap();
+        let card = card["proposal_id"].as_str().unwrap().to_owned();
+        let status = |state: &AppState| state.proposal_status(&card).unwrap();
+
+        assert_eq!(apply_proposal(&mut state, &card), Ok(None));
+        assert_eq!(status(&state), ProposalStatus::Pending, "the work has only started");
+        stop(&mut state);
+        assert_eq!(status(&state), ProposalStatus::Pending);
+        let told = std::mem::take(&mut state.chat.ended_cards);
+        assert!(told[0].contains("not applied") && told[0].contains("Cancelled"), "{told:?}");
+
+        state.chat.book.auto_apply = true;
+        start_for_assistant(&mut state, "assembly_parts", &input, &caller).unwrap().unwrap();
+        stop(&mut state);
+        let answer = state.assembly.solids.answer.take().unwrap();
+        assert!(answer.is_error && answer.content.contains("Cancelled"), "{answer:?}");
+        state.chat.book.auto_apply = false;
+
+        assert_eq!(apply_proposal(&mut state, &card), Ok(None));
+        while state.assembly.solids.job.is_some() {
+            poll(&mut state);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(matches!(status(&state), ProposalStatus::Applied { .. }));
+        assert!(
+            state.chat.ended_cards[0].contains("is applied. Converted ring to a solid"),
+            "{:?}",
+            state.chat.ended_cards
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Cancel while a part is being made stops the work and leaves the assembly as it was, and
     /// so does opening another assembly.
     #[test]
@@ -540,7 +721,7 @@ mod tests {
         let revision = session.doc.revision();
         // The work under way is one that never ends by itself.
         let hold = |state: &mut AppState| {
-            begin(state, &SolidsWanted { chosen: chosen.clone(), same_shape: false }, None).unwrap();
+            begin(state, &SolidsWanted { chosen: chosen.clone(), same_shape: false }, None, Asked::default()).unwrap();
             let (send, answer) = channel();
             let job = state.assembly.solids.job.as_mut().unwrap();
             assert_eq!(job.plan.shapes.len(), 7);
@@ -548,7 +729,10 @@ mod tests {
             (send, job.interrupt.clone())
         };
         let (_send, interrupt) = hold(&mut state);
-        assert!(begin(&mut state, &SolidsWanted::default(), None).is_err(), "one conversion at a time");
+        assert!(
+            begin(&mut state, &SolidsWanted::default(), None, Asked::default()).is_err(),
+            "one conversion at a time"
+        );
         let mut app = Harness::builder()
             .with_size(egui::vec2(900.0, 600.0))
             .build_ui_state(|ui, state| window(ui.ctx(), state), state);

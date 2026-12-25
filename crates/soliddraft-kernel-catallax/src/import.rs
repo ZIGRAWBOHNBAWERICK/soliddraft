@@ -87,6 +87,24 @@ fn step_refusal(error: catallax_import::ImportRefusal) -> KernelError {
     KernelError::InvalidInput(message)
 }
 
+/// Where an import step puts its solid, as a recipe writes it.
+fn pose(request: &ImportStepRequest<'_>) -> serde_json::Value {
+    match request.pose {
+        Some(pose) => json!(pose),
+        None => json!({"rotation":["1","0","0","0"],"translation":["0","0","0"]}),
+    }
+}
+
+/// An exact body as a STEP file.
+fn written(model: &catallax_topology::Model, body: catallax_topology::BodyId) -> KernelResult<Vec<u8>> {
+    let bytes = crate::numerical("import_step", |dec| {
+        let mut bytes = Vec::new();
+        catallax_step::write_step(model, &[body], &Default::default(), dec, &mut bytes)?;
+        Ok(catallax_numbers::Answer::exact(bytes))
+    });
+    Ok(bytes.map_err(|error| crate::query_error("import_step", error))?.value)
+}
+
 fn source_format(format: ImportFormat) -> catallax_import::SourceFormat {
     match format {
         ImportFormat::Step => catallax_import::SourceFormat::Step,
@@ -346,14 +364,16 @@ impl CatallaxKernel {
     ) -> KernelResult<OpResult> {
         use catallax_import::direct::{DirectSolid, Edit, Turn};
 
-        let (approximate, exact, source, steps, result, mut history) = {
+        let (approximate, exact, source, turned, steps, result, mut history) = {
             let state = self.state()?;
             let stored = state.get(body)?;
+            let mut turned = false;
             let source = if stored.approximate.is_none() && stored.steps.len() == 1 {
                 let (_, step) = stored.steps.first_key_value().expect("one import step");
                 if step["op"] != "import_step" || step["decisions"].as_object().is_some_and(|o| !o.is_empty()) {
                     return Err(crate::gap("Direct editing on this body"));
                 }
+                turned = step["pose"] != json!({"rotation":["1","0","0","0"],"translation":["0","0","0"]});
                 let sha = step["file"]["sha256"].as_str().expect("an import records its source hash");
                 // The faces carry the numbers of the file the user imported, so a checkpoint
                 // made from it is edited through that file.
@@ -373,17 +393,42 @@ impl CatallaxKernel {
                 stored.approximate.clone(),
                 stored.solid.clone(),
                 source,
+                turned,
                 stored.steps.clone(),
                 stored.result.clone(),
                 stored.history.clone(),
             )
         };
 
-        let opened = source.as_ref().map(|(bytes, _)| self.opened_step(bytes)).transpose()?;
+        // The file has a turned body where it was before the turn, so the body as it stands is
+        // written and edited through that. The writer keeps the order of its faces.
+        let placed = match &exact {
+            Some(solid) if turned => {
+                let built = solid.app.checkpoint.built();
+                let opened = self.opened_step(&written(&built.model, built.result)?)?;
+                let there = crate::approximate::listed_faces(&opened, 0);
+                let here = built.model.faces_of_body(built.result);
+                if there.len() != here.len() {
+                    return Err(crate::gap("Editing this imported solid"));
+                }
+                let faces: BTreeMap<String, FaceId> =
+                    there.into_iter().zip(here).map(|(name, face)| (name, solid.ids.faces[&face])).collect();
+                Some((opened, faces))
+            }
+            _ => None,
+        };
+        let opened = match (&placed, &source) {
+            (None, Some((bytes, _))) => Some(self.opened_step(bytes)?),
+            _ => None,
+        };
         let (edited, work) = crate::RequestPolicy::Edit.run(|| {
             let mut dec = Decider::default();
             let (direct, previous) = if let Some(approx) = &approximate {
                 (approx.direct_input(&mut dec)?, approx.faces.clone())
+            } else if let Some((opened, faces)) = &placed {
+                let direct = DirectSolid::from_opened(opened.clone(), 0, &mut dec)
+                    .map_err(|_| crate::gap("Editing this imported solid"))?;
+                (Arc::new(direct), faces.clone())
             } else if let (Some(opened), Some((_, selected)), Some(solid)) = (&opened, &source, &exact) {
                 let bodies = opened.source().bodies();
                 let index = selected
@@ -644,7 +689,7 @@ impl CatallaxKernel {
             saved.insert(question_id(request.sha256, index), answer);
         }
         let mut step = json!({"id":result, "op":kind.name(), "file":{"name":request.name,"sha256":request.sha256},
-            "pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}, "decisions":saved});
+            "pose":pose(request), "decisions":saved});
         if let Some(entity) = request.source_solid {
             step["source_solid"] = json!(entity);
         }

@@ -1233,10 +1233,12 @@ mod tests {
     fn a_motion_checked_by_the_worker_is_the_one_the_desktop_checks() {
         use glam::DVec3;
         use soliddraft_assembly::{CameraKey, Placement, TimelineEdit};
-        let (mut doc, ids) = crate::interference::motion::tests::driven_blocks();
         let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
 
-        let mut hosted = |host: bool| {
+        let hosted = |host: bool| {
+            // Its own, as one solved already is not solved again.
+            let (mut doc, ids) = crate::interference::motion::tests::driven_blocks();
+            assert!(!doc.motion_solved().whole);
             if host {
                 let kernel = Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new());
                 let beside = (Host::new(kernel), super::SentRig::default());

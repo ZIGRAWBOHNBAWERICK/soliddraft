@@ -341,20 +341,35 @@ fn pulley(z: f64, width: f64, bore: f64) -> f64 {
     width * (area - PI * bore * bore / 4.0)
 }
 
+/// A pulley of these sizes: its volume, its width across and its STEP file.
+fn belt_pulley(z: f64, bore: f64) {
+    let width = 11.0;
+    // The arcs keep within 0.005 of the rack's curves, over about 5.5 of groove per tooth.
+    let within = 0.005 * z * 5.5 * width;
+    let sizes = [("teeth", z), ("width", width), ("bore", bore)];
+    let (state, _) = proven("pulley", &sizes, 1, pulley(z, width, bore), within);
+    assert!(state.doc.name.ends_with(&format!("{z} XL, {width} wide")), "{}", state.doc.name);
+    // Across the land between the grooves: the pitch diameter less 0.508, which is the
+    // agreed 31.832 at 20 teeth.
+    let across = 2.0 * reach(&state);
+    assert!((across - (z * 5.08 / PI - 0.508)).abs() < 0.001, "{z}: {across}");
+    assert!(z != 20.0 || (across - 31.832).abs() < 0.001, "{across}");
+}
+
+// One test for each size: a large pulley or belt takes minutes to measure.
 #[test]
-fn belt_pulleys_at_the_ends_and_the_middle_of_their_sizes() {
-    for (z, width, bore) in [(10.0, 11.0, 4.0), (20.0, 11.0, 8.0), (72.0, 11.0, 12.0)] {
-        // The arcs keep within 0.005 of the rack's curves, over about 5.5 of groove per tooth.
-        let within = 0.005 * z * 5.5 * width;
-        let (state, _) =
-            proven("pulley", &[("teeth", z), ("width", width), ("bore", bore)], 1, pulley(z, width, bore), within);
-        assert!(state.doc.name.ends_with(&format!("{z} XL, {width} wide")), "{}", state.doc.name);
-        // Across the land between the grooves: the pitch diameter less 0.508, which is the
-        // agreed 31.832 at 20 teeth.
-        let across = 2.0 * reach(&state);
-        assert!((across - (z * 5.08 / PI - 0.508)).abs() < 0.001, "{z}: {across}");
-        assert!(z != 20.0 || (across - 31.832).abs() < 0.001, "{across}");
-    }
+fn the_smallest_belt_pulley() {
+    belt_pulley(10.0, 4.0);
+}
+
+#[test]
+fn the_middle_belt_pulley() {
+    belt_pulley(20.0, 8.0);
+}
+
+#[test]
+fn the_largest_belt_pulley() {
+    belt_pulley(72.0, 12.0);
 }
 
 /// The area a belt's tooth adds under a land that curves round a pulley with this radius, the
@@ -416,20 +431,32 @@ fn apart(first: f64, second: f64, teeth: f64) -> f64 {
     near
 }
 
+/// A belt on two pulleys alike, with no tooth over the point where it leaves one: each pulley
+/// holds half its own number of teeth and the spans hold the rest.
+fn timing_belt(z: f64, teeth: f64, width: f64) {
+    let radius = z * 5.08 / (2.0 * PI);
+    let span = apart(z, z, teeth);
+    let (land, back) = (radius - 0.254 + 0.025, radius - 0.254 + 0.025 + 2.3 - 1.27);
+    let ring = PI * (back * back - land * land) + 2.0 * span * (back - land);
+    let area = ring + z * tooth_on(Some(land)) + (teeth - z) * tooth_on(None);
+    let sizes = [("first", z), ("second", z), ("teeth", teeth), ("width", width)];
+    let (state, _) = proven("belt", &sizes, 1, area * width, 0.05 * width);
+    assert!(state.doc.name.contains(&format!("{span:.3} apart")), "{}", state.doc.name);
+}
+
 #[test]
-fn timing_belts_at_the_ends_and_the_middle_of_their_sizes() {
-    // Two pulleys alike, with no tooth over the point where the belt leaves one: each pulley
-    // holds half its own number of teeth and the spans hold the rest.
-    for (z, teeth, width) in [(10.0, 30.0, 6.4), (22.0, 60.0, 7.9), (70.0, 130.0, 9.5)] {
-        let radius = z * 5.08 / (2.0 * PI);
-        let span = apart(z, z, teeth);
-        let (land, back) = (radius - 0.254 + 0.025, radius - 0.254 + 0.025 + 2.3 - 1.27);
-        let ring = PI * (back * back - land * land) + 2.0 * span * (back - land);
-        let area = ring + z * tooth_on(Some(land)) + (teeth - z) * tooth_on(None);
-        let sizes = [("first", z), ("second", z), ("teeth", teeth), ("width", width)];
-        let (state, _) = proven("belt", &sizes, 1, area * width, 0.05 * width);
-        assert!(state.doc.name.contains(&format!("{span:.3} apart")), "{}", state.doc.name);
-    }
+fn the_smallest_timing_belt() {
+    timing_belt(10.0, 30.0, 6.4);
+}
+
+#[test]
+fn the_middle_timing_belt() {
+    timing_belt(22.0, 60.0, 7.9);
+}
+
+#[test]
+fn the_largest_timing_belt() {
+    timing_belt(70.0, 130.0, 9.5);
 }
 
 #[test]

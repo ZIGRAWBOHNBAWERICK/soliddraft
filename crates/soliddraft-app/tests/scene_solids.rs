@@ -395,17 +395,54 @@ fn a_solid_with_a_cavity_opens_and_weighs() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A round boss on the side of a round bar meets it along a curve with no closed form, so the
+/// solid is known to a tolerance. It still opens as a part that is drawn, weighs, measures, saves
+/// and opens again, and the report says what it cannot do.
+#[test]
+fn a_solid_that_is_not_exact_opens_within_a_tolerance() {
+    let dir = scratch("boss");
+    let mut st = state();
+    let circle = |r: f64, at: [f64; 3]| json!([{ "shape": "circle", "center": at, "diameter": 2.0 * r }]);
+    tool(&mut st, "sketch", json!({ "plane": "top", "shapes": circle(15.0, [0.0, 0.0, 0.0]) }));
+    tool(&mut st, "extrude", json!({ "sketch": "Sketch1", "depth": 40, "flip": false }));
+    tool(&mut st, "sketch", json!({ "plane": "right", "shapes": circle(6.0, [0.0, 0.0, 20.0]) }));
+    tool(&mut st, "extrude", json!({ "sketch": "Sketch2", "depth": 25, "flip": false }));
+    let (_, body) = st.doc.model().live_bodies()[0];
+    let expected = st.doc.model().kernel().mass_properties(body).unwrap().volume;
+    let mesh = dir.join("boss.stl");
+    tool(&mut st, "export_stl", json!({ "path": mesh, "accuracy_mm": 0.02 }));
+    let out = dir.join("boss.dwasm");
+    tool(&mut st, "import_scene", json!({ "path": mesh, "out": out, "units": "mm", "up": "z" }));
+    let before = placed(&st);
+    let row = session(&st).components()[0];
+    let path = session(&st).doc.table().path(row).to_string();
+    let done = tool(&mut st, "assembly_parts", json!({ "action": "to_solid", "paths": [path] }));
+    let part: soliddraft_assembly::SolidReport = serde_json::from_value(done["converted"][0].clone()).unwrap();
+    eprintln!("{part:?}");
+    assert!(!part.exact && part.fitted.cylinders == 2, "{part:?}");
+    assert!(part.lines().iter().any(|line| line.contains("opened within a tolerance")), "{:?}", part.lines());
+    same_places(&before, &placed(&st), 0.05);
+    tool(&mut st, "assembly_save", json!({ "path": out }));
+    let mut again = state();
+    tool(&mut again, "open", json!({ "path": out }));
+    let weighed = tool(&mut again, "assembly_mass_properties", json!({}));
+    let volume = weighed["mass_properties"]["volume_mm3"].as_f64().unwrap();
+    assert!((volume - expected).abs() < 1e-3 * expected, "{volume} for {expected}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The scene files of other programs: every mesh of sand3d's washer becomes a part in its place.
-/// The meshes of NVIDIA's SimReady box are open sheets, and sand3d's bracket passes through itself
-/// where its corners are rounded: they stay as they are, and the answer says why.
+/// So does the tape of NVIDIA's SimReady box. That box's other meshes are open sheets, and sand3d's
+/// bracket passes through itself where its corners are rounded: they stay as they are, and the
+/// answer says why.
 #[test]
 fn meshes_other_programs_wrote_become_parts() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/fixtures/scene-import");
     let dir = scratch("others");
-    for (file, parts, why) in [
-        ("sand3d-washer/washer.glb", 7, ""),
-        ("sand3d-bracket/bracket.stl", 0, "plate: Its surface crosses or touches itself."),
-        ("omniverse-cubebox/cubebox_a02.usd", 0, "open edges"),
+    for (file, parts, sheets) in [
+        ("sand3d-washer/washer.glb", 7, 0),
+        ("sand3d-bracket/bracket.stl", 0, 1),
+        ("omniverse-cubebox/cubebox_a02.usd", 1, 3),
     ] {
         let mut st = state();
         let name = Path::new(file).file_stem().unwrap().to_string_lossy().into_owned();
@@ -419,7 +456,7 @@ fn meshes_other_programs_wrote_become_parts() {
             Ok(done) => done,
             Err(said) => {
                 eprintln!("{file}: {said}");
-                assert!(parts == 0 && said.contains(why), "{file}: {said}");
+                assert!(parts == 0 && said.contains("plate: Its surface crosses or touches itself."), "{file}: {said}");
                 assert_eq!(placed(&st), before);
                 continue;
             }
@@ -433,8 +470,9 @@ fn meshes_other_programs_wrote_become_parts() {
         }
         for mesh in stayed {
             eprintln!("  stayed: {mesh}");
+            assert!(mesh["why"].as_str().unwrap().contains("open edges"), "{mesh}");
         }
-        assert_eq!((made.len(), stayed.len()), (parts, 0), "{file}: {done}");
+        assert_eq!((made.len(), stayed.len()), (parts, sheets), "{file}");
         same_places(&before, &placed(&st), 0.1);
     }
     let _ = std::fs::remove_dir_all(dir);

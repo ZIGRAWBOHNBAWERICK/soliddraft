@@ -10,12 +10,17 @@
 //! In the window the file is read and written on a thread of its own, behind the window with
 //! Cancel that STEP files are saved in ([`crate::step_assembly`]).
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(not(target_arch = "wasm32"))]
+use serde_json::json;
 use soliddraft_assistant::tools::schema::{one_of, optional, string};
 
-use crate::state::{AppState, NoteKind};
+use crate::state::AppState;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::state::NoteKind;
 
 /// The MCP and command line parameters.
 pub(crate) fn params() -> Vec<(&'static str, Value)> {
@@ -43,12 +48,14 @@ pub(crate) fn params() -> Vec<(&'static str, Value)> {
 pub(crate) const EXTENSIONS: &[&str] = &["usd", "usda", "usdc", "usdz", "glb", "gltf", "urdf", "obj", "stl"];
 
 /// What the caller decides instead of the file.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Choices {
     meters_per_unit: Option<f64>,
     y_up: Option<bool>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Choices {
     fn from_input(input: &Value) -> Result<Choices, String> {
         let meters_per_unit = match input["units"].as_str() {
@@ -100,6 +107,7 @@ pub(crate) fn import(
 }
 
 /// One line for the status bar: what came in, and in what units.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn said(record: &Value) -> String {
     let nodes = record["nodes"].as_array().map(Vec::as_slice).unwrap_or_default();
     let parts = nodes.iter().filter(|n| n["kind"] == "part").count();
@@ -134,6 +142,7 @@ pub(crate) fn said(record: &Value) -> String {
 
 /// What to say once the assembly is open. One with notes links to the import report, which
 /// lists them.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn note(record: &Value) -> (String, NoteKind) {
     let kind = if record["notes"].as_array().is_some_and(|n| !n.is_empty()) { NoteKind::Info } else { NoteKind::Ok };
     (said(record), kind)
@@ -158,7 +167,7 @@ pub(crate) fn run(_: &mut AppState, _: &Value) -> Result<Value, String> {
     Err("Scene import runs in the desktop app".into())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 

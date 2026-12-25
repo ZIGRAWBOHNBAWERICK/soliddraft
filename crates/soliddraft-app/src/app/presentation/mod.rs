@@ -196,6 +196,7 @@ impl SolidDraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         crate::step_assembly::saving_window(ctx, &mut self.state);
         crate::to_solid::window(ctx, &mut self.state);
+        crate::assembly_files::blender::window(ctx, &mut self.state);
         crate::import::report::window(ctx, &mut self.state);
         crate::scan::window(ctx, &mut self.state);
         crate::recovery::window(ctx, &mut self.state);

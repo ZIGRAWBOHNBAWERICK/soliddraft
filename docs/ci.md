@@ -179,7 +179,8 @@ No check depends on a server answering at every run. Every file the checks take 
 goes through `ci/fetch.py`, which keeps it in a cache under its pinned hash, asks a failing
 server again for a few minutes, checks the hash at each use and, when all that fails, says
 "could not download" and names the server. A set of files is pinned by SHA-256 in
-`ci/downloads.json` (the NIST analyzer, rustup-init, the OpenCASCADE Python wheels) or by a
+`ci/downloads.json` (the NIST analyzer, rustup-init, the OpenCASCADE Python wheels, Blender and
+the glTF validator) or by a
 lockfile under `ci/npm` (the browser tools, Playwright). The `.github/actions/download`
 action keeps each set in the Actions cache, so its server is asked only when a pin changes;
 pip and npm then install from that cache without their index. Pinned tools in `ci/tools` use

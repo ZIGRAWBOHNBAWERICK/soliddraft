@@ -1,0 +1,10 @@
+{
+  "files": {
+    "ci/blender-reads.py": [
+      "step-opencascade"
+    ],
+    "ci/check-blender.py": [
+      "step-opencascade"
+    ]
+  }
+}

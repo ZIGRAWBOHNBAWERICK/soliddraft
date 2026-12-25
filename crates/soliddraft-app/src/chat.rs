@@ -309,7 +309,11 @@ impl ToolHost for AssistantTools<'_> {
     fn finished(&mut self) -> Option<ToolOutput> {
         crate::script::job::poll(self.state);
         crate::to_solid::poll(self.state);
-        self.state.script.answer.take().or_else(|| self.state.assembly.solids.answer.take())
+        crate::assembly_files::blender::poll(self.state);
+        let script = self.state.script.answer.take();
+        script
+            .or_else(|| self.state.assembly.solids.answer.take())
+            .or_else(|| self.state.assembly.blender.answer.take())
     }
 }
 
@@ -499,6 +503,7 @@ impl AppState {
         {
             crate::script::job::stop_for_assistant(self);
             crate::to_solid::stop_for_assistant(self);
+            crate::assembly_files::blender::stop_for_assistant(self);
             self.chat.end_stream();
             self.chat.messages.push(ChatMessage::new(Role::System, "Stopped."));
         }

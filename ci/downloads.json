@@ -1,4 +1,16 @@
 {
+ "blender-5.2": [
+  {
+   "url": "https://download.blender.org/release/Blender5.2/blender-5.2.6-linux-x64.tar.xz",
+   "sha256": "cb46b4a3f2cb033e4a1813d024ca5b184bd8738194e5aca8e6d313cd8a4cde4e"
+  }
+ ],
+ "gltf-validator": [
+  {
+   "url": "https://github.com/KhronosGroup/glTF-Validator/releases/download/2.0.0-dev.3.10/gltf_validator-2.0.0-dev.3.10-linux64.tar.xz",
+   "sha256": "168eba887964125abe17ae97899b38d0b3cfd73c266c78424c194929ddcbc522"
+  }
+ ],
  "sfa": [
   {
    "url": "https://raw.githubusercontent.com/usnistgov/SFA/1236017676c0fa1f24f0fb4642fb088437a406f7/Release/SFA-5.54.zip",

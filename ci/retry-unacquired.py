@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Ask GitHub again for the jobs of a run that it never started.
 
-A hosted job that no runner takes within 15 minutes is cancelled with the annotation
-below; macOS jobs often are. GitHub can only ask again for all of a run's failed jobs, and
+A hosted job that no runner takes for some time is cancelled with the annotation below;
+macOS jobs often are. GitHub can only ask again for all of a run's failed jobs, and
 keeps every attempt. The nightly run gates nothing, so any job no runner took is reason
 enough. A release tag reads a release branch's run, so that one is never run again past a
 job that did run and fail."""

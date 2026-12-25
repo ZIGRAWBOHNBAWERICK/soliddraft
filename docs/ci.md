@@ -286,7 +286,7 @@ Hosted CI groups pull request runs by their head branch and main runs by the mai
 
 The nightly run is main's daily macOS run, and a release branch's push run, which every tag needs, is the macOS run before a release. Neither holds up a batch: pull requests never require a macOS job, and nothing waits for a run on main.
 
-Two things cancelled macOS jobs on main. A push cancels the older run in main's group, and a full run takes about two hours, longer than the time between two batches, so the nightly run has its own group. GitHub also cancels a job that no hosted runner takes within 15 minutes, often a macOS arm64 job. `runner-retry.yml` then asks for the run's failed jobs again, up to two more times; GitHub keeps every attempt. It does this for any such job of the nightly run, and for a release branch only when no job ran and failed. It is the one workflow with a write permission (`actions: write`).
+Two things cancelled macOS jobs on main. A push cancels the older run in main's group, and a full run takes about two hours, longer than the time between two batches, so the nightly run has its own group. GitHub also cancels a job that no hosted runner takes for some time, between a quarter and half an hour when last measured, often a macOS arm64 job. `runner-retry.yml` then asks for the run's failed jobs again, at most twice; GitHub keeps every attempt. It does this for any such job of the nightly run, and for a release branch only when no job ran and failed. It is the one workflow with a write permission (`actions: write`).
 
 To run only some tests on the macOS runners:
 

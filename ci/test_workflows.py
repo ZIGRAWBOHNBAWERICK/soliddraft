@@ -329,7 +329,6 @@ class NightlyQualification(unittest.TestCase):
             self.assertEqual(selection['work'], dict.fromkeys(('packages', 'test_targets', 'scenarios')))
             self.assertIn('packaging=true', (temporary / 'output').read_text())
 
-
     def test_pushes_and_manual_runs_cannot_cancel_the_nightly_run(self):
         path = next(p for p in WORKFLOWS if p.name == 'hosted.yml')
         group, _, _ = settings(path)

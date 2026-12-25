@@ -1,8 +1,8 @@
 name: Ask again for a runner
 
-# GitHub cancels a job that no hosted runner takes within 15 minutes, which happens often
-# to macOS jobs, and main's daily macOS run and a release branch's need every job to run.
-# Such a job ran nothing, so the run is asked for again, twice at most
+# GitHub cancels a job that no hosted runner takes for some time, which happens often to
+# macOS jobs, and main's daily macOS run and a release branch's need every job to run.
+# Such a job ran nothing, so the run is asked for again, at most twice
 # (ci/retry-unacquired.py).
 
 on:

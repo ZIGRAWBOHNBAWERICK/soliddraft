@@ -155,8 +155,6 @@ struct Folder {
     writer: Option<JoinHandle<()>>,
 }
 
-/// A session folder let go without [`Recovery::close`] keeps its copies, and has all of them
-/// when it is gone: the writer ends before the folder's lock is let go.
 #[cfg(not(target_arch = "wasm32"))]
 impl Folder {
     /// Makes every copy asked for and ends the writer.
@@ -168,6 +166,8 @@ impl Folder {
     }
 }
 
+/// A session folder let go without [`Recovery::close`] keeps its copies, and has all of them
+/// when it is gone: the writer ends before the folder's lock is let go.
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for Folder {
     fn drop(&mut self) {

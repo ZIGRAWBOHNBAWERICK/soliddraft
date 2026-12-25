@@ -240,9 +240,17 @@ impl PartHost {
             (None, Some(max)) if value > max => return Err(format!("{label} must be at most {max}, not {value}.")),
             _ => {}
         }
-        let size = json!({
+        let choices: Vec<f64> = input["choices"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+        if !choices.is_empty() && !choices.contains(&value) {
+            let choices: Vec<String> = choices.iter().map(f64::to_string).collect();
+            return Err(format!("{label} must be one of {}, not {value}.", choices.join(", ")));
+        }
+        let mut size = json!({
             "name": name, "value": input["value"], "min": input["min"], "max": input["max"], "label": input["label"], "line": line,
         });
+        if !input["choices"].is_null() {
+            size["choices"] = input["choices"].clone();
+        }
         let set = json!({ "name": name, "expression": value.to_string() });
         self.command(("set_value".into(), set.to_string(), place.call), &set, line)?;
         self.sizes.push(size);

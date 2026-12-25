@@ -14,7 +14,8 @@ history show which body each feature acts on. Each body rebuilds independently.
 Combine takes a target body, a tool body and Union, Subtract or Intersect. The result
 replaces the target and consumes the tool. Other bodies stay unchanged. Undo restores
 both inputs. Edit the Combine feature to change its operation or tool. A refused
-Combine leaves the part and its undo history unchanged.
+Combine leaves the part and its undo history unchanged. In a script or a tool call the
+operations are `join`, `cut` and `common`.
 
 When both bodies are imported meshes, or Combines of them, Combine joins and cuts them
 triangle by triangle and the result stays a mesh. Faces of the two that lie in one plane
@@ -255,9 +256,11 @@ arc traversed against its own direction, such as a concave bite out of an edge, 
 | Reference plane | an origin plane, earlier reference plane or persistently named planar face, plus a signed offset in millimetres |
 | Sketch | an origin plane, reference plane feature or planar face by persistent name, optionally offset along its normal, and a sketch |
 | Extrude | a profile (a sketch, or a built-in rectangle or circle on a reference plane), boss or cut, blind depth or through all, reversed or not |
+| Revolve | a sketch, an axis by point and direction, an angle, and boss or cut |
 | Extrude end | blind, through all, up to the next boundary, or up to a face by persistent name |
 | Fillet, Chamfer | edges by persistent name, radius or distance |
 | Hole | a planar face by persistent name, centres in the face's sketch frame, diameter, blind depth or through, flat or drill-point tip, counterbore or countersink, stages at either end, and a cosmetic thread |
+| Thread | the round edge of a shaft by persistent name, and the same cosmetic thread as a hole |
 | Slot | a reference plane or planar face, the centres of the run's two ends in its sketch frame, a width, a flat, rounded-U or half-round floor, round or square ends, and a blind depth or through |
 | Base flange | a sketch, a thickness, an inside radius, a K factor or bend table, a width for an open sketch, and a side |
 | Edge flange | an edge by persistent name, a length, an angle, an offset and width along the edge, a setback, a relief and a direction |
@@ -480,6 +483,39 @@ that ends inside the counterbore or the countersink, a tolerance class no intern
 thread has, or a size or pitch that is not in the table. The
 scripted `hole` and `edit_hole` lines take a `thread` with `size`, and optionally
 `pitch`, `class` and `length`; `edit_hole` takes `plain: true` to take a thread out.
+
+### Threads on shafts
+
+**Thread** (Solid, Modify) marks a thread on a shaft. Pick the round edge where the shaft
+meets its end or a chamfer, then a size and a pitch from the same table as a tapped hole's.
+The thread runs from that edge along the shaft, over its whole wall or to a length. The
+class is one ISO 965-1 gives an external thread, a grade from 3 to 9 and e, f, g or h, and
+6g unless chosen.
+
+The shaft keeps its plain cylinder. The viewport marks it as it marks a hole, with the
+circle of the minor diameter on the shaft's end. The part's manufacturing information
+states it as `M8x1.25-6g × 22`, which drawings and STEP files carry, and the length is what
+later cuts leave of it. The shaft is as thick as the thread's nominal diameter or thinner,
+down to its pitch diameter, since a shaft whose thread is rolled is turned to about that.
+Another shaft, a hole's edge or a thread longer than the shaft is refused with the reason.
+
+The `thread` line takes `edge`, `size` and optionally `pitch`, `class` and `length`. With
+`feature` it changes a saved thread.
+
+## Standard parts
+
+**Standard part** (Solid, Create, and Component in an assembly) makes a part from its
+sizes: a hexagon head screw (ISO 4017), a plain washer (ISO 7089), and a splined shaft and
+its hub (ISO 14, light series). A size that its standard lists is a list, any other is a number. In a
+part the new part opens in a tab. In an assembly it is saved beside the assembly and placed in
+it; the browser downloads it.
+
+What comes of it is an ordinary part that keeps its script ([code mode](code-mode.md)). Its
+sizes are its named values: change one in the values table and the part rebuilds.
+
+Each is a script in `crates/soliddraft-app/generators/` with its standard's table in its
+text, and a line in `GENERATORS` (`crates/soliddraft-app/src/generators/mod.rs`). The form
+is made from the script's `size` lines, so a new one needs no code of its own.
 
 Mass properties are requested explicitly from Inspect, Mass props, after selecting
 a solid feature. Editing or displaying the hole does not request this proof. The
@@ -760,6 +796,8 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/15` | The script a part keeps ([code mode](code-mode.md#a-part-and-its-script)). |
 | `soliddraft-part/16` | Sketch planes and curves that follow other parts of an assembly ([assemblies](assemblies.md#editing-a-part-in-context)). A sketch on another part's face saved before format 16 still opens and keeps its older format until it is delinked or made again. |
 | `soliddraft-part/17` | Every part with an imported body or a fitted scan. What a reader made of the file, and the names of the file's faces by their numbers in it, are in `readings.json` and not in the feature ([opening a saved import](exchange.md#opening-a-saved-import)). |
+| `soliddraft-part/18` | Reserved. This version refuses it. |
+| `soliddraft-part/19` | Threads on shafts and revolved cuts. A part without either keeps the format it had. |
 
 A sketch's projected curves are saved where the last build placed them, so a curve whose
 source is lost opens where it was last shown. Files from before that hold them where they

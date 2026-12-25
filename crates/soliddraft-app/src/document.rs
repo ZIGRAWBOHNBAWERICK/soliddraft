@@ -1159,6 +1159,7 @@ pub enum FeatureKind {
     Fillet(FilletParams),
     Chamfer(ChamferParams),
     Hole(model::HoleFeature),
+    Thread(model::ShaftThread),
     Slot(model::slot::SlotFeature),
     BaseFlange(model::sheet_metal::BaseFlangeFeature),
     EdgeFlange(model::sheet_metal::EdgeFlangeFeature),
@@ -1184,6 +1185,7 @@ impl FeatureKind {
             FeatureKind::ReferencePlane(_) => "Plane",
             FeatureKind::Sketch(_) => "Sketch",
             FeatureKind::Extrude(_) => "Boss-Extrude",
+            FeatureKind::Revolve(r) if !r.operation.is_boss() => "Cut-Revolve",
             FeatureKind::Revolve(_) => "Revolve",
             FeatureKind::Sweep(_) => "Sweep",
             FeatureKind::Loft(_) => "Loft",
@@ -1191,6 +1193,7 @@ impl FeatureKind {
             FeatureKind::Fillet(_) => "Fillet",
             FeatureKind::Chamfer(_) => "Chamfer",
             FeatureKind::Hole(_) => "Hole",
+            FeatureKind::Thread(_) => "Thread",
             FeatureKind::Slot(_) => "Slot",
             FeatureKind::BaseFlange(_) => "Base-Flange",
             FeatureKind::EdgeFlange(_) => "Edge-Flange",
@@ -1227,6 +1230,7 @@ impl FeatureKind {
             FeatureKind::Fillet(_) => "fillet",
             FeatureKind::Chamfer(_) => "chamfer",
             FeatureKind::Hole(_) => "hole",
+            FeatureKind::Thread(_) => "thread",
             FeatureKind::Slot(_) => "slot",
             FeatureKind::BaseFlange(_) => "base flange",
             FeatureKind::EdgeFlange(_) => "edge flange",
@@ -1296,6 +1300,7 @@ impl FeatureKind {
             FeatureKind::Sweep(s) => model::FeatureKind::Sweep(s.clone()),
             FeatureKind::Loft(l) => model::FeatureKind::Loft(l.clone()),
             FeatureKind::Hole(h) => model::FeatureKind::Hole(h.clone()),
+            FeatureKind::Thread(t) => model::FeatureKind::Thread(t.clone()),
             FeatureKind::Slot(s) => model::FeatureKind::Slot(s.clone()),
             FeatureKind::BaseFlange(b) => model::FeatureKind::BaseFlange(b.clone()),
             FeatureKind::EdgeFlange(e) => model::FeatureKind::EdgeFlange(e.clone()),
@@ -1402,6 +1407,7 @@ impl FeatureKind {
                 other_distance: b.other_distance,
             }),
             model::FeatureKind::Hole(h) => FeatureKind::Hole(h.clone()),
+            model::FeatureKind::Thread(t) => FeatureKind::Thread(t.clone()),
             model::FeatureKind::Slot(s) => FeatureKind::Slot(s.clone()),
             model::FeatureKind::BaseFlange(b) => FeatureKind::BaseFlange(b.clone()),
             model::FeatureKind::EdgeFlange(e) => FeatureKind::EdgeFlange(e.clone()),
@@ -1680,6 +1686,7 @@ impl Feature {
                 p.draft,
             ),
             FeatureKind::Revolve(r) => format!("{}°", fmt_mm(r.angle_deg)),
+            FeatureKind::Thread(t) => crate::shaft_thread::text(&t.thread),
             FeatureKind::Sweep(s) => match &s.path.offset {
                 Some(offset) => format!("{} mm, offset {} mm", fmt_mm(s.path.length()), fmt_mm(offset.distance)),
                 None => format!("{} mm", fmt_mm(s.path.length())),
@@ -4225,6 +4232,7 @@ impl Document {
                         *b.edges.get_mut(index).ok_or("no such reference")? = edge;
                     }
                     (model::FeatureKind::EdgeFlange(e), EntityRef::Edge(edge)) if index == 0 => *e.edge = edge,
+                    (model::FeatureKind::Thread(t), EntityRef::Edge(edge)) if index == 0 => *t.edge = edge,
                     (model::FeatureKind::Hole(h), EntityRef::Face(face)) if index == 0 => h.face = face,
                     (model::FeatureKind::Mirror(m), EntityRef::Face(face)) if index == 0 => {
                         m.plane = model::PlaneRef::Face { face };
@@ -5779,7 +5787,8 @@ impl Document {
             self.mesh_of(body.ok_or("revolve needs a closed sketch region")?)
         })();
         self.release_all(&made);
-        Ok(Preview { result: None, tool: Some(result?), removes: false, guides: Default::default() })
+        let removes = !params.operation.is_boss();
+        Ok(Preview { result: None, tool: Some(result?), removes, guides: Default::default() })
     }
 
     /// Where a new path starts on a sketch's profiles, and a distance that clears them:
@@ -6526,6 +6535,9 @@ impl Document {
                             self.feature(app_id(r.sketch)).map(|f| f.name.clone()).unwrap_or("missing sketch".into()),
                         ));
                         details.push(("Angle".to_owned(), f.summary()));
+                        if !r.operation.is_boss() {
+                            details.push(("Operation".to_owned(), "Removes material".to_owned()));
+                        }
                     }
                     FeatureKind::Cut(p) => {
                         details.push((
@@ -6568,6 +6580,7 @@ impl Document {
                         details.push(("Size".into(), f.summary()));
                     }
                     FeatureKind::Wrap(_) => details.push(("Operation".into(), f.summary())),
+                    FeatureKind::Thread(_) => details.push(("Thread".into(), f.summary())),
                     FeatureKind::Shell(s) => {
                         let open = match &s.open_faces {
                             model::ShellOpenings::All => "All".to_owned(),
@@ -6982,6 +6995,9 @@ fn view_status(
                         }
                         (model::ReferenceSlot::Edge { index }, model::FeatureKind::EdgeFlange(e)) => {
                             (index as usize, RefKind::Edge, e.edge.label.to_string())
+                        }
+                        (model::ReferenceSlot::Edge { index }, model::FeatureKind::Thread(t)) => {
+                            (index as usize, RefKind::Edge, t.edge.label.to_string())
                         }
                         (model::ReferenceSlot::Face { index }, model::FeatureKind::Wrap(w)) => {
                             let label = w.face.as_ref().map(|f| f.label.clone()).unwrap_or_default();

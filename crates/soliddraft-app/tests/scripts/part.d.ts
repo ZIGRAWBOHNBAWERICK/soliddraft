@@ -17,8 +17,8 @@ declare function version(number: 1): void;
 /**
  * Declares a size of the part and returns its number: const width = size("width", 40, { min: 10,
  * max: 100, label: "Width" }). It makes a named value in the part. A number outside the limits is
- * refused. Declare sizes at the top of the script, each once, with the name and the number written
- * in the call, so the app can change the number.
+ * refused, and so is one that is not in `choices`. Declare sizes at the top of the script, each
+ * once, with the name and the number written in the call, so the app can change the number.
  */
 declare function size(
   name: string,
@@ -28,6 +28,8 @@ declare function size(
     min?: number;
     /** The most it can be */
     max?: number;
+    /** The only numbers it can be, such as the sizes of a standard */
+    choices?: number[];
     /** What to call it in messages, such as Width */
     label?: string;
   },
@@ -1037,8 +1039,8 @@ interface Part {
   };
 
   /**
-   * Add material: revolve a sketch about an axis. Revolve a closed meridian sketch about a
-   * model-space axis.
+   * Add or remove material: revolve a sketch about an axis. Revolve a closed meridian sketch about
+   * a model-space axis. With `cut` it takes the turned shape out of the part.
    */
   revolve(input: {
     /** Angle in degrees, greater than 0 and at most 360 */
@@ -1047,6 +1049,10 @@ interface Part {
     axis_direction: number[];
     /** Point on the axis [x, y, z] in model millimetres */
     axis_origin: number[];
+    /** true takes the turned shape out of the part; default false adds it */
+    cut?: boolean;
+    /** false keeps the result as a separate body; default true joins the part */
+    merge?: boolean;
     /**
      * The sketch's tree name, or `previous` for the sketch the nearest earlier command of this
      * script made
@@ -1608,6 +1614,31 @@ interface Part {
     min_detail?: number;
     /** Length of one period in millimetres */
     period?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Union, subtract or intersect two solid bodies. `common` keeps only what both bodies share,
+   * `cut` takes one away from the other and `join` makes them one. The result is `body`, and the
+   * body named in `with` is used up. Make a second body with merge false. Give `feature` to change
+   * a saved combine.
+   */
+  combine(input: {
+    /**
+     * The body that becomes the result, by its name or the name of a feature in it. An edit keeps
+     * its body
+     */
+    body?: string;
+    /** The name of a combine to change; leave out to add one */
+    feature?: string;
+    /** What becomes of the two bodies */
+    operation: "join" | "cut" | "common";
+    /** The body to combine it with, by its name or the name of a feature in it */
+    with: string;
   }): {
     /** The feature it made or changed; null when it was neither */
     feature: string | null;
@@ -2589,6 +2620,34 @@ interface Part {
     setback?: number;
     /** Width along the edge, mm; the rest of the edge when left out */
     width?: number;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Mark a metric thread on a shaft. A mark, as a tapped hole has: the shaft keeps its plain
+   * cylinder, and drawings and STEP files state the thread. The shaft is as thick as the nominal
+   * diameter, or down to the pitch diameter. Give `feature` to change a saved thread.
+   */
+  thread(input: {
+    /** Tolerance class; leave out for 6g */
+    class?: string;
+    /**
+     * The round edge the thread starts at, by name, where the shaft meets its end or a chamfer. An
+     * edit may leave it out
+     */
+    edge?: string;
+    /** The name of a thread to change; leave out to add one */
+    feature?: string;
+    /** Thread length from the edge, mm; leave out to thread the whole shaft */
+    length?: number;
+    /** Pitch, mm; leave out for the coarse pitch, such as 1 for M8x1 fine */
+    pitch?: number;
+    /** ISO metric nominal diameter, mm: 8 for M8, from M1.6 to M64 */
+    size: number;
   }): {
     /** The feature it made or changed; null when it was neither */
     feature: string | null;

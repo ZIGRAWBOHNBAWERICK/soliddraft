@@ -1,17 +1,22 @@
-//! Cosmetic threads on holes: ISO metric sizes and pitches, the designation a drawing and
-//! a STEP file write, and the tap drill a threaded hole is drilled with.
+//! Cosmetic threads in holes and on shafts: ISO metric sizes and pitches, the designation a
+//! drawing and a STEP file write, and the tap drill a threaded hole is drilled with.
 //!
-//! A thread here is a mark, not geometry. The hole keeps the plain cylinder of its
-//! drill; the part says that the cylinder is tapped, how far, and to which size. The
-//! viewport draws the mark on the wall, a drawing calls the hole out by its designation
-//! (`M6x1-6H`), and a STEP file carries the designation on the hole's diameter.
+//! A thread here is a mark, not geometry. A hole keeps the plain cylinder of its drill and
+//! a shaft its own; the part says that the cylinder is threaded, how far, and to which
+//! size. The viewport draws the mark on the wall, a drawing calls it out by its designation
+//! (`M6x1-6H` in a hole, `M8x1.25-6g` on a shaft), and a STEP file carries the designation
+//! on the cylinder's diameter.
 
 use serde::{Deserialize, Serialize};
-use soliddraft_kernel_api::{BodyId, FaceId, HoleDepth, HoleHead, HolePart, SurfaceKind, Topology, Vec3};
+use soliddraft_kernel_api::{
+    BodyId, CurveKind, EdgeId, EnclosedSupport, ExactSupport, FaceId, HoleDepth, HoleHead, HolePart, SupportEntity,
+    SurfaceKind, Topology, Vec3,
+};
 
 use crate::document::{Document, FeatureStatus};
+use crate::evaluate::Built;
 use crate::feature::{Feature, FeatureId, FeatureKind, PlaneRef};
-use crate::reference::{self, FaceFingerprint, FaceRef, Generator, View};
+use crate::reference::{self, EdgeRef, FaceFingerprint, FaceRef, Generator, NameMap, ReferenceSlot, View};
 
 /// One ISO metric size: its nominal diameter, coarse pitch, the fine pitches ISO 262
 /// selects for it, and the drill ISO 2306 gives for the coarse thread.
@@ -79,17 +84,37 @@ pub const METRIC: &[MetricSize] = &[
 /// Tolerance classes of an internal thread (ISO 965-1), the medium class first.
 pub const INTERNAL_CLASSES: &[&str] = &["6H", "4H", "5H", "7H", "6G"];
 
+/// Tolerance classes of an external thread (ISO 965-1), the medium class first.
+pub const EXTERNAL_CLASSES: &[&str] = &["6g", "4h", "6h", "6e", "8g"];
+
+/// True for a class as ISO 965-1 writes one: a grade and a position, for the pitch diameter
+/// alone or for it and then the crest, in the same position.
+fn is_class(class: &str, grade: std::ops::RangeInclusive<u8>, position: std::ops::RangeInclusive<u8>) -> bool {
+    match *class.as_bytes() {
+        [g, p] => grade.contains(&g) && position.contains(&p),
+        [g, p, crest, q] => grade.contains(&g) && position.contains(&p) && grade.contains(&crest) && p == q,
+        _ => false,
+    }
+}
+
 /// True for a tolerance class of an internal thread as ISO 965-1 writes it: a grade from
 /// 4 to 8 and the position G or H (`6H`), or the pitch diameter's class and then the minor
 /// diameter's, in the same position (`5H6H`).
 pub fn is_internal_class(class: &str) -> bool {
-    let grade = |b: u8| (b'4'..=b'8').contains(&b);
-    let position = |b: u8| b == b'G' || b == b'H';
-    match *class.as_bytes() {
-        [g, p] => grade(g) && position(p),
-        [g, p, crest, q] => grade(g) && position(p) && grade(crest) && p == q,
-        _ => false,
-    }
+    is_class(class, b'4'..=b'8', b'G'..=b'H')
+}
+
+/// True for a tolerance class of an external thread as ISO 965-1 writes it: a grade from 3
+/// to 9 and a position from a to h (`6g`), or the pitch diameter's class and then the major
+/// diameter's, in the same position (`5g6g`).
+pub fn is_external_class(class: &str) -> bool {
+    is_class(class, b'3'..=b'9', b'a'..=b'h')
+}
+
+/// True for the designation of a metric thread on a shaft, such as `M8x1.25-6g`: ISO 965-1
+/// writes the class of an external thread in small letters.
+pub fn is_external(designation: &str) -> bool {
+    designation.trim().rsplit_once('-').is_some_and(|(_, class)| is_external_class(class))
 }
 
 fn same(a: f64, b: f64) -> bool {
@@ -107,7 +132,7 @@ fn number(value: f64) -> String {
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-/// A hole's cosmetic thread.
+/// A cosmetic thread, in a hole or on a shaft.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HoleThread {
     /// Nominal (major) diameter in millimetres: 6 for M6.
@@ -116,8 +141,8 @@ pub struct HoleThread {
     pub pitch: f64,
     /// Tolerance class, such as `6H` or `2B`.
     pub class: String,
-    /// How deep the thread goes from the face the hole starts on, in millimetres. `None`
-    /// threads the whole wall.
+    /// How far the thread goes from the face the hole starts on, or from the edge a shaft's
+    /// thread starts at, in millimetres. `None` threads the whole wall.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<f64>,
     /// Explicit callout designation for non-ISO threads (e.g. `1/4-20 UNC-2B`, `1/4-18 NPT`).
@@ -136,6 +161,11 @@ impl HoleThread {
             length: None,
             designation_override: None,
         }
+    }
+
+    /// The coarse thread of a size on a shaft, in the medium class, along the whole wall.
+    pub fn coarse_on_shaft(size: &MetricSize) -> HoleThread {
+        HoleThread { class: EXTERNAL_CLASSES[0].to_owned(), ..HoleThread::coarse(size) }
     }
 
     /// The designation as a drawing and a STEP file write it, such as `M6x1-6H`,
@@ -179,8 +209,14 @@ impl HoleThread {
         self.size - 1.082_532 * self.pitch
     }
 
-    /// Why the thread cannot be cut in this hole, for people, or `None` when it can.
-    pub fn problem(&self, diameter: f64, depth: &HoleDepth, head: Option<&HoleHead>) -> Option<String> {
+    /// The basic pitch diameter (ISO 724), which is about what a shaft is turned to before
+    /// its thread is rolled.
+    pub fn pitch_diameter(&self) -> f64 {
+        self.size - 0.649_519 * self.pitch
+    }
+
+    /// Why the size, the pitch or the class is not one of the standard's, for people.
+    fn size_problem(&self, is_class: fn(&str) -> bool, classes: &str) -> Option<String> {
         if self.designation_override.is_some() {
             if !(self.size.is_finite() && self.size > 0.0 && self.pitch.is_finite() && self.pitch > 0.0) {
                 return Some("Thread major diameter and pitch must be positive.".to_owned());
@@ -198,15 +234,50 @@ impl HoleThread {
                     pitches.join(", ")
                 ));
             }
-            // An ISO metric thread takes an ISO 965-1 internal class; a thread with its own
+            // An ISO metric thread takes an ISO 965-1 class; a thread with its own
             // designation (UNC, NPT and the like) carries its standard's class instead.
-            if !is_internal_class(self.class.trim()) {
-                return Some(format!(
-                    "{} is not a tolerance class of an internal thread: a grade from 4 to 8 and G or H, such as 6H, \
-                     or the pitch and crest classes, such as 5H6H.",
-                    self.class.trim()
-                ));
+            if !is_class(self.class.trim()) {
+                return Some(format!("{} is not a tolerance class of {classes}", self.class.trim()));
             }
+        }
+        None
+    }
+
+    /// Why the thread is none a shaft can have, for people, or `None`.
+    pub fn shaft_problem(&self) -> Option<String> {
+        const CLASSES: &str = "an external thread: a grade from 3 to 9 and a letter from a to h, such as 6g, or the \
+                               pitch and crest classes, such as 5g6g.";
+        let length = self.length.is_some_and(|length| !(length.is_finite() && length > 0.0));
+        self.size_problem(is_external_class, CLASSES)
+            .or_else(|| length.then(|| "The thread length must be more than zero.".to_owned()))
+    }
+
+    /// Why the thread cannot be on a shaft of this diameter whose wall is `wall` long, for
+    /// people, or `None` when it can.
+    pub fn problem_on_shaft(&self, diameter: f64, wall: f64) -> Option<String> {
+        if let Some(problem) = self.shaft_problem() {
+            return Some(problem);
+        }
+        if diameter > self.size + 1e-6 || diameter < self.pitch_diameter() - 1e-6 {
+            return Some(format!(
+                "A {} thread goes on a shaft from Ø{} to Ø{}; this shaft is Ø{}.",
+                self.designation(),
+                number(self.pitch_diameter()),
+                number(self.size),
+                number(diameter)
+            ));
+        }
+        self.length.filter(|length| *length > wall + 1e-6).map(|length| {
+            format!("The thread is {} mm long but this length of the shaft is {} mm.", number(length), number(wall))
+        })
+    }
+
+    /// Why the thread cannot be cut in this hole, for people, or `None` when it can.
+    pub fn problem(&self, diameter: f64, depth: &HoleDepth, head: Option<&HoleHead>) -> Option<String> {
+        const CLASSES: &str = "an internal thread: a grade from 4 to 8 and G or H, such as 6H, or the pitch and crest \
+                               classes, such as 5H6H.";
+        if let Some(problem) = self.size_problem(is_internal_class, CLASSES) {
+            return Some(problem);
         }
         let tapered_pipe = matches!(self.class.trim(), "NPT" | "Rc" | "PT");
         let min_drill = if tapered_pipe { 0.0 } else { self.minor() - 1e-6 };
@@ -251,20 +322,41 @@ impl HoleThread {
     }
 }
 
-/// One wall of a threaded hole as the part's body has it now: where the thread runs,
-/// for a viewport to draw its mark and for the part's manufacturing information to
-/// state. Lengths are in millimetres along `direction` from `entry`.
+/// The mark of a thread on a shaft, whose round wall keeps its plain cylinder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShaftThread {
+    /// The round edge the thread starts at, where the shaft's wall meets its end or a
+    /// chamfer.
+    pub edge: Box<EdgeRef>,
+    /// The thread. Its length is measured along the wall from the edge.
+    pub thread: HoleThread,
+}
+
+impl ShaftThread {
+    /// The name of the shaft's wall: the round face beside the edge.
+    pub fn wall(&self) -> Option<&FaceRef> {
+        self.edge.faces.iter().find(|face| face.fingerprint.surface == SurfaceKind::Cylinder)
+    }
+}
+
+/// One threaded wall as the part's body has it now, of a hole or of a shaft: where the
+/// thread runs, for a viewport to draw its mark and for the part's manufacturing
+/// information to state. Lengths are in millimetres along `direction` from `entry`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreadedWall {
-    /// The hole feature.
+    /// True for a shaft's wall and false for a hole's.
+    pub on_shaft: bool,
+    /// The hole or thread feature.
     pub feature: FeatureId,
     /// Which of its holes, from zero.
     pub placement: usize,
     /// The thread.
     pub thread: HoleThread,
-    /// The point of the hole's axis in the face the hole starts on.
+    /// The point of the axis in the face the hole starts on, or level with the edge a
+    /// shaft's thread starts at.
     pub entry: Vec3,
-    /// The drilling direction, a unit vector.
+    /// The drilling direction, or the way a shaft's wall goes from there: a unit vector.
     pub direction: Vec3,
     /// The radius of the wall.
     pub radius: f64,
@@ -478,8 +570,8 @@ impl Document {
             .collect()
     }
 
-    /// Every wall of the part's threaded holes that the body still has, with the stretches
-    /// the thread covers on it. A wall a later feature took away has none, and neither has
+    /// Every threaded wall that the body still has, with the stretches the thread covers on
+    /// it: those of the threaded holes, then those of the shafts. A wall a later feature took away has none, and neither has
     /// one whose threaded part a later feature took away; one it shortened has what is
     /// left. In a part of several bodies, each wall is on the body that has it.
     pub fn threaded_walls(&self) -> Vec<ThreadedWall> {
@@ -492,7 +584,15 @@ impl Document {
                 (self.status(feature.id) == Some(&FeatureStatus::Ok)).then_some((feature, hole, thread))
             })
             .collect();
-        if threaded_holes.is_empty() {
+        let shafts: Vec<(&Feature, &ShaftThread)> = self
+            .features()
+            .iter()
+            .filter_map(|feature| {
+                let FeatureKind::Thread(thread) = &feature.kind else { return None };
+                (self.status(feature.id) == Some(&FeatureStatus::Ok)).then_some((feature, thread))
+            })
+            .collect();
+        if threaded_holes.is_empty() && shafts.is_empty() {
             return Vec::new();
         }
         let bodies = self.body_views();
@@ -526,6 +626,7 @@ impl Document {
                 });
                 let radius = faces.iter().find_map(|face| radius.get(face).copied());
                 out.push(ThreadedWall {
+                    on_shaft: false,
                     feature: feature.id,
                     placement,
                     thread: thread.clone(),
@@ -540,8 +641,142 @@ impl Document {
                 });
             }
         }
+        out.extend(
+            shafts.into_iter().filter_map(|(feature, thread)| self.shaft_wall(feature, thread, &bodies, &names)),
+        );
         out
     }
+
+    /// What is left of a shaft's threaded wall, on the body that has it.
+    fn shaft_wall(
+        &self,
+        feature: &Feature,
+        marked: &ShaftThread,
+        bodies: &[(BodyId, Topology)],
+        names: &NameMap,
+    ) -> Option<ThreadedWall> {
+        // The edge is where the feature found it. A later one may have taken it away.
+        let (_, before) = self.bodies_before(feature.id).into_iter().find(|(key, _)| *key == feature.body)?;
+        let topology = self.view_of(before).ok()?;
+        let edge = reference::resolve_edge(&marked.edge, &View { topology: &topology }, names).ok()?;
+        let shaft = self.shaft_at(before, &topology, edge).ok()?;
+        let wall = marked.wall()?;
+        let (body, topology, faces) = bodies.iter().find_map(|(body, topology)| {
+            let faces = reference::resolve_faces(wall, &View { topology }, names).ok()?;
+            (!faces.is_empty()).then_some((*body, topology, faces))
+        })?;
+        let reaches = faces.iter().filter_map(|face| reach(topology, *face, shaft.entry, shaft.direction)).collect();
+        let length = marked.thread.length.unwrap_or(f64::INFINITY);
+        let left: Vec<(f64, f64)> = merged(reaches);
+        let top = left.first()?.0.max(0.0);
+        let spans: Vec<(f64, f64)> = left
+            .into_iter()
+            .map(|(low, high)| (low.max(0.0), high.min(length)))
+            .filter(|(low, high)| *high > low + 1e-6)
+            .collect();
+        (!spans.is_empty()).then(|| ThreadedWall {
+            on_shaft: true,
+            feature: feature.id,
+            placement: 0,
+            thread: marked.thread.clone(),
+            entry: shaft.entry,
+            direction: shaft.direction,
+            radius: shaft.radius,
+            body,
+            faces,
+            top,
+            spans,
+            through: false,
+        })
+    }
+
+    /// The diameter of the shaft beside an edge of the part, and how long its wall is from
+    /// there. `None` when the edge is no end of a shaft's wall.
+    pub fn shaft_beside(&self, edge: &EdgeRef) -> Option<(f64, f64)> {
+        let names = self.name_map();
+        self.body_views().into_iter().find_map(|(body, topology)| {
+            let edge = reference::resolve_edge(edge, &View { topology: &topology }, &names).ok()?;
+            let shaft = self.shaft_at(body, &topology, edge).ok()?;
+            Some((shaft.radius * 2.0, shaft.length))
+        })
+    }
+
+    /// The shaft whose wall begins at a round edge, or why there is none, for people.
+    pub(crate) fn shaft_at(&self, body: BodyId, topology: &Topology, edge: EdgeId) -> Result<Shaft, String> {
+        const PICK: &str = "Pick the round edge at an end of the shaft, where the thread starts.";
+        let edge = topology.edge(edge).filter(|edge| edge.curve == CurveKind::Circle).ok_or(PICK)?;
+        let carriers = self.kernel.face_carriers(body).map_err(|_| PICK)?;
+        let wall = edge.faces.iter().find_map(|face| {
+            let carrier = carriers.iter().find(|carrier| carrier.id == *face)?;
+            Some((*face, carrier.axis?))
+        });
+        let (face, axis) = wall.ok_or(PICK)?;
+        match self.faces_away_from_axis(body, face) {
+            Some(true) => {}
+            Some(false) => return Err("This edge is a hole's. Give the hole a thread instead.".into()),
+            None => return Err("A thread mark needs an exact round face. This one is not exact.".into()),
+        }
+        let entry = axis.point + axis.direction * (edge.midpoint - axis.point).dot(axis.direction);
+        let (low, high) = reach(topology, face, entry, axis.direction).ok_or(PICK)?;
+        let (direction, length) = if high >= -low { (axis.direction, high) } else { (-axis.direction, -low) };
+        Ok(Shaft { entry, direction, radius: axis.radius, length })
+    }
+
+    /// Whether a round face looks away from its axis, as a shaft's does, or towards it, as
+    /// a hole's does. `None` when the kernel cannot say.
+    fn faces_away_from_axis(&self, body: BodyId, face: FaceId) -> Option<bool> {
+        let entity = SupportEntity::Face(face);
+        match self.kernel.entity_support(body, entity) {
+            Ok(ExactSupport::Axis(axis)) => return axis.radius?.outward,
+            Ok(ExactSupport::Enclosed(support)) => {
+                if let EnclosedSupport::Axis { outward, .. } = *support {
+                    return outward;
+                }
+            }
+            _ => {}
+        }
+        // A shaft at an angle to the axes of the part has no exact support, only an enclosed one.
+        match self.kernel.entity_support_enclosed(body, entity) {
+            Ok(EnclosedSupport::Axis { outward, .. }) => outward,
+            _ => None,
+        }
+    }
+
+    /// Checks a thread mark against the shaft it is on. The body stays as it is.
+    pub(crate) fn build_thread(&self, marked: &ShaftThread, current: Option<BodyId>) -> Built {
+        let Some(body) = current else { return Built::failed(current, "A thread needs a shaft to go on.") };
+        let topology = match self.view_of(body) {
+            Ok(topology) => topology,
+            Err(error) => return Built::failed(current, error.to_string()),
+        };
+        let edge = match reference::resolve_edge(&marked.edge, &View { topology: &topology }, &self.name_map()) {
+            Ok(edge) => edge,
+            Err(lost) => {
+                let repair = lost.into_repair(ReferenceSlot::Edge { index: 0 });
+                return Built::pass(FeatureStatus::RepairNeeded(vec![repair]), current);
+            }
+        };
+        let problem = match self.shaft_at(body, &topology, edge) {
+            Ok(shaft) => marked.thread.problem_on_shaft(shaft.radius * 2.0, shaft.length),
+            Err(why) => Some(why),
+        };
+        match problem {
+            Some(problem) => Built::failed(current, problem),
+            None => Built::pass(FeatureStatus::Ok, current),
+        }
+    }
+}
+
+/// A shaft as a thread on it is measured.
+pub(crate) struct Shaft {
+    /// The point of its axis level with the edge the thread starts at.
+    entry: Vec3,
+    /// The way its wall goes from there, a unit vector.
+    direction: Vec3,
+    /// Its radius.
+    radius: f64,
+    /// How long its wall is from there.
+    length: f64,
 }
 
 /// What is left of a hole's wall on the body that has it.

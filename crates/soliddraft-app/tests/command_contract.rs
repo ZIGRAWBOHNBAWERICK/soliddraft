@@ -774,6 +774,16 @@ fn before_shape_options(id: &str, current: &mut Value) {
                     assert!(!schema["required"].as_array().unwrap().contains(&json!("merge")), "merge stays optional");
                 }
             }
+            "revolve" => {
+                for added in ["cut", "merge"] {
+                    assert_eq!(
+                        properties.remove(added),
+                        Some(json!({"type":"boolean"})),
+                        "{added} is one optional flag"
+                    );
+                    assert!(!schema["required"].as_array().unwrap().contains(&json!(added)), "{added} stays optional");
+                }
+            }
             _ => {}
         }
     };
@@ -783,7 +793,7 @@ fn before_shape_options(id: &str, current: &mut Value) {
             let op = line["properties"]["op"]["const"].as_str().unwrap().to_owned();
             remove(&op, line);
         }
-    } else if matches!(id, "loft" | "edit_loft" | "extrude" | "cut") {
+    } else if matches!(id, "loft" | "edit_loft" | "extrude" | "cut" | "revolve") {
         remove(id, &mut current["tool"]["input"]);
     }
 }
@@ -962,7 +972,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
         "Solid",
         &[
             ("Sketch", &["sketch"]),
-            ("Create", &["extrude", "revolve", "sweep", "loft", "new_body"]),
+            ("Create", &["extrude", "revolve", "sweep", "loft", "new_body", "standard_part"]),
             ("Remove", &["cut", "hole", "slot"]),
             (
                 "Modify",
@@ -983,6 +993,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
                     "offset",
                     "thicken",
                     "combine",
+                    "thread",
                 ],
             ),
             ("Pattern", &["linear_pattern", "circular_pattern", "mirror"]),

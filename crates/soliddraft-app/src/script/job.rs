@@ -22,6 +22,7 @@ use web_time::Instant;
 
 use super::{Found, How, Tried, alike, apply, label, sync, told, tools};
 use crate::document::Document;
+use crate::generators::Placing;
 use crate::state::{AppState, NoteKind};
 
 /// Why a second script does not start.
@@ -84,6 +85,8 @@ pub(crate) enum Whose {
     Written,
     /// The app writes an edit into the part's script.
     Follow(Box<sync::Edit>),
+    /// The user makes a standard part, a new one that the open part has nothing to do with.
+    Place(Box<Placing>),
 }
 
 impl Whose {
@@ -102,6 +105,7 @@ impl Whose {
             Self::Panel => ("The part's script", CLEAN),
             Self::Written => ("Saving the part as a script", CLEAN),
             Self::Follow(_) => ("Writing your change in the part's script", "Cancel takes the change back."),
+            Self::Place(placing) => (placing.name.as_str(), "You can go on working while it is made."),
         }
     }
 }
@@ -174,7 +178,12 @@ pub(super) fn start_next(state: &mut AppState) {
     let now = Found::of(&state.doc);
     let Some(next) = &state.script.next else { return };
     let mut why = None;
-    if next.found.part != now.part {
+    if matches!(next.whose, Whose::Place(_)) {
+        // It is made from nothing, whatever becomes of the open part.
+        if state.script.job.is_some() {
+            return;
+        }
+    } else if next.found.part != now.part {
         why = Some(ELSEWHERE);
     } else if !next.found.same_part(now) {
         why = Some(WAITED);
@@ -187,7 +196,7 @@ pub(super) fn start_next(state: &mut AppState) {
     if let Some(why) = why {
         return ended(state, whose, &task, found.part, Err(Failure { message: why.into(), line: None }));
     }
-    let copy = state.doc.scratch();
+    let copy = copy_for(state, &whose);
     let sent = matches!(whose, Whose::Assistant { .. });
     if let Err(message) = begin(state, task, whose, copy) {
         if sent {
@@ -202,13 +211,22 @@ pub(crate) fn start(state: &mut AppState, task: Task, whose: Whose) -> Result<()
     if busy(state) {
         return Err(BUSY.into());
     }
-    if state.script.job.is_some() || !sync::settled_now(state) {
+    let waits = !matches!(whose, Whose::Place(_)) && !sync::settled_now(state);
+    if state.script.job.is_some() || waits {
         let (found, source) = (Found::of(&state.doc), own_source(state));
         state.script.next = Some(Next { task, whose, found, source });
         return Ok(());
     }
-    let copy = state.doc.scratch();
+    let copy = copy_for(state, &whose);
     begin(state, task, whose, copy)
+}
+
+/// The part a task works on: a copy of the open one, or an empty one for a standard part.
+fn copy_for(state: &AppState, whose: &Whose) -> Document {
+    match whose {
+        Whose::Place(placing) => crate::generators::empty(state, &placing.name),
+        _ => state.doc.scratch(),
+    }
 }
 
 /// Starts writing an edit into the part's script. `copy` is the part with that edit.
@@ -295,6 +313,7 @@ pub(crate) fn poll(state: &mut AppState) {
     // An edit is written into the script while the user makes the next one.
     let same = match job.whose {
         Whose::Follow(_) => job.found.part == state.doc.instance(),
+        Whose::Place(_) => true,
         _ => job.found == Found::of(&state.doc),
     };
     let ran = if job.cancelled {
@@ -317,7 +336,7 @@ pub(crate) fn poll(state: &mut AppState) {
     let (cancelled, part) = (job.cancelled, job.found.part);
     // Its thread, its process and its worker go first.
     drop(job);
-    let ran = ran.and_then(|ran| on_the_page(state, ran, &task, whose.is_assistant()));
+    let ran = ran.and_then(|ran| on_the_page(|| copy_for(state, &whose), ran, &task, whose.is_assistant()));
     let whose = match whose {
         Whose::Follow(_) if !same => return,
         Whose::Follow(edit) => return sync::settled(state, *edit, ran, cancelled),
@@ -329,6 +348,10 @@ pub(crate) fn poll(state: &mut AppState) {
 
 /// Gives what a script came to, on `part`, to whoever asked for it.
 fn ended(state: &mut AppState, whose: Whose, task: &Task, part: DocumentId, mut tried: Result<Tried, Failure>) {
+    if let Whose::Place(placing) = whose {
+        let tried = tried.map_err(|failure| Failure { line: None, ..failure });
+        return crate::generators::ended(state, &placing, tried);
+    }
     if tried.is_ok() && !matches!(whose, Whose::Assistant { .. }) && (state.in_sketch() || state.editor.is_some()) {
         tried = Err(Failure { message: OPENED.into(), line: None });
     }
@@ -362,7 +385,7 @@ fn ended(state: &mut AppState, whose: Whose, task: &Task, part: DocumentId, mut 
             super::panel::ended(state, part, source, &ran);
             told(state, "Script", ran);
         }
-        Whose::Follow(_) => {}
+        Whose::Follow(_) | Whose::Place(_) => {}
         Whose::Assistant { input, caller } => {
             state.script.answer = Some(match tried {
                 Ok(tried) => tools::output(state.assistant_tools().proposed_script(&input, tried, &caller)),
@@ -373,14 +396,19 @@ fn ended(state: &mut AppState, whose: Whose, task: &Task, part: DocumentId, mut 
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn on_the_page(_: &AppState, ran: Ran, _: &Task, _: bool) -> Result<Option<Tried>, Failure> {
+fn on_the_page(_: impl FnOnce() -> Document, ran: Ran, _: &Task, _: bool) -> Result<Option<Tried>, Failure> {
     Ok(ran)
 }
 
-/// The worker's result on a copy of the page's part: the whole part it made, or its commands
+/// The worker's result on `copy`, the part it was sent: the whole part it made, or its commands
 /// run again. The assistant's card shows its commands, so those always run.
 #[cfg(target_arch = "wasm32")]
-fn on_the_page(state: &AppState, mut answer: Ran, task: &Task, assistant: bool) -> Result<Option<Tried>, Failure> {
+fn on_the_page(
+    copy: impl FnOnce() -> Document,
+    mut answer: Ran,
+    task: &Task,
+    assistant: bool,
+) -> Result<Option<Tried>, Failure> {
     let refused = |error: String| Failure { message: super::host::plainly(&error), line: None };
     fn read<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Failure> {
         serde_json::from_value(value).map_err(|_| Failure { message: LOST.into(), line: None })
@@ -394,7 +422,7 @@ fn on_the_page(state: &AppState, mut answer: Ran, task: &Task, assistant: bool) 
     let calls: Vec<soliddraft_model::ScriptCall> = read(answer["calls"].take())?;
     let (report, made) = (answer["report"].take(), answer["made"].take());
     if !assistant && !made.is_null() {
-        let mut scratch = state.doc.scratch();
+        let mut scratch = copy();
         scratch.become_whole(read(made)?).map_err(refused)?;
         scratch.active_body = answer["active_body"].as_u64().unwrap_or_default() as u32;
         let (lines, snapshot) = (Vec::new(), None);
@@ -402,7 +430,7 @@ fn on_the_page(state: &AppState, mut answer: Ran, task: &Task, assistant: bool) 
     }
     let plan = calls.iter().flat_map(|call| call.made.iter().copied()).collect();
     let fresh = matches!(task, Task::Run { fresh: true, .. });
-    let mut host = super::host::PartHost::new(&state.doc, assistant, fresh, plan);
+    let mut host = super::host::PartHost::new(&copy(), assistant, fresh, plan);
     host.again(called).map_err(refused)?;
     let super::host::Left { doc: mut scratch, whole, called, calls, lines, .. } = host.finish()?;
     let snapshot = if assistant { super::picture::snapshot(&mut scratch) } else { None };

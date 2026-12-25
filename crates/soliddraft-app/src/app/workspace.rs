@@ -583,6 +583,18 @@ impl SolidDraftApp {
     }
 
     /// Shows a part that was just opened, or why it could not be.
+    /// Opens the standard part that was made, in a tab of its own unless the open part is an
+    /// empty new one. It is not saved yet.
+    fn open_standard_part(&mut self) {
+        let Some(part) = self.state.generators.made.take() else { return };
+        let open = &self.state.doc;
+        self.state.open_in_new_tab = !open.features.is_empty() || open.dirty || open.path.is_some();
+        self.state.start = None;
+        let said = format!("Made {}", part.name);
+        self.opened(Ok(*part));
+        self.state.note(said, NoteKind::Ok);
+    }
+
     pub(super) fn opened(&mut self, opened: Result<Document, String>) {
         self.opened_from(opened, None);
     }
@@ -1139,6 +1151,7 @@ impl eframe::App for SolidDraftApp {
         }
         self.state.part_proof.poll(&self.state.doc, ctx);
         crate::script::poll(&mut self.state);
+        self.open_standard_part();
         // Hover info is derived from the viewport's last pick so every panel sees the same name.
         let viewport = &self.state.viewport;
         self.state.hover_info = viewport
@@ -1161,6 +1174,7 @@ impl eframe::App for SolidDraftApp {
         crate::import::report::notice(ctx, &self.state);
         crate::script::job::window(ctx, &mut self.state);
         crate::script::panel::window(ctx, &mut self.state);
+        crate::generators::panel::window(ctx, &mut self.state);
         self.building(ctx);
         crate::preferences::window(ctx, &mut self.preferences, &mut self.state);
         self.apply_actions(ctx);

@@ -1165,6 +1165,11 @@ impl Placing {
     }
 }
 
+/// Places a part file the app has just written.
+pub(crate) fn insert_file(state: &mut AppState, path: PathBuf) {
+    insert(state, vec![Placing::File(path)]);
+}
+
 /// Places each file in the open assembly, pinned at its revision now. The first
 /// component goes at the origin and each later one beside what is there, along x. A file
 /// handed to the page is held first, so the assembly finds it again.

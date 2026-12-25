@@ -2,6 +2,7 @@
 
 use super::SolidDraftApp;
 use crate::document::{Command, DraftParams, FeatureId, FeatureKind, FeatureStatus, HoleParams, Selection};
+use crate::shaft_thread::ThreadForm;
 use crate::sheet_metal::form::{EdgeFlangeForm, PICK_AN_EDGE, fit_to_sketch};
 use crate::state::{AppAction, EditorParams, NoteKind};
 
@@ -47,6 +48,7 @@ impl SolidDraftApp {
                             .map(|sf| sf.sketch.clone());
                         EditorParams::Hole(Box::new(HoleParams::from_model(h, sketch_body)))
                     }
+                    FeatureKind::Thread(t) => EditorParams::Thread(ThreadForm::of(&self.state.doc, t)),
                     FeatureKind::Pattern(p) => EditorParams::Pattern(p.clone()),
                     FeatureKind::ReferencePlane(p) => EditorParams::ReferencePlane(p.clone()),
                     FeatureKind::Mirror(m) => EditorParams::Mirror(m.clone()),
@@ -237,6 +239,17 @@ impl SolidDraftApp {
                             return;
                         };
                         let kind = FeatureKind::EdgeFlange(flange);
+                        match target {
+                            Some(id) => Command::EditFeature { id, kind },
+                            None => Command::AddFeature(kind),
+                        }
+                    }
+                    (target, EditorParams::Thread(form)) => {
+                        let Some(thread) = form.feature() else {
+                            self.refuse(reopen, crate::shaft_thread::PICK_AN_EDGE.into());
+                            return;
+                        };
+                        let kind = FeatureKind::Thread(thread);
                         match target {
                             Some(id) => Command::EditFeature { id, kind },
                             None => Command::AddFeature(kind),

@@ -14,6 +14,9 @@
 // by hand, which becomes a script and is made 12 thick. The text of the part's script comes
 // from the read-only `shown_part_script` export.
 //
+// Standard parts: a screw made from the form and made longer, and a splined shaft and its hub
+// placed in an assembly from the same form.
+//
 // The report of the last run comes from the read-only `shown_script` export.
 
 import fs from 'node:fs';
@@ -146,6 +149,53 @@ async function inStep(v) {
   await v.settle(1500);
 }
 
+// Fills the Standard part form and makes the part: `type` is picked unless it is the first.
+async function standardPart(v, type) {
+  await v.command('Standard part');
+  if (type) {
+    await v.click(await v.control('Standard part type'));
+    await v.click(await v.control(`Standard part ${type}`));
+  }
+  await v.shot(`standard-part-${type ?? 'form'}`);
+  await v.click(await v.control('Place standard part'));
+}
+
+// A screw from the form, made longer in the values table, and a splined shaft and its hub
+// placed in an assembly. The numbers are the desktop's (crates/soliddraft-app/tests/generators.rs).
+async function standardParts(v) {
+  await v.load();
+  await v.click(NEW_PART);
+  await v.settle(1500);
+  await standardPart(v);
+  await script(v, 'the screw from the form', text => text.includes('size("length", 30'));
+  same((await run(v, 'measure.ts')).volume_mm3, 2277.5, 'the M8 x 30 screw');
+  await v.shot('screw');
+  await v.command('Parameters');
+  await v.click(await v.control('Expand'));
+  await size(v, 'length', '40');
+  await script(v, 'the screw made 40 long', text => text.includes('size("length", 40'));
+  await v.click(await v.control('Back to dock'));
+  same((await run(v, 'measure.ts')).volume_mm3, 2780.15, 'the M8 x 40 screw');
+
+  await v.load();
+  await v.command('New assembly');
+  await v.assembly('a new assembly', shown => shown.active);
+  for (const [type, name, count] of [
+    ['Splined shaft', 'Splined shaft 26 x 40.dwprt', 1],
+    ['Splined hub', 'Splined hub 26 x 40 x 9.dwprt', 2],
+  ]) {
+    const file = await v.download(type, () => standardPart(v, type));
+    same(path.basename(file), name, `the file of the ${type}`);
+    const shown = await v.assembly(type, assembly => assembly.components?.length === count && !assembly.loading);
+    check(shown.held.includes(name), `${name} is not held: ${JSON.stringify(shown.held)}`);
+  }
+  await v.settle(2000);
+  await v.shot('splined-pair');
+  await v.load();
+  await v.click(NEW_PART);
+  await v.settle(1500);
+}
+
 async function main() {
   browser = await new CanvasBrowser({
     chrome, profile, size: { width: 1400, height: 813 }, url, out, downloads, extra,
@@ -192,6 +242,7 @@ async function main() {
   await v.shot('c2-pin');
 
   await inStep(v);
+  await standardParts(v);
 
   same((await run(v, 'c4-plate.ts')).volume_mm3, 80360.28, 'the plate');
   const save = label => v.download(label, () => v.key('s', 'KeyS', 83, 2, 's'));

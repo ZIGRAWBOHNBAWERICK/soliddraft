@@ -13,8 +13,8 @@
 //!   `/8` for graded wall thickness, `/9` for slots, stepped holes, grid patterns,
 //!   fillet setback fits and faces replaced onto a plane, `/10` for wraps and fills,
 //!   `/11` for offset paths, `/13` for sheet metal, `/15` for a part that keeps its script,
-//!   `/16` for references to other parts of an assembly, or `/17` for bodies read from a
-//!   file), the part's name and units, every feature in tree order with its parameters, sketch
+//!   `/16` for references to other parts of an assembly, `/17` for bodies read from a
+//!   file, or `/19` for threads on shafts and turned cuts), the part's name and units, every feature in tree order with its parameters, sketch
 //!   and persistent
 //!   references, the rollback bar and the next free feature id, and when it has them
 //!   the part's text properties and its material and appearance assignments with copies
@@ -137,12 +137,19 @@ const IN_CONTEXT_VERSION: u32 = 16;
 /// the names of the file's faces by their numbers in it.
 pub const READINGS_FORMAT: &str = "soliddraft-part/17";
 const READINGS_VERSION: u32 = 17;
+/// Held for a part that keeps the pose of an import. This version does not read it.
+const RESERVED_VERSION: u32 = 18;
+/// Parts with the mark of a thread on a shaft, or with a turned cut, require this version,
+/// which also reads everything before it. An older reader does not know the one, and would
+/// add what the other takes away.
+pub const THREAD_MARK_FORMAT: &str = "soliddraft-part/19";
+const THREAD_MARK_VERSION: u32 = 19;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
 const EARLY_OPTIONS_VERSION: u32 = 4;
 /// The newest part major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = READINGS_VERSION;
+pub const NEWEST_FORMAT: u32 = THREAD_MARK_VERSION;
 /// The format tag of part files from before the document envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-part/1";
 /// The file name extension parts are saved under.
@@ -169,7 +176,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {THREAD_MARK_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -303,7 +310,9 @@ impl Document {
         let holds = |needs: fn(&[Feature]) -> bool| {
             needs(&self.features) || unsaid_edits.iter().any(|edit| needs(&edit.before.features))
         };
-        let format = if holds(reads_files) {
+        let format = if holds(uses_thread_marks) {
+            THREAD_MARK_FORMAT
+        } else if holds(reads_files) {
             READINGS_FORMAT
         } else if holds(crate::context::needs_format) {
             IN_CONTEXT_FORMAT
@@ -633,7 +642,7 @@ impl Document {
     ) -> Result<Document, FileError> {
         let probe: Value = serde_json::from_str(text)?;
         let found = probe.get("format").and_then(|f| f.as_str()).unwrap_or_default().to_string();
-        let known = |m: &u32| (1..=newest).contains(m);
+        let known = |m: &u32| (1..=newest).contains(m) && *m != RESERVED_VERSION;
         let Some(version) = format_major(&found, "soliddraft-part").filter(known) else {
             return Err(FileError::Format { found });
         };
@@ -723,6 +732,11 @@ impl Document {
         if version < SHARED_EVIDENCE_VERSION && shared {
             return Err(FileError::Invalid(format!(
                 "shared import evidence requires {SHARED_EVIDENCE_FORMAT} or later"
+            )));
+        }
+        if version < THREAD_MARK_VERSION && uses_thread_marks(&recipe.features) {
+            return Err(FileError::Invalid(format!(
+                "threads on shafts and turned cuts require {THREAD_MARK_FORMAT} or later"
             )));
         }
         if version < SCRIPT_VERSION && recipe.script.is_some() {
@@ -860,6 +874,15 @@ fn as_stated(now: ContentHash, stated_revision: &Option<(ContentHash, ContentHas
         Some((opened, stated)) if *opened == now => stated.clone(),
         _ => now,
     }
+}
+
+/// Whether a shaft has a thread mark, or a revolve takes material away.
+fn uses_thread_marks(features: &[Feature]) -> bool {
+    features.iter().any(|f| match &f.kind {
+        crate::FeatureKind::Thread(_) => true,
+        crate::FeatureKind::Revolve(revolve) => !revolve.operation.is_boss(),
+        _ => false,
+    })
 }
 
 fn uses_sheet_metal(features: &[Feature]) -> bool {

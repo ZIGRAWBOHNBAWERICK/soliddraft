@@ -91,6 +91,7 @@ pub use reference::{
 };
 pub use script::{Contents, Due, Outcome, PartScript, ScriptCall, Settled, WholePart};
 pub use sketch_links::{LinkSource, place_link, project_context, project_curve};
+pub use thread::ShaftThread;
 pub use value_expr::{Expression, FORMULA_FUNCTIONS, ValueTable, formula_error_code, names as expression_names};
 
 /// The sketch types features are built from.

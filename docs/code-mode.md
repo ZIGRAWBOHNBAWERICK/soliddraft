@@ -22,7 +22,7 @@ part.hole({ face: part.face({ feature: "Disc", side: "top" }), points, diameter:
 
 - **In the app**, desktop or browser: type `Run script` in the command line and choose a `.ts` file. The window stays usable while it runs, and a script that takes a while shows a Cancel. The status bar shows the volume and mass, or the reason it failed and the line. Click the status for the whole text. If the part changes, or a sketch or feature is opened, before the script ends, nothing is applied.
 - **On the command line**: `soliddraft script run flange.ts --save flange.dwprt --snapshot flange.png`. `--open` starts from a saved part. The report prints as JSON. `soliddraft script save plate.dwprt plate.ts` writes a part as a script.
-- **From the assistant or an MCP client**: the `run_script` tool. The assistant's script becomes a card with Preview, Apply and Discard, as its other changes do. The card holds for the part as the script found it: once the part changes, Apply refuses it. With `functions` in place of `script`, the tool gives the declarations of the functions named and runs nothing; `["script"]` gives the script the part keeps.
+- **From the assistant or an MCP client**: the `run_script` tool. The assistant's script becomes a card with Preview, Apply and Discard, as its other changes do. The card holds for the part as the script found it: once the part changes, Apply refuses it. With `functions` in place of `script`, the tool gives the declarations of the functions named and runs nothing; `["script"]` gives the script the part keeps. An empty list also names the [standard parts](modelling.md#standard-parts) with their sizes, and `["standard_part.bolt"]` gives the script of one, to run with other numbers.
 
 ## What a run does
 
@@ -77,7 +77,7 @@ A point of a `sketch` or a `hole` is `[x, y, z]` in the part or `[u, v]` on the 
 
 ## Sizes and the version
 
-`size(name, number, { min, max, label })` makes a named value in the part and returns the number. A number outside its limits is refused. Sizes go at the top, each once, with the name and number written in the call, so the app can find and change the number. A number that is worked out, or `size` under another name, is refused.
+`size(name, number, { min, max, choices, label })` makes a named value in the part and returns the number. A number outside its limits is refused, and so is one that is not in `choices`, the list of a standard's sizes. Sizes go at the top, each once, with the name and number written in the call, so the app can find and change the number. A number that is worked out, or `size` under another name, is refused.
 
 `version(1)` on the first line states the version of the script format. A script without it runs as version 1.
 

@@ -638,7 +638,16 @@ mod tests {
         let tops: Vec<OccurrencePath> = session.components().iter().map(|row| session.doc.table().path(*row)).collect();
         session.chosen = vec![group];
         opened(&mut state, Some(mesh.clone()));
-        let mut app = Harness::builder().with_size(egui::vec2(400.0, 600.0)).build_ui_state(panel, state);
+        let mut ready = false;
+        let draw = move |ui: &mut egui::Ui, state: &mut AppState| {
+            if std::mem::replace(&mut ready, true) {
+                panel(ui, state);
+            } else {
+                // The fonts are there from the next frame.
+                theme::install(ui.ctx(), theme::Mode::Light);
+            }
+        };
+        let mut app = Harness::builder().with_size(egui::vec2(400.0, 600.0)).build_ui_state(draw, state);
         app.run_steps(2);
         // A second look would put the real count back.
         let found = app.state_mut().assembly.solids.found.as_mut().unwrap().1.as_mut().unwrap();

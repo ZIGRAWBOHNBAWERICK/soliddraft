@@ -1,0 +1,40 @@
+name: Ask again for a runner
+
+# GitHub cancels a job that no hosted runner takes within 15 minutes, which happens often
+# to macOS jobs, and main's daily macOS run and a release branch's need every job to run.
+# Such a job ran nothing, so the run is asked for again, twice at most
+# (ci/retry-unacquired.py).
+
+on:
+  workflow_run:
+    workflows: [Hosted CI]
+    types: [completed]
+
+permissions:
+  contents: read
+  checks: read
+  actions: write
+
+concurrency:
+  group: runner-retry-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/')) && github.run_id || github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release/') && !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  retry:
+    name: Ask again for jobs no runner took
+    # A pull request can come from a branch of any name, so release branches count by push.
+    if: >-
+      github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 3 &&
+      (github.event.workflow_run.event == 'schedule' ||
+      (github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'release/')))
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: python3 ci/retry-unacquired.py "$EVENT" "$RUN" "$ATTEMPT"

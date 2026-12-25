@@ -6,8 +6,8 @@
 //! to keep `p1.qif` and the inspection CSV beside it as `p1.csv`. Set
 //! `SOLIDDRAFT_QIF_SCHEMA` to the QIF 3.0 `QIFDocument.xsd` and the test also runs
 //! `crates/soliddraft-exchange/tests/check-qif.py`, which validates the file against that
-//! schema and reads each requirement back against the CSV. That script's
-//! `--fetch-schema` option downloads the pinned schema.
+//! schema and reads each requirement back against the CSV. The pinned schema is in
+//! `crates/soliddraft-exchange/tests/qif-3.0`.
 
 #[path = "support/bracket_pmi.rs"]
 mod bracket;

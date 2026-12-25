@@ -22,7 +22,7 @@ the reading does not depend on the file's numbering. A text value of two lines, 
 writes on two lines of its CSV file, is read as the one value it is. `--print` writes the whole reading in
 the form the check compares; an expectation keeps the manufacturing information types.
 
-`install <dir>` downloads the pinned SFA, checks its checksum, puts sfa-cl.exe in <dir>,
+`install <dir>` takes the SFA release pinned in ci/downloads.json (see ci/fetch.py), puts sfa-cl.exe in <dir>,
 installs SFA's IFCsvr STEP toolkit without a window when it is missing, and turns DEP off
 for sfa-cl.exe, which Windows Server would otherwise end at its first exception.
 
@@ -34,8 +34,6 @@ while Excel is open. This checker belongs to CI. The application never runs SFA.
 """
 
 import csv
-import hashlib
-import io
 import json
 import os
 import pathlib
@@ -45,14 +43,11 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 import zipfile
 
+import fetch
+
 VERSION = "5.54"
-URL = ("https://raw.githubusercontent.com/usnistgov/SFA/"
-       "1236017676c0fa1f24f0fb4642fb088437a406f7/Release/SFA-5.54.zip")
-SHA256 = "796b5c162c7751d6eb5a5ed3b4866bd41bfac8b22fae5213d9eb3066df6c1582"
 # The toolkit version SFA 5.54 requires, from its source (sfa-proc.tcl, installIFCsvr).
 IFCSVR_VERSION = 20260820
 IFCSVR_KEY = (r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
@@ -228,18 +223,6 @@ def analyse(sfa, step, work):
     return output, directory
 
 
-def download():
-    for attempt in range(1, 6):
-        try:
-            request = urllib.request.Request(URL, headers={"User-Agent": "soliddraft-ci"})
-            with urllib.request.urlopen(request, timeout=300) as response:
-                return response.read()
-        except (OSError, urllib.error.URLError) as error:
-            if attempt == 5:
-                raise SystemExit(f"SFA download failed after 5 attempts: {error}")
-            time.sleep(5 * 2 ** (attempt - 1))
-
-
 def ifcsvr_version():
     import winreg
 
@@ -255,10 +238,8 @@ def ifcsvr_version():
 def install(directory):
     directory = pathlib.Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    payload = download()
-    if hashlib.sha256(payload).hexdigest() != SHA256:
-        raise SystemExit("SFA checksum mismatch")
-    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+    (release,) = fetch.get("sfa")
+    with zipfile.ZipFile(release) as archive:
         (directory / "sfa-cl.exe").write_bytes(archive.read("sfa-cl.exe"))
     print(f"SFA {VERSION} command-line version in {directory}")
     if ifcsvr_version() >= IFCSVR_VERSION:

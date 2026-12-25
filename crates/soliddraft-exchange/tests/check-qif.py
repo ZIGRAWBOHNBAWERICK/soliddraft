@@ -1,31 +1,22 @@
-"""Check the P1 QIF/CSV pair using an installed copy of the DMSC QIF 3.0 XSDs.
+"""Check the P1 QIF/CSV pair against the DMSC QIF 3.0 XSDs.
 
 Generate the pair with SOLIDDRAFT_QIF_PROOF_DIR=<directory> cargo test --locked
 -p soliddraft-model --lib p1_inspection_qif_exports_requirements_without_inventing_results.
 Then run: python3 crates/soliddraft-exchange/tests/check-qif.py <directory> <QIFDocument.xsd>
 
-Use the QIFApplications/QIFDocument.xsd entry point from the DMSC standard download:
-https://qifstandards.org/download/. The QIF Community's pinned originals are also at
-https://github.com/QualityInformationFramework/qif-community/tree/64268c175a3058d09db29c14869b94b781518709/bindings/CPP-Kramer/schema
-(restore the .xsd names and QIFApplications/QIFLibrary layout specified by the includes).
-Set XML_CATALOG_FILES if the schema imports the W3C XML Signature XSD by URL;
-the catalog must resolve that URL to a local copy. Validation never uses the network.
-
-python3 crates/soliddraft-exchange/tests/check-qif.py --fetch-schema <directory> downloads
-those pinned originals and the W3C XML Signature XSD, checks each file's SHA-256, lays
-them out and writes <directory>/catalog.xml. A schema under <directory>/QIFApplications
-is then read with that catalog unless XML_CATALOG_FILES is set.
+The schema is kept beside this script, in qif-3.0/QIFApplications/QIFDocument.xsd (see
+qif-3.0/README.md). Another copy, such as the DMSC standard download, works too: set
+XML_CATALOG_FILES if it imports the W3C XML Signature XSD by URL, so that the URL resolves
+to a local copy. Validation never uses the network.
 """
 
 import argparse
 import csv
 from decimal import Decimal
-import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
-import urllib.request
 import xml.etree.ElementTree as ET
 
 
@@ -44,63 +35,6 @@ KINDS = {
     "flatness": "Flatness",
     "perpendicularity": "Perpendicularity",
 }
-
-
-SCHEMA_URL = (
-    "https://raw.githubusercontent.com/QualityInformationFramework/qif-community/"
-    "64268c175a3058d09db29c14869b94b781518709/bindings/CPP-Kramer/schema/{}.xsdOrig"
-)
-# Each QIF 3.0 schema file: the directory its includes expect and the SHA-256 of the original.
-SCHEMA_FILES = {
-    "Auxiliary": ("QIFLibrary", "150a36ecb3c65a9445abce9bef3a64177676ffc06e86bdbda07ed6d20b59b174"),
-    "Characteristics": ("QIFLibrary", "b1ae69690beb595684ae3e0331d3f6620528149ce78301c4b9e457aad555424c"),
-    "Expressions": ("QIFLibrary", "80943086f5016aa0de39413cbe88ad43f339e5a2f6b1a6d4ef66b827df26b2e9"),
-    "Features": ("QIFLibrary", "56e3b158520c2a10ec30f95431ef2c8f575f4fccb5cd587d8eccc64419cf4f7c"),
-    "GenericExpressions": ("QIFLibrary", "b7f66b79ec023acca8620a56ea5d236289711cd48392484295dfa6e82ca5b309"),
-    "Geometry": ("QIFLibrary", "9bd36632c905d30db98873c710c461563ae424c7b51fc9afbbdf9ccbfc842bb3"),
-    "IntermediatesPMI": ("QIFLibrary", "e87a0ba98a26805740b0994e61934084459187865cf19b4da52a36a4d37d24b1"),
-    "Primitives": ("QIFLibrary", "86b7b41d39513e35db0450a1ad87cecc7cdf5e8e96c2a4ff7d3a5bb13f92e34c"),
-    "PrimitivesPD": ("QIFLibrary", "deb51dcce67aff6132b25a0c662395f6923f9798e5db7db55a092fc31f5e6550"),
-    "PrimitivesPMI": ("QIFLibrary", "fb769a42b798d7406b4cf4731d82103f8a5239fcb11742b489b8dbdd2d6c2ee7"),
-    "QIFDocument": ("QIFApplications", "eb39d286eb88011c8e9552632b4a5a895a29674f1275111c80204525979f3207"),
-    "QIFMeasurementResources": ("QIFApplications", "dd90810ac9bc63a07c94c07264e64f8da2d4677aeb6b28ae0274413624c50d8c"),
-    "QIFPlan": ("QIFApplications", "c74dd143903f00fba72991fb7221b103b45fd5dd90d9100cd86a8ca70fced347"),
-    "QIFProduct": ("QIFApplications", "cfaf1440190e6d96f5d0057f6bae698fefc89fa1d2e05063cc519fe1eef18bee"),
-    "QIFResults": ("QIFApplications", "edf41446f5e13782393ee777774369049af604d2a9e956391d421481e752f8c8"),
-    "QIFRules": ("QIFApplications", "c23ac9be0c97372907b33b2c0c5343d8ea99ee5b5577f4f00a069743a49c6582"),
-    "QIFStatistics": ("QIFApplications", "b69648bde41e398432fec86ce542d6a51cdff7a5b03a518db4b057eaa6ccf537"),
-    "Statistics": ("QIFLibrary", "b06e945adc9014f33a237689689266dfb21017f5dd0038ea3b5009634d125689"),
-    "Topology": ("QIFLibrary", "14ebba816c899e499644e6700c0bcf8e3c1ee8116a8f731f0dc0bd3871473c74"),
-    "Traceability": ("QIFLibrary", "ec7c0131aeffdd423567fc2b0f8d5a113e7a219fbe363101c6d329731f2a0f5b"),
-    "Units": ("QIFLibrary", "8d803747ec896032c89b3cd1a0d9239acacd49f88f4e6d06770beb2e5054bf0f"),
-    "Visualization": ("QIFLibrary", "df1d637b95ec8ccd62afb38fda1209c6e49e34d049ff24f11c85900b7b3b6d41"),
-}
-XMLDSIG_URL = "http://www.w3.org/TR/2002/REC-xmldsig-core-20020212/xmldsig-core-schema.xsd"
-XMLDSIG_SHA256 = "35cf8197da812c85e40d57891b35c94187569ed474a2dac813ce5090dafcd35c"
-
-
-def download(url, sha256):
-    request = urllib.request.Request(url, headers={"User-Agent": "soliddraft-ci"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        data = response.read()
-    assert hashlib.sha256(data).hexdigest() == sha256, f"{url} does not have the pinned SHA-256"
-    return data
-
-
-def fetch_schema(root):
-    for name, (directory, sha256) in SCHEMA_FILES.items():
-        (root / directory).mkdir(parents=True, exist_ok=True)
-        (root / directory / f"{name}.xsd").write_bytes(download(SCHEMA_URL.format(name), sha256))
-    (root / "QIFLibrary" / "xmldsig-core-schema.xsd").write_bytes(download(XMLDSIG_URL, XMLDSIG_SHA256))
-    (root / "catalog.xml").write_text(
-        '<?xml version="1.0"?>\n'
-        '<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog">\n'
-        f'  <uri name="{XMLDSIG_URL}" uri="QIFLibrary/xmldsig-core-schema.xsd"/>\n'
-        f'  <system systemId="{XMLDSIG_URL}" uri="QIFLibrary/xmldsig-core-schema.xsd"/>\n'
-        "</catalog>\n",
-        encoding="utf-8",
-    )
-    print(f"QIF 3.0 schema in {root / 'QIFApplications' / 'QIFDocument.xsd'}")
 
 
 def validate(qif, schema):
@@ -274,15 +208,9 @@ def check(xml, csv_path):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--fetch-schema", type=Path, metavar="DIRECTORY")
-    parser.add_argument("proof_dir", type=Path, nargs="?")
-    parser.add_argument("schema", type=Path, nargs="?")
+    parser.add_argument("proof_dir", type=Path)
+    parser.add_argument("schema", type=Path)
     args = parser.parse_args()
-    if args.fetch_schema:
-        fetch_schema(args.fetch_schema)
-    elif args.proof_dir and args.schema:
-        qif = args.proof_dir / "p1.qif"
-        validate(qif, args.schema)
-        check(qif, args.proof_dir / "p1.csv")
-    else:
-        parser.error("give a proof directory and a schema, or --fetch-schema")
+    qif = args.proof_dir / "p1.qif"
+    validate(qif, args.schema)
+    check(qif, args.proof_dir / "p1.csv")

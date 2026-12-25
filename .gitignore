@@ -1,3 +1,4 @@
 /target/
+/.ci-downloads/
 .claude/settings.local.json
 __pycache__/

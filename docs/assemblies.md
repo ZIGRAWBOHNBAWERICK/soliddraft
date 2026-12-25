@@ -1419,8 +1419,8 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   references from, so the app hands the loader each inserted file's bytes through its
   revision store (`AssemblyDocument::new_with` with `OpenOptions::revisions`). The first
   save stores every reference relative to the new file.
-- **Standard part** (Component) makes a screw, a washer or a splined shaft or hub from its
-  sizes, saves it beside the assembly and places it; see
+- **Standard part** (Component) makes a screw, nut, washer, ball bearing, spur gear, splined
+  shaft or hub, belt pulley or timing belt from its sizes, saves it beside the assembly and places it; see
   [modelling.md](modelling.md#standard-parts). An assembly that is not saved yet asks where
   the part goes.
 - **Update** accepts every source together or keeps the previous assembly with a repair

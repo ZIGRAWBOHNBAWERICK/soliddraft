@@ -92,7 +92,9 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
         .default_pos(ctx.content_rect().center())
         .open(&mut open);
     form.show(ctx, |ui| {
-        let shown = ComboBox::from_id_salt("standard_part").width(220.0).selected_text(panel.generator.title);
+        // Tall enough for every generator: a list that scrolls hides its last ones.
+        let shown = ComboBox::from_id_salt("standard_part").width(220.0).height(400.0);
+        let shown = shown.selected_text(panel.generator.title);
         let shown = shown.show_ui(ui, |ui| {
             for generator in &GENERATORS {
                 let row = ui.selectable_label(generator.id == picked.id, generator.title);

@@ -48,6 +48,9 @@ const EMPTY: &str =
 pub enum Task {
     /// Run a script, on an empty part when it is `fresh`.
     Run { source: String, fresh: bool },
+    /// Run the script of a standard part on an empty part. Nobody reads its report, so the
+    /// part is not measured before it is handed over.
+    Place { source: String },
     /// Write the part as a script.
     Write,
     /// Write the part's last edit into its script.
@@ -65,6 +68,10 @@ fn perform(
     match task {
         Task::Run { source, fresh } => {
             let how = How { assistant, fresh: *fresh, quiet: false };
+            super::attempt(doc, source, how, &alike(doc), stopped).map(Some)
+        }
+        Task::Place { source } => {
+            let how = How { fresh: true, quiet: true, ..How::default() };
             super::attempt(doc, source, how, &alike(doc), stopped).map(Some)
         }
         Task::Write => sync::written(doc, stopped).map(Some).map_err(refused),
@@ -429,7 +436,7 @@ fn on_the_page(
         return Ok(Some(Tried { source, whole: true, called, calls, lines, report, snapshot, scratch, told }));
     }
     let plan = calls.iter().flat_map(|call| call.made.iter().copied()).collect();
-    let fresh = matches!(task, Task::Run { fresh: true, .. });
+    let fresh = matches!(task, Task::Run { fresh: true, .. } | Task::Place { .. });
     let mut host = super::host::PartHost::new(&copy(), assistant, fresh, plan);
     host.again(called).map_err(refused)?;
     let super::host::Left { doc: mut scratch, whole, called, calls, lines, .. } = host.finish()?;

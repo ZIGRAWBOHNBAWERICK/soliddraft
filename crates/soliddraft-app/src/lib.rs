@@ -94,6 +94,7 @@ mod step_assembly;
 pub mod subassembly;
 pub mod sweep_panel;
 pub mod theme;
+pub mod timeline;
 pub mod to_solid;
 pub mod tool_palette;
 pub mod top_bar;

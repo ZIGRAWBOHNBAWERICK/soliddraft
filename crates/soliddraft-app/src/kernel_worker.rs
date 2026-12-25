@@ -114,7 +114,7 @@ impl Host {
     }
 
     /// [`Host::run`], handing a checked build's part over to `early` as soon as it is
-    /// rebuilt, before its checked meshes are made.
+    /// rebuilt, before its checked meshes are made, and what a motion check has found so far.
     pub fn run_with(&mut self, part: &[u8], job: &Job, early: &dyn Fn(Vec<u8>)) -> Result<serde_json::Value, String> {
         let kernel = self.kernel.clone();
         if let Job::StepPart { name, part_number, colour } = job {
@@ -138,7 +138,12 @@ impl Host {
         }
         if let Job::Motion { task } = job {
             let task = serde_json::from_value(task.clone()).map_err(|error| error.to_string())?;
-            let answer = soliddraft_assembly::MotionRig::run(&mut self.rig, &kernel, part, &task);
+            let tell = |found: soliddraft_assembly::MotionAnswer| {
+                if let Ok(found) = serde_json::to_vec(&found) {
+                    early(found);
+                }
+            };
+            let answer = soliddraft_assembly::MotionRig::run(&mut self.rig, &kernel, part, &task, &tell);
             // The page takes places and times, and none of the builds.
             let _ = self.take_hand_over();
             return serde_json::to_value(answer?).map_err(|error| error.to_string());
@@ -350,6 +355,8 @@ mod browser {
         waiting: HashMap<u64, Waiting>,
         /// What runs when a job hands its rebuilt part over before its answer.
         early: HashMap<u64, Box<dyn FnMut()>>,
+        /// Who takes what a motion check has found so far.
+        told: HashMap<u64, Box<dyn FnMut(&[u8])>>,
         /// The running script's own time so far in milliseconds, and since when it runs;
         /// none while one of its commands does. Both are by the worker's clock.
         script: (f64, Option<f64>),
@@ -380,6 +387,7 @@ mod browser {
 
         fn answer(&mut self, id: u64, result: Result<serde_json::Value, String>, hand_over: &[u8]) {
             self.early.remove(&id);
+            self.told.remove(&id);
             if let Some((answered, ctx, kernel, _, _)) = self.waiting.remove(&id) {
                 // The builds come first, so a rebuild the answer starts takes them.
                 if !hand_over.is_empty()
@@ -395,6 +403,7 @@ mod browser {
         fn stop(&mut self, reason: &str) {
             self.stopped = true;
             self.early.clear();
+            self.told.clear();
             for (_, (answered, ctx, _, _, _)) in self.waiting.drain() {
                 answered(Err(format!("The kernel worker stopped: {reason}. Try again.")));
                 ctx.request_repaint();
@@ -475,15 +484,25 @@ mod browser {
             ctx: &egui::Context,
             answered: impl FnOnce(Result<serde_json::Value, String>) + 'static,
         ) -> Result<(), String> {
+            self.submit_told(part, job, ctx, None, answered)
+        }
+
+        /// [`Self::submit`], with `told` taking what the job has found so far, when it says.
+        fn submit_told(
+            &self,
+            part: Vec<u8>,
+            job: &Job,
+            ctx: &egui::Context,
+            told: Option<Box<dyn FnMut(&[u8])>>,
+            answered: impl FnOnce(Result<serde_json::Value, String>) + 'static,
+        ) -> Result<(), String> {
             let id = NEXT.with(|next| next.replace(next.get() + 1));
             let header = serde_json::to_string(job).map_err(|error| error.to_string())?;
             let sent = Sent { slot: job.slot(), header, part };
             post(&self.client.worker, id, &sent)?;
-            self.client
-                .shared
-                .borrow_mut()
-                .waiting
-                .insert(id, (Box::new(answered), ctx.clone(), self.kernel.clone(), Box::new(|| false), sent));
+            let mut shared = self.client.shared.borrow_mut();
+            shared.told.extend(told.map(|told| (id, told)));
+            shared.waiting.insert(id, (Box::new(answered), ctx.clone(), self.kernel.clone(), Box::new(|| false), sent));
             Ok(())
         }
     }
@@ -493,8 +512,8 @@ mod browser {
         static MOTIONS: RefCell<HashMap<&'static str, OwnWorker>> = RefCell::new(HashMap::new());
     }
 
-    /// Checks an assembly's motions on workers of their own: one for drags, one for clashes. Each
-    /// keeps the assembly it was sent for the next check, until a check nobody waits for any
+    /// Checks an assembly's motions on workers of their own: one for drags, one for clashes and
+    /// one that solves the timeline. Each keeps the assembly it was sent for the next check, until a check nobody waits for any
     /// more ends it.
     pub struct MotionWorkers {
         ctx: egui::Context,
@@ -527,7 +546,13 @@ mod browser {
                     let ended = MOTIONS.with_borrow_mut(|motions| motions.remove(slot));
                     drop(ended);
                 }));
-                worker.submit(rig.to_vec(), &Job::Motion { task }, &self.ctx, move |answer| {
+                let telling = send.clone();
+                let told = Box::new(move |found: &[u8]| {
+                    if let Ok(found) = serde_json::from_slice(found) {
+                        let _ = telling.send(Ok(found));
+                    }
+                });
+                worker.submit_told(rig.to_vec(), &Job::Motion { task }, &self.ctx, Some(told), move |answer| {
                     let own =
                         |error: String| if error.starts_with("The kernel worker") { STOPPED.into() } else { error };
                     let read = |answer| serde_json::from_value(answer).map_err(|_| STOPPED.to_owned());
@@ -573,8 +598,14 @@ mod browser {
             // The interface already asked again; nobody waits for this answer.
             shared.waiting.remove(&id);
             shared.early.remove(&id);
+            shared.told.remove(&id);
         } else if let Ok(early) = get(data, "early").dyn_into::<js_sys::Uint8Array>() {
-            if shared.live(id) {
+            if let Some(told) = shared.told.get_mut(&id) {
+                told(&early.to_vec());
+                if let Some((_, ctx, _, _, _)) = shared.waiting.get(&id) {
+                    ctx.request_repaint();
+                }
+            } else if shared.live(id) {
                 shared.early(id, &early.to_vec());
             }
         } else if let Some(answer) = get(data, "answer").as_string() {
@@ -1159,20 +1190,22 @@ mod tests {
         ) -> soliddraft_assembly::MotionReply {
             let (send, reply) = std::sync::mpsc::channel();
             let header = serde_json::to_string(&Job::Motion { task: serde_json::to_value(&task).unwrap() }).unwrap();
-            let answer = self.0.lock().unwrap().run(&rig, &serde_json::from_str(&header).unwrap());
+            let tell = |found: Vec<u8>| send.send(Ok(serde_json::from_slice(&found).unwrap())).unwrap();
+            let answer = self.0.lock().unwrap().run_with(&rig, &serde_json::from_str(&header).unwrap(), &tell);
             let answer = answer.map(|answer| serde_json::from_str(&answer.to_string()).unwrap());
             send.send(answer).unwrap();
             reply
         }
     }
 
-    /// The browser's route for guarded drags and clashes: the assembly goes to the worker with
+    /// The browser's route for guarded drags, clashes and playing: the assembly goes to the worker with
     /// edits no file has, and what comes back is what a thread of the desktop finds.
     #[test]
     fn a_motion_checked_by_the_worker_is_the_one_the_desktop_checks() {
         use glam::DVec3;
         use soliddraft_assembly::{
-            Alignment, AssemblyDocument, EndpointSelector, FaceSelector, OpenOptions, Placement,
+            Alignment, AssemblyDocument, CameraKey, EndpointSelector, FaceSelector, OpenOptions, Placement,
+            TimelineEdit,
         };
         let mut block = crate::document::Document::new("Block", crate::startup::kernel());
         let params = crate::document::ExtrudeParams::default();
@@ -1211,6 +1244,19 @@ mod tests {
                 assert!(std::time::Instant::now() < until, "the check never ended");
                 std::thread::sleep(std::time::Duration::from_millis(2));
             };
+            doc.begin_motion().unwrap();
+            while doc.motion_solved().working {
+                doc.poll_motion().unwrap();
+                wait();
+            }
+            let solved = doc.motion_solved();
+            assert!(solved.whole && solved.stops.is_none(), "{solved:?}");
+            let middle = doc.place_at(0.5).unwrap();
+            // A view is no part of the motion: a key of it leaves what is solved.
+            let view = CameraKey { time: 0.0, target: [0.0; 3], distance: 900.0, yaw: 0.0, pitch: 30.0 };
+            doc.edit_timeline(&TimelineEdit { camera: Some(vec![view]), ..TimelineEdit::default() }).unwrap();
+            assert_eq!(doc.motion_solved(), solved);
+            assert!(doc.undo());
             doc.begin_clashes().unwrap();
             let clashes = loop {
                 match doc.poll_clashes() {
@@ -1232,12 +1278,13 @@ mod tests {
             let stopped = doc.table().world(row);
             doc.cancel_drag();
             assert!(doc.undo());
-            (clashes, report, stopped)
+            (clashes, report, stopped, middle)
         };
         let desktop = hosted(false);
         let browser = hosted(true);
         assert_eq!(browser, desktop);
-        let (clashes, report, stopped) = desktop;
+        let (clashes, report, stopped, middle) = desktop;
+        assert!((middle.parts[1].1.translation.z - 200.0).abs() < 1e-9, "{middle:?}");
         assert_eq!(clashes.clashes.len(), 1, "{clashes:?}");
         let clash = &clashes.clashes[0];
         assert!(clash.first > 0.0 && clash.last == 1.0, "{clash:?}");

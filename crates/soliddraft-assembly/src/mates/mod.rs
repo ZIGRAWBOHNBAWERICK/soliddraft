@@ -1303,7 +1303,7 @@ impl MateEntry {
 }
 
 /// Why a mate command was refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RefusalCode {
     /// A numerical solve did not produce a certified placement.
@@ -1384,7 +1384,7 @@ impl RefusalCode {
 
 /// A refused mate command: what kind of refusal, what to tell the user, and what it
 /// involved. The accepted assembly is exactly as it was.
-#[derive(Clone, Debug, PartialEq, Serialize, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[error("{}: {message}", code.as_str())]
 pub struct MateRefusal {
     /// The kind of refusal.
@@ -1393,13 +1393,13 @@ pub struct MateRefusal {
     /// The problem, for people.
     pub message: String,
     /// The mates involved, by name.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mates: Vec<String>,
     /// How many freedoms the candidate would leave, when that is the problem.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining_dof: Option<usize>,
     /// The free motions, when that is the problem.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub free: Vec<FreeMotion>,
     /// How much of a change was done when its parts stopped, in percent.
     #[serde(skip)]

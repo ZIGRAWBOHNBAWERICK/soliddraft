@@ -372,8 +372,10 @@ pub struct AssemblyDocument {
     pub(crate) explode_moved: Vec<(OccurrenceIndex, Placement)>,
     pub(crate) motion: Option<crate::interference::motion::Motion>,
     pub(crate) motion_report: Option<crate::interference::motion::MotionReport>,
-    /// The search for the motion's clashes under way, and the assembly it was asked for.
-    pub(crate) clash_check: Option<(crate::interference::motion::Job, Assembly)>,
+    /// The search for the motion's clashes under way.
+    pub(crate) clash_check: Option<crate::interference::motion::ClashCheck>,
+    /// The timeline's motion being solved beside the window.
+    pub(crate) solving: Option<crate::timeline::beside::Solving>,
     /// What runs motion checks, when not a thread of their own.
     pub(crate) motion_host: Option<Arc<dyn crate::interference::motion::MotionHost>>,
     undo: Vec<Record>,
@@ -551,6 +553,7 @@ impl AssemblyDocument {
             motion: None,
             motion_report: None,
             clash_check: None,
+            solving: None,
             motion_host: None,
             undo: Vec::new(),
             redo: Vec::new(),

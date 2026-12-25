@@ -77,6 +77,8 @@ pub(crate) enum Task {
     Drag { held: OccurrencePath, at: Box<Frame>, target: Placement, clearance: f64, push: bool },
     /// Every clash of the timeline's motion.
     Clashes,
+    /// The timeline's motion from frame `first` on. `from` is the one before it.
+    Play { first: usize, from: Option<Box<Frame>> },
 }
 
 impl MotionTask {
@@ -85,24 +87,40 @@ impl MotionTask {
         match self.0 {
             Task::Drag { .. } => "guarded_drag",
             Task::Clashes => "motion_clashes",
+            Task::Play { .. } => "motion_play",
         }
     }
 }
 
-/// What a motion check found.
+/// What a motion check found, or has found so far.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MotionAnswer(pub(crate) Answer);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Answer {
-    Drag { at: Box<Frame>, report: MotionReport },
+    Drag {
+        at: Box<Frame>,
+        report: MotionReport,
+    },
     Clashes(MotionClashes),
+    /// How far the search for clashes has followed the motion, in seconds. More is to come.
+    Reached(f64),
+    /// Frames of the timeline's motion from `first` on. More is to come.
+    Frames {
+        first: usize,
+        frames: Vec<Frame>,
+    },
+    /// Every frame there is has been told, and why there are no more when the mates stop them.
+    Played {
+        stopped: Option<Box<MateRefusal>>,
+    },
 }
 
 /// Runs motion checks where the document has no thread to run them on.
 pub trait MotionHost: Send + Sync {
-    /// Starts `task` on the document `rig` holds ([`MotionRig`]) and answers on the channel.
+    /// Starts `task` on the document `rig` holds ([`MotionRig`]) and answers on the channel, with
+    /// what it tells on the way before that.
     /// Stopping `wanted` says that nobody waits for the answer any more.
     fn start(&self, rig: Arc<Vec<u8>>, task: MotionTask, wanted: &Interrupt) -> MotionReply;
 }
@@ -124,8 +142,9 @@ impl Drop for Job {
 }
 
 impl Job {
-    /// The answer, once it is there. `meshes` takes the certified meshes made for it.
-    fn take(&self, meshes: &mut Certified) -> Option<Result<MotionAnswer, String>> {
+    /// What it tells next, once it is there: the answer, or how far it has come before that.
+    /// `meshes` takes the certified meshes made for it.
+    pub(crate) fn take(&self, meshes: &mut Certified) -> Option<Result<MotionAnswer, String>> {
         const ENDED: &str = "the motion check ended without a result";
         if let Some(hosted) = &self.hosted {
             return match hosted.try_recv() {
@@ -145,6 +164,15 @@ impl Job {
             Err(mpsc::TryRecvError::Disconnected) => Some(Err(ENDED.into())),
         }
     }
+}
+
+/// A search for the clashes of the timeline's motion.
+pub(crate) struct ClashCheck {
+    job: Job,
+    /// The motion it was asked for.
+    basis: crate::timeline::beside::MotionBasis,
+    /// How far it has come, in seconds.
+    reached: f64,
 }
 
 pub(crate) struct Motion {
@@ -274,7 +302,7 @@ impl AssemblyDocument {
     }
 
     /// Starts `task` on a copy of this document. `rig` keeps the copy a host takes.
-    fn start_check(&self, task: Task, rig: &mut Option<Arc<Vec<u8>>>) -> Result<Job, String> {
+    pub(crate) fn start_check(&self, task: Task, rig: &mut Option<Arc<Vec<u8>>>) -> Result<Job, String> {
         // The answer is the same wherever it is worked out, so it has the usual work limits.
         let wanted = Interrupt::within_limits();
         let (send, reply) = mpsc::channel();
@@ -293,7 +321,10 @@ impl AssemblyDocument {
         copy.cancel_drag();
         let stop = wanted.clone();
         let work = move || {
-            let answer = stop.run(|| copy.check_motion(&task));
+            let tell = |answer| {
+                let _ = send.send((Ok(answer), None));
+            };
+            let answer = stop.run(|| copy.check_motion(&task, &tell));
             let _ = send.send((answer, Some(std::mem::take(&mut copy.certified))));
         };
         std::thread::Builder::new().name("motion-check".into()).spawn(work).map_err(|e| e.to_string())?;
@@ -307,7 +338,7 @@ impl AssemblyDocument {
         self.collapse();
         self.finish_loading();
         let job = self.start_check(Task::Clashes, &mut None)?;
-        self.clash_check = Some((job, (*self.assembly).clone()));
+        self.clash_check = Some(ClashCheck { job, basis: self.motion_basis(), reached: 0.0 });
         Ok(())
     }
 
@@ -316,20 +347,28 @@ impl AssemblyDocument {
         self.clash_check.is_some()
     }
 
-    /// The answer of [`Self::begin_clashes`] once it is there, for the assembly as it was then.
-    /// An edit since then ends it.
+    /// How far [`Self::begin_clashes`] has followed the motion, in seconds from its start.
+    pub fn clashes_reached(&self) -> Option<f64> {
+        self.clash_check.as_ref().map(|check| check.reached)
+    }
+
+    /// The answer of [`Self::begin_clashes`] once it is there, for the motion as it was then.
+    /// An edit that moves the parts otherwise ends it.
     pub fn poll_clashes(&mut self) -> Option<Result<MotionClashes, String>> {
-        let (job, asked) = self.clash_check.as_ref()?;
-        if *asked != *self.assembly {
-            self.clash_check = None;
+        let mut check = self.clash_check.take()?;
+        if !self.moves_as(&check.basis) {
             return Some(Err("the assembly changed before its motion was followed to the end".into()));
         }
-        let answer = job.take(&mut self.certified)?;
-        self.clash_check = None;
-        Some(answer.and_then(|answer| match answer.0 {
-            Answer::Clashes(found) => Ok(found),
-            Answer::Drag { .. } => Err("the motion check gave another answer".into()),
-        }))
+        while let Some(answer) = check.job.take(&mut self.certified) {
+            match answer {
+                Ok(MotionAnswer(Answer::Reached(time))) => check.reached = time,
+                Ok(MotionAnswer(Answer::Clashes(found))) => return Some(Ok(found)),
+                Ok(_) => return Some(Err("the motion check gave another answer".into())),
+                Err(why) => return Some(Err(why)),
+            }
+        }
+        self.clash_check = Some(check);
+        None
     }
 
     /// Stops what [`Self::begin_clashes`] started.
@@ -337,11 +376,20 @@ impl AssemblyDocument {
         self.clash_check = None;
     }
 
-    /// Does `task` here and now, under the thread's [`Interrupt`].
-    pub(crate) fn check_motion(&mut self, task: &MotionTask) -> Result<MotionAnswer, String> {
+    /// Does `task` here and now, under the thread's [`Interrupt`], and tells how it goes.
+    pub(crate) fn check_motion(
+        &mut self,
+        task: &MotionTask,
+        tell: &dyn Fn(MotionAnswer),
+    ) -> Result<MotionAnswer, String> {
         match &task.0 {
             Task::Clashes => {
-                self.motion_clashes().map(|found| MotionAnswer(Answer::Clashes(found))).map_err(|e| e.message)
+                let found = self.clashes_told(&|time| tell(MotionAnswer(Answer::Reached(time))));
+                found.map(|found| MotionAnswer(Answer::Clashes(found))).map_err(|e| e.message)
+            }
+            Task::Play { first, from } => {
+                let stopped = self.play_beside(*first, from.as_deref().cloned(), tell)?;
+                Ok(MotionAnswer(Answer::Played { stopped }))
             }
             Task::Drag { held, at, target, clearance, push } => {
                 let base = self.assembly.clone();
@@ -552,12 +600,14 @@ pub struct MotionRig {
 }
 
 impl MotionRig {
-    /// Runs `task` on the document `bytes` hold, on the one `kept` when it is the same.
+    /// Runs `task` on the document `bytes` hold, on the one `kept` when it is the same, and
+    /// tells how it goes.
     pub fn run(
         kept: &mut Option<MotionRig>,
         kernel: &Arc<dyn soliddraft_kernel_api::Kernel>,
         bytes: &[u8],
         task: &MotionTask,
+        tell: &dyn Fn(MotionAnswer),
     ) -> Result<MotionAnswer, String> {
         if kept.as_ref().is_none_or(|rig| rig.bytes != bytes) {
             let mut doc = AssemblyDocument::from_motion_rig(bytes, kernel)?;
@@ -567,7 +617,7 @@ impl MotionRig {
             }
             *kept = Some(MotionRig { bytes: bytes.to_vec(), doc });
         }
-        kept.as_mut().expect("just opened").doc.check_motion(task)
+        kept.as_mut().expect("just opened").doc.check_motion(task, tell)
     }
 }
 

@@ -22,9 +22,11 @@
 //! on the time alone, not on what was asked before, and changes neither the assembly nor its
 //! undo.
 //!
-//! A long motion is worked out on a thread of its own under a
-//! [`soliddraft_kernel_api::Interrupt`]: stopping that ends the call at the next solve, and the
-//! frames found so far are kept for the next one.
+//! A long motion is worked out beside the window ([`beside`]), or on a thread of the caller's own
+//! under a [`soliddraft_kernel_api::Interrupt`]: stopping either ends it at the next solve, and
+//! the frames found so far are kept for the next one.
+
+pub(crate) mod beside;
 
 use glam::DVec3;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -212,6 +214,14 @@ impl Timeline {
         self.motion.as_ref().map_or(&[], |m| &m.keys)
     }
 
+    /// What the timeline has `mate` at `time`, evenly between the keys around it. `None` when it
+    /// does not drive it.
+    pub fn value_at(&self, mate: MateId, time: f64) -> Option<f64> {
+        let keys = self.motion_keys();
+        let own = &keys[keys.partition_point(|k| k.mate < mate)..keys.partition_point(|k| k.mate <= mate)];
+        around(own, |k| k.time, time).map(|(a, b, share)| between(a.value, b.value, share))
+    }
+
     /// When the last thing on it is over.
     pub fn length(&self) -> f64 {
         let keys = self.motion_keys().iter().map(|k| k.time);
@@ -333,6 +343,11 @@ pub(crate) fn ends(keys: &[MotionKey]) -> f64 {
     keys.iter().map(|k| k.time).fold(0.0, f64::max)
 }
 
+/// The last frame at or before `time`. A time a rounding short of a frame is that frame.
+fn frame_before(time: f64) -> usize {
+    (time * FRAMES_PER_SECOND + 1e-9).floor() as usize
+}
+
 /// Whether whoever asked for the motion no longer wants it.
 pub(crate) fn interrupted() -> bool {
     Interrupt::current().is_some_and(|i| i.stopped())
@@ -392,7 +407,8 @@ impl Frame {
 pub(crate) type Mated = (Vec<(OccurrencePath, Placement)>, Vec<f64>);
 
 /// A motion as far as it has been solved. Derived: dropping it changes nothing but how soon
-/// the next answer comes.
+/// the next answer comes. It rests on what moves the parts alone, so an edit of anything else,
+/// the camera and the explode steps' times among them, keeps it.
 pub(crate) struct Played {
     base: Assembly,
     /// Whether it goes on from the way the assembly was going.
@@ -403,6 +419,20 @@ pub(crate) struct Played {
     frames: Vec<Frame>,
     /// Why there is no next frame.
     stopped: Option<MateRefusal>,
+}
+
+impl Played {
+    /// Whether it is the motion along `keys` of `truth`.
+    fn is(&self, truth: &Assembly, keys: &[MotionKey], onward: bool) -> bool {
+        self.keys == keys
+            && self.onward == onward
+            && if onward {
+                // Its end becomes the truth, so it rests on all of that.
+                self.base == *truth && self.base.heading.agrees(&truth.heading)
+            } else {
+                beside::moves_alike(&self.base, truth)
+            }
+    }
 }
 
 impl AssemblyDocument {
@@ -429,7 +459,18 @@ impl AssemblyDocument {
             (true, true, false) => "Camera keys",
             _ => "Timeline",
         };
-        self.transact(label, false, |_, truth| edit.apply(truth))
+        self.finish_loading();
+        let mut candidate = self.assembly().clone();
+        edit.apply(&mut candidate)?;
+        if candidate == self.assembly {
+            return Ok(());
+        }
+        // No mate changes, so none is solved again and how they are solved stays as it was.
+        let status = self.solver_status.take();
+        if !self.publish(label, candidate)? {
+            self.solver_status = status;
+        }
+        Ok(())
     }
 
     /// The timeline `edit` would leave, or why it cannot be made. Changes nothing.
@@ -522,28 +563,7 @@ impl AssemblyDocument {
         read: impl FnOnce(&AssemblyDocument, &[OccurrencePath], &Frame, Assembly) -> Result<T, MateRefusal>,
     ) -> Result<T, MateRefusal> {
         self.finish_loading();
-        let now = self.played.take();
-        let kept = now.filter(|p| {
-            let truth = self.assembly();
-            p.keys == keys
-                && p.onward == onward
-                && p.base == *truth
-                && (!onward || p.base.heading.agrees(&truth.heading))
-        });
-        let mut played = kept.unwrap_or_else(|| {
-            let mut base = self.assembly().clone();
-            if !onward {
-                base.heading = Heading::default();
-            }
-            Played {
-                base,
-                onward,
-                keys: keys.to_vec(),
-                parts: self.placed_occurrences().into_iter().filter(|o| o.is_active_leaf()).map(|o| o.path).collect(),
-                frames: Vec::new(),
-                stopped: None,
-            }
-        });
+        let mut played = self.take_played(keys, onward);
         let found = self.play(&mut played, time).and_then(|frame| {
             let state = frame.onto(&played.base)?;
             read(self, &played.parts, &frame, state)
@@ -552,10 +572,32 @@ impl AssemblyDocument {
         found
     }
 
+    /// The motion along `keys` as far as it is solved, taken out of the document: what was kept
+    /// when it is still that motion, or else none of it yet.
+    fn take_played(&mut self, keys: &[MotionKey], onward: bool) -> Played {
+        let kept = self.played.take().filter(|p| p.is(self.assembly(), keys, onward));
+        kept.unwrap_or_else(|| self.unplayed(keys, onward))
+    }
+
+    /// The motion along `keys` with nothing of it solved.
+    fn unplayed(&self, keys: &[MotionKey], onward: bool) -> Played {
+        let mut base = self.assembly().clone();
+        if !onward {
+            base.heading = Heading::default();
+        }
+        Played {
+            base,
+            onward,
+            keys: keys.to_vec(),
+            parts: self.placed_occurrences().into_iter().filter(|o| o.is_active_leaf()).map(|o| o.path).collect(),
+            frames: Vec::new(),
+            stopped: None,
+        }
+    }
+
     /// The motion `time` seconds in.
     fn play(&mut self, played: &mut Played, time: f64) -> Result<Frame, MateRefusal> {
-        // A time a rounding short of a frame is that frame.
-        let whole = (time * FRAMES_PER_SECOND + 1e-9).floor() as usize;
+        let whole = frame_before(time);
         self.play_through(played, whole)?;
         let from = whole as f64 / FRAMES_PER_SECOND;
         if time <= from + 1e-9 {
@@ -574,39 +616,41 @@ impl AssemblyDocument {
 
     /// Solves the frames up to `last` that are not solved yet.
     fn play_through(&mut self, played: &mut Played, last: usize) -> Result<(), MateRefusal> {
-        let at = |k: usize| k as f64 / FRAMES_PER_SECOND;
         while played.frames.len() <= last {
             if let Some(refusal) = &played.stopped {
                 return Err(refusal.clone());
             }
-            let k = played.frames.len();
-            let next = match played.frames.last() {
-                None => {
-                    let values = values_at(&played.keys, 0.0);
-                    self.step_to(&played.base, &values).map(|state| Frame::of(&played.base, &state, values))
-                }
-                Some(frame) => self.advance(played, frame, at(k - 1), at(k)),
-            };
-            match next {
+            match self.frame(played, played.frames.last(), played.frames.len()) {
                 Ok(frame) => played.frames.push(frame),
                 // Stopped from outside, it goes on from here when it is asked again.
                 Err(_) if interrupted() => return Err(cancelled()),
-                Err(refusal) => {
-                    let time = if k == 0 { 0.0 } else { self.stop(played, at(k - 1), at(k)) };
-                    if interrupted() {
-                        return Err(cancelled());
-                    }
-                    let message = format!("the motion stops at {time:.2} s: {}", refusal.message);
-                    played.stopped = Some(MateRefusal { message, ..refusal });
-                }
+                Err(refusal) => played.stopped = Some(refusal),
             }
         }
         Ok(())
     }
 
-    /// When the motion stops between its last frame, at `from`, and `to`, which it cannot reach.
-    fn stop(&mut self, played: &Played, from: f64, to: f64) -> f64 {
-        let Some(frame) = played.frames.last() else { return from };
+    /// Frame `k` of the motion, from the one `before` it. Refused with when the motion stops,
+    /// where the mates let it go no further.
+    fn frame(&mut self, played: &Played, before: Option<&Frame>, k: usize) -> Result<Frame, MateRefusal> {
+        let at = |k: usize| k as f64 / FRAMES_PER_SECOND;
+        let next = match before {
+            None => {
+                let values = values_at(&played.keys, 0.0);
+                self.step_to(&played.base, &values).map(|state| Frame::of(&played.base, &state, values))
+            }
+            Some(frame) => self.advance(played, frame, at(k - 1), at(k)),
+        };
+        let refusal = match next {
+            Err(refusal) if !interrupted() => refusal,
+            other => return other,
+        };
+        let time = before.map_or(0.0, |frame| self.stop(played, frame, at(k - 1), at(k)));
+        Err(MateRefusal { message: format!("the motion stops at {time:.2} s: {}", refusal.message), ..refusal })
+    }
+
+    /// When the motion stops between `frame`, at `from`, and `to`, which it cannot reach.
+    fn stop(&mut self, played: &Played, frame: &Frame, from: f64, to: f64) -> f64 {
         let (mut good, mut bad) = (from, to);
         for _ in 0..HALVINGS {
             let middle = 0.5 * (good + bad);

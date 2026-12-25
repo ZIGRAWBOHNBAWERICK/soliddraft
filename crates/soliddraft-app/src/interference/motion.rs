@@ -1,4 +1,4 @@
-//! The clashes of the timeline's motion, for the assistant and MCP clients.
+//! The clashes of the timeline's motion, for the Motion panel, the assistant and MCP clients.
 //!
 //! Following a motion takes a while, so it is done beside the window: on a thread, or in the
 //! browser on a worker ([`soliddraft_assembly::MotionHost`]). The call that asked is answered
@@ -9,10 +9,13 @@ use serde_json::{Value, json};
 use soliddraft_assembly::MotionClashes;
 use soliddraft_assistant::ToolOutput;
 
-/// The call that waits for a motion's clashes.
+/// Who waits for a motion's clashes. One search answers both.
 #[derive(Default)]
 pub struct Waiting {
+    /// A tool call.
     asked: bool,
+    /// The Motion panel.
+    panel: bool,
     /// What it gets, once the motion has been followed.
     pub(crate) answer: Option<ToolOutput>,
 }
@@ -32,15 +35,33 @@ pub(crate) fn asks(name: &str, input: &Value) -> bool {
 
 /// Starts following the motion. [`poll`] leaves the answer in [`Waiting::answer`].
 pub(crate) fn start(state: &mut AppState) -> Result<(), String> {
+    look(state)?;
+    let waiting = &mut state.assembly.clashes;
+    (waiting.asked, waiting.answer) = (true, None);
+    Ok(())
+}
+
+/// Starts following the motion for the Motion panel, which [`poll`] hands what is found.
+pub(crate) fn start_for_panel(state: &mut AppState) -> Result<(), String> {
+    look(state)?;
+    state.assembly.clashes.panel = true;
+    Ok(())
+}
+
+/// Follows the motion, unless that is under way.
+fn look(state: &mut AppState) -> Result<(), String> {
     let session = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-    session.doc.begin_clashes()?;
-    state.assembly.clashes = Waiting { asked: true, answer: None };
+    let waiting = &state.assembly.clashes;
+    if !session.doc.clashes_pending() || !(waiting.asked || waiting.panel) {
+        session.doc.begin_clashes()?;
+    }
     Ok(())
 }
 
 /// Takes the answer once it is there.
 pub(crate) fn poll(state: &mut AppState) {
-    if !state.assembly.clashes.asked {
+    let Waiting { asked, panel, .. } = state.assembly.clashes;
+    if !asked && !panel {
         return;
     }
     let found = match state.assembly.session.as_mut() {
@@ -48,19 +69,40 @@ pub(crate) fn poll(state: &mut AppState) {
         _ => Some(Err("the check stopped: its assembly is no longer open".into())),
     };
     if let Some(found) = found {
-        let answer = match found {
-            Ok(found) => ToolOutput::json(&said(&found)),
-            Err(why) => ToolOutput::error(crate::geometry_message::for_user(&why)),
-        };
-        state.assembly.clashes = Waiting { asked: false, answer: Some(answer) };
+        let found = found.map_err(|why| crate::geometry_message::for_user(&why));
+        let answer = asked.then(|| match &found {
+            Ok(found) => ToolOutput::json(&said(found)),
+            Err(why) => ToolOutput::error(why.clone()),
+        });
+        state.assembly.clashes = Waiting { asked: false, panel: false, answer };
+        match found {
+            Ok(found) => crate::timeline::take_clashes(state, found),
+            Err(why) if panel => state.assembly.timeline.error = Some(why),
+            Err(_) => {}
+        }
     }
 }
 
 /// Stops the check when nobody waits for its answer any more.
 pub(crate) fn stop(state: &mut AppState) {
-    if std::mem::take(&mut state.assembly.clashes).asked
-        && let Some(session) = state.assembly.session.as_mut()
-    {
+    let waiting = &mut state.assembly.clashes;
+    let asked = std::mem::take(&mut waiting.asked);
+    waiting.answer = None;
+    if asked && !waiting.panel {
+        cancel(state);
+    }
+}
+
+/// Stops it for the Motion panel. A tool call still waiting keeps it.
+pub(crate) fn stop_for_panel(state: &mut AppState) {
+    let waiting = &mut state.assembly.clashes;
+    if std::mem::take(&mut waiting.panel) && !waiting.asked {
+        cancel(state);
+    }
+}
+
+fn cancel(state: &mut AppState) {
+    if let Some(session) = state.assembly.session.as_mut() {
         session.doc.cancel_clashes();
     }
 }

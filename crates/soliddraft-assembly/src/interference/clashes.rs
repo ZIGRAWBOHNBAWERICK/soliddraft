@@ -252,6 +252,11 @@ impl AssemblyDocument {
     /// Two clashes of one pair less than a frame apart may be told as one. Changes nothing. It
     /// ends with a refusal when the thread's [`soliddraft_kernel_api::Interrupt`] is stopped.
     pub fn motion_clashes(&mut self) -> Result<MotionClashes, CheckRefusal> {
+        self.clashes_told(&|_| {})
+    }
+
+    /// [`Self::motion_clashes`], telling `reached` how far it has followed the motion.
+    pub(crate) fn clashes_told(&mut self, reached: &dyn Fn(f64)) -> Result<MotionClashes, CheckRefusal> {
         self.collapse();
         self.finish_loading();
         let keys = self.timeline().motion_keys().to_vec();
@@ -264,7 +269,7 @@ impl AssemblyDocument {
             skipped.iter().for_each(|part| message += &format!("; {}: {}", part.label, part.message));
             return Err(CheckRefusal::new(CheckCode::TooFewParts, message));
         }
-        self.followed(keys, &parts, skipped).map_err(invalid)
+        self.followed(keys, &parts, skipped, reached).map_err(invalid)
     }
 
     fn followed(
@@ -272,6 +277,7 @@ impl AssemblyDocument {
         keys: Vec<MotionKey>,
         parts: &[Part],
         skipped: Vec<SkippedPart>,
+        reached: &dyn Fn(f64),
     ) -> Result<MotionClashes, String> {
         let end = ends(&keys);
         let (places, _) = self.mated_at(&keys, 0.0).map_err(|e| e.message)?;
@@ -329,6 +335,7 @@ impl AssemblyDocument {
             if stops.is_some() {
                 break;
             }
+            reached(here.time);
         }
         for pair in &mut watched {
             pair.close(parts, here.time, 0.0, &mut clashes);

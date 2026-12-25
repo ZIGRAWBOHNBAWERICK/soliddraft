@@ -23,9 +23,9 @@ use egui::{Align2, Rect, Sense, Stroke, pos2, vec2};
 use egui_dock::DockState;
 use glam::{DMat4, DQuat, DVec3, EulerRot};
 use soliddraft_assembly::{
-    AssemblyDocument, DefinitionIndex, Flags, Freshness, KernelSource, LoadState, MateId, MeshBounds, Moment,
-    MotionKey, OccurrenceIndex, OccurrencePath, OpenOptions, Opening, Placement, RebuildReport, Scene, SharedMesh,
-    SolverState,
+    AssemblyDocument, CameraKey, DefinitionIndex, Flags, Freshness, KernelSource, LoadState, MateId, MeshBounds,
+    Moment, MotionKey, OccurrenceIndex, OccurrencePath, OpenOptions, Opening, Placement, RebuildReport, Scene,
+    SharedMesh, SolverState,
 };
 use soliddraft_document::kind::ASSEMBLY_EXTENSION;
 use soliddraft_document::{DocKind, DocRef};
@@ -94,6 +94,8 @@ pub enum AssemblyAction {
     /// Replace, mirror and pattern parts.
     PartOps(crate::part_ops::PartOpsAction),
     Cuts(crate::assembly_cuts::CutAction),
+    /// The Motion panel.
+    Timeline(crate::timeline::TimelineAction),
     /// Deletes the given component, or the chosen or selected ones.
     Delete(Option<OccurrencePath>),
 }
@@ -142,7 +144,9 @@ pub struct AssemblyState {
     pub form: crate::subassembly::Draft,
     /// The Interference panel's fields and last report.
     pub interference: crate::interference::Draft,
-    /// The call that waits for a motion's clashes.
+    /// The Motion panel.
+    pub timeline: crate::timeline::Draft,
+    /// Who waits for a motion's clashes.
     pub clashes: crate::interference::motion::Waiting,
     /// The Configurations panel's fields.
     pub configure: crate::configurations::Draft,
@@ -361,12 +365,17 @@ impl AssemblySession {
     pub fn show_at(&mut self, time: f64) -> Result<Moment, soliddraft_assembly::MateRefusal> {
         let moment = self.doc.show_at(time)?;
         if let Some(at) = &moment.camera {
-            let [yaw, pitch] = [at.yaw, at.pitch].map(|degrees| degrees.to_radians() as f32);
-            let target = DVec3::from_array(at.target).as_vec3();
-            self.viewport.camera.set_pose("Timeline", target, at.distance as f32, yaw, pitch);
-            self.fit_pending = false;
+            self.look_from(at);
         }
         Ok(moment)
+    }
+
+    /// Looks from where a key of the timeline has the viewer.
+    pub(crate) fn look_from(&mut self, at: &CameraKey) {
+        let [yaw, pitch] = [at.yaw, at.pitch].map(|degrees| degrees.to_radians() as f32);
+        let target = DVec3::from_array(at.target).as_vec3();
+        self.viewport.camera.set_pose("Timeline", target, at.distance as f32, yaw, pitch);
+        self.fit_pending = false;
     }
 
     /// The name the tab and the tree show, with a dot for unsaved edits.
@@ -792,6 +801,7 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
         let kernel = state.doc.kernel().clone();
         s.doc.set_motion_host(std::sync::Arc::new(crate::kernel_worker::MotionWorkers::new(ctx.clone(), kernel)));
     }
+    crate::timeline::frame(state, ctx);
     if let Some(s) = state.assembly.session.as_mut() {
         s.update();
         if s.doc.is_loading() || s.doc.drag_pending() || s.doc.clashes_pending() {
@@ -863,7 +873,8 @@ fn shown_component(s: &AssemblySession, r: OccurrenceIndex) -> serde_json::Value
 /// the files `held` for it, the assemblies of an upload it is `choosing` between, whether
 /// the Configurations panel is open (`configure_open`), the `configurations` by name and
 /// the `active_configuration`, how many `explode_steps` it has and whether it is shown
-/// `exploded` (a component's `translation` is then where the exploded view shows it).
+/// `exploded` (a component's `translation` is then where the exploded view shows it), and what
+/// the Motion panel is at (`timeline`).
 pub fn shown(state: &AppState) -> serde_json::Value {
     let held: Vec<String> =
         state.assembly.held.iter().filter_map(|d| d.path.as_ref().map(|p| p.display().to_string())).collect();
@@ -911,6 +922,7 @@ pub fn shown(state: &AppState) -> serde_json::Value {
         "explode_steps": s.doc.assembly().explode.len(),
         "exploded": s.doc.is_exploded(),
         "in_context": crate::in_context::shown(state),
+        "timeline": crate::timeline::shown(state),
     })
 }
 
@@ -959,6 +971,7 @@ fn install(state: &mut AppState, mut session: AssemblySession) {
 
     state.assembly.opening = None;
     state.assembly.form = crate::subassembly::Draft::default();
+    state.assembly.timeline = state.assembly.timeline.for_another();
     state.assembly.last_part = None;
     state.assembly.mate.clear_controller_values();
     state.assembly.in_context = None;
@@ -1108,6 +1121,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
         AssemblyAction::Report(action) => crate::assembly_report::apply(state, action),
         AssemblyAction::PartOps(action) => crate::part_ops::apply(state, action),
         AssemblyAction::Cuts(action) => crate::assembly_cuts::apply(state, action),
+        AssemblyAction::Timeline(action) => crate::timeline::apply(state, action),
         AssemblyAction::SetFixed(path, fixed) => {
             let paths = path.map_or_else(|| picked(state), |path| vec![path]);
             match set_fixed(state, &paths, fixed) {

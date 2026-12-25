@@ -418,7 +418,7 @@ impl Document {
             let [x, y, z] = mesh.positions[i as usize].map(f64::from);
             Vec3::new(x, y, z)
         };
-        let triangles: Vec<[Vec3; 3]> = mesh.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]].map(corner)).collect();
+        let triangles: Vec<[Vec3; 3]> = mesh.indices.as_chunks::<3>().0.iter().map(|t| t.map(corner)).collect();
         let run = site.direction(line.along);
         let across = Point2::new(-line.along.v, line.along.u);
         let middle = line.length / 2.0;

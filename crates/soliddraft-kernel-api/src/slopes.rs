@@ -56,8 +56,8 @@ impl FaceSlope {
 /// their facets.
 pub fn of_display(topology: &Topology, mesh: &Mesh, pull: Vec3) -> Vec<FaceSlope> {
     let mut facets: std::collections::BTreeMap<FaceId, Vec<f64>> = std::collections::BTreeMap::new();
-    for (face, corners) in mesh.triangle_faces.iter().zip(mesh.indices.chunks_exact(3)) {
-        let [a, b, c] = [corners[0], corners[1], corners[2]].map(|i| {
+    for (face, corners) in mesh.triangle_faces.iter().zip(mesh.indices.as_chunks::<3>().0) {
+        let [a, b, c] = corners.map(|i| {
             let [x, y, z] = mesh.positions[i as usize].map(f64::from);
             Vec3::new(x, y, z)
         });

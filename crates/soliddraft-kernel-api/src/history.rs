@@ -314,7 +314,7 @@ pub enum FaceRole {
     /// A face of a freeform solid.
     Form {
         /// The lasting number of the cage face it follows.
-        face: u64,
+        face: u32,
     },
     /// A face the operation made that fits none of the other roles, such as a patch a
     /// boolean added.

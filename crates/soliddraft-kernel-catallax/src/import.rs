@@ -738,7 +738,7 @@ impl CatallaxKernel {
         &self,
         tag: &OpTag,
         source: &[u8],
-        faces: &BTreeMap<String, u64>,
+        faces: &BTreeMap<String, u32>,
     ) -> KernelResult<OpResult> {
         let sha256 = catallax_import::sha256_hex(source);
         let options = ImportOptions::default();

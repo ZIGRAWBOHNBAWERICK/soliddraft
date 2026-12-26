@@ -925,9 +925,6 @@ impl Document {
                 Err(CommandError::Invalid("the imported file does not match its sha256".into()))
             }
             FeatureKind::ImportStep(i) => i.kernel_decisions().map(drop).map_err(CommandError::Invalid),
-            FeatureKind::Form(form) => {
-                form.cage.check().map_err(|refusal| CommandError::Invalid(refusal.to_string()))
-            }
             _ => Ok(()),
         }
     }

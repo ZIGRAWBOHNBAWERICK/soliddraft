@@ -1,6 +1,6 @@
 //! The freeform feature: a control cage, and the smooth solid it makes.
 //!
-//! The feature keeps only the cage ([`Cage`]); the kernel makes the surface again on every
+//! The feature keeps only the cage ([`Cage`], which is legal by construction); the kernel makes the surface again on every
 //! rebuild, so an edit of the cage carries the cuts and rounds below it along. Each face of
 //! the solid is named by the lasting number of its cage face, which stays with that face when
 //! a point moves or a loop is added beside it.

@@ -6425,6 +6425,7 @@ version = "0.11.2"
 dependencies = [
  "serde",
  "serde_json",
+ "soliddraft-form",
  "thiserror 2.0.21",
 ]
 
@@ -6451,6 +6452,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "soliddraft-form",
  "soliddraft-kernel-api",
  "soliddraft-model",
  "soliddraft-recipe",

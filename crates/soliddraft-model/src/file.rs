@@ -160,8 +160,8 @@ pub const PLASTIC_FORMAT: &str = "soliddraft-part/21";
 const PLASTIC_VERSION: u32 = 21;
 /// Parts with a freeform solid require this version, which also reads everything before it.
 /// An older reader does not know a cage.
-pub const FORM_FORMAT: &str = "soliddraft-part/22";
-const FORM_VERSION: u32 = 22;
+pub const FORM_FORMAT: &str = "soliddraft-part/23";
+const FORM_VERSION: u32 = 23;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";

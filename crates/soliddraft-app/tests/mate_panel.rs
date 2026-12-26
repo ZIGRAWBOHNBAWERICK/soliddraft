@@ -310,6 +310,7 @@ fn pick_drive_update_and_refuse_in_the_window() {
     button(&mut h, "Add mate");
     settle(&mut h);
     assert!(h.state().state.assembly.mate.error.is_none(), "{:?}", h.state().state.assembly.mate.error);
+    assert!(nothing_picked(&h), "the next mate starts with no face");
     {
         let st = &mut h.state_mut().state;
         tool(st, "assembly_mate_origin", json!({ "name": "O", "component": 2, "align_axes": true }));
@@ -327,6 +328,8 @@ fn pick_drive_update_and_refuse_in_the_window() {
     snapshot(&mut h, "1-mated");
 
     // A conflicting mate is refused and the scene stays.
+    pick(&mut h, 2, &serde_json::to_string(&first.face).unwrap());
+    pick(&mut h, 4, &serde_json::to_string(&second.face).unwrap());
     type_into(&mut h, "Mate name", "Conflict");
     type_into(&mut h, "Mate distance", "6 mm");
     let revision = session(&h).doc.revision();
@@ -338,6 +341,13 @@ fn pick_drive_update_and_refuse_in_the_window() {
     assert_eq!(session(&h).doc.revision(), revision);
     assert_eq!(drawn_z(&h), 15.0);
     snapshot(&mut h, "2-refused");
+    // The refused pair stays to be put right, until another document takes the assembly's place.
+    assert!(!nothing_picked(&h));
+    h.state_mut().state.push(AppAction::Assembly(AssemblyAction::ShowPart));
+    h.run_steps(4);
+    assert!(nothing_picked(&h));
+    h.state_mut().state.push(AppAction::Assembly(AssemblyAction::Show));
+    settle(&mut h);
 
     // A typed value drives it.
     type_into(&mut h, "Value name", "gap");
@@ -498,6 +508,8 @@ fn pick_coincident_update_and_refuse_in_the_window() {
     let accepted =
         |h: &mut App<'_>| AppTools { state: &mut h.state_mut().state }.summary()["assembly"]["accepted_state"].clone();
     let before = accepted(&mut h);
+    pick(&mut h, 2, &serde_json::to_string(&first.face).unwrap());
+    pick(&mut h, 4, &serde_json::to_string(&second.face).unwrap());
     button(&mut h, "Aligned");
     type_into(&mut h, "Mate name", "Flip");
     button(&mut h, "Add mate");
@@ -511,8 +523,10 @@ fn pick_coincident_update_and_refuse_in_the_window() {
     snapshot(&mut h, "coincident-4-refused");
 
     // Undo and Redo of Update take the accepted A and B's pose together.
+    assert!(!nothing_picked(&h));
     tool(&mut h.state_mut().state, "undo", json!({}));
     settle(&mut h);
+    assert!(nothing_picked(&h), "undo lets go of what was picked before it");
     assert_eq!((shown(&h, 0), drawn(&h, 1)), (a10.clone(), [10.0, 10.0, 10.0]));
     tool(&mut h.state_mut().state, "redo", json!({}));
     settle(&mut h);
@@ -536,6 +550,11 @@ fn face_names(st: &mut AppState, pairs: &[(serde_json::Value, serde_json::Value,
         tool(st, "undo", json!({}));
     }
     out
+}
+
+fn nothing_picked(h: &App<'_>) -> bool {
+    let d = &h.state().state.assembly.mate;
+    [&d.a, &d.b, &d.c, &d.d].into_iter().all(Option::is_none)
 }
 
 fn pick(h: &mut App<'_>, component: u32, face: &str) {

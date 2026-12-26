@@ -212,6 +212,14 @@ its last shape, turns `LOST_LINK`, `#9a6a16`, and the sketch status names it. Un
 from part keeps a projection as free geometry. Use in a sketch, on a flat face's
 right-click menu, opens a sketch on the face with its edges projected.
 
+Snapping to the part needs no projection first. The edge the pointer has caught lights up
+in the accent under the snap marker. The part already draws that edge, so the sketch does
+not draw it again: it shows, dashed, while a relation on it is pointed at or selected. When
+the part loses the edge, the sketch shows it in `LOST_LINK` where it was, the relation's
+mark turns red, the status says what is gone and how to mend it, and the sketch's tree row
+and the browser's badge count it as something to fix. Dragging the point onto another edge
+or corner attaches it there and drops the lost relation.
+
 Smart Dimension chooses the measurement from the picks and placement. A line
 placed above or below measures its horizontal extent; beside it, its vertical
 extent; inside its bounds, its length. Circles give diameters, arcs give radii,

@@ -732,6 +732,9 @@ pub struct DrawingSession {
     pub part_seen: Option<DocumentId>,
     /// The reference bar over the sheet was dismissed for the current state.
     pub marker_dismissed: bool,
+    /// Why the last Rebuild did not bring the views up to date, for the bar over the sheet.
+    /// It stands until what the drawing follows changes or a Rebuild works.
+    pub rebuild_refusal: Option<String>,
     /// The saved drawing compared against an earlier revision of its part, with the
     /// review comment being written or read.
     pub review: Option<revision_review::RevisionReview>,
@@ -774,6 +777,7 @@ impl DrawingSession {
             link: None,
             part_seen: None,
             marker_dismissed: false,
+            rebuild_refusal: None,
             review: None,
         }
     }
@@ -792,6 +796,14 @@ impl DrawingSession {
 
     pub fn say(&mut self, text: impl Into<String>) {
         self.message = Some((text.into(), Instant::now()));
+    }
+
+    /// Says how a Rebuild came out: a refusal in the bar over the sheet too, where its button
+    /// is.
+    pub(crate) fn rebuilt(&mut self, said: Result<String, String>) {
+        self.rebuild_refusal = said.as_ref().err().map(|why| crate::geometry_message::for_user(why));
+        self.marker_dismissed &= self.rebuild_refusal.is_none();
+        self.say(self.rebuild_refusal.clone().or(said.ok()).unwrap_or_default());
     }
 
     fn commit_title_draft(&mut self) -> Result<(), String> {
@@ -827,6 +839,13 @@ impl DrawingSession {
             if let Some(sheet) = project::sheet_of(&self.doc.drawing, *parent) {
                 self.show_sheet(sheet);
             }
+        }
+    }
+
+    /// Lets go of what the current tool has picked. The tool stays.
+    pub(crate) fn release_picks(&mut self) {
+        if self.tool != DrawingTool::Select {
+            self.set_tool(self.tool.clone());
         }
     }
 
@@ -1313,7 +1332,9 @@ fn rebuild(state: &mut AppState) {
             if state.doc.dirty {
                 let name = state.doc.name.clone();
                 if let Some(s) = state.drawing.session.as_mut() {
-                    s.say(format!("Save or close {name} first: rebuilding opens the drawing's part in the part tab"));
+                    s.rebuilt(Err(format!(
+                        "Save or close {name} first: rebuilding opens the drawing's part in the part tab"
+                    )));
                 }
                 return;
             }
@@ -1329,13 +1350,13 @@ fn rebuild(state: &mut AppState) {
             state.drawing.repair = RepairDialog::new(state, false);
         }
         if let Some(s) = state.drawing.session.as_mut() {
-            s.say("The part could not be found; repair the reference first");
+            s.rebuilt(Err("The part could not be found; repair the reference first".into()));
         }
         return;
     }
-    let said = update_views(state).unwrap_or_else(|e| e);
+    let said = update_views(state);
     if let Some(s) = state.drawing.session.as_mut() {
-        s.say(said);
+        s.rebuilt(said);
     }
 }
 
@@ -1354,13 +1375,13 @@ fn rebuild_assembly(state: &mut AppState) {
             Err(e) => e,
         };
         if let Some(s) = state.drawing.session.as_mut() {
-            s.say(said);
+            s.rebuilt(Err(said));
         }
         return;
     }
-    let said = crate::assembly_files::drawing::start_update(state).unwrap_or_else(|e| e);
+    let said = crate::assembly_files::drawing::start_update(state);
     if let Some(s) = state.drawing.session.as_mut() {
-        s.say(said);
+        s.rebuilt(said);
     }
 }
 
@@ -1837,6 +1858,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             if let Some(s) = state.drawing.session.as_mut() {
                 if s.doc.undo_label() == Some("Update from model") {
                     s.doc.undo();
+                    s.release_picks();
                     s.say("Rebuild undone");
                 } else {
                     s.say("The last change was not an update");

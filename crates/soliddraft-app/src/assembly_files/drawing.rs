@@ -182,19 +182,27 @@ fn rigid(p: Placement) -> Rigid {
 /// exploded view does, and the bill of materials in `view`. A part with no exact body,
 /// such as a mesh reference, refuses the drawing by name.
 pub fn exact_parts(doc: &mut AssemblyDocument, view: BomView) -> Result<ExactParts, String> {
-    let exact = gather(doc, view)?.build()?;
+    exact_parts_for(doc, view, None)
+}
+
+fn exact_parts_for(doc: &mut AssemblyDocument, view: BomView, drawn: Option<&DocRef>) -> Result<ExactParts, String> {
+    let exact = gather(doc, view, drawn)?.build()?;
     exact.keep(doc);
     Ok(exact)
 }
 
-/// [`exact_parts`] up to the rebuild itself.
-fn gather(doc: &mut AssemblyDocument, view: BomView) -> Result<Gathered, String> {
+/// [`exact_parts`] up to the rebuild itself. A drawing already made of the assembly, `drawn`,
+/// says where the assembly's file is while the open one has none.
+fn gather(doc: &mut AssemblyDocument, view: BomView, drawn: Option<&DocRef>) -> Result<Gathered, String> {
     doc.finish_loading();
     let exploded: HashMap<OccurrencePath, Placement> =
         if doc.assembly().explode.is_empty() { HashMap::new() } else { doc.exploded_worlds().into_iter().collect() };
     let occurrences = doc.placed_occurrences();
-    let path = doc.path().ok_or("A drawing needs the assembly's file, so save the assembly first.")?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = match (doc.path(), drawn) {
+        (Some(path), _) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        (None, Some(drawn)) => drawn.path.clone(),
+        (None, None) => return Err("A drawing needs the assembly's file, so save the assembly first.".into()),
+    };
     let reference = DocRef::new(doc.id(), DocKind::Assembly, name, doc.revision());
     let bill = doc.bom(view);
     // Which row each part occurrence is counted in: its own, or its sub-assembly's.
@@ -339,7 +347,7 @@ fn prepare_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> Re
     let views = request.views.clone().unwrap_or_else(|| {
         if exploded { vec![StandardView::Isometric] } else { vec![StandardView::Isometric, StandardView::Front] }
     });
-    let parts = gather(&mut s.doc, request.bom)?;
+    let parts = gather(&mut s.doc, request.bom, None)?;
     if parts.parts.is_empty() {
         return Err("the assembly shows no parts to draw".into());
     }
@@ -460,10 +468,8 @@ fn prepare_update(state: &mut AppState) -> Result<Updating, String> {
     if Some(a.doc.id()) != wanted {
         return Err("the open assembly is not the one this drawing shows; open it first".into());
     }
-    if a.doc.is_dirty() {
-        return Err("The drawing shows the assembly as it was last saved, so save the assembly first.".into());
-    }
-    Ok(Updating { parts: gather(&mut a.doc, drawn_view(&drawing))?, drawing })
+    // As a part's drawing does, it takes the open assembly as it is now, saved or not.
+    Ok(Updating { parts: gather(&mut a.doc, drawn_view(&drawing), Some(&drawing.model))?, drawing })
 }
 
 fn redraw(updating: &Updating) -> Result<Made, String> {
@@ -513,8 +519,8 @@ pub(crate) fn start_update(state: &mut AppState) -> Result<String, String> {
             let made = redraw(&updating);
             Box::new(move |state: &mut AppState| {
                 let said = made.and_then(|made| show_update(state, made));
-                if let (Ok(said), Some(session)) = (&said, state.drawing.session.as_mut()) {
-                    session.say(said.clone());
+                if let Some(session) = state.drawing.session.as_mut() {
+                    session.rebuilt(said.clone());
                 }
                 said
             })
@@ -563,7 +569,7 @@ fn place_on(
             "{what}: the assembly has changed since the drawing's views were made; Rebuild the drawing first"
         ));
     }
-    let exact = exact_parts(&mut a.doc, drawn_view(&d.doc.drawing))?;
+    let exact = exact_parts_for(&mut a.doc, drawn_view(&d.doc.drawing), Some(&d.doc.drawing.model))?;
     let model = exact.model();
     let d = state.drawing.session.as_mut().expect("checked above");
     let view = make(&d.doc.drawing, &model).map_err(|e| format!("{what}: {e}"))?;

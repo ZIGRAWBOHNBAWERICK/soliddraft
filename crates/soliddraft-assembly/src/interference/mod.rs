@@ -717,7 +717,10 @@ impl AssemblyDocument {
             (code, format!("{name}: {e}"))
         })?;
         if mesh.unproved {
-            return Err((CheckCode::UnsupportedBody, format!("{name}: no exact mesh is available for this part")));
+            return Err((
+                CheckCode::UnsupportedBody,
+                format!("{name}: its shape is only approximate, so it cannot be compared"),
+            ));
         }
         if let Some(c) = mesh.unavailable_controls.iter().find(|c| c.contains("chord")) {
             return Err((CheckCode::UnsupportedBody, format!("{name}: the mesh chord bound is unavailable ({c})")));

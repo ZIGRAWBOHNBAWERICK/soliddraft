@@ -102,10 +102,10 @@ impl Document {
                 let at = at.iter().map(|(id, p)| (*id, plane.x_dir * p.u + plane.y_dir() * p.v)).collect();
                 Some((shifts(at), Some(normal)))
             }
-            FeatureKind::Sketch(s) => {
+            FeatureKind::Sketch(_) => {
                 let plane = self.built_sketch(id)?.plane;
-                let at = s
-                    .sketch
+                let at = self
+                    .placed_sketch(id)?
                     .entities
                     .iter()
                     .filter(|e| e.id != ORIGIN && !e.construction)

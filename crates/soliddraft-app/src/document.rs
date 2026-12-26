@@ -2392,7 +2392,13 @@ pub struct PreviewArrow {
 struct ProvedRevision {
     revision: u64,
     request: Option<u64>,
-    /// The undo depth this revision was accepted at, for [`Document::cancel_build`].
+    model: Arc<model::Document>,
+}
+
+/// The part as it last finished building, whether or not every feature did.
+#[derive(Clone)]
+struct BuiltRevision {
+    /// The undo depth it stands at, for [`Document::cancel_build`].
     depth: usize,
     model: Arc<model::Document>,
 }
@@ -2464,6 +2470,9 @@ pub struct Document {
     /// Keep verdicts with their geometry so rename and undo cannot turn them into proof.
     bounded_answers: HashMap<ContentHash, HashMap<FeatureId, FeatureBounds>>,
     last_proved: Option<ProvedRevision>,
+    /// The part as it last finished building, features that failed included: what the view
+    /// draws until a later change has finished too.
+    last_built: Option<BuiltRevision>,
     worker: Option<crate::drag::Worker>,
     /// The file the last save wrote, until [`crate::file::SavedChecks::watch`] takes it.
     saved_file: Option<(std::path::PathBuf, Vec<u8>)>,
@@ -2558,6 +2567,7 @@ impl Document {
             geometry,
             bounded_answers: HashMap::new(),
             last_proved: None,
+            last_built: None,
             worker: None,
             saved_file: None,
             as_opened: None,
@@ -2618,10 +2628,10 @@ impl Document {
             pmi_import: None,
             geometry: self.geometry.clone(),
             bounded_answers: self.bounded_answers.clone(),
+            last_built: self.last_built.clone(),
             last_proved: self.last_proved.as_ref().map(|proved| ProvedRevision {
                 revision: proved.revision,
                 request: proved.request,
-                depth: proved.depth,
                 model: proved.model.clone(),
             }),
             worker: None,
@@ -2755,8 +2765,8 @@ impl Document {
         self.instance
     }
 
-    /// The revision whose geometry is displayed. Failed input keeps its own
-    /// requested revision while the viewport restores the last proved model.
+    /// The revision whose geometry is displayed. A change that has not finished building
+    /// keeps its own requested revision while the view shows the part before it.
     pub fn displayed_revision(&self) -> u64 {
         self.provisional.as_ref().map_or(self.shown_revision, |view| view.token.revision)
     }
@@ -2903,17 +2913,13 @@ impl Document {
     /// A feature that shapes the body did not build. A sketch adds no geometry: an
     /// active feature that uses a sketch which did not build is blocked itself.
     fn has_model_failure(&self) -> bool {
-        self.model.features().iter().any(|feature| {
-            !matches!(feature.kind, model::FeatureKind::Sketch(_))
-                && matches!(
-                    self.model.status(feature.id),
-                    Some(
-                        model::FeatureStatus::Failed(_)
-                            | model::FeatureStatus::RepairNeeded(_)
-                            | model::FeatureStatus::Blocked(_)
-                    )
-                )
-        })
+        self.model.features().iter().any(|feature| self.failed(feature))
+    }
+
+    fn failed(&self, feature: &model::Feature) -> bool {
+        use model::FeatureStatus::{Blocked, Failed, RepairNeeded};
+        !matches!(feature.kind, model::FeatureKind::Sketch(_))
+            && matches!(self.model.status(feature.id), Some(Failed(_) | RepairNeeded(_) | Blocked(_)))
     }
 
     /// The display shows the current revision's proved exact body, so its entities have
@@ -2927,10 +2933,66 @@ impl Document {
         self.proof_state().current_proved_model() && self.provisional.is_none() && self.shown_revision == self.revision
     }
 
+    /// The model the view draws: the part itself once it has finished building, whether or
+    /// not every feature did, so a deleted feature leaves the view with its row in the tree.
+    /// Until then, and when a build ends without a result, it is the part before the change.
+    fn drawn_model(&self) -> &model::Document {
+        if self.model.is_dirty() || self.proof_failure.is_some() {
+            self.last_built.as_ref().map_or(&self.model, |built| &built.model)
+        } else {
+            &self.model
+        }
+    }
+
+    /// What the view leaves out or shows of an earlier part, in the user's words. `None` when
+    /// it shows every feature as the tree has it.
+    pub fn view_notice(&self) -> Option<String> {
+        const BEFORE: &str = "The view shows the part before it.";
+        if self.headless || self.provisional.is_some() {
+            return None;
+        }
+        if self.proof_failure.is_some() {
+            return Some(format!("The last change could not be built. {BEFORE}"));
+        }
+        if self.model.is_dirty() {
+            return Some(format!("Building the last change. {BEFORE}"));
+        }
+        let bodies = self.model.live_bodies();
+        if self.meshes.keys().any(|shown| !bodies.iter().any(|(_, body)| body == shown)) {
+            return Some(format!("The last change could not be drawn. {BEFORE}"));
+        }
+        if self.display_failure.is_some() && self.meshes.is_empty() {
+            return Some("The part could not be drawn.".into());
+        }
+        let missing: Vec<&str> =
+            self.model.features().iter().filter(|f| self.failed(f)).map(|f| f.name.as_str()).collect();
+        Some(match missing[..] {
+            [] => return None,
+            [one] => format!("{one} needs repair. The view shows the part without it."),
+            [first, second] => format!("{first} and {second} need repair. The view shows the part without them."),
+            [first, ..] => format!(
+                "{first} and {} more features need repair. The view shows the part without them.",
+                missing.len() - 1
+            ),
+        })
+    }
+
     fn retain_proved_revision(&mut self) {
-        if self.model.is_dirty()
-            || self.has_model_failure()
-            || self.proof_failure.is_some()
+        if self.model.is_dirty() || self.proof_failure.is_some() {
+            return;
+        }
+        let depth = self.model.undo_depth();
+        match &mut self.last_built {
+            Some(built)
+                if built.model.live_bodies() == self.model.live_bodies()
+                    && built.model.features() == self.model.features()
+                    && built.model.active_count() == self.model.active_count() =>
+            {
+                built.depth = depth;
+            }
+            built => *built = Some(BuiltRevision { depth, model: Arc::new(self.model.fork()) }),
+        }
+        if self.has_model_failure()
             || (self.proof_state().answered_within_bound && !self.proof_state().display_only_bound)
         {
             return;
@@ -2942,19 +3004,17 @@ impl Document {
         {
             proved.revision = self.revision;
             proved.request = self.edit_request;
-            proved.depth = self.model.undo_depth();
             return;
         }
         self.last_proved = Some(ProvedRevision {
             revision: self.revision,
             request: self.edit_request,
-            depth: self.model.undo_depth(),
-            model: Arc::new(self.model.fork()),
+            model: self.last_built.clone().expect("kept above").model,
         });
         self.as_opened = None;
     }
 
-    /// Returns a part still building to its last accepted revision, and drops the
+    /// Returns a part still building to the revision that finished last, and drops the
     /// builds still running for it. Undo or redo returns when the history passes back
     /// through that revision: an edit or redo still building is undone, an undo still
     /// building is redone. An undo followed by a new edit leaves no such path, so the
@@ -2965,13 +3025,12 @@ impl Document {
         if !self.proof_pending() {
             return Ok(());
         }
-        let proved = self.last_proved.as_ref().map(|proved| (proved.depth, proved.model.clone()));
-        let (depth, model) =
-            proved.or_else(|| self.as_opened.clone()).ok_or("There is no earlier part to return to")?;
+        let built = self.last_built.clone().map(|built| (built.depth, built.model));
+        let (depth, model) = built.or_else(|| self.as_opened.clone()).ok_or("There is no earlier part to return to")?;
         let wanted = model.geometry_hash();
         // Cancelling the build an open started changes nothing the file holds.
         let opening =
-            self.last_proved.is_none() && self.model.undo_depth() == depth && self.model.geometry_hash() == wanted;
+            self.last_built.is_none() && self.model.undo_depth() == depth && self.model.geometry_hash() == wanted;
         if self.walk_history(depth, &wanted)? || self.restore_definitions(&model, &wanted)? {
             // The restored definitions are the ones already proved, so their builds are
             // taken from that proof rather than proved again: the part is usable at once.
@@ -3176,9 +3235,7 @@ impl Document {
             self.sync();
             self.retain_proved_revision();
             self.refresh_display();
-            if !self.has_model_failure() {
-                self.shown_revision = self.revision;
-            }
+            self.shown_revision = self.revision;
             return Ok(());
         }
         let job = self.build_job(Arc::new(self.model.fork()), None);
@@ -3329,14 +3386,6 @@ impl Document {
         self.proof_failure = None;
         self.proof_notice = proof.display_error;
         self.sync();
-        if proof.failure.is_some() {
-            self.mesh_version += 1;
-            self.refresh_display();
-            if let Some((feature, _)) = selected {
-                self.selection = Some(Selection::Feature(feature));
-            }
-            return Ok(());
-        }
         if let Some(display) = proof.display.as_ref().filter(|_| proof.checked) {
             for body in display.part.meshes.keys() {
                 self.capture_display_bound(*body)?;
@@ -3363,8 +3412,9 @@ impl Document {
             if self.model.live_bodies().len() > 1 {
                 self.refresh_bodies(false);
             }
-        } else if self.model.body().is_none() {
+        } else if self.model.body().is_none() || (proof.failure.is_some() && self.proof_notice.is_none()) {
             self.refresh_display();
+            self.mesh_version += 1;
             self.shown_revision = self.revision;
         } else {
             // A display refusal does not unprove the model, or retag an old LOD
@@ -3562,7 +3612,9 @@ impl Document {
     }
 
     pub fn repair_count(&self) -> usize {
-        self.features.iter().filter(|f| matches!(f.status, FeatureStatus::NeedsRepair(_))).count()
+        let lost =
+            |f: &Feature| !matches!(f.status, FeatureStatus::Inactive) && crate::sketch_links::lost(&f.kind).is_some();
+        self.features.iter().filter(|f| matches!(f.status, FeatureStatus::NeedsRepair(_)) || lost(f)).count()
     }
 
     /// `body`'s display mesh with its triangles on the CPU, for what reads them once, such as
@@ -3624,39 +3676,19 @@ impl Document {
             && self.model.body_before(id).is_some()
     }
 
-    /// The viewport body. A failed edit displays the last proved model, never
-    /// the successful prefix of the failed request as if it were its result.
+    /// The viewport body, of [`Self::drawn_model`]. A part with a failed feature is drawn
+    /// without it, and [`Self::view_notice`] says so.
     pub fn display_body(&self) -> Option<BodyId> {
+        let drawn = self.drawn_model();
         if self.model.next_body() == 1 && self.active_body == 0 {
-            if (self.model.is_dirty() || self.has_model_failure() || self.proof_failure.is_some())
-                && let Some(proved) = &self.last_proved
-            {
-                return proved.model.body();
-            }
-            return self.model.body();
+            return drawn.body();
         }
-        if (self.model.is_dirty() || self.has_model_failure() || self.proof_failure.is_some())
-            && let Some(proved) = &self.last_proved
-        {
-            return proved
-                .model
-                .live_bodies()
-                .into_iter()
-                .find(|(key, _)| *key == self.active_body)
-                .map(|(_, body)| body);
-        }
-        self.model.live_bodies().into_iter().find(|(key, _)| *key == self.active_body).map(|(_, body)| body)
+        drawn.live_bodies().into_iter().find(|(key, _)| *key == self.active_body).map(|(_, body)| body)
     }
 
     /// Stable body keys and kernel ids of the geometry currently on screen.
     pub(crate) fn display_bodies(&self) -> Vec<(u32, BodyId)> {
-        if (self.model.is_dirty() || self.has_model_failure() || self.proof_failure.is_some())
-            && let Some(proved) = &self.last_proved
-        {
-            proved.model.live_bodies()
-        } else {
-            self.model.live_bodies()
-        }
+        self.drawn_model().live_bodies()
     }
 
     /// The running body before feature `index`.
@@ -4506,7 +4538,7 @@ impl Document {
             self.table_edits = self.model.table_edits();
             self.mesh_version += 1;
         }
-        if !self.has_model_failure() {
+        if !self.model.is_dirty() {
             self.shown_revision = self.revision;
         }
         self.restore_selection(previous_selection);
@@ -4538,11 +4570,7 @@ impl Document {
             self.table_edits = self.model.table_edits();
             self.mesh_version += 1;
         }
-        if self.shown_revision == previous
-            && !self.proof_pending()
-            && self.proof_failure.is_none()
-            && !self.has_model_failure()
-        {
+        if self.shown_revision == previous && !self.proof_pending() && self.proof_failure.is_none() {
             self.shown_revision = self.revision;
         }
         self.restore_selection(selection);
@@ -4570,6 +4598,16 @@ impl Document {
             usize::MAX
         };
         self.rollback = (active < m.features().len()).then_some(active);
+        // Whether a sketch has changed since the last build, so that its placed curves are
+        // those of another definition, as they are for a moment after an undo.
+        let changed = |f: &model::Feature| {
+            m.is_dirty()
+                && self
+                    .last_proved
+                    .as_ref()
+                    .and_then(|proved| proved.model.features().iter().find(|before| before.id == f.id))
+                    .is_none_or(|before| before.kind != f.kind)
+        };
         let names: HashMap<model::FeatureId, String> = m.features().iter().map(|f| (f.id, f.name.clone())).collect();
         self.features = m
             .features()
@@ -4586,7 +4624,8 @@ impl Document {
                     {
                         // A sketch shows its projected curves where the last rebuild put them.
                         (FeatureKind::Sketch(s), Some(linked)) => {
-                            FeatureKind::Sketch(SketchFeature { plane: s.plane, sketch: linked.clone() })
+                            let sketch = if changed(f) { as_defined(s.sketch, linked) } else { linked.clone() };
+                            FeatureKind::Sketch(SketchFeature { plane: s.plane, sketch })
                         }
                         (kind, _) => kind,
                     },
@@ -4791,22 +4830,18 @@ impl Document {
     /// geometry and GPU buffers; undo and redo restore recent bodies' meshes and picks.
     fn refresh_display(&mut self) {
         self.gpu_pending = None;
-        if (self.model.is_dirty() || self.has_model_failure() || self.proof_failure.is_some())
-            && let Some(proved) = &self.last_proved
-            && proved.model.next_body() > 1
-            && proved.model.live_bodies().len() > 1
+        if (self.model.is_dirty() || self.proof_failure.is_some())
+            && let Some(BuiltRevision { model: built, .. }) = &self.last_built
+            && built.next_body() > 1
+            && built.live_bodies().len() > 1
         {
             let (level, curved) = (soliddraft_tessellation::Level::Standard, self.quality.curved_surfaces());
-            let model = proved.model.clone();
+            let model = built.clone();
             let ready = ready_display(&model, level, curved);
             self.publish_ready(ready, || ready_fallback(&model, level, curved));
             return;
         }
-        if self.model.next_body() > 1
-            && self.model.live_bodies().len() > 1
-            && !self.model.is_dirty()
-            && !self.has_model_failure()
-        {
+        if self.model.next_body() > 1 && self.model.live_bodies().len() > 1 && !self.model.is_dirty() {
             self.refresh_bodies(false);
             return;
         }
@@ -4830,8 +4865,9 @@ impl Document {
             return;
         }
         let model = &self.model;
-        let proved = self.last_proved.as_ref();
-        let keeps = |body| model.keeps(body) || proved.is_some_and(|p| p.model.keeps(body));
+        let built = self.last_built.as_ref().map(|built| &built.model);
+        let kept = [built, self.last_proved.as_ref().map(|proved| &proved.model)];
+        let keeps = |body| model.keeps(body) || kept.iter().flatten().any(|earlier| earlier.keeps(body));
         self.quality.retain(keeps);
         self.recent.retain(|s| keeps(s.body));
         if self.headless {
@@ -5004,8 +5040,8 @@ impl Document {
             self.model.reuse_builds_from(made);
         }
         let model::Settled { lost, depths } = self.model.settle(depth, outcome).map_err(|e| e.to_string())?;
-        if let Some(proved) = self.last_proved.as_mut().filter(|proved| proved.depth > depth) {
-            proved.depth = depths.get(proved.depth - depth - 1).copied().unwrap_or(proved.depth);
+        if let Some(built) = self.last_built.as_mut().filter(|built| built.depth > depth) {
+            built.depth = depths.get(built.depth - depth - 1).copied().unwrap_or(built.depth);
         }
         self.touch();
         if wait {
@@ -5683,7 +5719,6 @@ impl Document {
         self.quality.set_curved_surfaces(choice, &self.model.settings().viewport);
         if !self.headless
             && !self.model.is_dirty()
-            && !self.has_model_failure()
             && (self.model.live_bodies().len() > 1 || self.quality.holds_certified_spline())
         {
             self.refresh_bodies(true);
@@ -7061,6 +7096,18 @@ fn refusal(model: &model::Document, id: model::FeatureId) -> Option<String> {
         model::FeatureStatus::Blocked(input) => Some(format!("{} needs repair first", name(*input))),
         _ => None,
     }
+}
+
+/// A sketch that follows the part, until a build has placed it: solved from its own definition,
+/// which holds what it follows where that was last. `placed` is its last build, of another
+/// definition, and still says which of its sources the part has lost.
+fn as_defined(mut sketch: sketch::Sketch, placed: &sketch::Sketch) -> sketch::Sketch {
+    for link in &mut sketch.links {
+        let same = placed.links.iter().find(|l| l.kind == link.kind && l.reference == link.reference);
+        link.missing = same.and_then(|l| l.missing.clone());
+    }
+    sketch::solve::solve(&mut sketch, None, true);
+    sketch
 }
 
 fn view_status(

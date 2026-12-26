@@ -91,6 +91,8 @@ pub enum TimelineAction {
     StopClashes,
     /// Goes to where a clash of the list begins.
     ShowClash(usize),
+    /// Opens the export window with the motion clip chosen.
+    ExportClip,
 }
 
 /// The clashes found, and the motion they are of.
@@ -445,6 +447,7 @@ pub fn apply(state: &mut AppState, action: TimelineAction) {
             return;
         }
         TimelineAction::StopClashes => return crate::interference::motion::stop_for_user(state),
+        TimelineAction::ExportClip => return crate::renders::open_clip(state),
         _ => {}
     }
     let AssemblyState { session, timeline: d, .. } = &mut state.assembly;

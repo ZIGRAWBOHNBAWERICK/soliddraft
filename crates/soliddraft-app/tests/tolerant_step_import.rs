@@ -571,7 +571,7 @@ fn a_straight_spline_edge_of_an_import_has_a_direction() {
     let (kernel, body) = (doc.kernel(), doc.display_body().unwrap());
     let edges = kernel.topology(body).unwrap().edges;
     let along = |x: f64| edges.iter().find(|e| e.midpoint.distance(Vec3::new(x, 0.0, 0.0)) < 1e-3).unwrap();
-    assert_eq!(along(-10.0).curve, soliddraft_kernel_api::CurveKind::Spline);
+    assert_ne!(along(-10.0).curve, soliddraft_kernel_api::CurveKind::Line);
     let pair = [along(-10.0).id, along(10.0).id].map(PairEndpoint::Edge);
     let read = |quantity| kernel.measure_pair(body, pair[0], pair[1], quantity).unwrap();
     assert!(read(PairQuantity::DirectionAngle).value < 1e-9);

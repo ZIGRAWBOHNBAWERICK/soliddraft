@@ -112,11 +112,14 @@ impl Approximate {
         }
     }
 
-    /// The control points of an edge its file writes as a spline.
-    fn spline_controls(&self, edge: EdgeId) -> Option<Vec<Vec3>> {
-        let Geometry::Imported { opened, index } = &self.geometry else { return None };
-        let key = self.edges.iter().find_map(|(key, id)| (*id == edge).then_some(key))?;
-        imported::spline_controls(opened, *index, key)
+    /// Whether an edge is straight, by its kind or by what its file writes.
+    fn straight(&self, edge: &EdgeInfo) -> bool {
+        let written = || {
+            let Geometry::Imported { opened, index } = &self.geometry else { return false };
+            let key = self.edges.iter().find_map(|(key, id)| (*id == edge.id).then_some(key));
+            key.is_some_and(|key| imported::straight(opened, *index, key))
+        };
+        edge.curve == CurveKind::Line || written()
     }
 
     pub(crate) fn measured_shape(&self, body: BodyId, entity: MeasuredEntity) -> KernelResult<MeasuredShape> {
@@ -142,13 +145,7 @@ impl Approximate {
             MeasuredEntity::Edge(edge) => {
                 let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
                 let ends: Vec<_> = info.vertices.iter().filter_map(corner).collect();
-                // A spline whose control points lie on a line is that line.
-                let line = info.curve == CurveKind::Line
-                    || self
-                        .spline_controls(edge)
-                        .and_then(|points| curve_through(&points))
-                        .is_some_and(|form| matches!(form, Form::Line { .. }));
-                if let (true, [a, b]) = (line, &ends[..])
+                if let (true, [a, b]) = (self.straight(info), &ends[..])
                     && let Some(direction) = (*b - *a).normalized()
                 {
                     let form = Form::Line { point: *a, direction };

@@ -311,7 +311,7 @@ pub struct Component {
     /// The component's id within the assembly.
     pub id: ComponentId,
     /// A name the user gave it. Without one the tree shows the source's name and the
-    /// id, like "Bracket<12>".
+    /// component's number among those of that name, like "Bracket<2>".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// What is placed.

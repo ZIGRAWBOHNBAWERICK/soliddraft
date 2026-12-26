@@ -48,6 +48,78 @@ pub enum EnvelopeError {
     Unsupported(String),
 }
 
+/// What a document is called: the name its file was saved under, or the one its script
+/// states, and for a standard part its size. The manifest holds it beside the file, so a
+/// reader names every part without reading it.
+///
+/// The one rule of naming: a document is called by the name of its file. A file keeps its
+/// name when a size changes, so a standard part's file is called by the name alone and the
+/// part by both for as long as its file still has that name. A number in brackets that a
+/// browser or a file manager put after the name, to keep two files apart, is not part of
+/// it: a part downloaded again as "Bracket (2)" is still "Bracket". A file called anything
+/// else was named by the user, and so is the document. This follows from the manifest and
+/// the file each time, so undo, redo and a file renamed elsewhere need nothing of their
+/// own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatedName {
+    /// What the document is, such as "Plain washer" or "Bracket".
+    pub name: String,
+    /// Which one it is, such as "M8". It is empty for anything but a standard part.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub size: String,
+}
+
+impl StatedName {
+    /// What a file saved under `stem` states, for a document with no size.
+    pub fn saved(stem: &str) -> StatedName {
+        StatedName { name: stem.to_owned(), size: String::new() }
+    }
+
+    /// Why a part can't have this name, for people.
+    pub fn problem(name: &str, size: &str) -> Option<&'static str> {
+        let (name, size) = (name.trim(), size.trim());
+        if name.is_empty() {
+            return (!size.is_empty()).then_some("Give the part a name beside its size.");
+        }
+        let refused = |c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c);
+        (name.contains(refused) || name.starts_with('.') || name.ends_with('.')).then_some(
+            "A part's file is called by its name, so the name can't have / \\ : * ? \" < > | or end in a dot.",
+        )
+    }
+
+    /// The name and the size: "Plain washer M8".
+    pub fn full(&self) -> String {
+        format!("{} {}", self.name, self.size).trim_end().to_owned()
+    }
+
+    /// What the document is called when its file is called `stem`, without the extension.
+    pub fn in_file(&self, stem: &str) -> String {
+        if self.names_file(stem) { self.full() } else { stem.to_owned() }
+    }
+
+    /// The name a file called `stem` is saved under again: `stem` without the number that
+    /// tells two files of one name apart.
+    pub fn base_of(&self, stem: &str) -> String {
+        if self.names_file(stem) { self.name.clone() } else { stem.to_owned() }
+    }
+
+    /// Whether a file called `stem` still has this name, with the number that tells two files
+    /// of one name apart or without.
+    pub fn names_file(&self, stem: &str) -> bool {
+        let number = |rest: &str| {
+            let digits = rest.strip_prefix(" (").and_then(|rest| rest.strip_suffix(')'));
+            digits.is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        };
+        stem.strip_prefix(&self.name).is_some_and(|rest| rest.is_empty() || number(rest))
+    }
+}
+
+/// The name a manifest of `reader`'s file states. `None` for a file from before files
+/// stated one, and for one that cannot be read.
+pub fn stated_name<R: Read + Seek>(reader: R) -> Option<StatedName> {
+    Package::new(reader).ok()?.manifest()?.called.clone()
+}
+
 /// `manifest.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -61,6 +133,9 @@ pub struct Manifest {
     pub format: String,
     /// The application that wrote the file, such as "soliddraft 0.1.0".
     pub writer: String,
+    /// What the document is called, as [`StatedName`] reads it. Older readers drop it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called: Option<StatedName>,
     /// The kernel backend whose results the file's caches hold, such as "catallax a778fb4".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kernel: Option<String>,
@@ -113,6 +188,7 @@ impl Manifest {
             kind,
             format: kind.format().to_owned(),
             writer: writer(),
+            called: None,
             kernel: None,
             semantic_hash,
             geometry_hash: None,

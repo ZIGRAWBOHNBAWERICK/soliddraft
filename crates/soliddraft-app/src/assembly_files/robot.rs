@@ -68,7 +68,7 @@ pub(crate) fn write(state: &mut AppState, path: &Path) -> Result<(Articulation, 
 pub(crate) fn export_to_file(state: &mut AppState, format: Format) {
     let Some(s) = state.assembly.session.as_ref() else { return };
     let ext = format.extension();
-    let name = format!("{}.{ext}", s.doc.assembly().name);
+    let name = format!("{}.{ext}", s.doc.name());
     let title = format!("Export {}", format.words());
     let Some(path) = crate::platform::save_path(&title, format.words(), ext, &name) else { return };
     match write(state, &path) {

@@ -33,7 +33,7 @@ use serde_json::Value;
 use soliddraft_document::hash::without_format;
 use soliddraft_document::manifest::{self, Entry, Manifest, Package, Section};
 use soliddraft_document::{
-    ConfigurationId, ContentHash, DocKind, DocumentId, EnvelopeError,
+    ConfigurationId, ContentHash, DocKind, DocumentId, EnvelopeError, StatedName,
     display_state::DisplayStates,
     kind::{format_major, found_tag},
 };
@@ -304,11 +304,33 @@ impl Assembly {
 
     /// The assembly file's bytes, with `copies` in its cache.
     pub fn to_bytes(&self, id: DocumentId, kernel: Option<String>, copies: &[RefCopy]) -> Result<Vec<u8>, FileError> {
+        self.bytes_stating(id, kernel, copies, None)
+    }
+
+    /// [`Assembly::to_bytes`] for a file saved under `name`, which its manifest holds.
+    pub(crate) fn to_bytes_called(
+        &self,
+        id: DocumentId,
+        kernel: Option<String>,
+        copies: &[RefCopy],
+        name: &str,
+    ) -> Result<Vec<u8>, FileError> {
+        self.bytes_stating(id, kernel, copies, Some(StatedName::saved(name)))
+    }
+
+    fn bytes_stating(
+        &self,
+        id: DocumentId,
+        kernel: Option<String>,
+        copies: &[RefCopy],
+        called: Option<StatedName>,
+    ) -> Result<Vec<u8>, FileError> {
         let mut a = self.clone();
         a.normalize();
         a.validate()?;
         let truth = a.truth_entries();
-        let manifest = a.manifest(id, kernel, !copies.is_empty());
+        let mut manifest = a.manifest(id, kernel, !copies.is_empty());
+        manifest.called = called;
         let mut entries = vec![Entry::new(ASSEMBLY, &*truth.json)];
         if let Some(b) = &truth.bulk {
             entries.push(Entry::new(PLACEMENTS, &**b));

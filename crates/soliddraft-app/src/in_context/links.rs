@@ -155,7 +155,7 @@ pub(super) fn read(
     let c = link.context.as_deref().ok_or("it is not an in-context reference")?;
     let (own, other) = ends(doc, kernel, reader, &c.own, (&c.component, &c.component_name), &c.document)?;
     let name = link.reference.as_str().unwrap_or_default();
-    let assembly_name = doc.assembly().name.clone();
+    let assembly_name = doc.name().to_owned();
     let mut now = c.clone();
     now.broken = None;
     now.assembly_name.clone_from(&assembly_name);
@@ -568,7 +568,7 @@ fn lower_first(label: &str) -> String {
 /// Sketches on a plane of the assembly, or links the open sketch to an axis or the origin.
 pub(super) fn use_datum(state: &mut AppState, datum: AssemblyDatum) {
     if let AssemblyDatum::Plane(plane) = datum {
-        let name = state.assembly.session.as_ref().map(|s| s.doc.assembly().name.clone()).unwrap_or_default();
+        let name = state.assembly.session.as_ref().map(|s| s.doc.name().to_owned()).unwrap_or_default();
         let face = (datum.name(), plane.label().to_owned());
         match context_plane(state, (OccurrencePath::root(), name), face) {
             Ok(plane) => state.push(AppAction::StartSketchOn(plane)),

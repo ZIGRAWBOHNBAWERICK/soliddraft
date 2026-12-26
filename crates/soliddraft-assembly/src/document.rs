@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use soliddraft_document::resolve::{Resolution, Resolver, repin};
-use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId, OpenDocument};
+use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId, OpenDocument, StatedName};
 use soliddraft_materials::{Appearance, Snapshots};
 use soliddraft_model::file::PartIdentity;
 use soliddraft_model::{Document as PartDocument, Feature, ValueTable};
@@ -521,6 +521,7 @@ impl AssemblyDocument {
         let saved = assembly.semantic_hash();
         AssemblyDocument {
             path,
+            called: None,
             id,
             assembly: assembly.into(),
             packages,
@@ -615,6 +616,10 @@ impl AssemblyDocument {
         let assembly = (**package.assembly()).clone();
         let mut doc =
             AssemblyDocument::from_parts(path.map(Path::to_path_buf), package.id(), assembly, Vec::new(), options);
+        doc.called = path.map(|path| {
+            let stem = stem_of(path);
+            package.manifest().called.as_ref().map_or_else(|| stem.clone(), |stated| stated.base_of(&stem))
+        });
         let mut lookup = Lookup::new(&package, path, &doc.options);
         doc.restructure(&mut lookup)?;
         doc.start_loading(lookup);
@@ -885,9 +890,21 @@ impl AssemblyDocument {
         OpenDocument { id: self.id, kind: DocKind::Assembly, path: self.path.clone(), revision: self.revision() }
     }
 
-    /// The label the tree shows for an occurrence: the component's name, or its
-    /// source's file name with its id ("bolt<12>"); a pattern member adds its index.
+    /// What the assembly is called: as its file, once it has one (see
+    /// [`StatedName`](soliddraft_document::StatedName)), and until then the name it was
+    /// made with, such as "Assembly1". Tabs, trees, title blocks, lists and exports all
+    /// read this.
+    pub fn name(&self) -> &str {
+        self.called.as_deref().unwrap_or(&self.assembly.name)
+    }
+
+    /// The label the tree shows for an occurrence: the component's name, or what its
+    /// document is called with its number among those of that name ("bolt<2>"); a pattern
+    /// member adds its index.
     pub fn label(&self, i: OccurrenceIndex) -> String {
+        if i == OccurrenceIndex::ROOT {
+            return self.name().to_owned();
+        }
         Scope::new(&self.assembly, &self.table, &self.store).label(i)
     }
 
@@ -2180,7 +2197,15 @@ impl AssemblyDocument {
         }
         self.finish_loading();
         let copies = self.copies();
-        let written = self.assembly.to_bytes(self.id, None, &copies).and_then(|bytes| {
+        // Saved again where it is, a copy the browser numbered keeps its own name; a file
+        // the user names is called that.
+        let stem = stem_of(&path);
+        let called = self
+            .called
+            .clone()
+            .filter(|c| self.path.as_ref() == Some(&path) && StatedName::saved(c).names_file(&stem))
+            .unwrap_or(stem);
+        let written = self.assembly.to_bytes_called(self.id, None, &copies, &called).and_then(|bytes| {
             write(&path, &bytes)?;
             Ok(bytes)
         });
@@ -2206,6 +2231,7 @@ impl AssemblyDocument {
         self.saved = self.revision();
         self.saved_settings = self.assembly.settings.clone();
         self.path = Some(path.clone());
+        self.called = Some(called);
         // The saved file now holds every copy shown: read them from it first. The files
         // read before stay behind it, so undoing a Rebuild still finds the old copies.
         if let Ok(p) = AssemblyPackage::from_bytes(bytes) {
@@ -2902,6 +2928,11 @@ fn split_owners<'a>(paths: impl Iterator<Item = &'a OccurrencePath>) -> (Vec<Com
     ovs.sort();
     ovs.dedup();
     (comps, ovs)
+}
+
+/// A file's name without its extension.
+fn stem_of(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 fn log_problem(message: &str) {

@@ -44,7 +44,7 @@ references the part by id and pins the part's revision.
                the side view right of the front view, and iso)
   --dims       model brings in the part's dimensions (default); none leaves them out
   --hidden     hidden lines in orthographic views (default removed)
-  --title      title block title (default: the part's name, capitalised)
+  --title      title block title (default: the part's name)
   --date       title block date (default: SOURCE_DATE_EPOCH, else today)
   --out        a file to write, by extension: .dwdrw, .svg, .pdf or .dxf;
                without --out, all four go to the current directory, named after
@@ -624,7 +624,11 @@ fn create(o: &Options) -> Result<(), String> {
             None => DocRef::unbound(DocKind::Part, path, source.revision.clone()),
         };
         let meta = DrawingMeta {
-            title: o.title.clone().unwrap_or_else(|| capitalise(&source.name)),
+            // A part's file has its name; a recipe's is written for people here.
+            title: o
+                .title
+                .clone()
+                .unwrap_or_else(|| if source.id.is_some() { source.name.clone() } else { capitalise(&source.name) }),
             number: o.number.clone(),
             revision: "A".into(),
             designer: o.designer.clone(),

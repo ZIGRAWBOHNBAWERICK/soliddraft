@@ -236,8 +236,7 @@ impl Reader {
 /// that import wrote, and otherwise its file's name.
 fn assembly_name(doc: &AssemblyDocument, row: OccurrenceIndex) -> (String, String) {
     let (stem, name, record) = if row == OccurrenceIndex::ROOT {
-        let stem = doc.path().and_then(Path::file_stem).map(|s| s.to_string_lossy().into_owned());
-        (stem, doc.assembly().name.clone(), doc.assembly().import.clone())
+        (doc.path().map(|_| doc.name().to_owned()), doc.assembly().name.clone(), doc.assembly().import.clone())
     } else {
         let def = doc.table().definition(row);
         let d = doc.store().get(def);

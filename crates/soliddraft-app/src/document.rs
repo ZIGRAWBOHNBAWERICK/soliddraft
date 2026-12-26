@@ -2668,6 +2668,19 @@ impl Document {
         self.named_by_script
     }
 
+    /// The name a save at `path` keeps the part under. Saved again where it is, a copy that
+    /// a browser or a file manager numbered keeps its own name; a file the user names is
+    /// called that.
+    pub(crate) fn saved_name(&self, path: &std::path::Path) -> String {
+        let stem = crate::file::part_name(path);
+        match &self.stem {
+            Some(name) if self.path.as_deref() == Some(path) && model::StatedName::saved(name).names_file(&stem) => {
+                name.clone()
+            }
+            _ => stem,
+        }
+    }
+
     /// The part as a file called `stem` holds it. One whose script names it says there what it
     /// is called in that file.
     pub(crate) fn bytes_called(
@@ -2679,7 +2692,7 @@ impl Document {
         if let Some(stated) = self.model.script().and_then(model::PartScript::stated_name) {
             self.model.set_name(stated.in_file(stem));
         }
-        let bytes = self.model.to_bytes_with(extras);
+        let bytes = self.model.to_bytes_with(&model::file::Extras { saved_as: Some(stem), ..*extras });
         if bytes.is_err() {
             self.model.set_name(before);
         }
@@ -2692,19 +2705,17 @@ impl Document {
         self.stem.clone().or_else(stated).unwrap_or_else(|| self.name.clone())
     }
 
-    /// Notes the file a tool saved the part in. Only a part whose script names it takes its
-    /// name from there: a tool's save leaves any other name as the window has it.
-    pub(crate) fn saved_by_tool(&mut self, path: &std::path::Path) {
+    /// Notes the file a tool saved the part in, under `name`: the part is called as its file.
+    pub(crate) fn saved_by_tool(&mut self, path: &std::path::Path, name: &str) {
         self.path = Some(path.to_path_buf());
-        if self.named_by_script {
-            self.called(&crate::file::part_name(path));
-        }
+        self.called(name);
     }
 
     /// Puts back the name and the file a recovery copy was kept with.
     pub(crate) fn restored(&mut self, name: &str, path: Option<std::path::PathBuf>) {
         let stated = self.model.script().and_then(model::PartScript::stated_name);
-        self.stem = path.as_deref().map(crate::file::part_name);
+        let kept = model::StatedName::saved(name);
+        self.stem = path.as_deref().map(|path| kept.base_of(&crate::file::part_name(path)));
         // Without a file it has the whole name its script gives, or the one the user gave it.
         if path.is_none() && stated.is_some_and(|stated| stated.full() != name) {
             self.stem = Some(name.to_owned());

@@ -36,11 +36,12 @@ pub fn save(doc: &mut Document, path: &Path) -> Result<Option<String>, String> {
 /// Saves the part as [`save`] does, with what `extras` adds, such as a thumbnail.
 pub fn save_with(doc: &mut Document, path: &Path, extras: &Extras<'_>) -> Result<Option<String>, String> {
     let path = &with_extension(path);
-    let bytes = doc.bytes_called(&part_name(path), extras).map_err(|e| format!("cannot save the part: {e}"))?;
+    let name = doc.saved_name(path);
+    let bytes = doc.bytes_called(&name, extras).map_err(|e| format!("cannot save the part: {e}"))?;
     let warning = write_document(path, &bytes)?;
     doc.note_saved_file(path, bytes);
     doc.path = Some(path.to_path_buf());
-    doc.called(&part_name(path));
+    doc.called(&name);
     doc.dirty = false;
     remember(path);
     Ok(warning)
@@ -80,7 +81,8 @@ pub fn open(
     kernel: Arc<dyn Kernel>,
     source: Option<&soliddraft_model::Document>,
 ) -> Result<Document, String> {
-    Ok(opened_at(path, Document::from_model(read(path, kernel, source)?)))
+    let (model, name) = read(path, kernel, source)?;
+    Ok(opened_at(path, &name, Document::from_model(model)))
 }
 
 /// Opens a part file for the window, which finishes in the background what
@@ -90,22 +92,38 @@ pub fn open_in_window(
     kernel: Arc<dyn Kernel>,
     source: Option<&soliddraft_model::Document>,
 ) -> Result<Document, String> {
-    Ok(opened_at(path, Document::opened_in_window(read(path, kernel, source)?)))
+    let (model, name) = read(path, kernel, source)?;
+    Ok(opened_at(path, &name, Document::opened_in_window(model)))
 }
 
+/// The part in the file at `path`, and the name it is called by.
 fn read(
     path: &Path,
     kernel: Arc<dyn Kernel>,
     source: Option<&soliddraft_model::Document>,
-) -> Result<soliddraft_model::Document, String> {
+) -> Result<(soliddraft_model::Document, String), String> {
     std::fs::read(path)
         .map_err(soliddraft_model::FileError::from)
-        .and_then(|bytes| soliddraft_model::Document::from_bytes_with_input(&bytes, kernel, source, |_| {}))
+        .and_then(|bytes| {
+            let model = soliddraft_model::Document::from_bytes_with_input(&bytes, kernel, source, |_| {})?;
+            Ok((model, base_name(&bytes, path)))
+        })
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn opened_at(path: &Path, mut doc: Document) -> Document {
-    doc.called(&part_name(path));
+/// The name of the file at `path`, which holds `bytes`: its name without the extension,
+/// and without the number a browser or a file manager added to tell it from another. See
+/// [`soliddraft_document::StatedName`].
+pub(crate) fn base_name(bytes: &[u8], path: &Path) -> String {
+    let stem = part_name(path);
+    match soliddraft_document::stated_name(std::io::Cursor::new(bytes)) {
+        Some(stated) => stated.base_of(&stem),
+        None => stem,
+    }
+}
+
+fn opened_at(path: &Path, name: &str, mut doc: Document) -> Document {
+    doc.called(name);
     doc.path = Some(path.to_path_buf());
     doc.dirty = false;
     remember(path);
@@ -123,7 +141,7 @@ pub fn open_bytes(
     let model = soliddraft_model::Document::from_bytes_with_input(bytes, kernel, source, |_| {})
         .map_err(|e| format!("{name}: {e}"))?;
     let mut doc = Document::opened_in_window(model);
-    doc.called(&part_name(Path::new(name)));
+    doc.called(&base_name(bytes, Path::new(name)));
     doc.dirty = false;
     Ok(doc)
 }

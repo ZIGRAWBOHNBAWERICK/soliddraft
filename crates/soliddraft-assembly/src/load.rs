@@ -28,7 +28,10 @@ use std::time::Duration;
 use web_time::Instant;
 
 use soliddraft_document::resolve::{Location, RefStatus, Resolution, Resolver};
-use soliddraft_document::{ContentHash, DocKind, DocRef, OpenDocument, RevisionStore, identify_file};
+use soliddraft_document::{
+    ContentHash, DocKind, DocRef, OpenDocument, Package, RevisionStore, StatedName, identify_file,
+};
+use soliddraft_model::file::{PartIdentity, SCRIPT_FORMAT};
 
 use crate::file::{AssemblyPackage, FileError};
 use crate::mesh::{DisplayMesh, SharedMesh};
@@ -127,6 +130,52 @@ impl Lookup {
     fn resolve(&self, r: &DocRef) -> Option<(PathBuf, Option<ContentHash>)> {
         let resolution = self.resolver.lock().ok()?.resolve(r);
         self.found(resolution)
+    }
+
+    /// What the document `r` names is called: what its file states of itself, under the
+    /// name the reference has for the file. See [`StatedName`].
+    fn called(&self, r: &DocRef) -> String {
+        let stem = label_of(r);
+        match r.id.and_then(|id| self.stated_name(r, id)) {
+            Some(stated) => stated.in_file(&stem),
+            None => stem,
+        }
+    }
+
+    /// What the file `r` names, or the revision store's copy of it, states of its name.
+    /// Only its manifest is read.
+    fn stated_name(&self, r: &DocRef, id: soliddraft_document::DocumentId) -> Option<StatedName> {
+        fn of<R: std::io::Read + std::io::Seek>(reader: R, id: soliddraft_document::DocumentId) -> Option<Read> {
+            let mut package = Package::new(reader).ok()?;
+            let manifest = package.manifest().filter(|m| m.id == id)?;
+            // A part saved by a script before files stated their name says it in its
+            // script alone.
+            let script = manifest.kind == DocKind::Part && manifest.format == SCRIPT_FORMAT;
+            Some(manifest.called.clone().map_or(if script { Read::Script } else { Read::Nothing }, Read::Stated))
+        }
+        enum Read {
+            Stated(StatedName),
+            Script,
+            Nothing,
+        }
+        let file = (!r.path.is_empty()).then(|| std::fs::File::open(&r.path).ok()).flatten();
+        let read = file.and_then(|file| of(std::io::BufReader::new(file), id));
+        let held = || self.revisions.as_ref()?.fetch(id, &r.pinned).ok();
+        let (read, bytes) = match read {
+            Some(read) => (read, None),
+            None => {
+                let bytes = held()?;
+                (of(std::io::Cursor::new(&bytes), id)?, Some(bytes))
+            }
+        };
+        match read {
+            Read::Stated(stated) => Some(stated),
+            Read::Script => {
+                let bytes = bytes.or_else(|| std::fs::read(&r.path).ok())?;
+                PartIdentity::read(&bytes).ok()?.stated_name()
+            }
+            Read::Nothing => None,
+        }
     }
 
     /// The bytes of an open document whose file cannot be read, from the revision store
@@ -503,7 +552,9 @@ pub(crate) fn structure(
                     let target = reference.stored_path(holder);
                     reference.path = std::path::absolute(&target).unwrap_or(target).to_string_lossy().into_owned();
                 }
-                refs.entry(i).or_insert_with(|| reference.clone());
+                if let std::collections::hash_map::Entry::Vacant(first) = refs.entry(i) {
+                    store.get_mut(i).label = lookup.called(first.insert(reference.clone()));
+                }
                 parents.entry(i).or_insert(a);
                 if s.document.kind == DocKind::Assembly && seen.insert(i) {
                     wanted.push((i, reference));

@@ -55,7 +55,7 @@ pub fn apply(state: &mut AppState, action: ReportAction) {
         ReportAction::View(view) => state.assembly.report.view = view,
         ReportAction::ExportCsv => {
             let Some(s) = state.assembly.session.as_ref() else { return };
-            let name = format!("{}-bom.csv", s.doc.assembly().name);
+            let name = format!("{}-bom.csv", s.doc.name());
             let Some(path) = crate::platform::save_path("Export bill of materials", "CSV table", "csv", &name) else {
                 return;
             };

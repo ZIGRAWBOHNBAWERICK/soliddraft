@@ -10,6 +10,7 @@ use super::invalid;
 use crate::document::{AssemblyDocument, EditError};
 use crate::mates::bodies::Scope;
 use crate::mates::{FaceEndpoint, Mate, MateEntry, MateId};
+use crate::occurrence::OccurrenceIndex;
 use crate::path::{ComponentId, OccurrencePath};
 use crate::schema::Assembly;
 
@@ -33,6 +34,19 @@ pub struct Replaced {
     pub unresolved: Vec<String>,
     /// What else changed that the user should know.
     pub notes: Vec<String>,
+}
+
+/// Whether `name` is `part` with at most an instance number after it, as an imported file
+/// or a copy of a list writes one: "plate", "plate_1", "plate:2", "plate-3", "plate<4>".
+fn only_numbers(name: &str, part: &str) -> bool {
+    let (name, part) = (name.to_lowercase(), part.to_lowercase());
+    let Some(rest) = name.strip_prefix(&part) else { return false };
+    let number = |digits: &str| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    rest.is_empty()
+        || rest.strip_prefix(['_', ':', '-', ' ', '.']).is_some_and(number)
+        || [('<', '>'), ('(', ')')].into_iter().any(|(open, close)| {
+            rest.trim_start().strip_prefix(open).and_then(|r| r.strip_suffix(close)).is_some_and(number)
+        })
 }
 
 impl AssemblyDocument {
@@ -60,6 +74,13 @@ impl AssemblyDocument {
             vec![component]
         };
         let same_document = with.id == old.id;
+        // What the tree calls each file placed now, to tell a name that only says which of
+        // those a component is from one somebody gave it.
+        let old_names: HashMap<ComponentId, String> = self
+            .table
+            .children(OccurrenceIndex::ROOT)
+            .map(|row| (self.table.step(row).component, self.store.get(self.table.definition(row)).label.clone()))
+            .collect();
         let mut done = Replaced { components: targets.clone(), ..Default::default() };
         let kept_names = self.match_configurations(&truth, &targets, &with, &mut done.notes)?;
         let shown = |c: &ComponentId| {
@@ -85,6 +106,12 @@ impl AssemblyDocument {
             let was_rigid = c.rigid;
             c.source = source;
             c.rigid = assembly && (was_rigid || old.kind != DocKind::Assembly);
+            // A component takes the new part's name. A name that says more than which part
+            // it was is its owner's, and stays.
+            if !same_document && c.name.as_deref().zip(old_names.get(id)).is_some_and(|(n, part)| only_numbers(n, part))
+            {
+                c.name = None;
+            }
         }
         // What each configuration shows of the replaced components is matched the same way.
         let states = truth.configurations.iter_mut().filter_map(|c| c.state.as_mut());

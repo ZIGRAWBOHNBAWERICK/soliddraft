@@ -55,7 +55,7 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
     let (mates, values, solver) = crate::mates::tools::rows(s);
     let occurrences = occurrences(s);
     Some(json!({
-        "active": state.assembly.active, "name": s.doc.assembly().name, "path": s.doc.path(),
+        "active": state.assembly.active, "name": s.doc.name(), "path": s.doc.path(),
         "revision": s.doc.revision(), "geometry_hash": s.doc.assembly().geometry_hash(), "dirty": s.doc.is_dirty(), "undo": s.doc.undo_label(),
         "components": components, "occurrences": occurrences, "mates": mates, "values": values, "solver": solver,
         "patterns": s.doc.assembly().patterns, "cuts": cuts(&s.doc), "unresolved_mates": unresolved(&s.doc),

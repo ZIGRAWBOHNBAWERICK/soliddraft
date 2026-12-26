@@ -96,11 +96,11 @@ fn print_configurations(doc: &AssemblyDocument, as_json: bool) {
     if !list.reserved().is_empty() {
         println!(
             "{} keeps {} configuration rows of another SolidDraft version as saved",
-            doc.assembly().name,
+            doc.name(),
             list.reserved().len()
         );
     } else if list.is_empty() {
-        println!("{} has no configurations", doc.assembly().name);
+        println!("{} has no configurations", doc.name());
     }
     for c in list {
         println!("{} {}{}", c.id, c.name, if c.is_active() { "  (active)" } else { "" });
@@ -185,7 +185,7 @@ fn print_explode(doc: &mut AssemblyDocument, as_json: bool) {
         return;
     }
     if doc.assembly().explode.is_empty() {
-        println!("{} has no exploded view", doc.assembly().name);
+        println!("{} has no exploded view", doc.name());
     }
     for s in &doc.assembly().explode {
         let what: Vec<String> = s.occurrences.iter().map(ToString::to_string).collect();

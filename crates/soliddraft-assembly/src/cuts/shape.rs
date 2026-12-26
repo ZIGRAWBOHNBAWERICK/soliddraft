@@ -989,7 +989,7 @@ impl AssemblyDocument {
 
     /// `cut` as one of this assembly's.
     fn own_scope(&self, cut: AssemblyCut) -> Scoped {
-        Scoped { cut, under: OccurrencePath::root(), holder: self.id(), name: self.assembly.name.clone() }
+        Scoped { cut, under: OccurrencePath::root(), holder: self.id(), name: self.name().to_owned() }
     }
 
     /// The active cuts, those of the sub-assemblies placed included. The deeper come first,

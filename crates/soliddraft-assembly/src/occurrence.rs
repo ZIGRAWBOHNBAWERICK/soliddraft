@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use soliddraft_document::{DocKind, DocRef};
 
-use crate::path::{OccurrencePath, Step};
+use crate::path::{ComponentId, OccurrencePath, Step};
 use crate::placement::{Aabb, Placement};
 use crate::schema::{Assembly, Override};
 use crate::store::{DefinitionIndex, DefinitionKey, DefinitionStore};
@@ -112,6 +112,9 @@ pub struct OccurrenceTable {
     by_step: HashMap<(u32, Step), u32, BuildFast>,
     /// The rows of each definition, built on first need.
     rows_of: Option<Arc<Vec<Vec<u32>>>>,
+    /// Each component's number among the components of its assembly that place a
+    /// document of the same name, by the assembly's row, built on first need.
+    numbers: std::sync::OnceLock<HashMap<(u32, ComponentId), u32>>,
 }
 
 /// The source of a step in its assembly: the definition key and kind it places.
@@ -438,7 +441,33 @@ impl OccurrenceTable {
             self.by_step.insert((parent, step), row);
         }
         self.rows_of = None;
+        self.numbers.take();
         row
+    }
+
+    /// The number that tells the component at `i` from the others of its name: 1, 2, 3 in
+    /// the order its assembly holds them, among the components that place a document called
+    /// the same. Suppressed ones count, so hiding one away renumbers nothing. A pattern's
+    /// copy has its seed's. `name` is what a definition is called.
+    pub fn number<'a>(&self, i: OccurrenceIndex, name: impl Fn(DefinitionIndex) -> &'a str) -> u32 {
+        let numbers = self.numbers.get_or_init(|| {
+            let mut placed: Vec<(u32, &str, ComponentId)> = (1..self.len())
+                .filter(|&r| !self.flags[r].has(Flags::REMOVED) && self.step[r].member.is_none())
+                .map(|r| (self.parent[r], name(self.definition[r]), self.step[r].component))
+                .collect();
+            placed.sort_unstable();
+            let mut count = 0;
+            let mut before = None;
+            let mut numbers = HashMap::with_capacity(placed.len());
+            for (parent, name, component) in placed {
+                count = if before == Some((parent, name)) { count + 1 } else { 1 };
+                before = Some((parent, name));
+                numbers.insert((parent, component), count);
+            }
+            numbers
+        });
+        let row = i.0 as usize;
+        numbers.get(&(self.parent[row], self.step[row].component)).copied().unwrap_or(1)
     }
 
     /// How many rows, removed ones included.
@@ -877,6 +906,7 @@ impl OccurrenceTable {
             self.first_child[parent as usize] = first;
             self.last_child[parent as usize] = last;
         }
+        self.numbers.take();
         // Redo the bounds of each parent and every assembly above it, once each.
         self.rebound_above(&parents);
         removed

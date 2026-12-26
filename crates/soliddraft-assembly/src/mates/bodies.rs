@@ -354,7 +354,10 @@ impl<'a> Scope<'a> {
                 .and_then(|p| self.store.get(p).assembly.clone())
                 .and_then(|a| a.component(step.component).and_then(|c| c.name.clone()))
         };
-        let base = named.unwrap_or_else(|| format!("{}<{}>", def.label, step.component));
+        let base = named.unwrap_or_else(|| {
+            let number = self.table.number(i, |d| &self.store.get(d).label);
+            format!("{}<{number}>", def.label)
+        });
         match step.member {
             None => base,
             Some((_, index)) => format!("{base} #{index}"),

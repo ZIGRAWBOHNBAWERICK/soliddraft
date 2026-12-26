@@ -382,8 +382,8 @@ impl AssemblySession {
 
     /// The name the tab and the tree show, with a dot for unsaved edits.
     pub fn title(&self) -> String {
-        let name = &self.doc.assembly().name;
-        if self.doc.is_dirty() { format!("{name} •") } else { name.clone() }
+        let name = self.doc.name();
+        if self.doc.is_dirty() { format!("{name} •") } else { name.to_owned() }
     }
 
     /// The selected occurrence's row, if it is still there.
@@ -890,7 +890,7 @@ pub fn shown(state: &AppState) -> serde_json::Value {
     serde_json::json!({
         "open": true,
         "active": state.assembly.is_active(),
-        "name": s.doc.assembly().name,
+        "name": s.doc.name(),
         "file": s.doc.path().map(|p| p.display().to_string()),
         "dirty": s.doc.is_dirty(),
         "opening": opening,
@@ -998,7 +998,7 @@ pub(crate) fn show_tab(dock: &mut DockState<Tab>) {
 
 /// The name a new assembly takes: Assembly1, or the next number not open.
 fn new_name(state: &AppState) -> String {
-    match state.assembly.session.as_ref().map(|s| s.doc.assembly().name.clone()) {
+    match state.assembly.session.as_ref().map(|s| s.doc.name().to_owned()) {
         Some(open) if open.starts_with("Assembly") => {
             let n = open.trim_start_matches("Assembly").parse::<u32>().unwrap_or(1);
             format!("Assembly{}", n + 1)
@@ -1019,7 +1019,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
     match action {
         AssemblyAction::New => {
             let session = new_session(state, new_name(state));
-            let name = session.doc.assembly().name.clone();
+            let name = session.doc.name().to_owned();
             show(state, dock, session);
             state.note(format!("New assembly {name} · insert a part to start"), NoteKind::Info);
         }
@@ -1171,7 +1171,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
         AssemblyAction::Save(path) => save(state, path),
         AssemblyAction::SaveAs => {
             let Some(s) = state.assembly.session.as_ref() else { return };
-            let name = format!("{}.{ASSEMBLY_EXTENSION}", s.doc.assembly().name);
+            let name = format!("{}.{ASSEMBLY_EXTENSION}", s.doc.name());
             if let Some(path) =
                 crate::platform::save_path("Save assembly", "SolidDraft assembly", ASSEMBLY_EXTENSION, &name)
             {
@@ -1716,7 +1716,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
     egui::ScrollArea::vertical().id_salt("assembly_tree").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
         let selected = s.selected_row();
-        let root = s.doc.assembly().name.clone();
+        let root = s.doc.name().to_owned();
         let r = row(ui, RowSpec { icon: Icon::Tree, name: &root, selected: selected.is_none(), ..RowSpec::plain() });
         if r.clicked() {
             actions.push(AppAction::Assembly(AssemblyAction::Select(None)));
@@ -2218,7 +2218,7 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
     let selected = s.selected_row().filter(|_| !reporting && !operating && !cutting);
     let title = match selected {
         Some(r) => s.doc.label(r),
-        None => s.doc.assembly().name.clone(),
+        None => s.doc.name().to_owned(),
     };
     icons::paint(
         ui.painter(),

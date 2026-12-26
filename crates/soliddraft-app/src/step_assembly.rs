@@ -423,7 +423,7 @@ fn deliver(mut written: StepWritten, path: &Path) -> Result<StepWritten, String>
 
 /// Asks where File > Export STEP writes.
 pub(crate) fn export_path(state: &AppState) -> Option<PathBuf> {
-    let name = format!("{}.step", state.assembly.session.as_ref()?.doc.assembly().name);
+    let name = format!("{}.step", state.assembly.session.as_ref()?.doc.name());
     crate::platform::save_path("Export STEP AP242", "STEP AP242", "step", &name)
 }
 

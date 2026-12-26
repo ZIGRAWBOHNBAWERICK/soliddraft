@@ -474,7 +474,7 @@ impl AppTools<'_> {
             crate::assembly::tools::open(self.state, file)?;
             self.state.assembly.active = false;
             self.state.drawing.active = true;
-            return Ok(self.state.assembly.session.as_ref().map(|a| a.doc.assembly().name.clone()).unwrap_or_default());
+            return Ok(self.state.assembly.session.as_ref().map(|a| a.doc.name().to_owned()).unwrap_or_default());
         }
         if let Some(file) = drawing::model_to_open(self.state)? {
             let caller = Caller::Mcp { client: "drawing".into() };

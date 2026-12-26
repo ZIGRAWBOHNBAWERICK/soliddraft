@@ -343,7 +343,7 @@ fn prepare_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> Re
     if parts.parts.is_empty() {
         return Err("the assembly shows no parts to draw".into());
     }
-    let name = s.doc.assembly().name.clone();
+    let name = s.doc.name().to_owned();
     let new = NewAssemblyDrawing {
         template: library::template(&request.template).template(),
         meta: DrawingMeta {
@@ -373,7 +373,11 @@ struct Made {
 fn draw(making: &Making) -> Result<Made, String> {
     let exact = making.parts.build()?;
     let model = exact.model();
-    let drawing = assembly::make_assembly_drawing(&model, &making.new).map_err(|e| e.to_string())?;
+    let mut drawing = assembly::make_assembly_drawing(&model, &making.new).map_err(|e| e.to_string())?;
+    // The title block follows the assembly's name. One typed over it stays.
+    let part_name = soliddraft_drawing::PART_NAME.to_owned();
+    drawing.sheets[0].title_bindings.insert("title".into(), part_name.clone());
+    drawing.source_properties.insert(part_name, making.new.meta.title.clone());
     let (incomplete, rows) = (model.views.incomplete(), model.bom.len());
     drop(model);
     Ok(Made { exact, drawing, incomplete, rows })

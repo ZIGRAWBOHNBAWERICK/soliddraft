@@ -404,6 +404,13 @@ impl Document {
         let readings = self.readings.to_value(&self.features).is_some();
         let mut m = part_manifest(self.id, &self.kernel.backend(), &self.truth(), readings, &self.settings, &self.view);
         m.semantic_hash = as_stated(m.semantic_hash, &self.stated_revision);
+        // A standard part states its name and size whoever writes the file; a save under
+        // another name takes that name instead.
+        let stated = self.script().and_then(crate::PartScript::stated_name);
+        m.called = match extras.saved_as {
+            Some(stem) => Some(stated.filter(|s| s.names_file(stem)).unwrap_or_else(|| crate::StatedName::saved(stem))),
+            None => stated,
+        };
         if self.saves_display_data(extras) {
             m.sections.push(Section::optional(display::FOLDER));
         }
@@ -1153,6 +1160,9 @@ pub struct Extras<'a> {
     /// Leave out the display meshes whatever the settings say, for a quick copy such as
     /// autosave's recovery copy. The part opens from it with a rebuild.
     pub no_display_data: bool,
+    /// The name the file is saved under, without its extension, for the manifest to hold
+    /// ([`StatedName`](crate::StatedName)). `None` for bytes that are no file of a name.
+    pub saved_as: Option<&'a str>,
 }
 
 fn part_manifest(

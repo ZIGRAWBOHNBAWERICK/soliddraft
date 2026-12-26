@@ -179,6 +179,7 @@ impl SolidDraftApp {
         log::debug!("renderer installed");
         #[cfg(target_arch = "wasm32")]
         crate::web::set_context(&cc.egui_ctx);
+        let open_parts = crate::top_bar::OpenParts::starting_with(&doc);
         let mut state = AppState::new(doc);
         state.appearance = std::sync::Arc::new(appearance);
         state.saved_appearance = state.appearance.clone();
@@ -227,7 +228,7 @@ impl SolidDraftApp {
             saved_create_pins: state.create_pins.clone(),
             state,
             dock: center_dock(),
-            open_parts: crate::top_bar::OpenParts::default(),
+            open_parts,
             automation,
             frame: 0,
             bench,

@@ -106,7 +106,7 @@ pub(crate) fn pack_held(
 fn zip_name(state: &AppState) -> String {
     let s = state.assembly.session.as_ref();
     let stem = s.and_then(|s| s.doc.path()).and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned());
-    format!("{}.zip", stem.unwrap_or_else(|| s.map(|s| s.doc.assembly().name.clone()).unwrap_or_default()))
+    format!("{}.zip", stem.unwrap_or_else(|| s.map(|s| s.doc.name().to_owned()).unwrap_or_default()))
 }
 
 /// Says what Pack and Go wrote.
@@ -147,7 +147,7 @@ pub fn apply(state: &mut AppState, action: FilesAction) {
         FilesAction::Export(format) => robot::export_to_file(state, format),
         FilesAction::ExportGlb => {
             let Some(s) = state.assembly.session.as_ref() else { return };
-            let name = format!("{}.glb", s.doc.assembly().name);
+            let name = format!("{}.glb", s.doc.name());
             let Some(path) = crate::platform::save_path("Export for Blender", "glTF binary", "glb", &name) else {
                 return;
             };

@@ -82,9 +82,26 @@ pub struct OpenParts {
     /// Parked parts after the active part in tab order.
     pub after: Vec<ParkedPart>,
     next_number: usize,
+    /// The part the window opened with, while nothing was asked of it: a blank page rather
+    /// than a document.
+    blank: Option<DocumentId>,
 }
 
 impl OpenParts {
+    /// The open parts of a window that starts with `doc`.
+    pub(crate) fn starting_with(doc: &Document) -> OpenParts {
+        OpenParts { blank: untouched(doc).then(|| doc.instance()), ..OpenParts::default() }
+    }
+
+    /// True while the window's blank part has no tab: it is the only part, nothing was done
+    /// with it, and an assembly or a drawing is in front.
+    fn blank_is_hidden(&self, state: &AppState) -> bool {
+        self.total() == 1
+            && self.blank == Some(state.doc.instance())
+            && untouched(&state.doc)
+            && (state.assembly.is_active() || state.drawing.is_active())
+    }
+
     pub fn total(&self) -> usize {
         self.before.len() + 1 + self.after.len()
     }
@@ -131,14 +148,21 @@ impl OpenParts {
 
     /// Parks the currently active part and activates a fresh blank part in a new tab.
     pub fn open_new_part(&mut self, state: &mut AppState, dock: &mut DockState<Tab>) {
-        self.next_number = self.next_number.max(self.total()) + 1;
-        let name = format!("Part{}", self.next_number);
-        let new_doc = Document::new(&name, crate::startup::kernel());
+        // A blank part with no tab is the new part.
+        let blank = self.blank_is_hidden(state);
+        self.blank = None;
         state.start = None;
         state.chat.preview = None;
         state.import_dialog = None;
         state.scan = Default::default();
-        self.park_active(state, new_doc);
+        let name = if blank {
+            state.doc.name.clone()
+        } else {
+            self.next_number = self.next_number.max(self.total()) + 1;
+            let name = format!("Part{}", self.next_number);
+            self.park_active(state, Document::new(&name, crate::startup::kernel()));
+            name
+        };
         crate::drawing::show_part_tab(dock);
         state.drawing.active = false;
         state.assembly.active = false;
@@ -249,14 +273,15 @@ impl OpenParts {
     }
 }
 
+/// The name of the part's file, which leaves out the size a standard part's name has.
+/// True for a part nothing was ever done with.
+fn untouched(doc: &Document) -> bool {
+    doc.path.is_none() && !doc.dirty && doc.features.is_empty()
+}
+
 fn part_tab_title(doc: &Document) -> String {
-    match &doc.path {
-        Some(path) => path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| format!("{}.{}", doc.name, file::EXTENSION)),
-        None => format!("{}.{}", doc.name, file::EXTENSION),
-    }
+    let extension = doc.path.as_deref().and_then(|path| path.extension()).and_then(|e| e.to_str());
+    format!("{}.{}", doc.file_name(), extension.unwrap_or(file::EXTENSION))
 }
 
 /// Renders the D1 Clear Bench 36px top bar.
@@ -384,12 +409,9 @@ pub enum CloseTarget {
 fn unsaved_document(state: &AppState, target: CloseTarget) -> Option<String> {
     match target {
         CloseTarget::Part(_) => None,
-        CloseTarget::Assembly => state
-            .assembly
-            .session
-            .as_ref()
-            .filter(|s| s.doc.is_dirty())
-            .map(|s| format!("{}.dwasm", s.doc.assembly().name)),
+        CloseTarget::Assembly => {
+            state.assembly.session.as_ref().filter(|s| s.doc.is_dirty()).map(|s| format!("{}.dwasm", s.doc.name()))
+        }
         CloseTarget::Drawing => {
             state.drawing.session.as_ref().filter(|s| s.doc.dirty).map(|s| format!("{}.dwdrw", s.title()))
         }
@@ -893,7 +915,7 @@ fn document_tabs(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<T
     let asm_active = !on_start && state.assembly.is_active();
     let drw_active = !on_start && state.drawing.is_active();
 
-    let parts = open_parts.list(&state.doc);
+    let parts = if open_parts.blank_is_hidden(state) { Vec::new() } else { open_parts.list(&state.doc) };
     for (title, dirty, is_current, idx) in parts {
         let active = part_active && is_current;
         match tab_pill(ui, idx, Icon::Extrude, &title, dirty, active) {
@@ -904,7 +926,7 @@ fn document_tabs(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<T
     }
 
     if let Some(session) = state.assembly.session.as_ref() {
-        let title = format!("{}.dwasm", session.doc.assembly().name);
+        let title = format!("{}.dwasm", session.doc.name());
         match tab_pill(ui, usize::MAX - 1, Icon::Assembly, &title, session.doc.is_dirty(), asm_active) {
             TabClick::Select => action = Some(TabAction::SelectAssembly),
             TabClick::Close => action = Some(TabAction::CloseAssembly),

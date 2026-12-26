@@ -148,7 +148,7 @@ pub fn enter(state: &mut AppState, path: &OccurrencePath) -> Result<(), String> 
     let s = state.assembly.session.as_ref().ok_or("Open an assembly first.")?;
     let occ = s.doc.placed_occurrence(path).ok_or("The component is no longer in the assembly.")?;
     let name = occ.label;
-    let assembly = s.doc.assembly().name.clone();
+    let assembly = s.doc.name().to_owned();
     // The part opens seen as the assembly was, when the component is not turned.
     let world = occ.placement;
     if world.rotation.abs_diff_eq(glam::DQuat::IDENTITY, 1e-12) {
@@ -514,7 +514,7 @@ fn context_plane(
     let ic = state.assembly.in_context.as_ref().ok_or("No part is edited in context.")?;
     let s = state.assembly.session.as_mut().ok_or("Open an assembly first.")?;
     let mut new = ContextFace::new(
-        (s.doc.id().to_string(), s.doc.assembly().name.clone()),
+        (s.doc.id().to_string(), s.doc.name().to_owned()),
         ic.path.to_string(),
         (component.0.to_string(), component.1),
         face,
@@ -534,7 +534,7 @@ fn read(
     c: &ContextFace,
 ) -> Result<ContextFace, String> {
     let (own, other) = ends(doc, kernel, reader, &c.own, (&c.component, &c.component_name), &c.document)?;
-    let name = doc.assembly().name.clone();
+    let name = doc.name().to_owned();
     let Some(other) = other else {
         let Some(AssemblyDatum::Plane(datum)) = AssemblyDatum::read(&c.face) else {
             return Err("the assembly has no such plane".into());

@@ -102,7 +102,7 @@ fn outward_normal(kernel: &dyn Kernel, body: BodyId, topology: &Topology, face: 
         SurfaceKind::Plane => return info.normal?.normalized(),
         SurfaceKind::Cylinder | SurfaceKind::Sphere => {
             match kernel.entity_support_enclosed(body, SupportEntity::Face(face)).ok()? {
-                EnclosedSupport::Axis { direction, through, radius_squared: Some(_), outward } => {
+                EnclosedSupport::Axis { direction, through, radius_squared: Some(_), outward, .. } => {
                     let axis = point(&direction)?.normalized()?;
                     let offset = at - point(&through)?;
                     (offset - axis * offset.dot(axis), outward?)

@@ -7,9 +7,21 @@ use soliddraft_kernel_api::EnclosedSupport;
 
 #[derive(Clone, Copy)]
 pub(super) enum World<N: Number> {
-    Plane { normal: V<N>, offset: N },
-    Axis { direction: V<N>, through: V<N>, radius: Option<(N, bool)> },
-    Point { at: V<N>, radius: Option<(N, bool)> },
+    Plane {
+        normal: V<N>,
+        offset: N,
+    },
+    /// `lean` is the sine of the angle between a cone's wall and its axis.
+    Axis {
+        direction: V<N>,
+        through: V<N>,
+        radius: Option<(N, bool)>,
+        lean: Option<(N, bool)>,
+    },
+    Point {
+        at: V<N>,
+        radius: Option<(N, bool)>,
+    },
 }
 impl<N: Number> World<N> {
     pub(super) fn direction(self) -> V<N> {
@@ -33,6 +45,33 @@ impl<N: Number> World<N> {
         }
     }
 }
+/// The sine of the angle whose tangent is `gain`.
+fn sine<N: Number>(gain: N) -> N {
+    gain / (gain * gain + N::f(1.0)).sqrt()
+}
+/// How far a cone's axis leans out of a plane it touches, which holds the cone's apex and one
+/// line of its wall: in front of the plane for a peg opposed to it, or behind.
+fn cone_lean<N: Number>(b: World<N>, sign: i8) -> Option<N> {
+    let World::Axis { lean: Some((sine, outward)), .. } = b else { return None };
+    Some(if outward == (sign < 0) { sine } else { -sine })
+}
+/// Turns a cone against the plane it is to touch. Upright on it, no small turn brings it
+/// nearer, so a solve could not start.
+pub(super) fn seed_cone(reads: &[Read], rule: &Rule, poses: &mut BTreeMap<Body, Placement>, fixed: &BTreeSet<Body>) {
+    let Rule::Tangent { sign } = rule else { return };
+    let (a, b) = (world::<f64>(&reads[0], poses), world::<f64>(&reads[1], poses));
+    let (World::Plane { normal, .. }, Some(lean)) = (a, cone_lean(b, *sign)) else { return };
+    let (n, d) = (DVec3::from_array(normal), DVec3::from_array(b.direction()));
+    let side = d.reject_from(n).try_normalize().unwrap_or_else(|| n.any_orthonormal_vector());
+    let to = side * (1.0 - lean * lean).max(0.0).sqrt() + n * lean;
+    let (body, turn) = match (fixed.contains(&reads[1].body), fixed.contains(&reads[0].body)) {
+        (false, _) => (&reads[1].body, shortest_arc(d, to)),
+        (true, false) => (&reads[0].body, shortest_arc(to, d)),
+        (true, true) => return,
+    };
+    let Some(p) = poses.get_mut(body) else { return };
+    p.rotation = crate::placement::canonical((turn * p.rotation).normalize());
+}
 pub(super) fn world<N: Number>(read: &Read, poses: &BTreeMap<Body, Placement>) -> World<N> {
     let p = &poses[&read.body];
     let radius = read.radius.as_ref().and_then(|r| {
@@ -51,7 +90,8 @@ pub(super) fn world<N: Number>(read: &Read, poses: &BTreeMap<Body, Placement>) -
         }
         Local::Axis(v) => {
             let (direction, through) = axis(p, v);
-            World::Axis { direction, through, radius }
+            let lean = read.slope.as_ref().map(|(gain, outward)| (sine(N::q(gain)), *outward));
+            World::Axis { direction, through, radius, lean }
         }
         Local::Point(v) => World::Point { at: point(p, v), radius },
         Local::Native(s) => {
@@ -64,10 +104,11 @@ pub(super) fn world<N: Number>(read: &Read, poses: &BTreeMap<Body, Placement>) -
                     let through = add(rotate(p, through.each_ref().map(N::bounds)), p.translation.to_array().map(N::f));
                     World::Plane { normal, offset: dot(normal, through) }
                 }
-                EnclosedSupport::Axis { direction, through, radius_squared, outward } => {
+                EnclosedSupport::Axis { direction, through, radius_squared, outward, slope } => {
                     let direction = rotate(p, unit(direction.each_ref().map(N::bounds)));
                     let through = add(rotate(p, through.each_ref().map(N::bounds)), p.translation.to_array().map(N::f));
-                    World::Axis { direction, through, radius: radius(radius_squared, outward) }
+                    let lean = slope.as_ref().zip(*outward).map(|(s, o)| (sine(N::bounds(s)), o));
+                    World::Axis { direction, through, radius: radius(radius_squared, outward), lean }
                 }
                 EnclosedSupport::Point { at, radius_squared, outward } => {
                     let at = add(rotate(p, at.each_ref().map(N::bounds)), p.translation.to_array().map(N::f));
@@ -470,6 +511,11 @@ pub(super) fn residual<N: Number>(
         Rule::Limit { sign, min, max } => from_plane(out, a, b, *sign, N::f(*min), Some(N::f(*max)), rank),
         Rule::Tangent { sign } => {
             if let World::Plane { normal, offset } = a {
+                if let Some(lean) = cone_lean(b, *sign) {
+                    scalar(out, dot(normal, b.direction()) - lean, true);
+                    scalar(out, dot(normal, b.point()) - offset, false);
+                    return;
+                }
                 let Some((r, outward)) = b.radius() else {
                     scalar(out, N::f(f64::NAN), false);
                     return;
@@ -557,7 +603,7 @@ pub(super) fn residual<N: Number>(
             let sign = N::f(if *reverse { 1.0 } else { -1.0 });
             scalar(out, N::q(&ratio[0]) * slide(1, b) + sign * N::q(&ratio[1]) * slide(0, a) - N::q(offset), false);
         }
-        Rule::Profile { .. } | Rule::Slot { .. } | Rule::Path { .. } | Rule::Cam { .. } => {
+        Rule::Picked(_) | Rule::Profile { .. } | Rule::Slot { .. } | Rule::Path { .. } | Rule::Cam { .. } => {
             scalar(out, N::f(f64::NAN), false)
         }
     }

@@ -20,9 +20,10 @@ use crate::placement::Placement;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Form {
     Plane,
-    /// A centre line or a straight edge; `curved` when it is a curved face's.
+    /// A centre line or a straight edge; `curved` when it is a cylinder's, `cone` a cone's.
     Axis {
         curved: bool,
+        cone: bool,
     },
     /// A corner or a centre; `curved` when it is a ball's.
     Point {
@@ -38,7 +39,7 @@ impl Form {
         let curved = read.radius.as_ref().is_some_and(|r| r.outward.is_some());
         match &read.local {
             Local::Plane(_) => Form::Plane,
-            Local::Axis(_) => Form::Axis { curved },
+            Local::Axis(_) => Form::Axis { curved, cone: read.slope.is_some() },
             Local::Point(_) => Form::Point { curved },
             Local::Profile(_) => Form::Profile,
             Local::Slot(_) | Local::ArcSlot(_) => Form::Slot,
@@ -50,8 +51,8 @@ impl Form {
     fn enclosed(support: &EnclosedSupport) -> Form {
         match support {
             EnclosedSupport::Plane { .. } => Form::Plane,
-            EnclosedSupport::Axis { radius_squared, outward, .. } => {
-                Form::Axis { curved: radius_squared.is_some() && outward.is_some() }
+            EnclosedSupport::Axis { radius_squared, outward, slope, .. } => {
+                Form::Axis { curved: radius_squared.is_some() && outward.is_some(), cone: slope.is_some() }
             }
             EnclosedSupport::Point { radius_squared, outward, .. } => {
                 Form::Point { curved: radius_squared.is_some() && outward.is_some() }
@@ -64,7 +65,7 @@ impl Form {
     }
 
     fn curved(self) -> bool {
-        matches!(self, Form::Axis { curved: true } | Form::Point { curved: true })
+        matches!(self, Form::Axis { curved: true, .. } | Form::Point { curved: true })
     }
 }
 
@@ -74,6 +75,13 @@ pub(crate) fn takes(rule: &Rule, ends: &[Form]) -> bool {
     use super::Mechanism as M;
     use Form::{Axis, Outline, Plane, Point, Profile, Slot};
     match (rule, ends) {
+        // A wall or a ball meets a flat face by touching it, which is a Tangent. A cone leans, so
+        // it is no one distance from one either.
+        (Rule::Picked(inner), [Plane, b] | [b, Plane]) if b.curved() && is_coincident(inner) => false,
+        (Rule::Picked(inner), [Plane, Axis { cone: true, .. }] | [Axis { cone: true, .. }, Plane]) => {
+            matches!(**inner, Rule::Tangent { .. }) && takes(inner, ends)
+        }
+        (Rule::Picked(inner), ends) => takes(inner, ends),
         (Rule::Mechanical { mechanism, .. }, ends) => match (mechanism, ends) {
             (M::Gear, [Axis { .. }, Axis { .. }, Axis { .. }, Axis { .. }]) => true,
             (M::Screw | M::UniversalJoint, [Axis { .. }, Axis { .. }]) => true,
@@ -92,6 +100,7 @@ pub(crate) fn takes(rule: &Rule, ends: &[Form]) -> bool {
         (Rule::Concentric { .. }, ends) => {
             matches!(ends, [Axis { .. } | Point { .. }, Axis { .. } | Point { .. }])
         }
+        (Rule::Tangent { .. }, [Plane, Axis { cone: true, .. }]) => true,
         (Rule::Tangent { .. }, [a, b]) => (*a == Plane || a.curved()) && b.curved(),
         (Rule::Hinge { .. }, ends) => matches!(ends, [Axis { .. }, Axis { .. }, Plane, Plane]),
         (Rule::Symmetric { .. }, ends) => {
@@ -113,11 +122,136 @@ pub(crate) fn takes(rule: &Rule, ends: &[Form]) -> bool {
     }
 }
 
+fn is_coincident(rule: &Rule) -> bool {
+    matches!(rule, Rule::Parallel { coincident: true, .. })
+}
+
+/// The radius of a round edge, a wall or a ball, and whether it is the edge.
+fn round(read: &Read) -> Option<(f64, bool)> {
+    let root = |squared: f64| squared.sqrt();
+    match (&read.local, &read.radius) {
+        (Local::Native(support), _) => match support.as_ref() {
+            EnclosedSupport::Axis { radius_squared: Some(r), outward, .. }
+            | EnclosedSupport::Point { radius_squared: Some(r), outward, .. } => {
+                Some((root(middle(r)), outward.is_none()))
+            }
+            _ => None,
+        },
+        (_, Some(r)) => Some((
+            match &r.value {
+                Ok(r) => nearest(r),
+                Err(squared) => root(nearest(squared)),
+            },
+            r.outward.is_none(),
+        )),
+        _ => None,
+    }
+}
+
+/// Whether a Coincident or Distance of `rule` between these ends says something else of what
+/// was picked than of its centre: a flat face and a round edge, or for a Coincident a wall or
+/// ball and what can lie on it.
+fn on_itself(rule: &Rule, a: &Read, b: &Read) -> bool {
+    let circle = |r: &Read| round(r).is_some_and(|(_, edge)| edge);
+    let one = |a: &Read, b: &Read| match (Form::of(a), Form::of(b)) {
+        (Form::Plane, _) if circle(b) => true,
+        (Form::Plane, Form::Axis { cone: true, .. }) => true,
+        (Form::Plane, b) => is_coincident(rule) && b.curved(),
+        (
+            Form::Axis { curved: true, .. },
+            Form::Axis { curved: false, cone: false } | Form::Point { curved: false },
+        ) => is_coincident(rule),
+        (Form::Point { curved: true }, Form::Point { curved: false }) => is_coincident(rule),
+        _ => false,
+    };
+    one(a, b) || one(b, a)
+}
+
+/// The ends of a new Coincident or Distance in the order it is stored, a flat face first, and
+/// whether it holds what was picked itself. One that means the same either way says nothing.
+pub(super) fn stored_as_picked(
+    a: FaceEndpoint,
+    b: FaceEndpoint,
+    coincident: bool,
+) -> (FaceEndpoint, FaceEndpoint, bool) {
+    let read = |e: &FaceEndpoint| super::command::read_stored_support(&e.path, &e.entity, e.support.as_ref());
+    let rule = Rule::Parallel { sign: 1, distance: Some(0.0), coincident };
+    let picked = read(&a).zip(read(&b)).is_some_and(|(a, b)| on_itself(&rule, &a, &b));
+    if picked && kind_of(&b) == PickKind::Plane { (b, a, true) } else { (a, b, picked) }
+}
+
+/// What an end of a mate is for people.
+fn kind_of(end: &FaceEndpoint) -> PickKind {
+    let edge = matches!(end.entity, Entity::Edge(_));
+    let kind = |radius: bool, point: bool| match (point, radius, edge) {
+        (true, true, _) => PickKind::Sphere,
+        (true, false, _) => PickKind::Point,
+        (false, true, false) => PickKind::Cylinder,
+        (false, false, false) => PickKind::Cone,
+        (false, true, true) => PickKind::Circle,
+        (false, false, true) => PickKind::Line,
+    };
+    match &end.support {
+        Some(StoredSupport::Axis { radius, .. }) => kind(radius.is_some(), false),
+        Some(StoredSupport::Point { radius, .. }) => kind(radius.is_some(), true),
+        Some(StoredSupport::Enclosed { support }) => match support.as_ref() {
+            EnclosedSupport::Plane { .. } => PickKind::Plane,
+            EnclosedSupport::Axis { radius_squared, .. } => kind(radius_squared.is_some(), false),
+            EnclosedSupport::Point { radius_squared, .. } => kind(radius_squared.is_some(), true),
+        },
+        _ => PickKind::Plane,
+    }
+}
+
+/// The plain rule and ends that hold what was picked itself. The circle of a round edge lies in
+/// its plane, so a flat face meets that plane; a point or a line on a wall is one radius from
+/// its centre, and so is a point on a ball; a round edge lies on a wall of its own size when
+/// the two share a centre line.
+pub(crate) fn as_picked(mate: &str, rule: &Rule, mut reads: Vec<Read>) -> Result<(Rule, Vec<Read>), MateRefusal> {
+    if !on_itself(rule, &reads[0], &reads[1]) {
+        return Ok((rule.clone(), reads));
+    }
+    if reads.iter().any(|r| Form::of(r) == Form::Plane) {
+        for read in &mut reads {
+            read.local = match std::mem::replace(&mut read.local, Local::Point(Default::default())) {
+                Local::Axis(axis) => Local::Plane(super::command::plane_across(&axis)),
+                Local::Native(support) => match *support {
+                    EnclosedSupport::Axis { direction, through, .. } => {
+                        Local::Native(Box::new(EnclosedSupport::Plane { normal: direction, through }))
+                    }
+                    other => Local::Native(Box::new(other)),
+                },
+                other => other,
+            };
+            read.radius = None;
+        }
+        return Ok((rule.clone(), reads));
+    }
+    let Rule::Parallel { sign, .. } = rule else { return Ok((rule.clone(), reads)) };
+    let rounds = [round(&reads[0]), round(&reads[1])];
+    if let [Some((a, _)), Some((b, _))] = rounds {
+        // A bound this fine is well under what any solve resolves.
+        if (a - b).abs() > 1e-9 * a.max(b) {
+            let message =
+                format!("{mate}: the round edge and the round face are different sizes, so the edge cannot lie on it");
+            return Err(MateRefusal {
+                mates: vec![mate.to_owned()],
+                ..MateRefusal::new(RefusalCode::UnsupportedReference, message)
+            });
+        }
+        return Ok((rule.clone(), reads));
+    }
+    let radius = rounds.into_iter().flatten().map(|(r, _)| r).next().expect("one is a wall or a ball");
+    Ok((Rule::Parallel { sign: *sign, distance: Some(radius), coincident: false }, reads))
+}
+
 /// The refusal of ends `rule` does not take, saying what it does take.
 pub(crate) fn refusal(mate: &str, rule: &Rule) -> MateRefusal {
     use super::Mechanism as M;
     let mut code = RefusalCode::UnsupportedReference;
     let takes = match rule {
+        Rule::Picked(inner) if !is_coincident(inner) => return refusal(mate, inner),
+        Rule::Picked(_) => "a flat face and a round one touch rather than coincide; use Tangent",
         Rule::Mechanical { mechanism: M::Gear, .. } => "a gear pair takes two round joints",
         Rule::Mechanical { mechanism: M::Screw, .. } => "a screw takes one round joint",
         Rule::Mechanical { mechanism: M::RackAndPinion, .. } => {
@@ -136,7 +270,7 @@ pub(crate) fn refusal(mate: &str, rule: &Rule) -> MateRefusal {
             "a width takes four flat faces"
         }
         Rule::Concentric { .. } => "concentric takes round faces, edges and points, not flat faces",
-        Rule::Tangent { .. } => "tangent takes a round face or ball against a flat face or another round face",
+        Rule::Tangent { .. } => "tangent takes a round face, a ball or a cone against a flat face, or two round faces",
         Rule::Hinge { .. } => "a hinge takes two round faces, then two flat faces",
         Rule::Symmetric { .. } => "symmetric takes two of one kind, then the flat face or plane between them",
         Rule::Coupler { .. } => "a coupler takes flat faces or centre lines, which say the way each part slides",
@@ -185,8 +319,9 @@ impl PickKind {
     fn form(self) -> Form {
         match self {
             PickKind::Plane => Form::Plane,
-            PickKind::Cylinder => Form::Axis { curved: true },
-            PickKind::Cone | PickKind::Circle | PickKind::Line => Form::Axis { curved: false },
+            PickKind::Cylinder => Form::Axis { curved: true, cone: false },
+            PickKind::Cone => Form::Axis { curved: false, cone: true },
+            PickKind::Circle | PickKind::Line => Form::Axis { curved: false, cone: false },
             PickKind::Sphere => Form::Point { curved: true },
             PickKind::Point => Form::Point { curved: false },
         }
@@ -242,7 +377,7 @@ impl PairMate {
 
     /// Whether it takes these two, whichever was picked first.
     fn takes(self, a: PickKind, b: PickKind) -> bool {
-        let rule = self.rule();
+        let rule = Rule::Picked(Box::new(self.rule()));
         takes(&rule, &[a.form(), b.form()]) || takes(&rule, &[b.form(), a.form()])
     }
 }
@@ -259,8 +394,18 @@ pub fn mates_for(a: PickKind, b: PickKind) -> Vec<PairMate> {
         1 if PairMate::Tangent.takes(a, b) => PairMate::Tangent,
         _ => PairMate::Coincident,
     };
-    let twice = if centred { PairMate::Coincident } else { PairMate::Concentric };
-    let rest = PairMate::ALL.into_iter().filter(|m| *m != likely && *m != twice && m.takes(a, b));
+    // Lying on a wall or a ball is another matter, for what can.
+    let lies = |on: PickKind, x: PickKind| match on {
+        PickKind::Cylinder => matches!(x, PickKind::Circle | PickKind::Line | PickKind::Point),
+        PickKind::Sphere => x == PickKind::Point,
+        _ => false,
+    };
+    let twice = match centred {
+        true if lies(a, b) || lies(b, a) => None,
+        true => Some(PairMate::Coincident),
+        false => Some(PairMate::Concentric),
+    };
+    let rest = PairMate::ALL.into_iter().filter(|m| *m != likely && Some(*m) != twice && m.takes(a, b));
     std::iter::once(likely).chain(rest).collect()
 }
 
@@ -284,11 +429,13 @@ impl Reference {
         if !flat && other.kind == PickKind::Plane {
             return other.apart(self);
         }
+        // A round edge is as far from a flat face as its own plane.
+        let across_edge = flat && other.kind == PickKind::Circle;
         match (self.direction, other.direction) {
             (Some(n), Some(d)) => {
                 let along = n.dot(d).abs();
                 let parallel = along > 1.0 - 1e-9;
-                match (flat, other.kind == PickKind::Plane) {
+                match (flat, other.kind == PickKind::Plane || across_edge) {
                     (true, true) => parallel.then(|| across.dot(n)),
                     (true, false) => (along < 1e-9).then(|| across.dot(n)),
                     _ => parallel.then(|| across.reject_from(n).length()),
@@ -354,25 +501,7 @@ impl AssemblyDocument {
         let end = self.endpoint(&truth, selector)?;
         let world = Scope::new(&truth, &self.table, &self.store).world(&end.path);
         let world = world.ok_or_else(|| MateRefusal::invalid(format!("no occurrence at {}", end.path)))?;
-        let edge = matches!(end.entity, Entity::Edge(_));
-        let kind = |radius: bool, point: bool| match (point, radius, edge) {
-            (true, true, _) => PickKind::Sphere,
-            (true, false, _) => PickKind::Point,
-            (false, true, false) => PickKind::Cylinder,
-            (false, false, false) => PickKind::Cone,
-            (false, true, true) => PickKind::Circle,
-            (false, false, true) => PickKind::Line,
-        };
-        let kind = match &end.support {
-            Some(StoredSupport::Axis { radius, .. }) => kind(radius.is_some(), false),
-            Some(StoredSupport::Point { radius, .. }) => kind(radius.is_some(), true),
-            Some(StoredSupport::Enclosed { support }) => match support.as_ref() {
-                EnclosedSupport::Plane { .. } => PickKind::Plane,
-                EnclosedSupport::Axis { radius_squared, .. } => kind(radius_squared.is_some(), false),
-                EnclosedSupport::Point { radius_squared, .. } => kind(radius_squared.is_some(), true),
-            },
-            _ => PickKind::Plane,
-        };
+        let kind = kind_of(&end);
         let (direction, at) = lies(&end);
         // A plane stores its normal alone; a point on it comes from the plane itself.
         let at = match at {
@@ -401,13 +530,30 @@ mod tests {
         }
         assert_eq!(first(Plane, Cylinder), PairMate::Tangent);
         assert_eq!(first(Plane, Sphere), PairMate::Tangent);
-        // A cone, an edge and a corner have no wall a flat face can touch along.
-        for other in [Cone, Circle, Line, Point] {
+        // An edge and a corner have no wall a flat face can touch along.
+        assert_eq!(first(Plane, Cone), PairMate::Tangent);
+        for other in [Circle, Line, Point] {
             assert_eq!(first(Plane, other), PairMate::Coincident, "{other:?}");
         }
         assert_eq!(first(Line, Line), PairMate::Coincident);
         assert_eq!(first(Point, Point), PairMate::Coincident);
         assert_eq!(first(Line, Point), PairMate::Coincident);
+    }
+
+    /// A round face meets a flat one only by touching it, and Coincident is offered between a
+    /// wall or a ball and what can lie on it.
+    #[test]
+    fn coincident_is_offered_where_the_picks_themselves_can_meet() {
+        let offered = |a, b| mates_for(a, b).contains(&PairMate::Coincident);
+        for round in [Cylinder, Cone, Sphere] {
+            assert!(!offered(Plane, round), "{round:?}");
+            assert!(!offered(round, round), "{round:?}");
+        }
+        for on in [Circle, Line, Point] {
+            assert!(offered(Cylinder, on), "{on:?}");
+        }
+        assert!(offered(Sphere, Point) && !offered(Sphere, Line));
+        assert_eq!(mates_for(Plane, Cone), [PairMate::Tangent]);
     }
 
     /// Every pair has a mate, the order of the picks does not matter, and nothing is offered

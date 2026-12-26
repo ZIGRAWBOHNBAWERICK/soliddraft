@@ -34,9 +34,13 @@ are in `crates/soliddraft-app/src/mates/`.
 | Path | A point (a vertex or a sphere's centre) on the outline of a planar face: two translations, the point sliding along the outline's lines, arcs and splines, or three when it holds a position along the path; its part turns freely about it unless the path steers its pitch, yaw and roll |
 | Cam | A follower touching a cam's profile, the outline of the cam's flat end face swept along its normal: one translation for a ball or a vertex, and for a roller also the two turns that keep its axis parallel to the cam's |
 
-Coincident and Distance also take a plane with an axis or a point: the axis lies parallel to
-the plane, or the point sits on it or a distance in front of it. Coincident also takes two
-axes, which is the same as a Concentric between them, an axis and a point, and two points.
+Coincident and Distance also take a plane with a line, a point or a round edge. The line lies in
+the plane, the point sits on it, and a round edge lies in it all round; or each is a distance in
+front of it. On a cylinder, Coincident puts a corner, a straight edge or a round edge of the same
+size on the wall, and on a ball a corner. Between two axes it is the same as a Concentric.
+A cylinder, cone or ball meets a plane as a Tangent; a cone touches it along one line of its wall.
+A Distance from a cylinder or ball is measured to its centre. These are the pairs SolidWorks lists
+under "Standard Mates by Entity" and the default its cylindrical distances have.
 Parallel and Perpendicular also take two axes.
 
 A mate's planes are faces or reference planes. A reference plane is one of the part's Top,
@@ -494,6 +498,11 @@ These are kinematic relations. They do not model teeth, thread contact, collisio
 - **Hinge** reads `axes` as a Concentric between two axes and `planes` as a Coincident, the
   first of each on one part and the second on the other. `alignment` relates the axes and
   `plane_alignment` the planes. Angle limits are not supported.
+- **`picked`** on a Coincident, Distance or Limit Distance says its ends are the round edge or
+  wall itself. It is written where that differs from the centre line. Without it, as in every
+  assembly saved before it was added, a round edge or wall is read as its centre line, or a ball
+  as its centre, and the mate keeps the answer it had. A flat face is stored first with it, a
+  round edge is read as the plane of its circle, and `alignment` relates the two normals.
 - **Coincident and Distance with an axis or a point** put the point, or the axis through its
   point, at the signed distance along the plane's outward normal, whichever end the plane is;
   an axis also lies parallel to the plane. Their `alignment` is kept but reads nothing. A
@@ -778,9 +787,10 @@ offers, so nothing is listed that would be refused for its kind:
 | Picks, in either order | Chosen | Also offered |
 |---|---|---|
 | Two flat faces or planes | Coincident | Distance, Parallel, Perpendicular, Limit Distance |
-| A round face, cone, ball or round edge with one of them, a straight edge or a corner | Concentric | Tangent between curved faces, and Distance, Parallel or Perpendicular where they apply |
-| A flat face and a round face or ball | Tangent | Coincident, Distance, Limit Distance |
-| A flat face and a cone, edge or corner | Coincident | Distance, Limit Distance |
+| A round face, cone, ball or round edge with one of them, a straight edge or a corner | Concentric | Coincident for an edge or corner on a wall and a corner on a ball, Tangent between curved faces, and Distance, Parallel or Perpendicular where they apply |
+| A flat face and a round face or ball | Tangent | Distance, Limit Distance |
+| A flat face and a cone | Tangent | |
+| A flat face and an edge or corner | Coincident | Distance, Limit Distance |
 | Straight edges and corners | Coincident | Distance, and Parallel and Perpendicular between edges |
 
 Lock is offered for every pair. "More types" lists the families that take other picks or joints. A

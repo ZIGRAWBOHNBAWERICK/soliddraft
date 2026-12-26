@@ -258,10 +258,10 @@ fn the_picks_offer_what_fits_and_cancel_puts_everything_back() {
     b.press(list);
     b.app.run_steps(6);
     let listed = |b: &Bench, label: &str| b.app.query_all_by_label(label).next().is_some();
-    for fits in ["Coincident", "Distance", "Limit Distance", "Lock"] {
+    for fits in ["Distance", "Limit Distance", "Lock"] {
         assert!(listed(&b, fits), "{fits} is listed");
     }
-    for not in ["Concentric", "Parallel", "Perpendicular", "Gear", "Screw"] {
+    for not in ["Coincident", "Concentric", "Parallel", "Perpendicular", "Gear", "Screw"] {
         assert!(!listed(&b, not), "{not} is not");
     }
     b.frame("2-types-that-fit");
@@ -300,6 +300,20 @@ fn the_picks_offer_what_fits_and_cancel_puts_everything_back() {
     assert_eq!(b.mate().alignment, Alignment::Opposed);
     assert!((cover(&b) * glam::DVec3::Z).z < -0.999, "{:?}", cover(&b));
     b.frame("5-flipped");
+    b.button("Cancel");
+    assert_eq!(b.accepted(), start);
+
+    // The pin's round edge on the block's top: the edge itself lies in the face, so the pin
+    // stands as it stood.
+    b.button("Mate");
+    b.pick([146.0, 0.0, 30.0]);
+    b.pick([-15.0, -12.0, 50.0]);
+    assert_eq!((b.kinds(), b.mate().family), (vec![PickKind::Circle, PickKind::Plane], Family::Coincident));
+    assert!(b.session().doc.previewed(), "{:?}", b.mate().error);
+    let pin = b.session().doc.table().world(b.session().components()[PIN]);
+    assert_eq!(pin.rotation, glam::DQuat::IDENTITY);
+    assert!((b.shown(PIN)[2] - 20.0).abs() < 1e-6, "its top edge is level with the face: {:?}", b.shown(PIN));
+    b.frame("6-round-edge-on-a-face");
     b.button("Cancel");
     assert_eq!(b.accepted(), start);
 }

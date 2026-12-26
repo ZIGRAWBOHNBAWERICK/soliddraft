@@ -1836,7 +1836,8 @@ impl AssemblyDocument {
         let (min, max) = (literal(min)?, literal(max)?);
         check_limits(&min, &max)?;
         self.mate_between("Limit Distance mate", name, [a, b], strict, |id, name, [a, b]| {
-            Ok(Mate::LimitDistance { id, name, a, b, alignment, min, max })
+            let (a, b, picked) = fit::stored_as_picked(a, b, false);
+            Ok(Mate::LimitDistance { id, name, a, b, alignment, min, max, picked })
         })
     }
 
@@ -2162,9 +2163,10 @@ impl AssemblyDocument {
         let label = if distance.is_some() { "Distance mate" } else { "Coincident mate" };
         let distance = distance.map(literal).transpose()?;
         self.mate_between(label, name, [a, b], strict, |id, name, [a, b]| {
+            let (a, b, picked) = fit::stored_as_picked(a, b, distance.is_none());
             Ok(match distance {
-                Some(distance) => Mate::Distance { id, name, a, b, alignment, distance },
-                None => Mate::Coincident { id, name, a, b, alignment },
+                Some(distance) => Mate::Distance { id, name, a, b, alignment, distance, picked },
+                None => Mate::Coincident { id, name, a, b, alignment, picked },
             })
         })
     }
@@ -2627,7 +2629,7 @@ fn read_shape(body: Body, shape: Shape) -> Read {
             pieces: o.pieces.into_iter().map(|p| (p.from, p.arc, p.spline)).collect(),
         }),
     };
-    Read { body, local, radius: None }
+    Read { body, local, radius: None, slope: None }
 }
 
 /// The way an end slides and how far it lies that way from its part's origin: a plane's
@@ -2666,6 +2668,15 @@ pub(crate) struct Read {
     pub body: Body,
     pub local: Local,
     pub radius: Option<Radius>,
+    /// A cone's radius gained per unit along its axis, and whether its outward side looks away
+    /// from the axis.
+    pub slope: Option<(BigRational, bool)>,
+}
+
+/// The plane `axis` crosses at its point, facing along it.
+pub(super) fn plane_across(axis: &LocalAxis) -> LocalPlane {
+    let along = axis.direction.iter().zip(&axis.through).map(|(d, p)| BigRational::from_integer((*d).into()) * p);
+    LocalPlane { normal: axis.direction, offset: along.sum() }
 }
 
 /// The exact square root of a rational, when it has one.
@@ -2694,19 +2705,24 @@ fn read_of(mate: &str, body: Body, proof: &SupportProof) -> Result<Read, MateRef
         Ok([c(0)?, c(1)?, c(2)?])
     };
     Ok(match &proof.support {
-        ExactSupport::Enclosed(support) => Read { body, local: Local::Native(support.clone()), radius: None },
+        ExactSupport::Enclosed(support) => {
+            Read { body, local: Local::Native(support.clone()), radius: None, slope: None }
+        }
         ExactSupport::Plane(plane) => {
             let offset = solver::rational(&plane.offset).ok_or_else(|| {
                 MateRefusal::new(RefusalCode::UnsupportedPlane, format!("{mate}: the plane has no exact offset"))
             })?;
-            Read { body, local: Local::Plane(LocalPlane { normal: plane.normal(), offset }), radius: None }
+            Read { body, local: Local::Plane(LocalPlane { normal: plane.normal(), offset }), radius: None, slope: None }
         }
         ExactSupport::Axis(a) => Read {
             body,
             local: Local::Axis(LocalAxis { direction: a.direction(), through: point(&a.through)? }),
             radius: radius_of(&a.radius),
+            slope: a.slope.as_ref().and_then(|s| Some((solver::rational(&s.gain)?, s.outward))),
         },
-        ExactSupport::Point(p) => Read { body, local: Local::Point(point(&p.at)?), radius: radius_of(&p.radius) },
+        ExactSupport::Point(p) => {
+            Read { body, local: Local::Point(point(&p.at)?), radius: radius_of(&p.radius), slope: None }
+        }
     })
 }
 
@@ -2716,12 +2732,12 @@ fn stored_read(end: &End) -> Option<Read> {
     read_stored_support(&end.body, &end.entity, end.support.as_ref())
 }
 
-fn read_stored_support(body: &Body, entity: &Entity, support: Option<&StoredSupport>) -> Option<Read> {
+pub(super) fn read_stored_support(body: &Body, entity: &Entity, support: Option<&StoredSupport>) -> Option<Read> {
     let exact = |v: f64| solver::exact(v).unwrap_or_default();
     let radius = |r: &Option<f64>, outward: &Option<bool>| r.map(|r| Radius { value: Ok(exact(r)), outward: *outward });
     let (local, radius) = match support {
         Some(StoredSupport::Enclosed { support }) => (Local::Native(support.clone()), None),
-        Some(StoredSupport::Axis { direction, through, radius: r, outward }) => {
+        Some(StoredSupport::Axis { direction, through, radius: r, outward, .. }) => {
             (Local::Axis(LocalAxis { direction: *direction, through: through.map(exact) }), radius(r, outward))
         }
         Some(StoredSupport::Point { at, radius: r, outward }) => (Local::Point(at.map(exact)), radius(r, outward)),
@@ -2757,7 +2773,11 @@ fn read_stored_support(body: &Body, entity: &Entity, support: Option<&StoredSupp
             (Local::Plane(LocalPlane { normal, offset: BigRational::zero() }), None)
         }
     };
-    Some(Read { body: body.clone(), local, radius })
+    let slope = match support {
+        Some(StoredSupport::Axis { slope: Some(s), outward: Some(o), .. }) => Some((exact(*s), *o)),
+        _ => None,
+    };
+    Some(Read { body: body.clone(), local, radius, slope })
 }
 
 /// The signed degrees a hinge has turned at the supplied poses, measured from the
@@ -2797,6 +2817,10 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
     if !fit::takes(rule, &forms) {
         return Err(unfit());
     }
+    if let Rule::Picked(inner) = rule {
+        let (rule, reads) = fit::as_picked(&mate, inner, reads)?;
+        return constraint(mate, reads, &rule);
+    }
     let exact =
         |d: f64| solver::exact(d).ok_or_else(|| MateRefusal::invalid(format!("{mate}: the distance is not finite")));
     let nonparallel_width = matches!(rule, Rule::Width { .. })
@@ -2808,6 +2832,7 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
         rule,
         Rule::Mechanical { .. } | Rule::Hinge { limits: Some(_), .. } | Rule::Path { .. } | Rule::Cam { .. }
     ) || nonparallel_width
+        || (matches!(rule, Rule::Tangent { .. }) && reads.iter().any(|r| r.slope.is_some()))
         || reads.iter().any(|r| matches!(r.local, Local::Native(_) | Local::ArcSlot(_)))
     {
         return motion::native_constraint(mate, reads, rule);
@@ -2817,8 +2842,8 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
     let second = reads.next().expect("two ends");
     let (a, b) = (first.body, second.body);
     let out = match rule {
-        Rule::Mechanical { .. } | Rule::Path { .. } | Rule::Cam { .. } => {
-            unreachable!("mechanical, path and cam relations use bounded residuals")
+        Rule::Picked(_) | Rule::Mechanical { .. } | Rule::Path { .. } | Rule::Cam { .. } => {
+            unreachable!("picked rules are made plain, and mechanical, path and cam ones use bounded residuals")
         }
         Rule::Angle { min, max, limit } => {
             check_angle_limits([*min, *max])?;
@@ -3220,7 +3245,12 @@ mod tests {
     }
 
     fn plane(normal: [i8; 3], offset: i64) -> Read {
-        Read { body: body(2), local: Local::Plane(LocalPlane { normal, offset: q(offset, 1) }), radius: None }
+        Read {
+            body: body(2),
+            local: Local::Plane(LocalPlane { normal, offset: q(offset, 1) }),
+            radius: None,
+            slope: None,
+        }
     }
 
     fn shaft(squared: BigRational, outward: Option<bool>) -> Read {
@@ -3229,6 +3259,7 @@ mod tests {
             body: body(4),
             local: Local::Axis(LocalAxis { direction: [0, 0, 1], through: [q(0, 1), q(0, 1), q(0, 1)] }),
             radius: Some(Radius { value, outward }),
+            slope: None,
         }
     }
 

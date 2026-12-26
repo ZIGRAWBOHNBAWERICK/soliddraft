@@ -55,6 +55,9 @@ pub(crate) struct End {
 #[allow(clippy::large_enum_variant, reason = "a solve holds one per mate, read one by one")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Rule {
+    /// The rule between what was picked itself: a round edge is its circle and a wall or ball
+    /// its surface, not their centres. [`super::fit::as_picked`] turns it into a plain one.
+    Picked(Box<Rule>),
     Mechanical {
         id: super::MateId,
         scope: OccurrencePath,
@@ -147,6 +150,12 @@ pub(crate) enum Rule {
     Cam {
         outside: bool,
     },
+}
+
+impl Rule {
+    fn on_picked(self, picked: bool) -> Rule {
+        if picked { Rule::Picked(Box::new(self)) } else { self }
+    }
 }
 
 /// A mate, read from the assembly that holds it and placed in the root.
@@ -783,13 +792,15 @@ impl AssemblyDocument {
                                     frame,
                                 }
                             }
-                            Mate::Distance { alignment, distance, .. } => Rule::Parallel {
+                            Mate::Distance { alignment, distance, picked, .. } => Rule::Parallel {
                                 sign: sign(alignment),
                                 distance: Some(length(distance)?),
                                 coincident: false,
-                            },
-                            Mate::Coincident { alignment, .. } => {
+                            }
+                            .on_picked(*picked),
+                            Mate::Coincident { alignment, picked, .. } => {
                                 Rule::Parallel { sign: sign(alignment), distance: Some(0.0), coincident: true }
+                                    .on_picked(*picked)
                             }
                             Mate::Parallel { alignment, .. } => {
                                 Rule::Parallel { sign: sign(alignment), distance: None, coincident: false }
@@ -865,8 +876,9 @@ impl AssemblyDocument {
                                     frame,
                                 }
                             }
-                            Mate::LimitDistance { alignment, min, max, .. } => {
+                            Mate::LimitDistance { alignment, min, max, picked, .. } => {
                                 Rule::Limit { sign: sign(alignment), min: length(min)?, max: length(max)? }
+                                    .on_picked(*picked)
                             }
                             Mate::ProfileCenter { alignment, distance, lock_rotation, .. } => Rule::Profile {
                                 sign: sign(alignment),

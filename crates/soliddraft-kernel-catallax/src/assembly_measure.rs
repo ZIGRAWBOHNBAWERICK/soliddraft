@@ -83,6 +83,7 @@ fn axis_support(
     direction: &Vector3,
     through: &Point3,
     radius: Option<ExactRadius>,
+    slope: Option<ExactSlope>,
     source: SupportSource,
 ) -> KernelResult<ExactSupport> {
     let not_rational = || unsupported(format!("the axis of {what} is not structurally rational"));
@@ -90,7 +91,7 @@ fn axis_support(
         .ok_or_else(not_rational)?
         .ok_or_else(|| unsupported(format!("{what} is not axis-aligned")))?;
     let through = point_of(through).ok_or_else(not_rational)?;
-    Ok(ExactSupport::Axis(ExactAxis { axis, positive, through, radius, source }))
+    Ok(ExactSupport::Axis(ExactAxis { axis, positive, through, radius, slope, source }))
 }
 
 fn radius(what: &str, squared: &Real, outward: Option<bool>) -> KernelResult<ExactRadius> {
@@ -119,9 +120,14 @@ pub(super) fn entity_support(k: &CatallaxKernel, body: BodyId, entity: SupportEn
                 Surface::Plane(_) => face_support_plane(k, body, face).map(ExactSupport::Plane),
                 Surface::Cylinder(c) => {
                     let r = radius(&what, &c.radius_sq, outward)?;
-                    axis_support(&what, &c.axis, &c.origin, Some(r), SupportSource::Cylinder)
+                    axis_support(&what, &c.axis, &c.origin, Some(r), None, SupportSource::Cylinder)
                 }
-                Surface::Cone(c) => axis_support(&what, &c.axis, &c.apex, None, SupportSource::Cone),
+                Surface::Cone(c) => {
+                    let gain = rational(&c.slope)
+                        .ok_or_else(|| unsupported(format!("the slope of {what} is not structurally rational")))?;
+                    let slope = ExactSlope { gain: exact(&gain), outward: native.sense == Sense::Same };
+                    axis_support(&what, &c.axis, &c.apex, None, Some(slope), SupportSource::Cone)
+                }
                 Surface::Sphere(s) => {
                     let r = rational(&s.radius)
                         .ok_or_else(|| unsupported(format!("the radius of {what} is not structurally rational")))?;
@@ -143,10 +149,10 @@ pub(super) fn entity_support(k: &CatallaxKernel, body: BodyId, entity: SupportEn
                 .ok_or(KernelError::UnknownEdge { body, edge })?;
             let what = edge.to_string();
             match model.geom().curve(model.edge(id).curve) {
-                Curve::Line(l) => axis_support(&what, &l.dir, &l.origin, None, SupportSource::Line),
+                Curve::Line(l) => axis_support(&what, &l.dir, &l.origin, None, None, SupportSource::Line),
                 Curve::Circle(c) => {
                     let r = radius(&what, &c.radius_sq, None)?;
-                    axis_support(&what, &c.normal, &c.center, Some(r), SupportSource::Circle)
+                    axis_support(&what, &c.normal, &c.center, Some(r), None, SupportSource::Circle)
                 }
                 _ => Err(unsupported(format!("{what} is not a line or a circle"))),
             }
@@ -194,12 +200,14 @@ pub(super) fn enclosed_support(
     let axis = |direction: &Vector3,
                 through: &Point3,
                 radius: Option<&Real>,
-                outward: Option<bool>|
+                outward: Option<bool>,
+                slope: Option<&Real>|
      -> KernelResult<EnclosedSupport> {
         let direction = coords([&direction.x, &direction.y, &direction.z])?;
         let through = coords([&through.x, &through.y, &through.z])?;
         let radius_squared = radius.map(enclosed_number).transpose()?;
-        Ok(EnclosedSupport::Axis { direction, through, radius_squared, outward })
+        let slope = slope.map(enclosed_number).transpose()?;
+        Ok(EnclosedSupport::Axis { direction, through, radius_squared, outward, slope })
     };
     match entity {
         SupportEntity::Face(face) => {
@@ -218,8 +226,8 @@ pub(super) fn enclosed_support(
                     let through = coords([&p.origin.x, &p.origin.y, &p.origin.z])?;
                     Ok(EnclosedSupport::Plane { normal, through })
                 }
-                Surface::Cylinder(c) => axis(&c.axis, &c.origin, Some(&c.radius_sq), outward),
-                Surface::Cone(c) => axis(&c.axis, &c.apex, None, outward),
+                Surface::Cylinder(c) => axis(&c.axis, &c.origin, Some(&c.radius_sq), outward, None),
+                Surface::Cone(c) => axis(&c.axis, &c.apex, None, outward, Some(&c.slope)),
                 Surface::Sphere(s) => {
                     let at = coords([&s.center.x, &s.center.y, &s.center.z])?;
                     let squared = &s.radius * &s.radius;
@@ -237,8 +245,8 @@ pub(super) fn enclosed_support(
                 .find_map(|(id, e)| (*e == edge).then_some(*id))
                 .ok_or(KernelError::UnknownEdge { body, edge })?;
             match model.geom().curve(model.edge(id).curve) {
-                Curve::Line(l) => axis(&l.dir, &l.origin, None, None),
-                Curve::Circle(c) => axis(&c.normal, &c.center, Some(&c.radius_sq), None),
+                Curve::Line(l) => axis(&l.dir, &l.origin, None, None, None),
+                Curve::Circle(c) => axis(&c.normal, &c.center, Some(&c.radius_sq), None, None),
                 _ => Err(unsupported("Only line and circle edges have enclosed mate supports".into())),
             }
         }

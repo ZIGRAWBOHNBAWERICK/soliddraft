@@ -936,7 +936,10 @@ fn seed(poses: &BTreeMap<Body, Placement>, mated: &Mated) -> BTreeMap<Body, Plac
                     };
                     out.get_mut(body).expect("known body").translation += direction * correction;
                 }
-                Relation::Native { reads, rule } => native::seed_hinge(reads, rule, &mut out, &fixed_rotation),
+                Relation::Native { reads, rule } => {
+                    native::seed_hinge(reads, rule, &mut out, &fixed_rotation);
+                    native::seed_cone(reads, rule, &mut out, &fixed_rotation);
+                }
             },
             _ => {}
         }
@@ -1573,12 +1576,14 @@ mod tests {
                         let reads = [1, 2].map(|i| Read {
                             body: body(i),
                             radius: None,
+                            slope: None,
                             local: Local::Native(Box::new(if axes {
                                 EnclosedSupport::Axis {
                                     direction: [0, 0, 1].map(enclosed),
                                     through: [0, 0, 0].map(enclosed),
                                     radius_squared: None,
                                     outward: None,
+                                    slope: None,
                                 }
                             } else {
                                 EnclosedSupport::Point {

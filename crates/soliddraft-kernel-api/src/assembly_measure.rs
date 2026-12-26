@@ -110,6 +110,15 @@ pub struct ExactRadius {
     pub outward: Option<bool>,
 }
 
+/// How a cone's wall leans.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ExactSlope {
+    /// The radius gained per unit along the axis, positive.
+    pub gain: ExactRational,
+    /// True when its outward side looks away from the axis.
+    pub outward: bool,
+}
+
 /// The line `through + t u`, where `u` is the unit axis given by `axis` and `positive`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ExactAxis {
@@ -124,6 +133,9 @@ pub struct ExactAxis {
     pub through: [ExactRational; 3],
     /// The radius of a cylinder or circle; `None` for a cone or a line.
     pub radius: Option<ExactRadius>,
+    /// How a cone's wall leans; `None` for anything else. The direction of a cone runs from its
+    /// apex into it.
+    pub slope: Option<ExactSlope>,
     /// What it was read from.
     pub source: SupportSource,
 }
@@ -192,6 +204,9 @@ pub enum EnclosedSupport {
         radius_squared: Option<SupportBounds>,
         /// Material side of a curved face, absent for an edge.
         outward: Option<bool>,
+        /// The radius a cone gains per unit along its axis, which runs from its apex into it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slope: Option<SupportBounds>,
     },
     /// A sphere centre or an explicit vertex.
     Point {

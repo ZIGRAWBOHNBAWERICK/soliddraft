@@ -303,6 +303,7 @@ mod tests {
             positive: true,
             through: [2, 3, 4].map(|v| ExactRational { numerator: v.to_string(), denominator: "1".into() }),
             radius: None,
+            slope: None,
             source: SupportSource::Cylinder,
         }
     }

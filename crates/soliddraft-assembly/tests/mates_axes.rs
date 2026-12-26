@@ -20,8 +20,8 @@ use soliddraft_kernel_api::{CurveKind, Kernel, SurfaceKind, Topology, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::sketch::{P2, Sketch, solve::solve};
 use soliddraft_model::{
-    Command, DatumPlane, Document, EdgeRef, EndCondition, ExtrudeFeature, ExtrudeOp, FaceRef, FeatureId, FeatureKind,
-    PatternFeature, PatternSpec, ProfileSource, SketchFeature, SketchPlane, VertexRef,
+    Command, DatumPlane, Document, EdgeRef, EndCondition, ExtrudeFeature, ExtrudeOp, ExtrudeOptions, FaceRef,
+    FeatureId, FeatureKind, PatternFeature, PatternSpec, ProfileSource, SketchFeature, SketchPlane, VertexRef,
 };
 
 fn kernel() -> Arc<dyn Kernel> {
@@ -235,6 +235,13 @@ impl Rig {
         picked(self.b, side.clone())
     }
 
+    /// The round edge of `part`, on `component`, whose centre has this height.
+    fn rim(component: ComponentId, part: &Part, z: f64) -> EndpointSelector {
+        let rims = part.topology.edges.iter().filter(|e| e.curve == CurveKind::Circle);
+        let rim = rims.min_by(|a, b| (a.midpoint.z - z).abs().total_cmp(&(b.midpoint.z - z).abs())).unwrap();
+        EndpointSelector { path: component.into(), face: FaceSelector::PickedEdge(part.doc.edge_ref(rim.id).unwrap()) }
+    }
+
     fn free(&mut self) -> (usize, Vec<String>) {
         let s = self.doc.solver();
         (s.remaining_dof, s.free.iter().map(|f| f.motion.clone()).collect())
@@ -275,7 +282,8 @@ fn a_shaft_in_a_bore_solves_exactly() {
             direction: [0, 0, 1],
             through: [10.0, 5.0, 0.0],
             radius: Some(4.0),
-            outward: Some(false)
+            outward: Some(false),
+            slope: None,
         })
     );
     assert!(matches!(
@@ -626,4 +634,164 @@ fn a_part_a_mate_would_sink_into_another_is_brought_out() {
     r.doc.preview(|d| d.mate_concentric("C", &bore, &shaft, Alignment::Aligned, false, false)).unwrap();
     r.doc.accept_preview().unwrap();
     close(r.placement(b).translation, [10.0, 5.0, 2.0]);
+}
+
+/// A round edge put on a flat face lies in it all round, and a distance from one is measured
+/// to the edge's own plane, whichever was picked first. SolidWorks lists Coincident for a
+/// circular edge and a plane, and reads it so.
+#[test]
+fn a_round_edge_lies_in_the_face_it_is_put_on() {
+    let mut r = shaft_rig("rim");
+    let (rim, side) = (Rig::rim(r.b, &r.pb, 0.0), on_side(&r));
+    r.doc.mate_coincident("R", &rim, &side, Alignment::Aligned, false).unwrap();
+    let p = r.placement(r.b);
+    close(p.rotation * DVec3::Z, [1.0, 0.0, 0.0]);
+    assert_eq!(p.translation.x, 20.0);
+    assert_eq!(r.free().0, 3, "it slides on the face and spins");
+    r.doc.edit_mates(&[("R".into(), MateEdit::Alignment(Alignment::Opposed))]).unwrap();
+    let p = r.placement(r.b);
+    close(p.rotation * DVec3::Z, [-1.0, 0.0, 0.0]);
+    assert_eq!(p.translation.x, 20.0);
+    r.doc.delete_mate("R").unwrap();
+
+    r.doc.mate_distance("D", &rim, &side, "5 mm", Alignment::Aligned, false).unwrap();
+    assert_eq!(r.placement(r.b).translation.x, 25.0);
+    r.doc.delete_mate("D").unwrap();
+    let limits = ["1 mm", "2 mm"];
+    r.doc.mate_limit_distance("L", &side, &rim, limits, Alignment::Aligned, false).unwrap();
+    let x = r.placement(r.b).translation.x;
+    assert!((21.0..=22.0).contains(&x), "{x}");
+}
+
+/// The same edge on a face that lies off the axes.
+#[test]
+fn a_round_edge_lies_in_a_tilted_face() {
+    let mut r = shaft_rig("tilted-rim");
+    let turn = DQuat::from_rotation_y(0.3) * DQuat::from_rotation_x(0.2);
+    r.doc.delete_mate("O").unwrap();
+    r.doc.set_fixed(&[r.a], false).ok();
+    r.doc.move_to(&[(r.a.into(), Placement::new(turn, DVec3::new(1.0, 2.0, 3.0)))]).unwrap();
+    let (rim, side) = (Rig::rim(r.b, &r.pb, 0.0), on_side(&r));
+    r.doc.mate_coincident("R", &side, &rim, Alignment::Aligned, false).unwrap();
+    let (a, b) = (r.placement(r.a), r.placement(r.b));
+    let normal = a.rotation * DVec3::X;
+    assert!((b.rotation * DVec3::Z).distance(normal) < 1e-9);
+    assert!((b.translation - a.apply(DVec3::new(20.0, 0.0, 0.0))).dot(normal).abs() < 1e-9);
+}
+
+/// An assembly saved before the picks themselves were read says nothing of it, and solves as
+/// it did: the round edge's centre line lies in the face.
+#[test]
+fn an_older_assembly_keeps_its_centre_line() {
+    let mut r = shaft_rig("older");
+    let (rim, side) = (Rig::rim(r.b, &r.pb, 0.0), on_side(&r));
+    r.doc.mate_coincident("R", &side, &rim, Alignment::Aligned, false).unwrap();
+    r.doc.save(None).unwrap();
+    let text = std::fs::read_to_string(&r.root).unwrap();
+    let mut saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+    fn forget(v: &mut serde_json::Value) -> usize {
+        match v {
+            serde_json::Value::Object(o) => {
+                usize::from(o.remove("picked").is_some()) + o.values_mut().map(forget).sum::<usize>()
+            }
+            serde_json::Value::Array(a) => a.iter_mut().map(forget).sum(),
+            _ => 0,
+        }
+    }
+    assert_eq!(forget(&mut saved), 1, "one mate says so");
+    std::fs::write(&r.root, serde_json::to_string(&saved).unwrap()).unwrap();
+    let mut old = r.reopened();
+    old.edit_mates(&[("R".into(), MateEdit::Alignment(Alignment::Opposed))]).unwrap();
+    let p = old.assembly().component(r.b).unwrap().placement;
+    assert!((p.rotation * DVec3::Z).x.abs() < 1e-9, "{p:?}");
+    assert!((p.translation.x - 20.0).abs() < 1e-9, "{p:?}");
+    old.save(None).unwrap();
+    assert!(!std::fs::read_to_string(&r.root).unwrap().contains("\"picked\""));
+}
+
+/// A corner, a straight edge and a round edge put on a wall lie on the wall, not on its centre
+/// line.
+#[test]
+fn what_is_put_on_a_wall_lies_on_it() {
+    let mut r = shaft_rig("on-wall");
+    let shaft = r.shaft();
+    let off = |r: &Rig, at: [f64; 3]| {
+        let p = r.placement(r.b);
+        (DVec3::from_array(at) - p.translation).cross(p.rotation * DVec3::Z).length()
+    };
+    let corner = picked_vertex(r.a, r.pa.vertex([20.0, 15.0, 10.0]));
+    r.doc.mate_coincident("P", &corner, &shaft, Alignment::Aligned, false).unwrap();
+    assert!((off(&r, [20.0, 15.0, 10.0]) - 4.0).abs() < 1e-9);
+    r.doc.delete_mate("P").unwrap();
+
+    let edge = EndpointSelector { path: r.a.into(), face: FaceSelector::PickedEdge(r.pa.line([0.0, -15.0, 10.0])) };
+    r.doc.mate_coincident("E", &shaft, &edge, Alignment::Aligned, false).unwrap();
+    for x in [-20.0, 20.0] {
+        assert!((off(&r, [x, -15.0, 10.0]) - 4.0).abs() < 1e-9);
+    }
+    r.doc.delete_mate("E").unwrap();
+
+    let (rim, bore) = (Rig::rim(r.b, &r.pb, 0.0), r.bore());
+    r.doc.mate_coincident("W", &rim, &bore, Alignment::Aligned, false).unwrap();
+    assert!(off(&r, [10.0, 5.0, 0.0]) < 1e-9);
+    let mut thin = rig("thin", new_block_with_bore, |p| new_shaft(p, 6.0, 30.0));
+    let (rim, bore) = (Rig::rim(thin.b, &thin.pb, 0.0), thin.bore());
+    let refused = thin.doc.mate_coincident("W", &rim, &bore, Alignment::Aligned, false).unwrap_err();
+    assert!(refused.message.contains("different sizes"), "{refused}");
+
+    // A flat face can only touch a wall.
+    let side = on_side(&r);
+    let refused = r.doc.mate_coincident("F", &side, &shaft, Alignment::Aligned, false).unwrap_err();
+    assert!(refused.message.contains("Tangent"), "{refused}");
+}
+
+/// A tapered peg laid on a flat face touches it along one line of its wall, from upright too,
+/// where no small turn brings it nearer.
+#[test]
+fn a_cone_lies_on_a_flat_face_along_its_wall() {
+    let (taper, height) = (10.0_f64, 20.0);
+    let mut r = rig("cone", new_block_with_bore, |path| {
+        let mut doc = Document::new("Peg", kernel());
+        let s = sketch(&mut doc, |s| {
+            s.circle_at(P2::new(0.0, 0.0), 20.0).unwrap();
+        });
+        add(
+            &mut doc,
+            FeatureKind::Extrude(ExtrudeFeature {
+                profile: ProfileSource::Sketch { feature: s },
+                operation: ExtrudeOp::Boss,
+                end: EndCondition::Blind { depth: height },
+                reverse: false,
+                options: ExtrudeOptions { taper: Some(taper), ..Default::default() },
+            }),
+        );
+        doc.save(path).unwrap();
+    });
+    let [wall] = &r.pb.faces(SurfaceKind::Cone)[..] else { panic!("one cone") };
+    let (wall, top) = (picked(r.b, wall.clone()), picked(r.a, r.pa.plane([0.0, 0.0, 1.0])));
+    assert_eq!(r.doc.pick_reference(&wall).unwrap().kind, PickKind::Cone);
+    let narrow = 10.0 - height * taper.to_radians().tan();
+    // The lowest point of each rim, the wide one and the narrow one.
+    let lowest = |p: Placement| {
+        let axis = p.rotation * DVec3::Z;
+        let dip = (1.0 - axis.z * axis.z).max(0.0).sqrt();
+        [(DVec3::ZERO, 10.0), (DVec3::Z * height, narrow)].map(|(c, radius)| p.apply(c).z - radius * dip)
+    };
+    for alignment in [Alignment::Opposed, Alignment::Aligned] {
+        r.doc.mate_tangent("T", &wall, &top, alignment, false).unwrap();
+        let p = r.placement(r.b);
+        let [wide, thin] = match alignment {
+            Alignment::Opposed => lowest(p),
+            // Behind the face it hangs from it: the highest points are on it.
+            Alignment::Aligned => {
+                let axis = p.rotation * DVec3::Z;
+                let rise = (1.0 - axis.z * axis.z).max(0.0).sqrt();
+                [p.translation.z + 10.0 * rise, p.apply(DVec3::Z * height).z + narrow * rise]
+            }
+        };
+        assert!((wide - 10.0).abs() < 1e-7 && (thin - 10.0).abs() < 1e-7, "{alignment:?}: {wide} {thin} {p:?}");
+        r.doc.delete_mate("T").unwrap();
+    }
+    let refused = r.doc.mate_coincident("C", &wall, &top, Alignment::Aligned, false).unwrap_err();
+    assert!(refused.message.contains("Tangent"), "{refused}");
 }

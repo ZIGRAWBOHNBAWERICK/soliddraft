@@ -186,9 +186,12 @@ pub enum StoredSupport {
         /// A cylinder's or circle's radius.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         radius: Option<f64>,
-        /// For a face with a radius, whether its outward side looks away from the axis.
+        /// For a round face, whether its outward side looks away from the axis.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outward: Option<bool>,
+        /// The radius a cone gains per unit along its direction, which runs from its apex into it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slope: Option<f64>,
     },
     /// A sphere's centre or a vertex.
     Point {
@@ -595,6 +598,10 @@ pub enum Mate {
         alignment: Alignment,
         /// The distance. An expression that reads values is driven by them.
         distance: Expression,
+        /// The ends are the round edge or wall itself, not its centre line. Assemblies saved
+        /// before this was asked have it absent and keep their answer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        picked: bool,
     },
     /// `a`'s plane and `b`'s are one plane. It fixes what a zero distance fixes, the
     /// normals' relation and one translation, and has no distance of its own; the faces
@@ -610,6 +617,10 @@ pub enum Mate {
         b: FaceEndpoint,
         /// How their outward normals relate.
         alignment: Alignment,
+        /// The ends are the round edge or wall itself, not its centre line. Assemblies saved
+        /// before this was asked have it absent and keep their answer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        picked: bool,
     },
     /// `a`'s plane and `b`'s are parallel, their normals as `alignment` says. It fixes two
     /// turns and no translation.
@@ -809,6 +820,10 @@ pub enum Mate {
         min: Expression,
         /// The greatest distance.
         max: Expression,
+        /// The ends are the round edge or wall itself, not its centre line. Assemblies saved
+        /// before this was asked have it absent and keep their answer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        picked: bool,
     },
     /// Two profiles, rectangles, regular polygons or circles, centred on each other with
     /// their planes `distance` apart. Polygons line their edges up; circles keep their spin

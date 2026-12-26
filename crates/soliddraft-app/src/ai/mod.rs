@@ -108,6 +108,7 @@ pub struct Ai {
     pub site: Option<(String, String)>,
     /// Why agents can't connect although they may.
     pub agents_trouble: Option<String>,
+    in_use: Option<ProviderKind>,
     replies: Vec<(ProviderKind, Receiver<Reply>)>,
     looked: bool,
 }
@@ -126,10 +127,17 @@ impl Ai {
             let card = self.cards.entry(kind).or_default();
             card.access = access.map(|a| (a.source, a.key.map(|k| k.masked()).unwrap_or_default()));
         }
+        self.in_use = self.choose();
     }
 
     /// The service in use.
     pub fn in_use(&self) -> Option<ProviderKind> {
+        self.in_use
+    }
+
+    /// Works out the service in use. This reads the keychain, so it runs when something
+    /// changed and not in every frame.
+    fn choose(&self) -> Option<ProviderKind> {
         if self.settings.provider == Some(ProviderKind::Site) && self.site.is_some() {
             return Some(ProviderKind::Site);
         }
@@ -255,6 +263,7 @@ impl AppState {
         self.save_ai();
         // An answer still on its way was for the old one.
         self.stop_chat();
+        self.ai.in_use = self.ai.choose();
         let fresh = ChatState::from_settings(&self.ai.settings);
         self.chat.relink(fresh);
     }

@@ -331,6 +331,7 @@ impl Work {
         std::thread::Builder::new()
             .name("render-export".into())
             .spawn(move || {
+                let mut said = 0.0;
                 let made = stop.run(|| {
                     loop {
                         if stop.stopped() {
@@ -339,8 +340,12 @@ impl Work {
                         if let Some(bytes) = job.step()? {
                             return Ok(bytes);
                         }
-                        let _ = says.send(job.done());
-                        repaint.request_repaint();
+                        // Said when it moves, so the window wakes no oftener.
+                        if job.done() != said {
+                            said = job.done();
+                            let _ = says.send(said);
+                            repaint.request_repaint();
+                        }
                     }
                 });
                 let _ = send.send(made);

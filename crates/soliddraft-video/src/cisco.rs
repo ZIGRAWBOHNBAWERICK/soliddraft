@@ -97,8 +97,11 @@ impl Store {
             .read_to_end(&mut library)
             .map_err(|e| failed(e.to_string()))?;
         std::fs::create_dir_all(&self.folder).map_err(|e| failed(e.to_string()))?;
-        // Written beside its name and moved there once it has proved to be Cisco's.
-        let part = self.folder.join(format!("{name}.part"));
+        // Written beside its name and moved there once it has proved to be Cisco's. Each
+        // download has a file of its own, so two at once do not write into one.
+        static DOWNLOADS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let count = DOWNLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let part = self.folder.join(format!("{name}.{}-{count}.part", std::process::id()));
         std::fs::write(&part, library).map_err(|e| failed(e.to_string()))?;
         if let Err(e) = openh264::OpenH264API::from_blob_path(&part) {
             let _ = std::fs::remove_file(&part);

@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use glam::Vec3;
-use soliddraft_assembly::{AssemblyDocument, CameraKey, DefinitionIndex, OccurrenceIndex, Scene, SharedMesh, Timeline};
+use soliddraft_assembly::{AssemblyDocument, CameraKey, DefinitionIndex, Scene, SharedMesh, Timeline};
 use soliddraft_kernel_api::BodyId;
 use soliddraft_tessellation::DeviceBudget;
 use soliddraft_video::{Settings, Video};
@@ -24,6 +24,9 @@ const SLOWEST_TURN: f64 = 60.0;
 const MOST_PICTURES: usize = 10 * 60 * FPS as usize;
 /// How much of a fitted picture is left clear around the model.
 const MARGIN: f32 = 1.06;
+/// The most the pictures of one zip come to. The page holds them all, and the archive beside
+/// them, in less memory than the format's own limit.
+const MOST_ZIPPED: u64 = if cfg!(target_arch = "wasm32") { 1 << 30 } else { crate::zip::LARGEST };
 
 /// An export under way.
 pub struct Job {
@@ -38,8 +41,10 @@ pub struct Job {
     turn: Option<Timeline>,
     /// The timeline moves the camera.
     timeline_camera: bool,
-    /// Each picture's time, in seconds.
+    /// Each picture's time, in seconds: of the turntable's turn or of the clip.
     times: Vec<f64>,
+    /// How long the zip of the pictures kept so far is.
+    zipped: u64,
     /// How many of the times have been solved to find how far the motion reaches, and how
     /// many have to be: all of them for a fitted picture of the timeline, none otherwise.
     solved: usize,
@@ -71,6 +76,8 @@ struct Stage {
     deviations: Vec<(DefinitionIndex, [f32; 3])>,
     budget: DeviceBudget,
     display: DisplayMode,
+    /// The box around the parts that are drawn, where they are now.
+    bounds: Option<(Vec3, Vec3)>,
 }
 
 impl Stage {
@@ -80,14 +87,23 @@ impl Stage {
         let Some(doc) = self.playing.as_mut() else { return Ok(None) };
         let moment = doc.show_at(time).map_err(|refusal| for_user(&refusal.message))?;
         self.scene.lock().expect("the scene lock").update(doc);
+        self.bounds = drawn_box(doc);
         Ok(moment.camera)
     }
+}
 
-    /// The box around the parts where they are shown.
-    fn bounds(doc: &AssemblyDocument) -> Option<(Vec3, Vec3)> {
-        let found = doc.table().bounds(OccurrenceIndex::ROOT);
-        (!found.is_empty()).then(|| (found.min.as_vec3(), found.max.as_vec3()))
-    }
+/// The box around the parts that are drawn, where they are shown. A hidden part is in no
+/// picture, so it frames none.
+fn drawn_box(doc: &AssemblyDocument) -> Option<(Vec3, Vec3)> {
+    let table = doc.table();
+    let rows = table.all_flags().iter().zip(table.all_bounds());
+    let drawn = rows.filter(|(flags, found)| flags.drawn_part() && !found.is_empty());
+    around(drawn.map(|(_, found)| (found.min.as_vec3(), found.max.as_vec3())))
+}
+
+/// The box around all of `boxes`.
+fn around(boxes: impl Iterator<Item = (Vec3, Vec3)>) -> Option<(Vec3, Vec3)> {
+    boxes.reduce(|(low, high), (lo, hi)| (low.min(lo), high.max(hi)))
 }
 
 /// Where the pictures go.
@@ -118,6 +134,9 @@ impl Job {
         if !assembly && (shot.kind == Kind::Clip || shot.time.is_some()) {
             return Err("only an assembly has a timeline".into());
         }
+        if shot.kind == Kind::Clip && shot.time.is_some() {
+            return Err("a clip runs the whole timeline; a time is for a picture or a turntable".into());
+        }
         let viewport = match state.assembly.session.as_ref().filter(|_| assembly) {
             Some(s) => &s.viewport,
             None => &state.viewport,
@@ -139,7 +158,8 @@ impl Job {
             camera.orthographic = orthographic;
         }
 
-        // The timeline is played on a copy, for a clip or a picture of one of its times.
+        // The timeline is played on a copy, for a clip, or for a picture or a turntable of one
+        // of its times.
         let plays = shot.kind == Kind::Clip || shot.time.is_some();
         let (mut length, mut keys_camera) = (0.0, false);
         if let Some(s) = state.assembly.session.as_ref().filter(|_| assembly) {
@@ -148,12 +168,15 @@ impl Job {
         }
         let every = |count: usize| (0..count).map(|i| i as f64 / f64::from(FPS)).collect::<Vec<_>>();
         let times = match shot.kind {
-            Kind::Picture => vec![shot.time.unwrap_or(0.0)],
+            Kind::Picture => vec![0.0],
             Kind::Turntable => {
                 if !(1.0..=SLOWEST_TURN).contains(&shot.seconds) {
                     return Err(format!("a turntable takes from 1 to {SLOWEST_TURN} seconds to go round"));
                 }
-                every((shot.seconds * f64::from(FPS)).round() as usize)
+                // Evenly round the whole turn, also when its seconds are no whole number of
+                // pictures.
+                let count = (shot.seconds * f64::from(FPS)).round() as usize;
+                (0..count).map(|i| i as f64 * shot.seconds / count as f64).collect()
             }
             Kind::Clip => {
                 // The pictures before the end: a 7 second motion is 210 of them.
@@ -169,7 +192,8 @@ impl Job {
                 every(count)
             }
         };
-        let timeline_camera = plays && keys_camera && shot.view.is_none();
+        // A turntable's camera goes round the model, whatever the timeline says.
+        let timeline_camera = plays && keys_camera && shot.view.is_none() && shot.kind != Kind::Turntable;
 
         // Said before any work, when this computer cannot make the video.
         let sink = match format {
@@ -191,14 +215,14 @@ impl Job {
                 s.doc.finish_loading();
                 (None, Scene::snapshot(&s.doc))
             };
-            let reach = Stage::bounds(playing.as_ref().unwrap_or(&s.doc));
+            let reach = drawn_box(playing.as_ref().unwrap_or(&s.doc));
             let mut scene = scene;
             let store = playing.as_ref().unwrap_or(&s.doc).store();
             let taken = scene.take_new_meshes(usize::MAX);
             let meshes = taken.iter().filter_map(|&d| Some((d, store.get(d).mesh.clone()?))).collect();
             let deviations = taken.iter().map(|&d| (d, store.get(d).deviations())).collect();
             let scene = Arc::new(Mutex::new(scene));
-            let stage = Stage { playing, scene, meshes, deviations, budget, display };
+            let stage = Stage { playing, scene, meshes, deviations, budget, display, bounds: reach };
             (Subject::Assembly(Box::new(stage)), reach)
         } else {
             let visible = crate::tree_visibility::visible(state);
@@ -218,18 +242,23 @@ impl Job {
             let preview = section.or_else(|| state.preview_body());
             // The box of what is drawn: the preview that stands in for the bodies, else the
             // bodies that show.
-            let drawn = preview.as_ref().map(|mesh| mesh.bounds()).unwrap_or_else(|| {
-                let boxes = meshes.iter().filter_map(|(_, mesh)| mesh.bounds());
-                boxes.reduce(|(lo, hi), (l, h)| (lo.min(l), hi.max(h)))
-            });
+            let drawn = preview
+                .as_ref()
+                .map(|mesh| mesh.bounds())
+                .unwrap_or_else(|| around(meshes.iter().filter_map(|(_, mesh)| mesh.bounds())));
             let reach = drawn.or_else(|| state.doc.bounds());
             (Subject::Part { meshes, preview, threads: threads.flatten() }, reach)
         };
 
         let samples = gpu.samples;
         let painter = Offscreen::with_samples(&gpu.device, &gpu.queue, gpu.tier, samples);
-        // Fitting what the timeline moves needs its parts solved at each of the times first.
-        let to_solve = if plays && shot.fit && !timeline_camera { times.len() } else { 0 };
+        // Fitting what the timeline moves needs its parts solved first: at each time of a
+        // clip, or at the one time asked for.
+        let to_solve = match shot.kind {
+            _ if !(plays && shot.fit) || timeline_camera => 0,
+            Kind::Clip => times.len(),
+            Kind::Picture | Kind::Turntable => 1,
+        };
         let reach = reach.filter(|_| to_solve == 0);
         let mut job = Job {
             gpu,
@@ -241,6 +270,7 @@ impl Job {
             turn: None,
             timeline_camera,
             times,
+            zipped: 0,
             solved: 0,
             to_solve,
             reach,
@@ -277,6 +307,12 @@ impl Job {
             points.extend(cast);
         }
         points
+    }
+
+    /// When on the timeline the parts of picture `i` are: the time asked for, else the
+    /// clip's own.
+    fn posed_at(&self, i: usize) -> f64 {
+        self.shot.time.unwrap_or(self.times[i])
     }
 
     /// Fits the camera to the model, when asked to, and lays a turntable's track round it.
@@ -321,13 +357,10 @@ impl Job {
     pub fn step(&mut self) -> Result<Option<Vec<u8>>, String> {
         self.waiting = false;
         if self.solved < self.to_solve {
-            let time = self.times[self.solved];
+            let time = self.posed_at(self.solved);
             if let Subject::Assembly(stage) = &mut self.subject {
                 stage.pose(time)?;
-                if let Some((lo, hi)) = stage.playing.as_ref().and_then(Stage::bounds) {
-                    let (low, high) = self.reach.unwrap_or((lo, hi));
-                    self.reach = Some((low.min(lo), high.max(hi)));
-                }
+                self.reach = around(self.reach.into_iter().chain(stage.bounds));
             }
             self.solved += 1;
             if self.solved == self.to_solve {
@@ -335,13 +368,19 @@ impl Job {
             }
             return Ok(None);
         }
-        if let Some(pending) = &self.pending {
-            match pending.take(&self.gpu.device) {
-                Some(picture) => {
-                    self.pending = None;
-                    self.keep(picture.map_err(|e| format!("a picture could not be drawn: {e}"))?)?;
+        if let Some(mut pending) = self.pending.take() {
+            // On the desktop this thread is the export's own, so it sleeps until the GPU is
+            // done. The page cannot wait, and asks again a frame later.
+            #[cfg(not(target_arch = "wasm32"))]
+            let back = Some(pending.wait(&self.gpu.device));
+            #[cfg(target_arch = "wasm32")]
+            let back = pending.take(&self.gpu.device);
+            match back {
+                Some(picture) => self.keep(picture.map_err(|e| format!("a picture could not be drawn: {e}"))?)?,
+                None => {
+                    self.pending = Some(pending);
+                    self.waiting = true;
                 }
-                None => self.waiting = true,
             }
             return Ok(None);
         }
@@ -356,6 +395,11 @@ impl Job {
                 self.painter.load(&self.gpu.device, &self.gpu.queue, &input);
             }
             self.pending = Some(self.painter.draw(&self.gpu.device, &self.gpu.queue, &input));
+            if input.assembly.is_some() && self.painter.left_out() {
+                return Err("the graphics device cannot hold all of this assembly's meshes, so a picture would \
+                            show only part of it"
+                    .into());
+            }
             self.drawn += 1;
             return Ok(None);
         }
@@ -368,7 +412,7 @@ impl Job {
                     Ok(None)
                 }
             },
-            Sink::Files(files) => Ok(Some(crate::zip::stored(files))),
+            Sink::Files(files) => crate::zip::stored(files).map(Some),
         }
     }
 
@@ -379,7 +423,16 @@ impl Job {
             Sink::Video(video) => video.push(&picture.pixels)?,
             Sink::Files(files) => {
                 let number = files.len() + 1;
-                files.push((format!("picture-{number:05}.png"), png(&picture)?));
+                let (name, bytes) = (format!("picture-{number:05}.png"), png(&picture)?);
+                self.zipped += crate::zip::entry(&name, bytes.len() as u64);
+                if self.zipped > MOST_ZIPPED {
+                    return Err(format!(
+                        "the pictures come to more than {} GB, which one zip here cannot hold: choose a smaller \
+                         size, a shorter turn or an .mp4 video",
+                        MOST_ZIPPED >> 30
+                    ));
+                }
+                files.push((name, bytes));
             }
         }
         Ok(())
@@ -387,8 +440,9 @@ impl Job {
 
     /// The frame of the picture at `time`.
     fn input(&mut self, time: f64) -> Result<FrameInput, String> {
+        let posed = self.shot.time.unwrap_or(time);
         let moved = match &mut self.subject {
-            Subject::Assembly(stage) => stage.pose(time)?,
+            Subject::Assembly(stage) => stage.pose(posed)?,
             Subject::Part { .. } => None,
         };
         let mut camera = self.camera.clone();
@@ -402,6 +456,14 @@ impl Job {
         let [width, height] = self.shot.size;
         let aspect = width as f32 / height as f32;
         let mut input = self.look.frame(&camera, self.shot.size);
+        // The near and far planes hold what this picture draws, however deep that is beside
+        // how large it looks.
+        let drawn = match &self.subject {
+            Subject::Assembly(stage) => stage.bounds,
+            Subject::Part { .. } => self.reach,
+        };
+        let points = drawn.map(|found| self.held(found)).unwrap_or_default();
+        input.proj = camera.projection_holding(aspect, &points);
         match &self.subject {
             Subject::Part { meshes, preview, threads } => {
                 input.meshes = (1, meshes.clone());
@@ -415,7 +477,7 @@ impl Job {
                     scene: stage.scene.clone(),
                     generation,
                     meshes: stage.meshes.clone(),
-                    view_proj: (camera.projection(aspect) * camera.view()).as_dmat4(),
+                    view_proj: (input.proj * input.view).as_dmat4(),
                     eye: camera.eye().as_dvec3(),
                     // Every part, each with its own shape, however small on screen.
                     detail: Detail { drop_px: 0.0, box_px: 0.0 },
@@ -468,4 +530,28 @@ fn fit(camera: &mut Camera, points: &[Vec3], aspect: f32, yaws: &[f32]) {
         }
     }
     camera.distance = needed.max(1.0);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::document::{Command, Document, ExtrudeParams};
+
+    /// The export's thread sleeps while the GPU draws: one step draws a picture and one keeps
+    /// it. Asking the GPU over and over held a core for as long as the export ran.
+    #[test]
+    fn a_picture_is_waited_for_not_asked_after_over_and_over() {
+        let Ok(gpu) = Gpu::without_window() else {
+            assert!(std::env::var_os("SOLIDDRAFT_REQUIRE_GPU").is_none(), "no graphics device");
+            return;
+        };
+        let mut doc = Document::new("Block", crate::startup::kernel());
+        doc.apply(Command::AddExtrude { params: ExtrudeParams::default(), via_assistant: false }).unwrap();
+        let mut state = AppState::new(doc);
+        let mut job = Job::new(&mut state, gpu, &Shot::default(), Format::Png).unwrap();
+        for step in 0..2 {
+            assert!(job.step().unwrap().is_none(), "step {step}");
+        }
+        assert!(job.step().unwrap().is_some(), "the picture is made in three steps");
+    }
 }

@@ -3,7 +3,10 @@
 
 use std::collections::HashMap;
 use std::error::Error;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
+use std::task::{Context, Poll, Waker};
 
 use egui_wgpu::wgpu;
 
@@ -100,6 +103,50 @@ pub struct Offscreen {
     /// Identifies the meshes sent to the renderer across document instances.
     uploads: u64,
     meshes: HashMap<BodyId, Weak<DisplayMesh>>,
+    /// What the device has been asked about the work since the last picture.
+    faults: Faults,
+}
+
+/// One question to the device about some work.
+#[cfg(not(target_arch = "wasm32"))]
+type Asked = Pin<Box<dyn Future<Output = Option<wgpu::Error>> + Send>>;
+#[cfg(target_arch = "wasm32")]
+type Asked = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
+
+/// What the device says went wrong with some work: short of memory, or asked for more than it
+/// can do. Unasked, wgpu panics. The desktop answers at once, a browser's WebGPU later.
+#[derive(Default)]
+struct Faults(Vec<Asked>);
+
+impl Faults {
+    /// Runs `work` and asks the device what went wrong with it.
+    fn watch<T>(&mut self, device: &wgpu::Device, work: impl FnOnce() -> T) -> T {
+        use wgpu::ErrorFilter::{Internal, OutOfMemory, Validation};
+        let scopes = [OutOfMemory, Validation, Internal].map(|filter| device.push_error_scope(filter));
+        let made = work();
+        // Popped in the reverse of the order they were pushed in.
+        self.0.extend(scopes.into_iter().rev().map(|scope| Box::pin(scope.pop()) as Asked));
+        made
+    }
+
+    /// `None` while the device has not answered everything; then the first fault it names.
+    fn answer(&mut self) -> Option<Result<(), String>> {
+        let mut context = Context::from_waker(Waker::noop());
+        while let Some(asked) = self.0.last_mut() {
+            match asked.as_mut().poll(&mut context) {
+                Poll::Pending => return None,
+                Poll::Ready(None) => drop(self.0.pop()),
+                Poll::Ready(Some(fault)) => {
+                    self.0.clear();
+                    log::warn!("the graphics device refused a picture: {fault}");
+                    return Some(Err("the graphics device cannot draw this; a picture this large may be too much \
+                                     for it, so choose a smaller size"
+                        .into()));
+                }
+            }
+        }
+        Some(Ok(()))
+    }
 }
 
 /// An RGBA picture, row by row from the top.
@@ -121,15 +168,20 @@ impl Picture {
 
 impl Offscreen {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, tier: Tier) -> Offscreen {
-        Offscreen { renderer: ViewportRenderer::new(device, queue, FORMAT, tier), uploads: 0, meshes: HashMap::new() }
+        let mut faults = Faults::default();
+        let renderer = faults.watch(device, || ViewportRenderer::new(device, queue, FORMAT, tier));
+        Offscreen { renderer, uploads: 0, meshes: HashMap::new(), faults }
     }
 
     pub(crate) fn with_samples(device: &wgpu::Device, queue: &wgpu::Queue, tier: Tier, samples: u32) -> Offscreen {
-        Offscreen {
-            renderer: ViewportRenderer::with_samples(device, queue, FORMAT, tier, samples),
-            uploads: 0,
-            meshes: HashMap::new(),
-        }
+        let mut faults = Faults::default();
+        let renderer = faults.watch(device, || ViewportRenderer::with_samples(device, queue, FORMAT, tier, samples));
+        Offscreen { renderer, uploads: 0, meshes: HashMap::new(), faults }
+    }
+
+    /// Whether the last frame left out meshes the device cannot hold.
+    pub(crate) fn left_out(&self) -> bool {
+        self.renderer.assembly_stats().left_out
     }
 
     /// The version of the meshes sent to the renderer, independent of document versions.
@@ -167,6 +219,13 @@ impl Offscreen {
 
     /// Draws a frame of `input` and starts reading its pixels back.
     pub(crate) fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, input: &FrameInput) -> Pending {
+        let mut faults = std::mem::take(&mut self.faults);
+        let mut pending = faults.watch(device, || self.draw_and_read(device, queue, input));
+        pending.faults = faults;
+        pending
+    }
+
+    fn draw_and_read(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, input: &FrameInput) -> Pending {
         let [width, height] = input.size_px;
         self.renderer.prepare(device, queue, input);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -224,12 +283,13 @@ impl Offscreen {
         buffer.slice(..).map_async(wgpu::MapMode::Read, move |mapped| {
             *told.lock().unwrap_or_else(|e| e.into_inner()) = Some(mapped);
         });
-        Pending { buffer, row, size: input.size_px, done }
+        Pending { buffer, row, size: input.size_px, done, faults: Faults::default() }
     }
 
     /// Draws `input` without reading it back: what a new renderer only loads with.
     pub(crate) fn load(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, input: &FrameInput) {
-        self.renderer.prepare(device, queue, input);
+        let Offscreen { renderer, faults, .. } = self;
+        faults.watch(device, || renderer.prepare(device, queue, input));
     }
 }
 
@@ -239,18 +299,23 @@ pub(crate) struct Pending {
     row: u32,
     size: [u32; 2],
     done: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>>,
+    /// Asked about the drawing: a picture is one only once the device has found no fault.
+    faults: Faults,
 }
 
 impl Pending {
     /// Waits for the picture. Not for a browser, where nothing arrives while the page waits.
-    pub(crate) fn wait(self, device: &wgpu::Device) -> Result<Picture, Box<dyn Error>> {
+    pub(crate) fn wait(&mut self, device: &wgpu::Device) -> Result<Picture, Box<dyn Error>> {
         device.poll(wgpu::PollType::wait_indefinitely())?;
         self.take(device).unwrap_or_else(|| Err("the picture did not come back".into()))
     }
 
     /// The picture, once it is back.
-    pub(crate) fn take(&self, device: &wgpu::Device) -> Option<Result<Picture, Box<dyn Error>>> {
+    pub(crate) fn take(&mut self, device: &wgpu::Device) -> Option<Result<Picture, Box<dyn Error>>> {
         let _ = device.poll(wgpu::PollType::Poll);
+        if let Err(fault) = self.faults.answer()? {
+            return Some(Err(fault.into()));
+        }
         let mapped = self.done.lock().unwrap_or_else(|e| e.into_inner()).take()?;
         Some(mapped.map_err(Into::into).and_then(|()| self.read()))
     }

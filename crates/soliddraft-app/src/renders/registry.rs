@@ -22,7 +22,7 @@ fn params() -> Vec<(&'static str, Value)> {
         ("width", optional(integer("Pixels; 1920 when left out"))),
         ("height", optional(integer("Pixels; 1080 when left out"))),
         ("seconds", optional(number("How long a turntable takes to go round; 6 when left out"))),
-        ("time", optional(number("A picture of the assembly at this second of its timeline"))),
+        ("time", optional(number("A picture or a turntable of the assembly as its timeline has it at this second"))),
         ("camera", optional(camera)),
         ("fit", optional(boolean("Move the camera so the model fills the picture; true unless camera is given"))),
     ]

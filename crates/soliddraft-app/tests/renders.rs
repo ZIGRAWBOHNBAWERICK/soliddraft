@@ -6,15 +6,17 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use egui_wgpu::wgpu;
 use glam::{DQuat, DVec3};
 use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::renders;
 use soliddraft_app::state::AppState;
+use soliddraft_app::viewport::look::Tier;
 use soliddraft_app::viewport::render::DisplayMode;
 use soliddraft_assembly::{
-    Alignment, AssemblyDocument, CameraKey, ComponentId, EndpointSelector, FaceSelector, KernelSource, OpenOptions,
-    Placement, TimelineEdit,
+    Alignment, AssemblyDocument, CameraKey, ComponentId, EndpointSelector, FaceSelector, KernelSource, OccurrencePath,
+    OpenOptions, Placement, TimelineEdit,
 };
 use soliddraft_assistant::Caller;
 use soliddraft_assistant::tools::call_checked;
@@ -285,6 +287,138 @@ fn a_press_is_pictured_where_its_mates_put_it() {
         renders::poll(&mut state);
     }
     assert_eq!(pictures(&beside).len(), 30);
+
+    // A video too, where this computer can make one: the window starts the encoder on its own
+    // thread and draws into it on the export's.
+    if soliddraft_video::status() == soliddraft_video::Status::Ready {
+        let video = dir.join("beside.mp4");
+        renders::begin(&mut state, &small, video.clone()).unwrap();
+        let began = std::time::Instant::now();
+        while renders::exporting(&state) {
+            assert!(began.elapsed() < std::time::Duration::from_secs(300), "the video never ended");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            renders::poll(&mut state);
+        }
+        assert_eq!(&std::fs::read(&video).unwrap()[4..8], b"ftyp");
+    }
+
+    // A turntable at a time of the timeline holds the parts as they are then, while the view
+    // goes round; a clip runs the whole timeline and takes none.
+    let top = json!({ "target": [40, 0, 0], "distance": distance(), "yaw": -90, "pitch": 90, "orthographic": true });
+    let mut fronts = Vec::new();
+    for time in [1.0, 2.0] {
+        let turn = dir.join(format!("turn-at-{time}.zip"));
+        let asked = json!({
+            "path": turn, "kind": "turntable", "time": time, "seconds": 1.0, "camera": top,
+            "width": 640, "height": 360,
+        });
+        call(&mut state, "export_render", asked).unwrap();
+        let first = front(&image::load_from_memory(&pictures(&turn)[0]).unwrap().into_rgba8());
+        let still = dir.join(format!("still-at-{time}.png"));
+        let asked = json!({ "path": still, "time": time, "camera": top, "width": 640, "height": 360 });
+        call(&mut state, "export_render", asked).unwrap();
+        let still = front(&picture(&still));
+        assert!((first - still).abs() <= 1.0, "at {time} s the turntable has {first}, the picture {still}");
+        fronts.push(first);
+    }
+    assert!((fronts[0] - fronts[1]).abs() > 10.0, "the slider moved between the two times: {fronts:?}");
+    let asked = json!({ "path": dir.join("late.zip"), "kind": "clip", "time": 1.0 });
+    assert!(call(&mut state, "export_render", asked).unwrap_err().contains("a clip runs the whole timeline"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An assembly of a bar from `holes[0]` to `holes[1]` placed at each of `at` along X, saved.
+fn row(dir: &Path, holes: [f64; 2], at: &[f64]) -> (PathBuf, Vec<ComponentId>) {
+    let options = OpenOptions {
+        display: Some(Arc::new(KernelSource::new(kernel()))),
+        revisions: Some(Arc::new(CacheOnlyStore::new())),
+        ..OpenOptions::default()
+    };
+    let (file, part) = (dir.join("row.dwasm"), dir.join("bar.dwprt"));
+    let mut doc = AssemblyDocument::new_with("Row", options);
+    doc.save(Some(&file)).unwrap();
+    bar(&part, &holes, 10.0, 0.0);
+    let identity = identify_file(&part).unwrap();
+    let mut reference = DocRef::new(identity.id, identity.kind, "", identity.revision);
+    reference.set_path(&file, &part);
+    let place = |x: &f64| Placement::new(DQuat::IDENTITY, DVec3::new(*x, 0.0, 0.0));
+    let ids = at.iter().map(|x| doc.insert(reference.clone(), place(x)).unwrap()).collect();
+    doc.finish_loading();
+    doc.save(None).unwrap();
+    (file, ids)
+}
+
+/// How much of the picture is not the backdrop, which changes only from top to bottom.
+fn covered(picture: &image::RgbaImage) -> f64 {
+    let model = picture.enumerate_pixels().filter(|(_, y, p)| {
+        let back = picture.get_pixel(1, *y);
+        (0..3).any(|c| p[c].abs_diff(back[c]) > 10)
+    });
+    model.count() as f64 / f64::from(picture.width() * picture.height())
+}
+
+#[test]
+fn a_hidden_part_is_in_no_picture_and_frames_none() {
+    let dir = scratch("hidden");
+    let (file, ids) = row(&dir, [0.0, 30.0], &[0.0, 1000.0]);
+    let mut state = AppState::new(soliddraft_app::startup::new_document());
+    call(&mut state, "open", json!({ "path": file })).unwrap();
+    let shot = |state: &mut AppState, name: &str| {
+        let path = dir.join(name);
+        call(state, "export_render", json!({ "path": path, "width": 640, "height": 360 })).unwrap();
+        picture(&path)
+    };
+    let far: [OccurrencePath; 1] = [ids[1].into()];
+    state.assembly.session.as_mut().unwrap().doc.set_suppressed(&far, true).unwrap();
+    let absent = shot(&mut state, "absent.png");
+    let doc = &mut state.assembly.session.as_mut().unwrap().doc;
+    doc.set_suppressed(&far, false).unwrap();
+    doc.set_hidden(&far, true).unwrap();
+    let hidden = shot(&mut state, "hidden.png");
+    // The bar that shows fills the picture, as when the other is not there at all.
+    assert!(covered(&absent) > 0.05, "{}", covered(&absent));
+    assert!((covered(&hidden) - covered(&absent)).abs() < 0.01, "{} {}", covered(&hidden), covered(&absent));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_long_part_seen_end_on_is_not_cut_open() {
+    let dir = scratch("long");
+    let (file, _) = row(&dir, [0.0, 2980.0], &[0.0]);
+    let mut state = AppState::new(soliddraft_app::startup::new_document());
+    call(&mut state, "open", json!({ "path": file })).unwrap();
+    for orthographic in [false, true] {
+        let path = dir.join(format!("end-{orthographic}.png"));
+        let camera =
+            json!({ "target": [0, 0, 0], "distance": 500, "yaw": 0, "pitch": 0, "orthographic": orthographic });
+        let asked = json!({ "path": path, "camera": camera, "fit": true, "width": 640, "height": 360 });
+        call(&mut state, "export_render", asked).unwrap();
+        // Its 16 by 5 end, fitted, covers half the picture, its middle too.
+        let seen = picture(&path);
+        assert!(covered(&seen) > 0.3, "orthographic {orthographic}: {} of the picture", covered(&seen));
+        assert_ne!(seen.get_pixel(320, 180), seen.get_pixel(1, 180), "orthographic {orthographic}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_picture_the_device_cannot_draw_is_refused_and_the_app_goes_on() {
+    let dir = scratch("small-device");
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
+    // A device whose buffers hold a small picture's pixels and not a large one's.
+    let limits = wgpu::Limits { max_buffer_size: 6 << 20, ..adapter.limits() };
+    let wanted = wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() };
+    let (device, queue) = pollster::block_on(adapter.request_device(&wanted)).unwrap();
+    let tier = Tier::of(adapter.get_info().backend, &device.limits());
+    let mut state = AppState::new(soliddraft_app::command_tools::board_bracket());
+    state.renders.gpu = Some(renders::Gpu { device, queue, tier, samples: 1 });
+    let shot = |size| renders::Shot { size, ..Default::default() };
+    let large = dir.join("large.png");
+    let refused = renders::export(&mut state, &shot([1920, 1080]), &large).unwrap_err();
+    assert!(refused.contains("choose a smaller size"), "{refused}");
+    assert!(!large.exists());
+    renders::export(&mut state, &shot([640, 360]), &dir.join("small.png")).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
 

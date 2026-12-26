@@ -27,4 +27,4 @@ SolidDraft ships no encoder. Linux has none that can be counted on, and Cisco's 
 
 ## Commands
 
-`export_render` takes `path` and optionally `kind` (`picture`, `turntable`, `clip`), `width`, `height`, `seconds` (a turntable's), `time` (a picture of the timeline at that second), `camera` (`target`, `distance`, `yaw`, `pitch`, `orthographic`) and `fit`. The file is written before it answers.
+`export_render` takes `path` and optionally `kind` (`picture`, `turntable`, `clip`), `width`, `height`, `seconds` (a turntable's), `time` (a picture or a turntable of the assembly as its timeline has it at that second; a clip takes none), `camera` (`target`, `distance`, `yaw`, `pitch`, `orthographic`) and `fit`. The file is written before it answers.

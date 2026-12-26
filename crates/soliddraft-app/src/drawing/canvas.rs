@@ -642,7 +642,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         s.set_tool(DrawingTool::Select);
     } else if resp.secondary_clicked() {
         at = resp.interact_pointer_pos();
-        s.selection = hit.and_then(|h| selection_of(s, h.owner));
+        s.selection = hit.and_then(|h| selection_of(s, h.owner)).or_else(|| view_around(s, pointer?));
         s.note_edit = None;
     }
     let target = super::menu_target(s);
@@ -650,6 +650,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         state.push(a);
     }
     crate::context_menu::show_at(state, &resp, target, None, at, false);
+}
+
+/// The smallest view whose lines go round `at`: between its lines a right-click is still on it.
+fn view_around(s: &DrawingSession, at: Point2) -> Option<DrawingSel> {
+    let size = |[x0, y0, x1, y1]: [f64; 4]| (x1 - x0) * (y1 - y0);
+    let around = s.sheet().views.iter().filter(|v| {
+        let [x0, y0, x1, y1] = view_bounds(v);
+        (x0..=x1).contains(&at.u) && (y0..=y1).contains(&at.v)
+    });
+    around.min_by(|a, b| size(view_bounds(a)).total_cmp(&size(view_bounds(b)))).map(|v| DrawingSel::View(v.id))
 }
 
 /// What a click on `owner` selects.

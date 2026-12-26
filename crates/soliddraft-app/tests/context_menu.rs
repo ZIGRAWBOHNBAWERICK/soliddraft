@@ -744,8 +744,8 @@ fn the_sheet_has_the_menus_of_its_tree() {
             let s = app.state().state.drawing.session.as_ref().unwrap();
             let to_screen = |u, v| s.camera.to_screen(s.canvas_rect, soliddraft_kernel_api::Point2::new(u, v));
             let v = &s.sheet().views[0];
-            let edge = soliddraft_drawing::project::view_bounds(v);
-            (to_screen(edge[0], v.position.v), to_screen(8.0, 8.0))
+            // Between the view's lines, not on one.
+            (to_screen(v.position.u + 3.0, v.position.v + 3.0), to_screen(8.0, 8.0))
         };
         right_click(app, view, false);
         let selection = app.state().state.drawing.session.as_ref().unwrap().selection;

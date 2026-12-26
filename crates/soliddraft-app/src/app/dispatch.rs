@@ -137,9 +137,20 @@ impl SolidDraftApp {
         Some(e)
     }
 
-    /// Opens an editor; an existing feature is shown as the body before it.
+    /// Closes the open form without applying it. The sketch that was left for it opens again.
+    /// Returns whether a form was open.
+    pub(super) fn leave_editor(&mut self) -> bool {
+        let Some(editor) = self.close_editor() else { return false };
+        if let Some(left) = editor.left_sketch {
+            self.reopen_sketch(left);
+        }
+        true
+    }
+
+    /// Opens an editor; an existing feature is shown as the body before it. A form opened in
+    /// place of another one takes over the sketch that was left for it.
     pub(super) fn open_editor(&mut self, target: Option<crate::document::FeatureId>, params: EditorParams) {
-        self.close_editor();
+        let left_sketch = self.close_editor().and_then(|e| e.left_sketch);
         self.state.chat.preview = None;
         let saved = self.state.doc.rollback;
         if let Some(id) = target
@@ -151,7 +162,7 @@ impl SolidDraftApp {
             self.state.doc.rollback = Some(i);
             let _ = self.state.doc.rebuild();
         }
-        self.state.editor = Some(FeatureEditor::new(target, params, saved));
+        self.state.editor = Some(FeatureEditor { left_sketch, ..FeatureEditor::new(target, params, saved) });
         self.state.ribbon_tab = crate::state::RibbonTab::Solid;
     }
 
@@ -242,18 +253,14 @@ impl SolidDraftApp {
             return;
         }
         let camera = self.state.viewport.camera.clone();
-        let left = match self.close_sketch() {
-            Some(session) => Some(LeftSketch { session, camera }),
-            // Another feature chosen in place of the one the sketch was left for.
-            None => self.state.editor.as_mut().and_then(|e| e.left_sketch.take()),
-        };
+        let left = self.close_sketch().map(|session| LeftSketch { session, camera });
         self.dispatch_profile(action);
-        if let Some(editor) = self.state.editor.as_mut() {
-            editor.left_sketch = left;
+        if let (Some(left), Some(editor)) = (left, self.state.editor.as_mut()) {
+            editor.left_sketch = Some(left);
         }
     }
 
-    /// Opens the sketch a cancelled feature closed: the same tool, view and half-drawn shape.
+    /// Opens the sketch that was left for a form again: the same tool, view and half-drawn shape.
     pub(super) fn reopen_sketch(&mut self, left: LeftSketch) {
         let LeftSketch { mut session, camera } = left;
         self.open_sketch(session.feature);
@@ -463,7 +470,11 @@ impl SolidDraftApp {
                 if let Some(drag) = self.state.drag_preview.take() {
                     drag.cancel(&mut self.state.doc);
                 }
-                self.close_editor();
+                // An open form was begun last, so it is all that is taken back. The step before
+                // it can be a stroke of the sketch it was started from, which nobody sees go.
+                if self.leave_editor() {
+                    return;
+                }
                 match self.state.doc.undo_interactive() {
                     Ok(l) => self.state.note(format!("Undid {l}"), NoteKind::Info),
                     Err(e) => self.state.note(e, NoteKind::Error),
@@ -481,7 +492,7 @@ impl SolidDraftApp {
                 if let Some(drag) = self.state.drag_preview.take() {
                     drag.cancel(&mut self.state.doc);
                 }
-                self.close_editor();
+                self.leave_editor();
                 match self.state.doc.redo_interactive() {
                     Ok(l) => self.state.note(format!("Redid {l}"), NoteKind::Info),
                     Err(e) => self.state.note(e, NoteKind::Error),
@@ -547,7 +558,12 @@ impl SolidDraftApp {
                         }
                     }
                     Ok(None) => {}
-                    Err(e) => self.state.note(e, NoteKind::Error),
+                    Err(e) => {
+                        if let Some(left) = closed.and_then(|editor| editor.left_sketch) {
+                            self.reopen_sketch(left);
+                        }
+                        self.state.note(e, NoteKind::Error);
+                    }
                 }
             }
             AppAction::EditSketch(id) => {
@@ -988,11 +1004,11 @@ impl SolidDraftApp {
                 camera.orthographic = !camera.orthographic;
             }
             AppAction::PreviewProposal(id) => {
-                self.close_editor();
+                self.leave_editor();
                 self.state.preview_proposal(&id);
             }
             AppAction::ApplyProposal(id) => {
-                self.close_editor();
+                self.leave_editor();
                 self.state.apply_proposal(&id);
             }
             AppAction::UndoProposal(id) => self.state.undo_proposal(&id),

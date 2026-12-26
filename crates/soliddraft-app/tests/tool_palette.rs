@@ -357,13 +357,22 @@ fn cards(app: &App, tab: commands::Tab) -> (Vec<&'static commands::CommandSpec>,
         })
 }
 
+/// Opens a new drawing of the part.
+fn open_drawing(app: &mut App) {
+    use soliddraft_app::drawing::DrawingAction;
+    use soliddraft_app::state::AppAction;
+    app.state_mut().state.push(AppAction::Drawing(DrawingAction::MakeDrawing));
+    app.run_steps(6);
+    app.state_mut().state.push(AppAction::Drawing(DrawingAction::CreateDrawing));
+    app.run_steps(12);
+    assert!(app.state().state.drawing.is_active());
+}
+
 /// At every width a folded tool is never needed more often than one that kept its card, and
 /// at 1280 every core tool of every tab has its card.
 #[test]
 fn the_least_used_tools_fold_first_on_every_tab_at_every_width() {
     use commands::{Rank, Tab};
-    use soliddraft_app::drawing::DrawingAction;
-    use soliddraft_app::state::AppAction;
     let case = ribbon::case("tool-palette-ranks");
     let rank = |command: &commands::CommandSpec, tab: Tab| {
         command.ribbon.iter().find(|p| p.tab == tab).expect("it is on this tab").rank
@@ -374,15 +383,9 @@ fn the_least_used_tools_fold_first_on_every_tab_at_every_width() {
         app.run_steps(30);
         assert!(app.state().state.assembly.is_active());
     };
-    let drawing = |app: &mut App| {
-        app.state_mut().state.push(AppAction::Drawing(DrawingAction::MakeDrawing));
-        app.run_steps(6);
-        app.state_mut().state.push(AppAction::Drawing(DrawingAction::CreateDrawing));
-        app.run_steps(12);
-        assert!(app.state().state.drawing.is_active());
-    };
     type Open<'a> = (&'a str, &'a dyn Fn(&mut App));
-    let opens: [Open; 4] = [("part", &part), ("sketch", &start_sketch), ("assembly", &assembly), ("drawing", &drawing)];
+    let opens: [Open; 4] =
+        [("part", &part), ("sketch", &start_sketch), ("assembly", &assembly), ("drawing", &open_drawing)];
     for (name, open) in opens {
         let mut app = ribbon::app(ribbon::plate());
         open(&mut app);
@@ -406,4 +409,44 @@ fn the_least_used_tools_fold_first_on_every_tab_at_every_width() {
             }
         });
     }
+}
+
+/// A tile whose label changes keeps its width, so picking a view, or switching what a tile
+/// says, moves no card and folds none.
+#[test]
+fn the_strip_stays_still_when_a_label_changes() {
+    use soliddraft_app::drawing::{DrawingSel, DrawingTab};
+    let case = ribbon::case("tool-palette-steady");
+    let mut app = ribbon::app(ribbon::plate());
+    open_drawing(&mut app);
+    case.run(&mut app, |app| {
+        let tab = commands::Tab::Drawing(DrawingTab::Views);
+        app.state_mut().state.select_workspace(tab);
+        let places = |app: &mut App| {
+            app.run_steps(4);
+            let bounds = palette(app);
+            let shown = cards(app, tab).0;
+            let left = |label: String| {
+                let mut nodes = app.query_all_by_role_and_label(egui::accesskit::Role::Button, &label);
+                let card = nodes.find(|n| bounds.contains_rect(n.rect())).expect("it has a card").rect();
+                card.left().round() as i32
+            };
+            shown.iter().map(|c| (c.id, left(c.label_in(&app.state().state)))).collect::<Vec<_>>()
+        };
+        for width in (1100..=1500).step_by(16) {
+            app.set_size(vec2(width as f32, 800.0));
+            app.run_steps(4);
+            let session = app.state_mut().state.drawing.session.as_mut().unwrap();
+            let view = session.doc.drawing.sheets[0].views[0].id;
+            session.selection = None;
+            let before = places(app);
+            app.state_mut().state.drawing.session.as_mut().unwrap().selection = Some(DrawingSel::View(view));
+            assert_eq!(places(app), before, "a view is picked at {width}");
+            for id in ["drawing_tangent_edges", "drawing_tangent_edges", "drawing_auto_update"] {
+                app.state_mut().state.run_command(commands::get(id).unwrap());
+                assert_eq!(places(app), before, "{id} at {width}");
+            }
+        }
+        case.frame(app, "view-picked");
+    });
 }

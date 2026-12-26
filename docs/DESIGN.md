@@ -181,7 +181,8 @@ Every tile has a rank in the command registry (`commands::Rank`), one for each t
 When a strip is too narrow, the lowest rank folds first, and among equals the last tile on
 the strip. Nothing else decides it. What folds goes into one More menu at the end of the
 strip, in columns under the names of its groups. Sheet metal tools fold into a menu of their
-own name, because who bends sheet looks for that name.
+own name, because who bends sheet looks for that name. A tile whose label changes is as wide
+as its widest label (`CommandSpec::labels`), so the strip stays still.
 
 | Rank | Give it to a tool that |
 |---|---|
@@ -204,7 +205,9 @@ the pending tool.
 
 L, R, C, A, D, T, O and M select line, rectangle, circle, arc, Smart Dimension, trim,
 offset and move across all shortcut presets. Custom bindings take precedence, and
-typing in a field leaves the tool alone.
+typing in a field leaves the tool alone. A sketch tool's key wins in a sketch over a key that
+works in the whole part, which keeps working outside it. A key the user saved outlives a
+default that is added or reaches further later: the default gives way.
 
 An open sketch locks the icon strip to its Sketch workspace. The strip holds the sketch
 tools and, at its end, the features built from a sketch. A red Close sketch action
@@ -213,7 +216,9 @@ active.
 
 Extrude, Cut, Revolve and the other features built from a sketch close the open sketch and
 start on it in one click, and E does the same for Extrude. Cancel or Escape in the feature's
-form opens the sketch again with the same tool, view and half-drawn shape. With nothing
+form opens the sketch again with the same tool, view and half-drawn shape, also when another
+form was opened in its place. Undo with any form open closes the form and takes back nothing
+else, so it never takes a curve out of a sketch that is closed. With nothing
 drawn, or with a sketch another feature already uses, the tile is grey and says why. Onshape
 takes an open sketch the same way.
 

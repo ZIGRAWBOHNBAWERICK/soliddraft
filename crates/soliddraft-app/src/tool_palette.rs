@@ -336,11 +336,14 @@ fn fit(groups: &[Group], lead: f32, room: f32) -> Vec<Vec<bool>> {
     shown
 }
 
-/// The width `tool_card` gives a command's card.
+/// The width `tool_card` gives a command's card: room for the widest label it can show, so the
+/// cards after it stay where they are when the label changes.
 fn card_width(ui: &egui::Ui, state: &AppState, command: &CommandSpec, primary: bool) -> f32 {
     let font = if primary { theme::font_semibold(11.0) } else { theme::font_medium(11.0) };
-    let galley = ui.painter().layout_no_wrap(card_caption(command, state), font, Color32::PLACEHOLDER);
-    (galley.size().x + 16.0).max(if primary { 76.0 } else { 54.0 })
+    let width = |text: String| ui.painter().layout_no_wrap(text, font.clone(), Color32::PLACEHOLDER).size().x;
+    let changes = command.labels.iter().chain((!command.labels.is_empty()).then_some(&command.label));
+    let widest = changes.map(|label| width((*label).to_owned())).fold(width(card_caption(command, state)), f32::max);
+    (widest + 16.0).max(if primary { 76.0 } else { 54.0 })
 }
 
 /// A card that opens a menu of the tools the strip has no room for, under the names of their

@@ -197,7 +197,7 @@ pub enum Scope {
     /// The part workspace outside a sketch, with an edge of the body selected. Wins over
     /// [`Scope::Model`].
     Edge,
-    /// Inside a sketch.
+    /// Inside a sketch. Wins over [`Scope::Part`].
     Sketch,
     /// The drawing workspace.
     Drawing,
@@ -236,7 +236,10 @@ impl Scope {
 
     /// Whether this scope's shortcuts win over `other`'s where both apply.
     pub fn narrower_than(self, other: Scope) -> bool {
-        matches!((self, other), (Scope::Edge, Scope::Model | Scope::Part) | (Scope::Placing, Scope::Drawing))
+        matches!(
+            (self, other),
+            (Scope::Edge, Scope::Model | Scope::Part) | (Scope::Sketch, Scope::Part) | (Scope::Placing, Scope::Drawing)
+        )
     }
 
     /// Whether two scopes can apply in the same context without one winning over the other.
@@ -449,6 +452,9 @@ pub struct CommandSpec {
     /// The label now, for a button whose label follows the state, such as "Auto update
     /// on". The ribbon shows it; search and the CLI use `label`.
     pub label_now: fn(&AppState) -> Option<String>,
+    /// Every label the ribbon can show, when `label_now` changes it. The tile is as wide as
+    /// the widest one, so the strip stays still when the label changes.
+    pub labels: &'static [&'static str],
     pub workspace: Workspace,
     /// Hidden from command searches while a sketch is open.
     pub outside_sketch: bool,
@@ -508,6 +514,7 @@ impl CommandSpec {
             id,
             label,
             label_now: |_| None,
+            labels: &[],
             workspace: Workspace::Part,
             outside_sketch: false,
             in_menu: false,
@@ -580,6 +587,11 @@ impl CommandSpec {
         self
     }
 
+    pub(crate) fn labels(mut self, labels: &'static [&'static str]) -> Self {
+        self.labels = labels;
+        self
+    }
+
     pub(crate) fn run(mut self, action: fn(&AppState) -> AppAction) -> Self {
         self.action = Some(action);
         self
@@ -645,7 +657,13 @@ impl CommandSpec {
 
     /// The label as the ribbon shows it now.
     pub fn label_in(&self, state: &AppState) -> String {
-        (self.label_now)(state).unwrap_or_else(|| self.label.to_owned())
+        let label = (self.label_now)(state).unwrap_or_else(|| self.label.to_owned());
+        debug_assert!(
+            self.ribbon.is_empty() || label == self.label || self.labels.contains(&label.as_str()),
+            "{}: {label} is not one of its labels",
+            self.id
+        );
+        label
     }
 
     /// Commands whose geometry is waiting for Catallax, in roadmap section 6 order.
@@ -729,7 +747,8 @@ impl CommandSpec {
     pub fn tip(&self, state: &AppState) -> String {
         let text = self.hint_now(state).unwrap_or_else(|| self.doc.to_owned());
         let context = Context::of(state);
-        match state.shortcuts.keys_of(self.id).into_iter().find(|k| k.scope.applies(context)) {
+        let works = |k: &Shortcut| k.scope.applies(context) && !state.shortcuts.is_taken(*k, context);
+        match state.shortcuts.keys_of(self.id).into_iter().find(works) {
             Some(k) if self.is_enabled(state) => format!("{text} ({})", k.text()),
             _ => text,
         }
@@ -1139,24 +1158,20 @@ impl Shortcuts {
                     _ => {}
                 }
             }
-            // Existing assignments predate these defaults, so they keep the key on upgrade.
-            for id in ["sketch_trim", "sketch_offset", "sketch_move"] {
-                let assigned = overrides.get(id).and_then(Value::as_str).and_then(KeyChord::parse).is_some();
-                if s.overrides.contains_key(id) || assigned {
-                    continue;
-                }
-                let claimed = s.preset.keys_of(id).iter().any(|key| {
-                    s.conflicts_for_key(id, *key)
-                        .iter()
-                        .any(|other| s.overrides.get(other.id).is_some_and(Option::is_some))
-                });
-                if claimed {
-                    s.set_raw(id, None);
-                }
-            }
         }
         // Read the whole assignment before checking it: a swap can use two keys that
         // the defaults still own until both overrides have been read.
+        // A key the user saved stays theirs. A default that is newer, or works in more places
+        // than it did, gives way to it.
+        let saved: Vec<_> = s.overrides.iter().filter_map(|(id, chord)| Some((id.clone(), (*chord)?))).collect();
+        for (id, chord) in saved {
+            for default in s.conflicts_for(&id, chord) {
+                if !s.overrides.contains_key(default.id) {
+                    s.set_raw(default.id, None);
+                }
+            }
+        }
+        // Two saved commands on one key, or a key that is reserved.
         let conflicting: Vec<_> = s
             .overrides
             .iter()
@@ -1213,6 +1228,16 @@ impl Shortcuts {
                 self.keys_of(c.id).iter().any(|k| k.same_chord(&candidate) && candidate.scope.conflicts_with(k.scope))
             })
             .collect()
+    }
+
+    /// Whether another command's narrower shortcut takes `key` in `context`.
+    fn is_taken(&self, key: Shortcut, context: Context) -> bool {
+        let wins = |scope: Scope| scope.narrower_than(key.scope) && scope.applies(context);
+        Scope::ALL.into_iter().any(wins)
+            && all()
+                .iter()
+                .filter(|c| c.in_app() && (wins(c.default_scope()) || c.keys.iter().any(|k| wins(k.scope))))
+                .any(|c| self.keys_of(c.id).iter().any(|k| k.same_chord(&key) && wins(k.scope)))
     }
 
     /// Assigns `chord` to `id`, or returns the conflicting commands without changing
@@ -1420,7 +1445,8 @@ fn drawing_tool_is(s: &AppState, f: fn(&DrawingTool) -> bool) -> bool {
     session(s).is_some_and(|d| f(&d.tool))
 }
 
-/// The active document's undo and redo labels.
+/// What undo and redo would take back or repeat in the active document. An open form is
+/// taken back before the part's own steps.
 pub(crate) fn undo_labels(s: &AppState) -> (Option<String>, Option<String>) {
     if let Some(a) = s.assembly.session.as_ref().filter(|_| s.assembly.is_active()) {
         return (a.doc.undo_label().map(str::to_owned), a.doc.redo_label().map(str::to_owned));
@@ -1431,6 +1457,11 @@ pub(crate) fn undo_labels(s: &AppState) -> (Option<String>, Option<String>) {
     {
         let undo = if drag.extend.is_some() { k.sketch != drag.before } else { !drag.checkpoints.is_empty() };
         return (undo.then(|| "trim".to_owned()), None);
+    }
+    if !s.drawing.is_active()
+        && let Some(form) = s.editor.as_ref()
+    {
+        return (Some(form.title()), s.doc.redo_label().map(str::to_owned));
     }
     match session(s).filter(|_| s.drawing.is_active()) {
         Some(d) => (d.doc.undo_label().map(str::to_owned), d.doc.redo_label().map(str::to_owned)),
@@ -2587,6 +2618,7 @@ fn registry() -> Vec<CommandSpec> {
             .run(|_| AppAction::TogglePanel(Side::Tree))
             .lit(AppState::tree_shown)
             .label_now(|s| s.drawing.is_active().then(|| "Drawing tree".to_owned()))
+            .labels(&["Drawing tree"])
             .app_only(PANELS),
         cmd(
             crate::command_line::AI_COMMAND,
@@ -3218,6 +3250,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
             None => AppAction::Drawing(DrawingAction::SetTool(DrawingTool::Crop)),
         })
         .label_now(|s| sheet_view(s).is_some_and(|v| v.crop.is_some()).then(|| "Remove crop".to_owned()))
+        .labels(&["Remove crop"])
         .hint(|s| {
             sheet_view(s).is_some_and(|v| v.crop.is_some()).then(|| "Show the whole of the selected view again".into())
         })
@@ -3287,6 +3320,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
                 .to_owned()
             })
         })
+        .labels(&["Tangent: removed", "Tangent: phantom", "Tangent: visible"])
         .hint(|s| sheet_view(s).is_none().then(|| "Select a view first".into()))
 .agents(Agents::Mcp, "", app::tangent_edges_params).undo(Undo::Step),
         cmd("drawing_rebuild", "Rebuild", Icon::Rollback, "Bring the views to the part's current revision")
@@ -3324,6 +3358,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
                     if d.doc.drawing.settings.automatic_update { "Auto update on" } else { "Auto update off" }.to_owned()
                 })
             })
+            .labels(&["Auto update on", "Auto update off"])
 .agents(Agents::Mcp, "Turning it on rebuilds a drawing older than its part.", app::auto_update_params).undo(Undo::Step),
         cmd("drawing_show_part", "Show part", Icon::Home, "Bring the part tab forward")
             .on(Views, "Model", Often)
@@ -3633,6 +3668,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::collections::HashSet;
 
     #[test]
@@ -3914,8 +3950,8 @@ mod tests {
 
         let conflict = s.assign("extrude", KeyChord::plain(Key::C)).unwrap_err();
         assert_eq!(conflict.command, "extrude");
-        // Extrude's key works in a sketch too, so it takes C from both.
-        assert_eq!(conflict.with, ["sketch_circle", "chamfer"]);
+        // In a sketch C stays with Circle, whose scope is narrower.
+        assert_eq!(conflict.with, ["chamfer"]);
         assert_eq!(s.shortcut_text("extrude").as_deref(), Some("E"), "refused until swapped");
         s.swap(&conflict);
         assert_eq!(s.shortcut_text("extrude").as_deref(), Some("C"));
@@ -3942,6 +3978,55 @@ mod tests {
         shortcuts.assign("revolve", KeyChord::plain(Key::C)).unwrap();
         let saved = serde_json::to_value(&shortcuts).unwrap();
         assert_eq!(Shortcuts::from_json(&saved), shortcuts);
+    }
+
+    /// What runs on a plain `key` in or outside a sketch, the first of its bindings.
+    fn runs(shortcuts: &Shortcuts, key: Key, sketch: bool) -> Option<&'static str> {
+        let bindings = shortcuts.bindings(Context { sketch, ..Default::default() });
+        bindings.iter().find(|(_, k)| k.key == key && k.modifiers == Modifiers::NONE).map(|(c, _)| c.id)
+    }
+
+    /// Extrude's E came to work in a sketch too. A key saved before that keeps working where
+    /// it did, and Extrude keeps the rest.
+    #[test]
+    fn saved_keys_survive_a_default_that_reaches_further() {
+        for preset in ShortcutPreset::ALL {
+            let load = |overrides: Value| {
+                let s = Shortcuts::from_json(&json!({ "preset": preset.id(), "overrides": overrides }));
+                assert_eq!(
+                    Shortcuts::from_json(&serde_json::to_value(&s).unwrap()),
+                    s,
+                    "a second load changes nothing"
+                );
+                s
+            };
+            for own in ["sketch_extend", "sketch_ellipse", "sketch_polygon"] {
+                let s = load(json!({ own: "E" }));
+                assert_eq!(
+                    (runs(&s, Key::E, true), runs(&s, Key::E, false)),
+                    (Some(own), Some("extrude")),
+                    "{preset:?}"
+                );
+                let extrude = s.keys_of("extrude")[0];
+                assert!(
+                    s.is_taken(extrude, Context { sketch: true, ..Default::default() }),
+                    "its tile shows no E there"
+                );
+                assert!(!s.is_taken(extrude, Context::default()));
+            }
+            for (key, name, tool) in [(Key::L, "L", "sketch_line"), (Key::T, "T", "sketch_trim")] {
+                let s = load(json!({ "extrude": name }));
+                assert_eq!((runs(&s, key, true), runs(&s, key, false)), (Some(tool), Some("extrude")), "{preset:?}");
+            }
+            let s = load(json!({ "extrude": "K" }));
+            assert_eq!((runs(&s, Key::K, true), runs(&s, Key::K, false)), (Some("extrude"), Some("extrude")));
+            // Any default gives way to a saved key of the same reach, not only the ones known today.
+            let s = load(json!({ "extrude": "C" }));
+            assert_eq!((runs(&s, Key::C, true), runs(&s, Key::C, false)), (Some("sketch_circle"), Some("extrude")));
+            assert!(s.keys_of("chamfer").is_empty());
+            // The shortcut menu's key is nobody else's.
+            assert_eq!(runs(&load(json!({ "extrude": "S" })), Key::S, false), Some("shortcut_menu"));
+        }
     }
 
     #[test]

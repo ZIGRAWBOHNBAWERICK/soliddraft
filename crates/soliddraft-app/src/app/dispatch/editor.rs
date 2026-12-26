@@ -319,9 +319,7 @@ impl SolidDraftApp {
                 self.sync_sketch_session();
             }
             EditorAction::Cancel => {
-                if let Some(left) = self.close_editor().and_then(|e| e.left_sketch) {
-                    self.reopen_sketch(left);
-                }
+                self.leave_editor();
             }
             EditorAction::ApplySuggestedFilletRadius(radius) => {
                 let Some(editor) = self.state.editor.as_ref().filter(|e| e.suggested_fillet_radius() == Some(radius))

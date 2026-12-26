@@ -641,3 +641,102 @@ fn an_empty_open_sketch_does_not_start_a_feature() {
         assert_eq!(app.state().state.note.as_ref().map(|n| n.text.as_str()), Some("Draw a profile first"));
     });
 }
+
+fn undo(app: &mut App) {
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    settle(app);
+}
+
+/// How many curves the part's own copy of a sketch holds.
+fn drawn_in(app: &App, sketch: u64) -> usize {
+    let feature = app.state().state.doc.feature(sketch).expect("the sketch is in the tree");
+    feature.sketch().expect("it is a sketch").sketch.drawn().count()
+}
+
+/// Every way out of the form but OK opens the sketch again as it was: undo, Escape and Cancel,
+/// from the form it was left for and from one opened in its place.
+#[test]
+fn every_way_out_of_a_form_brings_the_open_sketch_back() {
+    let mut case = Case::new("feature-sketch-order/ways-out");
+    let mut app = launch(ribbon::plate(), STANDARD);
+    case.run(&mut app, |case, app| {
+        let sketch = open_sketch_with_a_circle(app);
+        let drawn = app.state().state.sketch.as_ref().unwrap().sketch.clone();
+        let (steps, features) = (app.state().state.doc.undo_depth(), app.state().state.doc.features.len());
+        for over in [None, Some("cut"), Some("fillet"), Some("shell"), Some("sketch")] {
+            for way in ["undo", "Escape", "Cancel"] {
+                let at = format!("{way} from {}", over.unwrap_or("extrude"));
+                app.key_press(egui::Key::E);
+                settle(app);
+                if let Some(id) = over {
+                    ribbon::run_command(app, id);
+                    settle(app);
+                }
+                assert!(app.state().state.editor.is_some() && !app.state().state.in_sketch(), "{at}: a form is open");
+                match way {
+                    "undo" => undo(app),
+                    "Escape" => {
+                        app.key_press(egui::Key::Escape);
+                        settle(app);
+                    }
+                    _ => click_bar(app, "Cancel"),
+                }
+                assert!(app.state().state.editor.is_none(), "{at}: the form is closed");
+                let session = app.state().state.sketch.as_ref().unwrap_or_else(|| panic!("{at}: the sketch is open"));
+                assert_eq!((session.feature, session.tool), (sketch, soliddraft_app::state::Tool::Circle), "{at}");
+                assert!(session.sketch == drawn, "{at}: the drawing is as it was");
+                assert_eq!(drawn_in(app, sketch), 1, "{at}: in the part too");
+                let doc = &app.state().state.doc;
+                assert_eq!((doc.undo_depth(), doc.features.len()), (steps, features), "{at}: no step was taken");
+            }
+        }
+        case.frame(app, "1-sketch-is-back");
+
+        // The next undo is the sketch's own, in the open sketch where it shows.
+        undo(app);
+        assert!(app.state().state.in_sketch());
+        assert_eq!(drawn_in(app, sketch), 0);
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+        settle(app);
+        assert_eq!(drawn_in(app, sketch), 1);
+
+        // Redo from the form shows what it draws as well.
+        click_on_sketch(app, glam::Vec3::new(-12.0, 0.0, 20.0));
+        click_on_sketch(app, glam::Vec3::new(-8.0, 0.0, 20.0));
+        settle(app);
+        assert_eq!(drawn_in(app, sketch), 2);
+        undo(app);
+        app.key_press(egui::Key::E);
+        settle(app);
+        assert!(app.state().state.editor.is_some());
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+        settle(app);
+        let session = app.state().state.sketch.as_ref().expect("redo opens the sketch it draws in");
+        assert_eq!((session.sketch.drawn().count(), drawn_in(app, sketch)), (2, 2));
+    });
+}
+
+/// A form opened after the sketch was closed by hand: undo closes the form, and the closed
+/// sketch keeps every curve.
+#[test]
+fn undo_in_a_form_leaves_a_closed_sketch_alone() {
+    let mut case = Case::new("feature-sketch-order/undo-closed-sketch");
+    let mut app = launch(ribbon::plate(), STANDARD);
+    case.run(&mut app, |_, app| {
+        let sketch = open_sketch_with_a_circle(app);
+        app.state_mut().state.push(AppAction::ExitSketch);
+        settle(app);
+        let steps = app.state().state.doc.undo_depth();
+        for id in ["extrude", "cut", "revolve"] {
+            app.state_mut().state.doc.selection = Some(Selection::Feature(sketch));
+            ribbon::run_command(app, id);
+            settle(app);
+            assert!(app.state().state.editor.is_some());
+            undo(app);
+            assert!(app.state().state.editor.is_none() && !app.state().state.in_sketch(), "{id}");
+            assert_eq!((drawn_in(app, sketch), app.state().state.doc.undo_depth()), (1, steps), "{id}");
+        }
+        undo(app);
+        assert_eq!(app.state().state.doc.undo_depth(), steps - 1, "with no form open undo takes the step before");
+    });
+}

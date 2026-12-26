@@ -4,7 +4,8 @@
 //!
 //! Inference happens while the pointer moves: a point within reach snaps to an
 //! existing point, the middle of a line or a curve, and a new line that is
-//! nearly level or plumb with its start snaps exactly and gets the relation.
+//! nearly level or plumb with its start snaps exactly and gets the relation. The edges and
+//! corners of the part the sketch is drawn on catch the same way (see [`part`]).
 //! New entity points keep their snap relations. Radius placements use the snapped
 //! coordinate and retain an on-circle relation when snapping to an existing point.
 
@@ -21,12 +22,13 @@ use crate::viewport::camera::Camera;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use glam::Vec3;
 use soliddraft_kernel_api::Plane;
-use soliddraft_sketch::inference::{self, InferenceOptions, SnapFilter, apply_snaps};
+use soliddraft_sketch::inference::{InferenceOptions, SnapFilter, apply_snaps};
 use std::ops::{Add, Sub};
 
 mod circular;
 mod ellipse;
 pub mod pair_menu;
+pub mod part;
 mod rectangle;
 pub mod relations;
 pub mod select_box;
@@ -39,6 +41,18 @@ const CURVE_REACH: f32 = 6.0;
 const ALIGN_REACH: f32 = 6.0;
 /// The strength of the accent halo under a curve the pointer would pick.
 const HOVER_HALO: f32 = 0.45;
+
+/// What catches the pointer at the reach the view uses.
+fn options(filter: SnapFilter, directions: bool) -> InferenceOptions {
+    InferenceOptions {
+        filter,
+        directions,
+        point_reach: f64::from(POINT_REACH),
+        curve_reach: f64::from(CURVE_REACH),
+        align_reach: f64::from(ALIGN_REACH),
+        min_length: 14.0,
+    }
+}
 
 /// Screen mapping of a sketch plane through the camera.
 pub struct Frame<'a> {
@@ -108,6 +122,12 @@ fn entity_distance(frame: &Frame<'_>, e: &Entity, pos: Pos2) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+/// Whether a click can pick an entity. An edge of the part that relations name is the
+/// part's, not the sketch's; once the part has lost it, only the sketch still shows it.
+fn pickable(sketch: &Sketch, id: EntityId) -> bool {
+    sketch.link_of(id).is_none_or(|l| !l.attachment || l.missing.is_some())
+}
+
 /// What the pointer is over, in the sketch. A relation glyph is drawn over the points
 /// and curves, so it comes first.
 fn hit_test(frame: &Frame<'_>, sketch: &Sketch, pos: Pos2, glyphs: &[(ConstraintId, Rect)]) -> Option<SketchSel> {
@@ -115,7 +135,9 @@ fn hit_test(frame: &Frame<'_>, sketch: &Sketch, pos: Pos2, glyphs: &[(Constraint
         return Some(SketchSel::Constraint(*id));
     }
     let mut best_point: Option<(f32, PointRef)> = None;
-    for e in &sketch.entities {
+    // The sketch's own geometry first: it wins over a lost edge or corner in the same place.
+    let lost = || sketch.attachments().filter(|e| pickable(sketch, e.id));
+    for e in sketch.entities.iter().filter(|e| !sketch.is_attachment(e.id)).chain(lost()) {
         for i in 0..e.point_count() {
             let Some(sp) = e.point(i).and_then(|p| frame.screen(p)) else { continue };
             let d = (sp - pos).length();
@@ -128,7 +150,7 @@ fn hit_test(frame: &Frame<'_>, sketch: &Sketch, pos: Pos2, glyphs: &[(Constraint
         return Some(SketchSel::Point(r));
     }
     let mut best: Option<(f32, EntityId)> = None;
-    for e in sketch.drawn() {
+    for e in sketch.drawn().chain(lost()) {
         let d = entity_distance(frame, e, pos);
         if d <= CURVE_REACH && best.is_none_or(|(bd, _)| d < bd) {
             best = Some((d, e.id));
@@ -188,7 +210,7 @@ fn commit(s: &SketchSession, actions: &mut Vec<AppAction>) {
 }
 
 pub fn finish_spline(s: &mut SketchSession, actions: &mut Vec<AppAction>) {
-    mirrored_edit(s, actions, true, spline::finish);
+    part::placing(s, Vec::new(), |s, _| mirrored_edit(s, actions, true, spline::finish));
 }
 
 /// Runs the sketcher for one frame: input first, then drawing.
@@ -223,6 +245,9 @@ pub fn run(
     // changes a curve finds the curve under it and previews the change; the rest pick.
     s.hover = None;
     s.snaps.clear();
+    if s.drag.is_none() {
+        s.part.hover.clear();
+    }
     s.preview = None;
     let places = s.tool.places_points();
     let picks = s.tool.picks_curve();
@@ -237,20 +262,9 @@ pub fn run(
             let prev = s.pending.last().map(|(p, _)| *p);
             if let Some(raw) = frame.plane_at(pos) {
                 let filter = s.quick_snap.unwrap_or(if s.auto_relations { SnapFilter::All } else { SnapFilter::None });
-                let options = InferenceOptions {
-                    filter,
-                    directions: s.tool.draws_line(),
-                    point_reach: f64::from(POINT_REACH),
-                    curve_reach: f64::from(CURVE_REACH),
-                    align_reach: f64::from(ALIGN_REACH),
-                    min_length: 14.0,
-                };
+                let options = options(filter, s.tool.draws_line());
                 let raw = if s.tool.rectangle() { rectangle::project_pick(s, raw) } else { raw };
-                let (p, mut snaps) =
-                    inference::infer(&s.sketch, raw, prev, options, |a, b| match (frame.screen(a), frame.screen(b)) {
-                        (Some(a), Some(b)) => f64::from((a - b).length()),
-                        _ => f64::INFINITY,
-                    });
+                let (p, mut snaps) = part::infer(s, doc, &frame, raw, prev, options);
                 let projected = if s.tool.rectangle() { rectangle::project_pick(s, p) } else { p };
                 if projected.dist(p) >= 1e-6 {
                     snaps.clear();
@@ -301,6 +315,9 @@ pub fn run(
             {
                 resp.clone().on_hover_ui_at_pointer(|ui| relations::tooltip(ui, &s.sketch, c));
             }
+            if s.tool == Tool::Dimension && s.hover.is_none() {
+                part::dimension_hover(s, doc, &frame, pos);
+            }
         }
     } else if let Some(id) = s.relations_menu.as_ref().and_then(|m| m.hovered) {
         // The row under the pointer in the relations menu lights its relation up.
@@ -325,7 +342,7 @@ pub fn run(
 
     // Tool input.
     match s.tool {
-        Tool::Select => select_input(ui, s, &frame, resp, clicked, double, modifiers, &mut actions),
+        Tool::Select => select_input(ui, s, doc, &frame, resp, clicked, double, modifiers, &mut actions),
         tool if tool.selects() => {
             copy_input(ui, s, &frame, resp, clicked, snapped);
             s.preview = sketch_tools::selection_preview(s);
@@ -402,6 +419,7 @@ pub fn run(
     // Drawing.
     paint_plane(&painter, &frame, doc, &s.sketch, dark_scene);
     paint_regions(&painter, &frame, s);
+    part::paint(&painter, &frame, s);
     paint_entities(&painter, &frame, s, casing);
     paint_glyphs(&painter, s, &glyphs);
     paint_dimensions(&painter, &frame, s);
@@ -799,6 +817,7 @@ fn stretch_box(ui: &egui::Ui, s: &mut SketchSession, frame: &Frame<'_>, pos: Pos
 fn select_input(
     ui: &mut egui::Ui,
     s: &mut SketchSession,
+    doc: &Document,
     frame: &Frame<'_>,
     resp: &egui::Response,
     clicked: bool,
@@ -815,10 +834,10 @@ fn select_input(
         // A drag from empty space draws a selection box instead of moving anything.
         s.selection_box = hit.is_none().then(|| select_box::SelectionBox::new(pos, select_box::Combine::of(modifiers)));
         s.drag = match hit {
-            Some(SketchSel::Point(p)) if p.entity != crate::sketch::ORIGIN => {
+            Some(SketchSel::Point(p)) if p.entity != crate::sketch::ORIGIN && !s.sketch.is_attachment(p.entity) => {
                 Some(SketchDrag::Point { point: p, moved: false })
             }
-            Some(SketchSel::Entity(e)) => {
+            Some(SketchSel::Entity(e)) if !s.sketch.is_attachment(e) => {
                 frame.plane_at(pos).map(|last| SketchDrag::Entity { entity: e, last, moved: false })
             }
             Some(SketchSel::Constraint(c)) => {
@@ -840,8 +859,10 @@ fn select_input(
     {
         match s.drag.clone() {
             Some(SketchDrag::Point { point, .. }) => {
+                part::let_go(s, point);
                 solve::solve(&mut s.sketch, Some(solve::Drag { point, to: at }), false);
                 s.drag = Some(SketchDrag::Point { point, moved: true });
+                part::drag_hover(s, doc, frame, point, pos);
             }
             Some(SketchDrag::Entity { entity, last, .. }) => {
                 let d = at.sub(last);
@@ -881,7 +902,11 @@ fn select_input(
         }
     }
     if resp.drag_stopped_by(egui::PointerButton::Primary) {
-        match s.drag.take() {
+        let drag = s.drag.take();
+        if let Some(SketchDrag::Point { point, moved: true }) = drag {
+            part::drop_point(s, point);
+        }
+        match drag {
             Some(SketchDrag::Point { moved: true, .. }) | Some(SketchDrag::Entity { moved: true, .. }) => {
                 solve::solve(&mut s.sketch, None, true);
                 commit(s, actions);
@@ -1061,7 +1086,9 @@ fn mirrored_placement(
         s.say("Stop dynamic mirror with Esc before drawing an ellipse");
         return Vec::new();
     }
-    mirrored_edit(s, actions, analyse, |s, actions, analyse| draw_click(s, p, snaps, double, actions, analyse))
+    part::placing(s, snaps, |s, snaps| {
+        mirrored_edit(s, actions, analyse, |s, actions, analyse| draw_click(s, p, snaps, double, actions, analyse))
+    })
 }
 
 fn mirrored_edit(
@@ -1134,6 +1161,8 @@ fn dynamic_preview(s: &SketchSession, p: Option<P2>) -> Vec<(EntityKind, bool)> 
     copy.arc_clockwise = s.arc_clockwise;
     copy.modify = s.modify.clone();
     copy.dynamic_mirror = s.dynamic_mirror;
+    let landing: Vec<Snap> = s.pending.iter().flat_map(|(_, snaps)| snaps).chain(&s.snaps).cloned().collect();
+    copy.part = s.part.named_in(&landing);
     let ids = mirrored_placement(&mut copy, p, s.snaps.clone(), false, &mut Vec::new(), false);
     ids.into_iter().filter_map(|id| copy.sketch.entity(id).map(|e| (e.kind.clone(), e.construction))).collect()
 }
@@ -1268,8 +1297,9 @@ fn draw_click(
 
 /// Smart dimension: pick one or two items, then place the value.
 fn dimension_click(s: &mut SketchSession, frame: &Frame<'_>, pos: Pos2, actions: &mut Vec<AppAction>) {
-    let hit = hit_test(frame, &s.sketch, pos, &[]).filter(|h| !matches!(h, SketchSel::Constraint(_)));
+    let own = hit_test(frame, &s.sketch, pos, &[]).filter(|h| !matches!(h, SketchSel::Constraint(_)));
     let Some(at) = frame.plane_at(pos) else { return };
+    let hit = own.or_else(|| part::dimension_pick(s));
     match (s.dim_first, hit) {
         (None, Some(h)) => {
             s.dim_first = Some(h);
@@ -1603,7 +1633,11 @@ fn paint_entities(painter: &egui::Painter, frame: &Frame<'_>, s: &SketchSession,
         Operation::Split { entity, .. } => Some([*entity, *entity]),
         _ => None,
     });
-    for e in s.sketch.drawn() {
+    // An edge the part has lost shows where it was; one the part has shows only while a
+    // relation on it is pointed at, since the part draws it already.
+    let shown =
+        |e: &&Entity| pickable(&s.sketch, e.id) || relation_entities.contains(&e.id) || hover_entities.contains(&e.id);
+    for e in s.sketch.entities.iter().filter(|e| e.id != crate::sketch::ORIGIN).filter(shown) {
         if replacing.is_some_and(|ids| ids.contains(&e.id))
             || s.preview.as_ref().is_some_and(|p| p.replaced.contains(&e.id))
         {
@@ -1656,7 +1690,7 @@ fn paint_entities(painter: &egui::Painter, frame: &Frame<'_>, s: &SketchSession,
         }
     }
     // Points: filled when joined to something, hollow when free.
-    for e in &s.sketch.entities {
+    for e in s.sketch.entities.iter().filter(shown) {
         if s.preview.as_ref().is_some_and(|p| p.replaced.contains(&e.id)) {
             continue;
         }
@@ -1758,7 +1792,7 @@ pub fn glyph_rects_keeping(
     let mut out = Vec::new();
     let mut per_anchor: std::collections::HashMap<(i32, i32), usize> = std::collections::HashMap::new();
     for (c, anchors) in relations {
-        let kept = keep(c.id) || conflicting.contains(&c.id);
+        let kept = keep(c.id) || conflicting.contains(&c.id) || sketch.lost_its_source(c);
         for anchor in anchors {
             if !kept && !has_room[&anchor.2] {
                 continue;
@@ -1835,7 +1869,7 @@ fn paint_glyphs(painter: &egui::Painter, s: &SketchSession, glyphs: &[(Constrain
         }
         let look = if s.selection.contains(&SketchSel::Constraint(*id)) {
             GlyphLook::Selected
-        } else if conflicting.contains(id) {
+        } else if conflicting.contains(id) || s.sketch.lost_its_source(c) {
             GlyphLook::Broken
         } else if s.hover == Some(SketchSel::Constraint(*id)) {
             GlyphLook::Hovered
@@ -2001,7 +2035,7 @@ fn paint_dimensions(painter: &egui::Painter, frame: &Frame<'_>, s: &SketchSessio
         let sel = s.selection.contains(&SketchSel::Constraint(c.id));
         let hover = s.hover == Some(SketchSel::Constraint(c.id));
         // Broken: the solver could not hold it, or it names geometry that is gone.
-        let bad = conflicting.contains(&c.id) || c.is_dangling(&s.sketch);
+        let bad = conflicting.contains(&c.id) || c.is_dangling(&s.sketch) || s.sketch.lost_its_source(c);
         let color = if bad {
             theme::error()
         } else if sel {
@@ -2823,6 +2857,12 @@ fn paint_status(ui: &mut egui::Ui, s: &mut SketchSession, rect: Rect) {
     };
     let message = s.message.as_ref().filter(|(_, at)| at.elapsed().as_secs_f32() < 4.0).map(|(m, _)| m.clone());
     let lost_note = s.sketch.missing_links().next().map(|link| {
+        if link.attachment {
+            return format!(
+                "{} Drag the point onto another one, or delete the red mark",
+                crate::sketch_links::gone(link)
+            );
+        }
         let name = if link.label.is_empty() { "A projected curve" } else { link.label.as_str() };
         let why = link.missing.as_deref().unwrap_or_default();
         format!("{name}: {why}. Delete the curve, or unlink it to keep it")

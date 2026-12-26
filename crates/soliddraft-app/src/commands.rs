@@ -1753,11 +1753,13 @@ fn registry() -> Vec<CommandSpec> {
             .app_only(SKETCHER),
         // The Modify tools: each previews what it will do and applies it on a click or
         // from the property panel. Escape or a right-click returns to Select.
-        cmd("sketch_polygon", "Polygon", Icon::Polygon, "Regular polygon: click the centre, then a vertex")
+        // An edge of the part copied into the sketch: with Trim, what a sketch on a face needs
+        // most, so the two keep their tiles when the group folds.
+        cmd("sketch_convert", "Convert entities", Icon::Import, "Project model edges onto the sketch: click an edge, or a face for all its edges. They follow the part")
             .on(Sketch, "Modify", Small)
-            .run(|_| AppAction::SketchTool(Tool::Polygon))
+            .run(|_| AppAction::SketchTool(Tool::Convert))
             .when(can_sketch_tool)
-            .lit(|s| tool_is(s, Tool::Polygon))
+            .lit(|s| tool_is(s, Tool::Convert))
             .app_only(SKETCHER),
         cmd("sketch_trim", "Trim", Icon::Trim, "Trim a picked piece, power-trim a drag, or choose Corner, Inside or Outside in the tool panel")
             .on(Sketch, "Modify", Small)
@@ -1765,6 +1767,12 @@ fn registry() -> Vec<CommandSpec> {
             .run(|_| AppAction::SketchTool(Tool::Trim))
             .when(can_sketch_tool)
             .lit(|s| s.sketch.as_ref().is_some_and(|k| k.tool.trims()))
+            .app_only(SKETCHER),
+        cmd("sketch_polygon", "Polygon", Icon::Polygon, "Regular polygon: click the centre, then a vertex")
+            .on(Sketch, "Modify", Small)
+            .run(|_| AppAction::SketchTool(Tool::Polygon))
+            .when(can_sketch_tool)
+            .lit(|s| tool_is(s, Tool::Polygon))
             .app_only(SKETCHER),
         cmd("sketch_fillet", "Sketch fillet", Icon::Fillet, "Insert a tangent radius between two picked lines or arcs")
             .on(Sketch, "Modify", Small)
@@ -1790,14 +1798,8 @@ fn registry() -> Vec<CommandSpec> {
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Extend))
             .app_only(SKETCHER),
-        // Model edges and outlines projected onto the sketch, as SOLIDWORKS's Convert
-        // Entities and Silhouette Edges. The projections follow the part.
-        cmd("sketch_convert", "Convert entities", Icon::Sketch, "Project model edges onto the sketch: click an edge, or a face for all its edges. They follow the part")
-            .on(Sketch, "Modify", Small)
-            .run(|_| AppAction::SketchTool(Tool::Convert))
-            .when(can_sketch_tool)
-            .lit(|s| tool_is(s, Tool::Convert))
-            .app_only(SKETCHER),
+        // Outlines projected onto the sketch, as SOLIDWORKS's Silhouette Edges. They follow the
+        // part, as converted entities do.
         cmd("sketch_silhouette", "Silhouette edges", Icon::Sketch, "Project the outline of a curved face, seen along the sketch's normal. It follows the part")
             .on(Sketch, "Modify", Small)
             .run(|_| AppAction::SketchTool(Tool::Silhouette))

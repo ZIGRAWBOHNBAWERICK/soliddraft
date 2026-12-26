@@ -3556,7 +3556,9 @@ impl Document {
     }
 
     pub fn repair_count(&self) -> usize {
-        self.features.iter().filter(|f| matches!(f.status, FeatureStatus::NeedsRepair(_))).count()
+        let lost =
+            |f: &Feature| !matches!(f.status, FeatureStatus::Inactive) && crate::sketch_links::lost(&f.kind).is_some();
+        self.features.iter().filter(|f| matches!(f.status, FeatureStatus::NeedsRepair(_)) || lost(f)).count()
     }
 
     /// `body`'s display mesh with its triangles on the CPU, for what reads them once, such as

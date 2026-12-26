@@ -1148,6 +1148,8 @@ pub struct SketchSession {
     pub modify: ModifyInputs,
     /// Axis used to mirror newly drawn geometry in this session.
     pub dynamic_mirror: Option<EntityId>,
+    /// The part under the sketch, to snap to.
+    pub part: crate::sketcher::part::PartGeometry,
     /// Reflected geometry from the current drawing placement, without a document edit.
     pub dynamic_preview: Vec<(EntityKind, bool)>,
     /// What the active Modify tool would do now, redrawn every frame.
@@ -1235,6 +1237,7 @@ impl SketchSession {
             reference_dimensions: false,
             modify: ModifyInputs::default(),
             dynamic_mirror: None,
+            part: Default::default(),
             dynamic_preview: Vec::new(),
             preview: None,
             then_feature: None,
@@ -1263,6 +1266,7 @@ impl SketchSession {
         self.link_values = None;
         self.quick_snap = None;
         self.snaps.clear();
+        self.part.hover.clear();
         self.cancel_trim();
         let bounds = if self.tool.bounded_trim() && tool.bounded_trim() {
             std::mem::take(&mut self.trim_bounds)

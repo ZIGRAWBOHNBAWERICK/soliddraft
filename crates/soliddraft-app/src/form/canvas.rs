@@ -302,7 +302,6 @@ fn paint_handle(
     painter: &egui::Painter,
     hot: Option<Arm>,
 ) {
-    form.typing = false;
     if form.tool == FormTool::AddLoop || matches!(form.drag, Some(Drag::Box { .. })) {
         return;
     }
@@ -322,7 +321,7 @@ fn paint_handle(
     let focus = idle && std::mem::take(&mut step.focus);
     let numbers = (&mut step.typed, step.value);
     let (submit, typing) = value_field(ui, rect, at, (&name, unit, color), numbers, idle, focus);
-    form.typing = typing || focus;
+    form.typing |= typing || focus;
     if submit {
         let value = form.step.as_ref().map_or(0.0, |step| step.typed);
         form.pull_to(value);

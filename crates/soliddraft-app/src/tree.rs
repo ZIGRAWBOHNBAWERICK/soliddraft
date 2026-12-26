@@ -1062,6 +1062,8 @@ const INACTIVE: &str = "Inactive";
 pub(crate) fn feature_icon(kind: &FeatureKind) -> Icon {
     match kind {
         FeatureKind::ReferencePlane(_) => Icon::Plane,
+        FeatureKind::Parting(_) => Icon::PartingPlane,
+        FeatureKind::Plastic(part) => part.kind().icon(),
         FeatureKind::Sketch(_) => Icon::Sketch,
         FeatureKind::Extrude(_) => Icon::Extrude,
         FeatureKind::Revolve(_) => Icon::Revolve,

@@ -36,6 +36,7 @@ mod scan;
 mod scene_solid;
 mod shape;
 mod shell;
+mod slopes;
 mod step;
 mod step_assembly;
 mod sweep;
@@ -62,7 +63,7 @@ pub use request::{
 };
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "e370cef020ba0598f9b5f6907de85fa684cfae66";
+pub const CATALLAX_REVISION: &str = "fc7042638ba4c9db37374ec791d360d4b5f77f3e";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -1306,6 +1307,10 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
         imports.push((tag, profile, native));
     }
     for step in legacy["steps"].as_array_mut().expect("generated recipe steps") {
+        if step["op"] == "profile" {
+            // The converter knows planes in doubles; the exact pose goes in below.
+            step.as_object_mut().expect("a stored step is an object").remove("pose");
+        }
         if step["op"] == "feature_pattern" || step["op"] == "tolerant_cut_pattern" {
             patterns.push(step.clone());
             *step =
@@ -1389,7 +1394,10 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
         let id = &converted.steps[name];
         let step = converted.recipe.steps.iter_mut().find(|s| &s.id == id).expect("converted profile step");
         if let catallax_recipe::Operation::Sketch { plane: pose, .. } = &mut step.op {
-            if let Some(rotation) = frames::rotation(plane) {
+            if source["pose"].is_object() {
+                *pose = serde_json::from_value(source["pose"].clone())
+                    .map_err(|e| KernelError::InvalidInput(format!("stored profile pose: {e}")))?;
+            } else if let Some(rotation) = frames::rotation(plane) {
                 pose.rotation = rotation;
             }
             planes.insert(name.to_owned(), (plane, pose.rotation.clone()));
@@ -2019,6 +2027,55 @@ fn edge_proof_run(
     Ok(EdgeProofRun { edges, work_used: report.work, cpu_ns, threads_used: 1 })
 }
 
+impl CatallaxKernel {
+    /// Stores a profile as a body to sweep, placed at `pose` when the plane in doubles is
+    /// not the exact one.
+    fn profile_body(&self, tag: &OpTag, profile: &Profile, pose: Option<Value>) -> KernelResult<OpResult> {
+        profile.check()?;
+        let mut state = self.state()?;
+        let mut step = json!({
+            "op":"profile", "plane":profile.plane,
+            "loops":{"outer":profile.outer,"holes":profile.holes}
+        });
+        let mut checked = step.clone();
+        if let Some(pose) = pose {
+            step["pose"] = pose;
+        }
+        let (seq, result) = construction::profile_identity(self, &mut state, tag, &mut step);
+        checked["id"] = result.clone().into();
+        // Conversion validates the exact frame and joined profile without manufacturing a sheet.
+        // The converter requires a body result, so validate with a structural extrusion only.
+        let input = json!({
+            "format":"soliddraft-recipe/1","name":"profile",
+            "steps":[checked, {"id":"check_body","op":"extrude","profile":result,"distance":1}],
+            "result":"check_body"
+        });
+        catallax_app::soliddraft::convert(&input.to_string())
+            .map_err(|e| build_error(OpKind::Profile, Error::Conversion(e)))?;
+        let record = HistoryRecord {
+            seq,
+            tag: tag.clone(),
+            op: OpKind::Profile,
+            faces: EntityChanges::default(),
+            edges: EntityChanges::default(),
+            vertices: EntityChanges::default(),
+            face_roles: vec![],
+        };
+        let body = BodyId::from_raw(state.id());
+        state.bodies.insert(
+            body,
+            Stored {
+                steps: BTreeMap::from([(seq, step)]),
+                result,
+                history: vec![record.clone()],
+                solid: None,
+                approximate: None,
+            },
+        );
+        Ok(OpResult { body, record })
+    }
+}
+
 impl Kernel for CatallaxKernel {
     fn scan_reference(
         &self,
@@ -2295,44 +2352,28 @@ impl Kernel for CatallaxKernel {
     }
 
     fn create_body_from_profile(&self, tag: &OpTag, profile: &Profile) -> KernelResult<OpResult> {
-        self.observe("create_body_from_profile", || {
-            profile.check()?;
-            let mut state = self.state()?;
-            let mut step = json!({
-                "op":"profile", "plane":profile.plane,
-                "loops":{"outer":profile.outer,"holes":profile.holes}
-            });
-            let (seq, result) = construction::profile_identity(self, &mut state, tag, &mut step);
-            // Conversion validates the exact frame and joined profile without manufacturing a sheet.
-            // The converter requires a body result, so validate with a structural extrusion only.
-            let input = json!({
-                "format":"soliddraft-recipe/1","name":"profile",
-                "steps":[step, {"id":"check_body","op":"extrude","profile":result,"distance":1}],
-                "result":"check_body"
-            });
-            catallax_app::soliddraft::convert(&input.to_string())
-                .map_err(|e| build_error(OpKind::Profile, Error::Conversion(e)))?;
-            let record = HistoryRecord {
-                seq,
-                tag: tag.clone(),
-                op: OpKind::Profile,
-                faces: EntityChanges::default(),
-                edges: EntityChanges::default(),
-                vertices: EntityChanges::default(),
-                face_roles: vec![],
+        self.observe("create_body_from_profile", || self.profile_body(tag, profile, None))
+    }
+
+    fn create_profile_on_face(&self, tag: &OpTag, profile: &Profile, support: FaceSupport) -> KernelResult<OpResult> {
+        self.observe("create_profile_on_face", || {
+            let plane = self.solid(support.body)?.face_plane(support.body, support.face)?;
+            let pose = match &plane {
+                Some(plane) => native::face_pose(plane, support.offset, &profile.plane)?,
+                None => None,
             };
-            let body = BodyId::from_raw(state.id());
-            state.bodies.insert(
-                body,
-                Stored {
-                    steps: BTreeMap::from([(seq, step)]),
-                    result,
-                    history: vec![record.clone()],
-                    solid: None,
-                    approximate: None,
-                },
-            );
-            Ok(OpResult { body, record })
+            self.profile_body(tag, profile, pose)
+        })
+    }
+
+    fn face_slopes(&self, body: BodyId, pull: Vec3) -> KernelResult<Vec<soliddraft_kernel_api::slopes::FaceSlope>> {
+        self.observe("face_slopes", || {
+            if self.approximate(body)?.is_some() {
+                let topology = self.topology(body)?;
+                let mesh = self.rendering(body, &TessellationParams::default())?;
+                return Ok(soliddraft_kernel_api::slopes::of_display(&topology, &mesh, pull));
+            }
+            slopes::face_slopes(self, body, pull)
         })
     }
 

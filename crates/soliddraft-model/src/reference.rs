@@ -141,6 +141,14 @@ pub enum Generator {
         #[serde(default, skip_serializing_if = "is_zero")]
         index: u32,
     },
+    /// A face of a rib, boss, lip or snap hook.
+    Plastic {
+        /// Which face.
+        part: crate::plastic::PlasticPart,
+        /// Which of the feature's bosses or hooks, or which side of a lip's outline.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        index: u32,
+    },
 }
 
 impl fmt::Display for Generator {
@@ -176,6 +184,8 @@ impl fmt::Display for Generator {
             Generator::ThinEnd { entity, last: false } => write!(f, "Thin end at {entity}"),
             Generator::ThinEnd { entity, last: true } => write!(f, "Thin end after {entity}"),
             Generator::Cut => f.write_str("Cut face"),
+            Generator::Plastic { part, index: 0 } => f.write_str(part.label()),
+            Generator::Plastic { part, index } => write!(f, "{} {}", part.label(), index + 1),
             Generator::Sheet { part, index: 0 } => f.write_str(part.label()),
             Generator::Sheet { part, index } => write!(f, "{} {}", part.label(), index + 1),
         }

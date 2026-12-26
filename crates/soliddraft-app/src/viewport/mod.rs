@@ -155,6 +155,8 @@ pub struct Overlay<'a> {
     pub hole_ghost: Option<(f64, Option<f64>)>,
     /// The part's manufacturing information to draw beside its faces.
     pub pmi: Option<crate::pmi::overlay::PmiOverlay>,
+    /// The part's meshes in the draft check's colours, while that is open.
+    pub coloured: Option<crate::plastic::check::ColouredMeshes>,
 }
 
 /// What an open Fillet or Chamfer adds to the viewport: a label naming its size and
@@ -427,6 +429,7 @@ impl ViewportState {
             guides,
             hole_ghost,
             pmi,
+            coloured,
         } = overlay;
         let pick_revision = Some((doc.model().id(), doc.mesh_version, doc.display_body()));
         let provisional = doc.provisional_mesh();
@@ -602,7 +605,12 @@ impl ViewportState {
         let mut input = self.frame_input(rect, ppp, cursor_px);
         input.controls.supersample = self.supersample(ui, rect, ppp);
         input.threads = if self.graphics.cosmetic_threads { self.thread_marks(doc, &shown) } else { None };
-        input.meshes = (doc.mesh_version, shown);
+        input.meshes = match coloured {
+            Some((version, meshes)) => {
+                (version, shown.into_iter().map(|(id, mesh)| (id, meshes.get(&id).cloned().unwrap_or(mesh))).collect())
+            }
+            None => (doc.mesh_version, shown),
+        };
         input.display = doc.display_state().map_or(self.display, |state| state.mode);
         input.hover_id = hover_id;
         input.selected_id = selected_id;

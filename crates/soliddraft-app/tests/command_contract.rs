@@ -914,6 +914,15 @@ fn before_print_accuracy(id: &str, current: &mut Value) {
     assert_eq!(added, json!({"type": "number"}), "print accuracy is one optional number");
 }
 
+/// Measure entity also answers how far a face leans from the pull.
+fn before_draft_quantity(id: &str, current: &mut Value) {
+    if id == "measure_entity" {
+        let quantities = current.pointer_mut("/tool/input/properties/quantity/enum").expect("its quantities");
+        assert_eq!(*quantities, json!(["midpoint", "draft"]));
+        *quantities = json!(["midpoint"]);
+    }
+}
+
 /// Projected and Detail gained agent tools: the canvas tools are as they were.
 fn before_agent_derived_views(id: &str, current: &mut Value) {
     let params: &[&str] = match id {
@@ -996,6 +1005,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
             ("Pattern", &["linear_pattern", "circular_pattern", "mirror"]),
             ("Reference", &["reference_plane", "reference_axis", "reference_point"]),
             ("Sheet metal", &["base_flange", "edge_flange", "export_flat_dxf"]),
+            ("Plastic", &["parting_plane", "rib", "boss", "lip", "snap_hook"]),
         ],
     );
     holds(
@@ -1114,6 +1124,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
         before_print_accuracy(id, &mut current);
         before_agent_derived_views(id, &mut current);
         before_slots_and_grids(id, &mut current);
+        before_draft_quantity(id, &mut current);
         if id == "check" {
             assert_eq!(current["agents"], "app", "Check opens its own report");
             current["agents"] = row["agents"].clone();
@@ -1168,6 +1179,14 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
             for (fixture, observed) in current["availability"].as_object_mut().unwrap() {
                 observed["enabled"] = row["availability"][fixture]["enabled"].clone();
             }
+        }
+        if id == "draft_check" {
+            assert_eq!((&current["agents"], &current["tool"]["name"]), (&json!("mcp"), &json!(id)));
+            assert_eq!(current["availability"]["plate"]["enabled"], true, "Draft check opens its window");
+            for field in ["agents", "tool"] {
+                current[field] = row[field].clone();
+            }
+            current["availability"]["plate"]["enabled"] = row["availability"]["plate"]["enabled"].clone();
         }
         if id == "section" {
             assert_eq!(current["agents"], "app", "Section opens display-only inspection");

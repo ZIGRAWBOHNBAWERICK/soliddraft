@@ -89,6 +89,7 @@ impl SolidDraftApp {
     fn needs_exact(&self, action: &AppAction) -> bool {
         match action {
             AppAction::CheckPart
+            | AppAction::DraftCheck
             | AppAction::Export { .. }
             | AppAction::ExportFlatDxf { .. }
             | AppAction::ManufacturingPackage
@@ -1234,6 +1235,7 @@ impl SolidDraftApp {
                 }
             }
             AppAction::CheckPart => crate::part_check::start(&mut self.state, ctx),
+            AppAction::DraftCheck => crate::plastic::check::toggle(&mut self.state),
             AppAction::ExportFlatDxf { path } => {
                 let path = path.or_else(|| {
                     let name = format!("{}-flat.dxf", self.state.doc.name);

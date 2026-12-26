@@ -104,13 +104,17 @@ pub(crate) fn reads(kind: &FeatureKind) -> Vec<Read> {
             SketchPlane::Face { face } | SketchPlane::FaceOffset { face, .. } => out.push(Read::OnFace(face.feature)),
             SketchPlane::Datum { .. } | SketchPlane::Context { .. } => {}
         },
-        FeatureKind::ReferencePlane(plane) => match plane {
-            SketchPlane::Feature { feature, .. } => {
-                out.push(Read::Plane { feature: *feature, slot: Some(ReferenceSlot::Plane) });
+        FeatureKind::ReferencePlane(plane) | FeatureKind::Parting(crate::plastic::PartingFeature { plane, .. }) => {
+            match plane {
+                SketchPlane::Feature { feature, .. } => {
+                    out.push(Read::Plane { feature: *feature, slot: Some(ReferenceSlot::Plane) });
+                }
+                SketchPlane::Face { face } | SketchPlane::FaceOffset { face, .. } => {
+                    out.push(Read::OnFace(face.feature))
+                }
+                SketchPlane::Datum { .. } | SketchPlane::Context { .. } => {}
             }
-            SketchPlane::Face { face } | SketchPlane::FaceOffset { face, .. } => out.push(Read::OnFace(face.feature)),
-            SketchPlane::Datum { .. } | SketchPlane::Context { .. } => {}
-        },
+        }
         FeatureKind::Revolve(r) => out.push(Read::Profile { sketch: r.sketch, open: false }),
         FeatureKind::Sweep(s) => out.push(Read::Profile { sketch: s.sketch, open: false }),
         FeatureKind::Loft(l) => out.extend(l.profiles.iter().map(|p| Read::LoftProfile(p.feature()))),
@@ -167,6 +171,10 @@ pub(crate) fn reads(kind: &FeatureKind) -> Vec<Read> {
             out.extend(l.radius_mm.iter().flat_map(|g| g.picked_faces().iter().map(|f| Read::Name(f.feature))));
         }
         FeatureKind::Gyroid(g) => out.extend(g.level.picked_faces().iter().map(|f| Read::Name(f.feature))),
+        FeatureKind::Rib(r) => out.extend(plastic_reads(r.parting, r.start.face())),
+        FeatureKind::Boss(b) => out.extend(plastic_reads(b.parting, b.start.face())),
+        FeatureKind::Lip(l) => out.extend(plastic_reads(l.parting, Some(&l.face))),
+        FeatureKind::Snap(s) => out.extend(plastic_reads(s.parting, s.start.face())),
         FeatureKind::Mirror(MirrorFeature { plane, .. }) => out.extend(plane_read(plane)),
         FeatureKind::Slot(slot) => out.extend(plane_read(&slot.plane)),
         FeatureKind::BaseFlange(b) => out.push(Read::Profile { sketch: b.sketch, open: true }),
@@ -193,6 +201,13 @@ pub(crate) fn reads(kind: &FeatureKind) -> Vec<Read> {
         }
     }
     out
+}
+
+/// What a plastic feature reads: the parting plane, whose draft and wall can change while the
+/// part stays the same, and the face it stands on, which may lie on another body.
+fn plastic_reads(parting: FeatureId, face: Option<&crate::reference::FaceRef>) -> impl Iterator<Item = Read> {
+    let plane = Read::Plane { feature: parting, slot: Some(ReferenceSlot::Plane) };
+    std::iter::once(plane).chain(face.map(|f| Read::OnFace(f.feature)))
 }
 
 /// What a mirror plane or a draft's neutral plane reads.

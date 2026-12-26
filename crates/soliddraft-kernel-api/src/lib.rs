@@ -55,6 +55,7 @@ mod interrupt;
 mod profile;
 pub mod scan;
 mod scene_solid;
+pub mod slopes;
 mod sweep;
 
 pub use checks::{IndependentCheck, IndependentStep, PrintMesh, PrintReport};
@@ -1539,6 +1540,15 @@ pub trait Kernel: Send + Sync {
     /// until a sweep and reports sheet queries as unsupported.
     fn create_body_from_profile(&self, tag: &OpTag, profile: &Profile) -> KernelResult<OpResult>;
 
+    /// A profile on a planar face's own plane, `support.offset` along its outward normal,
+    /// for the operations that sweep a profile body. `profile.plane` is the face's sketch
+    /// frame. A backend whose bodies hold planes that doubles cannot state places the
+    /// profile on the plane itself, so what is swept from it meets the face without a gap.
+    /// The default draws it on `profile.plane` as given.
+    fn create_profile_on_face(&self, tag: &OpTag, profile: &Profile, _support: FaceSupport) -> KernelResult<OpResult> {
+        self.create_body_from_profile(tag, profile)
+    }
+
     /// Signed distance along the sketch normal, with sharp side intersections.
     /// A positive angle in degrees narrows material away from the sketch.
     fn extrude_tapered(&self, _tag: &OpTag, _profile: BodyId, _distance: f64, _angle: f64) -> KernelResult<OpResult> {
@@ -2095,6 +2105,14 @@ pub trait Kernel: Send + Sync {
     /// with no cheaper answer refuses, and callers read `topology`.
     fn face_carriers(&self, _body: BodyId) -> KernelResult<Vec<FaceCarrier>> {
         Err(KernelError::Unsupported("exact face carriers".into()))
+    }
+
+    /// How far every face of a body leans from `pull`, a unit direction. The default reads
+    /// planar faces from their normals and the rest from the display.
+    fn face_slopes(&self, body: BodyId, pull: Vec3) -> KernelResult<Vec<slopes::FaceSlope>> {
+        let topology = self.topology(body)?;
+        let mesh = self.rendering(body, &TessellationParams::default())?;
+        Ok(slopes::of_display(&topology, &mesh, pull))
     }
 
     /// [`topology`](Self::topology) with the backend's proven centroids, boxes, edge

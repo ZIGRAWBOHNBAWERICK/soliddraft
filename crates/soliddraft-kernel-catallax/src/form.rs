@@ -32,7 +32,12 @@ pub(super) fn surface(cage: &Cage) -> KernelResult<Vec<FormPatch>> {
 /// The cage's solid.
 pub(super) fn solid(kernel: &CatallaxKernel, tag: &OpTag, cage: &Cage) -> KernelResult<OpResult> {
     let (file, faces) = step(cage, &places(cage));
-    kernel.build_form_file(tag, &file, &faces)
+    kernel.build_form_file(tag, &file, &faces).map_err(|error| match error {
+        KernelError::InvalidInput(_) => KernelError::InvalidInput(
+            "This shape could not be built. Check that its cage does not pass through itself.".into(),
+        ),
+        other => other,
+    })
 }
 
 fn places(cage: &Cage) -> Vec<Vec3> {

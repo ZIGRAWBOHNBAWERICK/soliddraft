@@ -2,8 +2,6 @@
 //! the new file's name, and Apply. Apply runs the same command as the MCP tool.
 
 use crate::assembly::{AssemblyAction, AssemblySession};
-use crate::icons::Icon;
-use crate::menu::Row;
 use crate::state::{AppAction, AppState, NoteKind};
 use crate::theme;
 use soliddraft_assembly::{Flags, FormRequest, OccurrencePath};
@@ -51,20 +49,6 @@ pub(crate) fn switchable(s: &AssemblySession, path: &OccurrencePath) -> bool {
 /// What the switch does to a subassembly that is `flexible` now.
 pub(crate) fn switch_label(flexible: bool) -> &'static str {
     if flexible { "Make rigid" } else { "Make flexible" }
-}
-
-/// The tree's context menu entries: the mode of the subassembly at `path`, and forming one
-/// from the parts chosen in the tree.
-pub fn context_menu(ui: &mut egui::Ui, s: &AssemblySession, path: &OccurrencePath, actions: &mut Vec<AppAction>) {
-    if switchable(s, path) {
-        let flexible = s.doc.is_flexible(path);
-        if Row::new(Icon::Tree, switch_label(flexible)).show(ui) {
-            actions.push(AppAction::Assembly(AssemblyAction::SetFlexible(path.clone(), !flexible)));
-        }
-    }
-    if Row::new(Icon::Assembly, "Form subassembly…").show(ui) {
-        actions.push(AppAction::Assembly(AssemblyAction::Form(FormAction::Open)));
-    }
 }
 
 pub fn apply(state: &mut AppState, action: FormAction) {

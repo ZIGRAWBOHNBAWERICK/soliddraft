@@ -801,6 +801,7 @@ class WindowsDeferred(unittest.TestCase):
                 ('packaging/windows/package.ps1', None, self.FULL),
                 ('.github/workflows/packages.yml', None, {'lint'}),
                 ('.github/workflows/release.yml', None, {'lint'}),
+                ('.github/workflows/lane.yml', None, {'lint'}),
                 ('docs/RELEASING.md', None, {'lint', 'package-linux', 'package-macos', 'package-web'}),
                 ('ci/select-checks.py', None, {'lint'}),
                 ('somewhere/unknown', None, self.FULL)):

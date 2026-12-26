@@ -183,7 +183,7 @@ fn empty_ring_and_columns_clamp_at_viewport_corners_in_regular_and_compact_windo
                 assert!(app.query_all_by_label("Quick commands").next().is_none());
                 let rows: Vec<_> =
                     app.get_by_label(MENU).query_all(By::new().role(egui::accesskit::Role::Button)).collect();
-                assert_eq!(rows.len(), 8);
+                assert_eq!(rows.len(), 9);
                 for row in rows {
                     assert!(window.contains_rect(row.rect()), "{name}: the menu stays inside");
                 }

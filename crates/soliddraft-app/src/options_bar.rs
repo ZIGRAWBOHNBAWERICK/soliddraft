@@ -1,7 +1,6 @@
 //! Context for the active tool and selection in the Edit Suite frame.
 
 use crate::commands;
-use crate::dimension_edit::FeatureField;
 use crate::document::{FeatureId, FeatureStatus, Selection, fmt_mm};
 use crate::icons::{self, Icon};
 use crate::state::{AppAction, AppState};
@@ -330,7 +329,7 @@ fn selection_options(ui: &mut egui::Ui, state: &mut AppState, selection: Selecti
             value_label(ui, label, value);
         }
     }
-    let features: Vec<_> = if matches!(selection, Selection::Body | Selection::Face(_) | Selection::Edge(_)) {
+    let mut features: Vec<_> = if matches!(selection, Selection::Body | Selection::Face(_) | Selection::Edge(_)) {
         let contributing = state.doc.body_features();
         let end = state.doc.rollback.unwrap_or(state.doc.features.len()).min(state.doc.features.len());
         state.doc.features[..end]
@@ -341,65 +340,50 @@ fn selection_options(ui: &mut egui::Ui, state: &mut AppState, selection: Selecti
     } else {
         info.feature.into_iter().collect()
     };
+    // What made the face or edge comes first: it is what the click was on.
+    features.sort_by_key(|id| Some(*id) != info.feature);
     for id in features {
-        feature_dimensions(
-            ui,
-            state,
-            id,
-            matches!(selection, Selection::Body | Selection::Face(_) | Selection::Edge(_)),
-        );
+        feature_values(ui, state, id, matches!(selection, Selection::Body | Selection::Face(_) | Selection::Edge(_)));
     }
 }
 
+/// A fact that is read, not typed: it has no box, so it does not look like a field.
 fn value_label(ui: &mut egui::Ui, label: &str, value: &str) {
-    egui::Frame::new()
-        .fill(theme::panel())
-        .inner_margin(egui::Margin::symmetric(8, 4))
-        .corner_radius(theme::RADIUS)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(label).color(theme::muted()));
-                ui.label(egui::RichText::new(value).font(theme::font_medium(12.0)));
-            });
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(4, 4)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(label).color(theme::muted()));
+            ui.label(egui::RichText::new(value).font(theme::font_medium(12.0)));
         });
+    });
 }
 
-fn feature_dimensions(ui: &mut egui::Ui, state: &AppState, id: FeatureId, named: bool) {
-    let Some(feature) = state.doc.feature(id) else { return };
+/// The numbers that make the feature, each a field to type over, and in words what those
+/// numbers do not say, such as an end through everything or a draft.
+fn feature_values(ui: &mut egui::Ui, state: &mut AppState, id: FeatureId, named: bool) {
+    let Some(name) = state.doc.feature(id).map(|feature| feature.name.clone()) else { return };
     let Some(info) = state.doc.describe(Selection::Feature(id)) else { return };
-    let mut values = Vec::new();
-    for field in [FeatureField::Width, FeatureField::Height, FeatureField::Diameter] {
-        if let Some(value) = field.get(&feature.kind) {
-            values.push((field.label().to_owned(), format!("{} mm", fmt_mm(value))));
+    let fields = crate::values_tab::shown_values(ui, state, id, named);
+    for (label, value) in info.details {
+        let words = match label.as_str() {
+            "Depth" | "End" | "Angle" | "Radius" | "Distance" | "Diameter" | "Offset" => beside_fields(&value, &fields),
+            "Head" => Some(value.as_str()),
+            "Wall thickness" | "Layout" => fields.is_empty().then_some(value.as_str()),
+            _ => None,
+        };
+        if let Some(words) = words {
+            let label = if named { format!("{name} · {label}") } else { label.clone() };
+            value_label(ui, &label, words);
         }
     }
-    values.extend(info.details.into_iter().filter(|(label, _)| {
-        matches!(
-            label.as_str(),
-            "Depth"
-                | "Angle"
-                | "End"
-                | "Radius"
-                | "Distance"
-                | "Diameter"
-                | "Wall thickness"
-                | "Offset"
-                | "Layout"
-                | "Head"
-        )
-    }));
-    if let Some(sketch) = feature.sketch() {
-        for constraint in &sketch.sketch.constraints {
-            if let Some(value) = constraint.display_value(&sketch.sketch) {
-                let unit = if constraint.name() == "Angle" { "°" } else { " mm" };
-                values.push((constraint.name().into(), format!("{}{unit}", fmt_mm(value))));
-            }
-        }
-    }
-    for (label, value) in values {
-        let label = if named { format!("{} · {label}", feature.name) } else { label };
-        value_label(ui, &label, &value);
-    }
+}
+
+/// What `text` says besides a number that has a field: "3° draft" of "20 mm · 3° draft" and
+/// nothing of "20 mm", when 20 is in a field.
+fn beside_fields<'t>(text: &'t str, fields: &[f64]) -> Option<&'t str> {
+    let cut = [" · ", ", "].iter().filter_map(|mark| Some((text.find(mark)?, mark.len()))).min();
+    let (first, rest) = cut.map_or((text, None), |(at, mark)| (&text[..at], Some(&text[at + mark..])));
+    let number = first.trim_end_matches(" mm").trim_end_matches('°');
+    if fields.iter().any(|field| fmt_mm(*field) == number) { rest } else { Some(text) }
 }
 
 fn details_sheet(ui: &mut egui::Ui, state: &mut AppState, anchor: egui::Rect) {
@@ -460,4 +444,19 @@ fn details_sheet(ui: &mut egui::Ui, state: &mut AppState, anchor: egui::Rect) {
                 });
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::beside_fields;
+
+    #[test]
+    fn a_field_takes_only_its_number_out_of_the_words() {
+        let fields = [20.0, 12.5];
+        assert_eq!(beside_fields("20 mm", &fields), None);
+        assert_eq!(beside_fields("20 mm · 3° draft out", &fields), Some("3° draft out"));
+        assert_eq!(beside_fields("12.50 mm, 118° tip", &fields), Some("118° tip"));
+        assert_eq!(beside_fields("through all", &fields), Some("through all"));
+        assert_eq!(beside_fields("30 mm", &fields), Some("30 mm"), "a number without a field stays");
+    }
 }

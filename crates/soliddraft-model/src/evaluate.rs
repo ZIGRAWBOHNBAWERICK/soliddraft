@@ -197,6 +197,7 @@ impl Document {
             undo: Vec::new(),
             redo: Vec::new(),
             cleared_redo: None,
+            steps_back: self.steps_back,
             log: Vec::new(),
             last_solve: None,
             journal: None,

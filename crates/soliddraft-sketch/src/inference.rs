@@ -302,6 +302,21 @@ pub fn infer(
     best.map_or((raw, Vec::new()), |(_, _, p, snap)| (p, vec![snap]))
 }
 
+/// The point that stays on what a placement at `p` landed on, for a curve that passes there with
+/// no point of its own: the point it snapped to, or a new construction point that keeps the
+/// relations shown. `None` where it landed on nothing.
+pub fn landing(sketch: &mut Sketch, p: P2, snaps: &[Snap]) -> Option<PointRef> {
+    if let Some(point) = snaps.iter().find_map(|snap| if let Snap::Point(r) = snap { Some(*r) } else { None }) {
+        return Some(point);
+    }
+    if !snaps.iter().any(|snap| matches!(snap, Snap::Midpoint(_) | Snap::On(_) | Snap::Intersection(..))) {
+        return None;
+    }
+    let point = PointRef::new(sketch.add(EntityKind::Point { p }, true), 0);
+    apply_snaps(sketch, point, snaps, None);
+    Some(point)
+}
+
 /// Store the relations shown by inference for a newly placed point.
 pub fn apply_snaps(sketch: &mut Sketch, point: PointRef, snaps: &[Snap], new_line: Option<EntityId>) {
     for snap in snaps {

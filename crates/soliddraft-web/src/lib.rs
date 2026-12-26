@@ -46,9 +46,13 @@ impl log::Log for FeedbackLogger {
     fn flush(&self) {}
 }
 
-/// Starts the app when the page loads the module.
+/// Starts the app when the page loads the module. The kernel worker loads the same module; it
+/// has no window and only calls the `kernel_worker_*` functions.
 #[wasm_bindgen(start)]
 pub fn start() {
+    if web_sys::window().is_none() {
+        return;
+    }
     let _ = log::set_logger(&FeedbackLogger);
     log::set_max_level(log::LevelFilter::Info);
     std::panic::set_hook(Box::new(|info| {
@@ -160,4 +164,16 @@ fn hide_status() {
     if let Some(el) = status() {
         let _ = el.set_attribute("class", "hidden");
     }
+}
+
+/// Runs job `id`; a checked build posts its rebuilt part to the page before answering.
+#[wasm_bindgen]
+pub fn kernel_worker_run(header: &str, part: &[u8], id: f64) -> String {
+    soliddraft_app::kernel_worker::worker_run(header, part, id)
+}
+
+/// The builds made for the last job, for the page's own kernel.
+#[wasm_bindgen]
+pub fn kernel_worker_hand_over() -> Vec<u8> {
+    soliddraft_app::kernel_worker::worker_hand_over()
 }

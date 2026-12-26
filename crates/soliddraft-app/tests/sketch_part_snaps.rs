@@ -177,6 +177,11 @@ fn a_sketch_on_a_face_catches_the_part_and_follows_it() {
     assert!(on_part(&snaps) && matches!(snaps[0], Snap::On(_)), "{snaps:?}");
     let circle = session(&app).sketch.drawn().last().unwrap().id;
     assert!(near(place(&app, PointRef::new(circle, 0)), vec3(15.0, 17.0, 15.0)));
+    // Another drawn out to the post's own wall is the post's size, and stays it.
+    click(&mut app, vec3(15.0, 17.0, 15.0));
+    let snaps = click(&mut app, vec3(20.0, 17.0, 15.0));
+    assert!(on_part(&snaps) && matches!(snaps[0], Snap::On(_)), "{snaps:?}");
+    assert!(relations(&app).iter().any(|r| matches!(r, ConstraintKind::Equal { .. })), "{:?}", relations(&app));
 
     // The plate's corner beyond the block shows and catches. What the block hides does not:
     // straight below the block's top there is only the plate.

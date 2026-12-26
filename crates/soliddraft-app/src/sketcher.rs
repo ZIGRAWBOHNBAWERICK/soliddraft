@@ -1236,6 +1236,13 @@ fn draw_click(
                 if let Some(Snap::Point(r)) = snaps.iter().find(|x| matches!(x, Snap::Point(_))) {
                     s.sketch.constrain(ConstraintKind::PointOn { point: *r, entity: id });
                 }
+                // Drawn out to a circle round the same centre, it is that circle's size.
+                let same_centre = |e: &Entity| e.is_curve() && e.point(0).is_some_and(|other| other.dist(c) < 1e-6);
+                if let Some(rim) = snaps.iter().find_map(|x| if let Snap::On(e) = x { Some(*e) } else { None })
+                    && s.sketch.entity(rim).is_some_and(same_centre)
+                {
+                    s.sketch.constrain(ConstraintKind::Equal { a: rim, b: id });
+                }
                 solve::solve(&mut s.sketch, None, analyse);
                 commit(s, actions);
             }

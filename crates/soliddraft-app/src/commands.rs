@@ -1753,20 +1753,20 @@ fn registry() -> Vec<CommandSpec> {
             .app_only(SKETCHER),
         // The Modify tools: each previews what it will do and applies it on a click or
         // from the property panel. Escape or a right-click returns to Select.
-        // An edge of the part copied into the sketch: with Trim, what a sketch on a face needs
-        // most, so the two keep their tiles when the group folds.
-        cmd("sketch_convert", "Convert entities", Icon::Import, "Project model edges onto the sketch: click an edge, or a face for all its edges. They follow the part")
-            .on(Sketch, "Modify", Small)
-            .run(|_| AppAction::SketchTool(Tool::Convert))
-            .when(can_sketch_tool)
-            .lit(|s| tool_is(s, Tool::Convert))
-            .app_only(SKETCHER),
         cmd("sketch_trim", "Trim", Icon::Trim, "Trim a picked piece, power-trim a drag, or choose Corner, Inside or Outside in the tool panel")
             .on(Sketch, "Modify", Small)
             .key(Scope::Sketch, none, Key::T)
             .run(|_| AppAction::SketchTool(Tool::Trim))
             .when(can_sketch_tool)
             .lit(|s| s.sketch.as_ref().is_some_and(|k| k.tool.trims()))
+            .app_only(SKETCHER),
+        // An edge of the part copied into the sketch. After Trim, what a sketch on a face needs
+        // most, so it is the second to keep its tile when the group folds.
+        cmd("sketch_convert", "Convert entities", Icon::Import, "Project model edges onto the sketch: click an edge, or a face for all its edges. They follow the part")
+            .on(Sketch, "Modify", Small)
+            .run(|_| AppAction::SketchTool(Tool::Convert))
+            .when(can_sketch_tool)
+            .lit(|s| tool_is(s, Tool::Convert))
             .app_only(SKETCHER),
         cmd("sketch_polygon", "Polygon", Icon::Polygon, "Regular polygon: click the centre, then a vertex")
             .on(Sketch, "Modify", Small)

@@ -15,6 +15,7 @@ pub mod qif;
 mod stl;
 mod three_mf;
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde::Serialize;
@@ -346,7 +347,15 @@ pub fn step_bodies(
     let mut definitions = Vec::with_capacity(bodies.len() + 1);
     let mut components = Vec::with_capacity(bodies.len());
     let mut all: Option<StepReport> = None;
+    let mut ids = HashSet::from([part_number.to_owned()]);
     for (body, body_name) in bodies {
+        // A product's id is what other programs take for its part number. It says the part and
+        // the body, so that no two products share one, in this file or in an assembly's.
+        let said =
+            if body_name.starts_with(part_number) { body_name.clone() } else { format!("{part_number} {body_name}") };
+        let numbered = (2..).map(|n| format!("{said} {n}"));
+        let id = std::iter::once(said.clone()).chain(numbered).find(|id| !ids.contains(id)).expect("numbers go on");
+        ids.insert(id.clone());
         let options = StepOptions { product_name: body_name.clone(), ..StepOptions::default() };
         let step = kernel.export_step(*body, &options)?;
         all = Some(match all {
@@ -361,7 +370,7 @@ pub fn step_bodies(
         });
         definitions.push(StepDefinition {
             name: body_name.clone(),
-            part_number: body_name.clone(),
+            part_number: id,
             content: StepContent::Part { step: step.text.into_bytes(), colour },
         });
     }

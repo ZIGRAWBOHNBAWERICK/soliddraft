@@ -318,6 +318,12 @@ fn lines_of_a_drawing_measure_at_the_models_size() {
     let across = answer(&h);
     assert!(across.starts_with("Distance: "), "{across}");
     assert!(h.state().state.measure.answer().unwrap().note.is_some(), "it says how it was measured");
+    // The paper stays white in the dark theme, so what is drawn on it stays dark.
+    h.state_mut().state.push(AppAction::SetTheme(soliddraft_app::theme::Mode::Dark));
+    h.run_steps(4);
+    assert!(soliddraft_app::theme::is_dark());
+    assert!(soliddraft_app::theme::on_paper().ink.r() < 0x40);
+    window::snapshot(&mut h, "answers-drawing-dark");
     h.key_press(Key::Escape);
     h.key_press(Key::Escape);
     h.run_steps(3);

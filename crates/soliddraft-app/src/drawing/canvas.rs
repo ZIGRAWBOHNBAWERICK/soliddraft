@@ -28,14 +28,15 @@ const CHANGED_FILL: Color32 = Color32::from_rgb(0xff, 0xf1, 0xc2);
 const HIT_PX: f32 = 6.0;
 
 fn role_colour(role: Role) -> Color32 {
+    let paper = theme::on_paper();
     match role {
-        Role::Hidden => theme::ink().gamma_multiply(0.75),
-        Role::Phantom => theme::ink().gamma_multiply(0.6),
-        Role::Label => theme::muted(),
-        Role::Error => theme::error(),
+        Role::Hidden => paper.ink.gamma_multiply(0.75),
+        Role::Phantom => paper.ink.gamma_multiply(0.6),
+        Role::Label => paper.muted,
+        Role::Error => paper.error,
         Role::Changed => CHANGED_FILL,
-        Role::Stale => theme::warn(),
-        _ => theme::ink(),
+        Role::Stale => paper.warn,
+        _ => paper.ink,
     }
 }
 
@@ -432,9 +433,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     for item in &list.items {
         let o = item.owner();
         let (colour, extra) = if hovered_owner(o) {
-            (Some(theme::accent()), 1.0)
+            (Some(theme::on_paper().accent), 1.0)
         } else if selected_owner(o) && !matches!(o, Owner::Curve(..)) {
-            (Some(theme::accent()), 0.5)
+            (Some(theme::on_paper().accent), 0.5)
         } else {
             (None, 0.0)
         };

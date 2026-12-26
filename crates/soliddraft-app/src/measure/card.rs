@@ -104,7 +104,8 @@ pub(super) fn show_each(
         return;
     }
     let painter = ui.painter().with_clip_rect(rect);
-    let colour = theme::accent();
+    let colours = if state.drawing.is_active() { theme::on_paper() } else { theme::palette() };
+    let colour = colours.accent;
     for (i, (thing, stand)) in state.measure.things().enumerate() {
         let run = |line: &[Vec3; 2]| {
             let placed = MeasuredShape { samples: vec![[line[0], line[1], line[1]]], ..MeasuredShape::point(line[0]) }
@@ -118,19 +119,25 @@ pub(super) fn show_each(
         if thing.outline.is_empty() {
             let at = thing.shape.placed(stand.rotation, stand.translation).samples[0][0];
             if let Some(p) = project(i, at) {
-                painter.circle(p, 4.5, theme::hud_bg(), Stroke::new(2.0, colour));
+                painter.circle(p, 4.5, colours.hud_bg, Stroke::new(2.0, colour));
             }
         }
     }
     let along = state.measure.shows_along();
     if let Some([p, q]) = state.measure.answer().and_then(|a| a.ends) {
-        measured_line(&painter, p, q, along, |v| project(0, v));
+        measured_line(&painter, [p, q], along, &colours, |v| project(0, v));
     }
     panel(ui, state, rect, along);
 }
 
 /// The line a distance was read along, dashed, and its steps along the axes.
-fn measured_line(painter: &egui::Painter, p: Vec3, q: Vec3, along: bool, project: impl Fn(Vec3) -> Option<Pos2>) {
+fn measured_line(
+    painter: &egui::Painter,
+    [p, q]: [Vec3; 2],
+    along: bool,
+    colours: &theme::Palette,
+    project: impl Fn(Vec3) -> Option<Pos2>,
+) {
     let (Some(a), Some(b)) = (project(p), project(q)) else { return };
     if along {
         let steps = [p, Vec3::new(q.x, p.y, p.z), Vec3::new(q.x, q.y, p.z), q];
@@ -140,10 +147,10 @@ fn measured_line(painter: &egui::Painter, p: Vec3, q: Vec3, along: bool, project
             }
         }
     }
-    let ink = theme::ink();
+    let ink = colours.ink;
     painter.extend(Shape::dashed_line(&[a, b], Stroke::new(2.0, ink), 6.0, 4.0));
     for end in [a, b] {
-        painter.circle(end, 3.5, ink, Stroke::new(1.0, theme::hud_bg()));
+        painter.circle(end, 3.5, ink, Stroke::new(1.0, colours.hud_bg));
     }
 }
 

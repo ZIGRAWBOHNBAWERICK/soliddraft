@@ -537,7 +537,7 @@ impl AssemblyDocument {
                 }
                 if result.outcome == Outcome::Interferes && !request.outcome_only {
                     let thin = result.witness.is_none();
-                    result.depth_mm = self.measured((&a.0, &a.1), (&b.0, &b.1), thin);
+                    result.depth_mm = self.measured((&a.0, &a.1), (&b.0, &b.1), thin, result.overlap_mm3.map(|v| v.hi));
                     if let Some(depth) = result.depth_mm {
                         result.why +=
                             &format!(" It is {} thick at its thickest.", span(depth.lo, depth.hi.unwrap_or(depth.lo)));

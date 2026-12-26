@@ -36,13 +36,20 @@ const THIN_TRIANGLES: usize = 20_000;
 
 impl AssemblyDocument {
     /// How deep a pair that interferes is into each other: the width of the largest ball in what
-    /// they share. A thin overlap is measured on finer meshes, where the parts allow them.
+    /// they share, whose `volume` is at most that when it is known. A thin overlap is measured on
+    /// finer meshes, where the parts allow them, and one too thin for those by its volume alone:
+    /// parts that touch, turned in space, share a little by the rounding of the turn.
     pub(super) fn measured(
         &mut self,
         a: (&Entry, &Placed),
         b: (&Entry, &Placed),
         thin: bool,
+        volume: Option<f64>,
     ) -> Option<DistanceBounds> {
+        let most = volume.map_or(f64::INFINITY, depth::ball_of);
+        if most <= 2.0 * THIN_CHORD_MM {
+            return Some(DistanceBounds { lo: 0.0, hi: Some(most) });
+        }
         let few = |p: &Placed| p.deep().is_some_and(|s| s.count() <= THIN_TRIANGLES);
         let mut finer = |(entry, placed): (&Entry, &Placed)| {
             let mesh = self.certified_mesh(&placed.source, THIN_CHORD_MM).ok()??;
@@ -50,8 +57,8 @@ impl AssemblyDocument {
         };
         let fine = if thin && few(a.1) && few(b.1) { finer(a).zip(finer(b)) } else { None };
         match &fine {
-            Some((a, b)) => Some(depth::widest(a, b)),
-            None => Some(depth::widest(a.1.deep()?, b.1.deep()?)),
+            Some((a, b)) => Some(depth::widest(a, b, most)),
+            None => Some(depth::widest(a.1.deep()?, b.1.deep()?, most)),
         }
     }
 

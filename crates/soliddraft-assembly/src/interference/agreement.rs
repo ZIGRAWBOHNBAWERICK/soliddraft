@@ -224,7 +224,7 @@ fn stood(parts: &[Part], course: &mut Scripted, seconds: f64) -> Vec<(f64, bool,
         let met = into(parts, [0, 1], &sample, Level::Clash).is_some();
         // The depth the check gives is the same measure: from the limit on it is a clash.
         if k.is_multiple_of(50) {
-            let depth = widest(parts[0].solid(), &parts[1].solid().placed(&sample.poses[1]));
+            let depth = widest(parts[0].solid(), &parts[1].solid().placed(&sample.poses[1]), f64::INFINITY);
             assert!(met || depth.lo < CLASH_MM, "{depth:?} at {time} and no clash");
             assert!(!met || depth.hi.is_some_and(|hi| hi > 0.0), "a clash at {time} with no depth");
         }
@@ -410,6 +410,8 @@ fn how_long_standing_takes() {
 #[test]
 fn parts_the_exact_solids_settle_are_not_searched() {
     let up = |z: f64| Placement::translation(DVec3::Z * z);
+    let leaning = |y: f64| Placement::new(DQuat::from_rotation_x(0.7), DVec3::new(0.0, y, 0.0));
+    let first = |at: &Placement| if at.rotation == DQuat::IDENTITY { up(0.0) } else { leaning(-40.0) };
     for (kinds, sizes, at, outcome) in [
         ([Kind::Pierced, Kind::Disc], [16.0, 8.0], up(0.0), Outcome::Touching),
         ([Kind::Block, Kind::Block], [10.0, 10.0], up(6.0), Outcome::Touching),
@@ -417,8 +419,10 @@ fn parts_the_exact_solids_settle_are_not_searched() {
         ([Kind::Disc, Kind::Disc], [10.0, 10.0], up(5.0), Outcome::Interferes),
         // Thinner than the meshes can tell.
         ([Kind::Disc, Kind::Disc], [10.0, 10.0], up(5.995), Outcome::Interferes),
+        // A shaft in its hole, both leaning, and off by what rounding leaves.
+        ([Kind::Pierced, Kind::Disc], [16.0, 8.0], leaning((-40.0_f64).next_up()), Outcome::Interferes),
     ] {
-        let mut doc = assembled(&[(kinds[0], sizes[0], Placement::IDENTITY), (kinds[1], sizes[1], at)]);
+        let mut doc = assembled(&[(kinds[0], sizes[0], first(&at)), (kinds[1], sizes[1], at)]);
         let mut asked = |outcome_only: bool| {
             super::depth::SEEN.set([0; 4]);
             let report = doc.check_interference(&CheckRequest { outcome_only, ..CheckRequest::default() }).unwrap();
@@ -430,6 +434,7 @@ fn parts_the_exact_solids_settle_are_not_searched() {
         let (depth, boxes) = asked(false);
         let into = outcome == Outcome::Interferes;
         assert_eq!((depth.is_some(), boxes > 0), (into, into), "{kinds:?} at {at:?}: {depth:?}, {boxes} boxes");
+        eprintln!("LABT {kinds:?} {at:?} {depth:?} {boxes}");
     }
 }
 

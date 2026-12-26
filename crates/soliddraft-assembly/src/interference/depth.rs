@@ -803,24 +803,25 @@ thread_local! {
 /// Looks in the boxes for a point that is in every one of the shapes, drawn in as level says. Most
 /// is how many boxes it looks at before it leaves the others open.
 pub(super) fn look(shapes: &[Shape], boxes: Vec<Bounds>, level: Level, most: usize) -> Look {
-    drawn_in(shapes, boxes, level.share(), most)
+    let mut left = most;
+    drawn_in(shapes, boxes, level.share(), &mut left)
 }
 
-/// The same drawn in by this share of what each triangle may be from its face.
-fn drawn_in(shapes: &[Shape], boxes: Vec<Bounds>, share: f64, most: usize) -> Look {
+/// The same drawn in by this share of what each triangle may be from its face, with that many boxes
+/// left to look at, which it counts down.
+fn drawn_in(shapes: &[Shape], boxes: Vec<Bounds>, share: f64, left: &mut usize) -> Look {
     let moving = shapes.iter().any(|s| s.moves.is_some());
     let grow = shapes.iter().map(|s| s.most(share)).fold(0.0, f64::max);
     let mut locals: Vec<Local> = shapes.iter().map(|_| Local::default()).collect();
     // The largest first: what is deep shows in them, and what is not is done with sooner.
     let mut boxes = VecDeque::from(boxes);
     let mut open = Vec::new();
-    let mut left = most;
     'boxes: while let Some(mut cell) = boxes.pop_front() {
-        if left == 0 {
+        if *left == 0 {
             boxes.push_front(cell);
             break;
         }
-        left -= 1;
+        *left -= 1;
         let grown = cell.grown(grow);
         let most = if (cell.max - cell.min).max_element() <= POINT * grow { usize::MAX } else { WEIGHED };
         let mut weighed = true;
@@ -912,43 +913,56 @@ pub(super) fn shared(a: &Solid, b: &Solid, at: Map, level: Level) -> Option<DVec
     }
 }
 
+/// How wide a ball of that volume is: none that fits in the volume is wider.
+pub(super) fn ball_of(volume: f64) -> f64 {
+    (volume.max(0.0) * 6.0 / std::f64::consts::PI).cbrt() * (1.0 + 1e-12)
+}
+
 /// How wide the largest ball is that fits in what two placed solids share, in millimetres: at least
-/// and at most, as far as their meshes say. It is the measure of an overlap, however thin that is.
-pub(super) fn widest(a: &Solid, b: &Solid) -> DistanceBounds {
+/// and at most, as far as their meshes say, where it is known to be no wider than `most`. It is the
+/// measure of an overlap, however thin that is.
+///
+/// The meshes tell a radius to within what they leave open, so none smaller than that is looked
+/// for: it would say nothing of the solids, and take ever smaller boxes to say it of the meshes.
+/// What holds no ball of one radius holds no larger one, so each look goes on where the last left
+/// off, and all of them together look at no more boxes than one search may.
+pub(super) fn widest(a: &Solid, b: &Solid, most: f64) -> DistanceBounds {
     /// How closely the radius is found, as a share of it.
     const CLOSE: f64 = 1.02;
-    /// A ball smaller than this is not looked for, in millimetres.
-    const LEAST: f64 = 1e-6;
     let open = a.coarsest().max(b.coarsest());
+    if most <= 2.0 * open {
+        return DistanceBounds { lo: 0.0, hi: Some(most) };
+    }
     // Drawn in by one millimetre, so that a share of it is a length.
     let even = |s: &Solid| s.placed(&Placement::IDENTITY).known_to(vec![1.0; s.count()]);
     let (a, b) = (even(a), even(b));
     let shapes = [Shape::standing(&a, Map::STAY), Shape::standing(&b, Map::STAY)];
-    let all = everywhere(&shapes);
-    let look = |radius: f64| drawn_in(&shapes, all.clone(), radius, STANDING);
-    let top = all.first().map_or(0.0, |b| 0.5 * (b.max - b.min).min_element());
-    // Between a ball that fits and one that was not found to.
-    let (mut fits, mut over, mut clear) = (0.0_f64, top.max(LEAST) * CLOSE, true);
-    while over > LEAST && over > fits.max(LEAST) * CLOSE {
-        let radius = (fits.max(LEAST) * over).sqrt();
-        match look(radius) {
-            Look::At(p, _) => {
+    let mut boxes = everywhere(&shapes);
+    let top = boxes.first().map_or(0.0, |b| 0.5 * (b.max - b.min).min_element()).min(0.5 * most + open);
+    let mut left = STANDING;
+    // A ball that fits, one that was not found to, and one that is shown not to.
+    let (mut fits, mut over, mut none) = (0.0_f64, top, top);
+    let mut untold = Vec::new();
+    while over > fits.max(open) * CLOSE {
+        let radius = (fits.max(open) * over).sqrt();
+        match drawn_in(&shapes, boxes.clone(), radius, &mut left) {
+            Look::At(p, rest) => {
                 fits = radius.max(a.surface_distance(p, over).min(b.surface_distance(p, over)));
+                boxes = rest;
             }
-            found => (over, clear) = (radius, matches!(found, Look::Clear)),
+            Look::Clear => (over, none) = (radius, radius),
+            Look::Open(rest) => (over, untold) = (radius, rest),
         }
     }
     // Where it could not tell, a little more is shown not to fit.
-    for _ in 0..16 {
-        if clear || over >= top {
-            clear = true;
-            break;
+    while over < none && left > 0 {
+        over = (over * CLOSE * CLOSE).min(none);
+        match drawn_in(&shapes, untold, over, &mut left) {
+            Look::Clear => none = over,
+            Look::At(_, rest) | Look::Open(rest) => untold = rest,
         }
-        over *= CLOSE * CLOSE;
-        clear = matches!(look(over), Look::Clear);
     }
-    let at_most = if clear { over } else { top };
-    DistanceBounds { lo: 2.0 * (fits - open).max(0.0), hi: Some(2.0 * (at_most.min(top) + open)) }
+    DistanceBounds { lo: 2.0 * (fits - open).max(0.0), hi: Some(most.min(2.0 * (none + open))) }
 }
 
 /// The triangles of two solids, the second at at in the first's frame, that bound what they

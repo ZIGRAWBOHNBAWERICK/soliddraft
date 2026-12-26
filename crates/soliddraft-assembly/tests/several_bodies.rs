@@ -8,10 +8,10 @@ use std::sync::Arc;
 use glam::DVec3;
 use soliddraft_assembly::{
     Alignment, AssemblyDocument, CheckRequest, ClearanceOutcome, ComponentId, EndpointSelector, FaceSelector,
-    GeneratorChoice, HoleAlignmentRequest, KernelSource, OccurrencePath, OpenOptions, Outcome, Placement,
+    GeneratorChoice, HoleAlignmentRequest, KernelSource, OccurrencePath, OpenOptions, Outcome, Placement, build_part,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
-use soliddraft_kernel_api::{CurveKind, Kernel};
+use soliddraft_kernel_api::{CurveKind, Kernel, StepContent, StepDefinition};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::sketch::{P2, Sketch, solve::solve};
 use soliddraft_model::{
@@ -64,14 +64,27 @@ fn part(path: &Path, blocks: &[Block]) {
     doc.save(path).unwrap();
 }
 
+/// The part at `path` as it comes back from its own STEP file, a solid for each body.
+fn from_step(path: &Path) {
+    let doc = Document::open(path, kernel()).unwrap();
+    let step = doc.export(soliddraft_exchange::Format::Step).unwrap().bytes;
+    let content = StepContent::Part { step, colour: None };
+    let definition = StepDefinition { name: "Imported".into(), part_number: "1".into(), content };
+    let built = build_part(&kernel(), &definition).unwrap();
+    assert!(built.whole);
+    std::fs::write(path, built.bytes).unwrap();
+    assert_eq!(Document::open(path, kernel()).unwrap().live_bodies().len(), doc.live_bodies().len());
+}
+
 struct Rig {
     dir: PathBuf,
     doc: AssemblyDocument,
     ids: Vec<ComponentId>,
 }
 
-/// Parts of these blocks, each this far along X; the first held on the origin.
-fn rig(name: &str, parts: &[(&[Block], f64)]) -> Rig {
+/// Parts of these blocks, each this far along X; the first held on the origin, and `imported` when
+/// that is asked.
+fn rig(name: &str, parts: &[(&[Block], f64)], imported: bool) -> Rig {
     let dir = std::env::temp_dir().join(format!("soliddraft-several-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -88,6 +101,9 @@ fn rig(name: &str, parts: &[(&[Block], f64)]) -> Rig {
     for (i, (blocks, x)) in parts.iter().enumerate() {
         let to = dir.join(format!("p{i}.dwprt"));
         part(&to, blocks);
+        if imported && i == 0 {
+            from_step(&to);
+        }
         let known = identify_file(&to).unwrap();
         let mut reference = DocRef::new(known.id, known.kind, "", known.revision);
         reference.set_path(&file, &to);
@@ -126,7 +142,7 @@ impl Rig {
 fn a_mate_holds_a_face_of_the_second_body_when_its_size_changes() {
     let frame = [block(0.0, [40.0, 30.0], 0.0, 10.0), Block { hole: 4.0, ..block(40.0, [12.0, 12.0], 0.0, 20.0) }];
     let cap = [Block { hole: 4.0, ..block(0.0, [8.0, 8.0], 0.0, 3.0) }];
-    let mut r = rig("mates", &[(&frame, 0.0), (&cap, 70.0)]);
+    let mut r = rig("mates", &[(&frame, 0.0), (&cap, 70.0)], false);
 
     // Every face, edge and corner is found again by its name, in the body it is on.
     let own = r.open(0);
@@ -179,15 +195,21 @@ fn a_mate_holds_a_face_of_the_second_body_when_its_size_changes() {
 }
 
 /// Two bodies that share the space from x 5 to 10, and small blocks in the one, in both, in the
-/// other, half out of it and away from both.
+/// other, half out of it and away from both. The same is said of the part made here and of the
+/// part of two solids its STEP file holds.
 #[test]
 fn a_clash_check_takes_the_bodies_of_a_part_together() {
+    clash_with_two_bodies("clash", false);
+    clash_with_two_bodies("clash-imported", true);
+}
+
+fn clash_with_two_bodies(name: &str, imported: bool) {
     let both = [block(0.0, [20.0, 20.0], 0.0, 10.0), block(15.0, [20.0, 20.0], 0.0, 10.0)];
     let small = [block(0.0, [4.0, 4.0], 3.0, 4.0)];
     let places = [-5.0, 7.5, 18.0, 25.0, 32.0, 47.0];
     let mut parts: Vec<(&[Block], f64)> = vec![(&both, 0.0)];
     parts.extend(places.map(|x| (small.as_slice(), x)));
-    let mut r = rig("clash", &parts);
+    let mut r = rig(name, &parts, imported);
     let paths: Vec<OccurrencePath> = r.ids.iter().map(|id| (*id).into()).collect();
 
     let report = r.doc.check_interference(&CheckRequest::default()).unwrap();
@@ -221,7 +243,7 @@ fn a_clash_check_takes_the_bodies_of_a_part_together() {
 fn a_motion_runs_into_the_second_body() {
     let rail = [block(50.0, [200.0, 30.0], -5.0, 5.0), block(110.0, [10.0, 30.0], -5.0, 15.0)];
     let slider = [block(0.0, [20.0, 20.0], 0.0, 6.0)];
-    let mut r = rig("motion", &[(&rail, 0.0), (&slider, 0.0)]);
+    let mut r = rig("motion", &[(&rail, 0.0), (&slider, 0.0)], false);
     let plane = |r: &Rig, i: usize, name: &str| r.end(i, FaceSelector::Plane(name.into()));
     for name in ["Front plane", "Top plane"] {
         let (a, b) = (plane(&r, 0, name), plane(&r, 1, name));

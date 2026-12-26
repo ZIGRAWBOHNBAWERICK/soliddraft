@@ -838,6 +838,11 @@ own. A success clears it.
 
 ## Proofs and Update
 
+A face, edge or vertex can be on any body of its part. Its name says which feature made it, so it
+is looked for in all the part's bodies (`Document::find_face`, `find_edge` and `find_vertex` in
+`crates/soliddraft-model/src/document.rs`) and found there after a size changes; one that two
+bodies now have is refused as `ambiguous_reference`.
+
 A proof belongs to a document, a revision and a face, edge or vertex. It comes from the part
 rebuilt from that revision's bytes on the kernel. `Kernel::entity_support` reads supported
 rational, axis-aligned definitions exactly, without numerical work. The bounded path uses

@@ -522,6 +522,9 @@ status line, and `asm drawing` prints it (`incomplete` with `--json`). Each plac
 allowed the work its own part view gets; a part the view still runs short for is drawn by
 its own view and named the same way, as is any part whose own view left lines undecided.
 
+A part of several bodies is drawn body by body at the part's one path and place, so its bodies hide
+each other, and it has one row in the bill of materials and one balloon.
+
 A body built within a tolerance has no exact solid: it is drawn by its own view, and
 where it hides or is hidden by another part that is measured on meshes; the view then
 carries the code `assembly.part-visibility`. The same measurement stands in if the kernel
@@ -1070,7 +1073,7 @@ Components are mirrored across the Right, Front or Top plane, or a flat face. A 
 cannot reflect, so each component, and each part inside a mirrored sub-assembly, is one of:
 
 - **The same part**, turned: its own axis facing the plane (or the one chosen) is flipped
-  about the middle of its exact box, then the whole is reflected. The result is the exact
+  about the middle of the exact box round all its bodies, then the whole is reflected. The result is the exact
   mirror image when the part is symmetric about that plane. A flexible sub-assembly stays
   flexible and keeps its pose.
 - **An opposite hand**: a new file, "<name> (mirrored)" beside the source unless named.

@@ -419,8 +419,8 @@ fn parts_the_exact_solids_settle_are_not_searched() {
         ([Kind::Disc, Kind::Disc], [10.0, 10.0], up(5.0), Outcome::Interferes),
         // Thinner than the meshes can tell.
         ([Kind::Disc, Kind::Disc], [10.0, 10.0], up(5.995), Outcome::Interferes),
-        // A shaft in its hole, both leaning, and off by what rounding leaves.
-        ([Kind::Pierced, Kind::Disc], [16.0, 8.0], leaning((-40.0_f64).next_up()), Outcome::Interferes),
+        // A shaft in its hole, both leaning: what rounding leaves of it is no overlap.
+        ([Kind::Pierced, Kind::Disc], [16.0, 8.0], leaning((-40.0_f64).next_up()), Outcome::Touching),
     ] {
         let mut doc = assembled(&[(kinds[0], sizes[0], first(&at)), (kinds[1], sizes[1], at)]);
         let mut asked = |outcome_only: bool| {

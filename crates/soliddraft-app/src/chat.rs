@@ -243,8 +243,8 @@ impl ToolHost for AssistantTools<'_> {
         }
         // So are the parts compared where they stand.
         if let Some(check) = crate::interference::tools::wanted(name, &input) {
-            let started = check
-                .and_then(|check| crate::interference::beside::start(self.state, Asker::Assistant, check));
+            let started =
+                check.and_then(|check| crate::interference::beside::start(self.state, Asker::Assistant, check));
             return started.map_or_else(ToolOutput::error, |()| ToolOutput::later());
         }
         // A conversion runs beside the window, where the user can stop it.

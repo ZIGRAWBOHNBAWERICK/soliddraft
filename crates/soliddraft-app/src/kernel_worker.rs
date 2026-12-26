@@ -1262,6 +1262,40 @@ mod tests {
         }
     }
 
+    /// The browser's route for a check of parts that stand still: it says how far it is, and comes to
+    /// what the desktop finds.
+    #[test]
+    fn parts_compared_by_the_worker_are_as_the_desktop_compares_them() {
+        use soliddraft_assembly::{AssemblyCheck, CheckRequest, HoleAlignmentRequest};
+        let checked = |host: bool| {
+            let (mut doc, _) = crate::interference::motion::tests::driven_blocks();
+            if host {
+                let kernel = Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new());
+                let beside = (Host::new(kernel), super::SentRig::default());
+                doc.set_motion_host(Arc::new(Beside(std::sync::Mutex::new(beside), Default::default())));
+            }
+            let holes = HoleAlignmentRequest::default();
+            [
+                AssemblyCheck::Interference(CheckRequest::default()),
+                AssemblyCheck::Interference(CheckRequest { clearance: Some(500.0), ..CheckRequest::default() }),
+                AssemblyCheck::Interference(CheckRequest { clearance: Some(-1.0), ..CheckRequest::default() }),
+                AssemblyCheck::Holes(holes),
+            ]
+            .map(|check| {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
+                doc.begin_check(check).unwrap();
+                loop {
+                    if let Some(found) = doc.poll_check() {
+                        break found.unwrap();
+                    }
+                    assert!(std::time::Instant::now() < until, "the check never ended");
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            })
+        };
+        assert_eq!(checked(true), checked(false));
+    }
+
     /// The browser's route for guarded drags, clashes and playing: the assembly goes to the worker
     /// with edits no file has, and what comes back is what a thread of the desktop finds.
     #[test]

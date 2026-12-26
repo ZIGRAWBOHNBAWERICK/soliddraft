@@ -34,6 +34,7 @@ mod recognition;
 mod request;
 mod scan;
 mod scene_solid;
+mod seat;
 mod shape;
 mod shell;
 mod step;

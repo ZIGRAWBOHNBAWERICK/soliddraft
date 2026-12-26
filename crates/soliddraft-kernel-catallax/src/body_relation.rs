@@ -2,7 +2,7 @@
 
 use catallax_app::queries;
 use catallax_measure::{Accuracy, Enclosure, distance::PreparedFace};
-use catallax_numbers::{Answer, Outcome, Rational, Real, Refusal, StrictSign};
+use catallax_numbers::{Answer, Decider, Outcome, Rational, Real, Refusal, StrictSign};
 use catallax_shapes::{Isometry, Pose, RVector3, Rotation, distance::Options};
 use catallax_topology::{BodyId as NativeBodyId, Model, transformed_body};
 use serde_json::json;
@@ -61,10 +61,6 @@ fn measurement(e: &Enclosure, marked: bool) -> Measurement {
     }
 }
 
-fn motion(body: PlacedBody) -> KernelResult<Isometry> {
-    isometry(body.rotation, body.translation)
-}
-
 /// The exact motion of a placement: rotation quaternion [x, y, z, w], then translation.
 pub(super) fn isometry(rotation: [f64; 4], translation: [f64; 3]) -> KernelResult<Isometry> {
     let exact =
@@ -77,15 +73,15 @@ pub(super) fn isometry(rotation: [f64; 4], translation: [f64; 3]) -> KernelResul
 }
 
 /// Both bodies in one model, with their material bounds if either contains a field.
-struct Operands {
-    model: Model,
-    bodies: [NativeBodyId; 2],
+pub(super) struct Operands {
+    pub(super) model: Model,
+    pub(super) bodies: [NativeBodyId; 2],
     bounds: Result<Option<[queries::MaterialBounds; 2]>, Refusal>,
 }
 
 /// Both source chains already use unique operation ids in this kernel. Evaluate their
 /// union once so both handles belong to one model, retaining the longest common prefix.
-fn operands(k: &CatallaxKernel, a: BodyId, b: BodyId) -> KernelResult<Operands> {
+pub(super) fn operands(k: &CatallaxKernel, a: BodyId, b: BodyId) -> KernelResult<Operands> {
     let state = k.state()?;
     let (first, second) = (state.get(a)?, state.get(b)?);
     let fields = [a, b].map(|body| state.fields.contains_key(&body));
@@ -286,7 +282,9 @@ pub(super) fn relation(
         }
     };
     let sources = [a.body, b.body];
-    let motions = [motion(a)?, motion(b)?];
+    // Seen from the first, which stays where it was built.
+    let seat = crate::seat::seated(&model, bodies, [a, b], &mut Decider::default())?;
+    let motions = [Isometry::identity(), seat];
     let placed_bounds =
         bounds.map(|bounds| std::array::from_fn::<_, 2, _>(|i| bounds[i].placed(&mut model, &motions[i])));
     let [a, b] = placed_bounds.map_or_else(
@@ -446,7 +444,7 @@ mod tests {
         let body = contract::block(&k);
         let Operands { mut model, bodies: [a, b], .. } = operands(&k, body, body).unwrap();
         let placed = PlacedBody { body, translation: [0.0, 0.0, 11.0], rotation: [0.0, 0.0, 0.0, 1.0] };
-        let b = transformed_body(&mut model, b, &motion(placed).unwrap(), Clone::clone);
+        let b = transformed_body(&mut model, b, &isometry(placed.rotation, placed.translation).unwrap(), Clone::clone);
         let clearance = Rational::from_i64(1);
         let enclosure = Enclosure { lo: Rational::parse("0.9").unwrap(), hi: Rational::parse("1.1").unwrap() };
         for bodies in [[a, b], [b, a]] {

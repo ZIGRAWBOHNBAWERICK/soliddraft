@@ -92,8 +92,9 @@ pub use document::{
 pub use file::{AssemblyPackage, CopyReader, FileError, RefCopy, TruthEntries};
 pub use interference::{
     AssemblyCheck, AssemblyChecked, CLASH_MM, CheckCode, CheckProgress, CheckRefusal, CheckReport, CheckRequest,
-    CheckScope, CheckStage, CheckedPart, ClearanceOutcome, Contact, DistanceBounds, FacePair, HoleAlignmentReport, HoleAlignmentRequest, HoleAxis, HoleOutcome, HolePair, MotionClash,
-    MotionClashes, Outcome, PairResult, SkippedPart, left_out,
+    CheckScope, CheckStage, CheckedPart, ClearanceOutcome, Contact, DistanceBounds, FacePair, HoleAlignmentReport,
+    HoleAlignmentRequest, HoleAxis, HoleOutcome, HolePair, MotionClash, MotionClashes, Outcome, PairResult,
+    SkippedPart, left_out,
 };
 pub use load::{LoadError, LoadEvent, OpenOptions};
 pub use mass::{MassReport, NamedPart, PartMass};

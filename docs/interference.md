@@ -4,8 +4,8 @@ Interference Detection asks whether two placed parts overlap. Clearance Verifica
 whether they stay a given distance apart. Both compare every pair of parts in scope and
 change nothing in the assembly. The code is `crates/soliddraft-assembly/src/interference/`;
 the commands and the Interference panel are in `crates/soliddraft-app/src/interference/`. The
-panel checks a copy of the assembly beside the window, on a thread of its own or the browser's
-kernel worker, with progress and Cancel (`AssemblyDocument::begin_interference`).
+checks run on a copy of the assembly beside the window, on a thread of their own or the browser's
+kernel worker, with progress and Cancel ([below](#beside-the-window)).
 
 ## What this version supports
 
@@ -181,21 +181,31 @@ depth from the volume at once. All the looks for one depth take no more boxes th
 exact overlap is not known either, a thin one stays undecided. A caller that shows only whether parts
 overlap, as a robot export does, asks for the outcome alone (`outcome_only`), and no depth is measured.
 
-## Exact touching from mates
+## Where two parts touch
 
-SolidWorks reports coincident faces as a sliver of interference. Here an exact mate settles
-them. When a root Coincident mate, or a Distance mate that measures zero, holds two opposed
-faces on one plane, and the mate's proof on the accepted placements reads exactly `0`, those
-faces lie on one plane. The proof holds only when each placement takes its face's normal
-exactly onto the same world axis (see [mates.md](mates.md)), and both placed meshes must lie
-across that axis. If the two faces' meshes overlap in that plane by more than their
-bounds, the faces share a point, and the pair's result lists the contact with the mate, both
-faces and the shared point. Its distance is then exactly zero, so a clearance check reports
-it `below` any clearance.
+Parts that are mated or drawn to touch share a plane, or a cylinder, and no material. SolidWorks
+reports coincident faces as a sliver of interference; here they touch.
 
-The mate alone does not prove the parts overlap nowhere else. An exact zero overlap volume
-and a proved shared boundary settle the pair as `touching`. If an exact query refuses, the
-mesh and mate proofs remain available, with the refused quantity and reason listed.
+A placement is kept in binary64 and the mates are solved to 1e-9 mm and 1e-9 radians. So a lid 12.3 mm
+up on its box, or a shaft that leans in its hole, is off its seat by the last digits of those numbers,
+which an exact query calls a sliver both share, or a gap. Neither is meant. So the exact solids are
+looked at from the first part, where a lean they share is gone, and the second is put where faces that
+lie on each other do so exactly: planes on one plane, round faces about one axis, cones and rings at one
+height (`crates/soliddraft-kernel-catallax/src/seat.rs`). That takes faces within a few 1e-9 of the
+largest coordinate, less than 0.001 micrometres on a part of 100 mm, whether a mate put them there or the shapes do. An
+overlap or a gap wider than that is left as it is.
+
+The exact query then says `touching`, for an overlap of exactly nothing with a shared face, edge or
+point, or `interferes` for any material they share anywhere. When it cannot tell, the pair stays
+`touching_or_undecided`. That a mate holds two faces together never settles a pair, since the parts may
+overlap elsewhere.
+
+The mates name the faces. When a root Coincident mate, or a Distance mate that measures zero, holds two
+opposed faces on one plane, and the mate's proof on the accepted placements reads exactly `0`, the
+pair's result lists the contact with the mate, both faces and a point they share. The proof holds only
+when each placement takes its face's normal exactly onto the same world axis (see [mates.md](mates.md)),
+and both placed meshes must lie across that axis. The pair's distance is then exactly zero, so a
+clearance check reports it `below` any clearance.
 
 ## What it refuses
 
@@ -246,6 +256,19 @@ proven on, the pair counts, and every pair not proven clear (for a clearance che
 pair not proven to meet it), interfering pairs first. Each result names its parts, its
 outcome, the proven distance bounds, the faces whose meshes come nearest, any exact contact
 and a sentence saying what was proven.
+
+## Beside the window
+
+`AssemblyDocument::begin_check` takes an `AssemblyCheck` (interference, a clearance or hole alignment) and
+runs it on a copy of the assembly where the motion checks run. `check_progress` says which part is read or
+which pair is compared, `poll_check` has the answer with the revision it is of, and `cancel_check` stops it,
+inside one pair too. The panel, the assistant and MCP clients ask at once: one check runs at a time and
+answers all who asked the same (`crates/soliddraft-app/src/interference/beside.rs`). A script, and a client
+without a window, wait for the check where they are.
+
+Every pair has one sentence, `why` (`crates/soliddraft-assembly/src/interference/said.rs`), and the panel
+shows that. A size stands in it only where its range leaves no more open than it tells: an overlap known to
+be from 0.001 to 4,000 mm³ is an overlap of unknown size. The bounds stay in the report.
 
 ## In the app
 

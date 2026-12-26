@@ -2817,10 +2817,16 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
     if !fit::takes(rule, &forms) {
         return Err(unfit());
     }
-    if let Rule::Picked(inner) = rule {
-        let (rule, reads) = fit::as_picked(&mate, inner, reads)?;
-        return constraint(mate, reads, &rule);
-    }
+    let plain;
+    let (rule, reads) = match rule {
+        Rule::Picked(inner) => {
+            let (rule, reads) = fit::as_picked(&mate, inner, reads)?;
+            plain = rule;
+            (&plain, reads)
+        }
+        _ => (rule, reads),
+    };
+    let unfit = || fit::refusal(&mate, rule);
     let exact =
         |d: f64| solver::exact(d).ok_or_else(|| MateRefusal::invalid(format!("{mate}: the distance is not finite")));
     let nonparallel_width = matches!(rule, Rule::Width { .. })

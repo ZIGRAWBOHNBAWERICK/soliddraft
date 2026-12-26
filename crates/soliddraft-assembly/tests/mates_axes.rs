@@ -686,27 +686,17 @@ fn an_older_assembly_keeps_its_centre_line() {
     let mut r = shaft_rig("older");
     let (rim, side) = (Rig::rim(r.b, &r.pb, 0.0), on_side(&r));
     r.doc.mate_coincident("R", &side, &rim, Alignment::Aligned, false).unwrap();
-    r.doc.save(None).unwrap();
-    let text = std::fs::read_to_string(&r.root).unwrap();
-    let mut saved: serde_json::Value = serde_json::from_str(&text).unwrap();
-    fn forget(v: &mut serde_json::Value) -> usize {
-        match v {
-            serde_json::Value::Object(o) => {
-                usize::from(o.remove("picked").is_some()) + o.values_mut().map(forget).sum::<usize>()
-            }
-            serde_json::Value::Array(a) => a.iter_mut().map(forget).sum(),
-            _ => 0,
-        }
-    }
-    assert_eq!(forget(&mut saved), 1, "one mate says so");
-    std::fs::write(&r.root, serde_json::to_string(&saved).unwrap()).unwrap();
+    let mut saved = r.doc.assembly().clone();
+    let Some(MateEntry::Known(Mate::Coincident { picked, .. })) = saved.mates.last_mut() else { panic!() };
+    assert!(std::mem::take(picked));
+    std::fs::write(&r.root, saved.to_bytes(r.doc.id(), None, &[]).unwrap()).unwrap();
     let mut old = r.reopened();
     old.edit_mates(&[("R".into(), MateEdit::Alignment(Alignment::Opposed))]).unwrap();
     let p = old.assembly().component(r.b).unwrap().placement;
     assert!((p.rotation * DVec3::Z).x.abs() < 1e-9, "{p:?}");
     assert!((p.translation.x - 20.0).abs() < 1e-9, "{p:?}");
-    old.save(None).unwrap();
-    assert!(!std::fs::read_to_string(&r.root).unwrap().contains("\"picked\""));
+    let Some(MateEntry::Known(Mate::Coincident { picked, .. })) = old.assembly().mates.last() else { panic!() };
+    assert!(!picked, "an edit keeps what it says");
 }
 
 /// A corner, a straight edge and a round edge put on a wall lie on the wall, not on its centre

@@ -147,8 +147,10 @@ pub(crate) fn flat_face(state: &AppState) -> Option<(OccurrencePath, String)> {
 fn is_flat(mesh: &DisplayMesh, face: &MeshFace) -> bool {
     let corners = &mesh.indices[face.first as usize * 3..(face.first + face.count) as usize * 3];
     let at = |i: &u32| glam::Vec3::from_array(mesh.positions[*i as usize]).as_dvec3();
-    let normal = |t: &[u32]| (at(&t[1]) - at(&t[0])).cross(at(&t[2]) - at(&t[0]));
-    let Some(widest) = corners.chunks_exact(3).max_by(|a, b| normal(a).length().total_cmp(&normal(b).length())) else {
+    let normal = |t: &[u32; 3]| (at(&t[1]) - at(&t[0])).cross(at(&t[2]) - at(&t[0]));
+    let Some(widest) =
+        corners.as_chunks::<3>().0.iter().max_by(|a, b| normal(a).length().total_cmp(&normal(b).length()))
+    else {
         return false;
     };
     let (origin, up) = (at(&widest[0]), normal(widest).normalize_or_zero());

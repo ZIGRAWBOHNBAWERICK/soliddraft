@@ -952,7 +952,7 @@ fn show_menu(ui: &mut egui::Ui, state: &AppState, model: &Menu, mut focus: bool)
                 }
             }
         }
-        choice.or_else(|| (!asked.is_empty()).then(|| Choice { act: Act::Do(asked), selection: None }))
+        choice.or_else(|| (!asked.is_empty()).then_some(Choice { act: Act::Do(asked), selection: None }))
     })
 }
 

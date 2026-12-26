@@ -969,7 +969,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
         "Solid",
         &[
             ("Sketch", &["sketch"]),
-            ("Create", &["extrude", "revolve", "sweep", "loft", "new_body", "standard_part"]),
+            ("Create", &["extrude", "revolve", "sweep", "loft", "new_body", "standard_part", "freeform"]),
             ("Remove", &["cut", "hole", "slot"]),
             (
                 "Modify",

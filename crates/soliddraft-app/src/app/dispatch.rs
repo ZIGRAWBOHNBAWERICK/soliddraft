@@ -163,7 +163,9 @@ impl SolidDraftApp {
             self.state.doc.rollback = Some(i);
             let _ = self.state.doc.rebuild();
         }
-        self.state.editor = Some(FeatureEditor { left_sketch, ..FeatureEditor::new(target, params, saved) });
+        let mut editor = FeatureEditor::new(target, params, saved);
+        editor.left_sketch = left_sketch;
+        self.state.editor = Some(editor);
         self.state.ribbon_tab = crate::state::RibbonTab::Solid;
     }
 

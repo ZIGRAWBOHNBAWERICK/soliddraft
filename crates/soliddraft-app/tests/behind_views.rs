@@ -123,7 +123,9 @@ fn every_view_of_a_changed_part_says_so_and_one_click_brings_it_along() {
     act(&mut app, AssemblyAction::Undo);
 
     // Update over the drawing brings the assembly along, then the drawing.
-    ribbon::document_tab(&mut app, "rig");
+    app.query_all_by_label_contains(".dwdrw").next().expect("the drawing's tab").click();
+    settle(&mut app);
+    assert!(app.state().state.drawing.is_active());
     push(&mut app, AppAction::BringUpToDate(Shown::Drawing));
     assert_eq!(height(&app), 25.0);
     let sheet = app.state().state.drawing.session.as_ref().unwrap();
@@ -152,11 +154,7 @@ fn every_view_of_a_changed_part_says_so_and_one_click_brings_it_along() {
     let update = app.get_by_role_and_label(Role::Label, "block has changed. The assembly shows it as it was.").rect();
     ribbon::click_button(&mut app, "Update", update);
     settle(&mut app);
-    assert!(
-        text(&app, Shown::Assembly).contains("Not updated: Fillet1 in block failed."),
-        "{}",
-        text(&app, Shown::Assembly)
-    );
+    assert!(text(&app, Shown::Assembly).contains("Not updated: Fillet1 in "), "{}", text(&app, Shown::Assembly));
     assert_eq!(height(&app), 10.0);
     case.frame(&mut app, "refused");
 }

@@ -363,6 +363,17 @@ impl SolidDraftApp {
                     self.state.assembly.entering = Some(path);
                 }
             }
+            AppAction::Assembly(crate::assembly::AssemblyAction::Sketch) => {
+                let Some((path, face)) = crate::assembly::flat_face(&self.state) else {
+                    return self.state.note("Click a flat face of a part first", NoteKind::Info);
+                };
+                self.state.assembly.sketch_on = Some((path.clone(), face));
+                self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::EditPartInContext(Some(path))));
+                // Refused, with the reason said: nothing waits for the part.
+                if self.state.assembly.in_context.is_none() && self.state.assembly.entering.is_none() {
+                    self.state.assembly.sketch_on = None;
+                }
+            }
             #[cfg(not(target_arch = "wasm32"))]
             AppAction::Assembly(crate::assembly::AssemblyAction::Files(
                 crate::assembly_files::FilesAction::ExportStep,
@@ -423,7 +434,6 @@ impl SolidDraftApp {
                     Ok(l) => self.state.note(format!("Undid {l}"), NoteKind::Info),
                     Err(e) => self.state.note(e, NoteKind::Error),
                 }
-                crate::picks::release(&mut self.state);
                 self.sync_sketch_session();
             }
             AppAction::Redo => {
@@ -441,7 +451,6 @@ impl SolidDraftApp {
                     Ok(l) => self.state.note(format!("Redid {l}"), NoteKind::Info),
                     Err(e) => self.state.note(e, NoteKind::Error),
                 }
-                crate::picks::release(&mut self.state);
                 self.sync_sketch_session();
             }
             AppAction::StartSketch => {
@@ -954,7 +963,11 @@ impl SolidDraftApp {
                 self.close_editor();
                 self.state.apply_proposal(&id);
             }
-            AppAction::UndoProposal(id) => self.state.undo_proposal(&id),
+            AppAction::UndoProposal(id) => {
+                self.close_editor();
+                self.state.undo_proposal(&id);
+                self.sync_sketch_session();
+            }
             AppAction::DiscardProposal(id) => self.state.discard_proposal(&id),
             AppAction::FocusChat => self.state.command_line.open_session(),
             AppAction::ToggleSession => self.state.command_line.toggle_session(),
@@ -1355,6 +1368,12 @@ impl SolidDraftApp {
                     .with_shortcuts(&self.state.shortcuts)
                     .with_autosave(self.state.autosave_policy())
                 });
+            }
+            AppAction::ShowMouseButtons => {
+                self.apply(ctx, AppAction::ShowPreferences);
+                if let Some(preferences) = self.preferences.as_mut() {
+                    preferences.page = crate::preferences::MOUSE;
+                }
             }
             AppAction::ShowShortcuts => self.state.show_shortcuts = true,
             AppAction::TogglePalette => crate::palette::toggle(&mut self.state),

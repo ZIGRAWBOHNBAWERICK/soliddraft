@@ -215,7 +215,8 @@ struct Solved {
 /// A solve and the search for what is free so cost as much as the groups they are made of, not
 /// as much as the whole sketch at once.
 fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: &[ConstraintId]) {
-    if sketch.is_empty() {
+    // A size or relation between things of the part alone is checked too.
+    if sketch.is_empty() && sketch.constraints.is_empty() {
         sketch.status = SolveStatus::Empty;
         sketch.free.clear();
         return;
@@ -733,6 +734,8 @@ fn write_back(sketch: &mut Sketch, solved: Vec<Solved>, analyse: bool) {
     }
     sketch.status = if !conflicting.is_empty() {
         SolveStatus::OverDefined { conflicting }
+    } else if sketch.is_empty() {
+        SolveStatus::Empty
     } else if sketch.free.is_empty() {
         SolveStatus::FullyDefined
     } else {

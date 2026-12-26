@@ -212,6 +212,7 @@ fn overlaps(doc: &mut AssemblyDocument, a: &Articulation, out: &mut Vec<Finding>
         let request = CheckRequest {
             scope: CheckScope::Occurrences(vec![one.path.clone(), other.path.clone()]),
             include_hidden: true,
+            outcome_only: true,
             ..CheckRequest::default()
         };
         match doc.check_interference(&request) {

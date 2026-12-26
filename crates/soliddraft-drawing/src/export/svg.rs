@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use kurbo::{BezPath, PathEl};
 
-use super::{LAYERS, baseline, colour, layer};
+use super::{LAYERS, baseline, layer};
 use crate::Accuracy;
 use crate::display::{DisplayList, Item};
 use crate::library::Weight;
@@ -52,12 +52,8 @@ pub fn svg(list: &DisplayList) -> String {
         for item in items {
             match item {
                 Item::Path(p) if p.fill => {
-                    let _ = writeln!(
-                        out,
-                        r#"<path d="{}" fill="{}" stroke="none"/>"#,
-                        data(&p.path, h),
-                        hex(colour(p.role))
-                    );
+                    let _ =
+                        writeln!(out, r#"<path d="{}" fill="{}" stroke="none"/>"#, data(&p.path, h), hex(p.role.ink()));
                 }
                 Item::Path(p) => {
                     let dash = match &p.dash {
@@ -79,7 +75,7 @@ pub fn svg(list: &DisplayList) -> String {
                         out,
                         r#"<path d="{}" stroke="{}" stroke-width="{}"{dash}{accuracy}/>"#,
                         data(&p.path, h),
-                        hex(colour(p.role)),
+                        hex(p.role.ink()),
                         num(p.width)
                     );
                 }
@@ -100,7 +96,7 @@ pub fn svg(list: &DisplayList) -> String {
                         out,
                         r#"<text x="{x}" y="{y}" font-size="{}"{weight}{rotate} fill="{}" stroke="none">{}</text>"#,
                         num(size),
-                        hex(colour(t.role)),
+                        hex(t.role.ink()),
                         escape(&t.text)
                     );
                 }

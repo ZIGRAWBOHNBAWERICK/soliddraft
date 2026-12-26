@@ -917,6 +917,34 @@ impl ViewportState {
         backdrop
     }
 
+    /// How a picture of the model looks from this viewport: its display, lighting and
+    /// section, without the grid, markers and reference lines of a window at work. Its
+    /// background too, unless that is a dark one: a picture kept in a file is light.
+    pub(crate) fn picture_look(&self) -> offscreen::Look {
+        let mut controls = self.render_controls();
+        // A picture is drawn once, so it may take twice the samples, except in a browser,
+        // where the window never does.
+        controls.supersample = !cfg!(target_arch = "wasm32");
+        controls.vertex_markers = false;
+        controls.xray_references = false;
+        controls.hidden_selected_edges = false;
+        let (mut backdrop, backdrop_picture) = if self.dark_scene() {
+            (offscreen::light_backdrop(), None)
+        } else {
+            let picture = (self.appearance.background == theme::Background::Picture).then(|| self.appearance.picture());
+            (self.backdrop(), picture.flatten())
+        };
+        backdrop.grid = [0.0; 2];
+        offscreen::Look {
+            display: self.display,
+            preset: self.preset,
+            controls,
+            backdrop,
+            backdrop_picture,
+            floor: self.references.show_floor,
+        }
+    }
+
     /// The grid's spacing at this frame's zoom, when the grid shows.
     fn grid_spacing(&self, rect: Rect) -> Option<Spacing> {
         Spacing::for_scale(self.camera.mm_per_point(rect.height()), &self.grid_style)

@@ -354,8 +354,9 @@ fn pre_b5_axis_aligned_assembly_keeps_exact_proofs_and_archive_bytes() {
 }
 
 /// A re-saved archive matches its fixture entry for entry and byte for byte, except that
-/// `manifest.json` names this build as its writer. Every other manifest byte stays exact,
-/// so a release version bump needs no regenerated fixture.
+/// `manifest.json` names this build as its writer and says the name the file was saved
+/// under, "rig". Every other manifest byte stays exact, the hashes among them, so a release
+/// version bump needs no regenerated fixture.
 fn assert_same_archive_with_current_writer(saved: &[u8], fixture: &[u8]) {
     use std::io::{Cursor, Read};
     let mut saved = zip::ZipArchive::new(Cursor::new(saved)).unwrap();
@@ -379,7 +380,8 @@ fn assert_same_archive_with_current_writer(saved: &[u8], fixture: &[u8]) {
             let old = format!("\"writer\": {}", manifest["writer"]);
             assert_eq!(want.matches(&old).count(), 1, "{want}");
             let current = serde_json::Value::from(soliddraft_document::manifest::writer());
-            let want = want.replacen(&old, &format!("\"writer\": {current}"), 1);
+            let called = "\"called\": {\n    \"name\": \"rig\"\n  }";
+            let want = want.replacen(&old, &format!("\"writer\": {current},\n  {called}"), 1);
             assert_eq!(String::from_utf8(got).unwrap(), want);
         } else {
             assert_eq!(ours.crc32(), theirs.crc32(), "{name}");

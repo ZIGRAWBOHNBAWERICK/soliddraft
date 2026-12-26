@@ -363,7 +363,9 @@ fn each_mate_starts_afresh_and_keeps_what_was_typed() {
     b.app.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
     b.app.get_by_label("Mate value").type_text("12 mm");
     b.app.run_steps(6);
-    b.pick([75.0, -12.0, 8.0]);
+    // The cover shows where the mate would put it.
+    let [x, y, z] = b.shown(COVER).map(|v| v as f32);
+    b.pick([x - 15.0, y - 12.0, z + 8.0]);
     assert_eq!((b.kinds(), b.mate().distance.as_str()), (vec![PickKind::Plane; 2], "12 mm"));
     b.button("Cancel");
 }

@@ -36,7 +36,7 @@ impl AssemblyDocument {
     pub fn preview<T>(&mut self, make: impl FnOnce(&mut Self) -> Result<T, MateRefusal>) -> Result<T, MateRefusal> {
         self.cancel_drag();
         self.previewing = true;
-        let made = make(self);
+        let made = self.in_window(make);
         self.previewing = false;
         made
     }

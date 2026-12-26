@@ -22,6 +22,20 @@ fn cuts(doc: &soliddraft_assembly::AssemblyDocument) -> Vec<Value> {
         .collect()
 }
 
+/// Where `row` is under its parent and in the root, and its box. An exploded view, a simulator's
+/// pose and a mate that is not accepted move only what is shown. A tool that drags follows the
+/// drag here.
+fn listed(
+    s: &AssemblySession,
+    row: OccurrenceIndex,
+) -> (soliddraft_assembly::Placement, soliddraft_assembly::Placement, soliddraft_assembly::Aabb) {
+    let (doc, table) = (&s.doc, s.doc.table());
+    if doc.dragging() {
+        return (table.local(row), table.world(row), table.bounds(row));
+    }
+    (doc.placed_local(row), doc.placed_world(row), doc.placed_bounds(row))
+}
+
 pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
     refresh(state);
     let s = state.assembly.session.as_mut()?;
@@ -35,10 +49,7 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
         let table = s.doc.table();
         let def = s.doc.store().get(table.definition(row));
         let reference = s.doc.reference(table.definition(row));
-        // An exploded view, a simulator's pose, a drag and a mate that is not accepted move only
-        // what is shown.
-        let placement = s.doc.placed_local(row);
-        let bounds = s.doc.placed_bounds(row);
+        let (placement, _, bounds) = listed(s, row);
         let (status, now) = freshness(def);
         json!({
             "path": table.path(row),
@@ -133,7 +144,7 @@ fn occurrences(s: &mut AssemblySession) -> Value {
         let def = s.doc.store().get(table.definition(row));
         let reference = s.doc.reference(table.definition(row));
         let parent = table.parent(row).map(|p| table.path(p)).unwrap_or_default();
-        let (local, world, bounds) = (s.doc.placed_local(row), s.doc.placed_world(row), s.doc.placed_bounds(row));
+        let (local, world, bounds) = listed(s, row);
         let mates = participation.get(&path).cloned().unwrap_or_default();
         let kind = if flags.has(Flags::ASSEMBLY) {
             "assembly"

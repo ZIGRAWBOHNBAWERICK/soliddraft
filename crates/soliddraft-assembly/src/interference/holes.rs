@@ -177,7 +177,7 @@ impl AssemblyDocument {
                 Ok(self.rebased_source(&r, &scope.chain(&entry.path)))
             })();
             let found = source
-                .and_then(|source| self.hole_axes(&source, self.placed_world(entry.row), &entry.path, &entry.label));
+                .and_then(|source| self.hole_axes(&source, self.checked_world(entry.row), &entry.path, &entry.label));
             match found {
                 Ok(found) => {
                     parts += 1;

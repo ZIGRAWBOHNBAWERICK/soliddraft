@@ -1161,7 +1161,7 @@ fn a_fixed_part_is_held_against_drags_moves_and_mates() {
     let refused = r.doc.mate_distance("Gap", &top(a), &bottom(b), "5 mm", Alignment::Opposed, false).unwrap_err();
     assert!(refused.mates.contains(&"Gap".to_owned()), "{refused:?}");
     assert!(refused.mates.iter().all(|name| !name.starts_with("Fixed")), "only mates are listed: {refused:?}");
-    assert!(refused.message.contains("Fixed "), "{refused}");
+    assert!(refused.message.contains("both fixed"), "{refused}");
     assert_eq!(r.state(), before);
 
     // A floating part mated to a fixed one is dragged within what the mate leaves.

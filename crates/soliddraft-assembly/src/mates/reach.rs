@@ -6,7 +6,8 @@
 //! to the outside without meeting another part. Every edit of the mates compares each part it
 //! moves before and after. One that comes to lie deeper in another part than it did, or behind
 //! others from every side, is moved on along what the mates leave free, by the least that clears
-//! it. Where they leave it no way out it stays where they say, and [`Reach`] tells of both.
+//! it. Where they leave it no way out it stays where they say, and [`Reach`] tells of both. A
+//! command from a tool or a script stays as it asked, and [`Reach`] tells what it buried.
 
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
@@ -44,6 +45,8 @@ pub struct Reach {
     pub cleared: Vec<OccurrencePath>,
     /// Left inside or behind others: the mates leave them no way out.
     pub stuck: Vec<OccurrencePath>,
+    /// Left inside or behind others, where the command put them: it did not come from the window.
+    pub buried: Vec<OccurrencePath>,
 }
 
 /// How a part lies among the others.
@@ -215,6 +218,16 @@ impl AssemblyDocument {
         &self.reach
     }
 
+    /// Runs `edit`, an edit of the mates by someone at the window, who has to take hold of the
+    /// parts afterwards: what it would bury is brought out where the mates leave it a way. A
+    /// command from a tool or a script keeps the placement it asked for, and only tells.
+    pub fn in_window<T>(&mut self, edit: impl FnOnce(&mut Self) -> T) -> T {
+        self.in_window = true;
+        let done = edit(self);
+        self.in_window = false;
+        done
+    }
+
     /// `candidate`, an edit of the mates that is solved, with each part it buries brought out
     /// again where the mates leave it a way.
     pub(super) fn within_reach(&mut self, candidate: Assembly) -> (Assembly, Reach) {
@@ -238,6 +251,10 @@ impl AssemblyDocument {
             let before = before.get_or_insert_with(|| self.placed_parts(&self.assembly));
             let was = self.lies_among(before, &mover);
             if !now.deeper_than(was) {
+                continue;
+            }
+            if !self.in_window {
+                reach.buried.push(mover);
                 continue;
             }
             match self.brought_out(&out, &parts, &mover, was) {

@@ -812,14 +812,17 @@ OK and Clear put the settings back, so none reaches the next mate.
 Until OK the assembly is as it was. `AssemblyDocument::placed_local`, `placed_world`,
 `placed_bounds` and `accepted_worlds` give the accepted placements whatever the view shows: a mate
 before OK, a drag, a simulator's pose or the exploded view. Everything that writes, checks or lists
-the assembly reads them. The occurrence table has what is shown.
+the assembly reads them. The occurrence table has what is shown. Only a tool that asks for a check or
+a list during its own drag gets the drag's placements.
 
 A mate can put a part inside another one. `mates/reach.rs` compares each part that an edit of the
-mates moves with how it lay before, for a new mate, another value, a flip and the Mate Controller, in
-the window and through the tools. When it comes to lie deeper in another part than its display mesh
+mates moves with how it lay before, for a new mate, another value, a flip and the Mate Controller.
+When it comes to lie deeper in another part than its display mesh
 can be out by, or no straight line runs from it to the outside, it slides along what the mates leave
 free by the least that clears the other parts' boxes. Where they leave it no way out it stays. The
-window says what moved and what is left inside, and a tool's answer has it as `note`.
+window says what moved and what is left inside. A tool or a script gets just the placement its
+command asks for, so the same commands always give the same assembly; its answer says in `note` what
+that buried.
 
 Universal Joint takes the input shaft, then the output shaft. Slot takes a wall or round end of the
 slot, then the pin. Path takes the flat face whose outline is the path, then a ball or a corner,

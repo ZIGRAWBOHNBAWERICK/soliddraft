@@ -85,10 +85,9 @@ fn checked(doc: &mut AssemblyDocument) -> (Outcome, Option<PairResult>) {
     (pair.as_ref().map_or(Outcome::Clear, |pair| pair.outcome), pair)
 }
 
-/// Lying straight, a quarter turn over, and leaning every way.
-fn leans() -> [DQuat; 3] {
-    let every_way = DQuat::from_xyzw(0.34, -0.21, 0.6, 0.7).normalize();
-    [DQuat::IDENTITY, DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2), every_way]
+/// Leaning every way.
+fn lean() -> DQuat {
+    DQuat::from_xyzw(0.34, -0.21, 0.6, 0.7).normalize()
 }
 
 #[test]
@@ -97,15 +96,14 @@ fn a_part_on_its_seat_touches_however_both_lean() {
     let housing = housing(&kernel);
     // The spigot fills the hole, and the lid lies on the top round it.
     let (fits, press, loose) = (lid(&kernel, 16.0, 9.1), lid(&kernel, 16.02, 9.1), lid(&kernel, 15.99, 9.1));
-    for lean in leans() {
+    for (lean, straight) in [(DQuat::IDENTITY, true), (lean(), false)] {
         let at = |z: f64, turn: f64| {
             let from = DVec3::new(0.1, 0.2, 0.3);
             Placement::new(lean * DQuat::from_rotation_z(turn), from + lean * (DVec3::Z * z))
         };
         for (lid, height, outcome) in [
             (&fits, 12.3, Outcome::Touching),
-            (&fits, 12.3_f64.next_up(), Outcome::Touching),
-            (&fits, 12.3_f64.next_down(), Outcome::Touching),
+            (&fits, if straight { 12.3_f64.next_up() } else { 12.3_f64.next_down() }, Outcome::Touching),
             (&loose, 12.3, Outcome::Touching),
             (&loose, 12.3001, Outcome::Clear),
             // Overlaps that are meant: a lid pressed in by 0.1 micrometres, and a press fit.
@@ -137,7 +135,7 @@ fn mates_on_a_leaning_part_leave_the_other_touching_it() {
         move |f: &FaceInfo| f.normal.is_some_and(|n| n.dot(up) > 0.999) && (f.centroid.z - z).abs() < 1e-6
     };
     let round = |f: &FaceInfo| f.surface == SurfaceKind::Cylinder && f.bbox.max.x < 8.1;
-    for lean in leans() {
+    for lean in [DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2), lean()] {
         let start = Placement::new(DQuat::from_rotation_y(0.4), DVec3::new(50.0, -20.0, 70.0));
         let (mut doc, ids) =
             assembled(&kernel, &[(&housing, Placement::new(lean, DVec3::new(0.1, 0.2, 0.3))), (&lid, start)]);

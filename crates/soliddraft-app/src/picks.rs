@@ -38,6 +38,9 @@ pub(crate) fn follow_document(state: &mut AppState) {
 /// Lets go of every tool's picks after undo or redo, and before another document is shown.
 pub(crate) fn release(state: &mut AppState) {
     let assembly = &mut state.assembly;
+    if let Some(s) = assembly.session.as_mut() {
+        s.release_face();
+    }
     assembly.mate.release_picks();
     assembly.part_ops.release_picks();
     assembly.cuts.release_picks();

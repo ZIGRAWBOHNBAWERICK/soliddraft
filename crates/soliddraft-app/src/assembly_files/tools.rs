@@ -92,6 +92,11 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
             let (articulation, files) = super::robot::write(state, &path)?;
             Ok(json!({ "exported": articulation, "files": files, "assembly": summary(state) }))
         })(),
+        "assembly_export_glb" => (|| {
+            let path = PathBuf::from(text(input, "path")?);
+            let (made, said) = super::blender::export(state, &path)?;
+            Ok(super::blender::answer(state, &path, &made, &said))
+        })(),
         _ => return None,
     })
 }

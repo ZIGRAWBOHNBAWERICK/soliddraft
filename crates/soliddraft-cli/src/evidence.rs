@@ -432,12 +432,7 @@ fn references(doc: &soliddraft_model::Document) -> Value {
                 matches!(status, Some(FeatureStatus::Ok | FeatureStatus::RepairNeeded(_) | FeatureStatus::Failed(_)));
             let origins: Vec<_> = faces
                 .iter()
-                .map(|r| {
-                    doc.generated_faces(r.feature)
-                        .iter()
-                        .find(|n| n.generator == r.generator && n.ordinal == r.ordinal)
-                        .map(|n| &n.origin)
-                })
+                .map(|r| doc.generated_faces(r.feature).iter().find(|n| r.names(n)).map(|n| &n.origin))
                 .collect();
             let carriers: Vec<Vec<_>> = origins
                 .iter()

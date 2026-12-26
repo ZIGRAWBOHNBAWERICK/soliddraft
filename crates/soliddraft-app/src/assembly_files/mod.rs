@@ -1,10 +1,12 @@
 //! The files an open assembly writes, in the window and over MCP: Pack and Go (the
-//! assembly with every document it references, in a new folder or one zip), and the robot
-//! export of [`robot`]. The browser has no folders: there Pack and Go packs the files the
+//! assembly with every document it references, in a new folder or one zip), the robot
+//! export of [`robot`] and the export for Blender of [`blender`]. The browser has no folders: there Pack and Go packs the files the
 //! page holds into a zip it downloads, and an export downloads its files, several as one
-//! zip. What each writes is `soliddraft-assembly`'s and `soliddraft-scene`'s (see
-//! `docs/assemblies.md`); this module holds the commands and their dialogs.
+//! zip. What each writes is
+//! `soliddraft-assembly`'s and `soliddraft-scene`'s (see `docs/assemblies.md`); this module
+//! holds the commands and their dialogs.
 
+pub mod blender;
 pub mod drawing;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod live_link;
@@ -29,6 +31,8 @@ pub enum FilesAction {
     Export(soliddraft_scene::export::Format),
     /// Asks for a file and writes the assembly there as STEP.
     ExportStep,
+    /// Asks for a file and writes the assembly there as .glb, for Blender.
+    ExportGlb,
     /// Makes a drawing of the assembly with a BOM and balloons.
     MakeDrawing,
 }
@@ -141,6 +145,16 @@ pub fn apply(state: &mut AppState, action: FilesAction) {
         }
         FilesAction::RobotExport => state.robot_export = Some(robot::Dialog::default()),
         FilesAction::Export(format) => robot::export_to_file(state, format),
+        FilesAction::ExportGlb => {
+            let Some(s) = state.assembly.session.as_ref() else { return };
+            let name = format!("{}.glb", s.doc.assembly().name);
+            let Some(path) = crate::platform::save_path("Export for Blender", "glTF binary", "glb", &name) else {
+                return;
+            };
+            if let Err(e) = blender::begin(state, path, Default::default()) {
+                state.note(e, NoteKind::Error);
+            }
+        }
         // The desktop's dispatch writes on a thread of its own instead.
         FilesAction::ExportStep => {
             let Some(path) = crate::step_assembly::export_path(state) else { return };

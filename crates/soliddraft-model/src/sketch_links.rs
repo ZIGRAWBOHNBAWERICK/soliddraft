@@ -215,10 +215,12 @@ impl Document {
     }
 
     /// The first command on an opened part: from here on the part is the user's work, and its
-    /// sketches hold their projected curves where they are shown.
+    /// sketches hold their projected curves where they are shown. Its references by number take
+    /// the names their faces have.
     pub(crate) fn leave_opened(&mut self) {
         if std::mem::take(&mut self.as_opened) {
             self.keep_placed();
+            self.settle_numbers();
         }
     }
 

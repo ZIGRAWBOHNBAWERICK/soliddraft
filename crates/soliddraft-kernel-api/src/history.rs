@@ -253,6 +253,11 @@ pub enum FaceRole {
     Offset {
         /// The input face it is offset from.
         face: FaceId,
+        /// Which of that face's origins it comes from, by its place in
+        /// [`FaceInfo::origins`](crate::FaceInfo::origins): a merged face has several, and the
+        /// wall has one for each.
+        #[serde(default, skip_serializing_if = "is_first")]
+        origin: u32,
     },
     /// A rounded face of a shell, at the wall thickness from an input edge. The shell
     /// makes it where the wall turns round a concave edge; it is not a fillet.
@@ -279,6 +284,11 @@ pub enum FaceRole {
         instance: u32,
         /// The input face it copies.
         face: FaceId,
+        /// Which of that face's origins it comes from, by its place in
+        /// [`FaceInfo::origins`](crate::FaceInfo::origins): a merged face has several, and its
+        /// copy has one for each.
+        #[serde(default, skip_serializing_if = "is_first")]
+        origin: u32,
     },
     /// A face of an expanded feature instance, including previously hidden tool faces.
     FeatureCopy {
@@ -303,6 +313,10 @@ pub enum FaceRole {
     Other,
     /// A face a split leaves where its plane or sheet cut the body.
     Cut,
+}
+
+fn is_first(place: &u32) -> bool {
+    *place == 0
 }
 
 /// One origin of a face: the operation that made it, by the caller's tag, and the part

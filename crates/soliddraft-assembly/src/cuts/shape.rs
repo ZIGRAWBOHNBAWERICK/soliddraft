@@ -30,7 +30,7 @@ use soliddraft_model::{
 use soliddraft_tessellation::{DisplayMesh, Level, MeshFace, Quality};
 
 use super::entry::{HEAD_RADIUS, Line, enter, faces_along, holding, named, onto, round, vector};
-use super::parts::mark;
+use super::parts::is_marked;
 use super::{AssemblyCut, CutKind, CutProfile, CutStart, DEFAULT_CLASS, LastHole};
 use crate::document::{AssemblyDocument, EditError, Edited, ExactInput};
 use crate::file::display_entry;
@@ -802,7 +802,7 @@ impl AssemblyDocument {
             return self.effect(part.row, &[], &before, group);
         };
         let there = written.iter().find(|w| w.path == part.path && self.shows_written(w)).map(|w| &w.made);
-        let holds = |role| there == Some(&mark(&holes(&scoped.cut, role, part)));
+        let holds = |role| there.is_some_and(|made| is_marked(made, &holes(&scoped.cut, role, part)));
         if holds(role) || (role == CutRole::Clearance && holds(CutRole::Tapped)) {
             return Effect::Removed;
         }
@@ -1095,13 +1095,14 @@ impl AssemblyDocument {
                     let (holes, problems) = self.series_holes(&scoped, &plan.given);
                     said.extend(problems.into_iter().map(|(path, why)| (path, None, Some(why))));
                     if let Some(written) = &scoped.cut.written {
-                        let now: BTreeMap<_, _> = holes.iter().map(|e| (&e.path, mark(&e.group))).collect();
-                        let then: BTreeMap<_, _> = written
-                            .iter()
-                            .filter(|w| self.shows_written(w))
-                            .map(|w| (&w.path, w.made.clone()))
-                            .collect();
-                        if now != then {
+                        let now: BTreeMap<_, _> = holes.iter().map(|e| (&e.path, &e.group)).collect();
+                        let then: BTreeMap<_, _> =
+                            written.iter().filter(|w| self.shows_written(w)).map(|w| (&w.path, &w.made)).collect();
+                        let same = now.len() == then.len()
+                            && now
+                                .iter()
+                                .all(|(path, group)| then.get(path).is_some_and(|made| is_marked(made, group)));
+                        if !same {
                             plan.stale.insert(scoped.cut.id);
                         }
                     }

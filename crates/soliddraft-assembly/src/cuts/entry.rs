@@ -98,9 +98,7 @@ fn away(p: DVec3, [a, b, c]: [DVec3; 3]) -> f64 {
 /// The face of `mesh` that `face` names, when it is still flat and turned to `out`.
 pub(super) fn named<'a>(mesh: &'a DisplayMesh, face: &FaceRef, out: DVec3) -> Option<&'a MeshFace> {
     mesh.faces.iter().find(|f| {
-        serde_json::from_str::<FaceRef>(&f.name)
-            .is_ok_and(|n| (n.feature, &n.generator, n.ordinal) == (face.feature, &face.generator, face.ordinal))
-            && square(mesh, f, -out)
+        serde_json::from_str::<FaceRef>(&f.name).is_ok_and(|name| name.same_face(face)) && square(mesh, f, -out)
     })
 }
 

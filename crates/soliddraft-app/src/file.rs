@@ -377,6 +377,16 @@ pub fn finish_recent() {
     let _ = RECENT_KEPT.wait_timeout_while(recent_waiting(), wait, |waiting| !waiting.is_empty());
 }
 
+/// Runs [`finish_recent`] when it goes. An application state holds one, so it is not gone
+/// while a list it recorded is still being written, whether or not a window's exit ran.
+pub struct FinishRecent;
+
+impl Drop for FinishRecent {
+    fn drop(&mut self) {
+        finish_recent();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -121,6 +121,7 @@ pub fn launch(doc: Document, look: Look) -> App {
 /// Half a second of virtual time: animations end, a later click is not a double click.
 pub fn settle(app: &mut App) {
     app.run_steps(30);
+    ribbon::render_steps::settle_display(app);
 }
 
 pub fn viewport(app: &App) -> Rect {

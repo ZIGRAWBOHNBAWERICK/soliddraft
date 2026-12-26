@@ -497,7 +497,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
     match s.tool.clone() {
         // Measure takes the clicks while it is open.
-        DrawingTool::Select if measuring => {}
+        DrawingTool::Select if measuring => {
+            // A circle's own centre and radius are read from the part when they are not yet.
+            if clicked && let Some(Hit { owner: Owner::Curve(view, _), .. }) = hit {
+                tools::cache_picking(s, doc, view);
+            }
+        }
         DrawingTool::Select => {
             select_tool(s, &resp, hit, pointer, &mut push);
         }

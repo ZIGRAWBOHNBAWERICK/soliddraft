@@ -77,7 +77,10 @@ pub(super) fn thing(
             )
         }
     };
-    if c.accuracy != Accuracy::Exact || v.geometry.unproved {
+    // A circle seen face-on keeps its edge's own centre and radius, whatever curve draws it.
+    let known = matches!(drawn, CurveShape::Circle { .. })
+        && circles.iter().any(|circle| circle.entity.same_projected_entity(&c.source));
+    if c.accuracy != Accuracy::Exact && !known || v.geometry.unproved {
         (shape.proven, shape.tolerance) = (false, DRAWN_MM);
     }
     Ok(Thing::drawn(shape, entity, title.into()))

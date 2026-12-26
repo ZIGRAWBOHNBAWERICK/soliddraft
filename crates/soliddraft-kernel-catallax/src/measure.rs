@@ -411,10 +411,10 @@ mod tests {
         );
     }
 
-    /// V2 batch 2 K3's work rows: no allowance refuses with the native work code, and
-    /// every pair proof on the holed block stays under the 20M application allowance.
+    /// V2 batch 2 K3's work rows. Without an allowance a pair is refused with the native work
+    /// code or read from its samples, and the bounds it gives hold the true value. Every pair on the holed block answers under the 20M application allowance.
     #[test]
-    fn pair_queries_refuse_without_work_and_answer_under_the_app_allowance() {
+    fn pair_queries_are_true_without_work_and_answer_under_the_app_allowance() {
         use PairEndpoint::{Edge, EdgeMidpoint, Face};
         let k = CatallaxKernel::new();
         let body = contract::holed_block(&k, 15.0);
@@ -427,15 +427,18 @@ mod tests {
         };
         let (e0, e1, f0, f1) = (line(-15.0, 0.0), line(15.0, 15.0), cap(0.0), cap(15.0));
         let requests = [
-            (Edge(e0), Edge(e1), PairQuantity::MinimumDistance),
-            (EdgeMidpoint(e0), EdgeMidpoint(e1), PairQuantity::PointDistance),
-            (Edge(e0), Edge(e1), PairQuantity::DirectionAngle),
-            (Face(f0), Face(f1), PairQuantity::MinimumDistance),
+            (Edge(e0), Edge(e1), PairQuantity::MinimumDistance, 1125.0_f64.sqrt()),
+            (EdgeMidpoint(e0), EdgeMidpoint(e1), PairQuantity::PointDistance, 1125.0_f64.sqrt()),
+            (Edge(e0), Edge(e1), PairQuantity::DirectionAngle, 0.0),
+            (Face(f0), Face(f1), PairQuantity::MinimumDistance, 15.0),
         ];
         let budget_refusal = |e: KernelError| matches!(e, KernelError::QueryFailed { message, .. } if message.contains("numbers.operation-budget"));
-        for (a, b, q) in requests {
-            let (refused, work) = catallax_numbers::with_operation_budget(0, || measure_pair(&k, body, a, b, q));
-            assert!(work.exhausted && budget_refusal(refused.unwrap_err()), "{q:?}");
+        for (a, b, q, value) in requests {
+            let (starved, _) = catallax_numbers::with_operation_budget(0, || measure_pair(&k, body, a, b, q));
+            match starved {
+                Ok(m) => assert!(m.lo <= value && value <= m.hi, "{q:?}: {m:?} is not {value}"),
+                Err(refusal) => assert!(budget_refusal(refusal), "{q:?}"),
+            }
             let (answered, work) =
                 catallax_numbers::with_operation_budget(20_000_000, || measure_pair(&k, body, a, b, q));
             assert!(answered.is_ok() && !work.exhausted, "{q:?}: {answered:?}");

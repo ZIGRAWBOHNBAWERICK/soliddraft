@@ -332,12 +332,14 @@ pub fn read_pair(a: &MeasuredShape, b: &MeasuredShape, exact: Option<&ExactPair>
     let (ta, tb) = (Tree::new(&a.samples)?, Tree::new(&b.samples)?);
     let rounding = ROUNDING * (1.0 + a.extent() + b.extent());
     let (sampled, witness) = ta.nearest(&tb);
-    let stray = a.within + b.within + rounding;
+    // The samples of a body that is not exact stray from its carriers by its tolerance too.
+    let off = |shape: &MeasuredShape| shape.within + shape.tolerance;
+    let stray = off(a) + off(b) + rounding;
     let (lo, mut hi) = ((sampled - stray).max(0.0), sampled + stray);
     let proven = a.proven && b.proven;
 
     // The carriers give the points themselves, where the samples only come near them.
-    let on = |tree: &Tree, shape: &MeasuredShape, p: Vec3| tree.reaches(p, shape.within + rounding * 8.0);
+    let on = |tree: &Tree, shape: &MeasuredShape, p: Vec3| tree.reaches(p, off(shape) + rounding * 8.0);
     let sharpened = carrier_ends(a, b, witness).into_iter().find(|[p, q]| {
         let d = p.distance(*q);
         d >= lo - rounding && d <= hi + rounding && on(&ta, a, *p) && on(&tb, b, *q)
@@ -359,7 +361,7 @@ pub fn read_pair(a: &MeasuredShape, b: &MeasuredShape, exact: Option<&ExactPair>
     let distance = settled.unwrap_or(if proven {
         Measurement { value, lo, hi, certainty: Certainty::Bounded }
     } else {
-        let error = if sharpened.is_some() { tolerance } else { stray + tolerance };
+        let error = if sharpened.is_some() { tolerance } else { stray };
         about(value, error)
     });
 
@@ -773,6 +775,18 @@ mod tests {
         assert_eq!(r.distance.certainty, Certainty::Approximate);
         encloses(r.distance, 13.0, 0.041);
         assert_eq!(r.centre.unwrap().certainty, Certainty::Approximate);
+    }
+
+    #[test]
+    fn a_corner_off_its_plane_does_not_shorten_the_distance() {
+        // The upper square has a corner 0.1 low, as a file may state it within its tolerance.
+        let mut low = square(0., 6.);
+        low.samples[0][1].z = 5.9;
+        (low.proven, low.tolerance) = (false, 0.1);
+        let r = read_pair(&square(0., 0.), &low, None).unwrap();
+        assert!((r.distance.value - 6.0).abs() < 1e-9, "{r:?}");
+        encloses(r.distance, 6.0, 0.21);
+        assert_eq!(r.distance.certainty, Certainty::Approximate);
     }
 
     #[test]

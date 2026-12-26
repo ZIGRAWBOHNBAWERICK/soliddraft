@@ -35,17 +35,15 @@ pub struct Generator {
     pub standard: &'static str,
     /// The script.
     pub source: &'static str,
-    /// Which of its sizes the app can save as STEP.
+    /// Whether the app can save it as STEP.
     pub step: Step,
 }
 
-/// Which sizes of a standard part the app can save as STEP.
+/// Whether the app can save a standard part as STEP.
 #[derive(Clone, Copy, Debug)]
 pub enum Step {
     /// Every size.
     Saves,
-    /// Sizes up to this number of this size. Past it an export reaches its work allowance.
-    UpTo(&'static str, f64),
     /// No size yet: the engine does not write these faces to STEP.
     Waits,
 }
@@ -106,14 +104,14 @@ pub static GENERATORS: [Generator; 9] = [
         title: "XL belt pulley",
         standard: "ISO 19347",
         source: include_str!("../../generators/pulley.ts"),
-        step: Step::UpTo("teeth", 42.0),
+        step: Step::Saves,
     },
     Generator {
         id: "belt",
         title: "XL timing belt",
         standard: "ISO 19347",
         source: include_str!("../../generators/belt.ts"),
-        step: Step::UpTo("teeth", 75.0),
+        step: Step::Saves,
     },
 ];
 
@@ -123,14 +121,10 @@ pub fn get(id: &str) -> Option<&'static Generator> {
 }
 
 impl Generator {
-    /// What the form says when a part of these sizes can't be saved as STEP yet.
-    pub fn step_note(&self, sizes: &[Size]) -> Option<&'static str> {
+    /// What the form says when the part can't be saved as STEP yet.
+    pub fn step_note(&self) -> Option<&'static str> {
         match self.step {
             Step::Saves => None,
-            Step::UpTo(name, most) => sizes
-                .iter()
-                .any(|size| size.name == name && size.value > most)
-                .then_some("STEP export of this size is coming soon."),
             Step::Waits => Some("STEP export of this part is coming soon."),
         }
     }

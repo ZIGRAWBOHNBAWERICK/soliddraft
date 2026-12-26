@@ -99,24 +99,16 @@ fn screw(d: f64, flats: f64, height: f64, length: f64) -> f64 {
     12.0 * twelfth + PI * d * d / 4.0 * length
 }
 
-/// The part's STEP file. Where the form says that waits for these sizes, the export is refused
-/// for its work allowance and the answer is empty.
+/// The part's STEP file. Where the form says that waits, the export is refused and the answer is
+/// empty.
 fn exported(state: &mut AppState, id: &str, values: Sizes) -> String {
     let generator = generators::get(id).unwrap();
-    let mut sizes = generator.sizes();
-    for (name, value) in values {
-        sizes.iter_mut().find(|size| size.name == *name).unwrap().value = *value;
-    }
     let path = std::env::temp_dir().join(format!("soliddraft-{id}-{}-{values:?}.step", std::process::id()));
     let out = tried(state, "export_step", json!({ "path": path }));
-    if generator.step_note(&sizes).is_some() {
+    if matches!(generator.step, Step::Waits) {
+        // The engine does not write a gear's spline walls yet.
         let why = out.expect_err(&format!("{id} {values:?} saves as STEP now: the form's note can go"));
-        // The engine does not write a gear's spline walls yet; a large size reaches the limit.
-        let wanted = match generator.step {
-            Step::Waits => "step.unsupported-geometry",
-            _ => "operation-budget",
-        };
-        assert!(why.contains(wanted), "{id} {values:?}: {why}");
+        assert!(why.contains("step.unsupported-geometry"), "{id} {values:?}: {why}");
         return String::new();
     }
     out.unwrap_or_else(|error| panic!("{id} {values:?}: {error}"));
@@ -362,7 +354,7 @@ fn belt_pulley(z: f64, bore: f64) {
     let within = 0.005 * z * 5.5 * width;
     let sizes = [("teeth", z), ("width", width), ("bore", bore)];
     let (state, _) = proven("pulley", &sizes, 1, pulley(z, width, bore), within);
-    assert!(state.doc.name.ends_with(&format!("{z} XL, {width} wide")), "{}", state.doc.name);
+    assert!(state.doc.name.ends_with(&format!("{z} XL, {width} wide, bore {bore}")), "{}", state.doc.name);
     // Across the land between the grooves: the pitch diameter less 0.508, which is the
     // agreed 31.832 at 20 teeth.
     let across = 2.0 * reach(&state);
@@ -498,11 +490,12 @@ fn a_size_the_part_cannot_have_is_refused_with_the_reason() {
     close(volume(&state), before, "the pulley as it was");
 }
 
+/// The pulley and the belt with the most to write: the engine's work grows with their teeth.
 #[test]
-fn the_largest_belts_and_pulleys_that_save_as_step_are_where_the_form_says() {
-    let pulley = |teeth| ("pulley", vec![("teeth", teeth)]);
-    let belt = |teeth| ("belt", vec![("first", 44.0), ("second", 30.0), ("teeth", teeth)]);
-    for (id, values) in [pulley(42.0), pulley(43.0), belt(75.0), belt(80.0)] {
+fn the_largest_pulley_and_belt_save_as_step() {
+    let pulley = ("pulley", vec![("teeth", 72.0), ("width", 200.0), ("bore", 40.0)]);
+    let belt = ("belt", vec![("first", 72.0), ("second", 72.0), ("teeth", 130.0)]);
+    for (id, values) in [pulley, belt] {
         let mut state = state();
         script::build(&mut state.doc, &sized(id, &values)).unwrap_or_else(|failure| panic!("{id}: {failure}"));
         exported(&mut state, id, &values);
@@ -602,6 +595,60 @@ fn assembled(
     (state, paths)
 }
 
+/// A pin on the Z axis and a part beside it, mated on a face of the part; then one of the part's
+/// sizes changes and the assembly is updated. Answers the assembly as it was mated and as it is
+/// after the update.
+fn mated_and_resized(id: &str, before: Sizes, face: &str, name: &str, to: f64) -> (Value, Value) {
+    let folder = std::env::temp_dir().join(format!("soliddraft-mated-{id}-{name}-{to}-{}", std::process::id()));
+    let pin = "version(1);\npart.sketch({ plane: \"top\", shapes: [{ shape: \"circle\", center: [0, 0], diameter: 2 }] });\npart.extrude({ sketch: \"previous\", depth: 60, flip: false });";
+    let parts = [("pin", "pin", pin.to_owned()), ("part", id, sized(id, before))];
+    let (mut state, paths) = assembled(&folder, &parts);
+    let mut dock = egui_dock::DockState::new(vec![Tab::Viewport]);
+    assembly::apply(&mut state, &mut dock, AssemblyAction::SetFixed(Some(paths[0].clone()), true));
+    let pin = json!({ "component": paths[0].to_string(), "feature": "Boss-Extrude1", "generator": "side" });
+    let part = json!({ "component": paths[1].to_string(), "face": face });
+    let mated = tool(&mut state, "assembly_mate_concentric", json!({ "name": "On the pin", "a": pin, "b": part }));
+    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(None));
+    let file = folder.join("part.dwprt");
+    tool(&mut state, "open", json!({ "path": file }));
+    tool(&mut state, "set_value", json!({ "name": name, "expression": to.to_string() }));
+    tool(&mut state, "save", json!({ "path": file }));
+    state.assembly.active = true;
+    let after = tool(&mut state, "assembly_update", json!({}));
+    std::fs::remove_dir_all(&folder).unwrap();
+    (mated["assembly"].clone(), after["assembly"].clone())
+}
+
+/// A face that means the same thing keeps its name at every size, so a mate on it stays where it
+/// was put: here each part stays on the pin.
+#[test]
+fn a_mate_stays_on_its_face_when_a_size_changes() {
+    let cases: [(&str, Sizes, &str, &str, f64); 9] = [
+        ("bolt", &[], "Shank · Side of circle 1", "diameter", 10.0),
+        ("nut", &[], "Nut thread · Wall", "diameter", 10.0),
+        ("washer", &[], "Washer · Side of circle 2", "diameter", 12.0),
+        ("bearing", &[], "Inner ring · Side of line 7", "bore", 25.0),
+        ("gear", &[], "Gear · Side of circle 1", "teeth", 24.0),
+        ("spline_shaft", &[], "Splines · Side of arc 104", "bore", 32.0),
+        ("spline_hub", &[], "Hub · Side of circle 1", "bore", 32.0),
+        ("pulley", &[("teeth", 10.0), ("bore", 4.0)], "Pulley · Side of circle 1", "teeth", 11.0),
+        ("belt", &[], "Belt · Side of arc 1", "first", 24.0),
+    ];
+    for (id, before, face, name, to) in cases {
+        let (mated, after) = mated_and_resized(id, before, face, name, to);
+        for (when, seen) in [("mated", &mated), ("updated", &after)] {
+            assert_eq!(seen["mates"][0]["status"], json!("ok"), "{id} {when}: {}", seen["mates"]);
+            let at = &seen["components"][1]["translation"];
+            let off = |i: usize| at[i].as_f64().unwrap_or_else(|| panic!("{id}: {seen}")).abs();
+            assert!(off(0) < 1e-6 && off(1) < 1e-6, "{id} {when}: {at}");
+        }
+    }
+    // A face that is gone is asked for again: a hub of six splines has no eighth.
+    let (mated, after) = mated_and_resized("spline_hub", &[("bore", 32.0)], "Hub · Side of arc 804", "bore", 26.0);
+    assert_eq!(mated["mates"][0]["status"], json!("ok"), "{}", mated["mates"]);
+    assert_ne!(after["mates"][0]["status"], json!("ok"), "{}", after["mates"]);
+}
+
 /// Puts each part at its angle about Z and its place along X, and says which pairs clash.
 fn clashes(state: &mut AppState, places: &[(&soliddraft_assembly::OccurrencePath, f64, glam::DVec3)]) -> Value {
     let mut dock = egui_dock::DockState::new(vec![Tab::Viewport]);
@@ -612,8 +659,10 @@ fn clashes(state: &mut AppState, places: &[(&soliddraft_assembly::OccurrencePath
     tool(state, "assembly_check_interference", json!({}))["report"].clone()
 }
 
+/// Every pair was looked at and found clear: none clashes, touches or is left undecided.
 fn clear(report: &Value, pairs: u64, what: &str) {
-    assert_eq!((&report["pairs"], &report["interferes"]), (&json!(pairs), &json!(0)), "{what}: {report}");
+    let got = (&report["pairs"], &report["clear"], &report["complete"]);
+    assert_eq!(got, (&json!(pairs), &json!(pairs), &json!(true)), "{what}: {report}");
 }
 
 /// The distance between two parallel faces that touch `over` teeth of a gear from outside: what
@@ -757,8 +806,7 @@ fn a_splined_shaft_and_its_hub_placed_in_an_assembly_fit_without_a_clash() {
     };
     assembly::apply(&mut state, &mut dock, AssemblyAction::Place(hub.clone(), Placement::IDENTITY));
     let report = tool(&mut state, "assembly_check_interference", json!({}))["report"].clone();
-    assert_eq!((&report["pairs"], &report["interferes"]), (&json!(1), &json!(0)), "{report}");
-    assert_eq!(report["touching_or_undecided"], json!(0), "{report}");
+    clear(&report, 1, "as placed");
     // Turned together, they stay clear all the way round.
     let shaft = {
         let session = state.assembly.session.as_ref().unwrap();

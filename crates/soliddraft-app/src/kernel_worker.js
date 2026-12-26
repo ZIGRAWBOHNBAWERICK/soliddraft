@@ -1,12 +1,14 @@
-// The browser's kernel worker. Load its WebAssembly module when the first job
-// starts the worker. Jobs wait in the queue while the module loads.
+// The browser's kernel worker. The first job starts it, and it instantiates the page's
+// own compiled WebAssembly module with a memory of its own. Jobs wait in the queue
+// meanwhile.
 //
 // Jobs arrive as { id, slot, header, part }. A checked build posts { id, early } with its
 // rebuilt part before its answer, so the page can mesh a GPU preview meanwhile. A newer
 // job for the same slot replaces one that has not started: the worker answers the
 // replaced job { id, superseded: true }.
 // A job that traps the module ends the worker. It answers { id, fatal } first, and the
-// page starts a new worker for its next job.
+// page starts a new worker for its next job. A worker that cannot load the page's module
+// posts { unloaded } and ends.
 
 let glue = null;
 let offerBuilds = true;
@@ -19,24 +21,34 @@ function trace(job, stage) {
   if (job.trace) self.postMessage({ trace: { stage, id: job.id, at: Date.now() } });
 }
 
+// Says why the worker cannot go on, and ends it.
+function quit(why) {
+  dead = true;
+  self.postMessage(why);
+  self.close();
+}
+
 self.onmessage = async (event) => {
   const message = event.data;
   if (message.init) {
+    let module;
     try {
-      const module = await import(new URL("soliddraft-kernel.js", message.init.base));
-      await module.default();
-      if (module.kernel_worker_commit() !== message.init.commit) {
-        throw new Error("SolidDraft was updated. Reload the page to use the matching kernel");
-      }
-      offerBuilds = message.init.handOver;
-      glue = module;
-      self.postMessage({ ready: true });
+      module = await import(message.init.glue);
     } catch (error) {
-      dead = true;
-      self.postMessage({ fatal: `the kernel worker could not start: ${error}` });
-      self.close();
+      // The glue's address holds a hash of its bytes, so the worker runs the page's own
+      // build or none: a page left open over an update finds the file gone.
+      quit({ unloaded: String(error) });
       return;
     }
+    try {
+      await module.default({ module_or_path: message.init.module });
+    } catch (error) {
+      quit({ fatal: String(error) });
+      return;
+    }
+    offerBuilds = message.init.handOver;
+    glue = module;
+    self.postMessage({ ready: true });
     schedule();
     return;
   }

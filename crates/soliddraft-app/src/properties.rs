@@ -192,6 +192,8 @@ fn dimension_field(ui: &mut egui::Ui, state: &mut AppState, id: FeatureId, kind:
     };
     ui.add_space(8.0);
     let r = unit_value(ui, dimension.label(), &mut value, "mm", false);
+    #[cfg(target_arch = "wasm32")]
+    crate::web::show_control("Dimension value", r.rect);
     if r.drag_started() {
         state.push(AppAction::DragDimension(DragStep::Start { feature: id, dimension }));
     }
@@ -211,20 +213,20 @@ fn dimension_field(ui: &mut egui::Ui, state: &mut AppState, id: FeatureId, kind:
         && drag.feature() == id
     {
         let (message, failed) = drag.label();
-        ui.label(egui::RichText::new(crate::geometry_message::for_user(&message)).size(11.0).color(if failed {
-            theme::error()
-        } else {
-            theme::muted()
-        }));
+        note(ui, &message, if failed { theme::error() } else { theme::muted() });
     } else if let Some(message) = state.doc.display_failure() {
-        ui.label(egui::RichText::new(crate::geometry_message::for_user(message)).size(11.0).color(theme::error()));
+        note(ui, message, theme::error());
     } else if let Some((message, failed)) = state.doc.proof_message() {
-        ui.label(egui::RichText::new(crate::geometry_message::for_user(message)).size(11.0).color(if failed {
-            theme::error()
-        } else {
-            theme::muted()
-        }));
+        note(ui, message, if failed { theme::error() } else { theme::muted() });
     }
+}
+
+/// A line under a dimension about its build or a measurement, in the user's words.
+fn note(ui: &mut egui::Ui, message: &str, color: egui::Color32) {
+    let message = crate::geometry_message::for_user(message);
+    #[cfg(target_arch = "wasm32")]
+    crate::web::show_note(&message);
+    ui.label(egui::RichText::new(message).size(11.0).color(color));
 }
 
 /// A row of mutually exclusive choices as one segmented control. Returns the index
@@ -1091,7 +1093,7 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
         {
             dimension_field(ui, state, id, &f.kind);
             if let Some(message) = state.mass.message(&state.doc, id) {
-                hint(ui, &crate::geometry_message::for_user(message));
+                note(ui, message, theme::muted());
             }
         }
         if matches!(sel, Selection::Feature(_))

@@ -546,6 +546,7 @@ impl SolidDraftApp {
             AppAction::Body(action) => self.dispatch_body(action),
             AppAction::Hole(action) => self.dispatch_hole(action),
             AppAction::Editor(action) => self.dispatch_editor(ctx, action),
+            AppAction::ExportRender => crate::renders::open(&mut self.state),
             AppAction::GiveFeedback => {
                 #[cfg(target_arch = "wasm32")]
                 crate::web::open_feedback();

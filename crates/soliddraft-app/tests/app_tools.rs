@@ -371,6 +371,7 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
         ("export_stl", "part.stl"),
         ("export_3mf", "part.3mf"),
         ("export_obj", "part.obj"),
+        ("export_render", "part.png"),
         ("save", "part.dwprt"),
         ("save_as", "copy.dwprt"),
     ] {

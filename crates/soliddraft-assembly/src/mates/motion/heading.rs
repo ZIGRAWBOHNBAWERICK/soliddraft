@@ -27,7 +27,7 @@ const APART: f64 = 1e-8;
 const THERE: f64 = 1e-9;
 
 /// The line each body of a mechanism was moving along where it now is.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Heading(BTreeMap<Body, (Placement, [f64; 6])>);
 
 impl PartialEq for Heading {

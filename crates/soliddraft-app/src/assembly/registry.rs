@@ -116,8 +116,19 @@ pub(super) fn registry() -> Vec<CommandSpec> {
             .assembly()
             .key(Scope::Assembly, Modifiers::NONE, Key::Delete)
             .key(Scope::Assembly, Modifiers::NONE, Key::Backspace)
-            .run(|_| AppAction::Assembly(AssemblyAction::Delete(None)))
-            .when(|s| s.assembly.session.as_ref().is_some_and(|s| s.selected.is_some()))
+            // The Motion panel's keys and steps go with the same key: what was selected last.
+            .label_now(|s| crate::timeline::registry::has_selection(s).then(|| "Take off the timeline".to_owned()))
+            .run(|s| {
+                AppAction::Assembly(if crate::timeline::registry::has_selection(s) {
+                    AssemblyAction::Timeline(crate::timeline::TimelineAction::Delete(None))
+                } else {
+                    AssemblyAction::Delete(None)
+                })
+            })
+            .when(|s| {
+                crate::timeline::registry::has_selection(s)
+                    || s.assembly.session.as_ref().is_some_and(|s| s.selected.is_some())
+            })
             .agents(Agents::Mcp, "Only the assembly's own components; delete their mates first.", delete_params)
             .undo(Undo::Step),
         cmd("assembly_set_fixed", "Fix", Icon::Origin, "Fix the selected components in place, or float them")

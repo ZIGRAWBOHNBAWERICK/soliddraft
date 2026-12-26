@@ -17,6 +17,7 @@ use interval::{Interval, Number, radians};
 pub(super) use native::{mechanical_value, native_constraint, projection, square_shafts, turns_at};
 use num_rational::BigRational;
 use num_traits::Zero;
+pub(crate) use outline::Foot;
 pub(super) use outline::outline_side;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};

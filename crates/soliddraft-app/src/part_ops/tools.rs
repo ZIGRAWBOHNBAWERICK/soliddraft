@@ -448,7 +448,8 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
     if crate::assembly_cuts::tools::NAMES.contains(&name.as_str()) {
         return crate::assembly_cuts::tools::execute(state, &name, &input);
     }
-    if let Some(done) = crate::mates::tools::run(state, &name, &input) {
+    let done = crate::mates::tools::run(state, &name, &input);
+    if let Some(done) = done.or_else(|| crate::interference::tools::run(state, &name, &input)) {
         return done;
     }
     let input = &input;

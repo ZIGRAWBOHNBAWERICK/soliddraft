@@ -133,13 +133,36 @@ pub(super) fn measure_pair(
             if quantity == PairQuantity::MinimumDistance {
                 return Ok(reading.distance);
             }
-            reading.angle.ok_or_else(|| refuse("measure.angle-domain", "one of the two has no direction".into()))
+            reading.angle.ok_or_else(|| no_angle(k, body, [a, b]))
         }
         _ => Err(refuse(
             "measure.unsupported-pair",
             format!("{} is not supported between {a:?} and {b:?}", quantity.name()),
         )),
     }
+}
+
+/// Why a pair has no angle: its direction could not be worked out in what the caller may
+/// spend, or one of the two has none.
+fn no_angle(k: &CatallaxKernel, body: BodyId, pair: [MeasuredEntity; 2]) -> KernelError {
+    let curves = pair.into_iter().filter_map(|entity| match entity {
+        MeasuredEntity::Edge(edge) => k.edge_curve(body, edge).err(),
+        _ => None,
+    });
+    let query = || {
+        let solid = k.solid(body).ok()?;
+        let built = solid.app.checkpoint.built();
+        let own = |entity| native(&solid, body, entity, &built.model, built.result).ok();
+        let (Native::Entity(x), Native::Entity(y)) = (own(pair[0])?, own(pair[1])?) else { return None };
+        let request = PairRequest::AngleDegrees;
+        numerical("entity_pair", |dec| catallax_measure::entity_pair(&built.model, x, y, request, &accuracy(), dec))
+            .err()
+            .map(|refusal| query_error("entity_pair", refusal))
+    };
+    curves
+        .chain(std::iter::once_with(query).flatten())
+        .find(|refusal| refusal.to_string().contains("numbers.operation-budget"))
+        .unwrap_or_else(|| refuse("measure.angle-domain", "one of the two has no direction".into()))
 }
 
 fn midpoint_distance(k: &CatallaxKernel, body: BodyId, x: EdgeId, y: EdgeId) -> KernelResult<Measurement> {
@@ -432,12 +455,13 @@ mod tests {
             (Edge(e0), Edge(e1), PairQuantity::DirectionAngle, 0.0),
             (Face(f0), Face(f1), PairQuantity::MinimumDistance, 15.0),
         ];
-        let budget_refusal = |e: KernelError| matches!(e, KernelError::QueryFailed { message, .. } if message.contains("numbers.operation-budget"));
         for (a, b, q, value) in requests {
             let (starved, _) = catallax_numbers::with_operation_budget(0, || measure_pair(&k, body, a, b, q));
             match starved {
                 Ok(m) => assert!(m.lo <= value && value <= m.hi, "{q:?}: {m:?} is not {value}"),
-                Err(refusal) => assert!(budget_refusal(refusal), "{q:?}"),
+                Err(refusal) => {
+                    assert!(refusal.to_string().contains("numbers.operation-budget"), "{q:?}: {refusal}")
+                }
             }
             let (answered, work) =
                 catallax_numbers::with_operation_budget(20_000_000, || measure_pair(&k, body, a, b, q));

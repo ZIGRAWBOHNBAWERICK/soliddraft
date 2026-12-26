@@ -433,7 +433,7 @@ and JSON reports still go to stdout.
   applies the [rebuild rules above](#pinned-revisions-and-rebuild) and binds the reference
   to where the part was found, as one undo step. When the part is closed but its file is
   found, the file opens in the part tab first and the rebuild follows. A missing part
-  asks for a repair instead.
+  asks for a repair instead. A Rebuild that cannot run says why in the bar over the sheet.
 - **Repair reference.** A part that cannot be found opens the dialog, also reachable from
   the ribbon, the model row and the bar. It says what was wrong at the stored path (no
   file, a different part, another kind, unreadable) and that nothing with the id was in

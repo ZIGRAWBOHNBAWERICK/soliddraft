@@ -246,6 +246,7 @@ pub fn refresh(state: &mut AppState) {
         Resolution::Missing(_) => session.doc.seen_digest = session.doc.drawing.model.pinned.clone(),
     }
     session.link = Some(ModelLink { resolution, key });
+    session.rebuild_refusal = None;
     let now = session.link_state();
     if now != before {
         session.marker_dismissed = false;
@@ -542,7 +543,14 @@ pub fn bar(ui: &mut egui::Ui, s: &DrawingSession, rect: Rect, push: &mut impl Fn
             theme::warn(),
             Some((DrawingAction::Rebuild, "Rebuild")),
         ),
-        _ => return,
+        _ => match &s.rebuild_refusal {
+            Some(why) => ("The drawing was not rebuilt".to_owned(), why.clone(), theme::warn(), None),
+            None => return,
+        },
+    };
+    let detail = match &s.rebuild_refusal {
+        Some(why) if *why != detail => format!("Not rebuilt: {why}"),
+        _ => detail,
     };
     let width = (rect.width() - 40.0).min(820.0);
     let area = Rect::from_min_size(egui::pos2(rect.center().x - width / 2.0, rect.top() + 38.0), vec2(width, 44.0));
@@ -566,7 +574,8 @@ pub fn bar(ui: &mut egui::Ui, s: &DrawingSession, rect: Rect, push: &mut impl Fn
                 ui.add_space(5.0);
                 let head = egui::RichText::new(head).family(theme::semibold()).size(12.0).color(theme::ink());
                 ui.add(egui::Label::new(head).truncate());
-                ui.add(egui::Label::new(egui::RichText::new(detail).size(11.5).color(theme::ink())).truncate());
+                let line = egui::Label::new(egui::RichText::new(&detail).size(11.5).color(theme::ink())).truncate();
+                ui.add(line).on_hover_text(detail);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(8.0);

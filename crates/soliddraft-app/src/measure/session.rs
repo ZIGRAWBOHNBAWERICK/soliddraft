@@ -102,6 +102,13 @@ impl State {
         (self.read, self.answer, self.at, self.error) = (None, None, None, None);
     }
 
+    /// Lets go of what was picked, when the part or the document under it changed.
+    pub(crate) fn release_picks(&mut self) {
+        self.clear();
+        self.target = None;
+        self.seen = None;
+    }
+
     /// Opens or closes Measure. A new session starts empty, X, Y and Z back to their start.
     pub fn toggle(&mut self) {
         let open = !self.open;

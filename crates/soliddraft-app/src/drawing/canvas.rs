@@ -610,7 +610,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 || s.doc.refused_views().next().is_some()
                 || r.at.elapsed().as_secs() < 12)
     });
-    if update_shown {
+    if update_shown && s.rebuild_refusal.is_none() {
         if let Some(r) = s.doc.last_update.clone() {
             banner(ui, s, rect, &r, &mut push);
         }

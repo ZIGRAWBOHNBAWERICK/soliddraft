@@ -2194,9 +2194,16 @@ pub trait Kernel: Send + Sync {
         Ok(self.topology(body)?.face_groups())
     }
 
-    /// How far each separate piece of an exact body reaches along `direction`: the least and
-    /// greatest `direction . p` over its points, read from its surfaces and edge curves.
-    fn piece_spans(&self, _body: BodyId, _direction: Vec3) -> KernelResult<Vec<(f64, f64)>> {
+    /// For each separate piece of an exact body, its points that lie least and furthest along
+    /// `direction`, read from its surfaces and edge curves.
+    fn piece_ends(&self, _body: BodyId, _direction: Vec3) -> KernelResult<Vec<[Vec3; 2]>> {
+        Err(KernelError::Unsupported("Coming soon".into()))
+    }
+
+    /// For each separate piece of the exact body `inner`, which piece of `body` it lies in, in
+    /// the order of [`piece_ends`](Self::piece_ends). `None` for one no point of which was
+    /// found inside a piece.
+    fn pieces_holding(&self, _body: BodyId, _inner: BodyId) -> KernelResult<Vec<Option<usize>>> {
         Err(KernelError::Unsupported("Coming soon".into()))
     }
 

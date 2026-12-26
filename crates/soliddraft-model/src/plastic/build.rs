@@ -15,6 +15,7 @@ use soliddraft_kernel_api::{
 };
 
 use super::outline::{Outline, tidy, tidy_point};
+use super::rib::RibLine;
 use super::{
     BossFeature, LipFeature, PlasticPart, PlasticStart, RibEnds, RibFeature, SnapFeature, draft_problem, lean,
 };
@@ -25,8 +26,6 @@ use crate::reference::{Generator, ReferenceSlot};
 
 /// How far above its start a cutting tool begins, in millimetres.
 const LIFT: f64 = 1.0;
-/// The least wall a rib's end is put in, in millimetres.
-const LEAST_WALL: f64 = 0.02;
 /// Two normals are parallel below this sine.
 const SQUARE: f64 = 1e-9;
 
@@ -37,7 +36,7 @@ const SQUARE: f64 = 1e-9;
 /// their numbers, and those are short. In a frame turned by an odd angle every corner is
 /// rounded, and joining a rounded outline to a part took the kernel many times the work, up to
 /// all it may spend.
-struct Site {
+pub(super) struct Site {
     /// The parting plane's frame, looking the way the start looks.
     frame: Plane,
     /// The same frame moved to the start.
@@ -49,14 +48,14 @@ struct Site {
     /// 1 when the feature rises along the frame's normal, -1 against it.
     sense: f64,
     /// Draft in degrees.
-    draft: f64,
+    pub draft: f64,
     /// The part's wall, mm.
-    wall: f64,
+    pub wall: f64,
 }
 
 impl Site {
     /// The way the feature rises.
-    fn up(&self) -> Vec3 {
+    pub fn up(&self) -> Vec3 {
         self.plane.normal * self.sense
     }
 
@@ -83,40 +82,50 @@ impl Site {
     }
 
     /// The model point over a frame point, `z` above the start.
-    fn at(&self, p: Point2, z: f64) -> Vec3 {
+    pub fn at(&self, p: Point2, z: f64) -> Vec3 {
         self.plane.to_world(p) + self.up() * z
     }
 
+    /// The first of the two names for the side that lies to the right in the frame, seen from
+    /// the feature's top. The frame looks the other way when the feature is flipped.
+    fn hands(&self, [right, left]: [PlasticPart; 2]) -> [PlasticPart; 2] {
+        if self.sense > 0.0 { [right, left] } else { [left, right] }
+    }
+
     /// The model direction of a frame direction.
-    fn direction(&self, d: Point2) -> Vec3 {
+    pub fn direction(&self, d: Point2) -> Vec3 {
         self.plane.x_dir * d.u + self.plane.y_dir() * d.v
     }
 }
 
 /// The part as the feature builds it up: its latest body and the names of the faces made.
-struct Work<'a> {
+pub(super) struct Work<'a> {
     doc: &'a Document,
     feature: FeatureId,
-    body: BodyId,
+    pub body: BodyId,
     mine: Option<BodyId>,
     faces: Vec<(Origin, Generator, usize)>,
     /// Tools made and not yet used, to release when a later step refuses.
     tools: Vec<BodyId>,
 }
 
-impl Work<'_> {
-    fn tag(&self, step: &str) -> OpTag {
+impl<'a> Work<'a> {
+    pub fn kernel(&self) -> &'a dyn soliddraft_kernel_api::Kernel {
+        &*self.doc.kernel
+    }
+
+    pub fn tag(&self, step: &str) -> OpTag {
         OpTag::new(format!("{}.plastic.{step}", self.feature))
     }
 
     /// Keeps a tool until a later step uses it.
-    fn keep(&mut self, tool: KernelResult<OpResult>) -> KernelResult<OpResult> {
+    pub fn keep(&mut self, tool: KernelResult<OpResult>) -> KernelResult<OpResult> {
         self.tools.extend(tool.as_ref().map(|made| made.body).ok());
         tool
     }
 
     /// Releases a used tool.
-    fn used(&mut self, tool: BodyId) {
+    pub fn used(&mut self, tool: BodyId) {
         self.tools.retain(|kept| *kept != tool);
         let _ = self.doc.kernel.release(tool);
     }
@@ -171,7 +180,7 @@ impl Work<'_> {
     }
 
     /// Combines two tools into one and releases both.
-    fn combine(&mut self, op: BooleanOp, target: BodyId, tool: BodyId, step: &str) -> KernelResult<BodyId> {
+    pub fn combine(&mut self, op: BooleanOp, target: BodyId, tool: BodyId, step: &str) -> KernelResult<BodyId> {
         let made = self.doc.kernel.boolean(&self.tag(step), op, target, tool);
         self.used(target);
         self.used(tool);
@@ -190,7 +199,7 @@ impl Work<'_> {
 
     /// An extrusion from `from` above the start, by `height` upwards or downwards when
     /// negative, that narrows by the draft as it goes.
-    fn taper(
+    pub fn taper(
         &mut self,
         site: &Site,
         spot: Spot,
@@ -203,7 +212,7 @@ impl Work<'_> {
     }
 
     /// The same at another angle: a negative one widens it as it goes.
-    fn leaning(
+    pub fn leaning(
         &mut self,
         site: &Site,
         spot: Spot,
@@ -223,7 +232,7 @@ impl Work<'_> {
     }
 }
 
-fn refuse<T>(why: impl Into<String>) -> KernelResult<T> {
+pub(super) fn refuse<T>(why: impl Into<String>) -> KernelResult<T> {
     Err(KernelError::InvalidInput(why.into()))
 }
 
@@ -237,7 +246,7 @@ fn polygon(corners: &[Point2]) -> Loop {
 }
 
 /// A rectangle from its `x` and `y` ranges. Its sides run: right, far, left, near.
-fn rectangle(x: (f64, f64), y: (f64, f64)) -> Loop {
+pub(super) fn rectangle(x: (f64, f64), y: (f64, f64)) -> Loop {
     polygon(&[(x.0, y.0), (x.1, y.0), (x.1, y.1), (x.0, y.1)].map(|(x, y)| tidy_point(Point2::new(x, y))))
 }
 
@@ -245,7 +254,7 @@ fn rectangle(x: (f64, f64), y: (f64, f64)) -> Loop {
 /// slanted rectangle drawn straight and turned as a whole has short numbers; drawn slanted,
 /// the length of its sides is a root, and so is every number of the walls that rise from them.
 #[derive(Clone, Copy, Debug)]
-struct Spot {
+pub(super) struct Spot {
     at: Point2,
     /// As [`ProfilePlace::turn`].
     turn: (f64, f64),
@@ -254,7 +263,7 @@ struct Spot {
 impl Spot {
     const START: Spot = Spot { at: Point2 { u: 0.0, v: 0.0 }, turn: (1.0, 0.0) };
 
-    fn new(at: Point2, along: Point2) -> Spot {
+    pub fn new(at: Point2, along: Point2) -> Spot {
         // The tangent of half the angle, or one over it past a quarter turn.
         let turn = if along.u >= 0.0 {
             (1.0, tidy(along.v / (1.0 + along.u)))
@@ -386,26 +395,21 @@ impl Document {
             let length = (to.u - from.u).hypot(to.v - from.v);
             let along = Point2::new((to.u - from.u) / length, (to.v - from.v) / length);
             let line = RibLine { from, along, length, foot, height: rib.height };
-            let ends = match rib.ends {
-                RibEnds::IntoWalls => rib_ends(site, work, &line)?,
-                RibEnds::AsDrawn => [RibEnd::AsDrawn; 2],
-            };
-            let outline = line.outline(-ends[0].beyond(), length + ends[1].beyond());
-            let made = work.taper(site, line.spot(), outline, Vec::new(), (0.0, rib.height), "rib")?;
+            let (made, hidden) = line.build(site, work, rib.ends == RibEnds::IntoWalls)?;
+            let [right, left] = site.hands([PlasticPart::RibRight, PlasticPart::RibLeft]);
             work.name(&made, 0, |role| match (role, side(role)) {
-                (_, Some(0)) => Some(PlasticPart::RibRight),
+                (_, Some(0)) => Some(right),
                 (_, Some(1)) => Some(PlasticPart::RibEnd),
-                (_, Some(2)) => Some(PlasticPart::RibLeft),
+                (_, Some(2)) => Some(left),
                 (_, Some(3)) => Some(PlasticPart::RibStart),
                 (FaceRole::EndCap, _) => Some(PlasticPart::Top),
                 _ => None,
             });
             work.join(made.body, "join")?;
-            // An end that a wall takes in leaves no face of its own.
-            let left = work.faces_from(&[&made])?;
-            let shows = |end: usize| left.iter().any(|role| side(role) == Some([3, 1][end]));
-            if (0..2).any(|end| matches!(ends[end], RibEnd::InWall { .. }) && shows(end)) {
-                return refuse(IN_PART);
+            // A wall fitted with splines can bulge past the edges its reach was read from.
+            let shown = work.faces_from(&[&made])?;
+            if (0..2).any(|end| hidden[end] && shown.iter().any(|role| side(role) == Some([3, 1][end]))) {
+                return refuse("Coming soon");
             }
             Ok(())
         })
@@ -504,121 +508,6 @@ impl Document {
             Ok(())
         })
     }
-}
-
-const IN_PART: &str = "A wall takes in only a part of the rib's end. Move or lower the rib, or let it end as drawn.";
-
-/// How one end of a rib is made.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum RibEnd {
-    /// Where it is drawn, in the open.
-    AsDrawn,
-    /// This far past its drawn point, inside a wall.
-    InWall { beyond: f64 },
-}
-
-impl RibEnd {
-    fn beyond(self) -> f64 {
-        match self {
-            RibEnd::AsDrawn => 0.0,
-            RibEnd::InWall { beyond } => beyond,
-        }
-    }
-}
-
-/// A rib's centre line and size.
-struct RibLine {
-    from: Point2,
-    along: Point2,
-    length: f64,
-    foot: f64,
-    height: f64,
-}
-
-impl RibLine {
-    /// Its foot between two places along the line, measured from its first point.
-    fn outline(&self, start: f64, end: f64) -> Loop {
-        rectangle((start, end), (-self.foot / 2.0, self.foot / 2.0))
-    }
-
-    fn spot(&self) -> Spot {
-        Spot::new(self.from, self.along)
-    }
-}
-
-/// Where a rib's ends go: from each drawn point on out, into the first wall that takes in the
-/// whole end face, or as drawn where nothing stands in the way.
-///
-/// The rib is drawn out past the part both ways and the part taken from it. What is left are
-/// the gaps between walls. An end face shows wherever a gap reaches, since a gap is in one
-/// piece, so the first place from the drawn point on that no gap reaches is inside a wall.
-/// Reach is measured square to the end face, which leans by the draft. The join swallows the
-/// end, so it may lie anywhere inside.
-fn rib_ends(site: &Site, work: &mut Work<'_>, line: &RibLine) -> KernelResult<[RibEnd; 2]> {
-    let k = &{ work.doc }.kernel;
-    let run = site.direction(line.along);
-    let bounds = k.topology(work.body)?.bbox;
-    let first = site.at(line.from, 0.0);
-    let (mut low, mut high) = (0.0_f64, line.length);
-    for i in 0..8 {
-        let pick = |bit: usize, a: f64, b: f64| if i >> bit & 1 == 0 { a } else { b };
-        let (a, b) = (bounds.min, bounds.max);
-        let reach = (Vec3::new(pick(0, a.x, b.x), pick(1, a.y, b.y), pick(2, a.z, b.z)) - first).dot(run);
-        (low, high) = (low.min(reach), high.max(reach));
-    }
-    let past = 10.0 + 2.0 * lean(site.draft, line.height);
-    let bar = work.taper(
-        site,
-        line.spot(),
-        line.outline(low - past, high + past),
-        Vec::new(),
-        (0.0, line.height),
-        "rib.reach",
-    )?;
-    let gaps = k.boolean(&work.tag("rib.gaps"), BooleanOp::Subtract, bar.body, work.body);
-    let gaps = work.keep(gaps)?.body;
-    let mut ends = [RibEnd::AsDrawn; 2];
-    for (way, end) in [-1.0, 1.0].into_iter().zip(&mut ends) {
-        let square = run * way + site.up() * lean(site.draft, 1.0);
-        let drawn = (first + run * if way > 0.0 { line.length } else { 0.0 }).dot(square);
-        let spans = |body: BodyId| -> KernelResult<Vec<(f64, f64)>> {
-            let mut spans = k.piece_spans(body, square)?;
-            spans.iter_mut().for_each(|(low, high)| (*low, *high) = (*low - drawn, *high - drawn));
-            spans.retain(|(_, high)| *high > 0.0);
-            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-            Ok(spans)
-        };
-        let mut inside = 0.0_f64;
-        let mut wall = None;
-        for (low, high) in spans(gaps)? {
-            if low - inside > LEAST_WALL {
-                wall = Some(low - inside);
-                break;
-            }
-            inside = inside.max(high);
-        }
-        if let Some(wall) = wall {
-            // An end drawn inside a wall is there already.
-            let further = if inside > 0.0 { inside + (wall / 2.0).min(site.wall / 2.0) } else { 0.0 };
-            *end = RibEnd::InWall { beyond: (further * 100.0).round() / 100.0 };
-            continue;
-        }
-        // Nothing takes in the whole end. It ends as drawn when nothing is there at all.
-        match k.boolean(&work.tag("rib.met"), BooleanOp::Intersect, bar.body, work.body) {
-            Err(KernelError::Unsupported(why)) if why == NOTHING_LEFT => {}
-            met => {
-                let met = work.keep(met)?.body;
-                let any = !spans(met)?.is_empty();
-                work.used(met);
-                if any {
-                    return refuse(IN_PART);
-                }
-            }
-        }
-    }
-    work.used(gaps);
-    work.used(bar.body);
-    Ok(ends)
 }
 
 /// What a lip or groove takes up on its face: the places between `near` and `far` from the
@@ -733,10 +622,11 @@ fn add_hook(site: &Site, work: &mut Work<'_>, snap: &SnapFeature, i: usize) -> K
         (0.0, top),
         &format!("s{i}.beam"),
     )?;
+    let [right, left] = site.hands([PlasticPart::SnapRight, PlasticPart::SnapLeft]);
     work.name(&beam, index, |role| match (role, side(role)) {
-        (_, Some(0)) => Some(PlasticPart::SnapRight),
+        (_, Some(0)) => Some(right),
         (_, Some(1)) => Some(PlasticPart::SnapFront),
-        (_, Some(2)) => Some(PlasticPart::SnapLeft),
+        (_, Some(2)) => Some(left),
         (_, Some(3)) => Some(PlasticPart::SnapBack),
         (FaceRole::EndCap, _) => Some(PlasticPart::Top),
         _ => None,
@@ -788,23 +678,23 @@ fn cut_window(site: &Site, work: &mut Work<'_>, snap: &SnapFeature, i: usize) ->
         return refuse("The draft closes the window. Make the hook wider.");
     }
     let across = site.direction(Point2::new(-out.v, out.u)) * -site.sense;
-    // Seen looking out through the wall: x across, y up.
+    // Seen looking in through the wall: x across, y up.
     let corners =
         [Point2::new(-wide, low), Point2::new(wide, low), Point2::new(narrow, high), Point2::new(-narrow, high)];
     let outward = site.direction(out);
-    let plane = Plane { origin: site.at(foot, 0.0), normal: outward, x_dir: -across };
+    let plane = Plane { origin: site.at(foot, 0.0), normal: outward, x_dir: -across }.settled();
     let profile = Profile { plane, outer: polygon(&corners.map(tidy_point)), holes: Vec::new() };
     let sheet = k.create_body_from_profile(&work.tag(&format!("s{i}.window.profile")), &profile)?;
     let distance = tidy(snap.thickness / 2.0 + snap.clearance + site.wall + LIFT);
-    let extrude = Extrude { distance, direction: Some(outward) };
+    let extrude = Extrude { distance, direction: Some(plane.normal) };
     let made = k.extrude(&work.tag(&format!("s{i}.window")), sheet.body, &extrude);
     let _ = k.release(sheet.body);
     let made = work.keep(made)?;
     work.name(&made, index, |role| match side(role) {
         Some(0) => Some(PlasticPart::WindowLedge),
-        Some(1) => Some(PlasticPart::WindowRight),
+        Some(1) => Some(PlasticPart::WindowLeft),
         Some(2) => Some(PlasticPart::WindowTop),
-        Some(3) => Some(PlasticPart::WindowLeft),
+        Some(3) => Some(PlasticPart::WindowRight),
         _ => None,
     });
     let blind = "The window does not go through the wall. Move it closer to the wall, or check the part's wall \

@@ -556,13 +556,18 @@ fn a_rib_runs_from_its_drawn_ends_out_into_the_walls() {
     let out = summed(12.0, |h| wide(h) * (short(h) + (100.0 - t * h) - (30.0 - t * (23.0 - h))));
     adds(&mut doc, rib(parting, &stand, [(0.0, -20.0), (0.0, 100.0)], 12.0), out);
 
-    // Walls that take in only the lower part of an end say so. A lower rib reaches them.
+    // Walls lower than the rib take in only the lower part of its ends, which show above them.
     let (mut doc, parting) = part("Tray", on_top(1.0, 2.0));
     wall(&mut doc, parting, 10.0, (ExtrudeOp::Boss, false), rounded(100.0, 60.0, 6.0));
     wall(&mut doc, parting, 8.0, (ExtrudeOp::Cut, false), rounded(96.0, 56.0, 4.0));
     let stand = PlasticStart::Face { face: face(&doc, -Vec3::Z, -8.0) };
     let line = [(20.0, -20.0), (20.0, 20.0)];
-    refuses(&mut doc, rib(parting, &stand, line, 9.0), "only a part of the rib's end");
+    // They end in the middle of the walls, to a hundredth: 28 inside at the floor, 30 outside at the rim.
+    let inner = |h: f64| 28.0 - t * (8.0 - h);
+    let end = (100.0 * (inner(0.0) + 30.0) / 2.0).round() / 100.0;
+    let over = summed(8.0, |h| wide(h) * 2.0 * inner(h)) + summed(1.0, |h| wide(8.0 + h) * 2.0 * (end - t * (8.0 + h)));
+    adds(&mut doc, rib(parting, &stand, line, 9.0), over);
+    doc.undo().unwrap();
     adds(&mut doc, rib(parting, &stand, line, 7.0), summed(7.0, |h| wide(h) * (56.0 - 2.0 * t * (8.0 - h))));
 
     // One that stands on nothing is not left in the air.
@@ -571,6 +576,136 @@ fn a_rib_runs_from_its_drawn_ends_out_into_the_walls() {
     let FeatureKind::Rib(drawn) = &mut free else { panic!("a rib") };
     drawn.ends = RibEnds::AsDrawn;
     refuses(&mut doc, free, "stand apart");
+}
+
+#[test]
+fn a_rib_ends_in_the_first_thing_its_line_meets() {
+    let t = tan(1.0);
+    let wide = |h: f64| 1.2 - 2.0 * t * h;
+    let stand = |doc: &Document| PlasticStart::Face { face: face(doc, -Vec3::Z, -23.0) };
+
+    // Drawn to the middle of a lower rib and of a lower boss, it ends there and not at the far
+    // wall. The same from the other end of the line.
+    for line in [[(20.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (20.0, 0.0)]] {
+        let (mut doc, parting) = housing();
+        let floor = stand(&doc);
+        add(&mut doc, rib(parting, &floor, [(0.0, -20.0), (0.0, 20.0)], 10.0));
+        let half = |h: f64| wide(h) * (48.0 - t * (23.0 - h) - t * h);
+        let shared = summed(10.0, |h| wide(h) * (wide(h) / 2.0 - t * h));
+        adds(&mut doc, rib(parting, &floor, line, 12.0), summed(12.0, half) - shared);
+
+        let (mut doc, parting) = housing();
+        let floor = stand(&doc);
+        add(&mut doc, boss(parting, &floor, &[(0.0, 0.0)], (6.0, 8.0), None));
+        let shared = summed(8.0, |h| strip(3.0 - t * h, wide(h)) / 2.0 - wide(h) * t * h);
+        adds(&mut doc, rib(parting, &floor, line, 10.0), summed(10.0, half) - shared);
+    }
+
+    // Drawn short of a lower boss on a plate, it runs on into the boss's near side.
+    let (mut doc, parting, top) = plate(rounded(100.0, 60.0, 6.0), 2.0, &[]);
+    let top = PlasticStart::Face { face: top };
+    add(&mut doc, boss(parting, &top, &[(30.0, 0.0)], (6.0, 5.0), None));
+    let end = 27.0 + 1.0 + ((2.0 * t * 8.0) * 100.0).round() / 100.0;
+    let shared = summed(5.0, |h| strip(3.0 - t * h, wide(h)) / 2.0 - wide(h) * (30.0 - end + t * h));
+    let whole = summed(8.0, |h| wide(h) * (end + 20.0 - 2.0 * t * h));
+    adds(&mut doc, rib(parting, &top, [(-20.0, 0.0), (-3.0, 0.0)], 8.0), whole - shared);
+
+    // Drawn to the far side of a lower rib, wherever the two stand.
+    for at in [0.0, 7.3, -13.7, 11.9, -21.4, 0.7] {
+        let (mut doc, parting, top) = plate(rounded(100.0, 60.0, 6.0), 2.0, &[]);
+        let top = PlasticStart::Face { face: top };
+        add(&mut doc, rib(parting, &top, [(at, -10.0), (at, 10.0)], 3.0));
+        let whole = summed(8.0, |h| wide(h) * (20.6 - 2.0 * t * h));
+        let shared = summed(3.0, |h| wide(h).powi(2));
+        adds(&mut doc, rib(parting, &top, [(at + 20.0, 0.0), (at - 0.6, 0.0)], 8.0), whole - shared);
+    }
+}
+
+#[test]
+fn a_rib_fills_the_room_up_to_a_wall_that_leans_or_curves_away() {
+    // Walls that lean further over the rib's height than they are thick.
+    for (draft, height) in [(10.0, 8.0), (10.0, 15.0), (10.0, 20.0), (12.0, 10.0), (12.0, 20.0)] {
+        let (mut doc, parting) = part("Leaning", on_top(draft, 2.0));
+        wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, false), rounded(100.0, 60.0, 10.0));
+        wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, false), rounded(96.0, 56.0, 8.0));
+        let floor = PlasticStart::Face { face: face(&doc, -Vec3::Z, -23.0) };
+        let mut kind = rib(parting, &floor, [(3.0, -10.0), (3.0, 10.0)], height);
+        let FeatureKind::Rib(drawn) = &mut kind else { panic!("a rib") };
+        drawn.draft_deg = Some(1.0);
+        let (s, t) = (tan(1.0), tan(draft));
+        adds(&mut doc, kind, summed(height, |h| (1.2 - 2.0 * s * h) * (56.0 - 2.0 * t * (23.0 - h))));
+    }
+
+    // A round wall no thicker than the rib, met further and further from its middle.
+    for (draft, height, off) in
+        [(1.0, 10.0, 0.0), (1.0, 10.0, 30.0), (1.0, 10.0, 34.0), (1.0, 10.0, 36.0), (1.5, 20.0, 0.0)]
+    {
+        let (mut doc, parting) = part("Round", on_top(draft, 1.0));
+        wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, false), round(80.0));
+        wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, false), round(78.0));
+        let floor = PlasticStart::Face { face: face(&doc, -Vec3::Z, -23.0) };
+        let t = tan(draft);
+        let slice = |h: f64| {
+            let (r, half) = (39.0 - t * (23.0 - h), 0.6 - t * h);
+            cap(r, off - half) - cap(r, off + half)
+        };
+        let expected = if off == 0.0 {
+            summed(height, |h| strip(39.0 - t * (23.0 - h), 1.2 - 2.0 * t * h))
+        } else {
+            summed(height, slice)
+        };
+        adds(&mut doc, rib(parting, &floor, [(-5.0, off), (5.0, off)], height), expected);
+    }
+}
+
+#[test]
+fn left_and_right_are_seen_from_the_top_of_the_feature_whichever_way_it_rises() {
+    for flip in [false, true] {
+        let up = if flip { -Vec3::Z } else { Vec3::Z };
+        let start = PlasticStart::Parting { flip };
+        // The sides named left and right lie on those sides of a direction, seen with `up` up.
+        let sided = |doc: &Document, names: [&str; 2], ahead: Vec3| {
+            let labels = doc.face_labels(doc.body().unwrap());
+            let topology = doc.kernel().topology(doc.body().unwrap()).unwrap();
+            for (name, side) in names.into_iter().zip([-1.0, 1.0]) {
+                let named = |id: FaceId| {
+                    labels.iter().any(|(face, l)| *face == id && l.as_ref().is_some_and(|l| l.text.ends_with(name)))
+                };
+                let faces: Vec<f64> = topology
+                    .faces
+                    .iter()
+                    .filter(|face| named(face.id))
+                    .map(|face| side * face.centroid.dot(ahead.cross(up)))
+                    .collect();
+                assert!(!faces.is_empty() && faces.iter().all(|at| *at > 0.1), "{flip} {name}: {faces:?}");
+            }
+        };
+
+        // A plate on the other side of the parting plane carries them.
+        let base = || {
+            let (mut doc, parting) = part("Plate", on_top(1.0, 2.0));
+            wall(&mut doc, parting, 2.0, (ExtrudeOp::Boss, !flip), rounded(100.0, 60.0, 6.0));
+            (doc, parting)
+        };
+        let (mut doc, parting) = base();
+        add(&mut doc, rib(parting, &start, [(-20.0, 0.0), (20.0, 0.0)], 5.0));
+        sided(&doc, ["\u{b7} Left side", "\u{b7} Right side"], Vec3::X);
+        let one = |window: bool, at: f64| {
+            let FeatureKind::Snap(mut snap) = hooks(parting, start.clone(), window) else { panic!("hooks") };
+            snap.places = vec![SnapPlace { point: P2::new(0.0, at), angle_deg: 90.0 }];
+            FeatureKind::Snap(snap)
+        };
+        let (mut doc, _) = base();
+        add(&mut doc, one(false, 0.0));
+        sided(&doc, ["\u{b7} Left side", "\u{b7} Right side"], Vec3::Y);
+
+        // The window for that hook, in a housing open at the parting plane.
+        let (mut doc, parting) = part("Housing", on_top(1.0, 2.0));
+        wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, flip), rounded(100.0, 60.0, 6.0));
+        wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, flip), rounded(96.0, 56.0, 4.0));
+        add(&mut doc, one(true, 27.3));
+        sided(&doc, ["Window left side", "Window right side"], Vec3::Y);
+    }
 }
 
 #[test]

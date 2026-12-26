@@ -292,7 +292,7 @@ impl Cage {
         for (axis, wanted) in to.into_iter().enumerate() {
             let Some(wanted) = wanted else { continue };
             let [low, high] = body[axis];
-            if wanted <= Num::ZERO || !(high > low) {
+            if wanted <= Num::ZERO || high <= low {
                 return Err(Refusal::edit("A size must be more than zero."));
             }
             // A mirrored body stays about its mirror.

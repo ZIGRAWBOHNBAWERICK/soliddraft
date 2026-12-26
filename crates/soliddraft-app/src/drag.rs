@@ -76,6 +76,7 @@ impl Dimension {
             | FeatureKind::ImportStep(_)
             | FeatureKind::Lattice(_)
             | FeatureKind::Gyroid(_)
+            | FeatureKind::Form(_)
             | FeatureKind::Revolve(_)
             | FeatureKind::Loft(_)
             | FeatureKind::Sweep(_) => None,
@@ -138,6 +139,7 @@ pub fn edit_command(id: FeatureId, kind: FeatureKind) -> Option<Command> {
         | FeatureKind::Wrap(_)
         | FeatureKind::Revolve(_)
         | FeatureKind::Loft(_)
+        | FeatureKind::Form(_)
         | FeatureKind::Sweep(_)) => Command::EditFeature { id, kind },
         FeatureKind::Combine { .. }
         | FeatureKind::ReferencePlane(_)

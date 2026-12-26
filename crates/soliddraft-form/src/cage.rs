@@ -1,6 +1,6 @@
 //! The cage as it is saved, and the rules a legal one keeps.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -330,7 +330,7 @@ impl Cage {
 
     fn check_body(&self) -> Result<(), Refusal> {
         if self.faces.is_empty() {
-            return Err(Refusal::NotClosed { faces: Vec::new() });
+            return Err(Refusal::Format("there are no faces".into()));
         }
         // Each directed edge once, and its reverse once.
         let topology = Topology::new(self.points.len(), &self.faces);
@@ -388,10 +388,10 @@ impl Cage {
 
     fn check_mirrors(&self) -> Result<(), Refusal> {
         let count = self.points.len();
-        let faces: HashMap<[u32; 4], ()> = if self.mirrors.is_empty() {
-            HashMap::new()
+        let faces: HashSet<[u32; 4]> = if self.mirrors.is_empty() {
+            HashSet::new()
         } else {
-            self.faces.iter().map(|face| (turned(*face), ())).collect()
+            self.faces.iter().map(|&face| turned(face)).collect()
         };
         let mut wrong = BTreeSet::new();
         for (position, mirror) in self.mirrors.iter().enumerate() {
@@ -413,7 +413,7 @@ impl Cage {
             // The image of a face runs the other way round.
             for face in &self.faces {
                 let [a, b, c, d] = face.map(|corner| image[corner as usize]);
-                if !faces.contains_key(&turned([a, d, c, b])) {
+                if !faces.contains(&turned([a, d, c, b])) {
                     wrong.extend(face.iter().map(|&corner| self.point_ids[corner as usize]));
                 }
             }

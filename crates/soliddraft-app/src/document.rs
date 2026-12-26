@@ -1214,7 +1214,7 @@ impl FeatureKind {
             FeatureKind::Scan(_) => "Scan",
             FeatureKind::Lattice(_) => "Lattice",
             FeatureKind::Gyroid(_) => "Gyroid",
-            FeatureKind::Form(_) => "Freeform",
+            FeatureKind::Form(_) => "Form",
         }
     }
 
@@ -1253,7 +1253,7 @@ impl FeatureKind {
             FeatureKind::Scan(_) => "scan",
             FeatureKind::Lattice(_) => "lattice",
             FeatureKind::Gyroid(_) => "gyroid",
-            FeatureKind::Form(_) => "freeform",
+            FeatureKind::Form(_) => "form",
         }
     }
 
@@ -1797,7 +1797,7 @@ impl Feature {
             ),
             FeatureKind::Lattice(l) => self.field_summary(l.accuracy_mm),
             FeatureKind::Gyroid(g) => self.field_summary(g.accuracy_mm),
-            FeatureKind::Form(f) => format!("{} faces", f.cage.faces.len()),
+            FeatureKind::Form(f) => format!("{} faces", f.cage.faces().len()),
         }
     }
 
@@ -6790,6 +6790,10 @@ impl Document {
                                 format!("{:.4} mm", fit.part_to_scan.max_mm),
                             ));
                         }
+                    }
+                    FeatureKind::Form(f) => {
+                        details.push(("Cage faces".to_owned(), f.cage.faces().len().to_string()));
+                        details.push(("Cage points".to_owned(), f.cage.points().len().to_string()));
                     }
                     FeatureKind::ImportStep(i) => {
                         details.push(("File".to_owned(), i.source_name.clone()));

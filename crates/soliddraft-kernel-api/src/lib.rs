@@ -65,7 +65,7 @@ pub use field::{
     DistanceGrade, ExactRange, ExchangedMoments, FieldMass, FieldMassAccuracy, Grade, GradeAxis, GradeFaces, GradeKind,
     GradedField, LinearGrade, PointGrade, ProxyMoments, RadialGrade, StandInExport, StandInReport,
 };
-pub use form::{CAGE_FORM, Cage, CageAxis, CageFault, CageMirror, CageRefusal, FormPatch, MOST_CAGE_FACES};
+pub use form::{FormPatch, form_bounds};
 pub use geometry::{Aabb, Plane, Point2, Vec3};
 pub use gpu_preview::GpuPreview;
 pub use history::{EntityChanges, FaceOrigin, FaceRole, HistoryRecord, HolePart, OpKind, Origin, Split};
@@ -83,6 +83,7 @@ pub use profile::{BezierControls, Loop, PROFILE_JOIN_TOLERANCE, Profile, Profile
 pub use scene_solid::{
     BrepSolid, BrepValues, FittedFaces, MeshSolid, ReplacedTriangles, SceneBrep, SceneMesh, SolidSource, StayedFlat,
 };
+pub use soliddraft_form::Cage;
 pub use step_structure::{StepComponent, StepContent, StepDefinition, StepProblem, StepStructure};
 pub use sweep::{ArcTurn, PathOffset, PathSegment, Sweep, SweepOrientation};
 
@@ -1816,7 +1817,7 @@ pub trait Kernel: Send + Sync {
     }
 
     /// The solid a cage makes, checked. Its faces take [`FaceRole::Form`] with the cage face
-    /// each comes from. A cage that bounds no solid is refused with a [`CageRefusal`]'s words.
+    /// each comes from. A cage whose surface passes through itself is refused.
     fn form_solid(&self, tag: &OpTag, cage: &Cage) -> KernelResult<OpResult> {
         let _ = (tag, cage);
         Err(KernelError::Unsupported("Coming soon".into()))

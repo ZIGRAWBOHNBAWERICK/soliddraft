@@ -85,10 +85,7 @@ impl SolidDraftApp {
                     // The lattice's controls arrive with its editor slice.
                     FeatureKind::Lattice(l) => EditorParams::Lattice(l.clone()),
                     FeatureKind::Gyroid(g) => EditorParams::Gyroid(g.clone()),
-                    FeatureKind::Form(f) => match crate::form::FormEditor::open(&f.cage) {
-                        Ok(form) => EditorParams::Form(Box::new(form)),
-                        Err(why) => return self.state.note(why, NoteKind::Error),
-                    },
+                    FeatureKind::Form(f) => EditorParams::Form(Box::new(crate::form::FormEditor::of(f.cage.clone()))),
                 };
                 if self.state.in_sketch() {
                     self.apply(ctx, AppAction::ExitSketch);

@@ -46,9 +46,7 @@ fn edit(cage: &Cage, step: &Step) -> Edit {
         },
         3 => Edit::Place { point: cage.point_ids()[second % cage.points().len()], at: value },
         4 | 5 => Edit::PullOut {
-            faces: vec![cage.face_ids()[first % cage.faces().len()], cage.face_ids()[second % cage.faces().len()]]
-                [..1 + third % 2]
-                .to_vec(),
+            faces: [first, second].map(|pick| cage.face_ids()[pick % cage.faces().len()])[..1 + third % 2].to_vec(),
             by: if step.tool == 4 { Pull::Along(value[0]) } else { Pull::By(value) },
         },
         6 | 7 => Edit::AddLoop {

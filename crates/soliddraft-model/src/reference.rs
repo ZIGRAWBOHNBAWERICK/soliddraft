@@ -136,7 +136,7 @@ pub enum Generator {
     /// The smooth face of a freeform solid that follows one face of its cage.
     Form {
         /// The cage face's lasting number.
-        face: u64,
+        face: u32,
     },
     /// A face of a sheet metal bend or edge flange.
     Sheet {

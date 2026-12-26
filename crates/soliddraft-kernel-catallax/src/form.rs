@@ -14,12 +14,12 @@ use crate::CatallaxKernel;
 
 /// Each cage face as a bicubic patch.
 pub(super) fn surface(cage: &Cage) -> KernelResult<Vec<FormPatch>> {
-    let points = checked(cage)?;
+    let points = places(cage);
     if true {
         return drawn(cage, &points);
     }
     let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
-    let patch = |(face, corners): (&u64, &[u32; 4])| {
+    let patch = |(face, corners): (&u32, &[u32; 4])| {
         let [a, b, c, d] = corners.map(|p| points[p as usize]);
         let row = |i: i32| {
             let u = f64::from(i) / 3.0;
@@ -29,49 +29,51 @@ pub(super) fn surface(cage: &Cage) -> KernelResult<Vec<FormPatch>> {
         let points = (0..4).map(row).collect();
         FormPatch { face: *face, knots_u: knots.clone(), knots_v: knots.clone(), points }
     };
-    Ok(cage.face_ids.iter().zip(&cage.faces).map(patch).collect())
+    Ok(cage.face_ids().iter().zip(cage.faces()).map(patch).collect())
 }
 
 fn drawn(cage: &Cage, points: &[Vec3]) -> KernelResult<Vec<FormPatch>> {
     use crate::form_draw::{FormCage, FormLayout};
     let own = FormCage::new(
-        cage.points
+        cage.points()
             .iter()
-            .map(|p| p.each_ref().map(|v| catallax_numbers::Rational::parse(v).expect("checked")))
+            .map(|p| p.each_ref().map(|v| catallax_numbers::Rational::parse(&v.to_string()).expect("a number")))
             .collect(),
-        cage.point_ids.clone(),
-        cage.faces.iter().map(|f| f.map(|p| p as usize)).collect(),
-        cage.face_ids.clone(),
+        cage.point_ids().iter().copied().map(u64::from).collect(),
+        cage.faces().iter().map(|f| f.map(|p| p as usize)).collect(),
+        cage.face_ids().iter().copied().map(u64::from).collect(),
         &[],
     )
     .map_err(|fault| KernelError::InvalidInput(fault.detail))?;
     let places: Vec<[f64; 3]> = points.iter().map(|p| [p.x, p.y, p.z]).collect();
     let faces = FormLayout::new(&own).surface(&places).faces;
-    Ok(faces
-        .into_iter()
-        .map(|f| FormPatch {
-            face: f.id,
-            knots_u: f.knots.clone(),
-            knots_v: f.knots,
-            points: f
-                .controls
-                .chunks(f.count)
-                .map(|row| row.iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect())
-                .collect(),
-        })
-        .collect())
+    let patch = |(f, face): (crate::form_draw::FormFace, &u32)| FormPatch {
+        face: *face,
+        knots_u: f.knots.clone(),
+        knots_v: f.knots,
+        points: f
+            .controls
+            .chunks(f.count)
+            .map(|row| row.iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect())
+            .collect(),
+    };
+    Ok(faces.into_iter().zip(cage.face_ids()).map(patch).collect())
 }
 
 /// The cage's solid.
 pub(super) fn solid(kernel: &CatallaxKernel, tag: &OpTag, cage: &Cage) -> KernelResult<OpResult> {
-    let points = checked(cage)?;
-    let (file, faces) = step(cage, &points);
-    kernel.build_form_file(tag, &file, &faces)
+    let (file, faces) = step(cage, &places(cage));
+    kernel.build_form_file(tag, &file, &faces).map_err(|error| match error {
+        KernelError::InvalidInput(_) => KernelError::InvalidInput(
+            "This shape could not be built. Check that its cage does not pass through itself.".into(),
+        ),
+        other => other,
+    })
 }
 
-fn checked(cage: &Cage) -> KernelResult<Vec<Vec3>> {
-    cage.check().map_err(|refusal| KernelError::InvalidInput(refusal.to_string()))?;
-    Ok((0..cage.points.len()).filter_map(|i| cage.point(i)).collect())
+fn places(cage: &Cage) -> Vec<Vec3> {
+    let place = |p: &[soliddraft_form::Num; 3]| Vec3::new(p[0].to_f64(), p[1].to_f64(), p[2].to_f64());
+    cage.points().iter().map(place).collect()
 }
 
 /// The STEP statements written so far; statement `n` is entity `#n+1`.
@@ -94,7 +96,7 @@ impl Step {
 }
 
 /// The cage as a STEP file of one solid, and the cage face of each of the file's faces.
-fn step(cage: &Cage, points: &[Vec3]) -> (Vec<u8>, BTreeMap<String, u64>) {
+fn step(cage: &Cage, points: &[Vec3]) -> (Vec<u8>, BTreeMap<String, u32>) {
     let mut text = Step::default();
     let vertices: Vec<usize> = points
         .iter()
@@ -106,7 +108,7 @@ fn step(cage: &Cage, points: &[Vec3]) -> (Vec<u8>, BTreeMap<String, u64>) {
     let mut edges: BTreeMap<(u32, u32), usize> = BTreeMap::new();
     let mut faces = Vec::new();
     let mut names = BTreeMap::new();
-    for (id, face) in cage.face_ids.iter().zip(&cage.faces) {
+    for (id, face) in cage.face_ids().iter().zip(cage.faces()) {
         for loop_ in flat_loops(face, points) {
             let normal = loop_normal(&loop_, points);
             let uses: Vec<usize> = (0..loop_.len())

@@ -1981,6 +1981,12 @@ fn registry() -> Vec<CommandSpec> {
         cmd("edit_loft", "Edit loft", Icon::Loft, "Change loft profiles or side shape")
             .agents(Agents::Verb, "Change the ordered profiles and side shape of an existing loft.", tools::edit_loft_params)
             .undo(Undo::Step),
+        cmd("form", "Form", Icon::Cad("loft"), "Add a freeform shape from a box, a ring or a cage")
+            .agents(Agents::Verb, "A smooth body follows a cage of four-sided faces. Start from a box or a ring around the origin, or give a whole cage, then pull it with edit_form. part.feature answers the cage with the numbers of its points and faces. Each face of the body is named after its cage face.", crate::form_lines::form_params)
+            .undo(Undo::Step),
+        cmd("edit_form", "Edit form", Icon::Cad("loft"), "Pull a freeform shape's cage")
+            .agents(Agents::Verb, "Move, turn or scale points, edges and faces, pull faces out, add a loop, keep a mirror or set the overall size, in order. Later cuts and rounds follow.", crate::form_lines::edit_form_params)
+            .undo(Undo::Step),
         // Cut.
         cmd("cut", "Cut", Icon::Cad("cut"), "Remove material: cut a sketch into the part")
             .on(Solid, "Remove", Large)

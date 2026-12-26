@@ -37,6 +37,7 @@ pub mod file;
 pub mod fillet_collect;
 pub mod form;
 pub mod form_bar;
+pub mod form_lines;
 pub mod formula_help;
 pub mod generators;
 pub mod geometry_message;

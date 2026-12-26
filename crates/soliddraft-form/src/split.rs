@@ -75,7 +75,8 @@ impl Cage {
                     } else {
                         let new = cage.points.len() as u32;
                         cage.points.push(self.shared_point(&key)?);
-                        cage.point_ids.push(cage.take_id());
+                        let id = cage.take_id();
+                        cage.point_ids.push(id);
                         made.insert(key.clone(), new);
                         order.push(key);
                         new
@@ -85,11 +86,6 @@ impl Cage {
             for i in 0..u.len() - 1 {
                 for j in 0..v.len() - 1 {
                     let cell = [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]];
-                    for side in 0..4 {
-                        if cage.points[cell[side] as usize] == cage.points[cell[(side + 1) % 4] as usize] {
-                            return Err(Refusal::edit("That edge is too short for a loop there."));
-                        }
-                    }
                     // The part at the face's first point keeps its id.
                     if (i, j) == (0, 0) {
                         cage.faces[face] = cell;

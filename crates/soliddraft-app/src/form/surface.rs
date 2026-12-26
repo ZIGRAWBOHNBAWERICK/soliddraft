@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::{DVec3, Vec3};
-use soliddraft_form::{Axis, Cage, Num};
-use soliddraft_kernel_api::{self as api, FormPatch, Kernel};
+use soliddraft_form::{Cage, Num};
+use soliddraft_kernel_api::{FormPatch, Kernel, form_bounds};
 
 use crate::document::{DisplayEdge, DisplayMesh};
 
@@ -20,33 +20,6 @@ pub(super) struct Shown {
     pub(super) faces: Arc<Vec<u32>>,
     /// The body's lowest and highest point on each axis.
     pub(super) body: [[f64; 2]; 3],
-}
-
-/// The cage as the kernel reads it.
-pub(crate) fn kernel_cage(cage: &Cage) -> api::Cage {
-    let mirror = |mirror: &soliddraft_form::Mirror| api::CageMirror {
-        axis: match mirror.axis() {
-            Axis::X => api::CageAxis::X,
-            Axis::Y => api::CageAxis::Y,
-            Axis::Z => api::CageAxis::Z,
-        },
-        points: (0..).zip(mirror.image()).filter(|(p, image)| p <= *image).map(|(p, image)| [p, *image]).collect(),
-    };
-    api::Cage {
-        form: api::CAGE_FORM,
-        points: cage.points().iter().map(|p| p.map(|v| v.to_string())).collect(),
-        point_ids: cage.point_ids().iter().copied().map(u64::from).collect(),
-        faces: cage.faces().to_vec(),
-        face_ids: cage.face_ids().iter().copied().map(u64::from).collect(),
-        next_id: u64::from(cage.next_id()),
-        mirror: cage.mirrors().iter().map(mirror).collect(),
-    }
-}
-
-/// The cage a part holds, for the tools.
-pub(super) fn own_cage(cage: &api::Cage) -> Result<Cage, String> {
-    let written = serde_json::to_value(cage).map_err(|error| error.to_string())?;
-    serde_json::from_value(written).map_err(|error| error.to_string())
 }
 
 /// The weights of the four control points a cubic spline takes at a parameter, and of its
@@ -118,13 +91,11 @@ fn pieces(faces: usize) -> usize {
 
 /// The smooth body of a cage.
 pub(super) fn smooth(cage: &Cage, kernel: &dyn Kernel) -> Result<Shown, String> {
-    let patches = kernel.form_surface(&kernel_cage(cage)).map_err(|error| error.to_string())?;
+    let patches = kernel.form_surface(cage).map_err(|error| error.to_string())?;
     let n = pieces(patches.len());
     let mut mesh = Mesh::default();
     let mut weights: Vec<(Vec<f64>, Vec<Weights>)> = Vec::new();
     let mut faces = Vec::new();
-    let mut body = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
-    let mut best = Vec::with_capacity(patches.len());
     for (patch, corners) in patches.iter().zip(cage.faces()) {
         for knots in [&patch.knots_u, &patch.knots_v] {
             if !weights.iter().any(|(own, _)| own == knots) {
@@ -136,27 +107,12 @@ pub(super) fn smooth(cage: &Cage, kernel: &dyn Kernel) -> Result<Shown, String> 
         let of = |knots: &[f64]| &weights.iter().find(|(own, _)| own == knots).expect("made above").1;
         let (us, vs) = (of(&patch.knots_u), of(&patch.knots_v));
         let start = mesh.0.positions.len() as u32;
-        let mut extremes = [[(f64::INFINITY, 0, 0), (f64::NEG_INFINITY, 0, 0)]; 3];
-        for (i, u) in us.iter().enumerate() {
-            for (j, v) in vs.iter().enumerate() {
+        for u in us {
+            for v in vs {
                 let [at, along, across] = point(patch, u, v);
                 mesh.vertex(at, along.cross(across));
-                for axis in 0..3 {
-                    let [low, high] = &mut extremes[axis];
-                    if at[axis] < low.0 {
-                        *low = (at[axis], i, j);
-                    }
-                    if at[axis] > high.0 {
-                        *high = (at[axis], i, j);
-                    }
-                }
             }
         }
-        for axis in 0..3 {
-            body[axis][0] = body[axis][0].min(extremes[axis][0].0);
-            body[axis][1] = body[axis][1].max(extremes[axis][1].0);
-        }
-        best.push(extremes);
         let wide = n as u32 + 1;
         let id = |i: usize, j: usize| start + i as u32 * wide + j as u32;
         for i in 0..n {
@@ -165,7 +121,7 @@ pub(super) fn smooth(cage: &Cage, kernel: &dyn Kernel) -> Result<Shown, String> 
                 mesh.0.indices.extend([a, b, c, a, c, d]);
             }
         }
-        faces.extend(std::iter::repeat_n(patch.face as u32, 2 * n * n));
+        faces.extend(std::iter::repeat_n(patch.face, 2 * n * n));
         // Each edge is drawn once, by the face that runs along it upwards.
         for side in 0..4 {
             if corners[side] < corners[(side + 1) % 4] {
@@ -180,46 +136,13 @@ pub(super) fn smooth(cage: &Cage, kernel: &dyn Kernel) -> Result<Shown, String> 
             }
         }
     }
-    // The furthest points lie between the ones drawn.
-    for axis in 0..3 {
-        let near = 0.02 * (body[axis][1] - body[axis][0]);
-        for end in 0..2 {
-            let sign = if end == 0 { -1.0 } else { 1.0 };
-            let edge = body[axis][end];
-            for (patch, extremes) in patches.iter().zip(&best) {
-                let (value, i, j) = extremes[axis][end];
-                if (edge - value).abs() <= near {
-                    let far = furthest(patch, axis, sign, [i as f64 / n as f64, j as f64 / n as f64], 1.0 / n as f64);
-                    body[axis][end] = sign * (sign * body[axis][end]).max(far);
-                }
-            }
-        }
-    }
-    Ok(Shown { cage: cage.clone(), smooth: Arc::new(mesh.0), flat: Arc::new(flat(cage)), faces: Arc::new(faces), body })
-}
-
-/// `sign` times the furthest a patch goes along an axis, near a point of it: a search that
-/// halves its step each time no neighbour is further.
-fn furthest(patch: &FormPatch, axis: usize, sign: f64, mut at: [f64; 2], mut step: f64) -> f64 {
-    let ends = [&patch.knots_u, &patch.knots_v].map(|knots| knots.last().copied().unwrap_or(1.0));
-    let value = |[u, v]: [f64; 2]| {
-        let (u, v) = (Weights::at(&patch.knots_u, u * ends[0]), Weights::at(&patch.knots_v, v * ends[1]));
-        sign * point(patch, &u, &v)[0][axis]
-    };
-    let mut best = value(at);
-    while step > 1e-6 {
-        let around = [[step, 0.0], [-step, 0.0], [0.0, step], [0.0, -step]];
-        let next = around
-            .map(|by| [(at[0] + by[0]).clamp(0.0, 1.0), (at[1] + by[1]).clamp(0.0, 1.0)])
-            .map(|at| (value(at), at))
-            .into_iter()
-            .max_by(|a, b| a.0.total_cmp(&b.0));
-        match next {
-            Some((further, to)) if further > best => (best, at) = (further, to),
-            _ => step /= 2.0,
-        }
-    }
-    best
+    Ok(Shown {
+        cage: cage.clone(),
+        smooth: Arc::new(mesh.0),
+        flat: Arc::new(flat(cage)),
+        faces: Arc::new(faces),
+        body: form_bounds(&patches),
+    })
 }
 
 /// The cage's own faces, each as two triangles.

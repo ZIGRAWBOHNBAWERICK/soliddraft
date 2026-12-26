@@ -220,14 +220,9 @@ impl FormEditor {
         }
     }
 
-    /// The editor on the cage a part holds.
-    pub fn open(cage: &soliddraft_kernel_api::Cage) -> Result<Self, String> {
-        surface::own_cage(cage).map(Self::of)
-    }
-
     /// The feature the shape makes.
     pub(crate) fn feature(&self) -> soliddraft_model::FormFeature {
-        soliddraft_model::FormFeature { cage: surface::kernel_cage(&self.cage) }
+        soliddraft_model::FormFeature { cage: self.cage.clone() }
     }
 
     pub fn cage(&self) -> &Cage {

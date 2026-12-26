@@ -38,9 +38,11 @@ The palette exposes named commands in two columns. Every tool remains reachable 
 scrolling at shorter window heights. Keep the name visible beside its icon. Smart
 Dimension, Move entities, Copy entities, Rotate entities and Scale entities are
 visible tools. Do not hide sketch tools inside Modify or Transform dropdowns.
-Unavailable commands say "Coming soon" in the public UI, including their tooltips.
-Context menus leave them out until they work.
-Do not show implementation details or ticket numbers there.
+A command, card or page appears only once it works. A refusal says in one sentence what
+cannot be done and what to do instead; `soliddraft_kernel_api::cannot` writes it and
+`geometry_message::for_user` keeps codes and ids off the screen. "Coming soon" needs an
+entry in `ci/coming-soon.json` that names an open roadmap step (`ci/test_user_text.py`).
+Do not show implementation details or ticket numbers.
 
 ## Options and forms
 
@@ -293,7 +295,7 @@ stays visible. There is no docked Assistant pane or drawing Assistant workspace.
 
 Menus, palette entries, shortcuts and the command line use the same command
 registry. Preferences keeps Navigation and Interface shortcut settings shared
-across document types. Unavailable settings categories say "Coming soon".
+across document types. Every settings category has a page.
 Keyboard focus and edited bindings remain visible in menus and shortcut help.
 
 Icons come from `assets/icons` and `icons.rs`. The catalogue generator owns the

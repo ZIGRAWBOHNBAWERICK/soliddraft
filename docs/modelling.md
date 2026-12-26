@@ -27,10 +27,9 @@ features, combines as any two solids do.
 Part files save every body's features and their stable body identities. Existing
 single-body files keep their format and load into the original body. Parts with new
 bodies use `soliddraft-part/3`, so older applications refuse them instead of joining
-the bodies by mistake. Several-body
-export is coming soon. Combine the bodies into one solid before exporting, making a
-drawing, or inserting the part into an assembly. Several-solid STEP and IGES import
-is a separate follow-up and currently reports that it is coming soon.
+the bodies by mistake. A part of
+several bodies exports to IGES only. Combine the bodies into one solid before exporting
+to another format, making a drawing, or inserting the part into an assembly.
 
 ## Feature property panel
 
@@ -80,13 +79,13 @@ An extrusion or cut has these choices besides its end and depth:
 - Some starts are refused by name: a plane that contains the extrusion direction, Up to
   next from a plane at an angle, and Up to next or Up to face from a curved face. A
   curved face that the sketch reaches past, and a cylinder with other features on it,
-  are refused with the reason. A start on a ring (torus) face is coming soon.
+  are refused with the reason. A start on a ring (torus) face is refused.
 - Up to face stops where each line of the profile first meets the picked face: a planar
   face at any angle, a cylinder, a sphere, a cone without its tip, or a spline face such
   as the wall of a spline extrusion or the side of a loft. The face may lie on another
   body, so a new body with Merge result off can grow up to a face of the part. A profile
-  that reaches past the face is refused with the reason. A ring (torus) face and the tip
-  of a cone are coming soon. Joining the new solid to the part along a spline face, or
+  that reaches past the face is refused with the reason, as are a ring (torus) face and the
+  tip of a cone. Joining the new solid to the part along a spline face, or
   cutting along one, is refused with the reason; with Merge result off the new solid is a
   body of its own.
 - Flip direction turns the first direction round. An offset start turns with it.
@@ -99,13 +98,13 @@ An extrusion or cut has these choices besides its end and depth:
 - Thin feature sweeps a wall along the sketch's lines, arcs and circles instead of the
   closed regions: on one side (outside a closed contour unless reversed), centred, or on
   both sides with two thicknesses. An open chain's wall gets a straight end at each end.
-  A wall along a spline or an ellipse is coming soon.
+  A wall along a spline or an ellipse is refused.
 - Selected contours extrudes only the ticked closed regions. None ticked extrudes every
   region. A contour is named by the sketch curves around it, so moving them keeps it and
   deleting one loses it.
 
-The Draft option works without Direction 2 and Thin feature. A draft with either is
-coming soon.
+The Draft option works without Direction 2 and Thin feature. With either on, the box is
+grey and says which to turn off.
 
 Sharp taper narrows the sides by its angle as they leave the start, with sharp corners
 where they meet; a negative angle widens them, and each hole in the profile widens as
@@ -116,14 +115,14 @@ each line wall is a plane and each arc wall a cone of the taper angle, and two w
 that meet at a sharp corner share the curve where they cross. Outlines with an ellipse
 or a spline taper too, with each wall fitted within 0.01 mm of the true tapered wall.
 A sharp taper up to the next face or up to a face, one from a tilted or curved start,
-and one on a thin feature are coming soon.
+and one on a thin feature are refused with what to use instead.
 
 Hole stops Up to surface on a curved face or on a planar face at any angle, where each
 hole's sweep first meets it, as Up to face does for an extrusion. Offset from surface on
 a planar face at an angle
 ends on that face's plane moved the offset across it. Holes with a counterbore build
 both ways; a countersink or drill point with these ends, and an offset from a curved
-face, are coming soon.
+face, are refused with what to use instead.
 
 From, Direction 2, Thin feature and Selected contours require `soliddraft-part/6` or
 later. See [Native files](#native-files) for the full version chain.
@@ -177,21 +176,21 @@ Sweep carries a closed sketch along a path: a chain of lines and arcs, one splin
 one helix. The path starts on the profile, and the profile keeps its placement. Round
 profiles sweep through chains of lines and arcs as polygons do. Ellipse and spline-edged
 profiles sweep along a line or along a spline that keeps direction. Through an arc, or
-turned by a twist or a guide, they show Coming soon.
+turned by a twist or a guide, they are refused with what to draw instead.
 
 The Profile setting says how the profile turns. Keep direction moves it without
 turning it. Turn with the path turns it only as much as the path turns, with a turn
 axis to set where the path doubles back. A helix turns the profile about the helix
 axis as it rises, which a thread or a spring needs. Keep direction along an arc and
-Turn with the path along a spline show Coming soon.
+Turn with the path along a spline are grey and say what to use instead.
 
 Along one line, arc or spline, the profile can also turn by a twist or follow a guide.
 Twist adds a rotation about the path, in degrees, spread evenly along it. A guide is a
 second path that the profile keeps facing at the same fraction of their lengths. Add
 guide starts it as a copy of the path beside the profile, so nothing turns until its
 points move. A twisted or guided sweep builds within the part's accuracy rather than
-exactly, like a helix. Along a path of several segments or a helix, Twist and Add guide
-show Coming soon.
+exactly, like a helix. Twist and Add guide need
+a path of one piece; along several segments or a helix they are grey and say so.
 
 Offset the path sweeps along the path's offset instead of the path as drawn, measured as
 for Split and Imprint below. The profile keeps its placement and moves as the offset does,
@@ -304,8 +303,8 @@ face inward. The Hole Wizard's head, its countersink under a counterbore, its cl
 above a countersink and its far side countersink become stages of the same stack.
 
 Each end's diameters shrink toward the core, and the stages from both ends must not
-meet. Far stages need a through hole. "Coming soon" shows for a countersink directly
-inside another countersink, and for stages on a slot hole or on a hole that ends at the
+meet. Far stages need a through hole. The app refuses a countersink directly
+inside another countersink, and stages on a slot hole or on a hole that ends at the
 next face or on a curved or tilted face. The core keeps its diameter and its faces keep their
 names when a stage changes, and a stage keeps its name when another stage at the same end
 changes size.
@@ -440,7 +439,7 @@ A hole or cut that crosses a bend is refused, also when the flange or an edit pu
 bend over it. So is a flange whose bend would take more than the sheet behind its edge, a
 flange that no relief can free from what stands beside it, and a relief that cuts the part
 into pieces. So is a flange that starts right where another bend ends, since the two need a
-relief between them. "Coming soon" shows for a
+relief between them. The app refuses a
 flange from an edge that runs at an angle to the model's axes, or from a tilted piece of
 the sheet. An open chain can still have bends at any angle.
 
@@ -847,7 +846,7 @@ their dependent builds; names and refusals are resolved by the new rebuild.
 
 `crates/soliddraft-model/tests/exit_test.rs` builds the sample L-bracket through the command layer, saves and reopens it, edits its base thickness and checks undo, redo and reference repair. Its saved inside fillet builds through Catallax's elementary fillet strips. Supported downstream features keep building.
 
-The document tests also reopen a part containing a chamfer and check that it rebuilds to the same body. Ribbon tests check that waiting commands stay visible, stay disabled and show Coming soon, and that the switched-on commands are enabled. These run in the workspace CI suite. The application scenarios in `ci/scenarios` build and edit each switched-on feature through MCP.
+The document tests also reopen a part containing a chamfer and check that it rebuilds to the same body. Ribbon tests check that everything the window offers has an action and that the switched-on commands are enabled. These run in the workspace CI suite. The application scenarios in `ci/scenarios` build and edit each switched-on feature through MCP.
 
 ## Chamfer setbacks and face accuracy
 

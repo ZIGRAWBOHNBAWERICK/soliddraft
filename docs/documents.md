@@ -424,7 +424,7 @@ and JSON reports still go to stdout.
   from then on follow the drawing's automatic update setting, as before.
 - **Newer version available.** When the part's revision is not the pinned one, the
   marker shows in the drawing tree (the model row under the document, with the
-  out-of-date glyph and the revision, and the header), the status bar, a bar over the
+  out-of-date glyph, and the header), the status bar, a bar over the
   sheet with a Rebuild button, and the Model reference panel (select the model row).
   Views that need updating show a mark in their tree row and a hatched border. The
   marker reads the resolver's answer, so it shows for a part that is not open, from its file.

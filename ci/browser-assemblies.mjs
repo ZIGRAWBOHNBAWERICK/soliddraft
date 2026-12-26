@@ -151,7 +151,16 @@ async function main() {
   await v.pick(await v.screen(second[0], second[1], second[2]));
   shown = await v.assembly('second pick', s => s.mate_panel.b);
   check(shown.mate_panel.a.component !== shown.mate_panel.b.component, `both picks are on one component: ${JSON.stringify(shown.mate_panel)}`);
+  check(shown.mate_panel.type === 'Coincident', `two flat faces choose ${shown.mate_panel.type}, not Coincident`);
+  shown = await v.assembly('coincident shown', s => s.mate_panel.shown || s.mate_panel.error);
+  check(shown.mate_panel.shown && shown.mates === 0, `the mate is not shown before it is made: ${shown.mate_panel.error}`);
   await v.shot('2-picked');
+  // A distance, which the Mate Controller drives later.
+  await v.click(await v.control('Mate type'));
+  await v.click(await v.control('Mate type: Distance'));
+  await v.click(await v.control('Mate value'));
+  await v.key('a', 'KeyA', 65, 2, 'a');
+  await v.type('0 mm');
   await v.key('Enter', 'Enter', 13, 0, '\r');
   shown = await v.assembly('mated', s => s.mates === 1 || s.mate_panel.error);
   check(shown.mates === 1, `the mate was refused: ${shown.mate_panel.error}`);

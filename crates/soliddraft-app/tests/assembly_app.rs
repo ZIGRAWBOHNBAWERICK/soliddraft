@@ -285,7 +285,7 @@ fn an_assembly_of_files_handed_over_saves_and_reopens_without_their_folder() {
     }
     let shown = assembly::shown(&state);
     assert_eq!(shown["open"], true);
-    assert_eq!(shown["name"], "Assembly1");
+    assert_eq!(shown["name"], "rig");
     assert_eq!(shown["dirty"], false);
     assert_eq!(shown["components"].as_array().map(Vec::len), Some(2));
     for c in shown["components"].as_array().unwrap() {

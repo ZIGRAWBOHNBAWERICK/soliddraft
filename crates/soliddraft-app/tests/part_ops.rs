@@ -263,7 +263,7 @@ fn the_assistants_change_waits_on_a_card_and_is_one_step() {
     let card = state.chat.book.proposals.last().expect("a card").clone();
     assert!(card.pending(), "nothing changes until it is applied");
     let made =
-        [("Components", "peg<2>"), ("Pattern", "4 round an axis, 90° apart"), ("Axis", "(0, 0, 1) through (40, 0, 0)")];
+        [("Components", "peg<1>"), ("Pattern", "4 round an axis, 90° apart"), ("Axis", "(0, 0, 1) through (40, 0, 0)")];
     assert_eq!(card.rows, rows(&made));
     assert_eq!(parts(&mut state), 1);
     state.apply_proposal(&card.id);
@@ -300,7 +300,7 @@ fn the_assistants_change_waits_on_a_card_and_is_one_step() {
     let fewer = json!({ "action": "pattern", "pattern_id": id, "count": 3, "skip": [] });
     let (_, _, said) = carded(&mut state, &provider, fewer);
     let changed = [
-        ("Components", "peg<2>"),
+        ("Components", "peg<1>"),
         ("Pattern", "3 round an axis, 120° apart; was 6 round an axis, 60° apart"),
         ("Axis", "(0, 0, 1) through (40, 0, 0)"),
         ("Left out", "none; was members 2, 4"),

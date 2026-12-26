@@ -1144,7 +1144,7 @@ fn a_fixed_part_is_held_against_drags_moves_and_mates() {
     assert_eq!(r.doc.assembly().format, "soliddraft-assembly/7");
 
     let said = r.doc.begin_drag(a.into()).unwrap_err().to_string();
-    assert_eq!(said, "a<2> is fixed. Float it to move it.");
+    assert_eq!(said, "a<1> is fixed. Float it to move it.");
     r.doc.move_by(&[a.into()], &Placement::translation(DVec3::X)).unwrap_err();
 
     // The later part is held instead, so the mate moves the earlier one.

@@ -1165,7 +1165,7 @@ fn the_sheet_panel_edits_and_clears_a_title_value_set_on_the_sheet() {
         list.items.iter().any(|i| matches!(i, soliddraft_drawing::display::Item::Text(t) if t.text == "Updated"));
     assert!(drawn, "the sheet draws the edited title");
 
-    click_label(&mut app, "Title: use document value");
+    click_label(&mut app, "Title: use model name");
     app.run_steps(2);
     assert_eq!(session(&app).sheet().format_overrides.get("title"), None);
     assert_eq!(shown(&app), document_title);
@@ -1471,7 +1471,7 @@ fn save_and_export_commit_focused_title_edits() {
 
     app.get_by_label("Title from field").focus();
     type_text(&mut app, "RigReleaseNote");
-    assert!(!session(&app).sheet().title_bindings.contains_key("title"));
+    assert_eq!(session(&app).sheet().title_bindings["title"], "Name");
     let svg = root.join("bracket.svg");
     drawing(&mut app, DrawingAction::Export { format: Format::Svg, path: Some(svg.clone()) });
     assert!(std::fs::read_to_string(svg).unwrap().contains("[unresolved property RigReleaseNote]"));

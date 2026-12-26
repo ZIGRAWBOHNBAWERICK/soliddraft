@@ -1002,8 +1002,14 @@ fn sheet_panel(ui: &mut egui::Ui, s: &mut DrawingSession, actions: &mut Vec<Draw
                 let Some(field) = template.title_block.fields.iter().find(|field| field.key == key) else { continue };
                 let current = display::field_value(&s.doc.drawing, si, field);
                 let own = sheet.format_overrides.contains_key(key);
-                let inherited =
-                    sheet.title_bindings.get(key).map(|name| format!("part property {name}")).or_else(|| {
+                let inherited = sheet
+                    .title_bindings
+                    .get(key)
+                    .map(|name| match name.as_str() {
+                        soliddraft_drawing::PART_NAME => "model name".to_owned(),
+                        name => format!("part property {name}"),
+                    })
+                    .or_else(|| {
                         (key == "revision" && display::table_revision(&s.doc.drawing).is_some())
                             .then(|| "revision table".to_owned())
                     });

@@ -284,13 +284,13 @@ fn form_pick_and_move_the_floating_child_in_the_window() {
     // A went in first, so it is fixed: the tree says so, its menu floats it and the panel
     // fixes it again.
     let fixed = |h: &App<'_>| session(h).doc.is_fixed(&path("2"));
-    let said = |h: &App<'_>| tree_row(h, "base<2>").accesskit_node().data().state_description().map(str::to_owned);
+    let said = |h: &App<'_>| tree_row(h, "base<1>").accesskit_node().data().state_description().map(str::to_owned);
     assert_eq!((fixed(&h), said(&h).as_deref()), (true, Some("Fixed")));
-    tree_row(&h, "base<2>").click_secondary();
+    tree_row(&h, "base<1>").click_secondary();
     h.run_steps(4);
     button(&mut h, "Float");
     assert_eq!((fixed(&h), said(&h)), (false, None));
-    tree_row(&h, "base<2>").click();
+    tree_row(&h, "base<1>").click();
     h.run_steps(4);
     button(&mut h, "Fix");
     assert!(fixed(&h), "the panel fixes it");
@@ -301,14 +301,14 @@ fn form_pick_and_move_the_floating_child_in_the_window() {
     }
 
     // Choose B, C and F in the tree, in that order, and form them from the context menu.
-    tree_row(&h, "pin<4>").click();
+    tree_row(&h, "pin<1>").click();
     h.run_steps(4);
-    for name in ["pin<5>", "pin<6>"] {
+    for name in ["pin<2>", "pin<3>"] {
         tree_row(&h, name).click_modifiers(Modifiers::COMMAND);
         h.run_steps(4);
     }
     assert_eq!(session(&h).chosen, [path("4"), path("5"), path("6")]);
-    tree_row(&h, "pin<4>").click_secondary();
+    tree_row(&h, "pin<1>").click_secondary();
     h.run_steps(4);
     button(&mut h, "Form subassembly…");
     assert!(h.state().state.assembly.form.open);
@@ -321,7 +321,7 @@ fn form_pick_and_move_the_floating_child_in_the_window() {
     assert!(pack.is_file());
     assert_eq!(session(&h).doc.undo_label(), Some("Form subassembly"));
     assert!(session(&h).expanded.contains(&path("16")), "the new sub-assembly opens in the tree");
-    for name in ["pack<16>", "pin<4>", "pin<5>", "pin<6>"] {
+    for name in ["pack<1>", "pin<1>", "pin<2>", "pin<3>"] {
         tree_row(&h, name);
     }
     view(&mut h, StandardView::Isometric);
@@ -333,7 +333,7 @@ fn form_pick_and_move_the_floating_child_in_the_window() {
     // The new sub-assembly is rigid; its row's menu makes it flexible, and back again.
     for flexible in [true, false, true] {
         assert_eq!(session(&h).doc.is_flexible(&path("16")), !flexible);
-        tree_row(&h, "pack<16>").click_secondary();
+        tree_row(&h, "pack<1>").click_secondary();
         h.run_steps(4);
         button(&mut h, if flexible { "Make flexible" } else { "Make rigid" });
         settle(&mut h);
@@ -405,10 +405,10 @@ fn form_pick_and_move_the_floating_child_in_the_window() {
     // The free nested F moves 2 mm along x through its placement fields; nothing else moves.
     let mates = session(&h).doc.assembly().mates.clone();
     // A top-level component's chevron sits 14 px into its row, under the Components heading.
-    let chevron = tree_row(&h, "pack<16>").rect();
+    let chevron = tree_row(&h, "pack<1>").rect();
     click_at(&mut h, egui::pos2(chevron.left() + 14.0, chevron.center().y));
     assert!(session(&h).expanded.contains(&path("16")), "the reopened root's sub-assembly opens in the tree");
-    tree_row(&h, "pin<6>").click();
+    tree_row(&h, "pin<3>").click();
     h.run_steps(6);
     assert_eq!(session(&h).selected, Some(path("16/6")));
     // As a user types a number: click into the field, select what it holds, type, Enter.

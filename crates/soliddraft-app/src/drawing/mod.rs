@@ -1278,18 +1278,9 @@ fn follow_name(state: &mut AppState) {
             None => return,
         }
     };
-    let drawing = &mut session.doc.drawing;
-    let bound = |s: &soliddraft_drawing::Sheet| {
-        s.title_bindings.get("title").is_some_and(|property| property == soliddraft_drawing::PART_NAME)
-    };
-    if !drawing.sheets.iter().any(bound)
-        || drawing.source_properties.get(soliddraft_drawing::PART_NAME).is_some_and(|old| *old == name)
-    {
-        return;
+    if session.doc.drawing.follow_model_name(&name) {
+        session.doc.touch();
     }
-    drawing.source_properties.insert(soliddraft_drawing::PART_NAME.into(), name.clone());
-    drawing.meta.title = name;
-    session.doc.touch();
 }
 
 /// True when the open part is the one the drawing references.

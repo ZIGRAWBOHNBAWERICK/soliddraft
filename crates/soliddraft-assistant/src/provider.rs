@@ -314,11 +314,11 @@ impl HttpProvider {
         let mut response = self.open(&chat).await?;
         let (mut sse, mut reader) = (SseReader::default(), self.model.api.reader());
         while let Some(bytes) = response.chunk().await.map_err(ProviderError::Network)? {
-            for event in sse.push(&bytes) {
-                match reader.feed(&event.event, &event.data) {
-                    Ok(_) => return Ok(()),
-                    Err(e) => return Err(ProviderError::Api { status: 200, kind: e.kind, message: e.message }),
-                }
+            if let Some(event) = sse.push(&bytes).into_iter().next() {
+                return match reader.feed(&event.event, &event.data) {
+                    Ok(_) => Ok(()),
+                    Err(e) => Err(ProviderError::Api { status: 200, kind: e.kind, message: e.message }),
+                };
             }
         }
         Err(ProviderError::Network("the answer stopped before its end".into()))

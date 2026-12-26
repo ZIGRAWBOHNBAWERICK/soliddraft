@@ -25,7 +25,7 @@ fn cuts(doc: &soliddraft_assembly::AssemblyDocument) -> Vec<Value> {
 /// Where `row` is under its parent and in the root, and its box. An exploded view, a simulator's
 /// pose and a mate that is not accepted move only what is shown. A tool that drags follows the
 /// drag here.
-fn listed(
+fn lies_at(
     s: &AssemblySession,
     row: OccurrenceIndex,
 ) -> (soliddraft_assembly::Placement, soliddraft_assembly::Placement, soliddraft_assembly::Aabb) {
@@ -49,7 +49,7 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
         let table = s.doc.table();
         let def = s.doc.store().get(table.definition(row));
         let reference = s.doc.reference(table.definition(row));
-        let (placement, _, bounds) = listed(s, row);
+        let (placement, _, bounds) = lies_at(s, row);
         let (status, now) = freshness(def);
         json!({
             "path": table.path(row),
@@ -144,7 +144,7 @@ fn occurrences(s: &mut AssemblySession) -> Value {
         let def = s.doc.store().get(table.definition(row));
         let reference = s.doc.reference(table.definition(row));
         let parent = table.parent(row).map(|p| table.path(p)).unwrap_or_default();
-        let (local, world, bounds) = listed(s, row);
+        let (local, world, bounds) = lies_at(s, row);
         let mates = participation.get(&path).cloned().unwrap_or_default();
         let kind = if flags.has(Flags::ASSEMBLY) {
             "assembly"

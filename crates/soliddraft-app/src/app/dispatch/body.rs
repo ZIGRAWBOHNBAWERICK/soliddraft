@@ -32,10 +32,21 @@ pub enum BodyAction {
     StartThread,
     StartLattice,
     StartGyroid,
+    StartFreeform,
     StartRepair(FeatureId),
 }
 
 impl SolidDraftApp {
+    /// Brings the whole of an opened freeform shape into view.
+    fn fit_form(&mut self) {
+        self.state.refresh_form();
+        let bounds = self.state.doc.bounds();
+        let Some(body) = self.state.form().and_then(|form| form.body()) else { return };
+        let corner = |end: usize| glam::DVec3::from(body.map(|ends| ends[end])).as_vec3();
+        let (low, high) = bounds.unwrap_or((corner(0), corner(1)));
+        self.state.viewport.camera.fit_framed(Some((low.min(corner(0)), high.max(corner(1)))));
+    }
+
     pub(super) fn dispatch_body(&mut self, action: BodyAction) {
         match action {
             BodyAction::StartFillet | BodyAction::StartChamfer => {
@@ -173,6 +184,14 @@ impl SolidDraftApp {
                 self.open_editor(None, EditorParams::Gyroid(soliddraft_model::GyroidFeature::default()));
                 self.state.doc.selection = None;
             }
+            BodyAction::StartFreeform => match crate::form::FormEditor::new(&**self.state.doc.kernel()) {
+                Ok(form) => {
+                    self.open_editor(None, EditorParams::Form(Box::new(form)));
+                    self.state.doc.selection = None;
+                    self.fit_form();
+                }
+                Err(why) => self.state.note(why, NoteKind::Error),
+            },
             BodyAction::NewBody => self.state.doc.new_body(),
             BodyAction::SelectBody(key) => self.state.doc.select_body(key),
             BodyAction::RenameBody => crate::tree::rename_body(&mut self.state),

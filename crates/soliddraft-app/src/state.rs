@@ -402,6 +402,8 @@ pub enum EditorParams {
     EdgeFlange(crate::sheet_metal::form::EdgeFlangeForm),
     Lattice(soliddraft_model::LatticeFeature),
     Gyroid(soliddraft_model::GyroidFeature),
+    /// A freeform shape, pulled in the view.
+    Form(Box<crate::form::FormEditor>),
     /// Picking a plane or planar face for a new sketch.
     PickPlane,
     /// A feature started with no sketch selected, asking for its sketch: an existing one,
@@ -493,6 +495,7 @@ impl FeatureEditor {
             EditorParams::EdgeFlange(_) => format!("{edit}Edge flange"),
             EditorParams::Lattice(_) => format!("{edit}Lattice"),
             EditorParams::Gyroid(_) => format!("{edit}Gyroid"),
+            EditorParams::Form(_) => format!("{edit}Freeform"),
             EditorParams::PickPlane => "Sketch".to_owned(),
             EditorParams::PickSketch(feature) => feature.title().to_owned(),
             EditorParams::Repair { .. } => "Repair references".to_owned(),
@@ -547,7 +550,8 @@ impl FeatureEditor {
             self.last = None;
             return;
         }
-        if self.last.as_ref() == Some(&self.params) {
+        // A freeform shape draws itself, on every frame of a pull.
+        if matches!(self.params, EditorParams::Form(_)) || self.last.as_ref() == Some(&self.params) {
             return;
         }
         self.last = Some(self.params.clone());
@@ -638,6 +642,7 @@ impl FeatureEditor {
                 // pointer instead.
                 EditorParams::Lattice(_)
                 | EditorParams::Gyroid(_)
+                | EditorParams::Form(_)
                 | EditorParams::Wrap(_)
                 | EditorParams::Hole(_)
                 | EditorParams::ReferencePlane(_)
@@ -2135,6 +2140,22 @@ impl AppState {
         }
         let (_, p) = self.chat.preview.as_ref()?;
         p.tool.clone().map(|t| (t, p.removes))
+    }
+
+    /// The freeform shape being pulled.
+    pub fn form(&mut self) -> Option<&mut crate::form::FormEditor> {
+        match &mut self.editor.as_mut()?.params {
+            EditorParams::Form(form) => Some(form),
+            _ => None,
+        }
+    }
+
+    /// Makes the picture of the open freeform shape follow its cage, and gives it.
+    pub(crate) fn refresh_form(&mut self) -> Option<Arc<DisplayMesh>> {
+        let kernel = self.doc.kernel().clone();
+        let form = self.form()?;
+        form.refresh(&*kernel);
+        form.mesh()
     }
 
     /// A body drawn in place of the document's while a feature is previewed.

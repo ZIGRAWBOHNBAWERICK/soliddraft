@@ -100,7 +100,7 @@ pub fn blocked(triangles: &[[Vec3; 3]], origin: Vec3, dir: Vec3, depth: f32) -> 
 }
 
 /// Möller–Trumbore, both-sided.
-fn ray_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
+pub(crate) fn ray_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
     let e1 = b - a;
     let e2 = c - a;
     let p = d.cross(e2);

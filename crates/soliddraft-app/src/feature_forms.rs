@@ -13,6 +13,8 @@ use soliddraft_model::PatternSpec;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     ShapeFields,
+    /// The whole panel of a freeform shape.
+    Freeform,
     Profile,
     Width,
     Height,
@@ -516,6 +518,7 @@ pub fn spec(
                 field(MinimumDetail, "Minimum detail", "Accuracy", 180.0).sheet(),
             ],
         ),
+        EditorParams::Form(_) => ("freeform", Icon::Freeform, vec![field(Freeform, "", "Shape", 285.0)]),
         EditorParams::PickPlane => {
             let mut fields = vec![
                 field(PlaneDatum(0), "", "Origin planes", 130.0),

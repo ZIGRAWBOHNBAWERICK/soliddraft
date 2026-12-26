@@ -4878,6 +4878,7 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
             "frame": g.frame, "accuracy_mm": g.accuracy_mm, "min_detail_mm": g.min_detail_mm,
             "display": "unproved preview",
         }),
+        FeatureKind::Form(f) => json!({"type": "form", "cage": f.cage}),
         FeatureKind::Scan(s) => {
             json!({"source":s.source.name,"sha256":s.source.sha256,"reference":true,"fitted":s.fit.is_some()})
         }

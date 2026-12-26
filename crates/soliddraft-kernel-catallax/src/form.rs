@@ -15,6 +15,9 @@ use crate::CatallaxKernel;
 /// Each cage face as a bicubic patch.
 pub(super) fn surface(cage: &Cage) -> KernelResult<Vec<FormPatch>> {
     let points = checked(cage)?;
+    if true {
+        return drawn(cage, &points);
+    }
     let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
     let patch = |(face, corners): (&u64, &[u32; 4])| {
         let [a, b, c, d] = corners.map(|p| points[p as usize]);
@@ -27,6 +30,36 @@ pub(super) fn surface(cage: &Cage) -> KernelResult<Vec<FormPatch>> {
         FormPatch { face: *face, knots_u: knots.clone(), knots_v: knots.clone(), points }
     };
     Ok(cage.face_ids.iter().zip(&cage.faces).map(patch).collect())
+}
+
+fn drawn(cage: &Cage, points: &[Vec3]) -> KernelResult<Vec<FormPatch>> {
+    use crate::form_draw::{FormCage, FormLayout};
+    let own = FormCage::new(
+        cage.points
+            .iter()
+            .map(|p| p.each_ref().map(|v| catallax_numbers::Rational::parse(v).expect("checked")))
+            .collect(),
+        cage.point_ids.clone(),
+        cage.faces.iter().map(|f| f.map(|p| p as usize)).collect(),
+        cage.face_ids.clone(),
+        &[],
+    )
+    .map_err(|fault| KernelError::InvalidInput(fault.detail))?;
+    let places: Vec<[f64; 3]> = points.iter().map(|p| [p.x, p.y, p.z]).collect();
+    let faces = FormLayout::new(&own).surface(&places).faces;
+    Ok(faces
+        .into_iter()
+        .map(|f| FormPatch {
+            face: f.id,
+            knots_u: f.knots.clone(),
+            knots_v: f.knots,
+            points: f
+                .controls
+                .chunks(f.count)
+                .map(|row| row.iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect())
+                .collect(),
+        })
+        .collect())
 }
 
 /// The cage's solid.

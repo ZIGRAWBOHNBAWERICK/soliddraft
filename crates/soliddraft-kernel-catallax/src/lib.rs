@@ -20,6 +20,7 @@ mod face_levels;
 mod feature_pattern;
 mod field_preview;
 mod form;
+mod form_draw;
 mod frames;
 pub mod gpu_preview;
 mod identity;

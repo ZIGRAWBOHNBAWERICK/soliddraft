@@ -115,6 +115,8 @@ pub enum Icon {
     Thread,
     /// A hexagon with its bore, for Standard part.
     StandardPart,
+    /// A smooth body in the box it is pulled by, for Freeform.
+    Freeform,
     /// A label laid round a rod, for Wrap.
     Wrap,
     /// A closed boundary with a patch spanning it, for Fill.
@@ -795,6 +797,14 @@ fn paint_drawn(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             // A hexagon nut face on.
             g.closed(p, &[(5.0, 2.8), (11.0, 2.8), (14.0, 8.0), (11.0, 13.2), (5.0, 13.2), (2.0, 8.0)]);
             g.circle(p, 8.0, 8.0, 2.8);
+        }
+        Icon::Freeform => {
+            // A round body inside its square cage, with a dot at each corner to pull.
+            g.closed(p, &[(2.8, 2.8), (13.2, 2.8), (13.2, 13.2), (2.8, 13.2)]);
+            g.circle(p, 8.0, 8.0, 3.9);
+            for (x, y) in [(2.8, 2.8), (13.2, 2.8), (13.2, 13.2), (2.8, 13.2)] {
+                g.dot(p, x, y, 1.5);
+            }
         }
         Icon::Thread => {
             // A shaft on end, with the turns of its thread across it.

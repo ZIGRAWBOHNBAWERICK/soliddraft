@@ -2998,6 +2998,9 @@ fn registry() -> Vec<CommandSpec> {
                 AppAction::Dimension(crate::dimension_edit::DimensionAction::Cancel)
             } else if s.drawing.new.is_some() {
                 AppAction::Drawing(DrawingAction::CancelNewDrawing)
+            } else if editing(s, |p| matches!(p, EditorParams::Form(_))) {
+                // Escape never closes a freeform shape: its Cancel button does.
+                AppAction::Editor(crate::app::EditorAction::FormEscape)
             } else if s.editor.is_some() {
                 AppAction::Editor(crate::app::EditorAction::Cancel)
             } else if s.sketch.as_ref().is_some_and(|k| k.tool_in_progress()) {
@@ -3081,6 +3084,7 @@ fn registry() -> Vec<CommandSpec> {
     .chain(crate::timeline::registry::commands())
     // Last, so its tile does not fold away one that was there before.
     .chain(crate::generators::registry::commands())
+    .chain(crate::form::registry::commands())
     .collect()
 }
 

@@ -403,6 +403,14 @@ impl SolidDraftApp {
                 }
                 self.sync_sketch_session();
             }
+            AppAction::Undo if self.state.form().is_some() => {
+                if !self.state.form().is_some_and(crate::form::FormEditor::undo) {
+                    self.state.note("Nothing to undo in the shape. Cancel leaves the part as it was", NoteKind::Info);
+                }
+            }
+            AppAction::Redo if self.state.form().is_some() => {
+                self.state.form().is_some_and(crate::form::FormEditor::redo);
+            }
             AppAction::Undo => {
                 if let Some(s) = self.state.sketch.as_mut()
                     && let Some(drag) = s.trim_drag.as_mut()

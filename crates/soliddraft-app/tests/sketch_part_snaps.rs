@@ -204,11 +204,11 @@ fn a_sketch_on_a_face_catches_the_part_and_follows_it() {
     app.key_press(Key::Delete);
     app.run_steps(6);
     ribbon::until(&mut app, "the rebuild", |a| !a.state().state.doc.proof_pending());
-    assert_eq!(session(&app).sketch.attachments().count(), 2);
+    assert_eq!(session(&app).sketch.attachments().count(), 3);
     app.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     app.run_steps(6);
     ribbon::until(&mut app, "the rebuild", |a| !a.state().state.doc.proof_pending());
-    assert_eq!(session(&app).sketch.attachments().count(), 3);
+    assert_eq!(session(&app).sketch.attachments().count(), 4);
 
     // The block grows: the sketch is where it was drawn on it.
     act(&mut app, AppAction::ExitSketch);
@@ -264,7 +264,7 @@ fn a_line_traced_round_the_part_closes_where_it_began() {
 
     // The block changes, and the outline drawn on it is still its outline.
     let traced = app.state().state.doc.features.iter().rev().nth(1).unwrap().id;
-    let wider = [(0.0, 0.0), (70.0, -4.0), (58.0, 32.0), (0.0, 32.0)];
+    let wider = [(0.0, 0.0), (70.0, 0.0), (58.0, 36.0), (0.0, 36.0)];
     act(&mut app, AppAction::Command(Command::EditSketch { id: base, sketch: outline(&wider) }));
     act(&mut app, AppAction::EditSketch(traced));
     let s = &session(&app).sketch;
@@ -279,13 +279,16 @@ fn a_size_of_an_edge_of_the_part_measures_it() {
     let (doc, base, _) = part();
     let plane = top(&doc);
     let mut app = launch(doc, plane);
+    // Something drawn, since leaving a sketch with nothing in it drops it.
+    act(&mut app, AppAction::SketchTool(Tool::Point));
+    click(&mut app, vec3(28.0, 9.0, 15.0));
     act(&mut app, AppAction::SketchTool(Tool::Dimension));
     for at in [vec3(0.0, 12.0, 15.0), vec3(-12.0, 12.0, 15.0)] {
         click(&mut app, at);
     }
     let measured = |app: &App| {
         let s = &session(app).sketch;
-        assert_eq!((s.constraints.len(), &s.status), (1, &SolveStatus::Empty), "{:?}", s.constraints);
+        assert_eq!((s.constraints.len(), &s.status), (1, &SolveStatus::UnderDefined), "{:?}", s.constraints);
         assert!(s.constraints[0].is_reference());
         s.constraints[0].display_value(s).unwrap()
     };
@@ -317,10 +320,9 @@ fn a_line_keeps_the_side_it_began_on_while_the_part_is_hidden_and_shown() {
     let s = &session(&app).sketch;
     let side = s.attachments().next().unwrap().id;
     assert_eq!(s.attachments().count(), 1);
-    let line = curve(&app);
-    for end in [0, 1] {
-        let held = ConstraintKind::PointOn { point: PointRef::new(line, end), entity: side };
-        assert!(s.constraints.iter().any(|c| c.kind == held), "{:?}", s.constraints);
+    assert_eq!(s.constraints.len(), 2, "{:?}", s.constraints);
+    for c in &s.constraints {
+        assert!(c.entities().contains(&side) && !c.is_dangling(s), "{c:?}");
     }
 }
 

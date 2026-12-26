@@ -247,6 +247,10 @@ fn file_contexts(dir: &std::path::Path, pending: &mut BTreeSet<&str>) {
     find_and_dispatch(&mut state, pending);
     tool(&mut state, "make_assembly", json!({}));
     find_and_dispatch(&mut state, pending);
+    // Playing works in the open Motion panel.
+    state.assembly.timeline.open = true;
+    find_and_dispatch(&mut state, pending);
+    state.assembly.timeline.open = false;
     tool(&mut state, "assembly_save", json!({"path":dir.join("rig.dwasm")}));
     let form = json!({"paths":["2"],"path":dir.join("sub.dwasm"),"origin":"2"});
     let formed = tool(&mut state, "assembly_form_subassembly", form);

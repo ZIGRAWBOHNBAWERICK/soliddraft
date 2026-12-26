@@ -672,11 +672,17 @@ pub(in crate::mates) fn outline_side(
     cam_at: &Placement,
     follower_at: &Placement,
 ) -> Option<bool> {
-    let Some(StoredSupport::Outline { normal, offset, pieces }) = cam else { return None };
+    let placed = stored(cam?, cam_at)?;
+    Some(signed(&placed, stored_point(follower?, follower_at)?) >= 0.0)
+}
+
+/// The outline a mate stores, placed.
+fn stored(cam: &StoredSupport, cam_at: &Placement) -> Option<Placed<f64>> {
+    let StoredSupport::Outline { normal, offset, pieces } = cam else { return None };
     let to = |x: &[f64; 3]| glam::DVec3::from_array(*x);
     let at = |v: glam::DVec3, p: &Placement| p.apply(v).to_array();
     let n = rotate(cam_at, direction(*normal));
-    let placed = Placed::<f64> {
+    Some(Placed::<f64> {
         normal: n,
         offset: *offset + dot(n, cam_at.translation.to_array()),
         pieces: (0..pieces.len())
@@ -693,11 +699,110 @@ pub(in crate::mates) fn outline_side(
                 }
             })
             .collect(),
-    };
-    let centre = match follower? {
-        StoredSupport::Point { at: p, .. } => at(to(p), follower_at),
-        StoredSupport::Axis { through, .. } => at(to(through), follower_at),
-        _ => return None,
-    };
-    Some(signed(&placed, centre) >= 0.0)
+    })
+}
+
+/// The point, or a point on the axis, that a mate stores for a follower, placed.
+fn stored_point(follower: &StoredSupport, at: &Placement) -> Option<[f64; 3]> {
+    match follower {
+        StoredSupport::Point { at: p, .. } | StoredSupport::Axis { through: p, .. } => {
+            Some(at.apply(glam::DVec3::from_array(*p)).to_array())
+        }
+        _ => None,
+    }
+}
+
+/// Where a Path has its point, or a Cam its follower, on the outline.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Foot {
+    /// The piece of the outline it is on, a spline counting one for each span between its knots,
+    /// and how many there are.
+    piece: usize,
+    pieces: usize,
+    /// How far along the outline it is, and how long that is, in millimetres.
+    along: f64,
+    length: f64,
+    /// Where that is, as the outline's part has it.
+    at: glam::DVec3,
+}
+
+impl Foot {
+    /// The foot of a mate between an outline and a point or an axis, with the point's part at
+    /// `seen` in the outline's.
+    pub(crate) fn of(ends: [Option<&StoredSupport>; 2], seen: &Placement) -> Option<Foot> {
+        let outline = stored(ends[0]?, &Placement::IDENTITY)?;
+        let c = stored_point(ends[1]?, seen)?;
+        let c = sub(c, mul(outline.normal, dot(outline.normal, c) - outline.offset));
+        let spans = |piece: &Piece<f64>, to: f64| {
+            piece.spline.as_ref().map_or(0, |s| {
+                let mut inner: Vec<f64> = s.knots.iter().copied().filter(|k| *k > s.range().0 && *k < to).collect();
+                inner.dedup();
+                inner.len()
+            })
+        };
+        let lengths = lengths(&outline);
+        let mut best: Option<(f64, Foot)> = None;
+        let (mut piece, mut start) = (0, 0.0);
+        for (p, length) in outline.pieces.iter().zip(&lengths) {
+            let away = piece_distance(p, outline.normal, true, c).0;
+            if best.as_ref().is_none_or(|(least, _)| away < *least) {
+                let (on, along, at) = p.foot(outline.normal, *length, c);
+                let foot = Foot {
+                    piece: piece + spans(p, on),
+                    pieces: 0,
+                    along: start + along,
+                    length: lengths.iter().sum(),
+                    at: glam::DVec3::from_array(at),
+                };
+                best = Some((away, foot));
+            }
+            piece += 1 + spans(p, f64::INFINITY);
+            start += length;
+        }
+        best.map(|(_, foot)| Foot { pieces: piece, ..foot })
+    }
+
+    /// Whether it can have gone straight on from here to `other`: on the same piece or the one
+    /// beside it, and not much farther along the outline than across. Otherwise there may be
+    /// something of the outline between the two that neither shows.
+    pub(crate) fn leads_to(&self, other: &Foot) -> bool {
+        /// A corner takes a point this much farther round than across, at most.
+        const ROUND: f64 = 1.5;
+        /// A way this short is not looked into, in millimetres.
+        const SHORT: f64 = 1e-4;
+        let steps = self.piece.abs_diff(other.piece);
+        let steps = steps.min(self.pieces.abs_diff(steps));
+        let round = (self.along - other.along).abs();
+        let round = round.min((self.length - round).abs());
+        round <= SHORT || (steps <= 1 && round <= ROUND * self.at.distance(other.at))
+    }
+}
+
+impl Piece<f64> {
+    /// The point of the piece nearest `c`: a spline's parameter there, how far along it is, of the
+    /// piece's `length`, and where.
+    fn foot(&self, n: V<f64>, length: f64, c: V<f64>) -> (f64, f64, V<f64>) {
+        if let Some(s) = &self.spline {
+            let u = s.foot(c);
+            return (u, s.length(s.range().0, u), s.at(u).0);
+        }
+        match self.arc {
+            None => {
+                let d = sub(self.to, self.from);
+                let t = (dot(sub(c, self.from), d) / dot(d, d)).clamp(0.0, 1.0);
+                (t, t * length, add(self.from, mul(d, t)))
+            }
+            Some((centre, r, ccw, whole)) => {
+                let start = if whole { circle_start(n, centre, r) } else { self.from };
+                let way = if ccw || whole { n } else { mul(n, -1.0) };
+                let u = sub(c, centre);
+                let along = r * sweep(sub(start, centre), u, way);
+                if whole || along <= length {
+                    return (0.0, along, add(centre, mul(u, r / norm(u))));
+                }
+                let first = norm(sub(c, self.from)) <= norm(sub(c, self.to));
+                if first { (0.0, 0.0, self.from) } else { (0.0, length, self.to) }
+            }
+        }
+    }
 }

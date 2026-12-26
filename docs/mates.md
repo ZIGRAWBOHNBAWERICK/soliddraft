@@ -237,7 +237,7 @@ Drag targets are wishes. Mates correct constrained motions, while free translati
 turns follow the target. Limit Distance, Limit Angle, free Width and straight Slot bounds
 act as inclusive stops. Axis-aligned cases keep the exact solver and its refusals. General
 rotations and Hinge stops use the bounded solver and the same certified residual bounds.
-Collision detection and Dynamic Clearance are available on the desktop through the mesh-certified tier described below, and so is Physical Dynamics. The Mate Controller is described above.
+Collision detection, Dynamic Clearance and Physical Dynamics use the mesh-certified tier described below. The Mate Controller is described above.
 
 Set a Hinge's stops with `assembly_edit_mate` and `angle_limits: [min,max]`, in signed degrees
 within [-180,180]. The angle runs about the first selected axis by the right-hand rule.
@@ -863,31 +863,29 @@ contact. Drag collision checks use the same certified meshes.
 
 ## Collision detection and dynamic clearance while dragging
 
-In the desktop Placement panel, enable **Collision detection** to stop
+In the Placement panel, enable **Collision detection** to stop
 before penetration, or **Dynamic clearance** to keep a minimum distance
 in millimetres. Both use B7's certified meshes at pinned revisions. They include hidden
 parts and parts moved indirectly by mates. Suppressed parts do not participate. The check
-omits stationary pairs, pairs that share one translation without rotating, and pairs inside one
-rigid sub-assembly. It reports
+omits pairs that do not move against each other, those inside one rigid sub-assembly among
+them. It reports
 the minimum across the remaining pairs. Unknown or unsupported geometry refuses the
 update and leaves the previous preview in place.
 
-Checks and mate solves run on a worker snapshot. The interface keeps showing the last
+Checks and mate solves run on a copy of the assembly: on a thread of its own, or in the browser
+on a worker, which gets the assembly with its part files once for each drag and keeps it from one
+move to the next. The interface keeps showing the last
 accepted preview while work is pending. New wishes replace queued wishes. Release waits
 for the latest wish before committing one undo step. Escape, undo and ordinary edits
 cancel pending work; late results cannot change a cancelled drag. Saving always writes
 the accepted assembly, including while a released drag is still being checked.
 
-The guard splits the wish into smaller mate-solved steps near an obstacle. It accepts a
-step only when certified separation exceeds the requested clearance plus a bound on
-both parts' swept motion. This checks the path even when the target lies clear on the
-other side of an obstacle. Each step uses straight world translations and shortest
-quaternion rotations between solved poses. Intermediate accepted poses satisfy mates.
-Continuous joint angles also limit step size, so a coupled full turn cannot hide behind
-identical quaternion endpoints. The guard stops conservatively when the mesh bounds cannot
-prove another step safe,
-or its work limit is reached. An existing contact whose relative placement changes may
-prevent movement in either direction until the parts are separated outside guarded mode.
+The drag follows the way to the wish, mate-solved all along it, with the search described under
+[parts that move](interference.md#parts-that-move), and stops at the first contact. This checks
+the path even when the target lies clear on the other side of an obstacle, and a coupled full
+turn cannot hide behind a pose that looks the same. A pair that already touches, or is nearer
+than the clearance, may go on sliding and turning, but not into each other; a pair that is into
+each other when the drag begins may only come out.
 
 The panel shows the nearest moving pair's distance interval. At a stop it names the
 nearest faces and highlights one nearest face per part in orange. These are nearest
@@ -898,7 +896,7 @@ and exact threshold checks during motion remain follow-up work.
 ## Physical Dynamics
 
 Physical Dynamics is a guarded drag in which the dragged component pushes what it meets
-instead of stopping (`AssemblyDocument::begin_dynamic_drag`; on the desktop the Placement
+instead of stopping (`AssemblyDocument::begin_dynamic_drag`; the Placement
 panel's **Physical Dynamics** box; over MCP `assembly_drag` with `push: true`, or
 `assembly_physical_dynamics`). When a guarded step cannot be divided further short of
 contact, the root component met is carried: it moves by the dragged component's
@@ -906,16 +904,14 @@ translation in every later step of that wish, as a wish its own mates still corr
 part held by its mates, such as one locked to the base, does not move, and the drag stops
 against it as a collision does. A pushed part can push another, up to 16 in one wish.
 
-The dragged component and the parts it pushes move as one group. Each step is still
-checked on certified meshes, except between members of the group whose relative placement
-changes by at most 1e-9 mm, since their translations agree up to rounding. The report
+The dragged component and the parts it pushes move together, so nothing between them is
+checked. Every other pair is. The report
 names the pushed parts in `pushed`. Release commits the dragged and pushed components'
 placements as one undo step.
 
 It is kinematic: no forces, masses, friction, bounce or rotation of the pushed part. Only
 one of the root's own components is dragged this way, and what it pushes is a root
-component. It needs the desktop collision worker; the browser build refuses it as it
-refuses guarded drags.
+component.
 
 For MCP, set `collision: true` or `clearance: "2 mm"` on `assembly_drag` with
 `phase: "begin"` or `phase: "move"`. Updates return `pending: true` while the worker

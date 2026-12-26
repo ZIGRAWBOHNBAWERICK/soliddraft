@@ -57,6 +57,14 @@ pub enum Job {
     /// Build the part file of one part of a STEP assembly. The bytes sent are the part's
     /// own STEP file rather than a saved part.
     StepPart { name: String, part_number: String, colour: Option<[f64; 3]> },
+    /// Check a motion of an assembly. The bytes sent are the assembly with the files it is
+    /// made of, or none when it is the one the worker has `kept`, and `task` is a
+    /// [`soliddraft_assembly::MotionTask`].
+    Motion {
+        task: serde_json::Value,
+        #[serde(default)]
+        kept: bool,
+    },
     /// Make the part files of one shape of an imported scene. The bytes sent are its mesh, as
     /// `mesh.bin` holds it.
     MeshSolid { parts: soliddraft_assembly::SolidJob },
@@ -76,7 +84,26 @@ impl Job {
             Job::Script { .. } => SCRIPT,
             Job::StepPart { .. } => "step_part",
             Job::MeshSolid { .. } => "mesh_solid",
+            Job::Motion { .. } => "motion",
         }
+    }
+}
+
+/// The assembly a motion's worker was sent last. A drag asks at every move of the pointer, and its
+/// assembly, with every file it is made of, goes over once.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[derive(Default)]
+struct SentRig(Option<Arc<Vec<u8>>>);
+
+#[cfg(any(test, target_arch = "wasm32"))]
+impl SentRig {
+    /// What to send for a check of `rig`, and whether the worker has kept it.
+    fn next(&mut self, rig: &Arc<Vec<u8>>) -> (Vec<u8>, bool) {
+        if self.0.as_ref().is_some_and(|sent| Arc::ptr_eq(sent, rig)) {
+            return (Vec::new(), true);
+        }
+        self.0 = Some(rig.clone());
+        (rig.to_vec(), false)
     }
 }
 
@@ -84,6 +111,8 @@ impl Job {
 pub struct Host {
     kernel: Arc<dyn Kernel>,
     part: Option<(Vec<u8>, model::Document)>,
+    /// The assembly whose motions it checks.
+    rig: Option<soliddraft_assembly::MotionRig>,
 }
 
 impl Host {
@@ -91,7 +120,7 @@ impl Host {
     /// without hand-over still answers jobs; its answers just carry no builds.
     pub fn new(kernel: Arc<dyn Kernel>) -> Self {
         let _ = kernel.keep_builds();
-        Self { kernel, part: None }
+        Self { kernel, part: None, rig: None }
     }
 
     /// The builds made since the last call, as bytes the page's kernel can be offered,
@@ -108,7 +137,7 @@ impl Host {
     }
 
     /// [`Host::run`], handing a checked build's part over to `early` as soon as it is
-    /// rebuilt, before its checked meshes are made.
+    /// rebuilt, before its checked meshes are made, and what a motion check has found so far.
     pub fn run_with(&mut self, part: &[u8], job: &Job, early: &dyn Fn(Vec<u8>)) -> Result<serde_json::Value, String> {
         let kernel = self.kernel.clone();
         if let Job::StepPart { name, part_number, colour } = job {
@@ -129,6 +158,19 @@ impl Host {
             // The page only places the files, as with a STEP assembly's parts.
             let _ = self.take_hand_over();
             return serde_json::to_value(made?).map_err(|error| error.to_string());
+        }
+        if let Job::Motion { task, kept } = job {
+            let task = serde_json::from_value(task.clone()).map_err(|error| error.to_string())?;
+            let part = (!kept).then_some(part);
+            let tell = |found: soliddraft_assembly::MotionAnswer| {
+                if let Ok(found) = serde_json::to_vec(&found) {
+                    early(found);
+                }
+            };
+            let answer = soliddraft_assembly::MotionRig::run(&mut self.rig, &kernel, part, &task, &tell);
+            // The page takes places and times, and none of the builds.
+            let _ = self.take_hand_over();
+            return serde_json::to_value(answer?).map_err(|error| error.to_string());
         }
         let doc = self.open(part)?;
         match job {
@@ -218,7 +260,9 @@ impl Host {
                 let estimate = crate::measure::part_proof::estimate(doc)?;
                 serde_json::to_value(estimate).map_err(|error| error.to_string())
             }
-            Job::StepPart { .. } | Job::MeshSolid { .. } => unreachable!("answered before the part is opened"),
+            Job::StepPart { .. } | Job::MeshSolid { .. } | Job::Motion { .. } => {
+                unreachable!("answered before the part is opened")
+            }
             Job::PartProof { estimate: false } => {
                 let report = crate::measure::part_proof::prove(
                     doc,
@@ -281,7 +325,9 @@ fn built(doc: &model::Document, feature: model::FeatureId) -> Result<(), String>
 #[cfg(target_arch = "wasm32")]
 pub(crate) use browser::tell_script_clock;
 #[cfg(target_arch = "wasm32")]
-pub use browser::{ProofWorker, abandon_unwanted, submit, submit_with_early, trace, worker_hand_over, worker_run};
+pub use browser::{
+    MotionWorkers, OwnWorker, abandon_unwanted, submit, submit_with_early, trace, worker_hand_over, worker_run,
+};
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
@@ -333,6 +379,8 @@ mod browser {
         waiting: HashMap<u64, Waiting>,
         /// What runs when a job hands its rebuilt part over before its answer.
         early: HashMap<u64, Box<dyn FnMut()>>,
+        /// Who takes what a motion check has found so far.
+        told: HashMap<u64, Box<dyn FnMut(&[u8])>>,
         /// The running script's own time so far in milliseconds, and since when it runs;
         /// none while one of its commands does. Both are by the worker's clock.
         script: (f64, Option<f64>),
@@ -363,6 +411,7 @@ mod browser {
 
         fn answer(&mut self, id: u64, result: Result<serde_json::Value, String>, hand_over: &[u8]) {
             self.early.remove(&id);
+            self.told.remove(&id);
             if let Some((answered, ctx, kernel, _, _)) = self.waiting.remove(&id) {
                 // The builds come first, so a rebuild the answer starts takes them.
                 if !hand_over.is_empty()
@@ -378,6 +427,7 @@ mod browser {
         fn stop(&mut self, reason: &str) {
             self.stopped = true;
             self.early.clear();
+            self.told.clear();
             for (_, (answered, ctx, _, _, _)) in self.waiting.drain() {
                 answered(Err(format!("The kernel worker stopped: {reason}. Try again.")));
                 ctx.request_repaint();
@@ -435,36 +485,110 @@ mod browser {
         }
     }
 
-    /// A proof never waits for viewport jobs or supplies builds to the page. Dropping
-    /// this client terminates the proof without interrupting any other job.
-    pub struct ProofWorker {
+    /// A worker for long work, such as a proof: it never waits for viewport jobs or supplies
+    /// builds to the page. Dropping this client ends its work without interrupting any other
+    /// job.
+    pub struct OwnWorker {
         client: Client,
-        part: Vec<u8>,
         kernel: Arc<dyn soliddraft_kernel_api::Kernel>,
     }
 
-    impl ProofWorker {
-        pub fn new(part: Vec<u8>, kernel: Arc<dyn soliddraft_kernel_api::Kernel>) -> Result<Self, String> {
-            Ok(Self { client: Client::start(false)?, part, kernel })
+    impl OwnWorker {
+        pub fn new(kernel: Arc<dyn soliddraft_kernel_api::Kernel>) -> Result<Self, String> {
+            Ok(Self { client: Client::start(false)?, kernel })
         }
 
         pub fn submit(
             &self,
-            estimate: bool,
+            part: Vec<u8>,
+            job: &Job,
             ctx: &egui::Context,
             answered: impl FnOnce(Result<serde_json::Value, String>) + 'static,
         ) -> Result<(), String> {
+            self.submit_told(part, job, ctx, None, answered)
+        }
+
+        /// [`Self::submit`], with `told` taking what the job has found so far, when it says.
+        fn submit_told(
+            &self,
+            part: Vec<u8>,
+            job: &Job,
+            ctx: &egui::Context,
+            told: Option<Box<dyn FnMut(&[u8])>>,
+            answered: impl FnOnce(Result<serde_json::Value, String>) + 'static,
+        ) -> Result<(), String> {
             let id = NEXT.with(|next| next.replace(next.get() + 1));
-            let job = Job::PartProof { estimate };
-            let header = serde_json::to_string(&job).map_err(|error| error.to_string())?;
-            let sent = Sent { slot: job.slot(), header, part: self.part.clone() };
+            let header = serde_json::to_string(job).map_err(|error| error.to_string())?;
+            let sent = Sent { slot: job.slot(), header, part };
             post(&self.client.worker, id, &sent)?;
-            self.client
-                .shared
-                .borrow_mut()
-                .waiting
-                .insert(id, (Box::new(answered), ctx.clone(), self.kernel.clone(), Box::new(|| false), sent));
+            let mut shared = self.client.shared.borrow_mut();
+            shared.told.extend(told.map(|told| (id, told)));
+            shared.waiting.insert(id, (Box::new(answered), ctx.clone(), self.kernel.clone(), Box::new(|| false), sent));
             Ok(())
+        }
+    }
+
+    thread_local! {
+        /// The workers that check motions, by what they check.
+        static MOTIONS: RefCell<HashMap<&'static str, (OwnWorker, super::SentRig)>> = RefCell::new(HashMap::new());
+    }
+
+    /// Checks an assembly's motions on workers of their own: one for drags, one for clashes and
+    /// one that solves the timeline. Each keeps the assembly it was sent for the next check, until
+    /// a check nobody waits for any more ends it.
+    pub struct MotionWorkers {
+        ctx: egui::Context,
+        kernel: Arc<dyn soliddraft_kernel_api::Kernel>,
+    }
+
+    impl MotionWorkers {
+        pub fn new(ctx: egui::Context, kernel: Arc<dyn soliddraft_kernel_api::Kernel>) -> Self {
+            Self { ctx, kernel }
+        }
+    }
+
+    impl soliddraft_assembly::MotionHost for MotionWorkers {
+        fn start(
+            &self,
+            rig: Arc<Vec<u8>>,
+            task: soliddraft_assembly::MotionTask,
+            wanted: &soliddraft_kernel_api::Interrupt,
+        ) -> soliddraft_assembly::MotionReply {
+            const STOPPED: &str = "The motion check stopped. Try again.";
+            let (send, reply) = std::sync::mpsc::channel();
+            let slot = task.slot();
+            let ended = MOTIONS.with_borrow_mut(|motions| motions.remove(slot));
+            let alive = ended.filter(|(worker, _)| !worker.client.shared.borrow().stopped);
+            let answered = send.clone();
+            let fresh = || OwnWorker::new(self.kernel.clone()).map(|worker| (worker, super::SentRig::default()));
+            let started = alive.map_or_else(fresh, Ok).and_then(|(worker, mut sent)| {
+                let task = serde_json::to_value(&task).map_err(|error| error.to_string())?;
+                // Held until the answer: a check stopped before it takes its worker with it.
+                let stopper = wanted.register(Box::new(move || {
+                    let ended = MOTIONS.with_borrow_mut(|motions| motions.remove(slot));
+                    drop(ended);
+                }));
+                let (bytes, kept) = sent.next(&rig);
+                let telling = send.clone();
+                let told = Box::new(move |found: &[u8]| {
+                    if let Ok(found) = serde_json::from_slice(found) {
+                        let _ = telling.send(Ok(found));
+                    }
+                });
+                worker.submit_told(bytes, &Job::Motion { task, kept }, &self.ctx, Some(told), move |answer| {
+                    let own =
+                        |error: String| if error.starts_with("The kernel worker") { STOPPED.into() } else { error };
+                    let read = |answer| serde_json::from_value(answer).map_err(|_| STOPPED.to_owned());
+                    let _ = answered.send(answer.map_err(own).and_then(read));
+                    drop(stopper);
+                })?;
+                MOTIONS.with_borrow_mut(|motions| motions.insert(slot, (worker, sent)));
+                Ok(())
+            });
+            if started.is_err() {
+                let _ = send.send(Err("The motion check could not start. Reload the page and try again.".into()));
+            }
+            reply
         }
     }
 
@@ -497,8 +621,14 @@ mod browser {
             // The interface already asked again; nobody waits for this answer.
             shared.waiting.remove(&id);
             shared.early.remove(&id);
+            shared.told.remove(&id);
         } else if let Ok(early) = get(data, "early").dyn_into::<js_sys::Uint8Array>() {
-            if shared.live(id) {
+            if let Some(told) = shared.told.get_mut(&id) {
+                told(&early.to_vec());
+                if let Some((_, ctx, _, _, _)) = shared.waiting.get(&id) {
+                    ctx.request_repaint();
+                }
+            } else if shared.live(id) {
                 shared.early(id, &early.to_vec());
             }
         } else if let Some(answer) = get(data, "answer").as_string() {
@@ -1069,6 +1199,105 @@ mod tests {
             ids.insert(doc.id());
         }
         assert_eq!(ids.len(), 2, "each part is a document of its own");
+    }
+
+    /// The page's half of a motion check, with the worker beside it: what is sent and answered
+    /// goes over as JSON and bytes, as in the browser.
+    struct Beside(std::sync::Mutex<(Host, super::SentRig)>, Arc<std::sync::Mutex<Vec<usize>>>);
+
+    impl soliddraft_assembly::MotionHost for Beside {
+        fn start(
+            &self,
+            rig: Arc<Vec<u8>>,
+            task: soliddraft_assembly::MotionTask,
+            _: &soliddraft_kernel_api::Interrupt,
+        ) -> soliddraft_assembly::MotionReply {
+            let (send, reply) = std::sync::mpsc::channel();
+            let mut beside = self.0.lock().unwrap();
+            let (bytes, kept) = beside.1.next(&rig);
+            self.1.lock().unwrap().push(bytes.len());
+            let header = serde_json::to_string(&Job::Motion { task: serde_json::to_value(&task).unwrap(), kept });
+            let tell = |found: Vec<u8>| send.send(Ok(serde_json::from_slice(&found).unwrap())).unwrap();
+            let answer = beside.0.run_with(&bytes, &serde_json::from_str(&header.unwrap()).unwrap(), &tell);
+            let answer = answer.map(|answer| serde_json::from_str(&answer.to_string()).unwrap());
+            send.send(answer).unwrap();
+            reply
+        }
+    }
+
+    /// The browser's route for guarded drags, clashes and playing: the assembly goes to the worker
+    /// with edits no file has, and what comes back is what a thread of the desktop finds.
+    #[test]
+    fn a_motion_checked_by_the_worker_is_the_one_the_desktop_checks() {
+        use glam::DVec3;
+        use soliddraft_assembly::{CameraKey, Placement, TimelineEdit};
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let hosted = |host: bool| {
+            // Its own, as one solved already is not solved again.
+            let (mut doc, ids) = crate::interference::motion::tests::driven_blocks();
+            assert!(!doc.motion_solved().whole);
+            if host {
+                let kernel = Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new());
+                let beside = (Host::new(kernel), super::SentRig::default());
+                doc.set_motion_host(Arc::new(Beside(std::sync::Mutex::new(beside), sent.clone())));
+            }
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
+            let wait = || {
+                assert!(std::time::Instant::now() < until, "the check never ended");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            };
+            doc.begin_motion().unwrap();
+            while doc.motion_solved().working {
+                doc.poll_motion().unwrap();
+                wait();
+            }
+            let solved = doc.motion_solved();
+            assert!(solved.whole && solved.stops.is_none(), "{solved:?}");
+            let middle = doc.place_at(0.5).unwrap();
+            // A view is no part of the motion: a key of it leaves what is solved.
+            let view = CameraKey { time: 0.0, target: [0.0; 3], distance: 900.0, yaw: 0.0, pitch: 30.0 };
+            doc.edit_timeline(&TimelineEdit { camera: Some(vec![view]), ..TimelineEdit::default() }).unwrap();
+            assert_eq!(doc.motion_solved(), solved);
+            assert!(doc.undo());
+            doc.begin_clashes().unwrap();
+            let clashes = loop {
+                match doc.poll_clashes() {
+                    Some(found) => break found.unwrap(),
+                    None => wait(),
+                }
+            };
+            doc.delete_mate("Height").unwrap();
+            doc.begin_guarded_drag(ids[1].into(), None).unwrap();
+            for z in [300.0, 0.0] {
+                doc.preview_drag(Placement::translation(DVec3::Z * z)).unwrap();
+                while doc.drag_pending() {
+                    doc.poll_drag();
+                    wait();
+                }
+            }
+            let report = doc.drag_report().unwrap().clone();
+            let row = doc.table().find(&ids[1].into()).unwrap();
+            let stopped = doc.table().world(row);
+            doc.cancel_drag();
+            assert!(doc.undo());
+            (clashes, report, stopped, middle)
+        };
+        let desktop = hosted(false);
+        let browser = hosted(true);
+        assert_eq!(browser, desktop);
+        // The solving, the clashes and the drag have the assembly sent once each, and the drag's
+        // second move nothing more.
+        let sent = sent.lock().unwrap();
+        assert!(sent.len() == 4 && sent[..3].iter().all(|bytes| *bytes > 0) && sent[3] == 0, "{sent:?}");
+        let (clashes, report, stopped, middle) = desktop;
+        assert!((middle.parts[1].1.translation.z - 200.0).abs() < 1e-9, "{middle:?}");
+        assert_eq!(clashes.clashes.len(), 1, "{clashes:?}");
+        let clash = &clashes.clashes[0];
+        assert!(clash.first > 0.0 && clash.last == 1.0, "{clash:?}");
+        assert!(report.stopped && report.error.is_none(), "{report:?}");
+        // The drag stops where the motion clashes: it is 400 a second.
+        assert!((stopped.translation.z - 400.0 * (1.0 - clash.first)).abs() < 0.05, "{stopped:?} against {clash:?}");
     }
 
     #[test]

@@ -96,6 +96,10 @@ pub(in crate::app) fn pane(ui: &mut egui::Ui, state: &mut AppState) {
         }
     }
 
+    // Panes too low for what they say are cut at the end of the column, not drawn on what is
+    // under it.
+    let clip = full.intersect(ui.clip_rect());
+    ui.set_clip_rect(clip);
     let mut close_request: Option<Pane> = None;
     let mut split_drag: Option<(Pane, Pane, f32)> = None;
 
@@ -108,7 +112,7 @@ pub(in crate::app) fn pane(ui: &mut egui::Ui, state: &mut AppState) {
                 .max_rect(pane_rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        child.set_clip_rect(pane_rect);
+        child.set_clip_rect(pane_rect.intersect(clip));
         child.spacing_mut().item_spacing = vec2(6.0, 4.0);
 
         if pane_header(&mut child, state, p) {
@@ -129,7 +133,7 @@ pub(in crate::app) fn pane(ui: &mut egui::Ui, state: &mut AppState) {
         );
         let mut body = child
             .new_child(egui::UiBuilder::new().max_rect(body_rect).layout(egui::Layout::top_down(egui::Align::Min)));
-        body.set_clip_rect(body_rect);
+        body.set_clip_rect(body_rect.intersect(clip));
         match p {
             Pane::Tree if state.assembly.is_active() => crate::assembly::tree(&mut body, state),
             Pane::Tree if state.drawing.is_active() => crate::drawing::tree_drawing::show(&mut body, state),

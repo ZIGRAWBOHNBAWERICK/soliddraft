@@ -37,8 +37,10 @@ struct Closed {
     of: Option<ClosedKey>,
     /// `None` while it is looked at.
     answer: Option<Below>,
+    /// The files of the documents it places.
+    files: Vec<PathBuf>,
     #[cfg(not(target_arch = "wasm32"))]
-    asked: Option<std::sync::mpsc::Receiver<Below>>,
+    asked: Option<std::sync::mpsc::Receiver<(Below, Vec<PathBuf>)>>,
 }
 
 /// What is known of the parts below an assembly that is not open.
@@ -159,6 +161,7 @@ mod watch {
         let mut files = parts.clone();
         files.extend(assembly.into_iter().flat_map(|s| s.doc.source_files()));
         files.extend(state.drawing.session.as_ref().filter(|d| d.doc.path.is_some()).map(|d| d.model_stored_path()));
+        files.extend(state.behind.disk.closed.files.iter().cloned());
         files.sort();
         files.dedup();
         let watch = &mut state.behind.disk.watch;
@@ -220,16 +223,23 @@ mod watch {
             let (file, open) = (of.1.clone(), of.2.clone());
             let search = crate::settings::file_locations().search_folders().to_vec();
             closed.of = Some(of);
-            closed.asked = beside(ctx, move || match soliddraft_assembly::changed_below(&file, &open, &search) {
-                Ok(None) => Below::Current,
-                Ok(Some(name)) => Below::Changed(name),
-                Err(_) => Below::Unknown,
+            closed.asked = beside(ctx, move || match soliddraft_assembly::look_below(&file, &open, &search) {
+                Ok(found) => (found.changed.map_or(Below::Current, Below::Changed), found.files),
+                Err(_) => (Below::Unknown, Vec::new()),
             });
         }
-        match closed.asked.as_ref().map(Receiver::try_recv) {
-            Some(Ok(answer)) => (closed.answer, closed.asked) = (Some(answer), None),
-            Some(Err(TryRecvError::Disconnected)) => (closed.answer, closed.asked) = (Some(Below::Unknown), None),
-            _ => {}
+        let (answer, files) = match closed.asked.as_ref().map(Receiver::try_recv) {
+            Some(Ok(found)) => found,
+            Some(Err(TryRecvError::Disconnected)) => (Below::Unknown, Vec::new()),
+            _ => return,
+        };
+        closed.answer = Some(answer);
+        closed.asked = None;
+        if closed.files != files {
+            closed.files = files;
+            // These are watched from now on.
+            state.behind.disk.watch.next = None;
+            ctx.request_repaint();
         }
     }
 }

@@ -364,8 +364,10 @@ fn a_change_made_on_the_disk_is_noticed() {
     settle(&mut app);
     assert_eq!(said(&app, Shown::Drawing), None);
     // The files have been looked at once by now, so what follows is a change.
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    app.run_steps(5);
+    for _ in 0..2 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        app.run_steps(5);
+    }
     std::fs::write(&block, &now).unwrap();
     let behind = "block has changed. The drawing shows it as it was.";
     ribbon::until(&mut app, "the drawing says so", |app| text(app, Shown::Drawing) == behind);

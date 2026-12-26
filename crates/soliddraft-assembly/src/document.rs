@@ -2841,9 +2841,19 @@ impl AssemblyDocument {
     }
 }
 
-/// The first document placed by the assembly in `file`, or inside its sub-assemblies, that has
-/// moved on from the revision shown there, by name. It reads the files and opens none of them.
-pub fn changed_below(file: &Path, open: &[OpenDocument], search: &[PathBuf]) -> Result<Option<String>, FileError> {
+/// What [`look_below`] found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LookedBelow {
+    /// The first document that has moved on from the revision shown, by name.
+    pub changed: Option<String>,
+    /// The files of the documents placed.
+    pub files: Vec<PathBuf>,
+}
+
+/// Reads whether the documents placed by the assembly in `file`, and inside its sub-assemblies,
+/// have moved on from the revisions it shows. None of them is opened.
+pub fn look_below(file: &Path, open: &[OpenDocument], search: &[PathBuf]) -> Result<LookedBelow, FileError> {
+    let mut found = LookedBelow::default();
     let mut pending = vec![file.to_path_buf()];
     let mut seen: HashSet<PathBuf> = HashSet::new();
     while let Some(holder) = pending.pop() {
@@ -2857,12 +2867,16 @@ pub fn changed_below(file: &Path, open: &[OpenDocument], search: &[PathBuf]) -> 
         for r in package.assembly().sources.iter().filter(|s| placed.contains(&s.id)).map(|s| &s.document) {
             let (freshness, at) = load::freshness_of(resolver.resolve(r), r);
             if matches!(freshness, crate::Freshness::NewerAvailable { .. }) {
-                return Ok(Some(label_of(r)));
+                found.changed.get_or_insert_with(|| label_of(r));
             }
-            pending.extend(at.filter(|_| r.kind == DocKind::Assembly));
+            let at = at.unwrap_or_else(|| r.stored_path(&holder));
+            if r.kind == DocKind::Assembly && at.exists() {
+                pending.push(at.clone());
+            }
+            found.files.push(at);
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
 /// Whether a definition can be shown at its revision.

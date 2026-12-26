@@ -482,8 +482,8 @@ fn an_export_does_not_measure_the_overlaps_it_names() {
     let (shaft, file) = (dir.join("shaft.dwprt"), dir.join("pressed.dwasm"));
     part(&shaft, true);
     let counting = Arc::new(Counting::new(kernel()));
-    let display = Some(Arc::new(KernelSource::new(counting.clone())));
-    let mut doc = AssemblyDocument::new_with("Pressed", OpenOptions { display, ..options() });
+    let options = OpenOptions { display: Some(Arc::new(KernelSource::new(counting.clone()))), ..options() };
+    let mut doc = AssemblyDocument::new_with("Pressed", options);
     doc.save(Some(&file)).unwrap();
     // The upper one is 0.005 mm into the lower.
     for z in [0.0, 9.995] {

@@ -219,7 +219,8 @@ fn drawings_never_pair_requested_definitions_with_a_retained_body() {
     rejected_rebuild(&mut state);
     let session = state.drawing.session.as_ref().unwrap();
     assert_eq!(session.doc.drawing, certified);
-    assert_eq!(session.doc.seen_digest, certified.model.pinned);
+    // The sheet keeps its views and knows that they are of the part before the edit.
+    assert_eq!(session.doc.seen_digest, state.doc.model().semantic_hash());
     let pending_path = dir.join("pending-pinned.svg");
     call(&mut state, "drawing_export_svg", json!({ "path": pending_path }));
     assert_eq!(std::fs::read(pending_path).unwrap(), std::fs::read(dir.join("proved.svg")).unwrap());

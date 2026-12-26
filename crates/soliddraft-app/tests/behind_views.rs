@@ -113,6 +113,7 @@ fn every_view_of_a_changed_part_says_so_and_one_click_brings_it_along() {
     case.frame(&mut app, "assembly-behind");
     // The exploded view is of the same parts.
     tool(&mut app, "assembly_auto_explode", json!({}));
+    tool(&mut app, "assembly_explode", json!({ "exploded": true }));
     settle(&mut app);
     app.get_by_role_and_label(Role::Label, "block has changed. The assembly shows it as it was.");
     push(&mut app, AppAction::BringUpToDate(Shown::Assembly));

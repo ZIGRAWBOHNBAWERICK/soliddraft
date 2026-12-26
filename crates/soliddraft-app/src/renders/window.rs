@@ -42,6 +42,10 @@ impl Dialog {
         }
     }
 
+    pub(super) fn choose_clip(&mut self) {
+        self.shot.kind = Kind::Clip;
+    }
+
     /// Whether Export can do what the window says.
     fn ready(&self) -> bool {
         self.shot.kind == Kind::Picture || !self.video || self.status == Status::Ready

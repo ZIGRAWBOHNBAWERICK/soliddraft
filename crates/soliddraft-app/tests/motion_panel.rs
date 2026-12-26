@@ -271,6 +271,7 @@ fn a_press_is_driven_played_and_taken_apart_in_the_panel() {
         ribbon::run_command(app, "assembly_motion");
         app.run_steps(4);
         assert!(panel(app).open);
+        assert!(app.query_by_label("Export a motion clip").is_none(), "nothing is on the timeline yet");
         let (truth, start) = (session(app).doc.assembly().clone(), session(app).doc.undo_depth());
         let depth = |app: &App| session(app).doc.undo_depth() - start;
         let keys = |app: &App| -> Vec<(f64, f64)> {
@@ -404,6 +405,14 @@ fn a_press_is_driven_played_and_taken_apart_in_the_panel() {
             }
         }
         ribbon::run_command(app, "theme_light");
+        app.run_steps(4);
+
+        // The panel's own button opens the export with the motion clip chosen.
+        click(app, "Export a motion clip");
+        let clip = app.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Motion clip");
+        assert_eq!(clip.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+        click(app, "Close");
+        assert!(app.query_by_label("Motion clip").is_none(), "the export window is closed");
 
         // Closed, the parts are where the assembly has them.
         click(app, "Close Motion");

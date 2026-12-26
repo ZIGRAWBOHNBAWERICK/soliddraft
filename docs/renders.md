@@ -1,6 +1,6 @@
 # Pictures and videos
 
-**File > Export picture or video** (also in the command search, and `export_render` for scripts and MCP clients) draws the open part or assembly into a file. It uses the window's own renderer on a texture, so the file may have any size and camera and nothing of the window itself is recorded. The display mode, lighting, section view and appearances are the window's; the grid, planes and selection are left out, and a dark background is replaced by the light one.
+**File > Export picture or video** (also in the command search, from the Motion panel's **Export a motion clip** button, and `export_render` for scripts and MCP clients) draws the open part or assembly into a file. It uses the window's own renderer on a texture, so the file may have any size and camera and nothing of the window itself is recorded. The display mode, lighting, section view and appearances are the window's; the grid, planes and selection are left out, and a dark background is replaced by the light one.
 
 | Export | What it is | File |
 |---|---|---|

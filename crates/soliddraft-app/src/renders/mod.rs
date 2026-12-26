@@ -179,6 +179,14 @@ pub(crate) fn open(state: &mut AppState) {
     }
 }
 
+/// Opens the export window with the motion clip chosen; one already open keeps what else was
+/// filled in.
+pub(crate) fn open_clip(state: &mut AppState) {
+    if can_export(state) {
+        state.renders.dialog.get_or_insert_with(window::Dialog::new).choose_clip();
+    }
+}
+
 /// Whether there is something to take a picture of.
 pub fn can_export(state: &AppState) -> bool {
     if state.start.is_some() || state.drawing.is_active() {

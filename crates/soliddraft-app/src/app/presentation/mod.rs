@@ -151,6 +151,7 @@ impl SolidDraftApp {
     pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
         crate::shortcut_menu::teach(&mut self.state);
         crate::part_check::show(ctx, &mut self.state);
+        crate::plastic::check::window(ctx, &mut self.state);
         crate::print_check::show(ctx, &mut self.state);
         #[cfg(not(target_arch = "wasm32"))]
         crate::assembly_files::drawing::job::window(ctx, &mut self.state);

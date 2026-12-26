@@ -47,6 +47,7 @@ pub mod materials;
 mod opposite;
 pub mod pairing;
 pub mod params;
+pub mod plastic;
 pub mod pmi;
 pub mod query;
 pub mod rebuild;

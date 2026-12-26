@@ -338,6 +338,8 @@ fn values(kind: &FeatureKind) -> Vec<(AnnotationValue, String)> {
             }
         },
         FeatureKind::ReferencePlane(_)
+        | FeatureKind::Parting(_)
+        | FeatureKind::Plastic(_)
         | FeatureKind::Sketch(_)
         | FeatureKind::Extrude(_)
         | FeatureKind::Cut(_)

@@ -1,0 +1,6 @@
+[[areas]]
+name = "model.derived"
+owner = "core"
+crate = "soliddraft-model"
+paths = ["crates/soliddraft-model/src/derived.rs"]
+module = ["reference"]

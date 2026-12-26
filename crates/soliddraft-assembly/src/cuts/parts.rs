@@ -20,7 +20,9 @@ use serde::Serialize;
 use soliddraft_document::resolve::Resolution;
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId, FolderIndex};
 use soliddraft_model::configs::Edit;
-use soliddraft_model::{Command, Document as PartDocument, FaceRef, Feature, FeatureId, FeatureKind, FeatureStatus};
+use soliddraft_model::{
+    Command, Document as PartDocument, FaceRef, Feature, FeatureId, FeatureKind, FeatureStatus, HoleFeature,
+};
 
 use super::files::{FileChange, save_all, take_back};
 use super::shape::{drilled, feature_id, takes};
@@ -80,7 +82,21 @@ pub struct PartsWrite {
 /// starts on and where, not how the face measured then, which the hole itself changes.
 pub(crate) fn mark(group: &[Feature]) -> String {
     let FeatureKind::Hole(hole) = &group[0].kind else { return String::new() };
-    let face = (hole.face.feature, &hole.face.generator, hole.face.ordinal);
+    // The number of a copied face counts the others, so the faces it came from tell it.
+    if hole.face.of.is_empty() { by_number(hole) } else { hash(hole, &hole.face.of) }
+}
+
+/// Whether `made` is the mark of this hole. One from an earlier build has the face by its number.
+pub(crate) fn is_marked(made: &str, group: &[Feature]) -> bool {
+    made == mark(group) || matches!(&group[0].kind, FeatureKind::Hole(hole) if made == by_number(hole))
+}
+
+fn by_number(hole: &HoleFeature) -> String {
+    hash(hole, &hole.face.ordinal)
+}
+
+fn hash(hole: &HoleFeature, face: &impl Serialize) -> String {
+    let face = (hole.face.feature, &hole.face.generator, face);
     let made = (face, &hole.points, hole.diameter, &hole.depth, &hole.thread, &hole.tip);
     let bytes = serde_json::to_vec(&made).expect("holes always serialise");
     ContentHash::of_bytes(&bytes).short().to_owned()
@@ -670,9 +686,8 @@ fn retarget(truth: &mut Assembly, renamed: &[Renamed]) {
                 Entity::Plane(_) => continue,
             };
             for face in faces {
-                let found = renamed.iter().find(|(path, old, _)| *path == end.path && *old == face.feature);
-                if let Some((.., new)) = found {
-                    face.feature = *new;
+                for (_, old, new) in renamed.iter().filter(|(path, ..)| *path == end.path) {
+                    face.move_feature(*old, *new);
                 }
             }
         }
@@ -958,5 +973,65 @@ impl Layout {
             self.changed = true;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use soliddraft_kernel_api::{HoleDepth, HoleTip, SurfaceKind, Vec3};
+    use soliddraft_model::{FaceFingerprint, Generator, SourceFace};
+
+    use super::*;
+
+    /// A number counts the other copied faces, so another number is no move, while another source
+    /// is. A mark written when a number was all there was still fits.
+    #[test]
+    fn a_hole_on_a_copied_face_is_marked_by_the_face_it_came_from() {
+        let hole = |ordinal: u32, source: Option<u32>| {
+            let of = source.map(|ordinal| SourceFace {
+                feature: FeatureId(2),
+                generator: Generator::EndCap,
+                ordinal,
+                of: Default::default(),
+            });
+            let hole = HoleFeature {
+                face: FaceRef {
+                    feature: FeatureId(4),
+                    generator: Generator::Copy { instance: 1 },
+                    ordinal,
+                    of: Vec::from_iter(of).into(),
+                    fingerprint: FaceFingerprint {
+                        surface: SurfaceKind::Plane,
+                        normal: Some(Vec3::Z),
+                        centroid: Vec3::ZERO,
+                        area: 1.0,
+                    },
+                    label: String::new(),
+                },
+                points: Vec::new(),
+                diameter: 5.0,
+                depth: HoleDepth::Through,
+                tip: HoleTip::Flat,
+                head: None,
+                thread: None,
+                sketch: None,
+                wizard: None,
+                stages: Vec::new(),
+            };
+            [Feature {
+                body: 0,
+                id: FeatureId(5),
+                name: "Hole1".into(),
+                kind: FeatureKind::Hole(hole),
+                suppressed: false,
+                via_assistant: false,
+            }]
+        };
+        let made = mark(&hole(3, Some(0)));
+        assert!(is_marked(&made, &hole(7, Some(0))));
+        assert!(!is_marked(&made, &hole(3, Some(1))));
+        let before = mark(&hole(3, None));
+        assert!(is_marked(&before, &hole(3, Some(0))));
+        assert!(!is_marked(&before, &hole(7, Some(0))));
     }
 }

@@ -1,13 +1,14 @@
 //! The part document: features in tree order, rebuilt through the kernel trait.
 
-use std::collections::BTreeMap;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use soliddraft_document::DocumentId;
 use soliddraft_kernel_api::{
-    BodyId, EdgeId, FaceId, FieldMass, FieldMassAccuracy, Kernel, KernelError, KernelResult, OpResult, OpTag, Plane,
-    Topology, VertexId,
+    BodyId, EdgeId, FaceId, FieldMass, FieldMassAccuracy, Kernel, KernelError, KernelResult, OpResult, OpTag, Origin,
+    Plane, Topology, VertexId,
 };
 use soliddraft_sketch::profile::Region;
 use soliddraft_sketch::{EntityKind, Sketch, SolveStatus};
@@ -846,6 +847,14 @@ impl Document {
         Ok(r)
     }
 
+    /// [`face_ref`](Self::face_ref) for every face of a body, in the order of its `topology`.
+    pub fn body_face_refs(&self, topology: &Topology) -> Vec<Result<FaceRef, NamingError>> {
+        let (view, names) = (View { topology }, self.name_map());
+        let labels = self.labels_in(topology).into_iter().map(|(_, label)| label.map(|l| l.text).unwrap_or_default());
+        let faces = topology.faces.iter().zip(labels);
+        faces.map(|(face, label)| Ok(FaceRef { label, ..reference::name_face(face.id, &view, &names)? })).collect()
+    }
+
     /// Every face reference the part stores, with what holds it: a feature's name, an
     /// appearance, or a tracked measurement's name. Edge and vertex references are
     /// listed by their faces.
@@ -870,6 +879,61 @@ impl Document {
             out.extend(held(&item.id, reference::face_refs(item)));
         }
         out
+    }
+
+    /// `r` with the faces its face was made from, when it finds one by its number alone, as a
+    /// part saved by an earlier build has it.
+    pub fn settled_face_ref(&self, r: &FaceRef) -> FaceRef {
+        self.settled(r, &self.name_map(), &OnceCell::new()).unwrap_or_else(|| r.clone())
+    }
+
+    /// `bodies` keeps the bodies looked through, for the next reference.
+    fn settled(&self, r: &FaceRef, names: &reference::NameMap, bodies: &OnceCell<Vec<Topology>>) -> Option<FaceRef> {
+        let of = reference::sources_by_number(r, names)?;
+        let live = || self.live_bodies().into_iter().filter_map(|(_, body)| self.kernel.topology(body).ok()).collect();
+        let found = |topology: &Topology| reference::resolve_faces(r, &View { topology }, names).is_ok();
+        bodies.get_or_init(live).iter().any(found).then(|| FaceRef { of, ..r.clone() })
+    }
+
+    /// Gives every reference that finds its face by number the faces that one was made from. A
+    /// part just opened is as it was saved, so each number still means what it did; the next edit
+    /// can give it to another face. Configurations number the same faces each in their own way, so
+    /// a part that has them keeps its numbers, and so does a feature that is not built.
+    pub(crate) fn settle_numbers(&mut self) {
+        if !self.configurations.is_empty() {
+            return;
+        }
+        let names = self.name_map();
+        let mut features = Vec::new();
+        for (i, f) in self.features.iter().enumerate() {
+            if matches!(f.kind, crate::FeatureKind::ImportStep(_)) || !self.status(f.id).is_some_and(|s| s.is_ok()) {
+                continue;
+            }
+            // It built, so each of its references found its face.
+            let by_number = |r: &FaceRef| Some(FaceRef { of: reference::sources_by_number(r, &names)?, ..r.clone() });
+            let mut kind = f.kind.clone();
+            reference::change_face_refs(&mut kind, by_number);
+            if kind != f.kind {
+                features.push((i, kind));
+            }
+        }
+        let bodies = OnceCell::new();
+        let found = |r: &FaceRef| self.settled(r, &names, &bodies);
+        let mut appearances = self.materials.appearances.clone();
+        reference::change_face_refs(&mut appearances, found);
+        let mut states = self.materials.display_states.clone();
+        reference::change_face_refs(&mut states, found);
+        let mut tracked = self.values.tracked.clone();
+        reference::change_face_refs(&mut tracked, found);
+        let mut items = self.pmi.items.clone();
+        reference::change_face_refs(&mut items, found);
+        for (i, kind) in features {
+            self.features[i].kind = kind;
+        }
+        self.materials.appearances = appearances;
+        self.materials.display_states = states;
+        self.values.tracked = tracked;
+        self.pmi.items = items;
     }
 
     /// A persistent name for a planar face of the part to sketch on. Unlike
@@ -1107,8 +1171,24 @@ impl Document {
     /// Names every face of a body for people, in topology order, with one kernel query
     /// for the whole body. Faces no feature generated have no label.
     pub fn face_labels(&self, body: BodyId) -> Vec<(FaceId, Option<FaceLabel>)> {
-        let Ok(t) = self.view_of(body) else { return Vec::new() };
-        t.faces.iter().map(|f| (f.id, self.label_in(f.id, &t))).collect()
+        self.view_of(body).map_or_else(|_| Vec::new(), |t| self.labels_in(&t))
+    }
+
+    /// The labels of a body's faces, in one pass: an imported mesh can have a hundred thousand.
+    fn labels_in(&self, t: &Topology) -> Vec<(FaceId, Option<FaceLabel>)> {
+        let names = self.name_map();
+        let makers = reference::makers(&names);
+        let mut alike: HashMap<(FeatureId, Generator, bool), usize> = HashMap::new();
+        let mut label = |origins: &[Origin]| {
+            let made = origins.iter().filter_map(|origin| makers.get(origin));
+            let first = |(feature, place, name): &&(FeatureId, usize, &NamedFace)| (!name.kept(), *feature, *place);
+            let (feature, _, name) = made.min_by_key(first)?;
+            let count = alike
+                .entry((*feature, kind_of(&name.generator), !name.kept()))
+                .or_insert_with(|| self.alike(*feature, &name.generator, name.ordinal));
+            self.numbered_label(*feature, name.generator.clone(), name.ordinal, *count)
+        };
+        t.faces.iter().map(|f| (f.id, label(&f.origins))).collect()
     }
 
     /// The feature whose operation created each edge of a body, in topology order,
@@ -1138,6 +1218,30 @@ impl Document {
     /// The name of a face for people from its persistent name, whether or not the face
     /// is in a body now: "Import1 · Face 3".
     pub fn name_label(&self, feature: FeatureId, generator: Generator, ordinal: u32) -> Option<FaceLabel> {
+        let count = self.alike(feature, &generator, ordinal);
+        self.numbered_label(feature, generator, ordinal, count)
+    }
+
+    /// How many of a feature's faces are numbered together with number `ordinal` of those
+    /// `generator` made: a lone one shows no number. A face that had a name in earlier builds
+    /// counts the names they gave, so it is called what it was.
+    fn alike(&self, feature: FeatureId, generator: &Generator, ordinal: u32) -> usize {
+        let kind = kind_of(generator);
+        let made: Vec<&NamedFace> =
+            self.generated_faces(feature).iter().filter(|n| kind_of(&n.generator) == kind).collect();
+        if made.iter().any(|n| !n.kept() && n.ordinal == ordinal && n.generator == *generator) {
+            return made.len();
+        }
+        made.iter().filter_map(|n| Some((&n.generator, n.earlier()?))).collect::<HashSet<_>>().len()
+    }
+
+    fn numbered_label(
+        &self,
+        feature: FeatureId,
+        generator: Generator,
+        ordinal: u32,
+        count: usize,
+    ) -> Option<FaceLabel> {
         let f = self.feature(feature)?;
         let what = match &generator {
             Generator::Side { entity, path } => {
@@ -1154,12 +1258,6 @@ impl Document {
             }
             _ => generator.to_string(),
         };
-        // An import's faces are numbered together, whichever file first named them.
-        let group = |g: &Generator| match g {
-            Generator::Imported { .. } | Generator::Other => Generator::Other,
-            g => g.clone(),
-        };
-        let count = self.generated_faces(feature).iter().filter(|n| group(&n.generator) == group(&generator)).count();
         let suffix = if count > 1 { format!(" {}", ordinal + 1) } else { String::new() };
         let part = format!("{what}{suffix}");
         Some(FaceLabel { feature, generator, ordinal, text: format!("{} · {part}", f.name), part })
@@ -1193,6 +1291,14 @@ pub fn feature_of_tag(tag: &str) -> Option<FeatureId> {
     let rest = tag.strip_prefix('F')?;
     let (id, _) = rest.split_once('.')?;
     id.parse().ok().map(FeatureId)
+}
+
+/// What faces are numbered by: an import's are numbered together, whichever file first named them.
+fn kind_of(generator: &Generator) -> Generator {
+    match generator {
+        Generator::Imported { .. } | Generator::Other => Generator::Other,
+        generator => generator.clone(),
+    }
 }
 
 /// The faces that meet at a vertex, in the order its edges list them, each once.

@@ -176,7 +176,10 @@ keeps the feature's identity and name, replaces its saved source and repair answ
 and rebuilds later features. Undo restores the previous source and references.
 
 An unchanged source keeps its references. A changed STEP file is matched to the old
-one by Catallax, by complete face definitions, never by entity numbers or order. Each
+one by Catallax, by complete face definitions, never by entity numbers or order. A changed
+mesh is matched by the exact boundary of each flat face, whatever order its triangles come in
+or however they divide the face. A mesh and a STEP file state no face alike, so there every
+match is by shape. Each
 face of the new file with exactly one verified partner keeps that face's name, so every
 reference to it follows: sketches on it, features that cut, fillet or chamfer its edges,
 appearances, tracked measurements, mates and drawing views and dimensions, in this part
@@ -198,7 +201,7 @@ by an exact match.
 
 A reference to a face with no partner either way is not redirected. The review lists
 each one by name, with the feature, appearance or measurement that holds it, before
-Accept, and so does `preview_import` under `needs_repair`. After Accept those features
+Accept, references to copies and walls made from such a face included, and so does `preview_import` under `needs_repair`. After Accept those features
 ask for repair, and everything else keeps building.
 
 All imports of the old file move to the new file together, as one undo step. A STEP
@@ -228,8 +231,9 @@ the part changes.
 
 Accept saves the source bytes and digest as an import feature and builds an exact
 polyhedral solid with coplanar triangles merged into planar faces. The solid has
-volume and mass properties and can be saved, reopened and exported. Import scene
-continues to load reference meshes into assemblies.
+volume and mass properties and can be saved, reopened and exported. Each planar face has a
+name that lasts, after its first triangle in the file, so sketches, holes, fillets, colours
+and mates can use it. Import scene continues to load reference meshes into assemblies.
 
 MCP clients use `preview_import` with `format: "mesh"`, then `import_mesh` with
 the same path and preview token. Mesh solids take no repair answers.

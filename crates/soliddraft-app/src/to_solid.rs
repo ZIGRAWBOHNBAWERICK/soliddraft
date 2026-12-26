@@ -383,7 +383,6 @@ fn finish(
     let done = s.doc.place_solids(plan, made, !page).map_err(|e| for_user(&e.to_string()))?;
     s.doc.finish_loading();
     let mut notes = plan.notes.clone();
-    notes.extend(done.notes);
     if page {
         // The page has no folder: the files stay with the open assembly, and Pack and Go
         // saves them all together.

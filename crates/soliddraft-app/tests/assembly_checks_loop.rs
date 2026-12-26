@@ -190,6 +190,7 @@ fn p3_copies_report_proved_overlap_and_unresolved_tangency() {
     let pair = &result["report"]["results"][0];
     assert_eq!(pair["outcome"], "touching_or_undecided", "{pair}");
     assert!(pair["exact_refused"].as_array().unwrap().iter().any(|r| r["query"] == "Overlap volume"), "{pair}");
+    drop(state);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -1323,27 +1323,73 @@ impl AssemblyDocument {
 
     /// Hides or shows occurrences. One undo step.
     pub fn set_hidden(&mut self, paths: &[OccurrencePath], hidden: bool) -> Result<(), EditError> {
+        let choices: Vec<_> = paths.iter().map(|p| (p.clone(), hidden)).collect();
+        self.show_and_hide(if hidden { "Hide" } else { "Show" }, &choices)
+    }
+
+    /// Shows the occurrences at `keep`, with all that is in them, and hides the rest. One
+    /// undo step.
+    pub fn isolate(&mut self, keep: &[OccurrencePath]) -> Result<(), EditError> {
+        for path in keep {
+            self.row(path)?;
+        }
+        let mut choices = Vec::new();
+        let mut stack: Vec<OccurrenceIndex> = self.table.children(OccurrenceIndex::ROOT).collect();
+        while let Some(row) = stack.pop() {
+            let flags = self.table.flags(row);
+            if flags.has(Flags::REMOVED) {
+                continue;
+            }
+            let path = self.table.path(row);
+            let holds_one = keep.iter().any(|k| *k != path && k.starts_with(&path));
+            let hidden = !holds_one && !keep.contains(&path);
+            if flags.has(Flags::HIDDEN_SELF) != hidden {
+                choices.push((path, hidden));
+            }
+            if holds_one {
+                stack.extend(self.table.children(row));
+            }
+        }
+        self.show_and_hide("Isolate", &choices)
+    }
+
+    /// Every occurrence hidden by its own choice, at any depth.
+    pub fn hidden(&self) -> Vec<OccurrencePath> {
+        (1..self.table.len())
+            .map(|r| OccurrenceIndex(r as u32))
+            .filter(|r| self.table.flags(*r).has(Flags::HIDDEN_SELF) && !self.table.flags(*r).has(Flags::REMOVED))
+            .map(|r| self.table.path(r))
+            .collect()
+    }
+
+    /// Hides each occurrence, or shows it, as its choice says. One undo step, or none
+    /// without a choice.
+    fn show_and_hide(&mut self, label: &'static str, choices: &[(OccurrencePath, bool)]) -> Result<(), EditError> {
+        if choices.is_empty() {
+            return Ok(());
+        }
         self.cancel_drag();
+        let paths: Vec<&OccurrencePath> = choices.iter().map(|(path, _)| path).collect();
         let rows: Vec<OccurrenceIndex> = paths.iter().map(|p| self.row(p)).collect::<Result<_, _>>()?;
         if let Some(mut display) = self.assembly.viewport_state().cloned() {
-            display.view.hidden.retain(|(p, _)| !paths.contains(p));
-            display.view.hidden.extend(paths.iter().map(|p| (p.clone(), hidden)));
+            display.view.hidden.retain(|(p, _)| !paths.contains(&p));
+            display.view.hidden.extend(choices.iter().cloned());
             let mut states = self.assembly.viewport_states.clone();
             states.put(display).map_err(EditError::Invalid)?;
             return self.change_viewport_states(states);
         }
-        let (comps, ovs) = split_owners(paths.iter());
+        let (comps, ovs) = split_owners(paths.iter().copied());
         let before = self.image(&comps, &ovs);
         let rows_before = rows.iter().map(|r| self.row_state(*r)).collect();
-        for (path, row) in paths.iter().zip(&rows) {
+        for ((path, hidden), row) in choices.iter().zip(&rows) {
             match Self::owner(path) {
-                Ok(c) => self.assembly.component_mut(c).ok_or(EditError::NoComponent(c))?.hidden = hidden,
-                Err(p) => self.assembly.override_mut(&p).hidden = Some(hidden),
+                Ok(c) => self.assembly.component_mut(c).ok_or(EditError::NoComponent(c))?.hidden = *hidden,
+                Err(p) => self.assembly.override_mut(&p).hidden = Some(*hidden),
             }
-            let changed = self.table.set_hidden(*row, hidden);
+            let changed = self.table.set_hidden(*row, *hidden);
             self.changes.flags.extend(changed);
         }
-        self.record(if hidden { "Hide" } else { "Show" }, Edited { rows: rows_before, ..Edited::of(before) })?;
+        self.record(label, Edited { rows: rows_before, ..Edited::of(before) })?;
         Ok(())
     }
 

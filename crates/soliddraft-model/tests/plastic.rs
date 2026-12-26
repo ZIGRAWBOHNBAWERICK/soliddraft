@@ -909,7 +909,7 @@ fn a_rectangular_housing_and_its_lid_build_at_any_tilt() {
         adds(&mut doc, rib(parting, &PlasticStart::Face { face: floor.clone() }, line, 12.0), across);
         // One that slants, beside it.
         let (from, to) = ((10.0, -20.0), (22.0, 20.0));
-        let slope = ((to.0 - from.0) as f64).hypot(to.1 - from.1) / (to.1 - from.1);
+        let slope = f64::hypot(to.0 - from.0, to.1 - from.1) / (to.1 - from.1);
         let line = [from, to].map(|p| placed(&doc, parting, &floor, p));
         let slanted = summed(12.0, |h| slope * wide(h) * (56.0 - 2.0 * t * (23.0 - h)));
         adds(&mut doc, rib(parting, &PlasticStart::Face { face: floor }, line, 12.0), slanted);

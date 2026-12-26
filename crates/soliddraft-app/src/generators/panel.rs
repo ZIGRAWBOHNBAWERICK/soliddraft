@@ -116,8 +116,8 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
             }
         });
         // Said before the part is made, so that nobody finds out when they export it.
-        if panel.generator.step_waits(&panel.sizes) {
-            ui.label(RichText::new("STEP export of this size is coming soon.").color(crate::theme::muted()));
+        if let Some(note) = panel.generator.step_note(&panel.sizes) {
+            ui.label(RichText::new(note).color(crate::theme::muted()));
         }
         if let Some(why) = &panel.failed {
             ui.label(RichText::new(why).color(ui.visuals().error_fg_color));

@@ -16,7 +16,7 @@ use soliddraft_app::app::Tab;
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::{self, AssemblyAction};
 use soliddraft_app::document::Document;
-use soliddraft_app::generators::{self, sizes};
+use soliddraft_app::generators::{self, Step, sizes};
 use soliddraft_app::script;
 use soliddraft_app::state::AppState;
 use soliddraft_assembly::Placement;
@@ -109,9 +109,14 @@ fn exported(state: &mut AppState, id: &str, values: Sizes) -> String {
     }
     let path = std::env::temp_dir().join(format!("soliddraft-{id}-{}-{values:?}.step", std::process::id()));
     let out = tried(state, "export_step", json!({ "path": path }));
-    if generator.step_waits(&sizes) {
+    if generator.step_note(&sizes).is_some() {
         let why = out.expect_err(&format!("{id} {values:?} saves as STEP now: the form's note can go"));
-        assert!(why.contains("operation-budget"), "{id} {values:?}: {why}");
+        // The engine does not write a gear's spline walls yet; a large size reaches the limit.
+        let wanted = match generator.step {
+            Step::Waits => "step.unsupported-geometry",
+            _ => "operation-budget",
+        };
+        assert!(why.contains(wanted), "{id} {values:?}: {why}");
         return String::new();
     }
     out.unwrap_or_else(|error| panic!("{id} {values:?}: {error}"));
@@ -308,18 +313,27 @@ fn gear(module: f64, z: f64, width: f64, bore: f64) -> f64 {
     width * (area - PI * bore * bore / 4.0)
 }
 
-#[test]
-#[ignore = "waits for the engine's profiles that mix splines and arcs"]
-fn spur_gears_at_the_ends_and_the_middle_of_their_sizes() {
+fn spur_gear(module: f64, z: f64, width: f64, bore: f64) {
+    let sizes = [("module", module), ("teeth", z), ("width", width), ("bore", bore)];
     // Each flank is drawn within 0.001 of its curve: that much on every flank is the most the
     // volume can be off.
-    let within = |module: f64, z: f64, width: f64| 0.001 * z * 2.0 * 2.6 * module * width;
-    for (module, z, width, bore) in [(1.0, 17.0, 10.0, 6.0), (2.5, 48.0, 20.0, 20.0), (5.0, 100.0, 40.0, 60.0)] {
-        let sizes = [("module", module), ("teeth", z), ("width", width), ("bore", bore)];
-        proven("gear", &sizes, 1, gear(module, z, width, bore), within(module, z, width));
-    }
-    // The agreed pair's small gear.
-    proven("gear", &[], 1, gear(2.0, 20.0, 20.0, 12.0), within(2.0, 20.0, 20.0));
+    let within = 0.001 * z * 2.0 * 2.6 * module * width;
+    proven("gear", &sizes, 1, gear(module, z, width, bore), within);
+}
+
+#[test]
+fn the_smallest_spur_gear() {
+    spur_gear(1.0, 17.0, 10.0, 6.0);
+}
+
+#[test]
+fn the_middle_spur_gear() {
+    spur_gear(2.5, 48.0, 20.0, 20.0);
+}
+
+#[test]
+fn the_largest_spur_gear() {
+    spur_gear(5.0, 100.0, 40.0, 60.0);
 }
 
 /// The volume of a pulley, from the generating tool rack of ISO 5294 rolling over its blank.
@@ -487,8 +501,9 @@ fn a_size_the_part_cannot_have_is_refused_with_the_reason() {
 #[test]
 fn the_largest_belts_and_pulleys_that_save_as_step_are_where_the_form_says() {
     let pulley = |teeth| ("pulley", vec![("teeth", teeth)]);
-    let belt = |teeth| ("belt", vec![("first", 44.0), ("second", 30.0), ("teeth", teeth)]);
-    for (id, values) in [pulley(42.0), pulley(43.0), belt(75.0), belt(80.0)] {
+    // How long the longest belt that saves is depends on its pulleys: 95 teeth saves round any.
+    let belt = |first, second, teeth| ("belt", vec![("first", first), ("second", second), ("teeth", teeth)]);
+    for (id, values) in [pulley(53.0), pulley(54.0), belt(44.0, 30.0, 95.0), belt(60.0, 40.0, 100.0)] {
         let mut state = state();
         script::build(&mut state.doc, &sized(id, &values)).unwrap_or_else(|failure| panic!("{id}: {failure}"));
         exported(&mut state, id, &values);
@@ -497,8 +512,7 @@ fn the_largest_belts_and_pulleys_that_save_as_step_are_where_the_form_says() {
 
 #[test]
 fn every_standard_part_is_made_from_the_form() {
-    // The gear waits for the engine's profiles that mix splines and arcs.
-    for generator in generators::GENERATORS.iter().filter(|generator| generator.id != "gear") {
+    for generator in &generators::GENERATORS {
         let mut state = state();
         state.generators.panel.pick(generator);
         state.generators.panel.open = true;
@@ -627,7 +641,6 @@ fn over_teeth(state: &AppState, module: f64, teeth: f64, over: f64) -> f64 {
 }
 
 #[test]
-#[ignore = "waits for the engine's profiles that mix splines and arcs"]
 fn the_agreed_gear_pair_turns_a_full_turn_without_a_clash() {
     // Module 2, 20 and 40 teeth, 60 apart. Over three teeth of the small gear: 15.274. Over
     // five of the large one: 27.643.
@@ -647,6 +660,7 @@ fn the_agreed_gear_pair_turns_a_full_turn_without_a_clash() {
         let turn = f64::from(step) * 31f64.to_radians();
         let report = clashes(&mut state, &[(&paths[0], turn, middle), (&paths[1], meshed - turn / 2.0, beside)]);
         clear(&report, 1, &format!("turned {step} steps"));
+        eprintln!("turned {step} steps: {report}");
     }
     // Half a tooth out of step, they clash: the check does look at the teeth.
     let report = clashes(&mut state, &[(&paths[0], PI / 20.0, middle), (&paths[1], meshed, beside)]);

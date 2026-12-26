@@ -35,9 +35,19 @@ pub struct Generator {
     pub standard: &'static str,
     /// The script.
     pub source: &'static str,
-    /// Where the app can't save every size as STEP yet: the size that decides it and the
-    /// largest number of it that saves. Past it a STEP export reaches its work allowance.
-    pub step_to: Option<(&'static str, f64)>,
+    /// Which of its sizes the app can save as STEP.
+    pub step: Step,
+}
+
+/// Which sizes of a standard part the app can save as STEP.
+#[derive(Clone, Copy, Debug)]
+pub enum Step {
+    /// Every size.
+    Saves,
+    /// Sizes up to this number of this size. Past it an export reaches its work allowance.
+    UpTo(&'static str, f64),
+    /// No size yet: the engine does not write these faces to STEP.
+    Waits,
 }
 
 /// Every generator, in the order the form lists them.
@@ -47,63 +57,63 @@ pub static GENERATORS: [Generator; 9] = [
         title: "Hexagon head screw",
         standard: "ISO 4017",
         source: include_str!("../../generators/bolt.ts"),
-        step_to: None,
+        step: Step::Saves,
     },
     Generator {
         id: "nut",
         title: "Hexagon nut",
         standard: "ISO 4032",
         source: include_str!("../../generators/nut.ts"),
-        step_to: None,
+        step: Step::Saves,
     },
     Generator {
         id: "washer",
         title: "Plain washer",
         standard: "ISO 7089",
         source: include_str!("../../generators/washer.ts"),
-        step_to: None,
+        step: Step::Saves,
     },
     Generator {
         id: "bearing",
         title: "Ball bearing",
         standard: "ISO 15, 62 series",
         source: include_str!("../../generators/bearing.ts"),
-        step_to: None,
+        step: Step::Saves,
     },
     Generator {
         id: "gear",
         title: "Spur gear",
         standard: "ISO 53 profile A",
         source: include_str!("../../generators/gear.ts"),
-        step_to: None,
+        step: Step::Waits,
     },
     Generator {
         id: "spline_shaft",
         title: "Splined shaft",
         standard: "ISO 14",
         source: include_str!("../../generators/spline-shaft.ts"),
-        step_to: None,
+        step: Step::Saves,
     },
     Generator {
         id: "spline_hub",
         title: "Splined hub",
         standard: "ISO 14",
         source: include_str!("../../generators/spline-hub.ts"),
-        step_to: None,
+        step: Step::Saves,
     },
     Generator {
         id: "pulley",
         title: "XL belt pulley",
         standard: "ISO 19347",
         source: include_str!("../../generators/pulley.ts"),
-        step_to: Some(("teeth", 42.0)),
+        step: Step::UpTo("teeth", 53.0),
     },
     Generator {
         id: "belt",
         title: "XL timing belt",
         standard: "ISO 19347",
         source: include_str!("../../generators/belt.ts"),
-        step_to: Some(("teeth", 75.0)),
+        step: Step::UpTo("teeth", 95.0),
     },
 ];
 
@@ -113,9 +123,16 @@ pub fn get(id: &str) -> Option<&'static Generator> {
 }
 
 impl Generator {
-    /// True when a part of these sizes can't be saved as STEP yet.
-    pub fn step_waits(&self, sizes: &[Size]) -> bool {
-        self.step_to.is_some_and(|(name, most)| sizes.iter().any(|size| size.name == name && size.value > most))
+    /// What the form says when a part of these sizes can't be saved as STEP yet.
+    pub fn step_note(&self, sizes: &[Size]) -> Option<&'static str> {
+        match self.step {
+            Step::Saves => None,
+            Step::UpTo(name, most) => sizes
+                .iter()
+                .any(|size| size.name == name && size.value > most)
+                .then_some("STEP export of this size is coming soon."),
+            Step::Waits => Some("STEP export of this part is coming soon."),
+        }
     }
 
     /// The sizes its script declares, at the numbers written there.

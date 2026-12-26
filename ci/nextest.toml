@@ -20,7 +20,7 @@ threads-required = 2
 # measuring one takes up to five minutes of one core of a fast machine, two to three times that
 # on a hosted Linux runner. Each size takes two test threads and up to thirty minutes.
 [[profile.ci.overrides]]
-filter = 'binary_id(=soliddraft-app::generators) & test(/_(timing_belt|belt_pulley)$/)'
+filter = 'binary_id(=soliddraft-app::generators) & test(/_(timing_belt|belt_pulley|spur_gear)$/)'
 threads-required = 2
 slow-timeout = { period = "60s", terminate-after = 30 }
 

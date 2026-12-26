@@ -587,7 +587,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
             ended.send(job.commit()).unwrap();
-            Saved::Exported(PathBuf::new(), Err("held".into()))
+            Saved::Exported(Err("held".into()))
         });
         app.run_steps(2);
         app.get_by_role_and_label(Role::Button, "Cancel").click();

@@ -39,7 +39,7 @@ pub fn start(state: &mut AppState, format: Format, path: PathBuf, ctx: &egui::Co
     };
     let mut dialog = Dialog {
         document: state.doc.instance(),
-        name: state.doc.name.clone(),
+        name: state.doc.shown_name(),
         revision: state.doc.revision(),
         path,
         format,

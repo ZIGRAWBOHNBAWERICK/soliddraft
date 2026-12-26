@@ -2817,6 +2817,12 @@ impl Document {
         self.dirty && self.filed.1.as_ref() != Some(&self.digest())
     }
 
+    /// What the part's tab and the documents that show it call it: its file's name, or without a
+    /// file its own.
+    pub(crate) fn shown_name(&self) -> String {
+        self.path.as_deref().map_or_else(|| self.name.clone(), crate::file::part_name)
+    }
+
     /// Orders the open copies of a part: the one changed last is the greatest.
     pub(crate) fn changed(&self) -> (u64, u64) {
         self.changed

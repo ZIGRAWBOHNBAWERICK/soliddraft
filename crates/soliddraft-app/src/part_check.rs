@@ -32,7 +32,7 @@ pub fn start(state: &mut AppState, ctx: &egui::Context) {
         let _ = ctx;
         state.part_check = Some(Inspection {
             document: state.doc.instance(),
-            name: state.doc.name.clone(),
+            name: state.doc.shown_name(),
             revision: state.doc.revision(),
             pending: None,
             result: Some(state.doc.model().independent_check()),
@@ -51,7 +51,7 @@ pub fn start(state: &mut AppState, ctx: &egui::Context) {
             Ok(_) => {
                 state.part_check = Some(Inspection {
                     document: state.doc.instance(),
-                    name: state.doc.name.clone(),
+                    name: state.doc.shown_name(),
                     revision: state.doc.revision(),
                     pending: Some(pending),
                     result: None,

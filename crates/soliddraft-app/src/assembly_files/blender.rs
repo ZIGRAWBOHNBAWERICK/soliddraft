@@ -347,8 +347,8 @@ mod tests {
 
         // The work under way is one that never ends by itself.
         let (stopped, kept) = (dir.join("stopped.glb"), dir.join("kept.glb"));
-        begin(&mut state, stopped.clone(), AskedBy::default()).unwrap();
-        assert!(begin(&mut state, kept.clone(), AskedBy::default()).is_err(), "one export at a time");
+        begin(&mut state, stopped.clone(), AskedBy::default(), Over::named()).unwrap();
+        assert!(begin(&mut state, kept.clone(), AskedBy::default(), Over::named()).is_err(), "one export at a time");
         let (says, progress) = channel();
         let (_send, answer) = channel();
         let work = &mut state.assembly.blender.job.as_mut().unwrap().work;
@@ -371,7 +371,7 @@ mod tests {
         let state = app.state_mut();
         let direct = dir.join("direct.glb");
         export(state, &direct).unwrap();
-        begin(state, kept.clone(), AskedBy::default()).unwrap();
+        begin(state, kept.clone(), AskedBy::default(), Over::named()).unwrap();
         timeline(state, -90.0);
         while state.assembly.blender.job.is_some() {
             poll(state);

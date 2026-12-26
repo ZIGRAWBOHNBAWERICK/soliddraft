@@ -275,7 +275,7 @@ fn old(state: &AppState, shown: Shown) -> Option<String> {
     match shown {
         Shown::Part | Shown::PartCheck | Shown::PrintCheck => {
             let old = state.doc.view_notice().is_some() || newer_part(state).is_some();
-            old.then(|| state.doc.name.clone())
+            old.then(|| state.doc.shown_name())
         }
         Shown::Drawing => {
             let s = state.drawing.session.as_ref()?;
@@ -388,7 +388,7 @@ fn part(state: &AppState) -> Option<Notice> {
 
 /// The part in front is as its file or another tab no longer has it.
 fn elsewhere(state: &AppState) -> Option<Notice> {
-    let name = &state.doc.name;
+    let name = state.doc.shown_name();
     let (head, button) = match newer_part(state)? {
         Newer::Tab(copy) => {
             (format!("{name} was changed in another tab"), ("Show it", AppAction::BringPartForward(copy)))
@@ -520,7 +520,8 @@ fn undo_button(shown: Shown) -> (&'static str, AppAction) {
 /// A report stays with the part it was made of when another comes to the front.
 fn of_another_part(state: &AppState, shown: Shown, of: DocumentId, name: &str) -> Notice {
     let open = state.parked.iter().any(|part| part.instance == of);
-    let detail = if open { format!("The part in front is {}.", state.doc.name) } else { format!("{name} is closed.") };
+    let detail =
+        if open { format!("The part in front is {}.", state.doc.shown_name()) } else { format!("{name} is closed.") };
     let mut notice = behind(shown, format!("This report is of {name}"), detail);
     notice.buttons = open.then_some(("Show part", AppAction::BringPartForward(of))).into_iter().collect();
     notice

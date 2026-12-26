@@ -2121,7 +2121,7 @@ impl AppState {
                 revision: self.doc.digest(),
             },
             instance: self.doc.instance(),
-            name: self.doc.name.clone(),
+            name: self.doc.shown_name(),
             unsaved: self.doc.unsaved(),
             failed: self.failed_feature(),
             changed: self.doc.changed(),
@@ -2133,7 +2133,7 @@ impl AppState {
     pub fn failed_feature(&self) -> Option<String> {
         let failed = |status: &FeatureStatus| matches!(status, FeatureStatus::NeedsRepair(_) | FeatureStatus::Error(_));
         let feature = self.doc.features.iter().find(|f| failed(&f.status))?;
-        Some(format!("{} in {}", feature.name, self.doc.name))
+        Some(format!("{} in {}", feature.name, self.doc.shown_name()))
     }
 
     /// Every part open in this session, the one changed last first: their unsaved edits count over

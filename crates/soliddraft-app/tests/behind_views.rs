@@ -166,7 +166,11 @@ fn every_view_of_a_changed_part_says_so_and_one_click_brings_it_along() {
     let update = app.get_by_role_and_label(Role::Label, BEHIND).rect();
     ribbon::click_button(&mut app, "Update", update);
     settle(&mut app);
-    assert!(text(&app, Shown::Assembly).contains("Not updated: Fillet1 in "), "{}", text(&app, Shown::Assembly));
+    assert!(
+        text(&app, Shown::Assembly).contains("Not updated: Fillet1 in block failed. "),
+        "{}",
+        text(&app, Shown::Assembly)
+    );
     assert_eq!(height(&app), 10.0);
     case.frame(&mut app, "refused");
 
@@ -362,6 +366,10 @@ fn a_change_made_on_the_disk_is_noticed() {
     let mut app = ribbon::app(ribbon::blank());
     tool(&mut app, "open", json!({ "path": sheet }));
     settle(&mut app);
+    // The drawing opened its assembly, which the user closes.
+    app.query_all_by_label_contains(".dwasm").last().expect("the tab's Close button").click();
+    settle(&mut app);
+    assert!(app.state().state.assembly.session.is_none());
     assert_eq!(said(&app, Shown::Drawing), None);
     // The files have been looked at once by now, so what follows is a change.
     for _ in 0..2 {

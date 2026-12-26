@@ -1277,7 +1277,7 @@ pub fn follow_part(state: &mut AppState) {
         return;
     }
     if session.doc.drawing.settings.automatic_update {
-        crate::behind::bring(state, crate::behind::Shown::Drawing);
+        crate::behind::bring_by_itself(state, crate::behind::Shown::Drawing);
     } else {
         session.say("The part changed. Rebuild when ready.");
     }
@@ -1937,7 +1937,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             let Some(s) = state.drawing.session.as_mut() else { return };
             let on = !s.doc.drawing.settings.automatic_update;
             if set_automatic_update(s, on).is_ok_and(|stale| stale) {
-                crate::behind::bring(state, crate::behind::Shown::Drawing);
+                crate::behind::bring_by_itself(state, crate::behind::Shown::Drawing);
             }
         }
         DrawingAction::AcceptChange(id) => {

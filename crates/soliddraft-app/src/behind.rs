@@ -82,6 +82,8 @@ pub struct State {
     beside: Option<(DocumentId, ContentHash)>,
     /// The drawn assembly changed since.
     redraw: bool,
+    /// The update under way was not asked for, so it leaves the user's files alone.
+    by_itself: bool,
 }
 
 /// The documents as they are now.
@@ -286,7 +288,11 @@ fn assembly(state: &AppState) -> Option<Notice> {
     if let Some(notice) = &mut notice {
         notice.detail.push_str(&so_do_files(state, Shown::Assembly));
     }
-    notice.or_else(|| written(state, Shown::Assembly)).or_else(|| moved.inside(s, Shown::Assembly, SHOWS))
+    // What was done comes first, as it can be undone for a while.
+    notice
+        .or_else(|| updated(state, Shown::Assembly))
+        .or_else(|| written(state, Shown::Assembly))
+        .or_else(|| moved.inside(s, Shown::Assembly, SHOWS))
 }
 
 fn drawing(state: &AppState) -> Option<Notice> {
@@ -428,9 +434,15 @@ fn updated(state: &AppState, shown: Shown) -> Option<Notice> {
     if u.since.get().is_some_and(|since| since.elapsed() >= SAID_FOR) || !undoes_update(state, shown) {
         return None;
     }
+    let files = old_files(state, shown);
+    let still = match files.len() {
+        0 => String::new(),
+        1 => format!("{} still has the old shape.", files[0]),
+        _ => format!("{} still have the old shape.", listed(&files)),
+    };
     Some(Notice {
         head: u.head.clone(),
-        detail: u.detail.clone(),
+        detail: [u.detail.as_str(), &still].join(" ").trim().to_owned(),
         tone: Tone::Updated,
         settling: false,
         buttons: vec![undo_button(shown)],
@@ -491,14 +503,30 @@ pub fn undo_update(state: &mut AppState, shown: Shown) {
 }
 
 pub fn close(state: &mut AppState, shown: Shown) {
+    // What an update did is said before the files it left, and is closed before them.
+    let done = updated(state, shown).is_some();
     let behind = &mut state.behind;
     behind.updated.take_if(|u| u.shown == shown);
-    behind.written.retain(|w| w.shown != shown);
+    if !done {
+        behind.written.retain(|w| w.shown != shown);
+    }
 }
 
 /// Brings `shown` up to date, with everything it is made from: what the banner's button does,
 /// and Update and Rebuild on the ribbon.
 pub fn bring(state: &mut AppState, shown: Shown) {
+    state.behind.by_itself = false;
+    start(state, shown);
+}
+
+/// [`bring`] without anyone asking for it: files written from the old state are left as they
+/// are, and the banner names them.
+pub(crate) fn bring_by_itself(state: &mut AppState, shown: Shown) {
+    state.behind.by_itself = true;
+    start(state, shown);
+}
+
+fn start(state: &mut AppState, shown: Shown) {
     state.behind.refused = None;
     match through(state, shown) {
         Ok(true) => brought(state, shown, Ok(())),
@@ -540,8 +568,9 @@ fn through(state: &mut AppState, shown: Shown) -> Result<bool, String> {
 }
 
 /// How bringing `shown` up to date came out. A refusal is said where the button is. A file
-/// written from the old state is written again.
+/// written from the old state is written again when the user asked for the update.
 pub(crate) fn brought(state: &mut AppState, shown: Shown, done: Result<(), String>) {
+    let by_itself = std::mem::take(&mut state.behind.by_itself);
     if let Err(why) = done {
         let why = for_user(&why);
         state.behind.refused = Some((shown, Basis::of(state), why.clone()));
@@ -551,6 +580,9 @@ pub(crate) fn brought(state: &mut AppState, shown: Shown, done: Result<(), Strin
         return state.note(why, NoteKind::Error);
     }
     state.behind.refused = None;
+    if by_itself {
+        return;
+    }
     let (again, rest) = std::mem::take(&mut state.behind.written).into_iter().partition(|w| w.shown == shown);
     state.behind.written = rest;
     for file in again {
@@ -726,6 +758,7 @@ fn follow_part(state: &mut AppState) {
     });
     if newer && state.assembly.updates_itself() {
         let done = update_assembly(state, Some(&[part]));
+        state.behind.by_itself = true;
         brought(state, Shown::Assembly, done);
     }
 }
@@ -752,7 +785,7 @@ fn follow_assembly(state: &mut AppState) {
     }
     state.behind.redraw = false;
     if allowed && old && moved_in(state).own.is_empty() {
-        bring(state, Shown::Drawing);
+        bring_by_itself(state, Shown::Drawing);
     }
 }
 
@@ -793,8 +826,10 @@ mod tests {
         let said = |state: &AppState| notice(state, Shown::Assembly).map(|n| n.text()).unwrap_or_default();
         assert_eq!(said(&state), "block has changed. The assembly shows it as it was. So does rig.urdf.");
 
-        // Updated another way, the file is still the old one.
-        update_assembly(&mut state, None).unwrap();
+        // Updated by itself, the file is still the old one.
+        bring_by_itself(&mut state, Shown::Assembly);
+        assert_eq!(said(&state), "Updated to the changed block. rig.urdf still has the old shape.");
+        close(&mut state, Shown::Assembly);
         assert_eq!(said(&state), "rig.urdf has block as it was. Update writes the file again.");
         bring(&mut state, Shown::Assembly);
         assert!(std::fs::metadata(&robot).unwrap().modified().unwrap() > old);

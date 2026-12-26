@@ -2,6 +2,10 @@
 //! by the real app under each built-in theme, and the paper must come out the same,
 //! pixel for pixel: an item that takes a colour from the theme fails here.
 //!
+//! One thing is held still for the comparison. egui keeps one font atlas for the window
+//! and weights the edges of its glyphs for the theme, heavier in a dark one. The colour
+//! of the text does not change with it.
+//!
 //! Skips itself when no GPU adapter is available (plain CI runners).
 
 use egui::{Color32, Rect, vec2};
@@ -41,7 +45,7 @@ fn every_kind_of_item() -> Drawing {
     balloon.placement = Point2::new(60.0, 40.0);
     sheet.annotations.push(balloon);
 
-    let mut revisions = Table::revision(Point2::new(290.0, 285.0));
+    let mut revisions = Table::revision(Point2::new(230.0, 285.0));
     revisions.revisions.push(RevisionRow {
         revision: "B".into(),
         description: "Wider slot".into(),
@@ -120,6 +124,7 @@ fn the_sheet_keeps_its_ink_under_every_theme() {
         appearance.selected = Selection::BuiltIn(builtin);
         let ctx = harness.ctx.clone();
         harness.state_mut().state.set_appearance(&ctx, std::sync::Arc::new(appearance), false).unwrap();
+        ctx.all_styles_mut(|style| style.visuals.text_options = egui::Visuals::light().text_options);
         harness.run_steps(6);
         assert_eq!(theme::active_theme_id(), builtin.tokens().id);
 

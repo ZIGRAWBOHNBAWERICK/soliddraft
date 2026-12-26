@@ -85,6 +85,10 @@ fn part_click(h: &mut App<'_>, at: [f32; 3]) {
     let pos = window::screen_of(h, Vec3::from(at));
     window::click_at(h, pos);
     h.run_steps(3);
+    if h.state().state.measure.answer().is_none() {
+        window::snapshot(h, "answers-no-answer");
+        panic!("nothing measured at {at:?}, {pos:?}: selected {:?}", h.state().state.doc.selection);
+    }
 }
 
 fn button(h: &mut App<'_>, name: &str) {
@@ -228,11 +232,13 @@ fn components_are_measured_where_they_stand_imported_ones_too() {
     button(&mut h, "Measure");
     assert!(h.state().state.measure.open, "the assembly's own Measure button");
 
+    let chosen = |h: &App<'_>| h.state().state.assembly.session.as_ref().unwrap().selected.clone();
+    let before = chosen(&h);
     // The top of A at z = 10, and B turned a quarter about y: its base looks along -x at
     // x = 60, and its lowest edge is at z = 20.
     assembly_click(&mut h, [-12.0, 8.0, 10.0]);
     assert_eq!(answer(&h), "Area: 1200 mm²");
-    assert!(h.state().state.assembly.session.as_ref().unwrap().selected.is_none(), "a pick selects no component");
+    assert_eq!(chosen(&h), before, "a pick selects no component");
     let sides = |h: &mut App<'_>, at| {
         assembly_click(h, at);
         answer(h)

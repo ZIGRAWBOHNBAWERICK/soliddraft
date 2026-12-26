@@ -15,6 +15,9 @@ use std::sync::Arc;
 /// How far a display mesh may be from the part, when nothing states it, in millimetres.
 const DRAWN_MM: f64 = 0.05;
 
+/// Samples this close follow a line or an arc for its length.
+const CLOSE_MM: f64 = 2e-4;
+
 /// A thing's own sizes.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Sizes {
@@ -50,8 +53,18 @@ impl Default for Stand {
     }
 }
 
-fn sum(value: f64) -> Measurement {
-    Measurement { value, lo: value, hi: value, certainty: Certainty::Approximate }
+/// A size added up from the samples: an estimate, unless they are the thing itself. A run of
+/// chords is short of an arc they follow within w by 8/3 w² a chord.
+fn sum(shape: &MeasuredShape, parts: impl Iterator<Item = f64>) -> Measurement {
+    let close = shape.proven && shape.tolerance == 0.0 && shape.within <= CLOSE_MM;
+    let (mut value, mut short) = (0.0, 0.0);
+    for part in parts.filter(|part| *part > 0.0) {
+        value += part;
+        short += 8.0 / 3.0 * shape.within * shape.within / part;
+    }
+    let error = if close { short + value * 1e-12 } else { 0.0 };
+    let certainty = if close { Certainty::Bounded } else { Certainty::Approximate };
+    Measurement { value, lo: value - error, hi: value + error, certainty }
 }
 
 /// The sides of the samples no other sample shares: the rim of a face.
@@ -101,11 +114,12 @@ impl Thing {
             MeasuredEntity::Face(_) => {
                 outline = rim(&shape.samples);
                 let area = |[a, b, c]: &[Vec3; 3]| (*b - *a).cross(*c - *a).length() / 2.0;
-                sizes.area = Some(sum(shape.samples.iter().map(area).sum()));
+                let sampled = MeasuredShape { proven: false, ..shape.clone() };
+                sizes.area = Some(sum(&sampled, shape.samples.iter().map(area)));
             }
             MeasuredEntity::Edge(_) => {
                 outline = shape.samples.iter().map(|t| [t[0], t[1]]).collect();
-                sizes.length = Some(sum(shape.samples.iter().map(|t| t[0].distance(t[1])).sum()));
+                sizes.length = Some(sum(&shape, shape.samples.iter().map(|t| t[0].distance(t[1]))));
             }
             MeasuredEntity::Vertex(_) => {
                 outline = Vec::new();
@@ -148,7 +162,9 @@ pub(crate) fn of_part(
     if midpoint {
         let at = super::hover::midpoint_of(doc, selection).ok_or("This edge has no single midpoint")?;
         let entity = MeasuredEntity::Vertex(soliddraft_kernel_api::VertexId::from_raw(0));
-        return Ok(Thing::drawn(MeasuredShape::point(at), entity, format!("{title} midpoint")));
+        let mut thing = Thing::drawn(MeasuredShape::point(at), entity, format!("{title} midpoint"));
+        thing.sizes.length = of_part(doc, selection, false, near)?.sizes.length;
+        return Ok(thing);
     }
     // The body on screen is the kernel's own only once the part has finished building.
     let settled = !doc.proof_pending() && doc.proof_state().current_proved_model();

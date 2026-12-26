@@ -68,6 +68,7 @@ fn pick_measure_track_and_edit() {
     assert!(matches!(h.state().state.doc.selection, Some(Selection::Edge(_))), "{:?}", h.state().state.doc.selection);
     h.get_by_label("10 mm");
     h.get_by_label("Length: 10 mm");
+    h.get_by_label("Midpoint: 20, −15, 5 mm");
     h.get_by_label("Measurement check").focus();
     h.run_steps(2);
     h.get_by_label("Measurement check").type_text("< 12 mm");

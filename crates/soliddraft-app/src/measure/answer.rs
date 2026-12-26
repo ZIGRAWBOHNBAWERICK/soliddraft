@@ -99,7 +99,8 @@ pub(crate) fn single(thing: &Thing, stand: Stand) -> Answer {
         let placed = thing.placed(stand, false).shape;
         if let Form::Point(p) = placed.form {
             let at = |value: f64| digits(value, 0.0);
-            answer.lines.push(Line { label: "Point", value: format!("{}, {}, {} mm", at(p.x), at(p.y), at(p.z)) });
+            let label = if length.is_some() { "Midpoint" } else { "Point" };
+            answer.lines.push(Line { label, value: format!("{}, {}, {} mm", at(p.x), at(p.y), at(p.z)) });
         }
     }
     answer.note = note(length.iter().chain(area));
@@ -110,7 +111,14 @@ pub(crate) fn single(thing: &Thing, stand: Stand) -> Answer {
 pub(crate) fn pair(a: (&Thing, Stand), b: (&Thing, Stand), exact: bool, flat: bool) -> Option<Answer> {
     let reading = read_things(&a.0.placed(a.1, exact), &b.0.placed(b.1, exact))?;
     let points = [a.0, b.0].iter().all(|t| matches!(t.shape.form, Form::Point(_)));
-    Some(told(&reading, points, flat))
+    let mut answer = told(&reading, points, flat);
+    // An edge clicked at its middle is measured from there, which the number alone hides.
+    let middles = [a.0, b.0].iter().filter(|t| t.sizes.point.is_some() && t.sizes.length.is_some()).count();
+    if middles > 0 {
+        let from = if middles == 2 { "Between the middles of two edges" } else { "From the middle of the edge" };
+        answer.note = Some(answer.note.map_or(from.into(), |note| format!("{note}. {from}")));
+    }
+    Some(answer)
 }
 
 fn told(r: &PairReading, points: bool, flat: bool) -> Answer {

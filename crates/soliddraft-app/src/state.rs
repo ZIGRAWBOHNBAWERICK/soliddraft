@@ -1303,6 +1303,16 @@ impl SketchSession {
         }
     }
 
+    /// Lets go of what the current tool has picked so far. The tool and its settings stay.
+    pub(crate) fn release_picks(&mut self) {
+        self.pending.clear();
+        self.dim_first = None;
+        self.dim_second = None;
+        if self.corner_first.take().is_some() {
+            self.selection.clear();
+        }
+    }
+
     /// Drops an uncommitted trim gesture without changing document history.
     pub fn cancel_trim(&mut self) {
         if let Some(drag) = self.trim_drag.take() {

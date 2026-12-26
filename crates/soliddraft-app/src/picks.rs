@@ -55,7 +55,7 @@ fn release(state: &mut AppState) {
         drawing.release_picks();
     }
     if let Some(sketch) = state.sketch.as_mut() {
-        sketch.pending.clear();
+        sketch.release_picks();
     }
     // These two take the selected face as a pick, so it is let go too.
     if (state.measure.open || state.pmi.open)
@@ -98,6 +98,30 @@ mod tests {
         assert_eq!(undo(state), (Some(Operation::EditPattern(id)), 7));
         assert_eq!(undo(state), (Some(Operation::EditPattern(id)), 3));
         assert_eq!(undo(state).0, None);
+    }
+
+    /// A dimension started on one line, or a corner on one, starts over after an undo.
+    #[test]
+    fn undo_lets_go_of_the_first_of_two_sketch_picks() {
+        let mut state = AppState::new(crate::startup::new_document());
+        let state = &mut state;
+        let square = serde_json::json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 40, "height": 40 });
+        let shapes = serde_json::json!({ "plane": "top", "shapes": [square] });
+        crate::assembly_cuts::panel::tests::tool(state, "sketch", shapes);
+        let feature = state.doc.features[0].id;
+        let sketch = state.doc.sketch_of(feature).unwrap().sketch.clone();
+        let line = sketch.entities.last().unwrap().id;
+        let plane = soliddraft_kernel_api::Plane::XY;
+        let session = crate::state::SketchSession::new(feature, plane, sketch, false);
+        let session = state.sketch.insert(session);
+        session.dim_first = Some(crate::state::SketchSel::Entity(line));
+        session.corner_first = Some((line, crate::sketch::P2::new(0.0, 0.0)));
+        follow(state);
+        assert!(state.sketch.as_ref().unwrap().dim_first.is_some());
+        state.doc.undo().unwrap();
+        follow(state);
+        let session = state.sketch.as_ref().unwrap();
+        assert!(session.dim_first.is_none() && session.corner_first.is_none());
     }
 
     /// The same file opened again is another assembly to pick on, with the same id and no

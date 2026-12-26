@@ -18,7 +18,7 @@ use soliddraft_drawing::review::{self, MarkupPlace, MarkupTarget};
 use soliddraft_kernel_api::Kernel;
 use soliddraft_kernel_api::pmi::{PmiItem, PmiKind};
 use soliddraft_model::pmi::PmiRow;
-use soliddraft_model::{Document, FaceRef, FeatureId, FileError, Generator};
+use soliddraft_model::{Document, FaceRef, FeatureId, FileError, Generator, SourceFaces};
 
 /// The identity and semantic revision of a saved part, independent of its path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,12 +33,16 @@ pub struct RevisionPin {
 pub struct FaceOrigin {
     pub feature: FeatureId,
     pub generator: Generator,
+    /// Its number, or 0 when `of` tells it: a number counts the feature's other faces.
     pub ordinal: u32,
+    /// The faces it was made from, for a copy or a wall.
+    pub of: SourceFaces,
 }
 
 impl From<&FaceRef> for FaceOrigin {
     fn from(face: &FaceRef) -> Self {
-        Self { feature: face.feature, generator: face.generator.clone(), ordinal: face.ordinal }
+        let ordinal = if face.of.is_empty() { face.ordinal } else { 0 };
+        Self { feature: face.feature, generator: face.generator.clone(), ordinal, of: face.of.clone() }
     }
 }
 
@@ -54,7 +58,7 @@ pub struct ItemState {
 }
 
 impl ItemState {
-    fn from_row(row: PmiRow) -> Self {
+    fn from_row(part: &Document, row: PmiRow) -> Self {
         let mut problem = row.problem;
         let count = match row.item.kind {
             PmiKind::Size { .. } | PmiKind::Location { .. } => 1,
@@ -70,7 +74,7 @@ impl ItemState {
             None
         };
         let Ok(mut item) = row.item.try_map_features(|faces| {
-            let mut origins: Vec<_> = faces.iter().map(FaceOrigin::from).collect();
+            let mut origins: Vec<_> = faces.iter().map(|face| FaceOrigin::from(&part.settled_face_ref(face))).collect();
             origins.sort_unstable();
             Ok::<_, Infallible>(origins)
         });
@@ -106,8 +110,8 @@ impl SavedRevision {
     pub fn from_bytes(bytes: &[u8], kernel: Arc<dyn Kernel>) -> Result<Self, FileError> {
         let identity = identify(Cursor::new(bytes))?;
         let part = Document::from_bytes(bytes, kernel)?;
-        let mut items: Vec<_> =
-            part.pmi_rows().into_iter().filter(|row| row.feature.is_none()).map(ItemState::from_row).collect();
+        let rows = part.pmi_rows().into_iter().filter(|row| row.feature.is_none());
+        let mut items: Vec<_> = rows.map(|row| ItemState::from_row(&part, row)).collect();
         items.sort_unstable_by(|a, b| a.item.id.cmp(&b.item.id));
         Ok(Self { pin: RevisionPin { document: identity.id, revision: identity.revision }, items })
     }

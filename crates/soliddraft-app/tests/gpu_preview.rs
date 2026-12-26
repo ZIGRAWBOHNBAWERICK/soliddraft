@@ -92,6 +92,26 @@ fn drawn_and_picked(device: &wgpu::Device, queue: &wgpu::Queue, doc: &Document, 
     assert!(hits.iter().any(|hit| (hit.z - depth).abs() < 1e-4), "no pick met the top face: {hits:?}");
 }
 
+/// A picture the app draws itself is drawn from triangles, which a GPU preview does not
+/// have: the assistant's picture of its script shows the part all the same.
+#[test]
+fn a_script_picture_shows_the_part_while_the_window_shows_the_gpu_preview() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some((device, queue, adapter)) = device() else { return };
+    if !installed(&device, &queue, &adapter) {
+        return;
+    }
+    soliddraft_app::script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
+    let mut doc = Document::new("Part1", soliddraft_app::startup::kernel());
+    let source = "part.sketch({ plane: 'top', shapes: [{ shape: 'circle', center: [0, 0], diameter: 10 }] });
+part.extrude({ sketch: 'previous', depth: 4, flip: false });";
+    let (_, picture) = soliddraft_app::script::run(&mut doc, source, "").unwrap();
+    let picture = image::load_from_memory(&picture.expect("a picture")).unwrap().to_rgb8();
+    let paper = *picture.get_pixel(0, 0);
+    let drawn = picture.pixels().filter(|pixel| **pixel != paper).count();
+    assert!(drawn > picture.pixels().len() / 20, "{drawn} pixels drawn");
+}
+
 fn depth(depth: f64) -> ExtrudeParams {
     ExtrudeParams { depth, ..Default::default() }
 }

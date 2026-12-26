@@ -52,6 +52,7 @@ fn corpus_iges_review_cancel_accept_reopen_and_refusal_in_edit_suite() {
             app.run_steps(4);
             app.get_by_role_and_label(egui::accesskit::Role::Button, "Accept").click();
             app.run_steps(8);
+            ribbon::render_steps::settle_display(app);
             let doc = &app.state().state.doc;
             assert_eq!(doc.features[0].status, FeatureStatus::Ok);
             let FeatureKind::ImportStep(import) = &doc.features[0].kind else { panic!("import feature") };
@@ -68,6 +69,7 @@ fn corpus_iges_review_cancel_accept_reopen_and_refusal_in_edit_suite() {
             app.run_steps(4);
             app.state_mut().state.push(AppAction::Open(Some(saved)));
             app.run_steps(8);
+            ribbon::render_steps::settle_display(app);
             let doc = &app.state().state.doc;
             assert_eq!(doc.features[0].status, FeatureStatus::Ok);
             let FeatureKind::ImportStep(import) = &doc.features[0].kind else { panic!("import feature") };

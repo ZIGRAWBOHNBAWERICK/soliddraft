@@ -168,7 +168,7 @@ fn uncoloured(doc: &Document) -> Option<String> {
     let model = doc.model();
     let table = model.appearance_table(model.active_configuration());
     let unsettled = table.lost.iter().filter(|lost| matches!(lost.reason, RepairReason::Mismatch { .. }));
-    let faces = unsettled.filter_map(|lost| match &model.materials().appearances.get(lost.index)?.target {
+    let faces = unsettled.filter_map(|lost| match &lost.assignment.target {
         AppearanceTarget::Face { face } => Some(&*face.label),
         _ => None,
     });

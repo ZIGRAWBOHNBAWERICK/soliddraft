@@ -114,6 +114,7 @@ pub fn app_at(doc: Document, size: Vec2, pixels_per_point: f32) -> App {
         .renderer(render_steps::renderer())
         .build_eframe(move |cc| SolidDraftApp::new(cc, doc, Automation::default()));
     app.run_steps(10);
+    render_steps::settle_display(&mut app);
     app
 }
 
@@ -164,6 +165,7 @@ pub fn until(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
         assert!(start.elapsed() < HANG_GUARD, "still waiting for {what}");
         app.step();
     }
+    render_steps::settle_display(app);
 }
 
 /// Like [`until`], for a condition that takes the GPU to come true.
@@ -491,6 +493,7 @@ fn settle_command(app: &mut App) {
         quiet = if now == last { quiet + 1 } else { 0 };
         last = now;
     }
+    render_steps::settle_display(app);
 }
 
 /// Clicks a quick-access command above the ribbon tabs.

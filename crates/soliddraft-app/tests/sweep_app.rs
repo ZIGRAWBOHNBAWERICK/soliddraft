@@ -79,7 +79,10 @@ fn sweep_commands_edit_undo_reopen_and_export_the_saved_path() {
 
 #[test]
 fn sweep_ribbon_opens_property_page_commits_and_edits() {
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     // The case holds the GPU lock and points settings at its own folder, so a test running
     // beside this one never swaps the folder under it.
     let _case = ribbon::case("sweep-property-page");
@@ -362,7 +365,10 @@ fn a_path_is_an_end_or_segments_and_refusals_leave_the_part() {
 
 #[test]
 fn property_page_builds_a_chain_and_offers_only_what_works() {
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     use soliddraft_kernel_api::{PathSegment, SweepOrientation};
     // The case holds the GPU lock and points settings at its own folder, so a test running
     // beside this one never swaps the folder under it.
@@ -564,7 +570,7 @@ mod ribbon;
 
 #[test]
 fn spline_controls_build_through_the_registry_in_edit_suite() {
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use soliddraft_app::commands;
     let case = ribbon::case("spline-sweep");
     {
@@ -595,7 +601,7 @@ fn spline_controls_build_through_the_registry_in_edit_suite() {
 
 #[test]
 fn pinned_sweep_hides_during_sketch_and_returns_in_edit_suite() {
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use soliddraft_app::command_line::BarSettings;
     let case = ribbon::case("pinned-sweep-sketch");
     let pins = BarSettings { tools: vec!["sweep".into(), "zoom_fit".into()], ..Default::default() };
@@ -642,7 +648,7 @@ fn pinned_sweep_hides_during_sketch_and_returns_in_edit_suite() {
 /// its end a quarter turn round the path turns the profile with it.
 #[test]
 fn sweep_page_twists_the_profile_and_follows_a_guide() {
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use soliddraft_kernel_api::BodyAccuracy;
     let case = ribbon::case("sweep-guide-twist");
     let mut doc = profile();

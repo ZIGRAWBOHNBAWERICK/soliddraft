@@ -80,13 +80,10 @@ fn rows(app: &App) -> Vec<String> {
     rows.filter_map(|node| node.accesskit_node().label()).collect()
 }
 
-/// A right-click opens one menu and leaves out commands that do not work yet.
+/// A right-click opens one menu and leaves out commands that mean nothing here.
 fn one_menu(app: &App) {
     assert!(app.query_all_by_label("Quick commands").next().is_none(), "no ring beside the menu");
-    let painted = ribbon::painted(app);
-    for soon in ["Isolate", "Select loop"] {
-        assert!(app.query_all_by_label(soon).next().is_none(), "{soon} is hidden until it works");
-    }
+    assert!(app.query_all_by_label("Isolate").next().is_none(), "one body has no others to hide");
 }
 
 fn dismiss(app: &mut App) {

@@ -489,7 +489,11 @@ pub fn undo_update(state: &mut AppState, shown: Shown) {
     let said = "Update undone";
     match shown {
         Shown::Assembly => {
+            let exploded = state.assembly.session.as_ref().is_some_and(|s| s.doc.is_exploded());
             crate::assembly::step(state, true);
+            if let Some(s) = state.assembly.session.as_mut().filter(|_| exploded) {
+                let _ = s.doc.set_exploded(true);
+            }
             state.note(said, NoteKind::Info);
         }
         _ => {

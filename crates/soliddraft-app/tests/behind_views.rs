@@ -115,6 +115,10 @@ fn every_view_of_a_changed_part_says_so_and_one_click_brings_it_along() {
     tool(&mut app, "assembly_auto_explode", json!({}));
     settle(&mut app);
     app.get_by_role_and_label(Role::Label, "block has changed. The assembly shows it as it was.");
+    push(&mut app, AppAction::BringUpToDate(Shown::Assembly));
+    assert_eq!(height(&app), 25.0);
+    assert!(app.state().state.assembly.session.as_ref().unwrap().doc.is_exploded(), "the view stays as it was");
+    act(&mut app, AssemblyAction::Undo);
     act(&mut app, AssemblyAction::Undo);
 
     // Update over the drawing brings the assembly along, then the drawing.

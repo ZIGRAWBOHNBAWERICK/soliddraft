@@ -746,12 +746,18 @@ pub(crate) fn update_sources(
         let refusal = Some("no assembly is open".into());
         return Err(Box::new(RebuildReport { refusal, ..RebuildReport::default() }));
     };
+    let exploded = session.doc.is_exploded();
     let report = match only {
         Some(ids) => session.doc.update_documents(ids),
         None => session.doc.rebuild(),
     };
     if report.refusal.is_some() {
         return Err(Box::new(report));
+    }
+    // An edit shows the parts assembled; this one leaves the view as the user has it. A view
+    // whose steps are gone with their parts stays assembled.
+    if exploded {
+        let _ = session.doc.set_exploded(true);
     }
     session.update();
     session.update_took = Some(report.elapsed);

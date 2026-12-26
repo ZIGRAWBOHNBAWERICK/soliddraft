@@ -97,6 +97,10 @@ pub struct AssemblyStats {
     pub culled: bool,
     /// Bytes the assembly holds on the GPU: meshes, instances, tables and lists.
     pub gpu_bytes: u64,
+    /// Bytes of them the meshes' vertices and indices take.
+    pub mesh_bytes: u64,
+    /// Some meshes or their edges would not fit the device's buffers and are not drawn.
+    pub left_out: bool,
 }
 
 #[repr(C)]
@@ -322,6 +326,8 @@ pub struct AssemblyRenderer {
     indirect: Option<wgpu::Buffer>,
     draws: Vec<IndirectArgs>,
     cull: Option<Cull>,
+    /// Some of this assembly's meshes would not fit the device's buffers and are not drawn.
+    left_out: bool,
     /// Meshes held back from a frame that rebuilt everything else.
     deferred: Vec<(DefinitionIndex, SharedMesh)>,
     deferred_levels: Vec<(DefinitionIndex, Level, SharedMesh)>,
@@ -583,6 +589,7 @@ impl AssemblyRenderer {
             indirect: None,
             draws: Vec::new(),
             cull: None,
+            left_out: false,
             deferred: Vec::new(),
             deferred_levels: Vec::new(),
             multi_draw,
@@ -608,6 +615,7 @@ impl AssemblyRenderer {
         self.standard.clear();
         self.part_lines.clear();
         self.lines.draws.clear();
+        self.lines.left_out = false;
         self.keys.clear();
         self.keyed = 0;
         self.triangles = 0;
@@ -618,6 +626,7 @@ impl AssemblyRenderer {
         self.indirect = None;
         self.draws.clear();
         self.cull = None;
+        self.left_out = false;
         self.deferred.clear();
         self.deferred_levels.clear();
         self.generation = 0;
@@ -674,8 +683,9 @@ impl AssemblyRenderer {
             all
         };
         // A mesh the GPU holds already for its definition, as a rebuilt scene sends
-        // again, is not uploaded twice.
-        let incoming: Vec<(DefinitionIndex, SharedMesh)> = incoming
+        // again, is not uploaded twice, nor is one that waited from the frame before and
+        // came again.
+        let incoming: Vec<(DefinitionIndex, SharedMesh)> = last_of_each(incoming, |(def, _)| def.0)
             .into_iter()
             .filter(|(def, mesh)| {
                 let i = def.0 as usize;
@@ -717,7 +727,7 @@ impl AssemblyRenderer {
         } else {
             let mut all = std::mem::take(&mut self.deferred_levels);
             all.extend(frame_levels.iter().cloned());
-            all
+            last_of_each(all, |(def, level, _)| (def.0, level.index()))
         };
         // This frame's meshes go up as one write per pool, however many there are.
         let mut new_defs = Vec::new();
@@ -762,6 +772,7 @@ impl AssemblyRenderer {
             let iat = vat.and_then(|_| self.indices.push(device, queue, encoder, bytemuck::cast_slice(&all_idx)));
             vat.zip(iat)
         };
+        self.left_out |= !placed.is_empty() && at.is_none();
         if let Some((vat, iat)) = at {
             uploaded += (all_verts.len() * std::mem::size_of::<Vertex>() + all_idx.len() * 4) as u64;
             self.triangles += all_idx.len() as u64 / 3;
@@ -945,6 +956,8 @@ impl AssemblyRenderer {
             multi_draw: self.multi_draw,
             culled: self.culling,
             gpu_bytes,
+            mesh_bytes: self.vertices.len + self.indices.len,
+            left_out: self.left_out || self.lines.left_out,
         };
     }
 
@@ -1396,6 +1409,15 @@ pub fn request_features(config: &mut egui_wgpu::WgpuConfiguration) {
             d
         });
     }
+}
+
+/// `items` with only the last of those that `key` calls the same, where it stood.
+fn last_of_each<T, K: std::hash::Hash + Eq>(mut items: Vec<T>, key: impl Fn(&T) -> K) -> Vec<T> {
+    let mut seen = std::collections::HashSet::new();
+    items.reverse();
+    items.retain(|item| seen.insert(key(item)));
+    items.reverse();
+    items
 }
 
 #[cfg(test)]

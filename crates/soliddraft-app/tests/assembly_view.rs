@@ -12,8 +12,8 @@ use soliddraft_app::viewport::assembly::{AssemblyFrame, Detail};
 use soliddraft_app::viewport::look::{Preset, Tier};
 use soliddraft_app::viewport::render::{DisplayMode, FrameInput, PickSample, ViewportRenderer};
 use soliddraft_assembly::{
-    Assembly, AssemblyDocument, AssemblyPackage, DefinitionIndex, DisplayMesh, OccurrencePath, OpenOptions, Placement,
-    RefCopy, Scene, SharedMesh,
+    Assembly, AssemblyDocument, AssemblyPackage, DefinitionIndex, DisplayMesh, MeshFace, OccurrencePath, OpenOptions,
+    Placement, RefCopy, Scene, SharedMesh,
 };
 use soliddraft_document::{ContentHash, DocKind, DocRef, DocumentId};
 use soliddraft_tessellation::{DeviceBudget, Level};
@@ -65,6 +65,8 @@ struct View {
     display: DisplayMode,
     /// The first `lines` frame has the standard mesh to send.
     standard_wanted: bool,
+    /// Send a frame's meshes again with each frame after it, until the pick comes back.
+    resend: bool,
 }
 
 impl View {
@@ -82,6 +84,7 @@ impl View {
             deviations: Vec::new(),
             display: DisplayMode::Shaded,
             standard_wanted: true,
+            resend: false,
         }
     }
 
@@ -178,7 +181,9 @@ impl View {
         for _ in 0..8 {
             self.renderer.prepare(&self.device, &self.queue, &input);
             self.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-            if let Some(a) = &mut input.assembly {
+            if let Some(a) = &mut input.assembly
+                && !self.resend
+            {
                 a.meshes.clear();
                 a.levels.clear();
             }
@@ -524,4 +529,66 @@ fn levels_follow_their_parts_when_definitions_are_renumbered() {
     }
     assert!(wanted.contains(&(c2, Level::Coarse)), "C asks for its coarse level: {wanted:?}");
     assert!(!wanted.contains(&(b2, Level::Coarse)), "B has its own: {wanted:?}");
+}
+
+/// A picture drawn without a window loads its first frame and then draws it, so the meshes
+/// come again before they are up. Each goes up once.
+#[test]
+fn a_mesh_sent_again_before_it_is_up_goes_up_once() {
+    let held = |resend: bool| {
+        let (device, queue, tier) = device()?;
+        let renderer = ViewportRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb, tier);
+        let mut v = View::new(renderer, device, queue);
+        v.resend = resend;
+        let mut doc = sample();
+        let scene = Arc::new(Mutex::new(Scene::new(&mut doc)));
+        v.frame(&scene, &doc, true);
+        let stats = v.renderer.assembly_stats();
+        assert!(!stats.left_out);
+        Some(stats.mesh_bytes)
+    };
+    let Some(once) = held(false) else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    assert!(once > 0);
+    assert_eq!(held(true), Some(once));
+}
+
+/// Meshes past what one buffer of the device holds are not drawn, and the renderer says so:
+/// an export refuses to write a picture that shows part of an assembly.
+#[test]
+fn meshes_the_device_cannot_hold_are_said_to_be_left_out() {
+    let instance = wgpu::Instance::default();
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let limits = wgpu::Limits { max_buffer_size: 4 << 20, ..wgpu::Limits::default() };
+    let desc = wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() };
+    let (device, queue) = pollster::block_on(adapter.request_device(&desc)).unwrap();
+    let tier = Tier::of(adapter.get_info().backend, &device.limits());
+    let renderer = ViewportRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb, tier);
+    let mut v = View::new(renderer, device, queue);
+    // A flat sheet of 400 by 400 squares: its corners alone are more than 4 MB.
+    let across = 401u32;
+    let positions: Vec<[f32; 3]> =
+        (0..across * across).map(|i| [(i % across) as f32 / 40.0, (i / across) as f32 / 40.0, 0.0]).collect();
+    let indices: Vec<u32> = (0..400 * 400)
+        .flat_map(|q| {
+            let a = q / 400 * across + q % 400;
+            [a, a + 1, a + across + 1, a, a + across + 1, a + across]
+        })
+        .collect();
+    let sheet = DisplayMesh {
+        normals: vec![[0.0, 0.0, 1.0]; positions.len()],
+        faces: vec![MeshFace { first: 0, count: indices.len() as u32 / 3, name: "+z".into(), style: None }],
+        positions,
+        indices,
+        edges: Vec::new(),
+    };
+    let mut doc = row(sheet);
+    let scene = Arc::new(Mutex::new(Scene::new(&mut doc)));
+    v.frame(&scene, &doc, true);
+    assert!(v.renderer.assembly_stats().left_out);
 }

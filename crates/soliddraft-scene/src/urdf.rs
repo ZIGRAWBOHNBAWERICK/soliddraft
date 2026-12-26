@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use glam::{DMat4, DQuat, DVec3, EulerRot};
 
-use crate::folder::{Folder, Refused, note_unread};
+use crate::folder::{Folder, Refused, note_unread, within};
 use crate::{
     Body, Format, ImportError, Joint, JointKind, Material, Mimic, Scene, Slot, Texture, UpAxis, Wrap, obj, shapes, stl,
 };
@@ -224,7 +224,7 @@ pub(crate) fn read(path: &Path) -> Result<Scene, ImportError> {
     // Each file read from outside the URDF's folder, named from the folder that let it in.
     let (mut beside, mut package) = (Vec::new(), Vec::new());
     for (dir, file) in files.folder.read_outside() {
-        let name = file.strip_prefix(dir.parent().unwrap_or(&dir)).unwrap_or(&file).display().to_string();
+        let name = within(file.strip_prefix(dir.parent().unwrap_or(&dir)).unwrap_or(&file));
         if files.beside.contains(&dir) { &mut beside } else { &mut package }.push(name);
     }
     scene.note_each("files read from a ROS package, outside the URDF's folder", &package);

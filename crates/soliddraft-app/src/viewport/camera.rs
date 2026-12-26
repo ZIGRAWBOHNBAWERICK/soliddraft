@@ -146,6 +146,27 @@ impl Camera {
     /// perspective) to 0, which spreads a float depth buffer's precision evenly.
     pub fn projection(&self, aspect: f32) -> Mat4 {
         let (near, far) = self.near_far();
+        self.projection_between(aspect, near, far)
+    }
+
+    /// [`Camera::projection`] with its planes moved out to hold `points`, so that a picture
+    /// framed on a model is not cut by them, however deep the model is beside how large it
+    /// looks. Without points it is the camera's own.
+    pub(crate) fn projection_holding(&self, aspect: f32, points: &[Vec3]) -> Mat4 {
+        let (mut near, mut far) = self.near_far();
+        let (eye, ahead) = (self.eye(), self.forward());
+        for &point in points {
+            let depth = (point - eye).dot(ahead);
+            if self.orthographic {
+                far = far.max(depth.abs() * 1.01);
+            } else if depth > 0.0 {
+                near = near.min(depth * 0.5).max(self.distance * 1e-6);
+            }
+        }
+        self.projection_between(aspect, near, far)
+    }
+
+    fn projection_between(&self, aspect: f32, near: f32, far: f32) -> Mat4 {
         if self.orthographic {
             let half_h = self.distance * (self.fov_y / 2.0).tan();
             let half_w = half_h * aspect;

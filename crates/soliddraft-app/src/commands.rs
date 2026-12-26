@@ -3071,6 +3071,7 @@ fn registry() -> Vec<CommandSpec> {
     .chain(crate::subassembly::registry::commands())
     .chain(crate::configurations::registry::commands())
     .chain(crate::assembly_files::registry::commands())
+    .chain(crate::renders::registry::commands())
     .chain(crate::sheet_metal::registry::commands())
     .chain(crate::shaft_thread::commands())
     .chain(crate::assembly_report::registry::commands())

@@ -60,6 +60,8 @@ pub enum AppAction {
     ShowMaterialLibrary,
     ShowBodyAppearance,
     ShowPartAppearance,
+    /// Opens the window that exports a picture, a turntable or a video.
+    ExportRender,
     /// Shows the selected face's colour and transparency, or the part's when no face
     /// is selected.
     ShowAppearance,
@@ -1459,6 +1461,7 @@ pub struct AppState {
     pub print_check: Option<crate::print_check::Dialog>,
     pub section: crate::section::State,
     pub(crate) mass: crate::measure::mass::State,
+    pub renders: crate::renders::State,
     pub script: crate::script::State,
     /// The standard parts and the form that places them.
     pub generators: crate::generators::State,
@@ -1758,6 +1761,7 @@ impl AppState {
             saved_appearance: Default::default(),
             graphics: Default::default(),
             graphics_device: Default::default(),
+            renders: Default::default(),
             pick_filter: Default::default(),
             form_bar: Default::default(),
             feature_panel: Default::default(),

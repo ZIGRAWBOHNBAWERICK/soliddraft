@@ -1,0 +1,6 @@
+[[areas]]
+name = "video"
+owner = "core"
+crate = "soliddraft-video"
+paths = ["crates/soliddraft-video/src/"]
+module = []

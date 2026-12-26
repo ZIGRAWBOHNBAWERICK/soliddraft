@@ -22,6 +22,10 @@ meshoptimizer, Copyright (c) 2016-2026 Arseny Kapoulkine and Copyright (c) 2026
 meshopt-pure contributors, and with draco-core 2.7.0 (Apache License 2.0), from
 https://github.com/Filyus/draco-rust. Their licence texts are in THIRD-PARTY.md.
 
+On Linux, videos are encoded by Cisco's OpenH264 binary, which this product does not
+include: the user's computer downloads it from Cisco when the user asks. OpenH264 Video
+Codec provided by Cisco Systems, Inc. Its terms are in THIRD-PARTY.md.
+
 Robot export fits its collision shapes with parry3d 0.31.1 (Apache License 2.0),
 from https://github.com/dimforge/parry, by Dimforge and the parry contributors.
 The licence text is in THIRD-PARTY.md.

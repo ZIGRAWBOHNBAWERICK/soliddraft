@@ -773,7 +773,8 @@ mod tests {
         std::fs::write(&file, r#"{"theme":"dark"}"#).unwrap();
         assert_eq!(assistant_from(&store.load()), AssistantSettings::default());
         let mut s = AssistantSettings { provider: Some(ProviderKind::OpenRouter), ..Default::default() };
-        s.set_model(ProviderKind::OpenRouter, "anthropic/claude-fable-5.1");
+        let model = soliddraft_assistant::Model::known(ProviderKind::OpenRouter, "anthropic/claude-fable-5.2");
+        s.models.insert(ProviderKind::OpenRouter, model);
         save_section_to(&store, "assistant", &s).unwrap();
         assert_eq!(assistant_from(&store.load()), s);
         let all: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();

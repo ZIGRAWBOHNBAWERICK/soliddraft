@@ -39,9 +39,10 @@ pub fn at_a_glance(kind: ProviderKind, key: &str) -> Option<String> {
     Some(format!("This looks like a key for {owner}. Paste it on the {owner} card."))
 }
 
-/// Why a key may not go to an address, which shows before any request is made.
+/// Why a key may not go to an address, which shows before any request is made. An empty address
+/// stands for the service's own, which is encrypted.
 pub fn unsafe_address(address: &str) -> Option<String> {
-    (in_the_open(address) == Some(Place::Internet)).then(|| http::UNENCRYPTED.to_owned())
+    (!address.is_empty() && in_the_open(address) == Some(Place::Internet)).then(|| http::UNENCRYPTED.to_owned())
 }
 
 /// Tries a key: lists the models, picks one and, with `ask`, asks it something small, which

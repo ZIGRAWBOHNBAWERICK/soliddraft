@@ -746,6 +746,7 @@ impl ToolHost for Link {
 }
 
 /// How an error starts when a request never reached the app, so it is safe to send again.
+#[cfg(not(target_arch = "wasm32"))]
 const NOT_SENT: &str = "not sent: ";
 
 #[cfg(not(target_arch = "wasm32"))]

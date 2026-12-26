@@ -15,6 +15,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 pub const NO_KEYCHAIN_VAR: &str = "SOLIDDRAFT_NO_KEYCHAIN";
 /// The keychain entries' service name, and the start of the browser's storage names.
 pub const KEYCHAIN_SERVICE: &str = "soliddraft";
+#[cfg(not(target_arch = "wasm32"))]
 const LEGACY_SERVICE: &str = "draftwell";
 
 /// The keychain entry's user name for a service's key.

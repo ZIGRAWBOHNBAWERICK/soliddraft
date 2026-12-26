@@ -578,8 +578,9 @@ fn fixed_points_free_points_and_the_origin() {
 }
 
 /// What no relation names stays out of the solve, so its count costs nothing: thousands of
-/// curves beside one fixed point are all free, and the point is not. Solved as one system, this
-/// many numbers would not finish in the test's time.
+/// curves beside one fixed point are all free, and the point is not. Circles with a dimension
+/// each are as many groups of one. Solved as one system, this many numbers would not finish in
+/// the test's time.
 #[test]
 fn an_outline_with_no_relations_is_free_and_costs_next_to_nothing() {
     let mut s = Sketch::new();
@@ -591,11 +592,20 @@ fn an_outline_with_no_relations_is_free_and_costs_next_to_nothing() {
             s.add(EntityKind::Arc { center: p(x, 0.0), start: p(x + 0.4, 0.0), end: p(x, 0.4) }, false)
         })
         .collect();
+    let sized: Vec<EntityId> = (0..800)
+        .map(|i| {
+            let circle = s.add(EntityKind::Circle { center: p(f64::from(i), 10.0), radius: 0.2 }, false);
+            s.constrain(ConstraintKind::Radius { entity: circle, value: 0.3, diameter: false, label: P2::ZERO });
+            circle
+        })
+        .collect();
     solve(&mut s, None, true);
     assert_eq!(s.status, SolveStatus::UnderDefined);
-    assert_eq!(s.free, loose);
+    // A dimensioned circle is still free to move.
+    assert_eq!(s.free, [loose.as_slice(), &sized].concat());
     assert_point(s.point(held).unwrap(), p(2.0, 3.0), 1e-9);
     assert_point(at(&s, loose[7], 1), p(7.4, 0.0), 1e-12);
+    assert_near(round(&s, sized[799]).1, 0.3, 1e-9);
 }
 
 #[test]

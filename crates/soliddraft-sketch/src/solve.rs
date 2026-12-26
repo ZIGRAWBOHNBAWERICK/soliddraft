@@ -146,23 +146,101 @@ fn offset_join_anchors(sketch: &Sketch) -> Vec<ConstraintId> {
         .collect()
 }
 
+/// Entities and the relations between them that share nothing with the rest, by their places
+/// in the sketch.
+#[derive(Default)]
+struct Group {
+    entities: Vec<usize>,
+    constraints: Vec<usize>,
+}
+
+/// The sketch in its connected groups. The origin never moves, so nothing is tied to anything
+/// else through it.
+fn groups(sketch: &Sketch) -> Vec<Group> {
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let places: HashMap<EntityId, usize> = sketch.entities.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+    let tied = |c: &crate::Constraint| -> Vec<usize> {
+        c.entities().into_iter().filter(|id| *id != ORIGIN).filter_map(|id| places.get(&id).copied()).collect()
+    };
+    let mut parent: Vec<usize> = (0..sketch.entities.len()).collect();
+    for c in &sketch.constraints {
+        let tied = tied(c);
+        for pair in tied.windows(2) {
+            let (a, b) = (root(&mut parent, pair[0]), root(&mut parent, pair[1]));
+            parent[a.max(b)] = a.min(b);
+        }
+    }
+    let mut groups = Vec::new();
+    let mut of_root = HashMap::new();
+    let mut group_of = |root: Option<usize>, groups: &mut Vec<Group>| {
+        *of_root.entry(root).or_insert_with(|| {
+            groups.push(Group::default());
+            groups.len() - 1
+        })
+    };
+    for (i, e) in sketch.entities.iter().enumerate() {
+        if e.id != ORIGIN {
+            let at = group_of(Some(root(&mut parent, i)), &mut groups);
+            groups[at].entities.push(i);
+        }
+    }
+    for (i, c) in sketch.constraints.iter().enumerate() {
+        // A relation of the origin alone, or of nothing that is there, stands by itself.
+        let first = tied(c).first().map(|first| root(&mut parent, *first));
+        let at = group_of(first, &mut groups);
+        groups[at].constraints.push(i);
+    }
+    if groups.is_empty() {
+        groups.push(Group::default());
+    }
+    groups
+}
+
+/// What solving one group came to.
+struct Solved {
+    vars: Vars,
+    values: Vec<f64>,
+    conflicting: Vec<ConstraintId>,
+    /// The entities that are still free, when that was asked.
+    free: Vec<EntityId>,
+}
+
+/// Solves each connected group by itself and writes all of them back, or none when one fails.
+/// A solve and the search for what is free so cost as much as the groups they are made of, not
+/// as much as the whole sketch at once.
 fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: &[ConstraintId]) {
     if sketch.is_empty() {
         sketch.status = SolveStatus::Empty;
         sketch.free.clear();
         return;
     }
+    let mut solved = Vec::new();
+    for group in groups(sketch) {
+        match solve_group(sketch, &group, drag, analyse, anchors) {
+            Ok(part) => solved.push(part),
+            Err(why) => {
+                sketch.status = SolveStatus::Failed(why);
+                return;
+            }
+        }
+    }
+    write_back(sketch, solved, analyse);
+}
+
+fn solve_group(
+    sketch: &Sketch,
+    group: &Group,
+    drag: Option<Drag>,
+    analyse: bool,
+    anchors: &[ConstraintId],
+) -> Result<Solved, String> {
     let mut vars = Vars::default();
-    // An entity that no relation, link or drag names is free, and no solve can move it. It is
-    // left out, so that a solve and the search for what is free cost as much as what is tied
-    // together: an outline of a thousand curves with no relations costs next to nothing.
-    let tied: HashSet<EntityId> = std::iter::once(ORIGIN)
-        .chain(sketch.constraints.iter().flat_map(|c| c.entities()))
-        .chain(sketch.links.iter().flat_map(|l| l.entities.iter().copied()))
-        .chain(drag.map(|d| d.point.entity))
-        .collect();
-    // Where the entities left out are still read, so that a bad one is still refused.
-    let mut loose = Vars::default();
     let mut datums: HashMap<EntityId, Datum> = HashMap::new();
     let mut splines = HashMap::new();
     let mut attachments = Vec::new();
@@ -178,15 +256,12 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
         owners.push(owner);
     };
 
-    for e in &sketch.entities {
-        let named = tied.contains(&e.id);
-        let vars = if named { &mut vars } else { &mut loose };
-        let before = requests.len();
+    let origin = sketch.entities.iter().position(|e| e.id == ORIGIN);
+    for e in origin.iter().chain(&group.entities).map(|&i| &sketch.entities[i]) {
         let d = match e.kind {
             EntityKind::Spline { .. } => {
-                let Some((datum, internal)) = spline::datum(vars, e) else {
-                    sketch.status = SolveStatus::Failed("A spline needs at least two finite points".into());
-                    return;
+                let Some((datum, internal)) = spline::datum(&mut vars, e) else {
+                    return Err("A spline needs at least two finite points".into());
                 };
                 for request in internal {
                     push(ConstraintRequest::highest_priority(request), None, &mut requests, &mut owners);
@@ -196,17 +271,14 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
                 Datum::Spline { start, end, last: e.point_count() - 1 }
             }
             EntityKind::Ellipse { .. } | EntityKind::EllipticArc { .. } => {
-                let (datum, internal) = ellipse::datum(vars, e);
+                let (datum, internal) = ellipse::datum(&mut vars, e);
                 for req in internal {
                     push(ConstraintRequest::highest_priority(req), None, &mut requests, &mut owners);
                 }
                 Datum::Ellipse(datum)
             }
             EntityKind::Text { ref text } => {
-                if let Err(error) = text.outlines() {
-                    sketch.status = SolveStatus::Failed(error);
-                    return;
-                }
+                text.outlines()?;
                 Datum::Point(vars.point(PointRef::new(e.id, 0), text.position))
             }
             EntityKind::Point { p } => Datum::Point(vars.point(PointRef::new(e.id, 0), p)),
@@ -245,10 +317,6 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
             }
         };
         datums.insert(e.id, d);
-        if !named {
-            requests.truncate(before);
-            owners.truncate(before);
-        }
     }
     // The origin never moves.
     if let Some(Datum::Point(o)) = datums.get(&ORIGIN) {
@@ -268,6 +336,9 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
 
     // A curve projected from the part stays where the part put it.
     for id in sketch.links.iter().flat_map(|l| l.entities.iter().copied()) {
+        if !datums.contains_key(&id) {
+            continue;
+        }
         let Some(e) = sketch.entity(id) else { continue };
         let fixed = (0..e.point_count()).filter_map(|i| Some((vars.points.get(&PointRef::new(id, i))?, e.point(i)?)));
         let mut held: Vec<(ezpz::Id, f64)> = fixed.flat_map(|(p, at)| [(p.id_x(), at.u), (p.id_y(), at.v)]).collect();
@@ -286,7 +357,7 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
 
     let pt = |vars: &Vars, r: PointRef| vars.points.get(&r).copied();
     let mut pattern_axes = patterns::Axes::new();
-    for c in &sketch.constraints {
+    for c in group.constraints.iter().map(|&i| &sketch.constraints[i]) {
         let mut reqs: Vec<Constraint> = Vec::new();
         match c.kind {
             ConstraintKind::Reference { .. } => {}
@@ -297,10 +368,7 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
             }
             ConstraintKind::PointOn { point, entity } => {
                 if sketch.entity(entity).is_some_and(|e| matches!(e.kind, EntityKind::Text { .. })) {
-                    sketch.status = SolveStatus::Failed(
-                        "Point-on-text outlines is not supported; constrain the baseline point instead".into(),
-                    );
-                    return;
+                    return Err("Point-on-text outlines is not supported; constrain the baseline point instead".into());
                 }
                 if let (Some(p), Some(d)) = (pt(&vars, point), datums.get(&entity)) {
                     match d {
@@ -360,10 +428,7 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
             ConstraintKind::Tangent { a, b } => {
                 let spline_target = |id| sketch.entity(id).is_some_and(|e| matches!(e.kind, EntityKind::Spline { .. }));
                 if (spline_target(a) || spline_target(b)) && !crate::relations::tangent_supported(sketch, a, b) {
-                    sketch.status = SolveStatus::Failed(
-                        "Spline tangency requires joined endpoints on lines, arcs or splines".into(),
-                    );
-                    return;
+                    return Err("Spline tangency requires joined endpoints on lines, arcs or splines".into());
                 }
                 if let Some(r) = tangent(sketch, &datums, a, b) {
                     reqs.push(r);
@@ -556,71 +621,76 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
     let guesses = vars.guesses.clone();
     let (outcome, under) = if !attachments.is_empty() {
         let (outcome, clamped) =
-            match spline::finite_solve(&mut requests, guesses, &mut attachments, geometric_request_count) {
-                Ok(result) => result,
-                Err(error) => {
-                    sketch.status = SolveStatus::Failed(error);
-                    return;
-                }
-            };
+            spline::finite_solve(&mut requests, guesses, &mut attachments, geometric_request_count)?;
         owners.extend(clamped.into_iter().map(|i| Some(attachment_owners[i])));
         let under = if analyse {
             let initial =
                 outcome.final_values().iter().copied().enumerate().map(|(i, value)| (i as ezpz::Id, value)).collect();
-            match ezpz::solve_analysis(&requests[..geometric_request_count], initial, config) {
-                Ok(result) => Some(result.analysis.into_underconstrained()),
-                Err(error) => {
-                    sketch.status = SolveStatus::Failed(error.error.to_string());
-                    return;
-                }
-            }
+            let result = ezpz::solve_analysis(&requests[..geometric_request_count], initial, config)
+                .map_err(|error| error.error.to_string())?;
+            Some(result.analysis.into_underconstrained())
         } else {
             None
         };
         (outcome, under)
     } else if analyse {
-        match ezpz::solve_analysis(&requests, guesses, config) {
-            Ok(r) => (r.outcome, Some(r.analysis.into_underconstrained())),
-            Err(e) => {
-                sketch.status = SolveStatus::Failed(e.error.to_string());
-                return;
-            }
-        }
+        let result = ezpz::solve_analysis(&requests, guesses, config).map_err(|e| e.error.to_string())?;
+        (result.outcome, Some(result.analysis.into_underconstrained()))
     } else {
-        match ezpz::solve(&requests, guesses, config) {
-            Ok(o) => (o, None),
-            Err(e) => {
-                sketch.status = SolveStatus::Failed(e.error.to_string());
-                return;
-            }
-        }
+        (ezpz::solve(&requests, guesses, config).map_err(|e| e.error.to_string())?, None)
     };
 
-    // Write the solution back, unless the solver diverged.
-    let values = outcome.final_values();
+    let values = outcome.final_values().to_vec();
     if values.iter().any(|v| !v.is_finite()) {
-        sketch.status = SolveStatus::Failed("the solver returned non-finite values".into());
-        return;
+        return Err("the solver returned non-finite values".into());
     }
-    let at = |id: ezpz::Id| values.get(id as usize).copied();
-    let linked: Vec<EntityId> = sketch.links.iter().flat_map(|l| l.entities.iter().copied()).collect();
-    for e in &mut sketch.entities {
-        // The origin and what follows the part stay exactly where they are rather than
-        // within the tolerance.
-        if e.id == ORIGIN || linked.contains(&e.id) {
-            continue;
-        }
-        for i in 0..e.point_count() {
-            if let Some(p) = vars.points.get(&PointRef::new(e.id, i))
-                && let (Some(x), Some(y)) = (at(p.id_x()), at(p.id_y()))
-            {
-                e.set_point(i, P2::new(x, y));
+    let mut conflicting: Vec<ConstraintId> =
+        outcome.unsatisfied().iter().filter_map(|&i| owners.get(i).copied().flatten()).collect();
+    if !outcome.converged() && conflicting.is_empty() {
+        // Nothing singled out but the system did not settle: blame every dimension so the user sees it.
+        let dimensions = group.constraints.iter().map(|&i| &sketch.constraints[i]).filter(|c| c.is_dimension());
+        conflicting = dimensions.map(|c| c.id).collect();
+    }
+    let mut free = Vec::new();
+    if let Some(under) = under {
+        for (r, p) in &vars.points {
+            if under.contains(&p.id_x()) || under.contains(&p.id_y()) {
+                free.push(r.entity);
             }
         }
-        if let EntityKind::Circle { radius, .. } = &mut e.kind
-            && let Some(r) = vars.radii.get(&e.id).and_then(|d| at(d.id))
-        {
-            *radius = r.abs();
+        for (e, d) in &vars.radii {
+            if under.contains(&d.id) {
+                free.push(*e);
+            }
+        }
+    }
+    Ok(Solved { vars, values, conflicting, free })
+}
+
+fn write_back(sketch: &mut Sketch, solved: Vec<Solved>, analyse: bool) {
+    let linked: HashSet<EntityId> = sketch.links.iter().flat_map(|l| l.entities.iter().copied()).collect();
+    let places: HashMap<EntityId, usize> = sketch.entities.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+    for part in &solved {
+        let at = |id: ezpz::Id| part.values.get(id as usize).copied();
+        for (r, p) in &part.vars.points {
+            // The origin and what follows the part stay exactly where they are rather than
+            // within the tolerance.
+            if r.entity == ORIGIN || linked.contains(&r.entity) {
+                continue;
+            }
+            if let (Some(&place), Some(x), Some(y)) = (places.get(&r.entity), at(p.id_x()), at(p.id_y())) {
+                sketch.entities[place].set_point(r.index, P2::new(x, y));
+            }
+        }
+        for (e, d) in &part.vars.radii {
+            if linked.contains(e) {
+                continue;
+            }
+            if let (Some(&place), Some(r)) = (places.get(e), at(d.id))
+                && let EntityKind::Circle { radius, .. } = &mut sketch.entities[place].kind
+            {
+                *radius = r.abs();
+            }
         }
     }
     // Keep arc ends exactly on their circle whatever the residual was. Ends already the
@@ -652,27 +722,11 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
         }
     }
 
-    let mut conflicting: Vec<ConstraintId> =
-        outcome.unsatisfied().iter().filter_map(|&i| owners.get(i).copied().flatten()).collect();
+    let mut conflicting: Vec<ConstraintId> = solved.iter().flat_map(|part| part.conflicting.iter().copied()).collect();
     conflicting.sort_unstable();
     conflicting.dedup();
-    if !outcome.converged() && conflicting.is_empty() {
-        // Nothing singled out but the system did not settle: blame every dimension so the user sees it.
-        conflicting = sketch.constraints.iter().filter(|c| c.is_dimension()).map(|c| c.id).collect();
-    }
-    if let Some(under) = under {
-        let mut free: Vec<EntityId> = Vec::new();
-        for (r, p) in &vars.points {
-            if under.contains(&p.id_x()) || under.contains(&p.id_y()) {
-                free.push(r.entity);
-            }
-        }
-        for (e, d) in &vars.radii {
-            if under.contains(&d.id) {
-                free.push(*e);
-            }
-        }
-        free.extend(sketch.entities.iter().map(|e| e.id).filter(|id| !tied.contains(id)));
+    if analyse {
+        let mut free: Vec<EntityId> = solved.into_iter().flat_map(|part| part.free).collect();
         free.sort_unstable();
         free.dedup();
         sketch.free = free;

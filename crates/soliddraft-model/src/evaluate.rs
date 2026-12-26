@@ -990,9 +990,8 @@ impl Document {
         };
         if e.options.thin.is_none()
             && let ProfileSource::Sketch { feature } = &e.profile
-            && let Some(source) = self.feature(*feature)
-            && let FeatureKind::Sketch(source) = &source.kind
-            && let Some(message) = source.sketch.text_extrusion_notice(regions.len())
+            && let Some(source) = self.placed_sketch(*feature)
+            && let Some(message) = source.text_extrusion_notice(regions.len())
         {
             return Built::failed(current, message);
         }
@@ -1010,10 +1009,10 @@ impl Document {
             }
             (Some(thin), true) => {
                 let source = match &e.profile {
-                    ProfileSource::Sketch { feature } => match self.feature(*feature).map(|f| &f.kind) {
-                        Some(FeatureKind::Sketch(s)) => Ok(s.sketch.clone()),
-                        _ => Err(format!("its sketch {} is missing", sketch_name())),
-                    },
+                    ProfileSource::Sketch { feature } => self
+                        .placed_sketch(*feature)
+                        .cloned()
+                        .ok_or_else(|| format!("its sketch {} is missing", sketch_name())),
                     ProfileSource::Shape { shape, .. } => shape.sketch(),
                 };
                 match source.and_then(|s| crate::thin::walls(&s, thin)) {
@@ -1766,11 +1765,10 @@ impl Document {
             let Some(feature) = self.feature(sketch_id) else {
                 return Err(format!("the hole position sketch {sketch_id} is missing"));
             };
-            let FeatureKind::Sketch(sf) = &feature.kind else {
+            let Some(sketch) = self.placed_sketch(sketch_id) else {
                 return Err(format!("{} is not a sketch", feature.name));
             };
-            let pts: Vec<_> = sf
-                .sketch
+            let pts: Vec<_> = sketch
                 .entities
                 .iter()
                 .filter(|e| e.id != soliddraft_sketch::ORIGIN && !e.construction)

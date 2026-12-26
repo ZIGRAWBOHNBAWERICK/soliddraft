@@ -147,11 +147,16 @@ const IMPORT_POSE_VERSION: u32 = 18;
 /// add what the other takes away.
 pub const THREAD_MARK_FORMAT: &str = "soliddraft-part/19";
 const THREAD_MARK_VERSION: u32 = 19;
+/// Parts with a sketch whose relations name edges or corners of the part require this
+/// version, which also reads everything before it. An older reader would draw those edges as
+/// lines of the sketch, and does not know a corner.
+pub const PART_RELATIONS_FORMAT: &str = "soliddraft-part/20";
+const PART_RELATIONS_VERSION: u32 = 20;
 /// Parts that name anything of the plastic part tools, or a number that came with them such
 /// as a driven taper, require this version, which also reads everything before it. An older
 /// reader knows none of those names.
-pub const PLASTIC_FORMAT: &str = "soliddraft-part/20";
-const PLASTIC_VERSION: u32 = 20;
+pub const PLASTIC_FORMAT: &str = "soliddraft-part/21";
+const PLASTIC_VERSION: u32 = 21;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
@@ -184,7 +189,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {PLASTIC_FORMAT}, {THREAD_MARK_FORMAT}, {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {PLASTIC_FORMAT}, {PART_RELATIONS_FORMAT}, {THREAD_MARK_FORMAT}, {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -351,7 +356,9 @@ impl Document {
         let holds = |needs: fn(&[Feature]) -> bool| {
             needs(&self.features) || unsaid_edits.iter().any(|edit| needs(&edit.before.features))
         };
-        let format = if holds(uses_thread_marks) {
+        let format = if holds(crate::sketch_links::needs_format) {
+            PART_RELATIONS_FORMAT
+        } else if holds(uses_thread_marks) {
             THREAD_MARK_FORMAT
         } else if holds(uses_import_poses) {
             IMPORT_POSE_FORMAT
@@ -794,6 +801,11 @@ impl Document {
         if version < THREAD_MARK_VERSION && uses_thread_marks(&recipe.features) {
             return Err(FileError::Invalid(format!(
                 "threads on shafts and turned cuts require {THREAD_MARK_FORMAT} or later"
+            )));
+        }
+        if version < PART_RELATIONS_VERSION && crate::sketch_links::needs_format(&recipe.features) {
+            return Err(FileError::Invalid(format!(
+                "sketch relations to the part require {PART_RELATIONS_FORMAT} or later"
             )));
         }
         if version < PLASTIC_VERSION && names_plastic {

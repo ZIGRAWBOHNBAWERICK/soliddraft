@@ -25,7 +25,7 @@ use soliddraft_sketch::{Entity, EntityId, EntityKind, LinkContext, ModelLink, Mo
 
 use crate::document::Document;
 use crate::feature::{Feature, FeatureId, FeatureKind};
-use crate::reference::{self, EdgeRef, FaceRef, View};
+use crate::reference::{self, EdgeRef, FaceRef, VertexRef, View};
 
 /// The chord tolerance, in millimetres, of a projection that is neither a line, an arc nor
 /// an ellipse: a fit spline through points of the projected curve this close together.
@@ -44,6 +44,8 @@ pub enum LinkSource {
     Edge(EdgeRef),
     /// The outline of a curved face.
     Silhouette(FaceRef),
+    /// A corner of the part, for relations to name.
+    Corner(VertexRef),
 }
 
 impl LinkSource {
@@ -55,6 +57,9 @@ impl LinkSource {
             ModelLinkKind::Silhouette => {
                 serde_json::from_value(link.reference.clone()).map(Self::Silhouette).map_err(unreadable)
             }
+            ModelLinkKind::Corner => {
+                serde_json::from_value(link.reference.clone()).map(Self::Corner).map_err(unreadable)
+            }
             ModelLinkKind::Datum => Err("it is not geometry of this part".into()),
         }
     }
@@ -64,22 +69,26 @@ impl LinkSource {
         let (kind, reference) = match self {
             Self::Edge(r) => (ModelLinkKind::Edge, serde_json::to_value(r)),
             Self::Silhouette(r) => (ModelLinkKind::Silhouette, serde_json::to_value(r)),
+            Self::Corner(r) => (ModelLinkKind::Corner, serde_json::to_value(r)),
         };
         ModelLink {
             entities,
             kind,
             reference: reference.expect("persistent names serialise"),
             label: self.label(),
+            attachment: false,
             context: None,
             missing: None,
         }
     }
 
-    /// The source's name for people: the faces either side of an edge, or the face.
+    /// The source's name for people: the faces either side of an edge, the face, or the
+    /// faces that meet at a corner.
     pub fn label(&self) -> String {
         match self {
             Self::Edge(r) => r.label.to_string(),
             Self::Silhouette(r) => r.label.clone(),
+            Self::Corner(r) => r.label.clone(),
         }
     }
 
@@ -88,6 +97,7 @@ impl LinkSource {
         match self {
             Self::Edge(r) => r.faces[0].feature,
             Self::Silhouette(r) => r.feature,
+            Self::Corner(r) => r.faces.first().map_or(FeatureId(0), |f| f.feature),
         }
     }
 }
@@ -228,9 +238,15 @@ impl Document {
         let feature = self.feature(source.feature()).ok_or("the feature that made it is gone")?;
         let body = self.body_at(feature.body, end).ok_or("there is no part body before the sketch")?;
         let topology = self.view_of(body).map_err(|_| "the part could not be read".to_owned())?;
+        if let LinkSource::Corner(r) = source {
+            let vertex = self.resolve_vertex(r, body).map_err(|repair| repair.message)?;
+            let at = topology.vertex(vertex).ok_or("the part could not be read")?.position;
+            return Ok(vec![project_point(at, &plane)]);
+        }
         let names = self.name_map();
         let view = View { topology: &topology };
         let curves = match source {
+            LinkSource::Corner(_) => unreachable!("a corner is a point"),
             LinkSource::Edge(r) => {
                 let edge = reference::resolve_edge(r, &view, &names).map_err(|u| u.message)?;
                 vec![self.kernel.edge_curve(body, edge).map_err(|_| "its edge could not be read".to_owned())?]
@@ -252,7 +268,7 @@ impl Document {
         if kinds.is_empty() {
             return Err(match source {
                 LinkSource::Edge(_) => "the edge runs along the sketch's normal, so it projects to nothing".into(),
-                LinkSource::Silhouette(_) => "the face has no outline seen along the sketch's normal".into(),
+                _ => "the face has no outline seen along the sketch's normal".into(),
             });
         }
         Ok(kinds)
@@ -383,11 +399,21 @@ fn marks(kind: &EntityKind) -> Vec<P2> {
 /// plane's coordinates: its curves, then its points. A curve that projects to a point
 /// gives nothing.
 pub fn project_context(context: &LinkContext, plane: &Plane) -> Vec<EntityKind> {
-    let points = context.points.iter().map(|p| {
-        let d = *p - plane.origin;
-        EntityKind::Point { p: P2::new(d.dot(plane.x_dir), d.dot(plane.y_dir())) }
-    });
+    let points = context.points.iter().map(|p| project_point(*p, plane));
     context.curves.iter().filter_map(|curve| project_curve(curve, plane)).chain(points).collect()
+}
+
+/// `point` seen along `plane`'s normal, in the plane's coordinates.
+pub fn project_point(point: Vec3, plane: &Plane) -> EntityKind {
+    let d = point - plane.origin;
+    EntityKind::Point { p: P2::new(d.dot(plane.x_dir), d.dot(plane.y_dir())) }
+}
+
+/// True when a sketch holds what only [`crate::file::PART_RELATIONS_FORMAT`] carries: an edge
+/// or a corner of the part that relations name.
+pub(crate) fn needs_format(features: &[Feature]) -> bool {
+    let held = |l: &ModelLink| l.attachment || l.kind == ModelLinkKind::Corner;
+    features.iter().any(|f| matches!(&f.kind, FeatureKind::Sketch(s) if s.sketch.links.iter().any(held)))
 }
 
 /// `curve` seen along `plane`'s normal, in the plane's coordinates: a line, circle, arc,
@@ -534,6 +560,7 @@ mod tests {
                 kind: ModelLinkKind::Silhouette,
                 reference: serde_json::Value::Null,
                 label: String::new(),
+                attachment: false,
                 context: None,
                 missing: None,
             });

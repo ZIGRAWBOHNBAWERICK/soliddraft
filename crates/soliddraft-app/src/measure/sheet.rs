@@ -48,6 +48,8 @@ pub(super) fn thing(
     let circles = s.doc.circles.get(&view).map(Vec::as_slice).unwrap_or_default();
     let drawn = shape_of_curve(c, circles);
     let edge = MeasuredEntity::Edge(EdgeId::from_raw(0));
+    // A circle starts where its path happens to begin, which is no corner.
+    let end = end.filter(|_| !matches!(drawn, CurveShape::Circle { .. }));
     let (mut shape, entity, title) = match (end, drawn) {
         (Some(end @ (Attach::Start | Attach::End)), _) => {
             let entity = MeasuredEntity::Vertex(VertexId::from_raw(0));

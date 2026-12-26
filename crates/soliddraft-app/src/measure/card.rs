@@ -161,6 +161,8 @@ fn panel(ui: &mut egui::Ui, state: &mut AppState, rect: Rect, along: bool) {
     let mut switched = None;
     egui::Area::new(egui::Id::new("measure_answer"))
         .order(egui::Order::Foreground)
+        // After one pick the next thing to click may lie under the card, so clicks go through.
+        .interactable(state.measure.picks.len() > 1)
         .fixed_pos(at)
         .constrain_to(rect.shrink(6.0))
         .show(ui.ctx(), |ui| {

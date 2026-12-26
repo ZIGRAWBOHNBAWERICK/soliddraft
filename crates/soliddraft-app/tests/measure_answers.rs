@@ -109,23 +109,22 @@ fn any_two_things_of_a_part_answer_at_the_pointer() {
 
     // One click on a face: its area. Two halves of one named cap, then the slot's floor: no
     // face here needs a name of its own.
-    part_click(&mut h, [15.0, 7.0, 20.0]);
-    assert!(answer(&h).starts_with("Area: 849.73"), "{}", answer(&h));
-    h.get_by_label(answer(&h).trim_start_matches("Area: "));
     part_click(&mut h, [15.0, 32.0, 20.0]);
+    assert_eq!(answer(&h), "Area: 900 mm²");
+    part_click(&mut h, [15.0, 7.0, 20.0]);
     assert_eq!(answer(&h), "Distance: 10 mm\nAngle: 0°", "X, Y and Z are off between faces");
-    part_click(&mut h, [15.0, 20.0, 12.0]);
-    assert_eq!(answer(&h), "Distance: 8 mm\nAngle: 0°", "a third pick replaces the second");
+    part_click(&mut h, [30.0, 0.0, 9.0]);
+    assert_eq!(answer(&h), "Distance: 25 mm\nAngle: 90°", "a third pick replaces the second");
     window::snapshot(&mut h, "answers-part-faces");
 
     // The switch brings the steps along the axes, and the text goes to the clipboard.
     h.get_by_label("X Y Z").click();
     h.run_steps(3);
-    assert_eq!(answer(&h), "Distance: 8 mm\nAngle: 0°\nX: 0 mm\nY: 0 mm\nZ: 8 mm");
+    assert_eq!(answer(&h), "Distance: 25 mm\nAngle: 90°\nX: 0 mm\nY: 25 mm\nZ: 0 mm");
     h.event(egui::Event::Copy);
     h.step();
     let copied = h.output().platform_output.commands.iter().any(
-        |c| matches!(c, egui::OutputCommand::CopyText(text) if text.contains("Distance: 8 mm") && text.contains("Z: 8 mm")),
+        |c| matches!(c, egui::OutputCommand::CopyText(text) if text.contains("Distance: 25 mm") && text.contains("Y: 25 mm")),
     );
     assert!(copied, "Ctrl+C copies what is shown");
 

@@ -168,7 +168,9 @@ fn follow_selection(state: &mut AppState) {
                 m.picks = vec![Pick::part(s)];
             }
         }
-        _ => m.clear(),
+        None => m.clear(),
+        // A feature or sketch chosen beside the picks leaves the answer standing.
+        Some(_) => {}
     }
 }
 

@@ -5,7 +5,6 @@
 //! takes what the open document holds, and [`StepPlan::write`] needs only that.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::Value;

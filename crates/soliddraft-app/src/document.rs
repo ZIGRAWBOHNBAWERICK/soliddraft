@@ -2663,11 +2663,6 @@ impl Document {
         self.follow_name();
     }
 
-    /// Whether the part's script says what the part is called.
-    pub(crate) fn named_by_script(&self) -> bool {
-        self.named_by_script
-    }
-
     /// The name a save at `path` keeps the part under. Saved again where it is, a copy that
     /// a browser or a file manager numbered keeps its own name; a file the user names is
     /// called that.

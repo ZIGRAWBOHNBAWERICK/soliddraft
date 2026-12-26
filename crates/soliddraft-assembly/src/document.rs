@@ -322,6 +322,8 @@ pub struct AssemblyDocument {
     /// an entry never goes stale.
     shown_configurations: HashMap<DefinitionKey, Option<Arc<ShownConfiguration>>>,
     pub(crate) path: Option<PathBuf>,
+    /// What its file is called, once it has one: see [`AssemblyDocument::name`].
+    called: Option<String>,
     pub(crate) id: DocumentId,
     pub(crate) assembly: Truth,
     /// Files whose display copies the document can carry into its own on save: the

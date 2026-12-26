@@ -146,7 +146,7 @@ impl Lookup {
     /// Only its manifest is read.
     fn stated_name(&self, r: &DocRef, id: soliddraft_document::DocumentId) -> Option<StatedName> {
         fn of<R: std::io::Read + std::io::Seek>(reader: R, id: soliddraft_document::DocumentId) -> Option<Read> {
-            let mut package = Package::new(reader).ok()?;
+            let package = Package::new(reader).ok()?;
             let manifest = package.manifest().filter(|m| m.id == id)?;
             // A part saved by a script before files stated their name says it in its
             // script alone.

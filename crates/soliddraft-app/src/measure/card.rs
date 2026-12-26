@@ -8,6 +8,7 @@ use crate::document::AxisKind;
 use crate::state::{AppState, NoteKind};
 use crate::theme;
 use egui::{Color32, Key, Modifiers, Pos2, Rect, Sense, Shape, Stroke, vec2};
+use soliddraft_drawing::display::{PAPER, Role};
 use soliddraft_kernel_api::{MeasuredShape, Vec3};
 
 /// Between the pointer and the card, so the card does not hide what was clicked.
@@ -104,7 +105,12 @@ pub(super) fn show_each(
         return;
     }
     let painter = ui.painter().with_clip_rect(rect);
-    let colours = if state.drawing.is_active() { theme::on_paper() } else { theme::palette() };
+    let mut colours = theme::palette();
+    if state.drawing.is_active() {
+        // The sheet is white paper in every theme.
+        let rgb = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+        (colours.accent, colours.ink, colours.hud_bg) = (theme::paper_accent(), rgb(Role::Visible.ink()), rgb(PAPER));
+    }
     let colour = colours.accent;
     for (i, (thing, stand)) in state.measure.things().enumerate() {
         let run = |line: &[Vec3; 2]| {

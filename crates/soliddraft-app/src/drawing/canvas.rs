@@ -10,7 +10,7 @@ use crate::icons::{self, Icon};
 use crate::state::{AppAction, AppState};
 use crate::theme;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
-use soliddraft_drawing::display::{self as layout, CAP_HEIGHT, DisplayList, Item, Owner, Role, VAlign};
+use soliddraft_drawing::display::{self as layout, CAP_HEIGHT, DisplayList, Item, Owner, PAPER, Role, VAlign};
 use soliddraft_drawing::library::{Align, Weight};
 use soliddraft_drawing::measure::{self as resolve, CurveShape, Pick, shape_of};
 use soliddraft_drawing::project::{self, view_bounds};
@@ -21,26 +21,19 @@ use soliddraft_drawing::{
 };
 use soliddraft_kernel_api::Point2;
 
-/// Colours of the sheet. The paper stays white in both modes; the canvas around it
-/// comes from the theme.
-const PAPER: Color32 = Color32::WHITE;
-const CHANGED_FILL: Color32 = Color32::from_rgb(0xff, 0xf1, 0xc2);
+// The sheet is paper in every theme: its colours come from the drawing
+// ([`Role::ink`]), as they do in the files. The theme colours the desk around it and,
+// through [`theme::paper_accent`], what floats over it.
+
+/// The grid ruled on the paper. It is not part of the drawing.
+const GRID: Color32 = Color32::from_rgb(0xdc, 0xe1, 0xe9);
 const HIT_PX: f32 = 6.0;
 
-fn role_colour(role: Role) -> Color32 {
-    let paper = theme::on_paper();
-    match role {
-        Role::Hidden => paper.ink.gamma_multiply(0.75),
-        Role::Phantom => paper.ink.gamma_multiply(0.6),
-        Role::Label => paper.muted,
-        Role::Error => paper.error,
-        Role::Changed => CHANGED_FILL,
-        Role::Stale => paper.warn,
-        _ => paper.ink,
-    }
+fn rgb([r, g, b]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(r, g, b)
 }
 
-/// Paints one sheet item through the camera, optionally recoloured and widened.
+/// Paints sheet items through the camera, in their ink or marked.
 pub(super) struct Sheet2<'a> {
     pub(super) painter: &'a egui::Painter,
     pub(super) cam: super::Camera2,
@@ -60,10 +53,20 @@ impl Sheet2<'_> {
             .collect()
     }
 
-    pub(super) fn paint(&self, item: &Item, colour: Option<Color32>, extra_width: f32) {
+    /// The item as it is on the sheet. It takes no colour, so that nothing drawn on
+    /// the paper can take the theme's.
+    pub(super) fn paint(&self, item: &Item) {
+        self.stroke(item, rgb(item.role().ink()), 0.0);
+    }
+
+    /// The item as something over the sheet: hovered, selected or not placed yet.
+    pub(super) fn paint_marked(&self, item: &Item, extra_width: f32) {
+        self.stroke(item, theme::paper_accent(), extra_width);
+    }
+
+    fn stroke(&self, item: &Item, colour: Color32, extra_width: f32) {
         match item {
             Item::Path(p) => {
-                let colour = colour.unwrap_or_else(|| role_colour(p.role));
                 let polys = self.polylines(&p.path);
                 if p.fill {
                     for poly in polys {
@@ -97,7 +100,6 @@ impl Sheet2<'_> {
                 }
             }
             Item::Text(t) => {
-                let colour = colour.unwrap_or_else(|| role_colour(t.role));
                 let (galley, pos, angle) = self.text_layout(t);
                 self.painter.add(egui::epaint::TextShape::new(pos, galley, colour).with_angle(angle));
             }
@@ -386,10 +388,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let p1 = sheet2.s(Point2::new(paper.0, 0.0));
     let paper_rect = Rect::from_min_max(p0, p1);
     painter.rect_filled(paper_rect.translate(vec2(3.0, 4.0)), CornerRadius::ZERO, Color32::from_black_alpha(28));
-    painter.rect_filled(paper_rect, CornerRadius::ZERO, PAPER);
+    painter.rect_filled(paper_rect, CornerRadius::ZERO, rgb(PAPER));
     if s.show_grid {
         let step = 10.0;
-        let stroke = Stroke::new(0.5, theme::line().gamma_multiply(0.8));
+        let stroke = Stroke::new(0.5, GRID);
         let mut x = 0.0;
         while x <= paper.0 {
             let a = sheet2.s(Point2::new(x, 0.0));
@@ -432,14 +434,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     };
     for item in &list.items {
         let o = item.owner();
-        let (colour, extra) = if hovered_owner(o) {
-            (Some(theme::on_paper().accent), 1.0)
+        if hovered_owner(o) {
+            sheet2.paint_marked(item, 1.0);
         } else if selected_owner(o) && !matches!(o, Owner::Curve(..)) {
-            (Some(theme::on_paper().accent), 0.5)
+            sheet2.paint_marked(item, 0.5);
         } else {
-            (None, 0.0)
-        };
-        sheet2.paint(item, colour, extra);
+            sheet2.paint(item);
+        }
     }
 
     // The review comment's place: a ring around the annotation it is on.
@@ -448,14 +449,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         && place.sheet == s.sheet
     {
         let at = sheet2.s(place.at);
-        let stroke = Stroke::new(2.0, theme::accent());
+        let stroke = Stroke::new(2.0, theme::paper_accent());
         painter.circle_stroke(at, 14.0, stroke);
         painter.text(
             at + vec2(16.0, -16.0),
             Align2::LEFT_BOTTOM,
             "Review",
             theme::font_semibold(11.0),
-            theme::accent(),
+            theme::paper_accent(),
         );
     }
 
@@ -469,7 +470,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         let a = sheet2.s(Point2::new(x0 - m, y1 + m));
         let b = sheet2.s(Point2::new(x1 + m, y0 - m));
         let r = Rect::from_min_max(a, b);
-        let stroke = Stroke::new(1.0, theme::accent());
+        let stroke = Stroke::new(1.0, theme::paper_accent());
         let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
         painter.extend(egui::Shape::dashed_line(&corners, stroke, 6.0, 4.0));
     }
@@ -645,9 +646,20 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     #[cfg(target_arch = "wasm32")]
     crate::web::show_drawing(s);
 
+    let mut at = None;
+    if resp.secondary_clicked() && s.tool != DrawingTool::Select {
+        // As in a sketch, the first right-click puts the tool down.
+        s.set_tool(DrawingTool::Select);
+    } else if resp.secondary_clicked() {
+        at = resp.interact_pointer_pos();
+        s.selection = hit.and_then(|h| selection_of(s, h.owner)).or_else(|| view_around(s, pointer?));
+        s.note_edit = None;
+    }
+    let target = super::menu_target(s);
     for a in actions {
         state.push(a);
     }
+    crate::context_menu::show_at(state, &resp, target, None, at, false);
     if measuring {
         let line = hit.and_then(|h| match h.owner {
             Owner::Curve(view, index) => Some((view, index, h.end)),
@@ -657,7 +669,28 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
-/// Paints a view that is not on the sheet yet, in the accent colour: its line work, its
+/// The smallest view whose lines go round `at`: between its lines a right-click is still on it.
+fn view_around(s: &DrawingSession, at: Point2) -> Option<DrawingSel> {
+    let size = |[x0, y0, x1, y1]: [f64; 4]| (x1 - x0) * (y1 - y0);
+    let around = s.sheet().views.iter().filter(|v| {
+        let [x0, y0, x1, y1] = view_bounds(v);
+        (x0..=x1).contains(&at.u) && (y0..=y1).contains(&at.v)
+    });
+    around.min_by(|a, b| size(view_bounds(a)).total_cmp(&size(view_bounds(b)))).map(|v| DrawingSel::View(v.id))
+}
+
+/// What a click on `owner` selects.
+fn selection_of(s: &DrawingSession, owner: Owner) -> Option<DrawingSel> {
+    Some(match owner {
+        Owner::Annotation(id) | Owner::AnnotationEnd(id, _) => DrawingSel::Annotation(id),
+        Owner::Curve(v, _) | Owner::View(v) => DrawingSel::View(v),
+        Owner::Sheet => DrawingSel::Format,
+        Owner::Table(i) if is_hole_table(s, i) => DrawingSel::HoleTable(i),
+        Owner::Table(_) => DrawingSel::Revisions,
+    })
+}
+
+/// Paints a view that is not on the sheet yet, marked: its line work, its
 /// hatch and caption, and the mark it leaves on its parent.
 pub(super) fn ghost_view(
     s: &DrawingSession,
@@ -674,11 +707,11 @@ pub(super) fn ghost_view(
     let ghost = layout::layout(&d, sheet_index, &ctx);
     let mine = |o: Owner| matches!(o, Owner::Curve(v, _) | Owner::View(v) if v == view.id);
     for item in ghost.items.iter().filter(|i| mine(i.owner())) {
-        sheet2.paint(item, Some(theme::accent().gamma_multiply(0.85)), 0.0);
+        sheet2.paint_marked(item, 0.0);
     }
 }
 
-/// Paints an annotation that is not on the sheet yet, in the accent colour.
+/// Paints an annotation that is not on the sheet yet, marked.
 pub(super) fn ghost_annotation(
     s: &DrawingSession,
     sheet2: &Sheet2<'_>,
@@ -690,7 +723,7 @@ pub(super) fn ghost_annotation(
     let ctx = layout::Context { stale: &[], ..*lctx };
     let ghost = layout::layout(&d, s.sheet, &ctx);
     for item in ghost.items.iter().filter(|i| i.owner() == Owner::Annotation(annotation.id)) {
-        sheet2.paint(item, Some(theme::accent()), 0.0);
+        sheet2.paint_marked(item, 0.0);
     }
 }
 
@@ -846,14 +879,7 @@ fn select_tool(
         return;
     }
     if resp.clicked_by(egui::PointerButton::Primary) && !shift {
-        let sel = match hit.map(|h| h.owner) {
-            Some(Owner::Annotation(id)) | Some(Owner::AnnotationEnd(id, _)) => Some(DrawingSel::Annotation(id)),
-            Some(Owner::Curve(v, _)) | Some(Owner::View(v)) => Some(DrawingSel::View(v)),
-            Some(Owner::Sheet) => Some(DrawingSel::Format),
-            Some(Owner::Table(i)) if is_hole_table(s, i) => Some(DrawingSel::HoleTable(i)),
-            Some(Owner::Table(_)) => Some(DrawingSel::Revisions),
-            None => None,
-        };
+        let sel = hit.and_then(|h| selection_of(s, h.owner));
         s.drag = None;
         push(DrawingAction::Select(sel));
     }
@@ -923,7 +949,7 @@ fn guides(
     let painter = resp.ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, resp.id.with("guides")));
     let sheet2 = Sheet2 { painter: &painter, cam: s.camera, rect: s.canvas_rect };
     let [px0, py0, px1, py1] = view_bounds(parent);
-    let stroke = Stroke::new(1.0, theme::accent().gamma_multiply(0.8));
+    let stroke = Stroke::new(1.0, theme::paper_accent());
     let lines: Vec<(Point2, Point2)> = match al.axis {
         AlignAxis::Horizontal => {
             let (a, b) =
@@ -1096,7 +1122,7 @@ fn place_tool(
         layout::layout(&d, sheet_i, &ctx)
     };
     for item in ghost_list.items.iter().filter(|i| matches!(i.owner(), Owner::Curve(v, _) if v == pending.view.id)) {
-        sheet2.paint(item, Some(theme::accent().gamma_multiply(0.85)), 0.0);
+        sheet2.paint_marked(item, 0.0);
     }
     // Direction dots around the parent and the alignment guides.
     if let PlaceKind::Projected { parent } = &kind
@@ -1118,14 +1144,14 @@ fn place_tool(
             let at = sheet2.s(Point2::new(cx + dx * rx, cy + dy * ry));
             let active = pending.direction == Some(d);
             if active {
-                sheet2.painter.circle_filled(at, 4.5, theme::accent());
+                sheet2.painter.circle_filled(at, 4.5, theme::paper_accent());
             } else {
-                sheet2.painter.circle(at, 3.5, theme::panel(), Stroke::new(1.0, theme::accent().gamma_multiply(0.7)));
+                sheet2.painter.circle(at, 3.5, rgb(PAPER), Stroke::new(1.0, theme::paper_accent()));
             }
         }
         if let (true, Some(al)) = (pending.aligned, pending.view.alignment) {
             let painter = sheet2.painter;
-            let stroke = Stroke::new(1.0, theme::accent().gamma_multiply(0.8));
+            let stroke = Stroke::new(1.0, theme::paper_accent());
             let child = pending.view.position;
             let lines: Vec<(Point2, Point2)> = match al.axis {
                 AlignAxis::Horizontal => {
@@ -1234,14 +1260,14 @@ fn smart_dimension_tool(
                 fill: false,
                 accuracy: Some(c.accuracy),
             });
-            sheet2.paint(&item, Some(theme::accent()), 1.5);
+            sheet2.paint_marked(&item, 1.5);
             if let Some(end) = p.end
                 && let Some(c) = v.geometry.curves.get(p.curve)
             {
                 let shape = shape_of(&c.path);
                 let q = resolve::endpoint(c, shape, end);
                 let at = sheet2.s(Point2::new(q.u + v.position.u, q.v + v.position.v));
-                sheet2.painter.circle_filled(at, 4.0, theme::accent());
+                sheet2.painter.circle_filled(at, 4.0, theme::paper_accent());
             }
         }
     }
@@ -1259,7 +1285,7 @@ fn smart_dimension_tool(
             _ => None,
         });
         for item in ghost.items.iter().filter(|i| Some(i.owner()) == id.map(Owner::Annotation)) {
-            sheet2.paint(item, Some(theme::accent()), 0.0);
+            sheet2.paint_marked(item, 0.0);
         }
     }
     if !clicked {

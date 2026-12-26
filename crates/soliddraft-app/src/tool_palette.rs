@@ -136,7 +136,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         + if create { CREATE + GAP } else { 0.0 };
                 let widths: Vec<Vec<f32>> =
                     groups.iter().map(|(_, cs)| cs.iter().map(|c| card_width(ui, state, c, false)).collect()).collect();
-                let shown = fit(&widths, lead_width, !lead.is_empty(), ui.available_width() - 10.0);
+                let menus: Vec<Option<f32>> = groups
+                    .iter()
+                    .map(|(group, _)| is_for_one_kind_of_part(group).then(|| menu_width(ui, group)))
+                    .collect();
+                let shown = fit(&widths, &menus, lead_width, !lead.is_empty(), ui.available_width() - 10.0);
 
                 egui::ScrollArea::horizontal()
                     .id_salt(("d1_tool_strip", state.drawing.is_active(), state.assembly.is_active(), tab.id()))
@@ -170,7 +174,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 }
                                 let rest = &commands[*shown..];
                                 if !rest.is_empty() {
-                                    let more = more_card(ui, state, group, rest, &mut pending);
+                                    let more = more_card(ui, state, group, *shown == 0, rest, &mut pending);
                                     if rest.iter().any(|c| c.id == "relations") {
                                         relations_anchor = more;
                                     }
@@ -248,25 +252,38 @@ fn is_create_group(state: &AppState, tab: Tab, group: &str) -> bool {
     tab == Tab::Part(RibbonTab::Solid) && group == "Create" && !state.in_sketch()
 }
 
+/// Whether a group's tools serve one kind of part. Most parts are not of that kind, so such a
+/// group gives up its room before the tools every part uses.
+fn is_for_one_kind_of_part(group: &str) -> bool {
+    matches!(group, "Sheet metal" | "Plastic")
+}
+
+/// The width of the card that stands for a whole group and carries its name.
+fn menu_width(ui: &egui::Ui, group: &str) -> f32 {
+    let galley = ui.painter().layout_no_wrap(group.to_owned(), theme::font_medium(11.0), Color32::PLACEHOLDER);
+    (galley.size().x + 12.0).max(MORE - GAP)
+}
+
 /// How many tools of each group stay on the strip as cards when the strip is `room` wide.
-/// `widths` holds each group's card widths in order. Every group keeps at least one card;
-/// the group showing the most cards gives one up first, the later group on a tie.
-fn fit(widths: &[Vec<f32>], lead: f32, has_lead: bool, room: f32) -> Vec<usize> {
+/// `widths` holds each group's card widths in order. A group with a width in `menus` gives up
+/// its cards first, down to one menu of that width; every other group keeps at least one card.
+/// Of the groups that can, the one showing the most cards gives one up, the later on a tie.
+fn fit(widths: &[Vec<f32>], menus: &[Option<f32>], lead: f32, has_lead: bool, room: f32) -> Vec<usize> {
     let mut shown: Vec<usize> = widths.iter().map(Vec::len).collect();
     let total = |shown: &[usize]| {
         let dividers = (widths.len() + usize::from(has_lead)).saturating_sub(1) as f32 * DIVIDER;
-        let cards: f32 = widths
-            .iter()
-            .zip(shown)
-            .map(|(w, n)| w[..*n].iter().map(|w| w + GAP).sum::<f32>() + if *n < w.len() { MORE } else { 0.0 })
-            .sum();
+        let group = |((w, menu), n): ((&Vec<f32>, &Option<f32>), &usize)| match menu {
+            Some(menu) if *n == 0 && !w.is_empty() => menu + GAP,
+            _ => w[..*n].iter().map(|w| w + GAP).sum::<f32>() + if *n < w.len() { MORE } else { 0.0 },
+        };
+        let cards: f32 = widths.iter().zip(menus).zip(shown).map(group).sum();
         lead + dividers + cards
     };
     while total(&shown) > room {
-        let Some(most) = (0..shown.len()).filter(|i| shown[*i] > 1).max_by_key(|i| (shown[*i], *i)) else {
-            break;
-        };
-        shown[most] -= 1;
+        let most = |can: &dyn Fn(usize) -> bool| (0..shown.len()).filter(|i| can(*i)).max_by_key(|i| (shown[*i], *i));
+        let first = most(&|i| menus[i].is_some() && shown[i] > 0);
+        let Some(gives) = first.or_else(|| most(&|i| menus[i].is_none() && shown[i] > 1)) else { break };
+        shown[gives] -= 1;
     }
     shown
 }
@@ -279,15 +296,18 @@ fn card_width(ui: &egui::Ui, state: &AppState, command: &CommandSpec, primary: b
 }
 
 /// The card at a group's end that opens a menu of the group's tools the strip has no room
-/// for. Returns where the card is.
+/// for. It carries the group's name when it stands for the `whole` of it. Returns where the
+/// card is.
 fn more_card(
     ui: &mut egui::Ui,
     state: &AppState,
     group: &str,
+    whole: bool,
     rest: &[&'static CommandSpec],
     pending: &mut Option<&'static CommandSpec>,
 ) -> Rect {
-    let (rect, response) = ui.allocate_exact_size(vec2(MORE - GAP, 48.0), Sense::click());
+    let (caption, width) = if whole { (group, menu_width(ui, group)) } else { ("More", MORE - GAP) };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 48.0), Sense::click());
     let name = format!("More {group} tools");
     let active = rest.iter().any(|c| (c.active)(state));
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, name.clone()));
@@ -308,7 +328,7 @@ fn more_card(
         Rect::from_center_size(pos2(rect.center().x, rect.top() + 17.0), vec2(14.0, 14.0)),
         ink,
     );
-    let galley = ui.painter().layout_no_wrap("More".to_owned(), theme::font_medium(11.0), ink);
+    let galley = ui.painter().layout_no_wrap(caption.to_owned(), theme::font_medium(11.0), ink);
     ui.painter().galley(
         pos2(rect.center().x - galley.size().x / 2.0, rect.bottom() - galley.size().y - 5.0),
         galley,

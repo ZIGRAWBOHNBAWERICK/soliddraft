@@ -594,7 +594,7 @@ pub(super) fn midpoint(value: &catallax_measure::Enclosure) -> f64 {
 /// A value to a double's precision. `Real::to_f64` is the midpoint of a cached enclosure,
 /// kept for display, and for an irrational such as a draft's slope it is wrong in its
 /// first digits.
-fn nearest(value: &catallax_numbers::Real) -> Result<f64, catallax_numbers::Refusal> {
+pub(super) fn nearest(value: &catallax_numbers::Real) -> Result<f64, catallax_numbers::Refusal> {
     use catallax_numbers::{Decider, Rational};
     match value.rational_ref() {
         Some(exact) => Ok(exact.to_f64_nearest()),

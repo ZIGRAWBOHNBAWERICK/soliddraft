@@ -365,11 +365,6 @@ pub fn palette() -> Palette {
     tokens().palette
 }
 
-/// The colours for what lies on a drawing's paper, which stays white in the dark theme too.
-pub fn on_paper() -> Palette {
-    if is_dark() { clear_bench::PALETTE } else { palette() }
-}
-
 pub fn spacing() -> &'static Spacing {
     &clear_bench::SPACING
 }

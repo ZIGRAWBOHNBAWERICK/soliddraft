@@ -16,8 +16,18 @@ fn point_param(which: &str) -> Value {
 
 pub fn measure_params() -> Vec<(&'static str, Value)> {
     vec![
-        ("entity", json!({"type":"string", "description":"An edge or face interface name"})),
-        ("quantity", optional(one_of(&["midpoint"], "midpoint: the proven midpoint coordinates of a straight edge"))),
+        (
+            "entity",
+            json!({"type":"string", "description":"An edge or face interface name; `part` with quantity draft checks every face"}),
+        ),
+        (
+            "quantity",
+            optional(one_of(
+                &["midpoint", "draft"],
+                "midpoint: the proven midpoint coordinates of a straight edge. draft: how far a face leans from the \
+                 parting plane's pull, or for `part` which faces have less than the part's draft",
+            )),
+        ),
     ]
 }
 
@@ -77,6 +87,15 @@ pub fn call(doc: &mut Document, name: &str, input: &Value) -> Result<Value, Stri
         return super::measure_pair(doc, &source);
     }
     let first = input["entity"].as_str().ok_or("missing entity")?;
+    if name == "measure_entity" && input.get("quantity").is_some_and(|q| q == "draft") {
+        if first.trim().eq_ignore_ascii_case("part") {
+            return crate::plastic::tools::draft_check(doc, None);
+        }
+        return match entity(doc, first)? {
+            Selection::Face(face) => crate::plastic::tools::face_draft(doc, face),
+            _ => Err("draft is a face's: name a face, or `part` for all of them".into()),
+        };
+    }
     if name == "measure_entity" {
         let selection = entity(doc, first)?;
         return match input.get("quantity") {

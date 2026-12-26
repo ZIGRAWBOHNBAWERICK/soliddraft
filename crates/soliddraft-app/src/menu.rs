@@ -11,8 +11,8 @@ use crate::theme::{self, edit_suite as size};
 use egui::containers::menu::{MenuConfig, MenuState, SubMenu, menu_style};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
-    Align2, Color32, CornerRadius, FocusDirection, FontId, Id, Key, Modifiers, PointerButton, Pos2, Rect, Response,
-    Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Color32, CornerRadius, FocusDirection, FontId, Id, Key, Modifiers, PointerButton, Pos2, Rect, Response, Sense,
+    Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use std::sync::Arc;
 
@@ -376,19 +376,6 @@ pub(crate) fn title(ui: &mut Ui, name: &str) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
     let at = pos2(rect.left() + LABEL_LEFT, rect.center().y - galley.size().y / 2.0 - 1.0);
     ui.painter().galley(at, galley, theme::muted());
-}
-
-/// A quiet fact about it, with its value at the right.
-pub(crate) fn fact(ui: &mut Ui, name: &str, value: &str) {
-    let font = theme::font(size::SMALL_SIZE + 0.5);
-    let width = text(ui, name, font.clone()).size().x + text(ui, value, font.clone()).size().x;
-    let (rect, response) =
-        allocate(ui, LABEL_LEFT + width + SHORTCUT_GAP + RIGHT, size::MENU_TITLE_HEIGHT - 4.0, Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{name}: {value}")));
-    let y = rect.center().y;
-    let painter = ui.painter();
-    painter.text(pos2(rect.left() + LABEL_LEFT, y), Align2::LEFT_CENTER, name, font.clone(), theme::muted());
-    painter.text(pos2(rect.right() - RIGHT, y), Align2::RIGHT_CENTER, value, font, theme::ink());
 }
 
 /// The thin line between two groups.

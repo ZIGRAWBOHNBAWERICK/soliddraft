@@ -718,14 +718,59 @@ class RustCache(unittest.TestCase):
             for block in re.findall(r"      - uses: Swatinem/rust-cache@v2\n(.*?)(?=      - |\Z)",
                                     path.read_text(), re.DOTALL):
                 count += 1
-                self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", block, path.name)
+                saves = "false" if path.name == "lane.yml" else "${{ github.ref == 'refs/heads/main' }}"
+                self.assertIn(f"save-if: {saves}\n", block, path.name)
                 key = re.search(r"shared-key: ([\w-]+)", block)
                 self.assertIsNotNone(key, path.name)
                 keys.add(key[1])
                 self.assertNotRegex(block, r"(?m)^          key:")
-        self.assertEqual(count, 14)
+        self.assertEqual(count, 17)
         self.assertEqual(keys, {'native-dev', 'native-test-opt2', 'wasm-dev',
                                 'native-release', 'wasm-release'})
+
+
+class LaneCheck(unittest.TestCase):
+    def test_inputs_reach_cargo_as_arguments_and_the_summary_names_the_failures(self):
+        text = next(p for p in WORKFLOWS if p.name == "lane.yml").read_text()
+        step = text.split("        shell: python\n", 1)[1].split("        run: |\n", 1)[1]
+        script = textwrap.dedent(step.split("\n  web:\n", 1)[0])
+        cargo = textwrap.dedent("""\
+            #!/usr/bin/env python3
+            import json, os, sys
+            with open("calls", "a") as calls:
+                calls.write(json.dumps([sys.argv[1:], os.environ.get("CARGO_PROFILE_TEST_OPT_LEVEL")]) + "\\n")
+            if sys.argv[1] == "test":
+                print("     \\x1b[32mRunning\\x1b[0m tests/sweep.rs (target/debug/deps/sweep-0123456789abcdef)")
+                print("failures:\\n\\n---- turns stdout ----\\nboom\\n\\nfailures:\\n    turns\\n\\ntest result: FAILED.")
+                sys.exit(101)
+            """)
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "cargo").write_text(cargo)
+            (root / "cargo").chmod(0o755)
+            env = dict(os.environ, PATH=f"{root}{os.pathsep}{os.environ['PATH']}",
+                       CARGO_PROFILE_TEST_OPT_LEVEL="2", GITHUB_STEP_SUMMARY=str(root / "summary"),
+                       PACKAGES="soliddraft-model soliddraft-app",
+                       TESTS="-p a --test sweep -- --nocapture\n\n'$(touch owned)' ; touch owned\n")
+            run = lambda **over: subprocess.run(["python3", "-c", script], cwd=root, env=dict(env, **over),
+                                                capture_output=True, text=True)
+            result = run()
+            self.assertEqual(result.returncode, 1, result.stderr)
+            calls = [json.loads(line) for line in (root / "calls").read_text().splitlines()]
+            self.assertEqual(calls, [
+                [["clippy", "--locked", "-p", "soliddraft-model", "-p", "soliddraft-app",
+                  "--all-targets", "--all-features", "--", "-D", "warnings"], None],
+                [["test", "-p", "a", "--test", "sweep", "--no-fail-fast", "--", "--nocapture"], "2"],
+                [["test", "$(touch owned)", ";", "touch", "owned", "--no-fail-fast"], "2"]])
+            self.assertFalse((root / "owned").exists())
+            summary = (root / "summary").read_text()
+            self.assertIn("passed: cargo clippy", summary)
+            self.assertIn("FAILED (exit 101): cargo test -p a", summary)
+            self.assertIn("    sweep: turns\n", summary)
+            self.assertNotIn("boom", summary)
+            (root / "calls").unlink()
+            self.assertNotEqual(run(PACKAGES="--config=x", TESTS="").returncode, 0)
+            self.assertFalse((root / "calls").exists())
 
 
 class PagesPayload(unittest.TestCase):

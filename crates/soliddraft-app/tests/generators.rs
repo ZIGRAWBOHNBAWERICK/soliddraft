@@ -587,9 +587,9 @@ fn assembled(
 }
 
 /// A pin on the Z axis and a part beside it, mated on a face of the part; then one of the part's
-/// sizes changes and the assembly is updated. Answers the assembly as it was mated and as it is
-/// after the update.
-fn mated_and_resized(id: &str, before: Sizes, face: &str, name: &str, to: f64) -> (Value, Value) {
+/// sizes changes and the assembly is updated. Answers the assembly as it was mated, and as it is
+/// after the update or why that was refused.
+fn mated_and_resized(id: &str, before: Sizes, face: &str, name: &str, to: f64) -> (Value, Result<Value, String>) {
     let folder = std::env::temp_dir().join(format!("soliddraft-mated-{id}-{name}-{to}-{}", std::process::id()));
     let pin = "version(1);\npart.sketch({ plane: \"top\", shapes: [{ shape: \"circle\", center: [0, 0], diameter: 2 }] });\npart.extrude({ sketch: \"previous\", depth: 60, flip: false });";
     let parts = [("pin", "pin", pin.to_owned()), ("part", id, sized(id, before))];
@@ -605,9 +605,9 @@ fn mated_and_resized(id: &str, before: Sizes, face: &str, name: &str, to: f64) -
     tool(&mut state, "set_value", json!({ "name": name, "expression": to.to_string() }));
     tool(&mut state, "save", json!({ "path": file }));
     state.assembly.active = true;
-    let after = tool(&mut state, "assembly_update", json!({}));
+    let after = tried(&mut state, "assembly_update", json!({}));
     std::fs::remove_dir_all(&folder).unwrap();
-    (mated["assembly"].clone(), after["assembly"].clone())
+    (mated["assembly"].clone(), after.map(|after| after["assembly"].clone()))
 }
 
 /// A face that means the same thing keeps its name at every size, so a mate on it stays where it
@@ -626,6 +626,7 @@ fn a_mate_stays_on_its_face_when_a_size_changes() {
     ];
     for (id, before, face, name, to) in cases {
         let (mated, after) = mated_and_resized(id, before, face, name, to);
+        let after = after.unwrap_or_else(|why| panic!("{id}: {why}"));
         for (when, seen) in [("mated", &mated), ("updated", &after)] {
             assert_eq!(seen["mates"][0]["status"], json!("ok"), "{id} {when}: {}", seen["mates"]);
             let at = &seen["components"][1]["translation"];
@@ -650,7 +651,8 @@ fn a_mate_stays_on_its_face_when_a_size_changes() {
     // A face that is gone is asked for again: a hub of six splines has no eighth.
     let (mated, after) = mated_and_resized("spline_hub", &[("bore", 32.0)], "Hub · Side of arc 804", "bore", 26.0);
     assert_eq!(mated["mates"][0]["status"], json!("ok"), "{}", mated["mates"]);
-    assert_ne!(after["mates"][0]["status"], json!("ok"), "{}", after["mates"]);
+    let why = after.unwrap_err();
+    assert!(why.contains("Side of arc 804") && why.contains("no longer makes"), "{why}");
 }
 
 /// Puts each part at its angle about Z and its place along X, and says which pairs clash.

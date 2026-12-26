@@ -9,6 +9,8 @@ struct Globals {
     // The eye relative to the scene origin.
     eye: vec4<f32>,
     selection_color: vec4<f32>,
+    // Each lit face: its occurrence's row plus one, its index plus one and why it is lit.
+    lit: array<vec4<u32>, 16>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -123,6 +125,17 @@ fn unpack_srgb(c: u32) -> vec3<f32> {
     return srgb_to_linear(rgb);
 }
 
+// Why face `face` of the occurrence in `row` is lit, or zero.
+fn light_of(row: u32, face: u32) -> u32 {
+    for (var i = 0; i < 16; i++) {
+        let lit = globals.lit[i];
+        if (lit.x == row + 1u && lit.y == face + 1u) {
+            return lit.z;
+        }
+    }
+    return 0u;
+}
+
 @fragment
 fn fs_main(in: Out) -> @location(0) vec4<f32> {
     let n = normalize(in.normal);
@@ -156,8 +169,14 @@ fn fs_main(in: Out) -> @location(0) vec4<f32> {
     } else if ((flags & HOVERED) != 0u) {
         base = mix(base, accent, 0.22);
     }
-    if ((in.info.y >> 4u) == in.face + 1u) {
-        base = mix(srgb_to_linear(vec3<f32>(1.0, 0.28, 0.06)), globals.selection_color.rgb, globals.selection_color.a);
+    switch (light_of(in.info.x, in.face)) {
+        // Under the pointer, held by the tool, touching another part.
+        case 1u: { base = mix(base, accent, 0.4); }
+        case 2u: { base = mix(base, accent, 0.75); }
+        case 3u: {
+            base = mix(srgb_to_linear(vec3<f32>(1.0, 0.28, 0.06)), globals.selection_color.rgb, globals.selection_color.a);
+        }
+        default: {}
     }
     let shade = 0.36 + diffuse * (1.0 - 0.5 * metallic);
     return vec4<f32>(base * shade + vec3<f32>(spec) + vec3<f32>(fresnel), 1.0);

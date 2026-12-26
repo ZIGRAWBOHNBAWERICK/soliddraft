@@ -1,6 +1,7 @@
-//! Drag previews leave authored truth and history untouched until release.
+//! Previews, of a drag and of a mate, leave authored truth and history untouched until they
+//! are accepted.
 use crate::mates::bodies::{self, Scope};
-use crate::mates::{MateRefusal, RefusalCode};
+use crate::mates::{MateRefusal, RefusalCode, SolverStatus};
 use crate::schema::Assembly;
 use crate::{AssemblyDocument, ComponentId, EditError, OccurrencePath, Placement};
 
@@ -14,7 +15,60 @@ pub(crate) struct Drag {
     pub(crate) candidate: Assembly,
     pub(crate) shown: Vec<(OccurrencePath, Placement)>,
 }
+
+/// A mate shown before it is accepted: solved, with the parts drawn where it puts them, and
+/// the assembly itself as it was.
+#[derive(Clone)]
+pub(crate) struct Preview {
+    label: String,
+    base: Assembly,
+    candidate: Assembly,
+    status: SolverStatus,
+    /// Where the rows it moved were.
+    pub(crate) shown: Vec<(OccurrencePath, Placement)>,
+}
+
 impl AssemblyDocument {
+    /// Runs `make`, a command that adds a mate, and shows what it would do without doing it.
+    /// It is proved and solved as it is when it is accepted, so what it refuses here it refuses
+    /// there. [`Self::accept_preview`] keeps it and [`Self::cancel_drag`], which every other
+    /// edit starts with, puts everything back.
+    pub fn preview<T>(&mut self, make: impl FnOnce(&mut Self) -> Result<T, MateRefusal>) -> Result<T, MateRefusal> {
+        self.cancel_drag();
+        self.previewing = true;
+        let made = make(self);
+        self.previewing = false;
+        made
+    }
+
+    /// Whether a mate is shown that is not accepted.
+    pub fn previewed(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    /// Shows `candidate`, which a command under [`Self::preview`] solved. A part the change
+    /// would sink into another one is moved on along what the mates leave free, to where it can
+    /// be seen and taken hold of.
+    pub(crate) fn show_preview(&mut self, label: &str, candidate: Assembly, status: SolverStatus) {
+        let candidate = self.within_reach(candidate);
+        let mut shown = Vec::new();
+        self.show_candidate(&self.assembly.clone(), &candidate, &mut shown);
+        self.preview = Some(Preview { label: label.to_owned(), base: self.assembly.clone(), candidate, status, shown });
+    }
+
+    /// Accepts the mate that is shown, as one undo step: just what the preview shows.
+    pub fn accept_preview(&mut self) -> Result<(), MateRefusal> {
+        let shown = self.preview.take().ok_or_else(|| MateRefusal::invalid("no mate is shown to accept"))?;
+        self.restore_drag_rows(&shown.shown);
+        if shown.base != self.assembly {
+            return Err(MateRefusal::invalid("the assembly changed since the mate was shown"));
+        }
+        if !self.publish(&shown.label, shown.candidate)? {
+            self.solver_status = Some(shown.status);
+        }
+        Ok(())
+    }
+
     /// Whether a component preview is active.
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
@@ -44,6 +98,9 @@ impl AssemblyDocument {
     fn start_preview(&mut self, path: OccurrencePath) -> Result<(), EditError> {
         self.collapse();
         self.finish_loading();
+        if self.preview.is_some() {
+            self.cancel_drag();
+        }
         if self.drag.is_some() {
             return Err(EditError::Invalid("a component drag is already active".into()));
         }
@@ -164,7 +221,16 @@ impl AssemblyDocument {
     }
 
     pub(crate) fn show_drag_candidate(&mut self, candidate: Assembly) {
-        let scope = Scope::new(&candidate, &self.table, &self.store);
+        let mut drag = self.drag.take().expect("active drag");
+        self.show_candidate(&drag.base, &candidate, &mut drag.shown);
+        drag.candidate = candidate;
+        self.drag = Some(drag);
+    }
+
+    /// Draws the parts where `candidate` has them, adding to `shown` where `base` has those
+    /// that move for the first time.
+    fn show_candidate(&mut self, base: &Assembly, candidate: &Assembly, shown: &mut Vec<(OccurrencePath, Placement)>) {
+        let scope = Scope::new(candidate, &self.table, &self.store);
         let placed: Vec<_> = (1..self.table.len() as u32)
             .filter_map(|i| {
                 let row = crate::occurrence::OccurrenceIndex(i);
@@ -173,18 +239,15 @@ impl AssemblyDocument {
                 (local != self.table.local(row)).then_some((row, path, local))
             })
             .collect();
-        let drag = self.drag.as_mut().expect("active drag");
         for (row, path, local) in placed {
-            if !drag.shown.iter().any(|(p, _)| *p == path) {
-                let original =
-                    Scope::new(&drag.base, &self.table, &self.store).local(&path).unwrap_or(self.table.local(row));
-                drag.shown.push((path, original));
+            if !shown.iter().any(|(p, _)| *p == path) {
+                let original = Scope::new(base, &self.table, &self.store).local(&path).unwrap_or(self.table.local(row));
+                shown.push((path, original));
             }
             let moved = self.table.set_local(row, local, &self.store);
             self.bvh_moved.extend(moved.iter().copied());
             self.changes.moved.extend(moved);
         }
-        drag.candidate = candidate;
     }
 
     /// Restores the accepted pose and discards the preview, preserving undo and redo.
@@ -193,11 +256,13 @@ impl AssemblyDocument {
         self.collapse();
         self.motion = None;
         self.motion_report = None;
-        let Some(drag) = self.drag.take() else { return };
-        self.restore_drag_rows(&drag.shown);
+        let shown = self.preview.take().map(|p| p.shown).into_iter().chain(self.drag.take().map(|d| d.shown));
+        for rows in shown.collect::<Vec<_>>() {
+            self.restore_drag_rows(&rows);
+        }
     }
 
-    fn restore_drag_rows(&mut self, rows: &[(OccurrencePath, Placement)]) {
+    pub(crate) fn restore_drag_rows(&mut self, rows: &[(OccurrencePath, Placement)]) {
         for (path, pose) in rows {
             if let Some(row) = self.table.find(path) {
                 let pose = Scope::new(&self.assembly, &self.table, &self.store).local(path).unwrap_or(*pose);

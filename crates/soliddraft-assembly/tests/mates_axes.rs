@@ -13,7 +13,7 @@ use glam::{DQuat, DVec3};
 use serde_json::json;
 use soliddraft_assembly::{
     Alignment, AssemblyDocument, ComponentId, EndpointSelector, Entity, FaceSelector, KernelSource, Mate, MateEdit,
-    MateEntry, OpenOptions, Placement, RefusalCode, StoredSupport,
+    MateEntry, OpenOptions, PickKind, Placement, RefusalCode, StoredSupport,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
 use soliddraft_kernel_api::{CurveKind, Kernel, SurfaceKind, Topology, Vec3};
@@ -516,4 +516,114 @@ fn update_stores_the_axis_it_proved() {
     assert!(r.doc.undo());
     r.doc.save(None).unwrap();
     assert_eq!(stored_bore(&r.reopened()), [10.0, 5.0, 0.0], "a file saved after Undo");
+}
+
+/// Every kind of pick says what it is and where it stands, on a part turned off the axes too.
+#[test]
+fn a_pick_says_what_it_is_and_where_it_stands() {
+    let mut r = shaft_rig("picks");
+    let rim = r.pa.topology.edges.iter().find(|e| e.curve == CurveKind::Circle && e.midpoint.z > 5.0).unwrap().id;
+    let rim = FaceSelector::PickedEdge(r.pa.doc.edge_ref(rim).unwrap());
+    let edge = FaceSelector::PickedEdge(r.pa.line([0.0, -15.0, 10.0]));
+    let corner = FaceSelector::PickedVertex(r.pa.vertex([20.0, 15.0, 10.0]));
+    let top = FaceSelector::Picked(r.pa.plane([0.0, 0.0, 1.0]));
+    let on = |c: ComponentId, face: FaceSelector| EndpointSelector { path: c.into(), face };
+    let (a, b, bore, shaft) = (r.a, r.b, r.bore(), r.shaft());
+    let kinds = [
+        (on(a, top), PickKind::Plane),
+        (bore, PickKind::Cylinder),
+        (on(a, rim), PickKind::Circle),
+        (on(a, edge), PickKind::Line),
+        (on(a, corner), PickKind::Point),
+        (on(b, FaceSelector::Plane("Top plane".into())), PickKind::Plane),
+        (shaft.clone(), PickKind::Cylinder),
+    ];
+    for (selector, kind) in kinds {
+        assert_eq!(r.doc.pick_reference(&selector).unwrap().kind, kind, "{selector:?}");
+    }
+    let tilt = DQuat::from_rotation_x(0.4);
+    r.doc.move_to(&[(b.into(), Placement::new(tilt, DVec3::new(3.0, 7.0, 30.0)))]).unwrap();
+    let turned = r.doc.pick_reference(&shaft).unwrap();
+    assert!(turned.direction.unwrap().cross(tilt * DVec3::Z).length() < 1e-12, "{turned:?}");
+    assert!((turned.at - DVec3::new(3.0, 7.0, 30.0)).cross(tilt * DVec3::Z).length() < 1e-9, "{turned:?}");
+}
+
+/// A mate that is shown moves the parts on screen and nothing else. Letting go of it puts them
+/// back to the bit; accepting it keeps just what was shown, as one undo step.
+#[test]
+fn a_shown_mate_leaves_no_trace_until_it_is_accepted() {
+    let mut r = shaft_rig("shown");
+    let (bore, shaft, b) = (r.bore(), r.shaft(), r.b);
+    let row = r.doc.table().find(&b.into()).unwrap();
+    let state = |d: &AssemblyDocument| (d.assembly().clone(), d.table().world(row), d.undo_depth());
+    let before = state(&r.doc);
+    let concentric = |d: &mut AssemblyDocument| d.mate_concentric("C", &bore, &shaft, Alignment::Aligned, false, false);
+    for _ in 0..2 {
+        r.doc.preview(concentric).unwrap();
+        assert!(r.doc.previewed());
+        close(r.doc.table().world(row).translation, [10.0, 5.0, 30.0]);
+        assert_eq!((r.doc.assembly(), r.doc.undo_depth()), (&before.0, before.2));
+        assert_eq!(r.doc.accepted_worlds()[row.0 as usize], before.1);
+        r.doc.cancel_drag();
+        assert!(!r.doc.previewed());
+        assert_eq!(state(&r.doc), before);
+    }
+    r.doc.preview(concentric).unwrap();
+    r.doc.accept_preview().unwrap();
+    close(r.placement(b).translation, [10.0, 5.0, 30.0]);
+    assert_eq!(r.doc.undo_depth(), before.2 + 1);
+    // A second mate that cannot hold is refused when it is shown, with nothing changed.
+    let held = state(&r.doc);
+    let side = on_side(&r);
+    let refused = r.doc.preview(|d| d.mate_distance("D", &side, &shaft, "3 mm", Alignment::Opposed, false));
+    assert_eq!(refused.unwrap_err().code, RefusalCode::OverConstrained);
+    assert!(!r.doc.previewed());
+    assert_eq!(state(&r.doc), held);
+    assert!(r.doc.undo());
+    assert_eq!(state(&r.doc).0.mates, before.0.mates);
+}
+
+fn on_side(r: &Rig) -> EndpointSelector {
+    picked(r.a, r.pa.plane([1.0, 0.0, 0.0]))
+}
+
+/// A ring a mate would sink into the block slides out along what the mate leaves free, up or
+/// down, whichever is nearer. One that fits, or that the mates place fully, stays.
+#[test]
+fn a_part_a_mate_would_sink_into_another_is_brought_out() {
+    let ring = |hole: f64| {
+        move |path: &Path| {
+            let mut doc = Document::new("Ring", kernel());
+            let s = sketch(&mut doc, |s| {
+                s.rectangle(P2::new(0.0, 0.0), 16.0, 16.0).unwrap();
+            });
+            extrude(&mut doc, s, ExtrudeOp::Boss, 4.0);
+            let s = sketch(&mut doc, |s| {
+                s.circle_at(P2::new(0.0, 0.0), hole).unwrap();
+            });
+            extrude(&mut doc, s, ExtrudeOp::Cut, 4.0);
+            doc.save(path).unwrap();
+        }
+    };
+    // A hole as wide as the bore, a narrower one seen down the bore, and a wider one.
+    for (hole, from, to) in [(8.0, 2.0, -4.0), (4.0, 2.0, -4.0), (12.0, 5.0, 10.0)] {
+        let mut r = rig(&format!("ring-{hole}"), new_block_with_bore, ring(hole));
+        let (bore, wall, b) = (r.bore(), r.shaft(), r.b);
+        r.doc.move_to(&[(b.into(), Placement::translation(DVec3::new(60.0, 0.0, from)))]).unwrap();
+        r.doc.preview(|d| d.mate_concentric("C", &bore, &wall, Alignment::Aligned, false, false)).unwrap();
+        r.doc.accept_preview().unwrap();
+        close(r.placement(b).translation, [10.0, 5.0, to]);
+        // Set inside by a mate that leaves it no way out, it stays where it was asked to be.
+        let (top, under) = (picked(r.a, r.pa.plane([0.0, 0.0, 1.0])), picked(b, r.pb.plane([0.0, 0.0, -1.0])));
+        r.doc.preview(|d| d.mate_distance("D", &top, &under, "-7 mm", Alignment::Opposed, false)).unwrap();
+        r.doc.accept_preview().unwrap();
+        close(r.placement(b).translation, [10.0, 5.0, 3.0]);
+    }
+    // A shaft that fits the bore is not in the way of anything.
+    let mut r = rig("ring-fits", new_block_with_bore, |p| new_shaft(p, 8.0, 6.0));
+    let (bore, shaft, b) = (r.bore(), r.shaft(), r.b);
+    r.doc.move_to(&[(b.into(), Placement::translation(DVec3::new(60.0, 0.0, 2.0)))]).unwrap();
+    r.doc.preview(|d| d.mate_concentric("C", &bore, &shaft, Alignment::Aligned, false, false)).unwrap();
+    r.doc.accept_preview().unwrap();
+    close(r.placement(b).translation, [10.0, 5.0, 2.0]);
 }

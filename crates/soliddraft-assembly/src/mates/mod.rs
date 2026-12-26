@@ -11,6 +11,7 @@
 //!   stays free.
 //! - [`reference`] finds faces, edges, vertices and planes and proves what they support
 //!   at a pinned revision.
+//! - `fit` says which mates two picks can take, for the solver and the window alike.
 //! - [`command`] runs every change as one candidate: preview, prove, solve, then commit.
 //! - [`bodies`] reads the mates of the root and of every sub-assembly in it, and the
 //!   part occurrences they move, by path.
@@ -30,7 +31,9 @@ pub use kinematics::{Kinematics, Motion, Relative, SlideCoupling, Stop, mate_axi
 mod mechanical;
 pub use mechanical::Mechanism;
 mod between;
+mod fit;
 mod motion;
+mod reach;
 mod reference;
 pub(crate) mod solver;
 mod sparse;
@@ -47,6 +50,7 @@ use crate::placement::Placement;
 
 pub use command::{MateEdit, PathOptions, PlaneMeasurement, ProofIdentity, SlotInput, WidthInput};
 pub use controller::{ControllerPosition, controller_values};
+pub use fit::{PairMate, PickKind, Reference, mates_for, nearest_alignment};
 pub use motion::BoundedProof;
 pub use reference::{EndpointSelector, FaceSelector, GeneratorChoice, PlaneProof, SupportProof};
 pub use solver::{FreeMotion, SolverState, SolverStatus};
@@ -1385,7 +1389,7 @@ impl RefusalCode {
 /// A refused mate command: what kind of refusal, what to tell the user, and what it
 /// involved. The accepted assembly is exactly as it was.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, thiserror::Error)]
-#[error("{}: {message}", code.as_str())]
+#[error("{message}")]
 pub struct MateRefusal {
     /// The kind of refusal.
     #[serde(rename = "refused")]

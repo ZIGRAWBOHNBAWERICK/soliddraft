@@ -4,8 +4,8 @@
 use glam::DVec3;
 use soliddraft_assembly::bvh::Ray;
 use soliddraft_assembly::{
-    Aabb, Assembly, AssemblyDocument, AssemblyPackage, DisplayMesh, Instance, OccurrencePath, OpenOptions, Placement,
-    RefCopy, Scene, Step,
+    Aabb, Assembly, AssemblyDocument, AssemblyPackage, DisplayMesh, Instance, Light, OccurrencePath, OpenOptions,
+    Placement, RefCopy, Scene, Step,
 };
 use soliddraft_document::{ContentHash, DocKind, DocRef, DocumentId};
 use soliddraft_materials::{Appearance, Srgb};
@@ -416,19 +416,21 @@ fn deleting_a_coloured_component_takes_its_colours_along() {
 }
 
 #[test]
-fn contact_face_highlights_survive_moves_and_clear_without_editing_appearance() {
+fn lit_faces_survive_moves_and_clear_without_editing_appearance() {
     let mut doc = sample();
     let mut scene = Scene::new(&mut doc);
     let path: OccurrencePath = "3".parse().unwrap();
     let row = doc.table().find(&path).unwrap();
-    scene.set_contact_faces(doc.table(), &[(row, 2)]);
-    let contact = |scene: &Scene| scene.instances().iter().find(|i| i.row == row.0).unwrap().flags >> 4;
-    assert_eq!(contact(&scene), 3);
+    let instance = |scene: &Scene| *scene.instances().iter().find(|i| i.row == row.0).unwrap();
+    let before = instance(&scene);
+    let lit = vec![(row, 2, Light::Picked), (row, 1, Light::Hovered)];
+    scene.set_lit(lit.clone());
+    assert_eq!((scene.lit(), instance(&scene)), (&lit[..], before));
     doc.move_by(&[path], &Placement::translation(DVec3::Z)).unwrap();
     scene.update(&mut doc);
-    assert_eq!(contact(&scene), 3);
-    scene.set_contact_faces(doc.table(), &[]);
-    assert_eq!(contact(&scene), 0);
+    assert_eq!(scene.lit(), lit);
+    scene.set_lit(Vec::new());
+    assert!(scene.lit().is_empty());
 }
 
 #[test]

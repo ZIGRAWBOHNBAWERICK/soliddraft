@@ -9,8 +9,10 @@ use serde_json::json;
 use soliddraft_app::app::{Automation, SolidDraftApp};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::{AssemblyAction, AssemblySession};
+use soliddraft_app::mates::{MateAction, MatePick, apply};
 use soliddraft_app::state::{AppAction, AppState};
 use soliddraft_app::viewport::camera::StandardView;
+use soliddraft_assembly::RefusalCode;
 use soliddraft_assistant::Caller;
 use soliddraft_assistant::tools::call_checked;
 use std::path::{Path, PathBuf};
@@ -106,9 +108,15 @@ fn button(h: &mut App<'_>, name: &str) {
             h.get_by_label_contains("More (").click();
             h.run_steps(8);
         }
-        let current = h.state().state.assembly.mate.family.label();
+        let d = &h.state().state.assembly.mate;
+        let chosen = d.by_hand || h.query_by_value("Set by the picks").is_none();
+        let current = if chosen { d.family.label() } else { "Set by the picks" };
         h.get_by_value(current).click();
-        h.run_steps(4);
+        h.run_steps(8);
+        if h.query_all_by_role_and_label(egui::accesskit::Role::Button, name).next().is_none() {
+            h.get_by_label_contains("More types").click();
+            h.run_steps(8);
+        }
     }
     if matches!(name, "Opposed" | "Aligned") {
         let aligned = h.state().state.assembly.mate.alignment == Alignment::Aligned;
@@ -133,6 +141,22 @@ fn button(h: &mut App<'_>, name: &str) {
         h.get_by_label_contains("More (").click();
         h.run_steps(8);
     }
+}
+
+/// Picks again what earlier clicks picked.
+fn again(h: &mut App<'_>, picks: [&MatePick; 2]) {
+    for pick in picks {
+        apply(&mut h.state_mut().state, MateAction::Take(vec![pick.clone()]));
+        h.run_steps(4);
+    }
+}
+
+/// The refusal shown for the drafted mate, before OK and after it alike.
+fn refusal(h: &App<'_>) -> RefusalCode {
+    let d = &h.state().state.assembly.mate;
+    let said = d.error.as_deref().expect("a refusal is said");
+    assert!(!said.contains('_') && said.starts_with(char::is_uppercase), "in plain words: {said}");
+    d.conflict.as_ref().expect("a refusal fills the Conflicts list").code
 }
 
 /// Replaces what a panel field holds, by typing into it.
@@ -292,7 +316,7 @@ fn pick_drive_update_and_refuse_in_the_window() {
     settle(&mut h);
     let first = h.state().state.assembly.mate.a.clone().expect("the first pick names a face");
     assert_eq!(first.path.to_string(), "2");
-    assert_eq!(first.face.label, "Boss-Extrude1 · End cap");
+    assert_eq!(first.label, "Boss-Extrude1 · End cap");
 
     view(&mut h, StandardView::Bottom);
     settle(&mut h);
@@ -301,10 +325,11 @@ fn pick_drive_update_and_refuse_in_the_window() {
     settle(&mut h);
     let second = h.state().state.assembly.mate.b.clone().expect("the second pick names a face");
     assert_eq!(second.path.to_string(), "4");
-    assert_eq!(second.face.label, "Boss-Extrude1 · Start cap");
+    assert_eq!(second.label, "Boss-Extrude1 · Start cap");
 
     // The distance mate through the panel, with the supporting mates through commands.
     view(&mut h, StandardView::Isometric);
+    button(&mut h, "Distance");
     type_into(&mut h, "Mate name", "Z");
     type_into(&mut h, "Mate distance", "5 mm");
     button(&mut h, "Add mate");
@@ -327,12 +352,14 @@ fn pick_drive_update_and_refuse_in_the_window() {
     snapshot(&mut h, "1-mated");
 
     // A conflicting mate is refused and the scene stays.
+    again(&mut h, [&first, &second]);
+    button(&mut h, "Distance");
     type_into(&mut h, "Mate name", "Conflict");
     type_into(&mut h, "Mate distance", "6 mm");
     let revision = session(&h).doc.revision();
     button(&mut h, "Add mate");
     settle(&mut h);
-    assert!(h.state().state.assembly.mate.error.as_ref().unwrap().contains("over_constrained"));
+    assert_eq!(refusal(&h), RefusalCode::OverConstrained);
     assert_eq!(session(&h).doc.revision(), revision);
     assert_eq!(drawn_z(&h), 15.0);
     snapshot(&mut h, "2-refused");
@@ -432,7 +459,7 @@ fn pick_coincident_update_and_refuse_in_the_window() {
     click_at(&mut h, at);
     settle(&mut h);
     let first = h.state().state.assembly.mate.a.clone().expect("the first pick names a face");
-    assert_eq!((first.path.to_string().as_str(), first.face.label.as_str()), ("2", "Boss-Extrude1 · End cap"));
+    assert_eq!((first.path.to_string().as_str(), first.label.as_str()), ("2", "Boss-Extrude1 · End cap"));
     h.state_mut().state.assembly.session.as_mut().unwrap().viewport.camera.turn_to("Below", 0.0, -45.0);
     h.state_mut().state.push(AppAction::Assembly(AssemblyAction::ZoomFit));
     h.run_steps(60);
@@ -441,7 +468,7 @@ fn pick_coincident_update_and_refuse_in_the_window() {
     click_at(&mut h, at);
     settle(&mut h);
     let second = h.state().state.assembly.mate.b.clone().expect("the second pick names a face");
-    assert_eq!((second.path.to_string().as_str(), second.face.label.as_str()), ("4", "Boss-Extrude1 · Start cap"));
+    assert_eq!((second.path.to_string().as_str(), second.label.as_str()), ("4", "Boss-Extrude1 · Start cap"));
 
     // Coincident, opposed, named Cz: it has no distance to type.
     view(&mut h, StandardView::Isometric);
@@ -496,12 +523,12 @@ fn pick_coincident_update_and_refuse_in_the_window() {
     let accepted =
         |h: &mut App<'_>| AppTools { state: &mut h.state_mut().state }.summary()["assembly"]["accepted_state"].clone();
     let before = accepted(&mut h);
+    again(&mut h, [&first, &second]);
     button(&mut h, "Aligned");
     type_into(&mut h, "Mate name", "Flip");
     button(&mut h, "Add mate");
     settle(&mut h);
-    let error = h.state().state.assembly.mate.error.clone().unwrap_or_default();
-    assert!(error.contains("over_constrained"), "{error}");
+    assert_eq!(refusal(&h), RefusalCode::OverConstrained);
     assert_eq!(accepted(&mut h), before);
     assert_eq!(drawn(&h, 1), [10.0, 10.0, 14.0]);
     assert_eq!(shown(&h, 0), a14);
@@ -538,7 +565,7 @@ fn face_names(st: &mut AppState, pairs: &[(serde_json::Value, serde_json::Value,
 fn pick(h: &mut App<'_>, component: u32, face: &str) {
     let path = soliddraft_assembly::OccurrencePath::root()
         .child(soliddraft_assembly::Step::component(soliddraft_assembly::ComponentId(component)));
-    soliddraft_app::mates::apply(&mut h.state_mut().state, soliddraft_app::mates::MateAction::Pick(path, face.into()));
+    apply(&mut h.state_mut().state, MateAction::Pick(path, face.into()));
     h.run_steps(4);
 }
 
@@ -741,7 +768,7 @@ fn universal_joint_picked_in_the_window_drives_the_bent_shaft() {
         let d = &h.state().state.assembly.mate;
         let picked = [&d.a, &d.b].into_iter().flatten().last().cloned().expect("a pick names a face");
         assert_eq!(picked.path.to_string(), component.to_string(), "{picked:?}");
-        assert!(picked.face.label.starts_with("Boss-Extrude1"), "{picked:?}");
+        assert!(picked.label.starts_with("Boss-Extrude1"), "{picked:?}");
     }
     snapshot(&mut h, "universal-1-picked");
     type_into(&mut h, "Mate name", "U");

@@ -231,6 +231,7 @@ async function universalJoint(v) {
   await v.command('Mate');
   await v.assembly('mate panel', s => s.mate_panel.open);
   await v.click(await v.control('Mate type'));
+  await v.click(await v.control('More mate types'));
   await v.click(await v.control('Mate type: Universal Joint'));
   await v.shot('6-universal-joint-chosen');
 

@@ -244,6 +244,8 @@ pub struct ViewportState {
     /// The shown sketch whose curve is under the pointer, outside sketch editing.
     pub hover_sketch: Option<FeatureId>,
     pub hover_point: Option<Vec3>,
+    /// Where the pointer is over an assembly's view, while it can pick there.
+    pub pointer: Option<Pos2>,
     pub rect: Rect,
     /// The dimensions a selected body showed last frame.
     pub dimensions: Vec<dimensions::ShownDimension>,
@@ -302,6 +304,7 @@ impl Default for ViewportState {
             hover_reference: None,
             hover_sketch: None,
             hover_point: None,
+            pointer: None,
             rect: Rect::NOTHING,
             dimensions: Vec::new(),
             pmi_callouts: Vec::new(),
@@ -853,6 +856,7 @@ impl ViewportState {
         self.picking = cursor_px.is_some();
         self.hover = None;
         self.hover_point = None;
+        self.pointer = hover_pos;
         if let Some(px) = cursor_px {
             events.hover_texel = self.pick.lock().unwrap().texel(px[0], px[1]).filter(|t| t[0] != 0);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));

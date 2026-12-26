@@ -1,6 +1,7 @@
 //! Residuals for off-axis or algebraic analytic definitions read from the kernel.
 use super::super::bodies::Rule;
 use super::super::command::{Local, Read};
+use super::super::fit::Form;
 use super::*;
 use soliddraft_kernel_api::EnclosedSupport;
 
@@ -86,49 +87,16 @@ pub(in crate::mates) fn projection(read: &Read, at: Placement, from: DVec3) -> O
     }
     Some(dot(support.direction(), sub(support.point(), from.to_array())))
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Plane,
-    Axis,
-    Point,
-    Outline,
-    ArcSlot,
-    Other,
-}
-fn kind(r: &Read) -> Kind {
-    match &r.local {
-        Local::Plane(_) => Kind::Plane,
-        Local::Axis(_) => Kind::Axis,
-        Local::Point(_) => Kind::Point,
-        Local::Outline(_) => Kind::Outline,
-        Local::ArcSlot(_) => Kind::ArcSlot,
-        Local::Native(s) => match s.as_ref() {
-            EnclosedSupport::Plane { .. } => Kind::Plane,
-            EnclosedSupport::Axis { .. } => Kind::Axis,
-            EnclosedSupport::Point { .. } => Kind::Point,
-        },
-        _ => Kind::Other,
-    }
-}
-fn curved(r: &Read) -> bool {
-    match &r.local {
-        Local::Native(s) => matches!(
-            s.as_ref(),
-            EnclosedSupport::Axis { radius_squared: Some(_), outward: Some(_), .. }
-                | EnclosedSupport::Point { radius_squared: Some(_), outward: Some(_), .. }
-        ),
-        _ => r.radius.as_ref().is_some_and(|r| r.outward.is_some()),
-    }
-}
 pub(in crate::mates) fn native_constraint(
     mate: String,
     reads: Vec<Read>,
     rule: &Rule,
 ) -> Result<Vec<Constraint>, MateRefusal> {
-    let kinds: Vec<_> = reads.iter().map(kind).collect();
-    let directed = |k: Kind| matches!(k, Kind::Plane | Kind::Axis);
+    // What the ends are was settled before; what is left is their values and their parts.
+    let forms: Vec<Form> = reads.iter().map(Form::of).collect();
+    let apart = |a: usize, b: usize| reads[a].body != reads[b].body;
     if let Rule::Parallel { distance: Some(d), .. } = rule
-        && kinds.iter().all(|k| *k != Kind::Plane)
+        && forms.iter().all(|f| *f != Form::Plane)
         && *d < 0.0
     {
         return Err(MateRefusal {
@@ -137,7 +105,7 @@ pub(in crate::mates) fn native_constraint(
         });
     }
     if let Rule::Tangent { sign } = rule
-        && reads.iter().all(curved)
+        && forms[0] != Form::Plane
     {
         let poses = reads.iter().map(|r| (r.body.clone(), Placement::IDENTITY)).collect();
         if let (Some((ra, oa)), Some((rb, ob))) =
@@ -155,15 +123,8 @@ pub(in crate::mates) fn native_constraint(
             }
         }
     }
-    let valid = match rule {
-        Rule::Mechanical { mechanism, .. } => match mechanism {
-            super::super::Mechanism::Gear => kinds == [Kind::Axis; 4],
-            super::super::Mechanism::Screw => kinds == [Kind::Axis; 2],
-            super::super::Mechanism::RackAndPinion => {
-                kinds.len() == 3 && kinds[..2] == [Kind::Axis; 2] && directed(kinds[2])
-            }
-            super::super::Mechanism::UniversalJoint => kinds == [Kind::Axis; 2] && reads[0].body != reads[1].body,
-        },
+    let fits = match rule {
+        Rule::Mechanical { mechanism, .. } => *mechanism != super::super::Mechanism::UniversalJoint || apart(0, 1),
         Rule::Angle { min, max, .. } => {
             if !min.is_finite() || !max.is_finite() || *min < -180.0 || *max > 180.0 || min > max {
                 return Err(MateRefusal {
@@ -174,20 +135,7 @@ pub(in crate::mates) fn native_constraint(
                     )
                 });
             }
-            kinds.len() == 3 && kinds.iter().all(|k| directed(*k))
-        }
-        Rule::Parallel { distance, coincident, .. } => match kinds.as_slice() {
-            [Kind::Plane, Kind::Plane] | [Kind::Axis, Kind::Axis] => true,
-            [Kind::Plane, Kind::Axis | Kind::Point] | [Kind::Axis | Kind::Point, Kind::Plane] => distance.is_some(),
-            [Kind::Point, Kind::Point] => distance.is_some(),
-            [Kind::Axis, Kind::Point] | [Kind::Point, Kind::Axis] => *coincident,
-            _ => false,
-        },
-        Rule::Perpendicular => matches!(kinds.as_slice(), [Kind::Plane, Kind::Plane] | [Kind::Axis, Kind::Axis]),
-        Rule::Concentric { .. } => kinds.len() == 2 && kinds.iter().all(|k| matches!(k, Kind::Axis | Kind::Point)),
-        Rule::Tangent { .. } => {
-            kinds.len() == 2
-                && ((kinds[0] == Kind::Plane && curved(&reads[1])) || (curved(&reads[0]) && curved(&reads[1])))
+            true
         }
         Rule::Hinge { limits, .. } => {
             if let Some([lo, hi]) = limits
@@ -198,16 +146,8 @@ pub(in crate::mates) fn native_constraint(
                     "hinge stops must be ordered within [-180,180]",
                 ));
             }
-            kinds == [Kind::Axis, Kind::Axis, Kind::Plane, Kind::Plane]
+            true
         }
-        Rule::Symmetric { .. } => {
-            kinds.len() == 3 && kinds[2] == Kind::Plane && kinds[0] == kinds[1] && kinds[0] != Kind::Other
-        }
-        Rule::Coupler { .. } => kinds.len() == 2 && kinds.iter().all(|k| directed(*k)),
-        Rule::Limit { .. } => matches!(
-            kinds.as_slice(),
-            [Kind::Plane, Kind::Plane | Kind::Axis | Kind::Point] | [Kind::Axis | Kind::Point, Kind::Plane]
-        ),
         Rule::Width { mode, .. } => {
             if !matches!(mode, WidthMode::Centered) {
                 return Err(MateRefusal {
@@ -218,43 +158,25 @@ pub(in crate::mates) fn native_constraint(
                     )
                 });
             }
-            kinds == [Kind::Plane; 4]
-                && reads[0].body == reads[1].body
-                && reads[2].body == reads[3].body
-                && reads[0].body != reads[2].body
+            !apart(0, 1) && !apart(2, 3) && apart(0, 2)
         }
-        Rule::Path { mode, follow, up } => {
+        Rule::Path { mode, .. } => {
             super::outline::check_position(&mate, &reads[0], mode, "path")?;
-            let steered = 2 + usize::from(follow.is_some()) + usize::from(up.is_some());
-            kinds.len() == steered
-                && kinds[..2] == [Kind::Outline, Kind::Point]
-                && reads[0].body != reads[1].body
-                && kinds[2..].iter().all(|k| directed(*k))
-                && reads[2..].iter().all(|r| r.body == reads[1].body)
+            apart(0, 1) && reads[2..].iter().all(|r| r.body == reads[1].body)
         }
-        Rule::Cam { .. } => {
-            kinds.len() == 2
-                && kinds[0] == Kind::Outline
-                && reads[0].body != reads[1].body
-                && (kinds[1] == Kind::Point || (kinds[1] == Kind::Axis && curved(&reads[1])))
-        }
+        Rule::Cam { .. } => apart(0, 1),
         Rule::Slot { mode, .. } => {
-            let arc = kinds == [Kind::ArcSlot, Kind::Axis] && reads[0].body != reads[1].body;
-            if arc {
+            // Only a curved slot is solved here; a straight one takes a pin along its own axis.
+            let curved = matches!(reads[0].local, Local::ArcSlot(_)) && apart(0, 1);
+            if curved {
                 super::outline::check_position(&mate, &reads[0], mode, "slot")?;
             }
-            arc
+            curved
         }
-        Rule::Profile { .. } => false,
+        _ => true,
     };
-    if !valid {
-        return Err(MateRefusal {
-            mates: vec![mate],
-            ..MateRefusal::new(
-                RefusalCode::UnsupportedReference,
-                "this mate does not accept the selected native support kinds",
-            )
-        });
+    if !fits {
+        return Err(crate::mates::fit::refusal(&mate, rule));
     }
     Ok(vec![Constraint::Motion { mate, relation: Box::new(Relation::Native { reads, rule: Box::new(rule.clone()) }) }])
 }

@@ -132,11 +132,7 @@ fn collision_and_dynamic_clearance_application_loops() {
         let mut dock = egui_dock::DockState::new(vec![soliddraft_app::app::Tab::Assembly]);
         soliddraft_app::assembly::frame(&mut state, &mut dock, &egui::Context::default());
         let session = state.assembly.session.as_ref().unwrap();
-        assert_eq!(
-            session.scene.lock().unwrap().instances().iter().filter(|i| i.flags >> 4 != 0).count(),
-            2,
-            "both nearest faces must be highlighted"
-        );
+        assert_eq!(session.scene.lock().unwrap().lit().len(), 2, "both nearest faces must be highlighted");
         assert_eq!(session.doc.assembly(), &before);
         assert_eq!(session.doc.undo_depth(), depth);
         let row = session.doc.table().find(&"4".parse().unwrap()).unwrap();

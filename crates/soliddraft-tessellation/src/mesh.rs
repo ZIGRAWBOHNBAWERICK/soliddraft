@@ -79,6 +79,33 @@ impl DisplayMesh {
         (i < self.faces.len() && self.faces[i].first <= triangle).then_some(i)
     }
 
+    /// Every triangle the ray from `origin` along `dir` meets, from either side, after how many
+    /// times `dir` it lies ahead.
+    fn met(&self, origin: Vec3, dir: Vec3) -> impl Iterator<Item = (f32, u32)> + '_ {
+        let at = |i: u32| Vec3::from_array(self.positions[i as usize]);
+        self.indices.as_chunks::<3>().0.iter().enumerate().filter_map(move |(t, tri)| {
+            let (a, b, c) = (at(tri[0]), at(tri[1]), at(tri[2]));
+            let (e1, e2) = (b - a, c - a);
+            let p = dir.cross(e2);
+            let det = e1.dot(p);
+            if det.abs() < 1e-12 {
+                return None;
+            }
+            let s = origin - a;
+            let u = s.dot(p) / det;
+            let q = s.cross(e1);
+            let v = dir.dot(q) / det;
+            let d = e2.dot(q) / det;
+            (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && d > 0.0).then_some((d, t as u32))
+        })
+    }
+
+    /// The nearest triangle the ray from `origin` along `dir` meets, from either side, after
+    /// how many times `dir` it lies ahead.
+    pub fn ray(&self, origin: Vec3, dir: Vec3) -> Option<(f32, u32)> {
+        self.met(origin, dir).min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
     /// Roughly how many bytes the mesh holds in memory.
     pub fn heap_bytes(&self) -> usize {
         self.positions.len() * 24

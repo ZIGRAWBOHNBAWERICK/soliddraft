@@ -1,27 +1,23 @@
-//! The Mate panel: picked faces held parallel, at right angles, on one plane, at a
+//! The Mate panel. What is picked chooses the type, the part moves to show what it will do, and
+//! OK keeps it and is ready for the next. The rest is reached from here too: faces held parallel, at right angles, on one plane, at a
 //! distance or within limits, on one axis, tangent, hinged, mirrored, coupled, centred as
 //! profiles, as a tab in a groove or a pin in a slot, two components locked together, the
 //! assembly's values, what the solver says, and the conflicts a refusal named. Everything
-//! goes through the same commands as the MCP tools.
+//! goes through the same commands as the MCP tools; what is shown before OK is that command's
+//! own answer.
 
 use crate::assembly::{AssemblyState, ControllerAnimation, controller_drivers};
+use crate::mates::pick::MatePick;
 use crate::mates::tools::rows;
+use crate::mates::words;
 use crate::state::{AppState, NoteKind};
 use crate::theme;
 use soliddraft_assembly::{
-    Alignment, AssemblyDocument, ComponentId, EndpointSelector, FaceSelector, MateEdit, MateId, MateRefusal,
-    OccurrencePath, SlotInput, WidthInput,
+    Alignment, AssemblyDocument, ComponentId, EndpointSelector, MateEdit, MateId, MateRefusal, OccurrencePath,
+    PairMate, Reference, RefusalCode, SlotInput, WidthInput, mates_for, nearest_alignment,
 };
-use soliddraft_model::FaceRef;
+use soliddraft_model::DatumPlane;
 use std::collections::BTreeMap;
-
-/// A picked face.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PickedFace {
-    /// The part's occurrence, placed in the root or inside a subassembly.
-    pub path: OccurrencePath,
-    pub face: FaceRef,
-}
 
 /// Which mate the panel adds between its picked faces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,30 +60,46 @@ pub enum Family {
 }
 
 impl Family {
+    /// Every type, the everyday ones first.
     pub const ALL: [Family; 22] = [
-        Family::Gear,
-        Family::RackAndPinion,
-        Family::Screw,
-        Family::UniversalJoint,
-        Family::Angle,
-        Family::LimitAngle,
         Family::Coincident,
+        Family::Concentric,
+        Family::Tangent,
         Family::Distance,
         Family::Parallel,
         Family::Perpendicular,
-        Family::Width,
-        Family::Lock,
-        Family::Concentric,
-        Family::Tangent,
-        Family::Hinge,
-        Family::Symmetric,
-        Family::LinearCoupler,
         Family::LimitDistance,
+        Family::Lock,
+        Family::Angle,
+        Family::LimitAngle,
+        Family::Width,
+        Family::Symmetric,
+        Family::Hinge,
         Family::ProfileCenter,
         Family::Slot,
         Family::Path,
         Family::Cam,
+        Family::LinearCoupler,
+        Family::UniversalJoint,
+        Family::Gear,
+        Family::RackAndPinion,
+        Family::Screw,
     ];
+    /// How many of [`Self::ALL`] hold two picks and nothing more. The rest take other picks or
+    /// joints, and are listed under "More types".
+    const EVERYDAY: usize = 8;
+
+    fn of(mate: PairMate) -> Family {
+        match mate {
+            PairMate::Coincident => Family::Coincident,
+            PairMate::Concentric => Family::Concentric,
+            PairMate::Tangent => Family::Tangent,
+            PairMate::Distance => Family::Distance,
+            PairMate::Parallel => Family::Parallel,
+            PairMate::Perpendicular => Family::Perpendicular,
+            PairMate::LimitDistance => Family::LimitDistance,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -166,12 +178,16 @@ pub enum SlotMode {
 /// The Mate panel's fields.
 pub struct Draft {
     pub open: bool,
-    pub a: Option<PickedFace>,
-    pub b: Option<PickedFace>,
+    pub a: Option<MatePick>,
+    pub b: Option<MatePick>,
     /// A Width's tab faces.
-    pub c: Option<PickedFace>,
-    pub d: Option<PickedFace>,
+    pub c: Option<MatePick>,
+    pub d: Option<MatePick>,
     pub family: Family,
+    /// The user chose the type; otherwise the picks do.
+    pub by_hand: bool,
+    /// What the view shows of this mate before OK, or why it cannot.
+    tried: Option<Tried>,
     pub joint_a: String,
     pub joint_b: String,
     pub travel: String,
@@ -209,6 +225,13 @@ pub struct Draft {
     controller_values: BTreeMap<MateId, ControllerValueDraft>,
 }
 
+/// A mate worked out as OK would: from what, under which name, and why not when it is refused.
+struct Tried {
+    asks: String,
+    name: String,
+    refused: Option<MateRefusal>,
+}
+
 #[derive(Default)]
 struct ControllerValueDraft {
     source: Option<f64>,
@@ -223,7 +246,9 @@ impl Default for Draft {
             b: None,
             c: None,
             d: None,
-            family: Family::Distance,
+            family: Family::Coincident,
+            by_hand: false,
+            tried: None,
             joint_a: String::new(),
             joint_b: String::new(),
             travel: "10".into(),
@@ -271,8 +296,120 @@ impl Draft {
         drivers
     }
 
-    fn slots(&mut self) -> [&mut Option<PickedFace>; 4] {
+    fn slots(&mut self) -> [&mut Option<MatePick>; 4] {
         [&mut self.a, &mut self.b, &mut self.c, &mut self.d]
+    }
+
+    /// What is picked, in the order the type reads it.
+    pub(crate) fn picks(&self) -> impl Iterator<Item = &MatePick> {
+        [&self.a, &self.b, &self.c, &self.d].into_iter().flatten()
+    }
+
+    /// Lets go of every pick, and of the type that was chosen for them.
+    pub(crate) fn release_picks(&mut self) {
+        self.slots().into_iter().for_each(|s| *s = None);
+        self.by_hand = false;
+        self.family = Family::Coincident;
+        (self.error, self.conflict) = (None, None);
+    }
+
+    /// Takes `pick`. What is held already is let go of again; another face of a part that has
+    /// one takes its place, since a mate is between two parts; and with every place taken the
+    /// last one changes.
+    fn hold(&mut self, pick: MatePick) {
+        // A path can also be told which way its part faces along it.
+        let wanted = if self.family == Family::Path { 4 } else { self.family.picks() };
+        let mut held: Vec<MatePick> = self.slots().into_iter().filter_map(Option::take).collect();
+        let same = |p: &MatePick| p.path == pick.path && p.face == pick.face;
+        if let Some(i) = held.iter().position(same) {
+            held.remove(i);
+        } else if let Some(i) = held.iter().position(|p| wanted == 2 && p.path == pick.path) {
+            held[i] = pick;
+        } else {
+            held.truncate(wanted.saturating_sub(1));
+            held.extend((wanted > 0).then_some(pick));
+        }
+        for (slot, pick) in self.slots().into_iter().zip(held) {
+            *slot = Some(pick);
+        }
+        self.follow_picks();
+    }
+
+    /// The everyday types the picks can take, the likely one first.
+    fn offered(&self) -> Vec<Family> {
+        match (&self.a, &self.b) {
+            (Some(MatePick { reference: Some(a), .. }), Some(MatePick { reference: Some(b), .. })) => {
+                mates_for(a.kind, b.kind).into_iter().map(Family::of).chain([Family::Lock]).collect()
+            }
+            _ => Family::ALL[..Family::EVERYDAY].to_vec(),
+        }
+    }
+
+    /// Sets the type from the two picks unless the user chose one they can take, and turns the
+    /// part the way that is nearest to how it stands.
+    fn follow_picks(&mut self) {
+        let (Some(a), Some(b)) = (&self.a, &self.b) else { return };
+        let (Some(a), Some(b)) = (a.reference, b.reference) else { return };
+        let everyday = |f: &Family| Family::ALL[..Family::EVERYDAY].contains(f);
+        let offered = self.offered();
+        if !self.by_hand || (everyday(&self.family) && !offered.contains(&self.family)) {
+            self.family = offered[0];
+            self.by_hand = false;
+        }
+        let pair = mates_for(a.kind, b.kind).into_iter().find(|m| Family::of(*m) == self.family);
+        let nearest = |a: &Reference, b: &Reference| nearest_alignment(pair.unwrap_or(PairMate::Coincident), a, b);
+        let (c, d) = (self.c.as_ref().and_then(|p| p.reference), self.d.as_ref().and_then(|p| p.reference));
+        self.alignment = match (self.family, c) {
+            // A tab's first face turns to the groove's first.
+            (Family::Width, Some(tab)) => nearest(&a, &tab),
+            _ => nearest(&a, &b),
+        };
+        if let (Family::Hinge, Some(c), Some(d)) = (self.family, c, d) {
+            self.plane_alignment = nearest(&c, &d);
+        }
+        // A distance starts as it is, so choosing it moves nothing.
+        if self.family == Family::Distance
+            && let Some(now) = a.apart(&b)
+        {
+            self.distance = format!("{} mm", crate::document::fmt_mm(now));
+        }
+    }
+
+    /// What is still to be given before the mate can be worked out.
+    fn missing(&self) -> Option<&'static str> {
+        let joint = |name: &str| name.trim().is_empty();
+        match self.family {
+            Family::Gear if joint(&self.joint_a) || joint(&self.joint_b) => {
+                return Some("Name the two joints the gears turn on");
+            }
+            Family::RackAndPinion | Family::Screw if joint(&self.joint_a) => return Some("Name the joint it turns on"),
+            _ => {}
+        }
+        (self.picks().count() < self.family.picks()).then_some(match self.family {
+            Family::RackAndPinion => "Pick a face or edge along which the rack slides",
+            Family::Width => "Pick the groove's two faces, then the tab's",
+            Family::Hinge => "Pick the two axes' faces, then the two planes",
+            Family::Symmetric => "Pick the face, its mirror image, then the symmetry plane",
+            Family::Slot => "Pick a wall or round end of the slot, then the pin",
+            Family::UniversalJoint => "Pick the input shaft, then the output shaft",
+            Family::Path => "Pick the flat face whose outline is the path, then a ball",
+            Family::Cam => "Pick the cam's flat end face, then the roller or ball",
+            Family::Angle | Family::LimitAngle => "Pick two directions, then the one the angle turns about",
+            _ => "Pick a face, edge or corner on each of two parts",
+        })
+    }
+
+    /// Everything the mate is worked out from but its name.
+    fn asks(&self) -> String {
+        let picks: Vec<_> = self.picks().map(|p| (&p.path, &p.face)).collect();
+        format!(
+            "{picks:?} {:?}",
+            (
+                (self.family, self.alignment, self.plane_alignment, self.hinge_limits, self.lock_rotation),
+                (&self.distance, self.width_mode, self.slot_mode, &self.percent, self.flipped, &self.min, &self.max),
+                (&self.ratio_a, &self.ratio_b, self.reverse, &self.joint_a, &self.joint_b, &self.travel),
+            )
+        )
     }
 }
 
@@ -280,8 +417,14 @@ impl Draft {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MateAction {
     Toggle,
-    /// A face was clicked: fills the first free slot.
+    /// A face was clicked, by its lasting name.
     Pick(OccurrencePath, String),
+    /// Something was clicked: takes the first of these a mate can use.
+    Take(Vec<MatePick>),
+    /// Takes one of the three planes through a part's origin.
+    TakePlane(OccurrencePath, DatumPlane),
+    /// Lets go of the pick in this place.
+    LetGo(usize),
     Clear,
     /// Adds the drafted mate between the picked faces.
     Add,
@@ -323,27 +466,96 @@ pub(crate) fn report(state: &mut AppState, done: Result<(), MateRefusal>, said: 
             state.note(said.to_owned(), NoteKind::Ok);
         }
         Err(r) => {
-            state.assembly.mate.error = Some(r.to_string());
-            state.note(r.to_string(), NoteKind::Error);
+            let name = state.assembly.mate.tried.as_ref().map_or("", |t| &t.name);
+            let why = words::refused(&r, name);
+            state.assembly.mate.error = Some(why.clone());
+            state.note(why, NoteKind::Error);
             state.assembly.mate.conflict = (!r.mates.is_empty() || !r.free.is_empty()).then_some(r);
         }
     }
 }
 
-fn pick(state: &mut AppState, path: &OccurrencePath, name: &str) {
-    let Ok(face) = serde_json::from_str::<FaceRef>(name) else {
-        state.assembly.mate.error = Some("this face has no persistent name to mate".into());
-        return;
-    };
-    let picked = PickedFace { path: path.clone(), face };
-    let d = &mut state.assembly.mate;
-    d.error = None;
-    let wanted = d.family.picks();
-    let mut slots = d.slots();
-    match slots[..wanted].iter_mut().find(|s| s.is_none()) {
-        Some(slot) => **slot = Some(picked),
-        None => *slots[wanted - 1] = Some(picked),
+fn pick(state: &mut AppState, path: OccurrencePath, name: &str) {
+    match MatePick::face(path, name) {
+        Some(pick) => take(state, vec![pick]),
+        None => state.assembly.mate.error = Some("This face has no lasting name, so no mate can follow it.".into()),
     }
+}
+
+/// Holds the first of `offered` that a mate can use.
+fn take(state: &mut AppState, offered: Vec<MatePick>) {
+    let Some(s) = state.assembly.session.as_mut() else { return };
+    let mut refused = None;
+    let found = offered.into_iter().find_map(|mut pick| match s.doc.pick_reference(&pick.selector()) {
+        Ok(reference) => {
+            pick.reference = Some(reference);
+            Some(pick)
+        }
+        Err(r) => {
+            refused = Some(r);
+            None
+        }
+    });
+    let d = &mut state.assembly.mate;
+    match found {
+        Some(pick) => {
+            (d.error, d.conflict) = (None, None);
+            d.hold(pick);
+        }
+        None => d.error = Some(words::unusable(refused.as_ref())),
+    }
+}
+
+/// Shows what the mate would do as soon as it can be worked out, and again when anything it
+/// rests on changes. Closing the panel, or anything else done to the assembly, puts back what
+/// the view shows of it.
+pub(crate) fn follow(state: &mut AppState) {
+    let open = state.assembly.mate.open && state.assembly.is_active();
+    let Some(s) = state.assembly.session.as_mut() else { return };
+    if !open {
+        if s.doc.previewed() {
+            s.doc.cancel_drag();
+        }
+        state.assembly.mate.tried = None;
+    } else if !s.doc.is_loading() && !s.doc.dragging() {
+        work_out(state, false);
+    }
+}
+
+/// Works the mate out and shows it, unless that is done. With `named` the name counts too.
+fn work_out(state: &mut AppState, named: bool) {
+    let name = match state.assembly.mate.name.trim() {
+        "" => next_name(&state.assembly, state.assembly.mate.family.label()),
+        n => n.to_owned(),
+    };
+    let Some(s) = state.assembly.session.as_mut() else { return };
+    let d = &mut state.assembly.mate;
+    let asks = d.missing().is_none().then(|| format!("{} {}", s.doc.revision(), d.asks()));
+    let done = match (&asks, &d.tried) {
+        (Some(asks), Some(t)) => {
+            t.asks == *asks && (!named || t.name == name) && s.doc.previewed() == t.refused.is_none()
+        }
+        (None, None) => true,
+        _ => false,
+    };
+    if done {
+        return;
+    }
+    if s.doc.previewed() {
+        s.doc.cancel_drag();
+    }
+    if d.tried.take().is_some_and(|t| t.refused.is_some()) {
+        (d.error, d.conflict) = (None, None);
+    }
+    let Some(asks) = asks else { return };
+    let refused = s.doc.preview(|doc| make(doc, d, &name)).err();
+    if let Some(r) = &refused {
+        d.error = Some(words::refused(r, &name));
+        d.conflict = (!r.mates.is_empty() || !r.free.is_empty()).then(|| r.clone());
+    } else {
+        (d.error, d.conflict) = (None, None);
+    }
+    d.tried = Some(Tried { asks, name, refused });
 }
 
 fn percent(d: &Draft) -> Result<f64, String> {
@@ -373,133 +585,121 @@ fn ratio(d: &Draft) -> Result<[f64; 2], String> {
     Ok([number(&d.ratio_a)?, number(&d.ratio_b)?])
 }
 
+/// Adds the drafted mate as `name`: the command that is shown before OK and kept by it.
+fn make(doc: &mut AssemblyDocument, d: &Draft, name: &str) -> Result<(), MateRefusal> {
+    let invalid = |message: String| MateRefusal::new(RefusalCode::InvalidValue, message);
+    let degrees = |text: &str, what: &str| {
+        text.trim()
+            .trim_end_matches('°')
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| invalid(format!("{what} is a number of degrees")))
+    };
+    let between = |what: &str| Ok::<_, MateRefusal>([degrees(&d.min, what)?, degrees(&d.max, what)?]);
+    let picks: Vec<&MatePick> = d.picks().collect();
+    let ends: Vec<EndpointSelector> = picks.iter().map(|p| p.selector()).collect();
+    let (joint_a, joint_b) = (d.joint_a.trim(), d.joint_b.trim());
+    let travel = || {
+        let number = d.travel.trim().parse::<f64>();
+        number.map_err(|_| invalid("the travel is a number of millimetres for one turn".into()))
+    };
+    let done = match (d.family, &ends[..]) {
+        (Family::Gear, _) => doc.mate_gear(name, [joint_a, joint_b], ratio(d).map_err(invalid)?, d.reverse, false),
+        (Family::Screw, _) => doc.mate_screw(name, joint_a, travel()?, d.reverse, false),
+        (Family::RackAndPinion, [rack, ..]) => {
+            doc.mate_rack_and_pinion(name, joint_a, rack, None, travel()?, d.reverse, false)
+        }
+        (Family::Angle, [a, b, about, ..]) => {
+            doc.mate_angle(name, a, b, about, degrees(&d.distance, "the angle")?, false)
+        }
+        (Family::LimitAngle, [a, b, about, ..]) => {
+            doc.mate_limit_angle(name, a, b, about, between("each limit of the angle")?, false)
+        }
+        (Family::Hinge, [a, b, p, q]) => {
+            let stops = d.hinge_limits.then(|| between("each stop of the hinge")).transpose()?;
+            doc.mate_hinge_limited(name, [a, b], [p, q], [d.alignment, d.plane_alignment], stops, false)
+        }
+        (Family::Width, [a, b, t, u]) => {
+            doc.mate_width(name, [a, b], [t, u], d.alignment, &width_input(d).map_err(invalid)?, false)
+        }
+        (Family::Symmetric, [a, b, plane, ..]) => doc.mate_symmetric(name, [a, b, plane], d.alignment, false),
+        (Family::Path, [path, point, steer @ ..]) => {
+            let steer = |i: usize| steer.get(i).map(|e| (e.clone(), Alignment::Aligned));
+            let position = slot_input(d).map_err(invalid)?;
+            let options = soliddraft_assembly::PathOptions { position, follow: steer(0), up: steer(1) };
+            doc.mate_path_with(name, path, point, &options, false)
+        }
+        (Family::Coincident, [a, b, ..]) => doc.mate_coincident(name, a, b, d.alignment, false),
+        (Family::Distance, [a, b, ..]) => doc.mate_distance(name, a, b, &d.distance, d.alignment, false),
+        (Family::Parallel, [a, b, ..]) => doc.mate_parallel(name, a, b, d.alignment, false),
+        (Family::Perpendicular, [a, b, ..]) => doc.mate_perpendicular(name, a, b, false),
+        (Family::Lock, [a, b, ..]) => doc.mate_lock(name, a.path.clone(), b.path.clone(), false),
+        (Family::UniversalJoint, [a, b, ..]) => doc.mate_universal_joint(name, a, b, false),
+        (Family::Cam, [cam, follower, ..]) => doc.mate_cam(name, cam, follower, false),
+        (Family::Concentric, [a, b, ..]) => doc.mate_concentric(name, a, b, d.alignment, d.lock_rotation, false),
+        (Family::Tangent, [a, b, ..]) => doc.mate_tangent(name, a, b, d.alignment, false),
+        (Family::LinearCoupler, [a, b, ..]) => {
+            doc.mate_linear_coupler(name, a, b, [None, None], ratio(d).map_err(invalid)?, d.reverse, false)
+        }
+        (Family::LimitDistance, [a, b, ..]) => {
+            doc.mate_limit_distance(name, a, b, [&d.min, &d.max], d.alignment, false)
+        }
+        (Family::ProfileCenter, [a, b, ..]) => {
+            doc.mate_profile_center(name, a, b, d.alignment, &d.distance, d.lock_rotation, false)
+        }
+        (Family::Slot, [slot, pin, ..]) => {
+            doc.mate_slot(name, slot, pin, d.alignment, &slot_input(d).map_err(invalid)?, d.lock_rotation, false)
+        }
+        _ => return Err(invalid(d.missing().unwrap_or("Pick what the mate holds").into())),
+    };
+    done.map(|_| ())
+}
+
+/// Keeps the mate that is shown and starts afresh for the next one.
 fn add(state: &mut AppState) {
-    let family = state.assembly.mate.family;
-    if matches!(family, Family::Gear | Family::RackAndPinion | Family::Screw) {
-        add_mechanical(state);
-        return;
-    }
-    let name = match state.assembly.mate.name.trim() {
-        "" => next_name(&state.assembly, family.label()),
-        n => n.to_owned(),
-    };
-    let (picked, distance, alignment) = {
-        let d = &state.assembly.mate;
-        let picked: Vec<PickedFace> =
-            [&d.a, &d.b, &d.c, &d.d].into_iter().take(family.picks()).flatten().cloned().collect();
-        (picked, d.distance.clone(), d.alignment)
-    };
-    let d = &state.assembly.mate;
-    let (plane_alignment, lock_rotation, reverse) = (d.plane_alignment, d.lock_rotation, d.reverse);
-    let hinge_limits = d.hinge_limits;
-    let (limits, width, slot, ratio) = (
-        [d.min.clone(), d.max.clone()],
-        (family == Family::Width).then(|| width_input(d)),
-        matches!(family, Family::Slot | Family::Path).then(|| slot_input(d)),
-        (family == Family::LinearCoupler).then(|| ratio(d)),
-    );
-    if picked.len() < family.picks() {
-        let wanted = match family {
-            Family::Width => "Pick the groove's two faces, then the tab's",
-            Family::Hinge => "Pick the two axes' faces, then the two planes",
-            Family::Symmetric => "Pick the face, its mirror image, then the symmetry plane",
-            Family::Slot => "Pick a wall or round end of the slot, then the pin",
-            Family::UniversalJoint => "Pick the input shaft, then the output shaft",
-            Family::Path => "Pick the flat face whose outline is the path, then a ball",
-            Family::Cam => "Pick the cam's flat end face, then the roller or ball",
-            _ => "Pick two faces first",
-        };
+    if let Some(wanted) = state.assembly.mate.missing() {
         state.assembly.mate.error = Some(wanted.into());
         return;
     }
-    let (width, slot, ratio) = match (width.transpose(), slot.transpose(), ratio.transpose()) {
-        (Ok(w), Ok(s), Ok(r)) => (w, s, r),
-        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
-            state.assembly.mate.error = Some(e);
-            return;
-        }
-    };
-    let end = |p: &PickedFace| EndpointSelector { path: p.path.clone(), face: FaceSelector::Picked(p.face.clone()) };
-    let ends: Vec<EndpointSelector> = picked.iter().map(end).collect();
+    work_out(state, true);
+    let Some(tried) = &state.assembly.mate.tried else { return };
+    let (name, refused) = (tried.name.clone(), tried.refused.clone());
     let Some(s) = state.assembly.session.as_mut() else { return };
-    let (a, b) = (&ends[0], &ends[1]);
-    let done = match family {
-        Family::Gear | Family::RackAndPinion | Family::Screw => unreachable!("handled before face pairs"),
-        Family::Angle => match distance.parse::<f64>() {
-            Ok(v) => s.doc.mate_angle(&name, a, b, &ends[2], v, false),
-            Err(_) => {
-                Err(MateRefusal::new(soliddraft_assembly::RefusalCode::InvalidValue, "Angle takes signed degrees"))
-            }
-        },
-        Family::LimitAngle => match (limits[0].parse::<f64>(), limits[1].parse::<f64>()) {
-            (Ok(min), Ok(max)) => s.doc.mate_limit_angle(&name, a, b, &ends[2], [min, max], false),
-            _ => Err(MateRefusal::new(
-                soliddraft_assembly::RefusalCode::InvalidValue,
-                "Limit Angle takes signed degrees",
-            )),
-        },
-        Family::Coincident => s.doc.mate_coincident(&name, a, b, alignment, false),
-        Family::Distance => s.doc.mate_distance(&name, a, b, &distance, alignment, false),
-        Family::Parallel => s.doc.mate_parallel(&name, a, b, alignment, false),
-        Family::Perpendicular => s.doc.mate_perpendicular(&name, a, b, false),
-        Family::Width => {
-            let width = width.expect("made above");
-            s.doc.mate_width(&name, [a, b], [&ends[2], &ends[3]], alignment, &width, false)
-        }
-        Family::Lock => s.doc.mate_lock(&name, picked[0].path.clone(), picked[1].path.clone(), false),
-        Family::UniversalJoint => s.doc.mate_universal_joint(&name, a, b, false),
-        Family::Path => {
-            let steer = |p: &Option<PickedFace>| p.as_ref().map(|p| (end(p), Alignment::Aligned));
-            let d = &state.assembly.mate;
-            let position = slot.clone().expect("made above");
-            let options = soliddraft_assembly::PathOptions { position, follow: steer(&d.c), up: steer(&d.d) };
-            s.doc.mate_path_with(&name, a, b, &options, false)
-        }
-        Family::Cam => s.doc.mate_cam(&name, a, b, false),
-        Family::Concentric => s.doc.mate_concentric(&name, a, b, alignment, lock_rotation, false),
-        Family::Tangent => s.doc.mate_tangent(&name, a, b, alignment, false),
-        Family::Hinge => {
-            let stops = if hinge_limits {
-                match (limits[0].parse::<f64>(), limits[1].parse::<f64>()) {
-                    (Ok(lo), Ok(hi)) => Some([lo, hi]),
-                    _ => {
-                        state.assembly.mate.error = Some("Hinge stops take signed degrees".into());
-                        return;
-                    }
-                }
-            } else {
-                None
-            };
-            s.doc.mate_hinge_limited(&name, [a, b], [&ends[2], &ends[3]], [alignment, plane_alignment], stops, false)
-        }
-        Family::Symmetric => s.doc.mate_symmetric(&name, [a, b, &ends[2]], alignment, false),
-        Family::LinearCoupler => {
-            let ratio = ratio.expect("made above");
-            s.doc.mate_linear_coupler(&name, a, b, [None, None], ratio, reverse, false)
-        }
-        Family::LimitDistance => {
-            s.doc.mate_limit_distance(&name, a, b, [limits[0].as_str(), limits[1].as_str()], alignment, false)
-        }
-        Family::ProfileCenter => s.doc.mate_profile_center(&name, a, b, alignment, &distance, lock_rotation, false),
-        Family::Slot => {
-            let slot = slot.expect("made above");
-            s.doc.mate_slot(&name, a, b, alignment, &slot, lock_rotation, false)
-        }
-    };
-    report(state, done.map(|_| ()), "Mate added");
+    let done = refused.map_or_else(|| s.doc.accept_preview(), Err);
+    let kept = done.is_ok();
+    report(state, done, &format!("{name} added"));
+    if kept {
+        let d = &mut state.assembly.mate;
+        d.release_picks();
+        d.tried = None;
+        d.name.clear();
+    }
 }
 
 pub fn apply(state: &mut AppState, action: MateAction) {
     match action {
         MateAction::Toggle => {
             state.assembly.mate.open = !state.assembly.mate.open;
+            state.assembly.mate.release_picks();
             if state.assembly.mate.open {
                 state.assembly.interference.open = false;
                 state.assembly.configure.open = false;
+                // A whole part shown selected would hide which of its faces is picked.
+                if let Some(s) = state.assembly.session.as_mut() {
+                    s.select(None);
+                }
+            }
+            follow(state);
+        }
+        MateAction::Pick(path, name) => pick(state, path, &name),
+        MateAction::Take(offered) => take(state, offered),
+        MateAction::TakePlane(path, plane) => take(state, vec![MatePick::plane(path, plane)]),
+        MateAction::LetGo(i) => {
+            if let Some(pick) = state.assembly.mate.slots()[i].clone() {
+                state.assembly.mate.hold(pick);
             }
         }
-        MateAction::Pick(path, name) => pick(state, &path, &name),
-        MateAction::Clear => state.assembly.mate.slots().into_iter().for_each(|s| *s = None),
+        MateAction::Clear => state.assembly.mate.release_picks(),
         MateAction::Add => add(state),
         MateAction::AddOrigin(component) => {
             let name = next_name(&state.assembly, "Origin");
@@ -643,6 +843,12 @@ fn labelled(ui: &mut egui::Ui, value: &mut String, hint: &str, name: &'static st
 
 fn choose_family(draft: &mut Draft, family: Family) {
     draft.family = family;
+    draft.by_hand = true;
+    // A groove's two faces are on one part, so picks on two parts are no start for it.
+    if family == Family::Width && draft.a.as_ref().zip(draft.b.as_ref()).is_some_and(|(a, b)| a.path != b.path) {
+        draft.b = None;
+    }
+    draft.follow_picks();
     if family == Family::Angle {
         draft.distance = "30".into();
     }
@@ -654,6 +860,81 @@ fn choose_family(draft: &mut Draft, family: Family) {
         draft.min = "0 mm".into();
         draft.max = "10 mm".into();
     }
+}
+
+/// The list of types: those the picks can take, the likely one first, and the rest behind
+/// "More types".
+fn type_list(ui: &mut egui::Ui, draft: &mut Draft) {
+    let chosen = draft.by_hand || draft.missing().is_none();
+    let text = if chosen { draft.family.label() } else { "Set by the picks" };
+    let entry = |ui: &mut egui::Ui, draft: &mut Draft, family: Family| {
+        let entry = ui.selectable_label(chosen && draft.family == family, family.label());
+        #[cfg(target_arch = "wasm32")]
+        crate::web::show_control(format!("Mate type: {}", family.label()), entry.rect);
+        if entry.clicked() {
+            choose_family(draft, family);
+            ui.close();
+        }
+    };
+    let list =
+        egui::ComboBox::from_id_salt("mate_family").selected_text(text).width(132.0).height(320.0).show_ui(ui, |ui| {
+            for family in draft.offered() {
+                entry(ui, draft, family);
+            }
+            ui.separator();
+            let more = ui.menu_button("More types", |ui| {
+                for family in &Family::ALL[Family::EVERYDAY..] {
+                    entry(ui, draft, *family);
+                }
+            });
+            #[cfg(target_arch = "wasm32")]
+            crate::web::show_control("More mate types", more.response.rect);
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = more;
+        });
+    #[cfg(target_arch = "wasm32")]
+    crate::web::show_control("Mate type", list.response.rect);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = list;
+}
+
+/// What is picked, each with a cross to let go of it. Returns whether the sheet, which has room
+/// for more than two, was asked for.
+fn pick_list(ui: &mut egui::Ui, state: &AppState, actions: &mut Vec<MateAction>) -> bool {
+    let draft = &state.assembly.mate;
+    let Some(s) = &state.assembly.session else { return false };
+    let (held, wanted) = (draft.picks().count(), draft.family.picks());
+    if held == 0 {
+        let hint = draft.missing().unwrap_or("Name the joints under More");
+        ui.add(egui::Label::new(egui::RichText::new(hint).color(theme::muted())).truncate()).on_hover_text(hint);
+        return false;
+    }
+    if wanted > 2 || held > 2 {
+        let count = ui.button(format!("{held} of {} picked", wanted.max(held)));
+        return count.on_hover_text(draft.missing().unwrap_or("Every pick is made")).clicked();
+    }
+    let room = ui.available_width();
+    for (i, pick) in draft.picks().enumerate() {
+        let part = s.doc.table().find(&pick.path).map_or_else(String::new, |row| s.doc.label(row));
+        let full = format!("{part}: {}", pick.label);
+        let words = if room > 260.0 { format!("{part} {}", pick.words()) } else { pick.words().to_owned() };
+        ui.allocate_ui_with_layout(
+            egui::vec2((room - 8.0) * 0.5 - 22.0, 24.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| ui.add(egui::Label::new(words).truncate()).on_hover_text(full),
+        );
+        let drop = ui.small_button("×").on_hover_text("Let go of this pick");
+        drop.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Let go of pick {}", i + 1))
+        });
+        if drop.clicked() {
+            actions.push(MateAction::LetGo(i));
+        }
+    }
+    if held == 1 {
+        ui.add(egui::Label::new(egui::RichText::new("and one on another part").color(theme::muted())).truncate());
+    }
+    false
 }
 
 /// Mate uses the feature form's fixed actions and overflow sheet in Edit Suite.
@@ -668,21 +949,24 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
         Details,
     }
     let draft = &state.assembly.mate;
-    let mut fields = vec![Field::new(Key::Type, "Type", "Mate", 240.0), Field::new(Key::Picks, "Faces", "Mate", 140.0)];
-    if draft.family.has_alignment() {
-        fields.push(Field::new(Key::Alignment, "", "Mate", 90.0));
+    // What is picked stays in sight: it takes what room the others leave, down to its bare words.
+    let flips = draft.family.has_alignment() && draft.missing().is_none();
+    let valued = matches!(draft.family, Family::Distance | Family::ProfileCenter | Family::Angle);
+    let others = 190.0 + if flips { 70.0 } else { 0.0 } + if valued { 158.0 } else { 0.0 };
+    let picks = (ui.available_width() - 408.0 - others).clamp(170.0, 380.0);
+    let mut fields = vec![Field::new(Key::Type, "Type", "Mate", 182.0), Field::new(Key::Picks, "", "Mate", picks)];
+    if flips {
+        fields.push(Field::new(Key::Alignment, "", "Mate", 62.0));
     }
-    if matches!(draft.family, Family::Distance | Family::ProfileCenter | Family::Angle) {
-        fields.push(Field::new(
-            Key::Value,
-            if draft.family == Family::Angle { "Degrees" } else { "Value" },
-            "Mate",
-            180.0,
-        ));
+    if valued {
+        let label = if draft.family == Family::Angle { "Degrees" } else { "Value" };
+        fields.push(Field::new(Key::Value, label, "Mate", 150.0));
     }
     fields.push(Field::new(Key::Details, "", "Mate", 0.0).sheet());
     let error = draft.error.clone();
     let mut bar = std::mem::take(&mut state.form_bar);
+    let mut actions = Vec::new();
+    let mut entered = false;
     let response = crate::form_bar::show(
         ui,
         &mut bar,
@@ -695,70 +979,60 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
             error: error.as_deref(),
         },
         |ui, key| {
-            if key == Key::Details {
-                details(ui, state);
-                return false;
-            }
-            let draft = &mut state.assembly.mate;
             match key {
-                Key::Type => {
-                    let list = egui::ComboBox::from_id_salt("mate_family").selected_text(draft.family.label()).show_ui(
-                        ui,
-                        |ui| {
-                            for family in Family::ALL {
-                                let entry = ui.selectable_label(draft.family == family, family.label());
-                                #[cfg(target_arch = "wasm32")]
-                                crate::web::show_control(format!("Mate type: {}", family.label()), entry.rect);
-                                if entry.clicked() && draft.family != family {
-                                    choose_family(draft, family);
-                                }
-                            }
-                        },
-                    );
-                    #[cfg(target_arch = "wasm32")]
-                    crate::web::show_control("Mate type", list.response.rect);
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let _ = list;
-                }
-                Key::Picks => {
-                    let count =
-                        [&draft.a, &draft.b, &draft.c, &draft.d].into_iter().filter(|pick| pick.is_some()).count();
-                    return ui
-                        .button(format!("{count} picked"))
-                        .on_hover_text("Pick faces in the model; open the sheet to inspect or clear them")
-                        .clicked();
-                }
+                Key::Details => details(ui, state),
+                Key::Type => type_list(ui, &mut state.assembly.mate),
+                Key::Picks => return pick_list(ui, state, &mut actions),
                 Key::Alignment => {
-                    let mut flipped = draft.alignment == Alignment::Aligned;
-                    if ui.checkbox(&mut flipped, "Flip").changed() {
-                        draft.alignment = if flipped { Alignment::Aligned } else { Alignment::Opposed };
+                    let flip = ui.button("Flip").on_hover_text("Turn the part the other way round");
+                    #[cfg(target_arch = "wasm32")]
+                    crate::web::show_control("Mate flip", flip.rect);
+                    if flip.clicked() {
+                        let draft = &mut state.assembly.mate;
+                        draft.alignment = match draft.alignment {
+                            Alignment::Aligned => Alignment::Opposed,
+                            Alignment::Opposed => Alignment::Aligned,
+                        };
                     }
                 }
                 Key::Value => {
+                    let draft = &mut state.assembly.mate;
                     let (cell, _) =
                         ui.allocate_exact_size(egui::vec2(ui.available_width().min(130.0), 24.0), egui::Sense::hover());
                     let response = crate::form_bar::value_cell(ui, cell, "", |ui, inner| {
                         ui.put(inner, egui::TextEdit::singleline(&mut draft.distance).frame(egui::Frame::NONE))
                     });
+                    #[cfg(target_arch = "wasm32")]
+                    crate::web::show_control("Mate value", response.rect);
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Mate value"));
+                    // Enter in the field is Enter in the form.
+                    entered |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 }
-                Key::Details => unreachable!(),
             }
             false
         },
     );
-    state.form_bar = bar;
     let shortcuts = !egui::Popup::is_any_open(ui.ctx())
         && !ui.ctx().egui_wants_keyboard_input()
         && !state.command_line.session_open;
-    let confirm_key = shortcuts && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-    let cancel_key = shortcuts && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    if response.cancel || cancel_key {
+    let pressed = |key| shortcuts && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
+    let confirm = pressed(egui::Key::Enter) || entered || response.confirm;
+    let mut cancel = response.cancel;
+    if pressed(egui::Key::Escape) {
+        // Escape closes what is in front: the sheet, then the tool.
+        cancel |= !bar.expanded;
+        bar.expanded = false;
+    }
+    state.form_bar = bar;
+    if cancel {
         state.form_bar.reset();
-        state.push(crate::state::AppAction::Assembly(crate::assembly::AssemblyAction::Mate(MateAction::Toggle)));
+        actions = vec![MateAction::Toggle];
         state.options_details = false;
-    } else if response.confirm || confirm_key {
-        state.push(crate::state::AppAction::Assembly(crate::assembly::AssemblyAction::Mate(MateAction::Add)));
+    } else if confirm {
+        actions.push(MateAction::Add);
+    }
+    for action in actions {
+        state.push(crate::state::AppAction::Assembly(crate::assembly::AssemblyAction::Mate(action)));
     }
 }
 
@@ -767,12 +1041,15 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
         return;
     }
     let mut actions = Vec::new();
-    let selected = state.assembly.session.as_ref().and_then(|s| {
-        let path = s.selected.as_ref()?;
-        match path.steps() {
-            [step] if step.member.is_none() => Some(step.component),
-            _ => None,
-        }
+    // The part chosen in the tree, or else the one picked last.
+    let last = state.assembly.mate.picks().last().map(|p| p.path.clone());
+    let part = state.assembly.session.as_ref().and_then(|s| {
+        let path = s.selected.clone().or(last)?;
+        Some((s.doc.label(s.doc.table().find(&path)?), path))
+    });
+    let selected = part.as_ref().and_then(|(_, path)| match path.steps() {
+        [step] if step.member.is_none() => Some(step.component),
+        _ => None,
     });
     let Some(s) = state.assembly.session.as_mut() else { return };
     let (mates, values, solver) = rows(s);
@@ -784,8 +1061,11 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
     let d = &mut state.assembly.mate;
     ui.add_space(8.0);
 
-    let face = |p: &Option<PickedFace>| {
-        p.as_ref().map_or("Pick a face".to_owned(), |p| format!("{}: {}", p.path, p.face.label))
+    let doc = &s.doc;
+    let face = |p: &Option<MatePick>| {
+        let Some(p) = p else { return "Pick a face".to_owned() };
+        let part = doc.table().find(&p.path).map_or_else(String::new, |row| doc.label(row));
+        format!("{part}: {}", p.label)
     };
     let slots: &[&str] = match d.family {
         Family::Gear | Family::Screw => &[],
@@ -800,7 +1080,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
         Family::UniversalJoint => &["Input shaft", "Output shaft"],
         Family::Path => &["Path face", "Ball", "Follows the path (optional)", "Up (optional)"],
         Family::Cam => &["Cam end face", "Follower"],
-        _ => &["First face", "Second face"],
+        _ => &["First", "Second"],
     };
     for (label, slot) in slots.iter().zip([&d.a, &d.b, &d.c, &d.d]) {
         ui.label(format!("{label}  {}", face(slot)));
@@ -892,6 +1172,16 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
             actions.push(MateAction::AddOrigin(c));
         }
     });
+    if let Some((label, path)) = part {
+        ui.label(format!("Pick a plane of {label}"));
+        ui.horizontal(|ui| {
+            for plane in [DatumPlane::Front, DatumPlane::Top, DatumPlane::Right] {
+                named_button(ui, plane.label(), plane.label(), || {
+                    actions.push(MateAction::TakePlane(path.clone(), plane));
+                });
+            }
+        });
+    }
     ui.add_space(6.0);
     theme::section_label(ui, "Mate Controller");
     let drivers = d.sync_controller_values(&s.doc);
@@ -1146,36 +1436,4 @@ fn conflicts(ui: &mut egui::Ui, c: &MateRefusal, mates: &serde_json::Value, acti
     if ui.button("Dismiss").clicked() {
         actions.push(MateAction::Dismiss);
     }
-}
-
-fn add_mechanical(state: &mut AppState) {
-    let d = &state.assembly.mate;
-    let family = d.family;
-    let name =
-        if d.name.trim().is_empty() { next_name(&state.assembly, family.label()) } else { d.name.trim().to_owned() };
-    let (a, b, reverse) = (d.joint_a.trim().to_owned(), d.joint_b.trim().to_owned(), d.reverse);
-    let ratio = ratio(d);
-    let travel = d.travel.trim().parse::<f64>();
-    let rack =
-        d.a.as_ref().map(|p| EndpointSelector { path: p.path.clone(), face: FaceSelector::Picked(p.face.clone()) });
-    let Some(session) = state.assembly.session.as_mut() else { return };
-    let invalid = |message| MateRefusal::new(soliddraft_assembly::RefusalCode::InvalidValue, message);
-    let result = match family {
-        Family::Gear => match ratio {
-            Ok(ratio) => session.doc.mate_gear(&name, [&a, &b], ratio, reverse, false),
-            Err(message) => Err(invalid(message)),
-        },
-        Family::Screw => match travel {
-            Ok(pitch) => session.doc.mate_screw(&name, &a, pitch, reverse, false),
-            Err(_) => Err(invalid("Pitch takes a positive number of millimetres".into())),
-        },
-        Family::RackAndPinion => match (rack, travel) {
-            (Some(rack), Ok(travel)) => {
-                session.doc.mate_rack_and_pinion(&name, &a, &rack, None, travel, reverse, false)
-            }
-            _ => Err(invalid("Pick the rack direction and enter millimetres per turn".into())),
-        },
-        _ => unreachable!(),
-    };
-    report(state, result.map(|_| ()), "Mechanical mate added");
 }

@@ -181,7 +181,7 @@ fn assembly_workspaces_route_named_tools_and_keep_the_part_camera() {
         }
         click_suite(app, "Mate");
         assert!(app.state().state.assembly.mate.open);
-        assert!(app.query_all_by_label("Mate value").next().is_some(), "the Mate fields are on the bar");
+        assert!(app.query_all_by_value("Set by the picks").next().is_some(), "the Mate fields are on the bar");
         let confirm = app.get_by_label("OK").rect();
         ribbon::click_at(app, confirm.center());
         app.run_steps(8);

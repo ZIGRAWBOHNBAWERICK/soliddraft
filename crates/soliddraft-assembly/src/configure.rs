@@ -613,7 +613,8 @@ impl AssemblyDocument {
 
     /// World placements in occurrence-table order, including the root, without viewport previews.
     pub fn accepted_worlds(&self) -> Cow<'_, [Placement]> {
-        let drag = self.drag.as_ref().map_or(&[][..], |d| d.shown.as_slice());
+        let drag = self.drag.iter().flat_map(|d| &d.shown).chain(self.preview.iter().flat_map(|p| &p.shown));
+        let drag: Vec<_> = drag.collect();
         if self.explode_moved.is_empty() && drag.is_empty() {
             return Cow::Borrowed(self.table.worlds());
         }

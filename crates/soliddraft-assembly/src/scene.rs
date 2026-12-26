@@ -38,7 +38,7 @@ pub struct Instance {
     /// The occurrence's row in the table.
     pub row: u32,
     /// [`Instance::HIDDEN`], [`Instance::SELECTED`], [`Instance::HOVERED`],
-    /// [`Instance::COLOURED`]. Bits 4 through 31 hold the contact face index plus one, or zero.
+    /// [`Instance::COLOURED`].
     pub flags: u32,
     /// The assembly-level colour, sRGB, red in the low byte; used when
     /// [`Instance::COLOURED`] is set.
@@ -57,6 +57,22 @@ impl Instance {
     /// Shows the assembly-level colour in place of the part's own colours.
     pub const COLOURED: u32 = 8;
 }
+
+/// Why a face is lit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Light {
+    /// A tool would take it on a click.
+    Hovered = 1,
+    /// A tool holds it.
+    Picked = 2,
+    /// Another part touches it.
+    Contact = 3,
+}
+
+/// A face lit over its part's own colours: the occurrence, the face's index in its display
+/// mesh, and why.
+pub type LitFace = (OccurrenceIndex, u32, Light);
 
 /// What the id buffer found: an occurrence, and the face of its part's display mesh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +119,7 @@ pub struct Scene {
     selected_paths: Vec<OccurrencePath>,
     hovered: Option<OccurrenceIndex>,
     hovered_path: Option<OccurrencePath>,
-    contact_faces: Vec<(OccurrenceIndex, u32)>,
+    lit: Vec<LitFace>,
     /// Parts shown in one colour over their own, such as two that clash.
     marked: Vec<OccurrenceIndex>,
     mark: [u8; 3],
@@ -202,14 +218,6 @@ impl Scene {
             let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
             i.finish = q(a.metallic) | q(a.roughness) << 8;
         }
-        let face = self
-            .contact_faces
-            .iter()
-            .find(|(row, _)| *row == r)
-            .and_then(|(_, face)| face.checked_add(1))
-            .filter(|f| *f <= u32::MAX >> 4)
-            .unwrap_or(0);
-        flags |= face << 4;
         i.flags = flags;
         i
     }
@@ -225,7 +233,7 @@ impl Scene {
             self.selected = self.selected_paths.iter().filter_map(|p| table.find(p)).collect();
             self.hovered_path = self.hovered_path.take().filter(|p| table.find(p).is_some());
             self.hovered = self.hovered_path.as_ref().and_then(|p| table.find(p));
-            self.contact_faces.clear();
+            self.lit.clear();
             self.marked.clear();
             self.rebuild(table, doc.store());
             return;
@@ -276,15 +284,15 @@ impl Scene {
         }
     }
 
-    /// Highlights one nearest contact face per occurrence without editing appearances.
-    pub fn set_contact_faces(&mut self, table: &OccurrenceTable, faces: &[(OccurrenceIndex, u32)]) {
-        if self.contact_faces == faces {
-            return;
-        }
-        let old = std::mem::replace(&mut self.contact_faces, faces.to_vec());
-        for (row, _) in old.iter().chain(faces) {
-            self.refresh_flags(table, *row);
-        }
+    /// Lights `faces` and no others, without editing appearances. The first of two lights on
+    /// one face shows.
+    pub fn set_lit(&mut self, faces: Vec<LitFace>) {
+        self.lit = faces;
+    }
+
+    /// The faces [`Self::set_lit`] lights.
+    pub fn lit(&self) -> &[LitFace] {
+        &self.lit
     }
 
     /// Shows the parts `parts` in `colour` over whatever they have, and no others. No appearance
@@ -314,14 +322,6 @@ impl Scene {
         let hovered = self.hovered.is_some_and(|h| h == r || is_under(table, r, h));
         let i = &mut self.instances[slot as usize];
         let before = i.flags;
-        let face = self
-            .contact_faces
-            .iter()
-            .find(|(row, _)| *row == r)
-            .and_then(|(_, face)| face.checked_add(1))
-            .filter(|f| *f <= u32::MAX >> 4)
-            .unwrap_or(0);
-        i.flags = (i.flags & 0xf) | (face << 4);
         i.flags &= !(Instance::SELECTED | Instance::HOVERED);
         if selected {
             i.flags |= Instance::SELECTED;

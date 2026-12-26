@@ -403,16 +403,24 @@ impl Camera {
 
     /// Projects a world point to viewport pixels. `None` when behind the eye.
     pub fn project(&self, p: Vec3, rect: Rect) -> Option<Pos2> {
+        self.projector(rect)(p)
+    }
+
+    /// [`Self::project`] for many points of one view.
+    pub fn projector(&self, rect: Rect) -> impl Fn(Vec3) -> Option<Pos2> + use<> {
         let aspect = rect.width() / rect.height().max(1.0);
-        let clip = self.view_projection(aspect) * Vec4::new(p.x, p.y, p.z, 1.0);
-        if clip.w <= 1e-6 {
-            return None;
+        let view = self.view_projection(aspect);
+        move |p| {
+            let clip = view * Vec4::new(p.x, p.y, p.z, 1.0);
+            if clip.w <= 1e-6 {
+                return None;
+            }
+            let ndc = clip.truncate() / clip.w;
+            Some(Pos2::new(
+                rect.left() + (ndc.x + 1.0) / 2.0 * rect.width(),
+                rect.top() + (1.0 - ndc.y) / 2.0 * rect.height(),
+            ))
         }
-        let ndc = clip.truncate() / clip.w;
-        Some(Pos2::new(
-            rect.left() + (ndc.x + 1.0) / 2.0 * rect.width(),
-            rect.top() + (1.0 - ndc.y) / 2.0 * rect.height(),
-        ))
     }
 }
 

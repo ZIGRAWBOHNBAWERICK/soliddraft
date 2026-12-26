@@ -294,37 +294,10 @@ fn append(out: &mut DisplayMesh, mesh: &DisplayMesh, place: &soliddraft_assembly
     out.edges.extend(mesh.edges.iter().map(|e| e.iter().map(point).collect()));
 }
 
-/// The nearest triangle the ray from `origin` along `dir` meets, after its distance.
-fn hit(mesh: &DisplayMesh, origin: glam::Vec3, dir: glam::Vec3) -> Option<(f32, u32)> {
-    let at = |i: u32| glam::Vec3::from_array(mesh.positions[i as usize]);
-    let mut best: Option<(f32, u32)> = None;
-    for (t, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
-        let (a, b, c) = (at(tri[0]), at(tri[1]), at(tri[2]));
-        let (e1, e2) = (b - a, c - a);
-        let p = dir.cross(e2);
-        let det = e1.dot(p);
-        if det.abs() < 1e-12 {
-            continue;
-        }
-        let s = origin - a;
-        let u = s.dot(p) / det;
-        let q = s.cross(e1);
-        let v = dir.dot(q) / det;
-        let d = e2.dot(q) / det;
-        if u < 0.0 || v < 0.0 || u + v > 1.0 || d <= 0.0 {
-            continue;
-        }
-        if best.is_none_or(|(near, _)| d < near) {
-            best = Some((d, t as u32));
-        }
-    }
-    best
-}
-
 /// The face of another component the ray meets first, if any.
 fn pick(context: &ContextMesh, origin: glam::Vec3, dir: glam::Vec3) -> Option<ContextPick> {
     let mesh = &context.mesh;
-    let face = mesh.face_of_triangle(hit(mesh, origin, dir)?.1)?;
+    let face = mesh.face_of_triangle(mesh.ray(origin, dir)?.1)?;
     let f = &mesh.faces[face];
     // Only a face with a persistent name can be followed.
     persistent_face(&f.name).ok()?;

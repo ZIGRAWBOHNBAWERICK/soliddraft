@@ -105,6 +105,7 @@ pub use mates::{
     WidthInput, controller_values,
 };
 pub use mates::{Kinematics, Motion, Relative, SlideCoupling, Stop, mate_axis};
+pub use mates::{PairMate, PickKind, Reference, mates_for, nearest_alignment};
 pub use mesh::{DisplayMesh, MeshBounds, MeshFace, SharedMesh};
 pub use occurrence::{Counts, Flags, OccurrenceIndex, OccurrenceTable};
 pub use pack::{
@@ -116,7 +117,7 @@ pub use part_ops::{
 };
 pub use path::{ComponentId, OccurrencePath, PatternId, SourceId, Step};
 pub use placement::{Aabb, Placement};
-pub use scene::{Draw, Instance, Picked, Scene};
+pub use scene::{Draw, Instance, Light, LitFace, Picked, Scene};
 pub use schema::{
     Assembly, AssemblyDisplay, Component, Direction, OccurrenceAppearance, OppositeAssembly, Override, Pattern,
     PatternRule, Source, Units,
